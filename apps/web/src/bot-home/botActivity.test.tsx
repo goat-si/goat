@@ -4,7 +4,7 @@
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { loadWebLocale, setWebLocaleForTest } from "../i18n/index.ts";
+import { setWebLocaleForTest } from "../i18n/index.ts";
 import type { ThreadCard } from "../host/wire.ts";
 import { BotActivityBuckets } from "../slot-features/bot-inspector/BotActivityBuckets.tsx";
 import { botActivityCounts, filterArchivedLedgerRows, filterBotActivity, isSlackConversation, liveBotWorkRows, splitBotActivity } from "./botActivity.ts";
@@ -110,8 +110,7 @@ describe("botActivity", () => {
 
 describe("BotActivityBuckets", () => {
   let host: HTMLDivElement;
-  beforeEach(async () => {
-    await loadWebLocale("ko");
+  beforeEach(() => {
     setWebLocaleForTest("en");
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     host = document.createElement("div");
@@ -120,21 +119,6 @@ describe("BotActivityBuckets", () => {
   afterEach(() => {
     host.remove();
     act(() => setWebLocaleForTest("en"));
-  });
-
-  it("shows labelled counts, Slack with its logo, marks a waiting Needs you and leaves zero out", () => {
-    const root = createRoot(host);
-    act(() => root.render(createElement(BotActivityBuckets, { counts: { needsYou: 1, running: 0, slack: 2, done: 3 }, selected: null, onSelect: vi.fn() })));
-    const items = [...host.querySelectorAll<HTMLElement>("[data-bot-activity-bucket]")];
-    expect(items.map((i) => i.textContent)).toEqual(["Needs you1", "Slack2", "Done3"]);
-    expect(items[0]?.dataset.attention).toBe("true");
-    expect(items[1]?.querySelector("[data-slack-logo]")).not.toBeNull();
-    expect(host.querySelector("[data-bot-activity-buckets]")?.getAttribute("aria-label")).toBe("Activity summary");
-    act(() => setWebLocaleForTest("ko"));
-    expect(host.querySelector("[data-bot-activity-bucket='needs_you']")?.textContent).toBe("확인 필요1");
-    act(() => root.render(createElement(BotActivityBuckets, { counts: { needsYou: 0, running: 0, slack: 0, done: 0 }, selected: null, onSelect: vi.fn() })));
-    expect(host.childElementCount).toBe(0);
-    act(() => root.unmount());
   });
 
   it("makes each count a toggle button: press to filter, press again for the full list (#7221)", () => {

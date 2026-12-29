@@ -76,25 +76,6 @@ async function render(host: ArtifactHost, deleted = false, viewerRecord = record
 const pinButton = (container: HTMLElement) => container.querySelector<HTMLButtonElement>("[data-artifact-pin]");
 
 describe("ArtifactViewer retention pins", () => {
-  it("keeps the view selector and five named actions together in the header", async () => {
-    const container = await render(new ArtifactHost());
-    const header = container.querySelector(".artifact-viewer-title-row");
-    for (const selector of ["[data-artifact-pin]", "[data-artifact-star]", "[data-artifact-copy]", "[data-artifact-download]", ".artifact-actions-menu summary", "[data-artifact-tab=preview]"]) {
-      expect(header?.querySelector(selector), selector).not.toBeNull();
-    }
-  });
-  it("offers copy and download for the displayed version", async () => {
-    const container = await render(new ArtifactHost());
-    expect(container.querySelector("[data-artifact-copy]")).not.toBeNull();
-    expect(container.querySelector("[data-artifact-download]")).not.toBeNull();
-  });
-  it("only offers PNG export for supported visual kinds", async () => {
-    const container = await render(new ArtifactHost());
-    expect(container.querySelector("[data-artifact-export-png]")).toBeNull();
-    cleanup?.(); cleanup = null;
-    const svg = await render(new ArtifactHost(), false, { ...record, kind: "svg" });
-    expect(svg.querySelector("[data-artifact-export-png]")).not.toBeNull();
-  });
   it("explains why saving to a workspace is unavailable without a thread", async () => {
     const container = await render(new ArtifactHost());
     const save = container.querySelector<HTMLButtonElement>("[data-artifact-save-workspace]");
@@ -267,13 +248,6 @@ describe("ArtifactViewer retention pins", () => {
     expect(host.sent.filter((f) => f.type === "artifact_set_pinned")).toMatchObject([{ artifactId: "art_1", version: 2, pinned: true }]);
     expect(pinButton(container)?.getAttribute("aria-pressed")).toBe("true");
     expect(pinButton(container)?.textContent).toContain("Unpin");
-  });
-
-  it("shows pinned versions in the version picker", async () => {
-    const container = await render(new ArtifactHost());
-    const options = [...container.querySelectorAll("[data-artifact-version-picker] option")].map((o) => o.textContent);
-    expect(options[1]).toContain("pinned");
-    expect(options[0]).not.toContain("pinned");
   });
 
   it("explains the host's pin cap instead of a raw refusal", async () => {

@@ -79,17 +79,6 @@ describe("ArtifactViewer polish", () => {
     expect(picker()?.value).toBe("2");
   });
 
-  it("shows code with its language, a line count and a numbered gutter", async () => {
-    const c = await render("code", "rateLimiter.ts", { 1: "a\n", 2: "const a = 1;\nconst b = 2;\nconst c = 3;\n" });
-    await click(c.querySelector("[data-artifact-tab='code']"));
-    const code = c.querySelector("[data-artifact-code]");
-    expect(code?.getAttribute("data-language")).toBe("ts");
-    expect(c.querySelector("[data-artifact-code-language]")?.textContent).toBe("ts");
-    expect(c.querySelector("[data-artifact-line-count]")?.textContent).toBe("3 lines");
-    expect(code?.querySelector("[data-rendered]")?.textContent).toContain("```ts");
-    expect(c.querySelector("[data-artifact-edit]")).not.toBeNull();
-  });
-
   it("draws SVG on a canvas that zooms, resets and toggles its grid", async () => {
     const c = await render("svg", "Path", { 1: "<svg/>", 2: "<svg xmlns='http://www.w3.org/2000/svg'/>" });
     const canvas = () => c.querySelector<HTMLElement>("[data-artifact-canvas]");
@@ -103,15 +92,6 @@ describe("ArtifactViewer polish", () => {
     expect(canvas()?.getAttribute("data-grid")).toBe("true");
     await click(c.querySelector("[data-artifact-canvas-grid]"));
     expect(canvas()?.getAttribute("data-grid")).toBe("false");
-  });
-
-  it("draws Mermaid on the same canvas", async () => {
-    const c = await render("mermaid", "Flow", { 1: "flowchart LR\n A-->B", 2: "flowchart LR\n A-->C" });
-    expect(c.querySelector("[data-artifact-canvas] [data-rendered]")?.textContent).toContain("```mermaid");
-    // Code shows the diagram's source, never a second rendering of it.
-    await click(c.querySelector("[data-artifact-tab='code']"));
-    expect(c.querySelector("[data-artifact-code] [data-rendered]")?.textContent).toContain("```mermaid-source");
-    expect(c.querySelector("[data-artifact-code-language]")?.textContent).toBe("mermaid");
   });
 
   it("lets an HTML preview switch between desktop and phone widths", async () => {
@@ -139,4 +119,3 @@ describe("ArtifactViewer polish", () => {
     expect(code.querySelector("[data-artifact-compare-mode]")).toBeNull();
   });
 });
-

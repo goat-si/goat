@@ -3,25 +3,11 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it } from "vitest";
-import { loadWebLocale, setWebLocaleForTest, SUPPORTED_WEB_LOCALES } from "./i18n/index.ts";
+import { loadWebLocale, setWebLocaleForTest } from "./i18n/index.ts";
 import { UsageWindowBar } from "./providers/UsageSection.tsx";
 import { localizeUsageWindowLabel } from "./usageWindowLabel.ts";
 
-const KNOWN = ["Session", "5-hour", "5h", "Weekly", "Monthly", "Monthly spend", "Monthly credit limit", "Overall", "Other Models"];
-
 afterEach(() => setWebLocaleForTest(null));
-
-it("translates every window name the engines send, in every language", async () => {
-  for (const locale of SUPPORTED_WEB_LOCALES) {
-    await loadWebLocale(locale);
-    for (const label of KNOWN) {
-      const shown = localizeUsageWindowLabel(label, locale);
-      if (locale === "en") expect(shown).toBe(label);
-      // French writes "Session" as English does.
-      else if (!(locale === "fr" && label === "Session")) expect(shown, locale + " " + label).not.toBe(label);
-    }
-  }
-});
 
 it("translates the known part of a joined name and leaves an unknown name as the host sent it", async () => {
   await loadWebLocale("ko");

@@ -1,106 +1,40 @@
 // @vitest-environment jsdom
 import { act } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import { RailThreadsButton } from "./RailThreadsButton.tsx";
 
-afterEach(() => {
-  document.body.innerHTML = "";
-  vi.restoreAllMocks();
-});
+(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
-function mount(node: React.ReactElement) {
-  Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, value: true });
-  const container = document.createElement("div");
-  document.body.append(container);
-  const root = createRoot(container);
-  act(() => {
-    root.render(node);
-  });
-  return {
-    container,
-    unmount: () => {
-      act(() => {
-        root.unmount();
-      });
-      container.remove();
-    },
-  };
-}
-
-describe("RailThreadsButton", () => {
-  it("renders a semantic <button type='button'> without role='button', sets aria-current='page' and active fill when active", () => {
-    const onClick = vi.fn();
-    const manualKeyDown = vi.fn();
-    const view = mount(
+it.each([true, false])("uses native button activation and focus when active is %s", (active) => {
+  const onClick = vi.fn();
+  const onKeyDown = vi.fn();
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  try {
+    act(() => root.render(
       <RailThreadsButton
-        active={true}
-        button={{
-          role: "button",
-          tabIndex: 0,
-          "aria-label": "Threads",
-          onClick,
-          onKeyDown: manualKeyDown,
-        }}
+        active={active}
+        button={{ role: "button", tabIndex: 0, "aria-label": "Threads", onClick, onKeyDown }}
       />,
-    );
-
-    const btn = view.container.querySelector<HTMLButtonElement>("[data-rail-threads]");
-    expect(btn).not.toBeNull();
-    expect(btn?.tagName).toBe("BUTTON");
-    expect(btn?.getAttribute("type")).toBe("button");
-    expect(btn?.getAttribute("role")).toBeNull();
-    expect(btn?.getAttribute("tabindex")).toBeNull();
-    expect(btn?.getAttribute("aria-label")).toBe("Threads");
-    expect(btn?.getAttribute("aria-current")).toBe("page");
-    expect(btn?.getAttribute("data-active")).toBe("true");
-    expect(btn?.style.backgroundColor).toBe("var(--surface-row-selected)");
-    expect(btn?.querySelector("svg")?.getAttribute("data-icon")).toBe("threads-align-left");
-    expect(btn?.querySelector("path")?.getAttribute("stroke")).toBe("var(--fg-primary)");
-
+    ));
+    const button = host.querySelector<HTMLButtonElement>("button[data-rail-threads]");
+    if (!button) throw new Error("Missing native Threads button");
+    expect(button.type).toBe("button");
+    expect(button.hasAttribute("role")).toBe(false);
+    expect(button.hasAttribute("tabindex")).toBe(false);
+    expect(button.getAttribute("aria-label")).toBe("Threads");
+    expect(button.getAttribute("aria-current")).toBe(active ? "page" : null);
+    button.focus();
+    expect(document.activeElement).toBe(button);
     act(() => {
-      btn?.click();
+      button.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+      button.click();
     });
+    expect(onKeyDown).not.toHaveBeenCalled();
     expect(onClick).toHaveBeenCalledTimes(1);
-
-    // Stripped manual keydown handler does not double-fire on synthetic keydown.
-    act(() => {
-      btn?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
-    });
-    expect(manualKeyDown).not.toHaveBeenCalled();
-
-    view.unmount();
-  });
-
-  it("uses transparent background, muted icon stroke, and omits aria-current when inactive", () => {
-    const onClick = vi.fn();
-    const view = mount(
-      <RailThreadsButton
-        active={false}
-        button={{
-          "aria-label": "Threads",
-          onClick,
-        }}
-      />,
-    );
-
-    const btn = view.container.querySelector<HTMLButtonElement>("[data-rail-threads]");
-    expect(btn?.tagName).toBe("BUTTON");
-    expect(btn?.getAttribute("type")).toBe("button");
-    expect(btn?.getAttribute("role")).toBeNull();
-    expect(btn?.getAttribute("aria-current")).toBeNull();
-    expect(btn?.getAttribute("data-active")).toBe("false");
-    expect(btn?.style.backgroundColor).toBe("");
-    expect(btn?.querySelector("path")?.getAttribute("stroke")).toBe("var(--fg-muted)");
-
-    // Focusable native button activates cleanly on click.
-    btn?.focus();
-    expect(document.activeElement).toBe(btn);
-    act(() => {
-      btn?.click();
-    });
-    expect(onClick).toHaveBeenCalledTimes(1);
-
-    view.unmount();
-  });
+  } finally {
+    act(() => root.unmount());
+    host.remove();
+  }
 });

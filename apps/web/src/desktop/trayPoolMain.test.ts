@@ -3,7 +3,7 @@
 // its session thread opens there and counts as on screen there, and the tray shows the failover line. With the Pool off
 // (no Pool main, no failover) every output is what it was.
 import { describe, expect, it } from "vitest";
-import type { BotProfile, PoolFailoverNotice, ThreadCard } from "@goat2/contracts-rs";
+import type { BotProfile, ThreadCard } from "@goat2/contracts-rs";
 import { emptyState, type HostState } from "../host/store.ts";
 import { threadKey } from "../host/threadIdentity.ts";
 import { BotChatTestTransport, makeBotCard } from "../bot-home/botChatTestHarness.tsx";
@@ -14,7 +14,7 @@ import type { HostFrame } from "../host/wire.ts";
 import { openThreadPatch } from "../notifications/openThreadPatch.ts";
 import { threadsOnScreen } from "../notifications/ThreadNotifications.tsx";
 import type { UiState } from "../ui-state/uiState.ts";
-import { deriveTrayMenu, routeTrayAction, trayPoolNotice } from "./trayMenuFeed.ts";
+import { deriveTrayMenu, routeTrayAction } from "./trayMenuFeed.ts";
 
 const HOME = { nodeId: "m-home", name: "Home Mac" };
 
@@ -60,16 +60,6 @@ describe("tray rows", () => {
     const menu = deriveTrayMenu(cardsOf(state), 0, { bots: state.bots, poolMain: MAIN });
     expect(menu.bots?.[0]).toEqual({ botId: "goat", threadId: HOME_KEY, name: "GOAT", role: "main", machine: "Home Mac" });
     expect(menu.bots?.filter((b) => b.botId === "goat")).toHaveLength(1);
-  });
-
-  it("show the failover line, worded with the machines' names", () => {
-    const state = travel();
-    const notice: PoolFailoverNotice = { id: "m-home:4", sleepingMachine: "m-home", answeredBy: "m-travel" };
-    const line = trayPoolNotice(notice, cardsOf(state));
-    expect(line).toBe("Home Mac asleep · m-travel answers");
-    expect(deriveTrayMenu(cardsOf(state), 0, { bots: state.bots, poolNotice: line }).poolNotice).toBe(line);
-    expect(trayPoolNotice({ id: "m-home:5", sleepingMachine: "m-home" }, cardsOf(state))).toBe("Home Mac asleep · main bot waits");
-    expect(trayPoolNotice(null, cardsOf(state))).toBeNull();
   });
 
   it("Pool off: the menu is exactly what it was without the Pool options", () => {

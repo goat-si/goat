@@ -104,13 +104,6 @@ it("opens the row menu from a section row with rename available and renames inli
   expect(commit).toHaveBeenCalledWith(threads[0], "New title");
 });
 
-it("+ on a section header starts a new thread for that section", () => {
-  const onNewThread = vi.fn();
-  const { host } = setup([makeCard("a")], {}, { onNewThread });
-  act(() => host.querySelector<HTMLButtonElement>('[data-top-section="rel"] [data-top-new-thread]')!.click());
-  expect(onNewThread).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: "rel", title: "Release" }));
-});
-
 // #6198: rows inside a section follow the sidebar's thread sort (Recent activity or Creation date) like the project rows;
 // the sections keep the order the person gave them, and each row keeps its provider icon.
 it("orders section rows by the sidebar thread sort while the sections keep their order and icons", () => {

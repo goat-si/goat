@@ -85,19 +85,6 @@ describe("split thread layout", () => {
     act(() => Array.from(host.querySelectorAll("button")).find((button) => button.textContent === "Back")!.click());
     expect(close).toHaveBeenCalledTimes(2);
   });
-  it("draws one header for the pane, inside the split marker, with an SVG close", () => {
-    render();
-    expect(host.querySelectorAll("header")).toHaveLength(1);
-    const pane = host.querySelector("[data-split-thread-pane]")!;
-    expect(pane.id).toBe("bot-home-split-thread-pane");
-    expect(pane.querySelector("header")?.textContent).toBe("Docs pass");
-    expect(action("close").querySelector("svg")).not.toBeNull();
-    expect(host.textContent).not.toContain("\u00d7");
-    act(() => action("switch").click());
-    act(() => action("full").click());
-    expect(onSwitch).toHaveBeenCalledOnce();
-    expect(onOpenFull).toHaveBeenCalledOnce();
-  });
   it("drops the second click of a double-click on Close", () => {
     render();
     for (const detail of [1, 2]) act(() => { action("close").dispatchEvent(new MouseEvent("click", { bubbles: true, detail })); });

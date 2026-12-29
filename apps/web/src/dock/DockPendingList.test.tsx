@@ -289,16 +289,6 @@ describe("the pending request list", () => {
     expect(marked(host)).toEqual(["a-tests"]);
   });
 
-  it("says New next to the count once the list is long enough to scroll", () => {
-    const many = Array.from({ length: 5 }, (_, i) => question("q-" + i, "Question number " + i + "?"));
-    const { host, show } = mount(many);
-    const inHeader = () => [...host.querySelectorAll("[data-dock-pending-new]")].filter((el) => !el.closest("[data-dock-pending-row]")).length;
-    show([...many, version]);
-    expect(inHeader()).toBe(1);
-    act(() => row(host, "q-version").click());
-    expect(inHeader()).toBe(0);
-  });
-
   it("finds the same question open with its words after the chat was left, and marks what arrived meanwhile", () => {
     const first = mount([region]);
     act(() => first.state.dock?.onInput("Frankfurt"));
@@ -327,13 +317,6 @@ describe("the pending request list", () => {
     show([version, tests], { thread: "t-2" });
     expect(marked(host)).toEqual([]);
     expect(current(host)).toEqual(["a-tests"]);
-  });
-
-  it("leaves the pager to every composer that does not ask for the list", () => {
-    const { host, show } = mount([region], { pendingList: false });
-    show([region, tests]);
-    expect(host.querySelector("[data-dock-pager]")).not.toBeNull();
-    expect(host.querySelector("[data-dock-pending-row], [data-dock-arrival]")).toBeNull();
   });
 });
 

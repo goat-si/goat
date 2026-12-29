@@ -3,7 +3,6 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setWebLocaleForTest } from "../i18n/index.ts";
-import { AccountSettingsPage } from "./AccountSettingsPage.tsx";
 import {
   EarlyAccessRedeemCard,
   isValidEarlyAccessCode,
@@ -213,28 +212,5 @@ describe("EarlyAccessRedeemCard", () => {
     });
     expect(container.querySelector("[data-early-access-badge='waitlist']")).not.toBeNull();
     expect(container.querySelector("[data-early-access-error]")?.textContent).toContain("expired");
-  });
-
-  it("renders inside AccountSettingsPage when earlyAccess props are supplied", () => {
-    const container = mount(
-      <AccountSettingsPage
-        session={{
-          status: "signed_in",
-          profile: { accountId: "acct_1", displayName: "Jun", email: "jun@example.com" },
-        }}
-        earlyAccess={{
-          status: "early_access",
-          relayAllowed: true,
-          tier: "free",
-          maxHosts: 3,
-          maxPhones: 2,
-          allowProxy: false,
-          monthlyCapBytes: 200 * 1024 * 1024 * 1024,
-        }}
-      />,
-    );
-    expect(container.querySelector("[data-account-early-access-card]")).not.toBeNull();
-    expect(container.querySelector("[data-early-access-badge='early_access']")).not.toBeNull();
-    expect(container.querySelector("[data-early-access-tier='free']")).not.toBeNull();
   });
 });

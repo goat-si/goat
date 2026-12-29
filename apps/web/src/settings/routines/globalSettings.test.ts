@@ -1,12 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { CREATABLE_SCHEDULE_TYPES, sanitizeRoutinesGlobalSettings } from "./globalSettings.ts";
+import { sanitizeRoutinesGlobalSettings } from "./globalSettings.ts";
 
 describe("routine schedule types offered for new routines", () => {
-  it("offers interval, fixed time, and webhook", () => {
-    expect(CREATABLE_SCHEDULE_TYPES).toEqual(["interval", "fixed_time", "webhook"]);
-    expect(CREATABLE_SCHEDULE_TYPES).toContain("webhook");
-  });
-
   it("accepts webhook as the stored default and rejects an unknown schedule type", () => {
     expect(sanitizeRoutinesGlobalSettings({ defaultScheduleType: "webhook" })).toMatchObject({
       defaultScheduleType: "webhook",

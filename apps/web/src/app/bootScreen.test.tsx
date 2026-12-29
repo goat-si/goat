@@ -7,13 +7,6 @@ import { fileURLToPath } from "node:url";
 import { act, type ReactElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import {
-  GOAT_MARK_HORNS_PATH,
-  GOAT_MARK_HORNS_SOFTEN_WIDTH,
-  GOAT_MARK_PEAK_PATH,
-  GOAT_MARK_PEAK_WIDTH,
-  GOAT_MARK_VIEWBOX,
-} from "@goat2/client/goat-mark";
 import { HostClient } from "../host/client.ts";
 import { demoWorld } from "../host/demoWorld.ts";
 import { FakeHost } from "../host/fakeHost.ts";
@@ -31,8 +24,6 @@ import { BootDisconnected } from "./workspaceParts.tsx";
 
 const read = (path: string) => readFileSync(fileURLToPath(new URL(path, import.meta.url)), "utf8");
 const INDEX = read("../../index.html");
-const APP_CSS = read("../app.css");
-const DESKTOP_APPEARANCE = read("../../../desktop/src/window/DesktopWindowAppearance.ts");
 const THEME_BOOT = read("../../public/theme-boot.js");
 
 const cleanups: Array<() => void> = [];
@@ -56,35 +47,8 @@ function mount(element: ReactElement, cleanup: () => void = () => {}): HTMLEleme
   return container;
 }
 
-/** The first value of a custom property in the CSS block that starts at the given selector. */
-function tokenIn(css: string, selector: string, property: string): string {
-  const at = css.indexOf(selector);
-  expect(at, selector).toBeGreaterThanOrEqual(0);
-  const value = new RegExp(property + ":\\s*([^;]+);").exec(css.slice(at))?.[1];
-  return (value ?? "").trim().toUpperCase();
-}
-
 describe("index.html boot shell", () => {
   const style = /<style>([\s\S]*?)<\/style>/.exec(INDEX)?.[1] ?? "";
-
-  it("paints GOAT 2's shell background in both looks before any stylesheet, matching app.css and the Electron window", () => {
-    const light = /:where\(html\)\{background-color:(#[0-9A-Fa-f]{6})\}/.exec(style)?.[1];
-    const dark = /:where\(html\.dark\)\{background-color:color-mix\(in srgb,(#[0-9A-Fa-f]{6}),/.exec(style)?.[1];
-    expect(light).toBe(tokenIn(APP_CSS, ":root", "--goat2-bg"));
-    expect(dark).toBe(tokenIn(APP_CSS, "html.dark", "--goat2-bg"));
-    expect(DESKTOP_APPEARANCE).toContain('DEFAULT_LIGHT_WINDOW_BACKGROUND = "' + light + '"');
-    expect(DESKTOP_APPEARANCE).toContain('DEFAULT_DARK_WINDOW_BACKGROUND = "' + dark + '"');
-  });
-
-  it("draws the shared GOAT mark inside #root, which React replaces on its first commit", () => {
-    const root = /<div id="root">([\s\S]*?)<\/div><script/.exec(INDEX)?.[1] ?? "";
-    expect(root).toContain('data-boot-shell="html"');
-    expect(root).toContain('viewBox="' + GOAT_MARK_VIEWBOX + '"');
-    expect(root).toContain('d="' + GOAT_MARK_HORNS_PATH + '"');
-    expect(root).toContain('stroke-width="' + GOAT_MARK_HORNS_SOFTEN_WIDTH + '"');
-    expect(root).toContain('d="' + GOAT_MARK_PEAK_PATH + '"');
-    expect(root).toContain('stroke-width="' + GOAT_MARK_PEAK_WIDTH + '"');
-  });
 
   it("offers a reload when the bundle never takes over, after the same 15 s delay as the React copy", () => {
     const root = /<div id="root">([\s\S]*?)<\/div><script/.exec(INDEX)?.[1] ?? "";

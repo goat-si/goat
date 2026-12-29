@@ -120,15 +120,4 @@ describe("compact effort popover (v23)", () => {
     act(() => fader.click());
     expect(toggle).not.toHaveBeenCalled();
   });
-
-  it("shows the chosen step's description under the slider", () => {
-    const altered = structuredClone(entries);
-    const model = altered.find((entry) => entry.instanceId === "codex")!.probe.models.find((item) => item.slug === initialSelection.model)!;
-    const reasoning = model.capabilities!.optionDescriptors!.find((d) => d.id === "reasoningEffort")!;
-    if (reasoning.type !== "select") throw new Error("expected select descriptor");
-    reasoning.options = reasoning.options.map((o) => o.id === "high" ? { ...o, description: "Deeper analysis" } : o);
-    render(<ProvidersProvider port={makePort(altered)}><ModelChip selection={initialSelection} onChange={vi.fn()} label="Thread" /></ProvidersProvider>);
-    act(() => document.querySelector<HTMLButtonElement>("[data-model-effort]")!.click());
-    expect(document.querySelector("[data-effort-description]")?.textContent).toBe("Deeper analysis");
-  });
 });

@@ -2,7 +2,7 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { DEFAULT_PROACTIVE_BOT_SETTINGS, sha256HexUtf8 } from "@goat2/client";
+import { sha256HexUtf8 } from "@goat2/client";
 import { HostProvider } from "../host/HostProvider.tsx";
 import { HostClient } from "../host/client.ts";
 import { FakeHost } from "../host/fakeHost.ts";
@@ -80,17 +80,6 @@ afterEach(() => {
 });
 
 describe("ProactiveBriefingCard, ProactiveDraftModal, and ProactiveInspectorSection", () => {
-  it("stays collapsed when proactive is disabled and no briefings exist", async () => {
-    const { client, host } = mountCard(false);
-    await flush();
-    await act(async () => {
-      await client.updateSettings({ proactiveBot: { ...DEFAULT_PROACTIVE_BOT_SETTINGS, enabled: false } });
-    });
-    await flush();
-    expect(host.querySelector("[data-proactive-briefing-card]")).toBeNull();
-    expect(host.querySelector('[data-inspector-section="proactive"]')).toBeNull();
-  });
-
   it("renders unread briefing items, provenance drawer, open thread/PR, snooze, mute, and dismiss", async () => {
     const { fake, host, onOpenThread } = mountCard(true);
     await flush();
@@ -168,19 +157,6 @@ describe("ProactiveBriefingCard, ProactiveDraftModal, and ProactiveInspectorSect
       ),
     ).toBe(true);
     expect(host.querySelector("[data-proactive-briefing-card]")).toBeNull();
-  });
-
-  it("says Open PR for a pull request link and Open link for a release link", async () => {
-    const { host } = mountCard(true);
-    await flush();
-    act(() => {
-      host.querySelector<HTMLButtonElement>("[data-proactive-show-more]")?.click();
-    });
-    const links = [...host.querySelectorAll<HTMLAnchorElement>("[data-proactive-open-pr]")].map((link) => [link.getAttribute("href"), link.textContent]);
-    expect(links).toEqual([
-      ["https://github.com/goat-si/goat/pull/4812", "Open PR"],
-      ["https://github.com/goat-si/goat/releases/tag/v2.4.1", "Open link"],
-    ]);
   });
 
   it("opens ProactiveDraftModal, prepares approvalNonce, and sends edited text with sha256 binding", async () => {

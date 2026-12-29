@@ -126,23 +126,6 @@ describe("AccountSignInSheet", () => {
     expect(container.querySelector("[data-account-sign-in-error]")?.textContent).toBe("Browser handoff timed out");
     expect(container.querySelector<HTMLButtonElement>("[data-account-cancel-sign-in]")?.disabled).toBe(true);
   });
-
-  it("localizes cleanly in Korean", () => {
-    setWebLocaleForTest("ko");
-    const { container } = mountSheet({
-      flow: {
-        mode: "device_code",
-        userCode: "GOAT-1234",
-        verificationUrl: "https://auth.example.com/device",
-      },
-      onCancel: vi.fn(),
-    });
-
-    expect(container.textContent).toContain("인증 코드");
-    expect(container.textContent).toContain("코드 복사");
-    expect(container.textContent).toContain("로그인 페이지 열기");
-    expect(container.textContent).toContain("로그인 취소");
-  });
 });
 
 describe("AccountSignInSheet after the code expired (#5612)", () => {

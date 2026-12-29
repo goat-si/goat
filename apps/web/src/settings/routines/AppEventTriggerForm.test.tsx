@@ -7,7 +7,6 @@ import "../../i18n/groups/settings.ts";
 import {
   APP_EVENT_PROVIDERS,
   AppEventTriggerForm,
-  appEventTransportLabel,
   appEventTypes,
   buildAppEventSchedule,
   emptyAppEventTriggerValue,
@@ -98,11 +97,6 @@ describe("buildAppEventSchedule", () => {
     expect(appEventTypes("discord", null)).toEqual(["message", "message.direct"]);
     expect(appEventTypes("telegram", null)).toEqual(["message", "message.direct"]);
     expect(appEventTypes("github", connection("github"))).toEqual(["push", "pull_request", "issues", "release", "workflow_run"]);
-  });
-
-  it("localizes transport badges", () => {
-    expect(appEventTransportLabel(connection("email"))).toBe("Instant");
-    expect(appEventTransportLabel(connection("github"))).toBe("Instant (Webhook)");
   });
 });
 

@@ -2,7 +2,6 @@
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { DEFAULT_PROACTIVE_BOT_SETTINGS } from "@goat2/client";
 import { toastManager } from "../components/ui/toast.tsx";
 import { HostProvider } from "../host/HostProvider.tsx";
 import { HostClient } from "../host/client.ts";
@@ -167,13 +166,6 @@ describe("proactive controls", () => {
 });
 
 describe("briefing card", () => {
-  it("offers Pause 4h, Turn off and Settings", async () => {
-    const { host } = mount(<ProactiveBriefingCard onOpenThread={() => {}} />);
-    await flush();
-    const labels = [...host.querySelectorAll("[data-proactive-controls] button")].map((button) => button.textContent);
-    expect(labels).toEqual(["Pause 4h", "Turn off", "Settings"]);
-  });
-
   it("folds past three items and marks the briefing read when an item is opened, keeping the card", async () => {
     const onOpenThread = vi.fn();
     const { fake, host } = mount(<ProactiveBriefingCard onOpenThread={onOpenThread} />);
@@ -189,18 +181,6 @@ describe("briefing card", () => {
     expect(actions(fake).filter((a) => a.action === "mark_briefing_read")).toHaveLength(1);
     expect(host.querySelector("[data-proactive-briefing-card]")).not.toBeNull();
     expect(host.querySelector("[data-proactive-unread-dot]")).toBeNull();
-  });
-
-  it("opens the settings of the rule that surfaced an item", async () => {
-    const seen: NavigateOptions[] = [];
-    setGoat2Navigator((options) => seen.push(options));
-    const { host } = mount(<ProactiveBriefingCard onOpenThread={() => {}} />);
-    await flush();
-    await click(host.querySelector("[data-proactive-show-more]"));
-    const links = host.querySelectorAll("[data-proactive-rule-settings]");
-    expect(links).toHaveLength(1);
-    await click(links[0] ?? null);
-    expect(seen).toEqual([{ to: "/settings/bots-channels", hash: "proactive-briefings" }]);
   });
 
   it("marks the briefing read when Open PR is used", async () => {

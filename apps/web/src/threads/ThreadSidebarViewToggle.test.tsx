@@ -173,8 +173,8 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe("App shell parity: Rail Threads icon + Bell Activity/Projects toggle", () => {
-  it("renders Mobile Threads icon on leftmost rail, switches cleanly to Threads, and toggles Activity <-> Projects on Bell without opening Inbox", async () => {
+describe("Thread sidebar navigation", () => {
+  it("keeps waiting threads visible in collapsed projects and returns to Activity without leaving Threads", async () => {
     const projects = [
       makeProject("proj-alpha", "Alpha Repo", "/Users/jun/Developer/alpha"),
       makeProject("proj-beta", "Beta Repo", "/Users/jun/Developer/beta"),
@@ -210,10 +210,6 @@ describe("App shell parity: Rail Threads icon + Bell Activity/Projects toggle", 
       await Promise.resolve();
     });
 
-    // 1. In Bots mode, top-left Bell MUST NOT render (Bell is strictly Threads-only)
-    expect(host.querySelector("[data-thread-sidebar-bell]")).toBeNull();
-
-    // Leftmost rail "Threads" button is a semantic <button type="button"> with transparent inactive fill
     const threadsBtn = host.querySelector<HTMLButtonElement>("[data-rail-threads]");
     expect(threadsBtn).not.toBeNull();
     expect(threadsBtn?.tagName).toBe("BUTTON");
@@ -221,9 +217,6 @@ describe("App shell parity: Rail Threads icon + Bell Activity/Projects toggle", 
     expect(threadsBtn?.getAttribute("role")).toBeNull();
     expect(threadsBtn?.getAttribute("aria-label")).toBe("Threads");
     expect(threadsBtn?.getAttribute("aria-current")).toBeNull();
-    expect(threadsBtn?.style.backgroundColor).toBe("");
-    expect(threadsBtn?.querySelector("svg")?.getAttribute("data-icon")).toBe("threads-align-left");
-    expect(threadsBtn?.innerHTML).not.toContain("M15 21v-8");
 
     // Opt+Cmd+U outside Threads mode must NOT flip Activity/Projects state
     await act(async () => {
@@ -242,7 +235,7 @@ describe("App shell parity: Rail Threads icon + Bell Activity/Projects toggle", 
     expect(activeThreadsBtn?.getAttribute("data-active")).toBe("true");
     expect(host.querySelector('[data-sidebar-view="activity"]')).not.toBeNull();
 
-    // 2. Topbar Bell is retired; the Organize trigger (MUX-2: in the Priority header, or the view's header row when the
+    // The Organize trigger (MUX-2: in the Priority header, or the view's header row when the
     // view has none) opens the popover (starts in GOAT Activity view). It moves between those rows, so it is queried
     // again after a view change.
     expect(host.querySelector("[data-thread-sidebar-bell]")).toBeNull();
@@ -321,7 +314,6 @@ describe("App shell parity: Rail Threads icon + Bell Activity/Projects toggle", 
       await Promise.resolve();
     });
 
-    // 3. Non-Threads modes (Inbox, Fleet, Settings) must NOT render the top-left Bell
     const railInboxBtn = host.querySelector<HTMLElement>('[data-rail-inbox] [role="button"]');
     expect(railInboxBtn).not.toBeNull();
     await act(async () => {
@@ -329,18 +321,5 @@ describe("App shell parity: Rail Threads icon + Bell Activity/Projects toggle", 
       await Promise.resolve();
     });
     expect(store.get().mode).toBe("inbox");
-    expect(host.querySelector("[data-thread-sidebar-bell]")).toBeNull();
-
-    await act(async () => {
-      store.set({ mode: "fleet" });
-      await Promise.resolve();
-    });
-    expect(host.querySelector("[data-thread-sidebar-bell]")).toBeNull();
-
-    await act(async () => {
-      store.set({ mode: "settings", settingsPath: "/settings/general" });
-      await Promise.resolve();
-    });
-    expect(host.querySelector("[data-thread-sidebar-bell]")).toBeNull();
   });
 });

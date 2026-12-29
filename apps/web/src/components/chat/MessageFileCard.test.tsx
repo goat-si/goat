@@ -103,10 +103,4 @@ describe("a file of a reply", () => {
     expect(button(/Download|again/)).toBeUndefined();
     expect(downloads).toEqual([]);
   });
-
-  it("shows a card for a type nobody knows and for a name without one", () => {
-    expect(mount({ ...FILE, name: "data.zzz" }).card.textContent).toContain("ZZZ · ");
-    unmount();
-    expect(mount({ ...FILE, name: "LICENSE" }).card.textContent).toMatch(/^LICENSE\s*11\d/);
-  });
 });

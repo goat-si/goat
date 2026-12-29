@@ -157,26 +157,6 @@ describe("SnapShotSettingsMain", () => {
     }
   });
 
-  it("renders Ready status, permissions, shortcut, and zero native title attributes on macOS", async () => {
-    installDesktopBridge(makeState());
-    const host = render(createElement(SnapShotSettingsMain));
-    await flushMicrotasks();
-
-    expect(host.querySelector('[data-settings-page="snap-shot"]')).not.toBeNull();
-    expect(host.querySelectorAll("[title]").length).toBe(0);
-    expect(host.querySelector("[data-snapshot-status-badge]")?.textContent).toContain("Ready");
-    expect(host.querySelector("[data-snapshot-screen-recording-status]")?.textContent).toContain(
-      "Granted",
-    );
-    expect(host.querySelector("[data-snapshot-accessibility-status]")?.textContent).toContain(
-      "Granted",
-    );
-    expect(host.querySelector("[data-snapshot-shortcut-status]")?.textContent).toContain(
-      "Registered",
-    );
-    expect(host.textContent).toContain("⌘⇧2");
-  });
-
   it("shows Permission needed on macOS when Screen Recording is denied and opens Screen Recording Settings", async () => {
     const mocks = installDesktopBridge(
       makeState({

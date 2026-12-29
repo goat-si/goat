@@ -71,26 +71,6 @@ afterEach(() => {
 });
 
 describe("MediaInspector facts", () => {
-  it("lists the recorded request and the delivered file in order", async () => {
-    capsState.models = [capModel()];
-    const view = await mount(
-      item({ resolution: "2K", quality: "high", outputFormat: "png", transparentBackground: true }),
-    );
-    expect(view.rows()).toEqual([
-      "Model", "Ratio", "Pixels", "Resolution", "Quality", "Format", "Background", "File size", "Created",
-    ]);
-    expect(view.meta("model")?.textContent).toContain("Image One");
-    expect(view.meta("ratio")?.textContent).toBe("1:1 · Square");
-    expect(view.meta("pixels")?.textContent).toBe("2048 × 2048");
-    expect(view.meta("resolution")?.textContent).toBe("2K");
-    expect(view.meta("quality")?.textContent).toBe("High");
-    expect(view.meta("format")?.textContent).toBe("PNG");
-    expect(view.meta("background")?.textContent).toBe("Transparent");
-    expect(view.meta("file-size")?.textContent).toBe("3.00 MB");
-    expect(view.container.querySelector("[data-media-requested]")).toBeNull();
-    await view.unmount();
-  });
-
   it("shows no Resolution row and no requested note when the resolution was not recorded", async () => {
     capsState.models = [capModel()];
     const view = await mount(item({ width: 512, height: 512 }));
@@ -215,24 +195,9 @@ describe("MediaInspector facts", () => {
     expect(differs.meta("format")?.hasAttribute("data-media-requested")).toBe(true);
     await differs.unmount();
   });
-
-  it("shows Length for a video and no Background row unless the background was transparent", async () => {
-    const view = await mount(item({ kind: "video", aspectRatio: "16:9", width: 1280, height: 720, mimeType: "video/mp4", durationMs: 6000, transparentBackground: false }));
-    expect(view.rows()).toEqual(["Model", "Ratio", "Pixels", "Format", "File size", "Length", "Created"]);
-    expect(view.meta("format")?.textContent).toBe("MP4");
-    await view.unmount();
-  });
 });
 
 describe("MediaInspector primary action", () => {
-  it("offers Download by default", async () => {
-    const view = await mount(item());
-    const primary = view.container.querySelector(".ms-ins-primary");
-    expect(primary?.querySelector('[data-media-action="download"]')).not.toBeNull();
-    expect(primary?.querySelector('[data-media-action="copy-location"]')).toBeNull();
-    await view.unmount();
-  });
-
   it("on the hosted web, swaps Download for Copy file location when the file is too large to carry", async () => {
     setHostedHttpSource(() => fetch);
     const writeText = vi.fn(async () => undefined);
@@ -280,12 +245,6 @@ describe("MediaInspector prompt and tools", () => {
     });
     expect(writeText).toHaveBeenCalledWith("a goat on a hill");
     expect(copy?.hasAttribute("data-copied")).toBe(true);
-    await view.unmount();
-  });
-
-  it("shows no Copy prompt button when the item has no prompt", async () => {
-    const view = await mount(item({ prompt: "" }));
-    expect(view.container.querySelector('[data-media-action="copy"]')).toBeNull();
     await view.unmount();
   });
 

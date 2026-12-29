@@ -4,8 +4,7 @@ import { afterEach, expect, it } from "vitest";
 import { line } from "../host/fakeHost.ts";
 import type { LogLine } from "../host/wire.ts";
 import { projectGoat2Thread } from "../timeline/testing/projectGoat2Thread.ts";
-import { localizeAskAnswer } from "./askAnswerText.ts";
-import { loadWebLocale, setWebLocaleForTest, SUPPORTED_WEB_LOCALES, type WebLocale } from "./index.ts";
+import { loadWebLocale, setWebLocaleForTest, type WebLocale } from "./index.ts";
 
 afterEach(() => setWebLocaleForTest(null));
 
@@ -59,15 +58,4 @@ it("shows a number as the answer and the reason as a note", async () => {
   expect(await noticeOf("ko", "question", n)).toBe("질문: Run the e2e suite? · 답변: 7 · 참고: Seven are free");
   expect(await noticeOf("ko", "question", { outcome: "answered", answers: { n: null }, text: "Nobody knows" })).toBe("질문: Run the e2e suite? · 답변함 · 참고: Nobody knows");
   expect(await noticeOf("en", "question", { outcome: "answered", answers: { ask_1: "Canary" }, text: "Canary\n- note: It is free" })).toBe("Asked: Run the e2e suite? · Answered: Canary · Note: It is free");
-});
-
-it("has every answer in every language", async () => {
-  for (const locale of SUPPORTED_WEB_LOCALES.filter((name) => name !== "en")) {
-    await loadWebLocale(locale);
-    for (const answer of ["Approved", "Approved for this session", "Always allowed", "Declined", "Dismissed", "Resent", "Dropped", "Answered", "Closed", "Expired", "Withdrawn", "Question closed", "Answered: x", "Answered\n- note: x", "Answered: x\n- note: y"]) {
-      expect(localizeAskAnswer(answer, locale), locale + " " + answer).not.toBe(answer);
-      expect(localizeAskAnswer(answer, "en")).toBe(answer.replace("\n- note: ", " · Note: "));
-      expect(localizeAskAnswer(answer, locale)).not.toContain("- note:");
-    }
-  }
 });

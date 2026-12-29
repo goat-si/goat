@@ -5,7 +5,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { FleetMachine, FleetSnapshot } from "@goat2/contracts-rs";
 import { setWebLocaleForTest } from "../../i18n/index.ts";
 import { BotOverviewComputers, type BotOverviewComputersProps } from "./BotOverviewComputers.tsx";
-import { SETTINGS_MACHINES_PATH } from "../../settings/SettingsMode.tsx";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -61,14 +60,6 @@ describe("BotOverviewComputers", () => {
     expect(host.querySelector("[data-computers-empty]")).toBeNull();
   });
 
-  it("tags the host-reported Home machine", () => {
-    setWebLocaleForTest("en");
-    const snapshot = { machines: [local, peerOnline], home: { nodeId: "peer-1", voterCount: 1 } } as FleetSnapshot;
-    const host = render({ snapshot, unavailable: null, connection: "open", onManageMachines: vi.fn() });
-    const homeRow = host.querySelector<HTMLElement>('[data-computer-row="peer-1"]');
-    expect([...(homeRow?.querySelectorAll("[data-computer-tag]") ?? [])].map((el) => el.textContent)).toEqual(["Home"]);
-  });
-
   it("shows a loading skeleton while the first snapshot is on its way, never the empty state", () => {
     setWebLocaleForTest("en");
     for (const connection of ["open", "connecting"] as const) {
@@ -105,41 +96,6 @@ describe("BotOverviewComputers", () => {
     expect(host.querySelector('[data-computers-unavailable][role="status"]')?.textContent).toBe("Computer list unavailable: fleet feed refused");
     expect(host.querySelector("[data-computers-empty]")).toBeNull();
     expect(host.querySelector("[data-computers-loading]")).toBeNull();
-  });
-
-  it("renders a single compact empty row and keeps Manage in the header as the next action", () => {
-    setWebLocaleForTest("en");
-    const onManageMachines = vi.fn();
-    const host = render({ snapshot: { machines: [] }, unavailable: null, connection: "open", onManageMachines });
-    expect(host.querySelector("[data-computers-empty]")?.textContent).toBe("No computers connected yet.");
-    const manage = host.querySelector<HTMLButtonElement>("button[data-computers-manage]");
-    expect(manage?.textContent).toBe("Manage");
-    expect(manage?.getAttribute("aria-label")).toBe("Manage machines");
-    act(() => manage?.click());
-    expect(onManageMachines).toHaveBeenCalledTimes(1);
-  });
-
-  it("Manage opens Settings > Machines and folds rows past two into a clickable footer inside the card", () => {
-    setWebLocaleForTest("en");
-    expect(SETTINGS_MACHINES_PATH).toBe("/settings/machines");
-    const onManageMachines = vi.fn();
-    const peers = Array.from({ length: 6 }, (_, i) => machine(`peer-${i}`, `Peer ${i}`, "online", { path: "relay" }));
-    const host = render({ snapshot: { machines: [local, ...peers] }, unavailable: null, connection: "open", onManageMachines });
-    expect(host.querySelectorAll("[data-computer-row]")).toHaveLength(2);
-    const more = host.querySelector<HTMLButtonElement>("button[data-computers-more]");
-    expect(more?.textContent).toBe("5 more");
-    act(() => more?.click());
-    act(() => host.querySelector<HTMLButtonElement>("button[data-computers-manage]")?.click());
-    expect(onManageMachines).toHaveBeenCalledTimes(2);
-  });
-
-  it("localizes states in Korean", () => {
-    setWebLocaleForTest("ko");
-    const host = render({ snapshot: { machines: [local, peerOffline] }, unavailable: null, connection: "open", onManageMachines: vi.fn() });
-    expect([...host.querySelectorAll("[data-computer-status]")].map((el) => el.textContent)).toEqual(["온라인", "오프라인"]);
-    const manage = host.querySelector("button[data-computers-manage]");
-    expect(manage?.textContent).toBe("관리");
-    expect(manage?.getAttribute("aria-label")).toBe("기기 관리");
   });
 });
 

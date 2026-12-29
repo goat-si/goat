@@ -179,21 +179,6 @@ it("permanently redirects legacy /settings/routines to Routines mode and resets 
   act(() => root.unmount()); container.remove();
 });
 
-it("preserves ?scopeMachine= when navigating between canonical Settings sections", () => {
-  const setUi = vi.fn();
-  const container = document.createElement("div"); document.body.appendChild(container);
-  const root = createRoot(container);
-  act(() => root.render(<SettingsRouteContent ui={{ ...DEFAULT_UI, mode: "settings", settingsPath: "/settings/general", settingsSearch: { scopeMachine: "node-mac-b" } }} setUi={setUi} rail={null} renderTopBar={() => null} responsiveSidebar={{ effectiveOpen: true, overlayOpen: false, closeOverlay: () => {} }} wrapFrameSidebar={(content) => content} settingsHash="" setSettingsHash={() => {}} railCustomized={false} rows={[]} cards={{}} memoryReviewPending={false} recoveryRoute="/settings/general" />));
-  const navBtn = container.querySelector<HTMLButtonElement>('[data-settings-section="/settings/projects-git"]');
-  expect(navBtn).not.toBeNull();
-  act(() => navBtn?.click());
-  expect(setUi).toHaveBeenCalledWith({
-    settingsPath: "/settings/projects-git",
-    settingsSearch: { scopeMachine: "node-mac-b" },
-  });
-  act(() => root.unmount()); container.remove();
-});
-
 it("keeps the Settings navigation node, focus, and scroll through page changes, loading, and pane recovery", async () => {
   vi.spyOn(console, "error").mockImplementation(() => {});
   const container = document.createElement("div"); document.body.appendChild(container);

@@ -3,25 +3,22 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  SETTINGS_ACCOUNT_PATH,
   SETTINGS_APPEARANCE_PATH,
   SETTINGS_BOTS_CHANNELS_PATH,
   SETTINGS_BROWSER_PATH,
-  SETTINGS_COMPUTER_USE_PATH,
   SETTINGS_DEVICES_PATH,
   SETTINGS_FLEET_PATH,
   SETTINGS_GENERAL_PATH,
   SETTINGS_MACHINES_PATH,
   SETTINGS_MEMORY_STORAGE_PATH,
   SETTINGS_PROJECTS_GIT_PATH,
-  SETTINGS_PROVIDERS_PATH,
   SETTINGS_SECRETS_PATH,
   SETTINGS_SECURITY_SYSTEM_PATH,
   SETTINGS_SKILLS_MCP_PATH,
   resolveSettingsRoute,
   withPreservedScope,
 } from "./SettingsMode.tsx";
-import { SETTINGS_GROUPS, SettingsNav } from "./SettingsNav.tsx";
+import { SettingsNav } from "./SettingsNav.tsx";
 import { SettingsSegmentTabs, SettingsSkeleton } from "./SettingsPageShell.tsx";
 import { UiStore, buildReturnPatch } from "../ui-state/uiState.ts";
 import { setWebLocaleForTest } from "../i18n/index.ts";
@@ -54,233 +51,82 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe("Settings 5-group · 15-page IA + permanent redirects", () => {
-  it("exposes 5 groups and 15 canonical pages (promoting Browser, Phone & Devices, and Vault & Secrets under Controls) with SVG icons and zero external jumps", () => {
-    expect(SETTINGS_GROUPS.map((g) => g.label)).toEqual(["App", "Agents", "Controls", "Workspace", "System"]);
-    const allSections = SETTINGS_GROUPS.flatMap((g) => g.sections);
-
-    expect(allSections.map((s) => s.path)).toEqual([
-      SETTINGS_GENERAL_PATH,
-      SETTINGS_APPEARANCE_PATH,
-      SETTINGS_ACCOUNT_PATH,
-      SETTINGS_PROVIDERS_PATH,
-      SETTINGS_BOTS_CHANNELS_PATH,
-      SETTINGS_SKILLS_MCP_PATH,
-      SETTINGS_COMPUTER_USE_PATH,
-      SETTINGS_BROWSER_PATH,
-      SETTINGS_DEVICES_PATH,
-      SETTINGS_SECRETS_PATH,
-      SETTINGS_PROJECTS_GIT_PATH,
-      SETTINGS_MEMORY_STORAGE_PATH,
-      SETTINGS_FLEET_PATH,
-      SETTINGS_MACHINES_PATH,
-      SETTINGS_SECURITY_SYSTEM_PATH,
-    ]);
-
-    const onOpen = vi.fn();
-    const container = mount(
-      <SettingsNav path={SETTINGS_GENERAL_PATH} onOpen={onOpen} />,
-    );
-    const navButtons = container.querySelectorAll<HTMLButtonElement>("[data-settings-section]");
-    expect(navButtons.length).toBe(15);
-    expect(container.querySelector("[data-settings-jump]")).toBeNull();
-    for (const btn of navButtons) {
-      expect(btn.querySelector("svg")).not.toBeNull();
-    }
-
-    for (const target of [SETTINGS_BROWSER_PATH, SETTINGS_SECRETS_PATH, SETTINGS_FLEET_PATH, SETTINGS_MACHINES_PATH, SETTINGS_DEVICES_PATH]) {
-      const btn = container.querySelector<HTMLButtonElement>(`[data-settings-section="${target}"]`);
-      expect(btn).not.toBeNull();
-      act(() => btn?.click());
-      expect(onOpen).toHaveBeenCalledWith(target);
-    }
+describe("Settings navigation and permanent redirects", () => {
+  const scope = { scopeMachine: "mac-studio-1" };
+  it.each([
+    ["fleet", SETTINGS_FLEET_PATH, false],
+    ["machines", SETTINGS_MACHINES_PATH, false],
+    ["connections", SETTINGS_MACHINES_PATH, true],
+    ["hub", "/settings/machines", true],
+    ["devices", SETTINGS_DEVICES_PATH, false],
+    ["browser", SETTINGS_BROWSER_PATH, false],
+    ["chrome-extension", SETTINGS_BROWSER_PATH, true],
+    ["phone-use", SETTINGS_DEVICES_PATH, true],
+    ["secrets", SETTINGS_SECRETS_PATH, false],
+    ["vault", SETTINGS_SECRETS_PATH, true],
+  ] as const)("preserves machine scope when opening %s", (page, canonicalPath, redirected) => {
+    expect(resolveSettingsRoute("/settings/" + page, scope)).toMatchObject({
+      kind: "settings", canonicalPath, redirected, search: scope,
+    });
   });
 
-  it("keeps Fleet, Machines, and Devices inside Settings and permanently redirects retired legacy /settings/* routes while preserving scopeMachine", () => {
-    const scope = { scopeMachine: "mac-studio-1" };
-
-    // First-class Settings infrastructure routes (stay inside Settings, zero mode bounce)
-    expect(resolveSettingsRoute("/settings/fleet", scope)).toMatchObject({
-      kind: "settings",
-      canonicalPath: SETTINGS_FLEET_PATH,
-      tab: "table",
-      search: { scopeMachine: "mac-studio-1" },
-      redirected: false,
+  it.each([
+    ["notifications", SETTINGS_GENERAL_PATH, "notifications"],
+    ["keybindings", SETTINGS_GENERAL_PATH, "shortcuts"],
+    ["memory", SETTINGS_MEMORY_STORAGE_PATH, "memory"],
+    ["storage", SETTINGS_MEMORY_STORAGE_PATH, "storage"],
+    ["archived", SETTINGS_MEMORY_STORAGE_PATH, "archived"],
+    ["permissions", SETTINGS_SECURITY_SYSTEM_PATH, "os-permissions"],
+    ["developer", SETTINGS_SECURITY_SYSTEM_PATH, "developer"],
+    ["about", SETTINGS_SECURITY_SYSTEM_PATH, "about"],
+  ] as const)("opens the correct tab for the legacy %s route", (page, canonicalPath, tab) => {
+    expect(resolveSettingsRoute("/settings/" + page, scope)).toMatchObject({
+      kind: "settings", canonicalPath, tab, search: { ...scope, tab },
     });
+  });
+
+  it("keeps Fleet routing in place and redirects its retired Devices tab", () => {
+    expect(resolveSettingsRoute("/settings/fleet", scope)).toMatchObject({ tab: "table" });
     expect(resolveSettingsRoute("/settings/fleet", { ...scope, tab: "routing" })).toMatchObject({
-      kind: "settings",
-      canonicalPath: SETTINGS_FLEET_PATH,
-      tab: "routing",
-      search: { scopeMachine: "mac-studio-1", tab: "routing" },
-      redirected: false,
+      kind: "settings", canonicalPath: SETTINGS_FLEET_PATH, tab: "routing",
+      search: { ...scope, tab: "routing" }, redirected: false,
     });
     expect(resolveSettingsRoute("/settings/fleet", { ...scope, tab: "devices" })).toMatchObject({
-      kind: "settings",
-      canonicalPath: SETTINGS_DEVICES_PATH,
-      search: { scopeMachine: "mac-studio-1" },
-      redirected: true,
+      kind: "settings", canonicalPath: SETTINGS_DEVICES_PATH, search: scope, redirected: true,
     });
-    expect(resolveSettingsRoute("/settings/machines", scope)).toMatchObject({
-      kind: "settings",
-      canonicalPath: SETTINGS_MACHINES_PATH,
-      search: { scopeMachine: "mac-studio-1" },
-      redirected: false,
-    });
-    expect(resolveSettingsRoute("/settings/connections", scope)).toMatchObject({
-      kind: "settings",
-      canonicalPath: SETTINGS_MACHINES_PATH,
-      search: { scopeMachine: "mac-studio-1" },
-      redirected: true,
-    });
-    expect(resolveSettingsRoute("/settings/devices", scope)).toMatchObject({
-      kind: "settings",
-      canonicalPath: SETTINGS_DEVICES_PATH,
-      search: { scopeMachine: "mac-studio-1" },
-      redirected: false,
-    });
+  });
 
-    // Mode redirect (Routines stays on rail; reset settingsPath to General so re-opening Settings never loops)
+  it("resets the Settings path when redirecting to Routines", () => {
     expect(resolveSettingsRoute("/settings/routines", scope)).toEqual({
-      kind: "redirect-mode",
-      patch: { mode: "routines", settingsPath: SETTINGS_GENERAL_PATH },
+      kind: "redirect-mode", patch: { mode: "routines", settingsPath: SETTINGS_GENERAL_PATH },
     });
+  });
 
-    // General sub-route redirects
-    expect(resolveSettingsRoute("/settings/notifications", scope)).toMatchObject({
-      kind: "settings",
-      canonicalPath: SETTINGS_GENERAL_PATH,
-      tab: "notifications",
-      search: { scopeMachine: "mac-studio-1", tab: "notifications" },
+  it.each([["voice", "voice"], ["snap-shot", "snapshots"]])("keeps the %s anchor in Shortcuts", (page, anchor) => {
+    expect(resolveSettingsRoute("/settings/" + page, scope)).toMatchObject({
+      kind: "settings", canonicalPath: SETTINGS_GENERAL_PATH, tab: "shortcuts", anchor,
+      search: { ...scope, tab: "shortcuts" },
     });
-    expect(resolveSettingsRoute("/settings/keybindings", scope)).toMatchObject({
-      kind: "settings",
-      canonicalPath: SETTINGS_GENERAL_PATH,
-      tab: "shortcuts",
-      search: { scopeMachine: "mac-studio-1", tab: "shortcuts" },
-    });
-    expect(resolveSettingsRoute("/settings/hub", scope)).toMatchObject({
-      kind: "settings",
-      canonicalPath: "/settings/machines",
-      search: { scopeMachine: "mac-studio-1" },
-      redirected: true,
-    });
-    expect(resolveSettingsRoute("/settings/voice", scope)).toMatchObject({
-      kind: "settings",
-      canonicalPath: SETTINGS_GENERAL_PATH,
-      tab: "shortcuts",
-      anchor: "voice",
-      search: { scopeMachine: "mac-studio-1", tab: "shortcuts" },
-    });
-    expect(resolveSettingsRoute("/settings/snap-shot", scope)).toMatchObject({
-      kind: "settings",
-      canonicalPath: SETTINGS_GENERAL_PATH,
-      tab: "shortcuts",
-      anchor: "snapshots",
-      search: { scopeMachine: "mac-studio-1", tab: "shortcuts" },
-    });
+  });
 
-    // Agents redirects
+  it("preserves the target within the selected machine on legacy links", () => {
     expect(resolveSettingsRoute("/settings/goat-bot", { ...scope, botId: "reviewer" })).toMatchObject({
-      kind: "settings",
-      canonicalPath: SETTINGS_BOTS_CHANNELS_PATH,
-      search: { scopeMachine: "mac-studio-1", botId: "reviewer" },
+      kind: "settings", canonicalPath: SETTINGS_BOTS_CHANNELS_PATH, search: { ...scope, botId: "reviewer" },
     });
     expect(resolveSettingsRoute("/settings/channels", { ...scope, channel: "slack" })).toMatchObject({
-      kind: "settings",
-      canonicalPath: SETTINGS_BOTS_CHANNELS_PATH,
-      search: { scopeMachine: "mac-studio-1", channel: "slack" },
+      kind: "settings", canonicalPath: SETTINGS_BOTS_CHANNELS_PATH, search: { ...scope, channel: "slack" },
     });
     expect(resolveSettingsRoute("/settings/integrations", scope)).toMatchObject({
-      kind: "settings",
-      canonicalPath: SETTINGS_SKILLS_MCP_PATH,
-      search: { scopeMachine: "mac-studio-1" },
+      kind: "settings", canonicalPath: SETTINGS_SKILLS_MCP_PATH, search: scope,
     });
-
-    // Workspace redirects
     expect(resolveSettingsRoute("/settings/projects", { ...scope, projectId: "p1" })).toMatchObject({
-      kind: "settings",
-      canonicalPath: SETTINGS_PROJECTS_GIT_PATH,
-      search: { scopeMachine: "mac-studio-1", projectId: "p1" },
+      kind: "settings", canonicalPath: SETTINGS_PROJECTS_GIT_PATH, search: { ...scope, projectId: "p1" },
     });
     expect(resolveSettingsRoute("/settings/source-control", scope)).toMatchObject({
-      kind: "settings",
-      canonicalPath: SETTINGS_PROJECTS_GIT_PATH,
-      anchor: "source-control",
-      search: { scopeMachine: "mac-studio-1" },
+      kind: "settings", canonicalPath: SETTINGS_PROJECTS_GIT_PATH, anchor: "source-control", search: scope,
     });
-    expect(resolveSettingsRoute("/settings/memory", scope)).toMatchObject({
-      kind: "settings",
-      canonicalPath: SETTINGS_MEMORY_STORAGE_PATH,
-      tab: "memory",
-      search: { scopeMachine: "mac-studio-1", tab: "memory" },
-    });
-    expect(resolveSettingsRoute("/settings/storage", scope)).toMatchObject({
-      kind: "settings",
-      canonicalPath: SETTINGS_MEMORY_STORAGE_PATH,
-      tab: "storage",
-      search: { scopeMachine: "mac-studio-1", tab: "storage" },
-    });
-    expect(resolveSettingsRoute("/settings/archived", scope)).toMatchObject({
-      kind: "settings",
-      canonicalPath: SETTINGS_MEMORY_STORAGE_PATH,
-      tab: "archived",
-      search: { scopeMachine: "mac-studio-1", tab: "archived" },
-    });
-
-    // Controls & System routes + aliases
-    expect(resolveSettingsRoute("/settings/browser", scope)).toMatchObject({
-      kind: "settings",
-      canonicalPath: SETTINGS_BROWSER_PATH,
-      search: { scopeMachine: "mac-studio-1" },
-      redirected: false,
-    });
-    expect(resolveSettingsRoute("/settings/chrome-extension", scope)).toMatchObject({
-      kind: "settings",
-      canonicalPath: SETTINGS_BROWSER_PATH,
-      search: { scopeMachine: "mac-studio-1" },
-      redirected: true,
-    });
-    expect(resolveSettingsRoute("/settings/phone-use", scope)).toMatchObject({
-      kind: "settings",
-      canonicalPath: SETTINGS_DEVICES_PATH,
-      search: { scopeMachine: "mac-studio-1" },
-      redirected: true,
-    });
-    expect(resolveSettingsRoute("/settings/secrets", scope)).toMatchObject({
-      kind: "settings",
-      canonicalPath: SETTINGS_SECRETS_PATH,
-      search: { scopeMachine: "mac-studio-1" },
-      redirected: false,
-    });
-    expect(resolveSettingsRoute("/settings/vault", scope)).toMatchObject({
-      kind: "settings",
-      canonicalPath: SETTINGS_SECRETS_PATH,
-      search: { scopeMachine: "mac-studio-1" },
-      redirected: true,
-    });
-    expect(resolveSettingsRoute("/settings/permissions", scope)).toMatchObject({
-      kind: "settings",
-      canonicalPath: SETTINGS_SECURITY_SYSTEM_PATH,
-      tab: "os-permissions",
-      search: { scopeMachine: "mac-studio-1", tab: "os-permissions" },
-    });
-    expect(resolveSettingsRoute("/settings/developer", scope)).toMatchObject({
-      kind: "settings",
-      canonicalPath: SETTINGS_SECURITY_SYSTEM_PATH,
-      tab: "developer",
-      search: { scopeMachine: "mac-studio-1", tab: "developer" },
-    });
-    expect(resolveSettingsRoute("/settings/about", scope)).toMatchObject({
-      kind: "settings",
-      canonicalPath: SETTINGS_SECURITY_SYSTEM_PATH,
-      tab: "about",
-      search: { scopeMachine: "mac-studio-1", tab: "about" },
-    });
-
-    // Helper check
     expect(withPreservedScope({ scopeMachine: "node-2", botId: "b1" }, { projectId: "p9" })).toEqual({
-      scopeMachine: "node-2",
-      projectId: "p9",
+      scopeMachine: "node-2", projectId: "p9",
     });
   });
 

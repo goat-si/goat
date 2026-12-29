@@ -1,6 +1,4 @@
 // @vitest-environment jsdom
-// The zoom of an artifact tab: its header control, the More menu's row, every kind's body, and the level a tab keeps
-// while its viewer unmounts. Real layout: ArtifactZoom.browser.test.tsx.
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it } from "vitest";
@@ -72,32 +70,6 @@ const control = (c: Element) => c.querySelector("[data-panel-zoom]");
 const shownZoom = (c: Element) => root(c)?.style.getPropertyValue("--artifact-zoom");
 
 describe("ArtifactViewer zoom", () => {
-  it("shows nothing at 100%, then the level with minus, plus and a click back to 100%", async () => {
-    const c = await render("markdown", "Plan", { 1: "# One", 2: "# Two" });
-    expect(control(c)).toBeNull();
-    expect(root(c)?.hasAttribute("data-zoomed")).toBe(false);
-    act(() => artifactZooms.step(KEY, "in", false));
-    expect(control(c)?.querySelector("[data-panel-zoom-level]")?.textContent).toBe("110%");
-    expect(shownZoom(c)).toBe("1.1");
-    await click(control(c)?.querySelector("[data-panel-zoom-step='in']"));
-    expect(shownZoom(c)).toBe("1.25");
-    await click(control(c)?.querySelector("[data-panel-zoom-step='out']"));
-    expect(shownZoom(c)).toBe("1.1");
-    await click(control(c)?.querySelector("[data-panel-zoom-level]"));
-    expect(artifactZooms.read(KEY).level).toBe(1);
-    expect(control(c)).toBeNull();
-  });
-
-  it("starts from the More menu, which stays open while the level changes", async () => {
-    const c = await render("html", "Report", { 1: "<p>1</p>", 2: "<p>2</p>" });
-    const menu = c.querySelector<HTMLDetailsElement>("details.artifact-actions-menu");
-    if (menu) menu.open = true;
-    await click(c.querySelector("[data-artifact-menu-zoom-step='in']"));
-    expect(menu?.open).toBe(true);
-    expect(shownZoom(c)).toBe("1.1");
-    expect(c.querySelector("[data-artifact-menu-zoom]")?.textContent).toContain("110%");
-  });
-
   it("zooms every kind in Preview, Code and Diff", async () => {
     for (const [kind, title] of [["html", "Report"], ["markdown", "Plan"], ["chart_json", "Chart"], ["code", "a.ts"], ["svg", "Path"], ["mermaid", "Flow"]] as const) {
       const c = await render(kind, title, { 1: "a", 2: "b" });

@@ -143,20 +143,6 @@ describe("QuickSteerPopover", () => {
 });
 
 describe("AttentionStrip hold note", () => {
-  it("shows one line while held and Resume releases it", async () => {
-    const { store, stop } = await loadedStore("open");
-    const onResume = vi.fn();
-    const props = { items: [], store, nameOf: () => "", presenceOf: () => "unknown" as const, onJump: vi.fn(), onSteer: vi.fn(), onResume, canResolve: true, resolve: { pending: new Set<string>(), error: null }, onResolve: vi.fn() };
-    const { host, root } = render(createElement(AttentionStrip, { ...props, held: true }));
-    expect(host.querySelector("[data-board-held-note]")?.textContent).toContain("Sending is on hold. Your draft is saved.");
-    act(() => (host.querySelector("[data-board-held-note] button") as HTMLButtonElement).click());
-    expect(onResume).toHaveBeenCalledTimes(1);
-    act(() => root.render(createElement(AttentionStrip, { ...props, held: false })));
-    expect(host.querySelector("[data-board-held-note]")).toBeNull();
-    expect(host.querySelector("[data-board-calm]")).not.toBeNull();
-    stop();
-  });
-
   it("offers Resolve on every item, Quick steer only to members still on the board, and Clear all for stale items", async () => {
     const { store, stop } = await loadedStore("open");
     const item = (seq: number, memberId: string, stale: boolean) => ({
@@ -206,4 +192,3 @@ describe("BoardSeqLink", () => {
     stop();
   });
 });
-

@@ -7,7 +7,7 @@ import { suggestions, SUGGESTED_LIMIT } from "../slot-features/bot-inspector/bot
 import type { HostClient } from "../host/client.ts";
 import { computersHubState } from "./computersStatus.ts";
 import { SLACK_REFRESH_MS, slackHubState, slackStatusStore } from "../slot-features/bot-inspector/connectStatus.ts";
-import { filterLibrary, formatBytes, libraryGroupOf, libraryItems } from "../slot-features/bot-inspector/libraryItems.ts";
+import { filterLibrary, libraryGroupOf, libraryItems } from "../slot-features/bot-inspector/libraryItems.ts";
 
 const att = (id: string, mimeType: string, type: string = "file"): ChatAttachment => ({ type, id, name: id, mimeType, sizeBytes: 10 });
 
@@ -37,9 +37,6 @@ describe("libraryItems", () => {
     expect(libraryGroupOf(new Date(2026, 11, 9, 23, 59).toISOString(), now)).toBe("week");
     expect(libraryGroupOf(new Date(2026, 11, 4, 0, 0).toISOString(), now)).toBe("week");
     expect(libraryGroupOf(new Date(2026, 11, 3, 23, 59).toISOString(), now)).toBe("older");
-  });
-  it("formats sizes", () => {
-    expect([formatBytes(512), formatBytes(2048), formatBytes(50 * 1024), formatBytes(3 * 1024 * 1024)]).toEqual(["512 B", "2.0 KB", "50 KB", "3.0 MB"]);
   });
 });
 

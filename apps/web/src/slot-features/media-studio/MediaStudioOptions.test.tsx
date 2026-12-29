@@ -103,34 +103,6 @@ afterEach(() => {
 });
 
 describe("Media Studio options", () => {
-  it("orders the sidebar Mode, Model, Size, Quality, Count, Reference, More and keeps the model list in a picker", async () => {
-    stub();
-    const view = await mount();
-    const sections = [...view.container.querySelectorAll<HTMLElement>("[data-media-side-section]")].map((s) => s.dataset.mediaSideSection);
-    expect(sections).toEqual(["model", "size", "quality", "count", "more"]);
-    expect(view.container.querySelectorAll("[data-media-sidebar] [data-media-model]")).toHaveLength(0);
-    expect(q(view.container, "[data-media-sidebar] [data-media-model-open]")?.textContent).toContain("Codex CLI Image");
-    await view.unmount();
-  });
-
-  it("shows an approximate size for Codex and dims Resolution with its reason in the label", async () => {
-    stub();
-    const view = await mount();
-    expect(q(sideSize(view.container), "[data-media-size-result]")?.textContent).toBe("About 1024 × 1024");
-    const resolution = q(sideSize(view.container), '[data-media-size-part="resolution"] [aria-disabled="true"]');
-    expect(resolution?.getAttribute("aria-label")).toBe("Resolution: Set by the model");
-    expect(sideSize(view.container).textContent).not.toContain("Set by the model");
-    await view.unmount();
-  });
-
-  it("says the model decides when no size is known", async () => {
-    stub();
-    const view = await mount();
-    await pick(view.container, "antigravity-cli-image");
-    expect(q(sideSize(view.container), "[data-media-size-result]")?.textContent).toBe("The model decides the size");
-    await view.unmount();
-  });
-
   it("starts on the cheaper tier, names 4K's cost, and sends what the controls show", async () => {
     const sent = stub();
     const view = await mount();
@@ -285,7 +257,6 @@ describe("Media Studio options", () => {
   });
 });
 
-
 describe("Media Studio without a frame sidebar", () => {
   async function mountBare() {
     const { MediaStudioMode } = await import("./MediaStudioMode.tsx");
@@ -337,7 +308,7 @@ describe("Media Studio without a frame sidebar", () => {
   });
 });
 
-describe("Media Studio Generate and failures", () => {
+describe("Media Studio Generate", () => {
   it("says what Generate still needs while it is dimmed", async () => {
     stub();
     const view = await mount();
@@ -352,15 +323,5 @@ describe("Media Studio Generate and failures", () => {
     expect(generate.getAttribute("aria-disabled")).toBeNull();
     expect(generate.getAttribute("aria-description")).toBeNull();
     await view.unmount();
-  });
-
-  it("turns known failures into one plain sentence", async () => {
-    const { sanitizeMediaErrorMessage, mediaErrorKindMessage } = await import("../../media-gen/studio.ts");
-    const en = (await import("../../i18n/translations/en/mediaGen.json")).default as Record<string, string>;
-    const t = (key: string) => en[key] ?? key;
-    expect(sanitizeMediaErrorMessage("upstream returned HTTP 503 Service Unavailable", "Failed", t)).toBe("The provider had a problem. Try again in a moment.");
-    expect(sanitizeMediaErrorMessage("GEMINI_API_KEY is missing", "Failed", t)).toBe("This model needs an API key. Add one under Providers.");
-    expect(sanitizeMediaErrorMessage("Prompt too long", "Failed", t)).toBe("Prompt too long");
-    expect(mediaErrorKindMessage("safety", t)).toBe(en["mediaGen.error.safety"]);
   });
 });

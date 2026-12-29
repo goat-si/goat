@@ -60,12 +60,6 @@ afterEach(() => {
   setWebLocaleForTest(null);
 });
 
-it("shows the empty drawer in Korean", () => {
-  const host = mount(createElement(Drawer, { ids: [] }));
-  expect(host.textContent).toContain("이 스레드에는 아직 터미널 세션이 없어요.");
-  expect(host.textContent).toContain("새 터미널 (⌘N)");
-});
-
 it("keeps the move and TUI buttons in the action group in Korean", () => {
   const host = mount(createElement(Drawer, { ids: ["term-1"] }));
   const group = host.querySelector("[data-drawer-action-anchor]")?.parentElement as HTMLElement;

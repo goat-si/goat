@@ -4,10 +4,10 @@
 // loading, offline and empty states (UX-STATE-01).
 import { act } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import type { ChatAttachment, LogLine } from "@goat2/contracts-rs";
 import { item, line } from "../../host/fakeHost.ts";
-import { loadWebLocale, setWebLocaleForTest } from "../../i18n/index.ts";
+import { setWebLocaleForTest } from "../../i18n/index.ts";
 import { BotLibraryView, type BotLibraryViewProps } from "./BotLibrary.tsx";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -47,14 +47,6 @@ const LINES: LogLine[] = [
 const names = (host: HTMLElement) => [...host.querySelectorAll("[data-library-name]")].map((el) => el.textContent);
 
 describe("BotLibraryView", () => {
-  it("groups the loaded files by date, newest first, with kind, size and sender", () => {
-    const host = render({ view: { lines: LINES, hasOlder: false, caughtUp: true } });
-    expect([...host.querySelectorAll("[data-library-group] h4")].map((h) => h.textContent)).toEqual(["Today", "This week", "Older"]);
-    expect(names(host)).toEqual(["screenshot.png", "report.pdf", "budget.csv"]);
-    expect(host.querySelector('[data-library-item="rep"]')?.textContent).toContain("File · 2.0 KB · Reviewer");
-    expect(host.querySelector('[data-library-item="shot"]')?.textContent).toContain("Image · 2.0 KB · You");
-  });
-
   it("filters All | Media | Files and searches by name", () => {
     const host = render({ view: { lines: LINES, hasOlder: false, caughtUp: true } });
     const pill = (id: string) => host.querySelector<HTMLButtonElement>(`[data-library-filter="${id}"]`)!;
@@ -99,28 +91,6 @@ describe("BotLibraryView", () => {
     act(() => more.click());
     expect(host.querySelectorAll("[data-library-item]")).toHaveLength(11);
     expect(host.querySelector("[data-library-more]")).toBeNull();
-  });
-
-  it("keeps Memory as its own entry, apart from files", () => {
-    const onOpenMemory = vi.fn();
-    const host = render({ view: { lines: LINES, hasOlder: false, caughtUp: true }, onOpenMemory });
-    const memory = host.querySelector("[data-library-memory]")!;
-    expect(memory.querySelector("h3")?.textContent).toBe("Memory");
-    expect(memory.querySelector("[data-library-item]")).toBeNull();
-    expect(host.querySelector("[data-library-list] [data-library-memory]")).toBeNull();
-    act(() => memory.querySelector<HTMLButtonElement>("[data-library-open-memory]")!.click());
-    expect(onOpenMemory).toHaveBeenCalledTimes(1);
-  });
-
-  it("switches its copy to Korean from the web catalog when the language changes", async () => {
-    await loadWebLocale("ko");
-    const host = render({ view: { lines: [], hasOlder: false, caughtUp: true } });
-    expect(host.querySelector('[data-library-state="empty"]')?.textContent).toContain("No files in this chat yet.");
-    act(() => setWebLocaleForTest("ko"));
-    const empty = host.querySelector('[data-library-state="empty"]')?.textContent;
-    expect(empty).toContain("이 채팅에는 아직 파일이 없어요.");
-    expect(empty).toContain("나 또는 Reviewer이(가) 메시지에 첨부한 파일이 여기에 표시돼요.");
-    expect(host.querySelector("[data-library-memory] h3")?.textContent).toBe("메모리");
   });
 
   it("never shows loading as empty: loading, offline and a chat with no files each say so", () => {

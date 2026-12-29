@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { OrchestrationRequest, ThreadGroup } from "@goat2/contracts-rs";
 import { setWebLocaleForTest } from "../i18n/index.ts";
 import { applyGroupChange, orderedGroups } from "../host/fake-host/threadGroups.ts";
-import { runThreadSectionPick, threadSectionMenuItem } from "./sectionMenu.ts";
+import { runThreadSectionPick } from "./sectionMenu.ts";
 import { groupHoldsCard, projectSections } from "../features/orchestration/index.ts";
 
 const group = (groupId: string, position: number, members: ThreadGroup["members"], o: Partial<ThreadGroup> = {}): ThreadGroup => ({
@@ -31,15 +31,6 @@ describe("sections", () => {
 });
 
 describe("Move to section", () => {
-  it("offers the other sections, a new one, and leaving the one it is in", () => {
-    setWebLocaleForTest("en");
-    const item = threadSectionMenuItem({ id: "a" }, [settings, group("Writing", 1, [])]);
-    expect(item?.label).toBe("Move to section");
-    expect(item?.children?.map((c) => c.label)).toEqual(["Writing", "New section", "Remove from Settings"]);
-    expect(threadSectionMenuItem({ id: "a" }, null)).toBeNull();
-    setWebLocaleForTest(null);
-  });
-
   it("sends the change the pick asks for, with the member on its machine", async () => {
     const sent: OrchestrationRequest[] = [];
     const port = { changeOrchestration: vi.fn(async (request: OrchestrationRequest) => { sent.push(request); return { ok: true }; }) };

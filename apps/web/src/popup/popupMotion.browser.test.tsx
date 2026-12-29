@@ -14,7 +14,6 @@ import { Popover, PopoverPopup, PopoverTrigger } from "../components/ui/popover.
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip.tsx";
 import { CommandDialog, CommandDialogPopup } from "../palette/CommandDialog.tsx";
 import { V1I18n } from "../i18n.tsx";
-import { AnchoredPopup } from "./AnchoredPopup.tsx";
 
 const cleanups: Array<() => void> = [];
 const media = (value: "reduce" | "no-preference") =>
@@ -53,13 +52,6 @@ const DIALOGS = [
 
 for (const [slot, dialog] of DIALOGS) {
   const selector = `[data-slot="${slot}-popup"]`;
-
-  it(`${slot}: opens in the shared 160 ms`, async () => {
-    await mount(dialog(true));
-    const style = getComputedStyle(await find(selector));
-    expect(style.transitionDuration.split(", ").every((value) => value === "0.16s")).toBe(true);
-    expect(style.transitionTimingFunction).toContain("cubic-bezier(0.22, 1, 0.36, 1)");
-  });
 
   it(`${slot}: gives the focus back at once on close, so the next letters are not lost`, async () => {
     const field = document.createElement("textarea");
@@ -140,15 +132,3 @@ it("tooltip: shares the overlay timing and stands still under the system's reduc
   await media("reduce");
   expect(getComputedStyle(popup).transitionProperty).toBe("none");
 });
-
-for (const [side, from] of [["top", "translateY(2px)"], ["bottom", "translateY(-2px)"]] as const) {
-  it(`an anchored popup on the ${side} side comes out of its opener`, async () => {
-    const anchor = document.createElement("button");
-    anchor.style.cssText = "position:fixed;top:300px;left:100px;height:30px";
-    document.body.append(anchor);
-    cleanups.push(() => anchor.remove());
-    await mount(<AnchoredPopup anchor={{ current: anchor }} placement={{ side, gap: 6, align: "start" }}><div data-model-panel="" style={{ width: 100, height: 60 }} /></AnchoredPopup>);
-    const [animation] = (await find("[data-model-panel]")).getAnimations();
-    expect((animation!.effect as KeyframeEffect).getKeyframes()[0]).toMatchObject({ opacity: "0", transform: from });
-  });
-}

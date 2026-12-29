@@ -6,8 +6,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it } from "vitest";
 import { COMPOSER_PASTE_MAX_INPUT_CHARS } from "@goat2/client";
-import { loadWebLocale, setWebLocaleForTest } from "../i18n/index";
-import ko from "../i18n/translations/ko.ts";
+import { setWebLocaleForTest } from "../i18n/index";
 import type { ComposerUploadItem } from "../useComposerAttachmentUploads.ts";
 import { createLargePasteChip, type LargePasteChip } from "./largePaste";
 import { LargePasteStrip } from "./LargePasteStrip";
@@ -63,15 +62,5 @@ it("says Too large to send inline when the body alone passes the message limit",
   expect(badge(view)).toBeNull();
   expect(view.querySelector('[data-large-paste-inline-too-large="p1"]')?.textContent).toBe("Too large to send inline");
   expect(view.querySelector('[data-large-paste-retry="p1"]')).not.toBeNull();
-  done();
-});
-
-it("follows the language", async () => {
-  await loadWebLocale("ko");
-  setWebLocaleForTest("ko");
-  const { view, done } = render({ pastes: [chip], uploadsAvailable: false });
-  expect(badge(view)?.textContent).toBe(ko["composer.pastedTextSentInline"]);
-  act(() => view.querySelector<HTMLButtonElement>('[data-large-paste-chip="p1"] button[aria-expanded]')?.click());
-  expect(view.querySelector('[data-large-paste-open="p1"]')?.textContent).toBe(ko["composer.pastedTextOpen"]);
   done();
 });

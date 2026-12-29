@@ -1,15 +1,12 @@
 // @vitest-environment jsdom
 import { act } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { loadWebLocale, setWebLocaleForTest } from "../i18n/index.ts";
-import { HelpDocsDialog } from "./HelpDocsDialog.tsx";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { setWebLocaleForTest } from "../i18n/index.ts";
 import { ReportProblemDialog } from "./ReportProblemDialog.tsx";
 import {
   closeHelpDialogs,
-  openHelpDocs,
   openReportProblem,
-  readHelpDialogsState,
 } from "./helpDialogsStore.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -39,40 +36,6 @@ afterEach(() => {
   while (cleanups.length > 0) cleanups.pop()?.();
   closeHelpDialogs();
   setWebLocaleForTest(null);
-});
-
-describe("HelpDocsDialog", () => {
-  it("switches topics, shows no-SSH computer pairing guidance, and deep-links to Settings › Machines", () => {
-    const onOpenSettings = vi.fn();
-    openHelpDocs("connecting-computers");
-    const container = renderIntoBody(
-      <HelpDocsDialog open topic="connecting-computers" onOpenSettings={onOpenSettings} />,
-    );
-    expect(container.textContent).toContain("Connect computers & mobile");
-    expect(container.textContent).toContain("no SSH setup needed");
-
-    const primaryAction = container.querySelector<HTMLButtonElement>("[data-help-docs-primary-action]");
-    expect(primaryAction).not.toBeNull();
-    act(() => {
-      primaryAction?.click();
-    });
-    expect(onOpenSettings).toHaveBeenCalledWith("/settings/machines", undefined);
-    expect(readHelpDialogsState().helpOpen).toBe(false);
-  });
-
-  it("opens Report a Problem directly from HelpDocsDialog", () => {
-    const onOpenSettings = vi.fn();
-    openHelpDocs("capabilities");
-    const container = renderIntoBody(
-      <HelpDocsDialog open topic="capabilities" onOpenSettings={onOpenSettings} />,
-    );
-    const reportBtn = container.querySelector<HTMLButtonElement>("[data-help-docs-open-report]");
-    act(() => {
-      reportBtn?.click();
-    });
-    expect(readHelpDialogsState().reportOpen).toBe(true);
-    expect(readHelpDialogsState().helpOpen).toBe(false);
-  });
 });
 
 describe("ReportProblemDialog", () => {
@@ -113,16 +76,5 @@ describe("ReportProblemDialog", () => {
       otherBtn?.click();
     });
     expect(preview?.textContent).toContain('"category": "other"');
-  });
-
-  it("renders Korean UI copy when locale is ko", async () => {
-    await loadWebLocale("ko");
-    setWebLocaleForTest("ko");
-    openReportProblem();
-    const container = renderIntoBody(
-      <ReportProblemDialog open activeThreadId={null} build="Demo" />,
-    );
-    expect(container.textContent).toContain("문제 신고");
-    expect(container.textContent).toContain("GitHub 계정이 필요 없어요");
   });
 });

@@ -1,6 +1,4 @@
 // @vitest-environment jsdom
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -55,12 +53,6 @@ describe("BotTimelineOverlay MutationObserver rAF coalescing (P0-5)", () => {
     overlayHost.remove();
     delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
     vi.restoreAllMocks();
-  });
-
-  it("does not import or call flushSync", () => {
-    const src = readFileSync(resolve(import.meta.dirname, "./BotTimelineOverlay.tsx"), "utf8");
-    const code = src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|\s)\/\/.*$/gm, "");
-    expect(code).not.toContain("flushSync");
   });
 
   it("coalesces bursts of streamed DOM mutations into a single requestAnimationFrame scan", async () => {

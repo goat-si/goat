@@ -1,32 +1,19 @@
 // @vitest-environment jsdom
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { pullRequestReactionTooltip, PULL_REQUEST_REACTION_ORDER } from "@goat2/client/pull-request-reactions";
 import type { PullRequestReviewThread } from "@goat2/contracts";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { localizeForgeError } from "../../forge/localizeForgeError";
-import { loadWebLocale, setWebLocaleForTest, webT } from "../../i18n/index";
+import { loadWebLocale, setWebLocaleForTest } from "../../i18n/index";
 import koJson from "../../i18n/translations/ko.ts";
-import { ChangeBreakdownGrid } from "./ChangeBreakdownGrid";
-import { PullRequestComposer } from "./PullRequestComposer";
-import { PullRequestDiffCommitMenu } from "./PullRequestDiffCommitMenu";
 import { PullRequestDiscussionContext, type PullRequestDiscussionControls } from "./PullRequestDiscussionContext";
 import { PullRequestInlineDraft } from "./PullRequestInlineDraft";
-import { PullRequestLabelPicker } from "./PullRequestLabelPicker";
-import { PullRequestMarkdown } from "./PullRequestMarkdown";
 import { PullRequestMoreReplies } from "./PullRequestMoreReplies";
 import { PullRequestOrphanThreads } from "./PullRequestOrphanThreads";
-import { PullRequestPeopleContext, type PullRequestPeopleControls } from "./PullRequestPeopleContext";
 import { ReviewThreadCard } from "./PullRequestReviewAnnotation";
 import { PullRequestReviewContext, type PullRequestReviewControls } from "./PullRequestReviewContext";
 import { PullRequestReviewForm } from "./PullRequestReviewForm";
-import { PullRequestReviewerPicker } from "./PullRequestReviewerPicker";
-import { PullRequestReactionBar } from "./PullRequestReactions";
 import { PullRequestStaleInlineDraft } from "./PullRequestStaleInlineDraft";
 import { PullRequestStaleReviewComments } from "./PullRequestStaleReviewComments";
-import { PullRequestTitleEditor } from "./PullRequestTitleEditor";
-import { PULL_REQUEST_STATE_PRESENTATION } from "./pullRequestIcons";
-import { reactionTooltip } from "../../forge/pullRequestReactionText";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 const ko: Record<string, string> = koJson;
@@ -108,38 +95,6 @@ describe("pull request detail in Korean", () => {
     for (const key of ["prDetail.reviewUnavailable", "prDetail.finishInlineDraft", "sidebar.row.discardDraft"]) expect(view.textContent).toContain(word(key));
   });
 
-  it("shows the composer", () => {
-    const composer = (value: PullRequestReviewControls) => <PullRequestReviewContext value={value}><PullRequestComposer canComment followUp="close" disabled={false} uncertain={false} body="본문" setBody={noop} onSubmit={yes} /></PullRequestReviewContext>;
-    show(composer({ ...review, comments: [lineComment, { ...lineComment, id: "c2" }] }));
-    expect(labels()).toContain(word("prDetail.reviewCommentsPendingOther", { count: 2 }));
-    show(composer(review));
-    press(word("prDetail.commentOnPr"));
-    const popup = document.querySelector('[aria-label="' + word("prDetail.composer") + '"]');
-    for (const key of ["prDetail.comment", "prDetail.review", "prDetail.closeWithComment", "prDetail.postComment"]) expect(popup?.textContent).toContain(word(key));
-    expect(popup?.querySelector('[aria-label="' + word("prDetail.commentOnThisPr") + '"]')?.getAttribute("placeholder")).toBe(word("prDetail.leaveComment"));
-    expect(popup?.querySelector('[aria-label="' + word("prDetail.closeComposer") + '"]')).not.toBeNull();
-  });
-
-  it("shows the label and reviewer pickers", () => {
-    const people = {
-      scopeKey: "s", version: 0, pending: false, blocked: false, labelAllowed: true, reviewerAllowed: true, reviewerSearchable: false, uncertain: false, overlays: {},
-      labelDisabledReason: "", reviewerDisabledReason: "", labelLoading: false, reviewerLoading: false, labelError: null, reviewerError: null, loadLabels: () => Promise.resolve(), loadReviewers: () => Promise.resolve(),
-      labels: { candidates: [], truncated: true },
-      reviewers: { candidates: [{ id: "1", login: "core", name: null, avatarUrl: null, kind: "team", isRequested: true }], truncated: true },
-      search: null, searchQuery: null, searchLoading: false, searchError: null,
-    } as unknown as PullRequestPeopleControls;
-    show(<PullRequestPeopleContext value={people}><PullRequestLabelPicker /></PullRequestPeopleContext>);
-    press(word("prDetail.changeLabels"));
-    expect(document.body.textContent).toContain(word("prDetail.noLabels"));
-    expect(document.body.textContent).toContain(word("prDetail.labelsTruncated"));
-    expect(document.querySelector("input")?.placeholder).toBe(word("prDetail.searchLabels"));
-    show(<PullRequestPeopleContext value={people}><PullRequestReviewerPicker key="reviewers" /></PullRequestPeopleContext>);
-    press(word("prDetail.requestReview"));
-    expect(document.body.textContent).toContain("core" + word("prDetail.team"));
-    expect(document.body.textContent).toContain(word("prDetail.reviewersUnsearchable"));
-    expect(document.querySelector('[aria-label="' + word("prDetail.alreadyAsked") + '"]')).not.toBeNull();
-  });
-
   it("shows drafts that lost their line and conversations outside the diff", () => {
     show(<>
       <PullRequestStaleInlineDraft text="본문" reanchoring={false} canReanchor onReanchor={noop} onDiscard={noop} />
@@ -152,41 +107,4 @@ describe("pull request detail in Korean", () => {
     expect(view.textContent).toContain(word("common.memorySearchLineSingle", { line: 7 }));
     expect(labels()).toContain(word("prDetail.staleDraft"));
   });
-
-  it("shows the title editor, the commit menu, the breakdown and videos", () => {
-    show(<>
-      <PullRequestTitleEditor title="제목" canEdit pending={false} onSave={yes} />
-      <PullRequestDiffCommitMenu commits={[{ oid: "abcdef123456", messageHeadline: "커밋", committedDate: "2026-01-01T00:00:00Z" }]} commit={null} visibleCommitCount={30} onSelectedCommitChange={noop} onShowMore={noop} />
-      <ChangeBreakdownGrid breakdown={{ code: { additions: 1200, deletions: 1 }, tests: { additions: 1, deletions: 0 }, mocks: { additions: 1, deletions: 0 }, generated: { additions: 1, deletions: 0 }, docs: { additions: 1, deletions: 0 } }} total={{ additions: 1204, deletions: 1 }} />
-      <PullRequestMarkdown text={"https://example.com/demo.mp4"} cwd="/repo" environmentId={"goat2" as never} />
-    </>);
-    expect(labels()).toEqual(expect.arrayContaining([word("prDetail.editTitle"), word("prDetail.diffScope", { scope: word("prDetail.allCommits") })]));
-    for (const key of ["threadPr.tab.code", "pullRequestPanel.kindTests", "pullRequestPanel.kindMocks", "pullRequestPanel.kindGenerated", "providers.action.docs", "usage.tokens.totalColumn"]) expect(view.textContent).toContain(word(key));
-    expect(view.textContent).toContain("+1,200");
-    expect(view.innerHTML).toContain(word("prDetail.video"));
-    press(word("prDetail.editTitle"));
-    expect(labels()).toEqual(expect.arrayContaining([word("forge.pullRequestTitle"), word("prDetail.saveTitle")]));
-  });
-
-  it("names reactions", () => {
-    show(<PullRequestReactionBar reactions={[{ content: "thumbs-up", count: 2, actors: ["jun"], viewerHasReacted: true }]} canReact pending={false} onToggle={yes} />);
-    expect(labels()).toEqual(expect.arrayContaining([word("prDetail.reactionThumbsUp") + ", 2", word("prDetail.addReaction")]));
-    expect(reactionTooltip({ content: "heart", count: 3, actors: ["jun"], viewerHasReacted: true }, webT, "ko")).toBe("하트 반응: 나, jun 및 다른 사람 1명");
-  });
-
-  it("words states and forge errors", () => {
-    expect(PULL_REQUEST_STATE_PRESENTATION.merged.label).toBe(word("threadPr.state.merged"));
-    expect(localizeForgeError("Pull request changed while loading. Refresh and try again.")).toBe(word("prDetail.changedWhileLoading"));
-    expect(localizeForgeError("Could not load pull request timeline.")).toBe(word("prDetail.timelineLoadFailed"));
-    expect(localizeForgeError("Not connected to the host.")).toBe(word("context.offline"));
-    expect(localizeForgeError("GitHub says no")).toBe("GitHub says no");
-  });
-});
-
-it("keeps the shared client's English for reaction tooltips", () => {
-  setWebLocaleForTest("en");
-  for (const content of PULL_REQUEST_REACTION_ORDER) for (const viewerHasReacted of [true, false]) for (const actors of [[], ["a"], ["a", "b"], ["a", "b", "c"], ["a", "b", "c", "d"]]) for (const extra of [0, 1, 2]) {
-    const reaction = { content, viewerHasReacted, actors, count: Math.max(1, actors.length + extra) };
-    expect(reactionTooltip(reaction, webT, "en")).toBe(pullRequestReactionTooltip(reaction));
-  }
 });

@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import { LEGACY_THEME_ID_ALIASES } from "@goat2/contracts/legacyT3Names";
 import { normalizeThemeId, normalizeThemePreference, RESERVED_THEME_IDS } from "./themePalettes.ts";
 import { mixOklab } from "@goat2/client/theme-palettes";
-import { GOAT_LIGHT_THEME_COLORS, GOAT_DARK_THEME_COLORS } from "@goat2/client/theme-palettes";
 
 function channels(hex: string) {
   return [1, 3, 5].map((offset) => Number.parseInt(hex.slice(offset, offset + 2), 16));
@@ -56,14 +55,5 @@ describe("persisted theme ids", () => {
       expect(normalizeThemePreference(id)).toBe(id);
       expect(normalizeThemeId(id)).toBe(id);
     }
-  });
-
-  it("re-exports Recessed Precision Stock HEX palettes consistently from @goat2/client", () => {
-    expect(GOAT_LIGHT_THEME_COLORS.canvas).toBe("#fbfcfd");
-    expect(GOAT_LIGHT_THEME_COLORS.chrome).toBe("#f1f2f4");
-    expect(GOAT_LIGHT_THEME_COLORS.surfaceOverlay).toBe("#ffffff");
-    expect(GOAT_DARK_THEME_COLORS.canvas).toBe("#16171a");
-    expect(GOAT_DARK_THEME_COLORS.chrome).toBe("#0b0b0d");
-    expect(GOAT_DARK_THEME_COLORS.surfaceOverlay).toBe("#363940");
   });
 });

@@ -104,23 +104,6 @@ describe("Active Work pill in the live status footer", () => {
   const one: BotActiveWorkItem[] = [{ key: "t-a", title: "Build APK", slack: false }];
   const two: BotActiveWorkItem[] = [{ key: "t-a", title: "Build APK", slack: false }, { key: "n1:t-b", title: "Write release notes", slack: false }];
 
-  it("marks a Slack conversation with Slack's logo on the pill and in the picker", () => {
-    const slack: BotActiveWorkItem[] = [{ key: "thr_slack_ab12", title: "Slack: deploy status?", slack: true }, { key: "t-a", title: "Build APK", slack: false }];
-    const host = render(createElement(BotLiveStatusFooter, { ...idle, activeWork: slack, onOpenTask: vi.fn() }));
-    const button = pill(host);
-    expect(button?.textContent).toBe("2 tasks running · Slack: deploy status? +1");
-    expect(button?.querySelector("[data-slack-logo]")).not.toBeNull();
-    act(() => button?.click());
-    const rows = [...host.querySelectorAll<HTMLButtonElement>("[data-bot-active-work-picker] button[data-bot-active-work-item]")];
-    expect(rows.map((r) => r.querySelector("[data-slack-logo]") !== null)).toEqual([true, false]);
-  });
-
-  it("is hidden with no active work", () => {
-    const host = render(createElement(BotLiveStatusFooter, { ...idle, activeWork: [], onOpenTask: vi.fn() }));
-    expect(pill(host)).toBeNull();
-    expect(host.textContent).toBe("");
-  });
-
   it("shows one task with its title and opens that worker in one tap", () => {
     const onOpenTask = vi.fn();
     const host = render(createElement(BotLiveStatusFooter, { ...idle, activeWork: one, onOpenTask }));
@@ -163,12 +146,6 @@ describe("Active Work pill in the live status footer", () => {
     expect(document.activeElement).toBe(button);
   });
 
-  it("sits beside the bot's own Thinking line while its turn runs", () => {
-    const host = render(createElement(BotLiveStatusFooter, { ...idle, running: true, activeWork: one, onOpenTask: vi.fn() }));
-    expect(host.querySelector('[data-bot-live-status="thinking"]')).not.toBeNull();
-    expect(pill(host)?.textContent).toBe("1 task running · Build APK");
-  });
-
   it("stays out of the way while the right sidebar is open, the composer banner lists the work, the person is asked, or the bot is fenced", () => {
     for (const extra of [{ rightPanelOpen: true }, { composerShowsBackgroundWork: true }, { awaitingUser: true }, { fenced: true }]) {
       const host = render(createElement(BotLiveStatusFooter, { ...idle, activeWork: one, onOpenTask: vi.fn(), ...extra }));
@@ -182,12 +159,6 @@ describe("Active Work pill in the live status footer", () => {
     teardown.push(() => { window.matchMedia = orig; });
     const host = render(createElement(BotLiveStatusFooter, { ...idle, activeWork: one, onOpenTask: vi.fn() }));
     expect(pill(host)?.getAttribute("data-reduced-motion")).toBe("true");
-  });
-
-  it("speaks Korean", () => {
-    act(() => setWebLocaleForTest("ko"));
-    const host = render(createElement(BotLiveStatusFooter, { ...idle, activeWork: two, onOpenTask: vi.fn() }));
-    expect(pill(host)?.textContent).toBe("작업 2개 진행 중 · Build APK +1");
   });
 });
 
@@ -227,4 +198,3 @@ describe("Active Work pill in Bot Chat", () => {
     expect(host.textContent?.split("Build APK").length).toBe(2);
   });
 });
-

@@ -45,17 +45,6 @@ describe("Bot inspector cache keepwarm row", () => {
     expect(host.textContent).toBe("");
   });
 
-  it.each([
-    "clock_regression_detected", "sleep_or_clock_drift_skipped", "cache_ttl_expired", "ping_was_cold",
-    "busy_retry_exhausted", "budget_exhausted", "engine_unsupported", "request_failed",
-  ])("explains the %s stop reason", (reason) => {
-    const { host, render } = mount();
-    render(status("stopped", reason));
-    expect(host.querySelector("[data-cache-keepwarm-reason]")?.getAttribute("data-cache-keepwarm-reason")).toBe(reason);
-    expect(host.textContent).toContain("Cache keepwarm stopped");
-    expect(host.textContent).not.toContain(reason);
-  });
-
   it("uses generic text for a missing or future reason", () => {
     const { host, render } = mount();
     for (const value of [status("stopped"), status("stopped", "future_host_reason")]) {

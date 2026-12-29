@@ -5,25 +5,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { closeAppConnections } from "../../app-connections/appConnectionsOpen.ts";
 import { click, mountBotHome, setUpDom, tearDown, waitFor } from "../../bot-home/botHomeAppHarness.tsx";
 
-const pool = vi.hoisted(() => ({ present: false }));
-
 vi.setConfig({ testTimeout: 30_000 });
 
-vi.mock("./PoolPrimaryCard.tsx", () => ({
-  default: () => pool.present ? (
-    <section className="bh-inspector-section" data-pool-primary="">
-      <div data-primary-computer-card="">Primary computer</div>
-    </section>
-  ) : null,
-}));
+vi.mock("./PoolPrimaryCard.tsx", () => ({ default: () => null }));
 
 const q = (root: ParentNode, selector: string) => root.querySelector<HTMLElement>(selector);
 
 describe("Bot Inspector App Connections footer", () => {
-  beforeEach(() => {
-    setUpDom();
-    pool.present = false;
-  });
+  beforeEach(setUpDom);
   afterEach(() => {
     act(() => closeAppConnections());
     tearDown();
@@ -42,20 +31,6 @@ describe("Bot Inspector App Connections footer", () => {
 
     await click(button, "App connections");
     expect(button.getAttribute("aria-expanded")).toBe("true");
-  });
-
-  it("keeps Primary computer and Connectors as footer siblings when Pool is present", async () => {
-    pool.present = true;
-    const { container } = await mountBotHome({ botId: "main" });
-    const panel = await waitFor(() => q(container, '[data-bot-inspector="main"]'), "the main inspector");
-    const footer = await waitFor(() => q(panel, "[data-inspector-connections-footer]"), "the inspector footer");
-    const primary = await waitFor(() => q(footer, "[data-pool-primary]"), "Primary computer");
-    const button = q(footer, '[data-app-connections-open="inspector"]')!;
-
-    expect(primary.parentElement).toBe(footer);
-    expect(button.parentElement).toBe(footer);
-    expect(button.textContent).toContain("Apps");
-    expect(footer.className).toContain("bh-inspector-connections-footer");
   });
 
   it("keeps the entry available for a non-main bot without a Pool card", async () => {

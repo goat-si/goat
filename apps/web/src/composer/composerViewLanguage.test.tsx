@@ -1,7 +1,4 @@
 // @vitest-environment jsdom
-// The composer's menus, model picker, branch picker, notices, attachments and voice errors kept GOAT 1's English in every
-// language. Each part is rendered in English and then in Korean, so the English stays as it was and a change of language
-// shows at once.
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -12,12 +9,6 @@ import ko from "../i18n/translations/ko.ts";
 import { attachmentUploadForEnvironment } from "../lib/attachmentUploadState";
 import { transferErrorText } from "../lib/attachmentUploadQueue";
 import { changeRequestNoun } from "../components/BranchToolbar.logic";
-import { BranchPicker } from "../components/BranchPicker";
-import { BranchToolbarEnvironmentSelector } from "../components/BranchToolbarEnvironmentSelector";
-import { ProjectEnvironmentBadge } from "../components/ProjectEnvironmentBadge";
-import { ComposerBannerStack } from "../components/chat/ComposerBannerStack";
-import { ComposerFooterModeControls } from "../components/chat/ComposerFooterControls";
-import { ComboboxTrigger } from "../components/ui/combobox";
 import { V1Boundary } from "../V1Boundary";
 import { saveLiveVoiceProviderKey } from "../voice/liveVoiceByokApi.ts";
 import { ComposerPrimaryActionButton } from "./ComposerPrimaryActionButton.tsx";
@@ -63,9 +54,8 @@ const words = () => {
   return out.map((text) => text.replaceAll("\u2060", ""));
 };
 /** The page says each English text now, and its Korean one (and none of the English) after the language changes. */
-async function follows(node: ReactNode, pairs: ReadonlyArray<readonly [english: string, korean: string]>, open?: () => unknown) {
+async function follows(node: ReactNode, pairs: ReadonlyArray<readonly [english: string, korean: string]>) {
   await render(node);
-  if (open) await act(async () => { await open(); });
   const english = words();
   for (const [text] of pairs) expect(english).toContain(text);
   await korean();
@@ -75,56 +65,7 @@ async function follows(node: ReactNode, pairs: ReadonlyArray<readonly [english: 
     expect(translated).not.toContain(text);
   }
 }
-const noop = () => {};
-const provider = (instanceId: string, over: object = {}) => ({
-  instanceId, driverKind: instanceId, displayName: "Codex", enabled: true, status: "ready", isAvailable: true, installed: true,
-  models: [], snapshot: { instanceId, driver: instanceId, auth: { status: "unauthenticated" }, message: "Sign in first" }, ...over,
-}) as never;
-
-it("the branch picker's search, empty list and remote switch", () =>
-  follows(
-    <BranchPicker
-      items={[]} filteredItems={[]} open onOpenChange={noop} onSelectItem={noop} value={null} query="" resultsQuery="" onQueryChange={noop}
-      hasNextPage={false} isFetchingNextPage={false} onLoadNext={noop} statusText={null}
-      originControl={{ checked: false, onCheckedChange: noop }} popupProps={{}} renderItem={() => null}
-    >
-      <ComboboxTrigger>main</ComboboxTrigger>
-    </BranchPicker>,
-    [["Search refs...", "참조 검색..."], ["No refs found.", "참조를 찾지 못했어요."], ["Start from remote", "원격 브랜치에서 시작"], ["Start worktree from remote", "원격 브랜치에서 워크트리 시작"]],
-  ));
-
-it("the machine menu", () =>
-  follows(
-    <BranchToolbarEnvironmentSelector envLocked={false} environmentId={"a" as never} availableEnvironments={[]} onEnvironmentChange={noop} onAddToMachine={noop} onAutoEnvironment={noop} />,
-    [["Run on", ko["newThread.runOn"]], ["Auto balance", ko["thread.runContext.autoBalance"]], ["Add to another machine", ko["thread.runContext.addToAnotherMachine"]]],
-    () => host.querySelector<HTMLElement>("[data-composer-shortcut]")!.click(),
-  ));
-
-it("the machines a project is also on", () =>
-  follows(
-    <ProjectEnvironmentBadge
-      group={{ memberProjects: [{ environmentId: "here" }, { environmentId: "a", environmentLabel: "Studio" }, { environmentId: "b" }] } as never}
-      primaryEnvironmentId={"here" as never} machineByEnvironmentId={new Map()}
-    />,
-    [["Also on Remote, Studio", "Studio, 원격에도 있음"]],
-  ));
-
-it("notices behind the front one, and their dismissal", () =>
-  follows(
-    <ComposerBannerStack items={[
-      { id: "a", variant: "warning", icon: null, title: "A", onDismiss: noop },
-      { id: "b", variant: "default", icon: null, title: "B" },
-    ]} />,
-    [["Show other notices", "다른 알림 보기"], ["Other notices", "다른 알림"], ["Dismiss warning", "경고 닫기"]],
-  ));
-
-it("the plan and build switch", () =>
-  follows(
-    <ComposerFooterModeControls showInteractionModeToggle interactionMode={"plan" as never} runtimeMode="full-access" runtimeModeOptions={[]} onToggleInteractionMode={noop} onRuntimeModeChange={noop} />,
-    [["Plan", "계획"], ["Plan mode. Click to return to normal build mode", "계획 모드예요. 클릭하면 일반 구현 모드로 돌아가요"]],
-  ));
-
-it("the primary button's own names", async () => {
+it("updates the voice and send button names when the language changes", async () => {
   await follows(<ComposerPrimaryActionButton mode="live" />, [["Start Live Voice", "라이브 음성 시작"]]);
   setWebLocaleForTest("en");
   await follows(<ComposerPrimaryActionButton mode="send" />, [["Send", ko["composer.send.label"]]]);

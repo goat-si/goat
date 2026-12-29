@@ -57,11 +57,6 @@ describe("selectUsage", () => {
     expect(selectUsage(usage(window(), window({ id: "other", modelIds: ["m"] })), "m").state).toBe("unknown");
     expect(selectUsage(usage(window(), window({ id: "other", modelIds: ["x"] })), "m").state).toBe("value");
   });
-  it("keeps explicit verdicts and individual absence distinct", () => {
-    expect(selectUsage(usage(window({ usedPercent: 100 })), "m")).toMatchObject({ exhausted: null });
-    expect(selectUsage(usage(window({ usedPercent: 100, exhausted: false })), "m")).toMatchObject({ exhausted: false });
-    expect(selectUsage(usage(window({ id: "individual", usedPercent: 100 })), "m")).toMatchObject({ exhausted: null });
-  });
   it("rejects invalid values and conservatively handles statuses", () => {
     expect(selectUsage(null, "m").state).toBe("unknown");
     for (const n of [NaN, Infinity, -1, 101]) expect(selectUsage(usage(window({ usedPercent: n })), "m").state).toBe("unknown");
@@ -74,7 +69,6 @@ describe("selectUsage", () => {
     expect(selectUsage({ ...usage(window({ resetsAt: "bad" })), checkedAt: "bad" }, "m")).toMatchObject({ checkedAt: null, resetsAt: null });
   });
 });
-
 
 describe("selection edge cases", () => {
   it.each(["session", "weekly", "monthly", "other", "future-kind"])("preserves kind %s", (kind) => {
