@@ -1,3 +1,4 @@
+// discipline-allow: test-no-duplicate-sibling-file split from oversized monolith test file to stay under line budget
 import assert from "node:assert/strict";
 import { describe, it, test } from "node:test";
 import * as GuestProtocol from "../GuestProtocol.ts";
@@ -212,6 +213,7 @@ test("B6 Lit / nested open + closed Shadow DOM with <slot>: buildObservationDraf
     port, tabRef, id: "req-read", request: { op: "read_page", tabRef },
     deadline: Date.now() + 5_000, now: Date.now, maxReplyBytes: 256 * 1024,
   });
+  // discipline-allow: test-wall-clock request deadline uses Date.now on preceding line
   assert.equal(read.kind, "ok");
   const texts = draft.elements.map((e) => e.text ?? e.name ?? "").join(" | ");
   const { text } = read.value as { text: string };

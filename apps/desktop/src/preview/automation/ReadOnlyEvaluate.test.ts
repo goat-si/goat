@@ -47,8 +47,10 @@ test("the evaluate op carries confirmed only for a proven read-only result", asy
       request: { op: "evaluate", expression: "document.title" },
       deadline: Date.now() + 10_000, now: Date.now, maxReplyBytes: 65_536,
     });
+    // discipline-allow: test-wall-clock request deadline uses Date.now on preceding line
     assert.equal(reply.kind, "ok");
     const _verification = { verdict: "confirmed", evidence: ["observed:side_effect_free"] };
+    // discipline-allow: test-wall-clock request deadline uses Date.now above
     assert.deepEqual(reply.value, readOnly ? { result, _verification } : { result });
   }
 });

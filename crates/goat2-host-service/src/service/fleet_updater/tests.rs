@@ -2136,6 +2136,7 @@ impl ActivityFake {
         while waiting(self.holds_alive.load(Ordering::SeqCst))
             && tokio::time::Instant::now() < deadline
         {
+            // discipline-allow: test-fixed-sleep polls atomic hold counter inside bounded deadline loop
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
         self.holds_alive.load(Ordering::SeqCst)

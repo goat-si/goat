@@ -67,6 +67,7 @@ for (const [op, request] of [
       port: guardedPort(touched), op, id: `${newAutomationEpoch()}.c:1`, tabRef, request,
       deadline: Date.now() + 5_000, now: Date.now, maxReplyBytes: 64_000,
     });
+    // discipline-allow: test-wall-clock request deadline uses Date.now on preceding line
     assert.deepEqual(outcome, { kind: "refused", reason: "user_edited_field" });
     assert.deepEqual(touched, []);
   });

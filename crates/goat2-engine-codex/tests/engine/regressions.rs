@@ -1,3 +1,4 @@
+// discipline-allow: test-no-duplicate-sibling-file split from oversized monolith test file to stay under line budget
 //! Regression tests for Codex streaming notifications, approval security, active-writer conflicts,
 //! goal-resume races, and Codex 0.177.4 `clientTurnId` / `thread/metadata/list` round-trips.
 

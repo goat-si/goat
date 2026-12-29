@@ -1714,6 +1714,7 @@ async fn agent_cursor_replays_after_caught_up_then_streams_coalesced_until_the_e
     let point = |fx| goat2_contracts::AgentCursorPoint { fx, fy: 0.5 };
     let _call = phases.track(&target, 1.into());
     phases.pointed(&target, point(0.25), false);
+    // discipline-allow: test-fixed-sleep negative assertion settle window before stop_thread barrier
     tokio::time::sleep(Duration::from_millis(100)).await; // the held move goes out
     let mut ws = connect(&url).await;
     subscribe_test_thread(&mut ws, "s").await;
@@ -5850,6 +5851,7 @@ async fn frames_before_stop_reply(
 /// Frames until the answer to a stop_thread sent now, after giving the inbox task time to
 /// send anything it would: the inbox frames among them.
 async fn inbox_frames_before_a_command(ws: &mut Socket, req: &str) -> Vec<Value> {
+    // discipline-allow: test-fixed-sleep negative assertion settle window before stop_thread barrier
     tokio::time::sleep(Duration::from_millis(100)).await;
     frames_before_stop_reply(ws, req, |v| v["type"] == "inbox").await
 }

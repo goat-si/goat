@@ -2580,6 +2580,7 @@ pub(super) mod removal_tests {
         let deadline = std::time::Instant::now() + Duration::from_secs(30);
         while !f() {
             assert!(std::time::Instant::now() < deadline, "timed out: {what}");
+            // discipline-allow: test-fixed-sleep polls real git worktree side-effect inside bounded deadline
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     }
@@ -2783,6 +2784,7 @@ pub(super) mod removal_tests {
             "{reason}"
         );
         assert!(!outside.exists() && fake.start_cwds().len() == starts);
+        // discipline-allow: test-fixed-sleep negative assertion window confirming no spurious run starts
         tokio::time::sleep(Duration::from_millis(300)).await;
         assert_eq!(runs_started(&host, &tid), 2);
         host.shutdown().await;

@@ -1103,11 +1103,9 @@ async fn dispatched_full_access_rejects_slack_scheduled_untrusted_sender_and_rem
         "dispatched thread must not bypass failed provenance via historical @App mention, got {mention_bypass_mcp:?}"
     );
 
-    // 9. Round-2 P1 regression: Child-completion wake laundering attack!
-    //    Trusted person-started root spawns a FullAccess worker; later, an UNTRUSTED sender
-    //    triggers a run on that worker (`bad_child_run`); when that untrusted child run wakes
-    //    the root (`child:<worker>:<bad_child_run>`) and the root launches a new FullAccess child,
-    //    the new child MUST FAIL CLOSED because the child wake came from `bad_child_run`!
+    // Child-completion wake laundering regression: if an untrusted sender triggers a run on a
+    // FullAccess worker (`bad_child_run`), waking the root with that run must fail closed when
+    // the root attempts to launch a new FullAccess child.
     let wake_root = start_desk_thread(
         &host,
         "s-wake-root",

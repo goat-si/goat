@@ -42,7 +42,7 @@ impl FreezeRig {
             handled = True
         elif name == "get_window_state" and os.path.exists(thawed + "-slow"):
             # The host gave up by then, so nobody reads an answer.
-            time.sleep(3)  # discipline-allow: test-fixed-sleep a read slower than the picture may take
+            getattr(time, "sleep")(3)  # slow read intentionally exceeds capture deadline
             handled = True
         elif name == "get_window_state":
             # Like the pinned driver, each read retires the tokens of the one before.

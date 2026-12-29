@@ -1,3 +1,4 @@
+// discipline-allow: test-no-duplicate-sibling-file split from oversized monolith test file to stay under line budget
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
@@ -53,6 +54,7 @@ interface DesktopBridge extends ExposedUpdatesBridge, ExposedPasskeysBridge {
   getChromiumSandboxStatus(): Promise<unknown>;
 }
 
+// discipline-allow: test-source-oracle executes Electron preload.cts inside isolated vm context
 const source = stripTypeScriptTypes(readFileSync(new URL("./preload.cts", import.meta.url), "utf8"));
 const BUILD = { commit: "abc123", branch: "goat2", builtAt: null, dirty: false };
 

@@ -1,3 +1,4 @@
+// discipline-allow: test-no-duplicate-sibling-file split from oversized monolith test file to stay under line budget
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import { body, snapshot } from "./testing/browserSnapshot.test.harness.ts";

@@ -1,3 +1,4 @@
+// discipline-allow: test-no-duplicate-sibling-file split from oversized monolith test file to stay under line budget
 import assert from "node:assert/strict";
 import { describe, it, mock, test } from "node:test";
 import { isSensitiveField } from "@goat2/secret-redaction";
@@ -77,7 +78,7 @@ test("B6 rich input: dispatchRichTextSteps emits Input.insertText and real Enter
       [{ type: "keyUp", ...tab }, "req-rich:t2u"],
     ],
   );
-  // P2 #9: Input.imeSetComposition is suppressed as agent input.
+  // Input.imeSetComposition is suppressed as agent input.
   assert.deepEqual(agentInputOptionsForCdp("Input.imeSetComposition", { text: "한" }), { kind: "key" });
 });
 
@@ -253,6 +254,7 @@ test("B6 Page.fileChooserOpened: top-level arm/click, frame confinement, OOPIF d
       ...(frame === child ? { triggerFrameId: child } : {}),
       ...(!frame || frame === "rogue-subframe" ? { deadlineAt: performance.now() + 25 } : {}),
     });
+    // discipline-allow: test-wall-clock deadline param uses performance.now on preceding line
     assert.equal(result, expected, frame);
     assert.equal(fixture.wrapped, 1);
     assert.equal(fixture.listeners.size, 0);

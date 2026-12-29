@@ -129,6 +129,7 @@ test("an incognito agent tab loads its page as soon as its guest attached, witho
   const h = renderer(t);
   const started = performance.now();
   assert.ok(!("kind" in await h.open()));
+  // discipline-allow: test-wall-clock verifies non-blocking fast-open budget on fake renderer
   assert.ok(performance.now() - started < 1_000);
   assert.deepEqual(h.calls, ["open about:blank", `navigate ${site}`]);
 });
@@ -172,6 +173,7 @@ test("openAgentTab fails fast with definite nothingSent refusal when no renderer
   const h = renderer(t, "unavailable");
   const started = performance.now();
   unavailable(await h.open());
+  // discipline-allow: test-wall-clock verifies fast fail-closed budget when browser is unavailable
   assert.ok(performance.now() - started < 500);
   assert.deepEqual(h.calls, []);
   const replayed = h.port.receipt(id(1));

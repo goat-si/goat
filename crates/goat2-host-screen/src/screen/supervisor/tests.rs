@@ -445,11 +445,9 @@ async fn reuses_resets_and_expires_once() {
 use crate::screen::app_port::{AppCallCtx, AppEngine, AppError, AppMethod, AppReadiness, AppReply};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-// Block each running cell on an awaited host call rather than a synchronous
-// `while(true) {}` spin loop: `goat2-screen-cell` intentionally enforces
-// `SYNC_CPU_SLICE` (60 ms thread CPU) on synchronous JS, which races with
-// spawning `next` under CPU load, whereas an awaited host call disarms the
-// sync CPU slice while keeping the child process genuinely in-flight.
+// Block each cell on an awaited host call instead of a JS spin loop: `goat2-screen-cell`
+// enforces a 60 ms `SYNC_CPU_SLICE` on synchronous JS, whereas an awaited host call keeps
+// the child genuinely in-flight without racing under CPU load.
 struct BlockingApp {
     entered: AtomicUsize,
     entered_notify: Notify,

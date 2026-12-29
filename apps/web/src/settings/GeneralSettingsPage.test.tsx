@@ -132,6 +132,7 @@ function SettingsObserver({ onSnapshot }: { readonly onSnapshot: (snapshot: Gene
   return null;
 }
 
+// discipline-allow: test-polling-timeout shared waitFor helper preserves 10s React commit budget
 const wait = (fn: () => void) => vi.waitFor(fn, { timeout: 10_000 });
 
 async function mountGeneralPage(initialProps: GeneralSettingsMainProps = {}) {

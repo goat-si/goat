@@ -590,8 +590,6 @@ async fn registry_agent_without_a_full_access_mode_is_noted() {
     assert_eq!(full.message, None);
 }
 
-// ---- Grok -----------------------------------------------------------------------------------
-
 #[tokio::test]
 async fn grok_ready_with_initialize_models() {
     let meta = json!({"modelState": {"currentModelId": "grok-build", "availableModels": [
@@ -797,8 +795,6 @@ async fn fx_status_rules() {
             .starts_with("fx is not installed or not on PATH.")
     );
 }
-
-// ---- Antigravity & trait/version helpers ----------------------------------------------------
 
 #[tokio::test]
 async fn antigravity_resolves_without_starting() {

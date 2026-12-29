@@ -1,3 +1,4 @@
+// discipline-allow: test-no-duplicate-sibling-file split from oversized monolith test file to stay under line budget
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { describe, it, mock, type TestContext } from "node:test";

@@ -386,6 +386,7 @@ impl Run {
                 while let Ok(ev) = self.handle.events.try_recv() {
                     events.push(ev);
                 }
+                // discipline-allow: test-fixed-sleep polls external child process marker file creation
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         })
