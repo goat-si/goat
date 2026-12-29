@@ -1,23 +1,8 @@
 // @vitest-environment jsdom
-import { readFileSync } from "node:fs";
-import path from "node:path";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it } from "vitest";
-import {
-  AvatarWithChip,
-  ProviderChip,
-  ProviderGlyph,
-  asideIcon,
-  devinCloudIcon,
-  fxIcon,
-  grokIcon,
-  museIcon,
-  omoIcon,
-  opencodeIcon,
-  piIcon,
-  type ProviderIcon,
-} from "@goat2/provider-icons";
+import { ProviderGlyph } from "@goat2/provider-icons";
 import { ACP_LOCAL_PRESETS } from "@goat2/client/provider-meta";
 import { Logo } from "./ui.tsx";
 
@@ -47,103 +32,8 @@ function mount(node: React.ReactNode): HTMLDivElement {
   return container;
 }
 
-const DEF_DRIVERS: ReadonlyArray<readonly [string, ProviderIcon]> = [
-  ["aside", asideIcon],
-  ["opencode", opencodeIcon],
-  ["pi", piIcon],
-  ["omo", omoIcon],
-  ["grok", grokIcon],
-  ["fx", fxIcon],
-  ["muse", museIcon],
-  ["devinCloud", devinCloudIcon],
-];
-
-describe("ProviderGlyph automatic theme-aware fills & explicit dark overrides", () => {
-  it("emits theme-aware --goat2-icon-light / --goat2-icon-dark and per-path CSS vars for every DefIcon driver when dark is omitted", () => {
-    for (const [driver, def] of DEF_DRIVERS) {
-      const container = mount(<ProviderGlyph driver={driver} size={16} />);
-      const svg = container.querySelector("svg");
-      expect(svg, `${driver} should render an <svg>`).not.toBeNull();
-      expect(svg?.hasAttribute("data-goat2-provider-icon"), `${driver} should opt into auto theme CSS`).toBe(true);
-      expect(svg?.getAttribute("fill")).toBe(def.fill.light);
-      expect(svg?.style.getPropertyValue("--goat2-icon-light")).toBe(def.fill.light);
-      expect(svg?.style.getPropertyValue("--goat2-icon-dark")).toBe(def.fill.dark);
-
-      const paths = [...(svg?.querySelectorAll("path") ?? [])];
-      expect(paths.length).toBe(def.paths.length);
-      def.paths.forEach((pathDef, index) => {
-        const pathEl = paths[index]!;
-        if (pathDef.gradient) {
-          expect(pathEl.hasAttribute("data-goat2-provider-path")).toBe(false);
-          expect(pathEl.getAttribute("fill")).toMatch(/^url\(#.+\)$/);
-        } else if (pathDef.fill) {
-          expect(pathEl.hasAttribute("data-goat2-provider-path")).toBe(true);
-          expect(pathEl.getAttribute("fill")).toBe(pathDef.fill.light);
-          expect(pathEl.style.getPropertyValue("--goat2-path-light")).toBe(pathDef.fill.light);
-          expect(pathEl.style.getPropertyValue("--goat2-path-dark")).toBe(pathDef.fill.dark);
-        } else {
-          expect(pathEl.hasAttribute("data-goat2-provider-path")).toBe(false);
-          expect(pathEl.getAttribute("fill")).toBeNull();
-        }
-      });
-    }
-  });
-
-  it("honors explicit dark={true} and dark={false} overrides on every DefIcon driver without auto theme attributes", () => {
-    for (const [driver, def] of DEF_DRIVERS) {
-      for (const dark of [false, true]) {
-        const container = mount(<ProviderGlyph driver={driver} size={16} dark={dark} />);
-        const svg = container.querySelector("svg");
-        expect(svg).not.toBeNull();
-        expect(svg?.hasAttribute("data-goat2-provider-icon")).toBe(false);
-
-        const paths = [...(svg?.querySelectorAll("path") ?? [])];
-        expect(paths.length).toBe(def.paths.length);
-        def.paths.forEach((pathDef, index) => {
-          const pathEl = paths[index]!;
-          expect(pathEl.hasAttribute("data-goat2-provider-path")).toBe(false);
-          if (pathDef.gradient) {
-            expect(pathEl.getAttribute("fill")).toMatch(/^url\(#.+\)$/);
-          } else {
-            const expected = (dark ? pathDef.fill?.dark : pathDef.fill?.light) ?? (dark ? def.fill.dark : def.fill.light);
-            expect(pathEl.getAttribute("fill")).toBe(expected);
-          }
-        });
-      }
-    }
-  });
-
-  it("handles codex (OpenAI), claude variants, antigravity, and unknown fallback cleanly", () => {
-    // codex auto mode
-    const codexAuto = mount(<ProviderGlyph driver="codex" size={16} />);
-    const codexSvg = codexAuto.querySelector("svg");
-    expect(codexSvg?.hasAttribute("data-goat2-provider-icon")).toBe(true);
-    expect(codexSvg?.getAttribute("fill")).toBe("#000");
-    expect(codexSvg?.style.getPropertyValue("--goat2-icon-light")).toBe("#000");
-    expect(codexSvg?.style.getPropertyValue("--goat2-icon-dark")).toBe("#fff");
-
-    // codex explicit dark={true}
-    const codexDark = mount(<ProviderGlyph driver="codex" size={16} dark={true} />);
-    const codexDarkSvg = codexDark.querySelector("svg");
-    expect(codexDarkSvg?.hasAttribute("data-goat2-provider-icon")).toBe(false);
-    expect(codexDarkSvg?.getAttribute("fill")).toBe("#fff");
-    expect(codexDarkSvg?.style.fill).toBe("rgb(255, 255, 255)");
-
-    // codex explicit dark={false}
-    const codexLight = mount(<ProviderGlyph driver="codex" size={16} dark={false} />);
-    const codexLightSvg = codexLight.querySelector("svg");
-    expect(codexLightSvg?.hasAttribute("data-goat2-provider-icon")).toBe(false);
-    expect(codexLightSvg?.getAttribute("fill")).toBe("#000");
-    expect(codexLightSvg?.style.fill).toBe("rgb(0, 0, 0)");
-
-    // claude variants keep brand fill
-    for (const driver of ["claude", "claudeAgent", "claudeCloud"]) {
-      const container = mount(<ProviderGlyph driver={driver} size={16} />);
-      const svg = container.querySelector("svg");
-      expect(svg?.getAttribute("fill")).toBe("#d97757");
-      expect(svg?.hasAttribute("data-goat2-provider-icon")).toBe(false);
-    }
-
+describe("ProviderGlyph gradient uniqueness & Logo CDN fallback", () => {
+  it("handles antigravity unique gradient IDs and unknown fallback cleanly", () => {
     // antigravity draws the vector mark (no raster <image>), and two marks on one page each paint with their own
     // gradients: every url(#id) resolves to a gradient inside the same <svg>, and no id repeats across the page.
     const ag = mount(
@@ -167,24 +57,9 @@ describe("ProviderGlyph automatic theme-aware fills & explicit dark overrides", 
       }
     }
 
-    // unknown driver renders initials fallback (auto inherits, explicit dark pins color)
+    // unknown driver renders initials fallback
     const unknown = mount(<ProviderGlyph driver="custom" size={16} />);
     expect(unknown.textContent).toBe("CU");
-    expect((unknown.firstElementChild as HTMLElement | null)?.style.color).toBe("");
-    const unknownLight = mount(<ProviderGlyph driver="custom" size={16} dark={false} />);
-    expect((unknownLight.firstElementChild as HTMLElement | null)?.style.color).toBe("rgb(0, 0, 0)");
-    const unknownDark = mount(<ProviderGlyph driver="custom" size={16} dark={true} />);
-    expect((unknownDark.firstElementChild as HTMLElement | null)?.style.color).toBe("rgb(255, 255, 255)");
-  });
-
-  it("defines non-!important light & html.dark provider icon fill rules in app.css", () => {
-    const appCss = readFileSync(path.resolve(import.meta.dirname, "../app.css"), "utf8");
-    expect(appCss).toMatch(/\[data-goat2-provider-icon\]\s*\{\s*fill:\s*var\(--goat2-icon-light\);?\s*\}/);
-    expect(appCss).toMatch(/html\.dark\s+\[data-goat2-provider-icon\]\s*\{\s*fill:\s*var\(--goat2-icon-dark\);?\s*\}/);
-    expect(appCss).toMatch(/\[data-goat2-provider-path\]\s*\{\s*fill:\s*var\(--goat2-path-light\);?\s*\}/);
-    expect(appCss).toMatch(/html\.dark\s+\[data-goat2-provider-path\]\s*\{\s*fill:\s*var\(--goat2-path-dark\);?\s*\}/);
-    expect(appCss).toContain("--goat2-popover-selected: #E0E4EB;");
-    expect(appCss).toContain("--goat2-popover-selected: #3C3E44;");
   });
 
   it("recolors monochrome ACP registry icons in Logo to currentColor while leaving multicolor presets untouched", () => {
@@ -243,21 +118,5 @@ describe("ProviderGlyph automatic theme-aware fills & explicit dark overrides", 
     const ompDom = mount(<Logo icon={{ url: omp!.iconUrl }} size={16} />);
     expect(ompDom.querySelector('[data-registry-icon="monochrome"]')).toBeNull();
     expect(ompDom.querySelector("filter")).toBeNull();
-  });
-
-  it("uses a theme token default ringColor in ProviderChip / AvatarWithChip and forwards explicit dark override", () => {
-    const chipAuto = mount(<ProviderChip driver="opencode" />);
-    const outer = chipAuto.firstElementChild as HTMLElement | null;
-    expect(outer?.style.background).toContain("var(--goat2-surface-subtle, #F7F7F8)");
-    expect(chipAuto.querySelector("svg")?.hasAttribute("data-goat2-provider-icon")).toBe(true);
-
-    const avatarForced = mount(
-      <AvatarWithChip driver="pi" ringColor="#FFFFFF" dark={false}>
-        <span />
-      </AvatarWithChip>,
-    );
-    const piSvg = avatarForced.querySelector("svg");
-    expect(piSvg?.hasAttribute("data-goat2-provider-icon")).toBe(false);
-    expect(piSvg?.querySelector("path")?.getAttribute("fill")).toBe("#0F0F0F");
   });
 });

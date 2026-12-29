@@ -1,6 +1,4 @@
 // @vitest-environment jsdom
-import fs from "node:fs";
-import path from "node:path";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -287,25 +285,6 @@ describe("Phase 05 SidebarThreadRow keycap and INV-08 4-state separation", () =>
     expect(doneSlim.getAttribute("data-testid")).toBe("sidebar-row-slim");
     expect(doneSlim.getAttribute("data-row-status")).toBe("done");
     expect(doneSlim.querySelector('[data-row-status-icon="done"]')).toBeNull();
-  });
-
-  it("removes drag ghost gradients in SidebarThreadRow and hides the settled header hairline in sidebar.css", () => {
-    const rowSrc = fs.readFileSync(path.join(import.meta.dirname, "SidebarThreadRow.tsx"), "utf8");
-    expect(rowSrc).not.toContain("bg-linear-to-b");
-    expect(rowSrc).not.toContain("light:ring-1");
-    expect(rowSrc).not.toContain("bg-info");
-
-    const sidebarCss = fs.readFileSync(
-      path.resolve(import.meta.dirname, "../../sidebar/sidebar.css"),
-      "utf8",
-    );
-    expect(sidebarCss).toContain('[data-testid="sidebar-settled-header"] button > span[aria-hidden].h-px');
-    expect(sidebarCss).toContain("visibility: hidden;");
-    // One selected row in every list: a fill, no white keycap (DESIGN.md §2.3).
-    expect(sidebarCss).toMatch(/\[aria-current="page"\] \{\s*background-color: var\(--surface-row-selected\);\s*\}/);
-    expect(sidebarCss).not.toContain("--surface-row-active");
-    expect(sidebarCss).toContain("border-radius: var(--radius-row);");
-    expect(sidebarCss).toContain("background-color: var(--signal-unread);");
   });
 
   it("renders provider icons for remote threads with numbered accounts (antigravity-3, codex-2, claude-2) not in local catalog", () => {

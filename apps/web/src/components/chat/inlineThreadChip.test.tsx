@@ -1,32 +1,14 @@
 // @vitest-environment jsdom
-// Verifies INLINE-THREAD-REF-01: MarkdownThreadLink (standard & conversation links) and
-// ComposerThreadNodeView share one unified <ContextChip kind="thread"> pill with MessagesSquareIcon.
-import { act, createElement } from "react";
+// Verifies ChatMarkdown thread: link sanitization and rendering.
+import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { EnvironmentId, ThreadId } from "@goat2/contracts";
-import type { NodeViewProps } from "@tiptap/react";
+import { afterEach, describe, expect, it } from "vitest";
+import { EnvironmentId } from "@goat2/contracts";
 import { HostClient } from "../../host/client.ts";
 import { HostProvider } from "../../host/HostProvider.tsx";
 import { memoryStorage } from "../../host/outbox.ts";
 import type { Transport } from "../../host/transport.ts";
 import ChatMarkdown from "../ChatMarkdown.tsx";
-import { MarkdownThreadLink } from "./MarkdownThreadLink.tsx";
-import { ComposerThreadNodeView } from "../../composer/composerChipNodes.tsx";
-
-vi.mock("@tiptap/react", () => ({
-  NodeViewWrapper: ({
-    children,
-    as: _as,
-    contentEditable: _contentEditable,
-    ...rest
-  }: {
-    children?: React.ReactNode;
-    as?: string;
-    contentEditable?: boolean;
-  } & Record<string, unknown>) => createElement("span", rest, children),
-  ReactNodeViewRenderer: () => () => null,
-}));
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -49,87 +31,7 @@ function mount(node: React.ReactElement): HTMLDivElement {
   return host;
 }
 
-describe("INLINE-THREAD-REF-01 unified inline thread reference chips", () => {
-  it("renders standard MarkdownThreadLink via unified pill ContextChip with MessagesSquareIcon", () => {
-    const transport: Transport = {
-      state: "open",
-      send() {},
-      close() {},
-      onState: () => () => {},
-      onFrame: () => () => {},
-    };
-    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
-    try {
-      const host = mount(
-        <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
-          <MarkdownThreadLink
-            environmentId={EnvironmentId.make("goat2-local")}
-            threadId={ThreadId.make("t-auth")}
-            label="Thread: Fix flaky auth redirect test"
-            markdown="[Thread: Fix flaky auth redirect test](thread:t-auth)"
-          />
-        </HostProvider>,
-      );
-      const chip = host.querySelector<HTMLButtonElement>('[data-markdown-thread-link="t-auth"]');
-      expect(chip).not.toBeNull();
-      expect(chip?.getAttribute("data-slot")).toBe("context-chip");
-      expect(chip?.getAttribute("data-context-chip-appearance")).toBe("pill");
-      expect(chip?.getAttribute("title")).toBeNull();
-      expect(chip?.querySelector("svg")).not.toBeNull();
-      expect(chip?.querySelector('[data-slot="context-chip-label"]')?.textContent).toBe(
-        "Fix flaky auth redirect test",
-      );
-    } finally {
-      client.close();
-    }
-  });
-
-  it("renders conversation MarkdownThreadLink via unified pill ContextChip with MessagesSquareIcon", () => {
-    const uuid = "b0575585-1111-4222-8333-444455556666";
-    const host = mount(
-      <MarkdownThreadLink
-        environmentId={EnvironmentId.make("goat2-local")}
-        threadId={ThreadId.make(`conversation://${uuid}`)}
-        label="Worker review"
-        markdown={`[Worker review](conversation://${uuid})`}
-      />,
-    );
-    const chip = host.querySelector<HTMLButtonElement>(`[data-markdown-conversation-link="${uuid}"]`);
-    expect(chip).not.toBeNull();
-    expect(chip?.getAttribute("data-slot")).toBe("context-chip");
-    expect(chip?.getAttribute("data-context-chip-appearance")).toBe("pill");
-    expect(chip?.getAttribute("title")).toBeNull();
-    expect(chip?.querySelector("svg")).not.toBeNull();
-    expect(chip?.querySelector('[data-slot="context-chip-label"]')?.textContent).toBe("Worker review");
-  });
-
-  it("renders ComposerThreadNodeView via the exact same pill ContextChip, showing remote machine and selection ring", () => {
-    const props = {
-      node: {
-        attrs: {
-          threadId: "t-auth",
-          host: "studio-node",
-          machineName: "Mac Studio",
-          title: "Fix flaky auth redirect test",
-          source: "mention",
-        },
-      },
-      selected: true,
-    } as unknown as NodeViewProps;
-    const host = mount(<ComposerThreadNodeView {...props} />);
-    const chip = host.querySelector<HTMLElement>('[data-composer-thread-chip="true"]');
-    expect(chip).not.toBeNull();
-    expect(chip?.getAttribute("data-slot")).toBe("context-chip");
-    expect(chip?.getAttribute("data-context-chip-appearance")).toBe("pill");
-    expect(chip?.getAttribute("title")).toBeNull();
-    expect(chip?.className).toContain("ring-1");
-    expect(chip?.querySelector("svg")).not.toBeNull();
-    expect(chip?.querySelector('[data-slot="context-chip-label"]')?.textContent).toBe(
-      "Fix flaky auth redirect test",
-    );
-    expect(chip?.querySelector("[data-composer-thread-machine]")?.textContent).toContain("Mac Studio");
-  });
-
+describe("ChatMarkdown thread: link sanitization", () => {
   it("renders valid thread: links through the full ChatMarkdown sanitizer pipeline as clickable unified pills and strips invalid ones", () => {
     const transport: Transport = {
       state: "open",

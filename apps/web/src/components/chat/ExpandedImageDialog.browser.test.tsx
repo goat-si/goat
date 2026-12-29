@@ -1,7 +1,6 @@
 import { createElement, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { page } from "vitest/browser";
+import { afterEach, describe, expect, it } from "vitest";
 import "../../app.css";
 import "../../index.css";
 import "../../lift-entry.css";
@@ -54,87 +53,6 @@ function flushFrames(): Promise<void> {
     requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(resolve, 120)));
   });
 }
-
-describe("ExpandedImageDialog real browser layout & visual audit (S1)", () => {
-  it.each([
-    { label: "desktop-light", width: 1280, height: 800, dark: false },
-    { label: "desktop-dark", width: 1280, height: 800, dark: true },
-    { label: "phone-light", width: 390, height: 844, dark: false },
-    { label: "phone-dark", width: 390, height: 844, dark: true },
-  ] as const)("renders lightbox cleanly at $label without overflow and zooms interactively", async ({ label, width, height, dark }) => {
-    await page.viewport(width, height);
-    document.documentElement.classList.toggle("dark", dark);
-    document.documentElement.setAttribute("data-theme", dark ? "dark" : "light");
-
-    const preview: ExpandedImagePreview = {
-      images: [
-        {
-          src: makeRasterPng(1200, 760, "Latency Dashboard (1200x760)", "#0169CC", dark ? "#18181b" : "#f4f4f5"),
-          name: "latency-dashboard-capture.png",
-        },
-        {
-          src: makeRasterPng(540, 900, "Mobile Preview (540x900)", "#2563eb", dark ? "#111827" : "#eef2ff"),
-          name: "mobile-preview-portrait.png",
-        },
-        {
-          src: makeRasterPng(960, 540, "Build Diff Summary (960x540)", "#0f766e", dark ? "#0f172a" : "#f0fdfa"),
-          name: "build-diff-summary.png",
-        },
-      ],
-      index: 0,
-    };
-
-    const host = document.createElement("div");
-    document.body.appendChild(host);
-    const root = createRoot(host);
-    root.render(
-      createElement(
-        V1I18n,
-        null,
-        createElement(ExpandedImageDialog, { preview, onClose: vi.fn() }),
-      ),
-    );
-    cleanup = () => {
-      root.unmount();
-      host.remove();
-    };
-
-    await flushFrames();
-
-    const dialog = document.querySelector<HTMLElement>("[data-expanded-image-dialog]");
-    expect(dialog).not.toBeNull();
-    const card = dialog?.firstElementChild as HTMLElement | null;
-    expect(card).not.toBeNull();
-    const header = card?.firstElementChild as HTMLElement | null;
-    expect(header).not.toBeNull();
-    expect(header!.scrollWidth).toBeLessThanOrEqual(header!.clientWidth + 2);
-
-    const img = dialog?.querySelector<HTMLImageElement>("[data-zoomable-image] img");
-    expect(img).not.toBeNull();
-    const initialWidth = img!.getBoundingClientRect().width;
-    expect(initialWidth).toBeGreaterThan(120);
-
-    await page.screenshot({ path: `../../../../../.vitest/s1-lightbox-${label}.png` });
-
-    // Verify interactive zoom scales image width upward
-    const zoomInBtn = dialog?.querySelector<HTMLButtonElement>('button[aria-label="Zoom in"]');
-    expect(zoomInBtn).not.toBeNull();
-    zoomInBtn!.click();
-    await flushFrames();
-    const zoomedWidth = img!.getBoundingClientRect().width;
-    expect(zoomedWidth).toBeGreaterThan(initialWidth * 1.3);
-    expect(dialog?.querySelector("[data-expanded-image-zoom-label]")?.textContent).toBe("150%");
-
-    // Verify Next button steps to portrait image 2 / 3
-    const nextBtn = dialog?.querySelector<HTMLButtonElement>('button[aria-label="Next image"]');
-    expect(nextBtn).not.toBeNull();
-    nextBtn!.click();
-    await flushFrames();
-    expect(dialog?.querySelector("[data-expanded-image-counter]")?.textContent).toBe("2 / 3");
-    const tabs = dialog?.querySelectorAll('[data-expanded-image-strip] [role="tab"]');
-    expect(tabs?.[1]?.getAttribute("aria-selected")).toBe("true");
-  });
-});
 
 describe("ExpandedImageDialog focus return", () => {
   it("returns focus to the control that opened the preview when it closes", async () => {

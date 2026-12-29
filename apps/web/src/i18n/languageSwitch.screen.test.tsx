@@ -24,7 +24,8 @@ beforeAll(async () => { await Promise.all(DOCK_PANELS.map((part) => part.preload
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
-const SWITCHED_LOCALES = ["de", "es", "fr", "ja", "ko", "pt-BR", "ru", "zh"] as const;
+// Representative non-English locales; 9-locale key/placeholder parity is enforced by catalogs.test.ts & catalogLayout.test.ts.
+const SWITCHED_LOCALES = ["ko", "ja"] as const;
 type Catalog = Readonly<Record<string, string>>;
 
 const WEB_CATALOGS = import.meta.glob<{ readonly default: Catalog }>("./translations/*.ts", { eager: true });

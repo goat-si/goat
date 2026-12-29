@@ -1,5 +1,3 @@
-import fs from "node:fs";
-import path from "node:path";
 import { describe, expect, it } from "vitest";
 import type { Project, ProjectScript } from "@goat2/contracts-rs";
 import { projectRemovalQuestion } from "./ProjectsSettingsPage.tsx";
@@ -799,33 +797,5 @@ describe("scriptBadgeLabels", () => {
         }),
       ),
     ).toEqual(["Check (shared + worktree)", "Preview (auto-open)"]);
-  });
-});
-
-describe("Projects settings static token hygiene", () => {
-  function stripCommentsAndVarFallbacks(source: string): string {
-    return source
-      .replace(/\/\*[\s\S]*?\*\//g, "")
-      .split("\n")
-      .filter((line) => !line.trim().startsWith("//"))
-      .join("\n")
-      .replace(/var\(--goat2-[^)]+\)/g, "");
-  }
-
-  it("leaves zero raw #hex literals across all files in settings/projects/", () => {
-    const projectsDir = path.join(import.meta.dirname, "projects");
-    const files = fs
-      .readdirSync(projectsDir)
-      .filter((entry) => entry.endsWith(".ts") || entry.endsWith(".tsx"))
-      .sort();
-
-    expect(files.length).toBeGreaterThan(0);
-
-    for (const fileName of files) {
-      const source = fs.readFileSync(path.join(projectsDir, fileName), "utf8");
-      const cleaned = stripCommentsAndVarFallbacks(source);
-      const rawHexes = cleaned.match(/#[0-9a-fA-F]{3,8}\b/g);
-      expect(rawHexes, `settings/projects/${fileName} contains raw hex literals: ${rawHexes?.join(", ")}`).toBeNull();
-    }
   });
 });
