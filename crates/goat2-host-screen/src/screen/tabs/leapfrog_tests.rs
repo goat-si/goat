@@ -19,6 +19,22 @@ fn collect(
     (desktop, seen)
 }
 
+fn requests_without_tab_refs(seen: &std::sync::Mutex<Vec<Value>>) -> Vec<Value> {
+    seen.lock()
+        .unwrap()
+        .iter()
+        .cloned()
+        .map(without_tab_ref)
+        .collect()
+}
+
+fn evaluate_expressions(seen: &[Value]) -> Vec<&str> {
+    seen.iter()
+        .filter(|r| r["op"] == "evaluate")
+        .map(|r| r["expression"].as_str().unwrap())
+        .collect()
+}
+
 fn without_tab_ref(mut v: Value) -> Value {
     v.as_object_mut().map(|o| o.remove("tabRef"));
     v
@@ -59,11 +75,7 @@ async fn text_label_placeholder_and_test_id_locators_resolve_through_the_read_on
         json!([refused, refused, refused, refused])
     );
     let seen = seen.lock().unwrap().clone();
-    let expressions: Vec<&str> = seen
-        .iter()
-        .filter(|r| r["op"] == "evaluate")
-        .map(|r| r["expression"].as_str().unwrap())
-        .collect();
+    let expressions = evaluate_expressions(&seen);
     assert_eq!(expressions.len(), 4, "{seen:?}");
     assert!(expressions[0].contains(r#""kind":"text","text":"Save","exact":true"#));
     assert!(expressions[1].contains(r#""kind":"label","text":"Email","exact":false"#));
@@ -119,11 +131,7 @@ async fn nth_first_last_and_filter_chains_pass_the_evaluate_guard() {
         json!({"a": "Row", "b": "Row", "c": 2, "d": "Row"})
     );
     let seen = seen.lock().unwrap().clone();
-    let expressions: Vec<&str> = seen
-        .iter()
-        .filter(|r| r["op"] == "evaluate")
-        .map(|r| r["expression"].as_str().unwrap())
-        .collect();
+    let expressions = evaluate_expressions(&seen);
     assert_eq!(expressions.len(), 4, "{seen:?}");
     assert!(expressions[0].contains(r#"{"kind":"nth","index":1}"#));
     assert!(
@@ -246,13 +254,7 @@ async fn wait_for_function_keeps_the_cookie_fence_and_bounds_and_download_waits_
         ]),
         "{value}"
     );
-    let seen: Vec<Value> = seen
-        .lock()
-        .unwrap()
-        .iter()
-        .cloned()
-        .map(without_tab_ref)
-        .collect();
+    let seen = requests_without_tab_refs(&seen);
     assert_eq!(
         seen,
         vec![
@@ -326,13 +328,7 @@ async fn pdf_is_saved_owner_only_on_the_host_and_a_non_pdf_reply_is_refused() {
         );
     }
     let _ = std::fs::remove_file(&path);
-    let seen: Vec<Value> = seen
-        .lock()
-        .unwrap()
-        .iter()
-        .cloned()
-        .map(without_tab_ref)
-        .collect();
+    let seen = requests_without_tab_refs(&seen);
     assert_eq!(
         seen[0],
         json!({"op":"pdf","pdf":{"landscape":true,"paper":"a4","pageRanges":"1-2"}})
@@ -455,13 +451,7 @@ async fn export_har_forwards_filters_and_fits_the_return_budget_oldest_first() {
     assert!(value["kept"].as_u64().unwrap() < 200);
     assert_eq!(value["last"], "https://example.test/api/199");
     assert_eq!(value["bad"], json!(["invalid_argument", true]));
-    let seen: Vec<Value> = seen
-        .lock()
-        .unwrap()
-        .iter()
-        .cloned()
-        .map(without_tab_ref)
-        .collect();
+    let seen = requests_without_tab_refs(&seen);
     assert_eq!(
         seen,
         vec![json!({"op":"export_har","query":{"url":"/api/","limit":200}})]
@@ -516,13 +506,7 @@ async fn routes_are_sent_target_scoped_refused_on_blocked_hosts_and_cleared_when
             blocked, blocked, blocked, invalid, invalid, invalid, invalid, invalid, invalid
         ])
     );
-    let seen: Vec<Value> = seen
-        .lock()
-        .unwrap()
-        .iter()
-        .cloned()
-        .map(without_tab_ref)
-        .collect();
+    let seen = requests_without_tab_refs(&seen);
     assert_eq!(
         seen,
         vec![
@@ -588,20 +572,11 @@ async fn routes_are_cleared_when_the_cell_errors_or_is_stopped() {
     // A stopped cell.
     let runner = s.clone();
     let run = tokio::spawn(async move {
-        let request = CellRequest {
-            brain_deadline: None,
-            binding_hints: &crate::screen::ScreenBindingHints::EMPTY,
-            upload_roots: &[],
-            run_id: "run",
-            turn_id: "turn-route-stop",
-            cell_id: "c-route-stop",
-            code: "const t = await screen.openTab({url: 'http://localhost:3000'}); await t.route('*/api/*', { delay: 10000 }); await new Promise(() => {});",
-            reset: false,
-            limits: json!({}),
-            wall_ms: 30_000,
-            mode: crate::screen::goat_port::CellMode::Screen,
-            code_ctx: None,
-        };
+        let request = screen_request(
+            "turn-route-stop",
+            "c-route-stop",
+            "const t = await screen.openTab({url: 'http://localhost:3000'}); await t.route('*/api/*', { delay: 10000 }); await new Promise(() => {});",
+        );
         runner.run(runner.admit("t").unwrap(), request).await
     });
     // The cell proves it routed before it is stopped (bounded wait, no fixed sleep).
@@ -689,42 +664,33 @@ async fn b5_observe_diff_delta_wire_avoids_budget_thrash_and_preserves_unchanged
         .map(|id| json!({"frameId": "F0", "backendNodeId": id, "role": "button", "name": format!("Item {id} description")}))
         .collect();
     let obs1_raw = json!({"surfaceGeneration": 5, "url": "https://a.test/", "title": "T", "frames": [], "elements": full_raw_els, "truncated": false, "omitted": {"byReason": {}}});
-    let built1 = crate::screen::tabs::observation::build_observation(
-        &obs1_raw,
-        &target_ref,
-        1,
-        false,
-        &crate::screen::tabs::observation::ObserveMeta {
-            interactive_only: false,
-            full_page: false,
-            scope: None,
-            want_diff: false,
-            base_observation_id: None,
-            delta_capable: false,
-        },
-        None,
-    );
+    let build = |raw: &Value,
+                 previous: Option<&crate::screen::tabs::types::StoredTabObservation>,
+                 delta_capable: bool| {
+        crate::screen::tabs::observation::build_observation(
+            raw,
+            &target_ref,
+            1,
+            false,
+            &crate::screen::tabs::observation::ObserveMeta {
+                interactive_only: false,
+                full_page: false,
+                scope: None,
+                want_diff: previous.is_some(),
+                base_observation_id: previous.map(|obs| obs.observation_id.clone()),
+                delta_capable,
+            },
+            previous,
+        )
+    };
+    let built1 = build(&obs1_raw, None, false);
     let mut obs2_els = full_raw_els.clone();
     obs2_els[1]["name"] = json!("Item 2 CHANGED");
     obs2_els.remove(2);
     obs2_els
         .push(json!({"frameId": "F0", "backendNodeId": 999, "role": "button", "name": "Item New"}));
     let obs2_raw = json!({"surfaceGeneration": 5, "url": "https://a.test/", "title": "T", "frames": [], "elements": obs2_els, "truncated": false, "omitted": {"byReason": {}}});
-    let built2 = crate::screen::tabs::observation::build_observation(
-        &obs2_raw,
-        &target_ref,
-        1,
-        false,
-        &crate::screen::tabs::observation::ObserveMeta {
-            interactive_only: false,
-            full_page: false,
-            scope: None,
-            want_diff: true,
-            base_observation_id: Some(built1.snapshot.observation_id.clone()),
-            delta_capable: true,
-        },
-        Some(&built1.snapshot),
-    );
+    let built2 = build(&obs2_raw, Some(&built1.snapshot), true);
     assert_eq!(built2.shown["mode"], "diff");
     assert_eq!(built2.shown["deltaOnly"], true);
     assert_eq!(built2.shown["elements"].as_array().unwrap().len(), 2);
@@ -770,21 +736,7 @@ async fn b5_observe_diff_delta_wire_avoids_budget_thrash_and_preserves_unchanged
     assert_eq!(*clicked_nodes.lock().unwrap(), vec![1, 2, 999]);
 
     // When delta_capable is false (e.g. caller has no local cache), host returns FULL elements.
-    let built_no_delta = crate::screen::tabs::observation::build_observation(
-        &obs2_raw,
-        &target_ref,
-        1,
-        false,
-        &crate::screen::tabs::observation::ObserveMeta {
-            interactive_only: false,
-            full_page: false,
-            scope: None,
-            want_diff: true,
-            base_observation_id: Some(built1.snapshot.observation_id.clone()),
-            delta_capable: false,
-        },
-        Some(&built1.snapshot),
-    );
+    let built_no_delta = build(&obs2_raw, Some(&built1.snapshot), false);
     assert_eq!(built_no_delta.shown["mode"], "diff");
     assert!(built_no_delta.shown.get("deltaOnly").is_none());
     assert_eq!(
@@ -798,41 +750,13 @@ async fn b5_observe_diff_delta_wire_avoids_budget_thrash_and_preserves_unchanged
         {"frameId": "F0", "backendNodeId": 10, "role": "textbox", "name": "Email", "field": {"kind": "email", "filled": false}},
         {"frameId": "F0", "backendNodeId": 11, "role": "button", "name": "Next"}
     ], "truncated": false, "omitted": {"byReason": {}}});
-    let b_meta1 = crate::screen::tabs::observation::build_observation(
-        &meta1,
-        &target_ref,
-        1,
-        false,
-        &crate::screen::tabs::observation::ObserveMeta {
-            interactive_only: false,
-            full_page: false,
-            scope: None,
-            want_diff: false,
-            base_observation_id: None,
-            delta_capable: false,
-        },
-        None,
-    );
+    let b_meta1 = build(&meta1, None, false);
     let meta2 = json!({"surfaceGeneration": 5, "url": "https://a.test/", "title": "T", "frames": [], "elements": [
         {"frameId": "F0", "backendNodeId": 99, "role": "button", "name": "Banner"},
         {"frameId": "F0", "backendNodeId": 10, "role": "textbox", "name": "Email", "field": {"kind": "email", "filled": true}},
         {"frameId": "F0", "backendNodeId": 11, "role": "button", "name": "Next"}
     ], "truncated": false, "omitted": {"byReason": {}}});
-    let b_meta2 = crate::screen::tabs::observation::build_observation(
-        &meta2,
-        &target_ref,
-        1,
-        false,
-        &crate::screen::tabs::observation::ObserveMeta {
-            interactive_only: false,
-            full_page: false,
-            scope: None,
-            want_diff: true,
-            base_observation_id: Some(b_meta1.snapshot.observation_id.clone()),
-            delta_capable: true,
-        },
-        Some(&b_meta1.snapshot),
-    );
+    let b_meta2 = build(&meta2, Some(&b_meta1.snapshot), true);
     assert_eq!(b_meta2.shown["deltaOnly"], true);
     assert_eq!(b_meta2.shown["elementOrder"], json!([3, 1, 2]));
     let delta_els = b_meta2.shown["elements"].as_array().unwrap();
@@ -950,11 +874,7 @@ async fn b5_get_by_role_regex_state_filters_nfc_and_eval_guard_pass() {
     assert_eq!(*clicked.lock().unwrap(), vec![10, 11, 12, 14]);
 
     let seen = seen.lock().unwrap().clone();
-    let eval_exprs: Vec<&str> = seen
-        .iter()
-        .filter(|r| r["op"] == "evaluate")
-        .map(|r| r["expression"].as_str().unwrap())
-        .collect();
+    let eval_exprs = evaluate_expressions(&seen);
     assert_eq!(eval_exprs.len(), 1);
     assert!(!crate::screen::is_blocked_cookie_evaluate_expression(
         eval_exprs[0]

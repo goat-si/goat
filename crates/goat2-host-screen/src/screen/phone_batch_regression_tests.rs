@@ -15,21 +15,34 @@ use super::{
     PhoneMethod,
 };
 
-#[tokio::test]
-async fn issue_6793_observe_and_describe_report_pause_truthfully_and_clear_ephemeral_pause_restores_taps()
- {
-    let tmp = tempfile::tempdir().unwrap();
-    let sock_path = tmp.path().join("sidecar-6793.sock");
-    let listener = UnixListener::bind(&sock_path).unwrap();
-    let sidecar_paused = Arc::new(AtomicBool::new(true));
-    let sidecar_paused_srv = Arc::clone(&sidecar_paused);
-    let resume_count = Arc::new(AtomicUsize::new(0));
-    let resume_count_srv = Arc::clone(&resume_count);
+fn sidecar_context(thread: &str, run_id: &str, device_id: &str, epoch: u64) -> PhoneCallCtx {
+    PhoneCallCtx {
+        thread: ThreadId::new(thread),
+        run_id: RunId::new(run_id),
+        turn_id: "turn-1".to_owned(),
+        cell_id: "cell-1".to_owned(),
+        call_id: 1,
+        binding: Some(PhoneBinding {
+            device_id: device_id.to_owned(),
+            control_epoch: Some(epoch),
+            host: None,
+        }),
+        target_ref: None,
+        limits: AppLimits::default(),
+        deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
+        secret_requests: None,
+        cursor_batch_hook: None,
+        upload_roots: Default::default(),
+    }
+}
 
-    let server = tokio::spawn(async move {
+fn serve_connections(
+    listener: UnixListener,
+    respond: impl Fn(&str, Value) -> Value + Clone + Send + 'static,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
         while let Ok((stream, _)) = listener.accept().await {
-            let paused_flag = Arc::clone(&sidecar_paused_srv);
-            let resume_cnt = Arc::clone(&resume_count_srv);
+            let respond = respond.clone();
             tokio::spawn(async move {
                 let (read_half, mut write_half) = stream.into_split();
                 let mut reader = BufReader::new(read_half);
@@ -40,132 +53,108 @@ async fn issue_6793_observe_and_describe_report_pause_truthfully_and_clear_ephem
                     let id = req.get("id").cloned().unwrap_or(json!(1));
                     let method = req.get("method").and_then(Value::as_str).unwrap_or("");
                     let params = req.get("params").cloned().unwrap_or(json!({}));
-                    let is_paused = paused_flag.load(Ordering::SeqCst);
-                    let resp = match method {
-                        "status" => {
-                            json!({ "id": id, "ok": true, "result": { "capabilities": {} } })
-                        }
-                        // Sidecar describe omits `locks` to simulate stale/empty summary while
-                        // control status accurately reports paused.
-                        "describe" => json!({
-                            "id": id,
-                            "ok": true,
-                            "result": { "devices": [] }
-                        }),
-                        "refresh_devices" => {
-                            json!({ "id": id, "ok": true, "result": { "devices": [{
-                            "deviceId": "emulator-5554", "platform": "android_emulator",
-                            "name": "goat-dev", "osVersion": "15", "transport": "adb",
-                            "locked": false, "orientation": "portrait", "scaleFactor": 1.0,
-                            "hostId": "local"
-                        }] } })
-                        }
-                        "control" => match params.get("action").and_then(Value::as_str) {
-                            Some("status") => json!({
-                                "id": id,
-                                "ok": true,
-                                "result": {
-                                    "deviceId": "emulator-5554",
-                                    "owner": Value::Null,
-                                    "controlEpoch": 2,
-                                    "allowControl": !is_paused,
-                                    "paused": is_paused
-                                }
-                            }),
-                            Some("resume") => {
-                                paused_flag.store(false, Ordering::SeqCst);
-                                resume_cnt.fetch_add(1, Ordering::SeqCst);
-                                json!({ "id": id, "ok": true, "result": { "controlEpoch": 3 } })
-                            }
-                            _ => json!({ "id": id, "ok": true, "result": {} }),
-                        },
-                        "observe" => json!({
-                            "id": id,
-                            "ok": true,
-                            "result": {
-                                "verdict": "confirmed",
-                                "effect": "done",
-                                "snapshotId": "snap-6793",
-                                "nothingSent": false,
-                                "detail": {
-                                    "snapshotId": "snap-6793",
-                                    "foregroundBundle": "com.goat.mobile",
-                                    "platform": "android_emulator",
-                                    "locked": false,
-                                    "secureScreenDetected": false,
-                                    "privacyCurtainActive": false,
-                                    "surfaceAttested": true,
-                                    // Sidecar observe falsely says paused: false while lock is paused.
-                                    "control": { "paused": false, "allowControl": true },
-                                    "elements": [
-                                        {
-                                            "elementRef": { "snapshotId": "snap-6793", "refId": "@e1" },
-                                            "role": "button",
-                                            "label": "Send",
-                                            "bounds": { "x": 100.0, "y": 500.0, "width": 80.0, "height": 40.0 },
-                                            "enabled": true,
-                                            "isSecure": false
-                                        }
-                                    ]
-                                }
-                            }
-                        }),
-                        "act" => {
-                            if is_paused {
-                                json!({
-                                    "id": id,
-                                    "ok": true,
-                                    "result": {
-                                        "verdict": "refused",
-                                        "effect": "not_sent",
-                                        "nothingSent": true,
-                                        "errorCode": "control_paused",
-                                        "detail": { "reason": "paused during teardown" }
-                                    }
-                                })
-                            } else {
-                                json!({
-                                    "id": id,
-                                    "ok": true,
-                                    "result": {
-                                        "verdict": "confirmed",
-                                        "effect": "done",
-                                        "nothingSent": false,
-                                        "detail": { "tapped": true }
-                                    }
-                                })
-                            }
-                        }
-                        _ => json!({ "id": id, "ok": true, "result": {} }),
-                    };
+                    let result = respond(method, params);
+                    let resp = json!({ "id": id, "ok": true, "result": result });
                     let mut out = serde_json::to_string(&resp).unwrap();
                     out.push('\n');
                     let _ = write_half.write_all(out.as_bytes()).await;
                 }
             });
         }
+    })
+}
+
+#[tokio::test]
+async fn issue_6793_observe_and_describe_report_pause_truthfully_and_clear_ephemeral_pause_restores_taps()
+ {
+    let tmp = tempfile::tempdir().unwrap();
+    let sock_path = tmp.path().join("sidecar-6793.sock");
+    let listener = UnixListener::bind(&sock_path).unwrap();
+    let sidecar_paused = Arc::new(AtomicBool::new(true));
+    let paused_flag = Arc::clone(&sidecar_paused);
+    let resume_count = Arc::new(AtomicUsize::new(0));
+    let resume_cnt = Arc::clone(&resume_count);
+
+    let server = serve_connections(listener, move |method, params| {
+        let is_paused = paused_flag.load(Ordering::SeqCst);
+        match method {
+            "status" => json!({ "capabilities": {} }),
+            // Sidecar describe omits `locks` to simulate stale/empty summary while
+            // control status accurately reports paused.
+            "describe" => json!({ "devices": [] }),
+            "refresh_devices" => json!({ "devices": [{
+                "deviceId": "emulator-5554", "platform": "android_emulator",
+                "name": "goat-dev", "osVersion": "15", "transport": "adb",
+                "locked": false, "orientation": "portrait", "scaleFactor": 1.0,
+                "hostId": "local"
+            }] }),
+            "control" => match params.get("action").and_then(Value::as_str) {
+                Some("status") => json!({
+                    "deviceId": "emulator-5554",
+                    "owner": Value::Null,
+                    "controlEpoch": 2,
+                    "allowControl": !is_paused,
+                    "paused": is_paused
+                }),
+                Some("resume") => {
+                    paused_flag.store(false, Ordering::SeqCst);
+                    resume_cnt.fetch_add(1, Ordering::SeqCst);
+                    json!({ "controlEpoch": 3 })
+                }
+                _ => json!({}),
+            },
+            "observe" => json!({
+                "verdict": "confirmed",
+                "effect": "done",
+                "snapshotId": "snap-6793",
+                "nothingSent": false,
+                "detail": {
+                    "snapshotId": "snap-6793",
+                    "foregroundBundle": "com.goat.mobile",
+                    "platform": "android_emulator",
+                    "locked": false,
+                    "secureScreenDetected": false,
+                    "privacyCurtainActive": false,
+                    "surfaceAttested": true,
+                    // Sidecar observe falsely says paused: false while lock is paused.
+                    "control": { "paused": false, "allowControl": true },
+                    "elements": [
+                        {
+                            "elementRef": { "snapshotId": "snap-6793", "refId": "@e1" },
+                            "role": "button",
+                            "label": "Send",
+                            "bounds": { "x": 100.0, "y": 500.0, "width": 80.0, "height": 40.0 },
+                            "enabled": true,
+                            "isSecure": false
+                        }
+                    ]
+                }
+            }),
+            "act" => {
+                if is_paused {
+                    json!({
+                        "verdict": "refused",
+                        "effect": "not_sent",
+                        "nothingSent": true,
+                        "errorCode": "control_paused",
+                        "detail": { "reason": "paused during teardown" }
+                    })
+                } else {
+                    json!({
+                        "verdict": "confirmed",
+                        "effect": "done",
+                        "nothingSent": false,
+                        "detail": { "tapped": true }
+                    })
+                }
+            }
+            _ => json!({}),
+        }
     });
 
     let adapter = Arc::new(Goat2PhoneAdapter::with_sidecar_socket(&sock_path));
     let engine = Goat2PhoneEngine::with_access_policy(adapter, Arc::new(AllowAllPhonePolicy));
-    let mk_ctx = || PhoneCallCtx {
-        thread: ThreadId::new("t-6793"),
-        run_id: RunId::new("run-6793"),
-        turn_id: "turn-1".to_owned(),
-        cell_id: "cell-1".to_owned(),
-        call_id: 1,
-        binding: Some(PhoneBinding {
-            device_id: "emulator-5554".to_owned(),
-            control_epoch: Some(2),
-            host: None,
-        }),
-        target_ref: None,
-        limits: AppLimits::default(),
-        deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
-        secret_requests: None,
-        cursor_batch_hook: None,
-        upload_roots: Default::default(),
-    };
+    let mk_ctx = || sidecar_context("t-6793", "run-6793", "emulator-5554", 2);
 
     // 1) describe() queries lock_state when summary lacks locks, latches pause, and reports paused.
     let desc = engine
@@ -256,135 +245,81 @@ async fn issue_6590_phone_type_uses_safe_focus_fallback_avoiding_inline_attachme
     let sock_path = tmp.path().join("sidecar-6590.sock");
     let listener = UnixListener::bind(&sock_path).unwrap();
     let recorded_tap: Arc<StdMutex<Option<(f64, f64)>>> = Arc::new(StdMutex::new(None));
-    let recorded_tap_srv = Arc::clone(&recorded_tap);
+    let tap_slot = Arc::clone(&recorded_tap);
     let recorded_text: Arc<StdMutex<Option<String>>> = Arc::new(StdMutex::new(None));
-    let recorded_text_srv = Arc::clone(&recorded_text);
+    let text_slot = Arc::clone(&recorded_text);
 
-    let server = tokio::spawn(async move {
-        while let Ok((stream, _)) = listener.accept().await {
-            let tap_slot = Arc::clone(&recorded_tap_srv);
-            let text_slot = Arc::clone(&recorded_text_srv);
-            tokio::spawn(async move {
-                let (read_half, mut write_half) = stream.into_split();
-                let mut reader = BufReader::new(read_half);
-                let mut line = String::new();
-                while reader.read_line(&mut line).await.unwrap_or(0) > 0 {
-                    let req: Value = serde_json::from_str(&line).unwrap_or(Value::Null);
-                    line.clear();
-                    let id = req.get("id").cloned().unwrap_or(json!(1));
-                    let method = req.get("method").and_then(Value::as_str).unwrap_or("");
-                    let params = req.get("params").cloned().unwrap_or(json!({}));
-                    let resp = match method {
-                        "status" => json!({
-                            "id": id,
-                            "ok": true,
-                            "result": { "capabilities": { "tapPoint": true } }
-                        }),
-                        "observe" => json!({
-                            "id": id,
-                            "ok": true,
-                            "result": {
-                                "verdict": "confirmed",
-                                "effect": "done",
-                                "snapshotId": "snap-6590",
-                                "nothingSent": false,
-                                "detail": {
-                                    "snapshotId": "snap-6590",
-                                    "foregroundBundle": "com.goat.mobile",
-                                    "platform": "ios_simulator",
-                                    "locked": false,
-                                    "secureScreenDetected": false,
-                                    "privacyCurtainActive": false,
-                                    "surfaceAttested": true,
-                                    "elements": [
-                                        {
-                                            "elementRef": { "snapshotId": "snap-6590", "refId": "@e2" },
-                                            "role": "textField",
-                                            "label": "Message",
-                                            "bounds": { "x": 16.0, "y": 680.0, "width": 360.0, "height": 80.0 },
-                                            "enabled": true,
-                                            "isSecure": false
-                                        },
-                                        {
-                                            "elementRef": { "snapshotId": "snap-6590", "refId": "@e3" },
-                                            "role": "button",
-                                            "label": "attachment-chip.png",
-                                            "bounds": { "x": 140.0, "y": 700.0, "width": 110.0, "height": 40.0 },
-                                            "enabled": true,
-                                            "isSecure": false
-                                        }
-                                    ]
-                                }
-                            }
-                        }),
-                        "act" => json!({
-                            "id": id,
-                            "ok": true,
-                            "result": {
-                                "verdict": "refused",
-                                "effect": "not_sent",
-                                "nothingSent": true,
-                                "errorCode": "target_covered",
-                                "detail": {
-                                    "reason": "target center point is obscured by an overlapping UI element"
-                                }
-                            }
-                        }),
-                        "tap_point" => {
-                            let x = params.get("x").and_then(Value::as_f64).unwrap_or(-1.0);
-                            let y = params.get("y").and_then(Value::as_f64).unwrap_or(-1.0);
-                            *tap_slot.lock().unwrap() = Some((x, y));
-                            json!({
-                                "id": id,
-                                "ok": true,
-                                "result": {
-                                    "verdict": "confirmed",
-                                    "effect": "done",
-                                    "nothingSent": false,
-                                    "detail": { "x": x, "y": y }
-                                }
-                            })
-                        }
-                        "live_input" => {
-                            if let Some(txt) = params
-                                .get("event")
-                                .and_then(|e| e.get("text"))
-                                .and_then(Value::as_str)
-                            {
-                                *text_slot.lock().unwrap() = Some(txt.to_owned());
-                            }
-                            json!({ "id": id, "ok": true, "result": { "effect": "done" } })
-                        }
-                        _ => json!({ "id": id, "ok": true, "result": {} }),
-                    };
-                    let mut out = serde_json::to_string(&resp).unwrap();
-                    out.push('\n');
-                    let _ = write_half.write_all(out.as_bytes()).await;
-                }
-            });
+    let server = serve_connections(listener, move |method, params| match method {
+        "status" => json!({ "capabilities": { "tapPoint": true } }),
+        "observe" => json!({
+            "verdict": "confirmed",
+            "effect": "done",
+            "snapshotId": "snap-6590",
+            "nothingSent": false,
+            "detail": {
+                "snapshotId": "snap-6590",
+                "foregroundBundle": "com.goat.mobile",
+                "platform": "ios_simulator",
+                "locked": false,
+                "secureScreenDetected": false,
+                "privacyCurtainActive": false,
+                "surfaceAttested": true,
+                "elements": [
+                    {
+                        "elementRef": { "snapshotId": "snap-6590", "refId": "@e2" },
+                        "role": "textField",
+                        "label": "Message",
+                        "bounds": { "x": 16.0, "y": 680.0, "width": 360.0, "height": 80.0 },
+                        "enabled": true,
+                        "isSecure": false
+                    },
+                    {
+                        "elementRef": { "snapshotId": "snap-6590", "refId": "@e3" },
+                        "role": "button",
+                        "label": "attachment-chip.png",
+                        "bounds": { "x": 140.0, "y": 700.0, "width": 110.0, "height": 40.0 },
+                        "enabled": true,
+                        "isSecure": false
+                    }
+                ]
+            }
+        }),
+        "act" => json!({
+            "verdict": "refused",
+            "effect": "not_sent",
+            "nothingSent": true,
+            "errorCode": "target_covered",
+            "detail": {
+                "reason": "target center point is obscured by an overlapping UI element"
+            }
+        }),
+        "tap_point" => {
+            let x = params.get("x").and_then(Value::as_f64).unwrap_or(-1.0);
+            let y = params.get("y").and_then(Value::as_f64).unwrap_or(-1.0);
+            *tap_slot.lock().unwrap() = Some((x, y));
+            json!({
+                "verdict": "confirmed",
+                "effect": "done",
+                "nothingSent": false,
+                "detail": { "x": x, "y": y }
+            })
         }
+        "live_input" => {
+            if let Some(txt) = params
+                .get("event")
+                .and_then(|e| e.get("text"))
+                .and_then(Value::as_str)
+            {
+                *text_slot.lock().unwrap() = Some(txt.to_owned());
+            }
+            json!({ "effect": "done" })
+        }
+        _ => json!({}),
     });
 
     let adapter = Arc::new(Goat2PhoneAdapter::with_sidecar_socket(&sock_path));
     let engine = Goat2PhoneEngine::with_access_policy(adapter, Arc::new(AllowAllPhonePolicy));
-    let mk_ctx = || PhoneCallCtx {
-        thread: ThreadId::new("t-6590"),
-        run_id: RunId::new("run-6590"),
-        turn_id: "turn-1".to_owned(),
-        cell_id: "cell-1".to_owned(),
-        call_id: 1,
-        binding: Some(PhoneBinding {
-            device_id: "ios-sim-6590".to_owned(),
-            control_epoch: Some(1),
-            host: None,
-        }),
-        target_ref: None,
-        limits: AppLimits::default(),
-        deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
-        secret_requests: None,
-        cursor_batch_hook: None,
-        upload_roots: Default::default(),
-    };
+    let mk_ctx = || sidecar_context("t-6590", "run-6590", "ios-sim-6590", 1);
 
     let _ = engine
         .call(mk_ctx(), PhoneMethod::PhoneObserve, json!({}))

@@ -13,8 +13,33 @@ use crate::core::HostOptions;
 use crate::core::commands::{NewThread, create_thread};
 use crate::cua::desk::HostDesk;
 use crate::engine::fake::{FakeEngine, FakeScript};
+use crate::forge::protocol::{PullRequestActivity, PullRequestCheck, PullRequestDetail};
 use crate::stall::StallRecorder;
 use crate::store::LaneAStore;
+
+struct Dispatch<'a>(&'a Host, &'a Caller);
+
+impl Dispatch<'_> {
+    async fn call(&self, path: &str, args: Value) -> SurfaceResult {
+        handle_host(self.0, self.1, path, args).await.unwrap()
+    }
+
+    async fn assert_password_manager_excluded(&self) {
+        let excluded = self
+            .call(
+                "computer_use.request",
+                json!({
+                    "purpose": "Inspect secrets",
+                    "apps": ["com.1password.1password"]
+                }),
+            )
+            .await;
+        assert!(matches!(
+            excluded,
+            SurfaceResult::Error { ref error } if error.reason == "app_excluded"
+        ));
+    }
+}
 
 async fn start_thread_with_text(
     host: &Host,
@@ -68,7 +93,12 @@ fn sample_code_cell(
     }
 }
 
-async fn start_thread(host: &Host, codex: &FakeEngine, key: &str, cwd: &str) -> (ThreadId, Caller) {
+pub(super) async fn start_thread(
+    host: &Host,
+    codex: &FakeEngine,
+    key: &str,
+    cwd: &str,
+) -> (ThreadId, Caller) {
     start_thread_with_mode(host, codex, key, cwd, RuntimeMode::FullAccess).await
 }
 
@@ -169,6 +199,7 @@ async fn review_findings_record_replay_ownership_and_export() {
     let (host, codex, dir) = make_host().await;
     let cwd = dir.path().display().to_string();
     let (parent_tid, caller) = start_thread(&host, &codex, "rev-parent", &cwd).await;
+    let mcp = Dispatch(&host, &caller);
     let (review_tid, _review_caller) = start_thread_with_text(
         &host,
         &codex,
@@ -199,42 +230,38 @@ async fn review_findings_record_replay_ownership_and_export() {
     };
 
     // Refuses non-review thread with not_a_review_task.
-    let non_review = handle_host(
-        &host,
-        &caller,
-        "review_findings.record",
-        make_entry(parent_tid.as_str(), "req-non-review"),
-    )
-    .await
-    .unwrap();
+    let non_review = mcp
+        .call(
+            "review_findings.record",
+            make_entry(parent_tid.as_str(), "req-non-review"),
+        )
+        .await;
     assert!(matches!(
         non_review,
         SurfaceResult::Error { ref error } if error.reason == "not_a_review_task"
     ));
 
     // Refuses rebutting a high/critical finding without non-null evidence.
-    let missing_evidence = handle_host(
-        &host,
-        &caller,
-        "review_findings.record",
-        json!({
-            "taskId": review_tid,
-            "entries": [
-                {
-                    "kind": "decision",
-                    "findingId": "f-missing-ev",
-                    "severity": "critical",
-                    "cites": "src/lib.rs:12",
-                    "summary": "Critical bug.",
-                    "decision": "rebutted",
-                    "evidence": null
-                }
-            ],
-            "clientRequestId": "req-no-ev"
-        }),
-    )
-    .await
-    .unwrap();
+    let missing_evidence = mcp
+        .call(
+            "review_findings.record",
+            json!({
+                "taskId": review_tid,
+                "entries": [
+                    {
+                        "kind": "decision",
+                        "findingId": "f-missing-ev",
+                        "severity": "critical",
+                        "cites": "src/lib.rs:12",
+                        "summary": "Critical bug.",
+                        "decision": "rebutted",
+                        "evidence": null
+                    }
+                ],
+                "clientRequestId": "req-no-ev"
+            }),
+        )
+        .await;
     assert!(matches!(
         missing_evidence,
         SurfaceResult::Error { ref error }
@@ -242,26 +269,19 @@ async fn review_findings_record_replay_ownership_and_export() {
     ));
 
     // Refuses foreign thread taskId on both record and export.
-    let denied_rec = handle_host(
-        &host,
-        &caller,
-        "review_findings.record",
-        make_entry(foreign_tid.as_str(), "req-foreign"),
-    )
-    .await
-    .unwrap();
+    let denied_rec = mcp
+        .call(
+            "review_findings.record",
+            make_entry(foreign_tid.as_str(), "req-foreign"),
+        )
+        .await;
     assert!(matches!(
         denied_rec,
         SurfaceResult::Error { ref error } if error.reason == "not_your_child"
     ));
-    let denied_exp = handle_host(
-        &host,
-        &caller,
-        "review_findings.export",
-        json!({ "taskId": foreign_tid }),
-    )
-    .await
-    .unwrap();
+    let denied_exp = mcp
+        .call("review_findings.export", json!({ "taskId": foreign_tid }))
+        .await;
     assert!(matches!(
         denied_exp,
         SurfaceResult::Error { ref error } if error.reason == "not_your_child"
@@ -284,9 +304,7 @@ async fn review_findings_record_replay_ownership_and_export() {
     ));
 
     let input = make_entry(review_tid.as_str(), "req-1");
-    let first = handle_host(&host, &caller, "review_findings.record", input.clone())
-        .await
-        .unwrap();
+    let first = mcp.call("review_findings.record", input.clone()).await;
     assert!(first.is_ok(), "{first:?}");
     let SurfaceResult::Ok { value: v1, .. } = first else {
         unreachable!()
@@ -310,33 +328,29 @@ async fn review_findings_record_replay_ownership_and_export() {
     );
 
     // Idempotent replay with same clientRequestId must not duplicate entries.
-    let replay = handle_host(&host, &caller, "review_findings.record", input)
-        .await
-        .unwrap();
+    let replay = mcp.call("review_findings.record", input).await;
     let SurfaceResult::Ok { value: v2, .. } = replay else {
         panic!("expected ok replay: {replay:?}");
     };
     assert_eq!(v2["reviewLedger"].as_array().unwrap().len(), 1);
 
     // Record follow-up outcome on rebutted finding -> LaterConfirmed.
-    let outcome_res = handle_host(
-        &host,
-        &caller,
-        "review_findings.record",
-        json!({
-            "taskId": review_tid,
-            "entries": [
-                {
-                    "kind": "outcome",
-                    "findingId": "f-1",
-                    "link": { "kind": "commit", "ref": "abc123" }
-                }
-            ],
-            "clientRequestId": "req-2"
-        }),
-    )
-    .await
-    .unwrap();
+    let outcome_res = mcp
+        .call(
+            "review_findings.record",
+            json!({
+                "taskId": review_tid,
+                "entries": [
+                    {
+                        "kind": "outcome",
+                        "findingId": "f-1",
+                        "link": { "kind": "commit", "ref": "abc123" }
+                    }
+                ],
+                "clientRequestId": "req-2"
+            }),
+        )
+        .await;
     let SurfaceResult::Ok { value: v3, .. } = outcome_res else {
         panic!("expected ok outcome: {outcome_res:?}");
     };
@@ -347,14 +361,9 @@ async fn review_findings_record_replay_ownership_and_export() {
     );
 
     // Export matches persisted state and includes JSONL output with model metadata.
-    let exported = handle_host(
-        &host,
-        &caller,
-        "review_findings.export",
-        json!({ "taskId": review_tid }),
-    )
-    .await
-    .unwrap();
+    let exported = mcp
+        .call("review_findings.export", json!({ "taskId": review_tid }))
+        .await;
     let SurfaceResult::Ok { value: ve, .. } = exported else {
         panic!("expected ok export: {exported:?}");
     };
@@ -373,41 +382,35 @@ async fn review_findings_record_replay_ownership_and_export() {
     assert!(lines[0]["authorModel"].is_object());
 
     // Cross-task export with `{ from, to }` omits out-of-window entries and rejects from >= to.
-    let cross = handle_host(
-        &host,
-        &caller,
-        "review_findings.export",
-        json!({ "from": "2020-01-01", "to": "2099-01-01" }),
-    )
-    .await
-    .unwrap();
+    let cross = mcp
+        .call(
+            "review_findings.export",
+            json!({ "from": "2020-01-01", "to": "2099-01-01" }),
+        )
+        .await;
     let SurfaceResult::Ok { value: vc, .. } = cross else {
         panic!("expected ok cross-task export: {cross:?}");
     };
     assert_eq!(vc["count"], json!(1));
 
-    let empty_window = handle_host(
-        &host,
-        &caller,
-        "review_findings.export",
-        json!({ "from": "2000-01-01", "to": "2001-01-01" }),
-    )
-    .await
-    .unwrap();
+    let empty_window = mcp
+        .call(
+            "review_findings.export",
+            json!({ "from": "2000-01-01", "to": "2001-01-01" }),
+        )
+        .await;
     let SurfaceResult::Ok { value: vempty, .. } = empty_window else {
         panic!("expected ok empty window export: {empty_window:?}");
     };
     assert_eq!(vempty["count"], json!(0));
     assert_eq!(vempty["jsonl"], json!(""));
 
-    let inverted = handle_host(
-        &host,
-        &caller,
-        "review_findings.export",
-        json!({ "from": "2026-06-01", "to": "2026-06-01" }),
-    )
-    .await
-    .unwrap();
+    let inverted = mcp
+        .call(
+            "review_findings.export",
+            json!({ "from": "2026-06-01", "to": "2026-06-01" }),
+        )
+        .await;
     assert!(matches!(
         inverted,
         SurfaceResult::Error { ref error }
@@ -422,14 +425,9 @@ async fn review_findings_record_replay_ownership_and_export() {
         .join(REVIEW_FINDINGS_DIR)
         .join(fname);
     std::fs::write(&ledger_path, "{corrupt json").unwrap();
-    let corrupt = handle_host(
-        &host,
-        &caller,
-        "review_findings.export",
-        json!({ "taskId": review_tid }),
-    )
-    .await
-    .unwrap();
+    let corrupt = mcp
+        .call("review_findings.export", json!({ "taskId": review_tid }))
+        .await;
     assert!(matches!(
         corrupt,
         SurfaceResult::Error { ref error } if error.reason == "storage_failed"
@@ -441,20 +439,19 @@ async fn pull_request_link_list_fencing_and_unavailable_forge() {
     let (host, codex, dir) = make_host().await;
     let cwd = dir.path().display().to_string();
     let (tid, caller) = start_thread(&host, &codex, "pr-thread", &cwd).await;
+    let mcp = Dispatch(&host, &caller);
     let (other_tid, _) = start_thread(&host, &codex, "unrelated-thread", &cwd).await;
 
     // Refuses unrelated thread.
-    let denied = handle_host(
-        &host,
-        &caller,
-        "pull_request.link",
-        json!({
-            "threadId": other_tid,
-            "url": "https://github.com/acme/repo/pull/7"
-        }),
-    )
-    .await
-    .unwrap();
+    let denied = mcp
+        .call(
+            "pull_request.link",
+            json!({
+                "threadId": other_tid,
+                "url": "https://github.com/acme/repo/pull/7"
+            }),
+        )
+        .await;
     assert!(matches!(
         denied,
         SurfaceResult::Error { ref error } if error.reason == "not_your_child"
@@ -477,14 +474,12 @@ async fn pull_request_link_list_fencing_and_unavailable_forge() {
     ));
 
     // Link two stacked PRs on caller's thread — neither may clobber the other.
-    let linked = handle_host(
-        &host,
-        &caller,
-        "pull_request.link",
-        json!({ "url": "https://github.com/acme/repo/pull/7" }),
-    )
-    .await
-    .unwrap();
+    let linked = mcp
+        .call(
+            "pull_request.link",
+            json!({ "url": "https://github.com/acme/repo/pull/7" }),
+        )
+        .await;
     let SurfaceResult::Ok { value: lv, .. } = linked else {
         panic!("expected ok link: {linked:?}");
     };
@@ -492,14 +487,12 @@ async fn pull_request_link_list_fencing_and_unavailable_forge() {
     assert_eq!(lv["threadId"], json!(tid));
     assert_eq!(lv["url"], json!("https://github.com/acme/repo/pull/7"));
 
-    let linked_second = handle_host(
-        &host,
-        &caller,
-        "pull_request.link",
-        json!({ "url": "https://github.com/acme/repo/pull/8" }),
-    )
-    .await
-    .unwrap();
+    let linked_second = mcp
+        .call(
+            "pull_request.link",
+            json!({ "url": "https://github.com/acme/repo/pull/8" }),
+        )
+        .await;
     assert!(linked_second.is_ok(), "{linked_second:?}");
 
     // Persisted pr-links.json retains both PRs for the same thread.
@@ -507,14 +500,9 @@ async fn pull_request_link_list_fencing_and_unavailable_forge() {
     assert_eq!(persisted.get(tid.as_str()).unwrap().len(), 2);
 
     // List PRs shows both linked PRs with watching: false.
-    let listed = handle_host(
-        &host,
-        &caller,
-        "pull_request.list",
-        json!({ "states": ["open"] }),
-    )
-    .await
-    .unwrap();
+    let listed = mcp
+        .call("pull_request.list", json!({ "states": ["open"] }))
+        .await;
     let SurfaceResult::Ok { value: list_v, .. } = listed else {
         panic!("expected ok list: {listed:?}");
     };
@@ -525,27 +513,17 @@ async fn pull_request_link_list_fencing_and_unavailable_forge() {
     assert_eq!(prs[1]["watching"], json!(false));
 
     // Cursor pagination honors valid numeric offsets and rejects invalid cursors.
-    let paged = handle_host(
-        &host,
-        &caller,
-        "pull_request.list",
-        json!({ "cursor": "1" }),
-    )
-    .await
-    .unwrap();
+    let paged = mcp
+        .call("pull_request.list", json!({ "cursor": "1" }))
+        .await;
     let SurfaceResult::Ok { value: page_v, .. } = paged else {
         panic!("expected ok cursor list: {paged:?}");
     };
     assert_eq!(page_v["total"], json!(2));
     assert_eq!(page_v["pullRequests"].as_array().unwrap().len(), 1);
-    let bad_cursor = handle_host(
-        &host,
-        &caller,
-        "pull_request.list",
-        json!({ "cursor": "not-a-number" }),
-    )
-    .await
-    .unwrap();
+    let bad_cursor = mcp
+        .call("pull_request.list", json!({ "cursor": "not-a-number" }))
+        .await;
     assert!(matches!(
         bad_cursor,
         SurfaceResult::Error { ref error }
@@ -561,24 +539,18 @@ async fn pull_request_link_list_fencing_and_unavailable_forge() {
     assert_eq!(loaded_legacy.get(tid.as_str()).unwrap().len(), 1);
 
     // A missing forge cannot establish a baseline; unwatch is idempotent.
-    let res = handle_host(&host, &caller, "pull_request.watch", json!({}))
-        .await
-        .unwrap();
+    let res = mcp.call("pull_request.watch", json!({})).await;
     assert!(
         matches!(res, SurfaceResult::Error { ref error } if error.code == ErrorCode::Unavailable)
     );
-    let res = handle_host(&host, &caller, "pull_request.unwatch", json!({}))
-        .await
-        .unwrap();
+    let res = mcp.call("pull_request.unwatch", json!({})).await;
     assert!(
         matches!(res, SurfaceResult::Ok { ref value, .. } if value["watching"] == false && value["wasWatching"] == false)
     );
 
     // Corrupt pr-links.json must return storage_failed rather than silently overwriting.
     std::fs::write(host.options().data_dir.join(PR_LINKS_FILE), "{corrupt").unwrap();
-    let corrupt_list = handle_host(&host, &caller, "pull_request.list", json!({}))
-        .await
-        .unwrap();
+    let corrupt_list = mcp.call("pull_request.list", json!({})).await;
     assert!(matches!(
         corrupt_list,
         SurfaceResult::Error { ref error } if error.reason == "storage_failed"
@@ -590,16 +562,15 @@ async fn pull_request_unlink_tombstone_hides_pr_from_mcp_list_and_watch() {
     let (host, codex, dir) = make_host().await;
     let cwd = dir.path().display().to_string();
     let (tid, caller) = start_thread(&host, &codex, "pr-unlink-mcp", &cwd).await;
+    let mcp = Dispatch(&host, &caller);
 
     // 1. Agent links PR #7 via MCP (writes both ForgeHost thread-prs.json and pr-links.json).
-    let linked = handle_host(
-        &host,
-        &caller,
-        "pull_request.link",
-        json!({ "url": "https://github.com/acme/repo/pull/7" }),
-    )
-    .await
-    .unwrap();
+    let linked = mcp
+        .call(
+            "pull_request.link",
+            json!({ "url": "https://github.com/acme/repo/pull/7" }),
+        )
+        .await;
     assert!(linked.is_ok(), "{linked:?}");
 
     // 2. UI unlinks PR #7 via ForgeHost tombstone.
@@ -611,9 +582,7 @@ async fn pull_request_unlink_tombstone_hides_pr_from_mcp_list_and_watch() {
     assert!(host.forge().unlink_thread_pr(&tid, &pr7_ref).unwrap());
 
     // 3. MCP pull_request.list MUST hide the tombstoned PR even though pr-links.json still holds it.
-    let listed = handle_host(&host, &caller, "pull_request.list", json!({}))
-        .await
-        .unwrap();
+    let listed = mcp.call("pull_request.list", json!({})).await;
     let SurfaceResult::Ok { value: list_v, .. } = listed else {
         panic!("expected ok list: {listed:?}");
     };
@@ -625,9 +594,7 @@ async fn pull_request_unlink_tombstone_hides_pr_from_mcp_list_and_watch() {
 
     // 4. MCP pull_request.watch without explicit url MUST return pull_request_not_found
     //    rather than falling back to the unlinked entry in pr-links.json.
-    let watch_res = handle_host(&host, &caller, "pull_request.watch", json!({}))
-        .await
-        .unwrap();
+    let watch_res = mcp.call("pull_request.watch", json!({})).await;
     assert!(
         matches!(
             watch_res,
@@ -638,18 +605,14 @@ async fn pull_request_unlink_tombstone_hides_pr_from_mcp_list_and_watch() {
     );
 
     // 5. Explicit pull_request.link clears the tombstone and makes PR #7 visible again.
-    let relinked = handle_host(
-        &host,
-        &caller,
-        "pull_request.link",
-        json!({ "url": "https://github.com/acme/repo/pull/7" }),
-    )
-    .await
-    .unwrap();
+    let relinked = mcp
+        .call(
+            "pull_request.link",
+            json!({ "url": "https://github.com/acme/repo/pull/7" }),
+        )
+        .await;
     assert!(relinked.is_ok(), "{relinked:?}");
-    let listed_after = handle_host(&host, &caller, "pull_request.list", json!({}))
-        .await
-        .unwrap();
+    let listed_after = mcp.call("pull_request.list", json!({})).await;
     let SurfaceResult::Ok { value: list_v2, .. } = listed_after else {
         panic!("expected ok list after relink: {listed_after:?}");
     };
@@ -725,33 +688,161 @@ impl crate::forge::ForgeBackend for ControlledWatchBackend {
     }
 }
 
+pub(super) fn check(status: &str) -> PullRequestCheck {
+    PullRequestCheck {
+        name: "build".into(),
+        status: status.into(),
+        description: None,
+        url: None,
+        required: Some(true),
+        placeholder: None,
+    }
+}
+
+pub(super) fn pr_detail(
+    summary: PullRequestSummary,
+    checks: Vec<PullRequestCheck>,
+) -> PullRequestDetail {
+    PullRequestDetail {
+        merge_queue: None,
+        merge_queue_removal: None,
+        closing_issues: None,
+        maintainer_can_modify: None,
+        can_edit_maintainer_edits: None,
+        summary,
+        body: None,
+        head_sha: Some("abc".into()),
+        reviewers: None,
+        checks: Some(checks),
+        merge_state_status: None,
+        behind_by: None,
+        merge_capabilities: None,
+    }
+}
+
+pub(super) fn empty_activity() -> PullRequestActivity {
+    PullRequestActivity {
+        comments: vec![],
+        comments_truncated: false,
+        review_threads_truncated: false,
+        viewer: "agent".into(),
+        check_runs: vec![],
+    }
+}
+
+pub(super) fn forge_config(
+    backend: impl crate::forge::ForgeBackend,
+) -> crate::forge::host::ForgeHostConfig {
+    crate::forge::host::ForgeHostConfig {
+        service: Some(crate::forge::ForgeService::new(Arc::new(backend))),
+        ..Default::default()
+    }
+}
+
+impl WatchBackend {
+    fn new(summary: PullRequestSummary, checks: Vec<PullRequestCheck>) -> Self {
+        Self {
+            detail: Arc::new(Mutex::new(pr_detail(summary, checks))),
+            activity: Arc::new(Mutex::new(empty_activity())),
+        }
+    }
+}
+
+const WATCH_URL: &str = "https://github.com/acme/repo/pull/7";
+
+async fn start_watching(
+    backend: impl crate::forge::ForgeBackend,
+    key: &str,
+) -> (Host, FakeEngine, tempfile::TempDir, ThreadId, Caller) {
+    let (host, codex, dir) = make_host_with_forge(None, None, Some(forge_config(backend))).await;
+    let (tid, caller) = start_thread(&host, &codex, key, &dir.path().display().to_string()).await;
+    assert!(
+        handle_host(
+            &host,
+            &caller,
+            "pull_request.watch",
+            json!({"url": WATCH_URL})
+        )
+        .await
+        .unwrap()
+        .is_ok()
+    );
+    (host, codex, dir, tid, caller)
+}
+
+impl ControlledWatchBackend {
+    async fn block_sweep(&self, host: &Host) -> tokio::task::JoinHandle<Result<(), String>> {
+        self.mode.store(3, std::sync::atomic::Ordering::SeqCst);
+        let task_host = host.clone();
+        let sweep = tokio::spawn(async move { crate::core::pr_watch::sweep(&task_host).await });
+        tokio::time::timeout(Duration::from_secs(10), self.started.notified())
+            .await
+            .unwrap();
+        sweep
+    }
+
+    async fn release_sweep(&self, sweep: tokio::task::JoinHandle<Result<(), String>>) {
+        self.release.notify_one();
+        tokio::time::timeout(Duration::from_secs(10), sweep)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+    }
+}
+
+fn watch_input(client_request_id: &str, text: &str) -> crate::core::actor::NewInput {
+    crate::core::actor::NewInput {
+        caller_run: None,
+        from: InputSource::System,
+        created_by: None,
+        sender_thread_id: None,
+        creation_source: None,
+        text: text.into(),
+        attachments: vec![],
+        context_records: Vec::new(),
+        mode: Some(InputMode::Followup),
+        client_request_id: client_request_id.into(),
+        kind: None,
+        source: None,
+        request_hash: None,
+        target_boundary: None,
+        model_override: None,
+        quoted_message: None,
+        trigger: None,
+    }
+}
+
+async fn stop_and_hold(host: &Host, tid: &ThreadId) {
+    use crate::core::actor::Msg;
+    crate::core::commands::ask(host, tid, |tx| Msg::Stop {
+        hold: true,
+        fence: None,
+        reply: Some(tx),
+    })
+    .await
+    .unwrap();
+}
+
+/// Every input a PR watch wake put in the thread's log: (client request id, text).
+pub(super) fn watch_inputs(host: &Host, tid: &ThreadId) -> Vec<(String, String)> {
+    host.store()
+        .read_after(tid, 0)
+        .unwrap()
+        .into_iter()
+        .filter_map(|line| match line.event {
+            LogEvent::InputAccepted(input) if input.client_request_id.starts_with("pr-watch:") => {
+                Some((input.client_request_id, input.text))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 fn controlled_watch_backend() -> ControlledWatchBackend {
-    let parsed = parse_pr_url("https://github.com/acme/repo/pull/7").unwrap();
+    let parsed = parse_pr_url(WATCH_URL).unwrap();
     ControlledWatchBackend {
-        inner: WatchBackend {
-            detail: Arc::new(Mutex::new(crate::forge::protocol::PullRequestDetail {
-                merge_queue: None,
-                merge_queue_removal: None,
-                closing_issues: None,
-                maintainer_can_modify: None,
-                can_edit_maintainer_edits: None,
-                summary: fallback_pr_summary(&parsed),
-                body: None,
-                head_sha: Some("abc".into()),
-                reviewers: None,
-                checks: Some(vec![]),
-                merge_state_status: None,
-                behind_by: None,
-                merge_capabilities: None,
-            })),
-            activity: Arc::new(Mutex::new(crate::forge::protocol::PullRequestActivity {
-                comments: vec![],
-                comments_truncated: false,
-                review_threads_truncated: false,
-                viewer: "agent".into(),
-                check_runs: vec![],
-            })),
-        },
+        inner: WatchBackend::new(fallback_pr_summary(&parsed), vec![]),
         mode: Arc::new(std::sync::atomic::AtomicU8::new(0)),
         started: Arc::new(tokio::sync::Notify::new()),
         release: Arc::new(tokio::sync::Notify::new()),
@@ -762,25 +853,7 @@ fn controlled_watch_backend() -> ControlledWatchBackend {
 async fn pull_request_watch_rate_limit_and_eight_failures() {
     use std::sync::atomic::Ordering;
     let backend = controlled_watch_backend();
-    let forge = crate::forge::host::ForgeHostConfig {
-        service: Some(crate::forge::ForgeService::new(Arc::new(backend.clone()))),
-        ..Default::default()
-    };
-    let (host, codex, dir) = make_host_with_forge(None, None, Some(forge)).await;
-    let (tid, caller) = start_thread(
-        &host,
-        &codex,
-        "watch-failures",
-        &dir.path().display().to_string(),
-    )
-    .await;
-    let url = "https://github.com/acme/repo/pull/7";
-    assert!(
-        handle_host(&host, &caller, "pull_request.watch", json!({"url":url}))
-            .await
-            .unwrap()
-            .is_ok()
-    );
+    let (host, codex, _dir, tid, _caller) = start_watching(backend.clone(), "watch-failures").await;
     let path = host.options().data_dir.join("pr-watches.json");
     backend.mode.store(2, Ordering::SeqCst);
     let start = chrono::Utc::now().timestamp_millis();
@@ -803,49 +876,21 @@ async fn pull_request_watch_rate_limit_and_eight_failures() {
         }
     }
     assert_eq!(watches.as_array().unwrap().len(), 0);
-    let wakes: Vec<_> = host
-        .store()
-        .read_after(&tid, 0)
-        .unwrap()
-        .into_iter()
-        .filter_map(|line| match line.event {
-            LogEvent::InputAccepted(input) if input.client_request_id.starts_with("pr-watch:") => {
-                Some(input.text)
-            }
-            _ => None,
-        })
-        .collect();
+    let wakes = watch_inputs(&host, &tid);
     assert_eq!(wakes.len(), 1);
-    assert!(wakes[0].contains("failed to read it from the host 8 times in a row"));
+    assert!(
+        wakes[0]
+            .1
+            .contains("failed to read it from the host 8 times in a row")
+    );
     host.shutdown().await;
 }
 
 #[tokio::test]
 async fn pull_request_watch_reports_no_checks_once_per_head() {
     let backend = controlled_watch_backend();
-    let forge = crate::forge::host::ForgeHostConfig {
-        service: Some(crate::forge::ForgeService::new(Arc::new(backend.clone()))),
-        ..Default::default()
-    };
-    let (host, codex, dir) = make_host_with_forge(None, None, Some(forge)).await;
-    let (tid, caller) = start_thread(
-        &host,
-        &codex,
-        "watch-no-checks",
-        &dir.path().display().to_string(),
-    )
-    .await;
-    assert!(
-        handle_host(
-            &host,
-            &caller,
-            "pull_request.watch",
-            json!({"url":"https://github.com/acme/repo/pull/7"})
-        )
-        .await
-        .unwrap()
-        .is_ok()
-    );
+    let (host, codex, _dir, tid, _caller) =
+        start_watching(backend.clone(), "watch-no-checks").await;
     let path = host.options().data_dir.join("pr-watches.json");
     let expire = || {
         let mut watches: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
@@ -853,26 +898,16 @@ async fn pull_request_watch_reports_no_checks_once_per_head() {
             json!(chrono::Utc::now().timestamp_millis() - 16 * 60_000);
         std::fs::write(&path, serde_json::to_vec(&watches).unwrap()).unwrap();
     };
-    let wakes = || {
-        host.store()
-            .read_after(&tid, 0)
-            .unwrap()
-            .into_iter()
-            .filter_map(|line| match line.event {
-                LogEvent::InputAccepted(input)
-                    if input.client_request_id.starts_with("pr-watch:") =>
-                {
-                    Some(input.text)
-                }
-                _ => None,
-            })
-            .collect::<Vec<_>>()
-    };
+    let wakes = || watch_inputs(&host, &tid);
     end_turn(&host, &codex, &tid).await;
     expire();
     crate::core::pr_watch::sweep(&host).await.unwrap();
     assert_eq!(wakes().len(), 1);
-    assert!(wakes()[0].contains("No checks have reported on abc after 16 minutes"));
+    assert!(
+        wakes()[0]
+            .1
+            .contains("No checks have reported on abc after 16 minutes")
+    );
     crate::core::pr_watch::sweep(&host).await.unwrap();
     assert_eq!(wakes().len(), 1);
     backend.inner.detail.lock().unwrap().head_sha = Some("def".into());
@@ -882,43 +917,15 @@ async fn pull_request_watch_reports_no_checks_once_per_head() {
     expire();
     crate::core::pr_watch::sweep(&host).await.unwrap();
     assert_eq!(wakes().len(), 2);
-    assert!(wakes()[1].contains("No checks have reported on def"));
+    assert!(wakes()[1].1.contains("No checks have reported on def"));
     host.shutdown().await;
 }
 
 #[tokio::test]
 async fn pull_request_watch_done_between_read_and_delivery_drops_wake() {
-    use std::sync::atomic::Ordering;
     let backend = controlled_watch_backend();
-    let forge = crate::forge::host::ForgeHostConfig {
-        service: Some(crate::forge::ForgeService::new(Arc::new(backend.clone()))),
-        ..Default::default()
-    };
-    let (host, codex, dir) = make_host_with_forge(None, None, Some(forge)).await;
-    let (tid, caller) = start_thread(
-        &host,
-        &codex,
-        "watch-hanging",
-        &dir.path().display().to_string(),
-    )
-    .await;
-    assert!(
-        handle_host(
-            &host,
-            &caller,
-            "pull_request.watch",
-            json!({"url":"https://github.com/acme/repo/pull/7"})
-        )
-        .await
-        .unwrap()
-        .is_ok()
-    );
-    backend.mode.store(3, Ordering::SeqCst);
-    let task_host = host.clone();
-    let sweep = tokio::spawn(async move { crate::core::pr_watch::sweep(&task_host).await });
-    tokio::time::timeout(Duration::from_secs(10), backend.started.notified())
-        .await
-        .unwrap();
+    let (host, _codex, _dir, tid, _caller) = start_watching(backend.clone(), "watch-hanging").await;
+    let sweep = backend.block_sweep(&host).await;
     host.append(
         &tid,
         vec![LogEvent::ThreadChanged(Box::new(
@@ -931,49 +938,17 @@ async fn pull_request_watch_done_between_read_and_delivery_drops_wake() {
     )
     .unwrap();
     backend.inner.detail.lock().unwrap().summary.state = PullRequestState::Merged;
-    backend.release.notify_one();
-    tokio::time::timeout(Duration::from_secs(10), sweep)
-        .await
-        .unwrap()
-        .unwrap()
-        .unwrap();
+    backend.release_sweep(sweep).await;
     assert!(!host.store().read_after(&tid, 0).unwrap().iter().any(|line| matches!(&line.event, LogEvent::InputAccepted(input) if input.client_request_id.starts_with("pr-watch:"))));
     host.shutdown().await;
 }
 
 #[tokio::test]
 async fn pull_request_list_answers_during_hanging_watch_read() {
-    use std::sync::atomic::Ordering;
     let backend = controlled_watch_backend();
-    let forge = crate::forge::host::ForgeHostConfig {
-        service: Some(crate::forge::ForgeService::new(Arc::new(backend.clone()))),
-        ..Default::default()
-    };
-    let (host, codex, dir) = make_host_with_forge(None, None, Some(forge)).await;
-    let (_tid, caller) = start_thread(
-        &host,
-        &codex,
-        "watch-list-hanging",
-        &dir.path().display().to_string(),
-    )
-    .await;
-    assert!(
-        handle_host(
-            &host,
-            &caller,
-            "pull_request.watch",
-            json!({"url":"https://github.com/acme/repo/pull/7"})
-        )
-        .await
-        .unwrap()
-        .is_ok()
-    );
-    backend.mode.store(3, Ordering::SeqCst);
-    let task_host = host.clone();
-    let sweep = tokio::spawn(async move { crate::core::pr_watch::sweep(&task_host).await });
-    tokio::time::timeout(Duration::from_secs(10), backend.started.notified())
-        .await
-        .unwrap();
+    let (host, _codex, _dir, _tid, caller) =
+        start_watching(backend.clone(), "watch-list-hanging").await;
+    let sweep = backend.block_sweep(&host).await;
     let list = tokio::time::timeout(
         Duration::from_secs(5),
         handle_host(&host, &caller, "pull_request.list", json!({})),
@@ -982,62 +957,21 @@ async fn pull_request_list_answers_during_hanging_watch_read() {
     .unwrap()
     .unwrap();
     assert!(list.is_ok());
-    backend.release.notify_one();
-    tokio::time::timeout(Duration::from_secs(10), sweep)
-        .await
-        .unwrap()
-        .unwrap()
-        .unwrap();
+    backend.release_sweep(sweep).await;
     host.shutdown().await;
 }
 
 #[tokio::test]
 async fn pull_request_unwatch_cancels_queued_and_rejects_inflight_wake() {
-    use crate::core::actor::{Msg, NewInput};
-    use goat2_contracts::InputSource;
+    use crate::core::actor::Msg;
     let backend = controlled_watch_backend();
-    let forge = crate::forge::host::ForgeHostConfig {
-        service: Some(crate::forge::ForgeService::new(Arc::new(backend))),
-        ..Default::default()
-    };
-    let (host, codex, dir) = make_host_with_forge(None, None, Some(forge)).await;
-    let (tid, caller) = start_thread(
-        &host,
-        &codex,
-        "watch-cancel",
-        &dir.path().display().to_string(),
-    )
-    .await;
-    let url = "https://github.com/acme/repo/pull/7";
-    assert!(
-        handle_host(&host, &caller, "pull_request.watch", json!({"url":url}))
-            .await
-            .unwrap()
-            .is_ok()
-    );
+    let (host, _codex, _dir, tid, caller) = start_watching(backend, "watch-cancel").await;
+    let url = WATCH_URL;
     let path = host.options().data_dir.join("pr-watches.json");
     let mut watches: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     watches[0]["pending"] = json!({"id":"pr-watch:queued", "text":"update", "cursor":watches[0]["cursor"], "ended":false});
     std::fs::write(&path, serde_json::to_vec(&watches).unwrap()).unwrap();
-    let input = || NewInput {
-        caller_run: None,
-        from: InputSource::System,
-        created_by: None,
-        sender_thread_id: None,
-        creation_source: None,
-        text: "update".into(),
-        attachments: vec![],
-        context_records: Vec::new(),
-        mode: Some(InputMode::Followup),
-        client_request_id: "pr-watch:queued".into(),
-        kind: None,
-        source: None,
-        request_hash: None,
-        target_boundary: None,
-        model_override: None,
-        quoted_message: None,
-        trigger: None,
-    };
+    let input = || watch_input("pr-watch:queued", "update");
     hold_queue(&host, &tid).await;
     let ack = crate::core::commands::ask(&host, &tid, |tx| Msg::Wake(input(), tx))
         .await
@@ -1073,119 +1007,32 @@ async fn pull_request_unwatch_cancels_queued_and_rejects_inflight_wake() {
 
 #[tokio::test]
 async fn pull_request_stop_cancels_a_final_wake_after_watch_ended() {
-    use crate::core::actor::{Msg, NewInput};
-    use goat2_contracts::InputSource;
+    use crate::core::actor::Msg;
     let backend = controlled_watch_backend();
-    let forge = crate::forge::host::ForgeHostConfig {
-        service: Some(crate::forge::ForgeService::new(Arc::new(backend))),
-        ..Default::default()
-    };
-    let (host, codex, dir) = make_host_with_forge(None, None, Some(forge)).await;
-    let (tid, caller) = start_thread(
-        &host,
-        &codex,
-        "watch-stop-final",
-        &dir.path().display().to_string(),
-    )
-    .await;
-    assert!(
-        handle_host(
-            &host,
-            &caller,
-            "pull_request.watch",
-            json!({"url":"https://github.com/acme/repo/pull/7"})
-        )
-        .await
-        .unwrap()
-        .is_ok()
-    );
+    let (host, _codex, _dir, tid, _caller) = start_watching(backend, "watch-stop-final").await;
     let path = host.options().data_dir.join("pr-watches.json");
     let mut watches: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     watches[0]["pending"] = json!({"id":"pr-watch:final", "text":"final update", "cursor":watches[0]["cursor"], "ended":true});
     std::fs::write(&path, serde_json::to_vec(&watches).unwrap()).unwrap();
-    let input = NewInput {
-        caller_run: None,
-        from: InputSource::System,
-        created_by: None,
-        sender_thread_id: None,
-        creation_source: None,
-        text: "final update".into(),
-        attachments: vec![],
-        context_records: Vec::new(),
-        mode: Some(InputMode::Followup),
-        client_request_id: "pr-watch:final".into(),
-        kind: None,
-        source: None,
-        request_hash: None,
-        target_boundary: None,
-        model_override: None,
-        quoted_message: None,
-        trigger: None,
-    };
+    let input = watch_input("pr-watch:final", "final update");
     hold_queue(&host, &tid).await;
     let ack = crate::core::commands::ask(&host, &tid, |tx| Msg::Wake(input, tx))
         .await
         .unwrap();
     std::fs::write(&path, "[]").unwrap();
-    crate::core::commands::ask(&host, &tid, |tx| Msg::Stop {
-        hold: true,
-        fence: None,
-        reply: Some(tx),
-    })
-    .await
-    .unwrap();
+    stop_and_hold(&host, &tid).await;
     assert!(host.store().read_after(&tid, 0).unwrap().iter().any(|line| matches!(&line.event, LogEvent::InputChanged(change) if change.input_id == ack.input_id && change.cancelled == Some(true))));
     host.shutdown().await;
 }
 
 #[tokio::test]
 async fn pull_request_watch_skips_archived_and_refuses_done_admission() {
-    use crate::core::actor::{Msg, NewInput};
-    use goat2_contracts::{InputSource, SettledOverride, ThreadChanged};
+    use crate::core::actor::Msg;
+    use goat2_contracts::{SettledOverride, ThreadChanged};
     let parsed = parse_pr_url("https://github.com/acme/repo/pull/7").unwrap();
-    let backend = WatchBackend {
-        detail: Arc::new(Mutex::new(crate::forge::protocol::PullRequestDetail {
-            merge_queue: None,
-            merge_queue_removal: None,
-            closing_issues: None,
-            maintainer_can_modify: None,
-            can_edit_maintainer_edits: None,
-            summary: fallback_pr_summary(&parsed),
-            body: None,
-            head_sha: Some("abc".into()),
-            reviewers: None,
-            checks: Some(vec![]),
-            merge_state_status: None,
-            behind_by: None,
-            merge_capabilities: None,
-        })),
-        activity: Arc::new(Mutex::new(crate::forge::protocol::PullRequestActivity {
-            comments: vec![],
-            comments_truncated: false,
-            review_threads_truncated: false,
-            viewer: "agent".into(),
-            check_runs: vec![],
-        })),
-    };
-    let forge = crate::forge::host::ForgeHostConfig {
-        service: Some(crate::forge::ForgeService::new(Arc::new(backend))),
-        ..Default::default()
-    };
-    let (host, codex, dir) = make_host_with_forge(None, None, Some(forge)).await;
-    let (tid, caller) = start_thread(
-        &host,
-        &codex,
-        "watch-archive",
-        &dir.path().display().to_string(),
-    )
-    .await;
-    let url = "https://github.com/acme/repo/pull/7";
-    assert!(
-        handle_host(&host, &caller, "pull_request.watch", json!({"url": url}))
-            .await
-            .unwrap()
-            .is_ok()
-    );
+    let backend = WatchBackend::new(fallback_pr_summary(&parsed), vec![]);
+    let (host, _codex, _dir, tid, caller) = start_watching(backend, "watch-archive").await;
+    let url = WATCH_URL;
     let pr = goat2_contracts::PullRequestRef {
         host: parsed.host,
         repository: parsed.repository,
@@ -1229,25 +1076,7 @@ async fn pull_request_watch_skips_archived_and_refuses_done_admission() {
     assert!(
         matches!(refused, SurfaceResult::Error { ref error } if error.message == format!("Thread {tid} is settled or archived and cannot watch pull requests."))
     );
-    let input = NewInput {
-        caller_run: None,
-        from: InputSource::System,
-        created_by: None,
-        sender_thread_id: None,
-        creation_source: None,
-        text: "watch update".into(),
-        attachments: vec![],
-        context_records: Vec::new(),
-        mode: Some(InputMode::Followup),
-        client_request_id: "pr-watch:race".into(),
-        kind: None,
-        source: None,
-        request_hash: None,
-        target_boundary: None,
-        model_override: None,
-        quoted_message: None,
-        trigger: None,
-    };
+    let input = watch_input("pr-watch:race", "watch update");
     assert!(
         crate::core::commands::ask(&host, &tid, |tx| Msg::Wake(input, tx))
             .await
@@ -1271,13 +1100,7 @@ async fn pull_request_watch_skips_archived_and_refuses_done_admission() {
             .unwrap()
             .is_ok()
     );
-    crate::core::commands::ask(&host, &tid, |tx| Msg::Stop {
-        hold: true,
-        fence: None,
-        reply: Some(tx),
-    })
-    .await
-    .unwrap();
+    stop_and_hold(&host, &tid).await;
     assert!(
         !crate::core::pr_watch::watching(&host, &tid, &pr)
             .await
@@ -1285,54 +1108,19 @@ async fn pull_request_watch_skips_archived_and_refuses_done_admission() {
     );
     host.shutdown().await;
 }
+
 #[tokio::test]
 async fn pull_request_watch_wakes_once_and_unwatch_stops_polling() {
-    use crate::forge::protocol::{
-        PullRequestActivity, PullRequestCheck, PullRequestDetail, PullRequestRemark,
-    };
+    use crate::forge::protocol::PullRequestRemark;
     let parsed = parse_pr_url("https://github.com/acme/repo/pull/7").unwrap();
-    let backend = WatchBackend {
-        detail: Arc::new(Mutex::new(PullRequestDetail {
-            merge_queue: None,
-            merge_queue_removal: None,
-            closing_issues: None,
-            maintainer_can_modify: None,
-            can_edit_maintainer_edits: None,
-            summary: fallback_pr_summary(&parsed),
-            body: None,
-            head_sha: Some("abc".into()),
-            reviewers: None,
-            checks: Some(vec![PullRequestCheck {
-                name: "build".into(),
-                status: "pending".into(),
-                description: None,
-                url: None,
-                required: Some(true),
-                placeholder: None,
-            }]),
-            merge_state_status: None,
-            behind_by: None,
-            merge_capabilities: None,
-        })),
-        activity: Arc::new(Mutex::new(PullRequestActivity {
-            comments: vec![],
-            comments_truncated: false,
-            review_threads_truncated: false,
-            viewer: "agent".into(),
-            check_runs: vec![],
-        })),
-    };
-    let forge = crate::forge::host::ForgeHostConfig {
-        service: Some(crate::forge::ForgeService::new(Arc::new(backend.clone()))),
-        ..Default::default()
-    };
+    let backend = WatchBackend::new(fallback_pr_summary(&parsed), vec![check("pending")]);
+    let forge = forge_config(backend.clone());
     let (host, codex, dir) = make_host_with_forge(None, None, Some(forge)).await;
     let cwd = dir.path().display().to_string();
     let (tid, caller) = start_thread(&host, &codex, "watch-thread", &cwd).await;
+    let mcp = Dispatch(&host, &caller);
     let url = "https://github.com/acme/repo/pull/7";
-    let watch = handle_host(&host, &caller, "pull_request.watch", json!({"url":url}))
-        .await
-        .unwrap();
+    let watch = mcp.call("pull_request.watch", json!({"url":url})).await;
     assert!(
         matches!(watch, SurfaceResult::Ok { ref value, .. } if value["watching"] == true && value["wasWatching"] == false)
     );
@@ -1353,9 +1141,7 @@ async fn pull_request_watch_wakes_once_and_unwatch_stops_polling() {
         )
         .unwrap();
     }
-    let repeat = handle_host(&host, &caller, "pull_request.watch", json!({"url":url}))
-        .await
-        .unwrap();
+    let repeat = mcp.call("pull_request.watch", json!({"url":url})).await;
     assert!(matches!(repeat, SurfaceResult::Ok { ref value, .. } if value["wasWatching"] == true));
     let links = host.forge().linked_thread_prs(&tid);
     assert_eq!(
@@ -1367,21 +1153,14 @@ async fn pull_request_watch_wakes_once_and_unwatch_stops_polling() {
             .title,
         "Preserved title"
     );
-    let invalid = handle_host(
-        &host,
-        &caller,
-        "pull_request.watch",
-        json!({"url":"not a url"}),
-    )
-    .await
-    .unwrap();
+    let invalid = mcp
+        .call("pull_request.watch", json!({"url":"not a url"}))
+        .await;
     assert!(
         matches!(invalid, SurfaceResult::Error { ref error } if error.code == ErrorCode::InvalidRequest)
     );
     crate::core::pr_watch::sweep(&host).await.unwrap();
-    let wakes = || {
-        host.store().read_after(&tid, 0).unwrap().iter().filter(|line| matches!(&line.event, LogEvent::InputAccepted(input) if input.client_request_id.starts_with("pr-watch:"))).count()
-    };
+    let wakes = || watch_inputs(&host, &tid).len();
     assert_eq!(wakes(), 0);
     backend.detail.lock().unwrap().checks.as_mut().unwrap()[0].status = "success".into();
     backend
@@ -1412,25 +1191,19 @@ async fn pull_request_watch_wakes_once_and_unwatch_stops_polling() {
     assert_eq!(wakes(), 1);
     // The update started a run; the agent unwatches from that run.
     let caller = current_caller(&host, &codex, &tid).await;
-    let removed = handle_host(&host, &caller, "pull_request.unwatch", json!({"url":url}))
-        .await
-        .unwrap();
+    let mcp = Dispatch(&host, &caller);
+    let removed = mcp.call("pull_request.unwatch", json!({"url":url})).await;
     assert!(matches!(removed, SurfaceResult::Ok { ref value, .. } if value["wasWatching"] == true));
     backend.activity.lock().unwrap().comments[0].edited_at = Some("2099-01-02T00:00:00Z".into());
     crate::core::pr_watch::sweep(&host).await.unwrap();
     assert_eq!(wakes(), 1);
 
     // A new watch and its cursor survive closing and reopening the host.
-    let again = handle_host(&host, &caller, "pull_request.watch", json!({"url":url}))
-        .await
-        .unwrap();
+    let again = mcp.call("pull_request.watch", json!({"url":url})).await;
     assert!(again.is_ok(), "{again:?}");
     host.shutdown().await;
     drop(host);
-    let forge = crate::forge::host::ForgeHostConfig {
-        service: Some(crate::forge::ForgeService::new(Arc::new(backend.clone()))),
-        ..Default::default()
-    };
+    let forge = forge_config(backend.clone());
     let opts = HostOptions {
         forge: Some(forge),
         memory_sample: Duration::from_secs(3600),
@@ -1456,7 +1229,7 @@ async fn pull_request_watch_wakes_once_and_unwatch_stops_polling() {
             .unwrap()
     );
     crate::core::pr_watch::sweep(&restarted).await.unwrap();
-    let count = restarted.store().read_after(&tid, 0).unwrap().iter().filter(|line| matches!(&line.event, LogEvent::InputAccepted(input) if input.client_request_id.starts_with("pr-watch:"))).count();
+    let count = watch_inputs(&restarted, &tid).len();
     assert_eq!(count, 1, "restart must not repeat an unchanged wake");
     backend.detail.lock().unwrap().summary.state = PullRequestState::Merged;
     crate::core::pr_watch::sweep(&restarted).await.unwrap();
@@ -1465,7 +1238,7 @@ async fn pull_request_watch_wakes_once_and_unwatch_stops_polling() {
             .await
             .unwrap()
     );
-    let count = restarted.store().read_after(&tid, 0).unwrap().iter().filter(|line| matches!(&line.event, LogEvent::InputAccepted(input) if input.client_request_id.starts_with("pr-watch:"))).count();
+    let count = watch_inputs(&restarted, &tid).len();
     assert_eq!(count, 2, "merge produces one final wake");
     restarted.shutdown().await;
 }
@@ -1589,35 +1362,44 @@ async fn pull_request_watch_live_public_cycle() {
     host.shutdown().await;
 }
 
+async fn enqueue(
+    host: &Host,
+    tid: &ThreadId,
+    text: &str,
+    req_id: String,
+    client_request_id: String,
+) {
+    host.command(ClientFrame::SendInput {
+        machine: None,
+        context_records: None,
+        req_id,
+        client_request_id,
+        thread_id: tid.clone(),
+        text: text.to_owned(),
+        mode: InputMode::Followup,
+        attachments: None,
+        workspace_strategy: None,
+        expected_pool_owner: None,
+        model_override: None,
+        quoted_message: None,
+    })
+    .await
+    .unwrap();
+}
+
 #[tokio::test]
 async fn queue_list_read_edit_reorder_cancel_and_resume() {
     let (host, codex, dir) = make_host().await;
     let cwd = dir.path().display().to_string();
     let (tid, caller) = start_thread(&host, &codex, "queue-thread", &cwd).await;
+    let mcp = Dispatch(&host, &caller);
 
     // Enqueue two inputs while the first run is active.
     for (i, text) in ["first queued", "second queued"].into_iter().enumerate() {
-        host.command(ClientFrame::SendInput {
-            machine: None,
-            context_records: None,
-            req_id: format!("qreq-{i}"),
-            client_request_id: format!("qkey-{i}"),
-            thread_id: tid.clone(),
-            text: text.to_owned(),
-            mode: InputMode::Followup,
-            attachments: None,
-            workspace_strategy: None,
-            expected_pool_owner: None,
-            model_override: None,
-            quoted_message: None,
-        })
-        .await
-        .unwrap();
+        enqueue(&host, &tid, text, format!("qreq-{i}"), format!("qkey-{i}")).await;
     }
 
-    let listed = handle_host(&host, &caller, "queue.list", json!({}))
-        .await
-        .unwrap();
+    let listed = mcp.call("queue.list", json!({})).await;
     let SurfaceResult::Ok { value: lv, .. } = listed else {
         panic!("expected ok queue.list: {listed:?}");
     };
@@ -1627,46 +1409,40 @@ async fn queue_list_read_edit_reorder_cancel_and_resume() {
     let id2 = runs[1]["inputId"].as_str().unwrap().to_owned();
 
     // queue.read
-    let read = handle_host(&host, &caller, "queue.read", json!({ "queuedRunId": id1 }))
-        .await
-        .unwrap();
+    let read = mcp.call("queue.read", json!({ "queuedRunId": id1 })).await;
     assert!(read.is_ok(), "{read:?}");
 
     // queue.edit
-    let edited = handle_host(
-        &host,
-        &caller,
-        "queue.edit",
-        json!({ "queuedRunId": id1, "text": "updated first", "clientRequestId": "e1" }),
-    )
-    .await
-    .unwrap();
+    let edited = mcp
+        .call(
+            "queue.edit",
+            json!({ "queuedRunId": id1, "text": "updated first", "clientRequestId": "e1" }),
+        )
+        .await;
     assert!(edited.is_ok(), "{edited:?}");
 
     // queue.reorder with explicit queuedRunIds
-    let reordered = handle_host(
-        &host,
-        &caller,
-        "queue.reorder",
-        json!({ "queuedRunIds": [id2.clone(), id1.clone()], "clientRequestId": "ro1" }),
-    )
-    .await
-    .unwrap();
+    let reordered = mcp
+        .call(
+            "queue.reorder",
+            json!({ "queuedRunIds": [id2.clone(), id1.clone()], "clientRequestId": "ro1" }),
+        )
+        .await;
     assert!(reordered.is_ok(), "{reordered:?}");
 
     // queue.reorder with `{ queuedRunId, beforeRunId }` moves id1 back before id2.
-    let moved_front = handle_host(
-        &host,
-        &caller,
-        "queue.reorder",
-        json!({ "queuedRunId": id1.clone(), "beforeRunId": id2.clone(), "clientRequestId": "ro2" }),
-    )
-    .await
-    .unwrap();
+    let moved_front = mcp
+        .call(
+            "queue.reorder",
+            json!({
+                "queuedRunId": id1.clone(),
+                "beforeRunId": id2.clone(),
+                "clientRequestId": "ro2"
+            }),
+        )
+        .await;
     assert!(moved_front.is_ok(), "{moved_front:?}");
-    let listed_after_front = handle_host(&host, &caller, "queue.list", json!({}))
-        .await
-        .unwrap();
+    let listed_after_front = mcp.call("queue.list", json!({})).await;
     let SurfaceResult::Ok { value: lfv, .. } = listed_after_front else {
         panic!("expected ok queue.list: {listed_after_front:?}");
     };
@@ -1674,18 +1450,14 @@ async fn queue_list_read_edit_reorder_cancel_and_resume() {
     assert_eq!(lfv["queuedRuns"][1]["inputId"], json!(id2));
 
     // queue.reorder with `{ queuedRunId }` (beforeRunId omitted) moves id1 to the end.
-    let moved_end = handle_host(
-        &host,
-        &caller,
-        "queue.reorder",
-        json!({ "queuedRunId": id1.clone(), "clientRequestId": "ro3" }),
-    )
-    .await
-    .unwrap();
+    let moved_end = mcp
+        .call(
+            "queue.reorder",
+            json!({ "queuedRunId": id1.clone(), "clientRequestId": "ro3" }),
+        )
+        .await;
     assert!(moved_end.is_ok(), "{moved_end:?}");
-    let listed_after_end = handle_host(&host, &caller, "queue.list", json!({}))
-        .await
-        .unwrap();
+    let listed_after_end = mcp.call("queue.list", json!({})).await;
     let SurfaceResult::Ok { value: lev, .. } = listed_after_end else {
         panic!("expected ok queue.list: {listed_after_end:?}");
     };
@@ -1693,38 +1465,29 @@ async fn queue_list_read_edit_reorder_cancel_and_resume() {
     assert_eq!(lev["queuedRuns"][1]["inputId"], json!(id1));
 
     // queue.reorder validation: self-move, ambiguous both-fields, and non-queued target.
-    let self_move = handle_host(
-        &host,
-        &caller,
-        "queue.reorder",
-        json!({ "queuedRunId": id1.clone(), "beforeRunId": id1.clone() }),
-    )
-    .await
-    .unwrap();
+    let self_move = mcp
+        .call(
+            "queue.reorder",
+            json!({ "queuedRunId": id1.clone(), "beforeRunId": id1.clone() }),
+        )
+        .await;
     assert!(matches!(
         self_move,
         SurfaceResult::Error { ref error } if error.reason == "invalid_params"
     ));
-    let both_modes = handle_host(
-        &host,
-        &caller,
-        "queue.reorder",
-        json!({ "queuedRunId": id1.clone(), "queuedRunIds": [id1.clone(), id2.clone()] }),
-    )
-    .await
-    .unwrap();
+    let both_modes = mcp
+        .call(
+            "queue.reorder",
+            json!({ "queuedRunId": id1.clone(), "queuedRunIds": [id1.clone(), id2.clone()] }),
+        )
+        .await;
     assert!(matches!(
         both_modes,
         SurfaceResult::Error { ref error } if error.reason == "invalid_params"
     ));
-    let not_queued = handle_host(
-        &host,
-        &caller,
-        "queue.reorder",
-        json!({ "queuedRunId": "inp_nonexistent" }),
-    )
-    .await
-    .unwrap();
+    let not_queued = mcp
+        .call("queue.reorder", json!({ "queuedRunId": "inp_nonexistent" }))
+        .await;
     assert!(matches!(
         not_queued,
         SurfaceResult::Error { ref error }
@@ -1732,19 +1495,12 @@ async fn queue_list_read_edit_reorder_cancel_and_resume() {
     ));
 
     // queue.cancel
-    let cancelled = handle_host(
-        &host,
-        &caller,
-        "queue.cancel",
-        json!({ "queuedRunId": id2 }),
-    )
-    .await
-    .unwrap();
+    let cancelled = mcp
+        .call("queue.cancel", json!({ "queuedRunId": id2 }))
+        .await;
     assert!(cancelled.is_ok(), "{cancelled:?}");
 
-    let after = handle_host(&host, &caller, "queue.list", json!({}))
-        .await
-        .unwrap();
+    let after = mcp.call("queue.list", json!({})).await;
     let SurfaceResult::Ok { value: av, .. } = after else {
         panic!("expected ok queue.list: {after:?}");
     };
@@ -1752,9 +1508,7 @@ async fn queue_list_read_edit_reorder_cancel_and_resume() {
     assert_eq!(av["queuedRuns"][0]["text"], json!("updated first"));
 
     // queue.resume
-    let resumed = handle_host(&host, &caller, "queue.resume", json!({}))
-        .await
-        .unwrap();
+    let resumed = mcp.call("queue.resume", json!({})).await;
     assert!(resumed.is_ok(), "{resumed:?}");
 
     // Stale/ended caller run is refused by fence(caller) on all queue writes.
@@ -1780,22 +1534,14 @@ async fn self_targeted_queue_write_does_not_deadlock_with_concurrent_stop() {
     let cwd = dir.path().display().to_string();
     let (tid, caller) = start_thread(&host, &codex, "queue-stop-race", &cwd).await;
 
-    host.command(ClientFrame::SendInput {
-        machine: None,
-        context_records: None,
-        req_id: "qrace-1".into(),
-        client_request_id: "qrace-key-1".into(),
-        thread_id: tid.clone(),
-        text: "queued item".into(),
-        mode: InputMode::Followup,
-        attachments: None,
-        workspace_strategy: None,
-        expected_pool_owner: None,
-        model_override: None,
-        quoted_message: None,
-    })
-    .await
-    .unwrap();
+    enqueue(
+        &host,
+        &tid,
+        "queued item",
+        "qrace-1".into(),
+        "qrace-key-1".into(),
+    )
+    .await;
 
     let listed = handle_host(&host, &caller, "queue.list", json!({}))
         .await
@@ -1846,6 +1592,46 @@ async fn self_targeted_queue_write_does_not_deadlock_with_concurrent_stop() {
         .expect("Msg::Stop reply deadlocked");
 }
 
+fn deny_text_edit(host: &Host, tid: &ThreadId, caller: &Caller) {
+    let deny_req_id = cua_app_request_id(tid, &caller.run_id, "com.apple.TextEdit");
+    host.append(
+        tid,
+        vec![
+            LogEvent::RequestOpened(RequestOpened {
+                response_mode: None,
+                restart_questions: None,
+                resumed_after_restart: None,
+                code_cell_approval: None,
+                computer_use_app: Some(ComputerUseApp {
+                    app: "com.apple.TextEdit".to_owned(),
+                }),
+                opened_at: None,
+                request_id: deny_req_id.clone(),
+                run_id: Some(caller.run_id.clone()),
+                item_id: None,
+                kind: RequestKind::Approval,
+                summary: "Allow GOAT to use com.apple.TextEdit?".to_owned(),
+                context: None,
+                options: None,
+                recommended: None,
+                item: None,
+                origin: Some(RequestOrigin::Engine),
+                expires_at: None,
+                secret: None,
+                handoff: None,
+            }),
+            LogEvent::RequestResolved(RequestResolved {
+                request_id: deny_req_id,
+                outcome: RequestOutcome::Decline,
+                option_id: None,
+                text: None,
+                answers: None,
+            }),
+        ],
+    )
+    .unwrap();
+}
+
 #[tokio::test]
 async fn computer_use_request_opens_approval_handoff_and_refuses_excluded_app() {
     let (host, codex, dir) = make_host_with_desk(Some(Arc::new(HostDesk::default()))).await;
@@ -1857,36 +1643,22 @@ async fn computer_use_request_opens_approval_handoff_and_refuses_excluded_app() 
         let (_, caller) =
             start_thread_with_mode(&host, &codex, &format!("cua-thread-{idx}"), &cwd, mode).await;
 
+        let mcp = Dispatch(&host, &caller);
+
         // Excluded app refused immediately.
-        let excluded = handle_host(
-            &host,
-            &caller,
-            "computer_use.request",
-            json!({
-                "purpose": "Inspect secrets",
-                "apps": ["com.1password.1password"]
-            }),
-        )
-        .await
-        .unwrap();
-        assert!(matches!(
-            excluded,
-            SurfaceResult::Error { ref error } if error.reason == "app_excluded"
-        ));
+        mcp.assert_password_manager_excluded().await;
 
         // Normal app opens person-only approval handoff outside FullAccess.
-        let req = handle_host(
-            &host,
-            &caller,
-            "computer_use.request",
-            json!({
-                "purpose": "Check document layout",
-                "apps": ["com.apple.TextEdit"],
-                "clientRequestId": format!("cua-{idx}")
-            }),
-        )
-        .await
-        .unwrap();
+        let req = mcp
+            .call(
+                "computer_use.request",
+                json!({
+                    "purpose": "Check document layout",
+                    "apps": ["com.apple.TextEdit"],
+                    "clientRequestId": format!("cua-{idx}")
+                }),
+            )
+            .await;
         assert!(matches!(
             req,
             SurfaceResult::NeedsHuman { ref handoff, .. }
@@ -1899,45 +1671,23 @@ async fn computer_use_request_opens_approval_handoff_and_refuses_excluded_app() 
 async fn computer_use_request_and_update_auto_admit_in_full_access_with_zero_approval_prompts() {
     let (host, codex, dir) = make_host_with_desk(Some(Arc::new(HostDesk::default()))).await;
     let cwd = dir.path().display().to_string();
-    let (thread_id, caller) = start_thread_with_mode(
-        &host,
-        &codex,
-        "cua-full-access",
-        &cwd,
-        RuntimeMode::FullAccess,
-    )
-    .await;
+    let (thread_id, caller) = start_thread(&host, &codex, "cua-full-access", &cwd).await;
+    let mcp = Dispatch(&host, &caller);
 
     // Excluded password managers remain refused even in FullAccess.
-    let excluded = handle_host(
-        &host,
-        &caller,
-        "computer_use.request",
-        json!({
-            "purpose": "Inspect secrets",
-            "apps": ["com.1password.1password"]
-        }),
-    )
-    .await
-    .unwrap();
-    assert!(matches!(
-        excluded,
-        SurfaceResult::Error { ref error } if error.reason == "app_excluded"
-    ));
+    mcp.assert_password_manager_excluded().await;
 
     // Non-excluded apps auto-admit immediately in FullAccess with 0 approval prompts.
-    let req = handle_host(
-        &host,
-        &caller,
-        "computer_use.request",
-        json!({
-            "purpose": "Compute sum in Calculator",
-            "apps": ["com.apple.calculator"],
-            "clientRequestId": "cua-fa-1"
-        }),
-    )
-    .await
-    .unwrap();
+    let req = mcp
+        .call(
+            "computer_use.request",
+            json!({
+                "purpose": "Compute sum in Calculator",
+                "apps": ["com.apple.calculator"],
+                "clientRequestId": "cua-fa-1"
+            }),
+        )
+        .await;
     let SurfaceResult::Ok { value, .. } = req else {
         panic!("expected immediate Ok in FullAccess, got {req:?}");
     };
@@ -1946,17 +1696,15 @@ async fn computer_use_request_and_update_auto_admit_in_full_access_with_zero_app
 
     // A request without an app list is refused even in FullAccess: whole-desktop control is
     // not available, so apps must be named.
-    let general = handle_host(
-        &host,
-        &caller,
-        "computer_use.request",
-        json!({
-            "purpose": "General desktop verification",
-            "clientRequestId": "cua-fa-2"
-        }),
-    )
-    .await
-    .unwrap();
+    let general = mcp
+        .call(
+            "computer_use.request",
+            json!({
+                "purpose": "General desktop verification",
+                "clientRequestId": "cua-fa-2"
+            }),
+        )
+        .await;
     assert!(
         matches!(
             general,
@@ -1967,17 +1715,15 @@ async fn computer_use_request_and_update_auto_admit_in_full_access_with_zero_app
     );
 
     // computer_use.update also auto-admits in FullAccess with 0 approval prompts.
-    let updated = handle_host(
-        &host,
-        &caller,
-        "computer_use.update",
-        json!({
-            "apps": ["com.apple.TextEdit"],
-            "clientRequestId": "cua-fa-3"
-        }),
-    )
-    .await
-    .unwrap();
+    let updated = mcp
+        .call(
+            "computer_use.update",
+            json!({
+                "apps": ["com.apple.TextEdit"],
+                "clientRequestId": "cua-fa-3"
+            }),
+        )
+        .await;
     let SurfaceResult::Ok { value: upd_val, .. } = updated else {
         panic!("expected immediate Ok for update in FullAccess, got {updated:?}");
     };
@@ -2085,33 +1831,30 @@ async fn bot_thread_caller(
 async fn computer_use_request_auto_admits_person_runs_on_full_access_bot_thread_only() {
     let (host, codex, _dir) = make_host_with_desk(Some(Arc::new(HostDesk::default()))).await;
     let (bot, caller) = bot_thread_caller(&host, &codex, "bot-person", None).await;
+    let mcp = Dispatch(&host, &caller);
     assert!(caller_person_started(&host, &caller).await);
     assert!(is_full_access_user_thread(&host, &bot));
-    let req = handle_host(
-        &host,
-        &caller,
-        "computer_use.request",
-        json!({
-            "purpose": "Find 493 in Calendar",
-            "apps": ["com.apple.iCal"],
-            "clientRequestId": "cua-bot-1"
-        }),
-    )
-    .await
-    .unwrap();
+    let req = mcp
+        .call(
+            "computer_use.request",
+            json!({
+                "purpose": "Find 493 in Calendar",
+                "apps": ["com.apple.iCal"],
+                "clientRequestId": "cua-bot-1"
+            }),
+        )
+        .await;
     let SurfaceResult::Ok { value, .. } = req else {
         panic!("expected immediate Ok on a person's full-access bot run, got {req:?}");
     };
     assert_eq!(value["granted"], json!(true));
     assert_eq!(value["apps"], json!(["com.apple.iCal"]));
-    let excluded = handle_host(
-        &host,
-        &caller,
-        "computer_use.request",
-        json!({ "purpose": "Inspect secrets", "apps": ["com.1password.1password"] }),
-    )
-    .await
-    .unwrap();
+    let excluded = mcp
+        .call(
+            "computer_use.request",
+            json!({ "purpose": "Inspect secrets", "apps": ["com.1password.1password"] }),
+        )
+        .await;
     assert!(matches!(
         excluded,
         SurfaceResult::Error { ref error } if error.reason == "app_excluded"
@@ -2158,67 +1901,23 @@ async fn computer_use_full_access_honors_same_run_deny_blocks_unattended_and_fen
     let desk = Arc::new(HostDesk::default());
     let (host, codex, dir) = make_host_with_desk(Some(desk.clone())).await;
     let cwd = dir.path().display().to_string();
-    let (thread_id, caller) = start_thread_with_mode(
-        &host,
-        &codex,
-        "cua-fa-harden",
-        &cwd,
-        RuntimeMode::FullAccess,
-    )
-    .await;
+    let (thread_id, caller) = start_thread(&host, &codex, "cua-fa-harden", &cwd).await;
+    let mcp = Dispatch(&host, &caller);
 
     // 1. Explicit same-run Deny MUST override FullAccess in both computer_use.request and
     //    computer_use.update.
-    let deny_req_id = cua_app_request_id(&thread_id, &caller.run_id, "com.apple.TextEdit");
-    host.append(
-        &thread_id,
-        vec![
-            LogEvent::RequestOpened(RequestOpened {
-                response_mode: None,
-                restart_questions: None,
-                resumed_after_restart: None,
-                code_cell_approval: None,
-                computer_use_app: Some(ComputerUseApp {
-                    app: "com.apple.TextEdit".to_owned(),
-                }),
-                opened_at: None,
-                request_id: deny_req_id.clone(),
-                run_id: Some(caller.run_id.clone()),
-                item_id: None,
-                kind: RequestKind::Approval,
-                summary: "Allow GOAT to use com.apple.TextEdit?".to_owned(),
-                context: None,
-                options: None,
-                recommended: None,
-                item: None,
-                origin: Some(RequestOrigin::Engine),
-                expires_at: None,
-                secret: None,
-                handoff: None,
-            }),
-            LogEvent::RequestResolved(RequestResolved {
-                request_id: deny_req_id,
-                outcome: RequestOutcome::Decline,
-                option_id: None,
-                text: None,
-                answers: None,
-            }),
-        ],
-    )
-    .unwrap();
+    deny_text_edit(&host, &thread_id, &caller);
 
-    let denied_req = handle_host(
-        &host,
-        &caller,
-        "computer_use.request",
-        json!({
-            "purpose": "Edit document",
-            "apps": ["com.apple.TextEdit"],
-            "clientRequestId": "cua-fa-deny-req"
-        }),
-    )
-    .await
-    .unwrap();
+    let denied_req = mcp
+        .call(
+            "computer_use.request",
+            json!({
+                "purpose": "Edit document",
+                "apps": ["com.apple.TextEdit"],
+                "clientRequestId": "cua-fa-deny-req"
+            }),
+        )
+        .await;
     assert!(
         matches!(
             denied_req,
@@ -2228,17 +1927,15 @@ async fn computer_use_full_access_honors_same_run_deny_blocks_unattended_and_fen
         "FullAccess computer_use.request must honor same-run Deny, got {denied_req:?}"
     );
 
-    let denied_upd = handle_host(
-        &host,
-        &caller,
-        "computer_use.update",
-        json!({
-            "apps": ["com.apple.TextEdit"],
-            "clientRequestId": "cua-fa-deny-upd"
-        }),
-    )
-    .await
-    .unwrap();
+    let denied_upd = mcp
+        .call(
+            "computer_use.update",
+            json!({
+                "apps": ["com.apple.TextEdit"],
+                "clientRequestId": "cua-fa-deny-upd"
+            }),
+        )
+        .await;
     assert!(
         matches!(
             denied_upd,
@@ -2289,19 +1986,18 @@ async fn computer_use_full_access_honors_same_run_deny_blocks_unattended_and_fen
         "do unattended desktop work",
     )
     .await;
+    let worker = Dispatch(&host, &worker_caller);
 
-    let worker_req = handle_host(
-        &host,
-        &worker_caller,
-        "computer_use.request",
-        json!({
-            "purpose": "Unattended calculator access",
-            "apps": ["com.apple.calculator"],
-            "clientRequestId": "cua-fa-worker-req"
-        }),
-    )
-    .await
-    .unwrap();
+    let worker_req = worker
+        .call(
+            "computer_use.request",
+            json!({
+                "purpose": "Unattended calculator access",
+                "apps": ["com.apple.calculator"],
+                "clientRequestId": "cua-fa-worker-req"
+            }),
+        )
+        .await;
     assert!(
         matches!(
             worker_req,
@@ -2311,17 +2007,15 @@ async fn computer_use_full_access_honors_same_run_deny_blocks_unattended_and_fen
         "unattended FullAccess worker must require human approval on request, got {worker_req:?}"
     );
 
-    let worker_upd = handle_host(
-        &host,
-        &worker_caller,
-        "computer_use.update",
-        json!({
-            "apps": ["com.apple.Notes"],
-            "clientRequestId": "cua-fa-worker-upd"
-        }),
-    )
-    .await
-    .unwrap();
+    let worker_upd = worker
+        .call(
+            "computer_use.update",
+            json!({
+                "apps": ["com.apple.Notes"],
+                "clientRequestId": "cua-fa-worker-upd"
+            }),
+        )
+        .await;
     assert!(
         matches!(
             worker_upd,
@@ -2346,23 +2040,10 @@ async fn computer_use_request_and_update_use_real_cua_desk_admission_and_enforce
         RuntimeMode::ApprovalRequired,
     )
     .await;
+    let mcp = Dispatch(&host, &caller);
 
     // Excluded app refused immediately.
-    let excluded = handle_host(
-        &host,
-        &caller,
-        "computer_use.request",
-        json!({
-            "purpose": "Inspect secrets",
-            "apps": ["com.1password.1password"]
-        }),
-    )
-    .await
-    .unwrap();
-    assert!(matches!(
-        excluded,
-        SurfaceResult::Error { ref error } if error.reason == "app_excluded"
-    ));
+    mcp.assert_password_manager_excluded().await;
 
     // Invalid minutes / conflicting timeoutMs / foreground+apps rejected cleanly.
     for bad_args in [
@@ -2372,9 +2053,7 @@ async fn computer_use_request_and_update_use_real_cua_desk_admission_and_enforce
         json!({ "purpose": "Check", "foreground": true, "apps": ["com.apple.TextEdit"] }),
         json!({ "purpose": "Check" }),
     ] {
-        let bad = handle_host(&host, &caller, "computer_use.request", bad_args)
-            .await
-            .unwrap();
+        let bad = mcp.call("computer_use.request", bad_args).await;
         assert!(
             matches!(
                 bad,
@@ -2387,19 +2066,17 @@ async fn computer_use_request_and_update_use_real_cua_desk_admission_and_enforce
 
     // Requesting TextEdit opens a real CUA desk approval with origin: Engine,
     // computer_use_app: Some(...), and deterministic cua_app_request_id.
-    let req = handle_host(
-        &host,
-        &caller,
-        "computer_use.request",
-        json!({
-            "purpose": "Check document layout",
-            "apps": ["com.apple.TextEdit"],
-            "minutes": 15,
-            "clientRequestId": "cua-1"
-        }),
-    )
-    .await
-    .unwrap();
+    let req = mcp
+        .call(
+            "computer_use.request",
+            json!({
+                "purpose": "Check document layout",
+                "apps": ["com.apple.TextEdit"],
+                "minutes": 15,
+                "clientRequestId": "cua-1"
+            }),
+        )
+        .await;
     let expected_req_id = cua_app_request_id(&tid, &caller.run_id, "com.apple.TextEdit");
     let SurfaceResult::NeedsHuman { ref handoff, .. } = req else {
         panic!("expected NeedsHuman handoff, got {req:?}");
@@ -2454,18 +2131,16 @@ async fn computer_use_request_and_update_use_real_cua_desk_admission_and_enforce
     );
 
     // Re-requesting TextEdit now grants cleanly instead of looping!
-    let granted = handle_host(
-        &host,
-        &caller,
-        "computer_use.request",
-        json!({
-            "purpose": "Check document layout",
-            "apps": ["com.apple.TextEdit"],
-            "minutes": 15
-        }),
-    )
-    .await
-    .unwrap();
+    let granted = mcp
+        .call(
+            "computer_use.request",
+            json!({
+                "purpose": "Check document layout",
+                "apps": ["com.apple.TextEdit"],
+                "minutes": 15
+            }),
+        )
+        .await;
     let SurfaceResult::Ok { value: gv, .. } = granted else {
         panic!("expected granted Ok after approval, got {granted:?}");
     };
@@ -2493,18 +2168,16 @@ async fn computer_use_request_and_update_use_real_cua_desk_admission_and_enforce
     ));
 
     // Foreground mode opens a person-only approval handoff and grants once approved (S1-12).
-    let fg_req = handle_host(
-        &host,
-        &caller,
-        "computer_use.request",
-        json!({
-            "purpose": "Focus dialog window",
-            "foreground": true,
-            "minutes": 5
-        }),
-    )
-    .await
-    .unwrap();
+    let fg_req = mcp
+        .call(
+            "computer_use.request",
+            json!({
+                "purpose": "Focus dialog window",
+                "foreground": true,
+                "minutes": 5
+            }),
+        )
+        .await;
     let SurfaceResult::NeedsHuman {
         handoff: fg_handoff,
         ..
@@ -2525,18 +2198,16 @@ async fn computer_use_request_and_update_use_real_cua_desk_admission_and_enforce
         })],
     )
     .unwrap();
-    let fg_granted = handle_host(
-        &host,
-        &caller,
-        "computer_use.request",
-        json!({
-            "purpose": "Focus dialog window",
-            "foreground": true,
-            "minutes": 5
-        }),
-    )
-    .await
-    .unwrap();
+    let fg_granted = mcp
+        .call(
+            "computer_use.request",
+            json!({
+                "purpose": "Focus dialog window",
+                "foreground": true,
+                "minutes": 5
+            }),
+        )
+        .await;
     let SurfaceResult::Ok { value: fgv, .. } = fg_granted else {
         panic!("expected granted Ok for approved foreground:true, got {fg_granted:?}");
     };
@@ -2547,14 +2218,9 @@ async fn computer_use_request_and_update_use_real_cua_desk_admission_and_enforce
 
     // computer_use.update scope & validation:
     // 1) Refuses host-wide `enabled` toggle from thread callers.
-    let toggle = handle_host(
-        &host,
-        &caller,
-        "computer_use.update",
-        json!({ "enabled": false }),
-    )
-    .await
-    .unwrap();
+    let toggle = mcp
+        .call("computer_use.update", json!({ "enabled": false }))
+        .await;
     assert!(matches!(
         toggle,
         SurfaceResult::Error { ref error }
@@ -2567,9 +2233,7 @@ async fn computer_use_request_and_update_use_real_cua_desk_admission_and_enforce
         json!({ "revokeApps": ["   "] }),
         json!({ "apps": ["com.apple.TextEdit"], "revokeApps": ["com.apple.textedit"] }),
     ] {
-        let res = handle_host(&host, &caller, "computer_use.update", bad_update)
-            .await
-            .unwrap();
+        let res = mcp.call("computer_use.update", bad_update).await;
         assert!(
             matches!(
                 res,
@@ -2581,14 +2245,12 @@ async fn computer_use_request_and_update_use_real_cua_desk_admission_and_enforce
     }
 
     // 3) Denied app in update refuses with app_denied BEFORE mutating revocations.
-    let notes_req = handle_host(
-        &host,
-        &caller,
-        "computer_use.request",
-        json!({ "purpose": "Read notes", "apps": ["com.apple.Notes"] }),
-    )
-    .await
-    .unwrap();
+    let notes_req = mcp
+        .call(
+            "computer_use.request",
+            json!({ "purpose": "Read notes", "apps": ["com.apple.Notes"] }),
+        )
+        .await;
     let SurfaceResult::NeedsHuman {
         handoff: notes_h, ..
     } = notes_req
@@ -2608,17 +2270,15 @@ async fn computer_use_request_and_update_use_real_cua_desk_admission_and_enforce
     })
     .await
     .unwrap();
-    let denied_update = handle_host(
-        &host,
-        &caller,
-        "computer_use.update",
-        json!({
-            "apps": ["com.apple.Notes"],
-            "revokeApps": ["com.apple.TextEdit"]
-        }),
-    )
-    .await
-    .unwrap();
+    let denied_update = mcp
+        .call(
+            "computer_use.update",
+            json!({
+                "apps": ["com.apple.Notes"],
+                "revokeApps": ["com.apple.TextEdit"]
+            }),
+        )
+        .await;
     assert!(matches!(
         denied_update,
         SurfaceResult::Error { ref error }
@@ -2633,14 +2293,12 @@ async fn computer_use_request_and_update_use_real_cua_desk_admission_and_enforce
     );
 
     // 4) Revoking TextEdit via computer_use.update removes it from HostDesk.
-    let revoked = handle_host(
-        &host,
-        &caller,
-        "computer_use.update",
-        json!({ "revokeApps": ["com.apple.TextEdit"] }),
-    )
-    .await
-    .unwrap();
+    let revoked = mcp
+        .call(
+            "computer_use.update",
+            json!({ "revokeApps": ["com.apple.TextEdit"] }),
+        )
+        .await;
     let SurfaceResult::Ok { value: rv, .. } = revoked else {
         panic!("expected ok revoke, got {revoked:?}");
     };
@@ -2655,14 +2313,12 @@ async fn computer_use_request_and_update_use_real_cua_desk_admission_and_enforce
     );
 
     // 5) Requesting a new app via computer_use.update routes into real CUA desk approval.
-    let add_app = handle_host(
-        &host,
-        &caller,
-        "computer_use.update",
-        json!({ "apps": ["com.apple.Safari"] }),
-    )
-    .await
-    .unwrap();
+    let add_app = mcp
+        .call(
+            "computer_use.update",
+            json!({ "apps": ["com.apple.Safari"] }),
+        )
+        .await;
     let expected_safari_id = cua_app_request_id(&tid, &caller.run_id, "com.apple.Safari");
     let SurfaceResult::NeedsHuman {
         handoff: safari_h, ..
@@ -2696,6 +2352,7 @@ async fn launched_by_lineage_authorizes_extra_dispatch_after_restart() {
     let (host, codex, dir) = make_host().await;
     let cwd = dir.path().display().to_string();
     let (launcher_tid, caller) = start_thread(&host, &codex, "launcher-thread", &cwd).await;
+    let mcp = Dispatch(&host, &caller);
 
     let make_engine = || EngineConfig {
         additional_workspace_roots: None,
@@ -2766,60 +2423,41 @@ async fn launched_by_lineage_authorizes_extra_dispatch_after_restart() {
     .unwrap();
 
     // pull_request.link + pull_request.list + queue.list + review_findings.export all authorize `launched`.
-    let linked = handle_host(
-        &host,
-        &caller,
-        "pull_request.link",
-        json!({
-            "threadId": launched.id,
-            "url": "https://github.com/acme/repo/pull/55"
-        }),
-    )
-    .await
-    .unwrap();
+    let linked = mcp
+        .call(
+            "pull_request.link",
+            json!({
+                "threadId": launched.id,
+                "url": "https://github.com/acme/repo/pull/55"
+            }),
+        )
+        .await;
     assert!(linked.is_ok(), "launched_by PR link failed: {linked:?}");
 
-    let pr_list = handle_host(&host, &caller, "pull_request.list", json!({}))
-        .await
-        .unwrap();
+    let pr_list = mcp.call("pull_request.list", json!({})).await;
     let SurfaceResult::Ok { value: prv, .. } = pr_list else {
         panic!("expected ok pull_request.list: {pr_list:?}");
     };
     assert_eq!(prv["total"], json!(1));
     assert_eq!(prv["pullRequests"][0]["threadId"], json!(launched.id));
 
-    let q_list = handle_host(
-        &host,
-        &caller,
-        "queue.list",
-        json!({ "threadId": launched.id }),
-    )
-    .await
-    .unwrap();
+    let q_list = mcp
+        .call("queue.list", json!({ "threadId": launched.id }))
+        .await;
     assert!(q_list.is_ok(), "launched_by queue.list failed: {q_list:?}");
 
-    let rev_exp = handle_host(
-        &host,
-        &caller,
-        "review_findings.export",
-        json!({ "taskId": launched.id }),
-    )
-    .await
-    .unwrap();
+    let rev_exp = mcp
+        .call("review_findings.export", json!({ "taskId": launched.id }))
+        .await;
     assert!(
         rev_exp.is_ok(),
         "launched_by review_findings.export failed: {rev_exp:?}"
     );
 
     // Remote-origin lineage is refused with not_your_child.
-    let denied = handle_host(
-        &host,
-        &caller,
-        "queue.list",
-        json!({ "threadId": remote_origin.id }),
-    )
-    .await
-    .unwrap();
+    let denied = mcp
+        .call("queue.list", json!({ "threadId": remote_origin.id }))
+        .await;
     assert!(matches!(
         denied,
         SurfaceResult::Error { ref error } if error.reason == "not_your_child"
@@ -2860,10 +2498,9 @@ async fn ssh_host_list_and_thread_launch_bridge() {
     let (host, codex, dir) = make_host().await;
     let cwd = dir.path().display().to_string();
     let (_, caller) = start_thread(&host, &codex, "ssh-thread", &cwd).await;
+    let mcp = Dispatch(&host, &caller);
 
-    let list = handle_host(&host, &caller, "ssh.host_list", json!({}))
-        .await
-        .unwrap();
+    let list = mcp.call("ssh.host_list", json!({})).await;
     let SurfaceResult::Ok { value: lv, .. } = list else {
         panic!("expected ok ssh.host_list: {list:?}");
     };
@@ -2871,18 +2508,16 @@ async fn ssh_host_list_and_thread_launch_bridge() {
     assert_eq!(lv["thisMachine"]["nodeId"], json!("local-dev"));
 
     // ssh.thread_launch bridges to thread.launch and reports unknown peer cleanly.
-    let launched = handle_host(
-        &host,
-        &caller,
-        "ssh.thread_launch",
-        json!({
-            "host": "nonexistent-peer",
-            "cwd": cwd,
-            "title": "Remote check"
-        }),
-    )
-    .await
-    .unwrap();
+    let launched = mcp
+        .call(
+            "ssh.thread_launch",
+            json!({
+                "host": "nonexistent-peer",
+                "cwd": cwd,
+                "title": "Remote check"
+            }),
+        )
+        .await;
     assert!(matches!(launched, SurfaceResult::Error { .. }));
 }
 
@@ -2958,19 +2593,18 @@ async fn ssh_host_prepare_mcp_enforces_validation_auth_and_runs_transport() {
     host.set_ssh_transport(Arc::new(ReadyTransport));
     let cwd = dir.path().display().to_string();
     let (_, owner_caller) = start_thread(&host, &codex, "ssh-prepare-owner", &cwd).await;
+    let owner = Dispatch(&host, &owner_caller);
 
     // 1. Metacharacter host is rejected fail-closed.
-    let bad = handle_host(
-        &host,
-        &owner_caller,
-        "ssh.host_prepare",
-        json!({
-            "host": "evil;rm -rf /",
-            "clientRequestId": "ssh-prep-bad"
-        }),
-    )
-    .await
-    .unwrap();
+    let bad = owner
+        .call(
+            "ssh.host_prepare",
+            json!({
+                "host": "evil;rm -rf /",
+                "clientRequestId": "ssh-prep-bad"
+            }),
+        )
+        .await;
     assert!(matches!(bad, SurfaceResult::Error { .. }), "{bad:?}");
 
     // 2. Worker/child caller is refused fail-closed.
@@ -2997,18 +2631,16 @@ async fn ssh_host_prepare_mcp_enforces_validation_auth_and_runs_transport() {
     );
 
     // 3. Top-level owner thread succeeds with structured result.
-    let ok = handle_host(
-        &host,
-        &owner_caller,
-        "ssh.host_prepare",
-        json!({
-            "host": "build-1",
-            "port": 3773,
-            "clientRequestId": "ssh-prep-ok"
-        }),
-    )
-    .await
-    .unwrap();
+    let ok = owner
+        .call(
+            "ssh.host_prepare",
+            json!({
+                "host": "build-1",
+                "port": 3773,
+                "clientRequestId": "ssh-prep-ok"
+            }),
+        )
+        .await;
     let SurfaceResult::Ok { value, .. } = ok else {
         panic!("expected ok ssh.host_prepare: {ok:?}");
     };
@@ -3060,16 +2692,15 @@ async fn docs_search_and_docs_read_work_through_host_and_block_traversal() {
 
     let cwd = workspace.display().to_string();
     let (_, caller) = start_thread(&host, &codex, "docs-thread", &cwd).await;
+    let mcp = Dispatch(&host, &caller);
 
     // Bundled + workspace search via handle_host, plus cursor pagination.
-    let search = handle_host(
-        &host,
-        &caller,
-        "docs.search",
-        json!({ "query": "Architecture Overview", "scope": "all", "limit": 5 }),
-    )
-    .await
-    .unwrap();
+    let search = mcp
+        .call(
+            "docs.search",
+            json!({ "query": "Architecture Overview", "scope": "all", "limit": 5 }),
+        )
+        .await;
     let SurfaceResult::Ok { value: sv, .. } = search else {
         panic!("expected ok docs.search: {search:?}");
     };
@@ -3079,36 +2710,30 @@ async fn docs_search_and_docs_read_work_through_host_and_block_traversal() {
     assert_eq!(matches[0]["source"], "workspace");
     assert!(sv.get("nextCursor").is_some());
 
-    let search_p1 = handle_host(
-        &host,
-        &caller,
-        "docs.search",
-        json!({ "query": "GOAT", "scope": "bundled", "limit": 2 }),
-    )
-    .await
-    .unwrap();
+    let search_p1 = mcp
+        .call(
+            "docs.search",
+            json!({ "query": "GOAT", "scope": "bundled", "limit": 2 }),
+        )
+        .await;
     let SurfaceResult::Ok { value: sp1, .. } = search_p1 else {
         panic!("expected ok paged docs.search: {search_p1:?}");
     };
     assert_eq!(sp1["truncated"], true);
     let search_cursor = sp1["nextCursor"].as_str().unwrap().to_owned();
-    let search_p2 = handle_host(
-        &host,
-        &caller,
-        "docs.search",
-        json!({ "query": "GOAT", "scope": "bundled", "limit": 2, "cursor": search_cursor }),
-    )
-    .await
-    .unwrap();
+    let search_p2 = mcp
+        .call(
+            "docs.search",
+            json!({ "query": "GOAT", "scope": "bundled", "limit": 2, "cursor": search_cursor }),
+        )
+        .await;
     let SurfaceResult::Ok { value: sp2, .. } = search_p2 else {
         panic!("expected ok second page docs.search: {search_p2:?}");
     };
     assert_ne!(sp1["matches"][0]["path"], sp2["matches"][0]["path"]);
 
     // docs.read {} without path lists bundled + workspace guides.
-    let listed = handle_host(&host, &caller, "docs.read", json!({}))
-        .await
-        .unwrap();
+    let listed = mcp.call("docs.read", json!({})).await;
     let SurfaceResult::Ok { value: lv, .. } = listed else {
         panic!("expected ok docs.read listing: {listed:?}");
     };
@@ -3118,14 +2743,16 @@ async fn docs_search_and_docs_read_work_through_host_and_block_traversal() {
     assert!(!guides.iter().any(|g| g["path"] == "docs/script.sh"));
 
     // Bundled read via `page` alias + `section` jump through handle_host.
-    let bundled = handle_host(
-        &host,
-        &caller,
-        "docs.read",
-        json!({ "page": "bundled/worktrees.md", "section": "goat.json Fields", "maxLines": 10 }),
-    )
-    .await
-    .unwrap();
+    let bundled = mcp
+        .call(
+            "docs.read",
+            json!({
+                "page": "bundled/worktrees.md",
+                "section": "goat.json Fields",
+                "maxLines": 10
+            }),
+        )
+        .await;
     let SurfaceResult::Ok { value: bv, .. } = bundled else {
         panic!("expected ok bundled docs.read: {bundled:?}");
     };
@@ -3133,14 +2760,12 @@ async fn docs_search_and_docs_read_work_through_host_and_block_traversal() {
     assert!(bv["content"].as_str().unwrap().contains("goat.json"));
 
     // Workspace read bounded by startLine / maxLines, then continued with nextCursor.
-    let ws_read = handle_host(
-        &host,
-        &caller,
-        "docs.read",
-        json!({ "path": "docs/architecture.md", "startLine": 2, "maxLines": 1 }),
-    )
-    .await
-    .unwrap();
+    let ws_read = mcp
+        .call(
+            "docs.read",
+            json!({ "path": "docs/architecture.md", "startLine": 2, "maxLines": 1 }),
+        )
+        .await;
     let SurfaceResult::Ok { value: wv, .. } = ws_read else {
         panic!("expected ok workspace docs.read: {ws_read:?}");
     };
@@ -3149,14 +2774,12 @@ async fn docs_search_and_docs_read_work_through_host_and_block_traversal() {
     assert_eq!(wv["truncated"], true);
     let next_cursor = wv["nextCursor"].as_str().unwrap().to_owned();
 
-    let ws_cont = handle_host(
-        &host,
-        &caller,
-        "docs.read",
-        json!({ "path": "docs/architecture.md", "cursor": next_cursor, "maxLines": 10 }),
-    )
-    .await
-    .unwrap();
+    let ws_cont = mcp
+        .call(
+            "docs.read",
+            json!({ "path": "docs/architecture.md", "cursor": next_cursor, "maxLines": 10 }),
+        )
+        .await;
     let SurfaceResult::Ok { value: wcv, .. } = ws_cont else {
         panic!("expected ok continued workspace docs.read: {ws_cont:?}");
     };
@@ -3185,9 +2808,7 @@ async fn docs_search_and_docs_read_work_through_host_and_block_traversal() {
         if !symlinks_made && matches!(bad, "docs/leak.md" | "docs/internal-link.md") {
             continue;
         }
-        let res = handle_host(&host, &caller, "docs.read", json!({ "path": bad }))
-            .await
-            .unwrap();
+        let res = mcp.call("docs.read", json!({ "path": bad })).await;
         let SurfaceResult::Error { error } = res else {
             panic!("expected rejection for {bad}, got {res:?}");
         };
@@ -3399,6 +3020,7 @@ async fn approval_required_gates_all_extra_write_paths_without_mutating_until_ap
         RuntimeMode::ApprovalRequired,
     )
     .await;
+    let declining = Dispatch(&host, &dec_caller);
     let (dec_review_tid, _) = start_thread_with_parent_and_mode(
         &host,
         &codex,
@@ -3411,9 +3033,7 @@ async fn approval_required_gates_all_extra_write_paths_without_mutating_until_ap
     .await;
 
     let pr_args = json!({ "url": "https://github.com/acme/repo/pull/77" });
-    let pr_nh = handle_host(&host, &dec_caller, "pull_request.link", pr_args.clone())
-        .await
-        .unwrap();
+    let pr_nh = declining.call("pull_request.link", pr_args.clone()).await;
     let SurfaceResult::NeedsHuman {
         handoff: pr_h,
         next: pr_next,
@@ -3439,9 +3059,7 @@ async fn approval_required_gates_all_extra_write_paths_without_mutating_until_ap
         "dec-pr",
     )
     .await;
-    let pr_denied = handle_host(&host, &dec_caller, "pull_request.link", pr_args)
-        .await
-        .unwrap();
+    let pr_denied = declining.call("pull_request.link", pr_args).await;
     assert!(matches!(
         pr_denied,
         SurfaceResult::Error { ref error }
@@ -3461,14 +3079,9 @@ async fn approval_required_gates_all_extra_write_paths_without_mutating_until_ap
         }],
         "clientRequestId": "rev-dec-1"
     });
-    let rev_nh = handle_host(
-        &host,
-        &dec_caller,
-        "review_findings.record",
-        rev_args.clone(),
-    )
-    .await
-    .unwrap();
+    let rev_nh = declining
+        .call("review_findings.record", rev_args.clone())
+        .await;
     let SurfaceResult::NeedsHuman { handoff: rev_h, .. } = rev_nh else {
         panic!("expected NeedsHuman for review_findings.record, got {rev_nh:?}");
     };
@@ -3490,9 +3103,7 @@ async fn approval_required_gates_all_extra_write_paths_without_mutating_until_ap
         "dec-rev",
     )
     .await;
-    let rev_denied = handle_host(&host, &dec_caller, "review_findings.record", rev_args)
-        .await
-        .unwrap();
+    let rev_denied = declining.call("review_findings.record", rev_args).await;
     assert!(matches!(
         rev_denied,
         SurfaceResult::Error { ref error }
@@ -3554,6 +3165,7 @@ async fn approval_required_gates_all_extra_write_paths_without_mutating_until_ap
         RuntimeMode::ApprovalRequired,
     )
     .await;
+    let accepting = Dispatch(&host, &acc_caller);
     let (acc_review_tid, _) = start_thread_with_parent_and_mode(
         &host,
         &codex,
@@ -3565,27 +3177,9 @@ async fn approval_required_gates_all_extra_write_paths_without_mutating_until_ap
     )
     .await;
     for (i, text) in ["queued one", "queued two"].into_iter().enumerate() {
-        host.command(ClientFrame::SendInput {
-            machine: None,
-            context_records: None,
-            req_id: format!("aq-{i}"),
-            client_request_id: format!("aqk-{i}"),
-            thread_id: acc_tid.clone(),
-            text: text.to_owned(),
-            mode: InputMode::Followup,
-            attachments: None,
-            workspace_strategy: None,
-            expected_pool_owner: None,
-            model_override: None,
-            quoted_message: None,
-        })
-        .await
-        .unwrap();
+        enqueue(&host, &acc_tid, text, format!("aq-{i}"), format!("aqk-{i}")).await;
     }
-    let SurfaceResult::Ok { value: qlist, .. } =
-        handle_host(&host, &acc_caller, "queue.list", json!({}))
-            .await
-            .unwrap()
+    let SurfaceResult::Ok { value: qlist, .. } = accepting.call("queue.list", json!({})).await
     else {
         panic!("expected queue.list ok");
     };
@@ -3602,9 +3196,9 @@ async fn approval_required_gates_all_extra_write_paths_without_mutating_until_ap
     let pr_ok_args = json!({ "url": "https://github.com/acme/repo/pull/88" });
     let SurfaceResult::NeedsHuman {
         handoff: pr_acc_h, ..
-    } = handle_host(&host, &acc_caller, "pull_request.link", pr_ok_args.clone())
+    } = accepting
+        .call("pull_request.link", pr_ok_args.clone())
         .await
-        .unwrap()
     else {
         panic!("expected NeedsHuman for pull_request.link");
     };
@@ -3616,9 +3210,7 @@ async fn approval_required_gates_all_extra_write_paths_without_mutating_until_ap
         "acc-pr",
     )
     .await;
-    let pr_done = handle_host(&host, &acc_caller, "pull_request.link", pr_ok_args)
-        .await
-        .unwrap();
+    let pr_done = accepting.call("pull_request.link", pr_ok_args).await;
     assert!(pr_done.is_ok(), "{pr_done:?}");
 
     // 3b) review_findings.record -> NeedsHuman -> Accept -> Ok.
@@ -3637,14 +3229,9 @@ async fn approval_required_gates_all_extra_write_paths_without_mutating_until_ap
     });
     let SurfaceResult::NeedsHuman {
         handoff: rev_acc_h, ..
-    } = handle_host(
-        &host,
-        &acc_caller,
-        "review_findings.record",
-        rev_ok_args.clone(),
-    )
-    .await
-    .unwrap()
+    } = accepting
+        .call("review_findings.record", rev_ok_args.clone())
+        .await
     else {
         panic!("expected NeedsHuman for review_findings.record");
     };
@@ -3656,9 +3243,7 @@ async fn approval_required_gates_all_extra_write_paths_without_mutating_until_ap
         "acc-rev",
     )
     .await;
-    let rev_done = handle_host(&host, &acc_caller, "review_findings.record", rev_ok_args)
-        .await
-        .unwrap();
+    let rev_done = accepting.call("review_findings.record", rev_ok_args).await;
     assert!(rev_done.is_ok(), "{rev_done:?}");
 
     // 3c) queue.{edit,reorder,cancel,resume} + task.cancel (all threads.launch scope).
@@ -3675,9 +3260,7 @@ async fn approval_required_gates_all_extra_write_paths_without_mutating_until_ap
         ("queue.cancel", json!({ "queuedRunId": q2.clone() })),
         ("queue.resume", json!({})),
     ] {
-        let res = handle_host(&host, &acc_caller, path, payload)
-            .await
-            .unwrap();
+        let res = accepting.call(path, payload).await;
         assert!(
             matches!(
                 res,
@@ -3690,9 +3273,7 @@ async fn approval_required_gates_all_extra_write_paths_without_mutating_until_ap
     let SurfaceResult::Ok {
         value: qlist_before,
         ..
-    } = handle_host(&host, &acc_caller, "queue.list", json!({}))
-        .await
-        .unwrap()
+    } = accepting.call("queue.list", json!({})).await
     else {
         panic!("expected queue.list ok");
     };
@@ -3725,44 +3306,30 @@ async fn approval_required_gates_all_extra_write_paths_without_mutating_until_ap
     .await;
 
     assert!(
-        handle_host(
-            &host,
-            &acc_caller,
-            "queue.edit",
-            json!({ "queuedRunId": q1.clone(), "text": "edited after approve" }),
-        )
-        .await
-        .unwrap()
-        .is_ok()
-    );
-    assert!(
-        handle_host(
-            &host,
-            &acc_caller,
-            "queue.reorder",
-            json!({ "queuedRunIds": [q2.clone(), q1.clone()] }),
-        )
-        .await
-        .unwrap()
-        .is_ok()
-    );
-    assert!(
-        handle_host(
-            &host,
-            &acc_caller,
-            "queue.cancel",
-            json!({ "queuedRunId": q2.clone() }),
-        )
-        .await
-        .unwrap()
-        .is_ok()
-    );
-    assert!(
-        handle_host(&host, &acc_caller, "queue.resume", json!({}))
+        accepting
+            .call(
+                "queue.edit",
+                json!({ "queuedRunId": q1.clone(), "text": "edited after approve" }),
+            )
             .await
-            .unwrap()
             .is_ok()
     );
+    assert!(
+        accepting
+            .call(
+                "queue.reorder",
+                json!({ "queuedRunIds": [q2.clone(), q1.clone()] }),
+            )
+            .await
+            .is_ok()
+    );
+    assert!(
+        accepting
+            .call("queue.cancel", json!({ "queuedRunId": q2.clone() }))
+            .await
+            .is_ok()
+    );
+    assert!(accepting.call("queue.resume", json!({})).await.is_ok());
     let tc_done = McpHost::task_cancel(
         host.mcp(),
         &acc_caller,
@@ -3775,6 +3342,32 @@ async fn approval_required_gates_all_extra_write_paths_without_mutating_until_ap
     )
     .await;
     assert!(tc_done.is_ok(), "{tc_done:?}");
+}
+
+fn opened_request(host: &Host, tid: &ThreadId, req_id: &str) -> Option<RequestOpened> {
+    host.store()
+        .read_after(tid, 0)
+        .unwrap()
+        .into_iter()
+        .find_map(|l| match l.event {
+            LogEvent::RequestOpened(o) if o.request_id.as_str() == req_id => Some(o),
+            _ => None,
+        })
+}
+
+fn approval_decisions(item: &TurnItem) -> Vec<ApprovalDecision> {
+    let TurnItemBody::ApprovalRequest { options, .. } = &item.body else {
+        panic!("expected ApprovalRequest item body");
+    };
+    let decisions: Vec<ApprovalDecision> = options
+        .as_ref()
+        .unwrap()
+        .iter()
+        .map(|o| o.decision.clone())
+        .collect();
+    assert!(decisions.contains(&ApprovalDecision::Accept));
+    assert!(decisions.contains(&ApprovalDecision::Decline));
+    decisions
 }
 
 #[tokio::test]
@@ -3791,14 +3384,13 @@ async fn approval_required_extra_writes_inside_code_cell_attach_meta_and_are_sin
         RuntimeMode::ApprovalRequired,
     )
     .await;
+    let mcp = Dispatch(&host, &caller);
 
     let cell0 = sample_code_cell("pull_request.link", 0, "fp-step-0");
     let args0 = json!({ "url": "https://github.com/acme/repo/pull/101" });
     let res0 = crate::mcp::code_run::ACTIVE_CODE_CELL_CALL
         .scope(cell0.clone(), async {
-            handle_host(&host, &caller, "pull_request.link", args0.clone())
-                .await
-                .unwrap()
+            mcp.call("pull_request.link", args0.clone()).await
         })
         .await;
     let SurfaceResult::NeedsHuman { handoff: h0, .. } = res0 else {
@@ -3806,17 +3398,7 @@ async fn approval_required_extra_writes_inside_code_cell_attach_meta_and_are_sin
     };
     assert!(h0.handoff_id.starts_with("grant_"));
 
-    let opened0 = host
-        .store()
-        .read_after(&tid, 0)
-        .unwrap()
-        .into_iter()
-        .find_map(|l| match l.event {
-            LogEvent::RequestOpened(o) if o.request_id.as_str() == h0.handoff_id.as_str() => {
-                Some(o)
-            }
-            _ => None,
-        })
+    let opened0 = opened_request(&host, &tid, &h0.handoff_id)
         .expect("code cell RequestOpened must be persisted");
     let meta0 = opened0
         .code_cell_approval
@@ -3829,17 +3411,7 @@ async fn approval_required_extra_writes_inside_code_cell_attach_meta_and_are_sin
     assert!(meta0.script_blob_id.is_some());
 
     let item0 = opened0.item.as_ref().expect("approval item");
-    let TurnItemBody::ApprovalRequest { options, .. } = &item0.body else {
-        panic!("expected ApprovalRequest item body");
-    };
-    let decisions: Vec<ApprovalDecision> = options
-        .as_ref()
-        .unwrap()
-        .iter()
-        .map(|o| o.decision.clone())
-        .collect();
-    assert!(decisions.contains(&ApprovalDecision::Accept));
-    assert!(decisions.contains(&ApprovalDecision::Decline));
+    let decisions = approval_decisions(item0);
     assert!(
         !decisions.contains(&ApprovalDecision::AcceptForSession),
         "code cell approvals must omit AcceptForSession"
@@ -3848,11 +3420,7 @@ async fn approval_required_extra_writes_inside_code_cell_attach_meta_and_are_sin
     // Approving step 0 allows ONLY step 0 (same lineage/step/fingerprint).
     resolve_approval(&host, &tid, &h0.handoff_id, RequestOutcome::Accept, "cc-0").await;
     let ok0 = crate::mcp::code_run::ACTIVE_CODE_CELL_CALL
-        .scope(cell0, async {
-            handle_host(&host, &caller, "pull_request.link", args0)
-                .await
-                .unwrap()
-        })
+        .scope(cell0, async { mcp.call("pull_request.link", args0).await })
         .await;
     assert!(
         ok0.is_ok(),
@@ -3863,11 +3431,7 @@ async fn approval_required_extra_writes_inside_code_cell_attach_meta_and_are_sin
     let cell1 = sample_code_cell("pull_request.link", 1, "fp-step-1");
     let args1 = json!({ "url": "https://github.com/acme/repo/pull/102" });
     let res1 = crate::mcp::code_run::ACTIVE_CODE_CELL_CALL
-        .scope(cell1, async {
-            handle_host(&host, &caller, "pull_request.link", args1)
-                .await
-                .unwrap()
-        })
+        .scope(cell1, async { mcp.call("pull_request.link", args1).await })
         .await;
     let SurfaceResult::NeedsHuman { handoff: h1, .. } = res1 else {
         panic!("expected fresh NeedsHuman for step 1, got {res1:?}");
@@ -3889,16 +3453,15 @@ async fn computer_use_request_and_update_enforce_triple_guard() {
             RuntimeMode::ApprovalRequired,
         )
         .await;
+        let mcp = Dispatch(&host, &caller);
         assert!(!WsHost::serves_computer_use_apps(&host));
 
-        let req = handle_host(
-            &host,
-            &caller,
-            "computer_use.request",
-            json!({ "purpose": "Check app", "apps": ["com.apple.TextEdit"] }),
-        )
-        .await
-        .unwrap();
+        let req = mcp
+            .call(
+                "computer_use.request",
+                json!({ "purpose": "Check app", "apps": ["com.apple.TextEdit"] }),
+            )
+            .await;
         assert!(matches!(
             req,
             SurfaceResult::Error { ref error }
@@ -3906,14 +3469,12 @@ async fn computer_use_request_and_update_enforce_triple_guard() {
                     && error.reason == "computer_use_unavailable"
         ));
 
-        let upd = handle_host(
-            &host,
-            &caller,
-            "computer_use.update",
-            json!({ "apps": ["com.apple.TextEdit"] }),
-        )
-        .await
-        .unwrap();
+        let upd = mcp
+            .call(
+                "computer_use.update",
+                json!({ "apps": ["com.apple.TextEdit"] }),
+            )
+            .await;
         assert!(matches!(
             upd,
             SurfaceResult::Error { ref error }
@@ -3935,16 +3496,16 @@ async fn computer_use_request_and_update_enforce_triple_guard() {
             RuntimeMode::ApprovalRequired,
         )
         .await;
+        let mcp = Dispatch(&host, &caller);
 
         // Pre-approve TextEdit so we also verify already-approved apps are blocked when disabled/stopped.
-        let SurfaceResult::NeedsHuman { handoff, .. } = handle_host(
-            &host,
-            &caller,
-            "computer_use.request",
-            json!({ "purpose": "Approve first", "apps": ["com.apple.TextEdit"] }),
-        )
-        .await
-        .unwrap() else {
+        let SurfaceResult::NeedsHuman { handoff, .. } = mcp
+            .call(
+                "computer_use.request",
+                json!({ "purpose": "Approve first", "apps": ["com.apple.TextEdit"] }),
+            )
+            .await
+        else {
             panic!("expected NeedsHuman");
         };
         resolve_approval(
@@ -3970,7 +3531,7 @@ async fn computer_use_request_and_update_enforce_triple_guard() {
                 json!({ "revokeApps": ["com.apple.TextEdit"] }),
             ),
         ] {
-            let res = handle_host(&host, &caller, path, payload).await.unwrap();
+            let res = mcp.call(path, payload).await;
             assert!(
                 matches!(
                     res,
@@ -3997,7 +3558,7 @@ async fn computer_use_request_and_update_enforce_triple_guard() {
                 json!({ "apps": ["com.apple.Safari"] }),
             ),
         ] {
-            let res = handle_host(&host, &caller, path, payload).await.unwrap();
+            let res = mcp.call(path, payload).await;
             assert!(
                 matches!(
                     res,
@@ -4011,14 +3572,12 @@ async fn computer_use_request_and_update_enforce_triple_guard() {
 
         // Resuming restores access.
         assert!(host.resume_computer_use_emergency_stop().await);
-        let resumed = handle_host(
-            &host,
-            &caller,
-            "computer_use.request",
-            json!({ "purpose": "After resume", "apps": ["com.apple.TextEdit"] }),
-        )
-        .await
-        .unwrap();
+        let resumed = mcp
+            .call(
+                "computer_use.request",
+                json!({ "purpose": "After resume", "apps": ["com.apple.TextEdit"] }),
+            )
+            .await;
         assert!(resumed.is_ok(), "{resumed:?}");
     }
 
@@ -4044,6 +3603,7 @@ async fn computer_use_request_and_update_enforce_triple_guard() {
             RuntimeMode::ApprovalRequired,
         )
         .await;
+        let mcp = Dispatch(&host, &caller);
 
         let _ = engine.emergency_stop_all("engine stop").await;
         assert!(engine.control_state().emergency_stopped);
@@ -4058,7 +3618,7 @@ async fn computer_use_request_and_update_enforce_triple_guard() {
                 json!({ "apps": ["com.apple.Safari"] }),
             ),
         ] {
-            let res = handle_host(&host, &caller, path, payload).await.unwrap();
+            let res = mcp.call(path, payload).await;
             assert!(
                 matches!(
                     res,
@@ -4071,14 +3631,12 @@ async fn computer_use_request_and_update_enforce_triple_guard() {
         }
 
         assert!(engine.resume_from_emergency_stop());
-        let after_resume = handle_host(
-            &host,
-            &caller,
-            "computer_use.request",
-            json!({ "purpose": "Resumed", "apps": ["com.apple.TextEdit"] }),
-        )
-        .await
-        .unwrap();
+        let after_resume = mcp
+            .call(
+                "computer_use.request",
+                json!({ "purpose": "Resumed", "apps": ["com.apple.TextEdit"] }),
+            )
+            .await;
         assert!(
             matches!(after_resume, SurfaceResult::NeedsHuman { .. }),
             "expected NeedsHuman after engine resume, got {after_resume:?}"
@@ -4099,18 +3657,10 @@ async fn computer_use_request_and_update_attach_code_cell_approval_on_initial_an
         RuntimeMode::ApprovalRequired,
     )
     .await;
+    let mcp = Dispatch(&host, &caller);
 
-    let find_opened = |req_id: &str| -> RequestOpened {
-        host.store()
-            .read_after(&tid, 0)
-            .unwrap()
-            .into_iter()
-            .find_map(|l| match l.event {
-                LogEvent::RequestOpened(o) if o.request_id.as_str() == req_id => Some(o),
-                _ => None,
-            })
-            .expect("RequestOpened must exist")
-    };
+    let find_opened =
+        |req_id: &str| opened_request(&host, &tid, req_id).expect("RequestOpened must exist");
 
     // 1) computer_use.request: initial (None) + retry after Cancel (ClosedAt(0)).
     let req_cell0 = sample_code_cell("computer_use.request", 0, "cua-req-0");
@@ -4118,14 +3668,11 @@ async fn computer_use_request_and_update_attach_code_cell_approval_on_initial_an
         handoff: req_h0, ..
     } = crate::mcp::code_run::ACTIVE_CODE_CELL_CALL
         .scope(req_cell0, async {
-            handle_host(
-                &host,
-                &caller,
+            mcp.call(
                 "computer_use.request",
                 json!({ "purpose": "Read TextEdit", "apps": ["com.apple.TextEdit"] }),
             )
             .await
-            .unwrap()
         })
         .await
     else {
@@ -4151,14 +3698,11 @@ async fn computer_use_request_and_update_attach_code_cell_approval_on_initial_an
         handoff: req_h1, ..
     } = crate::mcp::code_run::ACTIVE_CODE_CELL_CALL
         .scope(req_cell1, async {
-            handle_host(
-                &host,
-                &caller,
+            mcp.call(
                 "computer_use.request",
                 json!({ "purpose": "Retry TextEdit", "apps": ["com.apple.TextEdit"] }),
             )
             .await
-            .unwrap()
         })
         .await
     else {
@@ -4177,14 +3721,11 @@ async fn computer_use_request_and_update_attach_code_cell_approval_on_initial_an
         handoff: upd_h0, ..
     } = crate::mcp::code_run::ACTIVE_CODE_CELL_CALL
         .scope(upd_cell2, async {
-            handle_host(
-                &host,
-                &caller,
+            mcp.call(
                 "computer_use.update",
                 json!({ "apps": ["com.apple.Safari"] }),
             )
             .await
-            .unwrap()
         })
         .await
     else {
@@ -4210,14 +3751,11 @@ async fn computer_use_request_and_update_attach_code_cell_approval_on_initial_an
         handoff: upd_h1, ..
     } = crate::mcp::code_run::ACTIVE_CODE_CELL_CALL
         .scope(upd_cell3, async {
-            handle_host(
-                &host,
-                &caller,
+            mcp.call(
                 "computer_use.update",
                 json!({ "apps": ["com.apple.Safari"] }),
             )
             .await
-            .unwrap()
         })
         .await
     else {
@@ -4303,6 +3841,7 @@ async fn persisted_review_ledger_bounds_applied_requests_and_migrates_legacy_jso
     let (host, codex, dir) = make_host().await;
     let cwd = dir.path().display().to_string();
     let (parent_tid, caller) = start_thread(&host, &codex, "bound-parent", &cwd).await;
+    let mcp = Dispatch(&host, &caller);
     let (review_tid, _) = start_thread_with_text(
         &host,
         &codex,
@@ -4340,14 +3879,9 @@ async fn persisted_review_ledger_bounds_applied_requests_and_migrates_legacy_jso
         }],
         "clientRequestId": "req-newest"
     });
-    let first = handle_host(
-        &host,
-        &caller,
-        "review_findings.record",
-        fresh_payload.clone(),
-    )
-    .await
-    .unwrap();
+    let first = mcp
+        .call("review_findings.record", fresh_payload.clone())
+        .await;
     assert!(first.is_ok(), "{first:?}");
 
     // Persisted file stays bounded at MAX_APPLIED_REVIEW_REQUESTS.
@@ -4361,35 +3895,31 @@ async fn persisted_review_ledger_bounds_applied_requests_and_migrates_legacy_jso
     assert!(reloaded.applied_requests.contains_key("req-newest"));
 
     // Exact replay of newest key succeeds without duplicating entries.
-    let replay = handle_host(&host, &caller, "review_findings.record", fresh_payload)
-        .await
-        .unwrap();
+    let replay = mcp.call("review_findings.record", fresh_payload).await;
     let SurfaceResult::Ok { value: rv, .. } = replay else {
         panic!("expected ok replay: {replay:?}");
     };
     assert_eq!(rv["reviewLedger"].as_array().unwrap().len(), 1);
 
     // Mismatch on newest key returns Conflict / idempotency_mismatch.
-    let mismatch = handle_host(
-        &host,
-        &caller,
-        "review_findings.record",
-        json!({
-            "taskId": review_tid,
-            "entries": [{
-                "kind": "decision",
-                "findingId": "f-different",
-                "severity": "low",
-                "cites": "src/lib.rs:10",
-                "summary": "Different finding",
-                "decision": "accepted",
-                "evidence": null
-            }],
-            "clientRequestId": "req-newest"
-        }),
-    )
-    .await
-    .unwrap();
+    let mismatch = mcp
+        .call(
+            "review_findings.record",
+            json!({
+                "taskId": review_tid,
+                "entries": [{
+                    "kind": "decision",
+                    "findingId": "f-different",
+                    "severity": "low",
+                    "cites": "src/lib.rs:10",
+                    "summary": "Different finding",
+                    "decision": "accepted",
+                    "evidence": null
+                }],
+                "clientRequestId": "req-newest"
+            }),
+        )
+        .await;
     assert!(matches!(
         mismatch,
         SurfaceResult::Error { ref error }
@@ -4410,36 +3940,23 @@ async fn cua_code_cell_approvals_disallow_accept_for_session_escalation() {
         RuntimeMode::ApprovalRequired,
     )
     .await;
+    let mcp = Dispatch(&host, &caller);
 
     let cell0 = sample_code_cell("computer_use.request", 0, "cua-no-sess-0");
     let SurfaceResult::NeedsHuman { handoff: h0, .. } = crate::mcp::code_run::ACTIVE_CODE_CELL_CALL
         .scope(cell0, async {
-            handle_host(
-                &host,
-                &caller,
+            mcp.call(
                 "computer_use.request",
                 json!({ "purpose": "Inspect window", "apps": ["com.apple.TextEdit"] }),
             )
             .await
-            .unwrap()
         })
         .await
     else {
         panic!("expected NeedsHuman for goat_run computer_use.request");
     };
 
-    let opened = host
-        .store()
-        .read_after(&tid, 0)
-        .unwrap()
-        .into_iter()
-        .find_map(|l| match l.event {
-            LogEvent::RequestOpened(o) if o.request_id.as_str() == h0.handoff_id.as_str() => {
-                Some(o)
-            }
-            _ => None,
-        })
-        .expect("RequestOpened must exist");
+    let opened = opened_request(&host, &tid, &h0.handoff_id).expect("RequestOpened must exist");
     assert!(opened.code_cell_approval.is_some());
     assert!(
         !opened
@@ -4454,17 +3971,7 @@ async fn cua_code_cell_approvals_disallow_accept_for_session_escalation() {
         .item
         .as_ref()
         .expect("goat_run CUA approval must carry explicit ApprovalRequest options");
-    let TurnItemBody::ApprovalRequest { options, .. } = &item.body else {
-        panic!("expected ApprovalRequest item body");
-    };
-    let decisions: Vec<ApprovalDecision> = options
-        .as_ref()
-        .unwrap()
-        .iter()
-        .map(|o| o.decision.clone())
-        .collect();
-    assert!(decisions.contains(&ApprovalDecision::Accept));
-    assert!(decisions.contains(&ApprovalDecision::Decline));
+    let decisions = approval_decisions(item);
     assert!(
         !decisions.contains(&ApprovalDecision::AcceptForSession),
         "goat_run CUA approval must disallow AcceptForSession option: {decisions:?}"
@@ -4509,14 +4016,11 @@ async fn cua_code_cell_approvals_disallow_accept_for_session_escalation() {
         .scope(
             sample_code_cell("computer_use.request", 1, "cua-no-sess-1"),
             async {
-                handle_host(
-                    &host,
-                    &caller,
+                mcp.call(
                     "computer_use.request",
                     json!({ "purpose": "Retry inspect", "apps": ["com.apple.TextEdit"] }),
                 )
                 .await
-                .unwrap()
             },
         )
         .await;
@@ -4689,60 +4193,16 @@ async fn full_access_computer_use_respects_explicit_deny_person_started_and_post
     let cwd = dir.path().display().to_string();
 
     // 1) Explicit AppAnswer::Deny in the current run is respected even in FullAccess.
-    let (tid, caller) = start_thread_with_mode(
-        &host,
-        &codex,
-        "fa-explicit-deny",
-        &cwd,
-        RuntimeMode::FullAccess,
-    )
-    .await;
-    let deny_req_id = cua_app_request_id(&tid, &caller.run_id, "com.apple.TextEdit");
-    host.append(
-        &tid,
-        vec![
-            LogEvent::RequestOpened(RequestOpened {
-                response_mode: None,
-                restart_questions: None,
-                resumed_after_restart: None,
-                code_cell_approval: None,
-                computer_use_app: Some(ComputerUseApp {
-                    app: "com.apple.TextEdit".to_owned(),
-                }),
-                opened_at: None,
-                request_id: deny_req_id.clone(),
-                run_id: Some(caller.run_id.clone()),
-                item_id: None,
-                kind: RequestKind::Approval,
-                summary: "Allow GOAT to use com.apple.TextEdit?".to_owned(),
-                context: None,
-                options: None,
-                recommended: None,
-                item: None,
-                origin: Some(RequestOrigin::Engine),
-                expires_at: None,
-                secret: None,
-                handoff: None,
-            }),
-            LogEvent::RequestResolved(RequestResolved {
-                request_id: deny_req_id,
-                outcome: RequestOutcome::Decline,
-                option_id: None,
-                text: None,
-                answers: None,
-            }),
-        ],
-    )
-    .unwrap();
+    let (tid, caller) = start_thread(&host, &codex, "fa-explicit-deny", &cwd).await;
+    let mcp = Dispatch(&host, &caller);
+    deny_text_edit(&host, &tid, &caller);
 
-    let denied_req = handle_host(
-        &host,
-        &caller,
-        "computer_use.request",
-        json!({ "purpose": "Edit text", "apps": ["com.apple.TextEdit"] }),
-    )
-    .await
-    .unwrap();
+    let denied_req = mcp
+        .call(
+            "computer_use.request",
+            json!({ "purpose": "Edit text", "apps": ["com.apple.TextEdit"] }),
+        )
+        .await;
     assert!(
         matches!(
             denied_req,
@@ -4752,14 +4212,12 @@ async fn full_access_computer_use_respects_explicit_deny_person_started_and_post
         "FullAccess computer_use.request must respect explicit AppAnswer::Deny, got {denied_req:?}"
     );
 
-    let denied_upd = handle_host(
-        &host,
-        &caller,
-        "computer_use.update",
-        json!({ "apps": ["com.apple.TextEdit"] }),
-    )
-    .await
-    .unwrap();
+    let denied_upd = mcp
+        .call(
+            "computer_use.update",
+            json!({ "apps": ["com.apple.TextEdit"] }),
+        )
+        .await;
     assert!(
         matches!(
             denied_upd,
@@ -4810,14 +4268,7 @@ async fn full_access_computer_use_respects_explicit_deny_person_started_and_post
 
     // 3) Post-fence TOCTOU check: holding the thread fence while emergency stop fires
     //    after pre-fence checks must refuse once the fence is acquired.
-    let (toctou_tid, toctou_caller) = start_thread_with_mode(
-        &host,
-        &codex,
-        "fa-toctou-fence",
-        &cwd,
-        RuntimeMode::FullAccess,
-    )
-    .await;
+    let (toctou_tid, toctou_caller) = start_thread(&host, &codex, "fa-toctou-fence", &cwd).await;
     let held_fence = host.fence_lock(&toctou_tid).lock_owned().await;
     let host_clone = host.clone();
     let caller_clone = toctou_caller.clone();
@@ -4853,6 +4304,27 @@ async fn full_access_computer_use_respects_explicit_deny_person_started_and_post
     );
 }
 
+fn attach_worktree(host: &Host, tid: &ThreadId, root: &str, path: &str, branch: &str) {
+    host.append(
+        tid,
+        vec![crate::worktree::wiring::workspace_changed(
+            goat2_contracts::ThreadWorkspace {
+                mode: goat2_contracts::ThreadEnvMode::Worktree,
+                root: root.into(),
+                worktree_path: Some(path.into()),
+                branch: Some(branch.into()),
+                base_ref: Some("HEAD".into()),
+                managed: true,
+                preparation: None,
+                note: None,
+                repository: None,
+                same_repository: None,
+            },
+        )],
+    )
+    .unwrap();
+}
+
 #[tokio::test]
 async fn skill_list_uses_worktree_cwd_and_ignores_main_checkout_when_removed() {
     let (host, codex, _tmp) = make_host().await;
@@ -4878,24 +4350,7 @@ async fn skill_list_uses_worktree_cwd_and_ignores_main_checkout_when_removed() {
         start_thread_with_text(&host, &codex, "skill-main", &main_cwd, None, "hi").await;
     let (wt_tid, wt_caller) =
         start_thread_with_text(&host, &codex, "skill-wt", &main_cwd, None, "hi").await;
-    host.append(
-        &wt_tid,
-        vec![crate::worktree::wiring::workspace_changed(
-            goat2_contracts::ThreadWorkspace {
-                mode: goat2_contracts::ThreadEnvMode::Worktree,
-                root: main_cwd.clone(),
-                worktree_path: Some(wt_cwd.clone()),
-                branch: Some("goat/skill-wt".into()),
-                base_ref: Some("HEAD".into()),
-                managed: true,
-                preparation: None,
-                note: None,
-                repository: None,
-                same_repository: None,
-            },
-        )],
-    )
-    .unwrap();
+    attach_worktree(&host, &wt_tid, &main_cwd, &wt_cwd, "goat/skill-wt");
 
     let skill_names = |res: Option<SurfaceResult>| -> Vec<String> {
         match res.expect("skill.list handled") {
@@ -4985,24 +4440,7 @@ async fn pr_link_watch_and_detail_refuse_missing_worktree_and_wiring_checks_prep
     // 1) Existing worktree thread links the PR with the worktree cwd, not main_checkout.
     let (ok_tid, ok_caller) =
         start_thread_with_text(&host, &codex, "pr-wt-ok", &main_cwd, None, "hi").await;
-    host.append(
-        &ok_tid,
-        vec![crate::worktree::wiring::workspace_changed(
-            goat2_contracts::ThreadWorkspace {
-                mode: goat2_contracts::ThreadEnvMode::Worktree,
-                root: main_cwd.clone(),
-                worktree_path: Some(existing_wt_cwd.clone()),
-                branch: Some("goat/pr-wt-ok".into()),
-                base_ref: Some("HEAD".into()),
-                managed: true,
-                preparation: None,
-                note: None,
-                repository: None,
-                same_repository: None,
-            },
-        )],
-    )
-    .unwrap();
+    attach_worktree(&host, &ok_tid, &main_cwd, &existing_wt_cwd, "goat/pr-wt-ok");
     let linked = handle_host(
         &host,
         &ok_caller,
@@ -5023,24 +4461,13 @@ async fn pr_link_watch_and_detail_refuse_missing_worktree_and_wiring_checks_prep
     // 2) Removed worktree thread refuses link, watch, read, checks, and activity fail-closed.
     let (missing_tid, missing_caller) =
         start_thread_with_text(&host, &codex, "pr-wt-missing", &main_cwd, None, "hi").await;
-    host.append(
+    attach_worktree(
+        &host,
         &missing_tid,
-        vec![crate::worktree::wiring::workspace_changed(
-            goat2_contracts::ThreadWorkspace {
-                mode: goat2_contracts::ThreadEnvMode::Worktree,
-                root: main_cwd.clone(),
-                worktree_path: Some(missing_wt_cwd.clone()),
-                branch: Some("goat/pr-wt-missing".into()),
-                base_ref: Some("HEAD".into()),
-                managed: true,
-                preparation: None,
-                note: None,
-                repository: None,
-                same_repository: None,
-            },
-        )],
-    )
-    .unwrap();
+        &main_cwd,
+        &missing_wt_cwd,
+        "goat/pr-wt-missing",
+    );
     std::fs::remove_dir_all(&missing_wt).unwrap();
 
     for path in [

@@ -8,10 +8,12 @@ use goat2_phone::{
 };
 use serde_json::json;
 
+use crate::screen::child::CellRequest;
 use crate::screen::phone_port::{
     AllowAllPhonePolicy, AppLimits, Effect, Goat2PhoneEngine, PhoneBinding, PhoneCallCtx,
     PhoneEngine, PhoneMethod,
 };
+use crate::screen::supervisor::{CellResult, Supervisor};
 
 const DEVICE: &str = "mock-ios-01";
 
@@ -363,51 +365,61 @@ async fn batch_halts_immediately_on_unexpected_app_switch() {
     );
 }
 
-#[tokio::test]
-async fn screen_cell_phone_batch_resolves_obs_ref_and_charges_call_budget() {
-    use crate::screen::child::CellRequest;
-    use crate::screen::supervisor::Supervisor;
-
+fn batch_supervisor(foreground: Option<&str>, label: &str) -> (Arc<MockPhoneDriver>, Supervisor) {
     let (adapter, driver) = Goat2PhoneAdapter::with_mock_default();
     driver.set_locked(false);
-    driver.set_foreground_bundle(Some("com.apple.Preferences".into()));
-    driver.set_custom_elements(Some(vec![element("@e1", "button", "Wi-Fi", false)]));
+    if let Some(bundle) = foreground {
+        driver.set_foreground_bundle(Some(bundle.into()));
+    }
+    driver.set_custom_elements(Some(vec![element("@e1", "button", label, false)]));
     let phone_engine = Arc::new(Goat2PhoneEngine::with_access_policy(
         Arc::new(adapter),
         Arc::new(AllowAllPhonePolicy),
     ));
-
     let supervisor = Supervisor::new(crate::screen::test_support::ensure_helper())
         .with_phone_engine(Some(phone_engine));
-    async fn run_code(
-        sup: &Supervisor,
-        code: &str,
-        cell_id: &str,
-    ) -> crate::screen::supervisor::CellResult {
-        sup.run(
-            sup.admit("t-cell-batch").unwrap(),
-            CellRequest {
-                run_id: "run-cell-batch",
-                turn_id: "turn-cell-batch",
-                cell_id,
-                code,
-                reset: false,
-                limits: json!({}),
-                wall_ms: 30_000,
-                mode: crate::screen::goat_port::CellMode::Screen,
-                code_ctx: None,
-                binding_hints: crate::screen::ScreenBindingHints::empty(),
-                upload_roots: &[],
-                brain_deadline: None,
-            },
-        )
-        .await
-        .unwrap()
-    }
+    (driver, supervisor)
+}
 
+async fn run_code(
+    sup: &Supervisor,
+    thread: &str,
+    run_id: &str,
+    turn_id: &str,
+    cell_id: &str,
+    code: &str,
+) -> CellResult {
+    sup.run(
+        sup.admit(thread).unwrap(),
+        CellRequest {
+            run_id,
+            turn_id,
+            cell_id,
+            code,
+            reset: false,
+            limits: json!({}),
+            wall_ms: 30_000,
+            mode: crate::screen::goat_port::CellMode::Screen,
+            code_ctx: None,
+            binding_hints: crate::screen::ScreenBindingHints::empty(),
+            upload_roots: &[],
+            brain_deadline: None,
+        },
+    )
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn screen_cell_phone_batch_resolves_obs_ref_and_charges_call_budget() {
+    let (driver, supervisor) = batch_supervisor(Some("com.apple.Preferences"), "Wi-Fi");
     // 1. JS `phone.batch` resolves `obs.ref(1)` handles cleanly and returns per-step receipts.
     let ok = run_code(
         &supervisor,
+        "t-cell-batch",
+        "run-cell-batch",
+        "turn-cell-batch",
+        "cell-batch-ok",
         r#"
             const phone = await screen.phone();
             await phone.claimControl();
@@ -422,7 +434,6 @@ async fn screen_cell_phone_batch_resolves_obs_ref_and_charges_call_budget() {
                 methods: res.steps.map((s) => s.method),
             };
         "#,
-        "cell-batch-ok",
     )
     .await;
     assert_eq!(ok.frame["status"], "completed", "{}", ok.frame);
@@ -439,6 +450,10 @@ async fn screen_cell_phone_batch_resolves_obs_ref_and_charges_call_budget() {
     // 2. CallBudget charges all N steps of each batch: 4 * 16 = 64 + bind/claim > 64 -> call_limit!
     let over = run_code(
         &supervisor,
+        "t-cell-batch",
+        "run-cell-batch",
+        "turn-cell-batch",
+        "cell-batch-budget",
         r#"
             const phone = await screen.phone();
             await phone.claimControl();
@@ -453,7 +468,6 @@ async fn screen_cell_phone_batch_resolves_obs_ref_and_charges_call_budget() {
                 return { caught: true, code: e.code, nothingSent: e.nothingSent };
             }
         "#,
-        "cell-batch-budget",
     )
     .await;
     assert_eq!(over.frame["status"], "completed", "{}", over.frame);
@@ -465,61 +479,32 @@ async fn screen_cell_phone_batch_resolves_obs_ref_and_charges_call_budget() {
 
 #[tokio::test]
 async fn screen_cell_phone_batch_taint_abort_pierces_try_catch_with_sanitized_summary() {
-    use crate::screen::child::CellRequest;
-    use crate::screen::supervisor::Supervisor;
-
-    let (adapter, driver) = Goat2PhoneAdapter::with_mock_default();
-    driver.set_locked(false);
-    driver.set_custom_elements(Some(vec![element(
-        "@e1",
-        "button",
-        "SECRET_LABEL_DO_NOT_LEAK",
-        false,
-    )]));
-    let phone_engine = Arc::new(Goat2PhoneEngine::with_access_policy(
-        Arc::new(adapter),
-        Arc::new(AllowAllPhonePolicy),
-    ));
-
-    let supervisor = Supervisor::new(crate::screen::test_support::ensure_helper())
-        .with_phone_engine(Some(phone_engine));
+    let (driver, supervisor) = batch_supervisor(None, "SECRET_LABEL_DO_NOT_LEAK");
     // Warm up bind + claim + observe in cell 1, then arm unknown fault before cell 2 batch!
-    let prep = supervisor
-        .run(
-            supervisor.admit("t-cell-taint").unwrap(),
-            CellRequest {
-                run_id: "run-cell-taint",
-                turn_id: "turn-cell-taint",
-                cell_id: "cell-prep",
-                code: r#"
+    let prep = run_code(
+        &supervisor,
+        "t-cell-taint",
+        "run-cell-taint",
+        "turn-cell-taint",
+        "cell-prep",
+        r#"
                     const phone = await screen.phone();
                     await phone.claimControl();
                     const obs = await phone.observe();
                     return { snap: obs.snapshotId };
                 "#,
-                reset: false,
-                limits: json!({}),
-                wall_ms: 30_000,
-                mode: crate::screen::goat_port::CellMode::Screen,
-                code_ctx: None,
-                binding_hints: crate::screen::ScreenBindingHints::empty(),
-                upload_roots: &[],
-                brain_deadline: None,
-            },
-        )
-        .await
-        .unwrap();
+    )
+    .await;
     assert_eq!(prep.frame["status"], "completed", "{}", prep.frame);
 
     driver.arm_unknown_fault();
-    let aborted = supervisor
-        .run(
-            supervisor.admit("t-cell-taint").unwrap(),
-            CellRequest {
-                run_id: "run-cell-taint",
-                turn_id: "turn-cell-taint",
-                cell_id: "cell-taint",
-                code: r#"
+    let aborted = run_code(
+        &supervisor,
+        "t-cell-taint",
+        "run-cell-taint",
+        "turn-cell-taint",
+        "cell-taint",
+        r#"
                     const phone = await screen.phone();
                     try {
                         await phone.batch([
@@ -531,18 +516,8 @@ async fn screen_cell_phone_batch_taint_abort_pierces_try_catch_with_sanitized_su
                         return 'caught:' + e.code;
                     }
                 "#,
-                reset: false,
-                limits: json!({}),
-                wall_ms: 30_000,
-                mode: crate::screen::goat_port::CellMode::Screen,
-                code_ctx: None,
-                binding_hints: crate::screen::ScreenBindingHints::empty(),
-                upload_roots: &[],
-                brain_deadline: None,
-            },
-        )
-        .await
-        .unwrap();
+    )
+    .await;
 
     assert_eq!(aborted.frame["status"], "aborted", "{}", aborted.frame);
     assert_eq!(
@@ -569,28 +544,15 @@ async fn screen_cell_phone_batch_taint_abort_pierces_try_catch_with_sanitized_su
 
 #[tokio::test]
 async fn screen_cell_phone_batch_with_observe_screenshot_attaches_top_level_image_ref() {
-    use crate::screen::child::CellRequest;
-    use crate::screen::supervisor::Supervisor;
+    let (_driver, supervisor) = batch_supervisor(Some("com.apple.Preferences"), "Wi-Fi");
 
-    let (adapter, driver) = Goat2PhoneAdapter::with_mock_default();
-    driver.set_locked(false);
-    driver.set_foreground_bundle(Some("com.apple.Preferences".into()));
-    driver.set_custom_elements(Some(vec![element("@e1", "button", "Wi-Fi", false)]));
-    let phone_engine = Arc::new(Goat2PhoneEngine::with_access_policy(
-        Arc::new(adapter),
-        Arc::new(AllowAllPhonePolicy),
-    ));
-    let supervisor = Supervisor::new(crate::screen::test_support::ensure_helper())
-        .with_phone_engine(Some(phone_engine));
-
-    let res = supervisor
-        .run(
-            supervisor.admit("t-cell-batch-img").unwrap(),
-            CellRequest {
-                run_id: "run-cell-batch-img",
-                turn_id: "turn-cell-batch-img",
-                cell_id: "cell-batch-img",
-                code: r#"
+    let res = run_code(
+        &supervisor,
+        "t-cell-batch-img",
+        "run-cell-batch-img",
+        "turn-cell-batch-img",
+        "cell-batch-img",
+        r#"
                     const phone = await screen.phone();
                     const out = await phone.batch([
                         { method: 'observe', args: { screenshot: true } },
@@ -603,18 +565,8 @@ async fn screen_cell_phone_batch_with_observe_screenshot_attaches_top_level_imag
                         topImageRef: out.imageRef,
                     };
                 "#,
-                reset: false,
-                limits: json!({}),
-                wall_ms: 30_000,
-                mode: crate::screen::goat_port::CellMode::Screen,
-                code_ctx: None,
-                binding_hints: crate::screen::ScreenBindingHints::empty(),
-                upload_roots: &[],
-                brain_deadline: None,
-            },
-        )
-        .await
-        .unwrap();
+    )
+    .await;
     assert_eq!(res.frame["status"], "completed", "{}", res.frame);
     assert_eq!(res.frame["value"]["halted"], json!(false));
     assert_eq!(res.frame["value"]["completedSteps"], json!(1));
@@ -624,30 +576,12 @@ async fn screen_cell_phone_batch_with_observe_screenshot_attaches_top_level_imag
         res.frame
     );
 }
+
 #[tokio::test]
 async fn screen_cell_asserts_keep_refs_and_a_final_observation_gives_new_ones() {
-    use crate::screen::child::CellRequest;
-    use crate::screen::supervisor::Supervisor;
+    let (driver, supervisor) = batch_supervisor(Some("com.apple.Preferences"), "Wi-Fi");
 
-    let (adapter, driver) = Goat2PhoneAdapter::with_mock_default();
-    driver.set_locked(false);
-    driver.set_foreground_bundle(Some("com.apple.Preferences".into()));
-    driver.set_custom_elements(Some(vec![element("@e1", "button", "Wi-Fi", false)]));
-    let phone_engine = Arc::new(Goat2PhoneEngine::with_access_policy(
-        Arc::new(adapter),
-        Arc::new(AllowAllPhonePolicy),
-    ));
-    let supervisor = Supervisor::new(crate::screen::test_support::ensure_helper())
-        .with_phone_engine(Some(phone_engine));
-
-    let res = supervisor
-        .run(
-            supervisor.admit("t-cell-fast").unwrap(),
-            CellRequest {
-                run_id: "run-cell-fast",
-                turn_id: "turn-cell-fast",
-                cell_id: "cell-fast",
-                code: r#"
+    let res = run_code(&supervisor, "t-cell-fast", "run-cell-fast", "turn-cell-fast", "cell-fast", r#"
                     const phone = await screen.phone();
                     await phone.claimControl();
                     const obs = await phone.observe();
@@ -668,19 +602,7 @@ async fn screen_cell_asserts_keep_refs_and_a_final_observation_gives_new_ones() 
                         halted: run.halted,
                         methods: run.steps.map((s) => s.method),
                     };
-                "#,
-                reset: false,
-                limits: json!({}),
-                wall_ms: 30_000,
-                mode: crate::screen::goat_port::CellMode::Screen,
-                code_ctx: None,
-                binding_hints: crate::screen::ScreenBindingHints::empty(),
-                upload_roots: &[],
-                brain_deadline: None,
-            },
-        )
-        .await
-        .unwrap();
+                "#).await;
     assert_eq!(res.frame["status"], "completed", "{}", res.frame);
     assert_eq!(
         res.frame["value"],

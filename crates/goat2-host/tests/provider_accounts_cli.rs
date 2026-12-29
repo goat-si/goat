@@ -83,14 +83,17 @@ impl Accounts {
     fn next_sign_in(&self, step: Value, email: &str) {
         *self.step.lock().unwrap() = Some((step, email.to_owned()));
     }
+    fn complete_sign_in(&self, id: &str) {
+        let email = self.step.lock().unwrap().as_ref().unwrap().1.clone();
+        self.sign_in(id, &email);
+    }
     /// The person finished in the browser.
     async fn browser_done(&self, id: &str) {
         let (flow, updates) = eventually("the sign-in started", || {
             self.flows.lock().unwrap().remove(id)
         })
         .await;
-        let email = self.step.lock().unwrap().as_ref().unwrap().1.clone();
-        self.sign_in(id, &email);
+        self.complete_sign_in(id);
         updates
             .send(flow_state(id, "succeeded", Some(&flow), None))
             .unwrap();
@@ -175,8 +178,7 @@ impl EngineFactory for Accounts {
             ProviderAuthResponse::Terminal { data, .. } => data,
             ProviderAuthResponse::Browser { .. } => "consent".to_owned(),
         });
-        let email = self.step.lock().unwrap().as_ref().unwrap().1.clone();
-        self.sign_in(id, &email);
+        self.complete_sign_in(id);
         self.flows.lock().unwrap().remove(id);
         Ok(flow_state(id, "succeeded", Some(flow_id), None))
     }
@@ -270,6 +272,14 @@ struct Run {
 }
 
 impl Run {
+    fn from_output(output: &std::process::Output, stderr: String) -> Self {
+        Self {
+            code: output.status.code().unwrap_or(-1),
+            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+            stderr,
+        }
+    }
+
     #[track_caller]
     fn ok(self) -> String {
         assert_eq!(self.code, 0, "{}\n{}", self.stdout, self.stderr);
@@ -295,8 +305,20 @@ impl Here {
         command.env_remove("DISPLAY").env_remove("WAYLAND_DISPLAY");
         command
     }
-    async fn run(&self, args: &[&str]) -> Run {
-        self.finish(self.command(args)).await
+    async fn provider(&self, args: &[&str]) -> Run {
+        let command = self.command(&[&["provider"][..], args].concat());
+        self.finish(command).await
+    }
+    async fn login_in_browser(&self, id: &str, flags: &[&str]) -> Run {
+        let args = [&["login", id][..], flags].concat();
+        let (run, ()) = tokio::join!(self.provider(&args), self.accounts.browser_done(id));
+        run
+    }
+    async fn answer(&self, args: &[&str], prompt: &str, line: &str) -> Run {
+        let mut terminal = Terminal::open(self.command(&[&["provider"][..], args].concat()));
+        terminal.sees(prompt).await;
+        terminal.types(line);
+        terminal.ends().await
     }
     async fn finish(&self, command: std::process::Command) -> Run {
         let mut command = tokio::process::Command::from(command);
@@ -305,11 +327,10 @@ impl Here {
             .await
             .expect("goat2 did not end")
             .unwrap();
-        Run {
-            code: output.status.code().unwrap_or(-1),
-            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
-            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
-        }
+        Run::from_output(
+            &output,
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+        )
     }
     /// [Self::finish] with a person who acts once standard error shows text. Nobody can finish a sign-in in the browser
     /// before its page is shown, and the state of one that ended earlier can reach goat2 before the answer that names
@@ -345,26 +366,22 @@ impl Here {
             .await
             .expect("goat2 did not end");
         let output = output.unwrap();
-        Run {
-            code: output.status.code().unwrap_or(-1),
-            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
-            stderr: String::from_utf8_lossy(&errors).into_owned(),
-        }
+        Run::from_output(&output, String::from_utf8_lossy(&errors).into_owned())
+    }
+    async fn provider_json(&self, args: &[&str], code: i32, status: &str) -> Value {
+        let run = self.provider(&[args, &["--json"]].concat()).await;
+        assert_eq!(run.code, code, "{args:?}: {}\n{}", run.stdout, run.stderr);
+        let answer = run.json();
+        assert_eq!(answer["status"], status, "{answer}");
+        answer
     }
     /// The answer of args with --json, which must have ended well.
     async fn json(&self, args: &[&str]) -> Value {
-        let run = self.run(&[args, &["--json"]].concat()).await;
-        assert_eq!(run.code, 0, "{args:?}: {}\n{}", run.stdout, run.stderr);
-        let answer = run.json();
-        assert_eq!(answer["status"], "ok", "{answer}");
-        answer
+        self.provider_json(args, 0, "ok").await
     }
     /// The code of a command that fails, with --json.
     async fn refused(&self, args: &[&str]) -> (String, String) {
-        let run = self.run(&[args, &["--json"]].concat()).await;
-        assert_eq!(run.code, 1, "{args:?}: {}\n{}", run.stdout, run.stderr);
-        let answer = run.json();
-        assert_eq!(answer["status"], "error", "{answer}");
+        let answer = self.provider_json(args, 1, "error").await;
         let text = |key: &str| answer[key].as_str().unwrap().to_owned();
         (text("code"), text("message"))
     }
@@ -461,6 +478,15 @@ impl Terminal {
             .write_all(format!("{line}\n").as_bytes())
             .unwrap();
     }
+    async fn interrupt_at_key_prompt(self) -> Run {
+        self.sees("API key").await;
+        let pid = self.child.id().unwrap() as libc::pid_t;
+        // SAFETY: the unreaped child this test started.
+        assert_eq!(unsafe { libc::kill(pid, libc::SIGINT) }, 0);
+        let run = self.ends().await;
+        assert_eq!(run.code, 1, "{}", run.stderr);
+        run
+    }
     /// The exit code, standard output and everything the terminal showed.
     async fn ends(self) -> Run {
         let output = tokio::time::timeout(Duration::from_secs(30), self.child.wait_with_output())
@@ -474,11 +500,7 @@ impl Terminal {
             .expect("the terminal stayed open")
             .unwrap()
             .unwrap();
-        Run {
-            code: output.status.code().unwrap_or(-1),
-            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
-            stderr: self.screen.lock().unwrap().clone(),
-        }
+        Run::from_output(&output, self.screen.lock().unwrap().clone())
     }
 }
 
@@ -486,7 +508,7 @@ impl Terminal {
 async fn list_shows_each_account_of_this_machine() {
     let here = here().await;
     let host = &here.running.host;
-    let answer = here.json(&["provider", "list"]).await;
+    let answer = here.json(&["list"]).await;
     let (first, second) = (row(&answer, "codex"), row(&answer, "codex-2"));
     assert_eq!((&first["slot"], &second["slot"]), (&json!(1), &json!(2)));
     assert_eq!(
@@ -497,7 +519,7 @@ async fn list_shows_each_account_of_this_machine() {
     assert_eq!(second["account"], json!({"status": "open"}));
     assert_eq!(second["usage"]["fiveHour"]["usedPercent"], 25.0);
     assert_eq!(second["usage"]["weekly"]["usedPercent"], 60.0);
-    let people = here.run(&["provider", "list"]).await.ok();
+    let people = here.provider(&["list"]).await.ok();
     assert!(
         people.contains("Work") && people.contains("25%"),
         "{people}"
@@ -513,57 +535,47 @@ async fn add_rename_use_pause_order_and_remove_change_only_what_they_name() {
     let here = here().await;
     let host = here.running.host.clone();
 
-    let added = here
-        .json(&["provider", "add", "codex", "--alias", "Client"])
-        .await;
+    let added = here.json(&["add", "codex", "--alias", "Client"]).await;
     let account = json!({"instanceId": "codex-3", "driver": "codex", "alias": "Client"});
     assert_eq!(
         (&added["added"], &added["account"]),
         (&json!(true), &account)
     );
     assert_eq!(alias_of(&host, "codex-3").as_deref(), Some("Client"));
-    let (code, why) = here
-        .refused(&["provider", "add", "codex", "--alias", "client"])
-        .await;
+    let (code, why) = here.refused(&["add", "codex", "--alias", "client"]).await;
     assert_eq!(code, "alias_in_use", "{why}");
     assert!(why.contains("codex-3"), "{why}");
-    let (code, why) = here
-        .refused(&["provider", "add", "nothing", "--alias", "x"])
-        .await;
+    let (code, why) = here.refused(&["add", "nothing", "--alias", "x"]).await;
     assert_eq!(code, "unknown_driver", "{why}");
     assert!(why.contains("codex"), "{why}");
 
-    let named = here
-        .json(&["provider", "rename", "codex:client", "Client B"])
-        .await;
+    let named = here.json(&["rename", "codex:client", "Client B"]).await;
     assert_eq!(named["account"]["alias"], "Client B");
     assert_eq!(named["previousAlias"], "Client");
     assert_eq!(alias_of(&host, "codex-3").as_deref(), Some("Client B"));
     assert_eq!(alias_of(&host, "codex-2").as_deref(), Some("Work"));
 
-    let used = here.json(&["provider", "use", "codex", "work"]).await;
+    let used = here.json(&["use", "codex", "work"]).await;
     assert_eq!(used["driver"], "codex");
     assert_eq!(used["defaultAccount"]["instanceId"], "codex-2");
     assert_eq!(here.settings().driver_default_accounts["codex"], "codex-2");
 
-    let paused = here.json(&["provider", "pause", "codex-3", "--on"]).await;
+    let paused = here.json(&["pause", "codex-3", "--on"]).await;
     assert_eq!(
         (&paused["paused"], &paused["account"]["instanceId"]),
         (&json!(true), &json!("codex-3"))
     );
     assert_eq!(here.settings().paused_accounts["codex"], ["codex-3"]);
-    let (code, _) = here.refused(&["provider", "use", "codex", "codex-3"]).await;
+    let (code, _) = here.refused(&["use", "codex", "codex-3"]).await;
     assert_eq!(code, "account_paused");
     let resumed = here
-        .run(&["provider", "pause", "codex:Client B", "--off"])
+        .provider(&["pause", "codex:Client B", "--off"])
         .await
         .ok();
     assert!(resumed.contains("codex-3"), "{resumed}");
     assert!(here.settings().paused_accounts.is_empty());
 
-    let ordered = here
-        .json(&["provider", "order", "codex", "codex-3,Work"])
-        .await;
+    let ordered = here.json(&["order", "codex", "codex-3,Work"]).await;
     assert_eq!(ordered["order"], json!(["codex-3", "codex-2"]));
     assert_eq!(
         here.settings().provider_account_order["codex"],
@@ -571,28 +583,18 @@ async fn add_rename_use_pause_order_and_remove_change_only_what_they_name() {
     );
 
     // Without a terminal nobody can be asked.
-    let (code, why) = here.refused(&["provider", "remove", "codex-3"]).await;
+    let (code, why) = here.refused(&["remove", "codex-3"]).await;
     assert_eq!(code, "confirmation_required");
     assert!(why.contains("--yes"), "{why}");
-    let (code, _) = here
-        .refused(&["provider", "remove", "codex", "--yes"])
-        .await;
+    let (code, _) = here.refused(&["remove", "codex", "--yes"]).await;
     assert_ne!(code, "confirmation_required");
-    let mut asked = Terminal::open(here.command(&["provider", "remove", "codex-3"]));
-    asked.sees("[y/N]").await;
-    asked.types("n");
-    let kept = asked.ends().await;
+    let kept = here.answer(&["remove", "codex-3"], "[y/N]", "n").await;
     assert_eq!(kept.code, 1, "{}", kept.stderr);
     assert!(kept.stderr.contains("Client B"), "{}", kept.stderr);
     assert!(host.provider_registry().instance("codex-3").is_some());
-    let mut asked = Terminal::open(here.command(&["provider", "remove", "codex-3"]));
-    asked.sees("[y/N]").await;
-    asked.types("y");
-    asked.ends().await.ok();
+    here.answer(&["remove", "codex-3"], "[y/N]", "y").await.ok();
     assert!(host.provider_registry().instance("codex-3").is_none());
-    let removed = here
-        .json(&["provider", "remove", "codex:Work", "--yes"])
-        .await;
+    let removed = here.json(&["remove", "codex:Work", "--yes"]).await;
     assert_eq!(
         (&removed["removed"], &removed["account"]["instanceId"]),
         (&json!(true), &json!("codex-2"))
@@ -601,26 +603,25 @@ async fn add_rename_use_pause_order_and_remove_change_only_what_they_name() {
     assert!(host.provider_registry().instance("codex").is_some());
 
     // The commands from before.
-    here.run(&["provider", "disable", "codex"]).await.ok();
+    here.provider(&["disable", "codex"]).await.ok();
     assert_eq!(
-        row(&here.json(&["provider", "list"]).await, "codex")["account"],
+        row(&here.json(&["list"]).await, "codex")["account"],
         json!({"status": "off"})
     );
-    here.run(&["provider", "enable", "codex"]).await.ok();
+    here.provider(&["enable", "codex"]).await.ok();
     here.running.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn policy_prints_the_present_values_and_changes_only_the_named_ones() {
     let here = here().await;
-    let before = here.json(&["provider", "policy"]).await;
+    let before = here.json(&["policy"]).await;
     let shown = json!({
         "autoSwitch": true, "excludeApiKeys": true, "codexCredits": false, "passiveOnly": true, "sessionSwitch": "restart",
     });
     assert_eq!(before["policy"], shown);
     let changed = here
         .json(&[
-            "provider",
             "policy",
             "--auto-switch",
             "off",
@@ -638,7 +639,6 @@ async fn policy_prints_the_present_values_and_changes_only_the_named_ones() {
     assert!(!stored.automatic_account_switching && stored.claude_oauth_usage_checks);
     assert!(stored.exclude_api_keys_from_auto_switch && !stored.codex_allow_extra_credits);
     here.json(&[
-        "provider",
         "policy",
         "--codex-credits",
         "on",
@@ -651,7 +651,7 @@ async fn policy_prints_the_present_values_and_changes_only_the_named_ones() {
     let stored = here.settings();
     assert!(stored.codex_allow_extra_credits && !stored.exclude_api_keys_from_auto_switch);
     assert!(!stored.automatic_account_switching && !stored.claude_oauth_usage_checks);
-    let people = here.run(&["provider", "policy"]).await.ok();
+    let people = here.provider(&["policy"]).await.ok();
     assert!(
         people.lines().count() >= 5 && people.contains("keep"),
         "{people}"
@@ -665,14 +665,14 @@ async fn logout_signs_out_one_account_and_names_the_new_default_only_when_it_mov
     add(&here.running.host, "codex-3", Some("Spare")).await;
     here.accounts.sign_in("codex-3", "cy@example.com");
     here.refreshed().await;
-    let out = here.json(&["provider", "logout", "codex:spare"]).await;
+    let out = here.json(&["logout", "codex:spare"]).await;
     assert_eq!(
         (&out["signedOut"], &out["defaultMoved"]),
         (&json!(true), &json!(false))
     );
     assert_eq!(*here.accounts.logouts.lock().unwrap(), ["codex-3"]);
-    here.run(&["provider", "use", "codex", "Work"]).await.ok();
-    let out = here.run(&["provider", "logout", "codex-2"]).await.ok();
+    here.provider(&["use", "codex", "Work"]).await.ok();
+    let out = here.provider(&["logout", "codex-2"]).await.ok();
     assert!(out.contains("codex-2") && out.contains("new work"), "{out}");
     assert_eq!(
         *here.accounts.logouts.lock().unwrap(),
@@ -683,7 +683,7 @@ async fn logout_signs_out_one_account_and_names_the_new_default_only_when_it_mov
         Some(ANA),
         "the other account stays"
     );
-    let default = here.json(&["provider", "list"]).await;
+    let default = here.json(&["list"]).await;
     assert_eq!(row(&default, "codex")["isDefault"], true);
     here.running.shutdown().await;
 }
@@ -740,10 +740,7 @@ async fn a_sign_in_on_an_account_another_entry_uses_names_that_entry_and_fails()
     add(&here.running.host, "codex-3", Some("Copy")).await;
     here.refreshed().await;
     here.accounts.next_sign_in(browser(), BEA);
-    let (run, ()) = tokio::join!(
-        here.run(&["provider", "login", "codex-3"]),
-        here.accounts.browser_done("codex-3")
-    );
+    let run = here.login_in_browser("codex-3", &[]).await;
     assert_eq!(run.code, 1, "{}\n{}", run.stdout, run.stderr);
     assert!(
         run.stderr.contains("error[duplicate_account]"),
@@ -756,8 +753,7 @@ async fn a_sign_in_on_an_account_another_entry_uses_names_that_entry_and_fails()
         run.stderr
     );
     assert!(!run.stderr.contains(BEA), "{}", run.stderr);
-    let args = ["provider", "login", "codex-3", "--json"];
-    let (run, ()) = tokio::join!(here.run(&args), here.accounts.browser_done("codex-3"));
+    let run = here.login_in_browser("codex-3", &["--json"]).await;
     assert_eq!(
         (run.code, &run.json()["code"]),
         (1, &json!("duplicate_account"))
@@ -774,10 +770,9 @@ fn api_key() -> Value {
 async fn a_secret_is_typed_at_a_terminal_and_never_shown() {
     let here = here().await;
     here.accounts.next_sign_in(api_key(), "dee@example.com");
-    let mut terminal = Terminal::open(here.command(&["provider", "login", "codex:work"]));
-    terminal.sees("API key").await;
-    terminal.types(TYPED_KEY);
-    let run = terminal.ends().await;
+    let run = here
+        .answer(&["login", "codex:work"], "API key", TYPED_KEY)
+        .await;
     assert_eq!(run.code, 0, "{}", run.stderr);
     assert!(!run.stderr.contains(TYPED_KEY) && !run.stdout.contains(TYPED_KEY));
     assert_eq!(
@@ -787,7 +782,7 @@ async fn a_secret_is_typed_at_a_terminal_and_never_shown() {
 
     // Nobody can type outside a thread: the sign-in is cancelled. Inside an agent thread shell,
     // the flow is preserved and handed off non-destructively with exit code 2 (`needs_person`).
-    let (code, why) = here.refused(&["provider", "login", "codex-2"]).await;
+    let (code, why) = here.refused(&["login", "codex-2"]).await;
     assert_eq!(code, "interactive_terminal_required", "{why}");
     assert_eq!(*here.accounts.cancelled.lock().unwrap(), ["codex-2"]);
     let mut in_a_thread = here.command(&["provider", "login", "codex-2"]);
@@ -814,18 +809,16 @@ async fn a_code_the_page_shows_is_typed_back_hidden_and_the_browser_alone_is_eno
     let here = here().await;
     let step = json!({"type": "terminal", "id": "tty", "output": "Paste code here if prompted > ", "outputOffset": 0});
     here.accounts.next_sign_in(step, "dee@example.com");
-    let mut terminal = Terminal::open(here.command(&["provider", "login", "codex-2"]));
-    terminal.sees(SIGN_IN_PAGE).await;
-    terminal.types(TYPED_KEY);
-    let run = terminal.ends().await;
+    let run = here
+        .answer(&["login", "codex-2"], SIGN_IN_PAGE, TYPED_KEY)
+        .await;
     assert_eq!(run.code, 0, "{}", run.stderr);
     assert!(!run.stderr.contains(TYPED_KEY), "{}", run.stderr);
     assert_eq!(
         *here.accounts.typed.lock().unwrap(),
         [format!("{TYPED_KEY}\r")]
     );
-    let args = ["provider", "login", "codex-2"];
-    let (run, ()) = tokio::join!(here.run(&args), here.accounts.browser_done("codex-2"));
+    let run = here.login_in_browser("codex-2", &[]).await;
     run.ok();
     here.running.shutdown().await;
 }
@@ -835,12 +828,7 @@ async fn ctrl_c_cancels_the_sign_in_on_the_host() {
     let here = here().await;
     here.accounts.next_sign_in(api_key(), "dee@example.com");
     let terminal = Terminal::open(here.command(&["provider", "login", "codex-2"]));
-    terminal.sees("API key").await;
-    let pid = terminal.child.id().unwrap() as libc::pid_t;
-    // SAFETY: the unreaped child this test started.
-    assert_eq!(unsafe { libc::kill(pid, libc::SIGINT) }, 0);
-    let run = terminal.ends().await;
-    assert_eq!(run.code, 1, "{}", run.stderr);
+    let run = terminal.interrupt_at_key_prompt().await;
     assert!(run.stderr.contains("sign_in_cancelled"), "{}", run.stderr);
     assert_eq!(*here.accounts.cancelled.lock().unwrap(), ["codex-2"]);
     here.running.shutdown().await;
@@ -856,16 +844,11 @@ async fn a_sign_in_begun_elsewhere_is_followed_and_never_cancelled() {
     host.command(serde_json::from_value::<ClientFrame>(start).unwrap())
         .await
         .unwrap();
-    let (code, _) = here.refused(&["provider", "login", "codex-2"]).await;
+    let (code, _) = here.refused(&["login", "codex-2"]).await;
     assert_eq!(code, "interactive_terminal_required");
     let terminal = Terminal::open(here.command(&["provider", "login", "codex-2"]));
     terminal.sees("already running").await;
-    terminal.sees("API key").await;
-    let pid = terminal.child.id().unwrap() as libc::pid_t;
-    // SAFETY: the unreaped child this test started.
-    assert_eq!(unsafe { libc::kill(pid, libc::SIGINT) }, 0);
-    let run = terminal.ends().await;
-    assert_eq!(run.code, 1, "{}", run.stderr);
+    let run = terminal.interrupt_at_key_prompt().await;
     assert!(run.stderr.contains("goes on"), "{}", run.stderr);
     assert!(here.accounts.cancelled.lock().unwrap().is_empty());
     let terminal = Terminal::open(here.command(&["provider", "login", "codex-2"]));
@@ -1068,9 +1051,7 @@ async fn every_command_with_a_host_runs_on_that_machine_only() {
     };
 
     let added = here
-        .json(&[
-            "provider", "add", "codex", "--alias", "Far", "--host", "mac b",
-        ])
+        .json(&["add", "codex", "--alias", "Far", "--host", "mac b"])
         .await;
     assert_eq!(added["machine"], json!(on_b));
     assert_eq!(
@@ -1079,52 +1060,34 @@ async fn every_command_with_a_host_runs_on_that_machine_only() {
     );
     assert_eq!(alias_of(b, "codex-2").as_deref(), Some("Far"));
     let hint = here
-        .run(&[
-            "provider", "add", "codex", "--alias", "Hint", "--host", "Mac B",
-        ])
+        .provider(&["add", "codex", "--alias", "Hint", "--host", "Mac B"])
         .await
         .ok();
     assert!(
         hint.contains("goat2 provider login codex-3 --host device-b"),
         "{hint}"
     );
-    here.json(&["provider", "remove", "codex-3", "--yes", "--host", "Mac B"])
+    here.json(&["remove", "codex-3", "--yes", "--host", "Mac B"])
         .await;
-    let listed = here
-        .json(&["provider", "list", "--machine", "device-b"])
-        .await;
+    let listed = here.json(&["list", "--machine", "device-b"]).await;
     assert_eq!(row(&listed, "codex-2")["alias"], "Far");
-    here.json(&["provider", "use", "codex", "far", "--host", "device-b"])
+    here.json(&["use", "codex", "far", "--host", "device-b"])
         .await;
-    here.json(&[
-        "provider",
-        "order",
-        "codex",
-        "codex-2,codex",
-        "--host",
-        "MAC B",
-    ])
-    .await;
-    here.json(&["provider", "pause", "codex", "--on", "--host", "Mac B"])
+    here.json(&["order", "codex", "codex-2,codex", "--host", "MAC B"])
         .await;
-    here.json(&["provider", "rename", "codex:far", "Away", "--host", "Mac B"])
+    here.json(&["pause", "codex", "--on", "--host", "Mac B"])
         .await;
-    here.json(&[
-        "provider",
-        "policy",
-        "--auto-switch",
-        "off",
-        "--host",
-        "Mac B",
-    ])
-    .await;
+    here.json(&["rename", "codex:far", "Away", "--host", "Mac B"])
+        .await;
+    here.json(&["policy", "--auto-switch", "off", "--host", "Mac B"])
+        .await;
     let far = b.settings_store().get();
     assert_eq!(far.driver_default_accounts["codex"], "codex-2");
     assert_eq!(far.provider_account_order["codex"], ["codex-2", "codex"]);
     assert_eq!(far.paused_accounts["codex"], ["codex"]);
     assert_eq!(alias_of(b, "codex-2").as_deref(), Some("Away"));
     assert!(!far.automatic_account_switching);
-    let policy = here.json(&["provider", "policy", "--host", "Mac B"]).await;
+    let policy = here.json(&["policy", "--host", "Mac B"]).await;
     assert_eq!(policy["policy"]["autoSwitch"], false);
 
     // The sign-in runs with Mac B's own driver.
@@ -1142,10 +1105,9 @@ async fn every_command_with_a_host_runs_on_that_machine_only() {
         .ok();
     assert!(here.accounts.flows.lock().unwrap().is_empty());
     fake.set_logout_succeeds();
-    here.json(&["provider", "logout", "codex-2", "--host", "Mac B"])
-        .await;
+    here.json(&["logout", "codex-2", "--host", "Mac B"]).await;
     assert_eq!(fake.logouts(), 1);
-    here.json(&["provider", "remove", "codex-2", "--yes", "--host", "Mac B"])
+    here.json(&["remove", "codex-2", "--yes", "--host", "Mac B"])
         .await;
     assert!(b.provider_registry().instance("codex-2").is_none());
 
@@ -1155,7 +1117,7 @@ async fn every_command_with_a_host_runs_on_that_machine_only() {
         before
     );
 
-    let all = here.json(&["provider", "list", "--all-hosts"]).await;
+    let all = here.json(&["list", "--all-hosts"]).await;
     let rows = all["hosts"].as_array().unwrap();
     assert_eq!(rows.len(), 2, "{all}");
     assert_eq!(
@@ -1167,11 +1129,11 @@ async fn every_command_with_a_host_runs_on_that_machine_only() {
     two.dialer
         .online
         .store(false, std::sync::atomic::Ordering::SeqCst);
-    let all = here.json(&["provider", "list", "--all-hosts"]).await;
+    let all = here.json(&["list", "--all-hosts"]).await;
     assert_eq!(all["hosts"][0]["status"], "ok", "{all}");
     assert_eq!(all["hosts"][1]["reason"], "remote_unreachable", "{all}");
     let (code, _) = here
-        .refused(&["provider", "use", "codex", "codex", "--host", "Mac B"])
+        .refused(&["use", "codex", "codex", "--host", "Mac B"])
         .await;
     assert_eq!(code, "remote_unreachable");
 
@@ -1184,13 +1146,11 @@ async fn every_command_with_a_host_runs_on_that_machine_only() {
 async fn two_accounts_of_one_alias_are_refused_until_one_is_named_by_id() {
     let here = here().await;
     add(&here.running.host, "codex-3", Some("WORK")).await;
-    let (code, why) = here
-        .refused(&["provider", "pause", "codex:work", "--on"])
-        .await;
+    let (code, why) = here.refused(&["pause", "codex:work", "--on"]).await;
     assert_eq!(code, "ambiguous_account", "{why}");
     assert!(why.contains("codex-2") && why.contains("codex-3"), "{why}");
     assert!(here.settings().paused_accounts.is_empty());
-    here.json(&["provider", "pause", "codex-3", "--on"]).await;
+    here.json(&["pause", "codex-3", "--on"]).await;
     assert_eq!(here.settings().paused_accounts["codex"], ["codex-3"]);
     here.running.shutdown().await;
 }

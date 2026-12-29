@@ -189,85 +189,18 @@ async fn external_transport_events_drive_coop_reattaching_human_yield_and_devtoo
     let transport: Arc<dyn CdpTransport> = Arc::new(StubTransport);
     let lifecycle: Arc<dyn TabLifecycleAdapter> =
         Arc::new(HeadlessChromiumLifecycle::new(transport.clone()));
-    let (_tx, rx) = mpsc::unbounded_channel();
-    let policy = Arc::new(AgentPolicy::default);
-    let browser = Browser::from_external_transport(
+    let (browser, _tx) = make_external_test_browser(
         transport,
         lifecycle.clone(),
-        rx,
-        policy.clone(),
-        false,
-        "chrome".to_owned(),
-        (8, 32),
-    );
-    let proxy = EgressProxy::start(ProxyConfig {
-        allow_loopback: false,
-        authorize_loopback: None,
-        policy,
-        lookup: None,
-    })
-    .await
-    .expect("proxy");
-    let ctx = Arc::new(Context {
-        id: "ctx-ext".to_owned(),
-        thread_key: "thr-1".to_owned(),
-        ephemeral: false,
-        grants: LoopbackGrants::default(),
-        _proxy: Some(proxy),
-    });
-
-    {
-        let mut st = browser.state.lock().expect("lock");
-        st.tabs.insert(
-            "tab-ext-1".to_owned(),
-            TabEntry {
-                tab_id: "tab-ext-1".to_owned(),
-                thread_key: "thr-1".to_owned(),
-                generation: 1,
-                target_id: "ext:42".to_owned(),
-                session_id: "ext:42".to_owned(),
-                external_tab_id: Some(42),
-                agent_owned: true,
-                lifecycle_state: TabLifecycleState::Attached,
-                must_look_again: false,
-                frame_sessions: HashMap::new(),
-                main_frame_id: "main".to_owned(),
-                context: ctx,
-                url: "https://example.test".to_owned(),
-                title: "Example".to_owned(),
-                loader_id: None,
-                nav_phase: "loaded",
-                surface_generation: 1,
-                doc_generation: 1,
-                controller: Controller::Agent,
-                live: Default::default(),
-                logs: Default::default(),
-                network: Default::default(),
-                routes: Default::default(),
-                downloads: Default::default(),
-                uploads: Default::default(),
-                popup: None,
-                seen_secrets: Vec::new(),
-                seen_overflow: false,
-                sweep: (false, false),
-                needs_fresh_observe: false,
-                unknown_effect: false,
-                kept: None,
-                dialog: None,
-                dialog_seq: 0,
-                emulation: None,
-                world: None,
-                op_lock: Arc::new(tokio::sync::Mutex::new(())),
-                paint_state: Default::default(),
-                changed: Arc::new(Notify::new()),
-                load_fired: true,
-                pierced_closed_nodes: Default::default(),
-                oopif: Default::default(),
-                pending_file_chooser: None,
-                screenshot_scale: None,
-            },
-        );
-    }
+        ExternalTab {
+            context_id: "ctx-ext",
+            thread_key: "thr-1",
+            tab_id: "tab-ext-1",
+            agent_owned: true,
+            register_session: false,
+        },
+    )
+    .await;
 
     // 1) COOP detach enters Reattaching without dropping the tab, then completes reattach cleanly.
     handle_transport_event(
@@ -612,10 +545,30 @@ impl TabLifecycleAdapter for RefusingCloseLifecycle {
     }
 }
 
+struct ExternalTab {
+    context_id: &'static str,
+    thread_key: &'static str,
+    tab_id: &'static str,
+    agent_owned: bool,
+    register_session: bool,
+}
+
+impl ExternalTab {
+    fn review_fixture(agent_owned: bool) -> Self {
+        Self {
+            context_id: "ctx-ext-r1",
+            thread_key: "thr-r1",
+            tab_id: "tab-ext-r1",
+            agent_owned,
+            register_session: true,
+        }
+    }
+}
+
 async fn make_external_test_browser(
     transport: Arc<dyn CdpTransport>,
     lifecycle: Arc<dyn TabLifecycleAdapter>,
-    agent_owned: bool,
+    tab: ExternalTab,
 ) -> (Arc<Browser>, mpsc::UnboundedSender<TransportEvent>) {
     let (tx, rx) = mpsc::unbounded_channel();
     let policy = Arc::new(AgentPolicy::default);
@@ -637,8 +590,8 @@ async fn make_external_test_browser(
     .await
     .expect("proxy");
     let ctx = Arc::new(Context {
-        id: "ctx-ext-r1".to_owned(),
-        thread_key: "thr-r1".to_owned(),
+        id: tab.context_id.to_owned(),
+        thread_key: tab.thread_key.to_owned(),
         ephemeral: false,
         grants: LoopbackGrants::default(),
         _proxy: Some(proxy),
@@ -646,15 +599,15 @@ async fn make_external_test_browser(
     {
         let mut st = browser.state.lock().expect("lock");
         st.tabs.insert(
-            "tab-ext-r1".to_owned(),
+            tab.tab_id.to_owned(),
             TabEntry {
-                tab_id: "tab-ext-r1".to_owned(),
-                thread_key: "thr-r1".to_owned(),
+                tab_id: tab.tab_id.to_owned(),
+                thread_key: tab.thread_key.to_owned(),
                 generation: 1,
                 target_id: "ext:42".to_owned(),
                 session_id: "ext:42".to_owned(),
                 external_tab_id: Some(42),
-                agent_owned,
+                agent_owned: tab.agent_owned,
                 lifecycle_state: TabLifecycleState::Attached,
                 must_look_again: false,
                 frame_sessions: HashMap::new(),
@@ -694,10 +647,10 @@ async fn make_external_test_browser(
                 screenshot_scale: None,
             },
         );
-        st.sessions.insert(
-            "ext:42".to_owned(),
-            SessionRole::Tab("tab-ext-r1".to_owned()),
-        );
+        if tab.register_session {
+            st.sessions
+                .insert("ext:42".to_owned(), SessionRole::Tab(tab.tab_id.to_owned()));
+        }
     }
     (browser, tx)
 }
@@ -707,7 +660,8 @@ async fn review_r1_p1_1_transport_events_preserve_external_tab_id_for_fetch_and_
     let recorder = Arc::new(RecordingTransport::new());
     let transport: Arc<dyn CdpTransport> = recorder.clone();
     let lifecycle: Arc<dyn TabLifecycleAdapter> = Arc::new(RefusingCloseLifecycle);
-    let (browser, _tx) = make_external_test_browser(transport, lifecycle, true).await;
+    let (browser, _tx) =
+        make_external_test_browser(transport, lifecycle, ExternalTab::review_fixture(true)).await;
 
     // 1) Main-tab Fetch.requestPaused on MV3 must reply to CdpTarget::chrome_tab(42, None).
     handle_transport_event(
@@ -811,7 +765,8 @@ async fn review_r1_p1_2_3_4_5a_user_in_control_user_owned_close_oopif_upload_and
     let transport: Arc<dyn CdpTransport> = recorder.clone();
     let lifecycle: Arc<dyn TabLifecycleAdapter> = Arc::new(RefusingCloseLifecycle);
     // Start with a claimed user tab (agent_owned = false).
-    let (browser, _tx) = make_external_test_browser(transport, lifecycle, false).await;
+    let (browser, _tx) =
+        make_external_test_browser(transport, lifecycle, ExternalTab::review_fixture(false)).await;
     let port = DirectCdpTabPort::from_browser(
         browser.clone(),
         DirectCdpConfig::for_host(None, None),
@@ -932,9 +887,12 @@ async fn a_screenshot_that_times_out_is_tried_twice_at_most() {
         recorder
             .changes_per_capture
             .store(changes, std::sync::atomic::Ordering::SeqCst);
-        let (browser, _tx) =
-            make_external_test_browser(recorder.clone(), Arc::new(RefusingCloseLifecycle), true)
-                .await;
+        let (browser, _tx) = make_external_test_browser(
+            recorder.clone(),
+            Arc::new(RefusingCloseLifecycle),
+            ExternalTab::review_fixture(true),
+        )
+        .await;
         let policy = ScreenBrowserPolicy {
             generation: 1,
             agent_access: true,

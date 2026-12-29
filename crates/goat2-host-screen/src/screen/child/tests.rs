@@ -1,43 +1,18 @@
+use super::site_note_delivery_tests::{cell_request, write_protocol_script};
 use super::*;
+use crate::screen::goat_port::{CodeCellRunContext, GoatCallPort};
+use crate::screen::journal::CellJournalStore;
 
-fn cell_request() -> CellRequest<'static> {
-    static HINTS: super::super::ScreenBindingHints = super::super::ScreenBindingHints::EMPTY;
-    CellRequest {
-        brain_deadline: None,
-        run_id: "run",
-        turn_id: "turn",
-        cell_id: "cell",
-        code: "",
-        reset: false,
-        limits: json!({}),
-        wall_ms: 30_000,
-        mode: super::super::goat_port::CellMode::Screen,
-        code_ctx: None,
-        binding_hints: &HINTS,
-        upload_roots: &[],
-    }
-}
 /// A child that speaks the frame protocol directly, so the host's own checks are tested
 /// without the real child's checks in front of them. The handshake (ready line) proves it
 /// started before the cell deadline is armed.
-fn protocol_child(dir: &std::path::Path, calls: &str) -> std::path::PathBuf {
-    use std::os::unix::fs::PermissionsExt;
+async fn spawn_protocol_child(dir: &Path, calls: &str) -> (PathBuf, ScreenChild) {
     let body = format!(
         "#!/bin/sh\necho '{{\"t\":\"hello\",\"version\":1}}'\nread boot\necho '{{\"t\":\"ready\",\"version\":1}}'\nread cell\n{calls}echo '{{\"t\":\"result\",\"cellId\":\"cell\",\"status\":\"completed\"}}'\nread end\n"
     );
-    let path = dir.join("protocol-child");
-    let source = dir.join("protocol-child.src");
-    std::fs::write(&source, body).unwrap();
-    assert!(
-        std::process::Command::new("cp")
-            .arg(&source)
-            .arg(&path)
-            .status()
-            .unwrap()
-            .success()
-    );
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
-    path
+    let path = write_protocol_script(dir, "protocol-child", &body);
+    let child = ScreenChild::spawn(&path).await.unwrap();
+    (path, child)
 }
 
 fn call_line(id: u64, method: &str, args: &str, target: Option<&str>) -> String {
@@ -47,6 +22,55 @@ fn call_line(id: u64, method: &str, args: &str, target: Option<&str>) -> String 
     format!(
         "echo '{{\"t\":\"call\",\"runId\":\"run\",\"turnId\":\"turn\",\"cellId\":\"cell\",\"callId\":{id},\"method\":\"{method}\",\"args\":[{args}]{target}}}'\nread reply\n"
     )
+}
+
+fn protocol_replies(path: &Path) -> Vec<Value> {
+    std::fs::read_to_string(format!("{}.replies", path.display()))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+fn code_context(
+    lineage_id: &str,
+    port: Arc<dyn GoatCallPort>,
+    journal: Arc<CellJournalStore>,
+) -> CodeCellRunContext {
+    CodeCellRunContext {
+        lineage_id: lineage_id.to_owned(),
+        port,
+        journal,
+        turn_task_count: Arc::new(std::sync::atomic::AtomicU32::new(0)),
+    }
+}
+
+async fn run_code(
+    child: &mut ScreenChild,
+    ctx: CodeCellRunContext,
+    limits: Value,
+    landed: Arc<std::sync::Mutex<std::collections::BTreeSet<u64>>>,
+) -> ChildRunOutput {
+    child
+        .run_with_engine(
+            CellRequest {
+                limits,
+                wall_ms: 10_000,
+                mode: super::super::goat_port::CellMode::Code,
+                code_ctx: Some(ctx),
+                ..cell_request()
+            },
+            "thread",
+            None,
+            None,
+            None,
+            Default::default(),
+            landed,
+            Default::default(),
+            Default::default(),
+        )
+        .await
+        .unwrap()
 }
 
 async fn run_protocol_child(
@@ -59,9 +83,7 @@ async fn run_protocol_child(
     let dir = tempfile::tempdir().unwrap();
     let app = std::sync::Arc::new(super::super::app_port::fake::FakeApp::new());
     let landed = std::sync::Arc::new(std::sync::Mutex::new(Default::default()));
-    let mut child = ScreenChild::spawn(&protocol_child(dir.path(), calls))
-        .await
-        .unwrap();
+    let (_, mut child) = spawn_protocol_child(dir.path(), calls).await;
     let result = child
         .run_with_engine(
             cell_request(),
@@ -88,12 +110,11 @@ async fn paused_app_receipt_is_recorded_after_dispatcher_refuses() {
     let actions = std::sync::Arc::new(std::sync::Mutex::new(
         super::super::supervisor::CellActions::default(),
     ));
-    let mut child = ScreenChild::spawn(&protocol_child(
+    let (_, mut child) = spawn_protocol_child(
         dir.path(),
         &call_line(1, "type_text", "{\"text\":\"private\"}", None),
-    ))
-    .await
-    .unwrap();
+    )
+    .await;
     child
         .run_with_engine(
             cell_request(),
@@ -132,9 +153,7 @@ async fn a_cell_past_its_brain_permit_sends_nothing() {
             let dir = tempfile::tempdir().unwrap();
             let app = std::sync::Arc::new(super::super::app_port::fake::FakeApp::new());
             let landed = std::sync::Arc::new(std::sync::Mutex::new(Default::default()));
-            let mut child = ScreenChild::spawn(&protocol_child(dir.path(), &calls))
-                .await
-                .unwrap();
+            let (_, mut child) = spawn_protocol_child(dir.path(), &calls).await;
             let result = child
                 .run_with_engine(
                     CellRequest {
@@ -337,9 +356,7 @@ read reply
         Effect::NotSent,
     );
     app.bump_target_ref(AppMethod::GetWindowState);
-    let mut child = ScreenChild::spawn(&protocol_child(dir.path(), &calls))
-        .await
-        .unwrap();
+    let (_, mut child) = spawn_protocol_child(dir.path(), &calls).await;
     let result = child
         .run_with_engine(
             cell_request(),
@@ -450,8 +467,7 @@ async fn app_calls_carry_the_cell_limits_and_oversized_replies_are_refused() {
         Effect::Started,
     );
     let landed = std::sync::Arc::new(std::sync::Mutex::new(Default::default()));
-    let path = protocol_child(dir.path(), &calls);
-    let mut child = ScreenChild::spawn(&path).await.unwrap();
+    let (path, mut child) = spawn_protocol_child(dir.path(), &calls).await;
     let result = child
         .run_with_engine(
             CellRequest {
@@ -540,8 +556,7 @@ async fn screenshots_are_checked_against_their_reply_and_the_cell_image_budget()
     );
     let landed = std::sync::Arc::new(std::sync::Mutex::new(Default::default()));
     let held = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-    let path = protocol_child(dir.path(), &calls);
-    let mut child = ScreenChild::spawn(&path).await.unwrap();
+    let (path, mut child) = spawn_protocol_child(dir.path(), &calls).await;
     let result = child
         .run_with_engine(
             CellRequest {
@@ -560,11 +575,7 @@ async fn screenshots_are_checked_against_their_reply_and_the_cell_image_budget()
         .await;
     assert!(result.is_ok(), "{result:?}");
     // The child wrote its result line only after recording every reply, so the file is complete.
-    let replies: Vec<Value> = std::fs::read_to_string(format!("{}.replies", path.display()))
-        .unwrap()
-        .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect();
+    let replies = protocol_replies(&path);
     assert_eq!(replies.len(), 5);
     assert_eq!(replies[0]["result"]["v"]["imageRef"], "a", "{}", replies[0]);
     for (reply, code, started) in [
@@ -603,7 +614,7 @@ impl MockGoatPort {
 }
 
 #[async_trait::async_trait]
-impl super::super::goat_port::GoatCallPort for MockGoatPort {
+impl GoatCallPort for MockGoatPort {
     fn is_read_only(&self, path: &str) -> Option<bool> {
         match path {
             "thread.list" | "thread.read" | "workspace.read" | "goat.describe" => Some(true),
@@ -674,13 +685,8 @@ async fn code_mode_runs_reads_in_parallel_and_serializes_writes_fifo() {
     // Barrier of 2 proves BOTH read calls are simultaneously in flight on the JoinSet!
     port_raw.read_barrier = Some(Arc::new(tokio::sync::Barrier::new(2)));
     let port = Arc::new(port_raw);
-    let journal = Arc::new(super::super::journal::CellJournalStore::new());
-    let ctx = super::super::goat_port::CodeCellRunContext {
-        lineage_id: "lin_par".to_owned(),
-        port: port.clone(),
-        journal,
-        turn_task_count: Arc::new(std::sync::atomic::AtomicU32::new(0)),
-    };
+    let journal = Arc::new(CellJournalStore::new());
+    let ctx = code_context("lin_par", port.clone(), journal);
 
     // Emit 2 parallel reads AND 2 pipelined writes before reading replies.
     let calls = concat!(
@@ -694,27 +700,8 @@ async fn code_mode_runs_reads_in_parallel_and_serializes_writes_fifo() {
         "read r4\nprintf '%s\\n' \"$r4\" >> \"$0.replies\"\n",
     );
     let dir = tempfile::tempdir().unwrap();
-    let path = protocol_child(dir.path(), calls);
-    let mut child = ScreenChild::spawn(&path).await.unwrap();
-    let out = child
-        .run_with_engine(
-            CellRequest {
-                wall_ms: 10_000,
-                mode: super::super::goat_port::CellMode::Code,
-                code_ctx: Some(ctx),
-                ..cell_request()
-            },
-            "thread",
-            None,
-            None,
-            None,
-            Default::default(),
-            Default::default(),
-            Default::default(),
-            Default::default(),
-        )
-        .await
-        .unwrap();
+    let (_path, mut child) = spawn_protocol_child(dir.path(), calls).await;
+    let out = run_code(&mut child, ctx, json!({}), Default::default()).await;
     assert_eq!(out.frame["status"], "completed");
     assert!(out.needs_human.is_none());
     assert_eq!(
@@ -742,9 +729,9 @@ async fn code_mode_runs_reads_in_parallel_and_serializes_writes_fifo() {
 #[tokio::test]
 async fn code_mode_rejects_parallel_write_and_wait_and_enforces_task_caps() {
     let port = Arc::new(MockGoatPort::new());
-    let journal = Arc::new(super::super::journal::CellJournalStore::new());
+    let journal = Arc::new(CellJournalStore::new());
     let turn_tasks = Arc::new(std::sync::atomic::AtomicU32::new(6)); // Only 2 left in turn!
-    let ctx = super::super::goat_port::CodeCellRunContext {
+    let ctx = CodeCellRunContext {
         lineage_id: "lin_guards".to_owned(),
         port: port.clone(),
         journal,
@@ -760,33 +747,10 @@ async fn code_mode_rejects_parallel_write_and_wait_and_enforces_task_caps() {
              echo '{{\"t\":\"call\",\"runId\":\"run\",\"turnId\":\"turn\",\"cellId\":\"cell\",\"callId\":6,\"method\":\"goat.task\",\"args\":[{{\"task\":\"t3\"}}]}}'\nread reply\n{record}"
     );
     let dir = tempfile::tempdir().unwrap();
-    let path = protocol_child(dir.path(), &calls);
-    let mut child = ScreenChild::spawn(&path).await.unwrap();
-    let out = child
-        .run_with_engine(
-            CellRequest {
-                wall_ms: 10_000,
-                mode: super::super::goat_port::CellMode::Code,
-                code_ctx: Some(ctx),
-                ..cell_request()
-            },
-            "thread",
-            None,
-            None,
-            None,
-            Default::default(),
-            Default::default(),
-            Default::default(),
-            Default::default(),
-        )
-        .await
-        .unwrap();
+    let (path, mut child) = spawn_protocol_child(dir.path(), &calls).await;
+    let out = run_code(&mut child, ctx, json!({}), Default::default()).await;
     assert_eq!(out.frame["status"], "completed");
-    let replies: Vec<Value> = std::fs::read_to_string(format!("{}.replies", path.display()))
-        .unwrap()
-        .lines()
-        .map(|l| serde_json::from_str(l).unwrap())
-        .collect();
+    let replies = protocol_replies(&path);
     assert_eq!(replies[0]["error"]["code"], "parallel_read_only");
     assert_eq!(replies[1]["error"]["code"], "invalid_argument");
     assert_eq!(replies[2]["error"]["code"], "invalid_argument");
@@ -801,7 +765,7 @@ async fn code_mode_needs_human_aborts_cell_and_resume_replays_completed_steps() 
     let mut port_raw = MockGoatPort::new();
     port_raw.needs_human_on = Some("provider.update".to_owned());
     let port = Arc::new(port_raw);
-    let journal = Arc::new(super::super::journal::CellJournalStore::new());
+    let journal = Arc::new(CellJournalStore::new());
 
     // Step 0 completes (`thread.list`), Step 1 blocks (`provider.update` with a secret in args).
     // Child reads the `abort` frame and replies with `status: "aborted"`.
@@ -814,33 +778,9 @@ async fn code_mode_needs_human_aborts_cell_and_resume_replays_completed_steps() 
         "echo '{\"t\":\"result\",\"cellId\":\"cell\",\"status\":\"aborted\",\"console\":[]}'\n",
     );
     let dir = tempfile::tempdir().unwrap();
-    let path1 = protocol_child(dir.path(), calls1);
-    let mut child1 = ScreenChild::spawn(&path1).await.unwrap();
-    let ctx1 = super::super::goat_port::CodeCellRunContext {
-        lineage_id: "lin_resume".to_owned(),
-        port: port.clone(),
-        journal: journal.clone(),
-        turn_task_count: Arc::new(std::sync::atomic::AtomicU32::new(0)),
-    };
-    let out1 = child1
-        .run_with_engine(
-            CellRequest {
-                wall_ms: 10_000,
-                mode: super::super::goat_port::CellMode::Code,
-                code_ctx: Some(ctx1),
-                ..cell_request()
-            },
-            "thread",
-            None,
-            None,
-            None,
-            Default::default(),
-            Default::default(),
-            Default::default(),
-            Default::default(),
-        )
-        .await
-        .unwrap();
+    let (path1, mut child1) = spawn_protocol_child(dir.path(), calls1).await;
+    let ctx1 = code_context("lin_resume", port.clone(), journal.clone());
+    let out1 = run_code(&mut child1, ctx1, json!({}), Default::default()).await;
     assert!(out1.poisoned);
     let abort = out1.needs_human.expect("needs_human abort");
     assert_eq!(abort.blocked_step, 1);
@@ -869,38 +809,14 @@ async fn code_mode_needs_human_aborts_cell_and_resume_replays_completed_steps() 
     // Now resume with same lineage_id: Step 0 replays from journal (port NOT called again),
     // and a mutated Step 0 in a separate run returns `idempotency_conflict`.
     let port2 = Arc::new(MockGoatPort::new());
-    let ctx2 = super::super::goat_port::CodeCellRunContext {
-        lineage_id: "lin_resume".to_owned(),
-        port: port2.clone(),
-        journal: journal.clone(),
-        turn_task_count: Arc::new(std::sync::atomic::AtomicU32::new(0)),
-    };
+    let ctx2 = code_context("lin_resume", port2.clone(), journal.clone());
     let record = "printf '%s\\n' \"$reply\" >> \"$0.replies\"\n";
     let calls2 = format!(
         "echo '{{\"t\":\"call\",\"runId\":\"run\",\"turnId\":\"turn\",\"cellId\":\"cell\",\"callId\":1,\"method\":\"goat.call\",\"path\":\"thread.list\",\"args\":[{{\"limit\":5}}]}}'\nread reply\n{record}\
              echo '{{\"t\":\"call\",\"runId\":\"run\",\"turnId\":\"turn\",\"cellId\":\"cell\",\"callId\":2,\"method\":\"goat.call\",\"path\":\"provider.update\",\"args\":[{{\"enabled\":true}}]}}'\nread reply\n{record}"
     );
-    let path2 = protocol_child(dir.path(), &calls2);
-    let mut child2 = ScreenChild::spawn(&path2).await.unwrap();
-    let out2 = child2
-        .run_with_engine(
-            CellRequest {
-                wall_ms: 10_000,
-                mode: super::super::goat_port::CellMode::Code,
-                code_ctx: Some(ctx2),
-                ..cell_request()
-            },
-            "thread",
-            None,
-            None,
-            None,
-            Default::default(),
-            Default::default(),
-            Default::default(),
-            Default::default(),
-        )
-        .await
-        .unwrap();
+    let (_path2, mut child2) = spawn_protocol_child(dir.path(), &calls2).await;
+    let out2 = run_code(&mut child2, ctx2, json!({}), Default::default()).await;
     assert_eq!(out2.frame["status"], "completed");
     let calls_made = port2.calls.lock().unwrap();
     assert_eq!(
@@ -921,7 +837,7 @@ struct BlockingWritePort {
 }
 
 #[async_trait::async_trait]
-impl super::super::goat_port::GoatCallPort for BlockingWritePort {
+impl GoatCallPort for BlockingWritePort {
     fn is_read_only(&self, _path: &str) -> Option<bool> {
         Some(false)
     }
@@ -949,7 +865,7 @@ impl super::super::goat_port::GoatCallPort for BlockingWritePort {
 #[tokio::test]
 async fn p1_a_unkeyed_write_interrupted_by_child_result_never_runs_twice_on_resume() {
     let dir = tempfile::tempdir().unwrap();
-    let journal = Arc::new(super::super::journal::CellJournalStore::new());
+    let journal = Arc::new(CellJournalStore::new());
     journal.create_lineage("thread", "lin_p1a_result");
 
     let started = Arc::new(tokio::sync::Notify::new());
@@ -966,39 +882,15 @@ async fn p1_a_unkeyed_write_interrupted_by_child_result_never_runs_twice_on_resu
              echo '{{\"t\":\"result\",\"cellId\":\"cell\",\"status\":\"deadline\"}}'\n",
         gate_file.display()
     );
-    let path1 = protocol_child(dir.path(), &calls1);
-    let mut child1 = ScreenChild::spawn(&path1).await.unwrap();
+    let (_path1, mut child1) = spawn_protocol_child(dir.path(), &calls1).await;
     let gate_file_clone = gate_file.clone();
     let release_task = tokio::spawn(async move {
         started.notified().await;
         std::fs::write(&gate_file_clone, b"go").unwrap();
     });
-    let ctx1 = super::super::goat_port::CodeCellRunContext {
-        lineage_id: "lin_p1a_result".to_owned(),
-        port: port1.clone(),
-        journal: journal.clone(),
-        turn_task_count: Arc::new(std::sync::atomic::AtomicU32::new(0)),
-    };
+    let ctx1 = code_context("lin_p1a_result", port1.clone(), journal.clone());
     let landed = Arc::new(std::sync::Mutex::new(std::collections::BTreeSet::new()));
-    let out1 = child1
-        .run_with_engine(
-            CellRequest {
-                wall_ms: 10_000,
-                mode: super::super::goat_port::CellMode::Code,
-                code_ctx: Some(ctx1),
-                ..cell_request()
-            },
-            "thread",
-            None,
-            None,
-            None,
-            Default::default(),
-            landed.clone(),
-            Default::default(),
-            Default::default(),
-        )
-        .await
-        .unwrap();
+    let out1 = run_code(&mut child1, ctx1, json!({}), landed.clone()).await;
     release_task.await.unwrap();
     assert_eq!(out1.frame["status"], "deadline");
     assert!(landed.lock().unwrap().contains(&1));
@@ -1011,33 +903,9 @@ async fn p1_a_unkeyed_write_interrupted_by_child_result_never_runs_twice_on_resu
         calls: std::sync::Mutex::new(Vec::new()),
     });
     let calls2 = "echo '{\"t\":\"call\",\"runId\":\"run\",\"turnId\":\"turn\",\"cellId\":\"cell\",\"callId\":1,\"method\":\"goat.call\",\"path\":\"user.send\",\"args\":[{\"text\":\"hi\"}]}'\nread reply\n";
-    let path2 = protocol_child(dir.path(), calls2);
-    let mut child2 = ScreenChild::spawn(&path2).await.unwrap();
-    let ctx2 = super::super::goat_port::CodeCellRunContext {
-        lineage_id: "lin_p1a_result".to_owned(),
-        port: port2.clone(),
-        journal: journal.clone(),
-        turn_task_count: Arc::new(std::sync::atomic::AtomicU32::new(0)),
-    };
-    let out2 = child2
-        .run_with_engine(
-            CellRequest {
-                wall_ms: 10_000,
-                mode: super::super::goat_port::CellMode::Code,
-                code_ctx: Some(ctx2),
-                ..cell_request()
-            },
-            "thread",
-            None,
-            None,
-            None,
-            Default::default(),
-            Default::default(),
-            Default::default(),
-            Default::default(),
-        )
-        .await
-        .unwrap();
+    let (_path2, mut child2) = spawn_protocol_child(dir.path(), calls2).await;
+    let ctx2 = code_context("lin_p1a_result", port2.clone(), journal.clone());
+    let out2 = run_code(&mut child2, ctx2, json!({}), Default::default()).await;
     assert_eq!(
         out2.unknown_outcome,
         Some((0, "user.send".to_owned())),
@@ -1056,7 +924,7 @@ async fn p1_a_unkeyed_write_interrupted_by_child_result_never_runs_twice_on_resu
 #[tokio::test]
 async fn p1_a_unkeyed_write_interrupted_by_cancel_drop_never_runs_twice_on_resume() {
     let dir = tempfile::tempdir().unwrap();
-    let journal = Arc::new(super::super::journal::CellJournalStore::new());
+    let journal = Arc::new(CellJournalStore::new());
     journal.create_lineage("thread", "lin_p1a_cancel");
 
     let started = Arc::new(tokio::sync::Notify::new());
@@ -1065,14 +933,8 @@ async fn p1_a_unkeyed_write_interrupted_by_cancel_drop_never_runs_twice_on_resum
         calls: std::sync::Mutex::new(Vec::new()),
     });
     let calls1 = "echo '{\"t\":\"call\",\"runId\":\"run\",\"turnId\":\"turn\",\"cellId\":\"cell\",\"callId\":1,\"method\":\"goat.call\",\"path\":\"user.send\",\"args\":[{\"text\":\"stop-me\"}]}'\nread reply\n";
-    let path1 = protocol_child(dir.path(), calls1);
-    let mut child1 = ScreenChild::spawn(&path1).await.unwrap();
-    let ctx1 = super::super::goat_port::CodeCellRunContext {
-        lineage_id: "lin_p1a_cancel".to_owned(),
-        port: port1.clone(),
-        journal: journal.clone(),
-        turn_task_count: Arc::new(std::sync::atomic::AtomicU32::new(0)),
-    };
+    let (_path1, mut child1) = spawn_protocol_child(dir.path(), calls1).await;
+    let ctx1 = code_context("lin_p1a_cancel", port1.clone(), journal.clone());
     let landed = Arc::new(std::sync::Mutex::new(std::collections::BTreeSet::new()));
     let run_fut = child1.run_with_engine(
         CellRequest {
@@ -1117,7 +979,7 @@ struct EffectStartedErrorPort {
 }
 
 #[async_trait::async_trait]
-impl super::super::goat_port::GoatCallPort for EffectStartedErrorPort {
+impl GoatCallPort for EffectStartedErrorPort {
     fn is_read_only(&self, _path: &str) -> Option<bool> {
         Some(false)
     }
@@ -1149,40 +1011,16 @@ impl super::super::goat_port::GoatCallPort for EffectStartedErrorPort {
 #[tokio::test]
 async fn p1_a_write_effect_started_error_caught_by_script_never_runs_twice_on_resume() {
     let dir = tempfile::tempdir().unwrap();
-    let journal = Arc::new(super::super::journal::CellJournalStore::new());
+    let journal = Arc::new(CellJournalStore::new());
     journal.create_lineage("thread", "lin_p1a_err");
 
     let port1 = Arc::new(EffectStartedErrorPort {
         calls: std::sync::Mutex::new(Vec::new()),
     });
     let calls1 = "echo '{\"t\":\"call\",\"runId\":\"run\",\"turnId\":\"turn\",\"cellId\":\"cell\",\"callId\":1,\"method\":\"goat.call\",\"path\":\"user.send\",\"args\":[{\"text\":\"maybe\"}]}'\nread reply\n";
-    let path1 = protocol_child(dir.path(), calls1);
-    let mut child1 = ScreenChild::spawn(&path1).await.unwrap();
-    let ctx1 = super::super::goat_port::CodeCellRunContext {
-        lineage_id: "lin_p1a_err".to_owned(),
-        port: port1.clone(),
-        journal: journal.clone(),
-        turn_task_count: Arc::new(std::sync::atomic::AtomicU32::new(0)),
-    };
-    let out1 = child1
-        .run_with_engine(
-            CellRequest {
-                wall_ms: 10_000,
-                mode: super::super::goat_port::CellMode::Code,
-                code_ctx: Some(ctx1),
-                ..cell_request()
-            },
-            "thread",
-            None,
-            None,
-            None,
-            Default::default(),
-            Default::default(),
-            Default::default(),
-            Default::default(),
-        )
-        .await
-        .unwrap();
+    let (_path1, mut child1) = spawn_protocol_child(dir.path(), calls1).await;
+    let ctx1 = code_context("lin_p1a_err", port1.clone(), journal.clone());
+    let out1 = run_code(&mut child1, ctx1, json!({}), Default::default()).await;
     assert_eq!(out1.frame["status"], "completed");
     assert_eq!(port1.calls.lock().unwrap().len(), 1);
 
@@ -1190,33 +1028,9 @@ async fn p1_a_write_effect_started_error_caught_by_script_never_runs_twice_on_re
     let port2 = Arc::new(EffectStartedErrorPort {
         calls: std::sync::Mutex::new(Vec::new()),
     });
-    let path2 = protocol_child(dir.path(), calls1);
-    let mut child2 = ScreenChild::spawn(&path2).await.unwrap();
-    let ctx2 = super::super::goat_port::CodeCellRunContext {
-        lineage_id: "lin_p1a_err".to_owned(),
-        port: port2.clone(),
-        journal: journal.clone(),
-        turn_task_count: Arc::new(std::sync::atomic::AtomicU32::new(0)),
-    };
-    let out2 = child2
-        .run_with_engine(
-            CellRequest {
-                wall_ms: 10_000,
-                mode: super::super::goat_port::CellMode::Code,
-                code_ctx: Some(ctx2),
-                ..cell_request()
-            },
-            "thread",
-            None,
-            None,
-            None,
-            Default::default(),
-            Default::default(),
-            Default::default(),
-            Default::default(),
-        )
-        .await
-        .unwrap();
+    let (_path2, mut child2) = spawn_protocol_child(dir.path(), calls1).await;
+    let ctx2 = code_context("lin_p1a_err", port2.clone(), journal.clone());
+    let out2 = run_code(&mut child2, ctx2, json!({}), Default::default()).await;
     assert_eq!(out2.unknown_outcome, Some((0, "user.send".to_owned())));
     assert!(
         port2.calls.lock().unwrap().is_empty(),
@@ -1258,8 +1072,7 @@ async fn host_rejects_malformed_cursor_calls_and_theme_motion_overrides_from_raw
     app.set_host_cursor_allowed(false);
     let phases = crate::cursor::ScreenCursorPhases::new(|_| {});
     let landed = std::sync::Arc::new(std::sync::Mutex::new(Default::default()));
-    let path = protocol_child(dir.path(), &calls);
-    let mut child = ScreenChild::spawn(&path).await.unwrap();
+    let (path, mut child) = spawn_protocol_child(dir.path(), &calls).await;
     let result = child
         .run_with_engine(
             cell_request(),
@@ -1274,11 +1087,7 @@ async fn host_rejects_malformed_cursor_calls_and_theme_motion_overrides_from_raw
         )
         .await;
     assert!(result.is_ok(), "{result:?}");
-    let replies: Vec<Value> = std::fs::read_to_string(format!("{}.replies", path.display()))
-        .unwrap()
-        .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect();
+    let replies = protocol_replies(&path);
     assert_eq!(replies.len(), 5);
     for reply in &replies[0..4] {
         assert_eq!(reply["error"]["code"], "invalid_argument", "{reply}");
@@ -1302,7 +1111,7 @@ async fn code_cell_in_plan_mode_refuses_screen_tab_cursor_and_app_calls_with_pla
         reads: AtomicUsize,
     }
     #[async_trait::async_trait]
-    impl super::super::goat_port::GoatCallPort for PlanReadOnlyPort {
+    impl GoatCallPort for PlanReadOnlyPort {
         fn is_read_only(&self, path: &str) -> Option<bool> {
             Some(path == "thread.list")
         }
@@ -1408,21 +1217,15 @@ async fn code_cell_in_plan_mode_refuses_screen_tab_cursor_and_app_calls_with_pla
         sends: AtomicUsize::new(0),
     });
     let app = std::sync::Arc::new(super::super::app_port::fake::FakeApp::new());
-    let journal = std::sync::Arc::new(super::super::journal::CellJournalStore::new());
+    let journal = std::sync::Arc::new(CellJournalStore::new());
     journal.create_lineage("plan-thread", "lineage-plan-1");
     let landed = std::sync::Arc::new(std::sync::Mutex::new(Default::default()));
-    let path = protocol_child(dir.path(), &calls);
-    let mut child = ScreenChild::spawn(&path).await.unwrap();
+    let (path, mut child) = spawn_protocol_child(dir.path(), &calls).await;
     let result = child
         .run_with_engine(
             CellRequest {
                 mode: super::super::goat_port::CellMode::Code,
-                code_ctx: Some(super::super::goat_port::CodeCellRunContext {
-                    lineage_id: "lineage-plan-1".to_owned(),
-                    port: port.clone(),
-                    journal,
-                    turn_task_count: std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0)),
-                }),
+                code_ctx: Some(code_context("lineage-plan-1", port.clone(), journal)),
                 ..cell_request()
             },
             "plan-thread",
@@ -1436,11 +1239,7 @@ async fn code_cell_in_plan_mode_refuses_screen_tab_cursor_and_app_calls_with_pla
         )
         .await;
     assert!(result.is_ok(), "{result:?}");
-    let replies: Vec<Value> = std::fs::read_to_string(format!("{}.replies", path.display()))
-        .unwrap()
-        .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect();
+    let replies = protocol_replies(&path);
     assert_eq!(replies.len(), 8, "expected 8 replies, got {replies:?}");
     for reply in &replies[0..7] {
         assert_eq!(reply["error"]["code"], "plan_mode_read_only", "{reply}");
@@ -1464,8 +1263,16 @@ struct CustomPayloadGoatPort {
     calls: std::sync::Mutex<Vec<String>>,
 }
 
+fn payload_port(read_payload: Value, write_payload: Value) -> Arc<CustomPayloadGoatPort> {
+    Arc::new(CustomPayloadGoatPort {
+        read_payload,
+        write_payload,
+        calls: std::sync::Mutex::new(Vec::new()),
+    })
+}
+
 #[async_trait::async_trait]
-impl super::super::goat_port::GoatCallPort for CustomPayloadGoatPort {
+impl GoatCallPort for CustomPayloadGoatPort {
     fn is_read_only(&self, path: &str) -> Option<bool> {
         match path {
             "workspace.read" | "thread.list" => Some(true),
@@ -1504,51 +1311,19 @@ async fn code_mode_allows_large_read_reply_up_to_512kib_without_truncation() {
         "path": "big.txt",
         "content": "a".repeat(200 * 1024),
     });
-    let port = Arc::new(CustomPayloadGoatPort {
-        read_payload: large_payload.clone(),
-        write_payload: json!({}),
-        calls: std::sync::Mutex::new(Vec::new()),
-    });
-    let journal = Arc::new(super::super::journal::CellJournalStore::new());
-    let ctx = super::super::goat_port::CodeCellRunContext {
-        lineage_id: "lin_large_read_ok".to_owned(),
-        port: port.clone(),
-        journal,
-        turn_task_count: Arc::new(std::sync::atomic::AtomicU32::new(0)),
-    };
+    let port = payload_port(large_payload.clone(), json!({}));
+    let journal = Arc::new(CellJournalStore::new());
+    let ctx = code_context("lin_large_read_ok", port.clone(), journal);
     let calls = concat!(
         "echo '{\"t\":\"call\",\"runId\":\"run\",\"turnId\":\"turn\",\"cellId\":\"cell\",\"callId\":1,\"method\":\"goat.call\",\"path\":\"workspace.read\",\"args\":[{\"path\":\"big.txt\"}]}'\n",
         "IFS= read -r reply\n",
         "printf '%s\\n' \"$reply\" >> \"$0.replies\"\n",
     );
     let dir = tempfile::tempdir().unwrap();
-    let path = protocol_child(dir.path(), calls);
-    let mut child = ScreenChild::spawn(&path).await.unwrap();
-    let out = child
-        .run_with_engine(
-            CellRequest {
-                wall_ms: 10_000,
-                mode: super::super::goat_port::CellMode::Code,
-                code_ctx: Some(ctx),
-                ..cell_request()
-            },
-            "thread",
-            None,
-            None,
-            None,
-            Default::default(),
-            Default::default(),
-            Default::default(),
-            Default::default(),
-        )
-        .await
-        .unwrap();
+    let (path, mut child) = spawn_protocol_child(dir.path(), calls).await;
+    let out = run_code(&mut child, ctx, json!({}), Default::default()).await;
     assert_eq!(out.frame["status"], "completed");
-    let replies: Vec<Value> = std::fs::read_to_string(format!("{}.replies", path.display()))
-        .unwrap()
-        .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect();
+    let replies = protocol_replies(&path);
     assert_eq!(replies.len(), 1);
     assert!(replies[0].get("error").is_none(), "{}", replies[0]);
     assert_eq!(replies[0]["result"]["v"], large_payload);
@@ -1569,50 +1344,24 @@ async fn code_mode_truncates_oversized_read_reply_into_structured_envelope_and_r
     assert!(raw_len > goat2_contracts::CODE_RETURN_BYTES as usize);
 
     let dir = tempfile::tempdir().unwrap();
-    let journal = Arc::new(super::super::journal::CellJournalStore::new());
-    let port1 = Arc::new(CustomPayloadGoatPort {
-        read_payload: huge_read.clone(),
-        write_payload: json!({}),
-        calls: std::sync::Mutex::new(Vec::new()),
-    });
+    let journal = Arc::new(CellJournalStore::new());
+    let port1 = payload_port(huge_read.clone(), json!({}));
     let calls = concat!(
         "echo '{\"t\":\"call\",\"runId\":\"run\",\"turnId\":\"turn\",\"cellId\":\"cell\",\"callId\":1,\"method\":\"goat.call\",\"path\":\"thread.list\",\"args\":[{\"limit\":100}]}'\n",
         "IFS= read -r reply\n",
         "printf '%s\\n' \"$reply\" >> \"$0.replies\"\n",
     );
 
-    let path1 = protocol_child(dir.path(), calls);
-    let mut child1 = ScreenChild::spawn(&path1).await.unwrap();
-    let out1 = child1
-        .run_with_engine(
-            CellRequest {
-                wall_ms: 10_000,
-                mode: super::super::goat_port::CellMode::Code,
-                code_ctx: Some(super::super::goat_port::CodeCellRunContext {
-                    lineage_id: "lin_trunc_read".to_owned(),
-                    port: port1.clone(),
-                    journal: journal.clone(),
-                    turn_task_count: Arc::new(std::sync::atomic::AtomicU32::new(0)),
-                }),
-                ..cell_request()
-            },
-            "thread",
-            None,
-            None,
-            None,
-            Default::default(),
-            Default::default(),
-            Default::default(),
-            Default::default(),
-        )
-        .await
-        .unwrap();
+    let (path1, mut child1) = spawn_protocol_child(dir.path(), calls).await;
+    let out1 = run_code(
+        &mut child1,
+        code_context("lin_trunc_read", port1.clone(), journal.clone()),
+        json!({}),
+        Default::default(),
+    )
+    .await;
     assert_eq!(out1.frame["status"], "completed");
-    let replies1: Vec<Value> = std::fs::read_to_string(format!("{}.replies", path1.display()))
-        .unwrap()
-        .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect();
+    let replies1 = protocol_replies(&path1);
     assert_eq!(replies1.len(), 1);
     let v1 = &replies1[0]["result"]["v"];
     assert_eq!(v1["truncated"], true, "{v1}");
@@ -1638,94 +1387,44 @@ async fn code_mode_truncates_oversized_read_reply_into_structured_envelope_and_r
     );
 
     // Journal replay produces the exact same bounded envelope without calling the port again.
-    let port2 = Arc::new(CustomPayloadGoatPort {
-        read_payload: json!({"shouldNotRun": true}),
-        write_payload: json!({}),
-        calls: std::sync::Mutex::new(Vec::new()),
-    });
+    let port2 = payload_port(json!({"shouldNotRun": true}), json!({}));
     let dir2 = tempfile::tempdir().unwrap();
-    let path2 = protocol_child(dir2.path(), calls);
-    let mut child2 = ScreenChild::spawn(&path2).await.unwrap();
-    let out2 = child2
-        .run_with_engine(
-            CellRequest {
-                wall_ms: 10_000,
-                mode: super::super::goat_port::CellMode::Code,
-                code_ctx: Some(super::super::goat_port::CodeCellRunContext {
-                    lineage_id: "lin_trunc_read".to_owned(),
-                    port: port2.clone(),
-                    journal: journal.clone(),
-                    turn_task_count: Arc::new(std::sync::atomic::AtomicU32::new(0)),
-                }),
-                ..cell_request()
-            },
-            "thread",
-            None,
-            None,
-            None,
-            Default::default(),
-            Default::default(),
-            Default::default(),
-            Default::default(),
-        )
-        .await
-        .unwrap();
+    let (path2, mut child2) = spawn_protocol_child(dir2.path(), calls).await;
+    let out2 = run_code(
+        &mut child2,
+        code_context("lin_trunc_read", port2.clone(), journal.clone()),
+        json!({}),
+        Default::default(),
+    )
+    .await;
     assert_eq!(out2.frame["status"], "completed");
     assert!(
         port2.calls.lock().unwrap().is_empty(),
         "replay must not re-invoke port"
     );
-    let replies2: Vec<Value> = std::fs::read_to_string(format!("{}.replies", path2.display()))
-        .unwrap()
-        .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect();
+    let replies2 = protocol_replies(&path2);
     assert_eq!(replies2[0]["result"]["v"], *v1);
 
     // Lowered `returnBytes` (2048) clamps the truncated envelope strictly inside 2048 bytes.
     let dir3 = tempfile::tempdir().unwrap();
-    let path3 = protocol_child(dir3.path(), calls);
-    let mut child3 = ScreenChild::spawn(&path3).await.unwrap();
-    let port3 = Arc::new(CustomPayloadGoatPort {
-        read_payload: json!({
+    let (path3, mut child3) = spawn_protocol_child(dir3.path(), calls).await;
+    let port3 = payload_port(
+        json!({
             "content": "é🚀".repeat(2_000),
             "nextCursor": "cur_small",
             "total": 42,
         }),
-        write_payload: json!({}),
-        calls: std::sync::Mutex::new(Vec::new()),
-    });
-    let out3 = child3
-        .run_with_engine(
-            CellRequest {
-                limits: json!({"returnBytes": 2048}),
-                wall_ms: 10_000,
-                mode: super::super::goat_port::CellMode::Code,
-                code_ctx: Some(super::super::goat_port::CodeCellRunContext {
-                    lineage_id: "lin_trunc_read_2048".to_owned(),
-                    port: port3,
-                    journal: journal.clone(),
-                    turn_task_count: Arc::new(std::sync::atomic::AtomicU32::new(0)),
-                }),
-                ..cell_request()
-            },
-            "thread",
-            None,
-            None,
-            None,
-            Default::default(),
-            Default::default(),
-            Default::default(),
-            Default::default(),
-        )
-        .await
-        .unwrap();
+        json!({}),
+    );
+    let out3 = run_code(
+        &mut child3,
+        code_context("lin_trunc_read_2048", port3, journal.clone()),
+        json!({"returnBytes": 2048}),
+        Default::default(),
+    )
+    .await;
     assert_eq!(out3.frame["status"], "completed");
-    let replies3: Vec<Value> = std::fs::read_to_string(format!("{}.replies", path3.display()))
-        .unwrap()
-        .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect();
+    let replies3 = protocol_replies(&path3);
     let v3 = &replies3[0]["result"]["v"];
     assert_eq!(v3["truncated"], true, "{v3}");
     assert_eq!(v3["maxBytes"], 2048);
@@ -1746,53 +1445,27 @@ async fn code_mode_oversized_write_reply_fails_closed_with_structured_detail_and
     assert!(raw_len > goat2_contracts::CODE_RETURN_BYTES as usize);
 
     let dir = tempfile::tempdir().unwrap();
-    let journal = Arc::new(super::super::journal::CellJournalStore::new());
-    let port1 = Arc::new(CustomPayloadGoatPort {
-        read_payload: json!({}),
-        write_payload: huge_write,
-        calls: std::sync::Mutex::new(Vec::new()),
-    });
+    let journal = Arc::new(CellJournalStore::new());
+    let port1 = payload_port(json!({}), huge_write);
     let landed = Arc::new(std::sync::Mutex::new(std::collections::BTreeSet::new()));
     let calls = concat!(
         "echo '{\"t\":\"call\",\"runId\":\"run\",\"turnId\":\"turn\",\"cellId\":\"cell\",\"callId\":1,\"method\":\"goat.call\",\"path\":\"thread.send\",\"args\":[{\"message\":\"hi\"}]}'\n",
         "IFS= read -r reply\n",
         "printf '%s\\n' \"$reply\" >> \"$0.replies\"\n",
     );
-    let path1 = protocol_child(dir.path(), calls);
-    let mut child1 = ScreenChild::spawn(&path1).await.unwrap();
-    let out1 = child1
-        .run_with_engine(
-            CellRequest {
-                wall_ms: 10_000,
-                mode: super::super::goat_port::CellMode::Code,
-                code_ctx: Some(super::super::goat_port::CodeCellRunContext {
-                    lineage_id: "lin_oversized_write".to_owned(),
-                    port: port1.clone(),
-                    journal: journal.clone(),
-                    turn_task_count: Arc::new(std::sync::atomic::AtomicU32::new(0)),
-                }),
-                ..cell_request()
-            },
-            "thread",
-            None,
-            None,
-            None,
-            Default::default(),
-            landed.clone(),
-            Default::default(),
-            Default::default(),
-        )
-        .await
-        .unwrap();
+    let (path1, mut child1) = spawn_protocol_child(dir.path(), calls).await;
+    let out1 = run_code(
+        &mut child1,
+        code_context("lin_oversized_write", port1.clone(), journal.clone()),
+        json!({}),
+        landed.clone(),
+    )
+    .await;
     assert_eq!(out1.frame["status"], "completed");
     assert!(landed.lock().unwrap().contains(&1));
     assert_eq!(port1.calls.lock().unwrap().len(), 1);
 
-    let replies1: Vec<Value> = std::fs::read_to_string(format!("{}.replies", path1.display()))
-        .unwrap()
-        .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect();
+    let replies1 = protocol_replies(&path1);
     assert_eq!(replies1.len(), 1);
     assert!(replies1[0].get("result").is_none(), "{}", replies1[0]);
     let err = &replies1[0]["error"];
@@ -1817,48 +1490,22 @@ async fn code_mode_oversized_write_reply_fails_closed_with_structured_detail_and
     );
 
     // Resuming the same lineage replays the error without re-executing the write.
-    let port2 = Arc::new(CustomPayloadGoatPort {
-        read_payload: json!({}),
-        write_payload: json!({"shouldNotRun": true}),
-        calls: std::sync::Mutex::new(Vec::new()),
-    });
+    let port2 = payload_port(json!({}), json!({"shouldNotRun": true}));
     let dir2 = tempfile::tempdir().unwrap();
-    let path2 = protocol_child(dir2.path(), calls);
-    let mut child2 = ScreenChild::spawn(&path2).await.unwrap();
-    let out2 = child2
-        .run_with_engine(
-            CellRequest {
-                wall_ms: 10_000,
-                mode: super::super::goat_port::CellMode::Code,
-                code_ctx: Some(super::super::goat_port::CodeCellRunContext {
-                    lineage_id: "lin_oversized_write".to_owned(),
-                    port: port2.clone(),
-                    journal,
-                    turn_task_count: Arc::new(std::sync::atomic::AtomicU32::new(0)),
-                }),
-                ..cell_request()
-            },
-            "thread",
-            None,
-            None,
-            None,
-            Default::default(),
-            Default::default(),
-            Default::default(),
-            Default::default(),
-        )
-        .await
-        .unwrap();
+    let (path2, mut child2) = spawn_protocol_child(dir2.path(), calls).await;
+    let out2 = run_code(
+        &mut child2,
+        code_context("lin_oversized_write", port2.clone(), journal),
+        json!({}),
+        Default::default(),
+    )
+    .await;
     assert_eq!(out2.frame["status"], "completed");
     assert!(
         port2.calls.lock().unwrap().is_empty(),
         "oversized write must be journaled and never re-executed on resume"
     );
-    let replies2: Vec<Value> = std::fs::read_to_string(format!("{}.replies", path2.display()))
-        .unwrap()
-        .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect();
+    let replies2 = protocol_replies(&path2);
     assert_eq!(replies2[0]["error"], *err);
 }
 
@@ -1868,13 +1515,8 @@ async fn code_mode_parallel_supports_32_concurrent_reads() {
     // Barrier of 32 proves all 32 parallel reads are admitted simultaneously by `read_sem`.
     port_raw.read_barrier = Some(Arc::new(tokio::sync::Barrier::new(32)));
     let port = Arc::new(port_raw);
-    let journal = Arc::new(super::super::journal::CellJournalStore::new());
-    let ctx = super::super::goat_port::CodeCellRunContext {
-        lineage_id: "lin_par_32".to_owned(),
-        port: port.clone(),
-        journal,
-        turn_task_count: Arc::new(std::sync::atomic::AtomicU32::new(0)),
-    };
+    let journal = Arc::new(CellJournalStore::new());
+    let ctx = code_context("lin_par_32", port.clone(), journal);
 
     // Split 32 reads across two read-only tools (16 each) to stay within per-tool cap (16).
     let mut calls = String::new();
@@ -1893,35 +1535,12 @@ async fn code_mode_parallel_supports_32_concurrent_reads() {
     }
 
     let dir = tempfile::tempdir().unwrap();
-    let path = protocol_child(dir.path(), &calls);
-    let mut child = ScreenChild::spawn(&path).await.unwrap();
-    let out = child
-        .run_with_engine(
-            CellRequest {
-                wall_ms: 10_000,
-                mode: super::super::goat_port::CellMode::Code,
-                code_ctx: Some(ctx),
-                ..cell_request()
-            },
-            "thread",
-            None,
-            None,
-            None,
-            Default::default(),
-            Default::default(),
-            Default::default(),
-            Default::default(),
-        )
-        .await
-        .unwrap();
+    let (path, mut child) = spawn_protocol_child(dir.path(), &calls).await;
+    let out = run_code(&mut child, ctx, json!({}), Default::default()).await;
     assert_eq!(out.frame["status"], "completed");
     assert!(out.needs_human.is_none());
     assert_eq!(port.calls.lock().unwrap().len(), 32);
-    let replies: Vec<Value> = std::fs::read_to_string(format!("{}.replies", path.display()))
-        .unwrap()
-        .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect();
+    let replies = protocol_replies(&path);
     assert_eq!(replies.len(), 32);
     for reply in &replies {
         assert_eq!(reply["result"]["v"]["ok"], true, "{reply}");
@@ -1937,8 +1556,7 @@ async fn screen_mode_refuses_goat_call_and_kv_with_non_retryable_guidance() {
         "IFS= read -r r2\nprintf '%s\\n' \"$r2\" >> \"$0.replies\"\n",
     );
     let dir = tempfile::tempdir().unwrap();
-    let path = protocol_child(dir.path(), calls);
-    let mut child = ScreenChild::spawn(&path).await.unwrap();
+    let (path, mut child) = spawn_protocol_child(dir.path(), calls).await;
     let out = child
         .run_with_engine(
             CellRequest {
@@ -1959,11 +1577,7 @@ async fn screen_mode_refuses_goat_call_and_kv_with_non_retryable_guidance() {
         .await
         .unwrap();
     assert_eq!(out.frame["status"], "completed");
-    let replies: Vec<Value> = std::fs::read_to_string(format!("{}.replies", path.display()))
-        .unwrap()
-        .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect();
+    let replies = protocol_replies(&path);
     assert_eq!(replies.len(), 2, "{replies:?}");
     for (reply, api) in [(&replies[0], "goat.call"), (&replies[1], "goat.store")] {
         let err = &reply["error"];

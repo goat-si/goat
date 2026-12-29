@@ -129,6 +129,15 @@ fn health(host: &Host, instance: &str) -> Option<ProviderAccountHealth> {
         .account_health
 }
 
+fn logout_codex() -> ClientFrame {
+    ClientFrame::ProviderAuthLogout {
+        machine: None,
+        req_id: "out".into(),
+        client_request_id: "out".into(),
+        instance_id: "codex".into(),
+    }
+}
+
 fn limited() -> EngineEvent {
     EngineEvent::AccountSignal {
         signal: AccountSignal::of(AccountErrorCode::UsageLimit),
@@ -161,14 +170,7 @@ async fn signing_out_one_account_leaves_the_other_and_moves_the_default() {
     assert_eq!(health(&host, "codex-2"), None, "the sibling is not touched");
 
     fake.set_logout_succeeds();
-    host.command(ClientFrame::ProviderAuthLogout {
-        machine: None,
-        req_id: "out".into(),
-        client_request_id: "out".into(),
-        instance_id: "codex".into(),
-    })
-    .await
-    .unwrap();
+    host.command(logout_codex()).await.unwrap();
     assert_eq!(fake.logouts(), 1);
     assert_eq!(
         fake.active_turn(&first),
@@ -202,14 +204,7 @@ async fn signing_out_one_account_leaves_the_other_and_moves_the_default() {
 #[tokio::test]
 async fn a_failed_sign_out_moves_nothing() {
     let (host, _fake, _dir) = setup().await;
-    let refused = host
-        .command(ClientFrame::ProviderAuthLogout {
-            machine: None,
-            req_id: "out".into(),
-            client_request_id: "out".into(),
-            instance_id: "codex".into(),
-        })
-        .await;
+    let refused = host.command(logout_codex()).await;
     assert!(refused.is_err());
     assert!(
         host.settings_store()

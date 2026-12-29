@@ -14,7 +14,7 @@ use goat2_contracts::{
     AttachmentImageMimeType, AttachmentUploadRequest, AttachmentUploadUrl, BlobRef, ChatAttachment,
     ClientFrame, InputMode, LogEvent, ModelSelection, ThreadId, ThreadKind,
 };
-use goat2_host::api::WsHost;
+use goat2_host::api::{CommandReply, WsHost};
 use goat2_host::assets::uploads::{MAX_CONCURRENT_UPLOADS, UploadError};
 use goat2_host::core::{Host, HostOptions};
 use goat2_host::engine::fake::{FakeEngine, FakeScript};
@@ -112,7 +112,13 @@ impl T {
         self.clock.fetch_add(ms, Ordering::SeqCst);
     }
 
-    async fn thread(&self, key: &str) -> ThreadId {
+    async fn start(
+        &self,
+        key: &str,
+        title: &str,
+        text: Option<&str>,
+        attachments: Option<Vec<ChatAttachment>>,
+    ) -> CommandReply {
         self.host
             .command(ClientFrame::StartThread {
                 additional_workspace_roots: None,
@@ -122,7 +128,7 @@ impl T {
                 req_id: key.into(),
                 client_request_id: key.into(),
                 kind: ThreadKind::User,
-                title: Some("uploads".into()),
+                title: Some(title.into()),
                 bot_id: None,
                 parent: None,
                 side_chat_of: None,
@@ -133,21 +139,26 @@ impl T {
                 }),
                 runtime_mode: None,
                 cwd: Some("/tmp".into()),
-                text: None,
+                text: text.map(str::to_owned),
                 mode: None,
                 workspace_strategy: None,
                 project_id: None,
-                attachments: None,
+                attachments,
             })
+            .await
+    }
+
+    async fn thread(&self, key: &str) -> ThreadId {
+        self.start(key, "uploads", None, None)
             .await
             .unwrap()
             .thread_id
             .unwrap()
     }
 
-    async fn create(
+    async fn create<'a>(
         &self,
-        thread: &ThreadId,
+        thread: impl Into<Option<&'a ThreadId>>,
         key: &str,
         attachment: AttachmentUploadRequest,
     ) -> Result<AttachmentUploadUrl, goat2_contracts::CommandError> {
@@ -155,21 +166,30 @@ impl T {
             .command(ClientFrame::CreateAttachmentUploadUrl {
                 req_id: key.into(),
                 client_request_id: key.into(),
-                thread_id: Some(thread.clone()),
+                thread_id: thread.into().cloned(),
                 attachment,
             })
             .await
             .map(|v| *v.attachment_upload.expect("an upload url"))
     }
 
-    async fn put(&self, url: &str, body: Vec<u8>) -> reqwest::Response {
+    async fn assert_image_conflict(&self, thread: Option<&ThreadId>, key: &str, size: usize) {
+        let err = self.create(thread, key, image(size)).await.unwrap_err();
+        assert_eq!(err.reason, "idempotency_conflict");
+    }
+
+    async fn put(&self, url: &str, body: &[u8]) -> reqwest::Response {
         reqwest::Client::new()
             .put(format!("{}{url}", self.base))
             .header("content-type", "application/octet-stream")
-            .body(body)
+            .body(body.to_vec())
             .send()
             .await
             .unwrap()
+    }
+
+    async fn put_attachment(&self, url: &str, bytes: &[u8]) -> ChatAttachment {
+        attachment(self.put(url, bytes).await).await
     }
 
     async fn send(
@@ -177,31 +197,55 @@ impl T {
         thread: &ThreadId,
         key: &str,
         attachments: Vec<ChatAttachment>,
-    ) -> Result<goat2_contracts::CommandValue, goat2_contracts::CommandError> {
+    ) -> CommandReply {
         self.host
-            .command(ClientFrame::SendInput {
+            .command(send_frame(thread.clone(), key, "see attached", attachments))
+            .await
+    }
+
+    async fn show(
+        &self,
+        thread: &ThreadId,
+        key: &str,
+        attachment: &ChatAttachment,
+    ) -> CommandReply {
+        self.host
+            .command(ClientFrame::CreateAssetUrl {
                 machine: None,
-                context_records: None,
                 req_id: key.into(),
                 client_request_id: key.into(),
                 thread_id: thread.clone(),
-                text: "see attached".into(),
-                mode: InputMode::Followup,
-                attachments: Some(attachments),
-                workspace_strategy: None,
-                expected_pool_owner: None,
-                model_override: None,
-                quoted_message: None,
+                attachment_id: attachment.id.clone(),
             })
             .await
     }
 
+    async fn asset_url(&self, thread: &ThreadId, key: &str, attachment: &ChatAttachment) -> String {
+        let shown = self
+            .show(thread, key, attachment)
+            .await
+            .unwrap()
+            .asset_url
+            .unwrap();
+        format!("{}{}", self.base, shown.relative_url)
+    }
+
+    async fn serve_asset(
+        &self,
+        thread: &ThreadId,
+        attachment: &ChatAttachment,
+    ) -> reqwest::Response {
+        reqwest::get(self.asset_url(thread, "show", attachment).await)
+            .await
+            .unwrap()
+    }
+
+    fn thread_dir(&self, thread: &ThreadId) -> std::path::PathBuf {
+        self.dir.path().join("threads").join(thread.as_str())
+    }
+
     fn blob_path(&self, thread: &ThreadId, blob: &BlobRef) -> std::path::PathBuf {
-        self.dir
-            .path()
-            .join("threads")
-            .join(thread.as_str())
-            .join(&blob.path)
+        self.thread_dir(thread).join(&blob.path)
     }
 
     fn inputs(&self, thread: &ThreadId) -> Vec<Vec<ChatAttachment>> {
@@ -218,6 +262,34 @@ impl T {
     }
 }
 
+fn without_blob(attachment: &ChatAttachment) -> ChatAttachment {
+    let mut named = attachment.clone();
+    named.blob = None;
+    named
+}
+
+fn send_frame(
+    thread_id: ThreadId,
+    key: &str,
+    text: &str,
+    attachments: Vec<ChatAttachment>,
+) -> ClientFrame {
+    ClientFrame::SendInput {
+        machine: None,
+        context_records: None,
+        req_id: key.into(),
+        client_request_id: key.into(),
+        thread_id,
+        text: text.into(),
+        mode: InputMode::Followup,
+        attachments: Some(attachments),
+        workspace_strategy: None,
+        expected_pool_owner: None,
+        model_override: None,
+        quoted_message: None,
+    }
+}
+
 fn image(size: usize) -> AttachmentUploadRequest {
     AttachmentUploadRequest::Image {
         name: "shot.png".into(),
@@ -226,12 +298,16 @@ fn image(size: usize) -> AttachmentUploadRequest {
     }
 }
 
-fn file(name: &str, size: usize) -> AttachmentUploadRequest {
+fn file_with_mime(name: &str, mime_type: &str, size: usize) -> AttachmentUploadRequest {
     AttachmentUploadRequest::File {
         name: name.into(),
-        mime_type: "Application/PDF".into(),
+        mime_type: mime_type.into(),
         size_bytes: size as u64,
     }
+}
+
+fn file(name: &str, size: usize) -> AttachmentUploadRequest {
+    file_with_mime(name, "Application/PDF", size)
 }
 
 async fn attachment(response: reqwest::Response) -> ChatAttachment {
@@ -258,7 +334,7 @@ async fn an_upload_reaches_the_engine_through_send_input() {
             .relative_url
             .starts_with("/api/attachments/upload/")
     );
-    let sent_image = attachment(t.put(&up_image.relative_url, PNG.to_vec()).await).await;
+    let sent_image = t.put_attachment(&up_image.relative_url, PNG).await;
     let posted = reqwest::Client::new()
         .post(format!("{}{}", t.base, up_file.relative_url))
         .header("content-type", "application/pdf")
@@ -286,8 +362,7 @@ async fn an_upload_reaches_the_engine_through_send_input() {
     );
 
     // The client names the image without its blob (the normal case) and the file with it.
-    let mut named_image = sent_image.clone();
-    named_image.blob = None;
+    let named_image = without_blob(&sent_image);
     t.send(
         &thread,
         "send-1",
@@ -295,22 +370,7 @@ async fn an_upload_reaches_the_engine_through_send_input() {
     )
     .await
     .unwrap();
-    let start = Instant::now();
-    let got = loop {
-        if let Some((_, got)) = t
-            .fake
-            .input_attachments()
-            .into_iter()
-            .find(|(id, a)| *id == thread && !a.is_empty())
-        {
-            break got;
-        }
-        assert!(
-            start.elapsed() < Duration::from_secs(20),
-            "the engine got no attachments"
-        );
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    };
+    let got = t.engine_got(&thread).await;
     assert_eq!(got, vec![sent_image.clone(), sent_file.clone()]);
     assert_eq!(
         std::fs::read(t.blob_path(&thread, got[0].blob.as_ref().unwrap())).unwrap(),
@@ -322,22 +382,7 @@ async fn an_upload_reaches_the_engine_through_send_input() {
     );
 
     // The image is shown like any thread file.
-    let shown = t
-        .host
-        .command(ClientFrame::CreateAssetUrl {
-            machine: None,
-            req_id: "show".into(),
-            client_request_id: "show".into(),
-            thread_id: thread.clone(),
-            attachment_id: sent_image.id.clone(),
-        })
-        .await
-        .unwrap()
-        .asset_url
-        .unwrap();
-    let served = reqwest::get(format!("{}{}", t.base, shown.relative_url))
-        .await
-        .unwrap();
+    let served = t.serve_asset(&thread, &sent_image).await;
     assert_eq!(served.headers()["content-type"], "image/png");
     assert_eq!(served.bytes().await.unwrap().as_ref(), PNG);
 
@@ -353,36 +398,11 @@ async fn an_uploaded_html_file_is_served_as_a_download() {
     let t = setup().await;
     let thread = t.thread("start").await;
     let page = b"<!doctype html><script>alert(1)</script>".to_vec();
-    let up = t
-        .create(
-            &thread,
-            "html",
-            AttachmentUploadRequest::File {
-                name: "page.html".into(),
-                mime_type: "text/html".into(),
-                size_bytes: page.len() as u64,
-            },
-        )
-        .await
-        .unwrap();
-    let sent = attachment(t.put(&up.relative_url, page.clone()).await).await;
+    let sent = t
+        .upload_file(Some(&thread), "html", "page.html", "text/html", &page)
+        .await;
     assert_eq!(sent.mime_type, "text/html");
-    let shown = t
-        .host
-        .command(ClientFrame::CreateAssetUrl {
-            machine: None,
-            req_id: "show".into(),
-            client_request_id: "show".into(),
-            thread_id: thread.clone(),
-            attachment_id: sent.id.clone(),
-        })
-        .await
-        .unwrap()
-        .asset_url
-        .unwrap();
-    let served = reqwest::get(format!("{}{}", t.base, shown.relative_url))
-        .await
-        .unwrap();
+    let served = t.serve_asset(&thread, &sent).await;
     assert_eq!(served.headers()["content-type"], "application/octet-stream");
     assert!(served.headers().get("content-security-policy").is_none());
     assert_eq!(served.bytes().await.unwrap().as_ref(), page.as_slice());
@@ -397,25 +417,16 @@ async fn the_same_key_replays_the_upload_also_after_expiry_and_a_restart() {
     let thread = t.thread("start").await;
     let first = t.create(&thread, "k", image(4)).await.unwrap();
     assert_eq!(t.create(&thread, "k", image(4)).await.unwrap(), first);
-    assert_eq!(
-        t.create(&thread, "k", image(5)).await.unwrap_err().reason,
-        "idempotency_conflict"
-    );
+    t.assert_image_conflict(Some(&thread), "k", 5).await;
     let live = t.create(&thread, "live", image(3)).await.unwrap();
     assert_ne!(live.attachment_id, first.attachment_id);
     let t = reopen(t).await;
     assert_eq!(t.create(&thread, "k", image(4)).await.unwrap(), first);
-    assert_eq!(
-        t.create(&thread, "k", image(5)).await.unwrap_err().reason,
-        "idempotency_conflict"
-    );
-    attachment(t.put(&live.relative_url, b"abc".to_vec()).await).await;
+    t.assert_image_conflict(Some(&thread), "k", 5).await;
+    t.put_attachment(&live.relative_url, b"abc").await;
     t.advance(ATTACHMENT_UPLOAD_URL_TTL_MS);
     assert_eq!(t.create(&thread, "k", image(4)).await.unwrap(), first);
-    assert_eq!(
-        t.put(&first.relative_url, b"abcd".to_vec()).await.status(),
-        404
-    );
+    assert_eq!(t.put(&first.relative_url, b"abcd").await.status(), 404);
     let t = reopen(t).await;
     let again = t.create(&thread, "k", image(4)).await.unwrap();
     assert_eq!(again, first);
@@ -423,7 +434,7 @@ async fn the_same_key_replays_the_upload_also_after_expiry_and_a_restart() {
     // A new key is a new attachment with a fresh URL.
     let fresh = t.create(&thread, "k2", image(4)).await.unwrap();
     assert_ne!(fresh.attachment_id, first.attachment_id);
-    attachment(t.put(&fresh.relative_url, b"abcd".to_vec()).await).await;
+    t.put_attachment(&fresh.relative_url, b"abcd").await;
 }
 
 /// v1's statuses: a short body 400, a declared or streamed body past sizeBytes 413, an unknown,
@@ -435,34 +446,26 @@ async fn the_upload_route_answers_v1s_statuses() {
     let thread = t.thread("start").await;
     let up = t.create(&thread, "s", file("notes.txt", 5)).await.unwrap();
     let url = up.relative_url.clone();
-    assert_eq!(t.put(&url, b"1234".to_vec()).await.status(), 400);
-    assert_eq!(t.put(&url, b"123456".to_vec()).await.status(), 413);
+    assert_eq!(t.put(&url, b"1234").await.status(), 400);
+    assert_eq!(t.put(&url, b"123456").await.status(), 413);
     let forged = format!(
         "{}{}",
         &url[..url.len() - 1],
         if url.ends_with('0') { '1' } else { '0' }
     );
-    assert_eq!(t.put(&forged, b"12345".to_vec()).await.status(), 404);
+    assert_eq!(t.put(&forged, b"12345").await.status(), 404);
     for bad in [
         "/api/attachments/upload/zz",
         "/api/attachments/upload/a.b.c",
     ] {
-        assert_eq!(t.put(bad, b"12345".to_vec()).await.status(), 404);
+        assert_eq!(t.put(bad, b"12345").await.status(), 404);
     }
-    let first = attachment(t.put(&url, b"12345".to_vec()).await).await;
+    let first = t.put_attachment(&url, b"12345").await;
     assert_eq!(first.name, "notes.txt");
-    assert_eq!(
-        attachment(t.put(&url, b"12345".to_vec()).await).await,
-        first
-    );
-    assert_eq!(t.put(&url, b"54321".to_vec()).await.status(), 409);
+    assert_eq!(t.put_attachment(&url, b"12345").await, first);
+    assert_eq!(t.put(&url, b"54321").await.status(), 409);
     // Nothing failed above left a part file behind.
-    let uploads = t
-        .dir
-        .path()
-        .join("threads")
-        .join(thread.as_str())
-        .join("uploads");
+    let uploads = t.thread_dir(&thread).join("uploads");
     let parts: Vec<_> = std::fs::read_dir(&uploads)
         .unwrap()
         .flatten()
@@ -470,7 +473,7 @@ async fn the_upload_route_answers_v1s_statuses() {
         .collect();
     assert!(parts.is_empty(), "{parts:?}");
     t.advance(ATTACHMENT_UPLOAD_URL_TTL_MS);
-    assert_eq!(t.put(&url, b"12345".to_vec()).await.status(), 404);
+    assert_eq!(t.put(&url, b"12345").await.status(), 404);
 
     let preflight = reqwest::Client::new()
         .request(reqwest::Method::OPTIONS, format!("{}{url}", t.base))
@@ -541,7 +544,7 @@ async fn send_input_uses_only_the_hosts_own_uploads() {
     let other = t.thread("other").await;
     let up = t.create(&thread, "u", image(PNG.len())).await.unwrap();
     let pending = t.create(&thread, "p", image(3)).await.unwrap();
-    let done = attachment(t.put(&up.relative_url, PNG.to_vec()).await).await;
+    let done = t.put_attachment(&up.relative_url, PNG).await;
     let refusal = |r: Result<_, goat2_contracts::CommandError>| {
         let e = r.unwrap_err();
         (e.code, e.reason, e.message)
@@ -600,15 +603,10 @@ async fn the_sweep_removes_unsent_uploads_after_a_day_and_keeps_sent_ones() {
     let sent = t.create(&thread, "sent", image(PNG.len())).await.unwrap();
     let unsent = t.create(&thread, "unsent", image(PNG.len())).await.unwrap();
     let never = t.create(&thread, "never", image(2)).await.unwrap();
-    let sent = attachment(t.put(&sent.relative_url, PNG.to_vec()).await).await;
-    let unsent = attachment(t.put(&unsent.relative_url, PNG.to_vec()).await).await;
+    let sent = t.put_attachment(&sent.relative_url, PNG).await;
+    let unsent = t.put_attachment(&unsent.relative_url, PNG).await;
     t.send(&thread, "send", vec![sent.clone()]).await.unwrap();
-    let uploads_dir = t
-        .dir
-        .path()
-        .join("threads")
-        .join(thread.as_str())
-        .join("uploads");
+    let uploads_dir = t.thread_dir(&thread).join("uploads");
     let part = uploads_dir.join("att_left.0000000000000000.part");
     std::fs::write(&part, b"partial").unwrap();
 
@@ -621,35 +619,20 @@ async fn the_sweep_removes_unsent_uploads_after_a_day_and_keeps_sent_ones() {
     t.advance(HOUR_MS);
     // At startup.
     let t = reopen(t).await;
-    let start = Instant::now();
-    while t.blob_path(&thread, unsent.blob.as_ref().unwrap()).exists() {
-        assert!(
-            start.elapsed() < Duration::from_secs(10),
-            "the startup sweep removed nothing"
-        );
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    wait_while(
+        || t.blob_path(&thread, unsent.blob.as_ref().unwrap()).exists(),
+        20,
+        "the startup sweep removed nothing",
+    )
+    .await;
     let refused = t
         .send(&thread, "late", vec![unsent.clone()])
         .await
         .unwrap_err();
     assert_eq!(refused.reason, "attachment_not_uploaded");
-    let shown = t
-        .host
-        .command(ClientFrame::CreateAssetUrl {
-            machine: None,
-            req_id: "show".into(),
-            client_request_id: "show".into(),
-            thread_id: thread.clone(),
-            attachment_id: unsent.id.clone(),
-        })
-        .await
-        .unwrap_err();
+    let shown = t.show(&thread, "show", &unsent).await.unwrap_err();
     assert_eq!(shown.reason, "attachment_not_found");
-    assert_eq!(
-        t.put(&never.relative_url, b"ab".to_vec()).await.status(),
-        404
-    );
+    assert_eq!(t.put(&never.relative_url, b"ab").await.status(), 404);
     // The sent one stays, with its blob, and is sent again.
     assert_eq!(
         std::fs::read(t.blob_path(&thread, sent.blob.as_ref().unwrap())).unwrap(),
@@ -685,8 +668,7 @@ async fn uploads_are_bounded_and_a_stalled_one_blocks_nothing() {
     let t = setup().await;
     let a = t.thread("a").await;
     let b = t.thread("b").await;
-    let ready = t.create(&b, "b-up", image(PNG.len())).await.unwrap();
-    let ready = attachment(t.put(&ready.relative_url, PNG.to_vec()).await).await;
+    let (_, ready) = t.upload_png(Some(&b), "b-up").await;
     let uploads = t.host.attachment_uploads();
     let mut stalled = Vec::new();
     for i in 0..MAX_CONCURRENT_UPLOADS {
@@ -699,16 +681,14 @@ async fn uploads_are_bounded_and_a_stalled_one_blocks_nothing() {
         let task = tokio::spawn(uploads.clone().put(token(&up), None, body));
         stalled.push((tx, task));
     }
-    let start = Instant::now();
-    while uploads.uploads_in_progress() < MAX_CONCURRENT_UPLOADS {
-        assert!(
-            start.elapsed() < Duration::from_secs(10),
-            "uploads did not start"
-        );
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    wait_while(
+        || uploads.uploads_in_progress() < MAX_CONCURRENT_UPLOADS,
+        10,
+        "uploads did not start",
+    )
+    .await;
     let extra = t.create(&a, "extra", file("e.txt", 2)).await.unwrap();
-    let busy = t.put(&extra.relative_url, b"ab".to_vec()).await;
+    let busy = t.put(&extra.relative_url, b"ab").await;
     assert_eq!(busy.status(), 503);
     assert_eq!(busy.headers()["retry-after"], "1");
 
@@ -724,7 +704,7 @@ async fn uploads_are_bounded_and_a_stalled_one_blocks_nothing() {
     drop(tx);
     let done = task.await.unwrap().unwrap();
     assert_eq!(done.size_bytes, 4);
-    attachment(t.put(&extra.relative_url, b"ab".to_vec()).await).await;
+    t.put_attachment(&extra.relative_url, b"ab").await;
     for (tx, task) in stalled {
         drop(tx);
         assert_eq!(task.await.unwrap(), Err(UploadError::WrongSize));
@@ -739,11 +719,10 @@ async fn uploads_are_bounded_and_a_stalled_one_blocks_nothing() {
 async fn swept_keys_replay_and_bytes_are_checked_and_contained() {
     let t = setup().await;
     let thread = t.thread("start").await;
-    let thread_dir = t.dir.path().join("threads").join(thread.as_str());
+    let thread_dir = t.thread_dir(&thread);
 
     // Bytes gone under a finished upload: never sent.
-    let gone = t.create(&thread, "gone", image(PNG.len())).await.unwrap();
-    let gone = attachment(t.put(&gone.relative_url, PNG.to_vec()).await).await;
+    let (_, gone) = t.upload_png(Some(&thread), "gone").await;
     std::fs::remove_file(t.blob_path(&thread, gone.blob.as_ref().unwrap())).unwrap();
     assert_eq!(
         t.send(&thread, "send-gone", vec![gone])
@@ -767,14 +746,12 @@ async fn swept_keys_replay_and_bytes_are_checked_and_contained() {
     tx.send(b"12".to_vec()).unwrap();
     let uploads = t.host.attachment_uploads();
     let task = tokio::spawn(uploads.clone().put(token(&slow), None, body));
-    let start = Instant::now();
-    while uploads.uploads_in_progress() == 0 {
-        assert!(
-            start.elapsed() < Duration::from_secs(10),
-            "the upload did not start"
-        );
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    wait_while(
+        || uploads.uploads_in_progress() == 0,
+        10,
+        "the upload did not start",
+    )
+    .await;
     t.advance(2 * HOUR_MS);
     t.host.sweep_attachment_uploads().await;
     tx.send(b"34".to_vec()).unwrap();
@@ -783,8 +760,7 @@ async fn swept_keys_replay_and_bytes_are_checked_and_contained() {
     // The store stays open while anything holds the upload service.
     drop(uploads);
 
-    let unsent = t.create(&thread, "unsent", image(PNG.len())).await.unwrap();
-    attachment(t.put(&unsent.relative_url, PNG.to_vec()).await).await;
+    let (unsent, _) = t.upload_png(Some(&thread), "unsent").await;
     t.advance(PENDING_ATTACHMENT_MAX_AGE_MS);
     assert!(t.host.sweep_attachment_uploads().await.uploads >= 3);
     assert!(
@@ -798,28 +774,19 @@ async fn swept_keys_replay_and_bytes_are_checked_and_contained() {
         t.create(&thread, "unsent", image(PNG.len())).await.unwrap(),
         unsent
     );
-    assert_eq!(
-        t.create(&thread, "unsent", image(1))
-            .await
-            .unwrap_err()
-            .reason,
-        "idempotency_conflict"
-    );
-    assert_eq!(
-        t.put(&unsent.relative_url, PNG.to_vec()).await.status(),
-        404
-    );
+    t.assert_image_conflict(Some(&thread), "unsent", 1).await;
+    assert_eq!(t.put(&unsent.relative_url, PNG).await.status(), 404);
 
     // A blobs folder that is a symlink: nothing is published through it.
     #[cfg(unix)]
     {
         let other = t.thread("other").await;
-        let other_dir = t.dir.path().join("threads").join(other.as_str());
+        let other_dir = t.thread_dir(&other);
         let outside = tempfile::tempdir().unwrap();
         let _ = std::fs::remove_dir(other_dir.join("blobs"));
         std::os::unix::fs::symlink(outside.path(), other_dir.join("blobs")).unwrap();
         let up = t.create(&other, "link", image(3)).await.unwrap();
-        assert_eq!(t.put(&up.relative_url, b"abc".to_vec()).await.status(), 500);
+        assert_eq!(t.put(&up.relative_url, b"abc").await.status(), 500);
         assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 0);
     }
 }
@@ -889,21 +856,15 @@ async fn copy_publishing_never_replaces_a_blob_and_sweeps_retry_cleanup() {
             .await
             .unwrap();
     }
-    let leftovers: Vec<_> = std::fs::read_dir(
-        t.dir
-            .path()
-            .join("threads")
-            .join(thread.as_str())
-            .join("blobs"),
-    )
-    .unwrap()
-    .flatten()
-    .filter(|e| e.file_name().to_string_lossy().starts_with('.'))
-    .collect();
+    let leftovers: Vec<_> = std::fs::read_dir(t.thread_dir(&thread).join("blobs"))
+        .unwrap()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with('.'))
+        .collect();
     assert!(leftovers.is_empty(), "{leftovers:?}");
 
     let lost = t.create(&thread, "lost", image(3)).await.unwrap();
-    let lost = attachment(t.put(&lost.relative_url, b"abc".to_vec()).await).await;
+    let lost = t.put_attachment(&lost.relative_url, b"abc").await;
     t.advance(PENDING_ATTACHMENT_MAX_AGE_MS);
     assert_eq!(t.host.sweep_attachment_uploads().await.uploads, 1);
     let path = t.blob_path(&thread, lost.blob.as_ref().unwrap());
@@ -918,20 +879,29 @@ async fn copy_publishing_never_replaces_a_blob_and_sweeps_retry_cleanup() {
 }
 
 impl T {
-    async fn draft(
+    async fn upload_file(
         &self,
+        thread: Option<&ThreadId>,
         key: &str,
-        attachment: AttachmentUploadRequest,
-    ) -> Result<AttachmentUploadUrl, goat2_contracts::CommandError> {
-        self.host
-            .command(ClientFrame::CreateAttachmentUploadUrl {
-                req_id: key.into(),
-                client_request_id: key.into(),
-                thread_id: None,
-                attachment,
-            })
+        name: &str,
+        mime_type: &str,
+        bytes: &[u8],
+    ) -> ChatAttachment {
+        let up = self
+            .create(thread, key, file_with_mime(name, mime_type, bytes.len()))
             .await
-            .map(|v| *v.attachment_upload.expect("an upload url"))
+            .unwrap();
+        self.put_attachment(&up.relative_url, bytes).await
+    }
+
+    async fn upload_png(
+        &self,
+        thread: Option<&ThreadId>,
+        key: &str,
+    ) -> (AttachmentUploadUrl, ChatAttachment) {
+        let up = self.create(thread, key, image(PNG.len())).await.unwrap();
+        let sent = self.put_attachment(&up.relative_url, PNG).await;
+        (up, sent)
     }
 
     async fn start_with(
@@ -939,38 +909,30 @@ impl T {
         key: &str,
         text: Option<&str>,
         attachments: Vec<ChatAttachment>,
-    ) -> Result<goat2_contracts::CommandValue, goat2_contracts::CommandError> {
-        self.host
-            .command(ClientFrame::StartThread {
-                additional_workspace_roots: None,
-                context_records: None,
-                interaction_mode: None,
-                machine: None,
-                req_id: key.into(),
-                client_request_id: key.into(),
-                kind: ThreadKind::User,
-                title: Some("draft".into()),
-                bot_id: None,
-                parent: None,
-                side_chat_of: None,
-                model_selection: Some(ModelSelection {
-                    instance_id: "codex".into(),
-                    model: "test-model".into(),
-                    options: None,
-                }),
-                runtime_mode: None,
-                cwd: Some("/tmp".into()),
-                text: text.map(str::to_owned),
-                mode: None,
-                workspace_strategy: None,
-                project_id: None,
-                attachments: Some(attachments),
-            })
+    ) -> CommandReply {
+        self.start(key, "draft", text, Some(attachments)).await
+    }
+
+    async fn start_draft(
+        &self,
+        key: &str,
+        text: Option<&str>,
+        attachment: &ChatAttachment,
+    ) -> ThreadId {
+        self.start_with(key, text, vec![attachment.clone()])
             .await
+            .unwrap()
+            .thread_id
+            .unwrap()
     }
 
     fn drafts_dir(&self) -> std::path::PathBuf {
         self.dir.path().join("attachment-uploads")
+    }
+
+    fn draft_blob(&self, attachment: &ChatAttachment) -> std::path::PathBuf {
+        self.drafts_dir()
+            .join(&attachment.blob.as_ref().unwrap().path)
     }
 
     async fn engine_got(&self, thread: &ThreadId) -> Vec<ChatAttachment> {
@@ -999,7 +961,7 @@ impl T {
 #[tokio::test]
 async fn a_draft_upload_starts_a_thread_and_belongs_to_it() {
     let t = setup().await;
-    let up = t.draft("d1", image(PNG.len())).await.unwrap();
+    let up = t.create(None, "d1", image(PNG.len())).await.unwrap();
     assert!(
         up.relative_url
             .starts_with("/api/attachments/upload/.draft."),
@@ -1007,26 +969,13 @@ async fn a_draft_upload_starts_a_thread_and_belongs_to_it() {
         up.relative_url
     );
     // The same key replays, other arguments conflict.
-    assert_eq!(t.draft("d1", image(PNG.len())).await.unwrap(), up);
-    assert_eq!(
-        t.draft("d1", image(1)).await.unwrap_err().reason,
-        "idempotency_conflict"
-    );
-    let sent = attachment(t.put(&up.relative_url, PNG.to_vec()).await).await;
-    assert!(
-        t.drafts_dir()
-            .join(&sent.blob.as_ref().unwrap().path)
-            .exists()
-    );
-    let mut named = sent.clone();
-    named.blob = None;
+    assert_eq!(t.create(None, "d1", image(PNG.len())).await.unwrap(), up);
+    t.assert_image_conflict(None, "d1", 1).await;
+    let sent = t.put_attachment(&up.relative_url, PNG).await;
+    assert!(t.draft_blob(&sent).exists());
+    let named = without_blob(&sent);
 
-    let thread = t
-        .start_with("start-1", Some("look"), vec![named.clone()])
-        .await
-        .unwrap()
-        .thread_id
-        .unwrap();
+    let thread = t.start_draft("start-1", Some("look"), &named).await;
     assert_eq!(t.engine_got(&thread).await, vec![sent.clone()]);
     assert_eq!(
         std::fs::read(t.blob_path(&thread, sent.blob.as_ref().unwrap())).unwrap(),
@@ -1034,28 +983,9 @@ async fn a_draft_upload_starts_a_thread_and_belongs_to_it() {
     );
     assert_eq!(t.inputs(&thread), vec![vec![sent.clone()]]);
     // The draft area's copy is gone, and the draft's URL with it.
-    assert!(
-        !t.drafts_dir()
-            .join(&sent.blob.as_ref().unwrap().path)
-            .exists()
-    );
-    assert_eq!(t.put(&up.relative_url, PNG.to_vec()).await.status(), 404);
-    let shown = t
-        .host
-        .command(ClientFrame::CreateAssetUrl {
-            machine: None,
-            req_id: "show".into(),
-            client_request_id: "show".into(),
-            thread_id: thread.clone(),
-            attachment_id: sent.id.clone(),
-        })
-        .await
-        .unwrap()
-        .asset_url
-        .unwrap();
-    let served = reqwest::get(format!("{}{}", t.base, shown.relative_url))
-        .await
-        .unwrap();
+    assert!(!t.draft_blob(&sent).exists());
+    assert_eq!(t.put(&up.relative_url, PNG).await.status(), 404);
+    let served = t.serve_asset(&thread, &sent).await;
     assert_eq!(served.bytes().await.unwrap().as_ref(), PNG);
     // Its own thread sends it again; no other thread can, by start or send.
     t.send(&thread, "again", vec![named.clone()]).await.unwrap();
@@ -1077,17 +1007,12 @@ async fn a_draft_upload_starts_a_thread_and_belongs_to_it() {
     assert!(t.inputs(&other).is_empty());
 
     // Attachments alone make a first message too; a draft also binds through send_input.
-    let lone = t.draft("d2", file("notes.txt", 5)).await.unwrap();
-    let lone = attachment(t.put(&lone.relative_url, b"hello".to_vec()).await).await;
-    let quiet = t
-        .start_with("start-2", None, vec![lone.clone()])
-        .await
-        .unwrap()
-        .thread_id
-        .unwrap();
+    let lone = t.create(None, "d2", file("notes.txt", 5)).await.unwrap();
+    let lone = t.put_attachment(&lone.relative_url, b"hello").await;
+    let quiet = t.start_draft("start-2", None, &lone).await;
     assert_eq!(t.engine_got(&quiet).await, vec![lone.clone()]);
-    let later = t.draft("d3", file("later.txt", 3)).await.unwrap();
-    let later = attachment(t.put(&later.relative_url, b"abc".to_vec()).await).await;
+    let later = t.create(None, "d3", file("later.txt", 3)).await.unwrap();
+    let later = t.put_attachment(&later.relative_url, b"abc").await;
     t.send(&other, "bind-by-send", vec![later.clone()])
         .await
         .unwrap();
@@ -1100,11 +1025,9 @@ async fn a_draft_upload_starts_a_thread_and_belongs_to_it() {
 #[tokio::test]
 async fn a_draft_survives_a_restart_and_the_start_replays_after_one() {
     let t = setup().await;
-    let up = t.draft("d1", image(PNG.len())).await.unwrap();
-    let sent = attachment(t.put(&up.relative_url, PNG.to_vec()).await).await;
+    let (_, sent) = t.upload_png(None, "d1").await;
     let t = reopen(t).await;
-    let mut named = sent.clone();
-    named.blob = None;
+    let named = without_blob(&sent);
     let first = t
         .start_with("start", Some("hi"), vec![named.clone()])
         .await
@@ -1118,8 +1041,8 @@ async fn a_draft_survives_a_restart_and_the_start_replays_after_one() {
         .unwrap();
     assert_eq!(again.thread_id, first.thread_id);
     assert_eq!(again.deduped, Some(true));
-    let other = t.draft("d2", image(3)).await.unwrap();
-    let other = attachment(t.put(&other.relative_url, b"abc".to_vec()).await).await;
+    let other = t.create(None, "d2", image(3)).await.unwrap();
+    let other = t.put_attachment(&other.relative_url, b"abc").await;
     assert_eq!(
         t.start_with("start", Some("hi"), vec![other])
             .await
@@ -1134,16 +1057,15 @@ async fn a_draft_survives_a_restart_and_the_start_replays_after_one() {
 #[tokio::test]
 async fn an_unbound_draft_is_swept_after_a_day() {
     let t = setup().await;
-    let up = t.draft("d1", image(PNG.len())).await.unwrap();
-    let sent = attachment(t.put(&up.relative_url, PNG.to_vec()).await).await;
-    let file_path = t.drafts_dir().join(&sent.blob.as_ref().unwrap().path);
+    let (up, sent) = t.upload_png(None, "d1").await;
+    let file_path = t.draft_blob(&sent);
     t.advance(PENDING_ATTACHMENT_MAX_AGE_MS - HOUR_MS);
     t.host.sweep_attachment_uploads().await;
     assert!(file_path.exists());
     t.advance(HOUR_MS);
     assert_eq!(t.host.sweep_attachment_uploads().await.uploads, 1);
     assert!(!file_path.exists());
-    assert_eq!(t.put(&up.relative_url, PNG.to_vec()).await.status(), 404);
+    assert_eq!(t.put(&up.relative_url, PNG).await.status(), 404);
     assert_eq!(
         t.start_with("late", Some("x"), vec![sent])
             .await
@@ -1151,7 +1073,7 @@ async fn an_unbound_draft_is_swept_after_a_day() {
             .reason,
         "attachment_not_uploaded"
     );
-    assert_eq!(t.draft("d1", image(PNG.len())).await.unwrap(), up);
+    assert_eq!(t.create(None, "d1", image(PNG.len())).await.unwrap(), up);
 }
 
 /// A refused input gives its drafts back (review r1 P1 on f4a969b03e): a send or a start refused
@@ -1160,25 +1082,16 @@ async fn an_unbound_draft_is_swept_after_a_day() {
 async fn a_refused_input_leaves_its_draft_free() {
     let t = setup().await;
     let thread = t.thread("start").await;
-    let up = t.draft("d1", image(PNG.len())).await.unwrap();
-    let sent = attachment(t.put(&up.relative_url, PNG.to_vec()).await).await;
+    let (_, sent) = t.upload_png(None, "d1").await;
     let too_long = "x".repeat(70 * 1024);
     let refused = t
         .host
-        .command(ClientFrame::SendInput {
-            machine: None,
-            context_records: None,
-            req_id: "long".into(),
-            client_request_id: "long".into(),
-            thread_id: thread.clone(),
-            text: too_long.clone(),
-            mode: InputMode::Followup,
-            attachments: Some(vec![sent.clone()]),
-            workspace_strategy: None,
-            expected_pool_owner: None,
-            model_override: None,
-            quoted_message: None,
-        })
+        .command(send_frame(
+            thread.clone(),
+            "long",
+            &too_long,
+            vec![sent.clone()],
+        ))
         .await
         .unwrap_err();
     assert_ne!(refused.reason, "invalid_request", "{refused:?}");
@@ -1186,29 +1099,16 @@ async fn a_refused_input_leaves_its_draft_free() {
     // Settled off the command lock: the binding is undone and the draft free again.
     t.until_free(&sent.id).await;
     assert!(!t.blob_path(&thread, sent.blob.as_ref().unwrap()).exists());
-    assert!(
-        t.drafts_dir()
-            .join(&sent.blob.as_ref().unwrap().path)
-            .exists()
-    );
+    assert!(t.draft_blob(&sent).exists());
     let started = t
         .start_with("long-start", Some(&too_long), vec![sent.clone()])
         .await;
     assert!(started.is_err(), "{started:?}");
     t.until_free(&sent.id).await;
     // Still free: another thread takes it, and its copy goes once that input is accepted.
-    let other = t
-        .start_with("ok-start", Some("here"), vec![sent.clone()])
-        .await
-        .unwrap()
-        .thread_id
-        .unwrap();
+    let other = t.start_draft("ok-start", Some("here"), &sent).await;
     assert_eq!(t.engine_got(&other).await, vec![sent.clone()]);
-    assert!(
-        !t.drafts_dir()
-            .join(&sent.blob.as_ref().unwrap().path)
-            .exists()
-    );
+    assert!(!t.draft_blob(&sent).exists());
     assert_eq!(
         t.draft_state(&sent.id),
         ("bound", Some(other.as_str().to_string()))
@@ -1243,14 +1143,12 @@ impl T {
     }
 
     async fn until_settled(&self, id: &str) {
-        let start = Instant::now();
-        while self.draft_state(id).0 == "tentative" {
-            assert!(
-                start.elapsed() < Duration::from_secs(10),
-                "the binding was never settled"
-            );
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+        wait_while(
+            || self.draft_state(id).0 == "tentative",
+            20,
+            "the binding was never settled",
+        )
+        .await;
     }
 
     async fn until_free(&self, id: &str) {
@@ -1276,23 +1174,19 @@ async fn a_binding_stopped_at_any_step_settles_after_a_restart() {
         let t = setup().await;
         let thread = t.thread("start").await;
         let other = t.thread("other").await;
-        let up = t.draft("d1", image(PNG.len())).await.unwrap();
-        let sent = attachment(t.put(&up.relative_url, PNG.to_vec()).await).await;
-        let copy = t.drafts_dir().join(&sent.blob.as_ref().unwrap().path);
+        let (_, sent) = t.upload_png(None, "d1").await;
+        let assert_refused = async |t: &T, target: &ThreadId, key: &str| {
+            let err = t.send(target, key, vec![sent.clone()]).await.unwrap_err();
+            assert_eq!(err.reason, "invalid_request", "{step:?}");
+        };
+        let copy = t.draft_blob(&sent);
         t.host
             .attachment_uploads()
             .fail_binding_for_tests(Some((step, true)));
         let first = t.send(&thread, "first", vec![sent.clone()]).await;
         assert_eq!(first.is_ok(), accepted, "{step:?}: {first:?}");
         assert_eq!(t.draft_state(&sent.id).0, "tentative", "{step:?}");
-        assert_eq!(
-            t.send(&other, "early", vec![sent.clone()])
-                .await
-                .unwrap_err()
-                .reason,
-            "invalid_request",
-            "{step:?}"
-        );
+        assert_refused(&t, &other, "early").await;
         t.advance(2 * PENDING_ATTACHMENT_MAX_AGE_MS);
         t.host.sweep_attachment_uploads().await;
         assert!(
@@ -1311,14 +1205,7 @@ async fn a_binding_stopped_at_any_step_settles_after_a_restart() {
                 "{step:?}"
             );
             assert_eq!(t.inputs(&thread).len(), 1, "{step:?}");
-            assert_eq!(
-                t.send(&other, "late", vec![sent.clone()])
-                    .await
-                    .unwrap_err()
-                    .reason,
-                "invalid_request",
-                "{step:?}"
-            );
+            assert_refused(&t, &other, "late").await;
             t.send(&thread, "again", vec![sent.clone()]).await.unwrap();
             assert_eq!(t.inputs(&thread).len(), 2, "{step:?}");
         } else {
@@ -1330,14 +1217,7 @@ async fn a_binding_stopped_at_any_step_settles_after_a_restart() {
             );
             t.send(&other, "take", vec![sent.clone()]).await.unwrap();
             assert_eq!(t.engine_got(&other).await, vec![sent.clone()], "{step:?}");
-            assert_eq!(
-                t.send(&thread, "late", vec![sent.clone()])
-                    .await
-                    .unwrap_err()
-                    .reason,
-                "invalid_request",
-                "{step:?}"
-            );
+            assert_refused(&t, &thread, "late").await;
         }
     }
 }
@@ -1351,8 +1231,7 @@ async fn a_retry_after_a_stopped_binding_settles_with_its_own_input() {
     for restart in [false, true] {
         let t = setup().await;
         let thread = t.thread("start").await;
-        let up = t.draft("d1", image(PNG.len())).await.unwrap();
-        let sent = attachment(t.put(&up.relative_url, PNG.to_vec()).await).await;
+        let (_, sent) = t.upload_png(None, "d1").await;
         t.host
             .attachment_uploads()
             .fail_binding_for_tests(Some((BindStep::AfterRecord, true)));
@@ -1371,8 +1250,7 @@ async fn a_retry_after_a_stopped_binding_settles_with_its_own_input() {
     let t = setup().await;
     let thread = t.thread("start").await;
     let other = t.thread("other").await;
-    let up = t.draft("d1", image(PNG.len())).await.unwrap();
-    let sent = attachment(t.put(&up.relative_url, PNG.to_vec()).await).await;
+    let (_, sent) = t.upload_png(None, "d1").await;
     t.host
         .attachment_uploads()
         .fail_binding_for_tests(Some((BindStep::AfterIndex, false)));
@@ -1392,8 +1270,7 @@ async fn a_late_refusal_settle_never_undoes_the_retry_that_took_over() {
     let t = setup().await;
     let thread = t.thread("start").await;
     let other = t.thread("other").await;
-    let up = t.draft("d1", image(PNG.len())).await.unwrap();
-    let sent = attachment(t.put(&up.relative_url, PNG.to_vec()).await).await;
+    let (_, sent) = t.upload_png(None, "d1").await;
     let uploads = t.host.attachment_uploads();
     let refused_settle = uploads.hold_settles_for_tests(false);
     uploads.refuse_next_bound_input_for_tests();
@@ -1406,20 +1283,12 @@ async fn a_late_refusal_settle_never_undoes_the_retry_that_took_over() {
     let host = t.host.clone();
     let (retry_thread, retry_sent) = (thread.clone(), sent.clone());
     let retry = tokio::spawn(async move {
-        host.command(ClientFrame::SendInput {
-            machine: None,
-            context_records: None,
-            req_id: "k".into(),
-            client_request_id: "k".into(),
-            thread_id: retry_thread,
-            text: "see attached".into(),
-            mode: InputMode::Followup,
-            attachments: Some(vec![retry_sent]),
-            workspace_strategy: None,
-            expected_pool_owner: None,
-            model_override: None,
-            quoted_message: None,
-        })
+        host.command(send_frame(
+            retry_thread,
+            "k",
+            "see attached",
+            vec![retry_sent],
+        ))
         .await
     });
     // A failing assertion below must not leave a settle parked (the runtime could not stop).
@@ -1439,16 +1308,7 @@ async fn a_late_refusal_settle_never_undoes_the_retry_that_took_over() {
     );
     assert!(t.blob_path(&thread, sent.blob.as_ref().unwrap()).exists());
     assert_eq!(t.inputs(&thread).len(), 1);
-    let shown = t
-        .host
-        .command(ClientFrame::CreateAssetUrl {
-            machine: None,
-            req_id: "show".into(),
-            client_request_id: "show".into(),
-            thread_id: thread.clone(),
-            attachment_id: sent.id.clone(),
-        })
-        .await;
+    let shown = t.show(&thread, "show", &sent).await;
     assert!(shown.is_ok(), "{shown:?}");
     assert_eq!(
         t.send(&other, "steal", vec![sent])
@@ -1470,10 +1330,15 @@ impl Drop for ReleaseOnDrop {
 }
 
 async fn until(ready: impl Fn() -> bool) {
+    wait_while(|| !ready(), 10, "timed out").await;
+}
+
+async fn wait_while(pending: impl Fn() -> bool, interval_ms: u64, message: &str) {
     let start = Instant::now();
-    while !ready() {
-        assert!(start.elapsed() < Duration::from_secs(10), "timed out");
-        tokio::time::sleep(Duration::from_millis(10)).await;
+    while pending() {
+        assert!(start.elapsed() < Duration::from_secs(10), "{message}");
+        // discipline-allow: test-fixed-sleep pace retries while the attachment or thread state is pending
+        tokio::time::sleep(Duration::from_millis(interval_ms)).await;
     }
 }
 
@@ -1548,34 +1413,11 @@ async fn uploaded_media_attachments_serve_accurate_mime_and_ranges_while_svg_sta
     ];
 
     for (key, name, declared_mime, body, want_served_mime) in cases {
-        let up = t
-            .create(
-                &thread,
-                key,
-                AttachmentUploadRequest::File {
-                    name: name.into(),
-                    mime_type: declared_mime.into(),
-                    size_bytes: body.len() as u64,
-                },
-            )
-            .await
-            .unwrap();
-        let sent = attachment(t.put(&up.relative_url, body.clone()).await).await;
-        let shown = t
-            .host
-            .command(ClientFrame::CreateAssetUrl {
-                machine: None,
-                req_id: format!("show-{key}"),
-                client_request_id: format!("show-{key}"),
-                thread_id: thread.clone(),
-                attachment_id: sent.id.clone(),
-            })
-            .await
-            .unwrap()
-            .asset_url
-            .unwrap();
+        let sent = t
+            .upload_file(Some(&thread), key, name, declared_mime, &body)
+            .await;
+        let full_url = t.asset_url(&thread, &format!("show-{key}"), &sent).await;
 
-        let full_url = format!("{}{}", t.base, shown.relative_url);
         let served = client.get(&full_url).send().await.unwrap();
         assert_eq!(served.status(), 200, "{key}");
         assert_eq!(served.headers()["content-type"], want_served_mime, "{key}");
@@ -1612,40 +1454,24 @@ async fn uploaded_media_attachments_serve_accurate_mime_and_ranges_while_svg_sta
     }
 
     // Bound draft video upload also preserves accurate MIME + 206 Range after bind.
-    let draft_up = t
-        .draft(
+    let draft_sent = t
+        .upload_file(
+            None,
             "draft-mp4",
-            AttachmentUploadRequest::File {
-                name: "draft_clip.mp4".into(),
-                mime_type: "application/octet-stream".into(),
-                size_bytes: mp4_bytes.len() as u64,
-            },
+            "draft_clip.mp4",
+            "application/octet-stream",
+            &mp4_bytes,
         )
-        .await
-        .unwrap();
-    let draft_sent = attachment(t.put(&draft_up.relative_url, mp4_bytes.clone()).await).await;
+        .await;
     let bound_thread = t
-        .start_with("start-draft-mp4", Some("watch"), vec![draft_sent.clone()])
-        .await
-        .unwrap()
-        .thread_id
-        .unwrap();
+        .start_draft("start-draft-mp4", Some("watch"), &draft_sent)
+        .await;
     t.until_settled(&draft_sent.id).await;
-    let shown = t
-        .host
-        .command(ClientFrame::CreateAssetUrl {
-            machine: None,
-            req_id: "show-draft-mp4".into(),
-            client_request_id: "show-draft-mp4".into(),
-            thread_id: bound_thread,
-            attachment_id: draft_sent.id.clone(),
-        })
-        .await
-        .unwrap()
-        .asset_url
-        .unwrap();
+    let full_url = t
+        .asset_url(&bound_thread, "show-draft-mp4", &draft_sent)
+        .await;
     let partial = client
-        .get(format!("{}{}", t.base, shown.relative_url))
+        .get(full_url)
         .header("range", "Bytes=0-7")
         .send()
         .await

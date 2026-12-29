@@ -9,22 +9,11 @@ use std::sync::Arc;
 
 use goat2_contracts::ClientFrame;
 use goat2_host::api::WsHost;
-use goat2_host::ws::peer::{PeerCapability, PeerRole};
-use goat2_host::ws::phone::{PhoneFramePolicy, phone_frame_policy};
-use goat2_host::ws::router;
+use goat2_host::ws::peer::PeerCapability;
 use serde_json::{Value, json};
 
 mod remote_settings_support;
 use remote_settings_support::*;
-
-async fn command(ws: &mut UiSocket, req_id: &str, mut frame: Value) -> Value {
-    frame["reqId"] = json!(req_id);
-    send_json(ws, frame).await;
-    read_until(ws, |v| {
-        v["type"] == "command_result" && v["reqId"] == req_id
-    })
-    .await
-}
 
 fn perms(id: &str) -> Value {
     json!({"type": "computer_use_permissions", "clientRequestId": id, "machine": remote_machine()})
@@ -63,15 +52,7 @@ async fn mac_b_setup(mesh: &Mesh) -> String {
 async fn host_status_advertises_remote_computer_use() {
     let mesh = Mesh::new().await;
     let mut ws = mesh.connect().await;
-    send_json(
-        &mut ws,
-        json!({"type": "subscribe_host_status", "subId": "hs"}),
-    )
-    .await;
-    let frame = read_until(&mut ws, |v| {
-        v["type"] == "host_status" && v["subId"] == "hs"
-    })
-    .await;
+    let frame = subscribe_host_status(&mut ws).await;
     assert_eq!(frame["remoteComputerUse"], true, "{frame}");
     mesh.close().await;
 }
@@ -160,11 +141,7 @@ async fn computer_use_denies_worker_voter_and_phone_peers() {
     let mesh = Mesh::new().await;
     let thread = mac_b_setup(&mesh).await;
     let mut ws = mesh.connect().await;
-    for (label, role) in [
-        ("worker", PeerRole::Worker),
-        ("voter", PeerRole::Voter),
-        ("phone", PeerRole::Phone),
-    ] {
+    for (label, role) in NARROW_ROLES {
         mesh.access.set_member_role("node-a", role);
         for (kind, frame) in [
             ("perms", perms(&format!("p-{label}"))),
@@ -186,8 +163,7 @@ async fn computer_use_denies_worker_voter_and_phone_peers() {
         json!({"type": "computer_use_install_driver", "reqId": "r", "clientRequestId": "c", "machine": remote_machine()}),
         json!({"type": "computer_use_install_driver", "reqId": "r", "clientRequestId": "c"}),
     ] {
-        let frame: ClientFrame = serde_json::from_value(raw).unwrap();
-        assert_eq!(phone_frame_policy(&frame), PhoneFramePolicy::LocalUiOnly);
+        assert_local_ui_only(raw);
     }
     mesh.close().await;
 }
@@ -198,11 +174,7 @@ async fn computer_use_denies_worker_voter_and_phone_peers() {
 async fn computer_use_on_peer_without_capability_is_remote_outdated() {
     let a = open_test_host("device-a", "Mac A").await;
     a.host.set_peer_dialer(Arc::new(DropAfterReceiveDialer));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("ws://{}/ws?token=ui-token", listener.local_addr().unwrap());
-    let app_router = router(Arc::new(a.host.clone()));
-    let server = tokio::spawn(async move { axum::serve(listener, app_router).await.unwrap() });
-    let mut ws = tokio_tungstenite::connect_async(&url).await.unwrap().0;
+    let (mut ws, server) = connect_ui(&a.host).await;
     for (req, frame) in [
         ("old-perms", perms("k1")),
         (

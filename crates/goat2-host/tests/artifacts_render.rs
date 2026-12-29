@@ -71,6 +71,21 @@ async fn start() -> Live {
 }
 
 impl Live {
+    fn render_url(&self, opened: &Value) -> String {
+        let relative = opened["value"]["artifactRender"]["renderUrl"]
+            .as_str()
+            .unwrap();
+        format!("{}{relative}", self.base)
+    }
+
+    async fn get(&self, relative: &str) -> reqwest::Response {
+        self.http
+            .get(format!("{}{relative}", self.base))
+            .send()
+            .await
+            .unwrap()
+    }
+
     async fn socket(&self) -> Socket {
         let url = format!("{}?token={UI_TOKEN}", self.running.ready.ws_url);
         tokio_tungstenite::connect_async(url).await.unwrap().0
@@ -122,10 +137,21 @@ impl Live {
     }
 }
 
-async fn command(ws: &mut Socket, req_id: &str, frame: Value) -> Value {
-    let mut frame = frame;
-    frame["reqId"] = json!(req_id);
-    frame["clientRequestId"] = json!(format!("c-{req_id}"));
+async fn render_open(
+    ws: &mut Socket,
+    req_id: &str,
+    artifact_id: &str,
+    shell: Value,
+    storage: bool,
+) -> Value {
+    let frame = json!({
+        "type": "artifact_render_open",
+        "artifactId": artifact_id,
+        "shell": shell,
+        "capabilities": {"storage": storage},
+        "reqId": req_id,
+        "clientRequestId": format!("c-{req_id}"),
+    });
     ws.send(Message::text(frame.to_string())).await.unwrap();
     tokio::time::timeout(Duration::from_secs(20), async {
         loop {
@@ -142,15 +168,6 @@ async fn command(ws: &mut Socket, req_id: &str, frame: Value) -> Value {
     .expect("the command answers")
 }
 
-fn render_open(artifact_id: &str, shell: Value, storage: bool) -> Value {
-    json!({
-        "type": "artifact_render_open",
-        "artifactId": artifact_id,
-        "shell": shell,
-        "capabilities": {"storage": storage},
-    })
-}
-
 fn desktop() -> Value {
     json!({"kind": "desktop", "origin": "goat2://app"})
 }
@@ -160,7 +177,7 @@ async fn a_rendered_frame_carries_the_frame_policy_for_its_exact_shell_and_no_co
     let live = start().await;
     let id = live.create(ArtifactKind::Html, false, "<!doctype html><p>hi</p>");
     let mut ws = live.socket().await;
-    let opened = command(&mut ws, "r1", render_open(&id, desktop(), false)).await;
+    let opened = render_open(&mut ws, "r1", &id, desktop(), false).await;
     assert_eq!(opened["ok"], true, "{opened}");
     let render = &opened["value"]["artifactRender"];
     let url = render["renderUrl"].as_str().unwrap();
@@ -171,12 +188,7 @@ async fn a_rendered_frame_carries_the_frame_policy_for_its_exact_shell_and_no_co
     assert!(render.get("bridgeHandle").is_none());
 
     // An iframe navigation: GET with no Origin passes the guard on the token alone.
-    let page = live
-        .http
-        .get(format!("{}{url}", live.base))
-        .send()
-        .await
-        .unwrap();
+    let page = live.get(url).await;
     assert_eq!(page.status(), 200);
     let h = page.headers().clone();
     assert_eq!(
@@ -230,32 +242,14 @@ async fn a_rendered_frame_carries_the_frame_policy_for_its_exact_shell_and_no_co
         405
     );
     let forged = url.replacen("/render/", "/render/0", 1);
-    assert_eq!(
-        live.http
-            .get(format!("{}{forged}", live.base))
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        404
-    );
+    assert_eq!(live.get(&forged).await.status(), 404);
 
     // The mobile WebView loads the frame top-level: nobody may embed it.
-    let mobile = command(
-        &mut ws,
-        "r2",
-        render_open(&id, json!({"kind": "mobile"}), false),
-    )
-    .await;
+    let mobile = render_open(&mut ws, "r2", &id, json!({"kind": "mobile"}), false).await;
     let murl = mobile["value"]["artifactRender"]["renderUrl"]
         .as_str()
         .unwrap();
-    let mpage = live
-        .http
-        .get(format!("{}{murl}", live.base))
-        .send()
-        .await
-        .unwrap();
+    let mpage = live.get(murl).await;
     assert!(
         mpage.headers()["content-security-policy"]
             .to_str()
@@ -263,30 +257,25 @@ async fn a_rendered_frame_carries_the_frame_policy_for_its_exact_shell_and_no_co
             .ends_with("; frame-ancestors 'none'")
     );
     // A shell origin GOAT does not run under is refused before any URL exists.
-    let evil = command(
+    let evil = render_open(
         &mut ws,
         "r3",
-        render_open(
-            &id,
-            json!({"kind": "web", "origin": "https://evil.example"}),
-            false,
-        ),
+        &id,
+        json!({"kind": "web", "origin": "https://evil.example"}),
+        false,
     )
     .await;
     assert_eq!(evil["ok"], false);
     assert_eq!(evil["error"]["reason"], "invalid_shell");
     // Non-HTML kinds are drawn by the shell, not framed.
     let md = live.create(ArtifactKind::Markdown, false, "# x");
-    let refused = command(&mut ws, "r4", render_open(&md, desktop(), false)).await;
+    let refused = render_open(&mut ws, "r4", &md, desktop(), false).await;
     assert_eq!(refused["error"]["reason"], "not_renderable");
 
     // The shared asset route keeps its own CORS (even on a refusal).
     let asset = live
-        .http
-        .get(format!("{}/api/assets/{}/x.png", live.base, "0".repeat(64)))
-        .send()
-        .await
-        .unwrap();
+        .get(&format!("/api/assets/{}/x.png", "0".repeat(64)))
+        .await;
     assert_eq!(asset.headers()["access-control-allow-origin"], "*");
     live.running.shutdown().await;
 }
@@ -297,22 +286,15 @@ async fn the_storage_bridge_answers_owner_handles_only() {
     let id = live.create(ArtifactKind::Html, true, "<p>app</p>");
     let plain = live.create(ArtifactKind::Html, false, "<p>plain</p>");
     let mut ws = live.socket().await;
-    let opened = command(&mut ws, "s1", render_open(&id, desktop(), true)).await;
+    let opened = render_open(&mut ws, "s1", &id, desktop(), true).await;
     let render = opened["value"]["artifactRender"].clone();
     assert_eq!(render["capabilities"]["storage"], true);
     let handle = render["bridgeHandle"].as_str().unwrap().to_owned();
     let g = render["frameGeneration"].as_u64().unwrap();
     // The frame gets the bootstrap aimed at its exact shell, never the handle.
     let page = live
-        .http
-        .get(format!(
-            "{}{}",
-            live.base,
-            render["renderUrl"].as_str().unwrap()
-        ))
-        .send()
+        .get(render["renderUrl"].as_str().unwrap())
         .await
-        .unwrap()
         .text()
         .await
         .unwrap();
@@ -339,51 +321,41 @@ async fn the_storage_bridge_answers_owner_handles_only() {
     let evil = preflight("https://evil.example").await.unwrap();
     assert!(evil.headers().get("access-control-allow-origin").is_none());
 
-    let set = live
-        .storage(
+    let set_value = async |credential: Option<&str>, generation: Value, key: &str, value: &str| {
+        live.storage(
             "goat2://app",
-            Some(&handle),
+            credential,
             "set",
-            json!({"frameGeneration": g, "key": "k", "value": "v"}),
+            json!({"frameGeneration": generation, "key": key, "value": value}),
         )
-        .await;
+        .await
+    };
+    let set = set_value(Some(&handle), json!(g), "k", "v").await;
     assert_eq!(set.status(), 200);
     assert_eq!(set.headers()["access-control-allow-origin"], "goat2://app");
     assert_eq!(set.headers()["vary"], "Origin");
-    let got = live
-        .storage(
-            "goat2://app",
-            Some(&handle),
+    let get = async |origin: &str, credential: Option<&str>| {
+        live.storage(
+            origin,
+            credential,
             "get",
             json!({"frameGeneration": g, "key": "k"}),
         )
-        .await;
+        .await
+    };
+    let got = get("goat2://app", Some(&handle)).await;
     assert_eq!(got.json::<Value>().await.unwrap(), json!({"value": "v"}));
 
     // A guest token, no credential, or a page from another origin: forbidden.
     let guest = "gst1.eyJzaGFyZUlkIjoic2hyXzEiLCJzY29wZSI6InJlYWQifQ.c2lnbmF0dXJl";
     for credential in [Some(guest), None] {
-        let r = live
-            .storage(
-                "goat2://app",
-                credential,
-                "get",
-                json!({"frameGeneration": g, "key": "k"}),
-            )
-            .await;
+        let r = get("goat2://app", credential).await;
         assert_eq!(r.status(), 403, "{credential:?}");
         // The shell may read the refusal (it holds no data), so it knows to reopen or give up.
         assert_eq!(r.headers()["access-control-allow-origin"], "goat2://app");
         assert_eq!(r.json::<Value>().await.unwrap()["code"], "forbidden");
     }
-    let foreign = live
-        .storage(
-            "https://evil.example",
-            Some(&handle),
-            "get",
-            json!({"frameGeneration": g, "key": "k"}),
-        )
-        .await;
+    let foreign = get("https://evil.example", Some(&handle)).await;
     assert_ne!(foreign.status(), 200, "the guard refuses an unknown origin");
     assert!(
         foreign
@@ -394,44 +366,29 @@ async fn the_storage_bridge_answers_owner_handles_only() {
 
     // Over 256 KiB: 400.
     let big = "x".repeat(256 * 1024 + 1);
-    let r = live
-        .storage(
-            "goat2://app",
-            Some(&handle),
-            "set",
-            json!({"frameGeneration": g, "key": "big", "value": big}),
-        )
-        .await;
+    let r = set_value(Some(&handle), json!(g), "big", &big).await;
     assert_eq!(r.status(), 400);
     assert_eq!(r.json::<Value>().await.unwrap()["code"], "value_too_large");
 
     // A newer open of the same artifact makes this frame's generation stale.
-    let reopened = command(&mut ws, "s2", render_open(&id, desktop(), true)).await;
+    let reopened = render_open(&mut ws, "s2", &id, desktop(), true).await;
     let newer = reopened["value"]["artifactRender"].clone();
     assert_eq!(newer["frameGeneration"].as_u64().unwrap(), g + 1);
-    let stale = live
-        .storage(
-            "goat2://app",
-            Some(&handle),
-            "get",
-            json!({"frameGeneration": g, "key": "k"}),
-        )
-        .await;
+    let stale = get("goat2://app", Some(&handle)).await;
     assert_eq!(stale.status(), 403);
     assert_eq!(stale.json::<Value>().await.unwrap()["code"], "stale_frame");
 
     // An artifact that did not declare storage: the handle grants nothing.
-    let undeclared = command(&mut ws, "s3", render_open(&plain, desktop(), true)).await;
+    let undeclared = render_open(&mut ws, "s3", &plain, desktop(), true).await;
     let u = undeclared["value"]["artifactRender"].clone();
     assert_eq!(u["capabilities"]["storage"], false);
-    let r = live
-        .storage(
-            "goat2://app",
-            u["bridgeHandle"].as_str(),
-            "set",
-            json!({"frameGeneration": u["frameGeneration"], "key": "k", "value": "v"}),
-        )
-        .await;
+    let r = set_value(
+        u["bridgeHandle"].as_str(),
+        u["frameGeneration"].clone(),
+        "k",
+        "v",
+    )
+    .await;
     assert_eq!(r.status(), 403);
     assert_eq!(
         r.json::<Value>().await.unwrap()["code"],
@@ -441,30 +398,20 @@ async fn the_storage_bridge_answers_owner_handles_only() {
     // The socket that opened the frame closes: its handles end.
     let current = newer["bridgeHandle"].as_str().unwrap().to_owned();
     let cg = newer["frameGeneration"].as_u64().unwrap();
-    assert_eq!(
+    let keys = || {
         live.storage(
             "goat2://app",
             Some(&current),
             "keys",
-            json!({"frameGeneration": cg})
+            json!({"frameGeneration": cg}),
         )
-        .await
-        .status(),
-        200
-    );
+    };
+    assert_eq!(keys().await.status(), 200);
     ws.close(None).await.unwrap();
     drop(ws);
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     loop {
-        let status = live
-            .storage(
-                "goat2://app",
-                Some(&current),
-                "keys",
-                json!({"frameGeneration": cg}),
-            )
-            .await
-            .status();
+        let status = keys().await.status();
         if status == 403 {
             break;
         }
@@ -546,22 +493,10 @@ async fn a_real_browser_embeds_the_frame_only_from_its_shell_origin() {
     );
     let mut ws = live.socket().await;
     let dev = json!({"kind": "web", "origin": "http://localhost:5733"});
-    let for_dev = command(&mut ws, "b1", render_open(&id, dev, false)).await;
-    let dev_url = format!(
-        "{}{}",
-        live.base,
-        for_dev["value"]["artifactRender"]["renderUrl"]
-            .as_str()
-            .unwrap()
-    );
-    let for_desktop = command(&mut ws, "b2", render_open(&id, desktop(), false)).await;
-    let desktop_url = format!(
-        "{}{}",
-        live.base,
-        for_desktop["value"]["artifactRender"]["renderUrl"]
-            .as_str()
-            .unwrap()
-    );
+    let for_dev = render_open(&mut ws, "b1", &id, dev, false).await;
+    let dev_url = live.render_url(&for_dev);
+    let for_desktop = render_open(&mut ws, "b2", &id, desktop(), false).await;
+    let desktop_url = live.render_url(&for_desktop);
 
     // The parent pages, all served on port 5733 (`?f=` names the frame to embed, `?c=` the case).
     // `/` reports "loaded" (Chrome started), `/verdict` the page's verdict.

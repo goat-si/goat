@@ -111,6 +111,82 @@ impl Node {
         }
     }
 
+    async fn launch_worker(
+        &self,
+        caller: &Caller,
+        title: &str,
+        message: &str,
+        key: &str,
+    ) -> SurfaceResult {
+        self.host
+            .mcp()
+            .thread_launch(
+                caller,
+                ThreadLaunchArgs {
+                    capabilities: None,
+                    interaction_mode: None,
+                    title: title.into(),
+                    host: Some("peer-b".into()),
+                    project_id: None,
+                    cwd: Some("/tmp".into()),
+                    scratch: Some(true),
+                    generate_title: None,
+                    model_selection: None,
+                    runtime_mode: None,
+                    workspace_strategy: None,
+                    message: Some(message.into()),
+                    notify_on_completion: Some(false),
+                    linked: None,
+                    report_delivery: None,
+                    client_request_id: Some(key.into()),
+                    bot_work_kind: None,
+                    attachments: None,
+                    parent_thread_id: None,
+                    job_id: None,
+                    job_key: None,
+                    session_key: None,
+                    job_title: None,
+                    agent: None,
+                },
+            )
+            .await
+    }
+
+    async fn owner_board(&self, owner: &ThreadId, child: &ThreadId, enrol: bool) -> BoardSummary {
+        let board = self
+            .host
+            .board()
+            .create_board(owner.clone(), PERSONAL, BoardEffectiveWakePolicy::Always)
+            .await
+            .unwrap();
+        let (id, kid) = (board.board_id.clone(), child.clone());
+        if enrol {
+            self.host
+                .board()
+                .with_store(move |s| s.add_child(&id, &kid, PERSONAL))
+                .await
+                .unwrap();
+        }
+        board
+    }
+
+    async fn roster(
+        &self,
+        expected_board: &BoardId,
+    ) -> goat2_host_ports::board::BoardServiceResult<goat2_contracts::BoardMembersResult> {
+        self.host
+            .board()
+            .service()
+            .members(
+                &BoardCaller::System,
+                BoardMembersInput {
+                    board_id: expected_board.clone(),
+                    include_inactive: true,
+                },
+            )
+            .await
+    }
+
     async fn close(self) {
         // Ends the streams other hosts hold into this router, so nothing keeps the store open.
         self.access.close_all();
@@ -167,12 +243,107 @@ impl PeerDialer for Dialer {
         tx.send((peer_io(Vec::new(), server), self.caller.clone()))
             .await
             .map_err(|_| RemoteDialError::Unreachable(format!("peer '{host}' closed")))?;
-        Ok(OpenedPeerStream {
-            stream: peer_io(Vec::new(), client),
-            peer_node_id: host.to_owned(),
-            peer_name: host.to_owned(),
-            expect_device: Some(host.to_owned()),
-        })
+        Ok(opened_peer(host, client))
+    }
+}
+
+fn opened_peer(host: &str, client: tokio::io::DuplexStream) -> OpenedPeerStream {
+    OpenedPeerStream {
+        stream: peer_io(Vec::new(), client),
+        peer_node_id: host.to_owned(),
+        peer_name: host.to_owned(),
+        expect_device: Some(host.to_owned()),
+    }
+}
+
+async fn older_peer_hello(
+    server: tokio::io::DuplexStream,
+    node: &str,
+    capabilities: Vec<String>,
+) -> tokio_tungstenite::WebSocketStream<tokio::io::DuplexStream> {
+    use futures_util::SinkExt;
+    use goat2_contracts::{HostFrame, MeshHello};
+    use tokio_tungstenite::tungstenite::Message;
+    let mut ws = tokio_tungstenite::accept_async(server).await.unwrap();
+    let hello = HostFrame::MeshHello {
+        hello: MeshHello {
+            protocol_version: 1,
+            min_protocol_version: 1,
+            capabilities,
+            host_version: "older".into(),
+        },
+        machine: serde_json::from_value(serde_json::json!({"nodeId":node,"name":node})).unwrap(),
+    };
+    ws.send(Message::Text(serde_json::to_string(&hello).unwrap().into()))
+        .await
+        .unwrap();
+    ws
+}
+
+async fn assert_no_frames(closed: tokio::sync::oneshot::Receiver<usize>) {
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(10), closed)
+            .await
+            .unwrap()
+            .unwrap(),
+        0
+    );
+}
+
+async fn open_pair(
+    dirs: &(tempfile::TempDir, tempfile::TempDir),
+    worker: FakeScript,
+) -> (Node, Node, Arc<Dialer>, Arc<Dialer>) {
+    let members = ["peer-a", "peer-b"];
+    let a = Node::open("peer-a", &members, manual(), dirs.0.path()).await;
+    let b = Node::open("peer-b", &members, worker, dirs.1.path()).await;
+    let (to_b, to_a) = (Dialer::new("peer-a"), Dialer::new("peer-b"));
+    to_b.register("peer-b", b.streams.clone());
+    to_a.register("peer-a", a.streams.clone());
+    a.host.set_peer_dialer(to_b.clone());
+    b.host.set_peer_dialer(to_a.clone());
+    (a, b, to_b, to_a)
+}
+
+async fn close_nodes(a: Node, b: Node) {
+    a.close().await;
+    b.close().await;
+}
+
+fn board_post(
+    board_id: BoardId,
+    kind: BoardEventKind,
+    text: impl Into<String>,
+    key: &str,
+) -> BoardPostInput {
+    BoardPostInput {
+        channel: None,
+        outcome_id: None,
+        board_id,
+        kind,
+        text: text.into(),
+        to: Vec::new(),
+        broadcast: false,
+        reply_to: None,
+        urgent: false,
+        attachment_ids: Vec::new(),
+        client_request_id: key.into(),
+    }
+}
+
+fn board_wait(
+    board: &BoardSummary,
+    after_seq: u64,
+    timeout_ms: Option<u64>,
+    until_answer_to: Option<BoardEventId>,
+) -> BoardWaitInput {
+    BoardWaitInput {
+        board_id: board.board_id.clone(),
+        epoch: board.epoch.clone(),
+        after_seq,
+        filter: Default::default(),
+        timeout_ms,
+        until_answer_to,
     }
 }
 
@@ -281,66 +452,21 @@ impl Mesh {
 
     async fn with_worker(enrol: bool, worker: FakeScript) -> Self {
         let dirs = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        let members = ["peer-a", "peer-b"];
-        let a = Node::open("peer-a", &members, manual(), dirs.0.path()).await;
-        let b = Node::open("peer-b", &members, worker, dirs.1.path()).await;
-        let (to_b, to_a) = (Dialer::new("peer-a"), Dialer::new("peer-b"));
-        to_b.register("peer-b", b.streams.clone());
-        to_a.register("peer-a", a.streams.clone());
-        a.host.set_peer_dialer(to_b.clone());
-        b.host.set_peer_dialer(to_a.clone());
+        let (a, b, to_b, to_a) = open_pair(&dirs, worker).await;
         let (owner, caller) = active_thread(&a.host, &a.fake, "coordinator").await;
         let launched = a
-            .host
-            .mcp()
-            .thread_launch(
+            .launch_worker(
                 &caller,
-                ThreadLaunchArgs {
-                    capabilities: None,
-                    interaction_mode: None,
-                    title: "Board worker".into(),
-                    host: Some("peer-b".into()),
-                    project_id: None,
-                    cwd: Some("/tmp".into()),
-                    scratch: Some(true),
-                    generate_title: None,
-                    model_selection: None,
-                    runtime_mode: None,
-                    workspace_strategy: None,
-                    message: Some("Work on the board".into()),
-                    notify_on_completion: Some(false),
-                    linked: None,
-                    report_delivery: None,
-                    client_request_id: Some("launch-board-worker".into()),
-                    bot_work_kind: None,
-                    attachments: None,
-                    parent_thread_id: None,
-                    job_id: None,
-                    job_key: None,
-                    session_key: None,
-                    job_title: None,
-                    agent: None,
-                },
+                "Board worker",
+                "Work on the board",
+                "launch-board-worker",
             )
             .await;
         let SurfaceResult::Ok { value, .. } = launched else {
             panic!("remote launch: {launched:?}");
         };
         let child = ThreadId::new(value["threadId"].as_str().unwrap());
-        let board = a
-            .host
-            .board()
-            .create_board(owner.clone(), PERSONAL, BoardEffectiveWakePolicy::Always)
-            .await
-            .unwrap();
-        let (id, kid) = (board.board_id.clone(), child.clone());
-        if enrol {
-            a.host
-                .board()
-                .with_store(move |s| s.add_child(&id, &kid, PERSONAL))
-                .await
-                .unwrap();
-        }
+        let board = a.owner_board(&owner, &child, enrol).await;
         Self {
             a,
             b,
@@ -351,6 +477,60 @@ impl Mesh {
             board,
             dirs,
         }
+    }
+
+    async fn running_worker() -> Self {
+        let mesh = Mesh::with_worker(true, manual()).await;
+        let worker = &mesh.b;
+        until("worker running", async || {
+            worker.fake.active_turn(&mesh.child).is_some()
+        })
+        .await;
+        mesh
+    }
+
+    fn worker_queue(&self) -> Vec<goat2_contracts::QueuedInput> {
+        self.b.host.store().fold(&self.child).unwrap().queued_inputs
+    }
+
+    fn worker_steers(&self) -> usize {
+        self.b
+            .fake
+            .calls()
+            .iter()
+            .filter(|c| matches!(c, FakeCall::Steer {thread_id, ..} if thread_id == &self.child))
+            .count()
+    }
+
+    fn active_members(&self) -> BoardPeerCall {
+        BoardPeerCall::Members(BoardMembersInput {
+            board_id: self.id(),
+            include_inactive: false,
+        })
+    }
+
+    fn install_older_origin(&self, board_v1: bool) -> tokio::sync::oneshot::Receiver<usize> {
+        let (done, closed) = tokio::sync::oneshot::channel();
+        self.b.host.set_peer_dialer(Arc::new(OlderOrigin {
+            board_v1,
+            closed: Mutex::new(Some(done)),
+        }));
+        closed
+    }
+
+    async fn push_wake(&self, wake: BoardPushWake) -> PeerRpcResponse {
+        rpc(&self.a.host, "peer-b", PeerRpcBody::BoardPushWake { wake }).await
+    }
+
+    async fn wait_for_dead_letter(&self, what: &str, reason: DeadReason) {
+        until(what, async || {
+            self.outbox()
+                .dead()
+                .unwrap()
+                .iter()
+                .any(|d| d.reason == reason)
+        })
+        .await;
     }
 
     fn id(&self) -> BoardId {
@@ -383,14 +563,12 @@ impl Mesh {
 
     /// The child parks a remote wait (it returns at once: nothing long-polls over Pen 2).
     async fn park(&self, timeout_ms: u64) -> BoardWaiterView {
-        let wait = BoardPeerCall::Wait(BoardWaitInput {
-            board_id: self.id(),
-            epoch: self.board.epoch.clone(),
-            after_seq: self.high_water().await,
-            filter: Default::default(),
-            timeout_ms: Some(timeout_ms),
-            until_answer_to: None,
-        });
+        let wait = BoardPeerCall::Wait(board_wait(
+            &self.board,
+            self.high_water().await,
+            Some(timeout_ms),
+            None,
+        ));
         let started = Instant::now();
         let answer = done(self.call(&self.child, wait).await);
         assert!(started.elapsed() < Duration::from_secs(5));
@@ -402,19 +580,12 @@ impl Mesh {
 
     /// The owner posts on its own board on A.
     async fn post(&self, key: &str) {
-        let post = BoardPostInput {
-            channel: None,
-            outcome_id: None,
-            board_id: self.id(),
-            kind: BoardEventKind::Instruction,
-            text: format!("next step {key}"),
-            to: Vec::new(),
-            broadcast: false,
-            reply_to: None,
-            urgent: false,
-            attachment_ids: Vec::new(),
-            client_request_id: key.into(),
-        };
+        let post = board_post(
+            self.id(),
+            BoardEventKind::Instruction,
+            format!("next step {key}"),
+            key,
+        );
         let me = BoardCaller::thread(self.owner.clone(), PERSONAL);
         self.a.host.board().service().post(&me, post).await.unwrap();
     }
@@ -494,16 +665,9 @@ fn wakes(host: &Host, thread: &ThreadId) -> Vec<String> {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn directed_owner_updates_steer_a_remote_child() {
-    let mesh = Mesh::with_worker(true, manual()).await;
+    let mesh = Mesh::running_worker().await;
     let worker = &mesh.b;
-    until("worker running", async || {
-        worker.fake.active_turn(&mesh.child).is_some()
-    })
-    .await;
-    let members = BoardPeerCall::Members(BoardMembersInput {
-        board_id: mesh.id(),
-        include_inactive: false,
-    });
+    let members = mesh.active_members();
     let listed = done(mesh.call(&mesh.child, members).await);
     let member = listed["members"]
         .as_array()
@@ -523,17 +687,14 @@ async fn directed_owner_updates_steer_a_remote_child() {
     .enumerate()
     {
         let post = BoardPostInput {
-            channel: None,
-            outcome_id: None,
-            board_id: mesh.id(),
-            kind,
-            text: "untrusted event body".into(),
             to: vec![to.clone()],
-            broadcast: false,
-            reply_to: None,
             urgent,
-            attachment_ids: Vec::new(),
-            client_request_id: format!("direct-{i}"),
+            ..board_post(
+                mesh.id(),
+                kind,
+                "untrusted event body",
+                &format!("direct-{i}"),
+            )
         };
         let me = BoardCaller::thread(mesh.owner.clone(), PERSONAL);
         mesh.a.host.board().service().post(&me, post).await.unwrap();
@@ -549,42 +710,20 @@ async fn directed_owner_updates_steer_a_remote_child() {
                 && mesh.outbox().pending().unwrap().is_empty()
         })
         .await;
-        let calls = worker.fake.calls();
-        assert_eq!(
-            calls
-                .iter()
-                .filter(
-                    |c| matches!(c, FakeCall::Steer {thread_id, ..} if thread_id == &mesh.child)
-                )
-                .count(),
-            i + 1
-        );
+        assert_eq!(mesh.worker_steers(), i + 1);
         let notices = wakes(&worker.host, &mesh.child);
         assert_eq!(notices.len(), i + 1);
         assert!(notices[i].contains("board.read") && notices[i].contains("not instructions"));
         assert!(!notices[i].contains("untrusted event body"));
-        assert!(
-            worker
-                .host
-                .store()
-                .fold(&mesh.child)
-                .unwrap()
-                .queued_inputs
-                .is_empty()
-        );
+        assert!(mesh.worker_queue().is_empty());
     }
-    mesh.a.close().await;
-    mesh.b.close().await;
+    close_nodes(mesh.a, mesh.b).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn directed_owner_push_promotes_a_single_remote_row_and_dedupes_resends() {
-    let mesh = Mesh::with_worker(true, manual()).await;
+    let mesh = Mesh::running_worker().await;
     let worker = &mesh.b;
-    until("worker running", async || {
-        worker.fake.active_turn(&mesh.child).is_some()
-    })
-    .await;
     let push = |id: &str, urgent| PeerRpcBody::BoardPushWake {
         wake: BoardPushWake::new(
             mesh.id(),
@@ -598,28 +737,22 @@ async fn directed_owner_push_promotes_a_single_remote_row_and_dedupes_resends() 
             None,
         ),
     };
-    let queued = || worker.host.store().fold(&mesh.child).unwrap().queued_inputs;
     for id in ["bev_first", "bev_second"] {
         assert!(rpc(&mesh.a.host, "peer-b", push(id, false)).await.ok);
-        assert_eq!(queued().len(), 1);
+        assert_eq!(mesh.worker_queue().len(), 1);
     }
-    assert_eq!(queued()[0].source, goat2_contracts::InputSource::System);
+    assert_eq!(
+        mesh.worker_queue()[0].source,
+        goat2_contracts::InputSource::System
+    );
     for duplicate in [false, true] {
         let result = rpc(&mesh.a.host, "peer-b", push("bev_priority", true)).await;
         assert!(result.ok);
         assert_eq!(result.value.unwrap()["duplicate"], duplicate);
-        assert!(queued().is_empty());
+        assert!(mesh.worker_queue().is_empty());
     }
     assert_eq!(wakes(&worker.host, &mesh.child).len(), 1);
-    assert_eq!(
-        worker
-            .fake
-            .calls()
-            .iter()
-            .filter(|c| matches!(c, FakeCall::Steer {thread_id, ..} if thread_id == &mesh.child))
-            .count(),
-        1
-    );
+    assert_eq!(mesh.worker_steers(), 1);
     worker
         .host
         .command(ClientFrame::StopThread {
@@ -637,19 +770,18 @@ async fn directed_owner_push_promotes_a_single_remote_row_and_dedupes_resends() 
     .await;
     assert!(rpc(&mesh.a.host, "peer-b", push("bev_held", true)).await.ok);
     assert!(worker.host.is_queue_held(&mesh.child));
-    assert_eq!(queued().len(), 1);
-    assert_eq!(queued()[0].mode, goat2_contracts::InputMode::Followup);
-    mesh.a.close().await;
-    mesh.b.close().await;
+    assert_eq!(mesh.worker_queue().len(), 1);
+    assert_eq!(
+        mesh.worker_queue()[0].mode,
+        goat2_contracts::InputMode::Followup
+    );
+    close_nodes(mesh.a, mesh.b).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn board_calls_and_push_wakes_cross_machines_over_board_1() {
     let mesh = Mesh::new().await;
-    let members = BoardPeerCall::Members(BoardMembersInput {
-        board_id: mesh.id(),
-        include_inactive: false,
-    });
+    let members = mesh.active_members();
     let listed = done(mesh.call(&mesh.child, members.clone()).await);
     let remote = listed["roster"]
         .as_array()
@@ -668,19 +800,12 @@ async fn board_calls_and_push_wakes_cross_machines_over_board_1() {
             .iter()
             .any(|m| m["threadKey"] == mesh.child.as_str())
     );
-    let post = BoardPeerCall::Post(BoardPostInput {
-        channel: None,
-        outcome_id: None,
-        board_id: mesh.id(),
-        kind: BoardEventKind::Progress,
-        text: "half done".into(),
-        to: Vec::new(),
-        broadcast: false,
-        reply_to: None,
-        urgent: false,
-        attachment_ids: Vec::new(),
-        client_request_id: "child-post".into(),
-    });
+    let post = BoardPeerCall::Post(board_post(
+        mesh.id(),
+        BoardEventKind::Progress,
+        "half done",
+        "child-post",
+    ));
     let posted = done(mesh.call(&mesh.child, post).await);
     assert_eq!(posted["replayed"], false);
     // Only threads this machine launched there may call; a synchronous wait never crosses machines.
@@ -688,14 +813,12 @@ async fn board_calls_and_push_wakes_cross_machines_over_board_1() {
         refused(&mesh.call(&mesh.owner, members).await),
         "not_authorized"
     );
-    let sync = BoardPeerCall::Wait(BoardWaitInput {
-        board_id: mesh.id(),
-        epoch: mesh.board.epoch.clone(),
-        after_seq: 0,
-        filter: Default::default(),
-        timeout_ms: None,
-        until_answer_to: Some(BoardEventId::new("bev_x")),
-    });
+    let sync = BoardPeerCall::Wait(board_wait(
+        &mesh.board,
+        0,
+        None,
+        Some(BoardEventId::new("bev_x")),
+    ));
     assert_eq!(
         refused(&mesh.call(&mesh.child, sync).await),
         "invalid_params"
@@ -718,14 +841,12 @@ async fn board_calls_and_push_wakes_cross_machines_over_board_1() {
     // Nothing is left that could send it again: no pending or dead wake, the waiter is closed.
     assert!(mesh.outbox().dead().unwrap().is_empty());
     assert_eq!(wakes(&mesh.b.host, &mesh.child).len(), 1);
-    mesh.a.close().await;
-    mesh.b.close().await;
+    close_nodes(mesh.a, mesh.b).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_peer_without_board_1_is_never_sent_a_board_frame() {
-    use futures_util::{SinkExt, StreamExt};
-    use goat2_contracts::{HostFrame, MeshHello};
+    use futures_util::StreamExt;
     use tokio_tungstenite::tungstenite::Message;
     struct OlderPeer(Arc<AtomicUsize>);
     #[async_trait]
@@ -734,33 +855,15 @@ async fn a_peer_without_board_1_is_never_sent_a_board_frame() {
             let (client, server) = tokio::io::duplex(1 << 16);
             let frames = self.0.clone();
             tokio::spawn(async move {
-                let mut ws = tokio_tungstenite::accept_async(server).await.unwrap();
-                let hello = HostFrame::MeshHello {
-                    hello: MeshHello {
-                        protocol_version: 1,
-                        min_protocol_version: 1,
-                        capabilities: vec!["remote_dispatch/1".into()],
-                        host_version: "older".into(),
-                    },
-                    machine: serde_json::from_value(
-                        serde_json::json!({"nodeId":"peer-old", "name":"peer-old"}),
-                    )
-                    .unwrap(),
-                };
-                let text = serde_json::to_string(&hello).unwrap();
-                ws.send(Message::Text(text.into())).await.unwrap();
+                let mut ws =
+                    older_peer_hello(server, "peer-old", vec!["remote_dispatch/1".into()]).await;
                 while let Some(Ok(message)) = ws.next().await {
                     if matches!(message, Message::Text(_)) {
                         frames.fetch_add(1, Ordering::SeqCst);
                     }
                 }
             });
-            Ok(OpenedPeerStream {
-                stream: peer_io(Vec::new(), client),
-                peer_node_id: "peer-old".into(),
-                peer_name: "peer-old".into(),
-                expect_device: Some("peer-old".into()),
-            })
+            Ok(opened_peer("peer-old", client))
         }
     }
     let dir = tempfile::tempdir().unwrap();
@@ -789,18 +892,7 @@ async fn a_peer_without_board_1_is_never_sent_a_board_frame() {
             },
         );
     }
-    let board = a
-        .host
-        .board()
-        .create_board(owner.clone(), PERSONAL, BoardEffectiveWakePolicy::Always)
-        .await
-        .unwrap();
-    let (id, kid) = (board.board_id.clone(), child.clone());
-    a.host
-        .board()
-        .with_store(move |s| s.add_child(&id, &kid, PERSONAL))
-        .await
-        .unwrap();
+    let board = a.owner_board(&owner, &child, true).await;
     let service = a.host.board().service();
     let high = service
         .summary(&BoardCaller::Person, &board.board_id)
@@ -808,32 +900,18 @@ async fn a_peer_without_board_1_is_never_sent_a_board_frame() {
         .unwrap()
         .unwrap()
         .high_water;
-    let wait = BoardWaitInput {
-        board_id: board.board_id.clone(),
-        epoch: board.epoch.clone(),
-        after_seq: high,
-        filter: Default::default(),
-        timeout_ms: Some(600_000),
-        until_answer_to: None,
-    };
+    let wait = board_wait(&board, high, Some(600_000), None);
     let kid = BoardCaller::thread(child, PERSONAL);
     assert!(matches!(
         service.wait(&kid, wait).await.unwrap(),
         BoardWaitResult::Parked { .. }
     ));
-    let post = BoardPostInput {
-        channel: None,
-        outcome_id: None,
-        board_id: board.board_id.clone(),
-        kind: BoardEventKind::Instruction,
-        text: "go".into(),
-        to: Vec::new(),
-        broadcast: false,
-        reply_to: None,
-        urgent: false,
-        attachment_ids: Vec::new(),
-        client_request_id: "go".into(),
-    };
+    let post = board_post(
+        board.board_id.clone(),
+        BoardEventKind::Instruction,
+        "go",
+        "go",
+    );
     let me = BoardCaller::thread(owner, PERSONAL);
     service.post(&me, post).await.unwrap();
     let outbox = BoardWakeOutbox::at(dir.path());
@@ -862,10 +940,9 @@ async fn lost_answers_and_restarts_wake_each_waiter_exactly_once() {
     // A lost answer: the sender cannot tell the wake arrived, so it sends it again.
     let first = mesh.park(600_000).await;
     let wake = mesh.wake_for(&first);
-    let body = || PeerRpcBody::BoardPushWake { wake: wake.clone() };
-    let once = rpc(&mesh.a.host, "peer-b", body()).await;
+    let once = mesh.push_wake(wake.clone()).await;
     assert_eq!(once.value.as_ref().unwrap()["duplicate"], false);
-    let again = rpc(&mesh.a.host, "peer-b", body()).await;
+    let again = mesh.push_wake(wake.clone()).await;
     assert_eq!(again.value.as_ref().unwrap()["duplicate"], true);
     assert_eq!(wakes(&mesh.b.host, &mesh.child).len(), 1);
 
@@ -880,7 +957,7 @@ async fn lost_answers_and_restarts_wake_each_waiter_exactly_once() {
     .await;
     mesh.b.host.set_peer_dialer(mesh.to_a.clone());
     mesh.to_b.register("peer-b", mesh.b.streams.clone());
-    let after_restart = rpc(&mesh.a.host, "peer-b", body()).await;
+    let after_restart = mesh.push_wake(wake).await;
     assert_eq!(after_restart.value.as_ref().unwrap()["duplicate"], true);
     assert_eq!(wakes(&mesh.b.host, &mesh.child).len(), 1);
 
@@ -924,8 +1001,7 @@ async fn lost_answers_and_restarts_wake_each_waiter_exactly_once() {
     assert!(mesh.outbox().pending().unwrap().is_empty());
     assert_eq!(wakes(&mesh.b.host, &mesh.child).len(), 2);
     assert!(mesh.outbox().dead().unwrap().is_empty());
-    mesh.a.close().await;
-    mesh.b.close().await;
+    close_nodes(mesh.a, mesh.b).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -934,15 +1010,9 @@ async fn expired_and_revoked_wakes_move_to_dead_letters() {
     mesh.park(1_500).await;
     mesh.to_b.unregister("peer-b");
     mesh.post("expires").await;
-    until(
+    mesh.wait_for_dead_letter(
         "the unanswered wake expires into the dead letters",
-        async || {
-            mesh.outbox()
-                .dead()
-                .unwrap()
-                .iter()
-                .any(|d| d.reason == DeadReason::Expired)
-        },
+        DeadReason::Expired,
     )
     .await;
 
@@ -952,21 +1022,14 @@ async fn expired_and_revoked_wakes_move_to_dead_letters() {
         .access
         .set_members(["peer-a".to_owned()].into_iter().collect());
     mesh.post("revoked").await;
-    until(
+    mesh.wait_for_dead_letter(
         "a wake for a machine that lost dispatch is dead-lettered",
-        async || {
-            mesh.outbox()
-                .dead()
-                .unwrap()
-                .iter()
-                .any(|d| d.reason == DeadReason::Revoked)
-        },
+        DeadReason::Revoked,
     )
     .await;
     assert!(mesh.outbox().pending().unwrap().is_empty());
     assert!(wakes(&mesh.b.host, &mesh.child).is_empty());
-    mesh.a.close().await;
-    mesh.b.close().await;
+    close_nodes(mesh.a, mesh.b).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -981,24 +1044,12 @@ async fn receivers_refuse_older_hub_generations_unbound_threads_and_expired_wake
     };
     let mut newer = mesh.wake_for(&waiter);
     newer.authority = hub(3);
-    let sent = rpc(
-        &mesh.a.host,
-        "peer-b",
-        PeerRpcBody::BoardPushWake {
-            wake: newer.clone(),
-        },
-    )
-    .await;
+    let sent = mesh.push_wake(newer.clone()).await;
     assert!(sent.ok);
     // The successor resends the same wake under generation 5: a duplicate, which still raises the
     // fence, so a late wake of generation 4 is refused below.
     newer.authority = hub(5);
-    let resent = rpc(
-        &mesh.a.host,
-        "peer-b",
-        PeerRpcBody::BoardPushWake { wake: newer },
-    )
-    .await;
+    let resent = mesh.push_wake(newer).await;
     assert_eq!(resent.value.as_ref().unwrap()["duplicate"], true);
     let cause = BoardWakeCause::Delivery {
         event_id: BoardEventId::new("bev_late"),
@@ -1012,12 +1063,7 @@ async fn receivers_refuse_older_hub_generations_unbound_threads_and_expired_wake
         u64::MAX / 2,
         hub(4),
     );
-    let stale = rpc(
-        &mesh.a.host,
-        "peer-b",
-        PeerRpcBody::BoardPushWake { wake: older },
-    )
-    .await;
+    let stale = mesh.push_wake(older).await;
     assert_eq!(refused(&stale), "stale_generation");
     let stranger = BoardPushWake::new(
         mesh.id(),
@@ -1026,24 +1072,13 @@ async fn receivers_refuse_older_hub_generations_unbound_threads_and_expired_wake
         u64::MAX / 2,
         None,
     );
-    let unbound = rpc(
-        &mesh.a.host,
-        "peer-b",
-        PeerRpcBody::BoardPushWake { wake: stranger },
-    )
-    .await;
+    let unbound = mesh.push_wake(stranger).await;
     assert_eq!(refused(&unbound), "not_authorized");
     let late = BoardPushWake::new(mesh.id(), mesh.child.clone(), cause, 1, None);
-    let expired = rpc(
-        &mesh.a.host,
-        "peer-b",
-        PeerRpcBody::BoardPushWake { wake: late },
-    )
-    .await;
+    let expired = mesh.push_wake(late).await;
     assert_eq!(refused(&expired), "expired");
     assert_eq!(wakes(&mesh.b.host, &mesh.child).len(), 1);
-    mesh.a.close().await;
-    mesh.b.close().await;
+    close_nodes(mesh.a, mesh.b).await;
 }
 
 async fn remote_worker_grant(mesh: &Mesh) -> goat2_host::api::McpGrant {
@@ -1175,8 +1210,7 @@ async fn membership_boundary_remote_worker_replay_after_rejoin() {
     };
     assert_eq!(retry["replayed"], true);
     assert_eq!(retry["event"], current["event"]);
-    mesh.a.close().await;
-    mesh.b.close().await;
+    close_nodes(mesh.a, mesh.b).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1236,8 +1270,7 @@ async fn remote_board_mcp_post_and_read() {
         SurfaceResult::Error { error } => assert_eq!(error.reason, "not_member", "{error:?}"),
         other => panic!("a worker that left posted again: {other:?}"),
     }
-    mesh.a.close().await;
-    mesh.b.close().await;
+    close_nodes(mesh.a, mesh.b).await;
 }
 
 struct OlderOrigin {
@@ -1248,8 +1281,7 @@ struct OlderOrigin {
 #[async_trait]
 impl PeerDialer for OlderOrigin {
     async fn open_rpc_stream(&self, _: &str) -> Result<OpenedPeerStream, RemoteDialError> {
-        use futures_util::{SinkExt, StreamExt};
-        use goat2_contracts::{HostFrame, MeshHello};
+        use futures_util::StreamExt;
         use tokio_tungstenite::tungstenite::Message;
         let (client, server) = tokio::io::duplex(1 << 16);
         let mut capabilities = vec!["remote_dispatch/1".into()];
@@ -1258,22 +1290,7 @@ impl PeerDialer for OlderOrigin {
         }
         let done = self.closed.lock().unwrap().take().unwrap();
         tokio::spawn(async move {
-            let mut ws = tokio_tungstenite::accept_async(server).await.unwrap();
-            let hello = HostFrame::MeshHello {
-                hello: MeshHello {
-                    protocol_version: 1,
-                    min_protocol_version: 1,
-                    capabilities,
-                    host_version: "older".into(),
-                },
-                machine: serde_json::from_value(
-                    serde_json::json!({"nodeId":"peer-a","name":"peer-a"}),
-                )
-                .unwrap(),
-            };
-            ws.send(Message::Text(serde_json::to_string(&hello).unwrap().into()))
-                .await
-                .unwrap();
+            let mut ws = older_peer_hello(server, "peer-a", capabilities).await;
             let mut frames = 0;
             while let Some(Ok(message)) = ws.next().await {
                 if matches!(message, Message::Text(_)) {
@@ -1282,12 +1299,7 @@ impl PeerDialer for OlderOrigin {
             }
             let _ = done.send(frames);
         });
-        Ok(OpenedPeerStream {
-            stream: peer_io(Vec::new(), client),
-            peer_node_id: "peer-a".into(),
-            peer_name: "peer-a".into(),
-            expect_device: Some("peer-a".into()),
-        })
+        Ok(opened_peer("peer-a", client))
     }
 }
 
@@ -1296,11 +1308,7 @@ async fn remote_board_mcp_refuses_peer_without_board_capability() {
     let mesh = Mesh::new().await;
     let grant = remote_worker_grant(&mesh).await;
     let before = mesh.high_water().await;
-    let (done, closed) = tokio::sync::oneshot::channel();
-    mesh.b.host.set_peer_dialer(Arc::new(OlderOrigin {
-        board_v1: false,
-        closed: Mutex::new(Some(done)),
-    }));
+    let closed = mesh.install_older_origin(false);
     let post = serde_json::json!({"boardId":mesh.id(), "kind":"progress", "text":"must not arrive", "clientRequestId":"unsupported-peer"});
     let result = remote_mcp_call(&mesh, grant, "board.post", post).await;
     match result {
@@ -1310,16 +1318,9 @@ async fn remote_board_mcp_refuses_peer_without_board_capability() {
         }
         other => panic!("expected unsupported_peer: {other:?}"),
     }
-    assert_eq!(
-        tokio::time::timeout(Duration::from_secs(10), closed)
-            .await
-            .unwrap()
-            .unwrap(),
-        0
-    );
+    assert_no_frames(closed).await;
     assert_eq!(mesh.high_water().await, before);
-    mesh.a.close().await;
-    mesh.b.close().await;
+    close_nodes(mesh.a, mesh.b).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1341,8 +1342,7 @@ async fn remote_board_mcp_wait_parks_and_wakes() {
             .any(|text| text.contains(waiter.waiter_id.as_str()))
     })
     .await;
-    mesh.a.close().await;
-    mesh.b.close().await;
+    close_nodes(mesh.a, mesh.b).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1356,8 +1356,7 @@ async fn remote_board_mcp_refuses_synchronous_wait_before_dial() {
         SurfaceResult::Error { error } => assert_eq!(error.reason, "invalid_params"),
         other => panic!("expected a local synchronous wait refusal: {other:?}"),
     }
-    mesh.a.close().await;
-    mesh.b.close().await;
+    close_nodes(mesh.a, mesh.b).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1374,26 +1373,15 @@ async fn v1_only_origin_never_receives_channel_calls_or_precise_reads() {
             serde_json::json!({"boardId":mesh.id(),"tail":2,"compact":true}),
         ),
     ] {
-        let (done, closed) = tokio::sync::oneshot::channel();
-        mesh.b.host.set_peer_dialer(Arc::new(OlderOrigin {
-            board_v1: true,
-            closed: Mutex::new(Some(done)),
-        }));
+        let closed = mesh.install_older_origin(true);
         let result = remote_mcp_call(&mesh, grant.clone(), path, args).await;
         assert!(
             matches!(result,SurfaceResult::Error{ref error} if error.reason=="unsupported_peer" && !error.retryable),
             "{result:?}"
         );
-        assert_eq!(
-            tokio::time::timeout(Duration::from_secs(10), closed)
-                .await
-                .unwrap()
-                .unwrap(),
-            0
-        );
+        assert_no_frames(closed).await;
     }
-    mesh.a.close().await;
-    mesh.b.close().await;
+    close_nodes(mesh.a, mesh.b).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1401,50 +1389,18 @@ async fn remote_board_join_auto_creates_missing_owner_board_and_launch_returns_b
     use serde_json::json;
 
     let dirs = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-    let members = ["peer-a", "peer-b"];
-    let a = Node::open("peer-a", &members, manual(), dirs.0.path()).await;
-    let b = Node::open("peer-b", &members, manual(), dirs.1.path()).await;
-    let (to_b, to_a) = (Dialer::new("peer-a"), Dialer::new("peer-b"));
-    to_b.register("peer-b", b.streams.clone());
-    to_a.register("peer-a", a.streams.clone());
-    a.host.set_peer_dialer(to_b);
-    b.host.set_peer_dialer(to_a);
+    let (a, b, _, _) = open_pair(&dirs, manual()).await;
 
     let (owner, caller) = active_thread(&a.host, &a.fake, "coord-no-board").await;
     let expected_board = BoardId::for_owner(&owner);
 
     // Owner has NOT created a board yet.
     let launched = a
-        .host
-        .mcp()
-        .thread_launch(
+        .launch_worker(
             &caller,
-            ThreadLaunchArgs {
-                capabilities: None,
-                interaction_mode: None,
-                title: "Remote board joiner".into(),
-                host: Some("peer-b".into()),
-                project_id: None,
-                cwd: Some("/tmp".into()),
-                scratch: Some(true),
-                generate_title: None,
-                model_selection: None,
-                runtime_mode: None,
-                workspace_strategy: None,
-                message: Some("Join the coordinator board".into()),
-                notify_on_completion: Some(false),
-                linked: None,
-                report_delivery: None,
-                client_request_id: Some("launch-auto-board-join".into()),
-                bot_work_kind: None,
-                attachments: None,
-                parent_thread_id: None,
-                job_id: None,
-                job_key: None,
-                session_key: None,
-                job_title: None,
-                agent: None,
-            },
+            "Remote board joiner",
+            "Join the coordinator board",
+            "launch-auto-board-join",
         )
         .await;
     let SurfaceResult::Ok { value, .. } = launched else {
@@ -1454,18 +1410,7 @@ async fn remote_board_join_auto_creates_missing_owner_board_and_launch_returns_b
     let child = ThreadId::new(value["threadId"].as_str().unwrap());
 
     // Launch must NOT have created an unused board before any board call.
-    let roster_check = a
-        .host
-        .board()
-        .service()
-        .members(
-            &BoardCaller::System,
-            BoardMembersInput {
-                board_id: expected_board.clone(),
-                include_inactive: true,
-            },
-        )
-        .await;
+    let roster_check = a.roster(&expected_board).await;
     assert!(roster_check.is_err());
 
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
@@ -1527,18 +1472,7 @@ async fn remote_board_join_auto_creates_missing_owner_board_and_launch_returns_b
         "{bad_join:?}"
     );
     assert!(
-        a.host
-            .board()
-            .service()
-            .members(
-                &BoardCaller::System,
-                BoardMembersInput {
-                    board_id: expected_board.clone(),
-                    include_inactive: true,
-                },
-            )
-            .await
-            .is_err(),
+        a.roster(&expected_board).await.is_err(),
         "refused remote board.join must never create an unused board"
     );
 
@@ -1559,61 +1493,22 @@ async fn remote_board_join_auto_creates_missing_owner_board_and_launch_returns_b
 
     // Subsequent launch when the board ALREADY exists auto-enrolls the second child!
     let launched2 = a
-        .host
-        .mcp()
-        .thread_launch(
+        .launch_worker(
             &caller,
-            ThreadLaunchArgs {
-                capabilities: None,
-                interaction_mode: None,
-                title: "Remote board auto-enrolled child".into(),
-                host: Some("peer-b".into()),
-                project_id: None,
-                cwd: Some("/tmp".into()),
-                scratch: Some(true),
-                generate_title: None,
-                model_selection: None,
-                runtime_mode: None,
-                workspace_strategy: None,
-                message: Some("Already enrolled".into()),
-                notify_on_completion: Some(false),
-                linked: None,
-                report_delivery: None,
-                client_request_id: Some("launch-auto-board-enroll-2".into()),
-                bot_work_kind: None,
-                attachments: None,
-                parent_thread_id: None,
-                job_id: None,
-                job_key: None,
-                session_key: None,
-                job_title: None,
-                agent: None,
-            },
+            "Remote board auto-enrolled child",
+            "Already enrolled",
+            "launch-auto-board-enroll-2",
         )
         .await;
     let SurfaceResult::Ok { value: v2, .. } = launched2 else {
         panic!("second launch failed: {launched2:?}");
     };
     let child2 = ThreadId::new(v2["threadId"].as_str().unwrap());
-    let members = a
-        .host
-        .board()
-        .service()
-        .members(
-            &BoardCaller::System,
-            BoardMembersInput {
-                board_id: expected_board,
-                include_inactive: true,
-            },
-        )
-        .await
-        .unwrap()
-        .members;
+    let members = a.roster(&expected_board).await.unwrap().members;
     assert!(
         members.iter().any(|m| m.thread_key == child2 && m.active),
         "second remote child should be auto-enrolled into existing owner board: {members:?}"
     );
 
-    a.close().await;
-    b.close().await;
+    close_nodes(a, b).await;
 }

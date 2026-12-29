@@ -9,24 +9,13 @@ use std::sync::Arc;
 
 use goat2_contracts::ClientFrame;
 use goat2_host::api::WsHost;
-use goat2_host::ws::peer::{PeerCapability, PeerRole};
-use goat2_host::ws::phone::{PhoneFramePolicy, phone_frame_policy};
-use goat2_host::ws::router;
+use goat2_host::ws::peer::PeerCapability;
 use serde_json::{Value, json};
 
 mod remote_settings_support;
 use remote_settings_support::*;
 
 const NOTE: &str = "- Written on Mac B from Mac A's window (remote memory canary 7731).";
-
-async fn command(ws: &mut UiSocket, req_id: &str, mut frame: Value) -> Value {
-    frame["reqId"] = json!(req_id);
-    send_json(ws, frame).await;
-    read_until(ws, |v| {
-        v["type"] == "command_result" && v["reqId"] == req_id
-    })
-    .await
-}
 
 async fn read_local(host: &goat2_host::core::Host, path: &str) -> Value {
     let reply = WsHost::command(
@@ -47,15 +36,7 @@ async fn read_local(host: &goat2_host::core::Host, path: &str) -> Value {
 async fn host_status_advertises_remote_memory() {
     let mesh = Mesh::new().await;
     let mut ws = mesh.connect().await;
-    send_json(
-        &mut ws,
-        json!({"type": "subscribe_host_status", "subId": "hs"}),
-    )
-    .await;
-    let frame = read_until(&mut ws, |v| {
-        v["type"] == "host_status" && v["subId"] == "hs"
-    })
-    .await;
+    let frame = subscribe_host_status(&mut ws).await;
     assert_eq!(frame["remoteMemory"], true, "{frame}");
     mesh.close().await;
 }
@@ -283,11 +264,7 @@ async fn memory_without_settings_trust_is_refused() {
 async fn memory_denies_worker_voter_and_phone_peers() {
     let mesh = Mesh::new().await;
     let mut ws = mesh.connect().await;
-    for (label, role) in [
-        ("worker", PeerRole::Worker),
-        ("voter", PeerRole::Voter),
-        ("phone", PeerRole::Phone),
-    ] {
+    for (label, role) in NARROW_ROLES {
         mesh.access.set_member_role("node-a", role);
         let res = command(
             &mut ws,
@@ -303,8 +280,7 @@ async fn memory_denies_worker_voter_and_phone_peers() {
         json!({"type": "memory_list_files", "reqId": "r", "clientRequestId": "c", "machine": remote_machine()}),
         json!({"type": "memory_write_file", "reqId": "r", "clientRequestId": "c", "path": "MEMORY.md", "content": "x", "machine": remote_machine()}),
     ] {
-        let frame: ClientFrame = serde_json::from_value(raw).unwrap();
-        assert_eq!(phone_frame_policy(&frame), PhoneFramePolicy::LocalUiOnly);
+        assert_local_ui_only(raw);
     }
     mesh.close().await;
 }
@@ -314,11 +290,7 @@ async fn memory_denies_worker_voter_and_phone_peers() {
 async fn memory_on_peer_without_capability_is_remote_outdated() {
     let a = open_test_host("device-a", "Mac A").await;
     a.host.set_peer_dialer(Arc::new(DropAfterReceiveDialer));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("ws://{}/ws?token=ui-token", listener.local_addr().unwrap());
-    let app_router = router(Arc::new(a.host.clone()));
-    let server = tokio::spawn(async move { axum::serve(listener, app_router).await.unwrap() });
-    let mut ws = tokio_tungstenite::connect_async(&url).await.unwrap().0;
+    let (mut ws, server) = connect_ui(&a.host).await;
     let res = command(
         &mut ws,
         "old",

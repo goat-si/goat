@@ -197,14 +197,48 @@ impl SpeechBackend for NullSpeechBackend {
     async fn cancel_session(&self, _session_id: &str) {}
 }
 
-struct NullWsHost {
+pub(super) struct NullWsHost {
+    machine: Option<goat2_contracts::MachineRef>,
     store: Arc<dyn crate::store::ThreadStore>,
     cards_tx: tokio::sync::broadcast::Sender<crate::api::CardUpdate>,
     thread_tx: tokio::sync::broadcast::Sender<crate::api::ThreadLive>,
 }
 
+impl NullWsHost {
+    pub(super) fn open(
+        tmp: &tempfile::TempDir,
+        machine: Option<goat2_contracts::MachineRef>,
+    ) -> Self {
+        let store: Arc<dyn crate::store::ThreadStore> = Arc::new(
+            crate::store::LaneAStore::open_unsynced(tmp.path())
+                .unwrap()
+                .0,
+        );
+        let (cards_tx, _) = tokio::sync::broadcast::channel(4);
+        let (thread_tx, _) = tokio::sync::broadcast::channel(4);
+        Self {
+            store,
+            cards_tx,
+            thread_tx,
+            machine,
+        }
+    }
+}
+
+pub(super) fn null_speech(tmp: &tempfile::TempDir) -> Arc<SpeechService> {
+    SpeechService::with_components(
+        tmp.path().to_path_buf(),
+        "tok".into(),
+        Arc::new(NullSpeechBackend),
+        AccelerationStateMachine::new(AccelerationPreference::Cpu, false, "cpu"),
+    )
+}
+
 #[async_trait::async_trait]
 impl WsHost for NullWsHost {
+    fn this_machine(&self) -> Option<goat2_contracts::MachineRef> {
+        self.machine.clone()
+    }
     fn watch_attention(&self) -> tokio::sync::watch::Receiver<u64> {
         tokio::sync::watch::channel(0).1
     }
@@ -331,7 +365,7 @@ struct PhoneSpeechServer {
     _dir: tempfile::TempDir,
 }
 
-async fn phone_speech_server() -> PhoneSpeechServer {
+fn phones_with_grants() -> Arc<Phones> {
     let phones = Arc::new(Phones::in_memory());
     phones.add_phone_for_test(OWNER.0, OWNER.1);
     phones.add_phone_with_grant_for_test(
@@ -346,6 +380,53 @@ async fn phone_speech_server() -> PhoneSpeechServer {
         goat2_contracts::PhoneTrustLevel::Owner,
         vec!["orchestration:read".into(), "orchestration:operate".into()],
     );
+    phones
+}
+
+pub(super) async fn serve_phone_router(
+    router: Router,
+) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let srv = tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+    (addr, srv)
+}
+
+pub(super) fn websocket_upgrade(request: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+    use axum::http::header::{CONNECTION, SEC_WEBSOCKET_KEY, SEC_WEBSOCKET_VERSION, UPGRADE};
+    request
+        .header(CONNECTION, "Upgrade")
+        .header(UPGRADE, "websocket")
+        .header(SEC_WEBSOCKET_VERSION, "13")
+        .header(SEC_WEBSOCKET_KEY, "dGhlIHNhbXBsZSBub25jZQ==")
+}
+
+fn with_test_phones(
+    router: Router,
+    clients: Arc<std::collections::HashMap<&'static str, Arc<PhoneDeliveryClient>>>,
+) -> Router {
+    router.layer(axum::middleware::from_fn(
+        move |mut req: axum::extract::Request, next: axum::middleware::Next| {
+            let clients = clients.clone();
+            async move {
+                let who = req
+                    .headers()
+                    .get("x-test-phone")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or_default()
+                    .to_owned();
+                let client = clients.get(who.as_str()).expect("known test phone").clone();
+                req.extensions_mut().insert(ConnectInfo(PhoneAddr(client)));
+                next.run(req).await
+            }
+        },
+    ))
+}
+
+async fn phone_speech_server() -> PhoneSpeechServer {
+    let phones = phones_with_grants();
     let clients: std::collections::HashMap<&'static str, Arc<PhoneDeliveryClient>> = [
         ("owner", client(OWNER.0, OWNER.1, false)),
         ("wrong-key", client(OWNER.0, OPERATOR.1, false)),
@@ -369,24 +450,8 @@ async fn phone_speech_server() -> PhoneSpeechServer {
     let clients = Arc::new(clients);
 
     let tmp = tempfile::tempdir().unwrap();
-    let store: Arc<dyn crate::store::ThreadStore> = Arc::new(
-        crate::store::LaneAStore::open_unsynced(tmp.path())
-            .unwrap()
-            .0,
-    );
-    let (cards_tx, _) = tokio::sync::broadcast::channel(4);
-    let (thread_tx, _) = tokio::sync::broadcast::channel(4);
-    let host: Arc<dyn WsHost> = Arc::new(NullWsHost {
-        store,
-        cards_tx,
-        thread_tx,
-    });
-    let speech = SpeechService::with_components(
-        tmp.path().to_path_buf(),
-        "tok".into(),
-        Arc::new(NullSpeechBackend),
-        AccelerationStateMachine::new(AccelerationPreference::Cpu, false, "cpu"),
-    );
+    let host: Arc<dyn WsHost> = Arc::new(NullWsHost::open(&tmp, None));
+    let speech = null_speech(&tmp);
     speech
         .live_voice()
         .set_byok_broker(Arc::new(PhoneLiveBroker));
@@ -401,28 +466,8 @@ async fn phone_speech_server() -> PhoneSpeechServer {
         gate.clone(),
         WsOptions::default(),
         services,
-    )
-    .layer(axum::middleware::from_fn(
-        move |mut req: axum::extract::Request, next: axum::middleware::Next| {
-            let clients = clients.clone();
-            async move {
-                let who = req
-                    .headers()
-                    .get("x-test-phone")
-                    .and_then(|v| v.to_str().ok())
-                    .unwrap_or_default()
-                    .to_owned();
-                let client = clients.get(who.as_str()).expect("known test phone").clone();
-                req.extensions_mut().insert(ConnectInfo(PhoneAddr(client)));
-                next.run(req).await
-            }
-        },
-    ));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let srv = tokio::spawn(async move {
-        let _ = axum::serve(listener, router).await;
-    });
+    );
+    let (addr, srv) = serve_phone_router(with_test_phones(router, clients)).await;
     PhoneSpeechServer {
         addr,
         phones,
@@ -452,14 +497,11 @@ async fn phone_speech_routes_need_the_operate_scope_and_owners_keep_them() {
             .send()
     };
     let speech_ws = |who: &'static str| {
-        use axum::http::header::{CONNECTION, SEC_WEBSOCKET_KEY, SEC_WEBSOCKET_VERSION, UPGRADE};
-        http.get(format!("http://{addr}/ws/speech/scope-{who}"))
-            .header("x-test-phone", who)
-            .header(CONNECTION, "Upgrade")
-            .header(UPGRADE, "websocket")
-            .header(SEC_WEBSOCKET_VERSION, "13")
-            .header(SEC_WEBSOCKET_KEY, "dGhlIHNhbXBsZSBub25jZQ==")
-            .send()
+        websocket_upgrade(
+            http.get(format!("http://{addr}/ws/speech/scope-{who}"))
+                .header("x-test-phone", who),
+        )
+        .send()
     };
     let live_caps = |who: &'static str| {
         http.get(format!(
@@ -553,18 +595,13 @@ async fn phone_speech_routes_need_the_operate_scope_and_owners_keep_them() {
         .as_str()
         .expect("second sessionId")
         .to_owned();
-    let live_ws = {
-        use axum::http::header::{CONNECTION, SEC_WEBSOCKET_KEY, SEC_WEBSOCKET_VERSION, UPGRADE};
+    let live_ws = websocket_upgrade(
         http.get(format!("http://{addr}/ws/speech/live/{sid}"))
-            .header("x-test-phone", "owner")
-            .header(CONNECTION, "Upgrade")
-            .header(UPGRADE, "websocket")
-            .header(SEC_WEBSOCKET_VERSION, "13")
-            .header(SEC_WEBSOCKET_KEY, "dGhlIHNhbXBsZSBub25jZQ==")
-            .send()
-            .await
-            .unwrap()
-    };
+            .header("x-test-phone", "owner"),
+    )
+    .send()
+    .await
+    .unwrap();
     assert_eq!(live_ws.status(), reqwest::StatusCode::SWITCHING_PROTOCOLS);
     assert_eq!(
         http.post(format!(
@@ -845,20 +882,7 @@ async fn phone_account_routes_require_listed_owner_with_scopes_and_reject_verifi
         }
     }
 
-    let phones = Arc::new(Phones::in_memory());
-    phones.add_phone_for_test(OWNER.0, OWNER.1);
-    phones.add_phone_with_grant_for_test(
-        READER.0,
-        READER.1,
-        goat2_contracts::PhoneTrustLevel::Owner,
-        vec!["orchestration:read".into()],
-    );
-    phones.add_phone_with_grant_for_test(
-        OPERATOR.0,
-        OPERATOR.1,
-        goat2_contracts::PhoneTrustLevel::Owner,
-        vec!["orchestration:read".into(), "orchestration:operate".into()],
-    );
+    let phones = phones_with_grants();
     let clients: std::collections::HashMap<&'static str, Arc<PhoneDeliveryClient>> = [
         ("owner", client(OWNER.0, OWNER.1, false)),
         ("reader", client(READER.0, READER.1, false)),
@@ -873,18 +897,7 @@ async fn phone_account_routes_require_listed_owner_with_scopes_and_reject_verifi
     let clients = Arc::new(clients);
 
     let tmp = tempfile::tempdir().unwrap();
-    let store: Arc<dyn crate::store::ThreadStore> = Arc::new(
-        crate::store::LaneAStore::open_unsynced(tmp.path())
-            .unwrap()
-            .0,
-    );
-    let (cards_tx, _) = tokio::sync::broadcast::channel(4);
-    let (thread_tx, _) = tokio::sync::broadcast::channel(4);
-    let host: Arc<dyn WsHost> = Arc::new(NullWsHost {
-        store,
-        cards_tx,
-        thread_tx,
-    });
+    let host: Arc<dyn WsHost> = Arc::new(NullWsHost::open(&tmp, None));
     let account_router = crate::account_http::phone_account_router_with_client(
         Arc::new(MockAccountPen),
         Some(tmp.path().to_path_buf()),
@@ -904,28 +917,8 @@ async fn phone_account_routes_require_listed_owner_with_scopes_and_reject_verifi
             account_router: Some(account_router),
             ..PhoneServices::default()
         },
-    )
-    .layer(axum::middleware::from_fn(
-        move |mut req: axum::extract::Request, next: axum::middleware::Next| {
-            let clients = clients.clone();
-            async move {
-                let who = req
-                    .headers()
-                    .get("x-test-phone")
-                    .and_then(|v| v.to_str().ok())
-                    .unwrap_or_default()
-                    .to_owned();
-                let client = clients.get(who.as_str()).expect("known test phone").clone();
-                req.extensions_mut().insert(ConnectInfo(PhoneAddr(client)));
-                next.run(req).await
-            }
-        },
-    ));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let srv = tokio::spawn(async move {
-        let _ = axum::serve(listener, router).await;
-    });
+    );
+    let (addr, srv) = serve_phone_router(with_test_phones(router, clients)).await;
     let http = reqwest::Client::new();
 
     // P0-1: Unlisted account_verified browser, read-only pairing, and operator without settings:write MUST get 403!
@@ -1050,24 +1043,8 @@ async fn temporary_web_session_is_strictly_read_only_across_ws_and_http_and_revo
 
     let phones = Arc::new(Phones::in_memory());
     let tmp = tempfile::tempdir().unwrap();
-    let store: Arc<dyn crate::store::ThreadStore> = Arc::new(
-        crate::store::LaneAStore::open_unsynced(tmp.path())
-            .unwrap()
-            .0,
-    );
-    let (cards_tx, _) = tokio::sync::broadcast::channel(4);
-    let (thread_tx, _) = tokio::sync::broadcast::channel(4);
-    let host: Arc<dyn WsHost> = Arc::new(NullWsHost {
-        store,
-        cards_tx,
-        thread_tx,
-    });
-    let speech = SpeechService::with_components(
-        tmp.path().to_path_buf(),
-        "tok".into(),
-        Arc::new(NullSpeechBackend),
-        AccelerationStateMachine::new(AccelerationPreference::Cpu, false, "cpu"),
-    );
+    let host: Arc<dyn WsHost> = Arc::new(NullWsHost::open(&tmp, None));
+    let speech = null_speech(&tmp);
     let artifacts = axum::Router::new().route(
         "/api/artifacts/render",
         axum::routing::get(|| async { axum::http::StatusCode::OK })
@@ -1097,11 +1074,7 @@ async fn temporary_web_session_is_strictly_read_only_across_ws_and_http_and_revo
             }
         },
     ));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let srv = tokio::spawn(async move {
-        let _ = axum::serve(listener, router).await;
-    });
+    let (addr, srv) = serve_phone_router(router).await;
     let http = reqwest::Client::new();
 
     // GET /api/artifacts/render allowed while active
@@ -1491,16 +1464,7 @@ async fn artifact_ai_needs_the_right_to_act_and_only_its_state_is_open_to_a_read
         phones.add_phone_with_grant_for_test(who.0, who.1, owner, scopes);
     }
     let tmp = tempfile::tempdir().unwrap();
-    let store: Arc<dyn crate::store::ThreadStore> = Arc::new(
-        crate::store::LaneAStore::open_unsynced(tmp.path())
-            .unwrap()
-            .0,
-    );
-    let host: Arc<dyn WsHost> = Arc::new(NullWsHost {
-        store,
-        cards_tx: tokio::sync::broadcast::channel(4).0,
-        thread_tx: tokio::sync::broadcast::channel(4).0,
-    });
+    let host: Arc<dyn WsHost> = Arc::new(NullWsHost::open(&tmp, None));
     let artifacts = Router::new()
         .route("/api/artifacts/ai/{op}", post(|| async { "reached" }))
         .route("/api/artifacts/storage/{op}", post(|| async { "reached" }));
