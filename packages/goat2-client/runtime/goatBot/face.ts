@@ -24,7 +24,7 @@ export type GoatBotFaceShell = Pick<
 >;
 
 export interface GoatBotFaceInput {
-  /** goatBotActivity() for the open conversation; null elsewhere. */
+  /** What the bot is doing in the open conversation; null elsewhere. */
   readonly activity: { readonly state: "reading" | "working" } | null;
   /** Tasks waiting on the person for this bot; 0 when the caller cannot know. */
   readonly waitingCount: number;

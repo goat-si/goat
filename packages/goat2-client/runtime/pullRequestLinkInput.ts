@@ -1,5 +1,4 @@
 import { parseUrl } from "./shared/parseUrl.ts";
-import type { RepositoryIdentity } from "@goat2/contracts";
 import { canonicalizeGitCafePullRequestUrl } from "@goat2/client/forge-definitions";
 
 import { sourceControlClients, type ChangeRequestTerminology } from "./sourceControlClients.ts";
@@ -50,30 +49,6 @@ export function parsePullRequestReference(
   }
 
   return null;
-}
-
-/** The thread project's repository, so a bare number resolves to one of its pull requests. */
-export function pullRequestLinkProject(identity: RepositoryIdentity | null | undefined) {
-  if (!identity) return null;
-  const repository =
-    identity.displayName ??
-    (identity.owner && identity.name ? `${identity.owner}/${identity.name}` : null);
-  if (repository === null) return null;
-  const definition = sourceControlClients.get(identity.provider ?? "unknown");
-  const host = sourceControlClients.changeRequestHost(identity, definition.kind);
-  return {
-    host,
-    repository,
-    terminology: definition.changeRequest,
-    webUrl: (number: number) =>
-      definition.changeRequestUrl({
-        host,
-        repository,
-        number,
-        remoteUrl: identity.locator.remoteUrl,
-        webUrl: identity.webUrl,
-      }),
-  };
 }
 
 interface ResolvedLink {

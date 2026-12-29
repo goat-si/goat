@@ -1,6 +1,5 @@
 import { canCreateProjectInEnvironment } from "@goat2/client/connection-phase";
 import type {
-  EnvironmentId,
   ServerSettings,
   SourceControlDiscoveryResult,
   SourceControlRepositoryInfo,
@@ -39,21 +38,6 @@ export interface AddProjectRemoteSourceReadinessEntry {
 export type AddProjectRemoteSourceReadiness = (
   source: AddProjectRemoteSource,
 ) => AddProjectRemoteSourceReadinessEntry;
-
-export type AddProjectCloneFlow =
-  | {
-      readonly step: "repository";
-      readonly environmentId: EnvironmentId;
-      readonly source: AddProjectRemoteSource;
-    }
-  | {
-      readonly step: "confirm";
-      readonly environmentId: EnvironmentId;
-      readonly source: AddProjectRemoteSource;
-      readonly repositoryInput: string;
-      readonly repository: SourceControlRepositoryInfo | null;
-      readonly remoteUrl: string;
-    };
 
 const ADD_PROJECT_REMOTE_PROVIDER_SOURCES: ReadonlyArray<SourceControlProviderKind> =
   sourceControlClients.definitions.map((definition) => definition.kind);

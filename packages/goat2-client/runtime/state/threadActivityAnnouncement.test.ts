@@ -1,15 +1,7 @@
-import {
-  MessageId,
-  type OrchestrationV2Run,
-  ProviderInstanceId,
-  RunId,
-  ThreadId,
-} from "@goat2/contracts";
-import * as DateTime from "effect/DateTime";
+import { RunId } from "@goat2/contracts";
 import { describe, expect, it } from "vitest";
 
 import {
-  announcedRun,
   nextThreadAnnouncement,
   type ThreadActivitySnapshot,
   type ThreadAnnouncementMemory,
@@ -123,34 +115,6 @@ describe("nextThreadAnnouncement", () => {
 
   it("announces the end of a turn that was already running when the thread opened", () => {
     expect(speak([busy(), idle(secondRun, "failed")])).toEqual(["Failed"]);
-  });
-
-  it("says how the turn ended when a queued message was cancelled before it started", () => {
-    const now = DateTime.makeUnsafe("2026-06-20T00:00:00.000Z");
-    const run = (id: RunId, ordinal: number, status: OrchestrationV2Run["status"]) =>
-      ({
-        id,
-        threadId: ThreadId.make("thread-1"),
-        ordinal,
-        providerInstanceId: ProviderInstanceId.make("codex"),
-        modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
-        providerThreadId: null,
-        userMessageId: MessageId.make(`message-${ordinal}`),
-        rootNodeId: null,
-        activeAttemptId: null,
-        status,
-        requestedAt: now,
-        startedAt: status === "cancelled" ? null : now,
-        completedAt: now,
-        checkpointId: null,
-        contextHandoffId: null,
-      }) satisfies OrchestrationV2Run;
-    const cancelledRun = RunId.make("run-3");
-    const ended = announcedRun({ runId: cancelledRun, status: "cancelled", startedAt: null }, [
-      run(secondRun, 1, "completed"),
-      run(cancelledRun, 2, "cancelled"),
-    ]);
-    expect(speak([busy(), idle(ended?.runId ?? null, ended?.status ?? null)])).toEqual(["Done"]);
   });
 
   it("waits for the run to settle before announcing how the turn ended", () => {

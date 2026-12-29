@@ -246,11 +246,6 @@ export function resolvePierreIconForEntry(
     : icon;
 }
 
-export function documentIconColorForFileName(fileName: string) {
-  const icon = resolvePierreIconForEntry(fileName, "file");
-  return icon ? DOCUMENT_ICON_COLORS[icon.name] : undefined;
-}
-
 export function hasSpecificPierreIconForFileName(fileName: string): boolean {
   return resolvePierreIconForEntry(fileName, "file")?.token !== "default";
 }
