@@ -58,7 +58,10 @@ Defects found, read in the code at the baseline:
 ## Active Branches/SHAs
 | Branch | Owner | Scope | Tip |
 |---|---|---|---|
-| `goat/cab91544` | host CPU and memory lane, wave 4 | code of this entry | ec8ef9edc8 (2026-12-28), handed over as a git bundle, not pushed |
+| `goat/cab91544` | host CPU and memory lane, wave 4 | code of this entry | 62e37f7963 (2026-12-28), handed over as a git bundle, not pushed |
+
+The reviewed code is ec8ef9edc8. 62e37f7963 merges `goat2` 0b50a9fcb8 into it, with one conflict: two imports at the same
+place in `completion.rs`, both kept.
 
 ## Verification Proofs
 Before and after, on Linux:
@@ -74,18 +77,19 @@ The three regression tests failed on the old production code and pass now:
 `an_unviewed_launch_holds_no_live_ring_and_still_wakes_its_launcher`, `a_waiting_question_is_read_from_the_log_once`,
 `a_client_that_stops_reading_ends_the_write_without_the_kernels_word`.
 
-On ec8ef9edc8, with `CARGO_BUILD_JOBS=2 RUST_TEST_THREADS=4`:
-- `cargo test -p goat2-host-mcp`: 564 passed. `-p goat2-host-core`: 843 passed. `-p goat2-host-ws`: 854 passed.
-  `-p goat2-host-mcp-dispatch`: 889 passed.
+On 62e37f7963, with `CARGO_BUILD_JOBS=2 RUST_TEST_THREADS=4` (all of it also passed on ec8ef9edc8):
+- `cargo test -p goat2-host-mcp`: 622 passed. `-p goat2-host-core`: 863 passed. `-p goat2-host-ws`: 858 passed.
+  `-p goat2-host-mcp-dispatch`: 947 passed.
 - `cargo test -p goat2-host --test inbox_feed --test board_actor_wake --test remote_dispatch_pen2 --test
   pending_request_mcp --test inbox_approval_options --test inbox_frames --test ws_host`: 236 passed.
 - `cargo clippy -p goat2-host-mcp -p goat2-host-core -p goat2-host-ws --all-targets -- -D warnings`, `cargo fmt --all --check`
   and `python3 scripts/check-layers.py --manifests`: ok.
-- `node scripts/check-ratchets.ts`: ok. Production lines of `goat2-host-core` went from 81,182 to 81,161. The packages it
-  imports were linked from another checkout for the run, because this one has no `node_modules`.
+- `node scripts/check-ratchets.ts`: ok. Production lines of `goat2-host-core` fell from 81,182 to 81,161 on the reviewed code.
+  The packages it imports were linked from another checkout for the run, because this one has no `node_modules`.
 - The guard tests of `tcp_drain.rs` also pass with the code for other systems, by switching its platform condition for one
   run on 2a75f3cf82. That file has not changed since.
 - Independent reviews (Claude Opus 5.6, high): 0 P0 and 0 P1 in three fresh reviews and a last round on ec8ef9edc8.
+  The merge commit itself was not reviewed.
 
 NOT RUN:
 - Any build or test on macOS or Windows.
