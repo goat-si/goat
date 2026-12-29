@@ -2483,7 +2483,6 @@ jobs:
         run: pnpm exec playwright install --only-shell chromium
 
       - name: Test web in Chromium
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         shell: bash
         env:
           BROWSER_MODE: ${{ needs.changes.outputs.pr_web_browser_mode }}

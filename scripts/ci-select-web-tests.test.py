@@ -161,6 +161,8 @@ class SelectWebTestsUnit(unittest.TestCase):
                 "apps/web/vitest.config.ts",
                 "apps/web/package.json",
                 "apps/web/src/test/isolateBrowserStorage.ts",
+                "apps/web/src/test/exfilTrapCommands.ts",
+                "tsconfig.base.json",
                 "pnpm-lock.yaml",
             ):
                 proc = run_selector(root, "--changed-file", path)

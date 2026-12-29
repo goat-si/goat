@@ -41,9 +41,9 @@ WEB_INFRA_RE = re.compile(
     r"^(?:apps/web/(?:vitest\.config\.[cm]?[jt]s|vite\.config\.[cm]?[jt]s|vite-resolve\.[cm]?[jt]s|"
     r"vite-plugin-[^/]+\.[cm]?[jt]s|package\.json|tsconfig\.json)|"
     r"apps/web/src/test/(?:drainDeferredEditorDestroy|preloadWebLocale|registerWebCatalogGroups|"
-    r"markdownHtmlParser\.setup|isolateBrowserStorage)\.ts|"
+    r"markdownHtmlParser\.setup|isolateBrowserStorage|exfilTrapCommands|stunListenerCommands)\.ts|"
     r"scripts/ci-select-web-tests\.py|"
-    r"package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml)$"
+    r"tsconfig\.base\.json|package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml)$"
 )
 
 UNIT_TEST_RE = re.compile(r"\.test\.[jt]sx?$")
