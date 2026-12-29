@@ -475,6 +475,7 @@ NodeTest.test("Every ready PR requires policy even when path, label or bot filte
   NodeAssert.match(ciYml, /\n  pull_request:\n    types: \[[^\]]*\bedited\b[^\]]*\]\n  workflow_dispatch:/);
   NodeAssert.match(policy, /\n    if: \$\{\{ github.event_name == 'pull_request' && !github.event.pull_request.draft \}\}\n/);
   NodeAssert.match(policy, /\n    runs-on: ubuntu-latest\n/);
+  NodeAssert.doesNotMatch(job(ciYml, "fast-typescript"), /check:ratchets/);
   NodeAssert.doesNotMatch(policy, /\n    needs:|continue-on-error|reuse_enabled/);
   NodeAssert.match(gate, /\n    needs: \[[^\]]*\brepo-policy\b/);
   NodeAssert.match(gate, /\n    if: \$\{\{ always\(\) && github.event_name == 'pull_request' \}\}\n/);

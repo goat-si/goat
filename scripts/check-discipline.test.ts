@@ -1,8 +1,9 @@
 import { test } from 'node:test';
 import { strict as assert } from 'node:assert';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 import { RULE_IDS, addedLines, countEffectiveCodeLines, inspectDiffBudget, inspectLine, measureTsFunctions, parseDiff } from './check-discipline.ts';
 
@@ -68,6 +69,33 @@ test('a moved file re-checks only the lines the change adds to it', () => {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+test('only the declared train tree receives aggregate size relief', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'discipline-train-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const git = (...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid',
+    '-c', 'commit.gpgsign=false', ...args], {cwd: dir, encoding: 'utf8'}).trim();
+  git('init', '-q');
+  git('commit', '-qm', 'base', '--allow-empty');
+  const base = git('rev-parse', 'HEAD');
+  const entries = [];
+  for (const pr of [1, 2]) {
+    writeFileSync(join(dir, pr + '.ts'), 'work();\n'.repeat(251));
+    git('add', '.');
+    git('commit', '-qm', 'train: aggregate');
+    entries.push({pr, sha: git('rev-parse', 'HEAD')});
+  }
+  const manifest = join(dir, 'manifest.json');
+  const check = verified => spawnSync(process.execPath, [fileURLToPath(new URL('./check-discipline.ts', import.meta.url)), base, 'HEAD'], {
+    cwd: dir, encoding: 'utf8', env: {PATH: process.env.PATH, GITHUB_HEAD_REF: 'train/fake', DISCIPLINE_SKIP_PR_BUDGET: '1',
+      DISCIPLINE_TRAIN: verified, DISCIPLINE_MANIFEST: manifest},
+  });
+  writeFileSync(manifest, JSON.stringify(entries));
+  assert.match(check('0').stderr, /pr-oversized-diff/);
+  assert.equal(check('1').status, 0);
+  writeFileSync(manifest, JSON.stringify(entries.slice(0, 1)));
+  assert.match(check('1').stderr, /train tree differs/);
+});
+
 test('inspectDiffBudget enforces Orca per-path no-growth, sibling/ratio/size/comment caps, T3 note, including trains', () => {
   assert.equal(countEffectiveCodeLines('// c\n\n/* b\nc */\nconst a = 1;\n'), 1);
   const run = (opts) => inspectDiffBudget({ baseDirFiles: () => ['Composer.test.tsx'], ...opts });

@@ -311,7 +311,7 @@ export function checkDownwardOnlyCeilings(base: Limits, next: Limits): string[] 
 
 export function loadBaseRatchetConfig(repoRoot: string, ref = process.env.RATCHET_BASE ||
     (process.env.GITHUB_ACTIONS === "true" ? "HEAD^1" : "origin/goat2")) {
-  const git = (...args: string[]) => NodeChildProcess.execFileSync("git", args, { cwd: repoRoot, encoding: "utf8" }).trim();
+  const git = (...args: string[]) => NodeChildProcess.execFileSync("git", args, { cwd: repoRoot, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
   const sha = git("rev-parse", "--verify", "--end-of-options", `${ref}^{commit}`);
   const config = JSON.parse(git("show", `${sha}:scripts/ratchets.json`));
   if (!config?.ratchets || !Object.keys(config.ratchets).length || !config.baselineCommit) throw Error("invalid base ratchets.json");
