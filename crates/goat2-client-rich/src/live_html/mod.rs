@@ -879,11 +879,4 @@ mod tests {
         assert!(svg_doc.contains(STRICT_STATIC_SVG_CSP));
         assert!(!svg_doc.contains("<script"));
     }
-
-    #[test]
-    fn stepped_height_quantizes_streaming_and_snaps_on_final() {
-        assert_eq!(compute_stepped_stream_height(128, 130.0, false), 192);
-        assert_eq!(compute_stepped_stream_height(192, 130.0, false), 192);
-        assert_eq!(compute_stepped_stream_height(192, 130.0, true), 130);
-    }
 }

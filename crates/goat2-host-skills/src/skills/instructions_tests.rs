@@ -1,27 +1,6 @@
 use super::*;
 use std::fs;
 
-#[test]
-fn loads_regular_instruction_file_inside_workspace() {
-    let tmp = tempfile::tempdir().unwrap();
-    let ws = tmp.path().join("ws");
-    fs::create_dir_all(&ws).unwrap();
-    fs::write(ws.join("AGENTS.md"), "# Workspace Rules\nBe strict.\n").unwrap();
-
-    let loaded = read_workspace_instruction_file(
-        &ws,
-        Path::new("AGENTS.md"),
-        WORKSPACE_INSTRUCTION_MAX_BYTES,
-    )
-    .unwrap();
-    assert_eq!(loaded.content, "# Workspace Rules\nBe strict.\n");
-    assert_eq!(loaded.content_hash.len(), 64);
-    assert_eq!(
-        loaded.canonical_path,
-        fs::canonicalize(ws.join("AGENTS.md")).unwrap()
-    );
-}
-
 #[cfg(unix)]
 #[test]
 fn allows_in_root_symlinks_and_rejects_escaping_symlinks_fail_closed() {

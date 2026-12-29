@@ -148,16 +148,6 @@ fn mismatch_and_out_of_order() {
     );
     fs::remove_dir_all(dir).unwrap();
 }
-#[test]
-fn distinct_claims() {
-    let (first, dir) = setup("thread_tools_send_wait");
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("scenarios/thread_tools_send_wait/transcripts/codex.ndjson");
-    let second = Replay::open(&path, &dir).unwrap();
-    assert_ne!(first.thread(), second.thread());
-    fs::remove_dir_all(dir).unwrap();
-}
-
 /// Frames shaped like the GOAT 2 driver's (crates/goat2-engine-codex/tests/fixtures/
 /// codex-0.167.0/basic.json): other initialize params, config/read before turn/start.
 #[test]

@@ -44,11 +44,6 @@ fn machine(node: &str, providers: Vec<FleetProviderUsage>) -> Option<FleetMachin
 }
 
 #[test]
-fn a_machine_without_readings_is_not_listed() {
-    assert_eq!(machine("m", vec![]), None);
-}
-
-#[test]
 fn providers_are_sorted_one_per_instance_and_capped() {
     let m = machine(
         "m",

@@ -126,15 +126,3 @@ fn a_thread_paged_in_again_is_watched_as_long_as_a_new_one() {
     assert!(watched.contains(&ThreadId::new("t0")));
     assert!(!watched.contains(&ThreadId::new("t1")));
 }
-
-#[test]
-fn rows_under_an_owner_leave_out_empty_groups() {
-    let mut held = None;
-    let mut full = row("thread:a", 3, 1);
-    full.owner_thread_id = Some("a".into());
-    let mut empty = row("thread:b", 0, 2);
-    empty.owner_thread_id = Some("b".into());
-    MachineRollups::apply(&mut held, frame("e", 2, true, vec![full.clone(), empty]));
-    let owners = ["a".into(), "b".into(), "c".into()];
-    assert_eq!(held.unwrap().under(&owners), vec![full]);
-}

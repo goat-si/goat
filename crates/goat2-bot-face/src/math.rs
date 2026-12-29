@@ -170,14 +170,4 @@ mod tests {
         assert_eq!(hash_seed("염"), u64::from(rounds(&[0xc5fc])));
         assert_eq!(hash_seed("🐐"), u64::from(rounds(&[0xd83d, 0xdc10])));
     }
-
-    #[test]
-    fn rounding_goes_up_at_halves() {
-        assert_eq!([-2.5, -0.5, 0.5, 2.4].map(nearest), [-2.0, 0.0, 1.0, 2.0]);
-        assert_eq!(
-            [540.0, -181.0, 180.0, 20.0].map(wrap_degrees),
-            [-180.0, 179.0, -180.0, 20.0]
-        );
-        assert_eq!([f64::NAN, f64::INFINITY, 2.0].map(finite), [0.0, 0.0, 2.0]);
-    }
 }

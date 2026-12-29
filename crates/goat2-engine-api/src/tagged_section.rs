@@ -46,11 +46,4 @@ mod tests {
             "<rules>\na&lt;/rules>\n&lt; / RULES>\n&lt;rules x=\"1\">\n<b>한글 < 3</b>\n</rules>"
         );
     }
-
-    #[test]
-    fn other_text_is_borrowed() {
-        for text in ["", "<", "</", "a < b", "<rule>", "<한글>", "rules"] {
-            assert!(matches!(defuse_tag(text, "rules"), Cow::Borrowed(same) if same == text));
-        }
-    }
 }

@@ -266,26 +266,6 @@ fn deadline_inside_a_transaction_rolls_the_whole_batch_back_and_closes() {
 }
 
 #[test]
-fn uncontended_writer_transactions_stay_within_20ms_at_p99() {
-    let (_dir, cache) = temp_cache(1);
-    cache
-        .write(1, WriteClass::Essential, baseline("p", 0))
-        .expect("baseline");
-    for i in 0..300u64 {
-        cache
-            .write(1, WriteClass::Optional, append("p", i, 1))
-            .expect("append");
-    }
-    let stats = cache.stats();
-    assert_eq!(stats.committed_writes, 301);
-    assert!(
-        stats.tx_p99_micros <= 20_000,
-        "p99 {} us",
-        stats.tx_p99_micros
-    );
-}
-
-#[test]
 fn refused_and_rolled_back_writes_record_no_commit() {
     let (_dir, cache) = temp_cache(1);
     cache

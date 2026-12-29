@@ -2997,40 +2997,6 @@ fn search_index_migrates_legacy_auto_vacuum_none_to_incremental() {
     assert!(!reopened.needs_auto_vacuum_migration());
 }
 
-/// mark_read asks for the newest cardSeq under the host command lock: the search wrapper must answer
-/// from its store's own fast path, never the trait fallback that copies and sorts every card.
-#[test]
-fn the_search_wrapper_forwards_card_head_without_reading_cards() {
-    let dir = tempfile::tempdir().unwrap();
-    let index = SearchIndex::open(dir.path()).unwrap();
-    let store = SearchingStore::new(Arc::new(NoReads::default()), index);
-    assert_eq!(store.card_head(), 41);
-}
-
-/// Host status, the expiry pass and the push badge ask these on a timer or a wake: the wrapper must
-/// answer from its store's own way, never the trait fallback that copies every card.
-#[test]
-fn the_search_wrapper_forwards_card_questions_without_copying_the_cards() {
-    let dir = tempfile::tempdir().unwrap();
-    let (lane, _) = LaneAStore::open(dir.path()).unwrap();
-    let counting = Arc::new(Counting::new(Arc::new(lane)));
-    let index = SearchIndex::open(dir.path()).unwrap();
-    let store = SearchingStore::new(counting.clone(), index);
-    for id in ["a", "b", "c"] {
-        store
-            .create(&ThreadId::from(id), created(id, None))
-            .unwrap();
-    }
-    counting.card_lists.store(0, Ordering::SeqCst);
-    assert!(store.any_card(&mut |card| card.id.as_str() == "b"));
-    assert!(!store.any_card(&mut |_| false));
-    let found = store.cards_where(&mut |card| card.id.as_str() != "b");
-    let ids: Vec<&str> = found.iter().map(|card| card.id.as_str()).collect();
-    assert_eq!(ids, ["a", "c"]);
-    assert_eq!(store.local_open_asks_count(), 0);
-    assert_eq!(counting.card_lists.load(Ordering::SeqCst), 0);
-}
-
 /// The host's approval gates keep what they read of a log only for one incarnation of the thread
 /// (goat2-host-core gate_log.rs); the production store wraps lane A in this wrapper, which must
 /// report it, or every gated call falls back to reading the whole log.

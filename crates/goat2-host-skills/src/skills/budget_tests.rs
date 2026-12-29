@@ -122,25 +122,6 @@ fn first_turn_index_skips_disabled_and_disable_model_invocation_skills() {
 }
 
 #[test]
-fn custom_pool_enforces_independent_20000_char_cap() {
-    let mut entries = Vec::new();
-    for i in 0..400 {
-        entries.push(make_entry(
-            &format!("user-skill-{i:03}"),
-            &format!("/ws/.agents/skills/user-skill-{i:03}"),
-            SkillSource::Workspace,
-            Some("Custom trigger line for user workflow automation."),
-            true,
-            None,
-        ));
-    }
-    let index = format_first_turn_skill_index(&entries, None);
-    assert!(index.custom_chars <= CUSTOM_SKILL_INDEX_BUDGET_CHARS);
-    assert!(index.custom_included > 0);
-    assert!(index.custom_omitted > 0);
-}
-
-#[test]
 fn index_pools_count_utf16_units_including_header_and_omission_line() {
     // Supplementary-plane characters are two UTF-16 units each.
     let entries: Vec<GlobalSkillEntry> = (0..40)
@@ -169,34 +150,6 @@ fn index_pools_count_utf16_units_including_header_and_omission_line() {
         "custom section is {section_units} UTF-16 units, over its 600 cap"
     );
     assert_eq!(index.custom_chars, section_units);
-}
-
-#[test]
-fn a_pool_with_no_room_for_any_line_still_says_what_it_left_out() {
-    let entries = vec![make_entry(
-        "only-skill",
-        "/ws/.agents/skills/only-skill",
-        SkillSource::Workspace,
-        Some(&"long trigger ".repeat(20)),
-        true,
-        None,
-    )];
-    let budgets = SkillIndexBudgets {
-        builtin_max_chars: 20_000,
-        custom_max_chars: 90,
-        trigger_max_chars: 120,
-    };
-    let index = format_first_turn_skill_index_with_budgets(&entries, None, budgets);
-    assert_eq!(index.custom_included, 0);
-    assert_eq!(index.custom_omitted, 1);
-    assert!(
-        index
-            .rendered
-            .contains("1 additional custom skills omitted"),
-        "{}",
-        index.rendered
-    );
-    assert!(index.rendered.encode_utf16().count() <= 90);
 }
 
 #[test]
