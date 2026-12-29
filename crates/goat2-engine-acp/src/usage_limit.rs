@@ -62,7 +62,12 @@ fn bounded_slice(text: &str, max_bytes: usize) -> &str {
     &text[..end]
 }
 
-pub(crate) fn collect_json_strings(value: &Value, depth: usize, budget: &mut usize, out: &mut Vec<String>) {
+pub(crate) fn collect_json_strings(
+    value: &Value,
+    depth: usize,
+    budget: &mut usize,
+    out: &mut Vec<String>,
+) {
     if depth > MAX_JSON_DEPTH || *budget == 0 {
         return;
     }
