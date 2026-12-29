@@ -816,12 +816,14 @@ jobs:
               source = api(f"pulls/{number}")
               if source["number"] != number or source["state"] != "open" or source["draft"] or source["head"]["sha"] != sha:
                   raise SystemExit(f"PR #{number} is not ready at its pinned head")
+              if any(source["base"][key] != pr["base"][key] for key in ("ref", "sha")):
+                  raise SystemExit(f"PR #{number} does not target the train base")
               runs = api(f"actions/workflows/ci.yml/runs?event=pull_request&head_sha={sha}&per_page=100")["workflow_runs"]
               def matches(run):
                   if run["event"] != "pull_request" or run["head_sha"] != sha:
                       return False
                   if run["pull_requests"]:
-                      return any(p["number"] == number for p in run["pull_requests"])
+                      return any(p["number"] == number and p["base"]["ref"] == pr["base"]["ref"] for p in run["pull_requests"])
                   # Fork runs can omit pull_requests. CI's run-name ends with github.ref_name.
                   return (source["head"]["repo"]["fork"] and run["display_title"].endswith(f" {number}/merge")
                           and run["head_repository"]["id"] == source["head"]["repo"]["id"]
@@ -830,9 +832,10 @@ jobs:
               if not latest or latest["conclusion"] != "success":
                   raise SystemExit(f"No successful latest CI run for PR #{number} at {sha}")
               jobs = api(f"actions/runs/{latest['id']}/jobs?filter=latest&per_page=100")["jobs"]
-              gates = [j for j in jobs if j["name"] == "PR Fast Gate"]
-              if len(gates) != 1 or gates[0]["head_sha"] != sha or gates[0]["conclusion"] != "success":
-                  raise SystemExit(f"PR Fast Gate did not pass for PR #{number} at {sha}")
+              for name in ("PR Fast Gate", "Repo Ratchets & Bloat Gate"):
+                  gates = [j for j in jobs if j["name"] == name]
+                  if len(gates) != 1 or gates[0]["head_sha"] != sha or gates[0]["conclusion"] != "success":
+                      raise SystemExit(f"{name} did not pass for PR #{number} at {sha}")
           manifest = pathlib.Path(os.environ["RUNNER_TEMP"]) / "train-manifest.json"
           manifest.write_text(json.dumps(entries))
           with open(os.environ["GITHUB_OUTPUT"], "a") as out:
@@ -858,13 +861,14 @@ jobs:
         if: ${{ steps.train.outputs.manifest != '' }}
         shell: python3 -I {0}
         env:
+          GH_TOKEN: ${{ github.token }}
           MANIFEST: ${{ steps.train.outputs.manifest }}
         run: |
           import json, os, pathlib, subprocess
           for entry in json.loads(pathlib.Path(os.environ["MANIFEST"]).read_text()):
               sha = entry["sha"]
               if subprocess.run(["git", "cat-file", "-e", sha + "^{commit}"], stderr=subprocess.DEVNULL).returncode:
-                  subprocess.run(["git", "fetch", "--no-tags", "origin", f"refs/pull/{entry['pr']}/head"], check=True)
+                  subprocess.run(["git", "-c", "credential.helper=!gh auth git-credential", "fetch", "--no-tags", "origin", f"refs/pull/{entry['pr']}/head"], check=True)
                   if subprocess.check_output(["git", "rev-parse", "FETCH_HEAD"], text=True).strip() != sha:
                       raise SystemExit(f"PR #{entry['pr']} moved while fetching its head")
 
@@ -1223,9 +1227,13 @@ jobs:
       - name: Install dependencies for non-ready-PR checks
         if: ${{ github.event_name != 'pull_request' || github.event.pull_request.draft }}
         env:
+          RATCHET_BASE: ${{ github.event_name == 'push' && github.event.before || 'HEAD^1' }}
           FULL: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.lane == 'fast') || (github.event.pull_request.draft && (contains(github.event.pull_request.labels.*.name, 'ci:run') || contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:train'))) }}
         run: |
           if [[ "$FULL" == true ]]; then
+            if ! git rev-parse --verify --quiet "$RATCHET_BASE^{commit}" >/dev/null; then
+              git fetch --no-tags --depth=1 origin "$RATCHET_BASE"
+            fi
             pnpm install --frozen-lockfile --ignore-scripts
             pnpm check:ratchets
           else

@@ -495,21 +495,23 @@ NodeTest.test("Train relief requires an exact PR, current head and successful la
   const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "goat2-train-proof-"));
   try {
     const sha = "a".repeat(40), entries = [{ pr: 42, sha }];
-    const source = { number: 42, state: "open", draft: false, head: { sha } };
-    const run = { id: 11, event: "pull_request", head_sha: sha, pull_requests: [{ number: 42 }], conclusion: "success" };
+    const base = { ref: "goat2", sha: "b".repeat(40) };
+    const source = { number: 42, base, state: "open", draft: false, head: { sha } };
+    const run = { id: 11, event: "pull_request", head_sha: sha, pull_requests: [{ number: 42, base }], conclusion: "success" };
     const gate = { name: "PR Fast Gate", head_sha: sha, conclusion: "success" };
+    const policyGate = { ...gate, name: "Repo Ratchets & Bloat Gate" };
     const output = NodePath.join(dir, "output"), event = NodePath.join(dir, "event");
     const policy = job(ciYml, "repo-policy");
     NodeAssert.match(policy, /if: .*head\.repo\.full_name == github\.repository && contains\(.*'ci:train'\)/);
-    const verify = (pr = source, latest = run, job = gate, manifest = entries) => {
+    const verify = (pr = source, latest = run, job = gate, manifest = entries, ratchets = policyGate) => {
       const body = "\x60\x60\x60train-manifest\r\n" + JSON.stringify(manifest) + "\r\n\x60\x60\x60";
-      NodeFS.writeFileSync(event, JSON.stringify({ pull_request: { number: 80, body } }));
+      NodeFS.writeFileSync(event, JSON.stringify({ pull_request: { number: 80, base, body } }));
       NodeFS.writeFileSync(output, "");
       NodeFS.writeFileSync(NodePath.join(dir, "gh"), `#!/bin/sh
 case "$2" in
   repos/test/repo/pulls/42) echo '${JSON.stringify(pr)}';;
   repos/test/repo/actions/workflows/ci.yml/runs?event=pull_request\\&head_sha=${sha}\\&*) echo '${JSON.stringify({ workflow_runs: [latest] })}';;
-  repos/test/repo/actions/runs/11/jobs?filter=latest*) echo '${JSON.stringify({ jobs: [job] })}';;
+  repos/test/repo/actions/runs/11/jobs?filter=latest*) echo '${JSON.stringify({ jobs: [job, ratchets] })}';;
   *) exit 1;;
 esac\n`, { mode: 0o755 });
       const result = NodeChild.spawnSync("python3", ["-I", "-c", script(policy, "Verify train constituents")], {
@@ -521,6 +523,9 @@ esac\n`, { mode: 0o755 });
     };
     NodeAssert.equal(verify(), 0);
     NodeAssert.deepEqual(JSON.parse(NodeFS.readFileSync(NodePath.join(dir, "train-manifest.json"), "utf8")), entries);
+    NodeAssert.equal(verify({ ...source, base: { ...base, ref: "other" } }), 1);
+    NodeAssert.equal(verify({ ...source, base: { ...base, sha } }), 1);
+    NodeAssert.equal(verify(source, run, gate, entries, { ...policyGate, conclusion: "skipped" }), 1);
     NodeAssert.equal(verify({ ...source, head: { sha: "b".repeat(40) } }), 1);
     NodeAssert.equal(verify(source, { ...run, pull_requests: [{ number: 43 }] }), 1);
     NodeAssert.equal(verify(source, run, { ...gate, head_sha: "b".repeat(40) }), 1);

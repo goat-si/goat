@@ -28,7 +28,7 @@ const STATIC_MARKUP_OR_CSS = /\brenderTo(?:StaticMarkup|String)\s*\(|\btoHave(?:
 const SELF_ASSERTION = /\bexpect\(\s*([A-Za-z_$][\w$]*|\d+|true|false|null|undefined)\s*\)\.(?:toBe|toEqual|toStrictEqual)\(\s*\1\s*\)|\bassert\.(?:equal|strictEqual|deepEqual)\(\s*([A-Za-z_$][\w$]*|\d+|true|false|null|undefined)\s*,\s*\2\s*\)|\bassert_eq!\(\s*([A-Za-z_]\w*|\d+|true|false)\s*,\s*\3\s*\)/;
 const TEST_DECL = /^\s*(?:(?:test|it)(?:\.(?:concurrent|sequential|each|for))?\s*\(|#\[(?:[\w:]+::)?test\b|func\s+test[A-Z_]|@Test\b|func\s+Test[A-Z_])/;
 const REGEX_PRECEDING_WORD = /(?:^|[^\w$])(?:return|typeof|in|of|throw|case|yield|await|void|delete|new)$/;
-const RUST_CHAR = /^(?:b)?'(?:\\.|[^'\\\n])'/;
+const RUST_CHAR = /^(?:b)?'(?:\\(?:x[\da-fA-F]{2}|u\{[\da-fA-F_]+\}|.)|[^'\\\n])'/;
 
 const RULES = {
   'test-fixed-sleep': ['Tests with a fake child and a short deadline', /\b(?:setTimeout|sleep|delay|Thread\.sleep|thread::sleep|tokio::time::sleep|time\.Sleep)\s*\(/, 'await a ready signal or use fake clocks instead of fixed sleeps'],
@@ -64,7 +64,7 @@ export function extractLineComment(line, path = '') {
       continue;
     }
     if (quote) { if (ch === '\\') { i++; continue; } if (ch === quote) quote = ''; continue; }
-    if (isRust && (ch === "'" || (ch === 'b' && line[i + 1] === "'"))) { const m = RUST_CHAR.exec(line.slice(i, i + 8)); if (m) i += m[0].length - 1; continue; }
+    if (isRust && (ch === "'" || (ch === 'b' && line[i + 1] === "'"))) { const m = RUST_CHAR.exec(line.slice(i, i + 20)); if (m) i += m[0].length - 1; continue; }
     if (ch === '"' || ch === "'" || ch === '`') { quote = ch; continue; }
     if (ch === '/' && (line[i + 1] === '/' || line[i + 1] === '*') && line[i - 1] !== ':') return line.slice(i);
     if (hashLang && ch === '#' && (i === 0 || /\s/.test(line[i - 1]))) return line.slice(i);
@@ -120,6 +120,16 @@ export function countEffectiveCodeLines(text) {
   return count;
 }
 
+function lineException(path, lines, line, id) {
+  const previous = lines[line - 2] || '';
+  return allowed(path, lines[line - 1] || '', id) || (isPureComment(previous.trim()) && allowed(path, previous, id));
+}
+
+function activeTestIssues(path, text) {
+  const lines = text.split('\n');
+  return testQuality(text, path).filter(f => !lineException(path, lines, f.line, f.id));
+}
+
 function checkFile(path, before, after, fresh, report) {
   const test = isAuthoredTestFile(path), js = TS_CODE.test(path);
   const cap = test ? (path.endsWith('.rs') ? 1000 : 800) :
@@ -129,8 +139,8 @@ function checkFile(path, before, after, fresh, report) {
   if (!js) return;
   if (test) {
     const inventory = new Map();
-    for (const {id} of testQuality(before, path)) inventory.set(id, (inventory.get(id) ?? 0) + 1);
-    for (const {id, line, detail} of testQuality(after, path)) {
+    for (const {id} of activeTestIssues(path, before)) inventory.set(id, (inventory.get(id) ?? 0) + 1);
+    for (const {id, line, detail} of activeTestIssues(path, after)) {
       if (inventory.get(id)) inventory.set(id, inventory.get(id) - 1);
       else report(id, line, detail);
     }
@@ -204,13 +214,14 @@ function inspectNewLines(path, added, lines, inline, findings) {
 
 function reporter(path, lines, findings) {
   return (id, line, detail) => {
-    const local = allowed(path, lines[line - 1] || '', id) ||
-      (isPureComment((lines[line - 2] || '').trim()) && allowed(path, lines[line - 2], id));
+    const local = lineException(path, lines, line, id);
     if (!local || ['ratchet-ceiling-raised', 'orca-per-path-no-growth', 'orca-function-budget'].includes(id)) {
       findings.push({path, line, id, detail});
     }
   };
 }
+
+const relevant = (path, old) => PROD_CODE.test(path) || COMMAND.test(path) || old === 'scripts/ratchets.json';
 
 export function inspectDiffBudget({ files, addedLines, deletedLines = [], baseDirFiles = () => [],
     readBaseFile = () => '', readHeadFile = () => '', manifest, inspectAdded = false }) {
@@ -224,6 +235,7 @@ export function inspectDiffBudget({ files, addedLines, deletedLines = [], baseDi
     const added = additions.get(path) ?? [], deleted = deletions.get(old) ?? [];
     const authored = isAuthoredCodeFile(path);
     if (AUTHORED_SOURCE.test(path) && !authored) continue;
+    if (!relevant(path, old)) continue;
     const before = fresh ? '' : readBaseFile(old), after = removed ? '' : readHeadFile(path);
     const lines = after.split('\n');
     const scoped = id => added.some(a => a.line <= 3 && allowed(path, a.text, id));

@@ -49,7 +49,7 @@ MAX_RETRO_FETCH_DEPTH = 200
 MAX_RUN_AGE_DAYS = 7
 COMPARE_TRUNCATION_LIMIT = 300
 
-FAILURE_CONCLUSIONS = frozenset({"failure", "timed_out", "startup_failure", "action_required"})
+FAILURE_CONCLUSIONS = frozenset({"failure", "timed_out", "startup_failure", "action_required", "cancelled"})
 PROOF_ONLY = {
     "fast-rust": "Fast Rust check",
     "fast-rust-more": "Fast Rust check",

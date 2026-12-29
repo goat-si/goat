@@ -22,7 +22,7 @@ const TEST_DIR = /(?:^|\/)(?:tests?|testing|testUtils|__tests__|e2e|[^/]+_tests)
 const TEST_NAME = /[._-](?:tests?|spec)\.[^/]+$/iu;
 const RUST_TEST = /(?:^|\/)tests?(?:_[^/]+)?\.rs$|_tests?_[^/]+\.rs$/iu;
 const JVM_TEST = /(?:^|\/)src\/(?:test|androidTest)(?:[A-Z][^/]*)?\//u;
-const RUST_CHAR_LITERAL = /^(?:b)?'(?:\\.|[^'\\\n])'/u;
+const RUST_CHAR_LITERAL = /^(?:b)?'(?:\\(?:x[\da-fA-F]{2}|u\{[\da-fA-F_]+\}|.)|[^'\\\n])'/u;
 const REGEX_PRECEDING_WORD = /(?:^|[^\w$])(?:return|typeof|in|of|throw|case|yield|await|void|delete|new)$/u;
 
 function classify(path: string): "test" | "source" | undefined {
@@ -51,7 +51,7 @@ function countLines(text: string): number {
 function skipRustSpecial(text: string, i: number): [number, number] | null {
   const ch = text.charCodeAt(i);
   if (ch === 39 || (ch === 98 && text.charCodeAt(i + 1) === 39)) {
-    const m = RUST_CHAR_LITERAL.exec(text.slice(i, i + 8));
+    const m = RUST_CHAR_LITERAL.exec(text.slice(i, i + 20));
     return [i + (m ? m[0].length : 1), 0];
   }
   const start = ch === 114 ? i + 1 : (ch === 98 || ch === 99) && text.charCodeAt(i + 1) === 114 ? i + 2 : -1;
@@ -309,10 +309,10 @@ export function checkDownwardOnlyCeilings(base: Limits, next: Limits): string[] 
   return errors;
 }
 
-export function loadBaseRatchetConfig(repoRoot: string, ref = process.env.RATCHET_BASE ||
-    (process.env.GITHUB_ACTIONS === "true" ? "HEAD^1" : "origin/goat2")) {
+export function loadBaseRatchetConfig(repoRoot: string, ref = process.env.RATCHET_BASE) {
   const git = (...args: string[]) => NodeChildProcess.execFileSync("git", args, { cwd: repoRoot, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
-  const sha = git("rev-parse", "--verify", "--end-of-options", `${ref}^{commit}`);
+  const base = ref || (process.env.GITHUB_ACTIONS === "true" ? "HEAD^1" : git("merge-base", "origin/goat2", "HEAD"));
+  const sha = git("rev-parse", "--verify", "--end-of-options", `${base}^{commit}`);
   const config = JSON.parse(git("show", `${sha}:scripts/ratchets.json`));
   if (!config?.ratchets || !Object.keys(config.ratchets).length || !config.baselineCommit) throw Error("invalid base ratchets.json");
   for (const [id, entry] of Object.entries(config.ratchets) as [string, {max: number}][]) {

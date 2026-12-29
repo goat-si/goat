@@ -113,7 +113,7 @@ const subChecks: readonly SubCheckSpec[] = initMode
       // Rule 3 of the rich-content regex audit: no new super-linear regex in rich-content text code, by file and pattern
       // against scripts/regex-linear-baseline.json (static only; scripts/regex-linear-probe.ts is the manual timing probe).
       {
-        args: ["scripts/check-regex-linear.ts"],
+        args: ["scripts/check-regex-linear.ts", ...(process.env.RATCHET_BASE ? ["--base-ref", process.env.RATCHET_BASE] : [])],
         failureMessage: "check:ratchets: a super-linear regex in rich-content text code (node scripts/check-regex-linear.ts lists it)",
       },
     ];

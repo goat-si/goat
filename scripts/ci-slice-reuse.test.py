@@ -253,6 +253,7 @@ class SliceReuseTests(unittest.TestCase):
                         dict(jobs[0], status="queued"), dict(jobs[0], conclusion="cancelled")):
                 self.assertFalse(reused([bad, *jobs[1:]]))
             self.assertFalse(reused([*jobs, jobs[0]]))
+            self.assertFalse(reused([dict(jobs[0], conclusion="cancelled"), *jobs[1:]], jobs))
             self.assertFalse(reused([dict(jobs[0], run_attempt=2, conclusion="failure"), *jobs], jobs))
             self.assertTrue(reused([dict(jobs[0], run_attempt=2), dict(jobs[0], conclusion="failure"), *jobs[1:]]))
 

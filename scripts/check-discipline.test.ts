@@ -240,6 +240,9 @@ test('legacy metrics shrink per function and per test rule without borrowing', (
   assert.deepEqual(changes(path, mock, read), ['test-source-oracle']);
   assert.deepEqual(changes(path, mock, "readFileSync('src/component')"), ['test-source-oracle']);
   assert.deepEqual(changes(path, mock, mock + mock), ['test-module-mock']);
+  const waived = '// discipline-allow: test-module-mock OS boundary under test\n' + mock;
+  assert.deepEqual(changes(path, waived, mock + '\n' + waived), ['test-module-mock']);
+  assert.deepEqual(changes(path, mock, waived + '\n' + mock), []);
   assert.deepEqual(changes(path, '', '// discipline-allow: test-module-mock isolated OS boundary\n' + mock + read), ['test-source-oracle']);
 });
 

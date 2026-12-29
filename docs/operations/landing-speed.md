@@ -93,7 +93,8 @@ application order, using its numeric PR number and full lowercase 40-character h
 ```
 
 Only `ci:train` with a verified manifest can waive the aggregate 500-line limit. Each member must be
-ready with a successful latest CI run and `PR Fast Gate` on the pinned head. Missing or stale entries
+ready against the train base with a successful latest CI run, `PR Fast Gate` and `Repo Ratchets & Bloat Gate`
+on the pinned head. Retarget stacked children after their parent lands. Missing or stale entries
 fail verification. Check the combined diff against the manifest. All other discipline checks and repository
 ratchets still apply.
 
