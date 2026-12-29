@@ -539,4 +539,56 @@ describe("tunnelClient (/v2/ws-ticket + /v2/tunnel/<nodeId> binary mux over Nois
     expect(sentOpenFrames).toHaveLength(0);
     tunnel.close(1000);
   });
+
+  it("closes tunnel and active streams with 4408 after 60 s of silence, and resets watchdog on pong or binary frame", async () => {
+    // Silent tunnel closes 4408 at 60 s and propagates 4408 to active logical streams.
+    const clock1 = new ManualClock();
+    const sock1 = new FakeTunnelSocket(PEN_TUNNEL_SUBPROTOCOL);
+    const tunnel1 = await dialTunnel({
+      relay: "wss://relay.trygoat.ai",
+      nodeId: NODE_ID,
+      ticket: SAMPLE_TICKET,
+      factory: () => {
+        queueMicrotask(() => sock1.emitOpen());
+        return sock1;
+      },
+      clock: clock1,
+    });
+    const stream1 = tunnel1.openLink();
+    clock1.advance(59_999);
+    expect(sock1.closedCode).toBeUndefined();
+    clock1.advance(1);
+    expect(sock1.closedCode).toBe(4408);
+    expect(await tunnel1.closed).toBe(4408);
+    expect(await stream1.closed).toBe(4408);
+    expect(clock1.pending()).toBe(0);
+
+    // Inbound pong at 30 s and valid binary frame at 75 s each reset the 60 s silence deadline.
+    const clock2 = new ManualClock();
+    const sock2 = new FakeTunnelSocket(PEN_TUNNEL_SUBPROTOCOL);
+    const tunnel2 = await dialTunnel({
+      relay: "wss://relay.trygoat.ai",
+      nodeId: NODE_ID,
+      ticket: SAMPLE_TICKET,
+      factory: () => {
+        queueMicrotask(() => sock2.emitOpen());
+        return sock2;
+      },
+      clock: clock2,
+    });
+    const stream2 = tunnel2.openLink();
+    stream2.attach(() => undefined);
+    clock2.advance(30_000);
+    sock2.emitMessage("pong");
+    clock2.advance(45_000);
+    expect(sock2.closedCode).toBeUndefined();
+    sock2.emitMessage(encodeFrame(FrameType.Data, 1, Uint8Array.of(7)));
+    clock2.advance(59_999);
+    expect(sock2.closedCode).toBeUndefined();
+    clock2.advance(1);
+    expect(sock2.closedCode).toBe(4408);
+    expect(await tunnel2.closed).toBe(4408);
+    expect(await stream2.closed).toBe(4408);
+    expect(clock2.pending()).toBe(0);
+  });
 });

@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use goat2_pen_net::clock::Cancel;
 use goat2_pen_net::conn::{Link, LinkError, close_code};
+use goat2_pen_net::pathrace::dial_memory::DialMemory;
 use goat2_pen_net::pathrace::offline_memory::{OFFLINE_MAX_WAIT, OfflineMemory};
 use goat2_pen_net::pathrace::plan::RelayWinnerCache;
 use goat2_pen_net::pathrace::runtime::{
@@ -79,6 +80,7 @@ pub struct Sessions {
     meters: Arc<MeterBook>,
     traffic: Arc<TrafficBook>,
     winners: RelayWinnerCache,
+    dial_memory: DialMemory,
     offline: OfflineMemory,
     env: NetEnv,
     dialer: RwLock<Option<Arc<dyn PathDialer>>>,
@@ -100,6 +102,7 @@ impl Sessions {
             meters: Arc::new(MeterBook::default()),
             traffic: Arc::new(TrafficBook::new(env.clock.clone())),
             winners: RelayWinnerCache::new(),
+            dial_memory: DialMemory::new(env.clock.clone()),
             offline: OfflineMemory::new(env.clock.clone()),
             env,
             dialer: RwLock::new(None),
@@ -171,6 +174,11 @@ impl Sessions {
     /// The relay-winner cache the races share.
     pub fn winners(&self) -> &RelayWinnerCache {
         &self.winners
+    }
+
+    /// Bounded 24h direct candidate/port memory shared by every dial of this node.
+    pub fn dial_memory(&self) -> &DialMemory {
+        &self.dial_memory
     }
 
     /// The relays that just answered 4404 for a member, shared by every dial of this node.
@@ -274,6 +282,8 @@ impl Sessions {
             cancel: race_cancel.clone(),
         };
         let mut race = Race::new(self.env.clock.clone(), self.winners.clone());
+        race.dial_memory = self.dial_memory.clone();
+        race.network_fingerprint = core.direct().get().state;
         race.offline = Some(Arc::clone(&offline_dial));
         race.roles = core.standby().roles();
         race.standby = Some(core.standby().dial(&peer));
@@ -381,9 +391,13 @@ async fn accept_loop(sx: Arc<Sessions>, core: Arc<Core>, mut stop: StopSignal) {
                 None => break,
             },
             ev = events.recv() => match ev {
-                Ok(crate::runtime::Event::ViewChanged { .. } | crate::runtime::Event::LinkChanged)
+                Ok(crate::runtime::Event::ViewChanged { .. }) => {
+                    sx.offline.reset();
+                }
+                Ok(crate::runtime::Event::LinkChanged)
                 | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
                     sx.offline.reset();
+                    sx.dial_memory.forget_all();
                 }
                 Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Closed) => {}
             },

@@ -858,3 +858,174 @@ async fn a_race_dropped_during_confirmation_closes_the_winner_1000() {
         LinkError::closed(close_code::NORMAL)
     );
 }
+
+#[tokio::test]
+async fn fallback_without_caller_relays_joins_after_direct_head_start_when_direct_hangs() {
+    let clock = ManualClock::new();
+    let winners = RelayWinnerCache::new();
+    let race = Race::new(clock.clone(), winners.clone());
+    let script = Script::new(&clock, &[(D, Path::Hang), (F, Path::Answer)]);
+    let (r, sc) = (race.clone(), script.clone());
+    let task = tokio::spawn(async move {
+        r.open(
+            sc,
+            &s(&[D]),
+            &[],
+            &s(&[F]),
+            "n",
+            start(Arc::default()),
+            &Cancel::new(),
+        )
+        .await
+    });
+    // Bound timer + direct head start for fallback.
+    tokio::time::timeout(Duration::from_secs(2), clock.wait_for_sleepers(2))
+        .await
+        .expect("fallback must arm a direct-head-start timer instead of stalling indefinitely");
+    assert_eq!(clock.next_sleep(), Some(DIRECT_HEAD_START));
+    clock.advance(DIRECT_HEAD_START);
+    let won = tokio::time::timeout(Duration::from_secs(2), task)
+        .await
+        .expect("fallback must not stall behind hanging direct")
+        .expect("join")
+        .expect("fallback wins");
+    assert_eq!(won.url, F);
+    assert_eq!(script.dialed(), [(D.to_owned(), 0), (F.to_owned(), 100)]);
+    assert!(winners.relay_won_last("n"));
+
+    // Once a relay won last, fallback joins immediately alongside direct (0 ms head start).
+    let script2 = Script::new(&clock, &[(D, Path::Hang), (F, Path::Answer)]);
+    let at = clock.elapsed().as_millis();
+    let won2 = tokio::time::timeout(
+        Duration::from_secs(5),
+        race.open(
+            script2.clone(),
+            &s(&[D]),
+            &[],
+            &s(&[F]),
+            "n",
+            start(Arc::default()),
+            &Cancel::new(),
+        ),
+    )
+    .await
+    .expect("fallback joins immediately after relay win")
+    .expect("fallback wins");
+    assert_eq!(won2.url, F);
+    assert!(
+        script2.dialed().iter().all(|(_, t)| *t == at),
+        "both dialed immediately: {:?}",
+        script2.dialed()
+    );
+}
+
+#[tokio::test]
+async fn hanging_handshake_is_bounded_by_race_timeout() {
+    let clock = ManualClock::new();
+    let race = Race::new(clock.clone(), RelayWinnerCache::new());
+    let probe = Arc::new(Probe::default());
+    let script = Script::new(&clock, &[(P, Path::Silent)]);
+    let (r, sc, pr) = (race.clone(), script.clone(), probe.clone());
+    let task = tokio::spawn(async move {
+        r.open(
+            sc,
+            &[],
+            &s(&[P]),
+            &[],
+            "n",
+            start_with(Arc::default(), None, Some(pr)),
+            &Cancel::new(),
+        )
+        .await
+    });
+    probe.wait(|p| Probe::get(&p.silent) == 1).await;
+    clock.advance(race.timeout);
+    let res = tokio::time::timeout(Duration::from_secs(5), task)
+        .await
+        .expect("race must not stall forever when handshake hangs past race.timeout")
+        .expect("join");
+    assert!(res.is_err());
+    assert_eq!(
+        script.peer_close(P).await,
+        LinkError::closed(close_code::NORMAL)
+    );
+}
+
+#[tokio::test]
+async fn cancelled_during_direct_head_start_does_not_dial_relays() {
+    let clock = ManualClock::new();
+    let race = Race::new(clock.clone(), RelayWinnerCache::new());
+    let owner = Cancel::new();
+    let script = Script::new(&clock, &[(D, Path::Hang), (P, Path::Answer)]);
+    let (r, sc, o) = (race.clone(), script.clone(), owner.clone());
+    let task = tokio::spawn(async move {
+        r.open(sc, &s(&[D]), &s(&[P]), &[], "n", start(Arc::default()), &o)
+            .await
+    });
+    clock.wait_for_sleepers(2).await;
+    owner.cancel();
+    let err = tokio::time::timeout(Duration::from_secs(5), task)
+        .await
+        .expect("cancelled race finishes")
+        .expect("join")
+        .err()
+        .expect("cancelled");
+    assert_eq!(err, RaceError::Canceled);
+    assert_eq!(
+        script.dialed(),
+        [(D.to_owned(), 0)],
+        "relay waiting on direct head start must not be dialed after cancellation"
+    );
+}
+
+#[tokio::test]
+async fn dropped_race_does_not_clear_offline_memory() {
+    use goat2_pen_net::pathrace::offline_memory::{OFFLINE_MAX_WAIT, OfflineMemory};
+
+    let clock = ManualClock::new();
+    let mem = OfflineMemory::new(clock.clone());
+    // Seed 1 consecutive 4404 for P (not yet cached offline; a 2nd 4404 will cache it).
+    let d1 = mem.dial("n", "peer-n", OFFLINE_MAX_WAIT, "b1");
+    assert!(!d1.is_offline(P));
+    d1.ended(P, close_code::OFFLINE);
+    d1.end();
+
+    // Start a race with P hanging, then drop the race future without cancelling owner.
+    let mut race = Race::new(clock.clone(), RelayWinnerCache::new());
+    let off = mem.dial("n", "peer-n", OFFLINE_MAX_WAIT, "b1");
+    race.offline = Some(Arc::clone(&off));
+    let script = Script::new(&clock, &[(P, Path::Hang)]);
+    let owner = Cancel::new();
+    let task = tokio::spawn({
+        let (r, sc, o) = (race.clone(), script.clone(), owner.clone());
+        async move {
+            r.open(sc, &[], &s(&[P]), &[], "n", start(Arc::default()), &o)
+                .await
+        }
+    });
+    clock.wait_for_sleepers(1).await;
+    // Ensure P's worker actually entered dialer.dial_relay(P) before dropping the race.
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while script.dialed().is_empty() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("P started dialing before drop");
+    task.abort();
+    let _ = task.await;
+    // Allow spawned worker to react to DropGuard's caller cancellation.
+    tokio::task::yield_now().await;
+    tokio::task::yield_now().await;
+    off.end();
+
+    // A 2nd 4404 must still reach streak=2 (meaning the dropped race did NOT wipe streak=1 via ended(P, 0)).
+    let d2 = mem.dial("n", "peer-n", OFFLINE_MAX_WAIT, "b1");
+    assert!(!d2.is_offline(P));
+    d2.ended(P, close_code::OFFLINE);
+    assert!(
+        d2.all_relays_offline(),
+        "dropped race must not clear prior 4404 streak in OfflineMemory"
+    );
+    d2.end();
+}

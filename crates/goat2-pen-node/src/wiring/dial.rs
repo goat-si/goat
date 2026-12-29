@@ -13,6 +13,7 @@ use std::time::Duration;
 use futures_util::future::BoxFuture;
 use goat2_pen_net::clock::Cancel;
 use goat2_pen_net::conn::{Link, LinkError, close_code};
+use goat2_pen_net::pathrace::dial_memory::DialMemory;
 use goat2_pen_net::pathrace::offline_memory::{OFFLINE_MAX_WAIT, OfflineMemory};
 use goat2_pen_net::pathrace::plan::RelayWinnerCache;
 use goat2_pen_net::pathrace::runtime::{NetDialer, Pending as _, Race, RaceError, StartError};
@@ -127,9 +128,11 @@ impl MemberDialer for Dialer {
             let shared = self.shared()?;
             let peer = peer_of(&m.node_id, &m.noise_pub)?;
             let paths = super::clients::member_paths(&shared, core, m);
+            let owner = Cancel::new();
+            let _cancel = CancelOnDrop(owner.clone());
             let opened = shared
                 .sessions
-                .open_member_push(core, &peer, payload("mesh"), &paths, &Cancel::new())
+                .open_member_push(core, &peer, payload("mesh"), &paths, &owner)
                 .await
                 .map_err(race_link_error)?;
             Ok((opened.session as MeshLink, opened.label))
@@ -155,6 +158,7 @@ impl MemberDialer for Dialer {
             // fail-closed state or the stop cancels every dial, handshake and retry wait of the join (Go's ctx,
             // push.go:213,292-296), and a node already failed closed or stopping never dials.
             let cancel = Cancel::new();
+            let _cancel = CancelOnDrop(cancel.clone());
             let on_close = cancel.clone();
             let key = core
                 .admit(Live {
@@ -465,6 +469,7 @@ pub fn cli_opener(
         channel,
         id,
         pq,
+        dial_memory: DialMemory::new(env.clock.clone()),
         offline: OfflineMemory::new(env.clock.clone()),
         standby,
         env,
@@ -480,18 +485,20 @@ struct CliOpener {
     /// Kept for the process's life, so a long `forward` stops paying the direct head start once a relay won (Go's
     /// process-wide winner cache, `pathrace.go:126-159`).
     winners: RelayWinnerCache,
+    dial_memory: DialMemory,
     offline: OfflineMemory,
     standby: StandbyPolicy,
 }
 
 impl SessionOpener for CliOpener {
     fn open(&self, request: OpenRequest) -> OpenFuture {
-        let (channel, id, pq, env, winners) = (
+        let (channel, id, pq, env, winners, dial_memory) = (
             self.channel,
             Arc::clone(&self.id),
             self.pq,
             self.env.clone(),
             self.winners.clone(),
+            self.dial_memory.clone(),
         );
         let (offline, standby) = (self.offline.clone(), self.standby.clone());
         Box::pin(async move {
@@ -516,6 +523,7 @@ impl SessionOpener for CliOpener {
                 },
             });
             let mut race = Race::new(env.clock.clone(), winners);
+            race.dial_memory = dial_memory;
             race.offline =
                 Some(offline.dial(&peer.node_id, &request.noise_pub, OFFLINE_MAX_WAIT, ""));
             race.roles = standby.roles();
