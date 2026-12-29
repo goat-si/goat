@@ -503,6 +503,37 @@ fn gateway_state_machine_drops_self_echo_and_builds_resume_payload() {
         GatewayAction::DroppedSelfEcho
     );
 
+    let frame = json!({"op":0,"s":3,"t":"MESSAGE_CREATE","d":{
+        "id":"m-bot","type":0,"guild_id":"g1","channel_id":"c1","content":"<@bot-7> status?",
+        "mentions":[{"id":"bot-7"}],"author":{"id":"other","bot":true}
+    }});
+    assert!(matches!(
+        state.on_frame(
+            parse_gateway_frame(&frame.to_string()).unwrap(),
+            &token,
+            DISCORD_DEFAULT_INTENTS,
+            0.2
+        ),
+        GatewayAction::InboundMessage(_)
+    ));
+    for (field, value) in [
+        ("webhook_id", json!("w")),
+        ("mentions", json!([])),
+        ("type", json!(19)),
+    ] {
+        let mut invalid = frame.clone();
+        invalid["d"][field] = value;
+        assert_eq!(
+            state.on_frame(
+                parse_gateway_frame(&invalid.to_string()).unwrap(),
+                &token,
+                DISCORD_DEFAULT_INTENTS,
+                0.2
+            ),
+            GatewayAction::DroppedSelfEcho
+        );
+    }
+
     let human_msg = parse_gateway_frame(
         r#"{"op":0,"s":4,"t":"MESSAGE_CREATE","d":{"id":"m3","guild_id":"g1","channel_id":"c1","content":"hi","author":{"id":"u1","username":"alice","bot":false}}}"#,
     )
