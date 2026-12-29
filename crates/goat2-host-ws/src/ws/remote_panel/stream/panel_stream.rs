@@ -427,7 +427,8 @@ pub(super) async fn forward_panel_stream(
         );
         return;
     };
-    if !write_text(&mut socket, encoded).await {
+    let initial_deadline = tokio::time::Instant::now() + silence;
+    if !within(bounded, initial_deadline, write_text(&mut socket, encoded)).await {
         fail(
             "remote_unreachable",
             offline(),
@@ -438,8 +439,12 @@ pub(super) async fn forward_panel_stream(
     }
     let deadline = tokio::time::sleep(silence);
     tokio::pin!(deadline);
+    // Outbound UI frame parked while `tx` drains below half cap, so `wait_drained()` never
+    // head-of-line blocks `commands.recv()` (e.g. Ctrl+C) or `deadline`.
+    let mut pending_out: Option<(Value, bool)> = None;
     loop {
         tokio::select! {
+            biased;
             _ = &mut deadline => {
                 fail("remote_unreachable", offline(), &mut pending_control_reqs, &mut commands);
                 break;
@@ -490,12 +495,21 @@ pub(super) async fn forward_panel_stream(
                     pending_control_reqs.insert(req_id.to_owned());
                 }
                 let Ok(encoded) = serde_json::to_string(&cmd) else { continue };
-                if !write_text(&mut socket, encoded).await {
+                if !within(bounded, deadline.deadline(), write_text(&mut socket, encoded)).await {
                     fail("remote_unreachable", offline(), &mut pending_control_reqs, &mut commands);
                     break;
                 }
             }
-            incoming = socket.next() => {
+            () = tx.wait_drained(), if pending_out.is_some() => {
+                if let Some((value, terminal_error)) = pending_out.take() {
+                    send(&tx.unbounded(), value);
+                    tx.burst_done();
+                    if terminal_error {
+                        break;
+                    }
+                }
+            }
+            incoming = socket.next(), if pending_out.is_none() => {
                 let text = match incoming {
                     Some(Ok(Message::Text(text))) => text,
                     Some(Ok(Message::Ping(payload))) => {
@@ -646,8 +660,11 @@ pub(super) async fn forward_panel_stream(
                 }
                 // A preview never waits on this host's queue: its few non-picture frames (errors) are
                 // small, and waiting here would stop the silence limit from being watched.
-                if !bounded {
-                    tx.wait_drained().await;
+                // Non-preview streams park the frame in `pending_out` and wait in the outer select
+                // so `commands.recv()` (e.g. Ctrl+C) and `deadline` are never HoL-blocked.
+                if !bounded && !tx.has_burst_room() {
+                    pending_out = Some((value, terminal_error));
+                    continue;
                 }
                 send(&tx.unbounded(), value);
                 tx.burst_done();

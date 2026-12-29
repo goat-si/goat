@@ -738,3 +738,82 @@ async fn data_found_after_a_lost_start_leaves_the_move_unconfirmed() {
     assert!(matches!(ended, Err(Stopped::Unknown(_))));
     assert!(target.starts.lock().unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn peer_pack_reuses_single_pen_rpc_stream_across_multiple_chunks() {
+    use futures_util::{SinkExt as _, StreamExt as _};
+    use goat2_contracts::HostFrame;
+    use goat2_host_peer::rpc::{
+        OpenedPeerStream, PeerDialer, PeerRpcRequest, PeerRpcResponse, RemoteDialError,
+    };
+    use tokio_tungstenite::tungstenite::Message;
+
+    struct CountingPackDialer {
+        dials: Arc<AtomicUsize>,
+    }
+
+    #[async_trait::async_trait]
+    impl PeerDialer for CountingPackDialer {
+        async fn open_rpc_stream(&self, _host: &str) -> Result<OpenedPeerStream, RemoteDialError> {
+            self.dials.fetch_add(1, Ordering::SeqCst);
+            let (client, server) = tokio::io::duplex(64 * 1024);
+            tokio::spawn(async move {
+                let mut ws = tokio_tungstenite::accept_async(server).await.unwrap();
+                let hello = HostFrame::MeshHello {
+                    hello: goat2_contracts::MeshHello {
+                        protocol_version: 1,
+                        min_protocol_version: 1,
+                        capabilities: vec!["remote_dispatch/1".into()],
+                        host_version: "test".into(),
+                    },
+                    machine: machine("there"),
+                };
+                ws.send(Message::Text(serde_json::to_string(&hello).unwrap().into()))
+                    .await
+                    .unwrap();
+                while let Some(Ok(msg)) = ws.next().await {
+                    if let Message::Text(text) = msg {
+                        let req: PeerRpcRequest = serde_json::from_str(&text).unwrap();
+                        let resp = PeerRpcResponse::ok(req.req_id, json!({ "ok": true }));
+                        ws.send(Message::Text(serde_json::to_string(&resp).unwrap().into()))
+                            .await
+                            .unwrap();
+                    }
+                }
+            });
+            Ok(OpenedPeerStream {
+                stream: goat2_host_peer::peer::peer_io(Vec::new(), client),
+                peer_node_id: "there".into(),
+                peer_name: "there".into(),
+                expect_device: Some("there".into()),
+            })
+        }
+    }
+
+    let source = source().await;
+    let dials = Arc::new(AtomicUsize::new(0));
+    source.host.set_peer_dialer(Arc::new(CountingPackDialer {
+        dials: dials.clone(),
+    }));
+    let (_saved, record) = fresh(&source);
+    let peer = peer(&source.host, &record);
+
+    for i in 0..4 {
+        let answer = peer
+            .pack("stage_chunk", "mv-reuse", json!({ "chunkIndex": i }))
+            .await
+            .expect("stage_chunk over reused peer stream");
+        assert_eq!(answer["ok"], true);
+    }
+    let restore = peer
+        .pack("restore", "mv-reuse", json!({}))
+        .await
+        .expect("restore over reused peer stream");
+    assert_eq!(restore["ok"], true);
+
+    assert_eq!(
+        dials.load(Ordering::SeqCst),
+        1,
+        "pack handoff must reuse one Pen RPC stream across chunks and restore instead of dialing per chunk"
+    );
+}

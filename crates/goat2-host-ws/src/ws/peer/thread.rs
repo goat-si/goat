@@ -321,6 +321,31 @@ pub(super) async fn thread_peer_connection(
                     _ => {}
                 }
             }
+            _ = timer.tick() => {
+                if last_seen.elapsed() >= app.options.ping_interval.saturating_mul(3) { break; }
+                let Ok(ping) = serde_json::to_string(&HostFrame::Ping { at: crate::util::now_rfc3339() }) else {
+                    break;
+                };
+                let write = sink.send(Message::Text(ping.into()));
+                let deadline = tokio::time::sleep(PEER_RPC_WRITE_TIMEOUT);
+                tokio::pin!(write);
+                tokio::pin!(deadline);
+                let sent = loop {
+                    tokio::select! {
+                        biased;
+                        changed = members.changed() => {
+                            if changed.is_err() || !thread_peer_allowed(&app, &peer, &device_id) { break None; }
+                        }
+                        _ = &mut deadline => break None,
+                        _ = timer.tick() => {
+                            if !thread_peer_allowed(&app, &peer, &device_id)
+                                || last_seen.elapsed() >= app.options.ping_interval.saturating_mul(3) { break None; }
+                        }
+                        result = &mut write => break Some(result),
+                    }
+                };
+                if !matches!(sent, Some(Ok(()))) { break; }
+            }
             out = rx.recv() => {
                 let Some(out) = out else { break };
                 let len = out.len();
@@ -338,13 +363,16 @@ pub(super) async fn thread_peer_connection(
                     Message::Text(text.into())
                 };
                 let write = sink.send(message);
+                let deadline = tokio::time::sleep(PEER_RPC_WRITE_TIMEOUT);
                 tokio::pin!(write);
+                tokio::pin!(deadline);
                 let sent = loop {
                     tokio::select! {
                         biased;
                         changed = members.changed() => {
                             if changed.is_err() || !thread_peer_allowed(&app, &peer, &device_id) { break None; }
                         }
+                        _ = &mut deadline => break None,
                         _ = timer.tick() => {
                             if !thread_peer_allowed(&app, &peer, &device_id)
                                 || last_seen.elapsed() >= app.options.ping_interval.saturating_mul(3) { break None; }
@@ -354,15 +382,8 @@ pub(super) async fn thread_peer_connection(
                 };
                 tx.release(len);
                 if !matches!(sent, Some(Ok(()))) { break; }
-                // A finished write proves the peer is still reading: under a steady stream the biased select
-                // can starve the ping timer, so a busy, healthy view must not time out for lack of pongs.
-                last_seen = Instant::now();
             }
             _ = pages.join_next(), if !pages.is_empty() => {}
-            _ = timer.tick() => {
-                if last_seen.elapsed() >= app.options.ping_interval.saturating_mul(3) { break; }
-                send(&tx, HostFrame::Ping { at: crate::util::now_rfc3339() });
-            }
         }
     }
     for cancel in find_cancels.into_values() {
@@ -492,4 +513,204 @@ pub(super) async fn peer_connection(socket: WebSocket, app: PeerApp, peer: Arc<P
     // Every subscription's task stops with the stream.
     drop(subs);
     let _ = sink.close().await;
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn thread_stream_closes_silent_peer_even_while_streaming_outbound_frames() {
+    use std::collections::HashSet;
+    use std::time::Duration;
+
+    use goat2_contracts::{
+        EngineConfig, FollowUpMode, MachineRef, ModelSelection, RuntimeMode, ThreadCreated,
+        ThreadId, ThreadKind, TurnItem,
+    };
+    use goat2_host_store::LaneAStore;
+    use tokio::sync::{broadcast, watch};
+    use tokio_tungstenite::tungstenite::Message as ClientMessage;
+
+    use crate::api::{
+        BotProfile, CardUpdate, Command, CommandReply, Reason, StreamingItem, ThreadLive, WsHost,
+        command_error,
+    };
+    use crate::store::ThreadStore as _;
+
+    struct ThreadFloodHost {
+        store: Arc<dyn crate::store::ThreadStore>,
+        cards_tx: broadcast::Sender<CardUpdate>,
+        thread_tx: broadcast::Sender<ThreadLive>,
+    }
+
+    #[async_trait::async_trait]
+    impl WsHost for ThreadFloodHost {
+        fn watch_attention(&self) -> watch::Receiver<u64> {
+            watch::channel(0).1
+        }
+        fn watch_host_status(&self) -> watch::Receiver<u64> {
+            watch::channel(0).1
+        }
+        fn watch_settings(&self) -> watch::Receiver<goat2_contracts::HostSettings> {
+            watch::channel(goat2_contracts::HostSettings::default()).1
+        }
+        fn watch_project_clones(
+            &self,
+        ) -> watch::Receiver<Vec<goat2_contracts::ProjectCloneSnapshot>> {
+            watch::channel(Vec::new()).1
+        }
+        fn watch_projects(&self) -> Result<watch::Receiver<Vec<goat2_contracts::Project>>, String> {
+            Ok(watch::channel(Vec::new()).1)
+        }
+        fn ui_token(&self) -> String {
+            "t".into()
+        }
+        fn store(&self) -> Arc<dyn crate::store::ThreadStore> {
+            self.store.clone()
+        }
+        fn bots(&self) -> Vec<BotProfile> {
+            Vec::new()
+        }
+        fn watch_cards(&self) -> broadcast::Receiver<CardUpdate> {
+            self.cards_tx.subscribe()
+        }
+        fn watch_thread(
+            &self,
+            _id: &ThreadId,
+        ) -> (broadcast::Receiver<ThreadLive>, Vec<StreamingItem>) {
+            (self.thread_tx.subscribe(), Vec::new())
+        }
+        fn live_streams(&self, _id: &ThreadId, _streams: &[u64]) -> HashSet<u64> {
+            HashSet::new()
+        }
+        fn running_items(&self, _id: &ThreadId) -> Vec<Arc<TurnItem>> {
+            Vec::new()
+        }
+        fn item_is_running(&self, _id: &ThreadId, _item: &Arc<TurnItem>) -> bool {
+            false
+        }
+        async fn command(&self, _command: Command) -> CommandReply {
+            Err(command_error(Reason::NotAvailable, "unused"))
+        }
+        fn this_machine(&self) -> Option<MachineRef> {
+            Some(MachineRef {
+                node_id: "self-host".into(),
+                name: "Self Host".into(),
+            })
+        }
+        fn peer_device_id(&self, node_id: &str) -> Option<String> {
+            Some(node_id.to_owned())
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _) = LaneAStore::open_unsynced(dir.path()).unwrap();
+    let tid = ThreadId::new("thr-silent");
+    store
+        .create(
+            &tid,
+            ThreadCreated {
+                capability_ceiling: None,
+                kind: ThreadKind::User,
+                title: "Silent".into(),
+                project_id: None,
+                bot_id: None,
+                parent: None,
+                launched_by: None,
+                side_chat_of: None,
+                forked_from: None,
+                engine_ref: None,
+                workspace: None,
+                client_request_id: None,
+                request_hash: None,
+                engine: EngineConfig {
+                    additional_workspace_roots: None,
+                    interaction_mode: None,
+                    provider_instance_id: "codex".into(),
+                    model_selection: ModelSelection {
+                        instance_id: "codex".into(),
+                        model: "m".into(),
+                        options: None,
+                    },
+                    runtime_mode: RuntimeMode::FullAccess,
+                    cwd: dir.path().display().to_string(),
+                },
+                follow_up_mode: FollowUpMode::Steer,
+                bot_work_kind: None,
+                google_workspace_connectors: None,
+            },
+        )
+        .unwrap();
+    let (thread_tx, _) = broadcast::channel(64);
+    let host: Arc<dyn WsHost> = Arc::new(ThreadFloodHost {
+        store: Arc::new(store),
+        cards_tx: broadcast::channel(8).0,
+        thread_tx: thread_tx.clone(),
+    });
+    let access = PeerAccess::new("self-host");
+    access.set_members(BTreeSet::from(["self-host".into(), "peer-a".into()]));
+    access.set_member_role("peer-a", PeerRole::Peer);
+
+    let opts = crate::ws::WsOptions {
+        ping_interval: Duration::from_millis(40),
+        coalesce: Duration::from_millis(5),
+        ..crate::ws::WsOptions::default()
+    };
+    let (tx, rx) = mpsc::channel(4);
+    let server_task = tokio::spawn(serve_peers(rx, peer_router(host, access, opts)));
+
+    let (client, server) = tokio::io::duplex(1 << 16);
+    tx.send((
+        peer_io(Vec::new(), server),
+        Peer {
+            node_id: "peer-a".into(),
+            name: "Silent Peer".into(),
+        },
+    ))
+    .await
+    .unwrap();
+    let (mut ws, _) =
+        tokio_tungstenite::client_async(format!("ws://peer{PEER_THREAD_PATH}"), client)
+            .await
+            .expect("thread upgrade");
+    let _ = ws.next().await.expect("hello");
+    ws.send(ClientMessage::Text(
+        serde_json::json!({"type": "subscribe_thread", "subId": "sub-t", "threadId": "thr-silent"})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+
+    // Continuously push outbound streaming deltas faster than ping_interval while peer sends NO pongs.
+    let emitter = tokio::spawn(async move {
+        let mut tick = tokio::time::interval(Duration::from_millis(10));
+        let mut offset = 0u64;
+        loop {
+            tick.tick().await;
+            let _ = thread_tx.send(ThreadLive::Text {
+                item_id: goat2_contracts::ItemId::new("item-1"),
+                stream: 1,
+                offset,
+                stream_kind: goat2_contracts::ContentStreamKind::AssistantText,
+                text: "tick".into(),
+            });
+            offset += 4;
+        }
+    });
+
+    let closed = tokio::time::timeout(Duration::from_millis(800), async {
+        while let Some(Ok(msg)) = ws.next().await {
+            if matches!(msg, ClientMessage::Close(_)) {
+                break;
+            }
+        }
+    })
+    .await;
+    emitter.abort();
+    drop(ws);
+    drop(tx);
+    let _ = tokio::time::timeout(Duration::from_secs(2), server_task).await;
+    assert!(
+        closed.is_ok(),
+        "thread_peer_connection must close a silent peer after 3*ping_interval instead of refreshing last_seen on outbound writes"
+    );
 }

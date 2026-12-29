@@ -19,12 +19,13 @@ use goat2_contracts::{
     ClientFrame, CommandError, LogEvent, MachineNewThreadOptions, MachineRef, NotificationSource,
     NotifyKind, ServerProviderState, ThreadCard, ThreadId, ThreadOffloadPhase, UserNotified,
 };
-use goat2_host_core::mcp::remote_dispatch::{
-    PeerRpcBody, open_and_handshake_peer_rpc, send_peer_rpc,
-};
+use goat2_host_core::mcp::remote_dispatch::{PeerRpcBody, open_and_handshake_peer_rpc};
+use goat2_host_peer::client::{BrainStamp, PeerRpcClient, rpc_round_trip};
 use goat2_host_ports::core::fork::{history::portable_context, source};
 use goat2_host_service::offload_fleet;
-use goat2_host_worktree::carry::pack_handoff::rpc::{ProbeAnswer, WireHandoffChunk};
+use goat2_host_worktree::carry::pack_handoff::rpc::{
+    ProbeAnswer, StageChunkReceipt, WireHandoffChunk,
+};
 use goat2_host_worktree::carry::pack_handoff::{
     CaptureRequest, PackOffer, SensitivePathPolicy, capture_pack, capture_pack_leased,
 };
@@ -73,14 +74,38 @@ trait MoveTarget: Send + Sync {
     async fn options(&self) -> Result<MachineNewThreadOptions, String>;
     /// One `PackHandoff` action. All of them may be sent again.
     async fn pack(&self, action: &str, move_id: &str, payload: Value) -> Result<Value, String>;
+    /// Closes any cached Pen pack-handoff stream when the transfer phase finishes or pauses.
+    async fn close_pack_stream(&self) {}
     async fn start(&self, frame: ClientFrame) -> Result<ThreadId, StartFailure>;
 }
 
-/// A machine in this Pen mesh.
+/// A machine in this Pen mesh. Reuses one authenticated `/mesh/rpc` stream across sequential
+/// `PackHandoff` actions (chunks + restore) instead of dialing Pen per chunk.
 struct Peer {
     host: Host,
     machine: MachineRef,
     source_thread: ThreadId,
+    pack_rpc: tokio::sync::Mutex<Option<PeerRpcClient>>,
+}
+
+impl Peer {
+    async fn dial_pack_client(&self) -> Result<PeerRpcClient, String> {
+        let message = |result| match result {
+            SurfaceResult::Error { error } => error.message,
+            _ => "it gave no answer".to_owned(),
+        };
+        let svc = self.host.mesh_state().remote_dispatch();
+        let mut client = open_and_handshake_peer_rpc(svc, &self.machine.node_id)
+            .await
+            .map_err(message)?;
+        if client.peer_device_id != self.machine.node_id {
+            let _ =
+                tokio::time::timeout(Duration::from_millis(500), client.socket.close(None)).await;
+            return Err("its identity changed; check Fleet".to_owned());
+        }
+        client.stamp(BrainStamp::NotGated).await.map_err(message)?;
+        Ok(client)
+    }
 }
 
 #[async_trait::async_trait]
@@ -105,22 +130,47 @@ impl MoveTarget for Peer {
             _ => "it gave no answer".to_owned(),
         };
         let svc = self.host.mesh_state().remote_dispatch();
-        let client = open_and_handshake_peer_rpc(svc, &self.machine.node_id)
-            .await
-            .map_err(message)?;
-        if client.peer_device_id != self.machine.node_id {
-            return Err("its identity changed; check Fleet".to_owned());
-        }
-        let body = PeerRpcBody::PackHandoff {
+        let timeout = svc.timeout();
+        let mut slot = self.pack_rpc.lock().await;
+        let reused = slot.is_some();
+        let mut client = match slot.take() {
+            Some(existing) => existing,
+            None => self.dial_pack_client().await?,
+        };
+        let make_body = || PeerRpcBody::PackHandoff {
             caller_thread_id: self.source_thread.clone(),
             action: action.to_owned(),
             handoff_id: move_id.to_owned(),
-            payload: Some(payload),
+            payload: Some(payload.clone()),
         };
-        let (response, _, _) = send_peer_rpc(client, body).await.map_err(message)?;
-        match response.into_surface() {
-            SurfaceResult::Ok { value, .. } => Ok(value),
-            other => Err(message(other)),
+        let deadline = tokio::time::Instant::now() + timeout;
+        let result = match rpc_round_trip(&mut client, make_body(), deadline).await {
+            Ok(resp) => Ok(resp),
+            Err(_) if reused => {
+                // A cached stream may have gone stale/EOF; drop it and re-dial once cleanly.
+                drop(client);
+                client = self.dial_pack_client().await?;
+                let retry_deadline = tokio::time::Instant::now() + timeout;
+                rpc_round_trip(&mut client, make_body(), retry_deadline).await
+            }
+            Err(err) => Err(err),
+        };
+        match result {
+            Ok(response) => {
+                *slot = Some(client);
+                match response.into_surface() {
+                    SurfaceResult::Ok { value, .. } => Ok(value),
+                    other => Err(message(other)),
+                }
+            }
+            Err(err) => Err(message(err)),
+        }
+    }
+
+    async fn close_pack_stream(&self) {
+        if let Some(mut client) = self.pack_rpc.lock().await.take() {
+            let _ =
+                tokio::time::timeout(Duration::from_millis(500), client.socket.close(None)).await;
         }
     }
 
@@ -331,6 +381,7 @@ fn peer(host: &Host, record: &Move) -> Peer {
         host: host.clone(),
         machine: record.target.clone(),
         source_thread: record.thread_id.clone(),
+        pack_rpc: tokio::sync::Mutex::new(None),
     }
 }
 
@@ -703,8 +754,10 @@ async fn prepare(
     let destination = project.workspace_root.as_str().to_owned();
     let probe = target
         .pack("probe", &record.id, json!({ "repoRoot": destination }))
-        .await
-        .map_err(|why| format!("{name} cannot take the worktree: {why}"))?;
+        .await;
+    // Close the stream before stop_thread/quiet (up to 60s) so we don't hold an idle RPC socket.
+    target.close_pack_stream().await;
+    let probe = probe.map_err(|why| format!("{name} cannot take the worktree: {why}"))?;
     let probe: ProbeAnswer =
         serde_json::from_value(probe).map_err(|_| format!("{name} gave an unreadable answer."))?;
     let git = Git::default();
@@ -838,24 +891,41 @@ async fn send(
 ) -> Result<(), String> {
     let pack = std::fs::read(saved.pack()).map_err(|e| format!("the saved work is gone: {e}"))?;
     let offer = PackOffer::from_saved(work.manifest.clone(), pack).map_err(|e| e.detail)?;
-    for index in 0..u32::try_from(work.manifest.chunk_count()).unwrap_or(u32::MAX) {
-        unused(host, record)?;
-        let Some(chunk) = offer.chunk(index) else {
-            break;
-        };
-        let chunk = WireHandoffChunk::from_chunk(&chunk);
-        let payload = json!({ "manifest": work.manifest, "chunk": chunk });
-        again(target, "stage_chunk", &record.id, payload).await?;
+    let result = async {
+        let mut remaining: Option<std::collections::HashSet<u32>> = None;
+        for index in 0..u32::try_from(work.manifest.chunk_count()).unwrap_or(u32::MAX) {
+            if let Some(missing) = remaining.as_ref()
+                && !missing.contains(&index)
+            {
+                continue;
+            }
+            unused(host, record)?;
+            let Some(chunk) = offer.chunk(index) else {
+                break;
+            };
+            let chunk = WireHandoffChunk::from_chunk(&chunk);
+            let payload = json!({ "manifest": work.manifest, "chunk": chunk });
+            let answer = again(target, "stage_chunk", &record.id, payload).await?;
+            if let Ok(receipt) = serde_json::from_value::<StageChunkReceipt>(answer) {
+                remaining = Some(receipt.missing_chunks.into_iter().collect());
+                if receipt.complete {
+                    break;
+                }
+            }
+        }
+        let payload = json!({
+            "manifest": work.manifest,
+            "destinationRepo": work.destination_repo,
+            "branch": work.branch,
+            "worktreeDir": work.worktree_dir,
+        });
+        again(target, "restore", &record.id, payload)
+            .await
+            .map(|_| ())
     }
-    let payload = json!({
-        "manifest": work.manifest,
-        "destinationRepo": work.destination_repo,
-        "branch": work.branch,
-        "worktreeDir": work.worktree_dir,
-    });
-    again(target, "restore", &record.id, payload)
-        .await
-        .map(|_| ())
+    .await;
+    target.close_pack_stream().await;
+    result
 }
 
 async fn again(

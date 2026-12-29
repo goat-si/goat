@@ -19,14 +19,96 @@ const RECEIPTS: &str = "receipts";
 /// How long a restore answer is kept.
 const RECEIPT_TTL: std::time::Duration = std::time::Duration::from_secs(7 * 24 * 60 * 60);
 
-fn encode_hex(bytes: &[u8]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for &b in bytes {
-        out.push(HEX[(b >> 4) as usize] as char);
-        out.push(HEX[(b & 0x0f) as usize] as char);
+fn encode_base64(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    let mut chunks = bytes.chunks_exact(3);
+    for triple in &mut chunks {
+        let n = (u32::from(triple[0]) << 16) | (u32::from(triple[1]) << 8) | u32::from(triple[2]);
+        out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
+        out.push(TABLE[((n >> 6) & 0x3f) as usize] as char);
+        out.push(TABLE[(n & 0x3f) as usize] as char);
+    }
+    match chunks.remainder() {
+        [] => {}
+        [a] => {
+            let n = u32::from(*a) << 16;
+            out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
+            out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
+            out.push('=');
+            out.push('=');
+        }
+        [a, b] => {
+            let n = (u32::from(*a) << 16) | (u32::from(*b) << 8);
+            out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
+            out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
+            out.push(TABLE[((n >> 6) & 0x3f) as usize] as char);
+            out.push('=');
+        }
+        _ => unreachable!(),
     }
     out
+}
+
+fn decode_base64(s: &str) -> Result<Vec<u8>, (String, String)> {
+    let bytes = s.as_bytes();
+    if !bytes.len().is_multiple_of(4) {
+        return Err((
+            "invalid_handoff".into(),
+            "invalid base64 length in chunk".into(),
+        ));
+    }
+    let val = |c: u8| match c {
+        b'A'..=b'Z' => Ok(c - b'A'),
+        b'a'..=b'z' => Ok(c - b'a' + 26),
+        b'0'..=b'9' => Ok(c - b'0' + 52),
+        b'+' => Ok(62),
+        b'/' => Ok(63),
+        _ => Err((
+            "invalid_handoff".into(),
+            "invalid base64 char in chunk".into(),
+        )),
+    };
+    let mut out = Vec::with_capacity((bytes.len() / 4) * 3);
+    let total_groups = bytes.len() / 4;
+    for (idx, quad) in bytes.chunks_exact(4).enumerate() {
+        let is_last = idx + 1 == total_groups;
+        let a = val(quad[0])?;
+        let b = val(quad[1])?;
+        if quad[2] == b'=' {
+            if !is_last || quad[3] != b'=' || (b & 0x0f) != 0 {
+                return Err((
+                    "invalid_handoff".into(),
+                    "invalid base64 padding in chunk".into(),
+                ));
+            }
+            out.push((a << 2) | (b >> 4));
+        } else if quad[3] == b'=' {
+            if !is_last {
+                return Err((
+                    "invalid_handoff".into(),
+                    "invalid base64 padding in chunk".into(),
+                ));
+            }
+            let c = val(quad[2])?;
+            if (c & 0x03) != 0 {
+                return Err((
+                    "invalid_handoff".into(),
+                    "invalid base64 padding in chunk".into(),
+                ));
+            }
+            out.push((a << 2) | (b >> 4));
+            out.push((b << 4) | (c >> 2));
+        } else {
+            let c = val(quad[2])?;
+            let d = val(quad[3])?;
+            out.push((a << 2) | (b >> 4));
+            out.push((b << 4) | (c >> 2));
+            out.push((c << 6) | d);
+        }
+    }
+    Ok(out)
 }
 
 fn decode_hex(s: &str) -> Result<Vec<u8>, (String, String)> {
@@ -53,7 +135,10 @@ pub struct WireHandoffChunk {
     pub handoff_id: String,
     pub index: u32,
     pub sha256: String,
-    pub bytes_hex: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bytes_base64: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bytes_hex: Option<String>,
 }
 
 impl WireHandoffChunk {
@@ -62,12 +147,28 @@ impl WireHandoffChunk {
             handoff_id: chunk.handoff_id.clone(),
             index: chunk.index,
             sha256: chunk.sha256.clone(),
-            bytes_hex: encode_hex(&chunk.bytes),
+            bytes_base64: Some(encode_base64(&chunk.bytes)),
+            bytes_hex: None,
         }
     }
 
     pub fn into_chunk(self) -> Result<HandoffChunk, (String, String)> {
-        let bytes = decode_hex(&self.bytes_hex)?;
+        let bytes = match (self.bytes_base64, self.bytes_hex) {
+            (Some(b64), None) => decode_base64(&b64)?,
+            (None, Some(hex)) => decode_hex(&hex)?,
+            (Some(_), Some(_)) => {
+                return Err((
+                    "invalid_handoff".into(),
+                    "chunk must specify only one of bytesBase64 or bytesHex".into(),
+                ));
+            }
+            (None, None) => {
+                return Err((
+                    "invalid_handoff".into(),
+                    "chunk missing bytesBase64 payload".into(),
+                ));
+            }
+        };
         Ok(HandoffChunk {
             handoff_id: self.handoff_id,
             index: self.index,
@@ -350,14 +451,7 @@ async fn restore(
     if let Some(answer) = saved_receipt(data_dir, &req)? {
         return Ok(answer);
     }
-    let root = staging_root(data_dir);
-    let manifest = req.manifest.clone();
-    let verified = crate::worktree::blocking::off_worker(move || {
-        HandoffStaging::open(&root, manifest, now)?.finish(now)
-    })
-    .await
-    .map_err(|e| (HandoffRefusal::Failed.code().to_owned(), e.to_string()))?
-    .map_err(|e| (e.refusal.code().to_owned(), e.to_string()))?;
+    // Validate destination roots BEFORE touching staging.
     let dest_repo = confine_path_to_roots(Path::new(&req.destination_repo), allowed_roots, true)?;
     let target = match &req.worktree_dir {
         Some(wt) => {
@@ -373,6 +467,18 @@ async fn restore(
             branch: req.branch.clone(),
         },
     };
+    let root = staging_root(data_dir);
+    let manifest = req.manifest.clone();
+    // Assemble & verify while KEEPING staging on disk so any transient `restore_pack` failure or
+    // crash remains retryable without re-uploading chunks.
+    let (staging, verified) = crate::worktree::blocking::off_worker(move || {
+        let staging = HandoffStaging::open(&root, manifest, now)?;
+        let verified = staging.assemble(now)?;
+        Ok::<_, super::HandoffError>((staging, verified))
+    })
+    .await
+    .map_err(|e| (HandoffRefusal::Failed.code().to_owned(), e.to_string()))?
+    .map_err(|e| (e.refusal.code().to_owned(), e.to_string()))?;
     let receipt = restore_pack(&git, &verified, target, &policy)
         .await
         .map_err(|e| (e.refusal.code().to_owned(), e.to_string()))?;
@@ -382,9 +488,14 @@ async fn restore(
         "tip": receipt.tip,
         "snapshot": receipt.snapshot,
     });
-    // The work is placed: a receipt that cannot be written only costs a later repeat.
+    // Record receipt BEFORE deleting staging so there is never a window where neither exists.
     if let Err(error) = save_receipt(data_dir, req, &answer) {
         tracing::warn!(%error, "pack handoff: restore receipt not written");
+    }
+    match crate::worktree::blocking::off_worker(move || staging.complete()).await {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => tracing::warn!(%error, "pack handoff: staging cleanup failed"),
+        Err(error) => tracing::warn!(%error, "pack handoff: staging cleanup task failed"),
     }
     Ok(answer)
 }
