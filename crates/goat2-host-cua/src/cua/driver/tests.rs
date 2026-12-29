@@ -1,3 +1,25 @@
+#[cfg(windows)]
+#[tokio::test]
+async fn windows_stdio_driver_stays_suspended_until_goat_owns_it() {
+    use super::{
+        stdio_start::{windows_stdio_builder, windows_stdio_command},
+        win_process::WinChildLifecycle,
+    };
+
+    let mut command = windows_stdio_command("cmd.exe");
+    command.args(["/D", "/C", "set /P GOAT_TEST_INPUT="]);
+    command.env_clear();
+    let (transport, _stderr) = windows_stdio_builder(command)
+        .spawn()
+        .expect("spawn driver");
+    let pid = transport.id().expect("driver pid");
+    let lifecycle = WinChildLifecycle::attach_pid(pid, Default::default(), None)
+        .expect("attach driver to GOAT's job");
+    lifecycle
+        .resume_suspended(pid)
+        .expect("driver was suspended until GOAT attached it");
+}
+
 #[test]
 fn call_timeout_default_is_sixty_seconds() {
     assert_eq!(super::CALL_TIMEOUT, std::time::Duration::from_secs(60));

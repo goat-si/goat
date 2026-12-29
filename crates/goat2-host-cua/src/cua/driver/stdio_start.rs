@@ -1,5 +1,29 @@
 use super::*;
 
+#[cfg(windows)]
+pub(super) fn windows_stdio_command(
+    executable: impl AsRef<std::ffi::OsStr>,
+) -> tokio::process::Command {
+    let mut command = tokio::process::Command::new(executable);
+    // Start suspended so the driver and its children run inside GOAT's kill-on-close job.
+    goat2_engine_api::spawn_guard::NoConsoleWindow::no_console_window_with(
+        &mut command,
+        goat2_engine_api::spawn_guard::CREATE_SUSPENDED,
+    );
+    command.kill_on_drop(true);
+    command
+}
+
+#[cfg(windows)]
+pub(super) fn windows_stdio_builder(
+    command: tokio::process::Command,
+) -> rmcp::transport::child_process::TokioChildProcessBuilder {
+    // rmcp's default Windows job would resume the driver before GOAT can attach it.
+    TokioChildProcess::builder(command)
+        .stderr(Stdio::piped())
+        .process_tree_cleanup(false)
+}
+
 impl CuaDriver {
     pub(super) async fn start_mcp_stdio(
         launch: &DriverLaunch,
@@ -106,13 +130,7 @@ impl CuaDriver {
             if let Some(tracker) = phase {
                 tracker.set(DriverStartupPhase::Spawn);
             }
-            let mut command = tokio::process::Command::new(&launch.executable);
-            // Start suspended so the driver joins its kill-on-close job before it runs and nothing
-            // it starts early (cua-driver-uia.exe) escapes the job, as the embedded daemon start.
-            goat2_engine_api::spawn_guard::NoConsoleWindow::no_console_window_with(
-                &mut command,
-                goat2_engine_api::spawn_guard::CREATE_SUSPENDED,
-            );
+            let mut command = windows_stdio_command(&launch.executable);
             if launch.helper.is_some() {
                 command
                     .arg("--mcp")
@@ -130,9 +148,8 @@ impl CuaDriver {
             command
                 .env_clear()
                 .envs(env.iter().map(|(k, v)| (k, v)))
-                .current_dir(&launch.state_dir)
-                .kill_on_drop(true);
-            let builder = TokioChildProcess::builder(command).stderr(Stdio::piped());
+                .current_dir(&launch.state_dir);
+            let builder = windows_stdio_builder(command);
             let (transport, stderr) = spawn_locked(|| builder.spawn()).map_err(|e| {
                 CuaError::Start(format!(
                     "startup_phase=spawn: {}: {e}",
