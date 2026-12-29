@@ -22,7 +22,7 @@
       "items": []
     },
     "ts-unreached-modules": {
-      "count": 379,
+      "count": 378,
       "description": "TypeScript modules and exported values no shipped entry point or build script reaches (tests do not count): wire the replacement into the real screen, or delete it",
       "items": [
         "export:apps/chrome-extension/src/auth.ts#validateExtensionId",
@@ -103,11 +103,9 @@
         "export:apps/web/src/lib/composerContext/turnCapabilities.ts#capabilityContextRecordsInText",
         "export:apps/web/src/lib/composerContext/turnCapabilities.ts#turnCapabilityForContextId",
         "export:apps/web/src/lib/liveVisual/liveVisualShell.ts#LIVE_VISUAL_SHELL_CSP",
-        "export:apps/web/src/lib/liveVisual/liveVisualShell.ts#extractCompleteCssPrefix",
         "export:apps/web/src/lib/liveVisual/liveVisualShell.ts#parseLiveHtmlFenceMeta",
         "export:apps/web/src/lib/liveVisual/liveVisualShell.ts#rewriteMutedTextColorCss",
         "export:apps/web/src/lib/liveVisual/liveVisualShell.ts#sanitizeInlineStyleText",
-        "export:apps/web/src/lib/liveVisual/liveVisualShell.ts#trimIncompleteHtmlTail",
         "export:apps/web/src/lib/liveVisual/liveVisualShellDocument.ts#GOAT_LIVE_VISUAL_BOOTSTRAP_HTML",
         "export:apps/web/src/lib/markdown/threadLinks.ts#resolveThreadLinkRef",
         "export:apps/web/src/lib/runOnArrival.ts#resolveMachineArrival",
@@ -316,7 +314,8 @@
         "export:packages/goat2-client/src/shared/fenceOpener.ts#hasMathFence",
         "export:packages/goat2-client/src/shared/htmlRender.ts#GOAT_VIZ_STATE_WRITE_TYPE",
         "export:packages/goat2-client/src/shared/htmlRender.ts#parseLiveHtmlFenceMeta",
-        "export:packages/goat2-client/src/shared/htmlRender.ts#trimIncompleteHtmlTail",
+        "export:packages/goat2-client/src/shared/htmlRenderStream.ts#extractCompleteCssPrefix",
+        "export:packages/goat2-client/src/shared/htmlRenderStream.ts#trimIncompleteHtmlTail",
         "export:packages/goat2-client/src/shared/mobileAppIdentity.ts#APP_SCHEMES",
         "export:packages/goat2-client/src/shared/oklabMix.ts#mixOklab",
         "export:packages/goat2-client/src/shared/oklabParsers.ts#parseOklchColor",

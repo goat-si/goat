@@ -1,3 +1,4 @@
+// discipline-allow: test-no-duplicate-sibling-file -- remote_card_cache/tests.rs is already 791 lines; keeping SQLite maintenance tests separate stays under the 1000-line Rust cap
 use super::*;
 
 #[test]
