@@ -368,6 +368,8 @@ fn parse_dispatch_event(
     }
 }
 
+mod message_author;
+
 fn parse_message_create(d: &Value) -> Result<DiscordGatewayMessage, GatewayError> {
     let message_id = d
         .get("id")
@@ -416,31 +418,7 @@ fn parse_message_create(d: &Value) -> Result<DiscordGatewayMessage, GatewayError
         .or_else(|| author.get("username").and_then(Value::as_str))
         .unwrap_or_default()
         .to_owned();
-    let author_is_bot = d.get("webhook_id").is_some()
-        || author.get("bot").and_then(Value::as_bool).unwrap_or(false);
-    let content = d
-        .get("content")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_owned();
-    // Require Discord to resolve the leading mention on the new message itself.
-    let content = if author_is_bot
-        && (d.get("webhook_id").is_some()
-            || d.get("type").and_then(Value::as_u64) != Some(0)
-            || !d
-                .get("mentions")
-                .and_then(Value::as_array)
-                .is_some_and(|users| {
-                    users.iter().any(|user| {
-                        user.get("id")
-                            .and_then(Value::as_str)
-                            .is_some_and(|id| super::bot_mentions::question(&content, id).is_some())
-                    })
-                })) {
-        String::new()
-    } else {
-        content
-    };
+    let (author_is_bot, content) = message_author::classify(d, author);
     let referenced_message_id = d
         .get("message_reference")
         .and_then(|r| r.get("message_id"))
@@ -802,31 +780,6 @@ impl GatewaySessionState {
             "op": OP_HEARTBEAT,
             "d": self.last_seq
         })
-    }
-
-    pub fn should_drop_message(&self, msg: &DiscordGatewayMessage) -> bool {
-        (msg.author_is_bot
-            && (msg.guild_id.is_none()
-                || msg.referenced_message_id.is_some()
-                || msg.thread_id.is_some()
-                || !msg.attachments.is_empty()
-                || self
-                    .bot_user_id
-                    .as_deref()
-                    .and_then(|id| super::bot_mentions::question(&msg.content, id))
-                    .is_none()))
-            || self
-                .bot_user_id
-                .as_deref()
-                .is_some_and(|id| id == msg.author_id)
-    }
-
-    pub fn should_drop_interaction(&self, inter: &DiscordGatewayInteraction) -> bool {
-        inter.user_is_bot
-            || self
-                .bot_user_id
-                .as_deref()
-                .is_some_and(|id| id == inter.user_id)
     }
 
     fn cache_message_quote(&mut self, msg: &mut DiscordGatewayMessage) {
