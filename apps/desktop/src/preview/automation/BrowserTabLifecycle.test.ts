@@ -1,5 +1,5 @@
 import { strict as assert } from "node:assert";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import { body, snapshot } from "./testing/browserSnapshot.test.harness.ts";
 import { deflateSync } from "node:zlib";
 import { createManagedPopupRegistry } from "../PopupLifecycle.ts";
@@ -18,8 +18,8 @@ const EPOCH = "0123456789abcdef0123456789abcdef";
 const THREAD = "local:thread-hotfix2";
 const reqId = (n: number) => `${EPOCH}.host-hotfix2:${n}`;
 
-function browserTab(...args: [string, number, string, Partial<AutomationTabSource>, AgentTabRenderer["close"]?]) {
-  const { store, ports } = rendererTab(EPOCH, ...args);
+function browserTab(t: TestContext, ...args: [string, number, string, Partial<AutomationTabSource>, AgentTabRenderer["close"]?]) {
+  const { store, ports } = rendererTab(t, EPOCH, ...args);
   const port = ports.portFor(THREAD);
   async function open(n: number, url: string) {
     const ref = await port.openAgentTab({ requestId: reqId(n), url });
@@ -31,10 +31,10 @@ function browserTab(...args: [string, number, string, Partial<AutomationTabSourc
     assert.ok(!("kind" in result));
     return result.tabs;
   }
-  return { store, ports, port, open, list };
+  return { store, port, open, list };
 }
 
-test("BD-210: adopted popup preserves isPopup/openerTabId/adopted metadata in listTabs() & tabStatus(), and listTabs() URL matches observe() URL", async () => {
+test("BD-210: adopted popup preserves isPopup/openerTabId/adopted metadata in listTabs() & tabStatus(), and listTabs() URL matches observe() URL", async (t) => {
   const registry = createManagedPopupRegistry();
   const popupUrl = "https://postcode.map.daum.net/search?origin=https%3A%2F%2Fshop.example&token=ghp_123456789012345678901234567890123456";
   let popupClosed = false;
@@ -47,7 +47,7 @@ test("BD-210: adopted popup preserves isPopup/openerTabId/adopted metadata in li
     close: () => { popupClosed = true; },
     once: () => undefined,
   } as unknown as Electron.WebContents;
-  const { ports, store, port, open, list } = browserTab("opener-1", 501, "Checkout", {
+  const { store, port, open, list } = browserTab(t, "opener-1", 501, "Checkout", {
     state(id) {
       const stored = store.get().get(id);
       if (stored) return stored;
@@ -92,12 +92,11 @@ test("BD-210: adopted popup preserves isPopup/openerTabId/adopted metadata in li
   assert.equal(obs.url, entry.url);
   assert.equal((await port.closeAgentTab(reqId(11), adopted.tabRef)).kind, "dispatched");
   assert.equal((await list()).some(tab => tab.tabId === "popup-daum-1"), false);
-  ports.destroy();
 });
 
-test("BD-101: closeAgentTab synchronously removes closed tab before resolving so listTabs() has zero 500ms ghost tabs", async () => {
+test("BD-101: closeAgentTab synchronously removes closed tab before resolving so listTabs() has zero 500ms ghost tabs", async (t) => {
   let delayedRendererClose: (() => void) | undefined;
-  const { ports, store, port, open, list } = browserTab("ghost-tab", 801, "Ghost Test", {}, ({ threadKey, tabId }) => {
+  const { store, port, open, list } = browserTab(t, "ghost-tab", 801, "Ghost Test", {}, ({ threadKey, tabId }) => {
     const id = runtimeTabIdFor(threadKey, tabId)!;
     delayedRendererClose = () => {
       const prev = store.get().get(id);
@@ -124,7 +123,6 @@ test("BD-101: closeAgentTab synchronously removes closed tab before resolving so
   delayedRendererClose();
   await flush();
   assert.equal(events.length, 1, "delayed renderer cleanup must not double-emit closed");
-  ports.destroy();
 });
 
 function compressedStream(text: string) {
@@ -136,7 +134,7 @@ function compressedStream(text: string) {
   ]);
 }
 
-function pdfTab(url: string, read: () => string | undefined, cookie?: string) {
+function pdfTab(t: TestContext, url: string, read: () => string | undefined, cookie?: string) {
   const title = cookie ? "Confidential PDF" : "1706.03762.pdf";
   const attrs = { type: "application/pdf", src: cookie ? url : "about:blank" };
   const frame = cookie
@@ -145,7 +143,7 @@ function pdfTab(url: string, read: () => string | undefined, cookie?: string) {
         { type: 9, parent: -1 }, { type: 1, name: "HTML", parent: 0 },
         { type: 1, name: "BODY", parent: 1 }, { type: 1, name: "EMBED", parent: 2, attrs },
       ] } as const;
-  return browserTab(cookie ? "pdf-sec-tab" : "pdf-tab", cookie ? 901 : 601, title, {
+  return browserTab(t, cookie ? "pdf-sec-tab" : "pdf-tab", cookie ? 901 : 601, title, {
     ...(cookie ? {
       mainFrameLoaderId: async () => "loader-pdf-1",
       mainFrameHistoryEntryId: async () => 1,
@@ -166,12 +164,12 @@ function pdfTab(url: string, read: () => string | undefined, cookie?: string) {
   });
 }
 
-test("BT-K09: inline PDF read() detects Chromium PDF embed / application/pdf and returns non-empty PDF text or structured metadata + tab.fetch() guidance", async () => {
+test("BT-K09: inline PDF read() detects Chromium PDF embed / application/pdf and returns non-empty PDF text or structured metadata + tab.fetch() guidance", async (t) => {
   const pdfUrl = "https://arxiv.org/pdf/1706.03762";
   // Simple uncompressed PDF containing readable text stream
   const samplePdf = "%PDF-1.4\n1 0 obj << /Length 44 >> stream\nBT /F1 12 Tf (Attention Is All You Need) Tj ET\nendstream endobj\n%%EOF";
   let payload: string | undefined = samplePdf;
-  const { ports, port, open } = pdfTab(pdfUrl, () => payload);
+  const { port, open } = pdfTab(t, pdfUrl, () => payload);
   const tabRef = await open(20, pdfUrl);
   async function read(n: number) {
     const result = await serveRequest(port, reqId(n), { op: "read_page", tabRef, format: "markdown" }, 60_000, () => 0);
@@ -193,10 +191,9 @@ test("BT-K09: inline PDF read() detects Chromium PDF embed / application/pdf and
   assert.match((await read(23)).text, /tab\.fetch\(/);
   const compressed = compressedStream("BT /F1 12 Tf (FlateDecode Korean Map Guide) Tj ET");
   assert.equal(extractInlinePdfText(compressed), "FlateDecode Korean Map Guide");
-  ports.destroy();
 });
 
-test("P0-2 (Inline PDF redaction & DeliverySession): redacts static + dynamic secrets inside FlateDecode PDF streams and enforces secret fence", async () => {
+test("P0-2 (Inline PDF redaction & DeliverySession): redacts static + dynamic secrets inside FlateDecode PDF streams and enforces secret fence", async (t) => {
   const pdfUrl = "https://docs.example/confidential.pdf";
   const staticSecret = ["ghp", "123456789012345678901234567890123456"].join("_");
   const dynamicCookieSecret = "session_secret_cookie_value_99887766";
@@ -205,7 +202,7 @@ test("P0-2 (Inline PDF redaction & DeliverySession): redacts static + dynamic se
   const rawContentStream = `BT /F1 12 Tf (Quarterly Report token=${staticSecret} cookie=${dynamicCookieSecret}) Tj <${hexEncoded}> Tj ET`;
   const pdf = compressedStream(rawContentStream).toString("latin1");
   let fetchCalls = 0;
-  const { ports, port, open } = pdfTab(pdfUrl, () => {
+  const { port, open } = pdfTab(t, pdfUrl, () => {
     fetchCalls++;
     return pdf;
   }, dynamicCookieSecret);
@@ -228,7 +225,6 @@ test("P0-2 (Inline PDF redaction & DeliverySession): redacts static + dynamic se
   assert.equal(fencedRead.kind, "refused", `secret-fenced PDF read_page must refuse fail-closed, got: ${JSON.stringify(fencedRead)}`);
   assert.equal(fencedRead.reason, "redaction_refused");
   assert.equal(fetchCalls, callsBeforeFenced, "secret-fenced read_page must not invoke tabs.fetchInTab");
-  ports.destroy();
 });
 
 // Warm once and use the median to tolerate one scheduling spike on a busy runner.

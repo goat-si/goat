@@ -1,3 +1,4 @@
+import type { TestContext } from "node:test";
 import { createTabStore } from "../../TabLife.ts";
 import { makeTestPort } from "../../../test-fixtures/previewTestkit.ts";
 import { createAutomationPorts, runtimeTabIdFor, type AgentTabRenderer, type AutomationTabSource } from "../AutomationPorts.ts";
@@ -11,7 +12,7 @@ export function loaded(id: string, webContentsId: number, url: string, title: st
 }
 
 // Drive the real tab store. Evaluation queues the WebContents attachment after the open request.
-export function rendererTab(epoch: string, tabId: string, webContentsId: number, title: string,
+export function rendererTab(t: TestContext, epoch: string, tabId: string, webContentsId: number, title: string,
   tabs: Partial<AutomationTabSource>, close: AgentTabRenderer["close"] = () => true, deferred = false) {
   const store = createTabStore(makeTestPort("darwin").port);
   const ports = createAutomationPorts({
@@ -41,5 +42,6 @@ export function rendererTab(epoch: string, tabId: string, webContentsId: number,
       ...tabs,
     },
   });
+  t.after(() => ports.destroy());
   return { store, ports };
 }

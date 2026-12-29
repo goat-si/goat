@@ -13,7 +13,7 @@ async function openEvalTab(t: TestContext, name: string, evaluateExpression: Eva
   const epoch = newAutomationEpoch();
   const reqId = (n: number) => `${epoch}.ev:${n}`;
   const url = `https://${name}.example.test/`;
-  const { ports } = rendererTab(epoch, `tab-${name}`, 510, name, {
+  const { ports } = rendererTab(t, epoch, `tab-${name}`, 510, name, {
     evaluateExpression,
     observeSources: async () => {
       const value = cookie?.();
@@ -29,7 +29,6 @@ async function openEvalTab(t: TestContext, name: string, evaluateExpression: Eva
       };
     },
   }, undefined, true);
-  t.after(() => ports.destroy());
   const port = ports.portFor(`env-${name}:thread-1`);
   const opened = await serveRequest(port, reqId(1), { op: "open", url }, 60_000, () => 0);
   assert.equal(opened.kind, "ok");

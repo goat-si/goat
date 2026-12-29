@@ -123,9 +123,10 @@ test("P0-1 (ObservationDraftBuilder & collectChildFrameAxNodes): sensitive, opaq
   assert.deepEqual(axQueriedFrames, [], "no AX queries for sensitive or opaque descendants");
 });
 
-test("BD-201 (Manager + AutomationPorts + ScreenTabOps): per-child-frame AX roles, OOPIF collectSafeOopifObservations, sensitive fence, and frameId->sessionId action routing", async () => {
+test("BD-201 (Manager + AutomationPorts + ScreenTabOps): per-child-frame AX roles, OOPIF collectSafeOopifObservations, sensitive fence, and frameId->sessionId action routing", async (t) => {
   const { port: previewPort, setFromId } = makeTestPort("darwin");
   const manager = createPreviewManager(previewPort, { egress: { dnsCheck: false } });
+  t.after(() => manager.destroy());
   const mainSnapshot = snapshot([
     body("F0", mapUrl,
       { type: 1, name: "IFRAME", parent: 1, attrs: { id: "blankIframe" }, contentDoc: 1 },
@@ -276,7 +277,6 @@ test("BD-201 (Manager + AutomationPorts + ScreenTabOps): per-child-frame AX role
   const mouseDown = calls.find((c) => c.method === "Input.dispatchMouseEvent" && c.params?.["type"] === "mousePressed");
   assert.equal(mouseDown?.params?.["x"], 210, "mouse click x must be translated to main viewport coordinates");
   assert.equal(mouseDown?.params?.["y"], 142, "mouse click y must be translated to main viewport coordinates");
-  await manager.destroy();
 });
 
 const REF = { threadId: "local:b5", tabId: "tab-b5", generation: 1 } as const;

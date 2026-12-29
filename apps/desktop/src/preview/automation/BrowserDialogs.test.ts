@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import { describe, it, mock } from "node:test";
+import { describe, it, mock, type TestContext } from "node:test";
 import { redactText, REDACTION_REPLACEMENT } from "@goat2/secret-redaction";
 import { createBrowserJavaScriptDialogs } from "../BrowserJavaScriptDialogs.ts";
 import { PREVIEW_SYNC_PROMPT_CHANNEL } from "../GuestProtocol.ts";
@@ -17,8 +17,8 @@ import { DEFAULT_OBSERVATION_LIMITS, finalizeObservation, observationSlots } fro
 import { MASKED_VALUE } from "./pageSecrets.ts";
 
 const EPOCH = "0".repeat(32);
-async function openTab(thread: string, overrides: Partial<AutomationTabSource>, url = "https://example.test/app", seq = 1) {
-  const { ports } = rendererTab(EPOCH, "tab-1", 11, "Dialog Page", {
+async function openTab(t: TestContext, thread: string, overrides: Partial<AutomationTabSource>, url = "https://example.test/app", seq = 1) {
+  const { ports } = rendererTab(t, EPOCH, "tab-1", 11, "Dialog Page", {
     observeSources: async () => assert.fail("Unexpected observeSources"),
     querySelector: async () => assert.fail("Unexpected querySelector"),
     cdp: async () => ({
@@ -37,8 +37,8 @@ async function openTab(thread: string, overrides: Partial<AutomationTabSource>, 
 }
 
 describe("B1a/B1b: AutomationPorts dialog handling & observe fast-path", () => {
-  it("B1a: returns refusal('no_open_dialog') without latching unknown_effect when Page.handleJavaScriptDialog throws No dialog is showing", async () => {
-    const { port, opened } = await openTab("thr-1", { answerJavaScriptDialog: () => false });
+  it("B1a: returns refusal('no_open_dialog') without latching unknown_effect when Page.handleJavaScriptDialog throws No dialog is showing", async (t) => {
+    const { port, opened } = await openTab(t, "thr-1", { answerJavaScriptDialog: () => false });
     const lease = await port.cdp(opened);
     assert.ok(!("kind" in lease));
 
@@ -53,14 +53,14 @@ describe("B1a/B1b: AutomationPorts dialog handling & observe fast-path", () => {
     assert.equal(next.receipt?.kind, "dispatched");
     lease.end();
   });
-  it("B1b: short-circuits observe() when hasOpenDialog is true without calling observeSources or querySelector and masks dialog secrets", async () => {
+  it("B1b: short-circuits observe() when hasOpenDialog is true without calling observeSources or querySelector and masks dialog secrets", async (t) => {
     const testToken = `sk-proj-${crypto.randomUUID().replaceAll("-", "")}`;
     const url = new URL("https://example.test/dialog");
     const queryValue = "secret12345";
     url.searchParams.set("token", queryValue);
     const observeSources = mock.fn(async () => null);
     const querySelector = mock.fn(async () => null);
-    const { port, opened } = await openTab("thr-2", {
+    const { port, opened } = await openTab(t, "thr-2", {
       observeSources, querySelector,
       hasOpenDialog: () => true,
       observedDialog: () => ({
@@ -79,9 +79,9 @@ describe("B1a/B1b: AutomationPorts dialog handling & observe fast-path", () => {
     assert.ok(obs.dialog?.message.includes("[REDACTED]"));
     assert.ok(!obs.url.includes(queryValue));
   });
-  it("B3: refuses document.cookie and cookieStore in evaluate() before calling evaluateExpression", async () => {
+  it("B3: refuses document.cookie and cookieStore in evaluate() before calling evaluateExpression", async (t) => {
     const evaluateExpression = mock.fn(async () => ({ value: "leaked" }));
-    const { port, opened } = await openTab("thr-b3", { evaluateExpression });
+    const { port, opened } = await openTab(t, "thr-b3", { evaluateExpression });
     for (const [idx, expr] of ["document.cookie", "document['coo' + 'kie']", "cookieStore.getAll()"].entries()) {
       const { receipt } = await port.evaluate(`${EPOCH}.c:${idx + 2}`, opened, expr);
       assert.equal(receipt.kind, "refused", expr);
