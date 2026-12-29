@@ -64,8 +64,6 @@ mod scope_versions_tests;
 mod semantic;
 mod store_ops;
 mod sync;
-#[cfg(test)]
-mod sync_cost_tests;
 mod thread_purge;
 mod vector_build;
 

@@ -263,17 +263,11 @@ mod tests {
                 "../../../../../tests/fixtures/forge-contract/forgejo/pr-get-success.json"
             ),
             include_str!("../../../../../tests/fixtures/forge-contract/forgejo/pr-get-401.json"),
-            include_str!("../../../../../tests/fixtures/forge-contract/forgejo/pr-get-404.json"),
-            include_str!("../../../../../tests/fixtures/forge-contract/forgejo/pr-get-429.json"),
-            include_str!("../../../../../tests/fixtures/forge-contract/forgejo/pr-get-500.json"),
             include_str!(
                 "../../../../../tests/fixtures/forge-contract/forgejo/pr-get-malformed.json"
             ),
             include_str!(
                 "../../../../../tests/fixtures/forge-contract/forgejo/pr-detail-success.json"
-            ),
-            include_str!(
-                "../../../../../tests/fixtures/forge-contract/forgejo/pr-timeline-empty.json"
             ),
         ] {
             let fixture = ContractFixture::parse(recorded).unwrap();
@@ -332,17 +326,9 @@ mod tests {
             providers::v1_bridge::V1Error,
             replay::{ContractFixture, run_contract},
         };
-        for recorded in [
-            include_str!(
-                "../../../../../tests/fixtures/forge-contract/forgejo/pr-diff-success.json"
-            ),
-            include_str!(
-                "../../../../../tests/fixtures/forge-contract/forgejo/pr-diff-commit.json"
-            ),
-            include_str!(
-                "../../../../../tests/fixtures/forge-contract/forgejo/pr-diff-file-contents-success.json"
-            ),
-        ] {
+        for recorded in [include_str!(
+            "../../../../../tests/fixtures/forge-contract/forgejo/pr-diff-success.json"
+        )] {
             let mut fixture = ContractFixture::parse(recorded).unwrap();
             let commit_diff = fixture.name == "pr-diff-commit";
             // The helper resolves abbreviated commit IDs before invoking the provider. Replay

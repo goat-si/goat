@@ -36,11 +36,6 @@ pub(crate) fn backend(origin: &str, gh_version: Option<&'static str>) -> GitHubB
     backend_with_socket(origin, gh_version, false)
 }
 
-/// [backend] whose time is `clock`.
-pub(crate) fn backend_with_clock(origin: &str, clock: fn() -> u64) -> GitHubBackend {
-    build(origin, clock, None, false)
-}
-
 /// [backend], with gh reporting an `http_unix_socket` when `socket` is set.
 pub(crate) fn backend_with_socket(
     origin: &str,

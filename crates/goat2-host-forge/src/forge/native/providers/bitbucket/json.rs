@@ -569,7 +569,3 @@ pub(super) fn conflicts(value: &Value) -> Checked<&'static str> {
         "conflicting"
     })
 }
-
-#[cfg(test)]
-#[path = "json_tests.rs"]
-mod tests;

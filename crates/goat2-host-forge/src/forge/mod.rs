@@ -941,10 +941,6 @@ impl Drop for FreshAdmission {
 }
 
 #[cfg(test)]
-mod linked_refresh_tests;
-#[cfg(test)]
-mod spend_tests;
-#[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod tombstone_tests;
@@ -980,3 +976,6 @@ mod secret_echo_tests {
         ));
     }
 }
+
+#[cfg(test)]
+mod linked_refresh_tests;

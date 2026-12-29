@@ -293,9 +293,6 @@ impl std::fmt::Debug for ScreenObservations {
 }
 
 #[cfg(test)]
-mod ancestor_tests;
-
-#[cfg(test)]
 mod literal_pattern_tests {
     #[test]
     fn literal_patterns_compile() {

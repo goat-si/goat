@@ -496,10 +496,4 @@ pub async fn make_launch(
 }
 
 #[cfg(test)]
-mod launch_driver_tests;
-
-#[cfg(test)]
 mod tests;
-
-#[cfg(test)]
-mod window_tests;

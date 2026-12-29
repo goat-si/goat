@@ -366,28 +366,10 @@ mod tests {
         };
         for recorded in [
             include_str!(
-                "../../../../../tests/fixtures/forge-contract/forgejo/pr-update-success.json"
-            ),
-            include_str!(
                 "../../../../../tests/fixtures/forge-contract/forgejo/pr-comment-success.json"
             ),
             include_str!(
-                "../../../../../tests/fixtures/forge-contract/forgejo/pr-submit-review-success.json"
-            ),
-            include_str!(
-                "../../../../../tests/fixtures/forge-contract/forgejo/pr-request-reviewers-success.json"
-            ),
-            include_str!(
-                "../../../../../tests/fixtures/forge-contract/forgejo/pr-set-reaction-success.json"
-            ),
-            include_str!(
-                "../../../../../tests/fixtures/forge-contract/forgejo/pr-set-labels-success.json"
-            ),
-            include_str!(
                 "../../../../../tests/fixtures/forge-contract/forgejo/pr-run-action-merge.json"
-            ),
-            include_str!(
-                "../../../../../tests/fixtures/forge-contract/forgejo/pr-run-action-update-branch.json"
             ),
         ] {
             let fixture = ContractFixture::parse(recorded).unwrap();

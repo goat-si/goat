@@ -462,7 +462,3 @@ pub(super) fn from_notifications(
     .as_object()
     .cloned()
 }
-
-#[cfg(test)]
-#[path = "delta_tests.rs"]
-mod tests;

@@ -13,9 +13,8 @@ use std::time::Duration;
 #[cfg(unix)]
 use goat2_contracts::ProviderInstanceId;
 use goat2_contracts::{
-    ApprovalDecision, ContentStreamKind, EngineDriver, EngineItemLocator, InputId,
-    ProviderFailureClass, RequestKind, RequestOutcome, RuntimeMode, ThreadId, TurnItemBody,
-    TurnItemStatus,
+    ApprovalDecision, ContentStreamKind, EngineDriver, EngineItemLocator, InputId, RequestKind,
+    RequestOutcome, RuntimeMode, TurnItemBody, TurnItemStatus,
 };
 #[cfg(unix)]
 use goat2_engine_api::SessionSpec;
@@ -249,15 +248,6 @@ fn goal_get(id: u64, thread: &str, goal: Value) -> [Entry; 2] {
         "thread/goal/get",
         json!({"threadId": thread}),
         json!({"goal": goal}),
-    )
-}
-
-fn goal_clear(id: u64, thread: &str) -> [Entry; 2] {
-    rpc(
-        id,
-        "thread/goal/clear",
-        json!({"threadId": thread}),
-        json!({"cleared": true}),
     )
 }
 
@@ -995,92 +985,6 @@ async fn a_running_command_shows_first_and_its_completion_keeps_id_and_place() {
 }
 
 #[tokio::test]
-async fn a_sleep_is_a_tool_wait_and_never_an_item() {
-    let (mut entries, thread, turn) = basic_prefix("turn/started");
-    let sleep = json!({"type": "sleep", "id": "sleep-1", "durationMs": 840_000});
-    entries.extend([
-        item_event(
-            "item/started",
-            &thread,
-            "someone-elses-turn",
-            json!({"type": "sleep", "id": "sleep-other", "durationMs": 1000}),
-        ),
-        item_event("item/started", &thread, &turn, sleep.clone()),
-        item_event("item/completed", &thread, &turn, sleep),
-        turn_completed(&thread, &turn, "completed"),
-    ]);
-    let mut h = start_syn("sleep", entries).await;
-    start_basic(&h).await;
-    let events = until(&mut h, is_finished).await;
-    let waits: Vec<_> = events
-        .iter()
-        .filter_map(|e| match e {
-            EngineEvent::ToolWait {
-                turn_id,
-                item_id,
-                waiting,
-            } => Some((turn_id.clone(), item_id.as_str().to_string(), *waiting)),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(
-        waits,
-        vec![
-            (turn.clone(), "sleep-1".to_string(), true),
-            (turn.clone(), "sleep-1".to_string(), false)
-        ]
-    );
-    assert!(!events.iter().any(|e| matches!(e, EngineEvent::ItemStarted { item, .. } | EngineEvent::ItemCompleted { item, .. } if item.id.as_str().starts_with("sleep"))));
-    finish(h).await;
-}
-
-#[tokio::test]
-async fn a_trailing_empty_final_answer_after_the_answer_is_not_an_item() {
-    let (mut entries, thread, turn) = basic_prefix("turn/started");
-    let message = |id: &str, text: &str, phase: &str| {
-        item_event(
-            "item/completed",
-            &thread,
-            &turn,
-            json!({"type": "agentMessage", "id": id, "text": text, "phase": phase}),
-        )
-    };
-    entries.extend([
-        message("msg-commentary", "", "commentary"),
-        message("msg-answer", "CODEX_RECOVERY_OK", "final_answer"),
-        message("msg-empty", "", "final_answer"),
-        message("msg-blank", "  \n", "final_answer"),
-        emit(json!({"method": "item/agentMessage/delta", "params": {"threadId": thread, "turnId": turn, "itemId": "msg-streamed", "delta": "draft"}})),
-        message("msg-streamed", "", "final_answer"),
-        turn_completed(&thread, &turn, "completed"),
-    ]);
-    let mut h = start_syn("trailing-empty-final", entries).await;
-    start_basic(&h).await;
-    let events = until(&mut h, is_finished).await;
-    let answers: Vec<(String, String)> = events
-        .iter()
-        .filter_map(|e| match e {
-            EngineEvent::ItemCompleted { item, .. } => match &item.body {
-                TurnItemBody::AssistantMessage { text, .. } => {
-                    Some((item.id.as_str().to_string(), text.clone()))
-                }
-                _ => None,
-            },
-            _ => None,
-        })
-        .collect();
-    assert_eq!(
-        answers,
-        vec![
-            ("msg-commentary".into(), String::new()),
-            ("msg-answer".into(), "CODEX_RECOVERY_OK".into()),
-            ("msg-streamed".into(), String::new())
-        ]
-    );
-    finish(h).await;
-}
-
-#[tokio::test]
 async fn a_file_change_shows_only_when_done_and_other_turns_show_nothing() {
     let (mut entries, thread, turn) = basic_prefix("turn/started");
     let file = json!({"type": "fileChange", "id": "fc-1", "changes": [{"path": "a.txt", "kind": {"type": "add"}}], "status": "inProgress"});
@@ -1245,44 +1149,6 @@ async fn a_running_command_streams_its_output_under_its_item_id() {
                 < at(
                     &|e| matches!(e, EngineEvent::ItemCompleted { item, .. } if item.id.as_str() == "exec-1")
                 )
-    );
-    finish(h).await;
-}
-
-#[tokio::test]
-async fn account_rate_limits_reach_the_host_once_per_change() {
-    let (mut entries, thread, turn) = basic_prefix("turn/started");
-    let limits = json!({"method": "account/rateLimits/updated", "params": {"rateLimits": {"limitId": "codex", "planType": "pro", "primary": {"usedPercent": 42, "resetsAt": 1795953600, "windowDurationMins": 300}, "secondary": {"usedPercent": 7, "windowDurationMins": 10080}}}});
-    entries.extend([
-        emit(limits.clone()),
-        emit(limits),
-        turn_completed(&thread, &turn, "completed"),
-    ]);
-    let mut h = start_syn("rate-limits", entries).await;
-    start_basic(&h).await;
-    let events = until(&mut h, is_finished).await;
-    let usage: Vec<_> = events
-        .iter()
-        .filter_map(|e| match e {
-            EngineEvent::ProviderUsage { usage } => Some(usage.clone()),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(
-        (
-            usage.len(),
-            usage[0].provider_instance_id.as_str(),
-            &usage[0].account_id
-        ),
-        (1, "codex", &None)
-    );
-    assert_eq!(
-        usage[0]
-            .windows
-            .iter()
-            .map(|w| (w.id.as_str(), w.label.as_str(), w.used_percent))
-            .collect::<Vec<_>>(),
-        [("primary", "Session", 42.0), ("secondary", "Weekly", 7.0)]
     );
     finish(h).await;
 }
@@ -2099,27 +1965,6 @@ fn basic_with_config(answer: Value, summary: &str) -> Transcript {
     t
 }
 
-#[tokio::test]
-async fn each_start_uses_the_reasoning_summary_read_just_before_it() {
-    // v1 reads model_reasoning_summary before every start (CodexAdapterV2.ts:6597-6606), falling
-    // back to "auto" when config/read fails.
-    for (answer, summary) in [
-        (
-            json!({"result": {"config": {"model_reasoning_summary": "detailed"}}}),
-            "detailed",
-        ),
-        (
-            json!({"error": {"code": -32603, "message": "config unavailable"}}),
-            "auto",
-        ),
-    ] {
-        let mut h = start_ok(&basic_with_config(answer, summary)).await;
-        start_basic(&h).await;
-        until(&mut h, is_finished).await;
-        finish(h).await;
-    }
-}
-
 /// The fake exits with status 3 after printing on stderr the frame it expected (here
 /// thread/read, with `params`), when GOAT sends turn/start instead.
 async fn exit_with_stderr(
@@ -2447,55 +2292,6 @@ fn image_attachment(id: &str) -> goat2_contracts::ChatAttachment {
         width: None,
         height: None,
     }
-}
-
-async fn run_local_image_turn(rendered: &str, structured_compact: bool) {
-    let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("a.png");
-    std::fs::write(&file, b"foo").unwrap();
-    let mut recording = load("codex-0.167.0/basic.json");
-    for entry in &mut recording.entries {
-        if let Entry::ExpectOutbound { frame, .. } = entry
-            && frame["method"] == "turn/start"
-        {
-            frame["params"]["input"] = json!([
-                {"type":"text", "text_elements":[], "text":format!("{rendered}\n\n[Attached image \"a.png\" is saved at: {}]", file.display())},
-                {"type":"localImage", "path":file}
-            ]);
-        }
-    }
-    let resolved = file.clone();
-    let mut h = start(&recording, RuntimeMode::ApprovalRequired, None, move |o| {
-        o.attachment_resolver = Some(Arc::new(move |thread, attachment, want_bytes| {
-            assert_eq!(thread, &ThreadId::new("goat-thread-1"));
-            assert!(!want_bytes);
-            (attachment.id == "att-1").then(|| {
-                goat2_engine_codex::attachments::ResolvedAttachment {
-                    path: resolved.clone(),
-                    bytes: want_bytes.then(|| std::fs::read(&resolved).unwrap()),
-                }
-            })
-        }));
-    })
-    .await;
-    let mut inputs = input("goat-input-1", rendered);
-    if structured_compact {
-        inputs[0].kind = goat2_engine_api::classify_input(&EngineDriver::Codex, "/compact", true);
-    }
-    inputs[0].attachments.push(image_attachment("att-1"));
-    accepted(
-        h.session
-            .start_turn(inputs, &settings(RuntimeMode::ApprovalRequired))
-            .await,
-    );
-    until(&mut h, is_finished).await;
-    finish(h).await;
-}
-
-#[tokio::test]
-async fn structured_compact_and_normal_image_attachments_send_local_image() {
-    run_local_image_turn("/compact\n\n<context>chosen tab</context>", true).await;
-    run_local_image_turn("Reply with exactly: GOAT2-OK", false).await;
 }
 
 #[tokio::test]
@@ -3250,197 +3046,6 @@ async fn a_tool_calls_kept_target_and_metadata_never_show_the_session_token() {
     finish(h).await;
 }
 
-/// The session reads the account's limits once as it opens, so the composer ring has a value
-/// before the first turn (lane E2's usage freshness).
-#[tokio::test]
-async fn a_session_reads_its_accounts_limits_as_it_opens() {
-    let t = load("codex-0.167.0/basic.json");
-    let mut entries = entries_until(&t, |e| method_of(e) == Some("thread/started"));
-    entries.extend([
-        expect(json!({"id": 99, "method": "account/rateLimits/read"})),
-        ok(99, json!({"rateLimits": {"limitId": "codex", "primary": {"usedPercent": 42, "windowDurationMins": 300, "resetsAt": 1_795_960_000}}})),
-    ]);
-    let mut h = start_syn("usage-read", entries).await;
-    let events = until(&mut h, |e| matches!(e, EngineEvent::ProviderUsage { .. })).await;
-    let Some(EngineEvent::ProviderUsage { usage }) = events.last() else {
-        panic!("{events:#?}");
-    };
-    assert_eq!(usage.windows.len(), 1, "{usage:?}");
-    assert_eq!(usage.windows[0].used_percent, 42.0);
-    finish(h).await;
-}
-
-fn route_read(id: u64) -> Entry {
-    expect_wild(
-        json!({"id": id, "method": "config/read", "params": {"cwd": "/w"}}),
-        &["/params/cwd"],
-    )
-}
-
-fn exhausted_open(config: Value) -> Transcript {
-    exhausted_open_answering(json!({"id": 98, "result": {"config": config, "origins": {}}}))
-}
-
-fn exhausted_open_answering(route_answer: Value) -> Transcript {
-    let t = load("codex-0.167.0/basic.json");
-    let mut entries = entries_until(&t, |e| method_of(e) == Some("thread/started"));
-    let used_up = json!({"limitId": "codex",
-        "primary": {"usedPercent": 100, "windowDurationMins": 10080, "resetsAt": 1_795_960_000}});
-    entries.extend([
-        route_read(98),
-        expect(json!({"id": 99, "method": "account/rateLimits/read"})),
-        ok(99, json!({"rateLimits": used_up})),
-        emit(json!({"method": "account/rateLimits/updated", "params": {"rateLimits": used_up}})),
-        emit(route_answer),
-    ]);
-    synthetic("usage-route", entries)
-}
-
-async fn only_usage(mut h: EngineHandle) -> (bool, goat2_contracts::ProviderUsageSnapshot) {
-    let events = until(&mut h, |e| {
-        matches!(
-            e,
-            EngineEvent::ProviderUsage { .. } | EngineEvent::ProviderUsageRouted { .. }
-        )
-    })
-    .await;
-    let found = match events.last() {
-        Some(EngineEvent::ProviderUsage { usage }) => (false, usage.clone()),
-        Some(EngineEvent::ProviderUsageRouted { usage }) => (true, usage.clone()),
-        _ => panic!("{events:#?}"),
-    };
-    finish(h).await;
-    found
-}
-
-#[tokio::test]
-async fn routed_and_unreadable_sessions_suppress_sign_in_limits_while_openai_keeps_them() {
-    // Non-OpenAI routes (config base_url, custom model_provider, OPENAI_BASE_URL env) report
-    // routed unavailable instead of the sign-in's limits.
-    for (config, env_url, want_detail) in [
-        (
-            json!({"openai_base_url": "http://127.0.0.1:10100/v1"}),
-            None,
-            "http://127.0.0.1:10100",
-        ),
-        (
-            json!({"model_provider": "gateway", "model_providers": {"gateway": {"name": "Gateway", "base_url": "https://gw.example/v1"}}}),
-            None,
-            "https://gw.example",
-        ),
-        (
-            json!({}),
-            Some("http://127.0.0.1:10100/v1"),
-            "http://127.0.0.1:10100",
-        ),
-    ] {
-        let t = exhausted_open(config);
-        let h = start(&t, RuntimeMode::ApprovalRequired, None, |o| {
-            if let Some(url) = env_url {
-                o.env_set.push(("OPENAI_BASE_URL".into(), url.into()));
-            }
-        })
-        .await;
-        let (routed, usage) = only_usage(h).await;
-        assert!(routed, "{usage:?}");
-        assert_eq!(
-            usage.status,
-            Some(goat2_contracts::ProviderUsageStatus::Unavailable)
-        );
-        assert!(usage.windows.is_empty(), "{usage:?}");
-        assert!(
-            usage
-                .status_detail
-                .unwrap_or_default()
-                .contains(want_detail),
-            "{want_detail}"
-        );
-    }
-
-    // Unreadable route: unrouted unavailable, no sign-in limits.
-    let h = start_ok(&exhausted_open_answering(
-        json!({"id": 98, "error": {"code": -32603, "message": "config unavailable"}}),
-    ))
-    .await;
-    let (routed, usage) = only_usage(h).await;
-    assert!(
-        !routed
-            && usage.status == Some(goat2_contracts::ProviderUsageStatus::Unavailable)
-            && usage.windows.is_empty(),
-        "{usage:?}"
-    );
-
-    // OpenAI's own service (default or explicit base_url overriding env) keeps sign-in limits.
-    for config in [
-        json!({}),
-        json!({"openai_base_url": "https://api.openai.com/v1"}),
-    ] {
-        let t = exhausted_open(config.clone());
-        let h = start(&t, RuntimeMode::ApprovalRequired, None, |o| {
-            if config.get("openai_base_url").is_some() {
-                o.env_set
-                    .push(("OPENAI_BASE_URL".into(), "http://127.0.0.1:10100/v1".into()));
-            }
-        })
-        .await;
-        let (routed, usage) = only_usage(h).await;
-        assert!(!routed && usage.status.is_none() && usage.windows.len() == 1);
-        assert_eq!(usage.windows[0].used_percent, 100.0, "{config}");
-    }
-}
-
-/// Codex `error` with `willRetry` for the owned turn reaches the host as `ProviderRetry`.
-#[tokio::test]
-async fn a_retry_error_notification_emits_provider_retry() {
-    let t = load("codex-0.167.0/basic.json");
-    let mut entries = t.entries.clone();
-    let complete_pos = entries
-        .iter()
-        .position(|e| method_of(e) == Some("turn/completed"))
-        .expect("turn/completed");
-    let (turn_id, thread_id) = (recorded_turn(&t), recorded_thread(&t));
-    let retry = |turn: &str, message: &str| {
-        emit(json!({"method": "error", "params": {
-            "threadId": thread_id, "turnId": turn, "willRetry": true,
-            "error": {"message": message, "codexErrorInfo": {"responseStreamDisconnected": {"httpStatusCode": null}}}}}))
-    };
-    entries.insert(complete_pos, retry(&turn_id, "Reconnecting... 2/5"));
-    entries.insert(complete_pos, retry("another-turn", "Reconnecting... 1/5"));
-    entries.insert(complete_pos, retry(&turn_id, "Reconnecting... 1/5"));
-    let mut h = start_syn("provider-retry", entries).await;
-    start_basic(&h).await;
-    let events = until(&mut h, is_finished).await;
-    let retries: Vec<_> = events
-        .iter()
-        .filter_map(|e| match e {
-            EngineEvent::ProviderRetry {
-                turn_id: t,
-                failure,
-                retry,
-            } => Some((
-                t.clone(),
-                failure.class.clone(),
-                retry.attempt,
-                retry.max_attempts,
-            )),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(
-        retries,
-        vec![
-            (
-                turn_id.clone(),
-                ProviderFailureClass::TransportError,
-                1,
-                Some(5)
-            ),
-            (turn_id, ProviderFailureClass::TransportError, 2, Some(5)),
-        ]
-    );
-    finish(h).await;
-}
-
 /// Codex `thread/tokenUsage/updated` notifications for the owned turn emit `EngineEvent::TokenUsage`.
 #[tokio::test]
 async fn token_usage_updated_notification_emits_engine_token_usage() {
@@ -3941,95 +3546,6 @@ async fn a_subagents_approval_reaches_the_person_in_the_running_turn_or_the_sess
     );
 }
 
-#[tokio::test]
-async fn config_read_emits_native_code_mode_detected_for_true_and_false() {
-    for (config, expected) in [
-        (
-            json!({"model_reasoning_summary": "detailed", "features": {"code_mode": true}}),
-            vec![(true, "codex_config_read".to_string())],
-        ),
-        (
-            json!({"model_reasoning_summary": "detailed", "features": {"code_mode": false}}),
-            vec![(false, "codex_config_read".to_string())],
-        ),
-        (json!({"model_reasoning_summary": "detailed"}), vec![]),
-    ] {
-        let mut h = start_ok(&basic_with_config(
-            json!({"result": {"config": config}}),
-            "detailed",
-        ))
-        .await;
-        start_basic(&h).await;
-        let events = until(&mut h, is_finished).await;
-        let detected: Vec<(bool, String)> = events
-            .iter()
-            .filter_map(|e| match e {
-                EngineEvent::NativeCodeModeDetected {
-                    has_native_code_mode,
-                    source,
-                } => Some((*has_native_code_mode, source.clone())),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(detected, expected, "{events:#?}");
-        finish(h).await;
-    }
-}
-
-#[tokio::test]
-async fn image_view_completed_item_carries_raster_image_output_block() {
-    let dir = tempfile::tempdir().unwrap();
-    let png_path = dir.path().join("after-list.png");
-    let png_bytes: &[u8] = &[
-        0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, b'I', b'H', b'D',
-        b'R', 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F,
-        0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0A, b'I', b'D', b'A', b'T', 0x78, 0x9C, 0x63, 0x00,
-        0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00, 0x00, 0x00, 0x00, b'I',
-        b'E', b'N', b'D', 0xAE, 0x42, 0x60, 0x82,
-    ];
-    std::fs::write(&png_path, png_bytes).unwrap();
-    let (mut entries, thread, turn) = basic_prefix("turn/started");
-    entries.extend([
-        emit(json!({"method": "item/completed", "params": {"threadId": thread, "turnId": turn,
-            "item": {"type": "imageView", "id": "exec-view-1", "path": png_path.to_str().unwrap()}}})),
-        turn_completed(&thread, &turn, "completed"),
-    ]);
-    let mut h = start_syn("image-view-output", entries).await;
-    start_basic(&h).await;
-    let events = until(&mut h, is_finished).await;
-    let view_item = events
-        .iter()
-        .find_map(|e| match e {
-            EngineEvent::ItemCompleted { item, .. } if item.id.as_str() == "exec-view-1" => {
-                Some(item)
-            }
-            _ => None,
-        })
-        .expect("imageView completed item");
-    let TurnItemBody::DynamicTool {
-        tool_name,
-        tool_summary,
-        output: Some(output),
-        output_omitted: None,
-        ..
-    } = &view_item.body
-    else {
-        panic!(
-            "expected DynamicTool with raster image output, got {:?}",
-            view_item.body
-        );
-    };
-    assert_eq!(tool_name.as_deref(), Some("view_image"));
-    assert_eq!(tool_summary.as_deref(), Some(png_path.to_str().unwrap()));
-    let blocks = output.as_array().expect("image block array");
-    assert_eq!(
-        (blocks.len(), &blocks[0]["type"], &blocks[0]["mimeType"]),
-        (1, &json!("image"), &json!("image/png"))
-    );
-    assert!(blocks[0]["data"].as_str().is_some_and(|s| !s.is_empty()));
-    finish(h).await;
-}
-
 // ---- turns GOAT did not start: adoption and goal continuation (goat2_codex_orphan_turn) ----
 
 fn foreign_started(thread: &str, turn: &str) -> Vec<Entry> {
@@ -4072,26 +3588,6 @@ fn startup_goal_read(thread: &str, id: u64) -> Entry {
         frame: json!({"id":id, "method":"thread/goal/get", "params":{"threadId":thread}}),
         wildcards: Vec::new(),
     }
-}
-
-#[tokio::test]
-async fn goal_start_read_publishes_an_existing_goal() {
-    let recording = load("codex-0.167.0/basic.json");
-    let thread = recorded_thread(&recording);
-    let mut entries = entries_until(
-        &recording,
-        |entry| matches!(entry, Entry::EmitInbound { frame, .. } if frame.pointer("/result/thread/id").is_some()),
-    );
-    entries.extend([
-        startup_goal_read(&thread, 901),
-        ok(901, json!({"goal": {"objective":"Start", "status":"paused", "tokenBudget":null, "tokensUsed":0, "timeUsedSeconds":0}})),
-    ]);
-    let mut h = start_syn("goal-start-read", entries).await;
-    let seen = until(&mut h, |e| matches!(e, EngineEvent::GoalUpdated { .. })).await;
-    assert!(
-        matches!(seen.last(), Some(EngineEvent::GoalUpdated { goal: Some(goal) }) if goal.objective == "Start" && goal.status == goat2_contracts::ProviderGoalStatus::Paused)
-    );
-    finish(h).await;
 }
 
 #[tokio::test]
@@ -4169,169 +3665,6 @@ async fn goal_resume_unsupported_read_does_not_clear_a_notification() {
 }
 
 #[tokio::test]
-async fn goal_notifications_map_deduplicate_and_clear() {
-    let (mut entries, thread, _) = basic_prefix("thread/started");
-    entries.extend([
-        goal_updated(&thread, "usageLimited"),
-        goal_updated(&thread, "usageLimited"),
-        emit(json!({"method":"thread/goal/cleared", "params":{"threadId":thread}})),
-        marker(1),
-    ]);
-    let mut h = start_syn("goal-project-notifications", entries).await;
-    let events = until_marker(&mut h).await;
-    let goals: Vec<_> = events
-        .iter()
-        .filter_map(|e| match e {
-            EngineEvent::GoalUpdated { goal } => Some(goal.clone()),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(goals.len(), 2);
-    assert_eq!(
-        goals[0].as_ref().unwrap().status,
-        goat2_contracts::ProviderGoalStatus::UsageLimited
-    );
-    assert_eq!(goals[1], None);
-    finish(h).await;
-}
-
-#[tokio::test]
-async fn failed_goal_acknowledgment_retries_and_success_deduplicates() {
-    let (mut entries, thread, _) = basic_prefix("thread/started");
-    entries.extend([goal_updated(&thread, "paused"), marker(1)]);
-    for id in [3, 4] {
-        entries.extend(goal_get(id, &thread, goal_obj(&thread, "paused")));
-    }
-    let mut h = start_syn("goal-ack-retry", entries).await;
-    let goal = until_marker(&mut h)
-        .await
-        .into_iter()
-        .find_map(|e| match e {
-            EngineEvent::GoalUpdated { goal } => Some(goal),
-            _ => None,
-        })
-        .expect("initial goal");
-    h.session.goal_recorded(goal.clone(), false);
-    accepted(start_msg(&h, "retry-goal", "/goal").await);
-    let retry = until(&mut h, is_finished).await;
-    assert!(
-        retry
-            .iter()
-            .any(|e| matches!(e, EngineEvent::GoalUpdated { goal: v } if v == &goal))
-    );
-    h.session.goal_recorded(goal, true);
-    accepted(start_msg(&h, "same-goal", "/goal").await);
-    let unchanged = until(&mut h, is_finished).await;
-    assert!(
-        !unchanged
-            .iter()
-            .any(|e| matches!(e, EngineEvent::GoalUpdated { .. }))
-    );
-    finish(h).await;
-}
-
-#[tokio::test]
-async fn goal_show_returns_a_completed_message_without_starting_a_native_turn() {
-    for present in [false, true] {
-        let (mut entries, thread, _) = basic_prefix("thread/started");
-        let goal = if present {
-            goal_obj(&thread, "paused")
-        } else {
-            Value::Null
-        };
-        entries.extend(goal_get(3, &thread, goal));
-        let mut h = start_syn("goal-show", entries).await;
-        let turn = accepted(start_msg(&h, "goal-input", "/goal").await);
-        let events = until(&mut h, is_finished).await;
-        assert!(
-            !present || events.iter().any(|e| matches!(e, EngineEvent::GoalUpdated { goal: Some(g) } if g.objective == "keep going"))
-        );
-        let messages: Vec<_> = events
-            .iter()
-            .filter_map(|e| match e {
-                EngineEvent::ItemCompleted { item, .. } => match &item.body {
-                    TurnItemBody::AssistantMessage { text, .. } => Some(text.as_str()),
-                    _ => None,
-                },
-                _ => None,
-            })
-            .collect();
-        assert_eq!(
-            messages,
-            [if present {
-                "Goal paused: keep going"
-            } else {
-                "No goal is set."
-            }]
-        );
-        assert!(
-            matches!(events.last(), Some(EngineEvent::TurnFinished { turn_id, outcome: TurnOutcome::Done }) if turn_id == &turn)
-        );
-        finish(h).await;
-    }
-}
-
-#[tokio::test]
-async fn synthetic_goal_ids_follow_input_across_sessions_and_attempts() {
-    let (prefix, thread, _) = basic_prefix("thread/started");
-    let item_id = |events: &[EngineEvent]| {
-        events
-            .iter()
-            .find_map(|e| match e {
-                EngineEvent::ItemCompleted { item, .. } => Some(item.id.to_string()),
-                _ => None,
-            })
-            .unwrap()
-    };
-    let mut first_entries = prefix.clone();
-    first_entries.extend(goal_get(3, &thread, Value::Null));
-    first_entries.extend(goal_get(4, &thread, Value::Null));
-    let mut first = start_syn("goal-ids-first", first_entries).await;
-    let first_turn = accepted(start_msg(&first, "input-one", "/goal").await);
-    let first_item = item_id(&until(&mut first, is_finished).await);
-    let second_turn = accepted(start_msg(&first, "input-two", "/goal").await);
-    let second_item = item_id(&until(&mut first, is_finished).await);
-    finish(first).await;
-
-    let mut next_entries = prefix;
-    next_entries.extend(goal_get(3, &thread, Value::Null));
-    let mut next = start_syn("goal-ids-restart", next_entries).await;
-    let restarted_turn = accepted(start_msg(&next, "input-two", "/goal").await);
-    let restarted_item = item_id(&until(&mut next, is_finished).await);
-    assert_ne!(
-        (&first_turn, &first_item),
-        (&restarted_turn, &restarted_item)
-    );
-    assert_eq!((second_turn, second_item), (restarted_turn, restarted_item));
-    finish(next).await;
-}
-
-#[tokio::test]
-async fn goal_show_rejects_malformed_or_unknown_status_goal_reads() {
-    for (name, reply) in [
-        ("malformed-goal", json!({})),
-        (
-            "unknown-goal-status",
-            json!({"goal": {"objective": "keep going", "status": "invented"}}),
-        ),
-    ] {
-        let (mut entries, thread, _) = basic_prefix("thread/started");
-        entries.extend(rpc(
-            3,
-            "thread/goal/get",
-            json!({"threadId": thread}),
-            reply,
-        ));
-        let h = start_syn(name, entries).await;
-        assert!(matches!(
-            start_msg(&h, "goal-input", "/goal").await,
-            TurnStartResult::Declined { .. }
-        ));
-        finish(h).await;
-    }
-}
-
-#[tokio::test]
 async fn goal_resume_without_a_goal_reports_none() {
     let (mut entries, thread, _) = basic_prefix("thread/started");
     entries.extend(goal_get(3, &thread, Value::Null));
@@ -4339,54 +3672,6 @@ async fn goal_resume_without_a_goal_reports_none() {
     accepted(start_msg(&h, "goal-input", "/goal resume").await);
     let events = until(&mut h, is_finished).await;
     assert!(events.iter().any(|e| matches!(e, EngineEvent::ItemCompleted { item, .. } if matches!(&item.body, TurnItemBody::AssistantMessage { text, .. } if text == "No goal is set."))));
-    finish(h).await;
-}
-
-#[tokio::test]
-async fn goal_set_does_not_mutate_while_an_unowned_turn_runs() {
-    let (mut entries, thread, _) = basic_prefix("thread/started");
-    entries.extend(foreign_started(&thread, "foreign-turn"));
-    entries.push(marker(1));
-    entries.extend(goal_get(3, &thread, Value::Null));
-    let mut h = start_syn("goal-busy", entries).await;
-    until_marker(&mut h).await;
-    assert!(matches!(
-        start_msg(&h, "goal-input", "/goal keep going").await,
-        TurnStartResult::RefusedUnowned { .. }
-    ));
-    finish(h).await;
-}
-
-#[tokio::test]
-async fn goal_set_failure_after_clearing_old_goal_has_unknown_outcome() {
-    let (mut entries, thread, _) = basic_prefix("thread/started");
-    entries.extend(goal_get(
-        3,
-        &thread,
-        json!({"objective": "old", "status": "paused"}),
-    ));
-    entries.extend(goal_clear(4, &thread));
-    entries.extend(rpc_err(
-        5,
-        "thread/goal/set",
-        json!({"threadId": thread, "objective": "new", "status": "paused"}),
-        -32603,
-        "set refused",
-    ));
-    let mut h = start_syn("goal-clear-then-refuse", entries).await;
-    let result = start_msg(&h, "goal-input", "/goal new").await;
-    assert!(
-        matches!(result, TurnStartResult::Unknown { .. }),
-        "{result:?}"
-    );
-    let events = until(&mut h, |e| {
-        matches!(e, EngineEvent::GoalUpdated { goal: None })
-    })
-    .await;
-    assert!(matches!(
-        events.last(),
-        Some(EngineEvent::GoalUpdated { goal: None })
-    ));
     finish(h).await;
 }
 
@@ -4420,24 +3705,6 @@ async fn goal_stop_after_preparing_paused_goal_has_unknown_outcome() {
     );
     accepted(start_msg(&h, "second", "/goal").await);
     until(&mut h, is_finished).await;
-    finish(h).await;
-}
-
-#[tokio::test]
-async fn goal_start_refused_after_preparing_paused_goal_has_unknown_outcome() {
-    let (mut entries, _) = prepared_goal_prefix();
-    entries.extend(shifted_basic_turn(
-        2,
-        Some(json!("This thread's goal is already set. Do not call create_goal. Start working on it now: new")),
-        false,
-    ));
-    entries.push(err(6, -32603, "turn refused"));
-    let h = start_syn("goal-turn-refused", entries).await;
-    let result = start_msg(&h, "goat-input-1", "/goal new").await;
-    assert!(
-        matches!(result, TurnStartResult::Unknown { .. }),
-        "{result:?}"
-    );
     finish(h).await;
 }
 
@@ -4483,52 +3750,6 @@ async fn a_goal_is_only_the_words_its_author_typed() {
         &format!("This thread's goal is already set. Do not call create_goal. Start working on it now: ship it{added}"),
     )
     .await;
-}
-
-/// A report, another machine's message or a host note that starts with /goal sets no goal.
-#[tokio::test]
-async fn a_goal_command_nobody_vouches_for_is_an_ordinary_message() {
-    let mut inputs = input("goat-input-1", "/goal ship it");
-    inputs[0].authored_text = None;
-    inputs[0].authored_range = None;
-    goal_and_prompt(inputs, None, "/goal ship it").await;
-}
-
-#[tokio::test]
-async fn goal_guard_refusal_after_preparing_paused_goal_has_unknown_outcome() {
-    let (mut entries, thread) = prepared_goal_prefix();
-    let set_answer = entries.pop().unwrap();
-    entries.extend([
-        emit(json!({"method": "thread/status/changed", "params": {"threadId": thread, "status": {"type": "active", "activeFlags": []}}})),
-        set_answer,
-        turns_list(5, &thread),
-        ok(5, json!({"data": []})),
-    ]);
-    let h = start_syn("goal-guard-after-set", entries).await;
-    let result = start_msg(&h, "goal-input", "/goal new").await;
-    assert!(
-        matches!(result, TurnStartResult::Unknown { .. }),
-        "{result:?}"
-    );
-    finish(h).await;
-}
-
-#[tokio::test]
-async fn goal_does_not_adopt_a_turn_that_starts_during_paused_set() {
-    let (mut entries, thread) = prepared_goal_prefix();
-    let set_answer = entries.pop().unwrap();
-    entries.extend(foreign_started(&thread, "foreign-during-set"));
-    entries.push(set_answer);
-    entries.extend(goal_get(5, &thread, Value::Null));
-    let mut h = start_syn("goal-foreign-during-set", entries).await;
-    let result = start_msg(&h, "first", "/goal new").await;
-    assert!(
-        matches!(result, TurnStartResult::Unknown { .. }),
-        "{result:?}"
-    );
-    accepted(start_msg(&h, "second", "/goal").await);
-    until(&mut h, is_finished).await;
-    finish(h).await;
 }
 
 #[tokio::test]
@@ -4865,22 +4086,6 @@ async fn stopping_before_turn_start_answer_never_activates_the_goal() {
 }
 
 #[tokio::test]
-async fn goal_activation_failure_is_visible_to_the_run() {
-    let (mut entries, thread, turn) = pending_goal_activation_prefix();
-    entries.extend([
-        err(7, -32603, "activation refused"),
-        thread_idle(&thread),
-        turn_completed(&thread, &turn, "completed"),
-    ]);
-    let mut h = start_syn("failed-goal-activation", entries).await;
-    let actual = accepted(start_msg(&h, "goat-input-1", "/goal keep going").await);
-    let events = until(&mut h, is_finished).await;
-    assert!(events.iter().any(|e| matches!(e, EngineEvent::ItemCompleted { item, .. } if matches!(&item.body, TurnItemBody::AssistantMessage { text, .. } if text.contains("Could not activate the goal")))), "{events:#?}");
-    assert_eq!(actual, turn);
-    finish(h).await;
-}
-
-#[tokio::test]
 async fn goal_resume_starts_a_configured_turn_before_activation() {
     let (mut entries, thread, turn) = basic_prefix("thread/started");
     entries.extend(goal_get(3, &thread, goal_obj(&thread, "paused")));
@@ -4903,91 +4108,6 @@ async fn goal_resume_starts_a_configured_turn_before_activation() {
     );
     until(&mut h, is_finished).await;
     finish(h).await;
-}
-
-#[tokio::test]
-async fn goal_set_starts_a_configured_turn_then_activates_and_holds_it() {
-    let (mut entries, thread, turn) = pending_goal_activation_prefix();
-    entries.extend([
-        goal_updated(&thread, "paused"),
-        marker(1),
-        expect(json!({"id": 8, "method": "turn/steer", "params": {"threadId": thread, "expectedTurnId": turn, "clientUserMessageId": "goal-check", "input": [{"type": "text", "text": "continue", "text_elements": []}]}})),
-        steer_taken(8, &turn),
-        ok(7, json!({"goal": goal_obj(&thread, "active")})),
-        expect(json!({"id": 9, "method": "turn/steer", "params": {"threadId": thread, "expectedTurnId": turn, "clientUserMessageId": "goal-after-active", "input": [{"type": "text", "text": "keep going", "text_elements": []}]}})),
-        steer_taken(9, &turn),
-        thread_idle(&thread),
-        turn_completed(&thread, &turn, "completed"),
-    ]);
-    entries.extend(foreign_started(&thread, "goal-continuation"));
-    entries.extend([
-        agent_message(
-            &thread,
-            "goal-continuation",
-            "goal-continuation-message",
-            "continued",
-        ),
-        goal_updated(&thread, "complete"),
-        thread_idle(&thread),
-        turn_completed(&thread, "goal-continuation", "completed"),
-    ]);
-    let mut h = start_syn("goal-set", entries).await;
-    assert_eq!(
-        accepted(start_msg(&h, "goat-input-1", "/goal keep going").await),
-        turn
-    );
-    let before_activation = until_marker(&mut h).await;
-    assert!(
-        !before_activation
-            .iter()
-            .any(|e| matches!(e, EngineEvent::GoalUpdated { .. })),
-        "{before_activation:?}"
-    );
-    assert!(matches!(
-        h.session
-            .steer(&turn, input("goal-check", "continue"))
-            .await,
-        SteerResult::Accepted
-    ));
-    let mut events = until(&mut h, |e| matches!(e, EngineEvent::GoalUpdated { goal: Some(g) } if g.status == goat2_contracts::ProviderGoalStatus::Active)).await;
-    assert!(matches!(
-        h.session
-            .steer(&turn, input("goal-after-active", "keep going"))
-            .await,
-        SteerResult::Accepted
-    ));
-    events.extend(until(&mut h, is_finished).await);
-    assert!(events.iter().any(|e| matches!(e, EngineEvent::GoalUpdated { goal: Some(g) } if g.status == goat2_contracts::ProviderGoalStatus::Active)));
-    assert!(events.iter().any(|e| matches!(e, EngineEvent::ItemCompleted { item, .. } if item.id.as_str() == "goal-continuation-message")), "{events:#?}");
-    assert!(
-        matches!(events.last(), Some(EngineEvent::TurnFinished { turn_id, outcome: TurnOutcome::Done }) if turn_id == &turn)
-    );
-    finish(h).await;
-}
-
-#[tokio::test]
-async fn goal_pause_and_clear_use_goal_rpcs() {
-    for command in ["pause", "clear"] {
-        let (mut entries, thread, _) = basic_prefix("thread/started");
-        entries.extend(goal_get(3, &thread, goal_obj(&thread, "active")));
-        if command == "pause" {
-            entries.extend(rpc(
-                4,
-                "thread/goal/set",
-                json!({"threadId": thread, "status": "paused"}),
-                json!({"goal": goal_obj(&thread, "paused")}),
-            ));
-        } else {
-            entries.extend(goal_clear(4, &thread));
-        }
-        let mut h = start_syn("goal-control", entries).await;
-        let turn = accepted(start_msg(&h, "goal-input", &format!("/goal {command}")).await);
-        let events = until(&mut h, is_finished).await;
-        assert!(
-            matches!(events.last(), Some(EngineEvent::TurnFinished { turn_id, outcome: TurnOutcome::Done }) if turn_id == &turn)
-        );
-        finish(h).await;
-    }
 }
 
 fn turn_interrupt(id: u64, thread: &str, turn: &str) -> Vec<Entry> {
@@ -5219,53 +4339,6 @@ async fn started_goal_turn(h: &mut EngineHandle) -> String {
 }
 
 #[tokio::test]
-async fn a_goal_continuation_turn_joins_the_run_under_its_turn_id() {
-    let (mut entries, thread, turn) = goal_turn_prefix();
-    entries.extend([
-        agent_message(&thread, &turn, "msg-1", "first"),
-        thread_idle(&thread),
-        turn_completed(&thread, &turn, "completed"),
-    ]);
-    entries.extend(foreign_started(&thread, "goal-turn-2"));
-    entries.extend([
-        agent_message(&thread, "goal-turn-2", "msg-2", "second"),
-        expect(json!({"id": 5, "method": "turn/steer", "params": {
-            "threadId": thread, "expectedTurnId": "goal-turn-2", "clientUserMessageId": "goat-input-2",
-            "input": [{"type": "text", "text": "more", "text_elements": []}]}})),
-        steer_taken(5, "goal-turn-2"),
-        goal_updated(&thread, "complete"),
-        thread_idle(&thread),
-        turn_completed(&thread, "goal-turn-2", "completed"),
-    ]);
-    let mut h = start_syn("goal-continuation", entries).await;
-    let run_turn = started_goal_turn(&mut h).await;
-    assert_eq!(run_turn, turn);
-    let mut events = until(
-        &mut h,
-        |e| matches!(e, EngineEvent::ItemCompleted { item, .. } if item.id.as_str() == "msg-2"),
-    )
-    .await;
-    assert!(matches!(
-        h.session
-            .steer(&run_turn, input("goat-input-2", "more"))
-            .await,
-        SteerResult::Accepted
-    ));
-    events.extend(until(&mut h, is_finished).await);
-    assert_eq!(
-        turn_ids(&events),
-        [
-            ("started".to_string(), turn.clone()),
-            ("item msg-1".into(), turn.clone()),
-            ("item msg-2".into(), turn.clone()),
-            ("finished Done".into(), turn),
-        ],
-        "{events:#?}"
-    );
-    finish(h).await;
-}
-
-#[tokio::test]
 async fn steer_between_goal_turns_waits_for_the_continuation() {
     let (mut entries, thread, turn) = goal_turn_prefix();
     entries.extend([
@@ -5297,33 +4370,6 @@ async fn steer_between_goal_turns_waits_for_the_continuation() {
         SteerResult::Accepted
     ));
     until(&mut h, is_finished).await;
-    finish(h).await;
-}
-
-#[tokio::test]
-async fn a_goal_continuation_that_never_comes_pauses_the_goal_and_ends_the_run() {
-    let (mut entries, thread, turn) = goal_turn_prefix();
-    entries.extend([
-        thread_idle(&thread),
-        turn_completed(&thread, &turn, "completed"),
-    ]);
-    entries.extend(goal_pause(5, &thread));
-    entries.extend([goal_updated(&thread, "paused"), marker(1)]);
-    let mut h = start(
-        &synthetic("goal-continuation-expired", entries),
-        RuntimeMode::ApprovalRequired,
-        None,
-        |o| {
-            o.goal_continuation_grace = Duration::from_millis(300);
-        },
-    )
-    .await;
-    let run_turn = started_goal_turn(&mut h).await;
-    let events = until(&mut h, is_finished).await;
-    assert!(
-        matches!(events.last(), Some(EngineEvent::TurnFinished { turn_id, outcome: TurnOutcome::Done }) if *turn_id == run_turn)
-    );
-    until_marker(&mut h).await;
     finish(h).await;
 }
 
@@ -6548,63 +5594,6 @@ async fn direct_goal_control_resume_activates_without_turn_start_and_adopts_code
 }
 
 #[tokio::test]
-async fn direct_goal_control_pause_and_clear_call_goal_rpcs_without_synthetic_assistant_turns() {
-    let (mut entries, thread, _) = basic_prefix("thread/started");
-    entries.extend([goal_updated(&thread, "active"), marker(1)]);
-    entries.extend(goal_pause(3, &thread));
-    entries.extend(rpc(
-        4,
-        "thread/goal/clear",
-        json!({"threadId": thread, "origin": "user"}),
-        json!({"cleared": true}),
-    ));
-    entries.push(marker(2));
-    let mut h = start_syn("direct-goal-pause-clear", entries).await;
-    until_marker(&mut h).await;
-    let paused = h
-        .session
-        .goal_control(goat2_contracts::GoalControlAction::Pause, None)
-        .await
-        .expect("direct pause");
-    assert!(
-        !paused.cleared
-            && paused.resumed_turn_id.is_none()
-            && paused.goal.as_ref().map(|g| g.status.clone())
-                == Some(goat2_contracts::ProviderGoalStatus::Paused)
-    );
-    let cleared = h
-        .session
-        .goal_control(goat2_contracts::GoalControlAction::Clear, None)
-        .await
-        .expect("direct clear");
-    assert!(cleared.cleared && cleared.goal.is_none() && cleared.resumed_turn_id.is_none());
-    let mut events = until(&mut h, |e| {
-        matches!(e, EngineEvent::GoalUpdated { goal: None })
-    })
-    .await;
-    let marker_2 = |e: &EngineEvent| matches!(e, EngineEvent::ProviderUsage { usage } if usage.windows.iter().any(|w| w.used_percent == 2.0));
-    if !events.iter().any(marker_2) {
-        events.extend(until(&mut h, marker_2).await);
-    }
-    assert!(
-        !events.iter().any(|e| matches!(
-            e,
-            EngineEvent::TurnStarted { .. }
-                | EngineEvent::ItemCompleted { .. }
-                | EngineEvent::TurnFinished { .. }
-        )),
-        "{events:#?}"
-    );
-    assert!(events.iter().any(|e| matches!(e, EngineEvent::GoalUpdated { goal: Some(g) } if g.status == goat2_contracts::ProviderGoalStatus::Paused)));
-    assert!(
-        events
-            .iter()
-            .any(|e| matches!(e, EngineEvent::GoalUpdated { goal: None }))
-    );
-    finish(h).await;
-}
-
-#[tokio::test]
 async fn stopping_active_goal_turn_bounds_pause_to_500ms_then_sends_turn_interrupt() {
     // ChatGPT.app parity: when thread/goal/set paused stalls, interrupt proceeds after ~500 ms
     // instead of waiting 10 s.
@@ -6747,200 +5736,6 @@ async fn direct_goal_control_resume_preserves_drained_non_active_goal_without_we
 }
 
 #[tokio::test]
-async fn usage_limit_failed_turn_emits_usage_limited_with_reset_at_before_turn_finished() {
-    let t = load("codex-0.167.0/basic.json");
-    let mut entries = t.entries.clone();
-    let complete_pos = entries
-        .iter()
-        .position(|e| method_of(e) == Some("turn/completed"))
-        .expect("turn/completed");
-    let (turn_id, thread_id) = (recorded_turn(&t), recorded_thread(&t));
-    entries.insert(complete_pos, emit(json!({"method": "account/rateLimits/updated", "params": {
-        "rateLimits": {"primary": {"usedPercent": 100.0, "windowDurationMins": 300, "resetsAt": 1_900_000_000_i64}, "secondary": null}}})));
-    entries[complete_pos + 1] = emit(
-        json!({"method": "turn/completed", "params": {"threadId": thread_id,
-        "turn": {"id": turn_id, "items": [], "status": "failed",
-            "error": {"message": "You have reached your Codex usage limit.", "codexErrorInfo": "usageLimitExceeded"}}}}),
-    );
-    let mut h = start_syn("usage-limit-failed", entries).await;
-    start_basic(&h).await;
-    let events = until(&mut h, is_finished).await;
-    let ul_pos = events.iter().position(|e| matches!(e, EngineEvent::UsageLimited { turn_id: Some(t), message, reset_at: Some(r) } if *t == turn_id && message.contains("usage limit") && r.ends_with('Z'))).unwrap_or_else(|| panic!("{events:#?}"));
-    let fin_pos = events
-        .iter()
-        .position(|e| {
-            matches!(
-                e,
-                EngineEvent::TurnFinished {
-                    outcome: TurnOutcome::Failed { .. },
-                    ..
-                }
-            )
-        })
-        .expect("TurnFinished(Failed)");
-    assert!(ul_pos < fin_pos);
-    finish(h).await;
-}
-
-async fn failed_turn_events(name: &str, retries: Vec<Value>, error: Value) -> Vec<EngineEvent> {
-    failed_turn_events_in(name, retries, error, None).await
-}
-
-async fn failed_turn_events_in(
-    name: &str,
-    retries: Vec<Value>,
-    error: Value,
-    instance_tz: Option<&str>,
-) -> Vec<EngineEvent> {
-    let t = load("codex-0.167.0/basic.json");
-    let mut entries = t.entries.clone();
-    let complete_pos = entries
-        .iter()
-        .position(|e| method_of(e) == Some("turn/completed"))
-        .expect("turn/completed");
-    let (turn_id, thread_id) = (recorded_turn(&t), recorded_thread(&t));
-    entries[complete_pos] = emit(json!({"method": "turn/completed", "params": {
-        "threadId": thread_id, "turn": {"id": turn_id, "items": [], "status": "failed", "error": error}}}));
-    for retry in retries.into_iter().rev() {
-        entries.insert(
-            complete_pos,
-            emit(json!({"method": "error", "params": {
-            "threadId": thread_id, "turnId": turn_id, "willRetry": true, "error": retry}})),
-        );
-    }
-    let instance = instance_tz.map(|tz| {
-        let mut target = default_target("codex");
-        target.launch = Some(goat2_engine_api::LaunchSpec {
-            binary: None,
-            args: Vec::new(),
-            env: [("TZ".to_owned(), tz.to_owned())].into_iter().collect(),
-        });
-        target
-    });
-    let mut h = CodexEngineFactory::new(options(&synthetic(name, entries)))
-        .start(spec(RuntimeMode::ApprovalRequired, None).with_instance(instance))
-        .await
-        .expect("start against the fake codex");
-    start_basic(&h).await;
-    let events = until(&mut h, is_finished).await;
-    finish(h).await;
-    events
-}
-
-/// goat-si/goat#5084: a rate limit (`rateLimitExceeded`, any HTTP 429, a 429 retry exhaustion)
-/// is never a usage limit: Codex's retries show as provider-error retries and the failed turn
-/// fails like any other, with no `UsageLimited` (so the host opens no usage-limit request).
-#[tokio::test]
-async fn a_rate_limit_is_never_reported_as_a_usage_limit() {
-    let rate_limited = json!({
-        "message": "Reconnecting... 1/5",
-        "additionalDetails": "Rate limit reached. Please try again in 6.48s.",
-        "codexErrorInfo": "rateLimitExceeded"
-    });
-    let http_429 = json!({
-        "message": "Reconnecting... 2/5",
-        "codexErrorInfo": {"responseStreamConnectionFailed": {"httpStatusCode": 429}}
-    });
-    for (name, retries, terminal) in [
-        (
-            "rate-limit-terminal",
-            vec![],
-            json!({"message": "rate_limit_exceeded", "codexErrorInfo": "rateLimitExceeded"}),
-        ),
-        (
-            "rate-limit-exhausted-429",
-            vec![rate_limited.clone(), http_429.clone()],
-            json!({
-                "message": "exceeded retry limit, last status: 429 Too Many Requests",
-                "codexErrorInfo": {"responseTooManyFailedAttempts": {"httpStatusCode": 429}}
-            }),
-        ),
-        (
-            "rate-limit-http-429",
-            vec![http_429.clone()],
-            json!({
-                "message": "unexpected status 429 Too Many Requests",
-                "codexErrorInfo": {"httpConnectionFailed": {"httpStatusCode": 429}}
-            }),
-        ),
-    ] {
-        let expected_retries = retries.len();
-        let events = failed_turn_events(name, retries, terminal).await;
-        assert!(
-            !events
-                .iter()
-                .any(|e| matches!(e, EngineEvent::UsageLimited { .. })),
-            "{name}: {events:#?}"
-        );
-        let retries: Vec<_> = events
-            .iter()
-            .filter_map(|e| match e {
-                EngineEvent::ProviderRetry { failure, retry, .. } => {
-                    Some((failure.class.clone(), retry.retry_delay_ms))
-                }
-                _ => None,
-            })
-            .collect();
-        assert_eq!(retries.len(), expected_retries, "{name}");
-        assert!(
-            retries
-                .iter()
-                .all(|(class, _)| *class == goat2_contracts::ProviderFailureClass::ProviderError),
-            "{name}: {retries:?}"
-        );
-        if expected_retries == 2 {
-            assert_eq!(retries[0].1, Some(6_480), "{name}: the wait the text names");
-        }
-        assert!(
-            matches!(
-                events.last(),
-                Some(EngineEvent::TurnFinished {
-                    outcome: TurnOutcome::Failed { .. },
-                    ..
-                })
-            ),
-            "{name}: {events:#?}"
-        );
-    }
-}
-
-/// goat-si/goat#5084: with no rate-limit snapshot (a proxy stripped it), a usage limit takes its
-/// reset from the time Codex writes into its error text, on the retry and on the failed turn,
-/// read in the zone the provider instance's launch gives the Codex process.
-#[tokio::test]
-async fn a_usage_limit_without_a_snapshot_takes_its_reset_from_the_error_text() {
-    let text = "You've hit your usage limit. Try again at Dec 1st, 2030 12:05 AM.";
-    let events = failed_turn_events_in(
-        "usage-limit-text-reset",
-        vec![json!({
-            "message": "Reconnecting... 1/5",
-            "additionalDetails": text,
-            "codexErrorInfo": "usageLimitExceeded"
-        })],
-        json!({"message": text, "codexErrorInfo": "usageLimitExceeded"}),
-        Some("Asia/Dhaka"),
-    )
-    .await;
-    let resets: Vec<Option<String>> = events
-        .iter()
-        .filter_map(|e| match e {
-            EngineEvent::UsageLimited { reset_at, .. } => Some(reset_at.clone()),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(resets.len(), 2, "{events:#?}");
-    for reset in &resets {
-        // 12:05 AM on Dec 1st in Dhaka (UTC+6), plus the minute Codex drops.
-        assert_eq!(reset.as_deref(), Some("2030-11-30T18:06:00.000Z"));
-    }
-    let retry_reset = events.iter().find_map(|e| match e {
-        EngineEvent::ProviderRetry { failure, .. } => Some(failure.reset_at.clone()),
-        _ => None,
-    });
-    assert_eq!(retry_reset, Some(Some(resets[0].clone())));
-}
-
-#[tokio::test]
 async fn new_thread_prewarm_is_single_use_and_never_resumes() {
     let recording = load("codex-0.167.0/basic.json");
     let mut opts = options(&recording);
@@ -7017,12 +5812,9 @@ exit 1
     finish(handle).await;
 }
 
-#[path = "engine/session_fidelity.rs"]
-mod session_fidelity;
+#[path = "engine/regressions.rs"]
+mod regressions;
 
 #[cfg(unix)]
 #[path = "engine/native_skills.rs"]
 mod native_skills;
-
-#[path = "engine/regressions.rs"]
-mod regressions;

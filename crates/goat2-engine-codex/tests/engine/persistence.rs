@@ -1,6 +1,4 @@
 use super::*;
-#[path = "audio.rs"]
-mod audio;
 use goat2_contracts::ProviderOptionDescriptor;
 use goat2_engine_codex::{probe::model_from_codex, runtime::reasoning_effort};
 

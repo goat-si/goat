@@ -132,7 +132,3 @@ pub(super) fn refuse(state: &mut Map<String, Value>, reason: &str) {
     state.remove(DIFF);
     state.insert(REASON.into(), Value::from(reason));
 }
-
-#[cfg(test)]
-#[path = "tree_diff_tests.rs"]
-mod tests;

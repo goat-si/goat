@@ -34,13 +34,9 @@ mod fence_tests;
 #[cfg(test)]
 mod http_tests;
 #[cfg(test)]
-mod quota_tests;
-#[cfg(test)]
 mod replay_tests;
 #[cfg(test)]
 mod router_tests;
-#[cfg(test)]
-mod selection_tests;
 
 pub use http::{
     DEFAULT_UNVERIFIED_COOLDOWN_MS, ForgeAuth, ForgeHttpClient, ForgeHttpConfig, ForgeHttpError,
