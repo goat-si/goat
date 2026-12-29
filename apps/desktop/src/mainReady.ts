@@ -141,7 +141,10 @@ export function beginDesktopHostStart(input: {
     spawnGateSettled = true;
   });
   supervisor.setSpawnReady(hostSpawnReady);
-  const startHost = () => void shippedHostVersionReady.then(() => supervisor.start());
+  const hostEnvironmentReady: Promise<unknown> = Promise.all([
+    shippedHostVersionReady,
+  ]);
+  const startHost = () => void hostEnvironmentReady.then(() => supervisor.start());
   const restartHost = () => {
     const win = mainWindow();
     if (supervisor.state.mode === "attached") {
@@ -160,7 +163,7 @@ export function beginDesktopHostStart(input: {
       cancelId: 1,
     };
     void (win ? dialog.showMessageBox(win, options) : dialog.showMessageBox(options)).then(({ response }) => {
-      if (response === 0) void shippedHostVersionReady.then(() => supervisor.restart());
+      if (response === 0) void hostEnvironmentReady.then(() => supervisor.restart());
     });
   };
   return { startHost, restartHost };
