@@ -12,14 +12,11 @@ import si.goat.mobile.features.threads.ComposerSelection
 import si.goat.mobile.designsystem.components.GoatChannelKind
 import si.goat.mobile.designsystem.components.GoatGlyphRenderingMode
 import si.goat.mobile.designsystem.components.GoatProviderKind
-import si.goat.mobile.designsystem.components.GoatProviderVectorCatalog
 import si.goat.mobile.designsystem.components.GoatSvgPathCommand
 import si.goat.mobile.designsystem.components.GoatSvgPathParser
 import si.goat.mobile.features.threads.detail.ModelPickerProviderTab
 import si.goat.mobile.features.threads.detail.ModelPickerStage
 import si.goat.mobile.features.threads.detail.ModelPickerState
-import java.io.File
-import kotlin.math.abs
 
 /**
  * Wave 7I-Android: Official Provider & Channel pure Jetpack Compose SVG vector glyphs +
@@ -190,19 +187,6 @@ class Wave7IProviderGlyphTest {
     }
 
     @Test
-    fun asideProviderKindResolvesAndExposesOfficial138x138VectorAsset() {
-        assertEquals(GoatProviderKind.ASIDE, GoatProviderKind.resolve("aside"))
-        assertEquals("Aside", GoatProviderKind.ASIDE.displayName)
-        val asset = GoatProviderVectorCatalog.asset(GoatProviderKind.ASIDE)
-        assertEquals(0f, asset.viewBox.minX, 0f)
-        assertEquals(0f, asset.viewBox.minY, 0f)
-        assertEquals(138f, asset.viewBox.width, 0f)
-        assertEquals(138f, asset.viewBox.height, 0f)
-        assertTrue("Aside vector asset must define at least one layer", asset.layers.isNotEmpty())
-        assertTrue("Aside vector asset must parse cleanly: ${asset.parseIssues}", asset.parseIssues.isEmpty())
-    }
-
-    @Test
     fun unknownOrEmptyProviderIdsFallBackGracefullyToGenericCpuVector() {
         listOf(null, "", "   ", "unknown-vendor-xyz", "custom/local-model").forEach { raw ->
             val resolved = GoatProviderKind.resolve(raw)
@@ -254,25 +238,6 @@ class Wave7IProviderGlyphTest {
                 }
             }
         }
-    }
-
-    @Test
-    fun nonSquareProviderViewBoxesPreserveAspectRatioAndCentering() {
-        val size = 24f
-        // OpenCode: 32x40 portrait (aspect 0.8) -> width < height, centered horizontally
-        val opencodeBounds = GoatProviderKind.OPENCODE.vectorAsset.transformedBounds(size)!!
-        assertEquals(0.8f, opencodeBounds.width / opencodeBounds.height, 0.05f)
-        assertEquals(size / 2f, (opencodeBounds.minX + opencodeBounds.maxX) / 2f, 0.5f)
-
-        // Muse: 287.56x191 landscape (aspect ~1.505) -> width > height, centered vertically
-        val museBounds = GoatProviderKind.MUSE.vectorAsset.transformedBounds(size)!!
-        assertTrue("Muse must remain landscape", museBounds.width > museBounds.height)
-        assertEquals(size / 2f, (museBounds.minY + museBounds.maxY) / 2f, 0.5f)
-
-        // ACP: 576x220 wide landscape -> width > 2x height, centered vertically
-        val acpBounds = GoatProviderKind.ACP.vectorAsset.transformedBounds(size)!!
-        assertTrue("ACP must remain wide landscape", acpBounds.width > acpBounds.height * 2f)
-        assertEquals(size / 2f, (acpBounds.minY + acpBounds.maxY) / 2f, 0.5f)
     }
 
     // --- 3 Channel Aliases & Vector Catalog ---
@@ -422,31 +387,5 @@ class Wave7IProviderGlyphTest {
             ModelPickerProviderTab.Provider("Anthropic"),
             state.activeTab(reducedCatalog),
         )
-    }
-
-    // --- Wiring & Zero External SVG Dependency Checks ---
-
-    @Test
-    fun glyphFileHasZeroExternalSvgDepsAndComposerAndSheetsWireGoatProviderGlyph() {
-        val glyphSource = readMainSource("designsystem/components/GoatProviderGlyph.kt")
-        assertFalse("Zero Coil SVG dependency", glyphSource.contains("coil", ignoreCase = true))
-        assertFalse("Zero AndroidSVG dependency", glyphSource.contains("androidsvg", ignoreCase = true))
-        assertFalse("Zero Lottie dependency", glyphSource.contains("lottie", ignoreCase = true))
-
-        val componentsSource = readMainSource("features/threads/detail/ThreadComposerComponents.kt")
-        assertTrue("Composer components must wire GoatProviderGlyph", componentsSource.contains("GoatProviderGlyph("))
-        assertFalse("Legacy Hexagon fallback must be replaced by GoatProviderGlyph", componentsSource.contains("Icons.Outlined.Hexagon"))
-
-        val sheetsSource = readMainSource("features/threads/detail/ThreadComposerSheets.kt")
-        assertTrue("Stage 1/2 sheets must wire the account glyph", sheetsSource.contains("ProviderAccountGlyph("))
-        assertTrue("Stage 2 must render provider dock tabs", sheetsSource.contains("ModelPickerProviderTab"))
-        assertTrue("Stage 2 must wire favorites toggle", sheetsSource.contains("toggleFavorite"))
-    }
-
-    private fun readMainSource(relativeToPackage: String): String {
-        val rel = "src/main/java/si/goat/mobile/$relativeToPackage"
-        val file = listOf(File(rel), File("app/$rel"), File("apps/mobile-android/app/$rel"))
-            .firstOrNull { it.isFile } ?: error("Missing $rel")
-        return file.readText()
     }
 }

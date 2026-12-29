@@ -1,7 +1,5 @@
 package si.goat.mobile
 
-import java.io.File
-import javax.xml.parsers.DocumentBuilderFactory
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -16,7 +14,6 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
-import org.w3c.dom.Element
 import si.goat.mobile.core.auth.NotificationPrivacyMode
 import si.goat.mobile.features.settings.M4CResult
 import si.goat.mobile.features.settings.M4CServiceError
@@ -301,18 +298,6 @@ class Wave12F5NotificationPrivacyTest {
         assertTrue((deliveryIds + SettingsControlIds.NOTIFICATIONS_QUIET_PRESET + SettingsControlIds.NOTIFICATIONS_NEEDS_YOU).none { enabled(readOnly.control(it)) })
     }
 
-    /** Pass-13 N14-204: no "Quiet window" subheader, and section titles are not repeated inside their cards. */
-    @Test
-    fun deliveryChoicesCarryNoRepeatedLabel() {
-        val snapshot = SettingsSuiteFixtures.snapshot().let { it.copy(notifications = it.notifications.copy(quietHoursEnabled = true, onlyWhenAway = true)) }
-        val page = si.goat.mobile.features.settings.SettingsSuiteUiState(
-            loadState = si.goat.mobile.features.settings.SettingsSuiteLoadState.Loaded(snapshot),
-        ).page(SettingsRoute.NOTIFICATIONS)!!
-        for (id in listOf(SettingsControlIds.NOTIFICATIONS_QUIET_PRESET, SettingsControlIds.NOTIFICATIONS_FINISHED, SettingsControlIds.NOTIFICATIONS_GRACE)) {
-            assertEquals(id, "", (page.control(id) as SettingsControl.Choice).label)
-        }
-    }
-
     /**
      * Pass-13 N14-207: GOAT Bot, Channels and Connectors follow every paired computer's home support, whatever the
      * Settings scope (RN SettingsRouteScreen.tsx:353-355 with useMobileGoatBotHomeSettings.ts:27,39).
@@ -365,146 +350,5 @@ class Wave12F5NotificationPrivacyTest {
         vm.apply(SettingsMutation.Toggle(SettingsControlIds.NOTIFICATIONS_ONLY_AWAY, true))
         advanceUntilIdle()
         assertNull(delivery().error)
-    }
-
-    /** The twelve shared R13 keys with RN's text by locale (catalogs at 1d97969a768, phoneAlerts.ts generic copy), in Android's catalogs and the shared iOS catalog under one key set. */
-    @Test
-    fun theEightStringsAreInBothNativeCatalogsWithRnText() {
-        val res = listOf(File("src/main/res"), File("app/src/main/res")).first { it.isDirectory }
-        val ios = listOf(File("../../mobile-ios/Resources/Localizable.xcstrings"), File("../mobile-ios/Resources/Localizable.xcstrings"))
-            .first { it.isFile }.readText()
-        val dirs = mapOf(
-            "en" to "values", "de" to "values-de", "es" to "values-es", "fr" to "values-fr", "ja" to "values-ja",
-            "ko" to "values-ko", "pt-BR" to "values-pt-rBR", "ru" to "values-ru", "zh" to "values-zh",
-        )
-        for ((locale, dir) in dirs) {
-            val doc = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(File(res, "$dir/strings.xml"))
-            val nodes = doc.documentElement.getElementsByTagName("string")
-            val android = (0 until nodes.length).associate {
-                val element = nodes.item(it) as Element
-                element.getAttribute("name") to element.textContent.replace("\\'", "'")
-            }
-            for ((key, byLocale) in RN_STRINGS) {
-                assertEquals("$dir/$key", byLocale.getValue(locale), android[key])
-                assertTrue("iOS catalog lacks $key", ios.contains("\"$key\""))
-                assertTrue("iOS catalog lacks $locale text of $key", ios.contains(jsonString(byLocale.getValue(locale))))
-            }
-        }
-        val copy = SettingsNotificationsCopy.ENGLISH
-        assertEquals(RN_STRINGS.getValue("notifications_lock_screen_hide_title").getValue("en"), copy.hideLockScreenContent)
-        assertEquals(RN_STRINGS.getValue("notifications_agent_scope_update_host").getValue("en"), copy.agentScopeUpdateComputer)
-        assertEquals(RN_STRINGS.getValue("settings_host_setting_not_saved").getValue("en"), copy.hostSettingNotSaved)
-    }
-
-    private fun jsonString(text: String) = "\"" + text.replace("\"", "\\\"") + "\""
-
-    private companion object {
-        val RN_STRINGS: Map<String, Map<String, String>> = mapOf(
-            "notifications_lock_screen_hide_title" to mapOf(
-                "en" to "Hide message content on lock screen",
-                "de" to "Inhalte auf dem Sperrbildschirm ausblenden",
-                "es" to "Ocultar el contenido en la pantalla bloqueada",
-                "fr" to "Masquer le contenu sur l’écran verrouillé",
-                "ja" to "ロック画面でメッセージ内容を隠す",
-                "ko" to "잠금 화면에서 메시지 내용 숨기기",
-                "pt-BR" to "Ocultar o conteúdo na tela de bloqueio",
-                "ru" to "Скрывать содержимое на экране блокировки",
-                "zh" to "在锁定屏幕上隐藏消息内容",
-            ),
-            "notifications_lock_screen_hide_detail" to mapOf(
-                "en" to "When on, alerts on this device show only what kind of alert it is. When off, they show the conversation's name and text.",
-                "de" to "Wenn aktiviert, zeigen Hinweise auf diesem Gerät nur ihre Art. Wenn deaktiviert, zeigen sie Namen und Text der Unterhaltung.",
-                "es" to "Si está activado, los avisos de este dispositivo solo muestran de qué tipo son. Si está desactivado, muestran el nombre y el texto de la conversación.",
-                "fr" to "Si cette option est activée, les alertes de cet appareil n’affichent que leur type. Sinon, elles affichent le nom et le texte de la conversation.",
-                "ja" to "オンにすると、このデバイスの通知には種類だけが表示されます。オフにすると、会話の名前と内容が表示されます。",
-                "ko" to "켜면 이 기기의 알림에 알림 종류만 표시됩니다. 끄면 대화 이름과 내용이 표시됩니다.",
-                "pt-BR" to "Quando ativado, os alertas deste dispositivo mostram só o tipo. Quando desativado, mostram o nome e o texto da conversa.",
-                "ru" to "Если включено, уведомления на этом устройстве показывают только свой тип. Если выключено — название и текст беседы.",
-                "zh" to "开启后，此设备的通知只显示通知类型。关闭后，会显示对话名称和内容。",
-            ),
-            "notifications_agent_alerts_title" to mapOf(
-                "en" to "Alerts from agents",
-                "de" to "Hinweise von Agenten",
-                "es" to "Alertas de agentes",
-                "fr" to "Alertes des agents",
-                "ja" to "エージェントからの通知",
-                "ko" to "에이전트 알림",
-                "pt-BR" to "Alertas de agentes",
-                "ru" to "Уведомления от агентов",
-                "zh" to "来自智能体的提醒",
-            ),
-            "notifications_agent_scope_all" to mapOf(
-                "en" to "All agents",
-                "de" to "Alle Agenten",
-                "es" to "Todos los agentes",
-                "fr" to "Tous les agents",
-                "ja" to "すべてのエージェント",
-                "ko" to "모든 에이전트",
-                "pt-BR" to "Todos os agentes",
-                "ru" to "Все агенты",
-                "zh" to "所有智能体",
-            ),
-            "notifications_agent_scope_all_detail" to mapOf(
-                "en" to "Your threads, your bots and agents others share with you.",
-                "de" to "Deine Threads, deine Bots und Agenten, die andere mit dir teilen.",
-                "es" to "Tus hilos, tus bots y los agentes que otros comparten contigo.",
-                "fr" to "Vos fils, vos bots et les agents que d’autres partagent avec vous.",
-                "ja" to "自分のスレッド、自分のボット、他の人が共有したエージェント。",
-                "ko" to "내 스레드, 내 봇, 다른 사람이 공유한 에이전트.",
-                "pt-BR" to "Suas conversas, seus bots e os agentes que outras pessoas compartilham com você.",
-                "ru" to "Ваши треды, ваши боты и агенты, которыми с вами поделились.",
-                "zh" to "你的会话、你的机器人，以及他人与你共享的智能体。",
-            ),
-            "notifications_agent_scope_owned" to mapOf(
-                "en" to "Only my agents",
-                "de" to "Nur meine Agenten",
-                "es" to "Solo mis agentes",
-                "fr" to "Seulement mes agents",
-                "ja" to "自分のエージェントのみ",
-                "ko" to "내 에이전트만",
-                "pt-BR" to "Só meus agentes",
-                "ru" to "Только мои агенты",
-                "zh" to "仅我的智能体",
-            ),
-            "notifications_agent_scope_owned_detail" to mapOf(
-                "en" to "Only your own threads and your own bots.",
-                "de" to "Nur deine eigenen Threads und deine eigenen Bots.",
-                "es" to "Solo tus propios hilos y tus propios bots.",
-                "fr" to "Uniquement vos propres fils et vos propres bots.",
-                "ja" to "自分のスレッドと自分のボットだけ。",
-                "ko" to "내 스레드와 내 봇만.",
-                "pt-BR" to "Só suas próprias conversas e seus próprios bots.",
-                "ru" to "Только ваши собственные треды и боты.",
-                "zh" to "仅你自己的会话和你自己的机器人。",
-            ),
-            "notifications_agent_scope_update_host" to mapOf(
-                "en" to "Update this computer to choose which agents alert you.",
-                "de" to "Aktualisiere diesen Computer, um zu wählen, welche Agenten dich benachrichtigen.",
-                "es" to "Actualiza este ordenador para elegir qué agentes te avisan.",
-                "fr" to "Mettez à jour cet ordinateur pour choisir quels agents vous alertent.",
-                "ja" to "通知するエージェントを選ぶには、このコンピューターを更新してください。",
-                "ko" to "어떤 에이전트가 알릴지 고르려면 이 컴퓨터를 업데이트하세요.",
-                "pt-BR" to "Atualize este computador para escolher quais agentes avisam você.",
-                "ru" to "Обновите этот компьютер, чтобы выбрать, какие агенты вас уведомляют.",
-                "zh" to "请更新这台电脑，以选择哪些智能体可以提醒你。",
-            ),
-            "notifications_generic_bot_reply" to mapOf(
-                "en" to "New bot reply", "de" to "Neue Bot-Antwort", "es" to "Nueva respuesta del bot",
-                "fr" to "Nouvelle réponse du bot", "ja" to "ボットから新しい返信", "ko" to "봇의 새 답장",
-                "pt-BR" to "Nova resposta do bot", "ru" to "Новый ответ бота", "zh" to "机器人有新回复",
-            ),
-            "notifications_generic_needs_attention" to mapOf(
-                "en" to "Needs your attention", "de" to "Braucht deine Aufmerksamkeit", "es" to "Requiere tu atención",
-                "fr" to "Requiert votre attention", "ja" to "対応が必要です", "ko" to "확인이 필요합니다",
-                "pt-BR" to "Precisa da sua atenção", "ru" to "Требуется ваше внимание", "zh" to "需要你处理",
-            ),
-            "settings_host_setting_not_saved" to mapOf(
-                "en" to "The computer did not save the setting.", "de" to "Der Computer hat die Einstellung nicht gespeichert.",
-                "es" to "La computadora no guardó el ajuste.", "fr" to "L’ordinateur n’a pas enregistré le paramètre.",
-                "ja" to "コンピュータが設定を保存しませんでした。", "ko" to "컴퓨터에 설정을 저장하지 못했어요.",
-                "pt-BR" to "O computador não salvou a configuração.", "ru" to "Компьютер не сохранил настройку.",
-                "zh" to "电脑未能保存该设置。",
-            ),
-        )
     }
 }

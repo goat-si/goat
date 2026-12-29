@@ -167,7 +167,6 @@ class Beta31QaParityTest {
             scrollBy(-3_000f)
             if (!has(TO_END)) scrollBy(6_000f)
             assertTrue("scrolled up: ${texts()}", has(TO_END))
-            save("bot-chat-scrolled-up-" + if (dark) "dark" else "light")
             sizeOf(TO_END).let { (width, height) -> assertTrue("$width x $height", width >= 44f && height >= 44f) }
             click(TO_END)
             assertTrue(settleUntil { !has(TO_END) })

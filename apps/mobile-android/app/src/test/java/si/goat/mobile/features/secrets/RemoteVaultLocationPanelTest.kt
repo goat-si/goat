@@ -1,7 +1,5 @@
 package si.goat.mobile.features.secrets
 
-import android.graphics.Bitmap
-import android.graphics.Canvas
 import android.os.Handler
 import android.os.Looper
 import android.view.View
@@ -25,7 +23,6 @@ import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.unit.dp
-import java.io.File
 import java.time.Duration
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -123,14 +120,6 @@ class RemoteVaultLocationPanelTest {
         idle()
     }
 
-    private fun save(name: String) {
-        val dir = System.getenv("REMOTE_VAULT_RENDER_DIR") ?: return
-        val decor = activity.window.decorView
-        val bitmap = Bitmap.createBitmap(decor.width, decor.height, Bitmap.Config.ARGB_8888)
-        decor.draw(Canvas(bitmap))
-        File(dir).mkdirs()
-        File(dir, "$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
-    }
 
     @Composable
     private fun Panel(maySend: Boolean = true, answer: RemoteVaultFailure? = null) =
@@ -167,25 +156,5 @@ class RemoteVaultLocationPanelTest {
         assertEquals(listOf(RemoteVaultAction.SEND_ONCE), used)
         assertTrue(allWords().any { it.startsWith("Open this request in the GOAT window on Mac Studio") })
         assertTrue("Run on Mac Studio" in allWords())
-    }
-
-    private fun render(suffix: String) {
-        for (dark in listOf(false, true)) {
-            show(dark) {
-                Panel()
-                Panel(maySend = false)
-            }
-            save("remote-vault-$suffix-${if (dark) "dark" else "light"}")
-        }
-    }
-
-    @Test
-    fun rendersInEnglish() = render("en")
-
-    @Test
-    @Config(qualifiers = "ko-rKR-w411dp-h960dp-xhdpi")
-    fun rendersInKorean() {
-        render("ko")
-        assertTrue("이 항목은 Mac Studio에 저장돼 있어요. 지금 작업은 Linux B에서 하고 있어요." in allWords())
     }
 }

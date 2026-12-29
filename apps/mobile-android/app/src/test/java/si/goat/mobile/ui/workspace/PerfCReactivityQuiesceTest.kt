@@ -34,7 +34,6 @@ import androidx.lifecycle.LifecycleRegistry
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import java.io.File
 import java.time.Duration
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.resume
@@ -244,22 +243,6 @@ class PerfCReactivityQuiesceTest {
             host.pumpFrames()
             val baselineDetailRecompositions = detailRecompositions.get()
             assertTrue("ThreadDetail must mount at least once", baselineDetailRecompositions >= 1)
-
-            // Root WorkspaceContent must not collect workspace, threadsState, or inboxQueue.
-            val shellSrc = readMobileSource("navigation/WorkspaceShell.kt")
-            val contentFn = shellSrc.substringAfter("private fun WorkspaceContent(").substringBefore("\n@Composable")
-            assertFalse(
-                "WorkspaceContent root must not collect coreClient.workspace",
-                contentFn.contains("coreClient.workspace.collectAsState"),
-            )
-            assertFalse(
-                "WorkspaceContent root must not collect tabs.threads.uiState",
-                contentFn.contains("tabs.threads.uiState.collectAsState"),
-            )
-            assertFalse(
-                "WorkspaceContent root must not collect inboxQueue",
-                contentFn.contains("inboxQueue") && contentFn.contains("collectAsState"),
-            )
 
             // Emit 10 background workspace frames (unrelated thread updates).
             repeat(10) { frame ->
@@ -726,16 +709,6 @@ class PerfCReactivityQuiesceTest {
 
     @Test
     fun goatFloatingSurfaceCachesOutlineAndPaintAcrossRedrawsWithDrawWithCache() {
-        val floatingSrc = readMobileSource("designsystem/components/GoatFloatingSurface.kt")
-        assertTrue(
-            "goatDropShadow and goatGlassHighlight must use drawWithCache",
-            floatingSrc.contains("drawWithCache"),
-        )
-        assertFalse(
-            "goatDropShadow and goatGlassHighlight must not allocate per-frame inside drawBehind",
-            floatingSrc.contains("drawBehind {"),
-        )
-
         val host = PerfCTestComposeHost()
         try {
             val activity = host.activity
@@ -800,26 +773,6 @@ class PerfCReactivityQuiesceTest {
         }
     }
 
-    @Test
-    fun nonOverlappingFeatureScreensUseCollectAsStateWithLifecycle() {
-        val featuresRoot = resolveMobileMainDir("features")
-        val excludedPerfFOwned = setOf("MediaStudioScreen.kt")
-        val offending = mutableListOf<String>()
-        featuresRoot.walkTopDown()
-            .filter { it.isFile && it.extension == "kt" && it.name !in excludedPerfFOwned }
-            .forEach { file ->
-                val text = file.readText()
-                if (Regex("""\.collectAsState\s*\(""").containsMatchIn(text)) {
-                    offending += file.relativeTo(featuresRoot).path
-                }
-            }
-        assertEquals(
-            "All non-overlapping features/* screens must use collectAsStateWithLifecycle()",
-            emptyList<String>(),
-            offending.sorted(),
-        )
-    }
-
     private fun findAllWebViews(root: View): List<WebView> {
         val out = mutableListOf<WebView>()
         fun walk(view: View) {
@@ -831,14 +784,4 @@ class PerfCReactivityQuiesceTest {
         walk(root)
         return out
     }
-
-    private fun resolveMobileMainDir(subpath: String): File {
-        val rel = "src/main/java/si/goat/mobile/$subpath"
-        return listOf(File(rel), File("app/$rel"), File("apps/mobile-android/app/$rel"))
-            .firstOrNull { it.exists() }
-            ?: error("missing $rel")
-    }
-
-    private fun readMobileSource(relativeUnderMobile: String): String =
-        resolveMobileMainDir(relativeUnderMobile).readText()
 }

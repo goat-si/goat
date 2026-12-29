@@ -1,5 +1,6 @@
 package si.goat.mobile
 
+import si.goat.mobile.testsupport.InMemorySecretStore
 import android.os.Handler
 import android.os.Looper
 import androidx.activity.ComponentActivity
@@ -51,7 +52,6 @@ import si.goat.mobile.core.ffi.NativeClientChange
 import si.goat.mobile.core.models.*
 import si.goat.mobile.core.rpc.HostLiveFeatureFrameBus
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
-import si.goat.mobile.core.storage.SecureSecretStore
 import si.goat.mobile.core.transport.LiveGoatCoreClientPairing
 import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
@@ -94,16 +94,6 @@ class Beta21DreamingProjectsMachinesAboutTest {
 
     // ---- Harness ----
 
-    private class InMemorySecretStore : SecureSecretStore {
-        private val data = LinkedHashMap<String, String>()
-        override fun contains(key: String) = key in data
-        override fun getString(key: String) = data[key]
-        override fun putString(key: String, value: String): Boolean {
-            data[key] = value
-            return true
-        }
-        override fun remove(key: String) = data.remove(key) != null
-    }
 
     /**
      * Renders with its own recomposer. Compose's default one is a process singleton bound to the first Robolectric

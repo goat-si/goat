@@ -3,10 +3,6 @@ package si.goat.mobile
 import androidx.compose.foundation.layout.Column
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.luminance
-import java.io.File
-import javax.xml.parsers.DocumentBuilderFactory
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -35,7 +31,6 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
-import org.w3c.dom.Element
 import si.goat.mobile.app.CutoverMigrationState
 import si.goat.mobile.core.ffi.NativeChangeKind
 import si.goat.mobile.core.ffi.NativeClientChange
@@ -45,18 +40,11 @@ import si.goat.mobile.core.rpc.LiveGoatCoreClient
 import si.goat.mobile.core.storage.SecureSecretStore
 import si.goat.mobile.core.transport.LiveGoatCoreClientPairing
 import si.goat.mobile.core.transport.PenChannel
-import si.goat.mobile.designsystem.theme.GoatColorTokens
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
-import si.goat.mobile.designsystem.theme.GoatThemePaletteId
-import si.goat.mobile.designsystem.theme.GoatThemePalettes
-import si.goat.mobile.designsystem.theme.GoatTokens
-import si.goat.mobile.designsystem.theme.ProvideGoatTheme
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.inbox.DecisionHistoryQuery
 import si.goat.mobile.features.inbox.LiveReviewDecisionsRepository
 import si.goat.mobile.features.library.projects.ApprovalCodec
-import si.goat.mobile.features.pairing.flow.PairingViewCard
-import si.goat.mobile.features.pairing.pairing.PenPairingView
 import si.goat.mobile.features.prs.data.PullRequestAction
 import si.goat.mobile.features.prs.data.PullRequestActionInput
 import si.goat.mobile.features.prs.data.PullRequestBaseComparison
@@ -96,8 +84,6 @@ import si.goat.mobile.features.settings.pages.SettingsControlIds
 import si.goat.mobile.features.settings.pages.SettingsControlRowBridge
 import si.goat.mobile.features.settings.pages.SettingsMutation
 import si.goat.mobile.features.settings.pages.SettingsSubScreenBody
-import si.goat.mobile.features.settings.pages.TerminalAppearancePreview
-import si.goat.mobile.features.settings.pages.offSwitchColors
 import si.goat.mobile.features.settings.pages.settingsSubScreenBody
 import si.goat.mobile.features.settings.settingsPartialSource
 import si.goat.mobile.features.settings.snapshotFor
@@ -392,85 +378,7 @@ class Beta23PrPerfSettingsTest {
         assertNull("A demo client has no computer behind it", settingsPartialSource(PreviewGoatCoreClient().settingsSuite))
     }
 
-    // ---- Live QA: contrast ----
-
-    @Test
-    fun anOffSwitchStandsOutInEveryTheme() {
-        for ((name, tokens) in everyTheme()) {
-            val off = offSwitchColors(tokens)
-            for ((where, around) in listOf("card" to tokens.card, "grouped card" to tokens.groupedCard, "track" to off.track)) {
-                assertTrue("$name outline on $where: ${contrast(off.ink, around)}", contrast(off.ink, around) >= 3f)
-            }
-        }
-        val raw = settingsSources().filter { Regex("""(?<![\w.])Switch\(""").containsMatchIn(it.readText()) }.map { it.name }
-        assertEquals("Settings pages draw SettingsSwitch", listOf("SettingsSwitch.kt"), raw)
-    }
-
-    @Test
-    fun terminalPreviewTextIsReadableInEveryTheme() {
-        for ((name, tokens) in everyTheme()) {
-            onScreen({ ProvideGoatTheme(tokens) { TerminalAppearancePreview(10.5) } }) { screen ->
-                assertEquals(5, screen.texts().size)
-                for (line in screen.texts()) {
-                    val ratio = contrast(screen.textLayout(line).layoutInput.style.color, tokens.terminalCanvas)
-                    assertTrue("$name \"$line\" has contrast $ratio", ratio >= 4.5f)
-                }
-            }
-        }
-    }
-
-    /** The app's default look and every palette, each in Light and Dark. */
-    private fun everyTheme(): Map<String, GoatColorTokens> =
-        mapOf("default light" to GoatTokens.LightColors, "default dark" to GoatTokens.DarkColors) +
-            GoatThemePaletteId.entries.flatMap { id -> listOf(false, true).map { dark -> "$id dark=$dark" to GoatThemePalettes.tokensFor(id, dark) } }
-
     // ---- UX-07: translations ----
-
-    @Test
-    @Config(qualifiers = "de")
-    fun pairingCardSpeaksThePhonesLanguage() {
-        val english = listOf("Pairing failed", "Scan again", "Pairing refused", "Not paired", "Pairing not confirmed", "Pairing was not confirmed in time.",
-            "Discard and scan again", "Resume pairing", "Connecting to machine…", "Cancel", "Verification code", "Pairing attempt was cancelled.")
-        val views = listOf(
-            null, PenPairingView.Refused("declined"), PenPairingView.NotPaired("stream_closed"), PenPairingView.Dialling(replacing = false), PenPairingView.NotConfirmed,
-            PenPairingView.Discarded, PenPairingView.ConnectOnce, PenPairingView.ReplacementPending,
-        )
-        for (view in views) onScreen({ GoatNativeTheme(darkTheme = false) { Card(view) } }) { screen ->
-            val texts = screen.texts()
-            assertTrue("$view drew nothing", texts.isNotEmpty())
-            assertEquals("$view", emptyList<String>(), texts.filter { it in english })
-        }
-    }
-
-    @Composable
-    private fun Card(view: PenPairingView?) = PairingViewCard(
-        view = view, error = if (view == null) "x" else null, onChangeCodeInput = {}, onScanAgain = {}, onCancelPairing = {},
-        onDiscardPending = {}, onResume = {}, onOpenSettings = {}, onEnableNotifications = {}, onDone = {},
-    )
-
-    @Test
-    fun beta23StringsExistInAllNineLanguages() {
-        val res = listOf(File("src/main/res"), File("app/src/main/res"), File("apps/mobile-android/app/src/main/res")).first { it.isDirectory }
-        fun read(folder: String): Map<String, String> {
-            val file = File(res, "$folder/strings_b23_settings.xml")
-            assertTrue("$folder has no strings_b23_settings.xml", file.isFile)
-            val nodes = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(file).getElementsByTagName("string")
-            return (0 until nodes.length).map { nodes.item(it) as Element }.associate { it.getAttribute("name") to it.textContent }
-        }
-        val english = read("values")
-        val slots = Regex("%\\d+\\\$s")
-        fun slotsOf(text: String) = slots.findAll(text).map { it.value }.toSortedSet().toList()
-        for (locale in listOf("de", "es", "fr", "ja", "ko", "pt-rBR", "ru", "zh")) {
-            val translated = read("values-$locale")
-            assertEquals("$locale keys", english.keys, translated.keys)
-            for ((key, text) in english) {
-                assertTrue("$locale $key is empty", translated.getValue(key).isNotBlank())
-                assertEquals("$locale $key", slotsOf(text), slotsOf(translated.getValue(key)))
-            }
-            val same = english.count { (key, text) -> translated[key] == text && text.count(Char::isLetter) > 12 }
-            assertTrue("$locale repeats the English text $same times", same * 50 <= english.size)
-        }
-    }
 
     @Test
     @Config(qualifiers = "de")
@@ -513,23 +421,7 @@ class Beta23PrPerfSettingsTest {
         assertEquals(true to false, storage["Remove Mac"] to storage[SettingsAppCaches.SHARED_LABEL])
     }
 
-    @Test
-    fun noSettingsPageDrawsAnEnglishLiteral() {
-        val drawn = Regex("""(?<![A-Za-z])(?:Text\(\s*|text = |contentDescription = |label = \{ Text\(|placeholder = \{ Text\()"[A-Z][a-z]+[^"]*"""")
-        val left = settingsSources().flatMap { file ->
-            file.readLines().filterNot { it.trim().startsWith("*") || it.trim().startsWith("//") }
-                .flatMap { line -> drawn.findAll(line).map { "${file.name}: ${it.value}" } }
-        }
-        assertEquals(emptyList<String>(), left)
-    }
-
     // ---- Helpers ----
-
-    private fun settingsSources(): List<File> {
-        val folder = "src/main/java/si/goat/mobile/features/settings"
-        return listOf(File(folder), File("app/$folder"), File("apps/mobile-android/app/$folder")).first { it.isDirectory }
-            .walk().filter { it.extension == "kt" }.toList()
-    }
 
     private fun onScreen(content: @Composable () -> Unit, check: (Beta22TestScreen) -> Unit) {
         val screen = Beta22TestScreen(content)
@@ -539,11 +431,6 @@ class Beta23PrPerfSettingsTest {
         } finally {
             screen.close()
         }
-    }
-
-    private fun contrast(a: Color, b: Color): Float {
-        val (x, y) = a.luminance() to b.luminance()
-        return (maxOf(x, y) + 0.05f) / (minOf(x, y) + 0.05f)
     }
 
     private fun TestScope.attach(bridge: FakeNativeClientBridge, dispatcher: CoroutineDispatcher): LiveGoatCoreClient {

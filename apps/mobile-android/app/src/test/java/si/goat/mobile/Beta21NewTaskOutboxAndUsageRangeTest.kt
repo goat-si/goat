@@ -8,12 +8,9 @@ import android.content.Intent
 import android.database.MatrixCursor
 import android.net.Uri
 import android.os.Looper
-import android.view.View
-import android.view.ViewGroup
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.ui.node.RootForTest
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.AnnotatedString
 import androidx.lifecycle.ViewModelProvider
@@ -76,6 +73,8 @@ import si.goat.mobile.features.threads.newtask.*
 import si.goat.mobile.features.usage.*
 import si.goat.mobile.navigation.*
 import si.goat.mobile.preview.PreviewGoatCoreClient
+import si.goat.mobile.testsupport.findComposeRoots
+import si.goat.mobile.testsupport.rootViews
 
 /** Polls [condition] for work on real threads (file copies, host answers), at most ten seconds. */
 private fun waitFor(condition: () -> Boolean) {
@@ -625,18 +624,8 @@ class Beta21NewTaskScreensTest {
 
     private fun waitUntil(condition: () -> Boolean) = waitFor { idle(); condition() }
 
-    private fun nodes(): List<SemanticsNode> {
-        fun collect(node: SemanticsNode): List<SemanticsNode> = listOf(node) + node.children.flatMap(::collect)
-        fun roots(view: View): List<RootForTest> = buildList {
-            if (view is RootForTest) add(view)
-            if (view is ViewGroup) for (i in 0 until view.childCount) addAll(roots(view.getChildAt(i)))
-        }
-        val global = Class.forName("android.view.WindowManagerGlobal")
-        val instance = global.getMethod("getInstance").invoke(null)
-        @Suppress("UNCHECKED_CAST")
-        val views = global.getDeclaredField("mViews").apply { isAccessible = true }.get(instance) as List<View>
-        return views.flatMap(::roots).flatMap { collect(it.semanticsOwner.rootSemanticsNode) }
-    }
+    private fun nodes(): List<SemanticsNode> =
+        rootViews().flatMap(::findComposeRoots).flatMap { it.semanticsOwner.getAllSemanticsNodes(mergingEnabled = true) }
 
     private fun SemanticsNode.label() = config.getOrNull(SemanticsProperties.Text)?.joinToString("") { it.text }.orEmpty()
     private fun texts() = nodes().map { it.label() }.filter { it.isNotEmpty() }

@@ -1,5 +1,6 @@
 package si.goat.mobile
 
+import si.goat.mobile.testsupport.InMemorySecretStore
 import androidx.compose.ui.unit.dp
 import java.security.MessageDigest
 import java.time.ZoneId
@@ -123,16 +124,6 @@ import si.goat.mobile.features.liveview.overlay.projectThreadAutomationFeed
 @Config(sdk = [34])
 class AndroidTF5EWireAndWave11FTest {
 
-    private class InMemorySecretStore : SecureSecretStore {
-        private val map = LinkedHashMap<String, String>()
-        override fun contains(key: String) = map.containsKey(key)
-        override fun getString(key: String) = map[key]
-        override fun putString(key: String, value: String): Boolean {
-            map[key] = value
-            return true
-        }
-        override fun remove(key: String) = map.remove(key) != null
-    }
 
     private fun emptyWorkspace(
         connectionState: CoreConnectionState = CoreConnectionState.Disconnected,

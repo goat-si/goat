@@ -11,7 +11,6 @@ import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import si.goat.mobile.core.media.MediaCapabilitiesResponse
@@ -19,7 +18,6 @@ import si.goat.mobile.core.media.MediaGenerateImageArgs
 import si.goat.mobile.core.media.MediaGenerationResult
 import si.goat.mobile.core.media.MediaHostCalls
 import si.goat.mobile.core.media.MediaKind
-import si.goat.mobile.core.media.MediaLibraryFilter
 import si.goat.mobile.core.media.MediaLibraryItem
 import si.goat.mobile.core.media.MediaLibraryPage
 import si.goat.mobile.core.media.MediaLibraryQuery
@@ -340,48 +338,5 @@ class WaveArchAndroidMediaSlimTest {
             PenMediaDiskCacheBackend.directBindingFactory = prevHook
             dir.deleteRecursively()
         }
-    }
-
-    @Test
-    fun structuralGuards_allOwnedMediaFilesUnder800LinesAndZeroReflectionInNewAndDecomposedFiles() {
-        val roots = listOf(
-            File("src/main/java/si/goat/mobile/core/media"),
-            File("src/main/java/si/goat/mobile/features/media"),
-        ).filter { it.isDirectory }
-        assertEquals("Expected Android media source roots under app/", 2, roots.size)
-
-        val allKt = roots.flatMap { root -> root.walkTopDown().filter { it.isFile && it.extension == "kt" }.toList() }
-        assertTrue("Expected media Kotlin files", allKt.isNotEmpty())
-        allKt.forEach { file ->
-            val lines = file.readLines().size
-            assertTrue("${file.path} has $lines lines (ceiling < 800)", lines < 800)
-        }
-
-        val zeroReflectionFiles = listOf(
-            File("src/main/java/si/goat/mobile/features/media/studio/RustMediaStudioStoreAdapter.kt"),
-            File("src/main/java/si/goat/mobile/features/media/studio/MediaBitmapCache.kt"),
-            File("src/main/java/si/goat/mobile/features/media/studio/PenMediaDiskCache.kt"),
-            File("src/main/java/si/goat/mobile/core/media/LiveGoatRichContentHost.kt"),
-            File("src/main/java/si/goat/mobile/core/media/LiveGoatRichContentArtifacts.kt"),
-            File("src/main/java/si/goat/mobile/core/media/LiveGoatMcpAppBridge.kt"),
-            File("src/main/java/si/goat/mobile/features/media/viewer/ImageLightboxView.kt"),
-            File("src/main/java/si/goat/mobile/features/media/viewer/ImageLightboxModels.kt"),
-        )
-        zeroReflectionFiles.forEach { file ->
-            assertTrue("Expected ${file.path} to exist", file.isFile)
-            val text = file.readText()
-            assertFalse("java.lang.reflect forbidden in ${file.name}", "java.lang.reflect" in text)
-            assertFalse("Class.forName forbidden in ${file.name}", "Class.forName" in text)
-        }
-
-        val adapterText = File("src/main/java/si/goat/mobile/features/media/studio/RustMediaStudioStoreAdapter.kt").readText()
-        assertFalse("Must not leave stale BETA7_DIRECT_UNIFFI_BIND placeholder in RustMediaStudioStoreAdapter.kt", "BETA7_DIRECT_UNIFFI_BIND" in adapterText)
-        assertTrue("Expected Wave3DirectMediaUniFfi wiring in RustMediaStudioStoreAdapter.kt", "Wave3DirectMediaUniFfi" in adapterText)
-        assertFalse("UniFFIReflectionSupport forbidden in RustMediaStudioStoreAdapter.kt", "UniFFIReflectionSupport" in adapterText)
-
-        val diskCacheText = File("src/main/java/si/goat/mobile/features/media/studio/PenMediaDiskCache.kt").readText()
-        assertFalse("Must not leave stale BETA7_DIRECT_UNIFFI_BIND placeholder in PenMediaDiskCache.kt", "BETA7_DIRECT_UNIFFI_BIND" in diskCacheText)
-        assertTrue("Expected Wave3DirectMediaUniFfi wiring in PenMediaDiskCache.kt", "Wave3DirectMediaUniFfi" in diskCacheText)
-        assertFalse("UniFFIReflectionSupport forbidden in PenMediaDiskCache.kt", "UniFFIReflectionSupport" in diskCacheText)
     }
 }

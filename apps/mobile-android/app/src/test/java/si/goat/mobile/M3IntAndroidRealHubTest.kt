@@ -1,5 +1,6 @@
 package si.goat.mobile
 
+import si.goat.mobile.testsupport.InMemorySecretStore
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -35,7 +36,6 @@ import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.core.ffi.PenPairingHttpResponse
 import si.goat.mobile.features.devtools.PrFilter
 import si.goat.mobile.core.storage.CatalogSchemaValidator
-import si.goat.mobile.core.storage.SecureSecretStore
 import java.io.ByteArrayOutputStream
 import java.nio.charset.StandardCharsets
 import si.goat.mobile.app.CutoverMigrationState
@@ -394,14 +394,4 @@ class M3IntAndroidRealHubTest {
         return "goat2://pair?pen=$encoded"
     }
 
-    private class InMemorySecretStore : SecureSecretStore {
-        private val map = LinkedHashMap<String, String>()
-        override fun contains(key: String): Boolean = map.containsKey(key)
-        override fun getString(key: String): String? = map[key]
-        override fun putString(key: String, value: String): Boolean {
-            map[key] = value
-            return true
-        }
-        override fun remove(key: String): Boolean = map.remove(key) != null
-    }
 }

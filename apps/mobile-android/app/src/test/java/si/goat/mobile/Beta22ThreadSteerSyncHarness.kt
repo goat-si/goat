@@ -1,5 +1,6 @@
 package si.goat.mobile
 
+import si.goat.mobile.testsupport.rootViews
 import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
@@ -217,11 +218,7 @@ abstract class Beta22ThreadSteerSyncHarness {
         }
 
         /** Every window of the app. A menu is one of its own and no dialog. */
-        private fun popups(): List<View> {
-            val global = Class.forName("android.view.WindowManagerGlobal")
-            val views = global.getDeclaredField("mViews").apply { isAccessible = true }.get(global.getMethod("getInstance").invoke(null)) as List<*>
-            return views.filterIsInstance<View>().filter { it.isAttachedToWindow && it.javaClass.name.contains("Popup") }
-        }
+        private fun popups(): List<View> = rootViews().filter { it.isAttachedToWindow && it.javaClass.name.contains("Popup") }
 
         private fun nodes(): List<SemanticsNode> {
             fun walk(n: SemanticsNode): List<SemanticsNode> = listOf(n) + n.children.flatMap(::walk)

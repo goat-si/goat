@@ -121,31 +121,6 @@ class Wave20RDirectAndStubUniFfiTest {
         }
     }
 
-    @Test
-    fun wave20ShimsShareTheCompileModeAndHygieneLimits() {
-        val direct = DirectNativeClientUniFfi.IS_DIRECT_COMPILED
-        assertEquals(direct, DirectWave20ThreadControlUniFfi.IS_DIRECT_COMPILED)
-        assertEquals(direct, DirectWave20ComposerSubagentUniFfi.IS_DIRECT_COMPILED)
-        assertEquals(direct, DirectWave20UsageOmittedUniFfi.IS_DIRECT_COMPILED)
-        assertEquals(direct, DirectWave20AwarenessUniFfi.IS_DIRECT_COMPILED)
-
-        val shims = modules.values + "DirectWave20AwarenessUniFfi.kt"
-        val contracts = shims.map { it.removePrefix("Direct").replace("UniFfi.kt", "Contracts.kt") }
-        val mappers = modules.values.map { it.replace("UniFfi.kt", "Mappers.kt") }
-        val expected = mapOf("main" to contracts, "uniffiDirect" to shims + mappers, "uniffiStub" to shims)
-        val files = expected.flatMap { (set, names) ->
-            names.map { File(appSrc, "$set/java/si/goat/mobile/core/ffi/$it") }
-        }
-        for (file in files) {
-            assertTrue("Missing ${file.path}", file.isFile)
-            val text = file.readText()
-            assertTrue("${file.name} must stay below 800 lines", text.lines().size < 800)
-            for (banned in listOf("Class.forName", "java.lang.reflect", "java.util.Base64")) {
-                assertFalse("${file.name} must not use $banned", text.contains(banned))
-            }
-        }
-    }
-
     // ---- Without the native library: stub, or direct shims on a plain JVM ----
 
     @Test

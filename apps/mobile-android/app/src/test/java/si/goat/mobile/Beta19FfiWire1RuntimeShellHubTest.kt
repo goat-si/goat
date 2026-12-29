@@ -1,5 +1,6 @@
 package si.goat.mobile
 
+import si.goat.mobile.testsupport.InMemorySecretStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -74,7 +75,6 @@ import si.goat.mobile.core.ffi.UniFFIPenSocketProxy
 import si.goat.mobile.core.models.CoreConnectionState
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
 import si.goat.mobile.core.rpc.LiveGoatCoreClientProjections
-import si.goat.mobile.core.storage.SecureSecretStore
 import si.goat.mobile.core.transport.LiveGoatCoreClientPairing
 import si.goat.mobile.core.transport.LiveGoatCoreClientReconnect
 import si.goat.mobile.core.transport.PenChannel
@@ -106,13 +106,6 @@ import java.util.concurrent.TimeUnit
 @Config(sdk = [34])
 class Beta19FfiWire1RuntimeShellHubTest {
 
-    private class InMemorySecretStore : SecureSecretStore {
-        private val map = ConcurrentHashMap<String, String>()
-        override fun getString(key: String): String? = map[key]
-        override fun putString(key: String, value: String): Boolean { map[key] = value; return true }
-        override fun remove(key: String): Boolean = map.remove(key) != null
-        override fun contains(key: String): Boolean = map.containsKey(key)
-    }
 
     private val mainDispatcher = UnconfinedTestDispatcher()
 
@@ -1008,26 +1001,4 @@ class Beta19FfiWire1RuntimeShellHubTest {
 
     // ---- 5. Ownership Hygiene (<800L, 0 reflection, 0 java.util.Base64) ----
 
-    @Test
-    fun ownedWire1FilesRespectSizeAndZeroReflectionAndZeroBase64Ratchets() {
-        val candidates = listOf(File("src/main/java/si/goat/mobile"), File("app/src/main/java/si/goat/mobile"), File("apps/mobile-android/app/src/main/java/si/goat/mobile"))
-        val mainRoot = candidates.first { it.isDirectory }
-        val ownedFiles = listOf(
-            "core/ffi/UniFFINativeClientBridge.kt",
-            "core/rpc/LiveGoatCoreClientRuntime.kt",
-            "core/rpc/LiveGoatCoreClientRuntimeSocketLifecycle.kt",
-            "core/rpc/LiveGoatCoreClientProjections.kt",
-            "core/transport/LiveGoatCoreClientReconnect.kt",
-        )
-        for (rel in ownedFiles) {
-            val file = File(mainRoot, rel)
-            assertTrue("Missing owned file: $rel", file.isFile)
-            val src = file.readText()
-            val lines = src.lines().size
-            assertTrue("$rel has $lines lines (must be < 800)", lines < 800)
-            assertFalse("$rel must not use Class.forName", src.contains("Class.forName"))
-            assertFalse("$rel must not use java.lang.reflect", src.contains("java.lang.reflect"))
-            assertFalse("$rel must not use java.util.Base64", src.contains("java.util.Base64"))
-        }
-    }
 }

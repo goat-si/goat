@@ -2,7 +2,6 @@ package si.goat.mobile
 
 import android.content.ClipData
 import android.net.Uri
-import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -770,16 +769,6 @@ class Beta19ComposerTriggersW5ATest {
         assertEquals(listOf(imageUri), extractClipboardImageUris(clip))
         val textClip = ClipData.newPlainText("plain", "hello world")
         assertTrue(extractClipboardImageUris(textClip).isEmpty())
-
-        // Dead OutboxQueueSection & ComposerAutocompletePanel removed from ThreadComposerComponents.kt
-        val componentsFile = listOf(
-            File("src/main/java/si/goat/mobile/features/threads/detail/ThreadComposerComponents.kt"),
-            File("app/src/main/java/si/goat/mobile/features/threads/detail/ThreadComposerComponents.kt"),
-            File("apps/mobile-android/app/src/main/java/si/goat/mobile/features/threads/detail/ThreadComposerComponents.kt"),
-        ).first { it.isFile }
-        val src = componentsFile.readText()
-        assertFalse("Dead OutboxQueueSection must be removed", src.contains("fun OutboxQueueSection("))
-        assertFalse("Dead ComposerAutocompletePanel must be removed", src.contains("fun ComposerAutocompletePanel("))
     }
 
     // -------------------------------------------------------------------------

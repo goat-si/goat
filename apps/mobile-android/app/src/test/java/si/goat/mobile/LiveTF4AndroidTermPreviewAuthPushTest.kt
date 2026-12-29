@@ -1,5 +1,6 @@
 package si.goat.mobile
 
+import si.goat.mobile.testsupport.InMemorySecretStore
 import android.app.Application
 import android.app.NotificationManager
 import android.content.Context
@@ -79,7 +80,6 @@ import java.net.URI
 import java.net.URLDecoder
 import java.security.MessageDigest
 import java.util.Base64
-import java.util.concurrent.ConcurrentHashMap
 import si.goat.mobile.app.CutoverMigrationState
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -89,16 +89,6 @@ class LiveTF4AndroidTermPreviewAuthPushTest {
 
     private val context = ApplicationProvider.getApplicationContext<Context>()
 
-    private class InMemorySecretStore : SecureSecretStore {
-        val map = ConcurrentHashMap<String, String>()
-        override fun getString(key: String): String? = map[key]
-        override fun putString(key: String, value: String): Boolean {
-            map[key] = value
-            return true
-        }
-        override fun remove(key: String): Boolean = map.remove(key) != null
-        override fun contains(key: String): Boolean = map.containsKey(key)
-    }
 
     private fun seedPairedHost(store: InMemorySecretStore, envId: String = "env-1", nodeId: String = "node-1") {
         val hosts = JSONArray().put(
