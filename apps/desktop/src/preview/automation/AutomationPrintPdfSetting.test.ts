@@ -60,45 +60,39 @@ const print = async (url: string, text: string, options: { readonly filled?: str
 };
 
 describe("printPdf and the capture setting", () => {
-  it("refuses a page with a secret where the setting screens it and prints it where it does not", async () => {
-    const outcomes: Record<string, string> = {};
-    for (const mode of ["all", "skip-localhost", "off"] as const) {
-      install(mode);
-      outcomes[mode] = [await print(LOCAL, TOKEN), await print(SITE, TOKEN)].join(" ");
-    }
-    assert.deepEqual(outcomes, { all: "refused refused", "skip-localhost": "printed refused", off: "printed printed" });
-  });
-
-  it("refuses another site's frame in a local page unless the setting is off", async () => {
-    install("skip-localhost");
-    assert.equal(await print(LOCAL, "plain", { frame: "https://example.com" }), "refused");
-    install("off");
-    assert.equal(await print(LOCAL, "plain", { frame: "https://example.com" }), "printed");
-  });
-
-  it("refuses a page that shows a value GOAT filled elsewhere in every mode", async () => {
-    for (const mode of ["all", "skip-localhost", "off"] as const) {
-      install(mode);
-      assert.equal(await print(LOCAL, "code filled-value-1", { filled: "filled-value-1" }), "refused", mode);
-    }
-  });
-
-  it("screens a sandboxed local document, which has no origin of its own", async () => {
-    install("skip-localhost");
-    for (const documentOrigin of ["://", "null"]) assert.equal(await print(LOCAL, TOKEN, { documentOrigin }), "refused", documentOrigin);
-  });
-
-  it("withholds the print when a fill starts while it runs", async () => {
-    for (const mode of ["skip-localhost", "off"] as const) {
-      install(mode);
-      assert.equal(await print(LOCAL, "code filled-value-1", { fillWhilePrinting: "filled-value-1" }), "refused", mode);
-    }
-  });
-
-  it("prints nothing once GOAT filled more values than it can look for", async () => {
-    for (const mode of ["all", "skip-localhost", "off"] as const) {
-      install(mode);
-      assert.equal(await print(LOCAL, "plain", { filledCount: 4_097 }), "refused", mode);
-    }
-  });
+  const all = ["all", "skip-localhost", "off"] as const;
+  const localModes = ["skip-localhost", "off"] as const;
+  const filled = "filled-value-1";
+  const foreign = { frame: "https://example.com" };
+  for (const [name, modes, pages] of [
+    ["refuses a page with a secret where the setting screens it and prints it where it does not", all, [
+      [LOCAL, TOKEN, {}, ["refused", "printed", "printed"]],
+      [SITE, TOKEN, {}, ["refused", "refused", "printed"]],
+    ]],
+    ["refuses another site's frame in a local page unless the setting is off", localModes, [
+      [LOCAL, "plain", foreign, ["refused", "printed"]],
+    ]],
+    ["refuses a page that shows a value GOAT filled elsewhere in every mode", all, [
+      [LOCAL, "code filled-value-1", { filled }, ["refused", "refused", "refused"]],
+    ]],
+    ["screens a sandboxed local document, which has no origin of its own", ["skip-localhost"], [
+      [LOCAL, TOKEN, { documentOrigin: "://" }, ["refused"]],
+      [LOCAL, TOKEN, { documentOrigin: "null" }, ["refused"]],
+    ]],
+    ["withholds the print when a fill starts while it runs", localModes, [
+      [LOCAL, "code filled-value-1", { fillWhilePrinting: filled }, ["refused", "refused"]],
+    ]],
+    ["prints nothing once GOAT filled more values than it can look for", all, [
+      [LOCAL, "plain", { filledCount: 4_097 }, ["refused", "refused", "refused"]],
+    ]],
+  ] as const) {
+    it(name, async () => {
+      for (const [i, mode] of modes.entries()) {
+        install(mode);
+        for (const [url, text, options, expected] of pages) {
+          assert.equal(await print(url, text, options), expected[i], `${mode} ${url} ${JSON.stringify(options)}`);
+        }
+      }
+    });
+  }
 });

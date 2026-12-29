@@ -1,125 +1,225 @@
-// Cmd+Shift+R (macOS) / Ctrl+Shift+R (Windows, Linux) pressed while a Browser tab's page has focus hard-reloads that page
-// (reloadIgnoringCache) and never reaches the app's View > Force Reload, which reloads the whole GOAT window.
 import assert from "node:assert/strict";
-import { describe, it, mock } from "node:test";
-import { createGuestInput } from "./Input.ts";
-import { createTabStore } from "./TabLife.ts";
+import { describe, it, mock, type TestContext } from "node:test";
 import { calls, makeListenedWebContents, makeTestHostWebContents, makeTestPort } from "../test-fixtures/previewTestkit.ts";
+import { AGENT_INPUT_ECHO_TTL_MS as ttl, AGENT_INPUT_RELEASE_GRACE_MS as grace, createGuestInput } from "./Input.ts";
+import { HUMAN_INPUT_CHANNEL } from "./GuestProtocol.ts";
+import { state } from "./automation/testing/automationPorts.test.harness.ts";
+import { createTabStore } from "./TabLife.ts";
 
-const keyDown = (over: Partial<Electron.Input>): Electron.Input =>
-  ({
-    type: "keyDown",
-    key: "r",
-    code: "KeyR",
-    isAutoRepeat: false,
-    isComposing: false,
-    shift: false,
-    control: false,
-    alt: false,
-    meta: false,
-    location: 0,
-    modifiers: [],
-    ...over,
-  }) as Electron.Input;
-
-const attachGuest = (platform: NodeJS.Platform) => {
-  const kit = makeTestPort(platform);
-  const input = createGuestInput({ port: kit.port, store: createTabStore(kit.port) });
+const pointer = (x: number, y = x) => ({ kind: "pointer", x, y, button: 0 } as const);
+function setup(t: TestContext, mode: "keys" | "echo" | "background" | "popup", platform: NodeJS.Platform = "darwin") {
+  const { port, clock, setFromId } = makeTestPort(platform);
+  const store = createTabStore(port);
+  const controllers: string[] = [];
+  const background = { value: mode === "background" || mode === "popup" };
+  const start = clock.now();
+  const wallNow = () => 1_700_000_000_000 + (clock.now() - start);
+  const input = createGuestInput({ port: { ...port, windowInBackground: () => background.value }, store, ...(mode === "echo" && { wallNow }) });
   const host = makeTestHostWebContents();
-  const guest = makeListenedWebContents(42);
-  Object.assign(guest.webContents, { hostWebContents: host });
-  kit.setFromId(() => guest.webContents);
-  const detach = input.attach("tab_hard_reload", guest.webContents as unknown as Electron.WebContents);
-  const beforeInput = guest.listeners.get("before-input-event");
-  assert.ok(beforeInput, "before-input-event listener must be registered");
-  const press = (over: Partial<Electron.Input>) => {
+  const { webContents: wc, listeners, ipcListeners } = makeListenedWebContents();
+  wc.hostWebContents = host;
+  setFromId(() => wc);
+  if (mode === "popup") input.subscribePopupController((_id, controller) => controllers.push(controller));
+  if (mode === "background" || mode === "echo") {
+    store.set("tab", state("tab", {
+      webContentsId: wc.id, updatedAt: store.nowIso(),
+      navStatus: mode === "echo" ? { kind: "Success", url: "https://example.com/", title: "New" } : { kind: "Idle" },
+    }));
+    store.subscribe((_id, state) => controllers.push(state.controller));
+  }
+  t.after(input.attach("tab", wc as unknown as Electron.WebContents));
+  const fire = (name: string, event: object) => {
+    const listener = listeners.get(name);
+    assert.ok(listener, name);
     const preventDefault = mock.fn();
-    beforeInput({ preventDefault } as never, keyDown(over) as never);
+    listener({ preventDefault } as never, event as never);
     return preventDefault.mock.callCount();
   };
-  return { input, host, guest, detach, press };
-};
+  const report = (raw: object) => ipcListeners.get(HUMAN_INPUT_CHANNEL)!({} as never, raw as never);
+  return { input, wc, host, controllers, fire, report, background, wallNow, advance: clock.advance };
+}
 
 describe("preview guest hard reload chord", () => {
-  it("hard-reloads the focused page on Cmd+Shift+R on macOS and keeps the chord away from the app window", () => {
-    const { host, guest, detach, press } = attachGuest("darwin");
-    assert.equal(press({ key: "R", meta: true, shift: true }), 1, "the chord is consumed before the page and the app menu");
-    assert.equal(guest.webContents.reloadIgnoringCache.mock.callCount(), 1);
-    assert.equal(guest.webContents.reload.mock.callCount(), 0);
-    // The app's Force Reload never runs: nothing is sent to or focused in the host window, and the guest keeps
-    // ignoring application menu shortcuts (attach set it once; no later call turned it off).
+  const cmd = { meta: true, shift: true };
+  const ctrl = { control: true, shift: true };
+  function keys(t: TestContext, platform: NodeJS.Platform = "darwin") {
+    const { input, host, wc, fire } = setup(t, "keys", platform);
+    const press = (over: Partial<Electron.Input>, consumed: number, hard: number) => {
+      const count = fire("before-input-event", {
+        type: "keyDown", key: "r", code: "KeyR", isAutoRepeat: false, isComposing: false,
+        shift: false, control: false, alt: false, meta: false, location: 0, modifiers: [], ...over,
+      });
+      assert.equal(count, consumed);
+      assert.equal(wc.reloadIgnoringCache.mock.callCount(), hard);
+    };
+    return { input, host, wc, press };
+  }
+  it("hard-reloads the focused page on Cmd+Shift+R on macOS and keeps the chord away from the app window", t => {
+    const { host, wc, press } = keys(t);
+    press({ ...cmd, key: "R" }, 1, 1);
+    assert.equal(wc.reload.mock.callCount(), 0);
     assert.equal(host.send.mock.callCount(), 0);
     assert.equal(host.focus.mock.callCount(), 0);
-    assert.deepEqual(calls(guest.webContents.setIgnoreMenuShortcuts), [[true]]);
-    // Ctrl+Shift+R is not the macOS chord.
-    assert.equal(press({ control: true, shift: true }), 0);
-    assert.equal(guest.webContents.reloadIgnoringCache.mock.callCount(), 1);
-    detach();
+    assert.deepEqual(calls(wc.setIgnoreMenuShortcuts), [[true]]);
+    press(ctrl, 0, 1);
   });
-
+  // Each keydown specifies consumption and cumulative hard reloads.
+  const chord = (name: string, platform: NodeJS.Platform, steps: [Partial<Electron.Input>, number, number][], plain = 0) =>
+    it(name, t => {
+      const { press, wc } = keys(t, platform);
+      for (const step of steps) press(...step);
+      assert.equal(wc.reload.mock.callCount(), plain);
+    });
   for (const platform of ["linux", "win32"] as const) {
-    it(`hard-reloads on Ctrl+Shift+R on ${platform}`, () => {
-      const { guest, detach, press } = attachGuest(platform);
-      assert.equal(press({ control: true, shift: true }), 1);
-      assert.equal(guest.webContents.reloadIgnoringCache.mock.callCount(), 1);
-      assert.equal(press({ meta: true, shift: true }), 0);
-      assert.equal(press({ control: true, shift: true, alt: true }), 0);
-      assert.equal(guest.webContents.reloadIgnoringCache.mock.callCount(), 1);
-      assert.equal(guest.webContents.reload.mock.callCount(), 0);
-      detach();
+    chord(`hard-reloads on Ctrl+Shift+R on ${platform}`, platform, [
+      [ctrl, 1, 1], [cmd, 0, 1], [{ ...ctrl, alt: true }, 0, 1],
+    ]);
+  }
+  chord("keeps Cmd+R a plain reload", "darwin", [[{ meta: true }, 1, 0]], 1);
+  chord("swallows key repeat without reloading again", "darwin", [
+    [cmd, 1, 1], [{ ...cmd, isAutoRepeat: true }, 1, 1],
+  ]);
+  chord("finds the R key by its code when the layout types a non-Latin letter, and by its letter otherwise", "darwin", [
+    [{ ...cmd, key: "ㄱ" }, 1, 1], [{ ...cmd, key: "Process", isComposing: true }, 1, 2],
+    [{ ...cmd, key: "p" }, 0, 2], [{ ...cmd, code: "KeyO" }, 1, 3],
+  ]);
+  it("leaves the chord to a keybinding the person forwarded from the page", t => {
+    const { input, host, press } = keys(t);
+    input.setForwardedShortcuts([{
+      command: "rightPanel.toggle",
+      shortcut: { key: "r", metaKey: false, ctrlKey: false, shiftKey: true, altKey: false, modKey: true },
+    }]);
+    press(cmd, 1, 0);
+    assert.deepEqual(calls(host.send), [["desktop:menu-action", "rightPanel.toggle"]]);
+  });
+  it("lets agent-injected keys through untouched", async t => {
+    const { input, press, wc } = keys(t);
+    await input.withAgentInputInjection("tab", async () => press(cmd, 0, 0));
+    assert.equal(wc.reloadIgnoringCache.mock.callCount(), 0);
+  });
+});
+
+describe("presses on a guest whose window is in the background (macOS)", () => {
+  function mouse(t: TestContext, platform: NodeJS.Platform = "darwin", popup = false) {
+    const guest = setup(t, popup ? "popup" : "background", platform);
+    const check = (type: string, blocked: boolean, button = "left") =>
+      assert.equal(guest.fire("before-mouse-event", { type, button, x: 10, y: 10 }) > 0, blocked, type);
+    const delivered = async () => {
+      check("mouseDown", false);
+      check("mouseUp", false);
+    };
+    return { ...guest, check, delivered };
+  }
+  type Press = [event: string, window: "front" | "behind", result: "block" | "deliver", button?: string];
+  function local(name: string, steps: Press[], popup = false) {
+    it(name, t => {
+      const { check, controllers, background } = mouse(t, "darwin", popup);
+      for (const [type, window, result, button] of steps) {
+        background.value = window === "behind";
+        check(type, result === "block", button);
+      }
+      if (popup) assert.deepEqual(controllers, []);
     });
   }
-
-  it("keeps Cmd+R a plain reload", () => {
-    const { guest, detach, press } = attachGuest("darwin");
-    assert.equal(press({ meta: true }), 1);
-    assert.equal(guest.webContents.reload.mock.callCount(), 1);
-    assert.equal(guest.webContents.reloadIgnoringCache.mock.callCount(), 0);
-    detach();
+  local("never reach the page, and count as nobody taking over", [
+    ["mouseDown", "behind", "block"], ["mouseUp", "behind", "block"],
+    ["contextMenu", "behind", "block", "right"], ["mouseDown", "behind", "block", "back"],
+  ], true);
+  local("swallows the release of a swallowed press after the window came forward, and nothing after it", [
+    ["mouseDown", "behind", "block"], ["mouseUp", "front", "block"],
+    ["mouseDown", "front", "deliver"], ["mouseUp", "front", "deliver"],
+  ]);
+  local("delivers the release of a delivered press, so no button stays down in the page", [
+    ["mouseDown", "front", "deliver"], ["mouseUp", "behind", "deliver"],
+  ]);
+  local("leaves scrolling and moving alone, as macOS does for a window behind another", [
+    ["mouseWheel", "behind", "deliver"], ["mouseMove", "behind", "deliver"],
+  ]);
+  it("guards macOS only", async t => {
+    for (const platform of ["win32", "linux"] as const) await mouse(t, platform).delivered();
   });
-
-  it("swallows key repeat without reloading again", () => {
-    const { guest, detach, press } = attachGuest("darwin");
-    assert.equal(press({ meta: true, shift: true }), 1);
-    assert.equal(press({ meta: true, shift: true, isAutoRepeat: true }), 1, "a held chord must not fall through to the app");
-    assert.equal(guest.webContents.reloadIgnoringCache.mock.callCount(), 1);
-    detach();
+  it("never holds back the agent's own input", async t => {
+    const { input, delivered } = mouse(t);
+    await input.withAgentInputInjection("tab", delivered);
   });
-
-  it("finds the R key by its code when the layout types a non-Latin letter, and by its letter otherwise", () => {
-    const { guest, detach, press } = attachGuest("darwin");
-    // Korean 2-set: the R key types ㄱ.
-    assert.equal(press({ key: "ㄱ", code: "KeyR", meta: true, shift: true }), 1);
-    // Mid-composition the Cmd chord still wins, as the refresh chord does.
-    assert.equal(press({ key: "Process", code: "KeyR", meta: true, shift: true, isComposing: true }), 1);
-    assert.equal(guest.webContents.reloadIgnoringCache.mock.callCount(), 2);
-    // Dvorak: the key at KeyR types p, and the key that types r sits at KeyO.
-    assert.equal(press({ key: "p", code: "KeyR", meta: true, shift: true }), 0);
-    assert.equal(press({ key: "r", code: "KeyO", meta: true, shift: true }), 1);
-    assert.equal(guest.webContents.reloadIgnoringCache.mock.callCount(), 3);
-    detach();
+  it("never holds back a person on another machine, and keeps their echo for the guest's own report", async t => {
+    const { input, check, report, controllers } = mouse(t);
+    const settle = input.noteRemoteInput("tab", pointer(10));
+    await input.withRemotePointerInput("tab", async () => check("mouseDown", false));
+    settle(true);
+    report(pointer(10));
+    await input.withRemotePointerInput("tab", async () => check("mouseUp", false));
+    assert.deepEqual(controllers, []);
   });
-
-  it("leaves the chord to a keybinding the person forwarded from the page", () => {
-    const { input, host, guest, detach, press } = attachGuest("darwin");
-    input.setForwardedShortcuts([
-      {
-        command: "rightPanel.toggle",
-        shortcut: { key: "r", metaKey: false, ctrlKey: false, shiftKey: true, altKey: false, modKey: true },
-      },
-    ]);
-    assert.equal(press({ meta: true, shift: true }), 1);
-    assert.deepEqual(calls(host.send), [["desktop:menu-action", "rightPanel.toggle"]]);
-    assert.equal(guest.webContents.reloadIgnoringCache.mock.callCount(), 0);
-    detach();
+  it("lets a remote press go again after a local press whose release was lost", async t => {
+    const { input, check, background, delivered } = mouse(t);
+    check("mouseDown", true);
+    await input.withRemotePointerInput("tab", delivered);
+    background.value = false;
+    check("mouseUp", false);
   });
+});
 
-  it("lets agent-injected keys through untouched", async () => {
-    const { input, guest, detach, press } = attachGuest("darwin");
-    await input.withAgentInputInjection("tab_hard_reload", async () => {
-      assert.equal(press({ meta: true, shift: true }), 0);
-    });
-    assert.equal(guest.webContents.reloadIgnoringCache.mock.callCount(), 0);
-    detach();
+// Queued reports carry the guest's wall time, even if the main process was busy for the whole echo window.
+describe("agent input echoes judged by when the guest saw the input", () => {
+  function page(t: TestContext) {
+    const guest = setup(t, "echo");
+    const click = async (echo: ReturnType<typeof pointer>, duration: number, offset = 0) => {
+      return guest.input.withAgentInputInjection("tab", async () => {
+        if (offset) guest.advance(offset);
+        const sentAt = guest.wallNow();
+        guest.advance(duration - offset);
+        return { ...echo, sentAt };
+      }, { kind: "pointer", echo });
+    };
+    return { ...guest, click };
+  }
+  it("absorbs the agent's own click whose report main handled after the echo window closed", async t => {
+    const h = page(t);
+    const click = await h.click(pointer(120, 60), 5, 3);
+    h.advance(ttl + 500);
+    h.report(click);
+    assert.deepEqual(h.controllers, []);
+  });
+  it("still counts real human input: another spot, a click after the window, or one from before the agent's input", async t => {
+    const late = page(t);
+    await late.click(pointer(120, 60), 5);
+    late.advance(ttl + 10);
+    late.report({ ...pointer(120, 60), sentAt: late.wallNow() });
+    assert.deepEqual(late.controllers, ["human"]);
+
+    const elsewhere = page(t);
+    const { sentAt } = await elsewhere.click(pointer(120, 60), 5);
+    elsewhere.advance(grace + 50);
+    elsewhere.report({ ...pointer(400, 300), sentAt: sentAt + 1 });
+    assert.equal(elsewhere.controllers.length, 0, "inside pointer grace");
+    elsewhere.report({ kind: "key", key: "x", code: "KeyX", sentAt: elsewhere.wallNow() });
+    assert.deepEqual(elsewhere.controllers, ["human"]);
+
+    const before = page(t);
+    const personAt = before.wallNow();
+    before.advance(400);
+    await before.input.withAgentInputInjection("tab", async () => before.advance(5), { kind: "pointer" });
+    before.report({ ...pointer(10), sentAt: personAt });
+    assert.deepEqual(before.controllers, ["human"]);
+  });
+  it("keeps an expired echo matchable for reports still queued behind another late one", async t => {
+    const h = page(t);
+    const first = await h.click(pointer(100), 2);
+    h.advance(grace + 150);
+    const second = await h.click(pointer(300), 2);
+    h.advance(ttl + 800);
+    h.report(second);
+    h.report(first);
+    assert.deepEqual(h.controllers, []);
+  });
+  it("a person's click seen before a matching remote live-view input is not taken as its echo", t => {
+    const h = page(t);
+    const sentAt = h.wallNow();
+    h.advance(100);
+    h.input.noteRemoteInput("tab", pointer(50))(true);
+    h.advance(100);
+    h.report({ ...pointer(50), sentAt });
+    assert.deepEqual(h.controllers, ["human"]);
   });
 });

@@ -17,13 +17,16 @@ function runs(count: number, seq: number): LogLine[] {
   }
   return lines as LogLine[];
 }
-const held = (patch: Partial<ThreadView>): HostState => ({ ...emptyState(), threads: { t: { ...emptyThread("t", "s"), caughtUp: true, ...patch } } });
+const held = (count: number, patch: Partial<ThreadView> = {}): HostState => ({
+  ...emptyState(),
+  threads: { t: { ...emptyThread("t", "s"), caughtUp: true, lines: runs(count, 1), ...patch } },
+});
 const stream = (state: HostState, lines: readonly LogLine[]) =>
   lines.reduce((next, line) => apply(next, { type: "thread_event", subId: "s", threadId: "t", line }).state, state);
 
 describe("releaseOlderLines", () => {
   it("brings the live window back after older lines were loaded, and keeps it for what streams next", () => {
-    const loaded = held({ lines: runs(900, 1), loadedOlder: true });
+    const loaded = held(900, { loadedOlder: true });
     const grown = stream(loaded, runs(100, 10_000));
     expect(grown.threads.t!.lines.length).toBeGreaterThan(3_000);
     const released = releaseOlderLines(grown, "t");
@@ -33,17 +36,16 @@ describe("releaseOlderLines", () => {
     expect(view).toMatchObject({ loadedOlder: false, hasOlder: true, childHasOlder: true });
     expect(stream(released, runs(600, 20_000)).threads.t!.lines.length).toBeLessThanOrEqual(MAX_LIVE_THREAD_LINES + 40);
   });
-
   it("only lifts the mark on a short thread, and leaves one alone that is reading a page", () => {
-    const short = held({ lines: runs(20, 1), loadedOlder: true, hasOlder: false });
+    const short = held(20, { loadedOlder: true, hasOlder: false });
     const released = releaseOlderLines(short, "t").threads.t!;
     expect(released.lines).toBe(short.threads.t!.lines);
     expect(released).toMatchObject({ loadedOlder: false, hasOlder: false });
     for (const busy of [{ pageReqId: "p" }, { backfillReqId: "b" }, { foldPages: { r: { reqId: "f", base: "f", before: 9 } } }]) {
-      const state = held({ lines: runs(900, 1), loadedOlder: true, ...busy } as Partial<ThreadView>);
+      const state = held(900, { loadedOlder: true, ...busy } as Partial<ThreadView>);
       expect(releaseOlderLines(state, "t")).toBe(state);
     }
-    const never = held({ lines: runs(20, 1) });
+    const never = held(20);
     expect(releaseOlderLines(never, "t")).toBe(never);
     expect(releaseOlderLines(never, "gone")).toBe(never);
   });
