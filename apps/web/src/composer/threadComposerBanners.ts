@@ -109,12 +109,6 @@ export function deriveComposerTasksPresentation(
   isRunning: boolean,
   options?: DeriveComposerTasksOptions,
 ): DerivedComposerTasks | null {
-  const extractSteps = (item: TurnItem): ReadonlyArray<ComposerTaskStep> | null => {
-    if (!isKnownTurnItem(item) || item.type !== "todo_list") return null;
-    const mapped = mapTodoSteps(item.steps);
-    return mapped.length > 0 ? mapped : null;
-  };
-
   interface RunMeta {
     readonly instanceId: string | null;
     readonly driver: string | null;
@@ -125,11 +119,25 @@ export function deriveComposerTasksPresentation(
   let lastSwitchIndex = -1;
   const runMetaByRunId = new Map<string, RunMeta>();
   let latestStartedRunId: string | null = null;
-  let latestTodo: {
+  interface CurrentTodo {
     readonly runId: string | null;
     readonly lineIndex: number;
+    readonly planId: string;
     readonly steps: ReadonlyArray<ComposerTaskStep>;
-  } | null = null;
+  }
+  let latestTodo: CurrentTodo | null = null;
+  // A list written without steps is over (the agent emptied or removed it), and ends the shown one if it is the same.
+  const readTodo = (
+    current: CurrentTodo | null,
+    item: TurnItem,
+    runId: string | null,
+    lineIndex: number,
+  ): CurrentTodo | null => {
+    if (!isKnownTurnItem(item) || item.type !== "todo_list") return current;
+    const steps = mapTodoSteps(item.steps);
+    if (steps.length > 0) return { runId, lineIndex, planId: item.planId, steps };
+    return current?.planId === item.planId ? null : current;
+  };
 
   if (lines) {
     for (let i = 0; i < lines.length; i += 1) {
@@ -171,8 +179,7 @@ export function deriveComposerTasksPresentation(
           currentInstanceId = line.item.toProviderInstanceId;
           lastSwitchIndex = i;
         }
-        const next = extractSteps(line.item);
-        if (next) latestTodo = { runId: line.runId, lineIndex: i, steps: next };
+        latestTodo = readTodo(latestTodo, line.item, line.runId, i);
       }
     }
   }
@@ -180,14 +187,7 @@ export function deriveComposerTasksPresentation(
   if (running) {
     const runningItems = Object.values(running).sort((a, b) => a.ordinal - b.ordinal);
     for (const item of runningItems) {
-      const next = extractSteps(item);
-      if (next) {
-        latestTodo = {
-          runId: options?.activeRunId ?? latestStartedRunId,
-          lineIndex: Number.POSITIVE_INFINITY,
-          steps: next,
-        };
-      }
+      latestTodo = readTodo(latestTodo, item, options?.activeRunId ?? latestStartedRunId, Number.POSITIVE_INFINITY);
     }
   }
 

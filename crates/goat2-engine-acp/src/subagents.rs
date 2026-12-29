@@ -28,7 +28,8 @@ use serde_json::{Map, Value, json};
 
 use crate::flavor::{AcpFlavor, SubagentBatch, SubagentSessionEvent, SubagentUpdate};
 use crate::items::{
-    ToolState, TurnProjector, content_text, now_ms, rfc3339_ms, unfinished_stop_message,
+    ReplyPart, ToolState, TurnProjector, content_text, now_ms, reply_parts, rfc3339_ms,
+    unfinished_stop_message,
 };
 use crate::wire::text_field;
 
@@ -266,6 +267,7 @@ struct Subagent {
     /// goes idle.
     report: Option<String>,
     child_tools: HashMap<String, ToolState>,
+    images: images::ChildImages,
     /// Bounded live activity steps for fallback `read_subagent_detail` across all ACP drivers.
     live_steps: Vec<LiveStep>,
     live_truncated: bool,
@@ -696,6 +698,7 @@ impl SubagentTracker {
                     live_progress: None,
                     report: None,
                     child_tools: HashMap::new(),
+                    images: Default::default(),
                     live_steps,
                     live_truncated,
                     ordinal,
@@ -755,6 +758,7 @@ impl SubagentTracker {
             && self.subagents[index].child_session_id.is_none()
         {
             let outcome = self.bind(index, child, flavor);
+            self.show_images(index, turn, out);
             stashed = outcome.stashed_state.map(|state| (child.clone(), state));
         }
         self.publish(index, turn, out);
@@ -939,5 +943,6 @@ impl SubagentTracker {
 
 mod events;
 mod idle;
+mod images;
 #[cfg(test)]
 mod tests;

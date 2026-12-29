@@ -201,7 +201,8 @@ impl ActiveTurn {
     /// current model step open (root tools are tracked by [SteerSteps::on_root_tool_update] once
     /// projected so updates to pre-steer tools never open a new step), and reasoning closes the
     /// open reply with the turn's turn-holding timers ignored
-    /// ([TurnProjector::close_assistant_for_thought]).
+    /// ([TurnProjector::close_assistant_for_thought]). An image is output too, but only the projector knows
+    /// whether it can be shown: it counts once projected.
     pub(super) fn before_root_update(
         &mut self,
         kind: &str,
@@ -220,6 +221,7 @@ impl ActiveTurn {
         if saw_text || saw_thought {
             self.steps.on_root_output(saw_text, saw_thought, false);
         }
+        self.projector.set_turn_timers(&self.schedule_tool_calls);
         if saw_thought {
             self.projector
                 .close_assistant_for_thought(&self.schedule_tool_calls, out);

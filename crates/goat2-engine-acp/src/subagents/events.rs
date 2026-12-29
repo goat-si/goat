@@ -256,7 +256,7 @@ impl SubagentTracker {
         self.emit_live(index, turn, out);
     }
 
-    fn item(&self, subagent: &Subagent, completed: bool) -> TurnItem {
+    pub(super) fn item(&self, subagent: &Subagent, completed: bool) -> TurnItem {
         let now = now_ms();
         let progress = if completed {
             nonempty(&subagent.assistant_text)
@@ -313,29 +313,55 @@ impl SubagentTracker {
         }
     }
 
-    /// The child's reply text (v1 `projectSubagentNotification` :1646-1669). Returns the new text.
+    /// The child's reply text (v1 `projectSubagentNotification` :1646-1669). Returns the new text, and leaves
+    /// the images of the message to [Self::show_images].
     fn child_message(&mut self, index: usize, update: &Value) -> Option<String> {
-        let subagent = &mut self.subagents[index];
-        let key = text_field(update, "messageId").unwrap_or_else(|| "result".into());
-        match update.get("sessionUpdate").and_then(Value::as_str) {
-            Some("agent_message_chunk") => {
-                let text = content_text(update.get("content"))?;
-                let message = subagent.messages.entry(key.clone()).or_default();
-                message.push_str(&text);
-                subagent.assistant_text = message.clone();
-            }
+        let continues = match update.get("sessionUpdate").and_then(Value::as_str) {
+            Some("agent_message_chunk") => true,
             Some("agent_message") => {
-                let blocks = update.get("content")?.as_array()?;
-                let text = blocks
-                    .iter()
-                    .filter_map(|block| content_text(Some(block)))
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                subagent.messages.insert(key.clone(), text.clone());
-                subagent.assistant_text = text;
+                update.get("content")?.as_array()?;
+                false
             }
             _ => return None,
+        };
+        let parts = reply_parts(update.get("content"), self.redaction.as_deref());
+        let subagent = &mut self.subagents[index];
+        let key = text_field(update, "messageId").unwrap_or_else(|| "result".into());
+        let message = subagent.messages.entry(key.clone()).or_default();
+        let before = std::mem::take(message);
+        let mut text = if continues {
+            before.clone()
+        } else {
+            String::new()
+        };
+        let mut has_text = false;
+        for part in parts {
+            match part {
+                ReplyPart::Text(part) => {
+                    if has_text && !text.ends_with('\n') {
+                        text.push('\n');
+                    }
+                    text.push_str(&part);
+                    has_text = true;
+                }
+                ReplyPart::Link(link) => {
+                    if !text.is_empty() && !text.ends_with("\n\n") {
+                        text.push_str("\n\n");
+                    }
+                    text.push_str(&link);
+                    text.push_str("\n\n");
+                    has_text = true;
+                }
+                ReplyPart::Images(images) => subagent.images.add(images),
+            }
         }
+        // A message without text, of images shown or not, says nothing about the child's report.
+        if !has_text {
+            *message = before;
+            return None;
+        }
+        *message = text;
+        subagent.assistant_text = message.clone();
         subagent.live_progress = nonempty(&subagent.assistant_text);
         let trimmed = subagent.assistant_text.trim();
         if !trimmed.is_empty() {
@@ -506,7 +532,9 @@ impl SubagentTracker {
             }
             "agent_message_chunk" | "agent_message" => {
                 let displayable = match kind {
-                    "agent_message_chunk" => content_text(update.get("content")).is_some(),
+                    "agent_message_chunk" => {
+                        content_text(update.get("content")).is_some() || images::has_image(update)
+                    }
                     _ => update.get("content").is_some_and(|c| !c.is_null()),
                 };
                 if !displayable {
@@ -530,18 +558,9 @@ impl SubagentTracker {
                         if let Some(text) = self.child_message(index, update) {
                             self.progress(index, text, turn, out);
                         }
+                        self.show_images(index, turn, out);
                     }
-                    None => {
-                        if !self.pending_child.contains_key(session)
-                            && self.pending_child.len() >= MAX_PENDING_CHILDREN
-                        {
-                            return;
-                        }
-                        let buffered = self.pending_child.entry(session.to_owned()).or_default();
-                        if buffered.len() < MAX_PENDING_PER_CHILD {
-                            buffered.push(update.clone());
-                        }
-                    }
+                    None => self.buffer_child_message(session, update),
                 }
             }
             _ => {}
@@ -677,6 +696,7 @@ impl SubagentTracker {
                 match owner {
                     Some(index) if self.subagents[index].child_session_id.is_none() => {
                         let outcome = self.bind(index, &child_session_id, flavor);
+                        self.show_images(index, turn, out);
                         if outcome.had_progress {
                             self.emit_live(index, turn, out);
                         }

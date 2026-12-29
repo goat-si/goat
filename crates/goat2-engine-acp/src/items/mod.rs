@@ -28,6 +28,7 @@ mod body;
 mod diff;
 mod echo_guard;
 mod projector;
+mod reply_parts;
 mod segments;
 #[cfg(test)]
 mod tests;
@@ -36,7 +37,9 @@ mod tool_text;
 pub use body::{inline_result_images, started_tool_body, tool_body, workspace_read_image};
 pub use diff::FILE_CHANGE_PATCH_MAX_BYTES;
 pub(crate) use diff::build_unified_hunks;
+pub(crate) use projector::image_row;
 pub use projector::{TurnProjector, content_text, unfinished_stop_message, user_message_text};
+pub(crate) use reply_parts::{ReplyPart, reply_parts};
 pub(crate) use tool_text::text_from_unknown;
 pub use tool_text::{
     TOOL_OUTPUT_READ_MAX_BYTES, command_exit_code, final_output_text, tool_command,

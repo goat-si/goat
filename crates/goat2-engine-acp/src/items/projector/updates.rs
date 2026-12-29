@@ -1,14 +1,11 @@
 use std::collections::HashSet;
 
-use goat2_contracts::{
-    ContentStreamKind, ItemId, NoticeSeverity, PlanId, PlanStep, PlanStepStatus, TurnItemBody,
-    TurnItemStatus,
-};
-use goat2_engine_api::{EngineEvent, tool_media};
+use goat2_contracts::{ContentStreamKind, NoticeSeverity, TurnItemBody, TurnItemStatus};
+use goat2_engine_api::EngineEvent;
 use serde_json::{Value, json};
 
 use super::{TurnProjector, put_tool_output};
-use crate::items::body::{COMPACTION_TOOL_PREFIX, inline_result_images};
+use crate::items::body::COMPACTION_TOOL_PREFIX;
 use crate::items::segments::chunk_message_id;
 use crate::items::tool_text::tool_output_text;
 use crate::items::{ToolState, now_ms};
@@ -21,16 +18,16 @@ use crate::wire::{str_field, text_field};
 const TERMINAL_TOOL_PREFIX: &str = " acp-agent-terminal:";
 /// The terminals of an agent one turn keeps the output of. That of any further one is not shown.
 const MAX_AGENT_TERMINALS: usize = 256;
-/// The tool an image of the agent's reply is shown as, Codex's name for the images it makes: once a turn
-/// is folded, clients still show the images of the tools they know as image makers.
-const REPLY_IMAGE_TOOL: &str = "image_gen.imagegen";
-
 impl TurnProjector {
     /// Apply one normalized `update` object.
     pub fn apply(&mut self, update: &Value, out: &mut Vec<EngineEvent>) {
         self.apply_update(update, out);
         if self.plan_changed {
-            self.show_plan(str_field(update, "sessionUpdate") == Some("plan"), out);
+            let arrived = matches!(
+                str_field(update, "sessionUpdate"),
+                Some("plan" | "plan_update")
+            );
+            self.show_plan(arrived, out);
         }
     }
 
@@ -41,26 +38,7 @@ impl TurnProjector {
             .unwrap_or_default();
         match kind {
             "agent_message_chunk" | "agent_message" => {
-                let images = reply_images(update.get("content"));
-                let Some(text) = content_text(update.get("content")) else {
-                    return self.show_reply_images(images, out);
-                };
-                self.close_reasoning(out);
-                let (item_id, delta, release) =
-                    self.append_segment(false, &text, chunk_message_id(update), out);
-                if let Some(delta) = delta {
-                    out.push(EngineEvent::TextDelta {
-                        turn_id: self.turn_id.clone(),
-                        item_id,
-                        text: delta,
-                    });
-                }
-                // Before the reply's end: the host may hold a finished reply for its files, and takes work
-                // after it as a sign that it was not the answer.
-                self.show_reply_images(images, out);
-                if release {
-                    self.close_assistant(out);
-                }
+                self.reply_message(update, out);
             }
             "agent_thought_chunk" | "agent_thought" => {
                 let Some(text) = content_text(update.get("content")) else {
@@ -141,11 +119,7 @@ impl TurnProjector {
                 }
             }
             "plan" => {
-                let id = PlanId::new(format!("{}:plan", self.turn_id));
-                let displaced = self.plan.as_ref().is_some_and(|(open, _)| *open != id);
-                self.set_todo_plan(id, plan_steps(update), out);
-                // After another list, the same steps are written again: the last list is the current one.
-                self.plan_changed = displaced || !self.plan_is_written();
+                self.plain_plan(update, out);
             }
             "plan_update" => {
                 let Some(plan) = update.get("plan") else {
@@ -157,7 +131,7 @@ impl TurnProjector {
             }
             "plan_removed" => {
                 if let Some(id) = text_field(update, "planId") {
-                    self.remove_plan(&id);
+                    self.remove_plan(&id, out);
                 }
             }
             "compaction_update" | "compaction_summary_chunk" => {
@@ -250,63 +224,6 @@ impl TurnProjector {
         out.push(self.completed(item));
     }
 
-    /// Record a proposed plan (v1 `captureProposedPlan`).
-    pub fn proposed_plan(&mut self, markdown: String, out: &mut Vec<EngineEvent>) {
-        let id = match &self.proposed {
-            Some((id, ..)) => id.clone(),
-            None => ItemId::new(format!("{}:proposed-plan", self.turn_id)),
-        };
-        self.proposed_plan_item(id, markdown, out);
-    }
-
-    /// [Self::proposed_plan] as the item `id`; another item's plan stays written as it is.
-    fn proposed_plan_item(&mut self, id: ItemId, markdown: String, out: &mut Vec<EngineEvent>) {
-        // v1 adapter.ts:1157-1192: trimmed, empty skipped, the same plan twice in a turn skipped; a
-        // changed plan updates its item.
-        let markdown = markdown.trim().to_owned();
-        if markdown.is_empty() {
-            return;
-        }
-        let current = self.proposed.take_if(|(current, ..)| *current == id);
-        if let Some(same) = current.as_ref().filter(|(_, _, _, last)| *last == markdown) {
-            self.proposed = Some(same.clone());
-            return;
-        }
-        self.close_segments(out);
-        let (plan_id, ordinal) = match current {
-            Some((_, plan_id, ordinal, _)) => (plan_id, ordinal),
-            None => {
-                let ordinal = self.ordinal;
-                self.ordinal += 1;
-                (PlanId::new(id.as_str()), ordinal)
-            }
-        };
-        self.proposed = Some((id.clone(), plan_id.clone(), ordinal, markdown.clone()));
-        let mut item = self.item(
-            id,
-            None,
-            TurnItemStatus::Completed,
-            None,
-            None,
-            TurnItemBody::ProposedPlan {
-                plan_id,
-                markdown,
-                streaming: false,
-            },
-        );
-        // `item` took the next ordinal; the plan keeps the one it was first given.
-        self.ordinal -= 1;
-        item.ordinal = ordinal;
-        out.push(self.completed(item));
-    }
-
-    /// v1 `lastProposedPlanMarkdown` (adapter.ts:1252-1258): the plan captured in this turn.
-    pub fn last_proposed_plan(&self) -> Option<String> {
-        self.proposed
-            .as_ref()
-            .map(|(_, _, _, markdown)| markdown.clone())
-    }
-
     /// Close everything at the end of the prompt. Open tools take `open_tool_status`, and a tool
     /// shown running is closed under its id (v1 `terminalizeOpenRunOwnedItems`,
     /// adapter.ts:6301-6311).
@@ -329,143 +246,7 @@ impl TurnProjector {
             self.write_tool(index, Some(open_tool_status.clone()), out);
         }
         self.write_plan(out);
-        self.plan = None;
-    }
-
-    /// Images the agent sent in its reply, as a finished row: the host stores images only from a tool's
-    /// output. The reply stays open, so text after them continues it.
-    fn show_reply_images(&mut self, images: Vec<Value>, out: &mut Vec<EngineEvent>) {
-        if images.is_empty() {
-            return;
-        }
-        self.close_reasoning(out);
-        self.assistant_text_seq += 1;
-        let id = self.new_item_id("image");
-        let item = self.item(
-            id,
-            None,
-            TurnItemStatus::Completed,
-            Some("Image".into()),
-            None,
-            TurnItemBody::DynamicTool {
-                tool_name: Some(REPLY_IMAGE_TOOL.into()),
-                input: json!({}),
-                output: Some(Value::Array(images)),
-                output_omitted: None,
-                tool_summary: None,
-                output_meta: None,
-            },
-        );
-        out.push(self.completed(item));
-    }
-
-    /// Write the turn's todo list, if it has steps or replaces a written one that had.
-    fn write_plan(&mut self, out: &mut Vec<EngineEvent>) {
-        let Some((plan_id, steps)) = self.plan.clone() else {
-            return;
-        };
-        let written = self.written_plans.get(&plan_id);
-        if steps.is_empty() && written.is_none_or(|(_, before)| before.is_empty()) {
-            return;
-        }
-        let ordinal = match written {
-            Some((ordinal, _)) => *ordinal,
-            None => self.take_ordinal(),
-        };
-        self.written_plans
-            .insert(plan_id.clone(), (ordinal, steps.clone()));
-        let item = self.item_at(
-            ordinal,
-            ItemId::new(plan_id.as_str()),
-            None,
-            TurnItemStatus::Completed,
-            None,
-            None,
-            TurnItemBody::TodoList {
-                plan_id,
-                steps,
-                explanation: None,
-            },
-        );
-        out.push(self.completed(item));
-    }
-
-    /// The open list is written as it is now.
-    fn plan_is_written(&self) -> bool {
-        self.plan.as_ref().is_some_and(|(id, steps)| {
-            (self.written_plans.get(id)).is_some_and(|(_, written)| written == steps)
-        })
-    }
-
-    /// While the turn runs, write a plain `plan` whenever it changes: a finished row again under the same
-    /// id, as Codex does. A running row would count as work the turn waits on, and the host would not say
-    /// that the provider went silent. The first list waits for the next update when it arrives
-    /// (`arrived`) beside a tool shown running, so that a turn ending there closes the tool first.
-    /// A plan with an id is written when the turn ends: the agent can still remove it.
-    fn show_plan(&mut self, arrived: bool, out: &mut Vec<EngineEvent>) {
-        let first =
-            (self.plan.as_ref()).is_some_and(|(id, _)| !self.written_plans.contains_key(id));
-        if first && arrived && !self.tool_ordinals.is_empty() {
-            return;
-        }
-        self.plan_changed = false;
-        self.write_plan(out);
-    }
-
-    /// One todo list is open at a time: another plan's is written before this one.
-    fn set_todo_plan(&mut self, id: PlanId, steps: Vec<PlanStep>, out: &mut Vec<EngineEvent>) {
-        if self.plan.as_ref().is_some_and(|(open, _)| *open != id) {
-            if !self.plan_is_written() {
-                self.write_plan(out);
-            }
-            self.plan_changed = false;
-        }
-        self.plan = Some((id, steps));
-    }
-
-    fn todo_plan_id(&self, id: &str) -> PlanId {
-        PlanId::new(format!("{}:plan:{id}", self.turn_id))
-    }
-
-    fn proposed_plan_id(&self, id: &str) -> ItemId {
-        ItemId::new(format!("{}:proposed-plan:{id}", self.turn_id))
-    }
-
-    /// ACP `plan_update` (v1 runtimeModel.ts:1337-1387, `emitPlan` adapter.ts:2875-2970): the content
-    /// replaces the whole plan `id`, also when its kind changes. Entries are a todo list, written when
-    /// the turn ends; Markdown is a proposed plan. Content of an unknown kind only ends the earlier
-    /// one.
-    fn replace_plan(&mut self, id: &str, plan: &Value, out: &mut Vec<EngineEvent>) {
-        match str_field(plan, "type") {
-            Some("items") if plan.get("entries").is_some_and(Value::is_array) => {
-                self.forget_proposed_plan(id);
-                self.set_todo_plan(self.todo_plan_id(id), plan_steps(plan), out);
-            }
-            Some("markdown") if plan.get("content").is_some_and(Value::is_string) => {
-                self.forget_todo_plan(id);
-                let markdown = str_field(plan, "content").unwrap_or_default().to_owned();
-                self.proposed_plan_item(self.proposed_plan_id(id), markdown, out);
-            }
-            Some("items" | "markdown") => {}
-            _ => self.remove_plan(id),
-        }
-    }
-
-    /// ACP `plan_removed`: a removal of an unknown plan changes nothing. A Markdown plan already shown
-    /// stays in the timeline and is no longer the turn's current plan.
-    fn remove_plan(&mut self, id: &str) {
-        self.forget_todo_plan(id);
-        self.forget_proposed_plan(id);
-    }
-
-    fn forget_todo_plan(&mut self, id: &str) {
-        let plan_id = self.todo_plan_id(id);
-        self.plan.take_if(|(open, _)| *open == plan_id);
-    }
-
-    fn forget_proposed_plan(&mut self, id: &str) {
-        let item_id = self.proposed_plan_id(id);
-        self.proposed.take_if(|(open, ..)| *open == item_id);
+        self.plans.clear();
     }
 
     /// ACP `compaction_update` / `compaction_summary_chunk`. As in v1 (runtimeModel.ts:1445-1494,
@@ -762,7 +543,7 @@ pub fn content_text(content: Option<&Value>) -> Option<String> {
     content_block_text(content)
 }
 
-fn content_block_text(content: &Value) -> Option<String> {
+pub(crate) fn content_block_text(content: &Value) -> Option<String> {
     match content.get("type").and_then(Value::as_str) {
         Some("text") | None => content
             .get("text")
@@ -772,27 +553,6 @@ fn content_block_text(content: &Value) -> Option<String> {
         Some("resource_link") => text_field(content, "uri"),
         _ => None,
     }
-}
-
-/// The images of an ACP content block or array of content blocks a client can show, as the blocks of a
-/// tool's output and within its bounds.
-fn reply_images(content: Option<&Value>) -> Vec<Value> {
-    let blocks = match content {
-        Some(Value::Array(blocks)) => blocks.as_slice(),
-        Some(block) => std::slice::from_ref(block),
-        None => &[],
-    };
-    let images: Vec<Value> = blocks
-        .iter()
-        .filter_map(tool_media::inline_image_block)
-        .collect();
-    if images.is_empty() {
-        return images;
-    }
-    inline_result_images(&ToolState {
-        raw_output: Some(Value::Array(images)),
-        ..ToolState::default()
-    })
 }
 
 /// Text of a `user_message_chunk` (single content block) or ACP v2 `user_message` (array of
@@ -807,37 +567,6 @@ pub fn user_message_text(content: Option<&Value>) -> Option<String> {
         return (!joined.is_empty()).then(|| joined.join("\n"));
     }
     content_text(Some(content))
-}
-
-fn plan_steps(update: &Value) -> Vec<PlanStep> {
-    update
-        .get("entries")
-        .and_then(Value::as_array)
-        .map(|entries| {
-            entries
-                .iter()
-                .enumerate()
-                // v1 `emitPlan` (adapter.ts:2926-2931): a cancelled entry is no work left to do, and
-                // a step has no such status.
-                .filter(|(_, entry)| str_field(entry, "status") != Some("cancelled"))
-                .filter_map(|(index, entry)| {
-                    let text = text_field(entry, "content")?;
-                    let status = match entry.get("status").and_then(Value::as_str) {
-                        Some("in_progress") => PlanStepStatus::Running,
-                        Some("completed") => PlanStepStatus::Completed,
-                        _ => PlanStepStatus::Pending,
-                    };
-                    Some(PlanStep {
-                        id: format!("step-{}", index + 1),
-                        text,
-                        status,
-                        duration_anchor_at: None,
-                        duration_ms: None,
-                    })
-                })
-                .collect()
-        })
-        .unwrap_or_default()
 }
 
 /// v1 `acpUnfinishedStopMessage` (unfinishedStop.ts:4-17).

@@ -1,4 +1,5 @@
 mod antigravity;
+mod images;
 
 use super::*;
 use crate::flavor::LaunchCommand;

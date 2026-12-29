@@ -61,6 +61,7 @@ impl SubagentTracker {
             return false;
         };
         let outcome = self.bind(index, &normalized, flavor);
+        self.show_images(index, turn, out);
         if outcome.had_progress {
             self.emit_live(index, turn, out);
         }

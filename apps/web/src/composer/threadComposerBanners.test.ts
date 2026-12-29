@@ -72,6 +72,28 @@ describe("threadComposerBanners pure derivations", () => {
     expect(deriveComposerTasksPresentation(doneLines, {}, true)?.progress.completedSteps).toBe(1);
   });
 
+  it("drops a todo_list the agent emptied or removed, and shows the one written after it", () => {
+    const list = (planId: string, steps: ReadonlyArray<string>): TurnItem =>
+      item("t1", "r1", planId, T, {
+        type: "todo_list",
+        planId,
+        steps: steps.map((text) => ({ id: text, text, status: "pending" as const })),
+      });
+    const lines = (...items: ReadonlyArray<TurnItem>): LogLine[] =>
+      items.map((todo, seq) => ({ type: "item.completed", seq, at: T, runId: "r1", item: todo }) as unknown as LogLine);
+    const step = (stored: LogLine[], running: Readonly<Record<string, TurnItem>> = {}, isRunning = true) =>
+      deriveComposerTasksPresentation(stored, running, isRunning)?.progress.step ?? null;
+    const [a, b, noA, noB] = [list("a", ["A"]), list("b", ["B"]), list("a", []), list("b", [])];
+
+    expect(step(lines(a, b))).toBe("B");
+    expect(step(lines(a, b, noB))).toBeNull();
+    expect(step(lines(a, b, noB), {}, false)).toBeNull();
+    expect(step(lines(a, b, noA))).toBe("B");
+    expect(step(lines(a, b, noB, a))).toBe("A");
+    expect(step(lines(a), { a: noA })).toBeNull();
+    expect(step(lines(b), { a: noA })).toBe("B");
+  });
+
   it("persists settled unfinished todo_lists across turns for all providers until completed, switched, or superseded", () => {
     const unfinishedTodo: TurnItem = item("t-multi", "r1", "todo-1", T, {
       type: "todo_list",

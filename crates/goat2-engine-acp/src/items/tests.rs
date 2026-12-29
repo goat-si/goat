@@ -11,6 +11,8 @@ use super::projector::put_tool_output;
 use super::segments::MarkdownScan;
 use super::*;
 
+mod plans_and_images;
+
 fn projector() -> TurnProjector {
     TurnProjector::new(ThreadId::new("t1"), "acpRegistry", "s1", "turn-1", 0)
 }
@@ -2260,12 +2262,17 @@ fn plans_are_replaced_and_removed_by_id() {
     ] {
         p.apply(&ignored, &mut out);
     }
-    assert!(out.is_empty(), "a todo list is written when the turn ends");
+    // Each change is written at once, and once more when the turn ends, always as the same row.
+    let live = finished(&out).len();
     p.finish(TurnItemStatus::Completed, &mut out);
     let done = finished(&out);
-    assert_eq!(done.len(), 1, "{done:?}");
-    let TurnItemBody::TodoList { steps, .. } = &done[0].body else {
-        panic!("{:?}", done[0].body);
+    assert_eq!((live, done.len()), (2, 3), "{done:?}");
+    assert!(
+        done.iter()
+            .all(|row| (&row.id, row.ordinal) == (&done[0].id, done[0].ordinal))
+    );
+    let TurnItemBody::TodoList { steps, .. } = &done[2].body else {
+        panic!("{:?}", done[2].body);
     };
     let steps: Vec<_> = steps.iter().map(|s| (s.text.as_str(), &s.status)).collect();
     assert_eq!(
@@ -2276,7 +2283,7 @@ fn plans_are_replaced_and_removed_by_id() {
         ]
     );
 
-    // Removed: nothing is written.
+    // Removed: its row stays, says so and has no steps.
     let mut p = projector();
     let mut out = Vec::new();
     p.apply(
@@ -2288,7 +2295,16 @@ fn plans_are_replaced_and_removed_by_id() {
         &mut out,
     );
     p.finish(TurnItemStatus::Completed, &mut out);
-    assert!(finished(&out).is_empty(), "{out:?}");
+    let done = finished(&out);
+    assert_eq!(done.len(), 2, "{done:?}");
+    assert_eq!(
+        (&done[0].id, done[0].ordinal),
+        (&done[1].id, done[1].ordinal)
+    );
+    assert!(
+        matches!(&done[1].body, TurnItemBody::TodoList { steps, explanation: Some(_), .. } if steps.is_empty()),
+        "{done:?}"
+    );
 
     // A second plan does not lose the first one.
     let mut p = projector();
@@ -2327,6 +2343,11 @@ fn a_markdown_plan_is_a_proposed_plan() {
     let mut out = Vec::new();
     p.apply(&json!({"sessionUpdate": "plan_update", "plan": {"type": "items", "planId": "a", "entries": [{"content": "Old", "status": "pending"}]}}), &mut out);
     p.apply(&markdown("a", "# Plan"), &mut out);
+    // The list the plan replaced is emptied before the plan is shown.
+    let lists = todo_lists(&out);
+    assert_eq!(lists.len(), 2, "{lists:?}");
+    assert!(lists[1].2.is_empty());
+    out.retain(|event| !matches!(event, EngineEvent::ItemCompleted { item, .. } if matches!(item.body, TurnItemBody::TodoList { .. })));
     p.apply(&markdown("a", "# Plan 2"), &mut out);
     assert_eq!(p.last_proposed_plan().as_deref(), Some("# Plan 2"));
     let shown: Vec<_> = finished(&out)
@@ -2782,8 +2803,8 @@ fn a_first_plan_beside_a_running_tool_is_written_with_the_next_update() {
     assert_eq!(todo_lists(&out).len(), 1, "{out:?}");
 }
 
-/// The last list written is the current one, also while the turn runs: a plan with an id is written when
-/// a plain plan displaces it, and the plain plan after it.
+/// The last list written is the current one, also while the turn runs: a list that is current again is
+/// written again after the one it displaces.
 #[test]
 fn the_last_written_list_is_the_current_one() {
     let named = json!({"sessionUpdate": "plan_update", "plan": {"type": "items", "planId": "a", "entries": [{"content": "Named", "status": "pending"}]}});
@@ -2798,7 +2819,7 @@ fn the_last_written_list_is_the_current_one() {
     let mut out = Vec::new();
     p.apply(&plain, &mut out);
     p.apply(&named, &mut out);
-    assert_eq!(texts(&out), ["Plain"], "a written list is not repeated");
+    assert_eq!(texts(&out), ["Plain", "Named"]);
     p.apply(&plain, &mut out);
     assert_eq!(texts(&out), ["Plain", "Named", "Plain"]);
     p.apply(&named, &mut out);
@@ -2828,8 +2849,8 @@ fn image_rows(out: &[EngineEvent]) -> Vec<ImageRow> {
         .collect()
 }
 
-/// An image the agent sends in its reply is kept as a finished image row, and the text around it stays
-/// one reply.
+/// An image the agent sends in its reply is kept as a finished image row between the text before and after
+/// it.
 #[test]
 fn an_image_in_a_reply_is_kept_beside_its_text() {
     let png = json!({"type": "image", "mimeType": "image/png", "data": "AAAA"});
@@ -2854,13 +2875,17 @@ fn an_image_in_a_reply_is_kept_beside_its_text() {
     );
     p.finish(TurnItemStatus::Completed, &mut out);
     assert_eq!(image_rows(&out).len(), 1);
-    assert_eq!(p.answer, "Here is the chart.");
+    assert_eq!(
+        p.answer,
+        "Here is 
+the chart."
+    );
     let reply: Vec<_> = finished(&out)
         .into_iter()
         .filter(|item| matches!(item.body, TurnItemBody::AssistantMessage { .. }))
         .collect();
-    assert_eq!(reply.len(), 1, "{reply:?}");
-    assert!(reply[0].ordinal < rows[0].2);
+    assert_eq!(reply.len(), 2, "{reply:?}");
+    assert!(reply[0].ordinal < rows[0].2 && rows[0].2 < reply[1].ordinal);
 }
 
 /// A whole message brings its text and all its images; a reply of only an image is a reply, and ends the

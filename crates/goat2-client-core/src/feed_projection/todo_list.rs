@@ -40,19 +40,27 @@ struct CandidateTodo<'a> {
     steps: &'a [ProjectedPlanStep],
 }
 
-fn candidate_is_newer(cand: &CandidateTodo<'_>, best: &CandidateTodo<'_>) -> bool {
-    match (cand.seq, best.seq) {
-        (Some(c), Some(b)) if c != b => c > b,
-        (Some(_), None) => true,
-        (None, Some(_)) => false,
-        _ => cand.order_index >= best.order_index,
-    }
+/// The list that is current after these, oldest first. One without steps ends the list with its plan id.
+fn current_list<'c, 'a>(
+    lists: impl Iterator<Item = &'c CandidateTodo<'a>>,
+) -> Option<&'c CandidateTodo<'a>>
+where
+    'a: 'c,
+{
+    lists.fold(None, |current: Option<&CandidateTodo<'_>>, list| {
+        if !list.steps.is_empty() {
+            Some(list)
+        } else {
+            current.filter(|current| current.plan_id != list.plan_id)
+        }
+    })
 }
 
 /// Projects the latest visible `todo_list` snapshot from a thread's classified log lines.
 ///
 /// Ordering & visibility rules (matching Web `deriveComposerTasksPresentation`):
-/// 1. Only non-empty `todo_list` items participate.
+/// 1. A list written without steps is over: the agent emptied or removed it. It ends the list with the same plan id if
+///    that one is current, and changes nothing otherwise.
 /// 2. Higher `seq` always wins even when pages are merged out of order; ties prefer later index.
 /// 3. If a `latest_run_id` is active and has its own `todo_list`, it takes precedence over earlier runs.
 /// 4. Settled lists where every step is completed are hidden (`None`) unless the emitting run is live (`is_busy`).
@@ -64,8 +72,7 @@ pub fn project_latest_todo_list(
     is_busy: bool,
     keeps_list_across_runs: bool,
 ) -> Option<ProjectedTodoListSnapshot> {
-    let mut best_overall: Option<CandidateTodo<'_>> = None;
-    let mut best_for_latest_run: Option<CandidateTodo<'_>> = None;
+    let mut candidates: Vec<CandidateTodo<'_>> = Vec::new();
 
     for (order_index, line) in lines.iter().enumerate() {
         let ProjectedLogEvent::ItemCompleted {
@@ -83,10 +90,7 @@ pub fn project_latest_todo_list(
         else {
             continue;
         };
-        if steps.is_empty() {
-            continue;
-        }
-        let cand = CandidateTodo {
+        candidates.push(CandidateTodo {
             item_id: item_id.as_str(),
             plan_id: plan_id.as_str(),
             run_id: run_id.as_deref(),
@@ -94,24 +98,18 @@ pub fn project_latest_todo_list(
             order_index,
             explanation: explanation.as_deref(),
             steps: steps.as_slice(),
-        };
-        if best_overall
-            .as_ref()
-            .is_none_or(|prev| candidate_is_newer(&cand, prev))
-        {
-            best_overall = Some(cand.clone());
-        }
-        if let Some(target_run) = latest_run_id
-            && cand.run_id == Some(target_run)
-            && best_for_latest_run
-                .as_ref()
-                .is_none_or(|prev| candidate_is_newer(&cand, prev))
-        {
-            best_for_latest_run = Some(cand);
-        }
+        });
     }
-
-    let chosen = best_for_latest_run.or(best_overall)?;
+    candidates.sort_by_key(|list| (list.seq, list.order_index));
+    let of_latest_run =
+        |list: &&CandidateTodo<'_>| latest_run_id.is_some() && list.run_id == latest_run_id;
+    // A run that had a list and ended it does not bring back one of an earlier run.
+    let has_own = (candidates.iter().filter(of_latest_run)).any(|list| !list.steps.is_empty());
+    let chosen = if has_own {
+        current_list(candidates.iter().filter(of_latest_run))?
+    } else {
+        current_list(candidates.iter())?
+    };
     let belongs_to_current_run = match (chosen.run_id, latest_run_id) {
         (Some(c), Some(l)) => c == l,
         _ => true,

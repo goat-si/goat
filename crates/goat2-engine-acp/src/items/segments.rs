@@ -33,6 +33,8 @@ pub(super) struct Segment {
     /// True once a newly projected tool call occurred after this segment opened; consecutive
     /// `messageId` switches without intervening work coalesce into one continuous reply.
     pub(super) work_intervened: bool,
+    /// An image was shown below this reply: text that comes now starts another one.
+    pub(super) image_follows: bool,
     /// Cuts a prompt-template turn the agent echoed into its reply (assistant segments only).
     pub(super) echo: super::echo_guard::EchoGuard,
 }
@@ -212,6 +214,11 @@ impl MarkdownScan {
     pub(super) fn unfinished(&self) -> bool {
         let s = self.settled();
         s.in_fence || s.inline.is_some() || s.brackets > 0 || s.dest.is_some() || s.url
+    }
+
+    /// The text ends inside a code fence, where Markdown is shown as it is.
+    pub(super) fn in_code_fence(&self) -> bool {
+        self.settled().in_fence
     }
 
     /// The text ends at whitespace or at the character that closed a construct.

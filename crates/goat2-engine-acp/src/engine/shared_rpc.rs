@@ -770,6 +770,10 @@ impl Shared {
             }
             let no_pending_request = state.pending.is_empty();
             if let Some(active) = state.turn.as_mut() {
+                // An image is output of the model step like text ([ActiveTurn::before_root_update]).
+                if assistant_message_output {
+                    active.steps.on_root_output(true, false, false);
+                }
                 if let Some((is_start, tool_id)) = handled_root_tool {
                     active
                         .steps

@@ -377,3 +377,60 @@ fn todo_list_item_preserves_steps_and_snapshot_projection_persists_across_reload
     );
     assert!(project_latest_todo_list(&[line1], Some("run-2"), false, true).is_some());
 }
+
+/// A list written without steps is over: the agent emptied or removed it.
+#[test]
+fn an_emptied_todo_list_is_no_longer_the_current_one() {
+    let line = |seq: u64, run: &str, plan: &str, steps: &[&str]| {
+        // Live lines have no number yet.
+        let seq = (seq < 100).then_some(seq);
+        let steps: Vec<_> = steps
+            .iter()
+            .map(|text| json!({ "id": text, "text": text, "status": "pending" }))
+            .collect();
+        classify_log_line(
+            &json!({
+                "seq": seq,
+                "type": "item.completed",
+                "runId": run,
+                "item": { "id": plan, "type": "todo_list", "planId": plan, "steps": steps }
+            })
+            .to_string(),
+            None,
+        )
+        .expect("a line")
+    };
+    let current = |lines: &[_], across_runs: bool| {
+        project_latest_todo_list(lines, Some("run-2"), true, across_runs)
+            .map(|list| list.current_step)
+    };
+    let (a, b) = (line(1, "run-2", "a", &["A"]), line(2, "run-2", "b", &["B"]));
+    let (no_a, no_b) = (line(3, "run-2", "a", &[]), line(3, "run-2", "b", &[]));
+    assert_eq!(
+        current(&[a.clone(), b.clone()], false).as_deref(),
+        Some("B")
+    );
+    assert_eq!(current(&[a.clone(), b.clone(), no_b.clone()], false), None);
+    // Pages merged out of order.
+    assert_eq!(current(&[no_b.clone(), b.clone(), a.clone()], false), None);
+    // Another list's end changes nothing, and a list written after it is current.
+    assert_eq!(
+        current(&[a.clone(), b.clone(), no_a], false).as_deref(),
+        Some("B")
+    );
+    let a_again = line(4, "run-2", "a", &["A"]);
+    assert_eq!(
+        current(&[a, b.clone(), no_b.clone(), a_again], false).as_deref(),
+        Some("A")
+    );
+    // It does not bring back a list of an earlier run.
+    let earlier = line(0, "run-1", "old", &["Old"]);
+    assert_eq!(current(&[earlier.clone(), b, no_b], true), None);
+    let live = [
+        line(100, "run-2", "b", &["B"]),
+        line(100, "run-2", "b", &[]),
+    ];
+    let [b, no_b] = live;
+    assert_eq!(current(&[earlier.clone(), b, no_b], true), None);
+    assert_eq!(current(&[earlier], true).as_deref(), Some("Old"));
+}

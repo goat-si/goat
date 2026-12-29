@@ -771,3 +771,85 @@ async fn a_quota_notice_after_a_superseded_prompts_answer_leaves_its_steer_compl
         "{statuses:?}"
     );
 }
+
+fn image_chunk() -> Value {
+    json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "image", "mimeType": "image/png", "data": "AAAA"}})
+}
+
+/// A step whose only output so far is an image is open: a steer written then is read by the next step.
+/// Text of the same step does not settle it, and the first reply after the step does at once.
+#[tokio::test]
+async fn an_image_opens_a_model_step_for_a_steer_written_after_it() {
+    for answer in [text_chunk("Answer to the steer."), image_chunk()] {
+        let (shared, mut rx) = antigravity_steering_shared();
+        shared.state.lock().expect("state").turn = Some(antigravity_turn(&shared));
+        session_update(&shared, text_chunk("First step."));
+        session_update(&shared, usage_update());
+        session_update(&shared, image_chunk());
+        {
+            let mut state = shared.state.lock().expect("state");
+            state.prompt_counter = 2;
+            let turn = state.turn.as_mut().expect("turn");
+            turn.prompt_seq = 2;
+            turn.add_pending_steer(2, vec![InputId::new("in-2")]);
+            turn.mark_steer_sent(2);
+        }
+        session_update(&shared, text_chunk("That was the chart."));
+        assert!(steer_statuses(&drain(&mut rx)).is_empty());
+        session_update(&shared, usage_update());
+        session_update(&shared, answer);
+        assert_eq!(
+            steer_statuses(&drain(&mut rx)),
+            vec![(vec![InputId::new("in-2")], SteerStatus::Completed)]
+        );
+    }
+}
+
+/// An image GOAT cannot show is no output.
+#[tokio::test]
+async fn an_unusable_image_opens_no_model_step() {
+    let (shared, _rx) = antigravity_steering_shared();
+    shared.state.lock().expect("state").turn = Some(antigravity_turn(&shared));
+    session_update(&shared, usage_update());
+    session_update(
+        &shared,
+        json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "image", "mimeType": "image/png", "uri": "file:///tmp/a.png"}}),
+    );
+    let state = shared.state.lock().expect("state");
+    assert!(!state.turn.as_ref().expect("turn").steps.is_step_open());
+}
+
+/// A timer that holds the turn open does not make the text above an image unfinished.
+#[tokio::test]
+async fn a_turn_holding_timer_does_not_hide_the_text_above_an_image() {
+    let (shared, mut rx) = antigravity_steering_shared();
+    shared.state.lock().expect("state").turn = Some(antigravity_turn(&shared));
+    session_update(&shared, tool_call("t-wake", "in_progress"));
+    shared
+        .state
+        .lock()
+        .expect("state")
+        .turn
+        .as_mut()
+        .expect("turn")
+        .schedule_tool_calls
+        .insert("t-wake".into());
+    let chart = ("Here is the chart:".to_owned(), FINAL);
+    session_update(&shared, text_chunk("Here is the chart:"));
+    session_update(&shared, image_chunk());
+    session_update(&shared, text_chunk("Waiting."));
+    assert_eq!(assistant_messages(&drain(&mut rx)), vec![chart.clone()]);
+    // The same in one message, and with an image that is a link below it.
+    session_update(
+        &shared,
+        json!({"sessionUpdate": "agent_message", "content": [
+            {"type": "image", "mimeType": "image/png", "data": "AAAA"},
+            {"type": "text", "text": "Here is the chart:"},
+            {"type": "image", "mimeType": "image/png", "data": "BBBB"},
+            {"type": "image", "mimeType": "image/png", "uri": "https://img.example.com/b.png"}]}),
+    );
+    assert_eq!(
+        assistant_messages(&drain(&mut rx)),
+        vec![("Waiting.".to_owned(), FINAL), chart]
+    );
+}

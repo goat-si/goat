@@ -2,10 +2,14 @@
 mod auto_review_tests;
 mod background;
 mod boundary;
+mod plans;
+mod reply;
 #[cfg(test)]
 mod steer_boundary_tests;
 mod updates;
 
+pub(crate) use reply::image_row;
+pub(crate) use updates::content_block_text;
 pub use updates::{content_text, unfinished_stop_message, user_message_text};
 
 use std::collections::{HashMap, HashSet};
@@ -90,10 +94,11 @@ pub struct TurnProjector {
     reasoning: Option<Segment>,
     tools: Vec<ToolState>,
     written_tools: Vec<String>,
-    plan: Option<(PlanId, Vec<PlanStep>)>,
+    /// The todo lists the agent has not removed. The last one is the current one.
+    plans: Vec<(PlanId, Vec<PlanStep>)>,
     /// The todo lists written so far: the ordinal each keeps and the steps it was last written with.
     written_plans: HashMap<PlanId, (u32, Vec<PlanStep>)>,
-    /// The open list is a plain plan that is not written as it is now.
+    /// The current list is to be written: it changed, or another list was written after it.
     plan_changed: bool,
     /// Text of every finished assistant segment (the turn's answer, for diagnostics and tests).
     pub answer: String,
@@ -115,6 +120,8 @@ pub struct TurnProjector {
     boundary_pending: bool,
     /// The echo guard holds back the end of the open reply.
     text_withheld: bool,
+    /// [Self::set_turn_timers].
+    turn_timers: HashSet<String>,
     hooks: Option<Hooks>,
     launch_env: Vec<(String, String)>,
     /// v1 `toolCallIdsByBackgroundTaskId`.
@@ -163,7 +170,7 @@ impl TurnProjector {
             reasoning: None,
             tools: Vec::new(),
             written_tools: Vec::new(),
-            plan: None,
+            plans: Vec::new(),
             written_plans: HashMap::new(),
             plan_changed: false,
             answer: String::new(),
@@ -173,6 +180,7 @@ impl TurnProjector {
             step_ended: false,
             boundary_pending: false,
             text_withheld: false,
+            turn_timers: HashSet::new(),
             hooks: None,
             launch_env: Vec::new(),
             background_tasks: Vec::new(),
@@ -581,6 +589,7 @@ impl TurnProjector {
                 scan: MarkdownScan::new(),
                 held: None,
                 work_intervened: false,
+                image_follows: false,
                 echo: Default::default(),
             },
         };
