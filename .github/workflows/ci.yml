@@ -3167,7 +3167,7 @@ jobs:
         run: |
           set -euo pipefail
           echo "PR Fast Gate (mode=${PR_MODE:-unknown}): policy=$R_POLICY hygiene=$R_HYGIENE changes=$R_CHANGES fast-ts=$R_FAST_TS fast-rust=$R_FAST_RUST fast-rust-more=$R_FAST_RUST_MORE(needed=${RUST_MORE_NEEDED:-false}) fast-rust-golden=$R_FAST_RUST_GOLDEN fast-windows=$R_FAST_WINDOWS(needed=${WINDOWS_RUST_NEEDED:-false}) fast-windows-more=$R_FAST_WINDOWS_MORE(needed=${WINDOWS_RUST_MORE_NEEDED:-false}) pr-rust-test=$R_PR_RUST_TEST pr-rust-clippy=$R_PR_RUST_CLIPPY pr-macos=$R_PR_MACOS pr-web=$R_PR_WEB pr-web-browser=$R_PR_WEB_BROWSER wire-budget=$R_WIRE_BUDGET (needed=${WIRE_NEEDED:-false}) reused=${REUSED_SUMMARY:-none}"
-          if [[ "$R_POLICY" != success && !( "${IS_DRAFT:-false}" == true && "$R_POLICY" == skipped ) ]]; then
+          if [[ "$R_POLICY" != success && ! ( "${IS_DRAFT:-false}" == true && "$R_POLICY" == skipped ) ]]; then
             echo "ERROR: Repo Ratchets & Bloat Gate did not succeed (result=$R_POLICY)"
             exit 1
           fi
@@ -3192,7 +3192,7 @@ jobs:
           fi
           require_fast_check() {
             local job=$1 needed=$2 result=$3 reused=$4
-            if [[ "$needed" == true && "$result" != success && !( "$result" == skipped && "$reused" == true ) ]]; then
+            if [[ "$needed" == true && "$result" != success && ! ( "$result" == skipped && "$reused" == true ) ]]; then
               echo "ERROR: required $job did not succeed and has no usable proof (result=$result)"
               exit 1
             fi
