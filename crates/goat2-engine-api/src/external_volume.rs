@@ -328,7 +328,7 @@ fn system_mounts_cached() -> MountSnapshot {
     }
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", all(test, unix)))]
 struct MountCache {
     fetched_at: Option<Instant>,
     entries: Arc<[MountEntry]>,
@@ -336,7 +336,7 @@ struct MountCache {
     scratch: Vec<std::mem::MaybeUninit<libc::statfs>>,
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", all(test, unix)))]
 impl MountCache {
     fn new() -> Self {
         Self {
@@ -368,7 +368,7 @@ impl MountCache {
         }
     }
 
-    #[cfg(all(test, not(target_os = "macos")))]
+    #[cfg(all(test, unix, not(target_os = "macos")))]
     fn snapshot_with_ttl(
         &mut self,
         ttl: Duration,
