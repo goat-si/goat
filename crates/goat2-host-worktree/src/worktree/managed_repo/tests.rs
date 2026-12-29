@@ -439,6 +439,54 @@ fn parse_test_proxy_url(proxy_url: &str) -> (u16, String) {
     (port, format!("Basic {b64}"))
 }
 
+#[test]
+fn fake_ip_egress_requires_a_domain_and_local_configuration() {
+    use transport::validate_resolved_addrs as validate;
+
+    let host = "repo.example.test";
+    let fake = "198.18.128.4:443".parse().unwrap();
+    let public = "140.82.114.4:443".parse().unwrap();
+    let resolver = "nameserver 1.1.1.1\nnameserver\t198.18.0.53 # proxy";
+    for config in [
+        "",
+        "nameserver 1.1.1.1",
+        "# nameserver 198.18.0.53",
+        "search 198.18.0.53",
+        "nameserver 198.18.0.53.invalid",
+        "nameserver 198.17.255.255",
+        "nameserver 198.20.0.0",
+    ] {
+        assert!(validate(host, &[fake], None, config).is_err(), "{config}");
+    }
+    assert!(validate(host, &[fake], Some("TRUE"), "").is_err());
+    assert!(validate(host, &[public], None, "").is_ok());
+    assert!(validate(host, &[fake], Some("1"), "").is_ok());
+    assert!(validate(host, &[fake], Some("true"), "").is_ok());
+    assert!(validate(host, &[fake], None, resolver).is_ok());
+    assert!(validate(host, &[public, fake], Some("0"), resolver).is_ok());
+    let upper = "198.19.255.255:443".parse().unwrap();
+    assert!(validate(host, &[upper], None, "nameserver 198.19.0.1").is_ok());
+    assert!(HttpsRepoUrl::parse("https://198.18.128.4/org/repo").is_none());
+    assert!(validate("198.18.128.4", &[fake], Some("1"), resolver).is_err());
+    assert!(validate(host, &[], None, resolver).is_err());
+    for ip in [
+        "127.0.0.1",
+        "169.254.169.254",
+        "10.0.0.1",
+        "172.16.0.1",
+        "192.168.1.1",
+        "100.64.0.1",
+        "fd00::1",
+        "fe80::1",
+        "::ffff:198.18.128.4",
+    ] {
+        let blocked = std::net::SocketAddr::new(ip.parse().unwrap(), 443);
+        let mixed = [fake, blocked];
+        assert!(validate(host, &mixed, None, resolver).is_err(), "{ip}");
+        assert!(validate(host, &mixed, Some("1"), "").is_err(), "{ip}");
+    }
+}
+
 #[tokio::test]
 async fn connect_guard_blocks_non_public_dns_mismatched_hosts_and_poisoned_git_config() {
     use std::net::IpAddr;
