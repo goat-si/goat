@@ -540,6 +540,24 @@ pub fn list_dates(root: &Path) -> Result<Vec<String>, MemoryError> {
     Ok(dates)
 }
 
+/// Logical paths of the shared daily-log files of `date`, sorted. Empty when the day has none.
+pub(crate) fn shard_paths(root: &Path, date: &str) -> Result<Vec<String>, MemoryError> {
+    let date_dir = resolve_no_symlinks(root, &Path::new("episodic").join(date))?;
+    if !date_dir.exists() {
+        return Ok(Vec::new());
+    }
+    let mut paths = Vec::new();
+    for entry in fs::read_dir(&date_dir)? {
+        if let Some(name) = entry?.file_name().to_str()
+            && is_shard_filename(name)
+        {
+            paths.push(format!("episodic/{date}/{name}"));
+        }
+    }
+    paths.sort();
+    Ok(paths)
+}
+
 /// Deterministically merges all `<deviceId>.md` and legacy `<deviceId>.jsonl` shards for `date`
 /// into virtual markdown `episodic/YYYY-MM-DD.md`, sorted by `(at, device_id, id)`.
 pub fn render_merged_date(
@@ -547,42 +565,25 @@ pub fn render_merged_date(
     date: &str,
 ) -> Result<Option<MergedEpisodicView>, MemoryError> {
     let vpath = virtual_logical_path(date)?;
-    let date_dir_rel = Path::new("episodic").join(date);
-    let date_dir = resolve_no_symlinks(root, &date_dir_rel)?;
-    if !date_dir.exists() {
+    let shards = shard_paths(root, date)?;
+    if shards.is_empty() {
         return Ok(None);
     }
-
-    let mut shard_names = Vec::new();
-    for entry in fs::read_dir(&date_dir)? {
-        let entry = entry?;
-        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
-            continue;
-        };
-        if is_shard_filename(&name) {
-            shard_names.push(name);
-        }
-    }
-    if shard_names.is_empty() {
-        return Ok(None);
-    }
-    shard_names.sort();
 
     let mut seen: BTreeSet<(String, String)> = BTreeSet::new();
     let mut records: Vec<EpisodicRecord> = Vec::new();
     let mut latest_at = String::new();
 
-    for name in shard_names {
-        let rel = date_dir_rel.join(&name);
-        let rel_logical = format!("episodic/{date}/{name}");
-        let abs = resolve_no_symlinks(root, &rel)?;
+    for rel_logical in shards {
+        let rel = Path::new(&rel_logical);
+        let abs = resolve_no_symlinks(root, rel)?;
         let mtime = file_mtime_rfc3339(&abs);
         if mtime > latest_at {
             latest_at = mtime;
         }
         // A shard that is not valid UTF-8 is merged from a lossy decode, so one damaged shard
         // never fails the date's view or the memory file list (#5736).
-        let Some(raw) = safe_read_bytes(root, &rel)? else {
+        let Some(raw) = safe_read_bytes(root, rel)? else {
             continue;
         };
         let raw = String::from_utf8_lossy(&raw);

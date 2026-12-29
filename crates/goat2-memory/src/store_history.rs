@@ -56,16 +56,14 @@ impl MemoryStore {
                 let normalized = normalize_lf(raw_c);
                 // Guard: never sync, index, or archive externally-written secrets, tombstoned
                 // text, or files exceeding per-file caps.
-                if scan_for_secrets(&normalized).is_err() {
+                let tombstones = read_tombstones(&self.root)?;
+                if !may_index(&self.root, &tombstones, &info.path, raw_c) {
+                    // The page may be indexed from before this edit.
+                    self.index.remove_doc(&info.path)?;
+                    self.vector_index.forget_path(&info.path)?;
                     return Ok(None);
                 }
                 if normalized.len() > self.file_cap_for(&info) {
-                    return Ok(None);
-                }
-                let tombstones = read_tombstones(&self.root)?;
-                if check_anti_resurrection(&tombstones, Some(&info.path), None, None, &normalized)
-                    .is_some()
-                {
                     return Ok(None);
                 }
 

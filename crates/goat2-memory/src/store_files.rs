@@ -20,130 +20,10 @@ impl MemoryStore {
         let conflicts_by_slug = self.collect_conflicts_by_slug()?;
         let mut entries = Vec::new();
 
-        // 1. L1 files
-        for &l1 in L1_FILES {
-            if let Some(entry) = self.build_regular_entry(l1, &conflicts_by_slug)? {
+        // 1-2. Pages with a file of their own
+        for page in self.page_paths()? {
+            if let Some(entry) = self.build_regular_entry(&page, &conflicts_by_slug)? {
                 entries.push(entry);
-            }
-        }
-
-        // 2. Scoped markdown directories (v1 + v2 machines/companies)
-        for &dir_name in crate::paths::SCOPED_PAGE_DIRS.iter().chain(&["threads"]) {
-            let dir = resolve_no_symlinks(&self.root, Path::new(dir_name))?;
-            if !dir.exists() {
-                continue;
-            }
-            let mut names = Vec::new();
-            for item in fs::read_dir(&dir)? {
-                let item = item?;
-                if let Some(name) = item.file_name().to_str()
-                    && name.ends_with(".md")
-                    && !name.starts_with('.')
-                {
-                    names.push(name.to_owned());
-                }
-            }
-            names.sort();
-            for name in names {
-                let rel = format!("{dir_name}/{name}");
-                if let Some(entry) = self.build_regular_entry(&rel, &conflicts_by_slug)? {
-                    entries.push(entry);
-                }
-            }
-            for rel in parts::list_member_pages(&self.root, dir_name)? {
-                if let Some(entry) = self.build_regular_entry(&rel, &conflicts_by_slug)? {
-                    entries.push(entry);
-                }
-            }
-        }
-
-        // 2b. Bot directories (`bots/<botId>/MEMORY.md` and `bots/<botId>/routines/<id>.md`)
-        let bots_dir = resolve_no_symlinks(&self.root, Path::new("bots"))?;
-        if bots_dir.exists() {
-            let mut bot_ids = Vec::new();
-            for item in fs::read_dir(&bots_dir)? {
-                let item = item?;
-                if item.file_type()?.is_dir()
-                    && let Some(bot_id) = item.file_name().to_str()
-                    && !bot_id.starts_with('.')
-                {
-                    bot_ids.push(bot_id.to_owned());
-                }
-            }
-            bot_ids.sort();
-            for bot_id in bot_ids {
-                let mem_rel = format!("bots/{bot_id}/MEMORY.md");
-                if let Some(entry) = self.build_regular_entry(&mem_rel, &conflicts_by_slug)? {
-                    entries.push(entry);
-                }
-                for rel in parts::list_bot_taxonomy_pages(&self.root, &bot_id)? {
-                    if let Some(entry) = self.build_regular_entry(&rel, &conflicts_by_slug)? {
-                        entries.push(entry);
-                    }
-                }
-                let routines_rel = Path::new("bots").join(&bot_id).join("routines");
-                let routines_dir = resolve_no_symlinks(&self.root, &routines_rel)?;
-                if routines_dir.exists() {
-                    let mut rnames = Vec::new();
-                    for item in fs::read_dir(&routines_dir)? {
-                        let item = item?;
-                        if let Some(name) = item.file_name().to_str()
-                            && name.ends_with(".md")
-                            && !name.starts_with('.')
-                        {
-                            rnames.push(name.to_owned());
-                        }
-                    }
-                    rnames.sort();
-                    for name in rnames {
-                        let rel = format!("bots/{bot_id}/routines/{name}");
-                        if let Some(entry) = self.build_regular_entry(&rel, &conflicts_by_slug)? {
-                            entries.push(entry);
-                        }
-                    }
-                }
-                let bot_ep_rel = Path::new("bots").join(&bot_id).join("episodic");
-                let bot_ep_dir = resolve_no_symlinks(&self.root, &bot_ep_rel)?;
-                if bot_ep_dir.exists() {
-                    let mut dates = Vec::new();
-                    for date_item in fs::read_dir(&bot_ep_dir)? {
-                        let date_item = date_item?;
-                        if date_item.file_type()?.is_dir()
-                            && let Some(date) = date_item.file_name().to_str()
-                            && !date.starts_with('.')
-                        {
-                            dates.push(date.to_owned());
-                        }
-                    }
-                    dates.sort();
-                    for date in dates {
-                        let date_rel = bot_ep_rel.join(&date);
-                        let date_dir = resolve_no_symlinks(&self.root, &date_rel)?;
-                        let mut shards = Vec::new();
-                        for shard_item in fs::read_dir(&date_dir)? {
-                            let shard_item = shard_item?;
-                            let ft = shard_item.file_type()?;
-                            if ft.is_symlink() || !ft.is_file() {
-                                continue;
-                            }
-                            if let Some(name) = shard_item.file_name().to_str()
-                                && (name.ends_with(".md") || name.ends_with(".jsonl"))
-                                && !name.starts_with('.')
-                            {
-                                shards.push(name.to_owned());
-                            }
-                        }
-                        shards.sort();
-                        for name in shards {
-                            let rel = format!("bots/{bot_id}/episodic/{date}/{name}");
-                            if let Some(entry) =
-                                self.build_regular_entry(&rel, &conflicts_by_slug)?
-                            {
-                                entries.push(entry);
-                            }
-                        }
-                    }
-                }
             }
         }
 
@@ -190,6 +70,145 @@ impl MemoryStore {
 
         entries.sort_by(|a, b| a.path.cmp(&b.path));
         Ok(entries)
+    }
+
+    /// How many files [Self::list_files] shows without a prefix or conflicts, without reading them.
+    pub(super) fn count_files(&self) -> Result<u32, MemoryError> {
+        let mut count = 0;
+        for date in list_dates(&self.root)? {
+            for shard in episodic::shard_paths(&self.root, &date)? {
+                resolve_no_symlinks(&self.root, Path::new(&shard))?;
+            }
+            count += 1;
+        }
+        for page in self.page_paths()? {
+            let (_, abs) = resolve_logical_path(&self.root, &page)?;
+            match fs::metadata(&abs) {
+                Ok(meta) => count += usize::from(meta.is_file()),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) => return Err(err.into()),
+            }
+        }
+        Ok(count as u32)
+    }
+
+    /// Paths of every page with a file of its own; the merged episodic days are not among them.
+    /// The fixed ones (`MEMORY.md` and the like) are included whether or not they exist.
+    fn page_paths(&self) -> Result<Vec<String>, MemoryError> {
+        let mut pages = Vec::new();
+
+        // 1. L1 files
+        for &l1 in L1_FILES {
+            pages.push(l1.to_owned());
+        }
+
+        // 2. Scoped markdown directories (v1 + v2 machines/companies)
+        for &dir_name in crate::paths::SCOPED_PAGE_DIRS.iter().chain(&["threads"]) {
+            let dir = resolve_no_symlinks(&self.root, Path::new(dir_name))?;
+            if !dir.exists() {
+                continue;
+            }
+            let mut names = Vec::new();
+            for item in fs::read_dir(&dir)? {
+                let item = item?;
+                if let Some(name) = item.file_name().to_str()
+                    && name.ends_with(".md")
+                    && !name.starts_with('.')
+                {
+                    names.push(name.to_owned());
+                }
+            }
+            names.sort();
+            for name in names {
+                let rel = format!("{dir_name}/{name}");
+                pages.push(rel);
+            }
+            for rel in parts::list_member_pages(&self.root, dir_name)? {
+                pages.push(rel);
+            }
+        }
+
+        // 2b. Bot directories (`bots/<botId>/MEMORY.md` and `bots/<botId>/routines/<id>.md`)
+        let bots_dir = resolve_no_symlinks(&self.root, Path::new("bots"))?;
+        if bots_dir.exists() {
+            let mut bot_ids = Vec::new();
+            for item in fs::read_dir(&bots_dir)? {
+                let item = item?;
+                if item.file_type()?.is_dir()
+                    && let Some(bot_id) = item.file_name().to_str()
+                    && !bot_id.starts_with('.')
+                {
+                    bot_ids.push(bot_id.to_owned());
+                }
+            }
+            bot_ids.sort();
+            for bot_id in bot_ids {
+                let mem_rel = format!("bots/{bot_id}/MEMORY.md");
+                pages.push(mem_rel);
+                for rel in parts::list_bot_taxonomy_pages(&self.root, &bot_id)? {
+                    pages.push(rel);
+                }
+                let routines_rel = Path::new("bots").join(&bot_id).join("routines");
+                let routines_dir = resolve_no_symlinks(&self.root, &routines_rel)?;
+                if routines_dir.exists() {
+                    let mut rnames = Vec::new();
+                    for item in fs::read_dir(&routines_dir)? {
+                        let item = item?;
+                        if let Some(name) = item.file_name().to_str()
+                            && name.ends_with(".md")
+                            && !name.starts_with('.')
+                        {
+                            rnames.push(name.to_owned());
+                        }
+                    }
+                    rnames.sort();
+                    for name in rnames {
+                        let rel = format!("bots/{bot_id}/routines/{name}");
+                        pages.push(rel);
+                    }
+                }
+                let bot_ep_rel = Path::new("bots").join(&bot_id).join("episodic");
+                let bot_ep_dir = resolve_no_symlinks(&self.root, &bot_ep_rel)?;
+                if bot_ep_dir.exists() {
+                    let mut dates = Vec::new();
+                    for date_item in fs::read_dir(&bot_ep_dir)? {
+                        let date_item = date_item?;
+                        if date_item.file_type()?.is_dir()
+                            && let Some(date) = date_item.file_name().to_str()
+                            && !date.starts_with('.')
+                        {
+                            dates.push(date.to_owned());
+                        }
+                    }
+                    dates.sort();
+                    for date in dates {
+                        let date_rel = bot_ep_rel.join(&date);
+                        let date_dir = resolve_no_symlinks(&self.root, &date_rel)?;
+                        let mut shards = Vec::new();
+                        for shard_item in fs::read_dir(&date_dir)? {
+                            let shard_item = shard_item?;
+                            let ft = shard_item.file_type()?;
+                            if ft.is_symlink() || !ft.is_file() {
+                                continue;
+                            }
+                            if let Some(name) = shard_item.file_name().to_str()
+                                && (name.ends_with(".md") || name.ends_with(".jsonl"))
+                                && !name.starts_with('.')
+                            {
+                                shards.push(name.to_owned());
+                            }
+                        }
+                        shards.sort();
+                        for name in shards {
+                            let rel = format!("bots/{bot_id}/episodic/{date}/{name}");
+                            pages.push(rel);
+                        }
+                    }
+                }
+            }
+        }
+
+        Ok(pages)
     }
 
     /// Reads one memory file (or virtual merged `episodic/YYYY-MM-DD.md`) with optional history & conflict paths.

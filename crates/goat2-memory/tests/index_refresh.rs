@@ -4,6 +4,7 @@ use std::fs;
 use std::path::Path;
 
 use goat2_contracts::MemoryIndexState;
+use goat2_memory::episodic::{EpisodicRecord, render_markdown_shard};
 use goat2_memory::{EditRequest, ForgetRequest, MemoryStore};
 use tempfile::TempDir;
 
@@ -55,8 +56,21 @@ fn was_rebuilt(root: &Path) -> bool {
         == 0
 }
 
+fn record(id: &str, text: &str) -> EpisodicRecord {
+    EpisodicRecord {
+        id: id.to_owned(),
+        at: "2026-12-20T10:00:00Z".to_owned(),
+        device_id: "dev-b".to_owned(),
+        actor: "tester".to_owned(),
+        scope: "thread".to_owned(),
+        path: None,
+        source_id: None,
+        text: text.to_owned(),
+    }
+}
+
 fn shard(id: &str, text: &str) -> String {
-    format!("<!-- mem:{id} src:t-1:m-1 at:2026-12-20T10:00:00Z -->\n- {text}\n")
+    render_markdown_shard("2026-12-20", "dev-b", &[record(id, text)])
 }
 
 fn vault(root: &Path) {

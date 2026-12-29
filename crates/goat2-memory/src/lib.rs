@@ -19,6 +19,7 @@ pub mod forget;
 pub mod history;
 pub mod hlc;
 pub mod index;
+mod index_guard;
 pub mod io;
 pub mod l1_pressure;
 pub mod labels;
@@ -38,6 +39,7 @@ pub mod thread_entries;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 
 use chrono::{DateTime, Days, NaiveDate, SecondsFormat, Utc};
 use goat2_contracts::limits::{
@@ -78,6 +80,7 @@ use crate::history::{
     trim_all_history_with_global_cap,
 };
 use crate::index::{IndexDoc, MemoryIndex};
+use crate::index_guard::{IndexGuard, may_index};
 use crate::io::{
     atomic_remove, atomic_write, ensure_frontmatter_ulid, file_mtime_rfc3339, generate_ulid,
     has_git_dir, normalize_lf, now_ms, now_rfc3339, page_id_for_doc, parse_frontmatter,
@@ -384,6 +387,7 @@ pub struct MemoryStore {
     device_id: String,
     config: MemoryStoreConfig,
     index: MemoryIndex,
+    index_guard: Mutex<IndexGuard>,
     vector_index: VectorIndex,
     sync_db: SyncDb,
     mutation_epoch: u64,
@@ -427,6 +431,7 @@ impl MemoryStore {
             device_id,
             config,
             index,
+            index_guard: Mutex::default(),
             vector_index,
             sync_db,
             mutation_epoch: 0,

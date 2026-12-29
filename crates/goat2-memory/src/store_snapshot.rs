@@ -356,7 +356,7 @@ impl MemoryStore {
         enabled: bool,
         sync_enabled: bool,
     ) -> Result<MemoryStatusSnapshot, MemoryError> {
-        let files = self.list_files(None, false)?;
+        let file_count = self.count_files()?;
         let conflicts = self.collect_conflicts_by_slug()?;
         let conflict_count: u32 = conflicts.values().map(|v| v.len() as u32).sum();
         let tombstone_count = read_tombstones(&self.root)?.len() as u32;
@@ -381,7 +381,7 @@ impl MemoryStore {
             enabled,
             sync_enabled,
             device_id: self.device_id.clone(),
-            file_count: files.len() as u32,
+            file_count,
             conflict_count,
             tombstone_count,
             index_state,

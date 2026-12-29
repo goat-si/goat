@@ -1,12 +1,14 @@
 //! Full multi-layer memory forget, salted-shingle tombstone persistence (`forgotten.jsonl`),
 //! `.history/` + `runs.jsonl` + episodic `.md`/`.jsonl` scrubbing, and anti-resurrection.
 
-use std::collections::BTreeSet;
+use std::cell::OnceCell;
+use std::collections::{BTreeSet, HashSet};
 use std::fs;
 use std::path::Path;
 
 use goat2_contracts::{MemoryForgetTarget, MemoryHlc};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use unicode_general_category::{GeneralCategory as Gc, get_general_category};
 use unicode_normalization::UnicodeNormalization;
 
@@ -191,15 +193,19 @@ impl ForgetTombstone {
 
     /// Checks whether a text matches this tombstone's salted shingle hashes OR legacy plaintext sentence.
     pub fn matches_text_selector(&self, text: &str) -> bool {
+        self.matches_text(&Candidate::new(text))
+    }
+
+    fn matches_text(&self, candidate: &Candidate) -> bool {
         if let Some(ref salt) = self.salt
             && !self.shingle_hashes.is_empty()
-            && matches_salted_shingles(salt, &self.shingle_hashes, text)
+            && candidate.matches_salted_shingles(salt, &self.shingle_hashes)
         {
             return true;
         }
         if let Some(ref sent) = self.sentence {
             let needle = normalize_ws(sent);
-            if !needle.is_empty() && normalize_ws(text).contains(&needle) {
+            if !needle.is_empty() && normalize_ws(candidate.text).contains(&needle) {
                 return true;
             }
         }
@@ -214,6 +220,17 @@ impl ForgetTombstone {
         source_id: Option<&str>,
         text: &str,
     ) -> bool {
+        self.matches_candidate(path, memory_id, source_id, &Candidate::new(text))
+    }
+
+    fn matches_candidate(
+        &self,
+        path: Option<&str>,
+        memory_id: Option<&str>,
+        source_id: Option<&str>,
+        candidate: &Candidate,
+    ) -> bool {
+        let text = candidate.text;
         if let Some(tp) = &self.path {
             if self.is_whole_path_tombstone() {
                 let path_matches = path == Some(tp.as_str())
@@ -249,7 +266,7 @@ impl ForgetTombstone {
         {
             return true;
         }
-        if self.matches_text_selector(text) {
+        if self.matches_text(candidate) {
             return true;
         }
         false

@@ -138,9 +138,10 @@ pub fn check_anti_resurrection<'a>(
     source_id: Option<&str>,
     text: &str,
 ) -> Option<&'a ForgetTombstone> {
+    let candidate = Candidate::new(text);
     tombstones
         .iter()
-        .find(|ts| ts.matches_item(path, memory_id, source_id, text))
+        .find(|ts| ts.matches_candidate(path, memory_id, source_id, &candidate))
 }
 
 /// Returns `true` if a remote Put or snapshot file on `logical_path` with `(hlc, origin)` is
