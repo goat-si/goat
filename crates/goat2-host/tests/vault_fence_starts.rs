@@ -49,13 +49,9 @@ const STARTS: &[(&str, usize, Why)] = &[
             "aside-acp, an ACP agent, which goat2-engine-acp/src/process.rs does not start while the fence is on",
         ),
     ),
-    (
-        "goat2-engine-acp/src/agents/antigravity_disposable.rs",
-        1,
-        System,
-    ),
     ("goat2-engine-acp/src/agents/grok_skills.rs", 1, Asks),
     ("goat2-engine-acp/src/probe_support/exec.rs", 1, Asks),
+    ("goat2-engine-api/src/open_paths.rs", 1, System),
     ("goat2-engine-acp/src/process.rs", 2, Asks),
     ("goat2-engine-acp/src/registry/install.rs", 1, Asks),
     ("goat2-engine-acp/src/sign_in.rs", 1, Asks),
@@ -157,7 +153,6 @@ const STARTS: &[(&str, usize, Why)] = &[
         Asks,
     ),
     ("goat2-host-device/src/physical_ios/sidecar.rs", 1, Asks),
-    ("goat2-host-diagnostics/src/reclaim/in_use.rs", 1, System),
     (
         "goat2-host-engines/src/providers/binary_identity.rs",
         1,
