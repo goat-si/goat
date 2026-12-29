@@ -25,7 +25,7 @@ use goat2_contracts::human_approval::{
 use goat2_contracts::{MachineInvite, PhoneInvite};
 use goat2_host_kit::push::sign::SeedSigner;
 use goat2_host_mcp::human_approval_lease::{HumanApprovalGate, OfferSigner};
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 use goat2_host_ports::human_approval::ApprovalClock;
 use goat2_host_ports::human_approval::{ApproverKey, ApproverKeys, SystemApprovalClock};
 use serde::{Deserialize, Serialize};
@@ -430,7 +430,7 @@ pub(crate) fn gate_for_host(host: &Host) -> Result<Arc<HumanApprovalGate>, Resol
 
 /// Install a custom [HumanApprovalGate] for `host` in tests (deterministic signer, enrolled
 /// approver keys, and controllable clock).
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 pub(crate) fn install_test_gate(
     host: &Host,
     signer: OfferSigner,
