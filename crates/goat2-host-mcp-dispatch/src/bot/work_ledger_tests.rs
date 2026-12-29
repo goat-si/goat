@@ -4025,6 +4025,7 @@ async fn start_stall_worker(
     (card, active, turn)
 }
 
+#[track_caller]
 fn assert_replacement_active(
     host: &Host,
     fake: &crate::engine::fake::FakeEngine,

@@ -455,6 +455,7 @@ async fn two_children(t: &T, parent: &ThreadId) -> (ThreadId, ThreadId) {
     (first, second)
 }
 
+#[track_caller]
 fn assert_no_sibling_wake(t: &T, parent: &ThreadId) {
     assert_eq!(
         accepted(t, parent, "board-wake:").len(),

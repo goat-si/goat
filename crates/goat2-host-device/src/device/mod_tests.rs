@@ -1627,6 +1627,7 @@ async fn boot_recorded(svc: &DeviceService, id: &str) -> bool {
         .any(|r| r.device_id == id)
 }
 
+#[track_caller]
 fn assert_shutdown_refused(err: &DeviceError, fake: &FakeDeviceHost) {
     assert_eq!(
         (err.code, err.reason.as_str()),

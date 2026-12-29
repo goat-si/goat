@@ -277,6 +277,7 @@ impl Mcp {
     }
 }
 
+#[track_caller]
 fn assert_origin_unavailable(desc: &Value) {
     assert_eq!(desc["status"], "ok", "{desc}");
     assert_eq!(desc["value"]["entry"]["available"]["now"], false);
@@ -286,6 +287,7 @@ fn assert_origin_unavailable(desc: &Value) {
     );
 }
 
+#[track_caller]
 fn assert_thread_listed(list: &Value, thread_id: &ThreadId, context: &str) {
     assert!(
         list["value"]["threads"]
@@ -297,6 +299,7 @@ fn assert_thread_listed(list: &Value, thread_id: &ThreadId, context: &str) {
     );
 }
 
+#[track_caller]
 fn assert_launched_mode(host: &Host, launch: &Value, mode: RuntimeMode, message: &str) {
     let id = ThreadId::from(launch["value"]["threadId"].as_str().unwrap());
     assert_eq!(
@@ -305,6 +308,7 @@ fn assert_launched_mode(host: &Host, launch: &Value, mode: RuntimeMode, message:
     );
 }
 
+#[track_caller]
 fn assert_escalation_denied(response: &Value) {
     assert_eq!(response["status"], "error", "{response}");
     assert_eq!(response["error"]["code"], "permission_denied");

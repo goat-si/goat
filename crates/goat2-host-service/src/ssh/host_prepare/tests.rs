@@ -251,6 +251,7 @@ fn fast_test_config() -> SshHostPrepareConfig {
     }
 }
 
+#[track_caller]
 fn assert_unhealthy_failure(res: &SshHostPrepareResult, stage: SshHostPrepareStage) {
     assert_eq!(res.status, SshHostPrepareStatus::Failed);
     assert_eq!(res.stage, stage);

@@ -618,6 +618,7 @@ fn handoff_items(host: &Host, id: &ThreadId) -> Vec<TurnItem> {
         .collect()
 }
 
+#[track_caller]
 fn assert_handoff_prompt(engine: &FakeEngine, id: &ThreadId, history: &str, suffix: &str) {
     let prompt = engine.turn_texts(id).pop().unwrap();
     assert!(prompt.contains("Context handoff (full_thread_summary):"));
@@ -625,6 +626,7 @@ fn assert_handoff_prompt(engine: &FakeEngine, id: &ThreadId, history: &str, suff
     assert!(prompt.ends_with(suffix));
 }
 
+#[track_caller]
 fn assert_one_ready_handoff(host: &Host, id: &ThreadId) {
     let items = handoff_items(host, id);
     assert_eq!(items.len(), 1);
@@ -637,6 +639,7 @@ fn assert_one_ready_handoff(host: &Host, id: &ThreadId) {
     ));
 }
 
+#[track_caller]
 fn assert_pending_without_items(host: &Host, id: &ThreadId) {
     assert!(host.running_items(id).is_empty());
     assert!(host.store().card(id).unwrap().handoff_pending.is_some());

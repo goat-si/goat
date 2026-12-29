@@ -709,6 +709,7 @@ fn phone_routine_binding_changes_stay_local_ui() {
     }
 }
 
+#[track_caller]
 fn assert_local_schedule(schedule: serde_json::Value) {
     use goat2_contracts::PhoneTrustLevel::Owner;
     let both = ["orchestration:operate", "settings:write"];

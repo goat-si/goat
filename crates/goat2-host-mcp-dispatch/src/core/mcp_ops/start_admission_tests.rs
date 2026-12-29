@@ -66,6 +66,7 @@ async fn newer_start(
     }
 }
 
+#[track_caller]
 fn assert_no_engine_start(fx: &Fixture) {
     assert_eq!(
         fx.fake.turn_starts_held_by_all(),

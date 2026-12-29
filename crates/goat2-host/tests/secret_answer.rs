@@ -325,6 +325,7 @@ impl<'a> SecretThread<'a> {
         self.host.store().fold(self.id).unwrap().open_requests
     }
 
+    #[track_caller]
     fn assert_unsaved(&self, id: &RequestId) {
         assert!(
             self.host
@@ -335,6 +336,7 @@ impl<'a> SecretThread<'a> {
         );
     }
 
+    #[track_caller]
     fn assert_resolved(&self, id: &RequestId, outcome: RequestOutcome) {
         let lines = self.host.store().read_after(self.id, 0).unwrap();
         assert!(lines.iter().any(|l| matches!(

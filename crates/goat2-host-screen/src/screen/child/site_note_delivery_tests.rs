@@ -35,6 +35,7 @@ pub(super) fn write_protocol_script(dir: &Path, name: &str, body: &str) -> PathB
     path
 }
 
+#[cfg(unix)]
 fn batch_target(id: &str) -> (Value, Arc<std::sync::Mutex<Bindings>>) {
     let target_ref = json!({
         "kind": "app",

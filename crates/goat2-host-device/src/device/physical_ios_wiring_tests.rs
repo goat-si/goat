@@ -703,6 +703,7 @@ impl Fixture {
             .count()
     }
 
+    #[track_caller]
     fn assert_no_input(&self) {
         assert!(
             !self

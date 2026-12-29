@@ -915,6 +915,7 @@ fn find_attachment<'a>(lines: &'a [Value], id: &str) -> Option<&'a Value> {
         .find(|a| a["id"] == json!(id))
 }
 
+#[track_caller]
 fn assert_video_metadata(attachment: &Value, duration_ms: u64, width: u64, height: u64) {
     assert_eq!(attachment["durationMs"], json!(duration_ms));
     assert_eq!(attachment["width"], json!(width));

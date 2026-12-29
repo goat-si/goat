@@ -673,6 +673,7 @@ impl State {
         self.host_pid = 0;
     }
 
+    #[track_caller]
     fn assert_points_at(&self, prefix: &Path, dir: &Path, version: &str) {
         assert_eq!(
             self.links.get(&stable_of(prefix, dir).link),
@@ -680,6 +681,7 @@ impl State {
         );
     }
 
+    #[track_caller]
     fn assert_no_task_changes(&self) {
         assert!(
             !self
@@ -844,6 +846,7 @@ fn update_aborts_when_old_service_remains_running_after_stop_error() {
     assert!(mutations(&fake).is_empty());
 }
 
+#[track_caller]
 fn assert_updated_after_wait(fake: &Fake, report: &Value) {
     assert_eq!(report["server"]["version"], "new");
     assert!(fake.0.borrow().calls.iter().any(|v| v == "wait"));

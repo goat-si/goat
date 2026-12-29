@@ -362,6 +362,7 @@ pub const NARROW_ROLES: [(&str, PeerRole); 3] = [
     ("phone", PeerRole::Phone),
 ];
 
+#[track_caller]
 pub fn assert_local_ui_only(raw: Value) {
     use goat2_host::ws::phone::{PhoneFramePolicy, phone_frame_policy};
 

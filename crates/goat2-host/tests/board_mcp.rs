@@ -262,6 +262,7 @@ impl Rig {
         lower
     }
 
+    #[track_caller]
     fn assert_sidebar_move(&self, moved: &Agent, owner: &Agent) {
         let card = self.host.store().card(&moved.id).unwrap();
         assert_eq!(

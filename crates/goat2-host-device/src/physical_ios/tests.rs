@@ -2988,6 +2988,7 @@ fn keep_awake_calls(backend: &FakePhysicalIosBackend) -> Vec<(String, bool)> {
     backend.state.lock().unwrap().keep_awake_calls.clone()
 }
 
+#[track_caller]
 fn assert_keep_awake_released(service: &PhysicalIosService, backend: &FakePhysicalIosBackend) {
     assert!(!service.keep_awake_active(UDID));
     assert_eq!(

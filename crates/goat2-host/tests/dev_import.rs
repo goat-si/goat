@@ -317,6 +317,7 @@ impl TestWsHost {
         tokio_tungstenite::connect_async(&self.url).await.unwrap().0
     }
 
+    #[track_caller]
     fn assert_import_available_without_prompt(&self) {
         assert_eq!(
             self.host.dev_import_status(),

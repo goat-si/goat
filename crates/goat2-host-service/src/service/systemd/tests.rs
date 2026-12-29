@@ -581,6 +581,7 @@ impl Fake {
         )
     }
 
+    #[track_caller]
     fn assert_no_reload_restart_or_stop(&self) {
         assert!(
             self.calls
@@ -593,6 +594,7 @@ impl Fake {
         );
     }
 
+    #[track_caller]
     fn assert_boundary_refused(&self, dir: &Path, units: &Path, op: &str, replacement: &str) {
         *self.boundary.lock().unwrap() = Some((op.into(), replacement.into()));
         let cmd = if op == "remove" {
