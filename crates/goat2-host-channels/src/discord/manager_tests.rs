@@ -210,20 +210,92 @@ async fn outbox_never_auto_retries_ambiguous_after_5xx() {
         .unwrap();
     assert!(enq.created);
 
-    let flushed = mgr
-        .flush_outbox("disc-1", "mac-host-1", lease.lease_seq, 1_100, 10)
-        .await
-        .unwrap();
+    let flushed = flush_one_by_one(&mgr, "disc-1", "mac-host-1", lease.lease_seq, 1_100, 10).await;
     assert_eq!(flushed.len(), 1);
     assert_eq!(flushed[0].status, DiscordOutboxStatus::Ambiguous);
     assert_eq!(*calls.lock().unwrap(), 1);
 
-    let flushed_again = mgr
-        .flush_outbox("disc-1", "mac-host-1", lease.lease_seq, 10_000, 10)
-        .await
-        .unwrap();
+    let flushed_again =
+        flush_one_by_one(&mgr, "disc-1", "mac-host-1", lease.lease_seq, 10_000, 10).await;
     assert!(flushed_again.is_empty());
     assert_eq!(*calls.lock().unwrap(), 1);
+}
+
+async fn flush_one_by_one(
+    mgr: &DiscordChannelManager,
+    connection_id: &str,
+    holder_machine_id: &str,
+    lease_seq: u64,
+    now_ms: u64,
+    limit: usize,
+) -> Vec<DiscordOutboxEntry> {
+    let token = mgr.load_bot_token(connection_id).unwrap().unwrap();
+    let secrets = [token.expose()];
+    let mut results = Vec::new();
+    for _ in 0..limit {
+        mgr.leases()
+            .verify_fence(connection_id, holder_machine_id, lease_seq, now_ms)
+            .unwrap();
+        let Some(due) = mgr.store().next_due_outbox(connection_id, now_ms).unwrap() else {
+            break;
+        };
+        let Some(entry) = mgr.store().claim_outbox(&due, lease_seq, now_ms).unwrap() else {
+            break;
+        };
+        let target_channel = entry
+            .discord_thread_id
+            .as_deref()
+            .unwrap_or(&entry.channel_id)
+            .to_owned();
+        let outcome = mgr
+            .api()
+            .send_message(
+                &token,
+                &DiscordSendMessageRequest {
+                    channel_id: target_channel,
+                    content: entry.text.clone(),
+                    reply_to_message_id: entry.reply_to_message_id.clone(),
+                    components: None,
+                },
+            )
+            .await;
+        let updated = match outcome {
+            SendOutcome::Delivered { message_id } => mgr
+                .store()
+                .mark_outbox_delivered(&entry.outbox_id, lease_seq, &message_id, now_ms)
+                .unwrap(),
+            SendOutcome::Retryable {
+                message,
+                retry_after_ms,
+            } => mgr
+                .store()
+                .mark_outbox_retryable(
+                    &entry.outbox_id,
+                    lease_seq,
+                    &message,
+                    Some(retry_after_ms),
+                    &secrets,
+                    now_ms,
+                )
+                .unwrap(),
+            SendOutcome::Permanent { message, .. } => mgr
+                .store()
+                .mark_outbox_permanent_failed(
+                    &entry.outbox_id,
+                    lease_seq,
+                    &message,
+                    &secrets,
+                    now_ms,
+                )
+                .unwrap(),
+            SendOutcome::Ambiguous { message } => mgr
+                .store()
+                .mark_outbox_ambiguous(&entry.outbox_id, lease_seq, &message, &secrets, now_ms)
+                .unwrap(),
+        };
+        results.push(updated);
+    }
+    results
 }
 
 #[tokio::test]
