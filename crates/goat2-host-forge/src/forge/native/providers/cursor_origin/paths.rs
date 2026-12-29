@@ -1,18 +1,6 @@
 //! Cursor Origin REST paths.
 
-/// `OriginCli.ts:82`: encode a JavaScript `encodeURIComponent` segment.
-pub(super) fn encode(value: &str) -> String {
-    let mut output = String::new();
-    for byte in value.bytes() {
-        if byte.is_ascii_alphanumeric() || b"-_.!~*'()".contains(&byte) {
-            output.push(char::from(byte));
-        } else {
-            use std::fmt::Write;
-            let _ = write!(output, "%{byte:02X}");
-        }
-    }
-    output
-}
+pub(super) use super::super::shared::uri::encode_component as encode;
 
 /// `OriginCli.ts:82`: repository REST path.
 pub(super) fn repository(repository: &str) -> String {

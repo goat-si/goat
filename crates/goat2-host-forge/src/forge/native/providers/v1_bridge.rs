@@ -36,7 +36,6 @@ pub(crate) mod contract;
 pub(super) mod credential_guard;
 pub(super) mod diff;
 pub(super) mod diff_frame;
-pub(super) mod diff_paths;
 pub(super) mod hold;
 pub(super) mod list_answer;
 pub(super) mod list_cursor;

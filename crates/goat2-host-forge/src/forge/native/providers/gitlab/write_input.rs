@@ -5,77 +5,12 @@
 
 use serde_json::Value;
 
+use super::super::shared::write_methods::{
+    allowed_base_write_fields, is_base_write_method, is_github_only_method, is_mutation_method,
+};
 use super::mapping::MrKey;
 use super::model::Obj;
 use crate::forge::ForgeError;
-
-const METHODS: &[(&str, &[&str])] = &[
-    ("issue.capabilities", &[]),
-    ("issue.candidates", &["query"]),
-    ("issue.create", &["title", "body", "labels", "assignees"]),
-    ("issue.comment", &["body"]),
-    ("issue.update", &["title", "body", "labels", "assignees"]),
-    ("issue.state", &["state", "stateReason"]),
-    ("pr.capabilities", &[]),
-    ("pr.routing_identity", &[]),
-    ("pr.merge_hold", &[]),
-    (
-        "pr.run_action",
-        &[
-            "action",
-            "headSha",
-            "mergeMethod",
-            "updateMethod",
-            "stackNumber",
-            "expectedStackHeads",
-            "replyWithSummary",
-            "runId",
-            "reviewId",
-            "message",
-            "workflowId",
-            "workflowInputs",
-            "environmentIds",
-        ],
-    ),
-    (
-        "pr.update",
-        &["title", "body", "maintainerCanModify", "baseRefName"],
-    ),
-    ("pr.comment", &["body"]),
-    ("pr.update_comment", &["commentId", "kind", "body"]),
-    (
-        "pr.submit_review",
-        &["expectedHeadSha", "verdict", "body", "comments", "revision"],
-    ),
-    ("pr.reply_thread", &["threadId", "body"]),
-    ("pr.set_thread_resolution", &["threadId", "resolved"]),
-    ("pr.set_reaction", &["subjectId", "content", "reacted"]),
-    ("pr.set_file_viewed", &["path", "viewed"]),
-    ("pr.reviewer_candidates", &["query"]),
-    ("pr.request_reviewers", &["reviewers", "requested"]),
-    ("pr.label_candidates", &[]),
-    ("pr.base_candidates", &[]),
-    ("pr.set_labels", &["labels", "applied"]),
-    ("pr.assignee_candidates", &["query"]),
-    ("pr.set_assignees", &["assignees", "assigned"]),
-    ("pr.milestone_candidates", &["query"]),
-    ("pr.set_milestone", &["milestone"]),
-    ("pr.watch_fingerprints", &["items"]),
-];
-
-const READ_ONLY: &[&str] = &[
-    "issue.capabilities",
-    "issue.candidates",
-    "pr.capabilities",
-    "pr.routing_identity",
-    "pr.merge_hold",
-    "pr.reviewer_candidates",
-    "pr.label_candidates",
-    "pr.base_candidates",
-    "pr.assignee_candidates",
-    "pr.milestone_candidates",
-    "pr.watch_fingerprints",
-];
 
 const ACTIONS: &[&str] = &[
     "merge",
@@ -113,12 +48,12 @@ const REACTIONS: &[&str] = &[
 
 /// A method the host may send (`helper/scoped.rs` `dispatch_pr_write`).
 pub(crate) fn is_known(method: &str) -> bool {
-    METHODS.iter().any(|(name, _)| *name == method)
+    is_base_write_method(method)
 }
 
 /// `isMutationMethod`.
 pub(crate) fn is_mutation(method: &str) -> bool {
-    is_known(method) && !READ_ONLY.contains(&method)
+    is_mutation_method(method, false)
 }
 
 fn utf16_len(value: &str) -> usize {
@@ -354,7 +289,7 @@ fn valid(method: &str, input: &Obj) -> bool {
 
 /// The input a GitLab write runs with, or the refusal the host saw from the helper path.
 pub(crate) fn admit(method: &str, input: &Value) -> Result<Obj, ForgeError> {
-    let Some((_, fields)) = METHODS.iter().find(|(name, _)| *name == method) else {
+    let Some(fields) = allowed_base_write_fields(method) else {
         return Err(ForgeError::BadRequest);
     };
     let input = input.as_object().ok_or(ForgeError::BadRequest)?;
@@ -424,16 +359,7 @@ pub(crate) fn admit(method: &str, input: &Value) -> Result<Obj, ForgeError> {
         return Err(ForgeError::WritePrecondition);
     }
     // `server.ts` dispatch: GitHub-only methods.
-    if method.starts_with("issue.")
-        || matches!(
-            method,
-            "pr.assignee_candidates"
-                | "pr.set_assignees"
-                | "pr.milestone_candidates"
-                | "pr.set_milestone"
-                | "pr.watch_fingerprints"
-        )
-    {
+    if is_github_only_method(method) {
         return Err(ForgeError::Unavailable);
     }
     Ok(input.clone())

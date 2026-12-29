@@ -1,35 +1,7 @@
 //! Diff mapping from gitCafePullRequestJson.ts.
 
+use super::super::super::shared::patch_paths::quote_git_patch_path as quote_path;
 use super::*;
-
-fn quote_path(path: &str) -> String {
-    let mut out = String::new();
-    let mut quoted = false;
-    for c in path.chars() {
-        let escape = match c {
-            '"' => Some("\\\""),
-            '\\' => Some("\\\\"),
-            '\u{7}' => Some("\\a"),
-            '\u{8}' => Some("\\b"),
-            '\t' => Some("\\t"),
-            '\n' => Some("\\n"),
-            '\u{b}' => Some("\\v"),
-            '\u{c}' => Some("\\f"),
-            '\r' => Some("\\r"),
-            _ => None,
-        };
-        if let Some(e) = escape {
-            quoted = true;
-            out.push_str(e);
-        } else if (c as u32) < 32 || c == '\u{7f}' {
-            quoted = true;
-            out.push_str(&format!("\\{:03o}", c as u32));
-        } else {
-            out.push(c);
-        }
-    }
-    if quoted { format!("\"{out}\"") } else { out }
-}
 fn nonnegative(v: &Value, k: &str) -> MappingResult<u64> {
     field(v, k)?
         .as_u64()

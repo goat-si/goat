@@ -126,7 +126,7 @@ impl ForgeService {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .admitted_values
             .values()
-            .any(|entry| contains_secret(&result, entry.value.expose()))
+            .any(|entry| crate::forge::json_contains_secret(&result, entry.value.expose()))
         {
             return Err(ForgeError::Transport);
         }
@@ -192,17 +192,6 @@ impl ForgeService {
             )
         })
         .await
-    }
-}
-
-fn contains_secret(value: &Value, secret: &str) -> bool {
-    match value {
-        Value::String(s) => s.contains(secret),
-        Value::Array(items) => items.iter().any(|item| contains_secret(item, secret)),
-        Value::Object(items) => items
-            .iter()
-            .any(|(key, item)| key.contains(secret) || contains_secret(item, secret)),
-        _ => false,
     }
 }
 

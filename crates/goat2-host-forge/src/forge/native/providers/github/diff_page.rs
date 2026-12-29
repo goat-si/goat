@@ -1,35 +1,7 @@
 //! GitHub files API rows rendered as unified patch sections, as in v1 `toFilesPatch`.
 
+use crate::forge::native::providers::shared::patch_paths::quote_git_patch_path as quote_path;
 use serde_json::{Value, json};
-
-fn quote_path(path: &str) -> String {
-    let mut out = String::new();
-    let mut quoted = false;
-    for ch in path.chars() {
-        let escaped = match ch {
-            '"' => Some("\\\""),
-            '\\' => Some("\\\\"),
-            '\u{7}' => Some("\\a"),
-            '\u{8}' => Some("\\b"),
-            '\t' => Some("\\t"),
-            '\n' => Some("\\n"),
-            '\u{b}' => Some("\\v"),
-            '\u{c}' => Some("\\f"),
-            '\r' => Some("\\r"),
-            _ => None,
-        };
-        if let Some(escaped) = escaped {
-            out.push_str(escaped);
-            quoted = true;
-        } else if ch < ' ' || ch == '\u{7f}' {
-            out.push_str(&format!("\\{:03o}", ch as u32));
-            quoted = true;
-        } else {
-            out.push(ch);
-        }
-    }
-    if quoted { format!("\"{out}\"") } else { out }
-}
 
 /// Decode a page of API file rows; invalid rows are omitted, but still count for pagination.
 pub(crate) fn files_page(rows: &[Value], page: u32) -> Value {

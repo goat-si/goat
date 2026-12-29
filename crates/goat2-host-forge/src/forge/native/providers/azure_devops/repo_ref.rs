@@ -17,43 +17,8 @@ pub(super) struct RepoRef {
     pub organization: Option<String>,
 }
 
-fn decode_segment(value: &str) -> String {
-    let mut bytes = Vec::with_capacity(value.len());
-    let src = value.as_bytes();
-    let mut i = 0;
-    while i < src.len() {
-        if src[i] == b'%' {
-            if i + 2 >= src.len() {
-                return value.to_owned();
-            }
-            let Some(h) = (src[i + 1] as char).to_digit(16) else {
-                return value.to_owned();
-            };
-            let Some(l) = (src[i + 2] as char).to_digit(16) else {
-                return value.to_owned();
-            };
-            bytes.push((h * 16 + l) as u8);
-            i += 3;
-        } else {
-            bytes.push(src[i]);
-            i += 1;
-        }
-    }
-    String::from_utf8(bytes).unwrap_or_else(|_| value.to_owned())
-}
-
-pub(super) fn encode_segment(value: &str) -> String {
-    let mut out = String::new();
-    for byte in value.bytes() {
-        if byte.is_ascii_alphanumeric() || b"-_.!~*'()".contains(&byte) {
-            out.push(byte as char);
-        } else {
-            use std::fmt::Write;
-            let _ = write!(out, "%{byte:02X}");
-        }
-    }
-    out
-}
+pub(super) use super::super::shared::uri::encode_component as encode_segment;
+use super::super::shared::uri::percent_decode_all_or_nothing as decode_segment;
 
 fn join(origin: &str, parts: &[String]) -> String {
     let suffix = parts
