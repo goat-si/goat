@@ -931,3 +931,115 @@ fn account_generation_bumps_on_account_switch_logout_and_external_email_change()
     );
     assert!(accounts.account_generation(profile) > g2);
 }
+
+#[test]
+fn build_models_populates_live_antigravity_context_windows_and_prefers_meta() {
+    let options = [json!({
+        "id": "model",
+        "category": "model",
+        "type": "select",
+        "currentValue": "gemini-4-neon",
+        "options": [
+            {"value": "gemini-4-neon", "name": "Gemini Neon"},
+            {"value": "gemini-4-carbon", "name": "Gemini Carbon"},
+            {"value": "gemini-helium", "name": "Gemini Helium"},
+            {"value": "gemini-4-hydrogen", "name": "Gemini Hydrogen"},
+            {"value": "gemini-pro-orchestrator-neon", "name": "Orchestrator (Neon)"},
+            {"value": "gemini-pro-orchestrator", "name": "Orchestrator (Carbon)"},
+            {"value": "claude-opus-5-5", "name": "Claude Opus 5.5"},
+            {"value": "claude-sonnet-5-5", "name": "Claude Sonnet 5.5"},
+            {
+                "value": "custom-gateway-model",
+                "name": "Custom Gateway",
+                "_meta": {"contextWindow": 2_000_000}
+            },
+            {
+                "value": "gemini-4-carbon-override",
+                "name": "Carbon Override",
+                "_meta": {"maxInputTokens": 2_097_152}
+            },
+            {
+                "value": "gemini-4-neon-zero-meta",
+                "name": "Neon Zero Meta",
+                "_meta": {"contextWindowTokens": 0, "inputTokenLimit": "invalid"}
+            },
+            {
+                "value": "gemini-4-neon-unsafe-meta",
+                "name": "Neon Unsafe Meta",
+                "_meta": {"contextWindowTokens": 9_007_199_254_740_992_u64}
+            }
+        ]
+    })];
+    let session_models = ModelState {
+        current_model_id: "gemini-4-neon".into(),
+        available: vec![
+            (
+                "gemini-4-hydrogen".into(),
+                "Gemini Hydrogen".into(),
+                Some(json!({"inputTokenLimit": 1_500_000})),
+            ),
+            (
+                "gemini-4-neon".into(),
+                "Gemini Neon".into(),
+                Some(json!({"contextWindowTokens": 0})),
+            ),
+        ],
+    };
+
+    let models = build_models(&options, Some(&session_models), &HashMap::new(), None, true);
+    assert!(
+        serde_json::to_value(&models).is_ok(),
+        "catalog with rejected unsafe _meta values must still serialize cleanly"
+    );
+    let ctx = |slug: &str| {
+        models
+            .iter()
+            .find(|m| m.slug == slug)
+            .and_then(|m| m.capabilities.as_ref())
+            .and_then(|c| c.context_window_tokens)
+    };
+
+    assert_eq!(ctx("gemini-4-neon"), Some(1_048_576));
+    assert_eq!(ctx("gemini-4-carbon"), Some(1_048_576));
+    assert_eq!(ctx("gemini-helium"), Some(1_048_576));
+    // Live session_models _meta overrides the static fallback when choice _meta is absent.
+    assert_eq!(ctx("gemini-4-hydrogen"), Some(1_500_000));
+    assert_eq!(ctx("gemini-pro-orchestrator-neon"), Some(1_048_576));
+    assert_eq!(ctx("gemini-pro-orchestrator"), Some(1_048_576));
+    assert_eq!(ctx("claude-opus-5-5"), Some(1_000_000));
+    assert_eq!(ctx("claude-sonnet-5-5"), Some(1_000_000));
+    // Live choice _meta wins for both unknown and known models.
+    assert_eq!(ctx("custom-gateway-model"), Some(2_000_000));
+    assert_eq!(ctx("gemini-4-carbon-override"), Some(2_097_152));
+    // Zero, non-numeric, and >MAX_SAFE_WIRE_INTEGER _meta values fall back to model_limits.
+    assert_eq!(ctx("gemini-4-neon-zero-meta"), Some(1_048_576));
+    assert_eq!(ctx("gemini-4-neon-unsafe-meta"), Some(1_048_576));
+
+    // When configOptions has no model select, session_models _meta still wins over fallback.
+    let fallback_state = ModelState {
+        current_model_id: "gemini-4-neon".into(),
+        available: vec![
+            (
+                "gemini-4-neon".into(),
+                "Gemini Neon".into(),
+                Some(json!({"contextWindowTokens": 1_234_567})),
+            ),
+            ("gemini-helium".into(), "Gemini Helium".into(), None),
+        ],
+    };
+    let from_state = build_models(&[], Some(&fallback_state), &HashMap::new(), None, true);
+    assert_eq!(
+        from_state[0]
+            .capabilities
+            .as_ref()
+            .and_then(|c| c.context_window_tokens),
+        Some(1_234_567)
+    );
+    assert_eq!(
+        from_state[1]
+            .capabilities
+            .as_ref()
+            .and_then(|c| c.context_window_tokens),
+        Some(1_048_576)
+    );
+}

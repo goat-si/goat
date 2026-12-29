@@ -358,6 +358,35 @@ pub fn build_models(
     )
 }
 
+/// Live context window metadata advertised in an ACP model choice or `availableModels` `_meta`,
+/// ignoring zero, non-integer, or unsafe-wire-integer values (above
+/// `goat2_contracts::limits::MAX_SAFE_WIRE_INTEGER`) so serialization cannot fail and callers fall
+/// back to `context_limits::model_limits`.
+fn context_window_from_meta(meta: Option<&Value>) -> Option<u64> {
+    let meta = meta.filter(|m| m.is_object())?;
+    for key in [
+        "contextWindowTokens",
+        "contextWindow",
+        "maxContextWindow",
+        "maxInputTokens",
+        "inputTokenLimit",
+        "context_window_tokens",
+        "context_window",
+        "max_context_window",
+        "max_input_tokens",
+        "input_token_limit",
+    ] {
+        if let Some(tokens) = meta
+            .get(key)
+            .and_then(Value::as_u64)
+            .filter(|n| (1..=goat2_contracts::limits::MAX_SAFE_WIRE_INTEGER).contains(n))
+        {
+            return Some(tokens);
+        }
+    }
+    None
+}
+
 /// Build the Antigravity model catalog with runtime-honest media capabilities from the handshake.
 pub fn build_models_with_runtime(
     config_options: &[Value],
@@ -374,32 +403,43 @@ pub fn build_models_with_runtime(
         Some(c) if is_select(c) => str_of(c, "currentValue").map(str::to_owned),
         _ => session_models.map(|m| m.current_model_id.clone()),
     };
-    let entries: Vec<(String, String)> = match config {
+    let entries: Vec<(String, String, Option<Value>)> = match config {
         Some(c) if is_select(c) => flatten_select_choices(c)
             .into_iter()
-            .map(|choice| (choice.value, choice.name))
+            .map(|choice| (choice.value, choice.name, choice.meta))
             .collect(),
         None => session_models
             .map(|m| {
                 m.available
                     .iter()
-                    .map(|(id, name, _)| (id.clone(), name.clone()))
+                    .map(|(id, name, meta)| (id.clone(), name.clone(), meta.clone()))
                     .collect()
             })
             .unwrap_or_default(),
         Some(_) => Vec::new(),
     };
     let default = match default_model {
-        Some(wanted) if entries.iter().any(|(value, _)| value == wanted) => Some(wanted.to_owned()),
+        Some(wanted) if entries.iter().any(|(value, _, _)| value == wanted) => {
+            Some(wanted.to_owned())
+        }
         Some(_) => current.clone(),
         None if authoritative => current.clone(),
         None => None,
     };
     let current_thinking = thinking_config(config_options);
+    let session_model_ctx = |slug: &str| {
+        session_models.and_then(|state| {
+            state
+                .available
+                .iter()
+                .filter(|(id, _, _)| id == slug)
+                .find_map(|(_, _, meta)| context_window_from_meta(meta.as_ref()))
+        })
+    };
     let mut seen = std::collections::HashSet::new();
     let mut names = std::collections::HashSet::new();
     let mut out = Vec::new();
-    for (value, name) in entries {
+    for (value, name, meta) in entries {
         if value.trim().is_empty() || !seen.insert(value.clone()) {
             continue;
         }
@@ -432,7 +472,9 @@ pub fn build_models_with_runtime(
             Some((value.as_str(), Some(shown.as_str()))),
             cfg!(windows),
         );
-        capabilities.context_window_tokens = crate::context_limits::model_limits(&value).max_tokens;
+        capabilities.context_window_tokens = context_window_from_meta(meta.as_ref())
+            .or_else(|| session_model_ctx(&value))
+            .or_else(|| crate::context_limits::model_limits(&value).max_tokens);
         capabilities.input_modalities = Some(goat2_contracts::ModelInputModalities {
             image: Some(true),
             audio: capabilities.audio_input.is_some().then_some(true),

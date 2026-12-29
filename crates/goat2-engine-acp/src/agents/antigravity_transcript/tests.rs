@@ -377,8 +377,12 @@ fn session_turn_usage_carries_the_models_context_window() {
     };
     for (model, max, compact) in [
         ("gemini-4-hydrogen", Some(1_048_576), None),
-        ("gemini-4-neon-high", Some(524_288), None),
+        ("gemini-4-neon-high", Some(1_048_576), None),
+        ("gemini-4-carbon-high", Some(1_048_576), None),
+        ("gemini-helium-xhigh", Some(1_048_576), None),
+        ("gemini-pro-orchestrator-neon", Some(1_048_576), None),
         ("claude-opus-5-5", Some(1_000_000), Some(256_000)),
+        ("claude-sonnet-5-5", Some(1_000_000), Some(256_000)),
         ("some-future-model", None, None),
     ] {
         let state = parse_session_turn(&lines(&step(model)), TranscriptBaseline::default());

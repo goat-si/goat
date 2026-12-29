@@ -43,12 +43,12 @@ fn multi_step_investigation_goes_to_a_same_model_worker() {
 #[test]
 fn the_context_budget_is_the_lowest_bound_and_capped_on_large_windows() {
     for (max, compact, budget) in [
-        (Some(1_048_576), None, 200_000),          // gemini-4-hydrogen
-        (Some(524_288), None, 200_000),            // gemini-4-neon
+        (Some(1_048_576), None, 200_000), // gemini-4-hydrogen / gemini-4-neon / gemini-4-carbon / gemini-helium
+        (Some(524_288), None, 200_000),   // 512K window
         (Some(1_000_000), Some(256_000), 200_000), // claude-opus-5-5 on Antigravity
-        (Some(200_000), None, 140_000),            // 70% of a 200K window
-        (Some(200_000), Some(140_000), 131_808),   // the compaction point less 8,192
-        (None, None, 150_000),                     // unknown window
+        (Some(200_000), None, 140_000),   // 70% of a 200K window
+        (Some(200_000), Some(140_000), 131_808), // the compaction point less 8,192
+        (None, None, 150_000),            // unknown window
         (None, Some(100_000), 91_808),
     ] {
         assert_eq!(
