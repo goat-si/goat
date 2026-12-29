@@ -1,22 +1,22 @@
 #!/usr/bin/env node
+// discipline-allow: pr-oversized-diff Atomic diff checks depend on the new syntax and classifier modules.
 import { execFileSync } from 'node:child_process';
 import { dirname, basename } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-const TEST = /(?:^|\/)(?:tests?|__tests__|e2e|[^/]+_tests)(?:\/|$)|(?:[._-](?:test|tests|spec)\.[^/]+$)|(?:(?:^|\/)tests(?:_[^/]+)?\.rs$)|(?:_tests?(?:_[^/]+)?\.rs$)|(?:Tests?\.(?:swift|kt|java)$)|(?:(?:^|\/)src\/(?:test|androidTest)[^/]*\/)|(?:_test\.go$)/i;
+import { readFileSync } from 'node:fs';
+import { isAuthoredCodeFile, isAuthoredTestFile, inlineTestLines, checkDownwardOnlyCeilings, TEST_BLOAT_RATCHET_IDS } from './lib/ratchet-test-bloat.ts';
+import { isWrapper, measureTsFunctions, testQuality } from './lib/discipline-ast.ts';
+export { measureTsFunctions };
+
 const SOURCE = /\.(?:[cm]?[jt]sx?|rs|go)$/i;
 const AUTHORED_SOURCE = /\.(?:[cm]?[jt]sx?|rs|swift|kt|java|go)$/i;
 const PROD_CODE = /\.(?:[cm]?[jt]sx?|rs|swift|kt|java|go|py|sh|css)$/i;
 const TS_CODE = /\.[cm]?[jt]sx?$/i;
 const HASH_COMMENT_FILE = /\.(?:sh|bash|py|ya?ml)$/i;
-const GENERATED = /(?:^|\/)(?:_?generated|__snapshots__|fixtures?|dist|dist-electron|node_modules|build|coverage|target|vendor)\/|\.(?:gen|generated|graphql)\.[cm]?[jt]sx?$|\.generated\.(?:rs|swift|kt|java)$|\.d\.[cm]?ts$/i;
 const COMMAND = /(?:^|\/)(?:scripts|\.github\/workflows|docs)(?:\/|$)|\.(?:sh|bash|ya?ml|md)$/i;
-const COMMENT = /(?:\/\/|#|\/\*|\*)\s*discipline-allow:\s*([\w-]+)\s+(\S.*)/;
-const TEST_BUDGET_OK = /(?:\/\/|#|\/\*|\*)\s*(?:test-budget-ok:|discipline-allow:\s*(?:test-bloat-ratio|test-no-duplicate-sibling-file))\s+\S/;
-const PR_SIZE_OK = /(?:\/\/|#|\/\*|\*)\s*(?:pr-size-ok:|discipline-allow:\s*pr-oversized-diff)\s+\S/;
-const COMMENT_BUDGET_OK = /(?:\/\/|#|\/\*|\*)\s*(?:comment-budget-ok:|discipline-allow:\s*(?:comment-bloat-ratio|comment-block-over-4-lines))\s+\S/;
-const FILE_SIZE_OK = /(?:\/\/|#|\/\*|\*)\s*(?:file-size-ok:|discipline-allow:\s*(?:orca-per-path-no-growth|orca-function-budget|no-wrapper-reexport))\s+\S/;
-const EXEMPT_COMMENT = /\b(?:SAFETY:|regex-linear-ok:|SPDX-License-Identifier|Copyright\b|Licensed under|eslint-disable|oxlint-disable|@ts-(?:expect-error|ignore|nocheck)|ratchet-allow|discipline-allow:|test-budget-ok:|pr-size-ok:|comment-budget-ok:|file-size-ok:)|#\[allow\(/; // discipline-allow: suppression-reason rule pattern definition
+const COMMENT = /^(?:\/\/|#|\/\*)\s*discipline-allow:\s*([\w-]+)\s+(.+?)(?:\s*\*\/)?$/;
+const EXEMPT_COMMENT = /^(?:\/\/|\/\*|\*)\s*(?:SAFETY:|SPDX-License-Identifier:|Copyright\b|Licensed under\b)/;
 const HISTORY_SLOP = /\b(?:Wave\s*\d+|Batch\s*#?\d+|Beta\s*\d+|PR\s*#\d+|P[0-3]\s*#\d+)\b|^\s*\/\/\s*(?:fix(?:es|ed)?\s+)?#\d+\b|\b(?:for\s+now|temporary\s+workaround|workaround\s+for\s+(?:wave|batch|pr\s*#)|we\s+intentionally\s+(?:leave|keep|skip|bypass|workaround)|per\s+(?:wave|batch|lane|review\s+round\s*\d|R[12]\s+review))\b|^\s*\/\/\s*(?:Let me\b|I've added\b|I added\b|Here's the\b)/i;
 const LANE_ID_SLOP = /\bLane\s+(?:[A-Z](?=$|[\s.,:;)])|[A-Z0-9_-]*\d[A-Za-z0-9_-]*)\b/;
 const DIVIDER_OR_STEP = /^\s*\/\/\s*(?:[-=*]{4,}|(?:Arrange|Act|Assert|Given|When|Then|(?:Step|Phase)\s+\d+)\b[:\s-]*$)/i;
@@ -27,16 +27,13 @@ const TS_JSDOC_TYPE = /^\s*\*\s*@(?:param|returns?|type)\s+\{[^}]+\}/;
 const STATIC_MARKUP_OR_CSS = /\brenderTo(?:StaticMarkup|String)\s*\(|\btoHave(?:Class|Style)\s*\(|(?:\bclassName\b|\bclassList\b|\bgetAttribute\s*\(\s*["'`]class["'`]\s*\))[^\n]*(?:\.(?:toContain|toMatch|toBe|toEqual|includes|contains)\s*\(|assert)|(?:expect|assert)[^\n]*(?:toContain|toMatch|includes)\s*\(\s*["'`][^"'`]*\b(?:class=|flex-(?:row|col|wrap|1)|grid-cols-\d|px-\d|py-\d|mx-\d|my-\d|gap-\d|rounded-(?:sm|md|lg|xl|full)|bg-(?:zinc|slate|gray|neutral|stone|red|blue|green|amber|white|black|transparent|background|card|muted|accent|primary|secondary)|text-(?:xs|sm|base|lg|xl|2xl|muted|foreground|primary)|border-(?:border|zinc|slate|gray|transparent)|font-(?:medium|semibold|bold)|tracking-|leading-|w-\[|h-\[|min-w-|max-w-|space-[xy]-|items-(?:center|start|end)|justify-(?:between|center|start|end))/;
 const SELF_ASSERTION = /\bexpect\(\s*([A-Za-z_$][\w$]*|\d+|true|false|null|undefined)\s*\)\.(?:toBe|toEqual|toStrictEqual)\(\s*\1\s*\)|\bassert\.(?:equal|strictEqual|deepEqual)\(\s*([A-Za-z_$][\w$]*|\d+|true|false|null|undefined)\s*,\s*\2\s*\)|\bassert_eq!\(\s*([A-Za-z_]\w*|\d+|true|false)\s*,\s*\3\s*\)/;
 const TEST_DECL = /^\s*(?:(?:test|it)(?:\.(?:concurrent|sequential|each|for))?\s*\(|#\[(?:[\w:]+::)?test\b|func\s+test[A-Z_]|@Test\b|func\s+Test[A-Z_])/;
-const SYNTHETIC_PR_MERGE = /^Merge [0-9a-f]{40} into [0-9a-f]{40}$/;
-const BRANCH_TOKENS = /\b(?:if|for|while|case|catch)\b|&&|\|\||\?\?|\?(?![.:])/g;
 const REGEX_PRECEDING_WORD = /(?:^|[^\w$])(?:return|typeof|in|of|throw|case|yield|await|void|delete|new)$/;
 const RUST_CHAR = /^(?:b)?'(?:\\.|[^'\\\n])'/;
-const DOWNWARD_RATCHETS = ['test-files-total', 'test-lines-total', 'test-files-over-1000', 'comment-lines-total'];
 
 const RULES = {
-  'test-fixed-sleep': ['Tests with a fake child and a short deadline', /\b(?:setTimeout|sleep|thread::sleep|tokio::time::sleep|time\.Sleep)\s*\(/, 'await a ready signal or use fake clocks instead of fixed sleeps'],
-  'test-wall-clock': ['Tests with a fake child and a short deadline', /\b(?:Date\.now\(\)|new Date\(\)|SystemTime::now\(\)|Instant::now\(\))/, 'inject a deterministic clock instead of asserting wall-clock time'],
-  'test-unreasoned-skip': ['goat-discipline: truthful verification', /\b(?:test|it|describe)\.(?:skip|only)\s*\(|#\[ignore(?:\s*\]|\s*\()/, 'remove .only/.skip or provide an explicit ignore reason'],
+  'test-fixed-sleep': ['Tests with a fake child and a short deadline', /\b(?:setTimeout|sleep|delay|Thread\.sleep|thread::sleep|tokio::time::sleep|time\.Sleep)\s*\(/, 'await a ready signal or use fake clocks instead of fixed sleeps'],
+  'test-wall-clock': ['Tests with a fake child and a short deadline', /\b(?:(?:Date|performance)\.now\(\)|new Date\(\)|SystemTime::now\(\)|Instant::now\(\))/, 'inject a deterministic clock instead of asserting wall-clock time'],
+  'test-unreasoned-skip': ['goat-discipline: truthful verification', /\b(?:test|it|describe)(?:\.\w+)*\.(?:skipIf|skip|only)\b|\bXCTSkip(?:If|Unless)?\b|@(?:Ignore|Disabled)\b|#\[ignore(?:\s*\]|\s*\()/, 'remove .only/.skip or provide an explicit ignore reason'],
   'test-static-markup-or-css-class': ['docs/operations/landing-speed.md §0.1', STATIC_MARKUP_OR_CSS, 'assert observable behavior, state, or ARIA/DOM semantics instead of static HTML or CSS classes'],
   'test-self-assertion': ['docs/operations/landing-speed.md §0.1', SELF_ASSERTION, 'assert against a fixed expected value from a real entry point, not a tautology'],
   'no-stub': ['Domain features and completion', /\b(?:todo!|unimplemented!)\s*\(\s*\)|\bthrow\s+(?:new\s+\w+\s*\()?\s*["'`]not implemented\b|\bTODO:\s*implement\b/i, 'implement the production path before committing'],
@@ -76,26 +73,36 @@ export function extractLineComment(line, path = '') {
   return '';
 }
 
-export function inspectLine(path, line, previous = '') {
-  if (GENERATED.test(path)) return [];
-  const isTest = TEST.test(path), source = SOURCE.test(path), authoredSource = AUTHORED_SOURCE.test(path);
-  const allow = [extractLineComment(line, path), extractLineComment(previous, path)].map(s => s.match(COMMENT)).filter(Boolean);
+function allowed(path, text, id) {
+  const match = extractLineComment(text, path).trim().match(COMMENT);
+  return match?.[1] === id && match[2].trim().replace(/\s+/g, ' ').length >= 12;
+}
+
+function lowValueComment(path, line) {
+  const comment = extractLineComment(line, path), isTs = /\.[cm]?tsx?$/i.test(path);
+  return comment && !(path.endsWith('.rs') && /^\/\/(?:\/(?!\/)|!)/.test(comment)) && !EXEMPT_COMMENT.test(comment) && (HISTORY_SLOP.test(comment) || LANE_ID_SLOP.test(comment) || DIVIDER_OR_STEP.test(line) || OBVIOUS_NARRATION.test(line) || COMMENTED_CODE.test(line) || UNLINKED_TODO.test(line) || (isTs && TS_JSDOC_TYPE.test(line)));
+}
+
+export function inspectLine(path, line, previous = '', inline = false, useAst = false) {
+  const authoredSource = isAuthoredCodeFile(path), source = SOURCE.test(path);
+  if (AUTHORED_SOURCE.test(path) && !authoredSource) return [];
+  const isTest = isAuthoredTestFile(path) || inline;
+  const waived = id => allowed(path, line, id) || (isPureComment(previous.trim()) && allowed(path, previous, id));
   const out = [];
   for (const [id, [section, pattern, remedy]] of Object.entries(RULES)) {
-    if (id.startsWith('test-') && !isTest) continue;
+    if (id.startsWith('test-') && (!isTest || (useAst && TS_CODE.test(path)))) continue;
+    if (id === 'test-static-markup-or-css-class' && !TS_CODE.test(path)) continue;
     if (id === 'no-stub' && (!source || isTest)) continue;
     if ((id === 'no-secret-dump' || id === 'no-disk-rule-break') && !COMMAND.test(path)) continue;
     if (id === 'suppression-reason' && !source) continue;
-    if (!pattern.test(line) || allow.some(m => m[1] === id)) continue;
+    if (!pattern.test(line) || waived(id)) continue;
     if (id === 'test-wall-clock' && (!/assert|expect|assert_eq!|assert_ne!|require\.|t\.(?:Error|Fatal)/i.test(line) || /\b(?:clock|fakeClock|testClock)\b/i.test(line))) continue;
     if (id === 'test-unreasoned-skip' && /#\[ignore\s*=\s*"[^"\s][^"]*"\s*\]/.test(line)) continue;
     if (id === 'suppression-reason' && /(?:--|:)\s*\S.{2,}/.test(line.split(pattern)[1] || '')) continue;
     out.push({ id, section, remedy });
   }
-  if (authoredSource && !allow.some(m => m[1] === 'comment-history-slop')) {
-    const comment = extractLineComment(line, path), isTs = /\.[cm]?tsx?$/i.test(path);
-    const lowValue = comment && !EXEMPT_COMMENT.test(comment) && (HISTORY_SLOP.test(comment) || LANE_ID_SLOP.test(comment) || DIVIDER_OR_STEP.test(line) || OBVIOUS_NARRATION.test(line) || COMMENTED_CODE.test(line) || UNLINKED_TODO.test(line) || (isTs && TS_JSDOC_TYPE.test(line)));
-    if (lowValue) out.push({ id: 'comment-history-slop', section: 'docs/operations/landing-speed.md §0.1', remedy: 'delete low-value/history/step/TODO/JSDoc-type comment; keep only non-trivial why/SAFETY invariants' });
+  if (authoredSource && !waived('comment-history-slop')) {
+    if (lowValueComment(path, line)) out.push({ id: 'comment-history-slop', section: 'docs/operations/landing-speed.md §0.1', remedy: 'delete low-value/history/step/TODO/JSDoc-type comment; keep only non-trivial why/SAFETY invariants' });
   }
   return out;
 }
@@ -113,175 +120,148 @@ export function countEffectiveCodeLines(text) {
   return count;
 }
 
-function maskJsText(text) {
-  const out = text.split('');
-  const blank = (a, b) => { for (let k = a; k < b && k < text.length; k++) if (text[k] !== '\n') out[k] = ' '; };
-  for (let i = 0; i < text.length; ) {
-    const ch = text[i];
-    if (ch === '/' && text[i + 1] === '/') { const nl = text.indexOf('\n', i + 2); const e = nl < 0 ? text.length : nl; blank(i, e); i = e; continue; }
-    if (ch === '/' && text[i + 1] === '*') { const c = text.indexOf('*/', i + 2); const e = c < 0 ? text.length : c + 2; blank(i, e); i = e; continue; }
-    if (ch === '"' || ch === "'" || ch === '`') {
-      const q = ch, s = i++;
-      while (i < text.length) { if (text[i] === '\\') { i += 2; continue; } if (text[i] === '\n' && q !== '`') break; if (text[i] === q) { i++; break; } i++; }
-      blank(s, i); continue;
+function checkFile(path, before, after, fresh, report) {
+  const test = isAuthoredTestFile(path), js = TS_CODE.test(path);
+  const cap = test ? (path.endsWith('.rs') ? 1000 : 800) :
+    js ? (path.endsWith('.mjs') ? 600 : 500) : path.endsWith('.rs') ? 1000 : Infinity;
+  const lines = countEffectiveCodeLines(after), previous = countEffectiveCodeLines(before);
+  if (lines > Math.max(cap, previous)) report('orca-per-path-no-growth', 1, `${lines} effective lines (cap ${cap}, base ${previous})`);
+  if (!js) return;
+  if (test) {
+    const inventory = new Map();
+    for (const {id} of testQuality(before, path)) inventory.set(id, (inventory.get(id) ?? 0) + 1);
+    for (const {id, line, detail} of testQuality(after, path)) {
+      if (inventory.get(id)) inventory.set(id, inventory.get(id) - 1);
+      else report(id, line, detail);
     }
-    if (ch === '/' && canStartRegex(text, i)) {
-      let k = i + 1, cls = false, end = -1;
-      for (; k < text.length && text[k] !== '\n'; k++) {
-        if (text[k] === '\\') { k++; continue; }
-        if (text[k] === '[') cls = true; else if (text[k] === ']') cls = false; else if (text[k] === '/' && !cls) { end = k + 1; break; }
-      }
-      if (end > 0) { blank(i, end); i = end; continue; }
-    }
-    i++;
+    return;
   }
-  return out.join('');
-}
-
-function findFnBodyStart(masked, parenOpen) {
-  let p = 0, i = parenOpen;
-  for (; i < masked.length; i++) { if (masked[i] === '(') p++; else if (masked[i] === ')' && --p === 0) { i++; break; } }
-  if (p !== 0) return -1;
-  while (i < masked.length && /\s/.test(masked[i])) i++;
-  if (masked[i] === '{') return i;
-  if (masked[i] !== ':') return -1;
-  let ang = 0, brc = 0, prn = 0, brk = 0;
-  for (i++; i < masked.length; i++) {
-    const c = masked[i];
-    if (c === '<') ang++; else if (c === '>' && ang > 0) ang--;
-    else if (c === '(') prn++; else if (c === ')' && prn > 0) prn--;
-    else if (c === '[') brk++; else if (c === ']' && brk > 0) brk--;
-    else if (c === '{') {
-      if (ang === 0 && prn === 0 && brk === 0 && brc === 0) {
-        let j = i - 1; while (j >= 0 && /\s/.test(masked[j])) j--;
-        if (!':|&(=?,'.includes(masked[j] || '')) return i;
-      }
-      brc++;
-    } else if (c === '}' && brc > 0) brc--;
-    else if (c === ';' && ang === 0 && prn === 0 && brk === 0 && brc === 0) return -1;
+  if (!/^index\./.test(basename(path)) && isWrapper(after, path) && (fresh || !isWrapper(before, path))) {
+    report('no-wrapper-reexport', 1, 'import directly from the owning module');
   }
-  return -1;
-}
-
-export function measureTsFunctions(text) {
-  const masked = maskJsText(text), map = new Map();
-  const headRe = /(?:^|\n)[ \t]*(?:export\s+)?(?:default\s+)?(?:async\s+)?function\s+([A-Za-z_$][\w$]*)\s*(?:<[^>\n]*>\s*)?\(/g;
-  for (const m of masked.matchAll(headRe)) {
-    const startIdx = m.index + (m[0].startsWith('\n') ? 1 : 0);
-    const bodyStart = findFnBodyStart(masked, m.index + m[0].length - 1);
-    if (bodyStart < 0) continue;
-    let depth = 0, end = bodyStart;
-    for (; end < masked.length; end++) { if (masked[end] === '{') depth++; else if (masked[end] === '}' && --depth === 0) { end++; break; } }
-    if (depth !== 0) continue;
-    const slice = masked.slice(startIdx, end);
-    map.set(m[1], { line: masked.slice(0, startIdx).split('\n').length, lines: slice.split('\n').filter(l => l.trim()).length, branches: (slice.match(BRANCH_TOKENS) || []).length });
-  }
-  return map;
-}
-
-const perPathCap = (p) => GENERATED.test(p) ? null : TS_CODE.test(p) ? (TEST.test(p) ? 800 : p.endsWith('.mjs') ? 600 : 500) : (/^crates\/.*\.rs$/i.test(p) && !TEST.test(p) ? 1000 : null);
-const testStem = (p) => basename(p).replace(/\.(?:test|spec)\.[cm]?[jt]sx?$/i, '').replace(/(?:_tests?(?:_[^/.]+)?|\.test)\.rs$/i, '').replace(/Tests?\.(?:swift|kt|java)$/i, '').replace(/_test\.go$/i, '').replace(/\.[^.]+$/, '').toLowerCase();
-const packageRoot = (p) => (/^(?:apps|packages|crates|tools)\/[^/]+|^native\/[^/]+|^scripts/.exec(p)?.[0]) || dirname(p);
-
-function checkMonotonicRatchets(files, readBaseFile, readHeadFile, findings) {
-  if (!files.some(f => f.path === 'scripts/ratchets.json')) return;
-  try {
-    const baseText = readBaseFile('scripts/ratchets.json'), headText = readHeadFile('scripts/ratchets.json');
-    if (!baseText || !headText) return;
-    const baseR = JSON.parse(baseText).ratchets || {}, headR = JSON.parse(headText).ratchets || {};
-    for (const id of DOWNWARD_RATCHETS) {
-      const b = baseR[id]?.max, h = headR[id]?.max;
-      if (typeof b === 'number' && typeof h === 'number' && h > b) findings.push({ path: 'scripts/ratchets.json', line: 1, id: 'ratchet-ceiling-raised', detail: `downward-only ceiling ${id} raised (${h} > base ${b}); prune bloat instead` });
-    }
-  } catch { /* invalid JSON handled by check:ratchets */ }
-}
-
-function checkOrcaBudgets(files, addedByFile, readBaseFile, readHeadFile, findings) {
-  for (const f of files) {
-    const cap = f.status === 'D' ? null : perPathCap(f.path);
-    const headText = cap === null ? null : readHeadFile(f.path);
-    if (headText == null || (addedByFile.get(f.path) || []).some(t => FILE_SIZE_OK.test(extractLineComment(t, f.path)))) continue;
-    const baseText = f.status === 'A' ? '' : (readBaseFile(f.oldPath || f.path) ?? '');
-    const headCode = countEffectiveCodeLines(headText), baseCode = baseText ? countEffectiveCodeLines(baseText) : 0;
-    if (headCode > cap && headCode > baseCode) findings.push({ path: f.path, line: 1, id: 'orca-per-path-no-growth', detail: `${headCode} effective code lines (cap ${cap}, base ${baseCode}); keep over-cap files non-growing or split (allow: // file-size-ok: <reason>)` });
-    if (TS_CODE.test(f.path) && !TEST.test(f.path)) {
-      if (f.status === 'A' && headCode > 0 && headCode <= 3 && !/\/index\.[cm]?[jt]sx?$/.test(f.path) && /^export\s+(?:type\s+)?(?:\*|\{[^}]+\})\s+from\s*;?\s*$/.test(maskJsText(headText).trim())) {
-        findings.push({ path: f.path, line: 1, id: 'no-wrapper-reexport', detail: 'new single re-export wrapper file; import from the owning module directly (allow: // file-size-ok: <reason>)' });
-      }
-      const baseFns = baseText ? measureTsFunctions(baseText) : new Map();
-      for (const [name, cur] of measureTsFunctions(headText)) {
-        const prev = baseFns.get(name), maxL = prev && prev.lines > 200 ? prev.lines + 25 : 200, maxB = prev && prev.branches > 40 ? prev.branches + 5 : 40;
-        if (cur.lines > maxL || cur.branches > maxB) findings.push({ path: f.path, line: cur.line, id: 'orca-function-budget', detail: `fn ${name}: ${cur.lines}L/${cur.branches} branches (cap ${maxL}L/${maxB} branches); split helper (allow: // file-size-ok: <reason>)` });
-      }
+  const previousFns = measureTsFunctions(before, path);
+  for (const [name, fn] of measureTsFunctions(after, path)) {
+    const old = previousFns.get(name);
+    if (fn.lines > Math.max(200, old?.lines ?? 0) || fn.branches > Math.max(40, old?.branches ?? 0)) {
+      report('orca-function-budget', fn.line, `${name} has ${fn.lines} lines and ${fn.branches} branches`);
     }
   }
 }
 
-function checkCommentBudgets(added, findings) {
-  if (added.some(a => COMMENT_BUDGET_OK.test(extractLineComment(a.text, a.path)))) return;
-  let commentAdd = 0, codeAdd = 0, run = 0, runStart = 0, runPath = '', lastLine = -1;
-  const flushRun = () => { if (run > 4) findings.push({ path: runPath, line: runStart, id: 'comment-block-over-4-lines', detail: `${run}-line comment block (max 4 lines); keep code self-evident or allow: // comment-budget-ok: <reason>` }); run = 0; };
-  for (const item of added) {
-    if (GENERATED.test(item.path) || !AUTHORED_SOURCE.test(item.path)) { flushRun(); continue; }
-    const trimmed = item.text.trim();
-    if (!trimmed) { flushRun(); continue; }
-    if (isPureComment(trimmed)) {
-      if (trimmed === '/**' || trimmed === '/*' || trimmed === '*/') { lastLine = item.line; continue; }
-      if (!EXEMPT_COMMENT.test(trimmed)) {
-        commentAdd++;
-        if (item.path === runPath && item.line === lastLine + 1) run++; else { flushRun(); run = 1; runPath = item.path; runStart = item.line; }
-        lastLine = item.line;
-      } else flushRun();
-    } else { flushRun(); codeAdd++; }
+function checkComments(path, added, report) {
+  let comments = 0, total = 0, run = 0, last = 0;
+  for (const {text, line} of added) {
+    const trimmed = text.trim();
+    if (!trimmed) continue;
+    total++;
+    const comment = extractLineComment(text, path);
+    if (!comment || (path.endsWith('.rs') && /^\/\/(?:\/(?!\/)|!)/.test(comment))) { run = 0; continue; }
+    if (['/**', '/*', '*/'].includes(trimmed)) continue;
+    comments++;
+    if (!isPureComment(trimmed)) { run = 0; continue; }
+    run = line <= last + 2 ? run + 1 : 1;
+    if (run === 5) report('comment-block-over-4-lines', line, 'keep ordinary comment blocks to four lines');
+    last = line;
   }
-  flushRun();
-  const total = commentAdd + codeAdd;
-  if (commentAdd > 30 && total > 0 && commentAdd / total > 0.25) findings.push({ path: '(diff)', line: 1, id: 'comment-bloat-ratio', detail: `added ${commentAdd} comment lines (${Math.round((commentAdd / total) * 100)}% of ${total} source lines, cap: 25% when >30); allow: // comment-budget-ok: <reason>` });
+  if (comments > 30 && comments * 4 > total) report('comment-bloat-ratio', 1, `${comments} of ${total} added lines include comments`);
 }
 
-function checkSiblingTestFiles(files, addedByFile, baseDirFiles, newProdStems, findings) {
-  for (const f of files) {
-    if (f.status !== 'A' || GENERATED.test(f.path) || !TEST.test(f.path) || !AUTHORED_SOURCE.test(f.path)) continue;
-    if ((addedByFile.get(f.path) || []).some(t => TEST_BUDGET_OK.test(extractLineComment(t, f.path)))) continue;
-    const dir = dirname(f.path);
-    const siblings = (baseDirFiles(dir) || []).filter(n => { const p = dir === '.' ? n : `${dir}/${n}`; return p !== f.path && !GENERATED.test(p) && TEST.test(p) && AUTHORED_SOURCE.test(p); });
-    if (siblings.length === 0) continue;
-    const stem = testStem(f.path), hasNewProd = newProdStems.has(`${dir}::${stem}`) || newProdStems.has(`${packageRoot(f.path)}::${stem}`);
-    const sharesPrefix = siblings.some(s => { const st = testStem(s); return st.length >= 3 && stem !== st && stem.startsWith(st); });
-    if (!hasNewProd && (sharesPrefix || f.added > 80)) findings.push({ path: f.path, line: 1, id: 'test-no-duplicate-sibling-file', detail: `new test file (+${f.added}L) alongside ${siblings[0]}; consolidate or allow: // test-budget-ok: <reason>` });
+const stem = path => basename(path).replace(/\.[^.]+$/, '').replace(/(?:[._-](?:test|tests|spec)|Tests?)$/i, '').toLowerCase();
+const owner = path => dirname(path) + '/' + stem(path);
+function checkSibling(file, files, baseDirFiles, report) {
+  const dir = dirname(file.path), name = stem(file.path);
+  const fresh = files.filter(f => f.status === 'A' && dirname(f.path) === dir && f.path !== file.path);
+  const others = [...baseDirFiles(dir).map(n => dir + '/' + n), ...fresh.map(f => f.path)].filter(isAuthoredTestFile);
+  const matching = others.find(p => stem(p) === name || (stem(p).length >= 3 && name.startsWith(stem(p))));
+  const paired = fresh.some(f => isAuthoredCodeFile(f.path) && !isAuthoredTestFile(f.path) && stem(f.path) === name);
+  if (matching || (!paired && others.length && file.added > 80)) {
+    report('test-no-duplicate-sibling-file', 1, 'extend ' + (matching || others[0]));
   }
 }
 
-export function inspectDiffBudget({ files, addedLines: added, deletedLines = [], baseDirFiles = () => [], readBaseFile = () => null, readHeadFile = () => null, subjects = [], isTrainOrMerge = false }) {
+export function validTrain(entries) {
+  return Array.isArray(entries) && entries.length > 0 &&
+    entries.every(e => Number.isSafeInteger(e?.pr) && e.pr > 0 && typeof e.sha === 'string' && /^[0-9a-f]{40}$/.test(e.sha)) &&
+    new Set(entries.map(e => e.pr)).size === entries.length && new Set(entries.map(e => e.sha)).size === entries.length;
+}
+
+function checkLimits(before, after) {
+  const base = JSON.parse(before), next = JSON.parse(after);
+  if (!base?.ratchets || !next?.ratchets) throw Error('missing ratchets');
+  if (TEST_BLOAT_RATCHET_IDS.every(id => !Object.hasOwn(base.ratchets, id)) && base.baselineCommit) {
+    return checkDownwardOnlyCeilings(next, next);
+  }
+  return checkDownwardOnlyCeilings(base, next);
+}
+
+function inspectNewLines(path, added, lines, inline, findings) {
+  for (const a of added) {
+    for (const issue of inspectLine(path, a.text, lines[a.line - 2] || '', inline.has(a.line), true)) {
+      findings.push({path, line: a.line, id: issue.id, detail: issue.remedy});
+    }
+  }
+}
+
+function reporter(path, lines, findings) {
+  return (id, line, detail) => {
+    const local = allowed(path, lines[line - 1] || '', id) ||
+      (isPureComment((lines[line - 2] || '').trim()) && allowed(path, lines[line - 2], id));
+    if (!local || ['ratchet-ceiling-raised', 'orca-per-path-no-growth', 'orca-function-budget'].includes(id)) {
+      findings.push({path, line, id, detail});
+    }
+  };
+}
+
+export function inspectDiffBudget({ files, addedLines, deletedLines = [], baseDirFiles = () => [],
+    readBaseFile = () => '', readHeadFile = () => '', manifest, inspectAdded = false }) {
   const findings = [], notes = [];
-  checkMonotonicRatchets(files, readBaseFile, readHeadFile, findings);
-  if (isTrainOrMerge) return { findings, notes };
-  const addedByFile = new Map(), newProdStems = new Set(), newTestFiles = [];
-  for (const item of added) { const list = addedByFile.get(item.path) || []; list.push(item.text); addedByFile.set(item.path, list); }
-  let testAdd = 0, testDel = 0, prodAdd = 0, prodDel = 0;
+  const additions = Map.groupBy(addedLines, a => a.path), deletions = Map.groupBy(deletedLines, d => d.path);
+  const areas = new Map();
+  let netProd = 0, netTest = 0, netDecls = 0, newTests = 0;
   for (const f of files) {
-    if (GENERATED.test(f.path)) continue;
-    const isTest = TEST.test(f.path);
-    if (isTest && AUTHORED_SOURCE.test(f.path)) { testAdd += f.added; testDel += f.deleted; if (f.status === 'A') newTestFiles.push(f.path); }
-    else if (!isTest && PROD_CODE.test(f.path)) {
-      prodAdd += f.added; prodDel += f.deleted;
-      if (f.status === 'A') { const stem = testStem(f.path); newProdStems.add(`${dirname(f.path)}::${stem}`); newProdStems.add(`${packageRoot(f.path)}::${stem}`); }
+    const {path} = f, old = f.oldPath || path;
+    const fresh = f.status === 'A', removed = f.status === 'D';
+    const added = additions.get(path) ?? [], deleted = deletions.get(old) ?? [];
+    const authored = isAuthoredCodeFile(path);
+    if (AUTHORED_SOURCE.test(path) && !authored) continue;
+    const before = fresh ? '' : readBaseFile(old), after = removed ? '' : readHeadFile(path);
+    const lines = after.split('\n');
+    const scoped = id => added.some(a => a.line <= 3 && allowed(path, a.text, id));
+    const report = reporter(path, lines, findings);
+    if ([path, old].includes('scripts/ratchets.json')) {
+      if (path !== old || removed) throw Error('cannot remove or rename ratchets.json');
+      const errors = checkLimits(before, after);
+      if (errors.length) report('ratchet-ceiling-raised', 1, errors.join(', '));
     }
+    const test = isAuthoredTestFile(path), wasTest = isAuthoredTestFile(old);
+    const inline = inlineTestLines(path, after), wasInline = inlineTestLines(old, before);
+    if (inspectAdded) inspectNewLines(path, added, lines, inline, findings);
+    if (authored && !removed) {
+      checkFile(path, test === wasTest ? before : '', after, fresh, report);
+      checkComments(path, added, report);
+      if (fresh && test) { newTests++; checkSibling(f, files, baseDirFiles, report); }
+    }
+    if (!PROD_CODE.test(path)) continue;
+    const tests = test ? f.added : added.filter(a => inline.has(a.line)).length;
+    const lost = wasTest ? f.deleted : deleted.filter(d => wasInline.has(d.line)).length;
+    const prod = f.added - tests;
+    if (!scoped('pr-oversized-diff')) netProd += prod - (f.deleted - lost);
+    netTest += tests - lost;
+    netDecls += added.filter(a => (test || inline.has(a.line)) && TEST_DECL.test(a.text)).length
+      - deleted.filter(d => (wasTest || wasInline.has(d.line)) && TEST_DECL.test(d.text)).length;
+    const key = owner(path);
+    const area = areas.get(key) ?? { path, test: 0, prod: 0 };
+    if (tests > lost && !scoped('test-bloat-ratio')) { area.test += tests; area.path = path; }
+    area.prod += prod;
+    areas.set(key, area);
   }
-  checkOrcaBudgets(files, addedByFile, readBaseFile, readHeadFile, findings);
-  checkSiblingTestFiles(files, addedByFile, baseDirFiles, newProdStems, findings);
-  if (testAdd > 100 && testAdd > testDel && testAdd > prodAdd && !added.some(a => TEST.test(a.path) && TEST_BUDGET_OK.test(extractLineComment(a.text, a.path)))) {
-    findings.push({ path: '(diff)', line: 1, id: 'test-bloat-ratio', detail: `added ${testAdd} test lines (-${testDel}) vs ${prodAdd} prod lines (cap: test_add <= prod_add when >100 added test lines and net positive); allow: // test-budget-ok: <reason>` });
+  const excess = [...areas.values()].filter(a => a.test > a.prod);
+  if (excess.reduce((n, a) => n + a.test, 0) > 100) {
+    for (const a of excess) findings.push({path: a.path, line: 1, id: 'test-bloat-ratio', detail: `added ${a.test} test vs ${a.prod} related production lines`});
   }
-  const netProd = prodAdd - prodDel;
-  if (netProd > 500 && !subjects.some(s => /^(?:refactor|debloat)(?:\([^)]*\))?:/i.test(s)) && !added.some(a => PR_SIZE_OK.test(extractLineComment(a.text, a.path)))) {
-    findings.push({ path: '(diff)', line: 1, id: 'pr-oversized-diff', detail: `net +${netProd} prod lines (+${prodAdd}/-${prodDel}, atomic cap: 500); split PR, use refactor: scope, or allow: // pr-size-ok: <reason>` });
-  }
-  checkCommentBudgets(added, findings);
-  const netDecls = added.filter(a => !GENERATED.test(a.path) && TEST.test(a.path) && TEST_DECL.test(a.text)).length - deletedLines.filter(d => !GENERATED.test(d.path) && TEST.test(d.path) && TEST_DECL.test(d.text)).length;
-  const netTest = testAdd - testDel;
-  if (netDecls >= 8 || netTest >= 150 || newTestFiles.length > 0) notes.push({ id: 't3-test-growth', detail: `net ${netDecls >= 0 ? '+' : ''}${netDecls} test decls, ${netTest >= 0 ? '+' : ''}${netTest} test lines, ${newTestFiles.length} new test file(s); review keep bar (proof vs permanent test)` });
-  return { findings, notes };
+  if (netProd > 500 && !validTrain(manifest)) findings.push({path: '(diff)', line: 1, id: 'pr-oversized-diff', detail: `net +${netProd} production lines (cap 500)`});
+  if (netDecls >= 8 || netTest >= 150 || newTests) notes.push({id: 't3-test-growth', detail: `net ${netDecls} test declarations, ${netTest} test lines, ${newTests} new test files`});
+  return {findings, notes};
 }
 
 export function addedLines(range, cwd = process.cwd()) {
@@ -289,22 +269,17 @@ export function addedLines(range, cwd = process.cwd()) {
   return parseDiff(diff);
 }
 
-export function parseDiff(diff) {
-  const result = []; let path = '', number = 0;
+export function parseDiff(diff, removed = false) {
+  const result = [], marker = removed ? '-' : '+', header = removed ? '--- a/' : '+++ b/';
+  let path = '', number = 0;
   for (const line of diff.split('\n')) {
-    if (line.startsWith('+++ b/')) path = line.slice(6);
-    else if (line.startsWith('@@ ')) { const m = /\+(\d+)(?:,\d+)?/.exec(line); if (m) number = +m[1]; }
-    else if (line.startsWith('+') && !line.startsWith('+++')) result.push({ path, line: number++, text: line.slice(1) });
+    if (line.startsWith('diff --git ')) number = 0;
+    else if (!number && line.startsWith(header)) path = line.slice(6).replace(/\t$/, '');
+    else if (line.startsWith('@@ ')) {
+      const m = /^@@ -(\d+)(?:,\d+)? \+(\d+)/.exec(line);
+      number = Number(m[removed ? 1 : 2]);
+    } else if (number && line.startsWith(marker)) result.push({ path, line: number++, text: line.slice(1) });
     else if (line.startsWith(' ') && number) number++;
-  }
-  return result;
-}
-
-function parseDeletedDiff(diff) {
-  const result = []; let path = '';
-  for (const line of diff.split('\n')) {
-    if (line.startsWith('--- a/')) path = line.slice(6);
-    else if (line.startsWith('-') && !line.startsWith('---')) result.push({ path, text: line.slice(1) });
   }
   return result;
 }
@@ -322,53 +297,58 @@ function diffFileStats(range, cwd = process.cwd()) {
     const rec = nt[i]; if (!rec) continue;
     const parts = rec.split('\t'); let path = parts[2] || '';
     if (!path) { path = nt[i + 2] || ''; i += 2; }
+    if (isAuthoredCodeFile(path) && parts[0] === '-') throw Error('binary source diff: ' + path);
     files.push({ status: statuses.get(path) || 'M', oldPath: oldPaths.get(path) || path, path, added: parts[0] === '-' ? 0 : Number(parts[0]) || 0, deleted: parts[1] === '-' ? 0 : Number(parts[1]) || 0 });
   }
   return files;
 }
 
-function diffContext(base, head, useMergeBase, cwd = process.cwd()) {
-  const git = (...args) => execFileSync('git', args, { cwd, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
-  const effectiveBase = useMergeBase ? (() => { try { return git('merge-base', base, head).trim(); } catch { return base; } })() : base;
-  const branch = process.env.GITHUB_HEAD_REF || (head === 'HEAD' ? (() => { try { return git('rev-parse', '--abbrev-ref', 'HEAD').trim(); } catch { return ''; } })() : '');
-  let headSubject = '', parentCount = 0, subjects = [];
-  try {
-    headSubject = git('show', '-s', '--format=%s', head).trim();
-    parentCount = git('rev-list', '--no-walk', '--parents', head).trim().split(/\s+/).length - 1;
-    subjects = git('log', '--format=%s', `${effectiveBase}..${head}`).trim().split('\n').filter(s => s && !SYNTHETIC_PR_MERGE.test(s));
-  } catch { /* ignore */ }
-  const isTrainOrMerge = process.env.DISCIPLINE_SKIP_PR_BUDGET === '1' || /^(?:train|batch)\//i.test(branch) || (process.env.GITHUB_EVENT_NAME === 'push' && subjects.length > 1) || (parentCount >= 2 && !SYNTHETIC_PR_MERGE.test(headSubject)) || subjects.some(s => /^train(?:\([^)]*\))?:/i.test(s));
-  const dirCache = new Map();
-  const baseDirFiles = (dir) => {
-    if (dirCache.has(dir)) return dirCache.get(dir);
-    let list = [];
-    try { list = git('ls-tree', '--name-only', dir === '.' ? effectiveBase : `${effectiveBase}:${dir}`).trim().split('\n').filter(Boolean); } catch { list = []; }
-    dirCache.set(dir, list); return list;
-  };
-  const showFile = (rev, p) => { try { return git('show', `${rev}:${p}`); } catch { return null; } };
-  return { subjects, isTrainOrMerge, baseDirFiles, readBaseFile: (p) => showFile(effectiveBase, p), readHeadFile: (p) => showFile(head, p) };
+function git(...args) {
+  return execFileSync('git', args, {encoding: 'utf8', maxBuffer: 128 * 1024 * 1024, windowsHide: true});
+}
+
+function trainManifest(base, head) {
+  if (process.env.DISCIPLINE_TRAIN !== '1') return;
+  const entries = JSON.parse(readFileSync(process.env.DISCIPLINE_MANIFEST, 'utf8'));
+  if (!validTrain(entries)) throw Error('invalid verified train manifest');
+  let tip = base;
+  for (const {sha} of entries) {
+    const tree = git('merge-tree', '--write-tree', tip, sha).trim();
+    tip = git('-c', 'user.name=CI', '-c', 'user.email=ci@example.invalid',
+      'commit-tree', tree, '-p', tip, '-p', sha, '-m', 'Verify train tree').trim();
+  }
+  if (git('rev-parse', tip + '^{tree}') !== git('rev-parse', head + '^{tree}')) throw Error('train tree differs from manifest');
+  return entries;
 }
 
 function main() {
-  const args = process.argv.slice(2), event = process.env.GITHUB_EVENT_NAME;
-  const base = args[0] || process.env.DISCIPLINE_BASE || (event === 'pull_request' ? 'HEAD^1' : 'origin/goat2');
-  const head = args[1] || 'HEAD';
-  const useMergeBase = !(args[0] || process.env.DISCIPLINE_BASE || event === 'pull_request');
-  const range = useMergeBase ? [`${base}...${head}`] : [base, head];
-  const rawDiff = execFileSync('git', ['-c', 'core.quotepath=false', '-c', 'diff.renameLimit=0', 'diff', '--find-renames', '--no-ext-diff', '-U0', ...range, '--'], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, windowsHide: true });
-  const added = parseDiff(rawDiff), deleted = parseDeletedDiff(rawDiff), cache = new Map();
-  let count = 0;
-  for (const item of added) {
-    if (!cache.has(item.path)) cache.set(item.path, execFileSync('git', ['show', `${head}:${item.path}`], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 }).split('\n'));
-    for (const finding of inspectLine(item.path, item.text, cache.get(item.path)[item.line - 2] || '')) {
-      console.error(`${item.path}:${item.line}: ${finding.id}: ${finding.remedy} (${finding.section})`); count++;
-    }
+  const [arg, head = 'HEAD'] = process.argv.slice(2);
+  const base = arg || process.env.DISCIPLINE_BASE ||
+    (process.env.GITHUB_EVENT_NAME === 'pull_request' ? 'HEAD^1' : git('merge-base', 'origin/goat2', head).trim());
+  const range = [base, head];
+  const raw = git('-c', 'core.quotepath=false', '-c', 'diff.renameLimit=0', 'diff', '--find-renames', '--no-ext-diff', '--no-textconv', '-U0', ...range, '--');
+  const directories = new Map();
+  for (const path of git('ls-tree', '-rz', '--name-only', base).split('\0').filter(isAuthoredTestFile)) {
+    const dir = dirname(path);
+    if (!directories.has(dir)) directories.set(dir, []);
+    directories.get(dir).push(basename(path));
   }
-  const budget = inspectDiffBudget({ files: diffFileStats(range), addedLines: added, deletedLines: deleted, ...diffContext(base, head, useMergeBase) });
+  const files = diffFileStats(range);
+  const added = parseDiff(raw);
+  const counts = Map.groupBy(added, a => a.path);
+  for (const f of files) {
+    if (isAuthoredCodeFile(f.path) && (counts.get(f.path)?.length ?? 0) !== f.added) throw Error('incomplete diff for ' + f.path);
+  }
+  const budget = inspectDiffBudget({
+    files, addedLines: added, deletedLines: parseDiff(raw, true), inspectAdded: true,
+    manifest: trainManifest(base, head), baseDirFiles: dir => directories.get(dir) ?? [],
+    readBaseFile: path => git('show', base + ':' + path),
+    readHeadFile: path => git('show', head + ':' + path),
+  });
   for (const note of budget.notes) console.log(`discipline: note [${note.id}]: ${note.detail}`);
-  for (const f of budget.findings) { console.error(`${f.path}:${f.line}: ${f.id}: ${f.detail}`); count++; }
-  console.log(`discipline: ${count} finding(s)`);
-  if (count) process.exitCode = 1;
+  for (const f of budget.findings) console.error(`${f.path}:${f.line}: ${f.id}: ${f.detail}`);
+  console.log(`discipline: ${budget.findings.length} finding(s)`);
+  if (budget.findings.length) process.exitCode = 1;
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try { main(); } catch (error) { console.error(`discipline check failed: ${error.message}`); process.exitCode = 1; }

@@ -920,6 +920,7 @@ export function evaluateRatchets(
     const ceiling = config.ratchets[id];
     const current = findings.reduce((sum, finding) => sum + (finding.weight ?? 1), 0);
     const max = ceiling.max;
+    if (!Number.isSafeInteger(max) || max < 0) throw new Error(`Invalid ratchet ceiling for ${id}`);
     const status = current > max ? "fail" : current < max ? "lowerable" : "pass";
     return {
       id,

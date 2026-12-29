@@ -9,54 +9,12 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeTest from "node:test";
-import * as NodeURL from "node:url";
+import { workflowJobs as parseWorkflowJobs } from "./release/release-workflow-yaml.ts";
 
-const REPO_ROOT = NodeURL.fileURLToPath(new URL("..", import.meta.url));
+const REPO_ROOT = NodePath.join(import.meta.dirname, "..");
 const SCRIPT_PATH = NodePath.join(REPO_ROOT, "scripts", "ci-lidge-target-cache.sh");
 const WORKFLOWS_DIR = NodePath.join(REPO_ROOT, ".github", "workflows");
 const XWIN_ACTION_PATH = NodePath.join(REPO_ROOT, ".github", "actions", "setup-cargo-xwin", "action.yml");
-
-type ScriptRunResult = {
-  readonly status: number | null;
-  readonly stdout: string;
-  readonly stderr: string;
-  readonly githubEnv: Record<string, string>;
-};
-
-function runCacheScript(envOverrides: Record<string, string>): ScriptRunResult {
-  const tmp = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "goat2-lidge-cache-env-"));
-  const envFile = NodePath.join(tmp, "github-env");
-  NodeFS.writeFileSync(envFile, "");
-  try {
-    const res = NodeChild.spawnSync("bash", [SCRIPT_PATH], {
-      env: {
-        PATH: process.env["PATH"] ?? "",
-        GITHUB_ENV: envFile,
-        ...envOverrides,
-      },
-      encoding: "utf8",
-    });
-    const githubEnv: Record<string, string> = {};
-    for (const line of NodeFS.readFileSync(envFile, "utf8").split("\n").filter(Boolean)) {
-      const eq = line.indexOf("=");
-      if (eq > 0) githubEnv[line.slice(0, eq)] = line.slice(eq + 1);
-    }
-    return { status: res.status, stdout: res.stdout, stderr: res.stderr, githubEnv };
-  } finally {
-    NodeFS.rmSync(tmp, { recursive: true, force: true });
-  }
-}
-
-function parseWorkflowJobs(yml: string): Map<string, string> {
-  const jobsIdx = yml.indexOf("\njobs:\n");
-  if (jobsIdx < 0) return new Map();
-  const blocks = new Map<string, string>();
-  for (const block of yml.slice(jobsIdx).split(/\n(?=  [a-z0-9_-]+:\n)/).slice(1)) {
-    const id = /^  ([a-z0-9_-]+):\n/.exec(block)?.[1];
-    if (id) blocks.set(id, block);
-  }
-  return blocks;
-}
 
 function parseStepBlocks(jobBlock: string): string[] {
   const idx = jobBlock.indexOf("\n    steps:\n");
@@ -68,229 +26,134 @@ function parseStepBlocks(jobBlock: string): string[] {
     .filter((chunk) => chunk.startsWith("      - "));
 }
 
-NodeTest.test("ci-lidge-target-cache.sh selects slot-local HOME target dir and clears ephemeral subdirs while preserving deps", () => {
+function cacheSlot(t: NodeTest.TestContext) {
   const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "goat2-lidge-slot-"));
-  try {
-    const home = NodePath.join(root, "slot-01-home");
-    const runnerTemp = NodePath.join(root, "runner-temp");
-    const targetDir = NodePath.join(home, ".cache", "goat-ci-target");
-    NodeFS.mkdirSync(NodePath.join(targetDir, "debug", "deps"), { recursive: true });
-    NodeFS.mkdirSync(NodePath.join(targetDir, "tmp", "oracle"), { recursive: true });
-    NodeFS.mkdirSync(NodePath.join(targetDir, "cargo-timings"), { recursive: true });
-    NodeFS.mkdirSync(NodePath.join(targetDir, "wire-report"), { recursive: true });
-    NodeFS.mkdirSync(NodePath.join(targetDir, "screen-cell-helper"), { recursive: true });
-    NodeFS.mkdirSync(runnerTemp, { recursive: true });
+  t.after(() => NodeFS.rmSync(root, { recursive: true, force: true }));
+  const home = NodePath.join(root, "home");
+  const runnerTemp = NodePath.join(root, "runner-temp");
+  const fallback = NodePath.join(runnerTemp, "cargo-target");
+  const targetDir = NodePath.join(home, ".cache", "goat-ci-target");
+  const depsDir = NodePath.join(targetDir, "debug", "deps");
+  const envFile = NodePath.join(root, "github-env");
+  NodeFS.mkdirSync(runnerTemp);
+  NodeFS.mkdirSync(depsDir, { recursive: true });
 
-    const depFile = NodePath.join(targetDir, "debug", "deps", "libserde-abc123.rlib");
-    NodeFS.writeFileSync(depFile, "dep-bytes");
-    NodeFS.writeFileSync(NodePath.join(targetDir, "tmp", "oracle", "old-bin"), "junk");
-
-    const res = runCacheScript({
-      HOME: home,
-      RUNNER_TEMP: runnerTemp,
-      GOAT_LIDGE_FREE_GB_OVERRIDE: "120",
+  function run(overrides: Record<string, string> = {}, expectedTarget = targetDir, lockFile?: string) {
+    NodeFS.writeFileSync(envFile, "");
+    // flock holds the lock until bash exits. --close keeps the descriptor out of the script.
+    const args = lockFile ? ["--close", lockFile, "bash", SCRIPT_PATH] : [SCRIPT_PATH];
+    const res = NodeChild.spawnSync(lockFile ? "flock" : "bash", args, {
+      env: {
+        PATH: process.env["PATH"] ?? "",
+        HOME: home,
+        RUNNER_TEMP: runnerTemp,
+        GITHUB_ENV: envFile,
+        GOAT_LIDGE_FREE_GB_OVERRIDE: "120",
+        ...overrides,
+      },
+      encoding: "utf8",
     });
     NodeAssert.equal(res.status, 0, res.stderr);
-    NodeAssert.equal(res.githubEnv["CARGO_TARGET_DIR"], targetDir);
-    NodeAssert.ok(NodeFS.existsSync(depFile), "compiled dependency artifact must stay warm");
-    for (const ephemeral of ["tmp", "cargo-timings", "wire-report", "screen-cell-helper"]) {
-      NodeAssert.equal(NodeFS.existsSync(NodePath.join(targetDir, ephemeral)), false, `${ephemeral} must be cleared`);
-    }
-    NodeAssert.match(res.stdout, /action=kept/);
-  } finally {
-    NodeFS.rmSync(root, { recursive: true, force: true });
+    const entry = /^([^=]+)=(.*)\n$/.exec(NodeFS.readFileSync(envFile, "utf8"));
+    NodeAssert.equal(entry?.[1], "CARGO_TARGET_DIR");
+    NodeAssert.equal(entry?.[2], expectedTarget);
+    return res.stdout;
+  }
+
+  return { targetDir, depsDir, fallback, run };
+}
+
+NodeTest.test("ci-lidge-target-cache.sh selects slot-local HOME target dir and clears ephemeral subdirs while preserving deps", (t) => {
+  const { targetDir, depsDir, run } = cacheSlot(t);
+  const ephemeral = ["tmp", "cargo-timings", "wire-report", "screen-cell-helper"];
+  for (const dir of ephemeral) NodeFS.mkdirSync(NodePath.join(targetDir, dir));
+  NodeFS.mkdirSync(NodePath.join(targetDir, "tmp", "oracle"));
+  NodeFS.writeFileSync(NodePath.join(targetDir, "tmp", "oracle", "old-bin"), "junk");
+  const depFile = NodePath.join(depsDir, "libserde-abc123.rlib");
+  NodeFS.writeFileSync(depFile, "dep-bytes");
+
+  NodeAssert.match(run(), /action=kept/);
+  NodeAssert.ok(NodeFS.existsSync(depFile), "compiled dependency artifact must stay warm");
+  for (const dir of ephemeral) {
+    NodeAssert.equal(NodeFS.existsSync(NodePath.join(targetDir, dir)), false, `${dir} must be cleared`);
   }
 });
 
-NodeTest.test("ci-lidge-target-cache.sh soft-prunes test executables over soft cap while keeping dependency libraries warm", () => {
-  const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "goat2-lidge-soft-"));
-  try {
-    const home = NodePath.join(root, "slot-02-home");
-    const runnerTemp = NodePath.join(root, "runner-temp");
-    const targetDir = NodePath.join(home, ".cache", "goat-ci-target");
-    const depsDir = NodePath.join(targetDir, "debug", "deps");
-    NodeFS.mkdirSync(depsDir, { recursive: true });
-    NodeFS.mkdirSync(runnerTemp, { recursive: true });
+NodeTest.test("ci-lidge-target-cache.sh soft-prunes test executables over soft cap while keeping dependency libraries warm", (t) => {
+  const { depsDir, run } = cacheSlot(t);
+  const rlib = NodePath.join(depsDir, "libtokio-111.rlib");
+  const procMacro = NodePath.join(depsDir, "libserde_derive-222.so");
+  const testExe = NodePath.join(depsDir, "goat2_host-333");
+  NodeFS.writeFileSync(rlib, Buffer.alloc(2 * 1024 * 1024, 1));
+  NodeFS.writeFileSync(procMacro, Buffer.alloc(1024 * 1024, 2));
+  NodeFS.chmodSync(procMacro, 0o755);
+  NodeFS.writeFileSync(testExe, Buffer.alloc(3 * 1024 * 1024, 3));
+  NodeFS.chmodSync(testExe, 0o755);
 
-    const rlib = NodePath.join(depsDir, "libtokio-111.rlib");
-    const procMacro = NodePath.join(depsDir, "libserde_derive-222.so");
-    const testExe = NodePath.join(depsDir, "goat2_host-333");
-    NodeFS.writeFileSync(rlib, Buffer.alloc(2 * 1024 * 1024, 1));
-    NodeFS.writeFileSync(procMacro, Buffer.alloc(1024 * 1024, 2));
-    NodeFS.chmodSync(procMacro, 0o755);
-    NodeFS.writeFileSync(testExe, Buffer.alloc(3 * 1024 * 1024, 3));
-    NodeFS.chmodSync(testExe, 0o755);
-
-    // Soft cap 4 MiB, hard cap 10 MiB: total is ~6 MiB -> prune testExe (3 MiB) -> remaining ~3 MiB <= hard cap.
-    const res = runCacheScript({
-      HOME: home,
-      RUNNER_TEMP: runnerTemp,
-      GOAT_LIDGE_FREE_GB_OVERRIDE: "120",
-      GOAT_LIDGE_TARGET_SOFT_MB: "4",
-      GOAT_LIDGE_TARGET_MAX_MB: "10",
-    });
-    NodeAssert.equal(res.status, 0, res.stderr);
-    NodeAssert.equal(res.githubEnv["CARGO_TARGET_DIR"], targetDir);
-    NodeAssert.equal(NodeFS.existsSync(testExe), false, "non-library test executable must be pruned");
-    NodeAssert.equal(NodeFS.existsSync(rlib), true, "compiled dependency .rlib must be kept");
-    NodeAssert.equal(NodeFS.existsSync(procMacro), true, "proc-macro .so must be kept");
-    NodeAssert.match(res.stdout, /action=pruned/);
-  } finally {
-    NodeFS.rmSync(root, { recursive: true, force: true });
-  }
+  const output = run({ GOAT_LIDGE_TARGET_SOFT_MB: "4", GOAT_LIDGE_TARGET_MAX_MB: "10" });
+  NodeAssert.match(output, /action=pruned/);
+  NodeAssert.equal(NodeFS.existsSync(testExe), false, "non-library test executable must be pruned");
+  NodeAssert.equal(NodeFS.existsSync(rlib), true, "compiled dependency .rlib must be kept");
+  NodeAssert.equal(NodeFS.existsSync(procMacro), true, "proc-macro .so must be kept");
 });
 
-NodeTest.test("ci-lidge-target-cache.sh wipes target dir when over hard cap or below free-disk floor", () => {
-  const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "goat2-lidge-hard-"));
-  try {
-    const home = NodePath.join(root, "slot-03-home");
-    const runnerTemp = NodePath.join(root, "runner-temp");
-    const targetDir = NodePath.join(home, ".cache", "goat-ci-target");
-    const depsDir = NodePath.join(targetDir, "debug", "deps");
-    NodeFS.mkdirSync(depsDir, { recursive: true });
-    NodeFS.mkdirSync(runnerTemp, { recursive: true });
+NodeTest.test("ci-lidge-target-cache.sh wipes target dir when over hard cap or below free-disk floor", (t) => {
+  const { depsDir, run } = cacheSlot(t);
+  const bigDep = NodePath.join(depsDir, "libhuge-999.rlib");
+  NodeFS.writeFileSync(bigDep, Buffer.alloc(4 * 1024 * 1024, 7));
+  const overCap = run({ GOAT_LIDGE_TARGET_SOFT_MB: "1", GOAT_LIDGE_TARGET_MAX_MB: "2" });
+  NodeAssert.match(overCap, /action=wiped-over-cap/);
+  NodeAssert.equal(NodeFS.existsSync(bigDep), false, "over-cap target dir must be wiped");
 
-    const bigDep = NodePath.join(depsDir, "libhuge-999.rlib");
-    NodeFS.writeFileSync(bigDep, Buffer.alloc(4 * 1024 * 1024, 7));
-
-    // Over hard cap even after prune (soft=1 MiB, max=2 MiB, rlib=4 MiB).
-    const overCap = runCacheScript({
-      HOME: home,
-      RUNNER_TEMP: runnerTemp,
-      GOAT_LIDGE_FREE_GB_OVERRIDE: "120",
-      GOAT_LIDGE_TARGET_SOFT_MB: "1",
-      GOAT_LIDGE_TARGET_MAX_MB: "2",
-    });
-    NodeAssert.equal(overCap.status, 0, overCap.stderr);
-    NodeAssert.equal(NodeFS.existsSync(bigDep), false, "over-cap target dir must be wiped");
-    NodeAssert.match(overCap.stdout, /action=wiped-over-cap/);
-
-    // Low disk floor (free 15 GiB < 40 GiB floor).
-    NodeFS.mkdirSync(depsDir, { recursive: true });
-    NodeFS.writeFileSync(bigDep, "small");
-    const lowDisk = runCacheScript({
-      HOME: home,
-      RUNNER_TEMP: runnerTemp,
-      GOAT_LIDGE_FREE_GB_OVERRIDE: "15",
-      GOAT_LIDGE_MIN_FREE_GB: "40",
-    });
-    NodeAssert.equal(lowDisk.status, 0, lowDisk.stderr);
-    NodeAssert.equal(NodeFS.existsSync(bigDep), false, "low-disk target dir must be wiped");
-    NodeAssert.match(lowDisk.stdout, /action=wiped-low-disk/);
-  } finally {
-    NodeFS.rmSync(root, { recursive: true, force: true });
-  }
+  NodeFS.mkdirSync(depsDir, { recursive: true });
+  NodeFS.writeFileSync(bigDep, "small");
+  const lowDisk = run({ GOAT_LIDGE_FREE_GB_OVERRIDE: "15", GOAT_LIDGE_MIN_FREE_GB: "40" });
+  NodeAssert.match(lowDisk, /action=wiped-low-disk/);
+  NodeAssert.equal(NodeFS.existsSync(bigDep), false, "low-disk target dir must be wiped");
 });
 
 const HAS_FLOCK = NodeChild.spawnSync("flock", ["--version"]).status === 0;
 
-NodeTest.test("ci-lidge-target-cache.sh falls back to job-local RUNNER_TEMP when another process holds .cargo-lock", { skip: HAS_FLOCK ? false : "flock not installed" }, async () => {
-  const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "goat2-lidge-lock-"));
-  let holder: NodeChild.ChildProcess | undefined;
-  try {
-    const home = NodePath.join(root, "shared-home");
-    const runnerTemp = NodePath.join(root, "runner-temp");
-    const targetDir = NodePath.join(home, ".cache", "goat-ci-target");
-    NodeFS.mkdirSync(targetDir, { recursive: true });
-    NodeFS.mkdirSync(runnerTemp, { recursive: true });
-    const lockFile = NodePath.join(targetDir, ".cargo-lock");
-    NodeFS.writeFileSync(lockFile, "");
-
-    // Spawn a child that acquires an exclusive flock, emits READY on stdout, then waits for EOF on stdin.
-    holder = NodeChild.spawn("flock", [lockFile, "bash", "-c", "echo READY; read -r _"], {
-      stdio: ["pipe", "pipe", "pipe"],
-    });
-    await new Promise<void>((resolve, reject) => {
-      let buf = "";
-      holder!.stdout!.on("data", (chunk: Buffer) => {
-        buf += chunk.toString("utf8");
-        if (buf.includes("READY")) resolve();
-      });
-      holder!.on("error", reject);
-      holder!.on("exit", (code) => {
-        if (!buf.includes("READY")) reject(new Error(`lock holder exited early with ${code}`));
-      });
-    });
-
-    const res = runCacheScript({
-      HOME: home,
-      RUNNER_TEMP: runnerTemp,
-      GOAT_LIDGE_FREE_GB_OVERRIDE: "120",
-    });
-    NodeAssert.equal(res.status, 0, res.stderr);
-    NodeAssert.equal(res.githubEnv["CARGO_TARGET_DIR"], NodePath.join(runnerTemp, "cargo-target"));
-    NodeAssert.match(res.stdout, /::warning::lidge target cache: .*\.cargo-lock is held by another process/);
-  } finally {
-    if (holder) {
-      holder.stdin?.end();
-      holder.kill("SIGTERM");
-      await new Promise<void>((resolve) => {
-        if (holder!.exitCode !== null || holder!.signalCode !== null) resolve();
-        else holder!.once("exit", () => resolve());
-      });
-    }
-    NodeFS.rmSync(root, { recursive: true, force: true });
-  }
+NodeTest.test("ci-lidge-target-cache.sh falls back to job-local RUNNER_TEMP when another process holds .cargo-lock", { skip: HAS_FLOCK ? false : "flock not installed" }, (t) => {
+  const { targetDir, fallback, run } = cacheSlot(t);
+  const output = run({}, fallback, NodePath.join(targetDir, ".cargo-lock"));
+  NodeAssert.match(output, /::warning::lidge target cache: .*\.cargo-lock is held by another process/);
 });
 
-NodeTest.test("ci-lidge-target-cache.sh falls back to job-local RUNNER_TEMP when HOME is missing or /", () => {
-  const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "goat2-lidge-home-"));
-  try {
-    const runnerTemp = NodePath.join(root, "runner-temp");
-    NodeFS.mkdirSync(runnerTemp, { recursive: true });
-    const res = runCacheScript({
-      HOME: "/",
-      RUNNER_TEMP: runnerTemp,
-      GOAT_LIDGE_FREE_GB_OVERRIDE: "120",
-    });
-    NodeAssert.equal(res.status, 0, res.stderr);
-    NodeAssert.equal(res.githubEnv["CARGO_TARGET_DIR"], NodePath.join(runnerTemp, "cargo-target"));
-    NodeAssert.match(res.stdout, /::warning::lidge target cache: HOME '\/' is unavailable/);
-  } finally {
-    NodeFS.rmSync(root, { recursive: true, force: true });
-  }
+NodeTest.test("ci-lidge-target-cache.sh falls back to job-local RUNNER_TEMP when HOME is missing or /", (t) => {
+  const { fallback, run } = cacheSlot(t);
+  NodeAssert.match(run({ HOME: "/" }, fallback), /::warning::lidge target cache: HOME '\/' is unavailable/);
 });
+
+const workflowFiles = NodeFS.readdirSync(WORKFLOWS_DIR).filter((f) => /\.ya?ml$/.test(f)).sort();
+const allJobs = workflowFiles.flatMap((file) => {
+  const yml = NodeFS.readFileSync(NodePath.join(WORKFLOWS_DIR, file), "utf8");
+  return Array.from(parseWorkflowJobs(yml), ([id, block]) => {
+    const runsOn = /\n    runs-on: (.+)\n/.exec(block)?.[1] ?? "";
+    return { file, label: `${file}:${id}`, block, selfHosted: /self-hosted|lidge|mac-studio/.test(runsOn) };
+  });
+});
+const allSteps = allJobs.flatMap((job) => parseStepBlocks(job.block).map((step) => ({ job, step })));
 
 NodeTest.test("all workflows: zero self-hosted or pull_request jobs can write to Swatinem/rust-cache", () => {
-  const workflowFiles = NodeFS.readdirSync(WORKFLOWS_DIR).filter((f) => /\.ya?ml$/.test(f)).sort();
-  let rustCacheCount = 0;
-
-  for (const file of workflowFiles) {
-    const yml = NodeFS.readFileSync(NodePath.join(WORKFLOWS_DIR, file), "utf8");
-    for (const [jobId, jobBlock] of parseWorkflowJobs(yml)) {
-      const runsOnLine = /\n    runs-on: (.+)\n/.exec(jobBlock)?.[1] ?? "";
-      const canRunSelfHosted = /self-hosted|lidge|mac-studio/.test(runsOnLine);
-      const isPullRequestOnly = /\n    if: \$\{\{ !failure\(\) && !cancelled\(\) && github\.event_name == 'pull_request' && /.test(jobBlock);
-
-      for (const step of parseStepBlocks(jobBlock)) {
-        if (!step.includes("Swatinem/rust-cache@")) continue;
-        rustCacheCount++;
-
-        const saveIf = /\n          save-if: (.+)/.exec(step)?.[1]?.trim();
-        NodeAssert.ok(saveIf, `${file}:${jobId} Swatinem/rust-cache must set an explicit save-if`);
-        NodeAssert.ok(
-          saveIf === "false" || saveIf === "${{ github.ref == 'refs/heads/goat2' }}",
-          `${file}:${jobId} save-if must be false or refs/heads/goat2-only (got: ${saveIf})`,
-        );
-
-        if (isPullRequestOnly) {
-          NodeAssert.equal(saveIf, "false", `${file}:${jobId} pull_request-only job must set save-if: false`);
-        }
-
-        if (canRunSelfHosted) {
-          const stepIf = /\n        if: (.+)/.exec(step)?.[1]?.trim() ?? "";
-          NodeAssert.match(
-            stepIf,
-            /runner\.environment == 'github-hosted'/,
-            `${file}:${jobId} can run self-hosted so Swatinem/rust-cache must be gated by runner.environment == 'github-hosted'`,
-          );
-          NodeAssert.doesNotMatch(step, /-lidge\b/, `${file}:${jobId} must not keep legacy -lidge remote cache keys`);
-        }
-      }
+  const caches = allSteps.filter(({ step }) => step.includes("Swatinem/rust-cache@"));
+  NodeAssert.ok(caches.length >= 18, `expected to audit all Swatinem/rust-cache usages (found ${caches.length})`);
+  for (const { job, step } of caches) {
+    const saveIf = /\n          save-if: (.+)/.exec(step)?.[1]?.trim();
+    NodeAssert.ok(saveIf, `${job.label} Swatinem/rust-cache must set an explicit save-if`);
+    NodeAssert.ok(
+      saveIf === "false" || saveIf === "${{ github.ref == 'refs/heads/goat2' }}",
+      `${job.label} save-if must be false or refs/heads/goat2-only (got: ${saveIf})`,
+    );
+    if (/\n    if: \$\{\{ !failure\(\) && !cancelled\(\) && github\.event_name == 'pull_request' && /.test(job.block)) {
+      NodeAssert.equal(saveIf, "false", `${job.label} pull_request-only job must set save-if: false`);
+    }
+    if (job.selfHosted) {
+      const stepIf = /\n        if: (.+)/.exec(step)?.[1]?.trim() ?? "";
+      NodeAssert.match(stepIf, /runner\.environment == 'github-hosted'/, `${job.label} must gate rust-cache on hosted runners`);
+      NodeAssert.doesNotMatch(step, /-lidge\b/, `${job.label} must not keep legacy -lidge remote cache keys`);
     }
   }
-
-  NodeAssert.ok(rustCacheCount >= 18, `expected to audit all Swatinem/rust-cache usages (found ${rustCacheCount})`);
 });
 
 NodeTest.test("ci.yml: every lidge Rust job uses slot-local target cache and release/warm jobs keep goat2 saves", () => {
@@ -589,26 +452,20 @@ NodeTest.test("ci-lidge-android.sh installs the SDK and NDK versions of the Andr
 
 NodeTest.test("jobs that can run self-hosted use the pnpm, Go and generic GitHub caches on hosted runners only", () => {
   const audited: string[] = [];
-  for (const file of NodeFS.readdirSync(WORKFLOWS_DIR).filter((f) => /\.ya?ml$/.test(f)).sort()) {
-    const yml = NodeFS.readFileSync(NodePath.join(WORKFLOWS_DIR, file), "utf8");
-    for (const [jobId, jobBlock] of parseWorkflowJobs(yml)) {
-      const runsOn = /\n    runs-on: (.+)\n/.exec(jobBlock)?.[1] ?? "";
-      if (!/self-hosted|lidge|mac-studio/.test(runsOn)) continue;
-      for (const step of parseStepBlocks(jobBlock)) {
-        const action = /uses: (actions\/(?:setup-node|cache(?:\/\w+)?))@/.exec(step)?.[1];
-        if (!action) continue;
-        const label = file + ":" + jobId + " " + action;
-        audited.push(label);
-        if (action.startsWith("actions/cache")) {
-          NodeAssert.match(step, /\n        if: .*runner\.environment == 'github-hosted'/, label);
-          continue;
-        }
-        const cache = /\n          cache: (.+)/.exec(step)?.[1]?.trim();
-        // setup-node caches nothing unless asked.
-        if (cache === undefined) continue;
-        NodeAssert.ok(cache === "false" || /^\$\{\{ runner\.environment == 'github-hosted'(?: && [^|]+)?(?: && 'pnpm' \|\| '')? \}\}$/.test(cache), label + " cache: " + cache);
-      }
+  for (const { job, step } of allSteps) {
+    if (!job.selfHosted) continue;
+    const action = /uses: (actions\/(?:setup-node|cache(?:\/\w+)?))@/.exec(step)?.[1];
+    if (!action) continue;
+    const label = job.label + " " + action;
+    audited.push(label);
+    if (action.startsWith("actions/cache")) {
+      NodeAssert.match(step, /\n        if: .*runner\.environment == 'github-hosted'/, label);
+      continue;
     }
+    const cache = /\n          cache: (.+)/.exec(step)?.[1]?.trim();
+    // setup-node caches nothing unless asked.
+    if (cache === undefined) continue;
+    NodeAssert.ok(cache === "false" || /^\$\{\{ runner\.environment == 'github-hosted'(?: && [^|]+)?(?: && 'pnpm' \|\| '')? \}\}$/.test(cache), label + " cache: " + cache);
   }
   const label = "goat2-release.yml:desktop_other actions/setup-node";
   NodeAssert.ok(audited.includes(label), label + " was not audited");
@@ -708,7 +565,7 @@ NodeTest.test("ci-runner-env.sh passes its self-test", { skip: process.platform 
 NodeTest.test("no workflow or action hardcodes a worker count (#6777)", () => {
   const actions = NodePath.join(REPO_ROOT, ".github", "actions");
   const files = [
-    ...NodeFS.readdirSync(WORKFLOWS_DIR).filter((f) => /\.ya?ml$/.test(f)).map((f) => NodePath.join(WORKFLOWS_DIR, f)),
+    ...workflowFiles.map((f) => NodePath.join(WORKFLOWS_DIR, f)),
     ...NodeFS.readdirSync(actions).map((dir) => NodePath.join(actions, dir, "action.yml")),
   ];
   for (const file of files) {
@@ -721,22 +578,18 @@ NodeTest.test("no workflow or action hardcodes a worker count (#6777)", () => {
 
 NodeTest.test("every job that can run on a lidge slot runs prepare-runner-env right after checkout", () => {
   const audited: string[] = [];
-  for (const file of NodeFS.readdirSync(WORKFLOWS_DIR).filter((f) => /\.ya?ml$/.test(f)).sort()) {
-    const yml = NodeFS.readFileSync(NodePath.join(WORKFLOWS_DIR, file), "utf8");
-    for (const [jobId, block] of parseWorkflowJobs(yml)) {
-      if (!/\n    runs-on: .*\blidge\b/.test(block)) continue;
-      const label = file + ":" + jobId;
-      audited.push(label);
-      NodeAssert.equal(runnerEnvProblem(block), null, label);
-      // A release job builds the released commit, which can be older than the action.
-      if (file === "goat2-release.yml") NodeAssert.match(block, /hashFiles\('\.github\/actions\/prepare-runner-env\/action\.yml'\) != ''/, label);
-    }
+  for (const { file, label, block } of allJobs) {
+    if (!/\n    runs-on: .*\blidge\b/.test(block)) continue;
+    audited.push(label);
+    NodeAssert.equal(runnerEnvProblem(block), null, label);
+    // A release job builds the released commit, which can be older than the action.
+    if (file === "goat2-release.yml") NodeAssert.match(block, /hashFiles\('\.github\/actions\/prepare-runner-env\/action\.yml'\) != ''/, label);
   }
   for (const label of ["ci.yml:rust-tests", "ci.yml:pr-web", "native-android.yml:android", "goat2-release.yml:host_xbuild", "goat2-release.yml:desktop_other"]) {
     NodeAssert.ok(audited.includes(label), label + " was not audited: " + audited.join(", "));
   }
 
-  const good = parseWorkflowJobs(NodeFS.readFileSync(NodePath.join(WORKFLOWS_DIR, "ci.yml"), "utf8")).get("pr-web") ?? "";
+  const good = allJobs.find((job) => job.label === "ci.yml:pr-web")?.block ?? "";
   NodeAssert.match(runnerEnvProblem(good.replace("uses: " + RUNNER_ENV_ACTION, "uses: ./.github/actions/other")) ?? "", /right after checkout/);
   NodeAssert.match(runnerEnvProblem(good.replace("          slots: ${{ vars.LIDGE_RUNNER_SLOTS }}\n", "")) ?? "", /does not pass slots/);
   const action = NodeFS.readFileSync(NodePath.join(REPO_ROOT, ".github", "actions", "prepare-runner-env", "action.yml"), "utf8");

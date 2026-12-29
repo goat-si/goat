@@ -153,7 +153,12 @@ if (initMode) {
 }
 
 const config = JSON.parse(NodeFS.readFileSync(configPath, "utf8")) as RatchetConfig;
-const monotonicErrors = checkDownwardOnlyCeilings(loadBaseRatchetConfig(repoRoot), config);
+const base = loadBaseRatchetConfig(repoRoot);
+const monotonicErrors = checkDownwardOnlyCeilings(base.config, config);
+for (const [id, previous] of Object.entries(base.measured)) {
+  const count = measured[id as RatchetId].reduce((n, finding) => n + (finding.weight ?? 1), 0);
+  if (count > previous) monotonicErrors.push(`${id} grew from ${previous} to ${count} since the base commit`);
+}
 for (const err of monotonicErrors) {
   console.error(`  [FAIL     ] ${err}`);
 }

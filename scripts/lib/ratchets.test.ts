@@ -1,3 +1,4 @@
+// discipline-allow: test-bloat-ratio These fixtures exercise the new classifier and pinned Git tree reader.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { RATCHET_DESCRIPTIONS, RATCHET_IDS, analyzeRustSource, analyzePlaceholderSource, analyzeSource, staleAllowlistFindings, stalePlaceholderWaitStateFindings } from './ratchets.ts';
@@ -14,8 +15,13 @@ import {
   TEST_BLOAT_RATCHET_IDS,
   checkDownwardOnlyCeilings,
   countCommentLines,
+  inlineTestLines,
+  isAuthoredCodeFile,
   isAuthoredTestFile,
+  measureTestBloatRatchets,
 } from './ratchet-test-bloat.ts';
+import { execFileSync } from 'node:child_process';
+import { homedir } from 'node:os';
 import { rustModuleDeclarations, rustTestOnlyFiles } from './ratchet-source.ts';
 import { SPAWN_GUARD_ALLOWLIST } from './spawn-guard-allowlist.ts';
 import { windowsSpawnFindings } from './ratchet-windows-spawns.ts';
@@ -657,4 +663,73 @@ test('test-bloat & comment-diet ratchets classify authored tests, count comments
     assert.equal(config.ratchets[id]?.description, TEST_BLOAT_DESCRIPTIONS[id], `${id} description mismatch`);
     assert.equal(typeof config.ratchets[id]?.max, 'number', `${id} missing numeric ceiling`);
   }
+});
+
+test('authored code and tests use the same exclusions at every root', () => {
+  for (const path of ['pen/route_test.go', 'foo-test.ts', '.github/scripts/gate.test.cjs', 'lib\\__tests__\\x.mts',
+    'new/Tests/Helper.swift', 'kit/src/androidTestDebug/A.kt', 'src/store_tests/helpers.rs', 'src/test_support.rs']) {
+    assert.ok(isAuthoredCodeFile(path) && isAuthoredTestFile(path), path);
+  }
+  for (const path of ['main.go', 'other/src/lib.rs', 'src/contest.ts', 'src/latest.java', 'src/testingGround/A.kt']) {
+    assert.ok(isAuthoredCodeFile(path) && !isAuthoredTestFile(path), path);
+  }
+  for (const path of ['test/readme.md', 'tests/x.d.cts', 'test/x.pb.go', 'a/fixtures/x-test.ts', 'a/__fixtures__/a.test.ts',
+    'src/generated/A.swift', 'src/a.generated.test.ts', 'vendor/a_test.go', 'target/tests/a.rs', 'build/src/test/A.java']) {
+    assert.ok(!isAuthoredCodeFile(path) && !isAuthoredTestFile(path), path);
+  }
+  assert.equal(countCommentLines('s := `\\` // first\ns = `// hidden\n/* hidden */` // last', 'a.go'), 2);
+});
+
+test('inline Rust tests use physical lines once, ignoring literals, nested comments and production cfgs', () => {
+  const text = [
+    '// #[test] fn fake() {}',
+    '/* outer /* nested */ #[cfg(test)] mod fake {} */',
+    'const RAW: &str = r##"quoted "# #[test] fn fake() {}"##;',
+    '#[cfg(any(test, unix))] mod live {}',
+    '#[cfg(all(not(test), unix))] fn live() {}',
+    '#[cfg(all(unix, any(test, windows)))] fn live_too() {}',
+    '#[cfg(test)] mod external;',
+    '#[cfg(all(any(unix, windows),',
+    '          test, not(target_arch = "x86")))]',
+    'pub(crate) mod suite {',
+    '    #[test] fn nested() { if true { let _ = b\'}\'; } }',
+    '    // }',
+    '    /* } /* } */ } */',
+    '    const S: &str = "escaped \\" }";',
+    '    const R: &[u8] = br#" } "#;',
+    '',
+    '}',
+    'fn live_after() {}',
+    '#[tokio::test(flavor = "current_thread")]',
+    '#[should_panic]',
+    'async fn single() {',
+    '    panic!();',
+    '}',
+    'fn production() {}',
+    '#[cfg(test)] fn helper() {} #[test] fn last() {}',
+  ].join('\r\n');
+  assert.deepEqual([...inlineTestLines('src/lib.rs', text)], [8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 19, 20, 21, 22, 23, 25]);
+  for (const path of ['src/lib.ts', 'tests/it.rs', 'src/tests.rs', 'fixtures/sample.rs']) {
+    assert.equal(inlineTestLines(path, text).size, 0, path);
+  }
+});
+
+test('tree measurements use Git blob byte lengths and count only test lines in mixed Rust files', (t) => {
+  const scratch = NodePath.join(homedir(), '.cache/goat2/scratch');
+  NodeFS.mkdirSync(scratch, { recursive: true });
+  const repo = NodeFS.mkdtempSync(NodePath.join(scratch, 'ratchet-tree-'));
+  t.after(() => NodeFS.rmSync(repo, { recursive: true, force: true }));
+  const git = (args: string[], input = '') => execFileSync('git', args, { cwd: repo, input, encoding: 'utf8' }).trim();
+  git(['init', '--quiet', '--bare']);
+  const blob = (file: string, text: string) => `100644 blob ${git(['hash-object', '-w', '--stdin'], text)}\t${file}\0`;
+  const ref = git(['mktree', '-z'], [
+    blob('한 글-test.ts', '// one\n'),
+    blob('lib.rs', 'fn live() {}\n'.repeat(1001) + '#[cfg(test)]\nmod suite {\n#[test] fn t() {}\n}'),
+    blob('tests.rs', '#[test]\nfn t() {}\n' + '\n'.repeat(999)),
+    blob('route_test.go', 'package p // two'),
+    blob('x.generated.rs', '// ignored\n#[test] fn t() {}'),
+  ].join(''));
+  const results = measureTestBloatRatchets(repo, ref);
+  assert.deepEqual(TEST_BLOAT_RATCHET_IDS.map(id => results[id].reduce((sum, f) => sum + (f.weight ?? 1), 0)), [3, 1007, 1, 2]);
+  assert.deepEqual(results['test-files-over-1000'].map(f => f.file), ['tests.rs']);
 });

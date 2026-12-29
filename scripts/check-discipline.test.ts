@@ -25,7 +25,7 @@ for (const [id, path, text, other] of examples) test(id, () => {
   assert(inspectLine(path, text).some(x => x.id === id));
   assert(!inspectLine(other, text).some(x => x.id === id));
   assert(!inspectLine(path, text, `// discipline-allow: ${id} required for fixture`).some(x => x.id === id));
-  assert(inspectLine(path, text, `// discipline-allow: ${id} `).some(x => x.id === id));
+  for (const reason of ['', 'x', '12345678901']) assert(inspectLine(path, text, `// discipline-allow: ${id} ${reason}`).some(x => x.id === id));
 });
 test('parses added lines and line numbers', () => {
   assert.deepEqual(parseDiff('+++ b/a.ts\n@@ -2,0 +3,2 @@\n+x\n+y\n'), [{path:'a.ts',line:3,text:'x'}, {path:'a.ts',line:4,text:'y'}]);
@@ -39,7 +39,7 @@ test('accepts reasoned suppressions, skip, invariants and rejects string-spoofed
   assert(inspectLine('a.ts', 'todo!()', 'const s = "// discipline-allow: no-stub spoof";').some(x => x.id === 'no-stub'));
   assert.equal(inspectLine('a.ts', 'const re = /["\']/; // Wave 2 note').filter(x => x.id === 'comment-history-slop').length, 1);
   assert.equal(inspectLine('a.ts', 'return /["\']/;// Wave 2 note').filter(x => x.id === 'comment-history-slop').length, 1);
-  assert.equal(inspectLine('a.rs', "fn f<'a>(x: &str) { todo!() } // discipline-allow: no-stub valid").length, 0);
+  assert.equal(inspectLine('a.rs', "fn f<'a>(x: &str) { todo!() } // discipline-allow: no-stub parser fixture").length, 0);
   assert.equal(inspectLine('a.rs', '/// Note which stream each lane of a row mirrors.').length, 0);
   assert.equal(inspectLine('a.rs', '*state = "for now";').length, 0);
   assert(inspectLine('a.rs', '#[test] // Wave 2 hack').some(x => x.id === 'comment-history-slop'));
@@ -68,7 +68,7 @@ test('a moved file re-checks only the lines the change adds to it', () => {
     rmSync(dir, { recursive: true, force: true });
   }
 });
-test('inspectDiffBudget enforces Orca per-path no-growth, sibling/ratio/size/comment caps, T3 note, and train skip', () => {
+test('inspectDiffBudget enforces Orca per-path no-growth, sibling/ratio/size/comment caps, T3 note, including trains', () => {
   assert.equal(countEffectiveCodeLines('// c\n\n/* b\nc */\nconst a = 1;\n'), 1);
   const run = (opts) => inspectDiffBudget({ baseDirFiles: () => ['Composer.test.tsx'], ...opts });
   const ids = (opts) => run(opts).findings.map(x => x.id);
@@ -82,11 +82,11 @@ test('inspectDiffBudget enforces Orca per-path no-growth, sibling/ratio/size/com
   assert.deepEqual(ids({ files: [{ status: 'M', path: 'apps/web/src/a.ts', added: 5, deleted: 0 }], addedLines: Array.from({ length: 5 }, (_, i) => ({ path: 'apps/web/src/a.ts', line: i + 1, text: '// block' })) }), ['comment-block-over-4-lines']);
   assert.deepEqual(ids({ files: [{ status: 'M', path: 'apps/web/src/a.ts', added: 5, deleted: 0 }], addedLines: ['/**', ' * a', ' * b', ' * c', ' */'].map((text, i) => ({ path: 'apps/web/src/a.ts', line: i + 1, text })) }), []);
   assert.deepEqual(ids({ files: [{ status: 'A', path: 'apps/web/src/ComposerWave2.test.tsx', added: 40, deleted: 0 }], addedLines: [{ path: 'apps/web/src/ComposerWave2.test.tsx', line: 1, text: 'test("x", () => {});' }] }), ['test-no-duplicate-sibling-file']);
-  assert.deepEqual(ids({ files: [{ status: 'A', path: 'apps/web/src/ComposerBar.tsx', added: 120, deleted: 0 }, { status: 'A', path: 'apps/web/src/ComposerBar.test.tsx', added: 95, deleted: 0 }], addedLines: [] }), []);
+  assert.deepEqual(ids({ files: [{ status: 'A', path: 'apps/web/src/EditorBar.tsx', added: 120, deleted: 0 }, { status: 'A', path: 'apps/web/src/EditorBar.test.tsx', added: 95, deleted: 0 }], addedLines: [] }), []);
   assert.deepEqual(ids({ files: [{ status: 'M', path: 'apps/web/src/a.ts', added: 40, deleted: 0 }, { status: 'M', path: 'apps/web/src/a.test.ts', added: 160, deleted: 0 }], addedLines: [] }), ['test-bloat-ratio']);
   assert.deepEqual(ids({ files: [{ status: 'M', path: 'apps/web/src/a.test.ts', added: 160, deleted: 200 }], addedLines: [] }), []);
   assert.deepEqual(ids({ files: [{ status: 'M', path: 'apps/web/src/a.ts', added: 600, deleted: 10 }], addedLines: [] }), ['pr-oversized-diff']);
-  assert.deepEqual(ids({ files: [{ status: 'M', path: 'apps/web/src/a.ts', added: 600, deleted: 10 }], addedLines: [], subjects: ['refactor(web): split'] }), []);
+  assert.deepEqual(ids({ files: [{ status: 'M', path: 'apps/web/src/a.ts', added: 600, deleted: 10 }], addedLines: [], subjects: ['refactor(web): split'] }), ['pr-oversized-diff']);
   assert.deepEqual(ids({
     files: [{ status: 'M', path: 'apps/web/src/a.ts', added: 70, deleted: 0 }],
     addedLines: Array.from({ length: 35 }, (_, i) => [{ path: 'apps/web/src/a.ts', line: i * 2 + 1, text: '// prose' }, { path: 'apps/web/src/a.ts', line: i * 2 + 2, text: 'const x = 1;' }]).flat(),
@@ -97,5 +97,132 @@ test('inspectDiffBudget enforces Orca per-path no-growth, sibling/ratio/size/com
   });
   assert.deepEqual(noteRun.findings, []);
   assert.equal(noteRun.notes[0]?.id, 't3-test-growth');
-  assert.deepEqual(ids({ files: [{ status: 'M', path: 'apps/web/src/a.ts', added: 900, deleted: 0 }], addedLines: [], isTrainOrMerge: true }), []);
+  assert.deepEqual(ids({ files: [{ status: 'M', path: 'apps/web/src/a.ts', added: 900, deleted: 0 }], addedLines: [], isTrainOrMerge: true }), ['pr-oversized-diff']);
+});
+
+import * as disciplineAst from './lib/discipline-ast.ts';
+
+test('qualified function budgets survive line moves, JSX and method name reuse', () => {
+  const code = `const View = React.memo((p: Props) => (
+    <div>{p.ok && (p.x ? p.x : /if|for/.source)}</div>
+  ));
+  class A { run() { if (ready) go(); } }
+  class B { run() {} }
+  const api = { run: () => flag ?? 0 };
+  function outer() { function run() {} }
+  { const f = () => 0; } { const f = () => 1; }`;
+  const stats = disciplineAst.measureTsFunctions(code);
+  assert.deepEqual([...stats.keys()], [...disciplineAst.measureTsFunctions('\n' + code).keys()]);
+  assert.equal(stats.size, 8);
+  assert.deepEqual(stats.get('View'), { line: 1, lines: 3, branches: 2 });
+  assert.equal(stats.get('A.run')?.branches, 1);
+  assert.equal(stats.get('B.run')?.branches, 0);
+  assert.equal(stats.get('api.run')?.branches, 1);
+  assert.equal(stats.get('outer.run')?.line, 7);
+  assert.deepEqual(disciplineAst.measureTsFunctions('const id = <T>(a: T) => {\n// if\n\nreturn a;\n}', 'file.ts').get('id'), { line: 1, lines: 3, branches: 0 });
+});
+
+test('wrapper detection follows multiline exports and imported local aliases only', () => {
+  for (const code of ['export {\n A, B\n} from "./a";\nexport * from "./b";', 'import { A as B } from "./a";\nexport { B as A };', 'import X from "./x"; export default X;']) {
+    assert(disciplineAst.isWrapper(code, 'wrap.ts'), code);
+  }
+  for (const code of ['export {};', 'import "./side-effect"; export * from "./a";', 'import X from "./x"; export default X();', 'export * from "./a"; export const y = 1;']) {
+    assert(!disciplineAst.isWrapper(code, 'wrap.ts'), code);
+  }
+});
+
+test('test syntax records every occurrence, excludes strings, real data IO and stronger checks', () => {
+  const scan = (code) => disciplineAst.testQuality(code, 'a.test.tsx').map(({ id, line }) => [id, line]);
+  assert.deepEqual(scan(`vi.mock('a'); vi.doMock('b');
+fs.readFileSync(new URL('./view.tsx', import.meta.url), 'utf8');
+const file = path.join(root, 'impl.ts');
+readFileSync(file);
+expect(spy).toHaveBeenCalled();
+expect(obj.x).toStrictEqual(obj.x); assert.deepEqual(obj.x, obj.x);
+it.skipIf(bad)('name', f); test.skip.each(rows)('case', f);
+expect(el.classList.contains('on')).toBe(true);
+expect(html).toContain('px-2');
+renderToStaticMarkup(<App />);`), [
+    ['test-module-mock', 1], ['test-module-mock', 1], ['test-source-oracle', 2], ['test-source-oracle', 4],
+    ['test-bare-called', 5], ['test-self-assertion', 6], ['test-self-assertion', 6],
+    ['test-unreasoned-skip', 7], ['test-unreasoned-skip', 7],
+    ['test-static-markup-or-css-class', 8], ['test-static-markup-or-css-class', 9], ['test-static-markup-or-css-class', 10],
+  ]);
+  assert.deepEqual(scan(`const text = "vi.mock('a'); expect(x).toBe(x);";
+const re = /test.skip|renderToString|sleep/; // discipline-allow: test-unreasoned-skip comment parser fixture it.skip('reason')
+fs.readFileSync(join(root, 'records.json')); readFileSync(new URL('./data.csv', import.meta.url));
+expect(spy).not.toHaveBeenCalled(); expect(spy).toHaveBeenCalledWith(1);
+expect(lookup('px-2')).toBe('ok'); expect(obj.x).toBe(other.x); expect(next()).toBe(next());`), []);
+});
+
+test('asserted clocks respect scoped fake timers, timeout polling excludes ordinary DOM waits', () => {
+  const ids = (code) => disciplineAst.testQuality(code, 'a.test.ts').map(f => f.id);
+  assert.deepEqual(ids(`test('fake', () => { vi.useFakeTimers(); expect(
+    Date.now()).toBe(0); });
+test('real', () => { expect(
+  Date.now() - start
+).toBeLessThan(80); assert.ok(
+  performance.now() < deadline
+); });`), ['test-wall-clock', 'test-wall-clock']);
+  assert.deepEqual(ids(`describe('fake', () => {
+  beforeEach(() => vi.useFakeTimers());
+  it('fixed', () => { expect(
+    Date.now()).toBe(0); });
+  it('restored', () => { vi.useRealTimers(); expect(
+    Date.now()).toBe(0); });
+});
+const elapsed = performance.now() - start; expect(elapsed).toBeLessThan(20);`), ['test-wall-clock', 'test-wall-clock']);
+  assert.deepEqual(ids(`await expect.poll(check, { timeout: 1000 }).toBe(true);
+await retry(check, { timeout: 100 });
+await waitFor(() => expect(screen.getByRole('button')).toBeVisible());
+await waitFor(() => expect(screen.getByText('ok')).toBeVisible(), {timeout: 100});
+await page.getByText('ready').waitFor({ timeout: 1000 });`), ['test-polling-timeout', 'test-polling-timeout']);
+});
+
+function changes(path, before, after, options = {}) {
+  const addedLines = after.split('\n').map((text, i) => ({path, text, line: i + 1}));
+  const files = [{path, status: before ? 'M' : 'A', added: addedLines.length, deleted: 0}];
+  return inspectDiffBudget({files, addedLines, readBaseFile: () => before, readHeadFile: () => after,
+    inspectAdded: true, ...options}).findings.map(f => f.id);
+}
+
+test('native test limits reject a single extra line and ignore formatting', () => {
+  for (const path of ['tests/a.rs', 'ATests.swift', 'src/testDebug/F.kt', 'a_test.go']) {
+    const cap = path.endsWith('.rs') ? 1000 : 800, code = 'run();\n'.repeat(cap);
+    const over = code + 'run();\n';
+    const hit = (a, b) => changes(path, a, b).includes('orca-per-path-no-growth');
+    assert(!hit('', code) && hit('', over) && !hit(over, over + '// why') && hit(over, over + 'run();'), path);
+  }
+  const inline = '#[cfg(all(test, unix))]\nmod specs {\n' + 'run();\n'.repeat(510) + 'thread::sleep(d);\n}'; // discipline-allow: test-fixed-sleep inline module fixture
+  assert.deepEqual(changes('src/lib.rs', '', inline), ['test-fixed-sleep', 'test-bloat-ratio']);
+  for (const [path, text] of [['ATests.swift', 'throw XCTSkip("why")'], ['ATest.kt', '@Ignore'], ['ATest.java', '@Disabled']]) {
+    assert.deepEqual(changes(path, '', text), ['test-unreasoned-skip']);
+    assert.deepEqual(changes(path, '', 'expect(className).toContain("name")'), []);
+  }
+});
+
+test('legacy metrics shrink per function and per test rule without borrowing', () => {
+  for (const body of ['run();\n'.repeat(201), 'if (a) b();'.repeat(41)]) {
+    const fn = s => 'const View = memo(() => {\n' + s + '\n});';
+    assert.deepEqual(changes('v.ts', fn(body), fn(body)), []);
+    assert.deepEqual(changes('v.ts', fn(body), fn(body + 'if (c) d();')), ['orca-function-budget']);
+  }
+  const path = 'v.test.ts', mock = "vi.mock('x');", read = "readFileSync('src/app.ts');";
+  assert.deepEqual(changes(path, mock, mock), []);
+  assert.deepEqual(changes(path, mock, read), ['test-source-oracle']);
+  assert.deepEqual(changes(path, mock, mock + mock), ['test-module-mock']);
+  assert.deepEqual(changes(path, '', '// discipline-allow: test-module-mock isolated OS boundary\n' + mock + read), ['test-source-oracle']);
+});
+
+test('waivers are local, train relief requires a manifest and only applies to size', () => {
+  const code = 'run();\n'.repeat(501), manifest = [{pr: 1, sha: 'a'.repeat(40)}];
+  for (const invalid of [[], [{}], manifest.concat(manifest)]) {
+    assert.deepEqual(changes('a.ts', '', '// file-size-ok: old escape\n' + code, {manifest: invalid}), ['orca-per-path-no-growth', 'pr-oversized-diff']);
+  }
+  assert.deepEqual(changes('a.ts', '', code, {manifest}), ['orca-per-path-no-growth']);
+  assert.deepEqual(changes('a.rs', '', '/// Contract\n'.repeat(6)), []);
+  assert.deepEqual(changes('a.rs', '', '// detail\n\n'.repeat(5)), ['comment-block-over-4-lines']);
+  const files = ['a.spec.ts', 'a.test.ts'].map(path => ({path, status: 'A', added: 3, deleted: 0}));
+  assert.equal(inspectDiffBudget({files, addedLines: []}).findings.length, 2);
+  assert.throws(() => changes('scripts/ratchets.json', '{}', '{'));
 });

@@ -1,5 +1,4 @@
-// PR Fast Gate and the wire budget: ci.yml decides which pull requests run wire-budget.yml, and the gate passes only when
-// a wire budget that was asked for succeeded. Runs the "changes" and gate scripts taken out of ci.yml with bash and git.
+// Exercise PR Fast Gate and change detection directly from ci.yml with bash and git.
 import * as NodeAssert from "node:assert/strict";
 import * as NodeChild from "node:child_process";
 import * as NodeFS from "node:fs";
@@ -60,13 +59,12 @@ function detect(paths: string[], env: Record<string, string> = {}): Map<string, 
   }
 }
 
-/** The gate script's exit code with every other job green and the wire budget as given. */
-function gate(wireNeeded: string, wireResult: string): number | null {
+function gate(overrides: Record<string, string>): number | null {
   const names = [...job(ciYml, "ci-pr-gate").matchAll(/\n          (R_[A-Z_]+): /g)].map((match) => match[1] as string);
   NodeAssert.ok(names.includes("R_WIRE_BUDGET"), "the gate does not read the wire budget's result");
   const env = Object.fromEntries(names.map((name) => [name, "success"]));
   return NodeChild.spawnSync("bash", ["-c", script(job(ciYml, "ci-pr-gate"), "Verify PR checks")], {
-    env: { PATH: process.env["PATH"] ?? "", PR_MODE: "fast", ...env, WIRE_NEEDED: wireNeeded, R_WIRE_BUDGET: wireResult },
+    env: { PATH: process.env["PATH"] ?? "", PR_MODE: "fast", ...env, ...overrides },
   }).status;
 }
 
@@ -95,48 +93,40 @@ NodeTest.test("a draft asks for the wire budget only with a label that runs the 
   }
 });
 
-NodeTest.test("PR Fast Gate fails unless a wire budget that was asked for succeeded", POSIX, () => {
-  NodeAssert.equal(gate("true", "success"), 0);
-  NodeAssert.equal(gate("false", "skipped"), 0);
-  for (const result of ["failure", "cancelled", "skipped", ""]) NodeAssert.equal(gate("true", result), 1, "needed, " + result);
-  NodeAssert.equal(gate("false", "failure"), 1);
-});
-
-NodeTest.test("PR Fast Gate fails unless every Fast Rust check that was asked for succeeded", POSIX, () => {
-  const run = (env: Record<string, string>) => {
-    const names = [...job(ciYml, "ci-pr-gate").matchAll(/\n          (R_[A-Z_]+): /g)].map((match) => match[1] as string);
-    return NodeChild.spawnSync("bash", ["-c", script(job(ciYml, "ci-pr-gate"), "Verify PR checks")], {
-      env: { PATH: process.env["PATH"] ?? "", PR_MODE: "fast", ...Object.fromEntries(names.map((name) => [name, "success"])), ...env },
-    }).status;
-  };
+NodeTest.test("PR Fast Gate accepts a required Fast Rust or wire skip only with its own reuse proof", POSIX, () => {
   const checks = [
-    ["RUST_NEEDED", "R_FAST_RUST"],
-    ["RUST_MORE_NEEDED", "R_FAST_RUST_MORE"],
-    ["WINDOWS_RUST_NEEDED", "R_FAST_WINDOWS"],
-    ["WINDOWS_RUST_MORE_NEEDED", "R_FAST_WINDOWS_MORE"],
+    ["RUST_NEEDED", "R_FAST_RUST", "REUSED_FAST_RUST"],
+    ["RUST_MORE_NEEDED", "R_FAST_RUST_MORE", "REUSED_FAST_RUST_MORE"],
+    ["WINDOWS_RUST_NEEDED", "R_FAST_WINDOWS", "REUSED_FAST_WINDOWS_RUST"],
+    ["WINDOWS_RUST_MORE_NEEDED", "R_FAST_WINDOWS_MORE", "REUSED_FAST_WINDOWS_RUST_MORE"],
+    ["WIRE_NEEDED", "R_WIRE_BUDGET", "REUSED_WIRE_BUDGET"],
   ] as const;
+  const proofs = Object.fromEntries(checks.map(([, , flag]) => [flag, "true"]));
   const skipped = Object.fromEntries([...checks.map(([, r]) => r), "R_FAST_RUST_GOLDEN"].map((name) => [name, "skipped"]));
-  NodeAssert.equal(run({ RUST_NEEDED: "false", RUST_MORE_NEEDED: "false", WINDOWS_RUST_NEEDED: "false", WINDOWS_RUST_MORE_NEEDED: "false", GOLDEN_NEEDED: "false", ...skipped }), 0, "no Rust change");
-  // Stage 1 single-runner PR: fast-rust runs, fast-rust-more and fast-windows* cleanly skip.
-  NodeAssert.equal(
-    run({
-      RUST_NEEDED: "true", RUST_MORE_NEEDED: "false", WINDOWS_RUST_NEEDED: "false", WINDOWS_RUST_MORE_NEEDED: "false", GOLDEN_NEEDED: "false",
-      R_FAST_RUST: "success", R_FAST_RUST_MORE: "skipped", R_FAST_WINDOWS: "skipped", R_FAST_WINDOWS_MORE: "skipped", R_FAST_RUST_GOLDEN: "skipped",
-    }),
-    0,
-    "Stage 1 single-runner Rust PR",
-  );
-  // Every activated Rust / Windows job must succeed (skipped/cancelled/failure fails the gate).
-  for (const [needed, check] of checks) {
-    for (const result of ["skipped", "cancelled", "failure"]) {
-      NodeAssert.equal(run({ [needed]: "true", [check]: result }), 1, needed + " " + check + " " + result);
-    }
-    // Even when not needed, a failure or cancellation still fails the gate.
-    for (const result of ["cancelled", "failure"]) {
-      NodeAssert.equal(run({ [needed]: "false", [check]: result }), 1, needed + "=false " + check + " " + result);
+  const inactive = { ...Object.fromEntries(checks.map(([needed]) => [needed, "false"])), GOLDEN_NEEDED: "false", ...skipped };
+  NodeAssert.equal(gate(inactive), 0, "no Rust or wire change");
+  NodeAssert.equal(gate({ ...inactive, RUST_NEEDED: "true", R_FAST_RUST: "success" }), 0, "Stage 1 single-runner Rust PR");
+  for (const [needed, check, proof] of checks) {
+    const output = proof.toLowerCase();
+    const id = check.slice(2).toLowerCase().replaceAll("_", "-");
+    NodeAssert.ok(job(ciYml, "ci-pr-gate").includes(proof + ": $" + "{{ needs.changes.outputs." + output + " }}"), proof);
+    NodeAssert.ok(job(ciYml, id).includes("needs.changes.outputs." + output + " != 'true'"), id);
+    const required = { [needed]: "true", [check]: "skipped" };
+    NodeAssert.equal(gate({ [needed]: "true" }), 0, check);
+    NodeAssert.equal(gate({ [needed]: "false", [check]: "skipped" }), 0, check);
+    NodeAssert.equal(gate(required), 1, check);
+    NodeAssert.equal(gate({ ...required, [proof]: "true" }), 0, proof);
+    NodeAssert.equal(gate({ ...required, ...proofs, [proof]: "false" }), 1, proof);
+    NodeAssert.equal(gate({ ...required, [proof]: "TRUE" }), 1, proof);
+    for (const result of ["cancelled", "failure", ""]) {
+      for (const active of ["true", "false"]) {
+        NodeAssert.equal(gate({ [needed]: active, [check]: result }), 1, check + " " + result);
+        NodeAssert.equal(gate({ [needed]: active, [check]: result, [proof]: "true" }), 1, proof + " " + result);
+      }
     }
   }
-  NodeAssert.equal(run({ RUST_NEEDED: "true", GOLDEN_NEEDED: "true", R_FAST_RUST_GOLDEN: "skipped" }), 1);
+  NodeAssert.equal(gate({ ...proofs, RUST_NEEDED: "true", GOLDEN_NEEDED: "true", R_FAST_RUST_GOLDEN: "skipped" }), 1);
+  NodeAssert.equal(gate({ ...proofs, R_POLICY: "skipped" }), 1);
 });
 
 NodeTest.test("the golden vectors run when goat2-contracts, the workspace or the vectors are affected", POSIX, () => {
