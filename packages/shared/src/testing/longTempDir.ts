@@ -6,15 +6,7 @@ import { afterAll } from "vite-plus/test";
 
 import { describeLeaks, enterTestTempSandbox, GUARD_ENV } from "./testTempSandbox.ts";
 
-/**
- * Point the process temp directory at the path git and `realpath` report.
- *
- * GitHub's Windows runners hand out the temp directory by its 8.3 short name
- * (`C:\Users\RUNNER~1\...`). macOS hands out `/var/folders/...`, which is a
- * symlink to `/private/var/folders/...`. Equality checks between a temp path
- * and its canonical form fail on either host. Node reads `TEMP`/`TMP` on
- * Windows and `TMPDIR` on POSIX for every `os.tmpdir()` call.
- */
+/** Canonicalizes process temp env (`TEMP`/`TMP` on Windows 8.3 short paths, `TMPDIR` on macOS `/var` symlinks) to match `realpath`. */
 export const canonicalizeProcessTempDir = (): void => {
   let canonical: string;
   try {

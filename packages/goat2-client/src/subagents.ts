@@ -1,8 +1,4 @@
 // Parity-Pair: crates/goat2-client-core/src/internal_delivery/wakes.rs
-// Platform-neutral GOAT 2 subagent projection helpers shared by Web
-// (apps/web/src/timeline/childSubagentRows.ts, projectThread.ts, apps/web/src/agents/project.ts)
-// and Mobile runtime (retired with the React Native app).
-// Depends only on @goat2/contracts-rs and ./childSubagents.ts (no React, Effect, or v1 contracts).
 import type { ThreadCard } from "@goat2/contracts-rs";
 import {
   delegatedTaskSummary,
@@ -25,11 +21,6 @@ export interface ChildCompletionWakeClassification {
   readonly reportedStatus: string | undefined;
 }
 
-/**
- * Pure classifier for delegated-child completion wakes (`from.kind === "child"` preceded by `child.reported`
- * or carrying the host's `[child thread ... finished: ...]` wake header across a checkpoint). Callers keep their
- * own lookup timing and `childReportStatusById` lifecycle.
- */
 export function classifyChildCompletionWake(input: {
   readonly fromKind: string;
   readonly text: string;
@@ -45,10 +36,6 @@ export function classifyChildCompletionWake(input: {
   return { isWake, header, reportedStatus };
 }
 
-/**
- * Resolves the title for a delegated-task wake notification: card title, else fallback title (existing subagent
- * row title / wake header title / task), else the caller-normalized child thread id, else `"subagent"`.
- */
 export function resolveChildWakeTitle(
   cardTitle: string | null | undefined,
   fallbackTitle: string | null | undefined,
@@ -111,7 +98,6 @@ export function buildDelegatedTaskSource(records: readonly DelegatedTaskWakeReco
     : { kind: "delegated_task", taskIds };
 }
 
-/** Driver kinds an instance id can name by itself (`codex`, `codex_work`, `claude-work`, `aside-2`, `antigravity-3`), as v1 ProviderDriverKind. */
 const INSTANCE_DRIVER_PREFIXES: ReadonlyArray<readonly [string, string]> = [
   ["claudecloud", "claudeCloud"],
   ["claude-cloud", "claudeCloud"],
@@ -166,7 +152,6 @@ export function driverNamedByInstance(providerInstanceId: string): string | null
   return null;
 }
 
-/** Infers a built-in provider driver from a model slug when neither catalog nor instance id names one. */
 export function driverNamedByModel(model: string | null | undefined): string | null {
   const normalized = model?.trim().toLowerCase() ?? "";
   if (!normalized) return null;
@@ -195,11 +180,6 @@ function isRetiredProviderSlug(raw: string | null | undefined): boolean {
   return RETIRED_PROVIDER_COMPACTS.has(compact) || RETIRED_PROVIDER_COMPACTS.has(stripped);
 }
 
-/**
- * Resolves a canonical provider driver when a thread's provider instance is absent from the local catalog
- * (for example, a remote machine's numbered `antigravity-3` or custom-named account).
- * Priority: explicit `driver` > `providerInstanceId` prefix > `providerName` prefix > `model` inference.
- */
 export function resolveFallbackProviderDriver(input: {
   readonly driver?: string | { readonly acpRegistry: { readonly agentId: string } } | null | undefined;
   readonly providerInstanceId?: string | null | undefined;
@@ -230,7 +210,6 @@ export function resolveFallbackProviderDriver(input: {
   return driverNamedByModel(input.model);
 }
 
-/** Guard against zero/negative elapsed durations when `child.reported` carries a timestamp <= `child.started`. */
 export function shouldClearChildStartedAt(startedAt: string | null, completedAt: string): boolean {
   return startedAt !== null && Date.parse(startedAt) >= Date.parse(completedAt);
 }
@@ -314,12 +293,6 @@ export interface SubagentPrecedenceKey {
   readonly isTerminal: boolean;
 }
 
-/**
- * Shared native subagent tie-breaker: higher `lastSeq` wins, then higher `updatedAtMs`, then a terminal record
- * wins over a non-terminal record. Callers pass their own `isTerminal` classification so both Web's extended
- * status vocabulary (`interrupted_by_restart`, `stopped_by_person`) and the phone's normalized status union
- * preserve their exact semantics.
- */
 export function isNewerSubagentRecord(prev: SubagentPrecedenceKey, next: SubagentPrecedenceKey): boolean {
   return (
     next.lastSeq > prev.lastSeq ||
@@ -348,7 +321,6 @@ export interface ChildSubagentDraft<At> {
   updatedAt: At;
 }
 
-/** Applies a `child.started` line into a seq-guarded draft map and clears any stale report status. */
 export function applyChildStartedDraft<At>(
   drafts: Map<string, ChildSubagentDraft<At>>,
   reportStatusById: Map<string, string>,
@@ -392,7 +364,6 @@ export function applyChildStartedDraft<At>(
   return true;
 }
 
-/** Applies a `child.reported` line into a seq-guarded draft map and updates `reportStatusById`. */
 export function applyChildReportedDraft<At>(
   drafts: Map<string, ChildSubagentDraft<At>>,
   reportStatusById: Map<string, string>,
@@ -443,7 +414,6 @@ export interface EffectiveChildTiming<At> {
   readonly result: string | null;
 }
 
-/** Reconciles a `ChildSubagentDraft` with an optional child `ThreadCard` for status, timestamps, and result text. */
 export function resolveEffectiveChildTiming<At>(
   draft: ChildSubagentDraft<At>,
   card: ThreadCard | undefined,
@@ -525,7 +495,6 @@ function latestAt<At>(a: At, b: At, toEpochMs: (value: At) => number): At {
   return toEpochMs(a) >= toEpochMs(b) ? a : b;
 }
 
-/** Merges a native/direct subagent candidate across caught-up summaries, completed items, and live running items. */
 export function mergeNativeSubagentCandidate<At>(
   prev: NativeSubagentCandidate<At> | undefined,
   next: NativeSubagentCandidate<At>,

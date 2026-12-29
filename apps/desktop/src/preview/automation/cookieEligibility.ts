@@ -1,15 +1,7 @@
-// Cookie redaction & cross-call coverage eligibility for DeliverySession and AutomationWitnessActions.
-// Strict two-factor default-allow (fail-closed) policy:
-// - NEVER exclude any cookie by cookie name alone, and NEVER exclude any cookie by value shape alone.
-// - User-entered filledSecrets (`filled: true`), JWTs, @goat2/secret-redaction matches, and
-//   SECRET_COOKIE_NAME cookies (>= 3 chars) are ALWAYS protected.
-// - Any other cookie (>= 3 chars) is protected by default unless BOTH:
-//   (1) its cookie name matches the explicit UI/preference/analytics allowlist (`UI_PREFERENCE_COOKIE_NAME`), AND
-//   (2) its value matches the explicit public non-credential metadata grammar (`isFinitePublicMetadataValue` for
-//       HttpOnly cookies, or `isPublicPreferenceValue` for non-HttpOnly cookies).
+// Fail-closed cookie redaction & coverage eligibility: every cookie (>= 3 chars) is protected
+// unless BOTH its name matches UI_PREFERENCE_COOKIE_NAME AND its value matches public metadata grammar.
 import type { Cookie } from "./pageSecrets.ts";
 
-/** Values (and forms) of 3 characters or more are tracked for Tier 1 sensitive fields and filledSecrets. */
 export const COVERAGE_MIN_VALUE = 3;
 
 const HIGH_ENTROPY_SINGLE_CLASS_BITS = 3.5;
@@ -66,7 +58,6 @@ function shannonEntropy(value: string): number {
   return entropy;
 }
 
-/** Hostname labels this long or longer (hyphens dropped) are checked for token-like randomness. */
 const OPAQUE_HOST_LABEL_MIN_CHARS = 8;
 const OPAQUE_HOST_MIXED_MIN_DIGITS = 3;
 const OPAQUE_HOST_MIXED_MIN_BITS = 3;
@@ -74,14 +65,8 @@ const OPAQUE_HOST_LONG_LABEL_CHARS = 16;
 const OPAQUE_HOST_LETTER_RUN_CHARS = 12;
 const OPAQUE_HOST_LETTER_RUN_MAX_VOWEL_SHARE = 0.2;
 const OPAQUE_HOST_LETTER_RUN_MIN_BITS = 3.2;
-/** Labels this long whose characters are nearly all distinct read as random, vowels or not. */
 const OPAQUE_HOST_DISTINCT_LABEL_MIN_BITS = 3.8;
 
-/**
- * True when a hostname label reads like an opaque token: hex/base36 ids mixing several digits with
- * letters, long high-entropy runs, or long letter runs with almost no vowels. Real host labels
- * (`developer`, `s3-us-west-2`, `cdn77`, `internationalization`) stay below every bound.
- */
 function isOpaqueHostLabel(label: string): boolean {
   const compact = label.replace(/-/g, "");
   if (compact.length < OPAQUE_HOST_LABEL_MIN_CHARS) return false;
@@ -108,10 +93,6 @@ function isOpaqueHostLabel(label: string): boolean {
   );
 }
 
-/**
- * True when any label left of the TLD (a leading `www` aside) is opaque, or when short labels only
- * look harmless because a token was split across them (`a8f3.k2j9.x7q1.com`).
- */
 function hasOpaqueHostLabels(host: string): boolean {
   const labels = host.split(".");
   const body = labels.slice(0, -1).filter((label, index) => !(index === 0 && label === "www"));
@@ -206,15 +187,6 @@ export function shouldTrackValueCoverage(value: string): boolean {
   return true;
 }
 
-/**
- * Decides whether a cookie belongs in DeliverySession masking and witness checks.
- * Strict two-factor default-allow (fail-closed) policy:
- * - Always keeps filledSecrets (`filled: true`), JWTs, and values matched by `@goat2/secret-redaction`.
- * - Secret-named cookies (`SECRET_COOKIE_NAME`) >= 3 chars are always kept regardless of value format/entropy.
- * - Any other cookie >= 3 chars is kept by default unless BOTH its cookie name is in
- *   `UI_PREFERENCE_COOKIE_NAME` AND its value matches the explicit public non-credential metadata grammar
- *   (`isFinitePublicMetadataValue` for HttpOnly cookies, `isPublicPreferenceValue` for non-HttpOnly cookies).
- */
 export function shouldRedactCookie(
   cookie: Cookie,
   redactTextFn?: (text: string) => string,
@@ -237,9 +209,6 @@ export function shouldRedactCookie(
   return !isPublicPreferenceValue(trimmed);
 }
 
-/**
- * Decides whether a cookie belongs in thread-wide split-fragment coverage refusal.
- */
 export function shouldTrackCookieCoverage(
   cookie: Cookie,
   redactTextFn?: (text: string) => string,
@@ -248,12 +217,7 @@ export function shouldTrackCookieCoverage(
   return shouldRedactCookie(cookie, redactTextFn);
 }
 
-/**
- * Expands eligible cookies for masking, coverage, and witness checks.
- * When a structured `k=v&k2=v2` cookie passes `shouldRedactCookie`, also extracts every
- * non-public segment value (>= 3 chars) so standalone appearances of an embedded credential
- * segment are masked, coverage-tracked, and witness-guarded alongside the composite cookie.
- */
+/** Expands redacted cookies and extracts non-public `k=v&k2=v2` segment values so embedded credentials are also masked. */
 export function expandRedactedCookies(
   cookies: ReadonlyArray<Cookie>,
   redactTextFn?: (text: string) => string,

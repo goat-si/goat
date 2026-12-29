@@ -1,26 +1,4 @@
-// Perf-R1 and P14-7: Node's module compile cache for the Electron main process (docs/design/devlog/2026-12-11-perf-r1-desktop-reclaim-compile-cache.md,
-// docs/design/devlog/2026-12-13-p14-7-compile-cache-packaging-index-refresh.md).
-//
-// main.ts enables it right after the app's paths are set and before it starts import("./mainSubsystems.ts"), so V8's
-// code cache for every lazily loaded main-process chunk (the subsystems, request-time modules) is written once and
-// reused by later launches instead of compiling those chunks again. The boot chunk itself (dist/main.js) is already
-// compiled when main.ts runs; NODE_COMPILE_CACHE set at launch covers it too.
-//
-// - Where: ~/Library/Caches/<bundleId>/node-compile-cache/<version> on macOS (a cache the OS may purge), and
-//   <userData>/node-compile-cache/<version> elsewhere. Node adds its own subfolder per Node version, arch and V8 flags.
-//   Portable mode: an entry is keyed by the chunk's path relative to that subfolder, so a prepared cache can seed it.
-// - Prepared cache (P14-7, as GOAT 1 scripts/lib/server-compile-cache.ts @916b5ccc1b2): a packaged app may carry
-//   <resources>/node-compile-cache (manifest.json and one file per lazy chunk), made at packaging time by the packaged
-//   app itself (GOAT2_WARM_COMPILE_CACHE=prepare, apps/desktop/scripts/prepare-compile-cache.ts). When its runtime
-//   (Electron, Node, platform, arch, V8 cache tag) and version key are this app's, each missing per-user entry is linked
-//   to the shipped file (copied when no link can be made). Node writes a cache file to a temporary name and renames it
-//   over the entry, so a shipped file is only ever read: a signed bundle or an install folder is never written.
-// - NODE_COMPILE_CACHE already set: the person's folder wins; the app calls enableCompileCache() without a folder and
-//   seeds nothing.
-// - After the first window painted, folders of other versions unused for 7 days are removed (asynchronously).
-// - GOAT2_WARM_COMPILE_CACHE=1: load every lazy chunk in dist, flush the cache, write .ready into the cache folder and
-//   exit. =prepare (packaged app only): the same into <resources>/node-compile-cache, then lay it out as a prepared
-//   cache. Capped at 60 s. No window, tray or host starts.
+// V8 module compile cache for Electron main-process chunks, with optional packaged prepared-cache seeding.
 import * as nodeModule from "node:module";
 import { constants as fsConstants, copyFileSync, existsSync, linkSync, lstatSync, readFileSync, realpathSync, symlinkSync } from "node:fs";
 import { chmod, copyFile, readdir, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
@@ -35,7 +13,6 @@ export const COMPILE_CACHE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 export const COMPILE_CACHE_WARM_CAP_MS = 60_000;
 export const BOOT_CHUNKS_FILE = "boot-chunks.json";
 
-/** Parses dist/boot-chunks.json (entry + static sibling chunks loaded before main.ts runs). */
 export function parseBootChunks(text: string): readonly string[] | null {
   let parsed: unknown;
   try {
@@ -61,17 +38,13 @@ export function parseBootChunks(text: string): readonly string[] | null {
   return out;
 }
 export const COMPILE_CACHE_READY_FILE = ".ready";
-/** In <resources>/node-compile-cache: the prepared cache's description. */
 export const PREPARED_MANIFEST_FILE = "manifest.json";
-/** Where every main-process chunk is loaded from in a packaged app, relative to its resources folder. */
 export const PREPARED_DIST_PREFIX = "app.asar/dist/";
 const PREPARED_MODULE = /^app\.asar\/dist\/[^/\\]+\.js$/u;
-/** Node names a cache file after its key: eight lowercase hex digits. */
 const CACHE_FILE = /^[0-9a-f]{8}$/u;
-/** Node's CachedCodeType for an ES module (src/compile_cache.h: kESM = 1); every dist chunk is one. */
+// Node CachedCodeType::kESM = 1 (src/compile_cache.h).
 const ESM_CACHE_TYPE = 1;
 
-/** The part of node:module this uses (Node 24.12+ for portable). */
 export interface CompileCacheApi {
   enableCompileCache(options?: string | { readonly directory?: string; readonly portable?: boolean }): {
     readonly status: number;
@@ -86,33 +59,25 @@ export interface CompileCacheApi {
 }
 
 export interface CompileCacheOutcome {
-  /** app: the app chose the version folder; env: NODE_COMPILE_CACHE chose it; prepare: the packaging run's folder. */
   readonly source: "app" | "env" | "prepare";
-  /** skipped: an AppImage, whose mount path (part of every cache key) changes at each launch. */
   readonly status: "enabled" | "already-enabled" | "disabled" | "skipped" | "failed";
-  /** The folder Node writes to (with its own runtime subfolder), when the cache is on. */
   readonly directory: string | null;
-  /** <root>/<version>, the folder pruning keeps; null when NODE_COMPILE_CACHE or a packaging run chose the folder. */
   readonly versionDir: string | null;
   readonly message?: string;
 }
 
 export type CompileCacheWarmMode = "user" | "prepare";
 
-/** What a prepared cache was made with; Node reads an entry only with all of it the same. */
 export interface PreparedRuntime {
   readonly electron: string;
   readonly node: string;
   readonly platform: string;
   readonly arch: string;
-  /** v8.cachedDataVersionTag(): the V8 version and flags, part of Node's cache subfolder name. */
   readonly v8Tag: number;
 }
 
 export interface PreparedEntry {
-  /** app.asar/dist/<chunk>.js */
   readonly module: string;
-  /** The cache file in the prepared folder. */
   readonly file: string;
 }
 
@@ -124,14 +89,10 @@ export interface PreparedManifest {
 }
 
 const SAFE_KEY = /^[A-Za-z0-9._-]+$/u;
-/** Set by the AppImage runtime to the image's path. */
 const APPIMAGE_ENV = "APPIMAGE";
-/** desktop.log detail of a prepare run outside a packaged app (never shown in the UI). */
 const PREPARE_NEEDS_PACKAGED_APP = "a prepare run needs a packaged app";
-/** desktop.log details of the prepare refusals below. */
 const PREPARE_ALREADY_PREPARED = "the app already has a prepared cache (packaging removes it first)";
 const PREPARE_STAPLED_APP = "the app carries a notarization ticket (cannot prepare an already-shipped bundle)";
-/** Seed skip reason: the per-user cache and the app are on different drives. */
 export const PREPARED_OTHER_VOLUME = "the cache and the app are on different drives";
 
 export function compileCacheRoot(input: { readonly platform: NodeJS.Platform; readonly homeDir: string; readonly bundleId: string; readonly userDataDir: string }): string {
@@ -140,20 +101,17 @@ export function compileCacheRoot(input: { readonly platform: NodeJS.Platform; re
     : join(input.userDataDir, COMPILE_CACHE_DIR_NAME);
 }
 
-/** <version>-<commit> as one file-safe folder name (at most 80 characters). */
 export function compileCacheVersionKey(version: string, commit: string): string {
   const raw = commit !== "" && commit !== "unknown" ? version + "-" + commit : version;
   const key = raw.replace(/[^A-Za-z0-9._-]+/gu, "_").slice(0, 80);
   return key === "" || key === "." || key === ".." ? "unversioned" : key;
 }
 
-/** GOAT2_WARM_COMPILE_CACHE: 1 fills the per-user cache, prepare the packaged app's prepared cache. */
 export function compileCacheWarmMode(env: Readonly<Record<string, string | undefined>>): CompileCacheWarmMode | null {
   const value = env["GOAT2_WARM_COMPILE_CACHE"];
   return value === "1" ? "user" : value === "prepare" ? "prepare" : null;
 }
 
-/** This process's runtime, as a prepared cache records it. */
 export function currentPreparedRuntime(): PreparedRuntime {
   return {
     electron: process.versions.electron ?? "",
@@ -164,18 +122,12 @@ export function currentPreparedRuntime(): PreparedRuntime {
   };
 }
 
-/**
- * The name Node 24 gives the portable cache entry of an ES module: CRC32 of the type byte, then of the module's path
- * relative to the cache's runtime subfolder. A prepare run checks it against the files Node wrote before shipping.
- */
+// Node 24 portable cache key: CRC32(ESM_CACHE_TYPE) chained with relative path from activeDir.
 export function compileCacheKey(activeDir: string, filename: string): string {
   return crc32(relative(activeDir, filename), crc32(Uint8Array.of(ESM_CACHE_TYPE))).toString(16).padStart(8, "0");
 }
 
-/**
- * Whether Node can key a chunk in dir by a path relative to the cache folder activeDir: not across drives on Windows,
- * where it keeps the absolute name (std::filesystem lexically_relative returns nothing).
- */
+// Windows cross-drive paths have no relative path; Node falls back to absolute keys.
 export function portableKeyReaches(activeDir: string, dir: string, path: Pick<typeof nodePath, "relative" | "isAbsolute"> = nodePath): boolean {
   return !path.isAbsolute(path.relative(activeDir, dir));
 }
@@ -216,12 +168,7 @@ export function enableMainCompileCache(input: {
   return enableAt(input.api, versionDir === null ? undefined : { directory: versionDir, portable: true }, source, versionDir);
 }
 
-/**
- * A packaging run (GOAT2_WARM_COMPILE_CACHE=prepare): the cache goes to <resources>/node-compile-cache (on macOS,
- * packaging runs this between Stage 1 pre-sign and Stage 3 final re-sign). Refused outside a packaged app, when a
- * notarization ticket (Contents/CodeResources) is stapled, and when the prepared folder already exists: the packager
- * removes it first, so an existing one means an installed app whose shipped entries users' caches link to.
- */
+// Refuses prepare outside a packaged app, on stapled notarized bundles, or if a prepared cache already exists.
 export function enablePreparingCompileCache(input: {
   readonly api: CompileCacheApi;
   readonly resourcesDir: string | null;
@@ -234,7 +181,6 @@ export function enablePreparingCompileCache(input: {
   return enableAt(input.api, { directory: join(input.resourcesDir, COMPILE_CACHE_DIR_NAME), portable: true }, "prepare", null);
 }
 
-/** The manifest, or why it cannot be used. */
 export function parsePreparedManifest(text: string): PreparedManifest | string {
   let value: unknown;
   try {
@@ -284,31 +230,21 @@ function describeRuntime(r: PreparedRuntime): string {
 }
 
 export interface SeedFs {
-  /** Throws when the file is missing. */
   readFile(path: string): string;
   exists(path: string): boolean;
-  /** True only for a regular file (not a link or folder). */
   isRegularFile(path: string): boolean;
-  /** A link at path to target: a symbolic link, a hard link on Windows. */
   link(target: string, path: string): void;
-  /** Copies source to a new path (fails when path exists). */
   copy(source: string, path: string): void;
 }
 
 export interface SeedOutcome {
   readonly linked: number;
   readonly copied: number;
-  /** Entries the per-user cache already had. */
   readonly present: number;
   readonly failed: number;
-  /** Why nothing was seeded. */
   readonly skipped?: string;
 }
 
-/**
- * Puts each prepared entry the per-user cache (activeDir, Node's runtime subfolder) lacks there: a link to the shipped
- * file, or a copy. Nothing when the manifest is missing, unreadable, or was made by another runtime or build.
- */
 export function seedPreparedCompileCache(input: {
   readonly preparedDir: string;
   readonly activeDir: string;
@@ -328,8 +264,7 @@ export function seedPreparedCompileCache(input: {
   if (typeof manifest === "string") return none(manifest);
   if (!sameRuntime(manifest.runtime, input.runtime)) return none("made for " + describeRuntime(manifest.runtime));
   if (manifest.versionKey !== input.versionKey) return none("made for " + manifest.versionKey);
-  // Node keys an entry by a relative path only when it can make one; across drives (Windows) it keeps the absolute
-  // name, so a seeded entry would never be read.
+  // Across drives on Windows Node keys by absolute path, so seeded portable entries would never match.
   if (!portableKeyReaches(input.activeDir, input.distDir)) return none(PREPARED_OTHER_VOLUME);
   let linked = 0;
   let copied = 0;
@@ -370,12 +305,7 @@ export interface PreparedFs {
   removeTree(path: string): Promise<void>;
 }
 
-/**
- * After a prepare run loaded every chunk and flushed: copies each chunk's entry from Node's runtime subfolder
- * (activeDir) up into the prepared folder, removes the subfolder, then writes manifest.json (last, so a manifest means
- * a complete cache). Refuses when a chunk has no entry under the name compileCacheKey computes (Node's key format
- * changed) or the chunks were not loaded from <resources>/app.asar/dist.
- */
+// Writes manifest.json last so its presence implies a complete prepared cache.
 export async function finishPreparedCompileCache(input: {
   readonly activeDir: string;
   readonly resourcesDir: string;
@@ -413,10 +343,6 @@ export interface PruneFs {
   utimes(path: string, atime: Date, mtime: Date): Promise<void>;
 }
 
-/**
- * Marks the current version folder as used now, then removes every other version folder under root whose last use is
- * more than maxAgeMs ago. Only plain folders with a version-key name are touched; links and files are left alone.
- */
 export async function pruneStaleCompileCaches(input: {
   readonly root: string;
   readonly keep: string;
@@ -460,10 +386,6 @@ export interface WarmOutcome {
   readonly directory: string | null;
 }
 
-/**
- * Loads every lazy chunk next to the entry and flushes the cache; .ready is written only when every chunk loaded, the
- * flush went through and the cap did not pass first. An older .ready is removed first.
- */
 export async function warmCompileCache(input: {
   readonly api: CompileCacheApi;
   readonly distDir: string;
@@ -511,7 +433,6 @@ export async function warmCompileCache(input: {
     flushed = false;
   }
   if (finished === "cap") return { ready: false, timedOut: true, loaded: [...loaded], failed: [...failed], directory };
-  // .ready vouches for a complete cache: every chunk loaded and the flush went through.
   if (!flushed || failed.length > 0) return { ready: false, timedOut: false, loaded, failed, directory };
   const marker = { loaded, durationMs: Math.round(input.clock.now() - startedAt) };
   try {
@@ -524,18 +445,13 @@ export async function warmCompileCache(input: {
 
 export interface MainCompileCache {
   readonly outcome: CompileCacheOutcome;
-  /** What seeding from the prepared cache did (null: not tried). */
   readonly seed: SeedOutcome | null;
-  /** One desktop.log line. */
   readonly summary: string;
   readonly warmMode: CompileCacheWarmMode | null;
-  /** Prunes other versions' folders in the background (call after the first window painted). */
   prune(log: (line: string) => void): void;
-  /** The warm run; resolves the process exit code (0 once .ready, or the prepared cache, is written). */
   warm(distDir: string, log: (line: string) => void): Promise<number>;
 }
 
-/** The compile cache of a run that will not boot (#5639: the data folder cannot be used): nothing is enabled or written. */
 export function skippedMainCompileCache(message: string): MainCompileCache {
   const outcome: CompileCacheOutcome = { source: "app", status: "skipped", directory: null, versionDir: null, message };
   return {
@@ -557,7 +473,6 @@ const realFs: PruneFs = {
   utimes: (path, atime, mtime) => utimes(path, atime, mtime),
 };
 
-/** The real file system for seedPreparedCompileCache. */
 export const nodeSeedFs = (platform: NodeJS.Platform): SeedFs => ({
   readFile: (path) => readFileSync(path, "utf8"),
   exists: (path) => existsSync(path),
@@ -567,7 +482,6 @@ export const nodeSeedFs = (platform: NodeJS.Platform): SeedFs => ({
   copy: (source, path) => copyFileSync(source, path, fsConstants.COPYFILE_EXCL),
 });
 
-/** The real file system for finishPreparedCompileCache. */
 export const nodePreparedFs: PreparedFs = {
   exists: (path) => stat(path).then(() => true, () => false),
   copyFile: async (source, destination) => {
@@ -590,7 +504,6 @@ function seedSummary(seed: SeedOutcome | null): string {
   return "; prepared: " + seed.linked + " linked, " + seed.copied + " copied, " + seed.present + " present" + (seed.failed > 0 ? ", " + seed.failed + " failed" : "");
 }
 
-/** main.ts's one call: enables the cache, seeds it from a prepared cache, and hands back pruning and the warm run. */
 export function startMainCompileCache(input: {
   readonly platform: NodeJS.Platform;
   readonly homeDir: string;
@@ -599,25 +512,20 @@ export function startMainCompileCache(input: {
   readonly version: string;
   readonly commit: string;
   readonly env: Readonly<Record<string, string | undefined>>;
-  /** process.resourcesPath of a packaged app, else null. */
   readonly resourcesDir: string | null;
-  /** The folder main.js and its chunks load from. */
   readonly distDir: string;
-  /** Why this run turns the cache off (#5639: a data folder GOAT cannot use); nothing is enabled or written then. */
   readonly skip?: string | null;
 }): MainCompileCache {
   if (input.skip) return skippedMainCompileCache(input.skip);
   const root = compileCacheRoot(input);
   const versionKey = compileCacheVersionKey(input.version, input.commit);
   const warmMode = compileCacheWarmMode(input.env);
-  // Canonicalize resourcesDir in prepare mode (as GOAT 1 server-compile-cache.ts): on macOS /var -> /private/var
-  // would otherwise disagree with the realpath Electron gives distDir (HERE) and Node gives getCompileCacheDir().
+  // Canonicalize resourcesDir on macOS (/var -> /private/var) to match realpath distDir and getCompileCacheDir().
   let prepareResourcesDir = input.resourcesDir;
   if (warmMode === "prepare" && prepareResourcesDir !== null) {
     try {
       prepareResourcesDir = realpathSync(prepareResourcesDir);
     } catch {
-      // Leave unresolved so enablePreparingCompileCache or finishPreparedCompileCache reports the path error cleanly.
     }
   }
   const outcome =

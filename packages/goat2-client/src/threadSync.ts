@@ -1,8 +1,6 @@
 // Parity-Pair: crates/goat2-client-core/src/stream.rs
 // Parity-Pair: crates/goat2-client-core/src/cursor.rs
 // Parity-Pair: crates/goat2-client-core/src/feed_projection/pagination.rs
-// Platform-neutral thread live-stream, log-line, and tool-output sync core of Web
-// (apps/web/src/host/store.ts).
 import {
   COMMAND_OUTPUT_TAIL_UTF16,
   isKnownTurnItem,
@@ -17,21 +15,13 @@ import {
 } from "@goat2/contracts-rs";
 import { threadKeyParts } from "./threadIdentity.ts";
 
-/** UTF-16 stream slice held as `{ base, text }` where `text` starts at UTF-16 offset `base`. */
 export interface StreamBuffer {
   readonly base: number;
   readonly text: string;
 }
 
-/** Stream kinds that carry tool output rather than assistant/reasoning/plan text. */
 export type ToolOutputKind = Extract<ContentStreamKind, "command_output" | "file_change_output">;
 
-/**
- * Live or recently-finished output of a tool item (`command_output` or `file_change_output`).
- * `base`: UTF-16 units dropped from the front when keeping a command tail (omitted when 0).
- * `rev`: count of full replacements (`replace: true` or offset-0 rewrite), omitted when 0.
- * `finishedRunId`: set when the item/run ended without persisted output in the log.
- */
 export interface ToolOutput {
   readonly kind: ToolOutputKind;
   readonly text: string;
@@ -40,22 +30,12 @@ export interface ToolOutput {
   readonly finishedRunId?: string;
 }
 
-/** Maximum finished live tool outputs retained per thread (oldest entries pruned FIFO). */
 export const FINISHED_OUTPUTS_KEPT = 64;
 
-/** True when `kind` is a tool-output stream kind. */
 export function isToolOutputKind(kind: ContentStreamKind | null | undefined): kind is ToolOutputKind {
   return kind === "command_output" || kind === "file_change_output";
 }
 
-/**
- * Applies one `text_append` chunk into a held `{ base, text }` buffer:
- * - `replace: true`: replaces buffer with `{ base: frame.offset, text: frame.text }`.
- * - `offset === 0` (without `replace: true`): treats replayed prefixes as `"same"`, otherwise replaces from 0.
- * - `offset > end`: gap past the held end -> `"resync"`.
- * - `offset + text.length <= base`: wholly before kept tail -> `"same"`.
- * - Overlapping slice mismatch -> `"resync"`; wholly covered overlap -> `"same"`; else appends new suffix.
- */
 export function appendStream(
   held: StreamBuffer | null,
   frame: { readonly offset: number; readonly text: string; readonly replace?: boolean | undefined },
@@ -92,7 +72,7 @@ export function appendStream(
   return { base, text: text + frame.text.slice(end - frame.offset) };
 }
 
-/** Cuts a stream to its last `max` UTF-16 units without splitting a surrogate pair. */
+// Cuts to the last `max` UTF-16 units without splitting a surrogate pair.
 export function keepTail(stream: StreamBuffer, max: number): StreamBuffer {
   if (stream.text.length <= max) return stream;
   let cut = stream.text.length - max;
@@ -108,7 +88,6 @@ function isStrictlyAscendingBySeq(lines: ReadonlyArray<LogLine>): boolean {
   return true;
 }
 
-/** Merges two log-line lists by `seq` (deduped, ascending). Entries in `b` win on equal `seq`. */
 export function mergeLines(a: ReadonlyArray<LogLine>, b: ReadonlyArray<LogLine>): LogLine[] {
   if (a.length === 0 && b.length === 0) return [];
   if (isStrictlyAscendingBySeq(a) && isStrictlyAscendingBySeq(b)) {
@@ -140,7 +119,6 @@ export function mergeLines(a: ReadonlyArray<LogLine>, b: ReadonlyArray<LogLine>)
   return [...bySeq.values()].sort((x, y) => x.seq - y.seq);
 }
 
-/** Returns the newest `run.started` line's `runId` in `lines`, or `null` if none is held. */
 export function newestRunId(lines: ReadonlyArray<LogLine>): string | null {
   for (let i = lines.length - 1; i >= 0; i--) {
     const line = lines[i];
@@ -149,10 +127,6 @@ export function newestRunId(lines: ReadonlyArray<LogLine>): string | null {
   return null;
 }
 
-/**
- * True when the newest run in `lines` already has an `item.completed` for `itemId`.
- * With no `run.started` held, any completion of `itemId` counts.
- */
 export function completedInNewestRun(lines: ReadonlyArray<LogLine>, itemId: string): boolean {
   for (let i = lines.length - 1; i >= 0; i--) {
     const line = lines[i];
@@ -163,10 +137,6 @@ export function completedInNewestRun(lines: ReadonlyArray<LogLine>, itemId: stri
   return false;
 }
 
-/**
- * Reverse scan for a matching `item.completed` line, stopping early when the matching `run.started`
- * is reached (Web `store.ts` `item_started` guard).
- */
 export function hasCompletedItem(
   lines: ReadonlyArray<LogLine>,
   itemId: string,
@@ -183,10 +153,6 @@ export function hasCompletedItem(
   return false;
 }
 
-/**
- * True when a `provider_native` subagent `item` in `"running"` state has a newer `updatedAt` than
- * its latest `item.completed` line in `lines` (a native child reopened for another turn under the same item id).
- */
 export function reopenedNative(item: TurnItem, lines: ReadonlyArray<LogLine>): boolean {
   if (
     !isKnownTurnItem(item) ||
@@ -214,16 +180,10 @@ export function reopenedNative(item: TurnItem, lines: ReadonlyArray<LogLine>): b
   return false;
 }
 
-/** True when an `item.completed` line carries its output inline or in a blob reference. */
 export function outputPersisted(line: { readonly item: TurnItem; readonly blob?: unknown }): boolean {
   return typeof (line.item as { readonly output?: unknown }).output === "string" || line.blob != null;
 }
 
-/**
- * Marks one item's unfinished live tool output (or all unfinished entries when `itemId` is omitted)
- * as finished under `runId`, pruning the oldest finished entries past `FINISHED_OUTPUTS_KEPT`.
- * Returns the exact `outputs` reference unchanged when nothing transitions.
- */
 export function finishToolOutputMap<T extends ToolOutput>(
   outputs: Readonly<Record<string, T>>,
   runId: string,
@@ -268,7 +228,6 @@ function pruneFinishedEntries<T extends ToolOutput>(items: Record<string, T>): v
   }
 }
 
-/** Frame fields consumed by `applyTextAppendUpdate`. */
 export interface TextAppendFrameInput {
   readonly itemId: string;
   readonly offset: number;
@@ -277,7 +236,6 @@ export interface TextAppendFrameInput {
   readonly streamKind?: ContentStreamKind | undefined;
 }
 
-/** Discriminated decision returned by `applyTextAppendUpdate` so each client updates its own state shape. */
 export type TextAppendUpdate =
   | { readonly kind: "noop" }
   | { readonly kind: "resync" }
@@ -291,11 +249,6 @@ export type TextAppendUpdate =
       readonly isFirstDelta: boolean;
     };
 
-/**
- * Pure `text_append` reducer shared by Web (`store.ts`) and Mobile runtime (`threadProjection.ts`).
- * Decides whether a chunk is a no-op, requires `resync_item`, updates `toolOutput` (with
- * `COMMAND_OUTPUT_TAIL_UTF16` tailing and `rev` tracking), or updates `streaming` + `streamKinds`.
- */
 export function applyTextAppendUpdate(
   state: {
     readonly lines: ReadonlyArray<LogLine>;
@@ -356,20 +309,12 @@ export function applyTextAppendUpdate(
   };
 }
 
-/** Value equality for nullable `ThreadCursor` pairs (`epoch` and `seq`). */
 export function threadCursorEquals(a: ThreadCursor | null, b: ThreadCursor | null): boolean {
   return a === b || (a !== null && b !== null && a.epoch === b.epoch && a.seq === b.seq);
 }
 
-// ---- Folded settled turns (subscribe_thread foldSettledTurns, Perf-R6a) ----
-
-/** Lines one read_page asks for while a folded turn expands (FoldedTurnDigest: "paged by 500"). */
 export const FOLDED_TURN_PAGE_LINES = 500;
 
-/**
- * A folded turn being expanded: the read_page in flight (null once it failed), the seq it reads below, and the short
- * client id its pages are named after (`base`, then `base:before`).
- */
 export interface FoldPage {
   readonly reqId: string | null;
   readonly base: string;
@@ -377,11 +322,7 @@ export interface FoldPage {
   readonly error?: string;
 }
 
-/**
- * The read_page that loads the part of a folded turn's omitted range below `before` (newest first, at most
- * FOLDED_TURN_PAGE_LINES lines), or null once `before` reaches `fromSeq`. `reqId` is a short client id (the host
- * refuses ids over 256 characters), unique so the answer is told apart from every other page.
- */
+// `reqId` must stay <= 256 chars (host limit) and unique per page.
 export function foldedTurnReadPage(input: {
   readonly threadKey: string;
   readonly machine: MachineRef | undefined;
@@ -399,10 +340,6 @@ export function foldedTurnReadPage(input: {
   };
 }
 
-/**
- * Where a folded turn's next page starts after an answer with `lines`: below the lowest line returned, or null when
- * the range is loaded (the lowest line is at or under `fromSeq`, the page was empty, or the host has nothing older).
- */
 export function nextFoldedTurnBefore(
   digest: Pick<FoldedTurnDigest, "fromSeq">,
   lines: ReadonlyArray<{ readonly seq: number }>,
@@ -413,7 +350,6 @@ export function nextFoldedTurnBefore(
   return hasMore && Number.isFinite(lowest) && lowest > digest.fromSeq ? lowest : null;
 }
 
-/** The digests whose omitted range reaches seq `firstSeq` or later (the ones a cached tail of lines still needs). */
 export function foldedTurnsFrom<D extends Pick<FoldedTurnDigest, "toSeq">>(
   digests: ReadonlyArray<D> | undefined,
   firstSeq: number,
@@ -422,14 +358,7 @@ export function foldedTurnsFrom<D extends Pick<FoldedTurnDigest, "toSeq">>(
   return kept && kept.length > 0 ? kept : undefined;
 }
 
-/**
- * Returns the upper `before` seq cursor of the newest unloaded history gap in `lines`, or `null`
- * when `lines` has no unloaded gap. Internal gaps (past `seq === 1`) are inspected ONLY on
- * branched threads (which can receive sparse active-branch replays from `replay_branch.rs`),
- * leaving linear & folded-turn threads strictly on the `first.seq > 1` rule.
- * Any `before` seq already listed in `clearedGapBefores` (e.g. skipped unknown event tags) is
- * skipped so scroll-back advances monotonically without looping on the same `before` cursor.
- */
+// Internal gaps are inspected only on branched threads (sparse active-branch replays); `clearedGapBefores` prevents scroll-back loops.
 export function newestSeqGapBefore(
   lines: ReadonlyArray<{ readonly seq: number; readonly type?: string }>,
   foldedTurns?: ReadonlyArray<Pick<FoldedTurnDigest, "fromSeq" | "toSeq">> | undefined,
@@ -452,13 +381,7 @@ export function newestSeqGapBefore(
   return null;
 }
 
-/**
- * After `read_page(before)` merges into `merged`, every readable seq immediately below `before`
- * has already been fetched. If `merged` still has no `before - 1` (skipped unknown event tags or
- * truncated start), record `before` so subsequent scroll-back skips past it without looping.
- * A terminal page also proves there is nothing before the new first line, even if seq 1
- * was unreadable. Use the merged log before any local window eviction.
- */
+// Record unfillable seq gaps (skipped unknown tags or truncated start) so scroll-back advances monotonically; run before local window eviction.
 export function recordResolvedGapBefore(
   merged: ReadonlyArray<{ readonly seq: number }>,
   beforeSeq: number | undefined,
@@ -478,10 +401,7 @@ export function recordResolvedGapBefore(
   return [...(cleared ?? []), beforeSeq];
 }
 
-/**
- * Merges a newly received same-epoch `ReplayGap` with an existing unbackfilled `ReplayGap` so
- * consecutive over-budget reconnects never orphan an earlier internal gap on linear threads.
- */
+// Union same-epoch ReplayGaps so consecutive over-budget reconnects never orphan an earlier internal gap.
 export function mergeReplayGap(
   prev: ReplayGap | null | undefined,
   next: ReplayGap | null | undefined,
@@ -498,11 +418,6 @@ export function mergeReplayGap(
   };
 }
 
-/**
- * Advances a `ReplayGap` descriptor after applying a bounded `history_backfill` slice.
- * Returns `null` once the gap is completely filled (`!hasMore`, empty slice, cursor reached `fromSeq`,
- * or a non-advancing response).
- */
 export function advanceReplayGap(
   gap: ReplayGap | null | undefined,
   lines: ReadonlyArray<{ readonly seq: number }>,

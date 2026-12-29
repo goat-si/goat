@@ -1,36 +1,25 @@
-// Paired phones (lane R-E over R-D's phones contract): the host's capability (host_status.phones), its phone list
-// (subscribe_phones), the pairings waiting for the person and how recent ones ended. One subscription however many
-// views watch, renewed only on reconnect. subscribe_phones is sent only while host_status says the host serves phones,
-// so a host without them never sees it and the pairing controls stay Planned.
-//
-// Platform-neutral core (Part 3 slice 5A): the platform passes its machine noun ("Mac", "PC", ...) into the copy that
-// names this machine, so no i18n module is imported here.
+// Subscribes to `subscribe_phones` only once `host_status` advertises phones capability.
 import type { ClientFrame, HostFrame, PhoneCapacity, PhoneInviteEndReason, PhonePairingOutcome, PhoneRow } from "@goat2/contracts-rs";
 import type { HostStatusFeedSource } from "./artifactsFeed.ts";
 import type { CommandResult } from "./wire.ts";
 
 export type { HostStatusFeedEvent, HostStatusFeedSource } from "./artifactsFeed.ts";
 
-/** How a pairing shown to the person ended, apart from `full` (see phonesFullMessage); accepted needs no line. */
 export const PHONE_PAIRING_OUTCOME_COPY = {
   declined: "Declined. The phone was not paired.",
   expired: "The pairing expired before it was answered.",
 } as const;
 
-/** The refusal when this machine already lists the most phones it can; `machineNoun` is the platform's word for it. */
 export function phonesFullMessage(machineNoun: string): string {
   return `This ${machineNoun} already has the most devices it can pair. Remove one first.`;
 }
 
-/** What a phone command's refusal says to the person; null when it went through. `machineNoun` is read only for the
- * refusal that names this machine. */
 export function phoneCommandMessage(result: CommandResult, machineNoun: () => string): string | null {
   if (result.ok) return null;
   switch (result.error?.reason) {
     case "already_answered": return "That pairing was already answered.";
     case "pairing_not_found": return "That pairing is no longer waiting.";
     case "phones_full": return phonesFullMessage(machineNoun());
-    // R-D (goat2_mesh_pairing): gone from this host's list, the Pen node has not taken the change yet; the host retries.
     case "phones_not_revoked_at_node": return "Removed here; this machine is still telling its network. The phone can't use it meanwhile.";
     case "not_available": {
       const raw = (result.error?.message ?? "").toLowerCase();
@@ -62,43 +51,30 @@ export interface PhonePairing {
   readonly expiresAt: string;
 }
 export interface PhonePairingEnd { readonly pairingId: string; readonly inviteId: string | null; readonly outcome: PhonePairingOutcome }
-/** An invite of this machine that stopped pairing (phone_invite_ended, #5642): a QR showing it can no longer pair. */
 export interface PhoneInviteEnd { readonly inviteId: string; readonly reason: PhoneInviteEndReason }
 
-/** A paired phone checks this computer. Only a window on this computer is told the digits. */
 export interface PhoneMachineCheck {
   readonly runId: string;
   readonly phoneName: string;
   readonly code: string;
-  /** Unix milliseconds. */
   readonly expiresAt: number;
 }
 
 export interface PhonesFeed {
-  /** host_status has answered: until then the capability is unknown. */
   readonly known: boolean;
-  /** Present when this host serves phones. */
   readonly capacity: PhoneCapacity | null;
-  /** The host's whole list, null until it arrives (kept while disconnected). */
   readonly phones: readonly PhoneRow[] | null;
-  /** Pairings waiting for the person, oldest first. */
   readonly pairings: readonly PhonePairing[];
-  /** The last few endings (newest last), so a view can say how a pairing it showed ended. */
   readonly ended: readonly PhonePairingEnd[];
-  /** Invites the host said stopped pairing (newest last, at most 64), so a view drops a QR whose invite ended, also
-   * when the end arrived before the answer to its own create_phone_invite. */
   readonly endedInvites: readonly PhoneInviteEnd[];
-  /** Bumped by every connection to the host: a QR made under an older connection may have ended unseen meanwhile. */
+  // Bumped per connection so QRs created before a reconnect know an invite end may have been missed.
   readonly connection: number;
   readonly machineCheck: PhoneMachineCheck | null;
-  /** The host refused the phones feed (its reason). */
   readonly unavailable: string | null;
 }
 
-/** The feed before the host's first answer. */
 export const EMPTY_PHONES_FEED: PhonesFeed = { known: false, capacity: null, phones: null, pairings: [], ended: [], endedInvites: [], connection: 0, machineCheck: null, unavailable: null };
 const ENDED_KEPT = 8;
-// As many as the host keeps for a feed that fell behind (phones.rs INVITE_ENDS_KEPT).
 const INVITE_ENDS_KEPT = 64;
 
 export class PhonesFeedController {
@@ -168,7 +144,6 @@ export class PhonesFeedController {
     this.phonesSubId = null;
   }
 
-  /** True when the frame was this feed's. */
   onFrame(frame: HostFrame): boolean {
     const subId = "subId" in frame ? frame.subId : undefined;
     if (subId === undefined || subId === null) return false;

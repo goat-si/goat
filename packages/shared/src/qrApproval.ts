@@ -355,11 +355,7 @@ function parseExpSeconds(rawExp: string | undefined): number | null {
   return expSec;
 }
 
-/**
- * Returns `true` for any `goat2-approve:*` URI or external `goat2*://approve*`,
- * `goat2*://mesh-join*`, `goat2*://web-login*` deep link so OS deep-link handlers
- * (`appLinking.ts`) fail closed against Quishing attempts.
- */
+/** Fails closed on `goat2-approve:*` and external approval deep links to block Quishing. */
 export function isBlockedExternalApprovalDeepLink(raw: string): boolean {
   if (typeof raw !== "string") {
     return false;
@@ -375,11 +371,6 @@ export function isBlockedExternalApprovalDeepLink(raw: string): boolean {
   return EXTERNAL_APPROVAL_DEEP_LINK_PATTERN.test(trimmed);
 }
 
-/**
- * Enforces the strict HTTPS origin allowlist for temporary web QR login.
- * Rejects `http://`, `javascript:`, lookalikes (`https://app.trygoat.ai.evil.com`),
- * paths, queries, fragments, and userinfo.
- */
 export function validateTempWebOrigin(
   origin: string,
   opts?: TempWebOriginOptions,
@@ -424,10 +415,6 @@ export function isAllowedTempWebOrigin(origin: string, opts?: TempWebOriginOptio
   return validateTempWebOrigin(origin, opts).ok;
 }
 
-/**
- * Builds a canonical Scenario 1 (Permanent Mesh Join) QR URI:
- * `goat2-approve:mesh/v1?c=<joinChallenge>&p=<newDevicePubKeyHash>&m=<targetMeshId>&a=<approverNodeId>&r=<requestId>&e=<expSec>`
- */
 export function buildMeshJoinQrUri(input: BuildMeshJoinQrUriInput): string {
   assertNoForbiddenInputKeys(input);
 
@@ -548,10 +535,6 @@ export function parseMeshJoinQrUri(
   };
 }
 
-/**
- * Builds a canonical Scenario 2 (Ephemeral Temporary Web Login) QR URI:
- * `goat2-approve:web/v1?s=<qrSessionId>&n=<nonce>&p=<webPubKeyHash>&o=<encodedOrigin>&e=<expSec>`
- */
 export function buildTempWebQrUri(input: BuildTempWebQrUriInput): string {
   assertNoForbiddenInputKeys(input);
 
@@ -674,10 +657,6 @@ export function parseTempWebQrUri(
   };
 }
 
-/**
- * Classifies a scanned QR payload for in-app approval handling.
- * Returns `null` when the payload is not an approval QR / external approval deep link.
- */
 export function classifyApproveQrPayload(
   raw: string,
   nowMs: number = Date.now(),
@@ -757,7 +736,6 @@ function encodeUint32BE(value: number): Uint8Array {
   return out;
 }
 
-/** Encodes a non-negative safe integer into an 8-byte big-endian Uint8Array. */
 export function uint64BE(value: number): Uint8Array {
   if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) {
     throw new RangeError(`uint64BE requires a non-negative safe integer, got ${value}`);
@@ -776,7 +754,6 @@ export function uint64BE(value: number): Uint8Array {
   return out;
 }
 
-/** Length-prefixed UTF-8 framing: `uint32BE(utf8Bytes.length) || utf8Bytes`. */
 export function lp(s: string): Uint8Array {
   if (typeof s !== "string") {
     throw new TypeError("lp expects a string");
@@ -847,7 +824,6 @@ function encodeBase64UrlUnpadded(bytes: Uint8Array): string {
   return parts.join("");
 }
 
-/** Computes the 43-char unpadded base64url `SHA-256(signPub32 || 0x00 || noisePub32)`. */
 export function computeDevicePubKeyHashBase64Url(
   signPub32: Uint8Array,
   noisePub32: Uint8Array,
@@ -861,9 +837,6 @@ export function computeDevicePubKeyHashBase64Url(
   return encodeBase64UrlUnpadded(sha256(input));
 }
 
-/**
- * `PhoneBindPairV1 = "goat2-phone-bind-pair/v1\x00" || noisePub(32) || handshakeHash(32) || signPub(32)`
- */
 export function buildPhoneBindPairV1Transcript(
   noisePub32: Uint8Array,
   handshakeHash32: Uint8Array,
@@ -877,9 +850,6 @@ export function buildPhoneBindPairV1Transcript(
   ]);
 }
 
-/**
- * `PhoneBindSessionV1 = "goat2-phone-bind-session/v1\x00" || lp(meshId) || lp(phoneId) || uint64BE(pairingGen) || noisePub(32) || signPub(32)`
- */
 export function buildPhoneBindSessionV1Transcript(
   meshId: string,
   phoneId: string,
@@ -897,9 +867,6 @@ export function buildPhoneBindSessionV1Transcript(
   ]);
 }
 
-/**
- * `MeshJoinApproveV1 = "goat2-qr-mesh-join/v1\x00" || lp(meshId) || lp(accountId) || lp(approverNodeId) || lp(requestId) || lp(joinChallenge) || uint64BE(qrExpiresAtMs) || newDeviceSignPub(32) || newDeviceNoisePub(32) || lp(hostFingerprint) || lp(verifyCode) || lp(approverPhoneId) || approverSignPub(32) || uint64BE(approvedAtMs)`
- */
 export function buildMeshJoinApproveV1Transcript(
   params: MeshJoinApproveV1TranscriptParams,
 ): Uint8Array {
@@ -921,9 +888,6 @@ export function buildMeshJoinApproveV1Transcript(
   ]);
 }
 
-/**
- * `TempWebGrantV1Transcript = "goat2-temp-web-grant/v1\x00" || lp(accountId) || lp(meshId) || lp(targetNodeId) || lp(grantId) || lp(sessionId) || lp(nonce) || lp(origin) || webSignPub(32) || webNoisePub(32) || lp("temporary_web_session") || uint64BE(issuedAtMs) || uint64BE(expiresAtMs) || uint64BE(idleTimeoutMs) || lp(approverPhoneId) || approverSignPub(32)`
- */
 export function buildTempWebGrantV1Transcript(
   params: TempWebGrantV1TranscriptParams,
 ): Uint8Array {

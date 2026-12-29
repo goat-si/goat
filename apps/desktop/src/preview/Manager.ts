@@ -1,9 +1,3 @@
-// The desktop browser manager: composes TabLife, Input, ControlSession, Screencast and Recording (lane P3-B plan D2,
-// 2a and 2b). Lifted from GOAT v1 apps/desktop/src/preview/Manager.ts @ 916b5ccc1b2, adapted to plain TypeScript:
-// setMainWindow :1458-1489 (the frame-capture half in Screencast.ts, stopAllRecordings on close :1478-1486 in
-// Recording.ts; no picture-in-picture), destroy :3292-3307, the returned operations :3309-3360 (the slice-1, 2a and
-// 2b subset of the v1 PreviewManager service :3362-3473, incl. startRecording / stopRecording / saveRecording /
-// subscribeRecordingInputs). GOAT 2: subscribeRecordingPrivate, and a closed tab's recording ends with the tab.
 import { redactAxTreePasswords } from "@goat2/browser-core";
 import { createAgentTabIdleThrottle } from "./AgentTabIdleThrottle.ts";
 import { createAnnotationCapture } from "./AnnotationCapture.ts";
@@ -64,7 +58,6 @@ export * from "./ManagerErrors.ts";
 
 export type PreviewManager = ReturnType<typeof createPreviewManager>;
 
-/** How long a tab's AX tree stays warm between observe calls before disabling Accessibility (reduces SPA thrash). */
 const ACCESSIBILITY_WARM_MS = 30_000;
 
 export const createPreviewManager = (
@@ -74,16 +67,12 @@ export const createPreviewManager = (
     readonly backgroundThrottling?: BackgroundThrottlingController;
     readonly popupPreload?: string;
     readonly onPersonDialog?: (presentation: JavaScriptDialogPresentation) => void;
-    /** #5783: the person's Leave/Cancel answer to a person-owned tab's beforeunload. */
     readonly onBeforeUnload?: BeforeUnloadPrompt;
     readonly onGuestPromptReset?: (webContentsId: number) => void;
-    /** A guest joined its tab: notices (recordPageNotice) reach its agent from now on. */
     readonly onGuestRegistered?: (webContentsId: number) => void;
     readonly egress?: AgentEgressOptions;
-    /** Browser 4.1: registered browser partitions (agent profile readback) and the download records. */
     readonly browserPartitions?: { readonly partitionOf: (session: unknown) => string | undefined; readonly has: (partition: string) => boolean };
     readonly downloads?: () => ReadonlyArray<DesktopPreviewDownloadRecord>;
-    /** #7090: hidden-window bootstrap and renderer readiness gate for agent tab opens. */
     readonly agentTabHost?: {
       ensureReady(input: { readonly requestId: string; readonly deadlineAt?: number }): Promise<AgentTabRendererReadyResult>;
       hasReadyRenderer(): boolean;
@@ -164,9 +153,6 @@ export const createPreviewManager = (
       }, AGENT_RENDERING_GRACE_MS),
     );
   };
-  // One answer to "must this guest keep running while hidden": an agent owns the tab or is driving it right now, or
-  // its page shows a dialog. Such a guest is never throttled, frozen or closed for idleness (the closures run after
-  // automation, input and tabs exist).
   const mustStayAwake = (tabId: string): boolean =>
     automation.isAgentTab(tabId) || input.isAgentInjectingInput(tabId) || tabs.hasOpenDialog(tabId);
   const control = createControlSessions({ port, store, mustStayAwake });
@@ -290,7 +276,6 @@ export const createPreviewManager = (
         try {
           wc.off("found-in-page", onFoundInPage);
         } catch {
-          // Ignore errors when detaching listeners from an already destroyed WebContents.
         }
       },
     });
@@ -326,13 +311,9 @@ export const createPreviewManager = (
       wc.stopFindInPage("clearSelection");
     });
   };
-  // The automation port (P3-B; P3-S's host channel calls automation.portFor(threadKey)). Agent tabs open in the
-  // renderer's Browser tab, which hears about them through subscribeAgentTabRequests (ipc.ts forwards them).
   const agentTabListeners = new Set<(request: DesktopPreviewAgentTabRequest) => void>();
   const lifecycleEnabled = new WeakSet<object>();
-  /** Pages with more DOM nodes than this are not snapshotted for observe() (main-process memory and time). */
   const MAX_OBSERVE_NODES = 250_000;
-  /** The tab's live guest and its control session (supports managed popups too), or why there is none. */
   const sessionFor = async (tabId: string) => {
     const webContentsId = store.get().get(tabId)?.webContentsId;
     const wc =
@@ -345,11 +326,9 @@ export const createPreviewManager = (
       return { wc, session: await control.ensureControlSession(wc) };
     } catch (error) {
       if (wc.isDestroyed()) return null;
-      // Only DevTools is reported as DevTools; another debugger or a failed attach is "unavailable".
       return error instanceof PreviewAutomationDevToolsOpenError || wc.isDevToolsOpened() ? ("devtools_open" as const) : ("unavailable" as const);
     }
   };
-  /** A relayed deadline as the renderer reads it (P3-S): {} without one, null once it has passed (nothing is sent). */
   const rendererDeadline = (deadlineAt: number | undefined): { expiresInMs: number; deadlineAtMs: number } | Record<string, never> | null => {
     if (deadlineAt === undefined) return {};
     const left = Math.floor(deadlineAt - deadlineClock());
@@ -583,7 +562,7 @@ export const createPreviewManager = (
           return "unavailable";
         }
       },
-      // The paired person's own live frame: no control session needed, nothing masked, so never "private".
+      // Person's live view skips CaptureRedaction so sign-in pages never turn private.
       captureLiveJpeg: async (tabId, options) => {
         try {
           return (await liveFrames.captureLiveJpeg(tabId, options)) ?? "image_too_large";
@@ -600,15 +579,12 @@ export const createPreviewManager = (
       },
       ...domHelpers,
       runInPage: inPage.runInPage,
-      // The lease and observe() ride the tab's shared ControlSession (one debugger per guest); DevTools is a refusal.
       cdp: async (tabId) => {
         const found = await sessionFor(tabId);
         if (found === null || typeof found === "string") return found;
         const { wc, session } = found;
         const debuggerOf = session.debugger;
-        // Lifecycle events for leases, once per attached session (a reattach after DevTools or a recovery is a new
-        // BrowserControlSession on the same wc.debugger, so it is enabled again: review P2 on cd3434d). Content-free
-        // after projection; nothing else on the session reads them, so they stay on for its life.
+        // Enable once per BrowserControlSession so reattach after DevTools/recovery re-enables it.
         if (!lifecycleEnabled.has(session)) {
           lifecycleEnabled.add(session);
           void debuggerOf.sendCommand("Page.setLifecycleEventsEnabled", { enabled: true }).catch(() => undefined);
@@ -619,7 +595,7 @@ export const createPreviewManager = (
           send: (method, params, frameId) => oopifRouter.sendForFrame(tabId, flattened, method, params, frameId),
           onEvent: (listener) => {
             const onMessage = (_event: Electron.Event, method: string, params: unknown, sessionId?: string) => {
-              // An iframe's own target reports its loads and dialogs as Page events too: they are not the tab's.
+              // Ignore subframe Page.* events so iframe loads/dialogs aren't treated as top-level tab events.
               if (!sessionId || !method.startsWith("Page.")) listener(method, params);
             };
             debuggerOf.on("message", onMessage);
@@ -632,7 +608,6 @@ export const createPreviewManager = (
           },
         };
       },
-      // observe(): Chromium's own snapshots, no page script (ObservationDraftBuilder.ts); cookies for masking only.
       observeSources: async (tabId) => {
         const found = await sessionFor(tabId);
         if (found === null || typeof found === "string") return found;
@@ -641,7 +616,6 @@ export const createPreviewManager = (
         clearTimeout(axWarm.get(tabId));
         axWarm.delete(tabId);
         try {
-          // A page too large to snapshot is refused before any snapshot work (review P2 on 1058fc1).
           await send("Performance.enable");
           const metrics = (await send("Performance.getMetrics").finally(() => send("Performance.disable").catch(() => undefined))) as {
             metrics?: Array<{ name: string; value: number }>;
@@ -655,7 +629,7 @@ export const createPreviewManager = (
               includePaintOrder: true,
               includeDOMRects: true,
             }),
-            // Password glyph runs collapse to the fixed 8-bullet mask before the tree reaches the observation (Part 4-2 2.7).
+            // Mask password glyph runs before the AX tree reaches observation.
             send("Accessibility.getFullAXTree").then(redactAxTreePasswords),
             send("Page.getFrameTree"),
             readObservationCookies(send, topUrl),
@@ -705,8 +679,7 @@ export const createPreviewManager = (
         } catch {
           return wc.isDestroyed() ? null : "unavailable";
         } finally {
-          // getFullAXTree leaves full accessibility mode on for the page until disabled (review P2 on 1058fc1); the
-          // disable waits out a short warm window so an observe burst does not rebuild the tree on every call.
+          // getFullAXTree leaves Accessibility enabled; delay disable so observe bursts avoid AX rebuild thrash.
           if (!wc.isDestroyed()) {
             const timer = setTimeout(() => { axWarm.delete(tabId); if (!wc.isDestroyed()) void send("Accessibility.disable").catch(() => undefined); }, ACCESSIBILITY_WARM_MS);
             timer.unref?.();
@@ -804,7 +777,7 @@ export const createPreviewManager = (
     recordings.clearListeners();
   };
 
-  /** True while an agent, and no person, controls the guest. Contents that are neither a tab nor a popup count as agent-controlled. */
+  // Unknown webContents fail closed as agent-controlled.
   const isAgentControlledWebContents = (webContentsId: number): boolean => {
     const tabId = store.tabIdForWebContents(webContentsId);
     const popup = tabId === null ? tabs.listPopups().find((entry) => entry.webContents.id === webContentsId) : undefined;
@@ -815,7 +788,6 @@ export const createPreviewManager = (
     if (owners.some((id) => input.isHumanControlling(id) || input.isExplicitHumanTakeover(id) || controllerOf(id) === "human")) return false;
     return owners.some((id) => automation.isAgentTab(id) || controllerOf(id) === "agent");
   };
-  /** Whether an agent controls a tab or popup that shows this origin; with no origin, any tab or popup. */
   const isAgentControlledOrigin = (origin: string | null): boolean => {
     const guests = [...store.get().values()].flatMap((tab) => (tab.webContentsId === null ? [] : [port.fromId(tab.webContentsId)]));
     return [...guests, ...tabs.listPopups().map((popup) => popup.webContents)].some(
@@ -824,7 +796,6 @@ export const createPreviewManager = (
   };
   return {
     setMainWindow,
-    /** The page that may drive the manager (ipc.ts refuses every other sender). */
     mainWindowContents: (): Electron.WebContents | undefined =>
       currentMainWindow === undefined || currentMainWindow.isDestroyed()
         ? undefined
@@ -847,12 +818,7 @@ export const createPreviewManager = (
       return finished;
     },
     cancelIdleTabClose: tabs.cancelIdleTabClose,
-    /**
-     * The hibernation poster of a tab inside its begun idle close (P4-E): a small redacted JPEG data URL, or null.
-     * Fail closed: null without an active matching reservation, for a non-http(s) page, a sign-in/payment host, open
-     * DevTools or no control session, for any page where the shared secret ruleset hid something or a frame could not
-     * be checked (CaptureRedaction.sensitive), and when the reservation ended or the page navigated meanwhile.
-     */
+    /** Fail-closed hibernation poster: returns null on missing reservation, sensitive/non-http(s) pages, DevTools, or navigation. */
     captureIdleTabPoster: async (tabId: string, id: string, version: number): Promise<DesktopPreviewTabPoster | null> => {
       const guest = tabs.activeIdleCloseGuest(tabId, id, version);
       const wc = guest === null ? undefined : port.fromId(guest);
@@ -963,14 +929,12 @@ export const createPreviewManager = (
     },
     subscribeStateChanges: (listener: StateListener): (() => void) => keyboardShield.subscribeStates(listener),
     subscribeOpenLinks: (listener: OpenLinkListener): (() => void) => tabs.subscribeOpenLinks(listener),
-    /** Agent tab open/close requests for the renderer (ipc.ts forwards them on PREVIEW_AGENT_TAB_CHANNEL). */
     subscribeAgentTabRequests: (listener: (request: DesktopPreviewAgentTabRequest) => void): (() => void) => {
       agentTabListeners.add(listener);
       return () => {
         agentTabListeners.delete(listener);
       };
     },
-    /** The automation port factory: portFor(threadKey) for P3-S's authenticated host channel. */
     automation,
     captureScreenshot: screencast.captureScreenshot,
     revealArtifact: screencast.revealArtifact,
@@ -988,11 +952,8 @@ export const createPreviewManager = (
     isPicking: annotation.isPicking,
     subscribeAnnotationCaptured: annotation.subscribeCaptured,
     subscribePickState: annotation.subscribePickState,
-    /** Test access to the live debugger session of a guest. */
     controlSession: (webContentsId: number) => control.get(webContentsId),
-    /** Test access to the frame-capture sessions. */
     screencast,
-    /** Test access to the recordings. */
     recording: recordings,
     destroy,
   };

@@ -1,16 +1,3 @@
-// Desktop H-23 low-memory watchdog (PRD Part 5):
-// - OS-accurate memory sampling:
-//     * macOS: NEVER reads os.freemem() (file cache fills free RAM on healthy Macs); monitors RSS, V8 heap, and Electron working set.
-//     * Linux: reads MemAvailable from /proc/meminfo (never os.freemem()) + RSS + V8 heap + Electron working set.
-//     * Windows: reads os.freemem() (ullAvailPhys) + RSS + V8 heap + Electron working set.
-// - On warning/critical: runs main V8 idle_heap_reclaim (within its own cooldown and heap threshold), triggers renderer
-//   pressure reclaim, and broadcasts "memory:watchdog" over MessagePort RPC so web reclaimers shed caches immediately.
-// - Backs off while the same pressure lasts (30 s, 60 s, ... up to 300 s): main RSS and the app's working set often stay
-//   above a threshold for as long as the app runs, whatever a reclaim gives back. Worse pressure is acted on at once.
-// - Also publishes a level that changed without a reclaim: a higher one at once, a lower one (back to normal included)
-//   after it lasted recoveryHoldMs, so windows can undo what they gave up and a hovering value does not flap.
-// - Logs private memory per process beside resident and working-set sizes, which count shared pages (Electron's own code
-//   in every process) and freed pages the OS has not taken back yet.
 import { readFileSync } from "node:fs";
 import { freemem } from "node:os";
 import * as v8 from "node:v8";
@@ -18,9 +5,7 @@ import type { DesktopMemoryWatchdogEvent, DesktopMemoryWatchdogSeverity } from "
 
 export interface LowMemoryWatchdogStatus {
   readonly enabled: boolean;
-  /** The level the windows were last told; "normal" while the watchdog is off. */
   readonly severity: DesktopMemoryWatchdogSeverity;
-  /** The level of the latest check, before any hold. */
   readonly sampledSeverity: DesktopMemoryWatchdogSeverity;
   readonly triggerCount: number;
   readonly lastTriggerAt: number | null;
@@ -28,11 +13,9 @@ export interface LowMemoryWatchdogStatus {
   readonly rssBytes: number;
   readonly heapUsedBytes: number;
   readonly availableMemoryBytes: number | null;
-  /** The per-process breakdown of the last trigger. */
   readonly lastAppMemory: AppMemoryReading | null;
 }
 
-/** The part of Electron's ProcessMetric the watchdog reads; sizes in KB. */
 export interface AppProcessMetricLike {
   readonly pid: number;
   readonly type: string;
@@ -44,14 +27,12 @@ export interface AppProcessMemory {
   readonly pid: number;
   readonly label: string;
   readonly workingSetBytes: number;
-  /** Memory no other process shares; null where the platform gives no reading for this process. */
   readonly privateBytes: number | null;
 }
 
 export interface AppMemoryReading {
   readonly ts: number;
   readonly workingSetBytes: number;
-  /** Sum over the processes with a reading (privateKnown of them); null when there is none. */
   readonly privateBytes: number | null;
   readonly privateKnown: number;
   readonly processes: readonly AppProcessMemory[];
@@ -66,9 +47,7 @@ export interface LowMemoryWatchdogThresholds {
   readonly workingSetCriticalBytes: number;
   readonly warningCooldownMs: number;
   readonly criticalCooldownMs: number;
-  /** The longest wait between two triggers for the same lasting pressure. */
   readonly maxCooldownMs: number;
-  /** How long a lower level must last before the windows hear of it. */
   readonly recoveryHoldMs: number;
 }
 
@@ -85,9 +64,7 @@ export const DEFAULT_WATCHDOG_THRESHOLDS: LowMemoryWatchdogThresholds = Object.f
   recoveryHoldMs: 30_000,
 });
 
-/** Memory growth since the last trigger that counts as worse pressure. */
 const WORSE_GROWTH_RATIO = 1.25;
-/** How long the log line of a trigger, and a request to a window, waits for private memory readings. */
 const PRIVATE_BYTES_WAIT_MS = 500;
 const LEVEL_RANK: Readonly<Record<DesktopMemoryWatchdogSeverity, number>> = { normal: 0, warning: 1, critical: 2 };
 
@@ -98,7 +75,6 @@ interface PressureSample {
   readonly availableBytes: number | null;
 }
 
-/** The triggers of one severity while its pressure lasts, with the worst they saw. */
 interface TriggerSeries extends PressureSample {
   readonly count: number;
   readonly lastAt: number;
@@ -109,7 +85,6 @@ export interface LowMemoryWatchdogOptions {
   readonly enabled: boolean;
   readonly platform?: NodeJS.Platform;
   readonly intervalMs?: number;
-  /** Periodic check interval while on battery power (default: max(intervalMs, 180_000)). */
   readonly batteryIntervalMs?: number;
   readonly initiallyOnBattery?: boolean;
   readonly thresholds?: Partial<LowMemoryWatchdogThresholds>;
@@ -118,22 +93,17 @@ export interface LowMemoryWatchdogOptions {
   readonly readOsFreeMem?: () => number;
   readonly readRssBytes?: () => number;
   readonly readHeapUsedBytes?: () => number;
-  /** app.getAppMetrics() */
   readonly readAppMetrics?: () => readonly AppProcessMetricLike[];
-  /** Reports private bytes per pid for processes whose metric has none; readings later than PRIVATE_BYTES_WAIT_MS are lost. */
   readonly readPrivateBytes?: (report: (pid: number, bytes: number) => void) => Promise<unknown>;
   readonly reclaimMainHeap: (reason: string) => { readonly reclaimed: boolean; readonly freedBytes: number };
   readonly reclaimRenderers: (severity: "warning" | "critical") => Promise<number>;
-  /** "trigger": a check that reclaimed. "level": only the level changed. */
   readonly publishEvent: (event: DesktopMemoryWatchdogEvent, kind: "trigger" | "level") => void;
   readonly log: (line: string) => void;
 }
 
 export interface LowMemoryWatchdog {
   evaluateNow(trigger: string): Promise<DesktopMemoryWatchdogEvent>;
-  /** Pauses or resumes the periodic interval (e.g., during OS suspend/resume). */
   setPaused(paused: boolean): void;
-  /** Switches periodic interval cadence between AC power and battery power. */
   setPowerMode(mode: "ac" | "battery"): void;
   status(): LowMemoryWatchdogStatus;
   dispose(): void;
@@ -162,7 +132,6 @@ function defaultReadLinuxMemInfo(): string | null {
 
 const mib = (bytes: number): string => (bytes / (1024 * 1024)).toFixed(0);
 
-/** Joins Electron's metrics with the private bytes read elsewhere. Labels are process types and service names only. */
 export function appMemoryReading(ts: number, metrics: readonly AppProcessMetricLike[], privateByPid: ReadonlyMap<number, number>): AppMemoryReading {
   const processes = metrics.map((metric): AppProcessMemory => {
     const own = metric.memory?.privateBytes;
@@ -196,10 +165,7 @@ export interface PrivateBytesWindowLike {
   send(request: { readonly id: number; readonly op: "private-bytes" }): void;
 }
 
-/**
- * Asks every app window's preload for its process's private bytes, over the channels of idleMemoryReclaimWindow.ts. Its
- * probe ids count up from 1 and these down from -1, so an answer never settles the other side's request.
- */
+// Uses negative probe IDs (-1, -2, ...) to avoid colliding with idleMemoryReclaimWindow's positive IDs.
 export function createWindowPrivateBytesReader<E extends { readonly sender: unknown }>(ports: {
   readonly windows: () => readonly PrivateBytesWindowLike[];
   readonly trusted: (event: E) => boolean;
@@ -209,7 +175,6 @@ export function createWindowPrivateBytesReader<E extends { readonly sender: unkn
   return {
     read(report: (pid: number, bytes: number) => void): Promise<unknown> {
       const drops: Array<() => void> = [];
-      // A window that never answers must not leave its request behind.
       const timer = setTimeout(() => drops.forEach((drop) => drop()), PRIVATE_BYTES_WAIT_MS);
       return Promise.all(
         ports.windows().map(({ sender, pid, send }) => new Promise<void>((resolve) => {
@@ -260,7 +225,6 @@ export function createLowMemoryWatchdog(options: LowMemoryWatchdogOptions): LowM
   let disposed = false;
   let inProgress = false;
   let lastSeverity: DesktopMemoryWatchdogSeverity = "normal";
-  /** The level the windows were last told, and since when the checks read a lower one. */
   let announced: DesktopMemoryWatchdogSeverity = "normal";
   let lowerSince: number | null = null;
   let lastAppMemory: AppMemoryReading | null = null;
@@ -314,7 +278,6 @@ export function createLowMemoryWatchdog(options: LowMemoryWatchdogOptions): LowM
     return { severity: "normal", reason: "ok" };
   };
 
-  /** Pressure is worse than anything this series saw: a new reason, a quarter more memory in use, or a fifth less left. */
   const gotWorse = (held: TriggerSeries, seen: PressureSample): boolean => {
     const known = held.reason.split(",");
     return (
@@ -324,7 +287,6 @@ export function createLowMemoryWatchdog(options: LowMemoryWatchdogOptions): LowM
       (seen.availableBytes !== null && held.availableBytes !== null && seen.availableBytes * WORSE_GROWTH_RATIO <= held.availableBytes)
     );
   };
-  /** The worst of both samples, so a value hovering around its threshold is not news each time it is back. */
   const worst = (held: TriggerSeries | null, seen: PressureSample): PressureSample => {
     if (held === null) return seen;
     const pick = (choose: (...values: number[]) => number, a: number | null, b: number | null) => (a === null || b === null ? (a ?? b) : choose(a, b));
@@ -336,19 +298,16 @@ export function createLowMemoryWatchdog(options: LowMemoryWatchdogOptions): LowM
     };
   };
 
-  /** Whether this evaluation reclaims; records it in its severity's series when it does. */
   const takeTrigger = (
     severity: "warning" | "critical",
     nowMs: number,
     seen: PressureSample,
   ): boolean => {
     let held = series[severity];
-    // Pressure that was gone for a full back-off window starts over. Shorter gaps are a value hovering around its
-    // threshold and keep the back-off. A wall clock stepped back never holds a trigger.
+    // Reset backoff after a full maxCooldownMs lull or wall-clock step-back.
     if (held !== null && (nowMs < held.lastAt || nowMs - held.lastSeenAt >= thresholds.maxCooldownMs)) held = null;
     if (held !== null) held.lastSeenAt = nowMs;
     const base = severity === "critical" ? thresholds.criticalCooldownMs : thresholds.warningCooldownMs;
-    // A warning right after a critical trigger has nothing new to give back.
     const critical = series.critical;
     if (severity === "warning" && critical !== null && nowMs >= critical.lastAt && nowMs - critical.lastAt < base) return false;
     let count = 1;
@@ -364,7 +323,6 @@ export function createLowMemoryWatchdog(options: LowMemoryWatchdogOptions): LowM
     return true;
   };
 
-  /** Whether a check that does not reclaim still has a new level to tell the windows. */
   const takeLevelChange = (severity: DesktopMemoryWatchdogSeverity, nowMs: number): boolean => {
     if (severity === announced) {
       lowerSince = null;
@@ -382,7 +340,6 @@ export function createLowMemoryWatchdog(options: LowMemoryWatchdogOptions): LowM
     options.publishEvent(event, kind);
   };
 
-  /** The per-process breakdown for the log, with the private readings that arrive in time. */
   const collectAppMemory = async (ts: number, metrics: readonly AppProcessMetricLike[]): Promise<AppMemoryReading> => {
     const privateByPid = new Map<number, number>();
     if (options.readPrivateBytes !== undefined && metrics.some((metric) => metric.memory?.privateBytes === undefined)) {
@@ -393,7 +350,6 @@ export function createLowMemoryWatchdog(options: LowMemoryWatchdogOptions): LowM
       try {
         await Promise.race([options.readPrivateBytes((pid, bytes) => void privateByPid.set(pid, bytes)), waited]);
       } catch {
-        // The readings that arrived still count; the rest stay unknown.
       } finally {
         clearTimeout(timer);
       }
@@ -412,7 +368,6 @@ export function createLowMemoryWatchdog(options: LowMemoryWatchdogOptions): LowM
     lastSeverity = severity;
 
     const seen: DesktopMemoryWatchdogEvent = { severity, reason, ts, rssBytes, heapUsedBytes, availableMemoryBytes, reclaimed: false };
-    // A reclaim under way publishes its own level when it ends.
     if (!options.enabled || disposed || inProgress) return seen;
     if (severity === "normal" || !takeTrigger(severity, ts, { reason, rssBytes, workingSetBytes, availableBytes: availableMemoryBytes })) {
       if (takeLevelChange(severity, ts)) {
@@ -430,7 +385,6 @@ export function createLowMemoryWatchdog(options: LowMemoryWatchdogOptions): LowM
 
     let event = seen;
     let rendererCount = 0;
-    // Read before the reclaim like rss and heap; only the log waits for it.
     const appMemory = metrics === null ? null : collectAppMemory(ts, metrics);
     try {
       const mainRes = options.reclaimMainHeap(`watchdog:${severity}:${trigger}`);
@@ -440,7 +394,6 @@ export function createLowMemoryWatchdog(options: LowMemoryWatchdogOptions): LowM
     } finally {
       inProgress = false;
     }
-    // From here on the next check may reclaim again: a slow private reading never holds it back.
     const breakdown = appMemory === null ? null : await appMemory;
     if (breakdown !== null) lastAppMemory = breakdown;
     options.log(
