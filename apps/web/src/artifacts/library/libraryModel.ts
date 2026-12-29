@@ -1,5 +1,5 @@
 import type { ArtifactFacetCount, ArtifactFacetsValue, ArtifactRecord, MachineRef } from "@goat2/contracts-rs";
-import type { ArtifactLibraryFilter, ArtifactLibrarySearchIn, ArtifactLibrarySort, ArtifactLibraryView } from "../../host/artifacts.ts";
+import type { ArtifactLibraryFilter, ArtifactLibrarySearchIn, ArtifactLibrarySort, ArtifactLibraryView } from "@goat2/client";
 
 /** A project as the page names it: the same title on several machines is one choice. */
 export interface LibraryProject {

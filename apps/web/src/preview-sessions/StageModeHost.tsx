@@ -45,7 +45,7 @@ import { usePreviewSessionStack } from "./previewSessionStackStore.ts";
 import { shownCardTarget } from "./shownCardTarget.ts";
 import { normalizeBrowserDomain, useComputerUseSessions } from "./useComputerUseSessions.ts";
 import { browserLiveTabId } from "./browserLiveTabId.ts";
-import { extractRuntimeTabId } from "../host/agentCursor.ts";
+import { extractRuntimeTabId } from "@goat2/client";
 import { threadKey, threadKeyParts } from "../host/threadIdentity.ts";
 import { deviceSessionsToPreviewCards } from "./DevicePreviewCard.tsx";
 import { PreviewSessionPicture } from "./PreviewSessionPicture.tsx";

@@ -7,7 +7,7 @@ import { filesystemEnvironment, useFilesystemReadAccess } from "../../state/file
 import { useEnvironmentQuery } from "../../state/query";
 import { useCommandPaletteDeleteBranchItem } from "../branchDelete";
 import { readEnvironmentScope } from "../../state/session";
-import { isExplicitRelativeProjectPath } from "../../lib/projectPaths";
+import { isExplicitRelativePath as isExplicitRelativeProjectPath } from "@goat2/client/path";
 import { isWindowsPlatform } from "../../lib/utils";
 import {
   resolveCommandPaletteProject,

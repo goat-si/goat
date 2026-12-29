@@ -2,7 +2,7 @@
 // Strictly follows D3 pure chat (zero raw tool names, commands, or file paths) and `$dev-design` neutral ink restraint.
 import { isKnownTurnItem } from "@goat2/contracts-rs";
 import type { ContentStreamKind, LogLine, TurnItem } from "../host/wire.ts";
-import { createBotResultWatermarks, type BotResultWatermarkSeed } from "../host/botNotifyDedup.ts";
+import { createBotResultWatermarks, type BotResultWatermarkSeed } from "@goat2/client/bot-notify-dedup";
 import { couldBeSuppressedBotAssistantReplyPrefix } from "./botReplySanitizer.ts";
 import { BotActiveWorkPill } from "./BotActiveWorkPill.tsx";
 import type { BotActiveWorkItem } from "./botActiveWork.ts";

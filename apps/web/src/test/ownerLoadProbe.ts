@@ -3,7 +3,7 @@
 // come from the DevTools-style commit hook (reactRenderCounter, loaded before react-dom by the test file); main-thread
 // CPU from Chromium's Performance domain (TaskDuration: every task the renderer ran, script, style, layout, GC).
 import { cdp } from 'vitest/browser'
-import { readRenderCounts, resetRenderCounts, topRenders, type RenderCounts } from '../test/reactRenderCounter'
+import { readRenderCounts, resetRenderCounts, topRenders, type RenderCounts } from './reactRenderCounter'
 import { frames } from './mainThreadProbe'
 
 let enabled = false

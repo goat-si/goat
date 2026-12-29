@@ -1,4 +1,4 @@
-import { blankCard, item, line, type FakeWorld } from "./fakeHost.ts";
+import { blankCard, item, line, type FakeWorld } from "../host/fakeHost.ts";
 
 /** The profiled load of PRD Part 11 (owner's Mac, 2026-12-05): 140 thread cards, 11 of them running. */
 export const PERF_TOTAL_CARDS = 140;

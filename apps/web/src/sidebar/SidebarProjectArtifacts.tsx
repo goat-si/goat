@@ -5,7 +5,7 @@ import { useState } from "react";
 import type { ArtifactFacetCount, ArtifactRecord, MachineRef } from "@goat2/contracts-rs";
 import type { HostClient } from "../host/client.ts";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
-import { ARTIFACT_LIBRARY_PROJECT_FACETS, artifactsScopeKey, isArtifactLibraryOutdated as isOutdated, librarySource, servesArtifactLibrary, type ArtifactLibraryFilter } from "../host/artifacts.ts";
+import { ARTIFACT_LIBRARY_PROJECT_FACETS, artifactsScopeKey, isArtifactLibraryOutdated as isOutdated, librarySource, servesArtifactLibrary, type ArtifactLibraryFilter } from "@goat2/client";
 import { useArtifactFacets, useArtifactScopes, useArtifactsFeed, useArtifactWindows } from "../artifacts/useArtifacts.ts";
 import { ThreadId } from "@goat2/contracts";
 import { scopeThreadRef } from "@goat2/client/scoped-refs";

@@ -5,7 +5,7 @@ import { useEnvironmentScope } from "../../state/session";
 import {
   hasTrailingPathSeparator,
   resolveProjectPathForDispatch,
-} from "../../lib/projectPaths";
+} from "@goat2/client/project-paths";
 import { getLocalFileManagerName, isMacPlatform } from "../../lib/utils";
 import {
   getCommandPaletteInputPlaceholder,

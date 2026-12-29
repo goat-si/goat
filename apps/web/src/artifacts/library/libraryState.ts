@@ -1,7 +1,7 @@
 // What the person chose on the Artifacts page. It outlives the page, so coming back shows the same view of the library;
 // the layout and the order also outlive the window.
 import { useSyncExternalStore } from "react";
-import type { ArtifactLibrarySort } from "../../host/artifacts.ts";
+import type { ArtifactLibrarySort } from "@goat2/client";
 import type { LibraryChoice } from "./libraryModel.ts";
 
 export type LibraryLayout = "grid" | "list";

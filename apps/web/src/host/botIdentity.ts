@@ -5,7 +5,7 @@ import { useContext, useRef, useSyncExternalStore } from "react";
 import type { BotFace, BotProfile, MachineRef, ThreadCard } from "@goat2/contracts-rs";
 import { cardsSubscribeOf } from "../lib/cardsSubscribe.ts";
 import { TurnThreadContextNode } from "../state/turnThreadCardPlace.ts";
-import { cardRevision } from "./cardRevisions.ts";
+import { cardRevision } from "@goat2/client/card-sync";
 import { useOptionalHostClient } from "./HostProvider.tsx";
 import type { HostState } from "./store.ts";
 

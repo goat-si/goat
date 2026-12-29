@@ -13,7 +13,7 @@ import { useRef } from "react";
 import { useNowAfter } from "../hooks/useDeadline.ts";
 import { useRenderPhase } from "../lib/renderPhase.ts";
 import type { QueuedInput } from "@goat2/contracts-rs";
-import type { SteeringInput } from "./deriveThread.ts";
+import type { SteeringInput } from "@goat2/client";
 
 /** How long a just-accepted steer may wait for its input.steering line before it counts as queued. */
 export const STEER_HANDOFF_GRACE_MS = 1500;

@@ -10,7 +10,7 @@ import {
   createBotResultWatermarks,
   userMessageIdForRequest,
   type BotResultWatermarkSeed,
-} from "../host/botNotifyDedup.ts";
+} from "@goat2/client/bot-notify-dedup";
 import { isBotWorkingNote, isSuppressedBotAssistantReply, sanitizeBotAssistantText } from "./botReplySanitizer.ts";
 
 export interface BotAnswer {

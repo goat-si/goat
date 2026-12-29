@@ -2,7 +2,7 @@ import { useLatestRef } from "../lib/useLatest.ts";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { MachineRef } from "@goat2/contracts-rs";
 import type { HostClient } from "../host/client.ts";
-import { EMPTY_ARTIFACT_RECORD, EMPTY_ARTIFACT_WINDOW, artifactsScopeKey, libraryFilterKey, type ArtifactFacetsView, type ArtifactLibraryFilter, type ArtifactPageSource, type ArtifactRecordView, type ArtifactWindowView, type ArtifactsFeed } from "../host/artifacts.ts";
+import { EMPTY_ARTIFACT_RECORD, EMPTY_ARTIFACT_WINDOW, artifactsScopeKey, libraryFilterKey, type ArtifactFacetsView, type ArtifactLibraryFilter, type ArtifactPageSource, type ArtifactRecordView, type ArtifactWindowView, type ArtifactsFeed } from "@goat2/client";
 import { useArtifactsFeed } from "./api.ts";
 import { internMachine } from "./artifactMachines.ts";
 

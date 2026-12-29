@@ -3,7 +3,7 @@ import type { SidebarProjectGroupingMode } from "@goat2/contracts/settings";
 import type { EnvironmentThreadShell } from "@goat2/client/runtime/state/models";
 import { cardFolderOf, projectFolderLabel, stripManagedBareRepoSuffix, trimFolder } from "@goat2/contracts-rs";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
-import { derivePhysicalProjectKeyFromPath, type ProjectGroupingSettings } from "../logicalProject.ts";
+import { derivePhysicalProjectKeyFromPath, type ProjectGroupingSettings } from "@goat2/client/runtime/state/projectGrouping";
 import type { ProjectFaviconProject } from "../components/ProjectFavicon.tsx";
 import type { SidebarArtifactTarget } from "./SidebarProjectArtifacts.tsx";
 import type { Goat2SidebarCard } from "./cardShell.ts";

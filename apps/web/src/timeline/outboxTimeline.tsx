@@ -8,7 +8,7 @@ import { webT, type WebLocale } from "../i18n/index.ts";
 import { upgradeLegacyContextMessage } from "../lib/composerContext/composerContextLegacy.ts";
 import { extractCapabilityContextForDisplay } from "../composer/composerCapabilityContext.ts";
 
-import { USER_REQUEST_MESSAGE_ID_PREFIX, userMessageIdForRequest } from "../host/botNotifyDedup.ts";
+import { USER_REQUEST_MESSAGE_ID_PREFIX, userMessageIdForRequest } from "@goat2/client/bot-notify-dedup";
 
 export const OUTBOX_STATUS_PREFIX = "outbox-status:";
 export { USER_REQUEST_MESSAGE_ID_PREFIX, userMessageIdForRequest };

@@ -5,7 +5,7 @@ import { act } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { UiStore, useUi, type UiState } from "../ui-state/uiState.ts";
 import { threadKey } from "../host/threadIdentity.ts";
-import { publishCardRevision } from "../host/cardRevisions.ts";
+import { publishCardRevision } from "@goat2/client/card-sync";
 
 const machine = { nodeId: "air", name: "MacBook Air" };
 const card = (id: string, excerpt: string, remote = false) => ({ id, kind: "user", appliedSeq: 3, latestAnswerExcerpt: excerpt, ...(remote ? { machine } : {}) });

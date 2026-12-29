@@ -18,12 +18,12 @@ import { HostClient } from '../host/client'
 import { memoryStorage } from '../host/outbox'
 import { demoWorld } from '../host/demoWorld'
 import { FakeHost, item } from '../host/fakeHost'
-import { OWNER_LONG_THREAD, OWNER_PEERS, ownerRemoteId, withOwnerLoad } from '../host/demoOwnerLoad'
-import { wireFrames } from '../host/demoPerfSubagents'
+import { OWNER_LONG_THREAD, OWNER_PEERS, ownerRemoteId, withOwnerLoad } from '../test/demoOwnerLoad'
+import { wireFrames } from '../test/demoPerfSubagents'
 import { threadKey } from '../host/threadIdentity'
 import { UiStore } from '../ui-state/uiState'
-import { frames, longTaskRecorder, startProfile } from './mainThreadProbe'
-import { measure, quiet, rendererMetrics, delta, until } from './ownerLoadProbe'
+import { frames, longTaskRecorder, startProfile } from '../test/mainThreadProbe'
+import { measure, quiet, rendererMetrics, delta, until } from '../test/ownerLoadProbe'
 
 vi.setConfig({ testTimeout: 180_000 })
 

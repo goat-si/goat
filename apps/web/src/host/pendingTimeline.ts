@@ -1,5 +1,5 @@
 import type { ChatAttachment, ChatAttachmentInput, QuotedMessage } from "@goat2/contracts-rs";
-import type { StartingInput, SteeringInput } from "./deriveThread.ts";
+import type { StartingInput, SteeringInput } from "@goat2/client";
 import type { OutboxEntry, OutboxStatus } from "./outbox.ts";
 import type { ConnectionState } from "./transport.ts";
 

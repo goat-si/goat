@@ -1,5 +1,5 @@
 import type { ArtifactRecord, MachineRef } from "@goat2/contracts-rs";
-import { artifactsScopeKey, type ArtifactsFeed } from "../host/artifacts.ts";
+import { artifactsScopeKey, type ArtifactsFeed } from "@goat2/client";
 
 export function matchesArtifactQuery(artifact: ArtifactRecord, query: string): boolean {
   const q = query.trim().toLocaleLowerCase();

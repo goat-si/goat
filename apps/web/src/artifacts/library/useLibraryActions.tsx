@@ -1,6 +1,6 @@
 import { useRef, useState, type ReactNode } from "react";
 import type { HostClient } from "../../host/client.ts";
-import { servesArtifactLibrary, type ArtifactLibraryView, type ArtifactsFeed } from "../../host/artifacts.ts";
+import { servesArtifactLibrary, type ArtifactLibraryView, type ArtifactsFeed } from "@goat2/client";
 import { useWebT } from "../../i18n/index.ts";
 import { confirmDialog } from "../../surfaces.ts";
 import { deleteArtifact, getArtifact, setArtifactArchived, setArtifactStarred, type ArtifactAnswer } from "../api.ts";

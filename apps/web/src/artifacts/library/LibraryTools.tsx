@@ -2,7 +2,7 @@ import type { KeyboardEvent } from "react";
 import { useWebT } from "../../i18n/index.ts";
 import { consumeEscape } from "../../ui-state/escapeStack.ts";
 import { isImeComposingEvent } from "../../ui-state/ime.ts";
-import type { ArtifactLibrarySearchIn, ArtifactLibrarySort } from "../../host/artifacts.ts";
+import type { ArtifactLibrarySearchIn, ArtifactLibrarySort } from "@goat2/client";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip.tsx";
 import { ArtifactCloseIcon } from "../ArtifactIcons.tsx";
 import { LibraryGridIcon, LibraryListIcon, LibrarySearchIcon } from "./LibraryIcons.tsx";

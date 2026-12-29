@@ -9,7 +9,7 @@
 // An external store per host client (no effects): it listens to the client while React reads it, owns one timer per
 // held key, and publishes a new set only when membership changed, so a streaming frame re-renders nothing.
 import { useSyncExternalStore } from "react";
-import { changedCardKeys } from "../host/cardRevisions.ts";
+import { changedCardKeys } from "@goat2/client/card-sync";
 import type { HostClient } from "../host/client.ts";
 import { useClient } from "../host/HostProvider.tsx";
 import { cardsSettled } from "../host/store.ts";

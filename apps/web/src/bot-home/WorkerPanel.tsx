@@ -5,7 +5,7 @@ import { isKnownTurnItem } from "@goat2/contracts-rs";
 import * as P from "../paper/parts.tsx";
 import { useClient, useHostContext, useHostSelector, useThread, useThreadView } from "../host/HostProvider.tsx";
 import { cardsSettled } from "../host/store.ts";
-import type { TranscriptEntry } from "../host/deriveThread.ts";
+import type { TranscriptEntry } from "@goat2/client";
 import { effectiveThreadCwd } from "../host/threadCwd.ts";
 import type { LogLine, ThreadCard, TurnItem } from "../host/wire.ts";
 import { duration } from "../lib/format.ts";

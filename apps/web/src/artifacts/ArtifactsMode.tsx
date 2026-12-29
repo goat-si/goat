@@ -2,7 +2,7 @@
 import { useState, type KeyboardEvent, type ReactNode } from "react";
 import type { MachineRef } from "@goat2/contracts-rs";
 import { openArtifactInThreadPanel, replaceArtifactInThreadPanel, SidebarResizeHandle, useThreadPanelArtifact, useThreadRightPanel, useThreadSidebarWidth, V1Boundary, V1ThreadRightPanel } from "../surfaces.ts";
-import { libraryFilterKey } from "../host/artifacts.ts";
+import { libraryFilterKey } from "@goat2/client";
 import { useClient } from "../host/HostProvider.tsx";
 import { useWebT } from "../i18n/index.ts";
 import { useStableCallback } from "../lib/useLatest.ts";

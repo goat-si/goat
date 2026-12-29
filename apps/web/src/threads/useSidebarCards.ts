@@ -3,7 +3,7 @@ import type { HostClient } from "../host/client.ts";
 import { cacheLast } from "../lib/cacheLast.ts";
 import { createListCardsProjector } from "./listCards.ts";
 import { createLiveWorkCards } from "./liveWorkCards.ts";
-import { changedCardKeys } from "../host/cardRevisions.ts";
+import { changedCardKeys } from "@goat2/client/card-sync";
 import type { ThreadCard } from "../host/wire.ts";
 import { quietCardsEqual, quietForSidebar } from "./quietCards.ts";
 

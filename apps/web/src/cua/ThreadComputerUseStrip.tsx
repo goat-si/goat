@@ -7,7 +7,7 @@ import {
   isBrowserTabCursorTargetId,
   isDesktopComputerUseCursor,
   isPhoneCursorTargetId,
-} from "../host/agentCursor.ts";
+} from "@goat2/client";
 import { ComputerUseStatusPill } from "./ComputerUseStatusPill.tsx";
 import { useCuaCopy, type ComputerUseSessionStatus, type CuaLocale } from "./cuaCopy.ts";
 import { StopSquareGlyph } from "./cuaIcons.tsx";

@@ -33,7 +33,7 @@ vi.mock("../surfaces.shell.ts", () => ({ remoteReadToast: vi.fn() }));
 const { useRemoteReadSync } = await import("./useRemoteReadSync.ts");
 const surfaces = await import("../surfaces.shell.ts");
 const { hostWithoutRemoteReadsNotice, REMOTE_READ_RETRY_MS } = await import("./remoteReadSync.ts");
-const { publishCardRevision } = await import("../host/cardRevisions.ts");
+const { publishCardRevision } = await import("@goat2/client/card-sync");
 
 const card = (id: string) => ({ id, machine: { nodeId: "air", name: "macbookair" }, appliedSeq: 3, unread: true }) as unknown as ThreadCard;
 

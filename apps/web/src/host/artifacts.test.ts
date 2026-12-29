@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ArtifactRecord, HostFrame } from "@goat2/contracts-rs";
-import { ArtifactsFeedController, artifactsScopeKey, type ArtifactListRequest, type ArtifactsFeed } from "./artifacts.ts";
+import { ArtifactsFeedController, artifactsScopeKey, type ArtifactListRequest, type ArtifactsFeed } from "@goat2/client";
 import type { HostStatus, HostStatusEvent } from "./hostStatus.ts";
 import type { ClientFrame, CommandResult } from "./wire.ts";
 

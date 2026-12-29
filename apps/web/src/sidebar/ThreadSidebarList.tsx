@@ -46,7 +46,7 @@ import { SidebarPriorityHeader } from "../components/sidebar/SidebarPriorityHead
 import { searchSidebarThreads, type SidebarSection } from "../components/Sidebar.logic.ts";
 import { completeSidebarRouteReveal, resolveSidebarRouteReveal } from "../components/sidebar/routeReveal.ts";
 import { findForMessageMatch } from "../components/chat/threadFindStore.ts";
-import { selectProjectGroupingSettings } from "../logicalProject.ts";
+import { selectProjectGroupingSettings } from "@goat2/client/runtime/state/projectGrouping";
 import { usePagedThreadSearch } from "./usePagedThreadSearch.ts";
 import type { Project as WireProject } from "@goat2/contracts-rs";
 import { openOrchestrationBoard, useKeptThreadGroups } from "../features/orchestration/index.ts";

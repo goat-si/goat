@@ -31,7 +31,7 @@ import {
   remoteAddProjectTarget,
   resolveRemoteAddProjectTarget,
 } from "../../state/environments";
-import { getBrowseDirectoryPath } from "../../lib/projectPaths";
+import { getBrowseDirectoryPath } from "@goat2/client/project-paths";
 import {
   ADDON_ICON_CLASS,
   type CommandPaletteActionItem,

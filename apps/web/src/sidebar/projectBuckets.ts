@@ -5,7 +5,7 @@ import type { EnvironmentThreadShell } from "@goat2/client/runtime/state/models"
 import type { SidebarProjectGroupingMode, SidebarThreadSortOrder } from "@goat2/contracts/settings";
 import { cardFolderOf, folderPlacementOf, trimFolder } from "@goat2/contracts-rs";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
-import { derivePhysicalProjectKeyFromPath, deriveProjectGroupingOverrideKey, type ProjectGroupingSettings } from "../logicalProject.ts";
+import { derivePhysicalProjectKeyFromPath, deriveProjectGroupingOverrideKey, type ProjectGroupingSettings } from "@goat2/client/runtime/state/projectGrouping";
 import type { SidebarProjectSnapshot } from "../sidebarProjectGrouping.ts";
 import type { Goat2SidebarCard } from "./cardShell.ts";
 import {

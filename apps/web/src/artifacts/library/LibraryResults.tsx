@@ -1,7 +1,7 @@
 import type { KeyboardEvent, ReactNode } from "react";
 import type { MachineRef } from "@goat2/contracts-rs";
 import type { HostClient } from "../../host/client.ts";
-import { libraryFilterKey } from "../../host/artifacts.ts";
+import { libraryFilterKey } from "@goat2/client";
 import { useWebLocale, useWebT } from "../../i18n/index.ts";
 import type { ItemsLayout } from "./itemsGeometry.ts";
 import { LibraryItem } from "./LibraryItem.tsx";

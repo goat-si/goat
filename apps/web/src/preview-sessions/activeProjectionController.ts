@@ -1,6 +1,6 @@
 import { isKnownTurnItem } from "@goat2/contracts-rs";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
-import { changedCardKeys, isPublishedReplacement } from "../host/cardRevisions.ts";
+import { changedCardKeys, isPublishedReplacement } from "@goat2/client/card-sync";
 import type { HostClient } from "../host/client.ts";
 import type { HostState, ThreadView } from "../host/store.ts";
 import { registerIdleReclaimer, type IdleReclaimPass } from "../lib/idleMemoryReclaim.ts";

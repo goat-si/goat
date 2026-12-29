@@ -17,11 +17,11 @@ import { HostClient } from '../host/client'
 import { memoryStorage } from '../host/outbox'
 import { demoWorld } from '../host/demoWorld'
 import { FakeHost, item } from '../host/fakeHost'
-import { OWNER_PEERS, OWNER_REMOTE_PER_PEER, ownerRemoteId, withOwnerLoad } from '../host/demoOwnerLoad'
-import { wireFrames } from '../host/demoPerfSubagents'
+import { OWNER_PEERS, OWNER_REMOTE_PER_PEER, ownerRemoteId, withOwnerLoad } from '../test/demoOwnerLoad'
+import { wireFrames } from '../test/demoPerfSubagents'
 import { UiStore } from '../ui-state/uiState'
-import { answerMarkdown, collectGarbage, heapUsed } from './mainThreadProbe'
-import { rendererMetrics } from './ownerLoadProbe'
+import { answerMarkdown, collectGarbage, heapUsed } from '../test/mainThreadProbe'
+import { rendererMetrics } from '../test/ownerLoadProbe'
 
 const env = import.meta.env as Record<string, string | undefined>
 const MINUTES = Number(env.VITE_GOAT2_PERF_MEMORY_MINUTES ?? 0)

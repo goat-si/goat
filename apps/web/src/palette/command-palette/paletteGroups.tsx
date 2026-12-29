@@ -19,7 +19,7 @@ import {
   appendBrowsePathSegment,
   getBrowseDirectoryPath,
   hasTrailingPathSeparator,
-} from "../../lib/projectPaths";
+} from "@goat2/client/project-paths";
 import { isWindowsPlatform } from "../../lib/utils";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import {

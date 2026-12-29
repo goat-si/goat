@@ -1,6 +1,6 @@
 // Restoring a version appends a new one so the live feed preserves history across machines.
 import { useEffect, useId, useRef, useState, type CSSProperties, type ReactNode } from "react";
-import { ARTIFACT_MAX_PINNED_VERSIONS, artifactPinToggle, isArtifactPinLimitReason } from "@goat2/client";
+import { ARTIFACT_MAX_PINNED_VERSIONS, artifactPinToggle, isArtifactPinLimitReason, servesArtifactLibrary } from "@goat2/client";
 import type { ArtifactRecord } from "@goat2/contracts-rs";
 import type { HostClient } from "../host/client.ts";
 import { useWebT } from "../i18n/index.ts";
@@ -11,7 +11,6 @@ import { useImeSafeFormProps } from "../ui-state/imeForm.ts";
 import { keptPlace, unlessChanged, useKeptText } from "../ui-state/keptText.ts";
 import { ArtifactFrame } from "./ArtifactFrame.tsx";
 import { deleteArtifact, getArtifact, markArtifactOpened, readArtifactText, renameArtifact, restoreArtifactVersion, saveArtifactToWorkspace, setArtifactStarred, setArtifactVersionPinned, updateArtifactText, useArtifactsFeed, type ArtifactDetail, type ArtifactRef } from "./api.ts";
-import { servesArtifactLibrary } from "../host/artifacts.ts";
 import { ArtifactDiffView } from "./ArtifactDiffView.tsx";
 import { ArtifactCopyIcon, ArtifactDownloadIcon, ArtifactKindIcon, ArtifactMoreIcon, ArtifactPinIcon, ArtifactStarIcon } from "./ArtifactIcons.tsx";
 import { ArtifactMachineOffline, isMachineOfflineReason } from "./ArtifactMachineOffline.tsx";

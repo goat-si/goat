@@ -11,7 +11,7 @@ import {
   type ThreadPriorityRank,
 } from "@goat2/client/runtime/state/threadListPriority";
 import { sortPinnedThreadsByOrderKey, threadLastPromptAt } from "@goat2/client/thread-sort";
-import { changedCardKeys } from "../host/cardRevisions.ts";
+import { changedCardKeys } from "@goat2/client/card-sync";
 import { cardSnoozed } from "../host/cardSnooze.ts";
 import type { ThreadCard } from "../host/wire.ts";
 import { registerIdleReclaimer } from "../lib/idleMemoryReclaim.ts";

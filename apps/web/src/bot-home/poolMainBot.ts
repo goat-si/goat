@@ -3,7 +3,7 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 import type { BotProfile, MachineRef, ThreadCard } from "@goat2/contracts-rs";
 import type { HostClient } from "../host/client.ts";
 import { readyPoolOwner, type HostStatus, type PoolFence, type PoolOwner } from "../host/hostStatus.ts";
-import { cardRevision } from "../host/cardRevisions.ts";
+import { cardRevision } from "@goat2/client/card-sync";
 import { botActivityAt, botPreviewLine, botSessionCard, botStateOf, type BotRowData } from "../host/cardSelectors.ts";
 import type { OutboxTarget } from "../host/outbox.ts";
 

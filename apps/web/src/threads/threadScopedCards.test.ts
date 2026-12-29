@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { publishCardRevision } from "../host/cardRevisions.ts";
+import { publishCardRevision } from "@goat2/client/card-sync";
 import type { ThreadCard } from "../host/wire.ts";
 import { blankCard } from "../host/fakeHost.ts";
 import { threadScopedCardsEqual } from "./threadScopedCards.ts";

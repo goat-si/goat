@@ -1,5 +1,5 @@
-import { blankCard, item, line, type FakeHost, type FakeWorld } from "./fakeHost.ts";
-import type { Transport } from "./transport.ts";
+import { blankCard, item, line, type FakeHost, type FakeWorld } from "../host/fakeHost.ts";
+import type { Transport } from "../host/transport.ts";
 
 /**
  * Part 3 #4 scale fixture (docs/lanes/goat2_ts_p3_many_agents_perf.md): a thread with 30 running subagents. Two families on

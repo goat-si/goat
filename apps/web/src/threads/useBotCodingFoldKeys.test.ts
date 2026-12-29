@@ -2,7 +2,7 @@
 // The fold membership store (useBotCodingFoldKeys.ts): the hold between turns, and nothing left behind when the last
 // reader leaves.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { publishCardRevision } from "../host/cardRevisions.ts";
+import { publishCardRevision } from "@goat2/client/card-sync";
 import type { ThreadCard } from "../host/wire.ts";
 import { botCodingFoldKeysStore } from "./useBotCodingFoldKeys.ts";
 

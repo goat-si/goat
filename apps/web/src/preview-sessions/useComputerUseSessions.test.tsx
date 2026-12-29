@@ -11,7 +11,7 @@ import { CELL_END_LINGER_MS, collectComputerUseSessions, displayBrowserTarget, h
 import { useAgentBrowserSessions } from "./agentBrowserSessions.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import { threadKey } from "../host/threadIdentity.ts";
-import { publishCardRevision } from "../host/cardRevisions.ts";
+import { publishCardRevision } from "@goat2/client/card-sync";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });

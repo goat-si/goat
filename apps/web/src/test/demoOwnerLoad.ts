@@ -1,5 +1,5 @@
-import { blankCard, item, line, type FakeWorld } from "./fakeHost.ts";
-import type { LogLine, ThreadCard } from "./wire.ts";
+import { blankCard, item, line, type FakeWorld } from "../host/fakeHost.ts";
+import type { LogLine, ThreadCard } from "../host/wire.ts";
 
 // Q5 goat2_ts_web_perf (docs/lanes/goat2_ts_web_perf.md): the owner's load, as the owner uses GOAT 2 on 2026-12-05.
 // 150 local threads in the sidebar (24 running), 36 threads on 3 other machines relayed into the sidebar (12 running),

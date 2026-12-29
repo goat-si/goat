@@ -227,16 +227,6 @@
         "reason": "Stops while hidden through its own visibility check."
       },
       {
-        "file": "apps/web/src/host/demoMeshLoad.ts",
-        "site": "apps/web/src/host/demoMeshLoad.ts#interval:meshChurn:setInterval#1",
-        "reason": "Demo host load generator, never part of a real connection."
-      },
-      {
-        "file": "apps/web/src/host/demoPerfSubagents.ts",
-        "site": "apps/web/src/host/demoPerfSubagents.ts#interval:streamSwarm:setInterval#1",
-        "reason": "Demo host load generator, never part of a real connection."
-      },
-      {
         "file": "apps/web/src/host/transport.ts",
         "site": "apps/web/src/host/transport.ts#interval:WebSocketTransport>startHeartbeat:setInterval#1",
         "reason": "Connection heartbeat. It has to run while hidden to notice a dead socket."

@@ -12,7 +12,7 @@ import { ArtifactQuickActions } from "../../artifacts/ArtifactQuickActions.tsx";
 import { matchesArtifactQuery } from "../../artifacts/artifactGroups.ts";
 import { openInArtifacts } from "../../artifacts/navigation.ts";
 import { useArtifactWindow, useArtifactsFeed } from "../../artifacts/useArtifacts.ts";
-import { threadArtifactSource } from "../../host/artifacts.ts";
+import { threadArtifactSource } from "@goat2/client";
 import { shortTime } from "../../lib/format.ts";
 import { classifyLibraryFileType, LibraryFileIcon, MemoryBookIcon, SearchChromeIcon } from "../../bot-home/BotChromeChips.tsx";
 import { fillCopy } from "../../bot-home/copy.ts";

@@ -4,7 +4,7 @@ import { trimFolder, type MachineRef } from "@goat2/contracts-rs";
 import type { EnvironmentThreadShell } from "@goat2/client/runtime/state/models";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import { effectiveThreadCwd } from "../host/threadCwd.ts";
-import { deriveProjectGroupingOverrideKey } from "../logicalProject.ts";
+import { deriveProjectGroupingOverrideKey } from "@goat2/client/runtime/state/projectGrouping";
 import type { SidebarProjectSnapshot } from "../sidebarProjectGrouping.ts";
 import type { Goat2SidebarCard } from "./cardShell.ts";
 import type { ProjectFolderBucket } from "./projectFolderBuckets.ts";

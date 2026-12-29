@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import { blankCard } from "../host/fakeHost.ts";
-import { changedCardKeys, publishCardRevision } from "../host/cardRevisions.ts";
+import { changedCardKeys, publishCardRevision } from "@goat2/client/card-sync";
 import { createListCardsProjector, listCardsOf } from "./listCards.ts";
 import { threadKey } from "../host/threadIdentity.ts";
 

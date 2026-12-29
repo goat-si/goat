@@ -22,7 +22,7 @@ import { hasExplicitComposerModelSelection } from "~/lib/chatThreadActions";
 import {
   deriveLogicalProjectKeyFromSettings,
   selectProjectGroupingSettings,
-} from "~/logicalProject";
+} from "@goat2/client/runtime/state/projectGrouping";
 import { pickableProjectGroups } from "@goat2/client/runtime/state/projectGrouping";
 import {
   buildSidebarProjectPickerEntries,

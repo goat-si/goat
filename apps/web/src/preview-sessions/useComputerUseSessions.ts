@@ -1,7 +1,7 @@
 import { useEffect, useReducer, useSyncExternalStore } from "react";
 import { useRenderPhase } from "../lib/renderPhase.ts";
 import { isKnownTurnItem, type ScreenCellImageRef, type ScreenTargetLabel } from "@goat2/contracts-rs";
-import { extractBrowserTabIdFromCursorTargetId, extractRuntimeTabId, isBrowserTabCursorTargetId, isPhoneCursorTargetId } from "../host/agentCursor.ts";
+import { extractBrowserTabIdFromCursorTargetId, extractRuntimeTabId, isBrowserTabCursorTargetId, isPhoneCursorTargetId } from "@goat2/client";
 import { deriveThreadCached, useOptionalHostClient } from "../host/HostProvider.tsx";
 import { emptyState, type HostState } from "../host/store.ts";
 import { threadKey, threadKeyParts } from "../host/threadIdentity.ts";

@@ -1,4 +1,4 @@
-import { changedCardKeys } from "../host/cardRevisions.ts";
+import { changedCardKeys } from "@goat2/client/card-sync";
 import type { ThreadCard } from "../host/wire.ts";
 
 type Cards = Readonly<Record<string, ThreadCard>>;

@@ -1,5 +1,5 @@
-import { blankCard, type FakeHost, type FakeWorld } from "./fakeHost.ts";
-import type { ThreadCard } from "./wire.ts";
+import { blankCard, type FakeHost, type FakeWorld } from "../host/fakeHost.ts";
+import type { ThreadCard } from "../host/wire.ts";
 
 // Q5 goat2_ts_web_perf (docs/lanes/goat2_ts_web_perf.md): mesh-30's renderer load in the browser harness, without the
 // Rust fake host. The same world as goat2-parity's mesh30 (crates/goat2-parity/src/mesh30/world.rs): 10,000 cards on

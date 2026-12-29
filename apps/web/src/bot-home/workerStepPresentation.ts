@@ -2,7 +2,7 @@ import { isKnownTurnItem } from "@goat2/contracts-rs";
 import { presentWorkerCommand, presentWorkerMcpToolCall, runNamedLabel } from "../botHome/workerStepTools.ts";
 import { webT, type WebLocale, type WebTranslationKey } from "../i18n/index.ts";
 import "../i18n/groups/workerSteps.ts";
-import type { WorkStep } from "../host/deriveThread.ts";
+import type { WorkStep } from "@goat2/client";
 import type { TurnItem } from "../host/wire.ts";
 
 export interface PresentedWorkerStep {

@@ -6,7 +6,7 @@ import { botDeliveredResultAt } from "../bot-home/BotLiveStatusFooter.tsx";
 import { isBotChatDraft } from "../bot-home/botChatRows.ts";
 import { useStableCallback } from "../lib/useLatest.ts";
 import type { HostClient } from "../host/client.ts";
-import type { DerivedThread } from "../host/deriveThread.ts";
+import type { DerivedThread } from "@goat2/client";
 import type { ThreadView } from "../host/store.ts";
 import type { OutboxEntry } from "../host/outbox.ts";
 import { buildPendingTimelineMessages, hasActiveOutboxEntries } from "../host/pendingTimeline.ts";

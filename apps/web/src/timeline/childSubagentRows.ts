@@ -1,5 +1,5 @@
 import { useRef, useSyncExternalStore } from "react";
-import { changedCardKeys } from "../host/cardRevisions.ts";
+import { changedCardKeys } from "@goat2/client/card-sync";
 import type { HostClient } from "../host/client.ts";
 import { findThreadCard, matchesThreadParent, threadKeyParts } from "../host/threadIdentity.ts";
 import { cardsSubscribeOf } from "../lib/cardsSubscribe.ts";

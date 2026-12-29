@@ -4,7 +4,7 @@ import {
   couldBeBotNoReplyPlaceholderPrefix,
   isBotNoReplyPlaceholder,
   stripLeadingNoReplyEcho,
-} from "../host/botNotifyDedup.ts";
+} from "@goat2/client/bot-notify-dedup";
 
 const FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})\s*([^\s`]*)/;
 const LEAKED_CLOSE_BY_OPEN: Readonly<Record<string, string>> = {

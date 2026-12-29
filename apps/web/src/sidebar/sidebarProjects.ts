@@ -17,7 +17,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import type { Project as WireProject } from "@goat2/contracts-rs";
 import { cardFolderOf, projectHoldingCard, trimFolder } from "@goat2/contracts-rs";
-import { derivePhysicalProjectKey, type ProjectGroupingSettings } from "../logicalProject";
+import { derivePhysicalProjectKey, type ProjectGroupingSettings } from "@goat2/client/runtime/state/projectGrouping";
 import { buildSidebarProjectSnapshots, type SidebarProjectSnapshot } from "../sidebarProjectGrouping";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
 import type { Goat2SidebarCard } from "./cardShell";

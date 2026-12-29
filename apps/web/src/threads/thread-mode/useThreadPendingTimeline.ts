@@ -9,7 +9,7 @@ import type { ThreadCard } from "../../host/wire.ts";
 import type { HostClient } from "../../host/client.ts";
 import type { OutboxEntry } from "../../host/outbox.ts";
 import type { ConnectionState } from "../../host/transport.ts";
-import type { DerivedThread } from "../../host/deriveThread.ts";
+import type { DerivedThread } from "@goat2/client";
 import { buildPendingTimelineMessages, hasActiveOutboxEntries } from "../../host/pendingTimeline.ts";
 import { outboxBotTarget } from "../../composer/botTargetRecord.ts";
 import { NO_QUEUED, NO_STEERING, useSteerHandoff } from "../../host/steerHandoff.ts";

@@ -4,7 +4,7 @@ import { MARK_READ_MANY_MAX } from "@goat2/contracts-rs";
 import { sendReadMarkBatch } from "@goat2/client/read-marks";
 import type { CommandBody, CommandResult } from "../host/wire.ts";
 import type { ThreadCard } from "../host/wire.ts";
-import { changedCardKeys, isPublishedReplacement } from "../host/cardRevisions.ts";
+import { changedCardKeys, isPublishedReplacement } from "@goat2/client/card-sync";
 import { webT } from "../i18n/index.ts";
 
 export type RemoteReadFailure = "pending" | "local_only" | "failed";

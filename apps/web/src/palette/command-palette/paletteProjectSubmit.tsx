@@ -23,13 +23,13 @@ import {
 } from "@goat2/contracts";
 import { readEnvironmentProxiedByHub, readEnvironmentScope } from "../../state/session";
 import { reportProjectFailure } from "../useProjectGroupUpdate";
+import { isExplicitRelativePath as isExplicitRelativeProjectPath } from "@goat2/client/path";
 import {
   findProjectByPath,
   inferProjectTitleFromPath,
-  isExplicitRelativeProjectPath,
   isUnsupportedWindowsProjectPath,
   resolveProjectPathForDispatch,
-} from "../../lib/projectPaths";
+} from "@goat2/client/project-paths";
 import { getLatestThreadForProject } from "../../lib/threadSort";
 import { newProjectId } from "../../lib/utils";
 import { buildThreadRouteParams } from "../../threadRoutes";
