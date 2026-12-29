@@ -254,6 +254,14 @@ impl ToolState {
         matches!(self.status.as_deref(), Some("completed" | "failed"))
     }
 
+    pub fn is_mcp_tool_call(&self) -> bool {
+        self.meta
+            .as_ref()
+            .and_then(|m| m.get("is_mcp_tool_call"))
+            .and_then(Value::as_bool)
+            == Some(true)
+    }
+
     /// The JSON a permission policy reads (v1 request `toolCall`).
     pub fn as_policy_value(&self) -> Value {
         let mut map = Map::new();

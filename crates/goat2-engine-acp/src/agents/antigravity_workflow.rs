@@ -1,7 +1,6 @@
 //! Antigravity's `run_workflow` calls as child work.
 
 use goat2_contracts::TurnItemStatus;
-use serde_json::Value;
 
 use super::antigravity_subagent::{
     child_session_id, subagent_model, subagent_output, trimmed_nonempty,
@@ -25,11 +24,7 @@ pub(super) fn is_workflow_call(tool: &ToolState) -> bool {
     };
     tool.kind.as_deref().is_none_or(|kind| kind == "other")
         && (named(tool.title.as_deref()) || named(tool.name.as_deref()))
-        && tool
-            .meta
-            .as_ref()
-            .and_then(|meta| meta.get("is_mcp_tool_call"))
-            != Some(&Value::Bool(true))
+        && !tool.is_mcp_tool_call()
 }
 
 /// A native workflow as one row of child work. An answer that names a conversation only started it, so the

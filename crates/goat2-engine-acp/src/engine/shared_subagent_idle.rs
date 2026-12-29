@@ -151,31 +151,18 @@ impl Shared {
                     }
                 }
                 // Apply discovered idle reads only for `(native_task_id, child)` pairs that this
-                // tick actually bound (never onto another subagent if binding was rejected).
-                for (native_task_id, child, seen_activity, idle) in discovered_idle {
-                    if !accepted_binds.contains(&(native_task_id, child.clone())) {
-                        continue;
-                    }
-                    state.subagents.child_idle(
-                        self.flavor.as_ref(),
-                        crate::subagents::IdleRead {
-                            turn_id: &turn_id,
-                            child: &child,
-                            seen_activity,
-                            final_response: idle.final_response,
-                            model: idle.model,
-                            step_offset: idle.step_offset,
-                            stopped: idle.stopped,
-                            permanent_stop: idle.permanent_stop,
-                        },
-                        &|text| redaction.replace_all(text),
-                        &mut turn,
-                        &mut out,
-                    );
-                }
-                // Applied only when the child is still the one read: same turn, no activity or
-                // wake since it was picked (the read ran off the lock).
-                for (child, seen_activity, idle) in bound_idle {
+                // tick actually bound (never onto another subagent if binding was rejected), then
+                // bound idle reads (applied only when the child is still the one read: same turn,
+                // no activity or wake since it was picked while the read ran off the lock).
+                let idle_reads = discovered_idle
+                    .into_iter()
+                    .filter_map(|(native_task_id, child, seen_activity, idle)| {
+                        accepted_binds
+                            .contains(&(native_task_id, child.clone()))
+                            .then_some((child, seen_activity, idle))
+                    })
+                    .chain(bound_idle);
+                for (child, seen_activity, idle) in idle_reads {
                     state.subagents.child_idle(
                         self.flavor.as_ref(),
                         crate::subagents::IdleRead {

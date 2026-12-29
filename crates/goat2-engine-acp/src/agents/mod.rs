@@ -35,6 +35,16 @@ pub mod grok_xai_oauth;
 pub mod skill_access;
 pub mod xai_requests;
 
+/// True for a 36-byte ASCII hyphenated UUID (`8-4-4-4-12` hex digits, any case).
+pub(super) fn is_hyphenated_uuid(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    bytes.len() == 36
+        && bytes.iter().enumerate().all(|(index, &byte)| match index {
+            8 | 13 | 18 | 23 => byte == b'-',
+            _ => byte.is_ascii_hexdigit(),
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::{antigravity::Antigravity, fx::Fx, grok::Grok};

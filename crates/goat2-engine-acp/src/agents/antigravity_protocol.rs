@@ -27,7 +27,6 @@ use permissions::PROXIED_MCP_TITLE;
 pub(crate) use permissions::shell_approval_matches;
 pub use permissions::{is_goat_mcp_request, permission_disposition};
 mod background;
-use background::is_mcp_tool;
 pub use background::{
     background_command_task_id, background_task_completions, background_task_id,
     cleared_background_command_task_id, ended_background_command_tasks,
