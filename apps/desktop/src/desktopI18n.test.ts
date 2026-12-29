@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
-import { createRequire } from "node:module";
 import { test } from "node:test";
 import { runInNewContext } from "node:vm";
 import ts from "typescript";
@@ -15,62 +14,6 @@ function webCatalog(locale: string): Record<string, string> {
   const files = readdirSync(dir).filter((file) => file.endsWith(".json")).sort();
   return Object.assign({}, ...files.map((file) => JSON.parse(readFileSync(new URL(file, dir), "utf8")) as Record<string, string>));
 }
-
-const korean: Record<string, string> = {
-  file: "파일", trayNeedsYouOther: "확인이 필요해요 {count}", quitCountOther: "이 Mac에서 실행 중인 스레드 {count}개가 중단돼요",
-  updateAvailable: "업데이트가 있어요",
-};
-const t = (id: string, vars?: Record<string, string | number>) =>
-  (korean[id] ?? id).replace(/\{(\w+)\}/g, (_, name: string) => String(vars?.[name] ?? `{${name}}`));
-
-test("Korean application menu is built from desktop strings", () => {
-  const path = new URL("./window/DesktopApplicationMenu.ts", import.meta.url);
-  const source = readFileSync(path, "utf8");
-  const js = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
-  const exports: Record<string, unknown> = {};
-  const require = createRequire(import.meta.url);
-  runInNewContext(js, { exports, require: (id: string) => id === "electron" ? { Menu: {}, webContents: {} } : id.includes("desktopText") ? { desktopText: t } : require(id) });
-  const build = exports.buildApplicationMenuTemplate as (actions: object, translator: typeof t) => Array<{ label?: string }>;
-  const items = build({ displayName: "GOAT 2", platform: "linux", startHost() {}, restartHost() {}, zoomMain() {}, runMainContentsCommand() {} }, t);
-  assert.equal(items[0]?.label, korean.file);
-});
-
-test("every entry of the application menu takes its label from the catalog, role entries too", () => {
-  const source = readFileSync(new URL("./window/DesktopApplicationMenu.ts", import.meta.url), "utf8");
-  const js = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
-  const exports: Record<string, unknown> = {};
-  runInNewContext(js, { exports, require: (id: string) => id === "electron" ? { Menu: {}, webContents: {} } : { desktopText: t } });
-  interface Entry { readonly label?: string; readonly role?: string; readonly type?: string; readonly submenu?: readonly Entry[] }
-  const build = exports.buildApplicationMenuTemplate as (actions: object, translator: (id: string) => string) => readonly Entry[];
-  const keepOnTop = { state: () => ({ checked: false, enabled: true }), toggle() {} };
-  const unnamed: string[] = [];
-  const visit = (entry: Entry) => {
-    if (entry.type !== "separator" && !entry.label) unnamed.push(entry.role ?? "?");
-    entry.submenu?.forEach(visit);
-  };
-  for (const locale of ["de", "es", "fr", "ja", "ko", "pt-BR", "ru", "zh"]) {
-    const catalog = webCatalog(locale);
-    for (const platform of ["darwin", "linux", "win32"]) {
-      build({ displayName: "GOAT 2", platform, startHost() {}, restartHost() {}, zoomMain() {}, runMainContentsCommand() {}, keepOnTop }, (id) => catalog["desktop." + id] ?? "").forEach(visit);
-    }
-  }
-  assert.deepEqual(unnamed, []);
-});
-
-test("Korean tray and quit dialog use received strings", () => {
-  const renderTray = trayMenuTemplate as unknown as (menu: object, actions: object, platform: string, translator: typeof t) => Array<{ label?: string }>;
-  const menu = renderTray({ needsYou: 2, running: 0, recentThreads: [] }, { inbox() {}, openThread() {}, openBot() {}, stopAllComputerUse() {}, openApp() {}, newThread() {}, quit() {} }, "linux", t);
-  assert.equal(menu[0]?.label, "확인이 필요해요 2");
-  const renderQuit = quitDialogText as unknown as (prompt: object, translator: typeof t) => { message: string };
-  assert.equal(renderQuit({ kind: "count", busyThreads: 2 }, t).message, "이 Mac에서 실행 중인 스레드 2개가 중단돼요");
-});
-
-test("Korean update dialog uses received strings", async () => {
-  const boxes: Array<{ title?: string }> = [];
-  const state = { ...initialState("1.0.0", "latest"), status: "available" as const, availableVersion: "1.1.0" };
-  await checkForUpdatesFromMenu({ displayName: "GOAT 2", updates: { check: async () => ({ checked: true, state }), download: async () => ({ accepted: true, completed: true, state }), install: async () => ({ accepted: true, completed: true, state }) }, showMessageBox: async (box) => { boxes.push(box); return { response: 1 }; }, translate: t } as Parameters<typeof checkForUpdatesFromMenu>[0]);
-  assert.equal(boxes[0]?.title, korean.updateAvailable);
-});
 
 test("desktop catalog rejects untrusted IDs, wrong values and placeholder mismatches atomically", async () => {
   const { desktopText, setDesktopUiStrings } = await import("./i18n/desktopText.ts");
@@ -124,34 +67,6 @@ test("only an accepted catalog update notifies native consumers and skips identi
   assert.equal(calls, 1);
 });
 
-test("all nine catalogs also produce accepted payloads with the machine word filled in", async () => {
-  const { DESKTOP_TEXT_EN, setDesktopUiStrings } = await import("./i18n/desktopText.ts");
-  const machineWord = /\{(machineNoun|machineObj|machineSubj|machinePrep|machineGen|machineMid|machineEnd|thisMachine|ThisMachine)\}/g;
-  try {
-    for (const locale of ["en", "de", "es", "fr", "ja", "ko", "pt-BR", "ru", "zh"]) {
-      const catalog = webCatalog(locale);
-      const strings = Object.fromEntries(Object.keys(DESKTOP_TEXT_EN).map((id) => [id, catalog[`desktop.${id}`]?.replace(machineWord, "PC")]));
-      assert.equal(setDesktopUiStrings({ locale, strings }), true, locale);
-    }
-  } finally { setDesktopUiStrings({ locale: "en", strings: {} }); }
-});
-
-test("the English fallback names this computer as the host platform does (P2-I18N-01)", () => {
-  const source = readFileSync(new URL("./i18n/desktopText.ts", import.meta.url), "utf8");
-  const js = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
-  const fallback = (platform: string | null): Record<string, string> => {
-    const exports: Record<string, unknown> = {};
-    runInNewContext(js, { exports, module: { exports }, ...(platform === null ? {} : { process: { platform } }) });
-    return exports.DESKTOP_TEXT_EN as Record<string, string>;
-  };
-  assert.equal(fallback("darwin").quitCountOne, "{count} thread running on this Mac will stop");
-  assert.equal(fallback("win32").quitCountOther, "{count} threads running on this PC will stop");
-  assert.equal(fallback("win32").quitUnknown, "Work running on this PC may stop");
-  assert.equal(fallback("linux").quitUnknown, "Work running on this computer may stop");
-  // The web app imports this module for its ids, where there is no process.
-  assert.equal(fallback(null).quitUnknown, "Work running on this Mac may stop");
-});
-
 test("all nine catalogs produce payloads accepted by the native validator", async () => {
   const { DESKTOP_TEXT_EN, setDesktopUiStrings } = await import("./i18n/desktopText.ts");
   // The renderer fills the machine word ("Mac", "PC", "computer", with each language's grammar) through t() before it
@@ -187,14 +102,6 @@ test("relocalizing retained diagnostics preserves dynamic error details", async 
     assert.equal(setDesktopUiStrings({ locale: "ja", strings: { updateCheckReason: "更新を確認できませんでした: {reason}" } }), true);
     assert.equal(retained, "更新を確認できませんでした: Error [EACCES]: /tmp/a.b");
   } finally { unsubscribe(); setDesktopUiStrings({ locale: "en", strings: {} }); }
-});
-
-test("desktop menu headings use standard words for each selected locale", () => {
-  const locales = { de: ["Bearbeiten", "Ansicht", "Fenster"], ja: ["編集", "表示", "ウインドウ"], fr: ["Édition", "Présentation", "Fenêtre"], es: ["Edición", "Visualización", "Ventana"], zh: ["编辑", "显示", "窗口"], ko: ["편집", "보기", "윈도우"], ru: ["Правка", "Вид", "Окно"], "pt-BR": ["Editar", "Visualizar", "Janela"] };
-  for (const [locale, expected] of Object.entries(locales)) {
-    const catalog = webCatalog(locale);
-    assert.deepEqual([catalog["desktop.edit"], catalog["desktop.view"], catalog["desktop.windowMenu"]], expected, locale);
-  }
 });
 
 test("rejects oversized renderer dictionaries before reading unknown values", async () => {

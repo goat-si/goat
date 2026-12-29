@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import * as DesktopAppSettings from "../settings/DesktopAppSettings.ts";
+import { sanitizeDisplayWorkAreas } from "./linuxChromePolicy.ts";
 import * as DesktopWindow from "./mainWindowPlacement.ts";
 
 describe("main window placement", () => {
@@ -91,4 +92,16 @@ it("fits first launch and recovery into scaled work areas, even below the usual 
     const saved = { x: -width, y: 0, width: 1100, height: 780 };
     assert.deepEqual(DesktopWindow.resolveInitialMainWindowBounds(saved, [area]), { ...area, ...size });
   }
+});
+
+it("preserves DIP coordinates under fractional HiDPI scaling and falls back when workArea is degenerate", () => {
+  const areas = sanitizeDisplayWorkAreas([
+    { workArea: { x: 0.4, y: 27.6, width: 1535.8, height: 836.2 }, bounds: { x: 0, y: 0, width: 1536, height: 864 }, scaleFactor: 1.25 },
+    { workArea: { x: 0, y: 0, width: 0, height: 0 }, bounds: { x: 1536, y: 0, width: 1920, height: 1080 }, scaleFactor: 1.5 },
+    { workArea: { x: Number.NaN, y: 0, width: 100, height: 100 }, bounds: { x: 0, y: 0, width: 0, height: 0 }, scaleFactor: 2 },
+  ]);
+  assert.deepEqual(areas, [
+    { x: 0, y: 28, width: 1536, height: 836 },
+    { x: 1536, y: 0, width: 1920, height: 1080 },
+  ]);
 });

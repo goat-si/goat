@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { it } from 'node:test';
 import { installDesktopTray, trayToolTip, type MenuPort } from './DesktopTray.ts';
+import { trayLabel } from './trayMenu.ts';
 import type { MenuItemConstructorOptions, NativeImage } from 'electron';
 
 it('builds gated menus, routes picks and updates the tooltip independently', () => {
@@ -182,6 +183,7 @@ it('guards destroyed tray against late updates, refreshes, clicks, and duplicate
 it('sanitizes control/bidi characters and caps trayToolTip at 127 UTF-16 code units without splitting surrogates', () => {
   const dirty = trayToolTip('GOAT\u0007\u202e2', { running: 1, needsYou: 0 });
   assert.equal(dirty, 'GOAT 2 · 1 running');
+  assert.equal(trayLabel('Safe\u0007\u202eTitle'), 'Safe Title');
   const emojiName = '😀'.repeat(80);
   const capped = trayToolTip(emojiName, { running: 1, needsYou: 2 });
   assert.ok(capped.length <= 127, `tooltip length ${capped.length} exceeded Win32 127-code-unit limit`);
