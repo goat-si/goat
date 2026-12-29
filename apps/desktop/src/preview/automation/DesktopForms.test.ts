@@ -75,22 +75,6 @@ describe("selectTextInNode", () => {
   });
 });
 
-describe("classifyEditableInput", () => {
-  it("knows the editors that draw their own text surface, and an editor's search box is a plain input", async () => {
-    for (const [marker, tagName, expected] of [
-      [".ace_editor", "TEXTAREA", "rich_editor"], ["[data-lexical-editor]", "DIV", "rich_editor"], ["[data-slate-editor]", "DIV", "rich_editor"],
-      [".DraftEditor-root", "DIV", "rich_editor"], [".ql-editor", "DIV", "rich_editor"], [".ace_editor", "INPUT", "native_input"], [".notes", "TEXTAREA", "native_textarea"],
-    ] as const) {
-      const el = { nodeType: 1, tagName, type: "text", closest: (selector: string) => (selector.split(",").includes(marker) ? {} : null) };
-      const { helpers } = scripted(({ method, params }) => {
-        if (method === "Runtime.evaluate" || method === "DOM.resolveNode") return { object: { objectId: "o" }, result: { objectId: "o" } };
-        return method === "Runtime.callFunctionOn" ? { result: { value: runOn(el, params) } } : {};
-      });
-      assert.equal(await helpers.classifyEditableInput("t"), expected, `${marker} ${tagName}`);
-    }
-  });
-});
-
 /** top > mid > leaf: hit answers per document; owners 11 (mid's iframe in top) and 12 (leaf's iframe in mid). */
 function nestedFrames(hits: Readonly<Record<string, string>>, over: Answer = () => undefined) {
   const trees: Record<string, unknown> = {

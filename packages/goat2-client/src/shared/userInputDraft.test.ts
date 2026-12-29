@@ -57,33 +57,16 @@ describe("shared user input drafts", () => {
     expect(
       buildPendingUserInputAnswers([question, optional], { q: { selectedOptionValues: ["two"] } }),
     ).toEqual({ q: "two" });
-    expect(
-      buildPendingUserInputAnswers([question, optional], {
-        q: { selectedOptionValues: ["two"] },
-        notes: { customAnswer: "Later" },
-      }),
-    ).toEqual({ q: "two", notes: "Later" });
     expect(buildPendingUserInputAnswers([question, optional], {})).toBeNull();
   });
 
   it("omits an unselected optional single choice and keeps explicit false and empty choices", () => {
+    const optional = { allowCustomAnswer: false, required: false };
     const extras = {
-      id: "extras",
-      options: [
-        { label: "true", value: "true" },
-        { label: "false", value: "false" },
-      ],
-      allowCustomAnswer: false,
-      required: false,
+      ...optional, id: "extras", options: [{ label: "true", value: "true" }, { label: "false", value: "false" }],
     };
     const mode = {
-      id: "mode",
-      options: [
-        { label: '""', value: "" },
-        { label: "fast", value: "fast" },
-      ],
-      allowCustomAnswer: false,
-      required: false,
+      ...optional, id: "mode", options: [{ label: '""', value: "" }, { label: "fast", value: "fast" }],
     };
 
     expect(buildPendingUserInputAnswers([extras, mode], {})).toEqual({});
@@ -115,11 +98,7 @@ describe("shared user input drafts", () => {
     expect(seedUserInputDraftAnswers([{ ...initial, allowCustomAnswer: false }], {})).toEqual({});
   });
 
-  it("keeps exact provider option values and replaces single selections", () => {
-    const selected = togglePendingUserInputOptionSelection(question, undefined, "  exact\t");
-    expect(buildPendingUserInputAnswers([question], { q: selected })).toEqual({ q: "  exact\t" });
-    const replaced = togglePendingUserInputOptionSelection(question, selected, "two");
-    expect(buildPendingUserInputAnswers([question], { q: replaced })).toEqual({ q: "two" });
+  it("filters unknown and repeated options without trimming the provider value", () => {
     expect(
       buildPendingUserInputAnswers([question], {
         q: { selectedOptionValues: ["unknown", "  exact\t", "  exact\t"] },

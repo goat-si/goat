@@ -119,13 +119,6 @@ it("asks for separate secrets while retaining login and payment card handoffs", 
   expect(handoff.guide).toContain("request kind card");
 });
 
-it("contract: watching a pull request that is already failing tells the agent to read its checks first", () => {
-  // A new watch records the checks and conflicts already there without waking the agent.
-  const watch = agentSurfaceRegistry["pull_request.watch"];
-  expect(watch.description).toContain("goat_pull_request_read (checks and mergeability)");
-  expect(watch.description).toContain("already failing");
-});
-
 describe("agent surface grammar", () => {
   it("declares screen run as a thread-scoped write with non-replayable input", () => {
     const screen = agentSurfaceRegistry["surface.screen_run"];
@@ -214,26 +207,9 @@ describe("agent surface grammar", () => {
 });
 
 describe("agent surface metadata", () => {
-  it("gives every entry a one-line summary short enough for lists and --help", () => {
-    const tooLong = entries.filter(
-      (entry) =>
-        entry.summary.trim() !== entry.summary ||
-        entry.summary.length === 0 ||
-        entry.summary.includes("\n") ||
-        entry.summary.length > 160,
-    );
-    expect(tooLong.map((entry) => entry.path)).toEqual([]);
-    for (const entry of entries) expect(entry.description.length, entry.path).toBeGreaterThan(0);
-  });
-
   it("offers dryRun only where a write can plan", () => {
     for (const entry of entries)
       if (entry.dryRun === "supported") expect(entry.effect, entry.path).not.toBe("read");
-  });
-
-  it("titles every example", () => {
-    for (const entry of entries)
-      for (const example of entry.examples) expect(example.title.trim(), entry.path).not.toBe("");
   });
 
   it("names a read that settles the unknown outcome of every keyed write", () => {

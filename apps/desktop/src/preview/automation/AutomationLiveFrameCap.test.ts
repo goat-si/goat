@@ -1,10 +1,9 @@
-// Fail-first (red->green) tests for G2-LVW-4 Desktop DPR-aware HD frameCap negotiation in AutomationActions.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { createAutomationActions, type ActionContext, type ActionTabRecord } from "./AutomationActions.ts";
 import { createDeliverySessions } from "./DeliverySession.ts";
 import { createSecretFence } from "./AutomationSecretFence.ts";
-import type { DesktopPreviewTabState } from "../previewContracts.ts";
+import { state as tabState } from "./testing/automationPorts.test.harness.ts";
 import type { AgentTabRef } from "./AutomationPort.ts";
 
 const VALID_JPEG = Uint8Array.from([0xff, 0xd8, 0xff, 0xe0, 0xff, 0xd9]);
@@ -23,15 +22,7 @@ function createLiveFrameHarness() {
     closed: false,
     kept: false,
   };
-  const state = {
-    tabId: runtimeTabId,
-    navStatus: { kind: "Idle" },
-    controller: "agent",
-    canGoBack: false,
-    canGoForward: false,
-    audioMuted: false,
-    zoomFactor: 1,
-  } as unknown as DesktopPreviewTabState;
+  const state = tabState(runtimeTabId, { controller: "agent" });
   const ref: AgentTabRef = { threadId: threadKey, tabId: runtimeTabId, generation: 1 };
   const ctx: ActionContext = {
     threadKey,
@@ -71,87 +62,36 @@ function createLiveFrameHarness() {
   return { actions, ref, capturedCalls };
 }
 
-describe("G2-LVW-4 AutomationActions DPR-aware HD frameCap negotiation", () => {
-  it("preserves backward-compatible 960px ceiling when frameCap is omitted", async () => {
+describe("DPR-aware live frame negotiation", () => {
+  const hd = { dpr: 2, maxWidth: 1920, maxBytes: 256 * 1024, maxFps: 6 };
+  for (const [label, options, maxWidth, quality, maxBytes] of [
+    ["legacy", {}, 960, 70, 256 * 1024],
+    ["HD", { maxWidth: 1920, quality: 75, frameCap: hd }, 1920, 75, 256 * 1024],
+    ["byte budget", { frameCap: { ...hd, maxBytes: 96 * 1024 } }, 960, 70, 96 * 1024],
+    ["10 fps", { frameCap: { ...hd, maxFps: 10 } }, 960, 70, 256 * 1024],
+    ["8 fps", { frameCap: { ...hd, maxFps: 8 } }, 1440, 70, 256 * 1024],
+  ] as const) {
+    it(`bounds capture for ${label}`, async () => {
+      const { actions, ref, capturedCalls } = createLiveFrameHarness();
+      const frame = await actions.captureLiveFrame(ref, options);
+      assert.ok(!("kind" in frame), JSON.stringify(frame));
+      assert.deepEqual(capturedCalls, [{ maxWidth, quality, maxBytes }]);
+      assert.equal(frame.width, maxWidth);
+    });
+  }
+
+  it("refuses invalid caps and oversized legacy requests before capture", async () => {
     const { actions, ref, capturedCalls } = createLiveFrameHarness();
-    const ok = await actions.captureLiveFrame!(ref, {});
-    assert.ok(!("kind" in ok), `expected ok frame, got ${JSON.stringify(ok)}`);
-    assert.deepEqual(capturedCalls.at(-1), { maxWidth: 960, quality: 70, maxBytes: 256 * 1024 });
-
-    const refused = await actions.captureLiveFrame!(ref, { maxWidth: 961 });
-    assert.equal("kind" in refused && refused.kind === "refused" ? refused.reason : "ok", "params_not_allowed");
-  });
-
-  it("negotiates DPR-aware HD maxWidth up to 1920px when frameCap is supplied", async () => {
-    const { actions, ref, capturedCalls } = createLiveFrameHarness();
-    const hd = await actions.captureLiveFrame!(
-      ref,
-      {
-        maxWidth: 1920,
-        quality: 75,
-        frameCap: { dpr: 2, maxWidth: 1920, maxBytes: 256 * 1024, maxFps: 6 },
-      } as Parameters<NonNullable<typeof actions.captureLiveFrame>>[1],
-    );
-    assert.ok(!("kind" in hd), `expected HD frame, got ${JSON.stringify(hd)}`);
-    assert.deepEqual(capturedCalls.at(-1), { maxWidth: 1920, quality: 75, maxBytes: 256 * 1024 });
-    assert.equal(hd.width, 1920);
-  });
-
-  it("strictly bounds HD negotiated width by byte budget and FPS budget", async () => {
-    const { actions, ref, capturedCalls } = createLiveFrameHarness();
-
-    // Constrained byte budget (<128 KiB) clamps HD width back to <= 960px.
-    const lowBytes = await actions.captureLiveFrame!(
-      ref,
-      {
-        frameCap: { dpr: 2, maxWidth: 1920, maxBytes: 96 * 1024, maxFps: 6 },
-      } as Parameters<NonNullable<typeof actions.captureLiveFrame>>[1],
-    );
-    assert.ok(!("kind" in lowBytes), `expected clamped low-byte frame, got ${JSON.stringify(lowBytes)}`);
-    assert.deepEqual(capturedCalls.at(-1), { maxWidth: 960, quality: 70, maxBytes: 96 * 1024 });
-
-    // High FPS budget (10 fps) clamps width to <= 960px; 8 fps clamps to <= 1440px.
-    const highFps = await actions.captureLiveFrame!(
-      ref,
-      {
-        frameCap: { dpr: 2, maxWidth: 1920, maxBytes: 256 * 1024, maxFps: 10 },
-      } as Parameters<NonNullable<typeof actions.captureLiveFrame>>[1],
-    );
-    assert.ok(!("kind" in highFps));
-    assert.equal(capturedCalls.at(-1)?.maxWidth, 960);
-
-    const midFps = await actions.captureLiveFrame!(
-      ref,
-      {
-        frameCap: { dpr: 2, maxWidth: 1920, maxBytes: 256 * 1024, maxFps: 8 },
-      } as Parameters<NonNullable<typeof actions.captureLiveFrame>>[1],
-    );
-    assert.ok(!("kind" in midFps));
-    assert.equal(capturedCalls.at(-1)?.maxWidth, 1440);
-  });
-
-  it("refuses out-of-bounds or invalid frameCap fields fail-closed", async () => {
-    const { actions, ref } = createLiveFrameHarness();
-    for (const badCap of [
-      { dpr: 0 },
-      { dpr: 4 },
-      { dpr: Number.NaN },
-      { maxWidth: 15 },
-      { maxWidth: 1921 },
-      { maxBytes: 512 },
-      { maxBytes: 512 * 1024 },
-      { maxFps: 0 },
-      { maxFps: 11 },
-    ]) {
-      const res = await actions.captureLiveFrame!(
-        ref,
-        { frameCap: badCap } as Parameters<NonNullable<typeof actions.captureLiveFrame>>[1],
-      );
-      assert.equal(
-        "kind" in res && res.kind === "refused" ? res.reason : "ok",
-        "params_not_allowed",
-        `expected refusal for ${JSON.stringify(badCap)}`,
-      );
+    const badCaps = [
+      { dpr: 0 }, { dpr: 4 }, { dpr: Number.NaN },
+      { maxWidth: 15 }, { maxWidth: 1921 },
+      { maxBytes: 512 }, { maxBytes: 512 * 1024 },
+      { maxFps: 0 }, { maxFps: 11 },
+    ];
+    for (const options of [{ maxWidth: 961 }, ...badCaps.map((frameCap) => ({ frameCap }))]) {
+      const res = await actions.captureLiveFrame(ref, options);
+      assert.ok("kind" in res && res.kind === "refused" && res.reason === "params_not_allowed", JSON.stringify(options));
     }
+    assert.deepEqual(capturedCalls, []);
   });
 });

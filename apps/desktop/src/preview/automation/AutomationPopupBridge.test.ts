@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
 import { describe, it, mock } from "node:test";
 import { createManagedPopupRegistry, type ManagedPopupTabRecord } from "../PopupLifecycle.ts";
-import { createAutomationPorts, runtimeTabIdFor } from "./AutomationPorts.ts";
-import { readyCdpStub } from "./testing/automationPorts.test.harness.ts";
+import { createAutomationPorts, runtimeTabIdFor, type AutomationTabSource } from "./AutomationPorts.ts";
+import { readyCdpStub, state } from "./testing/automationPorts.test.harness.ts";
+import { syntheticPopupTabState } from "./AutomationPopupBridge.ts";
 import { createTabStore } from "../TabLife.ts";
 import { makeTestPort } from "../../test-fixtures/previewTestkit.ts";
-import type { AgentTabRef, AgentTabSummary, AutomationPort } from "./AutomationPort.ts";
+import type { AgentTabRef, AgentTabSummary, AutomationEvent, AutomationPort } from "./AutomationPort.ts";
 
 const EPOCH = "0123456789abcdef0123456789abcdef";
 const THREAD_A = "local:thread-a";
@@ -18,32 +20,65 @@ async function popupSummaryOf(port: Pick<AutomationPort, "listTabs">, tabId: str
   return listed.tabs.find((tab) => tab.tabId === tabId);
 }
 
-function makeBaseState(tabId: string, webContentsId: number, url: string) {
-  return {
-    tabId,
-    webContentsId,
-    navStatus: { kind: "Success" as const, url, title: "App" },
-    canGoBack: false,
-    canGoForward: false,
-    zoomFactor: 1,
-    pictureInPicture: false,
-    colorScheme: "system" as const,
-    audioMuted: false,
-    audible: false,
-    controller: "agent" as const,
-    capturing: false,
-    unresponsive: false,
-    downloading: false,
-    slowLoading: false,
-    updatedAt: "2026-12-06T00:00:00.000Z",
-  };
+function popupPorts(cdp: AutomationTabSource["cdp"] = async () => readyCdpStub()) {
+  const store = createTabStore(makeTestPort("darwin").port);
+  const registry = createManagedPopupRegistry();
+  const adoptedCalls: string[] = [];
+  let tabCounter = 0;
+  const ports = createAutomationPorts({
+    epoch: EPOCH,
+    newTabId: () => `tab-${++tabCounter}`,
+    renderer: {
+      open({ threadKey, tabId, url }) {
+        const runtimeId = runtimeTabIdFor(threadKey, tabId) ?? "";
+        const next = state(runtimeId, {
+          webContentsId: 600 + tabCounter,
+          navStatus: { kind: "Success", url, title: "App" },
+          controller: "agent",
+        });
+        store.set(runtimeId, next);
+        store.emitIfCurrent(runtimeId, next);
+        return true;
+      },
+      close: () => true,
+    },
+    tabs: {
+      state: (id) => {
+        const stored = store.get().get(id);
+        if (stored) return stored;
+        const popup = registry.getPopup(id);
+        return popup ? syntheticPopupTabState(popup) : null;
+      },
+      subscribe: (listener) => store.subscribe(listener),
+      navigate: async () => undefined,
+      goBack: async () => undefined,
+      goForward: async () => undefined,
+      observeSources: async () => "unavailable",
+      cdp,
+      mainFrameLoaderId: async (id) => (id === "popup-lifecycle-1" ? "loader-popup-1" : "loader-opener-1"),
+      mainFrameHistoryEntryId: async (id) => (id === "popup-lifecycle-1" ? 11 : 1),
+      fillSecretField: async () => "ok",
+      captureRedactedPng: async () => ({
+        png: Uint8Array.from([0x89, 0x50, 0x4e, 0x47]),
+        width: 100,
+        height: 100,
+        mimeType: "image/png" as const,
+      }),
+      listPopups: (openerTabId) => registry.listPopups(openerTabId),
+      getPopup: (popupTabId) => registry.getPopup(popupTabId),
+      adoptPopup: (popupTabId) => {
+        adoptedCalls.push(popupTabId);
+        registry.updatePopup?.(popupTabId, { adopted: true });
+        return true;
+      },
+    },
+  });
+  return { ports, registry, adoptedCalls };
 }
 
 describe("B-P1-2: AutomationPopupBridge + ManagedPopupRegistry wiring", () => {
   it("lists thread-owned OAuth popups with secret redaction, enforces thread isolation, adopts on selectTab/adoptPopup, and closes cleanly", async () => {
-    const store = createTabStore(makeTestPort("darwin").port);
-    const registry = createManagedPopupRegistry();
-    const adoptedCalls: string[] = [];
+    const { ports, registry, adoptedCalls } = popupPorts();
     let popupClosed = false;
     let popupDestroyedListener: (() => void) | undefined;
 
@@ -61,44 +96,6 @@ describe("B-P1-2: AutomationPopupBridge + ManagedPopupRegistry wiring", () => {
         if (event === "destroyed") popupDestroyedListener = fn;
       },
     } as unknown as Electron.WebContents;
-
-    let tabCounter = 0;
-    const ports = createAutomationPorts({
-      epoch: EPOCH,
-      newTabId: () => `tab-${++tabCounter}`,
-      renderer: {
-        open({ threadKey, tabId, url }) {
-          const runtimeId = runtimeTabIdFor(threadKey, tabId) ?? "";
-          const state = makeBaseState(runtimeId, 500 + tabCounter, url);
-          store.set(runtimeId, state);
-          store.emitIfCurrent(runtimeId, state);
-          return true;
-        },
-        close: () => true,
-      },
-      tabs: {
-        state: (id) => {
-          const stored = store.get().get(id);
-          if (stored) return stored;
-          const popup = registry.getPopup(id);
-          if (!popup || popup.webContents.isDestroyed()) return null;
-          return makeBaseState(id, popup.webContents.id, popup.webContents.getURL());
-        },
-        subscribe: (listener) => store.subscribe(listener),
-        navigate: async () => undefined,
-        goBack: async () => undefined,
-        goForward: async () => undefined,
-        observeSources: async () => "unavailable",
-        cdp: async () => readyCdpStub(),
-        listPopups: (openerTabId) => registry.listPopups(openerTabId),
-        getPopup: (popupTabId) => registry.getPopup(popupTabId),
-        adoptPopup: (popupTabId) => {
-          adoptedCalls.push(popupTabId);
-          registry.updatePopup?.(popupTabId, { adopted: true });
-          return true;
-        },
-      },
-    });
 
     const portA = ports.portFor(THREAD_A);
     const portB = ports.portFor(THREAD_B);
@@ -123,9 +120,7 @@ describe("B-P1-2: AutomationPopupBridge + ManagedPopupRegistry wiring", () => {
     registry.registerPopup(popupRecord);
 
     // 1. Thread A sees the popup in listTabs(), with secret query redacted.
-    const listedA = await portA.listTabs();
-    assert.ok(!("kind" in listedA));
-    const popupEntry = listedA.tabs.find((t) => t.tabId === "popup-oauth-1");
+    const popupEntry = await popupSummaryOf(portA, "popup-oauth-1");
     assert.ok(popupEntry, "listTabs must include thread-owned managed popup");
     assert.equal(popupEntry.isPopup, true);
     assert.equal(popupEntry.openerTabId, tabA.tabId);
@@ -134,9 +129,7 @@ describe("B-P1-2: AutomationPopupBridge + ManagedPopupRegistry wiring", () => {
     assert.equal(popupEntry.url.includes("ghp_123456789012345678901234567890123456"), false, "secret token must be redacted");
 
     // 2. Thread B MUST NOT see or bind Thread A's popup.
-    const listedB = await portB.listTabs();
-    assert.ok(!("kind" in listedB));
-    assert.equal(listedB.tabs.some((t) => t.tabId === "popup-oauth-1"), false);
+    assert.equal(await popupSummaryOf(portB, "popup-oauth-1"), undefined);
     const adoptB = await portB.selectTab({ tabId: "popup-oauth-1" });
     assert.ok("kind" in adoptB && adoptB.reason === "tab_closed");
     assert.deepEqual(adoptedCalls, []);
@@ -157,48 +150,19 @@ describe("B-P1-2: AutomationPopupBridge + ManagedPopupRegistry wiring", () => {
   });
 
   it("popup self-close triggers finalizeClosedTab (clears secret fence on same-origin tabs, ends CDP lease, emits closed state) and awaits focus emulation on cdp()", async () => {
-    const store = createTabStore(makeTestPort("darwin").port);
-    const registry = createManagedPopupRegistry();
     let popupClosed = false;
     let popupUrl = "https://accounts.example.com/login";
     let popupLoading = true;
-    const popupListeners = new Map<string, Set<(...args: unknown[]) => void>>();
-    const addListener = (event: string, fn: (...args: unknown[]) => void) => {
-      let set = popupListeners.get(event);
-      if (!set) {
-        set = new Set();
-        popupListeners.set(event, set);
-      }
-      set.add(fn);
-    };
-    const removeListener = (event: string, fn: (...args: unknown[]) => void) => {
-      popupListeners.get(event)?.delete(fn);
-    };
-    const emitPopup = (event: string, ...args: unknown[]) => {
-      for (const fn of [...(popupListeners.get(event) ?? [])]) fn(...args);
-    };
-    const offSpy = mock.fn((event: string, fn: (...args: unknown[]) => void) => removeListener(event, fn));
-
-    const popupWc = {
+    const popup = new EventEmitter();
+    const emitPopup = popup.emit.bind(popup);
+    const popupWc = Object.assign(popup, {
       id: 951,
       isDestroyed: () => popupClosed,
       getURL: () => popupUrl,
       getTitle: () => "Accounts Login",
       isLoadingMainFrame: () => popupLoading,
       navigationHistory: { canGoBack: () => false, canGoForward: () => false },
-      on: (event: string, fn: (...args: unknown[]) => void) => addListener(event, fn),
-      off: offSpy,
-      once: (event: string, fn: (...args: unknown[]) => void) => {
-        const wrapper = (...args: unknown[]) => {
-          removeListener(event, wrapper);
-          fn(...args);
-        };
-        addListener(event, wrapper);
-      },
-    } as unknown as Electron.WebContents;
-
-    // Verify syntheticPopupTabState reflects live isLoadingMainFrame() state.
-    const { syntheticPopupTabState } = await import("./AutomationPopupBridge.ts");
+    }) as unknown as Electron.WebContents;
     const popupRecord: ManagedPopupTabRecord = {
       tabId: "popup-lifecycle-1",
       openerTabId: "",
@@ -219,81 +183,24 @@ describe("B-P1-2: AutomationPopupBridge + ManagedPopupRegistry wiring", () => {
 
     // Gate Emulation.setFocusEmulationEnabled to verify port.cdp() awaits it before resolving.
     let focusEmulationResolved = false;
-    let resolveFocusEmulation: (() => void) | undefined;
+    const focus = Promise.withResolvers<void>();
     const cdpCommands: string[] = [];
-    const cdpSession = {
-      devtoolsOpen: () => false,
-      send: mock.fn(async (method: string) => {
+    const { ports, registry } = popupPorts(async () => ({
+      ...readyCdpStub(),
+      send: async (method) => {
         if (method === "DOM.getDocument") return { root: { nodeId: 1 } };
         cdpCommands.push(method);
         if (method === "Emulation.setFocusEmulationEnabled" && !focusEmulationResolved) {
-          await new Promise<void>((resolve) => {
-            resolveFocusEmulation = () => {
-              focusEmulationResolved = true;
-              resolve();
-            };
-          });
+          await focus.promise;
+          focusEmulationResolved = true;
         }
         return {};
-      }),
-      onEvent: () => () => undefined,
-      onDetach: () => () => undefined,
-    };
-
-    let tabCounter = 0;
-    const ports = createAutomationPorts({
-      epoch: EPOCH,
-      newTabId: () => `tab-${++tabCounter}`,
-      renderer: {
-        open({ threadKey, tabId, url }) {
-          const runtimeId = runtimeTabIdFor(threadKey, tabId) ?? "";
-          const state = makeBaseState(runtimeId, 600 + tabCounter, url);
-          store.set(runtimeId, state);
-          store.emitIfCurrent(runtimeId, state);
-          return true;
-        },
-        close: () => true,
       },
-      tabs: {
-        state: (id) => {
-          const stored = store.get().get(id);
-          if (stored) return stored;
-          const popup = registry.getPopup(id);
-          return popup ? syntheticPopupTabState(popup) : null;
-        },
-        subscribe: (listener) => store.subscribe(listener),
-        navigate: async () => undefined,
-        goBack: async () => undefined,
-        goForward: async () => undefined,
-        observeSources: async () => "unavailable",
-        cdp: async () => cdpSession,
-        mainFrameLoaderId: async (id) => (id === "popup-lifecycle-1" ? "loader-popup-1" : "loader-opener-1"),
-        mainFrameHistoryEntryId: async (id) => (id === "popup-lifecycle-1" ? 11 : 1),
-        fillSecretField: async () => "ok",
-        captureRedactedPng: async () => ({
-          png: Uint8Array.from([0x89, 0x50, 0x4e, 0x47]),
-          width: 100,
-          height: 100,
-          mimeType: "image/png" as const,
-        }),
-        listPopups: (openerTabId) => registry.listPopups(openerTabId),
-        getPopup: (popupTabId) => registry.getPopup(popupTabId),
-        adoptPopup: (popupTabId) => {
-          registry.updatePopup?.(popupTabId, { adopted: true });
-          return true;
-        },
-      },
-    });
+    }));
 
     const portA = ports.portFor(THREAD_A);
-    const events: Array<{ kind: string; reset?: string; tabId?: string; reason?: string; surfaceGeneration?: number }> = [];
-    portA.subscribe((event) => {
-      if (event.kind === "state") {
-        events.push({ kind: event.kind, tabId: event.ref.tabId, ...(event.reset ? { reset: event.reset } : {}), surfaceGeneration: event.surfaceGeneration });
-      } else if (event.kind === "lease_lost") {
-        events.push({ kind: event.kind, tabId: event.ref.tabId, reason: event.reason });
-      }
-    });
+    const events: AutomationEvent[] = [];
+    portA.subscribe((event) => events.push(event));
 
     const openerRef = (await portA.openAgentTab({ requestId: `${EPOCH}.c:10`, url: "https://accounts.example.com/app" })) as AgentTabRef;
     registry.registerPopup({ ...popupRecord, openerTabId: openerRef.tabId });
@@ -303,11 +210,7 @@ describe("B-P1-2: AutomationPopupBridge + ManagedPopupRegistry wiring", () => {
     await Promise.resolve();
     await Promise.resolve();
 
-    // 1. Initial "opened" state event emitted on adoption, and startLogs auto-started without turning console events on.
-    assert.ok(
-      events.some((e) => e.kind === "state" && e.tabId === "popup-lifecycle-1" && e.reset === "opened"),
-      `expected opened state event for adopted popup, got ${JSON.stringify(events)}`,
-    );
+    assert.ok(events.some((e) => e.kind === "state" && e.ref.tabId === "popup-lifecycle-1" && e.reset === "opened"));
     assert.ok(cdpCommands.includes("Network.enable"), "startLogs must auto-start on popup adoption");
     assert.ok(!cdpCommands.includes("Runtime.enable"), "an adopted popup's page cannot see a console client before logs() asks");
 
@@ -337,7 +240,7 @@ describe("B-P1-2: AutomationPopupBridge + ManagedPopupRegistry wiring", () => {
     await Promise.resolve();
     await Promise.resolve();
     assert.equal(leaseSettled, false, "cdp() must wait for Emulation.setFocusEmulationEnabled before resolving");
-    resolveFocusEmulation?.();
+    focus.resolve();
     const lease = await leasePromise;
     assert.ok(!("kind" in lease), "expected live CDP lease");
     assert.equal(focusEmulationResolved, true);
@@ -360,22 +263,10 @@ describe("B-P1-2: AutomationPopupBridge + ManagedPopupRegistry wiring", () => {
     await Promise.resolve();
     await Promise.resolve();
 
-    assert.ok(
-      events.some((e) => e.kind === "state" && e.tabId === "popup-lifecycle-1" && e.reset === "closed"),
-      `expected reset:"closed" state event on popup self-close, got ${JSON.stringify(events)}`,
-    );
-    assert.ok(
-      events.some((e) => e.kind === "lease_lost" && e.tabId === "popup-lifecycle-1" && e.reason === "tab_closed"),
-      `expected lease_lost(tab_closed) on popup self-close, got ${JSON.stringify(events)}`,
-    );
-    assert.ok(
-      offSpy.mock.calls.some((call) => call.arguments[0] === "did-navigate"),
-      "did-navigate listener must be detached on popup destroy",
-    );
-    assert.ok(
-      offSpy.mock.calls.some((call) => call.arguments[0] === "did-navigate-in-page"),
-      "did-navigate-in-page listener must be detached on popup destroy",
-    );
+    assert.ok(events.some((e) => e.kind === "state" && e.ref.tabId === "popup-lifecycle-1" && e.reset === "closed"));
+    assert.ok(events.some((e) => e.kind === "lease_lost" && e.ref.tabId === "popup-lifecycle-1" && e.reason === "tab_closed"));
+    assert.equal(popup.listenerCount("did-navigate"), 0);
+    assert.equal(popup.listenerCount("did-navigate-in-page"), 0);
 
     const unfencedOpenerShot = await portA.capturePng(openerRef);
     assert.ok(!("kind" in unfencedOpenerShot), `opener screenshot must succeed once secret-filled popup self-closes, got ${JSON.stringify(unfencedOpenerShot)}`);
@@ -403,40 +294,21 @@ describe("B-P1-2: AutomationPopupBridge + ManagedPopupRegistry wiring", () => {
       url: "https://external.example.com",
       seen: true,
     });
-    const popupRecord = {
-      tabId: "runtime-opener-external:popup:1",
-      openerTabId: "bare-opener-external",
-      url: "http://127.0.0.1:4321/callback",
-      openerOrigin: "https://external.example.com",
-      webContents: {
-        id: 91,
-        isDestroyed: () => false,
-        getURL: () => "http://127.0.0.1:4321/callback",
-        getTitle: () => "Loopback Callback",
-        once: () => undefined,
-      } as unknown as Electron.WebContents,
-      adopted: false,
-      hidden: true,
-      reveal: () => undefined,
-      close: () => undefined,
-    };
-    const orphanPopup = {
-      tabId: "orphan:popup:2",
-      openerTabId: "missing-opener",
-      url: "http://127.0.0.1:4321/orphan",
-      openerOrigin: "https://external.example.com",
-      webContents: {
-        id: 92,
-        isDestroyed: () => false,
-        getURL: () => "http://127.0.0.1:4321/orphan",
-        getTitle: () => "Orphan",
-        once: () => undefined,
-      } as unknown as Electron.WebContents,
-      adopted: false,
-      hidden: true,
-      reveal: () => undefined,
-      close: () => undefined,
-    };
+    function loopbackPopup(tabId: string, openerTabId: string, id: number, path: string) {
+      const url = "http://127.0.0.1:4321/" + path;
+      return {
+        tabId, openerTabId, url, openerOrigin: "https://external.example.com",
+        webContents: {
+          id, isDestroyed: () => false, getURL: () => url, getTitle: () => path, once: () => undefined,
+        } as unknown as Electron.WebContents,
+        adopted: false,
+        hidden: true,
+        reveal: () => undefined,
+        close: () => undefined,
+      };
+    }
+    const popupRecord = loopbackPopup("runtime-opener-external:popup:1", "bare-opener-external", 91, "callback");
+    const orphanPopup = loopbackPopup("orphan:popup:2", "missing-opener", 92, "orphan");
     const sessions = createDeliverySessions({ redactText: (t) => t, replacement: "•••" });
     const actions = createAutomationPopupActions(
       {

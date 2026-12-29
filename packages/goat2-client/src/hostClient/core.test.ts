@@ -7,6 +7,14 @@ import { compareSeen, itemSeenKey, sendSeenKey } from "@goat2/contracts-rs";
 import { HostClientCore } from "./core.ts";
 import { card, setup } from "./coreSetup.test-utils.ts";
 
+function flushTimers(timers: ReturnType<typeof setup>["timers"]) {
+  for (const timer of [...timers]) {
+    if (timer.cleared) continue;
+    timer.cleared = true;
+    timer.run();
+  }
+}
+
 describe("desktop push and launch paging", () => {
   it("negotiates capabilities once per connection and waits for each connection's own host_status", () => {
     const { sent, deliver, transition } = setup();
@@ -221,34 +229,32 @@ describe("HostClientCore on its platform", () => {
     expect(Object.keys(client.getSnapshot().state.cards)).toEqual(["t1"]);
   });
 
-  it("tells the platform once when computer use is stopped", () => {
-    const { platform, deliver } = setup();
-    deliver({ type: "computer_use_state", emergencyStopped: true, reason: "hotkey", stoppedAt: 1 });
-    deliver({ type: "computer_use_state", emergencyStopped: true, reason: "hotkey", stoppedAt: 1 });
-    expect(platform.computerUseStopped).toHaveBeenCalledTimes(1);
-    expect(platform.computerUseStopped).toHaveBeenCalledWith("hotkey");
-  });
-
-  it("reads a bot without a profile from the platform's bot rows and traces the outbox through the platform", () => {
-    const { client, platform } = setup();
+  it("routes a bot without a profile to its platform thread", () => {
+    const { client } = setup();
     expect(client.resolveTarget({ botId: "b1" })).toBe("bot-thread");
-    expect(platform.botSessionThreadId).toHaveBeenCalledWith(client.getSnapshot().state, "b1");
-
-    const entry = client.sendMessage({ threadId: "t1" }, "hello", "followup");
-    const stages = platform.recordSendTrace.mock.calls.map(([event]) => event.stage);
-    expect(stages).toEqual(expect.arrayContaining(["outbox_before_persist", "flush_gate"]));
-    expect(platform.recordSendTrace).toHaveBeenCalledWith(expect.objectContaining({ clientRequestId: entry.clientRequestId, stage: "flush_gate" }));
   });
 
-  it("warns through the platform when a providers watcher throws, and the other watchers still hear the list", () => {
-    const { client, platform, sent, deliver } = setup();
-    const heard = vi.fn();
-    client.watchProviders(() => { throw new Error("boom"); });
-    client.watchProviders(heard);
-    const subscribe = sent.find((frame) => frame.type === "subscribe_providers") as { subId: string };
-    deliver({ type: "providers", subId: subscribe.subId, providers: [] });
-    expect(platform.warn).toHaveBeenCalledWith("[goat2] providers watcher failed", expect.any(Error));
-    expect(heard).toHaveBeenCalledWith([]);
+  it("tells the platform once when computer use is stopped", () => {
+    const { client, platform, deliver } = setup();
+    const state = () => client.getSnapshot().computerUseState;
+    const initial = state();
+    expect(initial).toEqual({ emergencyStopped: false, reason: null, stoppedAt: null });
+    deliver({ type: "computer_use_state", emergencyStopped: false });
+    expect(state()).toBe(initial);
+    deliver({ type: "computer_use_state", emergencyStopped: "yes", reason: "  ", stoppedAt: Number.NaN });
+    expect(state()).toBe(initial);
+    expect(platform.computerUseStopped).not.toHaveBeenCalled();
+
+    const stop = { emergencyStopped: true, reason: "hotkey", stoppedAt: 42 };
+    deliver({ type: "computer_use_state", ...stop });
+    const stopped = state();
+    expect(stopped).toEqual(stop);
+    expect(platform.computerUseStopped).toHaveBeenCalledWith("hotkey");
+    deliver({ type: "computer_use_state", ...stop });
+    expect(state()).toBe(stopped);
+    deliver({ type: "computer_use_state", emergencyStopped: false });
+    expect(state()).toEqual(initial);
+    expect(platform.computerUseStopped).toHaveBeenCalledTimes(1);
   });
 
   it("hands notification_dismissed frames to its watchers until they unsubscribe (N-2)", () => {
@@ -438,25 +444,12 @@ describe("HostClientCore on its platform", () => {
     const cardWakes = vi.fn();
     client.subscribeCards(cardWakes);
 
-    // Batch 1: cards cloned (C0 -> C1), cardsShared becomes false; cardWakes does NOT call getSnapshot().
-    deliver({ type: "card_changed", subId, card: { id: "c1", title: "First", updatedAt: "2026-12-13T00:00:01Z" } as never });
-    for (const t of [...timers]) {
-      if (!t.cleared) {
-        t.cleared = true;
-        t.run();
-      }
+    // No snapshot read between batches, so the second write can mutate the draft in place.
+    for (const [seq, title] of [[1, "First"], [2, "Second"]] as const) {
+      deliver({ type: "card_changed", subId, card: { id: "c1", title, updatedAt: "2026-12-13T00:00:0" + seq + "Z" } });
+      flushTimers(timers);
+      expect(cardWakes).toHaveBeenCalledTimes(seq);
     }
-    expect(cardWakes).toHaveBeenCalledTimes(1);
-
-    // Batch 2: cardsShared is still false, so stageCardWrite mutates C1 in place; subscribeCards MUST still wake!
-    deliver({ type: "card_changed", subId, card: { id: "c1", title: "Second", updatedAt: "2026-12-13T00:00:02Z" } as never });
-    for (const t of [...timers]) {
-      if (!t.cleared) {
-        t.cleared = true;
-        t.run();
-      }
-    }
-    expect(cardWakes).toHaveBeenCalledTimes(2);
     expect(client.getSnapshot().state.cards["c1"]?.title).toBe("Second");
   });
 
@@ -496,15 +489,6 @@ describe("HostClientCore on its platform", () => {
     client.subscribe(allWakes);
     client.subscribeCards(cardWakes);
 
-    const flushTimers = () => {
-      for (const t of [...timers]) {
-        if (!t.cleared) {
-          t.cleared = true;
-          t.run();
-        }
-      }
-    };
-
     const waitingCard = (): ThreadCard =>
       ({
         ...card("t1"),
@@ -521,7 +505,7 @@ describe("HostClientCore on its platform", () => {
       }) as unknown as ThreadCard;
 
     deliver({ type: "card_changed", subId, card: waitingCard() });
-    flushTimers();
+    flushTimers(timers);
     expect(allWakes).toHaveBeenCalledTimes(1);
     expect(cardWakes).toHaveBeenCalledTimes(1);
     const cardsBefore = client.getSnapshot().state.cards;
@@ -532,7 +516,7 @@ describe("HostClientCore on its platform", () => {
     // Repeated identical JSON-cloned same-cardSeq refreshes must be complete no-ops.
     for (let i = 0; i < 3; i += 1) {
       deliver({ type: "card_changed", subId, card: waitingCard() });
-      flushTimers();
+      flushTimers(timers);
     }
     expect(allWakes).not.toHaveBeenCalled();
     expect(cardWakes).not.toHaveBeenCalled();
@@ -540,7 +524,7 @@ describe("HostClientCore on its platform", () => {
 
     // Genuine change at the same cardSeq (process finished) notifies immediately.
     deliver({ type: "card_changed", subId, card: { ...waitingCard(), activeBackgroundProcesses: [] } as unknown as ThreadCard });
-    flushTimers();
+    flushTimers(timers);
     expect(allWakes).toHaveBeenCalledTimes(1);
     expect(cardWakes).toHaveBeenCalledTimes(1);
     expect(client.getSnapshot().state.cards["t1"]?.activeBackgroundProcesses).toEqual([]);

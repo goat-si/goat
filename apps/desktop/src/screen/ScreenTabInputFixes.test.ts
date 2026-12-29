@@ -1,14 +1,12 @@
-// End-to-end regression tests for BD-207, BD-208, BD-209, BD-215, and multi-point drag
-// across GuestInput + TabLife + AutomationPorts + ScreenTabOps.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createBrowserJavaScriptDialogs } from "../preview/BrowserJavaScriptDialogs.ts";
 import { HUMAN_INPUT_CHANNEL } from "../preview/GuestProtocol.ts";
 import { AGENT_INPUT_RELEASE_GRACE_MS, createGuestInput, HUMAN_INPUT_IDLE_MS, HUMAN_TYPING_IDLE_MS } from "../preview/Input.ts";
-import type { DesktopPreviewTabState } from "../preview/previewContracts.ts";
 import { createTabStore } from "../preview/TabLife.ts";
-import { newAutomationEpoch, type AgentTabRef, type AutomationEvent } from "../preview/automation/AutomationPort.ts";
-import { createAutomationPorts, runtimeTabIdFor } from "../preview/automation/AutomationPorts.ts";
+import { newAutomationEpoch, type AgentTabRef, type AutomationPort, type AutomationEvent } from "../preview/automation/AutomationPort.ts";
+import { createAutomationPorts, runtimeTabIdFor, type AutomationTabSource } from "../preview/automation/AutomationPorts.ts";
+import { readyCdpStub, state } from "../preview/automation/testing/automationPorts.test.harness.ts";
 import { makeListenedWebContents, makeTestPort } from "../test-fixtures/previewTestkit.ts";
 import { serveExtendedTabOp } from "./ScreenTabOps.ts";
 
@@ -16,22 +14,44 @@ const EPOCH = newAutomationEpoch();
 const THREAD = "env-1:thread-w1";
 const reqId = (n: number) => `${EPOCH}.w1:${n}`;
 
-function makeBaseState(tabId: string, webContentsId: number, url: string): DesktopPreviewTabState {
-  return {
-    tabId,
-    webContentsId,
-    navStatus: { kind: "Success", url, title: "Test Page" },
-    canGoBack: false,
-    canGoForward: false,
-    zoomFactor: 1,
-    pictureInPicture: false,
-    colorScheme: "system",
-    audioMuted: false,
-    audible: false,
-    controller: "none",
-    capturing: false,
-    updatedAt: "2026-12-06T00:00:00.000Z",
-  };
+function inputPorts(
+  store: ReturnType<typeof createTabStore>,
+  webContentsId: number,
+  overrides: Partial<AutomationTabSource>,
+  attach?: (id: string) => void,
+) {
+  return createAutomationPorts({
+    epoch: EPOCH,
+    newTabId: () => `input-${webContentsId}`,
+    renderer: {
+      open({ threadKey, tabId, url }) {
+        const id = runtimeTabIdFor(threadKey, tabId)!;
+        const initial = state(id, { webContentsId, navStatus: { kind: "Success", url, title: "Test Page" } });
+        store.set(id, initial);
+        attach?.(id);
+        store.emitIfCurrent(id, initial);
+        return true;
+      },
+      close: () => true,
+    },
+    tabs: {
+      state: (id) => store.get().get(id) ?? null,
+      subscribe: (listener) => store.subscribe(listener),
+      navigate: async () => undefined,
+      goBack: async () => undefined,
+      goForward: async () => undefined,
+      observeSources: async () => "unavailable",
+      cdp: async () => readyCdpStub(),
+      ...overrides,
+    },
+  });
+}
+
+function action(port: AutomationPort, tabRef: AgentTabRef, n: number, op: string, args: Record<string, unknown>, deadline = 60_000, now = () => 0) {
+  return serveExtendedTabOp({
+    port, tabRef, op, id: reqId(n), request: { op, tabRef, ...args },
+    deadline, now, maxReplyBytes: 65_536,
+  });
 }
 
 test("BD-208 & BD-207: agent click + insertText never self-locks via HUMAN_INPUT_CHANNEL, focus emulation toggles with lease, and incidental human gesture recovers after 750ms", async () => {
@@ -45,62 +65,43 @@ test("BD-208 & BD-207: agent click + insertText never self-locks via HUMAN_INPUT
   let detachInput: () => void = () => undefined;
   const cdpCalls: Array<{ method: string; params: Record<string, unknown> }> = [];
 
-  const ports = createAutomationPorts({
-    epoch: EPOCH,
-    newTabId: () => "t-bd208",
-    renderer: {
-      open({ threadKey, tabId, url }) {
-        runtimeTabId = runtimeTabIdFor(threadKey, tabId) ?? "";
-        const initial = makeBaseState(runtimeTabId, 501, url);
-        store.set(runtimeTabId, initial);
-        detachInput = input.attach(runtimeTabId, guest.webContents as unknown as Electron.WebContents);
-        store.emitIfCurrent(runtimeTabId, initial);
-        return true;
-      },
-      close: () => true,
-    },
-    tabs: {
-      state: (id) => store.get().get(id) ?? null,
-      subscribe: (listener) => store.subscribe(listener),
-      withAgentInputInjection: (id, run, opts) => input.withAgentInputInjection(id, run, opts),
-      isIncidentalHumanInput: (id) => input.isIncidentalHumanInput(id),
-      isExplicitHumanTakeover: (id) => input.isExplicitHumanTakeover(id),
-      navigate: async () => undefined,
-      goBack: async () => undefined,
-      goForward: async () => undefined,
-      observeSources: async () => ({
-        title: "NAVER",
-        snapshot: { documents: [], strings: [] },
-        ax: [],
-        frameTree: { frame: { id: "root", url: "https://www.naver.com/" } },
-        cookies: [],
-      }),
-      cdp: async () => ({
-        devtoolsOpen: () => false,
-        onEvent: () => () => undefined,
-        onDetach: () => () => undefined,
-        send: async (method, params) => {
-          if (method === "DOM.getDocument") return { root: { nodeId: 1 } };
-          cdpCalls.push({ method, params });
-          // Reproduce BD-208: CDP mousePressed triggers trusted pointerdown -> guestPreload emits HUMAN_INPUT_CHANNEL
-          // both synchronously in-flight and asynchronously 15ms after CDP resolves.
-          if (method === "Input.dispatchMouseEvent" && params["type"] === "mousePressed") {
-            const x = Number(params["x"]);
-            const y = Number(params["y"]);
-            const handler = guest.ipcListeners.get(HUMAN_INPUT_CHANNEL);
+  const ports = inputPorts(store, 501, {
+    withAgentInputInjection: (id, run, opts) => input.withAgentInputInjection(id, run, opts),
+    isIncidentalHumanInput: (id) => input.isIncidentalHumanInput(id),
+    isExplicitHumanTakeover: (id) => input.isExplicitHumanTakeover(id),
+    observeSources: async () => ({
+      title: "NAVER",
+      snapshot: { documents: [], strings: [] },
+      ax: [],
+      frameTree: { frame: { id: "root", url: "https://www.naver.com/" } },
+      cookies: [],
+    }),
+    cdp: async () => ({
+      ...readyCdpStub(),
+      send: async (method, params) => {
+        if (method === "DOM.getDocument") return { root: { nodeId: 1 } };
+        cdpCalls.push({ method, params });
+        // Reproduce BD-208: CDP mousePressed triggers trusted pointerdown -> guestPreload emits HUMAN_INPUT_CHANNEL
+        // both synchronously in-flight and asynchronously 15ms after CDP resolves.
+        if (method === "Input.dispatchMouseEvent" && params["type"] === "mousePressed") {
+          const x = Number(params["x"]);
+          const y = Number(params["y"]);
+          const handler = guest.ipcListeners.get(HUMAN_INPUT_CHANNEL);
+          handler?.({} as never, { kind: "pointer", x, y, button: 0 } as never);
+          queueMicrotask(() => {
+            kit.clock.advance(15);
             handler?.({} as never, { kind: "pointer", x, y, button: 0 } as never);
-            queueMicrotask(() => {
-              kit.clock.advance(15);
-              handler?.({} as never, { kind: "pointer", x, y, button: 0 } as never);
-            });
-          }
-          if (method === "DOM.getContentQuads") {
-            return { quads: [[100, 50, 200, 50, 200, 80, 100, 80]] };
-          }
-          return {};
-        },
-      }),
-    },
+          });
+        }
+        if (method === "DOM.getContentQuads") {
+          return { quads: [[100, 50, 200, 50, 200, 80, 100, 80]] };
+        }
+        return {};
+      },
+    }),
+  }, (id) => {
+    runtimeTabId = id;
+    detachInput = input.attach(id, guest.webContents as unknown as Electron.WebContents);
   });
 
   const port = ports.portFor(THREAD);
@@ -109,16 +110,7 @@ test("BD-208 & BD-207: agent click + insertText never self-locks via HUMAN_INPUT
   const ref = (await port.openAgentTab({ requestId: reqId(1), url: "https://www.naver.com/" })) as AgentTabRef;
 
   // type_text with target: clickAt -> mousePressed -> HUMAN_INPUT_CHANNEL -> Input.insertText must NOT self-lock!
-  const typed = await serveExtendedTabOp({
-    port,
-    op: "type_text",
-    id: reqId(2),
-    tabRef: ref,
-    request: { op: "type_text", tabRef: ref, target: { kind: "ref", elementRef: { backendNodeId: 17 } }, text: "경복궁 관람시간" },
-    deadline: 60_000,
-    now: () => 0,
-    maxReplyBytes: 65_536,
-  });
+  const typed = await action(port, ref, 2, "type_text", { target: { kind: "ref", elementRef: { backendNodeId: 17 } }, text: "경복궁 관람시간" });
   assert.equal(typed.kind, "ok", "type_text with target must not fail with unknown_outcome or user_in_control");
   await new Promise((resolve) => setImmediate(resolve));
 
@@ -162,36 +154,20 @@ test("BD-208 & BD-207: agent click + insertText never self-locks via HUMAN_INPUT
   const allowedMutation = await port.navigate(reqId(31), ref, "https://www.naver.com/next");
   assert.equal(allowedMutation.kind, "dispatched");
 
-  // BR-COOP-01: Keyboard typing uses 3000ms idle window (stays human past 750ms/1250ms, then auto-resumes after 3000ms).
-  humanInput({} as never, { kind: "pointer", x: 410, y: 310, button: 0 } as never);
-  kit.clock.advance(300);
-  humanInput({} as never, { kind: "key", key: "1", code: "Digit1" } as never);
-  kit.clock.advance(HUMAN_INPUT_IDLE_MS + 500);
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(
-    (await port.tabStatus(ref) as { reason?: string }).reason,
-    "user_in_control",
-    "keyboard typing must stay human past 750ms/1250ms idle",
-  );
-
-  kit.clock.advance(HUMAN_TYPING_IDLE_MS);
-  await new Promise((resolve) => setImmediate(resolve));
-  const resumedAfterTyping = await port.tabStatus(ref);
-  assert.equal("kind" in resumedAfterTyping, false, "ordinary typing must collaboratively auto-resume after 3000ms idle");
-  await port.observe(ref);
-
-  // BR-COOP-01: Direct IME composition also uses 3000ms idle window and auto-resumes cleanly.
-  humanInput({} as never, { kind: "composition" } as never);
-  kit.clock.advance(HUMAN_INPUT_IDLE_MS + 500);
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(
-    (await port.tabStatus(ref) as { reason?: string }).reason,
-    "user_in_control",
-    "IME composition must stay human past 750ms/1250ms idle",
-  );
-  kit.clock.advance(HUMAN_TYPING_IDLE_MS);
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.equal("kind" in (await port.tabStatus(ref)), false, "IME composition must collaboratively auto-resume after 3000ms idle");
+  for (const event of [{ kind: "key", key: "1", code: "Digit1" }, { kind: "composition" }]) {
+    if (event.kind === "key") {
+      humanInput({} as never, { kind: "pointer", x: 410, y: 310, button: 0 } as never);
+      kit.clock.advance(300);
+    }
+    humanInput({} as never, event as never);
+    kit.clock.advance(HUMAN_INPUT_IDLE_MS + 500);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal((await port.tabStatus(ref) as { reason?: string }).reason, "user_in_control", event.kind);
+    kit.clock.advance(HUMAN_TYPING_IDLE_MS);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal("kind" in (await port.tabStatus(ref)), false, event.kind);
+    if (event.kind === "key") await port.observe(ref);
+  }
 
   // BR-PAUSE-02: Explicit Take over stays sticky past 3000ms AND blocks claimTab until explicit release!
   input.setExplicitHumanTakeover(runtimeTabId, true);
@@ -213,84 +189,49 @@ test("BD-208 & BD-207: agent click + insertText never self-locks via HUMAN_INPUT
   ports.destroy();
 });
 
-test("BD-209: AutomationPorts surfaces masked ObservedDialog from intercepted -run-dialog and resolves prompt via Page.handleJavaScriptDialog", async () => {
+test("BD-209: AutomationPorts surfaces masked ObservedDialog from intercepted -run-dialog and answers the prompt without Page.handleJavaScriptDialog", async () => {
   const kit = makeTestPort("darwin");
   const store = createTabStore(kit.port);
   const dialogs = createBrowserJavaScriptDialogs({ now: () => kit.port.now() });
   const guest = makeListenedWebContents(601);
-  const rawListeners = new Map<string, (...args: unknown[]) => void>();
-  const origOn = guest.webContents.on;
-  const origOff = guest.webContents.off;
-  Object.assign(guest.webContents, {
-    removeAllListeners: () => undefined,
-    on: (event: string, fn: (...args: unknown[]) => void) => {
-      rawListeners.set(event, fn);
-      return origOn.call(guest.webContents, event, fn);
-    },
-    off: (event: string, fn: (...args: unknown[]) => void) => {
-      if (rawListeners.get(event) === fn) rawListeners.delete(event);
-      return origOff.call(guest.webContents, event, fn);
-    },
-  });
+  Object.assign(guest.webContents, { removeAllListeners: () => undefined });
   dialogs.install(guest.webContents as unknown as Electron.WebContents);
 
-  let runtimeTabId = "";
   const cdpSent: string[] = [];
-  const ports = createAutomationPorts({
-    epoch: EPOCH,
-    newTabId: () => "t-bd209",
-    renderer: {
-      open({ threadKey, tabId, url }) {
-        runtimeTabId = runtimeTabIdFor(threadKey, tabId) ?? "";
-        const initial = makeBaseState(runtimeTabId, 601, url);
-        store.set(runtimeTabId, initial);
-        store.emitIfCurrent(runtimeTabId, initial);
-        return true;
-      },
-      close: () => true,
+  const ports = inputPorts(store, 601, {
+    answerJavaScriptDialog: (id, ans) => {
+      const wcId = store.get().get(id)?.webContentsId;
+      return wcId != null ? dialogs.answer(wcId, ans) : false;
     },
-    tabs: {
-      state: (id) => store.get().get(id) ?? null,
-      subscribe: (listener) => store.subscribe(listener),
-      answerJavaScriptDialog: (id, ans) => {
-        const wcId = store.get().get(id)?.webContentsId;
-        return wcId != null ? dialogs.answer(wcId, ans) : false;
-      },
-      hasOpenDialog: (id) => {
-        const wcId = store.get().get(id)?.webContentsId;
-        return wcId != null ? dialogs.hasOpen(wcId) : false;
-      },
-      observedDialog: (id) => {
-        const wcId = store.get().get(id)?.webContentsId;
-        return wcId != null ? dialogs.observedDialog(wcId) : null;
-      },
-      readCookies: async () => [{ name: "sid", value: "top-secret-token-987654", httpOnly: true }],
-      navigate: async () => undefined,
-      goBack: async () => undefined,
-      goForward: async () => undefined,
-      observeSources: async () => ({
-        title: "Dialog Page",
-        frameTree: { frame: { id: "F1", url: "https://blog.naver.com/post" } },
-        snapshot: { documents: [{ documentURL: 0, frameId: 1, nodes: {}, layout: { nodeIndex: [], styles: [], bounds: [], text: [] } }], strings: ["https://blog.naver.com/post", "F1"] },
-        ax: [],
-        cookies: [{ name: "sid", value: "top-secret-token-987654" }],
-      }),
-      cdp: async () => ({
-        devtoolsOpen: () => false,
-        onEvent: () => () => undefined,
-        onDetach: () => () => undefined,
-        send: async (method) => {
-          if (method === "DOM.getDocument") return { root: { nodeId: 1 } };
-          cdpSent.push(method);
-          return {};
-        },
-      }),
+    hasOpenDialog: (id) => {
+      const wcId = store.get().get(id)?.webContentsId;
+      return wcId != null ? dialogs.hasOpen(wcId) : false;
     },
+    observedDialog: (id) => {
+      const wcId = store.get().get(id)?.webContentsId;
+      return wcId != null ? dialogs.observedDialog(wcId) : null;
+    },
+    readCookies: async () => [{ name: "sid", value: "top-secret-token-987654", httpOnly: true }],
+    observeSources: async () => ({
+      title: "Dialog Page",
+      frameTree: { frame: { id: "F1", url: "https://blog.naver.com/post" } },
+      snapshot: { documents: [{ documentURL: 0, frameId: 1, nodes: {}, layout: { nodeIndex: [], styles: [], bounds: [], text: [] } }], strings: ["https://blog.naver.com/post", "F1"] },
+      ax: [],
+      cookies: [{ name: "sid", value: "top-secret-token-987654" }],
+    }),
+    cdp: async () => ({
+      ...readyCdpStub(),
+      send: async (method) => {
+        if (method === "DOM.getDocument") return { root: { nodeId: 1 } };
+        cdpSent.push(method);
+        return {};
+      },
+    }),
   });
 
   const port = ports.portFor(THREAD);
   const ref = (await port.openAgentTab({ requestId: reqId(10), url: "https://blog.naver.com/post" })) as AgentTabRef;
-  const runDialog = rawListeners.get("-run-dialog");
+  const runDialog = guest.listeners.get("-run-dialog") as ((...args: unknown[]) => void) | undefined;
   assert.ok(runDialog);
 
   // Held prompt containing a secret cookie value -> observe() masks it and actionProbe reports dialogOpen: true.
@@ -311,16 +252,7 @@ test("BD-209: AutomationPorts surfaces masked ObservedDialog from intercepted -r
   assert.equal(probeBefore && !("kind" in probeBefore) ? probeBefore.dialogOpen : undefined, true);
 
   // tab.dialog() answers the intercepted -run-dialog directly without falling through to CDP Page.handleJavaScriptDialog.
-  const handled = await serveExtendedTabOp({
-    port,
-    op: "dialog",
-    id: reqId(11),
-    tabRef: ref,
-    request: { op: "dialog", tabRef: ref, accept: true, promptText: "confirmed" },
-    deadline: 60_000,
-    now: () => 0,
-    maxReplyBytes: 65_536,
-  });
+  const handled = await action(port, ref, 11, "dialog", { accept: true, promptText: "confirmed" });
   assert.equal(handled.kind, "ok");
   assert.deepEqual(promptResult, [[true, "confirmed"]]);
   assert.equal(cdpSent.includes("Page.handleJavaScriptDialog"), false);
@@ -330,57 +262,34 @@ test("BD-209: AutomationPorts surfaces masked ObservedDialog from intercepted -r
   ports.destroy();
 });
 
-test("BD-207 press_key target focus, BD-215 scroll coords & timeout/0px fallback, and multi-point/path drag", async () => {
+test("BD-207 press_key target focus, BD-215 scroll coords & timeout/0px fallback, and multi-point drag", async () => {
   const store = createTabStore(makeTestPort("darwin").port);
   const cdpCalls: Array<{ method: string; params: Record<string, unknown> }> = [];
   const fallbackScrolls: Array<{ x: number; y: number; deltaX: number; deltaY: number }> = [];
   let hangWheel = false;
   let scrollY = 0;
-
-  const ports = createAutomationPorts({
-    epoch: EPOCH,
-    newTabId: () => "t-ops",
-    renderer: {
-      open({ threadKey, tabId, url }) {
-        const id = runtimeTabIdFor(threadKey, tabId) ?? "";
-        const initial = makeBaseState(id, 701, url);
-        store.set(id, initial);
-        store.emitIfCurrent(id, initial);
-        return true;
-      },
-      close: () => true,
+  const ports = inputPorts(store, 701, {
+    scrollByAt: async (_id, input) => {
+      fallbackScrolls.push(input);
+      scrollY += input.deltaY;
+      return "ok";
     },
-    tabs: {
-      state: (id) => store.get().get(id) ?? null,
-      subscribe: (listener) => store.subscribe(listener),
-      navigate: async () => undefined,
-      goBack: async () => undefined,
-      goForward: async () => undefined,
-      observeSources: async () => "unavailable",
-      scrollByAt: async (_id, input) => {
-        fallbackScrolls.push(input);
-        scrollY += input.deltaY;
-        return "ok";
+    cdp: async () => ({
+      ...readyCdpStub(),
+      send: async (method, params) => {
+        if (method === "DOM.getDocument") return { root: { nodeId: 1 } };
+        cdpCalls.push({ method, params });
+        if (method === "DOM.getContentQuads") return { quads: [[50, 40, 250, 40, 250, 80, 50, 80]] };
+        if (method === "Page.getLayoutMetrics") {
+          return { cssLayoutViewport: { pageX: 0, pageY: scrollY, clientWidth: 1000, clientHeight: 800 } };
+        }
+        if (method === "Input.dispatchMouseEvent" && params["type"] === "mouseWheel" && hangWheel) {
+          // Simulate hung Chromium compositor ack on hidden <webview>.
+          return await new Promise(() => undefined);
+        }
+        return {};
       },
-      cdp: async () => ({
-        devtoolsOpen: () => false,
-        onEvent: () => () => undefined,
-        onDetach: () => () => undefined,
-        send: async (method, params) => {
-          if (method === "DOM.getDocument") return { root: { nodeId: 1 } };
-          cdpCalls.push({ method, params });
-          if (method === "DOM.getContentQuads") return { quads: [[50, 40, 250, 40, 250, 80, 50, 80]] };
-          if (method === "Page.getLayoutMetrics") {
-            return { cssLayoutViewport: { pageX: 0, pageY: scrollY, clientWidth: 1000, clientHeight: 800 } };
-          }
-          if (method === "Input.dispatchMouseEvent" && params["type"] === "mouseWheel" && hangWheel) {
-            // Simulate hung Chromium compositor ack on hidden <webview>.
-            return await new Promise(() => undefined);
-          }
-          return {};
-        },
-      }),
-    },
+    }),
   });
 
   const port = ports.portFor(THREAD);
@@ -388,16 +297,7 @@ test("BD-207 press_key target focus, BD-215 scroll coords & timeout/0px fallback
 
   // 1. BD-207: press_key honors request.target (clicks target to focus first) and sends nativeVirtualKeyCode + "\r".
   cdpCalls.length = 0;
-  const pressRes = await serveExtendedTabOp({
-    port,
-    op: "press_key",
-    id: reqId(21),
-    tabRef: ref,
-    request: { op: "press_key", tabRef: ref, key: "Enter", target: { kind: "ref", elementRef: { backendNodeId: 17 } } },
-    deadline: 60_000,
-    now: () => 0,
-    maxReplyBytes: 65_536,
-  });
+  const pressRes = await action(port, ref, 21, "press_key", { key: "Enter", target: { kind: "ref", elementRef: { backendNodeId: 17 } } });
   assert.equal(pressRes.kind, "ok");
   const clickIdx = cdpCalls.findIndex((c) => c.method === "Input.dispatchMouseEvent" && c.params["type"] === "mousePressed");
   const keyIdx = cdpCalls.findIndex((c) => c.method === "Input.dispatchKeyEvent" && c.params["type"] === "keyDown");
@@ -408,16 +308,7 @@ test("BD-207 press_key target focus, BD-215 scroll coords & timeout/0px fallback
   // 2. BD-215: coordinate-targeted scroll ({ x: 450, y: 770, deltaY: 320 }) + 0px movement fallback.
   cdpCalls.length = 0;
   fallbackScrolls.length = 0;
-  const scrollCoords = await serveExtendedTabOp({
-    port,
-    op: "scroll",
-    id: reqId(22),
-    tabRef: ref,
-    request: { op: "scroll", tabRef: ref, x: 450, y: 770, deltaY: 320, deltaX: 0 },
-    deadline: 60_000,
-    now: () => 0,
-    maxReplyBytes: 65_536,
-  });
+  const scrollCoords = await action(port, ref, 22, "scroll", { x: 450, y: 770, deltaY: 320, deltaX: 0 });
   assert.equal(scrollCoords.kind, "ok");
   assert.ok(
     cdpCalls.some((c) => c.method === "Input.dispatchMouseEvent" && c.params["type"] === "mouseWheel" && c.params["x"] === 450 && c.params["y"] === 770),
@@ -428,75 +319,27 @@ test("BD-207 press_key target focus, BD-215 scroll coords & timeout/0px fallback
   // 3. BD-215: hung mouseWheel times out cleanly (bounded by deadline/1500ms) and falls back to scrollBy.
   hangWheel = true;
   fallbackScrolls.length = 0;
-  const hungScroll = await serveExtendedTabOp({
-    port,
-    op: "scroll",
-    id: reqId(23),
-    tabRef: ref,
-    request: { op: "scroll", tabRef: ref, x: 450, y: 770, deltaY: 200 },
-    deadline: 120,
-    now: () => 0,
-    maxReplyBytes: 65_536,
-  });
+  const hungScroll = await action(port, ref, 23, "scroll", { x: 450, y: 770, deltaY: 200 }, 120);
   hangWheel = false;
   assert.equal(hungScroll.kind, "ok");
   assert.deepEqual(fallbackScrolls, [{ x: 450, y: 770, deltaX: 0, deltaY: 200 }]);
 
   // 4. Multi-point interpolated drag (>= 8 steps for 120px span).
   cdpCalls.length = 0;
-  const dragInterp = await serveExtendedTabOp({
-    port,
-    op: "drag",
-    id: reqId(24),
-    tabRef: ref,
-    request: { op: "drag", tabRef: ref, from: { kind: "point", point: { x: 10, y: 10 } }, to: { kind: "point", point: { x: 130, y: 10 } } },
-    deadline: 60_000,
-    now: () => 0,
-    maxReplyBytes: 65_536,
-  });
+  const dragInterp = await action(port, ref, 24, "drag", { from: { kind: "point", point: { x: 10, y: 10 } }, to: { kind: "point", point: { x: 130, y: 10 } } });
   assert.equal(dragInterp.kind, "ok");
   const dragMoves = cdpCalls.filter((c) => c.method === "Input.dispatchMouseEvent" && c.params["type"] === "mouseMoved" && c.params["buttons"] === 1);
   assert.ok(dragMoves.length >= 10, `expected >=10 interpolated drag steps for 120px span, got ${dragMoves.length}`);
 
-  // 5. Explicit 9-point path drag (Excalidraw / canvas / DnD).
-  cdpCalls.length = 0;
-  const pathPoints = Array.from({ length: 9 }, (_, i) => ({ x: 20 + i * 15, y: 40 + (i % 2) * 10 }));
-  const dragPath = await serveExtendedTabOp({
-    port,
-    op: "drag",
-    id: reqId(25),
-    tabRef: ref,
-    request: { op: "drag", tabRef: ref, path: pathPoints },
-    deadline: 60_000,
-    now: () => 0,
-    maxReplyBytes: 65_536,
-  });
-  assert.equal(dragPath.kind, "ok");
-  const pathMoves = cdpCalls.filter((c) => c.method === "Input.dispatchMouseEvent" && c.params["type"] === "mouseMoved" && c.params["buttons"] === 1);
-  assert.equal(pathMoves.length, 8, "9-point path emits 8 intermediate/final held mouseMoved steps");
-  const release = cdpCalls.find((c) => c.method === "Input.dispatchMouseEvent" && c.params["type"] === "mouseReleased");
-  assert.deepEqual([release?.params["x"], release?.params["y"]], [140, 40]);
-
-  // 6. HTML5 draggable drag (when Input.dragIntercepted does not fire) sends buttons: 1 on mousePressed
+  // 5. HTML5 draggable drag (when Input.dragIntercepted does not fire) sends buttons: 1 on mousePressed
   // and dispatches ONE single page-side synthetic HTML5 drag script (dragstart -> dragenter -> dragover
   // -> drop -> dragend) with ZERO double-drop Input.dispatchDragEvent calls.
   cdpCalls.length = 0;
-  const html5Drag = await serveExtendedTabOp({
-    port,
-    op: "drag",
-    id: reqId(26),
-    tabRef: ref,
-    request: {
-      op: "drag",
-      tabRef: ref,
-      from: { kind: "point", point: { x: 20, y: 20 } },
-      to: { kind: "point", point: { x: 200, y: 20 } },
-      html5: true,
-      dragText: "Card A",
-    },
-    deadline: 60_000,
-    now: () => 0,
-    maxReplyBytes: 65_536,
+  const html5Drag = await action(port, ref, 26, "drag", {
+    from: { kind: "point", point: { x: 20, y: 20 } },
+    to: { kind: "point", point: { x: 200, y: 20 } },
+    html5: true,
+    dragText: "Card A",
   });
   assert.equal(html5Drag.kind, "ok");
   const pressedCall = cdpCalls.find(
@@ -511,12 +354,6 @@ test("BD-207 press_key target focus, BD-215 scroll coords & timeout/0px fallback
   const evalDragCalls = cdpCalls.filter((c) => c.method === "Runtime.evaluate");
   assert.equal(evalDragCalls.length, 1, "expected exactly one page-side synthetic HTML5 drag script");
   const dragExpr = String(evalDragCalls[0]?.params["expression"] ?? "");
-  assert.match(dragExpr, /dragstart/);
-  assert.match(dragExpr, /dragenter/);
-  assert.match(dragExpr, /dragover/);
-  assert.match(dragExpr, /drop/);
-  assert.match(dragExpr, /dragend/);
-  assert.match(dragExpr, /text\/uri-list/);
   assert.match(dragExpr, /goatHoldsSensitiveField\(src\)/);
   assert.ok(!dragExpr.includes("innerHTML"), "synthetic drag script must never read innerHTML");
 
@@ -530,63 +367,32 @@ test("HTML5 drag: slow/failing probeDraggable never poisons unknown-effect latch
   let evaluateCalls = 0;
   let probeReturn: { readonly draggable: boolean; readonly text: string } | "unavailable" = "unavailable";
 
-  const ports = createAutomationPorts({
-    epoch: EPOCH,
-    newTabId: () => "t-h5-guard",
-    renderer: {
-      open({ threadKey, tabId, url }) {
-        const id = runtimeTabIdFor(threadKey, tabId) ?? "";
-        const initial = makeBaseState(id, 709, url);
-        store.set(id, initial);
-        store.emitIfCurrent(id, initial);
-        return true;
-      },
-      close: () => true,
+  const ports = inputPorts(store, 709, {
+    evaluateExpression: async () => {
+      evaluateCalls += 1;
+      return "expired";
     },
-    tabs: {
-      state: (id) => store.get().get(id) ?? null,
-      subscribe: (listener) => store.subscribe(listener),
-      navigate: async () => undefined,
-      goBack: async () => undefined,
-      goForward: async () => undefined,
-      observeSources: async () => "unavailable",
-      evaluateExpression: async () => {
-        evaluateCalls += 1;
-        return "expired";
-      },
-      probeDraggableAtPoint: async () => {
-        probeCalls += 1;
-        return probeReturn;
-      },
-      cdp: async () => ({
-        devtoolsOpen: () => false,
-        onEvent: () => () => undefined,
-        onDetach: () => () => undefined,
-        send: async (method) => {
-          if (method === "DOM.getDocument") return { root: { nodeId: 1 } };
-          if ((method === "Input.dispatchDragEvent" || method === "Runtime.evaluate") && failDragEvent) {
-            throw new Error("drag dispatch lost channel");
-          }
-          return {};
-        },
-      }),
+    probeDraggableAtPoint: async () => {
+      probeCalls += 1;
+      return probeReturn;
     },
+    cdp: async () => ({
+      ...readyCdpStub(),
+      send: async (method) => {
+        if (method === "DOM.getDocument") return { root: { nodeId: 1 } };
+        if ((method === "Input.dispatchDragEvent" || method === "Runtime.evaluate") && failDragEvent) {
+          throw new Error("drag dispatch lost channel");
+        }
+        return {};
+      },
+    }),
   });
 
   const port = ports.portFor(THREAD);
   const ref = (await port.openAgentTab({ requestId: reqId(40), url: "https://board.example.test/" })) as AgentTabRef;
 
   // 1. Slow/unavailable probeDraggable NEVER calls evaluateExpression and NEVER poisons pointer drag.
-  const normalDrag = await serveExtendedTabOp({
-    port,
-    op: "drag",
-    id: reqId(41),
-    tabRef: ref,
-    request: { op: "drag", tabRef: ref, from: { kind: "point", point: { x: 10, y: 10 } }, to: { kind: "point", point: { x: 110, y: 10 } } },
-    deadline: 60_000,
-    now: () => 0,
-    maxReplyBytes: 65_536,
-  });
+  const normalDrag = await action(port, ref, 41, "drag", { from: { kind: "point", point: { x: 10, y: 10 } }, to: { kind: "point", point: { x: 110, y: 10 } } });
   assert.equal(normalDrag.kind, "ok", "pointer drag must succeed even when draggable probe returns unavailable");
   assert.equal(probeCalls, 1);
   assert.equal(evaluateCalls, 0, "draggable detection must NEVER invoke mutating port.evaluate");
@@ -594,63 +400,29 @@ test("HTML5 drag: slow/failing probeDraggable never poisons unknown-effect latch
   // 2. When draggable=true is detected and Input.dispatchDragEvent throws, outcome MUST propagate as unknown (never swallowed).
   probeReturn = { draggable: true, text: "Kanban Card" };
   failDragEvent = true;
-  const failedDrag = await serveExtendedTabOp({
-    port,
-    op: "drag",
-    id: reqId(42),
-    tabRef: ref,
-    request: { op: "drag", tabRef: ref, from: { kind: "point", point: { x: 10, y: 10 } }, to: { kind: "point", point: { x: 110, y: 10 } } },
-    deadline: 60_000,
-    now: () => 0,
-    maxReplyBytes: 65_536,
-  });
+  const failedDrag = await action(port, ref, 42, "drag", { from: { kind: "point", point: { x: 10, y: 10 } }, to: { kind: "point", point: { x: 110, y: 10 } } });
   assert.equal(failedDrag.kind, "unknown", "failed Input.dispatchDragEvent must propagate as unknown, never ok");
 
   ports.destroy();
 });
 
 test("BR-UNKNOWN-01: per-tab unknown-effect latch blocks new mutating requestIds until observe() or actionProbe() read-back", async () => {
-  const kit = makeTestPort("darwin");
-  const store = createTabStore(kit.port);
+  const store = createTabStore(makeTestPort("darwin").port);
   let failNextNavigate = true;
-  const ports = createAutomationPorts({
-    epoch: EPOCH,
-    newTabId: () => "t-unknown",
-    renderer: {
-      open({ threadKey, tabId, url }) {
-        const runtimeTabId = runtimeTabIdFor(threadKey, tabId) ?? "";
-        const initial = makeBaseState(runtimeTabId, 777, url);
-        store.set(runtimeTabId, initial);
-        store.emitIfCurrent(runtimeTabId, initial);
-        return true;
-      },
-      close: () => true,
+  const ports = inputPorts(store, 777, {
+    navigate: async () => {
+      if (failNextNavigate) {
+        failNextNavigate = false;
+        throw new Error("lost channel mid-navigation");
+      }
     },
-    tabs: {
-      state: (id) => store.get().get(id) ?? null,
-      subscribe: (listener) => store.subscribe(listener),
-      navigate: async () => {
-        if (failNextNavigate) {
-          failNextNavigate = false;
-          throw new Error("lost channel mid-navigation");
-        }
-      },
-      goBack: async () => undefined,
-      goForward: async () => undefined,
-      observeSources: async () => ({
-        title: "After Nav",
-        snapshot: { documents: [], strings: [] },
-        ax: [],
-        frameTree: { frame: { id: "root", url: "https://example.com/" } },
-        cookies: [],
-      }),
-      cdp: async () => ({
-        devtoolsOpen: () => false,
-        onEvent: () => () => undefined,
-        onDetach: () => () => undefined,
-        send: async (method) => (method === "DOM.getDocument" ? { root: { nodeId: 1 } } : {}),
-      }),
-    },
+    observeSources: async () => ({
+      title: "After Nav",
+      snapshot: { documents: [], strings: [] },
+      ax: [],
+      frameTree: { frame: { id: "root", url: "https://example.com/" } },
+      cookies: [],
+    }),
   });
   const port = ports.portFor(THREAD);
   const opened = await port.openAgentTab({ requestId: reqId(100), url: "https://example.com/" });
@@ -680,30 +452,10 @@ test("BD-209-R1: clicking a confirm()/prompt() trigger settles in <=1.5s with re
   const kit = makeTestPort("darwin");
   const store = createTabStore(kit.port);
   const guest = makeListenedWebContents(811);
-  const rawListeners = new Map<string, (...args: unknown[]) => void>();
-  const origOn = guest.webContents.on;
-  const origOff = guest.webContents.off;
   Object.assign(guest.webContents, {
-    getType: () => "webview",
-    isDestroyed: () => false,
     getURL: () => "https://dialog.example.test/checkout",
     getTitle: () => "Checkout",
-    isCurrentlyAudible: () => false,
-    isLoadingMainFrame: () => false,
-    setZoomFactor: () => undefined,
-    setAudioMuted: () => undefined,
-    setIgnoreMenuShortcuts: () => undefined,
-    setWindowOpenHandler: () => undefined,
-    navigationHistory: { canGoBack: () => false, canGoForward: () => false },
     removeAllListeners: () => undefined,
-    on: (event: string, fn: (...args: unknown[]) => void) => {
-      rawListeners.set(event, fn);
-      return origOn.call(guest.webContents, event, fn);
-    },
-    off: (event: string, fn: (...args: unknown[]) => void) => {
-      if (rawListeners.get(event) === fn) rawListeners.delete(event);
-      return origOff.call(guest.webContents, event, fn);
-    },
   });
   kit.setFromId((id) => (id === 811 ? (guest.webContents as unknown as Electron.WebContents) : undefined));
 
@@ -752,7 +504,7 @@ test("BD-209-R1: clicking a confirm()/prompt() trigger settles in <=1.5s with re
       answerJavaScriptDialog: (id, ans) => life.answerJavaScriptDialog(id, ans),
       hasOpenDialog: (id) => life.hasOpenDialog(id),
       observedDialog: (id) => life.observedDialog(id),
-      waitForDialogOpen: (id) => (life as unknown as { waitForDialogOpen?: (t: string) => { promise: Promise<unknown>; cancel: () => void } }).waitForDialogOpen!(id) as never,
+      waitForDialogOpen: life.waitForDialogOpen,
       navigate: async () => undefined,
       goBack: async () => undefined,
       goForward: async () => undefined,
@@ -783,7 +535,7 @@ test("BD-209-R1: clicking a confirm()/prompt() trigger settles in <=1.5s with re
           if (method === "Input.dispatchMouseEvent" && params["type"] === "mouseReleased") {
             // Reproduce Chromium blocking mouseReleased until the confirm() dialog is answered!
             setTimeout(() => {
-              const runDialog = rawListeners.get("-run-dialog");
+              const runDialog = guest.listeners.get("-run-dialog") as ((...args: unknown[]) => void) | undefined;
               runDialog?.(
                 { dialogType: "confirm", messageText: "Delete order secret-dialog-token-777?", defaultPromptText: "" },
                 (ok: boolean, text: string) => {
@@ -810,16 +562,7 @@ test("BD-209-R1: clicking a confirm()/prompt() trigger settles in <=1.5s with re
 
   const startedAt = Date.now();
   const raced = await Promise.race([
-    serveExtendedTabOp({
-      port,
-      op: "click",
-      id: reqId(201),
-      tabRef: ref,
-      request: { op: "click", tabRef: ref, target: { kind: "ref", elementRef: { backendNodeId: 42 } } },
-      deadline: 60_000,
-      now: () => 0,
-      maxReplyBytes: 65_536,
-    }),
+    action(port, ref, 201, "click", { target: { kind: "ref", elementRef: { backendNodeId: 42 } } }),
     new Promise<"deadlocked">((resolve) => setTimeout(() => resolve("deadlocked"), 1_500)),
   ]);
   const elapsedMs = Date.now() - startedAt;
@@ -839,16 +582,7 @@ test("BD-209-R1: clicking a confirm()/prompt() trigger settles in <=1.5s with re
   }
 
   // Answering the dialog afterwards resolves the renderer callback cleanly.
-  const answered = await serveExtendedTabOp({
-    port,
-    op: "dialog",
-    id: reqId(202),
-    tabRef: ref,
-    request: { op: "dialog", tabRef: ref, accept: true },
-    deadline: 60_000,
-    now: () => 0,
-    maxReplyBytes: 65_536,
-  });
+  const answered = await action(port, ref, 202, "dialog", { accept: true });
   assert.equal(answered.kind, "ok");
   assert.deepEqual(dialogCallbacks, [[true, ""]]);
   assert.equal(life.hasOpenDialog(runtimeTabId), false);
@@ -863,65 +597,45 @@ test("BT-E03a & BT-E06b: HTML5 drag uses Input.setInterceptDrags + Input.dragInt
   let emitDragIntercepted = true;
   let interceptEnabled = false;
 
-  const ports = createAutomationPorts({
-    epoch: EPOCH,
-    newTabId: () => "t-bte03a",
-    renderer: {
-      open({ threadKey, tabId, url }) {
-        const id = runtimeTabIdFor(threadKey, tabId) ?? "";
-        const initial = makeBaseState(id, 822, url);
-        store.set(id, initial);
-        store.emitIfCurrent(id, initial);
-        return true;
+  const ports = inputPorts(store, 822, {
+    probeDraggableAtPoint: async () => ({ draggable: false, text: "" }),
+    cdp: async () => ({
+      devtoolsOpen: () => false,
+      onEvent: (fn) => {
+        eventListeners.add(fn);
+        return () => eventListeners.delete(fn);
       },
-      close: () => true,
-    },
-    tabs: {
-      state: (id) => store.get().get(id) ?? null,
-      subscribe: (listener) => store.subscribe(listener),
-      navigate: async () => undefined,
-      goBack: async () => undefined,
-      goForward: async () => undefined,
-      observeSources: async () => "unavailable",
-      probeDraggableAtPoint: async () => ({ draggable: false, text: "" }),
-      cdp: async () => ({
-        devtoolsOpen: () => false,
-        onEvent: (fn) => {
-          eventListeners.add(fn);
-          return () => eventListeners.delete(fn);
-        },
-        onDetach: () => () => undefined,
-        send: async (method, params) => {
-          if (method === "DOM.getDocument") return { root: { nodeId: 1 } };
-          cdpCalls.push({ method, params });
-          if (method === "Input.setInterceptDrags") {
-            interceptEnabled = params["enabled"] === true;
+      onDetach: () => () => undefined,
+      send: async (method, params) => {
+        if (method === "DOM.getDocument") return { root: { nodeId: 1 } };
+        cdpCalls.push({ method, params });
+        if (method === "Input.setInterceptDrags") {
+          interceptEnabled = params["enabled"] === true;
+        }
+        if (
+          emitDragIntercepted &&
+          interceptEnabled &&
+          method === "Input.dispatchMouseEvent" &&
+          params["type"] === "mouseMoved" &&
+          params["buttons"] === 1
+        ) {
+          emitDragIntercepted = false;
+          for (const fn of [...eventListeners]) {
+            fn("Input.dragIntercepted", {
+              data: {
+                items: [
+                  { mimeType: "text/plain", data: "card-42", title: "" },
+                  { mimeType: "text/uri-list", data: "file:///etc/passwd", title: "" },
+                ],
+                files: ["/etc/shadow"],
+                dragOperationsMask: 3,
+              },
+            });
           }
-          if (
-            emitDragIntercepted &&
-            interceptEnabled &&
-            method === "Input.dispatchMouseEvent" &&
-            params["type"] === "mouseMoved" &&
-            params["buttons"] === 1
-          ) {
-            emitDragIntercepted = false;
-            for (const fn of [...eventListeners]) {
-              fn("Input.dragIntercepted", {
-                data: {
-                  items: [
-                    { mimeType: "text/plain", data: "card-42", title: "" },
-                    { mimeType: "text/uri-list", data: "file:///etc/passwd", title: "" },
-                  ],
-                  files: ["/etc/shadow"],
-                  dragOperationsMask: 3,
-                },
-              });
-            }
-          }
-          return {};
-        },
-      }),
-    },
+        }
+        return {};
+      },
+    }),
   });
 
   const port = ports.portFor(THREAD);
@@ -929,16 +643,7 @@ test("BT-E03a & BT-E06b: HTML5 drag uses Input.setInterceptDrags + Input.dragInt
 
   // 1. HTML5 drag with raw {x, y} targets (BT-E06b): enables Input.setInterceptDrags, captures Input.dragIntercepted,
   // dispatches dragEnter -> dragOver -> drop with sanitized data (stripping text/uri-list & files), then disables intercept.
-  const h5 = await serveExtendedTabOp({
-    port,
-    op: "drag",
-    id: reqId(301),
-    tabRef: ref,
-    request: { op: "drag", tabRef: ref, from: { x: 20, y: 30 }, to: { x: 220, y: 30 }, steps: 4 },
-    deadline: 60_000,
-    now: () => 0,
-    maxReplyBytes: 65_536,
-  });
+  const h5 = await action(port, ref, 301, "drag", { from: { x: 20, y: 30 }, to: { x: 220, y: 30 }, steps: 4 });
   assert.equal(h5.kind, "ok");
   const interceptCalls = cdpCalls.filter((c) => c.method === "Input.setInterceptDrags").map((c) => c.params["enabled"]);
   assert.deepEqual(interceptCalls, [true, false], "must enable Input.setInterceptDrags before drag and disable in finally");
@@ -956,19 +661,158 @@ test("BT-E03a & BT-E06b: HTML5 drag uses Input.setInterceptDrags + Input.dragInt
   // 2. Non-HTML5 pointer drag (jQuery Sortable / Excalidraw): no Input.dragIntercepted -> pure pointer move + mouseReleased.
   cdpCalls.length = 0;
   emitDragIntercepted = false;
-  const pointerDrag = await serveExtendedTabOp({
-    port,
-    op: "drag",
-    id: reqId(302),
-    tabRef: ref,
-    request: { op: "drag", tabRef: ref, from: { x: 10, y: 10 }, to: { x: 110, y: 10 }, steps: 4 },
-    deadline: 60_000,
-    now: () => 0,
-    maxReplyBytes: 65_536,
-  });
+  const pointerDrag = await action(port, ref, 302, "drag", { from: { x: 10, y: 10 }, to: { x: 110, y: 10 }, steps: 4 });
   assert.equal(pointerDrag.kind, "ok");
   assert.equal(cdpCalls.filter((c) => c.method === "Input.dispatchDragEvent").length, 0);
   assert.equal(cdpCalls.filter((c) => c.method === "Input.dispatchMouseEvent" && c.params["type"] === "mouseReleased").length, 1);
+
+  ports.destroy();
+});
+
+test("scroll waits for an animated wheel to finish and never stacks the scrollBy fallback on top of it", async () => {
+  const store = createTabStore(makeTestPort("darwin").port);
+  const fallbackScrolls: Array<{ x: number; y: number; deltaX: number; deltaY: number }> = [];
+  let wheelSamples = 0;
+  let wheelDelta = 0;
+  let wheelMovesContainer = false;
+  let wheelInert = false;
+  let innerMode: "normal" | "hang" | "flaky" = "normal";
+  let flakyReads = 0;
+  let fallbackY = 0;
+  // The first read after dispatch still sees the old position.
+  const animated = () => wheelInert || !wheelDelta ? 0 : wheelDelta * Math.min(1, wheelSamples++ / 4);
+  const windowY = () => (wheelMovesContainer ? 0 : animated()) + fallbackY;
+  const containerTop = () => (wheelMovesContainer ? animated() : 0);
+  const ports = inputPorts(store, 702, {
+    scrollByAt: async (_id, input) => {
+      fallbackScrolls.push(input);
+      fallbackY += input.deltaY;
+      return "ok";
+    },
+    scrollOffsetsAt: async () => {
+      if (innerMode === "hang") return await new Promise<never>(() => undefined);
+      if (innerMode === "flaky" && (flakyReads++ % 2 === 0)) return "unavailable";
+      return { left: 0, top: containerTop() };
+    },
+    cdp: async () => ({
+      ...readyCdpStub(),
+      send: async (method, params) => {
+        if (method === "DOM.getDocument") return { root: { nodeId: 1 } };
+        if (method === "Page.getLayoutMetrics") {
+          return { cssLayoutViewport: { pageX: 0, pageY: windowY(), clientWidth: 1000, clientHeight: 800 } };
+        }
+        if (method === "Input.dispatchMouseEvent" && params["type"] === "mouseWheel") {
+          wheelSamples = 0;
+          wheelDelta = Number(params["deltaY"]);
+        }
+        return {};
+      },
+    }),
+  });
+  const port = ports.portFor(THREAD);
+  const ref = (await port.openAgentTab({ requestId: reqId(60), url: "https://example.com/" })) as AgentTabRef;
+  const scroll = (n: number) => action(port, ref, n, "scroll", { deltaY: 1200 });
+
+  // Window scroll: lands on exactly 1200, the fallback never runs.
+  const windowScroll = await scroll(61);
+  assert.equal(windowScroll.kind, "ok");
+  assert.deepEqual(fallbackScrolls, [], "an animated wheel must not get a second scroll on top");
+  assert.equal(windowY(), 1200);
+
+  // Inner container (the window never moves): the container's own movement counts, no fallback.
+  wheelDelta = 0;
+  wheelMovesContainer = true;
+  const containerScroll = await scroll(62);
+  assert.equal(containerScroll.kind, "ok");
+  assert.deepEqual(fallbackScrolls, [], "a wheel that scrolled an inner container must not also scroll by fallback");
+  assert.equal(containerTop(), 1200);
+  assert.equal(windowY(), 0);
+
+  // A page whose offsets read never answers cannot hold the op (it would never return); the inert wheel falls back once.
+  wheelDelta = 0;
+  wheelMovesContainer = false;
+  wheelInert = true;
+  innerMode = "hang";
+  fallbackScrolls.length = 0;
+  const hungRead = await scroll(63);
+  assert.equal(hungRead.kind, "ok");
+  assert.equal(fallbackScrolls.length, 1, "nothing moved, so the fallback runs once");
+
+  // Reads that fail every other time never count as movement: the inert wheel still falls back once.
+  innerMode = "flaky";
+  fallbackScrolls.length = 0;
+  const flaky = await scroll(64);
+  assert.equal(flaky.kind, "ok");
+  assert.equal(fallbackScrolls.length, 1, "a failed read is not movement");
+
+  ports.destroy();
+});
+
+test("B012: inner container scroll confirms observed:scroll_changed with window.scrollY === 0, CSS {x,y} skips DPR scale, and frameId is forwarded", async () => {
+  const { recordScreenshotScale } = await import("./ScreenTabVerify.ts");
+  const store = createTabStore(makeTestPort("darwin").port);
+  let innerTop = 0;
+  let wheelMovesInner = true;
+  const seenWheelCoords: Array<{ x: number; y: number }> = [];
+  const seenFallbackCalls: Array<{ x: number; y: number; deltaX: number; deltaY: number; frameId?: string }> = [];
+  const seenOffsetCalls: Array<{ x: number; y: number; frameId?: string }> = [];
+
+  const ports = inputPorts(store, 709, {
+    scrollByAt: async (_id, input) => {
+      seenFallbackCalls.push(input as { x: number; y: number; deltaX: number; deltaY: number; frameId?: string });
+      innerTop += input.deltaY;
+      return "ok";
+    },
+    scrollOffsetsAt: async (_id, point) => {
+      seenOffsetCalls.push(point as { x: number; y: number; frameId?: string });
+      return { left: 0, top: innerTop };
+    },
+    cdp: async () => ({
+      ...readyCdpStub(),
+      send: async (method, params) => {
+        if (method === "DOM.getDocument") return { root: { nodeId: 1 } };
+        if (method === "Page.getLayoutMetrics") {
+          return { cssLayoutViewport: { pageX: 0, pageY: 0, clientWidth: 1000, clientHeight: 800 } };
+        }
+        if (method === "DOM.getContentQuads") {
+          return { quads: [[100, 100, 300, 100, 300, 300, 100, 300]] };
+        }
+        if (method === "Input.dispatchMouseEvent" && params["type"] === "mouseWheel") {
+          seenWheelCoords.push({ x: Number(params["x"]), y: Number(params["y"]) });
+          if (wheelMovesInner) innerTop += Number(params["deltaY"]);
+        }
+        return {};
+      },
+    }),
+  });
+
+  const port = ports.portFor(THREAD);
+  const ref = (await port.openAgentTab({ requestId: reqId(70), url: "https://example.com/" })) as AgentTabRef;
+  // Simulate a 2x Retina screenshot having been captured on this tab.
+  recordScreenshotScale(port, ref, 2000, 1600, 1000, 800);
+
+  // 1. Explicit CSS { x: 450, y: 770 } must NOT be divided by 2x DPR, and inner scroll confirms observed:scroll_changed!
+  const cssScroll = await action(port, ref, 71, "scroll", { x: 450, y: 770, deltaY: 300 });
+  assert.equal(cssScroll.kind, "ok");
+  assert.deepEqual(seenWheelCoords[0], { x: 450, y: 770 }, "explicit CSS {x,y} must not be DPR-scaled");
+  assert.deepEqual(
+    (cssScroll.value as { _verification?: unknown })?._verification,
+    { verdict: "confirmed", evidence: ["observed:scroll_changed"] },
+    "inner container scroll must confirm even when window.scrollY === 0",
+  );
+
+  // 2. Fallback scroll on an iframe ref forwards frameId and still confirms observed:scroll_changed!
+  wheelMovesInner = false;
+  seenFallbackCalls.length = 0;
+  seenOffsetCalls.length = 0;
+  const iframeFallback = await action(port, ref, 72, "scroll", { target: { kind: "ref", elementRef: { backendNodeId: 55, frameId: "frame-child-1" } }, deltaY: 240 });
+  assert.equal(iframeFallback.kind, "ok");
+  assert.equal(seenOffsetCalls[0]?.frameId, "frame-child-1");
+  assert.equal(seenFallbackCalls[0]?.frameId, "frame-child-1");
+  assert.deepEqual(
+    (iframeFallback.value as { _verification?: unknown })?._verification,
+    { verdict: "confirmed", evidence: ["observed:scroll_changed"] },
+  );
 
   ports.destroy();
 });

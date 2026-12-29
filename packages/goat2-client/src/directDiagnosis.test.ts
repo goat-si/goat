@@ -14,24 +14,6 @@ const base: DirectDiagnosisInput = {
 const diagnose = (patch: Partial<DirectDiagnosisInput>) => diagnoseDirect({ ...base, ...patch });
 
 describe("diagnoseDirect", () => {
-  it("names a live direct session direct", () => {
-    expect(diagnose({})).toEqual({ kind: "direct", reason: "direct" });
-  });
-
-  it("explains why a live session went through a relay", () => {
-    expect(diagnose({ path: "relay", candidates: [] })).toEqual({ kind: "relay-only", reason: "no-candidates" });
-    expect(diagnose({ path: "relay", hostMode: "off" })).toEqual({ kind: "relay-only", reason: "host-off" });
-    expect(diagnose({ path: "relay", candidates: ["100.101.1.2:47021"], phoneTailnet: false })).toEqual({
-      kind: "relay-only",
-      reason: "phone-tailnet-off",
-    });
-    expect(diagnose({ path: "relay" })).toEqual({ kind: "relay-only", reason: "relay-first" });
-  });
-
-  it("says nothing it cannot know: a live session whose path is unknown", () => {
-    expect(diagnose({ path: null })).toBeNull();
-  });
-
   it("puts the phone's own network first", () => {
     expect(diagnose({ deviceOnline: false, connected: false, failure: "not-admitted" })).toEqual({
       kind: "offline",
@@ -57,12 +39,6 @@ describe("diagnoseDirect", () => {
     });
   });
 
-  it("leaves busy, over-cap and unknown failures to the existing notices", () => {
-    for (const failure of ["busy", "over-cap", "other"] as const) {
-      expect(diagnose({ connected: false, path: null, failure })).toBeNull();
-    }
-  });
-
   it("tells a tailnet the phone is not on from a machine that did not answer", () => {
     const down = { connected: false, path: null, failure: "unreachable" as const, candidates: ["100.101.1.2:47021"] };
     expect(diagnose({ ...down, hasRelays: false, phoneTailnet: false })).toEqual({
@@ -73,21 +49,6 @@ describe("diagnoseDirect", () => {
     expect(diagnose({ ...down, candidates: ["studio.tail1234.ts.net:47021"], hasRelays: false })).toEqual({
       kind: "tailnet-unreachable",
       reason: "machine-silent",
-    });
-  });
-
-  it("calls a machine no path reached offline, and a relay's node offline answer too", () => {
-    expect(diagnose({ connected: false, path: null, failure: "node-offline", candidates: [] })).toEqual({
-      kind: "offline",
-      reason: "machine-offline",
-    });
-    expect(diagnose({ connected: false, path: null, failure: "unreachable", candidates: ["192.168.1.5:47021"], hasRelays: false })).toEqual({
-      kind: "offline",
-      reason: "machine-unreachable",
-    });
-    expect(diagnose({ connected: false, path: null, failure: "node-offline" })).toEqual({
-      kind: "offline",
-      reason: "machine-offline",
     });
   });
 

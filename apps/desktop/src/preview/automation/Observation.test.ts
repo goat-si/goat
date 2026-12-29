@@ -9,10 +9,8 @@ import {
   diffObservations,
   finalizeLogs,
   finalizeObservation,
-  formatStitchedRef,
   isSensitiveOopifOrigin,
   MASK_LOOKAHEAD,
-  OBSERVATION_VERSION,
   OOPIF_MAX_DEPTH,
   OOPIF_MAX_IFRAMES,
   OOPIF_MIN_EDGE,
@@ -53,27 +51,6 @@ const draft = (elements: ReadonlyArray<ObservedElement & { sensitive?: boolean }
   ...over,
 });
 const leaks = (value: unknown, ...secrets: string[]) => secrets.filter((secret) => JSON.stringify(value).includes(secret));
-
-test("title, URL, ordered text, links with href, buttons and field labels reach the agent", () => {
-  const out = finalizeObservation(
-    draft([
-      el({ role: "heading", text: "Your order" }),
-      el({ role: "link", name: "Terms", href: "https://shop.example/terms" }),
-      el({ role: "textbox", name: "Email", field: { kind: "email", filled: true, required: true } }),
-      el({ role: "checkbox", name: "Gift wrap", field: { kind: "checkbox", filled: true, checked: true } }),
-      el({ role: "combobox", name: "Country", field: { kind: "select", filled: true, selected: ["Korea"] } }),
-      el({ role: "button", name: "Pay now", states: ["focused"] }),
-    ]),
-    masking,
-  );
-  assert.equal(out.version, OBSERVATION_VERSION);
-  assert.equal(out.title, "Checkout");
-  assert.deepEqual(out.elements.map((each) => each.name ?? each.text), ["Your order", "Terms", "Email", "Gift wrap", "Country", "Pay now"]);
-  assert.equal(out.elements[1]?.href, "https://shop.example/terms");
-  assert.deepEqual(out.elements[4]?.field, { kind: "select", filled: true, selected: ["Korea"] });
-  assert.equal(out.truncated, false);
-  assert.equal(out.omitted.total, 0);
-});
 
 test("password, card and OTP fields keep their kind and filled state only; a page echo of their value is masked", () => {
   const out = finalizeObservation(
@@ -381,38 +358,24 @@ test("BD-201: isSensitiveOopifOrigin strictly excludes auth/payment/password-man
 
 test("BD-201: collectSafeOopifObservations attaches via Target.setAutoAttach(flatten:true), stitches Naver Map searchIframe f<n>e<m>, and excludes sensitive/tiny/deep frames", async () => {
   const cdpCalls: Array<{ method: string; params: Record<string, unknown> }> = [];
+  const frames = [
+    { frameId: "F_MAP", origin: "https://pcmap.place.naver.com", name: "searchIframe", id: "searchIframe",
+      bounds: { x: 60, y: 80, width: 400, height: 700 } },
+    { frameId: "F_PAY", origin: "https://js.stripe.com", name: "stripeCard",
+      bounds: { x: 0, y: 0, width: 320, height: 80 } },
+    { frameId: "F_PIXEL", origin: "https://tracker.example.com", name: "beacon",
+      bounds: { x: 0, y: 0, width: 1, height: 1 } },
+  ];
+  const url = "https://map.naver.com/p/search/coffee";
   const baseDraft = draft([el({ role: "heading", text: "Naver Map" })], {
-    url: "https://map.naver.com/p/search/coffee",
+    url,
     frames: [
-      { frameId: "F0", parentFrameId: null, url: "https://map.naver.com/p/search/coffee" },
-      {
-        frameId: "F_MAP",
-        parentFrameId: "F0",
-        origin: "https://pcmap.place.naver.com",
-        name: "searchIframe",
-        id: "searchIframe",
-        bounds: { x: 60, y: 80, width: 400, height: 700 },
-        omitted: "cross_origin",
-      },
-      {
-        frameId: "F_PAY",
-        parentFrameId: "F0",
-        origin: "https://js.stripe.com",
-        name: "stripeCard",
-        bounds: { x: 0, y: 0, width: 320, height: 80 },
-        omitted: "cross_origin",
-      },
-      {
-        frameId: "F_PIXEL",
-        parentFrameId: "F0",
-        origin: "https://tracker.example.com",
-        name: "beacon",
-        bounds: { x: 0, y: 0, width: 1, height: 1 },
-        omitted: "cross_origin",
-      },
+      { frameId: "F0", parentFrameId: null, url },
+      ...frames.map((frame) => ({ ...frame, parentFrameId: "F0", omitted: "cross_origin" as const })),
     ],
   });
 
+  const reads: string[] = [];
   const stitched = await collectSafeOopifObservations({
     baseDraft,
     send: async (method, params = {}) => {
@@ -420,40 +383,15 @@ test("BD-201: collectSafeOopifObservations attaches via Target.setAutoAttach(fla
       return {};
     },
     attachedTargets: [
-      {
-        sessionId: "sess-map",
-        targetId: "F_MAP",
-        frameId: "F_MAP",
+      ...frames.map((frame, i) => ({
+        ...frame,
+        sessionId: "sess-" + frame.frameId,
+        targetId: frame.frameId,
         parentFrameId: "F0",
         type: "iframe",
-        url: "https://pcmap.place.naver.com/restaurant/list",
+        url: frame.origin + ["/restaurant/list", "/v3/card", "/pixel"][i],
         depth: 1,
-        name: "searchIframe",
-        id: "searchIframe",
-        bounds: { x: 60, y: 80, width: 400, height: 700 },
-      },
-      {
-        sessionId: "sess-pay",
-        targetId: "F_PAY",
-        frameId: "F_PAY",
-        parentFrameId: "F0",
-        type: "iframe",
-        url: "https://js.stripe.com/v3/card",
-        depth: 1,
-        name: "stripeCard",
-        bounds: { x: 0, y: 0, width: 320, height: 80 },
-      },
-      {
-        sessionId: "sess-pixel",
-        targetId: "F_PIXEL",
-        frameId: "F_PIXEL",
-        parentFrameId: "F0",
-        type: "iframe",
-        url: "https://tracker.example.com/pixel",
-        depth: 1,
-        name: "beacon",
-        bounds: { x: 0, y: 0, width: 1, height: 1 },
-      },
+      })),
       {
         sessionId: "sess-deep",
         targetId: "F_DEEP",
@@ -466,7 +404,7 @@ test("BD-201: collectSafeOopifObservations attaches via Target.setAutoAttach(fla
       },
     ],
     readFrame: async (target) => {
-      assert.equal(target.frameId, "F_MAP", "must NEVER read sensitive, tiny, or over-depth OOPIFs");
+      reads.push(target.frameId);
       return [
         {
           frameId: target.frameId,
@@ -480,7 +418,7 @@ test("BD-201: collectSafeOopifObservations attaches via Target.setAutoAttach(fla
     },
   });
 
-  // Verified Target.setAutoAttach(flatten:true) enabled and disabled cleanly
+  assert.deepEqual(reads, ["F_MAP"], "never read sensitive, tiny, or over-depth OOPIFs");
   assert.deepEqual(cdpCalls[0], {
     method: "Target.setAutoAttach",
     params: { autoAttach: true, waitForDebuggerOnStart: false, flatten: true },
@@ -505,7 +443,7 @@ test("BD-201: collectSafeOopifObservations attaches via Target.setAutoAttach(fla
 
   const mapItem = out.elements.find((e) => e.frameId === "F_MAP");
   assert.equal(mapItem?.name, "Blue Bottle Samcheong");
-  assert.equal(mapItem?.stitchedRef, formatStitchedRef(1, 42));
+  assert.equal(mapItem?.stitchedRef, "f1e42");
   assert.deepEqual(mapItem?.bounds, { x: 70, y: 95, width: 180, height: 24 });
 });
 

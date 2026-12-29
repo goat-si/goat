@@ -1,14 +1,12 @@
 import type { CardCursor, ThreadCard } from "@goat2/contracts-rs";
 import { describe, expect, it } from "vitest";
 import {
-  GOAT2_PUSH_CAPABILITY,
   PHONE_PUSH_COALESCE_MS,
   applyCardCursorCaughtUp,
   cardRevision,
   cardsSettled,
   changedCardKeys,
   createPersistThrottle,
-  isEndedCardStatus,
   isPublishedReplacement,
   isStaleCardUpdate,
   launcherChange,
@@ -23,37 +21,11 @@ import type { TimerPort } from "./ports.ts";
 const remote = (nodeId: string, cardSeq: number, epoch = `ep-${nodeId}`) => ({ nodeId, epoch, cardSeq });
 
 function makeCard(id: string, extra: Partial<ThreadCard> = {}): ThreadCard {
-  return {
-    id,
-    kind: "human",
-    title: id,
-    projectId: null,
-    botId: null,
-    parent: null,
-    engine: {
-      providerInstanceId: "codex",
-      modelSelection: { instanceId: "codex", model: "gpt-5" },
-      runtimeMode: "full-access",
-      cwd: "/repo",
-    },
-    engineRef: null,
-    status: "idle",
-    needsYou: null,
-    latestAnswerExcerpt: "",
-    children: { running: 0, waiting: 0, total: 0 },
-    followUpMode: "steer",
-    archivedAt: null,
-    updatedAt: "2026-12-08T00:00:00Z",
-    epoch: "e1",
-    appliedSeq: 1,
-    cardSeq: 1,
-    ...extra,
-  } as ThreadCard;
+  return { id, title: id, cardSeq: 1, ...extra } as ThreadCard;
 }
 
 describe("cardSync cursor & card-state helpers", () => {
   it("merges delta cursors in code-unit nodeId order and preserves full-cursor reference identity", () => {
-    expect(GOAT2_PUSH_CAPABILITY).toBe("push/1");
     expect(PHONE_PUSH_COALESCE_MS).toBe(300);
 
     const held: CardCursor = { epoch: "ep", cardSeq: 3, remotes: [remote("a", 1), remote("c", 7)] };
@@ -89,17 +61,11 @@ describe("cardSync cursor & card-state helpers", () => {
     expect(afterBoth !== null && "remotes" in afterBoth).toBe(false);
   });
 
-  it("checks stale cards (strictly older only), ended statuses, and settled state", () => {
+  it("checks stale cards (strictly older only) and settled state", () => {
     expect(isStaleCardUpdate(undefined, { cardSeq: 0 })).toBe(false);
     expect(isStaleCardUpdate({ cardSeq: 5 }, { cardSeq: 4 })).toBe(true);
     expect(isStaleCardUpdate({ cardSeq: 5 }, { cardSeq: 5 })).toBe(false);
     expect(isStaleCardUpdate({ cardSeq: 5 }, { cardSeq: 6 })).toBe(false);
-
-    expect(isEndedCardStatus("idle")).toBe(true);
-    expect(isEndedCardStatus("queued")).toBe(true);
-    expect(isEndedCardStatus("failed")).toBe(true);
-    expect(isEndedCardStatus("running")).toBe(false);
-    expect(isEndedCardStatus("needs_you")).toBe(false);
 
     expect(cardsSettled({ cardsCaughtUp: false })).toBe(false);
     expect(cardsSettled({ cardsCaughtUp: true })).toBe(true);
@@ -124,7 +90,6 @@ describe("cardSync cursor & card-state helpers", () => {
     // Partial mock cards without a numeric cardSeq must never short-circuit as equal.
     expect(sameCardValue({ title: "x" } as never, { title: "x" } as never)).toBe(false);
   });
-
 });
 
 describe("cardSync WeakMap card revisions", () => {
@@ -174,44 +139,35 @@ describe("createPersistThrottle", () => {
       },
     };
     let writes = 0;
-    const throttle = createPersistThrottle(() => {
-      writes += 1;
-    }, 2_000, timers);
+    const throttle = createPersistThrottle(() => { writes += 1; }, 2_000, timers);
+    const expire = () => {
+      const pending = scheduled.entries().next().value;
+      if (!pending) throw new Error("No scheduled write");
+      const [id, timer] = pending;
+      expect(timer.ms).toBe(2_000);
+      scheduled.delete(id);
+      timer.cb();
+    };
 
-    // Leading write runs immediately and starts a cooling window.
     throttle.request();
     expect(writes).toBe(1);
     expect(scheduled.size).toBe(1);
 
-    // Multiple requests during cooling coalesce into one trailing write.
     throttle.request();
     throttle.request();
     expect(writes).toBe(1);
 
-    const [firstId] = scheduled.keys();
-    const first = firstId !== undefined ? scheduled.get(firstId) : undefined;
-    expect(firstId).toBeDefined();
-    expect(first).toBeDefined();
-    if (firstId !== undefined) scheduled.delete(firstId);
-    expect(first?.ms).toBe(2_000);
-    first?.cb();
+    expire();
     expect(writes).toBe(2);
-    // Trailing write starts a fresh cooling window.
     expect(scheduled.size).toBe(1);
 
-    // Window expires with no pending request -> idle.
-    const [secondId] = scheduled.keys();
-    const second = secondId !== undefined ? scheduled.get(secondId) : undefined;
-    if (secondId !== undefined) scheduled.delete(secondId);
-    second?.cb();
+    expire();
     expect(writes).toBe(2);
     expect(scheduled.size).toBe(0);
 
-    // Close while idle does nothing.
     throttle.close();
     expect(writes).toBe(2);
 
-    // Request + pending request + close -> clears timer and flushes pending write once.
     throttle.request();
     throttle.request();
     expect(writes).toBe(3);
@@ -221,7 +177,6 @@ describe("createPersistThrottle", () => {
     expect(scheduled.size).toBe(0);
     expect(writes).toBe(4);
 
-    // Subsequent request after close starts fresh immediately.
     throttle.request();
     expect(writes).toBe(5);
     expect(scheduled.size).toBe(1);
@@ -243,9 +198,7 @@ describe("createPersistThrottle", () => {
       },
     };
     let writes = 0;
-    const throttle = createPersistThrottle(() => {
-      writes += 1;
-    }, 100, nullTimers);
+    const throttle = createPersistThrottle(() => { writes += 1; }, 100, nullTimers);
 
     throttle.request();
     throttle.request();

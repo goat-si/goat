@@ -1,6 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
 import { createStaticActionsStore } from "./reactiveStore.ts";
-import { createMediaStudioStore, type MediaStudioApi } from "./mediaStudioStore.ts";
 
 describe("createStaticActionsStore (H-21)", () => {
   it("keeps actions strictly frozen, separate from reactive state, and referentially invariant across updates", () => {
@@ -82,27 +81,5 @@ describe("createStaticActionsStore (H-21)", () => {
     // Subsequent writes still wake normally (batchDepth was restored in finally).
     store.actions.setVal(21);
     expect(wakes).toHaveBeenCalledTimes(2);
-  });
-});
-
-describe("MediaStudioStore H-21 static actions", () => {
-  it("exposes a frozen static actions object separate from MediaStudioState", () => {
-    const api: MediaStudioApi = {
-      list: async () => ({ items: [], total: 0 }),
-      update: async () => { throw new Error("unused"); },
-      remove: async () => {},
-      generate: async () => ({ libraryItemId: "item-1" } as never),
-    };
-    const store = createMediaStudioStore(api, {
-      createAbort: () => ({ signal: { aborted: false }, abort: () => {} }),
-    });
-    const actionsRef = store.actions;
-    expect(Object.isFrozen(actionsRef)).toBe(true);
-    expect("refresh" in store.getState()).toBe(false);
-
-    store.actions.setFilter("images");
-    expect(store.getState().filter).toBe("images");
-    expect(store.actions).toBe(actionsRef);
-    store.actions.dispose();
   });
 });

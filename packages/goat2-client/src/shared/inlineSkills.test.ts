@@ -1,24 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatProviderSkillDisplayName, matchInlineSkills } from "./inlineSkills.ts";
-
-describe("formatProviderSkillDisplayName", () => {
-  it.each([
-    ["mca_lab_status", "mca_lab_status"],
-    ["frontend-design:frontend-design", "frontend-design:frontend-design"],
-    ["superpowers:brainstorming", "superpowers:brainstorming"],
-    ["DesignSync", "DesignSync"],
-  ])("shows %s as its skill name when the provider sets no display name", (name, label) => {
-    expect(formatProviderSkillDisplayName({ name })).toBe(label);
-  });
-
-  it("prefers the trimmed provider display name", () => {
-    expect(formatProviderSkillDisplayName({ name: "gh-fix-ci", displayName: " Fix CI " })).toBe("Fix CI");
-  });
-
-  it.each([null, undefined, "", "   "])("falls back to the name for display name %j", (displayName) => {
-    expect(formatProviderSkillDisplayName({ name: "gh-fix-ci", displayName })).toBe("gh-fix-ci");
-  });
-});
+import { matchInlineSkills } from "./inlineSkills.ts";
 
 describe("matchInlineSkills", () => {
   it("preserves offsets, skill identity, first-name precedence, and unknown tokens", () => {

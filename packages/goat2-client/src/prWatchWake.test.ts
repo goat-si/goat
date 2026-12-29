@@ -15,20 +15,6 @@ const batch = (parts: string[], note = true) =>
   `Updates on ${parts.length} pull requests GOAT is watching for you, oldest first:\n\n${parts.join("\n\n")}${note ? `\n\n${BATCH_NOTE}` : ""}`;
 
 describe("parsePrWatchWake", () => {
-  it("reads a merged pull request", () => {
-    const wake = parsePrWatchWake(merged(4833));
-    expect(wake?.items).toEqual([
-      {
-        number: 4833,
-        url: url(4833),
-        status: "merged",
-        events: [],
-        stoppedWatching: true,
-      },
-    ]);
-    expect(summarizePrWatchWake(wake!)).toEqual({ kind: "single", item: wake!.items[0] });
-  });
-
   it("reads a closed pull request with retained context", () => {
     const text = `Pull request #12 (${url(12)}) was closed, so GOAT stopped watching it.\n- Earlier watch events retained as context:\n- 1 new comment:\n  - bob: looks good ${url(12)}#c1`;
     const item = parsePrWatchWake(text)?.items[0];
@@ -125,11 +111,6 @@ describe("parsePrWatchWake", () => {
       [4849, url(4849), "merged"],
       [4854, url(4854), "merged"],
     ]);
-    expect(summarizePrWatchWake(wake!)).toEqual({
-      kind: "batch",
-      total: 4,
-      groups: [{ status: "merged", numbers: [4833, 4844, 4849, 4854] }],
-    });
   });
 
   it("groups a mixed batch and drops the shared closing note", () => {

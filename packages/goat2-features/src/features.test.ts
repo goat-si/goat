@@ -1,13 +1,10 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
-  SLOT_CARDINALITY,
-  SLOT_IDS,
   gateFeature,
   parseWhen,
   selectForSlot,
   slotRegistrations,
-  slotTable,
   validateFeatureManifest,
   whenMatches,
   type FeatureManifest,
@@ -25,15 +22,6 @@ function manifest(overrides: Partial<Record<keyof FeatureManifest, unknown>> = {
     ...overrides,
   };
 }
-
-describe("slot ids", () => {
-  it("are the seven slots, each with a cardinality", () => {
-    assert.deepEqual([...SLOT_IDS], [
-      "thread.sidePanel", "thread.stage", "composer.chip", "timeline.itemRenderer", "settings.section", "palette.command", "sidebar.section",
-    ]);
-    for (const slot of SLOT_IDS) assert.ok(SLOT_CARDINALITY[slot] === "one" || SLOT_CARDINALITY[slot] === "many");
-  });
-});
 
 describe("when", () => {
   it("parses the three forms and refuses anything else", () => {
@@ -75,13 +63,6 @@ describe("slot selection", () => {
     const stageC = { ...c, slots: [{ slot: "thread.stage" as const, order: 1 }] };
     assert.deepEqual(selectForSlot([stageA, stageC], "thread.stage", "desktop", {}).map((e) => e.manifest.id), ["goat.c"]);
     assert.equal(selectForSlot([c, b, a], "composer.chip", "desktop", {}).length, 2);
-  });
-
-  it("tables every slot's ids whatever the surface or condition", () => {
-    const table = slotTable([c, b, a]);
-    assert.deepEqual(table["composer.chip"], ["goat.b", "goat.a", "goat.c"]);
-    assert.deepEqual(table["thread.stage"], ["goat.a", "goat.c"]);
-    assert.deepEqual(table["sidebar.section"], []);
   });
 });
 

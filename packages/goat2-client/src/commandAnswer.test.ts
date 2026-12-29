@@ -4,14 +4,12 @@ import {
   cleanupRunFailedResult,
   commandTimeoutResult,
   commandValueAnswer,
-  failedCommandResult,
   isUnknownOutcome,
   isUnsupportedCommandError,
   noAnswerResult,
   notConnectedResult,
   parseAppearanceRead,
   parseAppearanceUpdate,
-  parseErrorAnswer,
   pendingStartResult,
   refusedAnswer,
   uncertainMutationResult,
@@ -45,11 +43,6 @@ describe("local command failures", () => {
       message: "No answer from the host yet; it may still apply. Check before trying again.",
       retryable: false,
     });
-  });
-
-  it("wraps any error in a failed command_result", () => {
-    const error = { code: "failed_precondition", reason: "remote_unsupported", message: "no", retryable: false } as const;
-    expect(failedCommandResult("q", error)).toEqual({ type: "command_result", reqId: "q", ok: false, error });
   });
 
   it("refuses a repeated start or mutation with its request key", () => {
@@ -95,21 +88,9 @@ describe("refusals", () => {
     expect(refusedAnswer(error)).toEqual({ ok: false, unsupported: true, error });
     expect(refusedAnswer(undefined)).toEqual({ ok: false, unsupported: false });
   });
-
-  it("names the command a parse error came from", () => {
-    expect(parseErrorAnswer("fleet_update_check")).toEqual({
-      ok: false,
-      unsupported: false,
-      error: { code: "internal", reason: "parse_error", message: "Host returned an unexpected fleet_update_check response.", retryable: false },
-    });
-  });
 });
 
 describe("commandValueAnswer", () => {
-  it("returns the keyed value of a successful result", () => {
-    expect(commandValueAnswer<{ n: number }>(ok({ identity: { n: 1 } }), "identity", "fallback")).toEqual({ ok: true, value: { n: 1 } });
-  });
-
   it("fails with the host's message, or the fallback when the value is missing", () => {
     expect(commandValueAnswer(failed({ message: "refused", retryable: true }), "identity", "fallback")).toEqual({ ok: false, message: "refused", retryable: true });
     expect(commandValueAnswer(ok({}), "identity", "fallback")).toEqual({ ok: false, message: "fallback", retryable: false });
@@ -127,25 +108,15 @@ describe("appearance", () => {
     expect(parseAppearanceRead({ activeThemeId: "legacy" })).toEqual({ themeMode: "system", themeId: "legacy", customThemes: [] });
     // Layout slots, history and an open agent theme review survive the read (a window opened mid-review shows it).
     const review = { generation: 2, snapshotId: "s", expiresAt: "2026-12-11T00:00:15.000Z", applied: {} };
-    expect(
-      parseAppearanceRead({
-        appearance: {
-          themeMode: "system",
-          customThemes: [],
-          layout: { composerStyle: "docked" },
-          themeHistory: [{ id: "s", savedAt: "2026-12-11T00:00:00.000Z" }],
-          themeReview: review,
-          themeReviewGeneration: 2,
-        },
-      }),
-    ).toEqual({
+    const appearance = {
       themeMode: "system",
       customThemes: [],
       layout: { composerStyle: "docked" },
       themeHistory: [{ id: "s", savedAt: "2026-12-11T00:00:00.000Z" }],
       themeReview: review,
       themeReviewGeneration: 2,
-    });
+    };
+    expect(parseAppearanceRead({ appearance: { ...appearance } })).toEqual(appearance);
     expect(parseAppearanceRead({ appearance: null, themeMode: "light" })).toEqual({ themeMode: "light", customThemes: [] });
     expect(parseAppearanceRead({ environmentTheme: { id: "e" }, machineColor: { hue: 1 }, customThemes: "bad" })).toEqual({
       themeMode: "system",

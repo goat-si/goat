@@ -4,6 +4,7 @@ import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import { REDACTION_REPLACEMENT, redactText } from "@goat2/secret-redaction";
 import { createDeliverySessions } from "./DeliverySession.ts";
+import { state } from "./testing/automationPorts.test.harness.ts";
 import {
   enableLeaseFocusEmulation,
   focusEmulationClaim,
@@ -238,36 +239,27 @@ test("G2-BRW-3: observeOpenDialogFastPath preserves sanitized dialog origin/url 
   const sessions = createDeliverySessions({ redactText, replacement: REDACTION_REPLACEMENT });
   sessions.remember("t-obs", ["CookiePathSecret99"], []);
 
-  const baseState = {
-    tabId: "tab-obs",
-    webContentsId: 404,
-    navStatus: { kind: "Success" as const, url: "https://top.example/checkout?top=1", title: "Checkout" },
-    canGoBack: false,
-    canGoForward: false,
-    zoomFactor: 1,
-    pictureInPicture: false,
-    colorScheme: "system" as const,
-    audioMuted: false,
-    audible: false,
-    controller: "agent" as const,
-    capturing: false,
-    updatedAt: "2026-12-19T00:00:00.000Z",
-  };
-
-  const withFrame = await observeOpenDialogFastPath({
+  const base = {
     ref: { threadId: "t-obs", tabId: "tab-obs", generation: 1 },
     threadKey: "t-obs",
     surfaceGeneration: 2,
     isPopup: false,
     fallbackUrl: "https://top.example/checkout",
-    state: baseState,
+    state: state("tab-obs", {
+      webContentsId: 404,
+      navStatus: { kind: "Success", url: "https://top.example/checkout?top=1", title: "Checkout" },
+      controller: "agent",
+    }),
+    sessions,
+  };
+  const withFrame = await observeOpenDialogFastPath({
+    ...base,
     dialog: {
       seq: 11,
       type: "confirm",
       message: "Confirm payment?",
       url: "https://Widget.Example.COM:443/embed/CookiePathSecret99?token=leak-me#hash-leak",
     },
-    sessions,
   });
   assert.equal("kind" in withFrame, false);
   if (!("kind" in withFrame)) {
@@ -283,12 +275,7 @@ test("G2-BRW-3: observeOpenDialogFastPath preserves sanitized dialog origin/url 
 
   // Backward compatibility: unparseable dialog url/origin omitted cleanly.
   const withoutOrigin = await observeOpenDialogFastPath({
-    ref: { threadId: "t-obs", tabId: "tab-obs", generation: 1 },
-    threadKey: "t-obs",
-    surfaceGeneration: 2,
-    isPopup: false,
-    fallbackUrl: "https://top.example/checkout",
-    state: baseState,
+    ...base,
     dialog: {
       seq: 12,
       type: "alert",
@@ -296,7 +283,6 @@ test("G2-BRW-3: observeOpenDialogFastPath preserves sanitized dialog origin/url 
       url: "javascript:alert('secret')",
       origin: "bad-origin",
     },
-    sessions,
   });
   assert.equal("kind" in withoutOrigin, false);
   if (!("kind" in withoutOrigin)) {
@@ -309,15 +295,9 @@ test("G2-BRW-3: observeOpenDialogFastPath preserves sanitized dialog origin/url 
 
   // maxUrlChars: 0 must omit origin/url cleanly instead of emitting empty strings.
   const zeroUrlCap = await observeOpenDialogFastPath({
-    ref: { threadId: "t-obs", tabId: "tab-obs", generation: 1 },
-    threadKey: "t-obs",
-    surfaceGeneration: 2,
-    isPopup: false,
-    fallbackUrl: "https://top.example/checkout",
-    state: baseState,
+    ...base,
     dialog: { seq: 13, type: "confirm", message: "Zero cap?", url: "https://widget.example.com/step" },
     requestedLimits: { maxUrlChars: 0 },
-    sessions,
   });
   assert.equal("kind" in zeroUrlCap, false);
   if (!("kind" in zeroUrlCap)) {

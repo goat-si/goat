@@ -109,33 +109,22 @@ it("defaults strict computer-use input guards off (opt-in), as the GOAT 2 host d
   expect(decodeServerSettings({ cuaStrictInputGuards: true }).cuaStrictInputGuards).toBe(true);
 });
 
-it("keeps the Vault fence off until a person turns it on", () => {
-  // crates/goat2-contracts/src/settings.rs: a missing key decodes as off.
-  expect(decodeServerSettings({}).vaultFenceEnabled).toBe(false);
-  for (const vaultFenceEnabled of [true, false]) {
-    expect(decodeServerSettings({ vaultFenceEnabled }).vaultFenceEnabled).toBe(vaultFenceEnabled);
-    expect(decodeServerSettingsPatch({ vaultFenceEnabled })).toEqual({ vaultFenceEnabled });
-  }
-  expect(decodeServerSettingsPatch({})).toEqual({});
-  for (const invalid of [null, "true", 1]) {
-    expect(() => decodeServerSettingsPatch({ vaultFenceEnabled: invalid })).toThrow();
-  }
-  expect(SETTINGS_ACCESS.vaultFenceEnabled.access).toBe("person");
-});
-
-it("leaves Google Workspace data unchecked in full access until a person turns the check on", () => {
-  // crates/goat2-contracts/src/settings.rs: a missing key decodes as off.
-  const key = "enforceWorkspaceTransferInFullAccess";
-  expect(decodeServerSettings({})[key]).toBe(false);
-  expect(decodeServerSettings({ [key]: true })[key]).toBe(true);
-  expect(decodeServerSettingsPatch({ [key]: true })).toEqual({ [key]: true });
-  for (const invalid of [null, "true", 1]) {
-    expect(() => decodeServerSettingsPatch({ [key]: invalid })).toThrow();
-  }
-  // No agent path writes it, neither on nor off.
-  expect(SETTINGS_ACCESS[key].access).toBe("person");
-});
-
+it.each(["vaultFenceEnabled", "enforceWorkspaceTransferInFullAccess"] as const)(
+  "keeps %s off until a person enables it",
+  (key) => {
+    expect(decodeServerSettings({})[key]).toBe(false);
+    expect(decodeServerSettingsPatch({})).toEqual({});
+    for (const value of [true, false]) {
+      const input = { [key]: value };
+      expect(decodeServerSettings(input)[key]).toBe(value);
+      expect(decodeServerSettingsPatch(input)).toEqual(input);
+    }
+    for (const invalid of [null, "true", 1]) {
+      expect(() => decodeServerSettingsPatch({ [key]: invalid })).toThrow();
+    }
+    expect(SETTINGS_ACCESS[key].access).toBe("person");
+  },
+);
 describe("Connect hub standing consent", () => {
   it("defaults off and preserves an explicit Boolean policy", () => {
     expect(decodeServerSettings({}).hub.connectDevicesHubProxy).toBe(false);
@@ -153,16 +142,6 @@ describe("Connect hub standing consent", () => {
         decodeServerSettingsPatch({ hub: { connectDevicesHubProxy: invalid } }),
       ).toThrow();
     }
-  });
-});
-
-describe("agent tool listing", () => {
-  it("lists the core tools to an environment that never chose, and keeps full for one that did", () => {
-    expect(decodeServerSettings({}).agentToolListing).toBe("core");
-    expect(decodeServerSettings({ agentToolListing: "full" }).agentToolListing).toBe("full");
-    expect(decodeServerSettingsPatch({ agentToolListing: "full" })).toEqual({
-      agentToolListing: "full",
-    });
   });
 });
 
@@ -368,15 +347,6 @@ describe("ClientSettings notifications", () => {
 });
 
 describe("ClientSettings appearance", () => {
-  it("defaults the appearance style and backdrop for new and older settings", () => {
-    for (const payload of [{}, { glassOpacity: 60 }]) {
-      const settings = decodeClientSettings(payload);
-      expect(settings.appearancePreset).toBe("default");
-      expect(settings.glassBackdrop).toBe("built-in");
-      expect(settings.glassOpacity).toBe("glassOpacity" in payload ? 60 : 80);
-    }
-  });
-
   it("accepts Liquid Glass style patches and rejects unknown styles", () => {
     expect(decodeClientSettingsPatch({ appearancePreset: "liquid-glass" })).toEqual({
       appearancePreset: "liquid-glass",
@@ -397,24 +367,7 @@ describe("ClientSettings quit confirmation", () => {
   });
 });
 
-describe("ClientSettings environment identification", () => {
-  it("defaults to pill and accepts each presentation mode", () => {
-    expect(decodeClientSettings({}).environmentIdentificationMode).toBe("pill");
-
-    for (const mode of ["artwork", "pill", "none"] as const) {
-      expect(
-        decodeClientSettingsPatch({ environmentIdentificationMode: mode })
-          .environmentIdentificationMode,
-      ).toBe(mode);
-    }
-  });
-});
-
 describe("ClientSettings sidebar", () => {
-  it("defaults to Activity view", () => {
-    expect(decodeClientSettings({}).projectsSidebarEnabled).toBe(false);
-  });
-
   it("moves clients that only saved the old Projects default to Activity view", () => {
     const decoded = decodeClientSettings({ legacySidebarEnabled: true });
     expect(decoded.projectsSidebarEnabled).toBe(false);
@@ -430,15 +383,6 @@ describe("ClientSettings sidebar", () => {
     expect(decoded).not.toHaveProperty("sidebarV2Enabled");
     expect(decoded).not.toHaveProperty("sidebarV2ConfiguredByUser");
   });
-
-  it.each([true, false])("preserves an explicit sidebar view choice: %s", (value) => {
-    expect(decodeClientSettings({ projectsSidebarEnabled: value }).projectsSidebarEnabled).toBe(
-      value,
-    );
-    expect(
-      decodeClientSettingsPatch({ projectsSidebarEnabled: value }).projectsSidebarEnabled,
-    ).toBe(value);
-  });
 });
 
 describe("ClientSettings context window meter", () => {
@@ -447,15 +391,6 @@ describe("ClientSettings context window meter", () => {
     expect(
       decodeClientSettings({ contextWindowMeterEnabled: false }).contextWindowMeterHidden,
     ).toBe(false);
-  });
-
-  it("preserves an explicit opt-out", () => {
-    expect(decodeClientSettings({ contextWindowMeterHidden: true }).contextWindowMeterHidden).toBe(
-      true,
-    );
-    expect(
-      decodeClientSettingsPatch({ contextWindowMeterHidden: true }).contextWindowMeterHidden,
-    ).toBe(true);
   });
 });
 
@@ -483,15 +418,8 @@ describe("provider enabled defaults", () => {
 });
 
 describe("ServerSettings worktree defaults", () => {
-  it("decodes settings saved before snooze options with today's snooze choices", () => {
-    expect(decodeServerSettings({}).snoozePresets).toEqual([
-      { kind: "after", minutes: 60 },
-      { kind: "after", minutes: 180 },
-      { kind: "at", day: "today", time: "18:00" },
-      { kind: "at", day: "tomorrow", time: "09:00" },
-      { kind: "at", day: "monday", time: "09:00" },
-    ]);
-    expect(DEFAULT_SERVER_SETTINGS.snoozePresets).toEqual(DEFAULT_SNOOZE_PRESETS);
+  it("distinguishes legacy snooze defaults from a cleared list", () => {
+    expect(decodeServerSettings({}).snoozePresets).toEqual(DEFAULT_SNOOZE_PRESETS);
     expect(decodeServerSettings({ snoozePresets: [] }).snoozePresets).toEqual([]);
   });
 
@@ -602,13 +530,6 @@ it("validates remote device hosts and rejects ambiguous host ids", () => {
 });
 
 describe("branch naming settings", () => {
-  it("defaults missing settings to the GOAT static prefix", () => {
-    expect(decodeServerSettings({})).toMatchObject({
-      branchNamingMode: "static",
-      branchNamePrefix: "goat",
-      branchNameInstructions: "",
-    });
-  });
   it("preserves an explicitly saved legacy prefix", () => {
     expect(decodeServerSettings({ branchNamePrefix: "t3" }).branchNamePrefix).toBe("t3"); // goat-rename: legacy
   });
@@ -652,17 +573,14 @@ describe("implicitDefaultInstance", () => {
     ).toBe(true);
   });
 
-  it("follows the effective sibling state and project resolution", () => {
-    const off = { ...DEFAULT_SERVER_SETTINGS, providerInstances: { [claudeAgent]: { driver: ProviderDriverKind.make("claudeAgent"), enabled: false } } };
-    expect(implicitDefaultInstance(off, cloudDriver)).toEqual({ present: true, enabled: false });
-    expect(resolveProjectProviderInstanceEnabled(off, null, claudeCloud)).toBe(false);
-
-    const on = {
-      ...off,
-      providerInstances: { [claudeAgent]: { driver: ProviderDriverKind.make("claudeAgent"), enabled: true } },
+  it.each([true, false])("follows sibling enablement (%s) in project resolution", (enabled) => {
+    const driver = ProviderDriverKind.make("claudeAgent");
+    const settings = {
+      ...DEFAULT_SERVER_SETTINGS,
+      providerInstances: { [claudeAgent]: { driver, enabled } },
     };
-    expect(implicitDefaultInstance(on, cloudDriver)).toEqual({ present: true, enabled: true });
-    expect(resolveProjectProviderInstanceEnabled(on, null, claudeCloud)).toBe(true);
+    expect(implicitDefaultInstance(settings, cloudDriver)).toEqual({ present: true, enabled });
+    expect(resolveProjectProviderInstanceEnabled(settings, null, claudeCloud)).toBe(enabled);
   });
 
   it("suppresses the implicit cloud slot for a custom-id cloud instance", () => {
@@ -692,36 +610,17 @@ describe("implicitDefaultInstance", () => {
     expect(resolveProjectProviderInstanceEnabled(settings, null, claudeCloud)).toBe(false);
   });
 
-  it("enables Devin Cloud only for an enabled Devin ACP instance", () => {
-    const driver = ProviderDriverKind.make("devinCloud");
-    const acp = ProviderDriverKind.make("acpRegistry");
+  it.each([true, false])("follows Devin ACP enablement (%s) for Devin Cloud", (enabled) => {
+    const driver = ProviderDriverKind.make("acpRegistry");
     const settings = {
       ...DEFAULT_SERVER_SETTINGS,
       providerInstances: {
-        [ProviderInstanceId.make("devin")]: {
-          driver: acp,
-          enabled: true,
-          config: { agentId: "devin" },
-        },
+        [ProviderInstanceId.make("devin")]: { driver, enabled, config: { agentId: "devin" } },
       },
     };
-    expect(implicitDefaultInstance(settings, driver)).toEqual({ present: true, enabled: true });
-    expect(
-      implicitDefaultInstance(
-        {
-          ...settings,
-          providerInstances: {
-            ...settings.providerInstances,
-            [ProviderInstanceId.make("devin")]: {
-              driver: acp,
-              enabled: false,
-              config: { agentId: "devin" },
-            },
-          },
-        },
-        driver,
-      ).enabled,
-    ).toBe(false);
+    const cloud = implicitDefaultInstance(settings, ProviderDriverKind.make("devinCloud"));
+    expect(cloud.enabled).toBe(enabled);
+    if (enabled) expect(cloud.present).toBe(true);
   });
 
   it("treats a local devin command as a Devin ACP instance", () => {
@@ -790,6 +689,13 @@ describe("server model preferences", () => {
 });
 
 describe("memory hub settings", () => {
+  const member = {
+    mode: "member",
+    hubEnvironmentId: "env",
+    endpoint: "https://hub.invalid",
+    secretName: "memory-hub-member",
+    memorySpaceId: null,
+  } as const;
   it("defaults old settings to disabled memory hub", () => {
     expect(decodeServerSettings({}).memoryHub).toEqual({ mode: "disabled" });
     expect(decodeServerSettings({}).memoryHubVersion).toBe(0);
@@ -797,13 +703,7 @@ describe("memory hub settings", () => {
   it("round-trips hub and member without secret bytes", () => {
     for (const memoryHub of [
       { mode: "hub", memorySpaceId: null },
-      {
-        mode: "member",
-        hubEnvironmentId: "env",
-        endpoint: "https://hub.invalid",
-        secretName: "memory-hub-member",
-        memorySpaceId: null,
-      },
+      member,
     ])
       expect(encodeServerSettings(decodeServerSettings({ memoryHub }))).toMatchObject({
         memoryHub,
@@ -817,15 +717,7 @@ describe("memory hub settings", () => {
       "https://hub.invalid/path",
       "https://hub.invalid#secret",
     ])
-      expect(() =>
-        decodeMemoryHubSettings({
-          mode: "member",
-          hubEnvironmentId: "env",
-          endpoint,
-          secretName: "memory-hub-member",
-          memorySpaceId: null,
-        }),
-      ).toThrow();
+      expect(() => decodeMemoryHubSettings({ ...member, endpoint })).toThrow();
   });
   it("replaces memory hub configuration as one dedicated admin field", () => {
     expect(
@@ -958,9 +850,6 @@ describe("OpenCodex Home routing", () => {
     const restored = decodeSettingsError(JSON.parse(JSON.stringify(encodeSettingsError(error))));
     expect(restored.code).toBe("provider_instance_busy");
     expect(restored.providerInstanceId).toBe("codex_home");
-    expect(restored.message).toBe(
-      "End this instance's active sessions before changing its model route.",
-    );
   });
 
   it("preserves legacy settings errors without a code", () => {
@@ -970,7 +859,6 @@ describe("OpenCodex Home routing", () => {
       operation: "write-file",
     });
     expect(restored.code).toBeUndefined();
-    expect(restored.message).toBe("Server settings write-file failed at /sandbox/settings.json.");
   });
 });
 

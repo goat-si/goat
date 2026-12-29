@@ -3,6 +3,8 @@ import {
   ProviderDriverKind,
   ProviderInstanceId,
   type ServerProvider,
+  type ServerProviderUsageLimits,
+  type UsageLimitSourceAccount,
   UsageLimitSourceId,
 } from "@goat2/contracts";
 import { describe, expect, it } from "vite-plus/test";
@@ -76,6 +78,14 @@ describe("pools", () => {
     checkedAt,
   };
   const laptop = { entry: { target: { label: "Laptop" } } };
+
+  const fromHub = (accounts: UsageLimitSourceAccount[], providers: ServerProvider[] = []) =>
+    collectLimitAccounts(new Map([
+      [EnvironmentId.make("env-a"), {
+        ...laptop,
+        serverConfig: { providers, usageLimitSources: [{ ...source, accounts }] },
+      }],
+    ]));
 
   it("merges one account reported natively on two environments and by a hub into one entry", () => {
     const native = provider({
@@ -240,45 +250,24 @@ describe("pools", () => {
     expect(collectLimitAccounts(input)).toHaveLength(1);
   });
 
-  it("takes windows from a fresher hub read but credits and redeem from the native instance", () => {
+  function mergedCredit(nativeLimits: ServerProviderUsageLimits, hubLimits: ServerProviderUsageLimits) {
+    const email = "same@example.com";
     const native = provider({
       driver: claude,
       instanceId: ProviderInstanceId.make("claude"),
-      auth: { status: "authenticated", email: "same@example.com" },
-      usageLimits: {
-        checkedAt,
-        windows: [{ ...window, usedPercent: 40 }],
-        resetCredits: { availableCount: 2 },
-      },
+      auth: { status: "authenticated", email },
+      usageLimits: nativeLimits,
     });
-    const input = new Map([
-      [
-        EnvironmentId.make("env-a"),
-        {
-          ...laptop,
-          serverConfig: {
-            providers: [native],
-            usageLimitSources: [
-              {
-                ...source,
-                accounts: [
-                  {
-                    id: "claude-same@example.com.json",
-                    driver: claude,
-                    email: "same@example.com",
-                    usageLimits: {
-                      checkedAt: "2026-09-03T11:30:00.000Z",
-                      windows: [{ ...window, usedPercent: 55 }],
-                    },
-                  },
-                ],
-              },
-            ],
-          },
-        },
-      ],
-    ]);
-    const [account] = collectLimitAccounts(input);
+    return fromHub([
+      { id: "claude-same@example.com.json", driver: claude, email, usageLimits: hubLimits },
+    ], [native])[0];
+  }
+
+  it("takes windows from a fresher hub read but credits and redeem from the native instance", () => {
+    const account = mergedCredit(
+      { checkedAt, windows: [window], resetCredits: { availableCount: 2 } },
+      { checkedAt: "2026-09-03T11:30:00.000Z", windows: [{ ...window, usedPercent: 55 }] },
+    );
     expect(account?.limits.windows[0]?.usedPercent).toBe(55);
     expect(account?.limits.resetCredits?.availableCount).toBe(2);
     expect(account?.redeem).toEqual({ environmentId: "env-a", input: { instanceId: "claude" } });
@@ -286,45 +275,18 @@ describe("pools", () => {
   });
 
   it("redeems through the hub when it holds a credit, even with a fresher native read", () => {
-    const native = provider({
-      driver: claude,
-      instanceId: ProviderInstanceId.make("claude"),
-      auth: { status: "authenticated", email: "same@example.com" },
-      usageLimits: {
+    const account = mergedCredit(
+      {
         checkedAt: "2026-09-03T11:30:00.000Z",
-        windows: [{ ...window, usedPercent: 40 }],
+        windows: [window],
         resetCredits: { availableCount: 3, nextCreditId: "native-credit" },
       },
-    });
-    const input = new Map([
-      [
-        EnvironmentId.make("env-a"),
-        {
-          ...laptop,
-          serverConfig: {
-            providers: [native],
-            usageLimitSources: [
-              {
-                ...source,
-                accounts: [
-                  {
-                    id: "claude-same@example.com.json",
-                    driver: claude,
-                    email: "same@example.com",
-                    usageLimits: {
-                      checkedAt,
-                      windows: [{ ...window, usedPercent: 55 }],
-                      resetCredits: { availableCount: 2, nextCreditId: "hub-credit" },
-                    },
-                  },
-                ],
-              },
-            ],
-          },
-        },
-      ],
-    ]);
-    const [account] = collectLimitAccounts(input);
+      {
+        checkedAt,
+        windows: [{ ...window, usedPercent: 55 }],
+        resetCredits: { availableCount: 2, nextCreditId: "hub-credit" },
+      },
+    );
     expect(account?.redeem).toEqual({
       environmentId: "env-a",
       input: { sourceId: "hub", accountId: "claude-same@example.com.json", creditId: "hub-credit" },
@@ -728,20 +690,7 @@ describe("pools", () => {
       },
     });
     const pooled = (accounts: ReturnType<typeof codexAccount>[]) =>
-      collectLimitPools(
-        collectLimitAccounts(
-          new Map([
-            [
-              EnvironmentId.make("env-a"),
-              {
-                ...laptop,
-                serverConfig: { providers: [], usageLimitSources: [{ ...source, accounts }] },
-              },
-            ],
-          ]),
-        ),
-        now,
-      )[0]?.windows ?? [];
+      collectLimitPools(fromHub(accounts), now)[0]?.windows ?? [];
     for (const order of [
       [codexAccount("business", ["primary"]), codexAccount("plus", ["secondary"])],
       [codexAccount("plus", ["secondary"]), codexAccount("business", ["primary"])],
@@ -758,65 +707,38 @@ describe("pools", () => {
   });
 
   it("pools windows by id across accounts and orders resets by when they land", () => {
-    const input = new Map([
-      [
-        EnvironmentId.make("env-a"),
-        {
-          ...laptop,
-          serverConfig: {
-            providers: [],
-            usageLimitSources: [
-              {
-                ...source,
-                accounts: [
-                  {
-                    id: "a",
-                    driver: claude,
-                    usageLimits: {
-                      checkedAt,
-                      windows: [
-                        { ...window, usedPercent: 80, resetsAt: "2026-09-03T13:00:00.000Z" },
-                        { ...weekly, usedPercent: 20 },
-                      ],
-                    },
-                  },
-                  {
-                    id: "b",
-                    driver: claude,
-                    usageLimits: {
-                      checkedAt,
-                      windows: [{ ...window, usedPercent: 40 }],
-                    },
-                  },
-                  {
-                    id: "c",
-                    driver: ProviderDriverKind.make("codex"),
-                    usageLimits: { checkedAt, windows: [{ ...weekly, usedPercent: 50 }] },
-                  },
-                  {
-                    id: "unsupported",
-                    driver: claude,
-                    usageLimits: {
-                      checkedAt,
-                      windows: [],
-                      unavailable: { reason: "unsupported" as const },
-                    },
-                  },
-                ],
-              },
-            ],
-          },
+    const accounts = fromHub([
+      {
+        id: "a",
+        driver: claude,
+        usageLimits: {
+          checkedAt,
+          windows: [
+            { ...window, usedPercent: 80, resetsAt: "2026-09-03T13:00:00.000Z" },
+            { ...weekly, usedPercent: 20 },
+          ],
         },
-      ],
+      },
+      { id: "b", driver: claude, usageLimits: { checkedAt, windows: [window] } },
+      {
+        id: "c",
+        driver: ProviderDriverKind.make("codex"),
+        usageLimits: { checkedAt, windows: [{ ...weekly, usedPercent: 50 }] },
+      },
+      {
+        id: "unsupported",
+        driver: claude,
+        usageLimits: { checkedAt, windows: [], unavailable: { reason: "unsupported" } },
+      },
     ]);
-    const pools = collectLimitPools(collectLimitAccounts(input), now);
+    const pools = collectLimitPools(accounts, now);
     expect(pools.map((pool) => [pool.driver, pool.accounts.length])).toEqual([
       ["claudeAgent", 2],
       ["codex", 1],
     ]);
     const [session, week] = pools[0]!.windows;
     const untimed = collectLimitPools(
-      collectLimitAccounts(input).map((account) =>
+      accounts.map((account) =>
         account.key === "env-a:hub:b"
           ? {
               ...account,
@@ -846,7 +768,7 @@ describe("pools", () => {
     // Codex reports `primary` for both its five-hour and (on Go) monthly window.
     const mixed = collectLimitPools(
       [
-        ...collectLimitAccounts(input),
+        ...accounts,
         {
           key: "go",
           driver: claude,

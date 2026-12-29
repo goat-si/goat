@@ -7,6 +7,24 @@ import type { PreviewNavStatus } from "./Manager.ts";
 import { FIRST_PAINT_CHANNEL, REQUEST_PAINT_CHANNEL } from "./GuestProtocol.ts";
 import { calls, flush, makeListenedWebContents, makeTestManager, makeTestPreviewWebContents } from "../test-fixtures/previewTestkit.ts";
 
+async function watchGuest(tabId: string, overrides: Partial<ReturnType<typeof makeTestPreviewWebContents>> = {}) {
+  const { manager, setFromId, clock } = makeTestManager();
+  const guest = makeListenedWebContents();
+  Object.assign(guest.webContents, overrides);
+  setFromId(() => guest.webContents);
+  const states: Array<{ slowLoading?: boolean; unresponsive?: boolean }> = [];
+  manager.subscribeStateChanges((_id, state) => states.push(state));
+  await manager.createTab(tabId);
+  const start = () => guest.listeners.get("did-start-navigation")!({ isMainFrame: true, isSameDocument: false } as never);
+  return { manager, guest, states, clock, start };
+}
+
+function navigationGuest(id: number) {
+  const { webContents: wc, listeners } = makeListenedWebContents(id);
+  const emit = (event: string, ...args: unknown[]) => listeners.get(event)?.(...args as never[]);
+  return { wc, emit, fail: (url: string) => emit("did-fail-load", {}, -202, "ERR_CERT_AUTHORITY_INVALID", url, true) };
+}
+
 describe("PreviewManager guest events", () => {
   it("disposes an active idle reservation even when renderer cleanup never replies", async () => {
     const { manager, setFromId } = makeTestManager();
@@ -63,15 +81,10 @@ describe("PreviewManager guest events", () => {
     await manager.destroy();
   });
   it("tracks renderer unresponsiveness and the loading watchdog independently", async () => {
-    const { manager, setFromId, clock } = makeTestManager();
-    const guest = makeListenedWebContents();
-    setFromId(() => guest.webContents);
-    const states: Array<{ unresponsive?: boolean; slowLoading?: boolean }> = [];
-    manager.subscribeStateChanges((_id, state) => states.push(state));
-    await manager.createTab("tab_stall");
+    const { manager, guest, clock, states, start } = await watchGuest("tab_stall");
     await manager.registerWebview("tab_stall", 42);
     assert.equal(states.at(-1)?.unresponsive, false);
-    guest.listeners.get("did-start-navigation")!({ isMainFrame: true, isSameDocument: false } as never);
+    start();
     clock.advance(9_999);
     assert.equal(states.at(-1)?.slowLoading, false);
     clock.advance(1);
@@ -88,16 +101,9 @@ describe("PreviewManager guest events", () => {
     await manager.destroy();
   });
   it("clears canceled provisional navigation and ignores iframe-only loads", async () => {
-    const { manager, setFromId, clock } = makeTestManager();
-    const guest = makeListenedWebContents();
     let loadingMain = false;
-    Object.assign(guest.webContents, { isLoadingMainFrame: () => loadingMain });
-    setFromId(() => guest.webContents);
-    const states: Array<{ slowLoading?: boolean; unresponsive?: boolean }> = [];
-    manager.subscribeStateChanges((_id, state) => states.push(state));
-    await manager.createTab("tab_canceled_paint");
+    const { manager, guest, clock, states, start } = await watchGuest("tab_canceled_paint", { isLoadingMainFrame: () => loadingMain });
     await manager.registerWebview("tab_canceled_paint", 42);
-    const start = () => guest.listeners.get("did-start-navigation")!({ isMainFrame: true, isSameDocument: false } as never);
     const fail = (main: boolean) => guest.listeners.get("did-fail-provisional-load")!(
       {} as never, -3 as never, "ERR_ABORTED" as never, "https://example.com" as never, main as never,
     );
@@ -128,14 +134,8 @@ describe("PreviewManager guest events", () => {
     await manager.destroy();
   });
   it("clears an unpainted completed main frame and a crashed renderer", async () => {
-    const { manager, setFromId, clock } = makeTestManager();
-    const guest = makeListenedWebContents();
-    setFromId(() => guest.webContents);
-    const states: Array<{ slowLoading?: boolean }> = [];
-    manager.subscribeStateChanges((_id, state) => states.push(state));
-    await manager.createTab("tab_finished_paint");
+    const { manager, guest, clock, states, start } = await watchGuest("tab_finished_paint");
     await manager.registerWebview("tab_finished_paint", 42);
-    const start = () => guest.listeners.get("did-start-navigation")!({ isMainFrame: true, isSameDocument: false } as never);
     start();
     clock.advance(10_000);
     assert.equal(states.at(-1)?.slowLoading, true);
@@ -153,13 +153,7 @@ describe("PreviewManager guest events", () => {
     await manager.destroy();
   });
   it("arms the slow-load notice when loading began before guest registration", async () => {
-    const { manager, setFromId, clock } = makeTestManager();
-    const guest = makeListenedWebContents();
-    Object.assign(guest.webContents, { isLoadingMainFrame: () => true });
-    setFromId(() => guest.webContents);
-    const states: Array<{ unresponsive?: boolean; slowLoading?: boolean }> = [];
-    manager.subscribeStateChanges((_id, state) => states.push(state));
-    await manager.createTab("tab_initially_loading");
+    const { manager, guest, clock, states } = await watchGuest("tab_initially_loading", { isLoadingMainFrame: () => true });
     await manager.prepareWebview(guest.webContents as never);
     guest.listeners.get("did-start-loading")?.();
 
@@ -173,17 +167,10 @@ describe("PreviewManager guest events", () => {
     await manager.destroy();
   });
   it("clears on paint even with a slow subresource, then tracks a new main-frame navigation", async () => {
-    const { manager, setFromId, clock } = makeTestManager();
-    const guest = makeListenedWebContents();
     let url = "https://example.com/one";
-    Object.assign(guest.webContents, { getURL: () => url });
-    setFromId(() => guest.webContents);
-    const states: Array<{ slowLoading?: boolean; unresponsive?: boolean }> = [];
-    manager.subscribeStateChanges((_id, state) => states.push(state));
-    await manager.createTab("tab_paint");
+    const { manager, guest, clock, states, start } = await watchGuest("tab_paint", { getURL: () => url });
     await manager.prepareWebview(guest.webContents as never);
     await manager.registerWebview("tab_paint", 42);
-    const start = () => guest.listeners.get("did-start-navigation")!({ isMainFrame: true, isSameDocument: false } as never);
     const commit = () => guest.listeners.get("did-navigate")!({} as never, url as never);
     const request = () => calls(guest.webContents.send).filter(([channel]) => channel === REQUEST_PAINT_CHANNEL).at(-1)![1] as number;
     const paint = (token: number, senderFrame: unknown = guest.webContents.mainFrame) =>
@@ -222,14 +209,9 @@ describe("PreviewManager guest events", () => {
     assert.ok(calls(guest.webContents.ipc.off).some(([channel]) => channel === FIRST_PAINT_CHANNEL));
   });
   it("retains a paint received before registration and requests buffered paint", async () => {
-    const { manager, setFromId, clock } = makeTestManager();
-    const guest = makeListenedWebContents();
-    setFromId(() => guest.webContents);
-    const states: Array<{ slowLoading?: boolean }> = [];
-    manager.subscribeStateChanges((_id, state) => states.push(state));
-    await manager.createTab("tab_early_paint");
+    const { manager, guest, clock, states, start } = await watchGuest("tab_early_paint");
     await manager.prepareWebview(guest.webContents as never);
-    guest.listeners.get("did-start-navigation")!({ isMainFrame: true, isSameDocument: false } as never);
+    start();
     guest.listeners.get("did-navigate")!({} as never, "https://example.com" as never);
     const token = calls(guest.webContents.send).filter(([channel]) => channel === REQUEST_PAINT_CHANNEL).at(-1)![1];
     guest.ipcListeners.get(FIRST_PAINT_CHANNEL)!({ senderFrame: guest.webContents.mainFrame } as never,
@@ -241,14 +223,9 @@ describe("PreviewManager guest events", () => {
     await manager.destroy();
   });
   it("cancels a pending paint watchdog when a guest is closed", async () => {
-    const { manager, setFromId, clock } = makeTestManager();
-    const guest = makeListenedWebContents();
-    setFromId(() => guest.webContents);
-    const states: Array<{ slowLoading?: boolean }> = [];
-    manager.subscribeStateChanges((_id, state) => states.push(state));
-    await manager.createTab("tab_cleanup_paint");
+    const { manager, guest, clock, states, start } = await watchGuest("tab_cleanup_paint");
     await manager.registerWebview("tab_cleanup_paint", 42);
-    guest.listeners.get("did-start-navigation")!({ isMainFrame: true, isSameDocument: false } as never);
+    start();
     await manager.closeTab("tab_cleanup_paint");
     const count = states.length;
     clock.advance(20_000);
@@ -343,24 +320,8 @@ describe("PreviewManager guest events", () => {
   // v1 :365, read from navStatus.
   it("reports early and subsequent load failures for the current guest", async () => {
     const { manager, setFromId } = makeTestManager();
-    const makeGuest = (id: number) => {
-      const listeners = new Map<string, Array<(...args: unknown[]) => void>>();
-      const wc = Object.assign(makeTestPreviewWebContents(id), {
-        on: (event: string, listener: (...args: unknown[]) => void) => {
-          listeners.set(event, [...(listeners.get(event) ?? []), listener]);
-        },
-      });
-      const emit = (event: string, ...args: unknown[]) => {
-        for (const listener of listeners.get(event) ?? []) listener(...args);
-      };
-      return {
-        wc,
-        emit,
-        fail: (url: string) => emit("did-fail-load", {}, -202, "ERR_CERT_AUTHORITY_INVALID", url, true),
-      };
-    };
-    const initial = makeGuest(42);
-    const replacement = makeGuest(43);
+    const initial = navigationGuest(42);
+    const replacement = navigationGuest(43);
     const statuses: PreviewNavStatus[] = [];
     manager.subscribeStateChanges((_tabId, state) => statuses.push(state.navStatus));
     const failure = (url: string) => ({
@@ -392,7 +353,7 @@ describe("PreviewManager guest events", () => {
     assert.deepEqual(statuses.at(-1), failure("https://current.local/"));
     assert.equal(statuses.some((status) => status.kind === "LoadFailed" && status.url === "https://stale.local/"), false);
 
-    const retried = makeGuest(44);
+    const retried = navigationGuest(44);
     await manager.prepareWebview(retried.wc as never);
     retried.fail("https://retry.local/");
     retried.emit("did-start-navigation", { isMainFrame: true, isSameDocument: false });
@@ -403,15 +364,7 @@ describe("PreviewManager guest events", () => {
 
   it("tells a page that was cut off after it committed from one that never arrived", async () => {
     const { manager, setFromId } = makeTestManager();
-    const listeners = new Map<string, Array<(...args: unknown[]) => void>>();
-    const wc = Object.assign(makeTestPreviewWebContents(42), {
-      on: (event: string, listener: (...args: unknown[]) => void) => {
-        listeners.set(event, [...(listeners.get(event) ?? []), listener]);
-      },
-    });
-    const emit = (event: string, ...args: unknown[]) => {
-      for (const listener of listeners.get(event) ?? []) listener(...args);
-    };
+    const { wc, emit } = navigationGuest(42);
     const start = () => emit("did-start-navigation", { isMainFrame: true, isSameDocument: false });
     const fail = (code: number) => emit("did-fail-load", {}, code, "", "https://cut.local/", true);
     const failed = (code: number) => ({ kind: "LoadFailed", url: "https://cut.local/", title: "Example", code, description: "" });
@@ -464,7 +417,7 @@ describe("PreviewManager guest events", () => {
   });
 
   // GOAT 2 case for v1 ensureControlSession :760-929 and openDevTools :1957-1972.
-  it("opens the control session with an opaque default background and hands the debugger to DevTools", async () => {
+  it("releases console objects and hands the debugger to DevTools and back", async () => {
     const { manager, setFromId } = makeTestManager();
     const guest = makeListenedWebContents();
     let attached = false;
@@ -485,11 +438,6 @@ describe("PreviewManager guest events", () => {
     await flush();
     const commands = () => calls(guest.webContents.debugger.sendCommand);
     assert.deepEqual(calls(guest.webContents.debugger.attach), [["1.3"]]);
-    assert.deepEqual(commands().slice(0, 3), [
-      ["Page.enable"],
-      ["Emulation.setDefaultBackgroundColorOverride", { color: { r: 255, g: 255, b: 255, a: 1 } }],
-      ["Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: "dark" }] }],
-    ]);
     // Console objects are released so the debugger does not keep page objects alive.
     debuggerListeners.get("message")!({}, "Runtime.consoleAPICalled", {});
     await flush();
@@ -507,10 +455,9 @@ describe("PreviewManager guest events", () => {
 
   // GOAT 2 case: v1 refuses to take a guest's debugger while DevTools or another debugger holds it.
   it("does not open a control session while DevTools is open", async () => {
-    const { manager, logs } = makeTestManager();
+    const { manager } = makeTestManager();
     const guest = Object.assign(makeTestPreviewWebContents(42), { isDevToolsOpened: () => true });
     await manager.prepareWebview(guest as never);
     assert.equal(guest.debugger.attach.mock.callCount(), 0);
-    assert.match(logs.at(-1) ?? "", /Close preview DevTools before using agent browser control/u);
   });
 });

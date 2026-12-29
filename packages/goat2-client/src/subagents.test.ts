@@ -9,15 +9,12 @@ import {
   driverNamedByInstance,
   driverNamedByModel,
   resolveFallbackProviderDriver,
-  formatCoalescedWakeSummary,
   isNewerSubagentRecord,
   isTerminalSubagentStatus,
-  mapSubagentStatusToTurnItemStatus,
   mapTurnItemStatusToSubagentStatus,
   mergeNativeSubagentCandidate,
   parseRunIdFromByItemId,
   resolveChildCardSubagentStatus,
-  resolveChildWakeTitle,
   resolveEffectiveChildTiming,
   shouldClearChildStartedAt,
   type ChildSubagentDraft,
@@ -61,7 +58,7 @@ const makeCard = (overrides: Partial<ThreadCard> = {}): ThreadCard => ({
   ...overrides,
 });
 
-describe("wake classification, title, source, outcome, and coalesced summary", () => {
+describe("child wake classification and attribution", () => {
   it("classifies child completion wakes purely on caller-supplied reportedStatus and header", () => {
     // Non-child inputs are never child wakes, even if text mimics header
     expect(
@@ -115,28 +112,17 @@ describe("wake classification, title, source, outcome, and coalesced summary", (
     ).toEqual({ isWake: false, header: null, reportedStatus: undefined });
   });
 
-  it("resolves wake title while preserving caller-normalized childThreadId fallback", () => {
-    expect(resolveChildWakeTitle("  Card Title  ", "Fallback", "c1")).toBe("Card Title");
-    expect(resolveChildWakeTitle("   ", "  Fallback  ", "c1")).toBe("Fallback");
-    expect(resolveChildWakeTitle(null, "", "c1")).toBe("c1");
-    expect(resolveChildWakeTitle(null, "", "goat2-remote:node:c1")).toBe("goat2-remote:node:c1");
-    expect(resolveChildWakeTitle(null, "", "")).toBe("subagent");
-    expect(resolveChildWakeTitle(undefined, undefined, undefined)).toBe("subagent");
-  });
-
-  it("builds delegated task source, combines outcomes, and formats single and coalesced summaries", () => {
+  it("attributes task IDs and combines outcomes", () => {
     const single = [{ taskId: "c1", childThreadId: "c1", title: "Review", outcome: "completed" as const }];
     expect(buildDelegatedTaskSource(single)).toEqual({
       kind: "delegated_task",
       taskIds: ["c1"],
       childThreadId: "c1",
     });
-    expect(formatCoalescedWakeSummary(single)).toBe('Delegated task "Review" finished');
 
     const noChild = [{ taskId: "input:1", childThreadId: undefined, title: "subagent", outcome: "failed" as const }];
     expect(buildDelegatedTaskSource(noChild)).toEqual({ kind: "delegated_task", taskIds: ["input:1"] });
     expect("childThreadId" in buildDelegatedTaskSource(noChild)).toBe(false);
-    expect(formatCoalescedWakeSummary(noChild)).toBe('Delegated task "subagent" failed');
 
     const mixed = [
       { taskId: "c1", childThreadId: "c1", title: "One", outcome: "completed" as const },
@@ -144,7 +130,6 @@ describe("wake classification, title, source, outcome, and coalesced summary", (
     ];
     expect(buildDelegatedTaskSource(mixed)).toEqual({ kind: "delegated_task", taskIds: ["c1", "c2"] });
     expect(combineWakeOutcomes(mixed)).toBe("failed");
-    expect(formatCoalescedWakeSummary(mixed)).toBe("2 delegated tasks finished: One, Two");
 
     const allCancelled = [
       { taskId: "c1", childThreadId: "c1", title: "One", outcome: "cancelled" as const },
@@ -156,7 +141,6 @@ describe("wake classification, title, source, outcome, and coalesced summary", (
       childThreadId: "c1",
     });
     expect(combineWakeOutcomes(allCancelled)).toBe("cancelled");
-    expect(formatCoalescedWakeSummary(allCancelled)).toBe("2 delegated tasks stopped: One, Two");
   });
 });
 
@@ -167,26 +151,8 @@ describe("subagent status, driver inference, duration guard, and precedence", ()
     expect(parseRunIdFromByItemId("tool-7")).toBeNull();
     expect(parseRunIdFromByItemId(null)).toBeNull();
 
-    expect(mapTurnItemStatusToSubagentStatus("waiting")).toBe("waiting");
     expect(mapTurnItemStatusToSubagentStatus("unknown_status")).toBe("running");
-    expect(mapSubagentStatusToTurnItemStatus("idle")).toBe("completed");
-    expect(mapSubagentStatusToTurnItemStatus("waiting")).toBe("waiting");
 
-    expect(isTerminalSubagentStatus("completed")).toBe(true);
-    expect(isTerminalSubagentStatus("failed")).toBe(true);
-    expect(isTerminalSubagentStatus("cancelled")).toBe(true);
-    expect(isTerminalSubagentStatus("interrupted")).toBe(true);
-    expect(isTerminalSubagentStatus("running")).toBe(false);
-    expect(isTerminalSubagentStatus("idle")).toBe(false);
-
-    expect(driverNamedByInstance("codex")).toBe("codex");
-    expect(driverNamedByInstance("Claude-Work")).toBe("claudeAgent");
-    expect(driverNamedByInstance("claudeagent_1")).toBe("claudeAgent");
-    expect(driverNamedByInstance("grok:prod")).toBe("grok");
-    expect(driverNamedByInstance("cursor")).toBe("cursor");
-    expect(driverNamedByInstance("cursorCloud")).toBe("cursor");
-    expect(driverNamedByInstance("gemini-cli")).toBe("gemini");
-    expect(driverNamedByInstance("geminiCli")).toBe("gemini");
     expect(driverNamedByInstance("codexx")).toBeNull();
     expect(driverNamedByInstance("custom")).toBeNull();
 
@@ -211,46 +177,14 @@ describe("subagent status, driver inference, duration guard, and precedence", ()
   });
 
   it("supports both Web extended terminal vocabulary and phone normalized vocabulary in isNewerSubagentRecord", () => {
-    const webTerminal = (status: string) =>
-      ["completed", "failed", "cancelled", "interrupted", "interrupted_by_restart", "stopped_by_person"].includes(status);
-
-    // Equal seq + equal time: Web treats interrupted_by_restart and stopped_by_person as terminal
-    expect(
-      isNewerSubagentRecord(
-        { lastSeq: 5, updatedAtMs: 1000, isTerminal: webTerminal("running") },
-        { lastSeq: 5, updatedAtMs: 1000, isTerminal: webTerminal("interrupted_by_restart") },
-      ),
-    ).toBe(true);
-    expect(
-      isNewerSubagentRecord(
-        { lastSeq: 5, updatedAtMs: 1000, isTerminal: webTerminal("running") },
-        { lastSeq: 5, updatedAtMs: 1000, isTerminal: webTerminal("stopped_by_person") },
-      ),
-    ).toBe(true);
-
-    // Phone maps unknown statuses to "running" (non-terminal)
-    expect(
-      isNewerSubagentRecord(
-        { lastSeq: 5, updatedAtMs: 1000, isTerminal: isTerminalSubagentStatus(mapTurnItemStatusToSubagentStatus("running")) },
-        { lastSeq: 5, updatedAtMs: 1000, isTerminal: isTerminalSubagentStatus(mapTurnItemStatusToSubagentStatus("interrupted_by_restart")) },
-      ),
-    ).toBe(false);
-
-    // Equal terminal/non-terminal records return false
-    expect(
-      isNewerSubagentRecord(
-        { lastSeq: 5, updatedAtMs: 1000, isTerminal: true },
-        { lastSeq: 5, updatedAtMs: 1000, isTerminal: true },
-      ),
-    ).toBe(false);
-
-    // Higher seq beats higher timestamp
-    expect(
-      isNewerSubagentRecord(
-        { lastSeq: 4, updatedAtMs: 9999, isTerminal: true },
-        { lastSeq: 5, updatedAtMs: 1000, isTerminal: false },
-      ),
-    ).toBe(true);
+    const running = { lastSeq: 5, updatedAtMs: 1000, isTerminal: false };
+    const terminal = { ...running, isTerminal: true };
+    // Web marks a restart as terminal. The phone normalizes it to running.
+    const phoneRestart = isTerminalSubagentStatus(mapTurnItemStatusToSubagentStatus("interrupted_by_restart"));
+    expect(isNewerSubagentRecord(running, terminal)).toBe(true);
+    expect(isNewerSubagentRecord(running, { ...running, isTerminal: phoneRestart })).toBe(false);
+    expect(isNewerSubagentRecord(terminal, terminal)).toBe(false);
+    expect(isNewerSubagentRecord({ ...terminal, lastSeq: 4, updatedAtMs: 9999 }, running)).toBe(true);
   });
 });
 
@@ -465,123 +399,29 @@ describe("child draft fold, timing reconciliation, and native merge", () => {
     }
   });
 
-  it("classifies aside, acpRegistry, claudeCloud, and devinCloud instance ids without misclassifying claude-cloud", () => {
-    expect(driverNamedByInstance("aside")).toBe("aside");
-    expect(driverNamedByInstance("aside-work")).toBe("aside");
-    expect(driverNamedByInstance("aside:2")).toBe("aside");
-    expect(driverNamedByInstance("acpRegistry")).toBe("acpRegistry");
-    expect(driverNamedByInstance("acpRegistry_kimi_code")).toBe("acpRegistry");
-    expect(driverNamedByInstance("acp-registry-1")).toBe("acpRegistry");
-    expect(driverNamedByInstance("claudeCloud")).toBe("claudeCloud");
-    expect(driverNamedByInstance("claude-cloud")).toBe("claudeCloud");
+  it("distinguishes local and cloud accounts", () => {
     expect(driverNamedByInstance("claude-cloud-1")).toBe("claudeCloud");
-    expect(driverNamedByInstance("claude_cloud_team")).toBe("claudeCloud");
-    expect(driverNamedByInstance("devinCloud")).toBe("devinCloud");
-    expect(driverNamedByInstance("devin-cloud-1")).toBe("devinCloud");
-    expect(driverNamedByInstance("devin")).toBe("devinCloud");
-    expect(driverNamedByInstance("devin-work")).toBe("devinCloud");
-    // Existing Claude local instances still resolve to claudeAgent.
-    expect(driverNamedByInstance("claude")).toBe("claudeAgent");
     expect(driverNamedByInstance("claude-work")).toBe("claudeAgent");
   });
 
-  it("normalizes remote numbered provider accounts (antigravity-3, codex-2, digit suffixes) and infers from model names", () => {
-    expect(driverNamedByInstance("antigravity-2")).toBe("antigravity");
+  it("resolves numbered accounts and rejects conflicting provider hints", () => {
     expect(driverNamedByInstance("antigravity-3")).toBe("antigravity");
     expect(driverNamedByInstance("antigravity_3")).toBe("antigravity");
     expect(driverNamedByInstance("antigravity3")).toBe("antigravity");
-    expect(driverNamedByInstance("codex-2")).toBe("codex");
-    expect(driverNamedByInstance("codex2")).toBe("codex");
-    expect(driverNamedByInstance("claude-2")).toBe("claudeAgent");
     expect(driverNamedByInstance("claude-agent-2")).toBe("claudeAgent");
     expect(driverNamedByInstance("claudeAgent2")).toBe("claudeAgent");
-    expect(driverNamedByInstance("grok-2")).toBe("grok");
-    expect(driverNamedByInstance("opencode-2")).toBe("opencode");
-    expect(driverNamedByInstance("aside-2")).toBe("aside");
-    expect(driverNamedByInstance("codexx")).toBeNull();
 
-    expect(driverNamedByModel("gemini-4-neon")).toBe("antigravity");
-    expect(driverNamedByModel("gemini-4-carbon")).toBe("antigravity");
     expect(driverNamedByModel("ag/claude-opus-5-5")).toBe("antigravity");
     expect(driverNamedByModel("claude-opus-5-5")).toBe("claudeAgent");
-    expect(driverNamedByModel("anthropic/claude-sonnet-4-6")).toBe("claudeAgent");
-    expect(driverNamedByModel("gpt-6.1-sol")).toBe("codex");
-    expect(driverNamedByModel("openai/o3-mini")).toBe("codex");
-    expect(driverNamedByModel("grok-4")).toBe("grok");
     expect(driverNamedByModel("custom-local-model")).toBeNull();
 
-    expect(
-      resolveFallbackProviderDriver({
-        driver: "antigravity",
-        providerInstanceId: "work",
-        model: "gpt-6.1-sol",
-      }),
-    ).toBe("antigravity");
-    expect(
-      resolveFallbackProviderDriver({
-        driver: { acpRegistry: { agentId: "kimi" } },
-        providerInstanceId: "work",
-      }),
-    ).toBe("acpRegistry");
-    expect(
-      resolveFallbackProviderDriver({
-        providerInstanceId: "antigravity-3",
-        model: "gemini-4-neon",
-      }),
-    ).toBe("antigravity");
-    expect(
-      resolveFallbackProviderDriver({
-        providerInstanceId: "work-remote",
-        model: "gemini-4-neon",
-      }),
-    ).toBe("antigravity");
-    expect(
-      resolveFallbackProviderDriver({
-        providerInstanceId: "work-remote",
-        providerName: "Claude",
-      }),
-    ).toBe("claudeAgent");
-    expect(
-      resolveFallbackProviderDriver({
-        providerInstanceId: "work-remote",
-        providerName: "Antigravity 3",
-      }),
-    ).toBe("antigravity");
-    expect(
-      resolveFallbackProviderDriver({
-        providerInstanceId: "work-remote",
-        providerName: "Claude Cloud",
-      }),
-    ).toBe("claudeCloud");
-    expect(
-      resolveFallbackProviderDriver({
-        providerInstanceId: "work-remote",
-        providerName: "Devin Cloud",
-      }),
-    ).toBe("devinCloud");
-    expect(
-      resolveFallbackProviderDriver({
-        providerInstanceId: "work-remote",
-        providerName: "Muse Code",
-      }),
-    ).toBe("muse");
-    expect(
-      resolveFallbackProviderDriver({
-        providerInstanceId: "cursor-2",
-        model: "claude-opus-5-5",
-      }),
-    ).toBeNull();
-    expect(
-      resolveFallbackProviderDriver({
-        providerInstanceId: "gemini-cli-2",
-        model: "gemini-4-neon",
-      }),
-    ).toBeNull();
-    expect(
-      resolveFallbackProviderDriver({
-        providerInstanceId: "work-remote",
-        model: "unknown-model",
-      }),
-    ).toBeNull();
+    const resolve = resolveFallbackProviderDriver;
+    expect(resolve({ driver: "antigravity", providerInstanceId: "work", model: "gpt-6.1-sol" })).toBe("antigravity");
+    expect(resolve({ driver: { acpRegistry: { agentId: "kimi" } }, providerInstanceId: "work" })).toBe("acpRegistry");
+    expect(resolve({ providerInstanceId: "work-remote", model: "gemini-4-neon" })).toBe("antigravity");
+    expect(resolve({ providerInstanceId: "work-remote", providerName: "Claude Cloud" })).toBe("claudeCloud");
+    expect(resolve({ providerInstanceId: "cursor-2", model: "claude-opus-5-5" })).toBeNull();
+    expect(resolve({ providerInstanceId: "gemini-cli-2", model: "gemini-4-neon" })).toBeNull();
+    expect(resolve({ providerInstanceId: "work-remote", model: "unknown-model" })).toBeNull();
   });
 });

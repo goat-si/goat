@@ -4,7 +4,6 @@ import {
   THREAD_WRONG_FRAME_MESSAGE,
   acquireThreadWatch,
   attachmentUploadUrlAnswer,
-  attachmentUploadUrlCommand,
   clearAllAgentCursors,
   clearBrowserOwners,
   clearThreadAgentCursors,
@@ -21,7 +20,6 @@ import {
   threadAgentCursors,
   uploadHttpBase,
   vcsAnswerValue,
-  vcsRequestFrame,
   withThreadTarget,
   type AgentCursorRegistry,
   type BrowserOwnerEvent,
@@ -54,11 +52,6 @@ describe("thread-scoped frames", () => {
     expect(withThreadTarget({ type: "terminal_open", threadId: ":remote:x", cwd: "/w" }, { threadId: "t1", machine }))
       .toEqual({ type: "terminal_open", threadId: "t1", cwd: "/w", machine });
     expect(withThreadTarget({ threadId: "t1" }, { threadId: "t1" })).toEqual({ threadId: "t1" });
-  });
-
-  it("vcsRequestFrame builds a scoped vcs frame with the given reqId", () => {
-    const frame = vcsRequestFrame("vcs_diff", { threadId: "k", scope: { kind: "thread" } } as never, { threadId: "t1", machine }, "r1");
-    expect(frame).toMatchObject({ type: "vcs_diff", reqId: "r1", threadId: "t1", machine });
   });
 
   it("vcsAnswerValue decodes each answer kind and refuses a mismatched frame", () => {
@@ -98,14 +91,6 @@ describe("requestVcs", () => {
     expect(pending.size).toBe(0);
   });
 
-  it("resolves through the waiter the frame handler settles", async () => {
-    const { ports, pending } = base();
-    const answer = requestVcs(ports, frame);
-    const reply = { type: "vcs_diff", reqId: "r1", diff: {} } as never;
-    pending.get("r1")!.resolve(reply);
-    await expect(answer).resolves.toBe(reply);
-  });
-
   it("refuses while disconnected, for a remote machine on an outdated host, and when send throws", async () => {
     await expect(requestVcs(base({ connected: false }).ports, frame)).rejects.toThrow("Not connected to the host.");
     await expect(requestVcs(base({ remotePanels: false }).ports, { ...(frame as object), machine } as never)).rejects.toThrow("update the host");
@@ -117,12 +102,6 @@ describe("requestVcs", () => {
 });
 
 describe("attachment upload URL", () => {
-  it("builds the command with an optional thread", () => {
-    const attachment = { name: "a.png", mimeType: "image/png", sizeBytes: 3 } as never;
-    expect(attachmentUploadUrlCommand({ attachment })).toEqual({ type: "create_attachment_upload_url", attachment });
-    expect(attachmentUploadUrlCommand({ threadId: "t1", attachment })).toEqual({ type: "create_attachment_upload_url", threadId: "t1", attachment });
-  });
-
   it("maps the host answer to ok, unavailable or failed", () => {
     const upload = { url: "/u" } as never;
     expect(attachmentUploadUrlAnswer({ ok: true, value: { attachmentUpload: upload } })).toEqual({ ok: true, value: upload });

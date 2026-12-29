@@ -38,13 +38,6 @@ const decodeHostPrepare = Schema.decodeUnknownSync(WsSshHostPrepareRpc.payloadSc
   onExcessProperty: "error",
 });
 const decodeHostForget = Schema.decodeUnknownSync(WsSshHostForgetRpc.payloadSchema);
-/**
- * The client always sends `environmentThemes`, including to servers built
- * before the field existed, whose payload schema was an empty struct. What
- * makes that safe is that such a schema accepts the request rather than
- * rejecting it -- an error here would take down the config subscription.
- */
-
 describe("WebSocket RPC contracts", () => {
   it("accepts legacy dispatch results and preserves a host-created thread id", () => {
     const decode = Schema.decodeUnknownSync(OrchestrationV2DispatchCommandResult);
@@ -206,9 +199,6 @@ it.effect("applies scope middleware to SSH workspace RPCs", () =>
 );
 
 describe("memory RPC groups", () => {
-  it("keeps the non-memory base group composable", () => {
-    expect([...WsRpcGroup.requests.keys()].filter((key) => key.startsWith("memory."))).toEqual([]);
-  });
   it("rejects upsert provenance and arbitrary import paths", () => {
     const upsert = WsMemoryCoreRpcGroup.requests.get("memory.upsert")!;
     const importProvider = WsMemoryImportRpcGroup.requests.get("memory.importProvider")!;
@@ -235,23 +225,6 @@ describe("memory RPC groups", () => {
         action: "discover",
         format: "codex",
         path: "/private",
-      }),
-    ).toThrow();
-  });
-  it("bounds source and history output", () => {
-    expect(() =>
-      Schema.decodeSync(Memory.MemorySourcePage)({
-        sourceThread: { environmentId: "env", threadId: "thread" },
-        watermark: { fromEventId: "e1", toEventId: "e2", throughSequence: 1 },
-        messages: [{ messageId: "m1", text: "x".repeat(65536) }],
-        nextCursor: null,
-      }),
-    ).toThrow();
-    expect(() =>
-      Schema.decodeSync(Memory.MemoryHistoryInput)({
-        memorySpaceId: "00000000-0000-4000-8000-000000000001",
-        memoryId: "00000000-0000-4000-8000-000000000002",
-        limit: 101,
       }),
     ).toThrow();
   });

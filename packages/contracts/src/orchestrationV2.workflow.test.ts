@@ -13,31 +13,32 @@ const decodeOrchestrationV2Subagent = Schema.decodeUnknownSync(OrchestrationV2Su
 const encodeOrchestrationV2SubagentJson = Schema.encodeSync(OrchestrationV2SubagentJson);
 
 describe("orchestration V2 workflow members", () => {
+  const coordinator = decodeOrchestrationV2Subagent({
+    id: "workflow-coordinator",
+    threadId: "thread-1",
+    runId: "run-1",
+    parentNodeId: "node-root-1",
+    origin: "provider_native",
+    createdBy: "agent",
+    driver: "claudeAgent",
+    providerInstanceId: "claudeAgent",
+    providerThreadId: null,
+    childThreadId: null,
+    nativeTaskRef: null,
+    prompt: "Run workflow",
+    title: null,
+    model: null,
+    status: "running",
+    result: null,
+    startedAt: now,
+    completedAt: null,
+    updatedAt: now,
+  });
   it.each(["  indented prompt\n", "\n \t\n"])(
     "preserves workflow prompt and result %j in stored and wire JSON",
     (preview) => {
       const subagent = {
-        ...decodeOrchestrationV2Subagent({
-          id: "workflow-coordinator",
-          threadId: "thread-1",
-          runId: "run-1",
-          parentNodeId: "node-root-1",
-          origin: "provider_native",
-          createdBy: "agent",
-          driver: "claudeAgent",
-          providerInstanceId: "claudeAgent",
-          providerThreadId: null,
-          childThreadId: null,
-          nativeTaskRef: null,
-          prompt: "Run workflow",
-          title: null,
-          model: null,
-          status: "running",
-          result: null,
-          startedAt: now,
-          completedAt: null,
-          updatedAt: now,
-        }),
+        ...coordinator,
         workflow: {
           phases: [],
           agents: [
@@ -54,7 +55,7 @@ describe("orchestration V2 workflow members", () => {
           ],
         },
       };
-      const { workflow, ...coordinator } = subagent;
+      const { workflow } = subagent;
       const incoming = { ...encodeOrchestrationV2SubagentJson(coordinator), workflow };
       for (const codec of [
         OrchestrationV2SubagentJson,
@@ -66,46 +67,20 @@ describe("orchestration V2 workflow members", () => {
         expect(json).toMatchObject({
           workflow: { agents: [{ prompt: preview, result: preview }] },
         });
-        expect(decode(json).workflow?.agents[0]).toMatchObject({
-          prompt: preview,
-          result: preview,
-          model: "claude-opus-5[1m]",
-          effort: "xhigh",
-          speed: "standard",
-        });
-        expect(decode(incoming).workflow?.agents[0]).toMatchObject({
-          prompt: preview,
-          result: preview,
-          model: "claude-opus-5[1m]",
-          effort: "xhigh",
-          speed: "standard",
-        });
+        for (const value of [json, incoming]) {
+          expect(decode(value).workflow?.agents[0]).toMatchObject({
+            prompt: preview,
+            result: preview,
+            model: "claude-opus-5[1m]",
+            effort: "xhigh",
+            speed: "standard",
+          });
+        }
       }
     },
   );
 
   it("decodes a stored subagent.updated workflow recorded before member effort and speed", () => {
-    const coordinator = decodeOrchestrationV2Subagent({
-      id: "workflow-coordinator",
-      threadId: "thread-1",
-      runId: "run-1",
-      parentNodeId: "node-root-1",
-      origin: "provider_native",
-      createdBy: "agent",
-      driver: "claudeAgent",
-      providerInstanceId: "claudeAgent",
-      providerThreadId: null,
-      childThreadId: null,
-      nativeTaskRef: null,
-      prompt: "Run workflow",
-      title: null,
-      model: null,
-      status: "running",
-      result: null,
-      startedAt: now,
-      completedAt: null,
-      updatedAt: now,
-    });
     const codec = OrchestrationV2DomainEventJson;
     const stored = {
       id: "event-subagent-1",

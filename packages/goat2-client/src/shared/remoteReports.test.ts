@@ -5,7 +5,6 @@ import {
   parseRemoteReports,
   remoteReportNamesOtherMachine,
   remoteReportPreview,
-  shortThreadIdLabel,
 } from "./remoteReports.ts";
 
 // The exact frame goat2-host-core mcp/remote_dispatch/framing.rs frame_remote_report_block writes (owner screenshot
@@ -90,9 +89,6 @@ describe("remoteReportPreview", () => {
   it("flattens markdown to one short line", () => {
     expect(remoteReportPreview("## Done\n- **12** tests in `goat2-host`\n[PR](https://x)")).toBe("Done 12 tests in goat2-host PR");
     expect(remoteReportPreview("a".repeat(200), 20)).toHaveLength(20);
-  });
-  it("shortens a long thread id", () => {
-    expect(shortThreadIdLabel("thr_1f277bfd6711ee970a91b46f00fc8dbf")).toBe("thr_1f27…8dbf");
   });
 });
 

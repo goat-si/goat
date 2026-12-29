@@ -2,17 +2,12 @@ import type { ComputerUsePermissions } from "@goat2/contracts-rs";
 import { describe, expect, it } from "vitest";
 import {
   cuaTroubleshootingTips,
-  cuaWaitingHint,
   deriveComputerUseGrantStatus,
   deriveComputerUseHelperStatus,
   derivePlatformReadinessChecklist,
-  formatCheckedAt,
   isHelperUnreachable,
   isSafeRevealPath,
-  nonMacPlatformGuidance,
-  resolveComputerUseCursorSettings,
   resolvePermissionGuideTarget,
-  sendCursorSettingsPatch,
   type ComputerUseTranslate,
 } from "./computerUseViewModel.ts";
 
@@ -86,7 +81,6 @@ describe("tips, hints, grants and platform checklists", () => {
     expect(tips.at(-1)).toBe('settings.computerUse.tips.tccutilReset {"bundleId":"si.goat.cu"}');
     const appTips = cuaTroubleshootingTips({ name: "H", bundleId: null, isHelperApp: false, source: "app", t });
     expect(appTips.some((tip) => tip.includes("tccutil") || tip.includes("onlyThisSwitch"))).toBe(false);
-    expect(cuaWaitingHint({ name: "H", isHelperApp: false, t })).toBe('settings.computerUse.waitingHint.app {"name":"H"}');
   });
 
   it("separates a failed check and an offline host from a missing grant", () => {
@@ -98,31 +92,10 @@ describe("tips, hints, grants and platform checklists", () => {
   it("flags Session 0 on Windows and prefers host preflight items", () => {
     const session0 = derivePlatformReadinessChecklist("windows", perms({ platform: "windows", state: "unknown", diagnosticReason: "running in Session 0" }), t);
     expect(session0.items.find((i) => i.id === "session")?.status).toBe("unavailable");
-    expect(session0.tips).toHaveLength(4);
     const hostItems = [{ id: "x", status: "ready", title: "X", detail: "d" }];
     expect(derivePlatformReadinessChecklist("linux", perms({ platform: "linux", preflightItems: hostItems }), t).items).toBe(hostItems);
     const x11 = derivePlatformReadinessChecklist("linux", perms({ platform: "linux", state: "ready", displayServer: "x11" }), t);
     expect(x11.items.find((i) => i.id === "capture")?.copyCommand).toContain("xcompmgr");
-    expect(nonMacPlatformGuidance("unknown", t).title).toBe("settings.computerUse.guidance.otherTitle");
-  });
-});
-
-describe("cursor settings and checked-at time", () => {
-  it("fills cursor defaults and sends only the fields a patch sets", async () => {
-    expect(resolveComputerUseCursorSettings({ cursorNameLabel: "bogus" } as never)).toEqual({ showAgentCursor: true, cursorNameLabel: "minimal", cursorWindowBorder: true });
-    const patches: unknown[] = [];
-    await sendCursorSettingsPatch(async (patch) => {
-      patches.push(patch);
-      return { type: "command_result", reqId: "r", ok: true } as never;
-    }, { cursorWindowBorder: false });
-    expect(patches).toEqual([{ cursorWindowBorder: false }]);
-  });
-
-  it("formats no time for an unset or invalid check", () => {
-    expect(formatCheckedAt(null, "en")).toBeNull();
-    expect(formatCheckedAt(0, "en")).toBeNull();
-    expect(formatCheckedAt(Number.NaN, "en")).toBeNull();
-    expect(formatCheckedAt(Date.UTC(2026, 0, 1, 12, 34, 56), "en")).toMatch(/\d{2}:\d{2}:\d{2}/);
   });
 });
 

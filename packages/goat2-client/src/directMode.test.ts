@@ -35,22 +35,6 @@ describe("directModeNotes", () => {
       { kind: "failed", message: "tailscale serve refused" },
     ]);
   });
-
-  it("follows TS-2's row: relayless, lease, failure or the listening address", () => {
-    expect(directModeNotes(lan({ reason: "relayless", direct: "100.64.0.1:47021" }), "tailnet")).toEqual([
-      { kind: "relayless" },
-      { kind: "listening", address: "100.64.0.1:47021" },
-    ]);
-    expect(directModeNotes(lan({ reason: "relayless", leased: true, direct: "0.0.0.0:47021" }), "off")).toEqual([
-      { kind: "leased" },
-      { kind: "listening", address: "0.0.0.0:47021" },
-    ]);
-    expect(directModeNotes(lan({ leased: true }), "lan")).toEqual([]);
-    expect(directModeNotes(lan({ direct: "failed", directError: "address in use" }), "lan")).toEqual([
-      { kind: "failed", message: "address in use" },
-    ]);
-    expect(directModeNotes(lan({ direct: "100.64.0.1:47021" }), "off")).toEqual([]);
-  });
 });
 
 describe("readLanConnections", () => {

@@ -3,23 +3,17 @@ import type { ClientFrame, MachineRef } from "@goat2/contracts-rs";
 import {
   attachWatch,
   createPreviewFrameWatch,
-  createPullRequestWatch,
   createVcsBranchWatch,
-  createVcsStatusWatch,
   keybindingsSaveBody,
-  listDesktopAppsBody,
   liveViewControlBody,
   liveViewControlOf,
-  liveViewInputFrame,
   liveViewNavigateBody,
   notifyListeners,
   previewFramesSubscribeFrame,
-  pullRequestSubscribeFrame,
   remotePanelAllows,
   stopComputerUseBody,
   subscribePanelWatch,
   vcsBranchSubscribeFrame,
-  vcsStatusSubscribeFrame,
   type PanelGate,
   type WatchLifecyclePort,
   type WatchRegistry,
@@ -118,16 +112,7 @@ describe("remote panel gate", () => {
 });
 
 describe("subscription frames", () => {
-  it("builds pull request, VCS status and preview frame subscriptions without undefined fields", () => {
-    const pullRequest = { number: 7 } as never;
-    const pr = createPullRequestWatch({ cwd: "/r", pullRequest }, { threadId: "t1" }, vi.fn());
-    expect(pr).not.toHaveProperty("onError");
-    expect(pr).not.toHaveProperty("machine");
-    expect(pullRequestSubscribeFrame("pr-1", pr, { threadId: "t1" })).toEqual({ type: "subscribe_pull_request", subId: "pr-1", cwd: "/r", pullRequest, threadId: "t1" });
-
-    const vcs = createVcsStatusWatch({ cwd: "/r", includePr: true }, {}, vi.fn());
-    expect(vcsStatusSubscribeFrame("vcs-1", vcs, {})).toEqual({ type: "subscribe_vcs_status", subId: "vcs-1", cwd: "/r", includePr: true });
-
+  it("targets the resolved preview thread and carries frame limits", () => {
     const preview = createPreviewFrameWatch({ threadId: "raw", surface: "browser", maxWidth: 640 }, { threadId: "card", machine }, vi.fn());
     expect(preview.remoteMachine).toEqual(machine);
     expect(preview).not.toHaveProperty("onDisconnect");
@@ -135,9 +120,6 @@ describe("subscription frames", () => {
     const frameCap = { dpr: 2, maxWidth: 1920, maxBytes: 262144 };
     const hd = createPreviewFrameWatch({ threadId: "t", surface: "browser", maxWidth: 1920, frameCap }, { threadId: "t" }, vi.fn());
     expect(previewFramesSubscribeFrame("pf-3", hd)).toEqual({ type: "subscribe_preview_frames", subId: "pf-3", threadId: "t", surface: "browser", maxWidth: 1920, frameCap });
-    const local = createPreviewFrameWatch({ threadId: "t" }, { threadId: "t" }, vi.fn());
-    expect(local.remoteMachine).toBeNull();
-    expect(previewFramesSubscribeFrame("pf-2", local)).toEqual({ type: "subscribe_preview_frames", subId: "pf-2", threadId: "t" });
   });
 });
 
@@ -145,8 +127,6 @@ describe("computer use and live view commands", () => {
   it("drops a blank stop reason and keeps a real one", () => {
     expect(stopComputerUseBody("  ")).toEqual({ type: "stop_computer_use" });
     expect(stopComputerUseBody("runaway")).toEqual({ type: "stop_computer_use", reason: "runaway" });
-    expect(listDesktopAppsBody()).toEqual({ type: "list_desktop_apps" });
-    expect(listDesktopAppsBody("t1")).toEqual({ type: "list_desktop_apps", threadId: "t1" });
   });
 
   it("copies keybinding rules and sends ifAbsent only when true", () => {
@@ -158,13 +138,9 @@ describe("computer use and live view commands", () => {
     expect(keybindingsSaveBody(rules, { ifAbsent: true })).toHaveProperty("ifAbsent", true);
   });
 
-  it("builds live view control and input frames for the resolved target", () => {
+  it("targets live view control and navigation at the resolved machine", () => {
     expect(liveViewControlBody("live_view_take_control", { threadId: "c", machine }, { threadId: "k", surface: "browser", tabId: 3 as never })).toEqual({
       type: "live_view_take_control", threadId: "c", machine, surface: "browser", tabId: 3,
-    });
-    const event = { kind: "reload" } as never;
-    expect(liveViewInputFrame("r1", { threadId: "c" }, { threadId: "c", surface: "desktop", event })).toEqual({
-      type: "live_view_input", reqId: "r1", threadId: "c", surface: "desktop", event,
     });
     expect(
       liveViewNavigateBody({ threadId: "c", machine }, { threadId: "k", tabId: "tab-1", url: "https://example.com", openNewTab: true }),
@@ -175,11 +151,6 @@ describe("computer use and live view commands", () => {
       tabId: "tab-1",
       url: "https://example.com",
       openNewTab: true,
-    });
-    expect(liveViewNavigateBody({ threadId: "c" }, { threadId: "c", url: "https://example.com" })).toEqual({
-      type: "live_view_navigate",
-      threadId: "c",
-      url: "https://example.com",
     });
   });
 

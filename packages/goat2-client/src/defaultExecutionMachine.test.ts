@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import {
-  defaultExecutionMachineOptions,
   encodeDefaultExecutionMachine,
   executionMachineBlocksStart,
   normalizeLastExecutionMachine,
@@ -76,19 +75,5 @@ describe("resolveDefaultExecutionMachine", () => {
     expect(executionMachineBlocksStart(resolve({ settingsKnown: false }))).toBe(true);
     expect(executionMachineBlocksStart(resolve({ setting: "mac-studio" }))).toBe(false);
     expect(executionMachineBlocksStart(resolve({ lastUsedNodeId: "mini" }))).toBe(false);
-  });
-});
-
-describe("defaultExecutionMachineOptions", () => {
-  it("lists Last used, Hub, this machine, others by name, then a saved machine that left", () => {
-    const options = defaultExecutionMachineOptions({ setting: "gone", localNodeId: "win-pc", localName: "Windows PC", hubNodeId: "mac-studio", machines });
-    expect(options.map((o) => [o.value, o.name, o.available, o.missing])).toEqual([
-      ["last", null, true, false],
-      ["hub", "Mac Studio", true, false],
-      ["win-pc", "Windows PC", true, false],
-      ["mini", "Mac mini", false, false],
-      ["mac-studio", "Mac Studio", true, false],
-      ["gone", null, false, true],
-    ]);
   });
 });

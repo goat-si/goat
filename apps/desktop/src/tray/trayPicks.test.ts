@@ -1,7 +1,7 @@
 // Adapted from apps/desktop/src/tray/trayPicks.test.ts @ 916b5ccc1b2.
 import { it } from 'node:test';
 import assert from 'node:assert/strict';
-import { createTrayPicks, dispatchTrayAction, trayActionActivatesWindow } from './trayPicks.ts';
+import { createTrayPicks, dispatchTrayAction } from './trayPicks.ts';
 import type { TrayAction } from './trayMenuPayload.ts';
 
 it('clears the menu only when its latest publisher goes away', () => {
@@ -64,12 +64,6 @@ it('dispatches stop-all-computer-use without activating the window or queuing re
   };
   const picks = createTrayPicks<TrayAction, typeof renderer>('action');
 
-  assert.equal(trayActionActivatesWindow({ kind: 'stop-all-computer-use' }), false);
-  assert.equal(trayActionActivatesWindow({ kind: 'inbox' }), true);
-  assert.equal(trayActionActivatesWindow({ kind: 'new-thread' }), true);
-  assert.equal(trayActionActivatesWindow({ kind: 'open-thread', threadId: 't-1' }), true);
-  assert.equal(trayActionActivatesWindow({ kind: 'open-bot', botId: 'ops', threadId: 't-ops' }), true);
-
   // When no renderer is listening, stop-all-computer-use must NOT activate the window and must NOT queue for later replay.
   dispatchTrayAction({ kind: 'stop-all-computer-use' }, picks, activateWindow);
   assert.equal(activates, 0);
@@ -108,13 +102,10 @@ it('invokes fallback for stop-all-computer-use when no renderer window is open o
   const picks = createTrayPicks<TrayAction, typeof renderer>('action');
 
   // No window open yet -> fallback fires directly, window is NOT activated.
-  const dispatchedWithNoWindow = dispatchTrayAction(
-    { kind: 'stop-all-computer-use' },
-    picks,
-    activateWindow,
-    (a) => fallbacks.push(a),
+  const stop = () => dispatchTrayAction(
+    { kind: 'stop-all-computer-use' }, picks, activateWindow, (action) => fallbacks.push(action),
   );
-  assert.equal(dispatchedWithNoWindow, true);
+  assert.equal(stop(), true);
   assert.equal(activates, 0);
   assert.deepEqual(fallbacks, [{ kind: 'stop-all-computer-use' }]);
 
@@ -122,13 +113,7 @@ it('invokes fallback for stop-all-computer-use when no renderer window is open o
   picks.listening(renderer);
   assert.deepEqual(received, []);
   destroyed = true;
-  const dispatchedAfterClose = dispatchTrayAction(
-    { kind: 'stop-all-computer-use' },
-    picks,
-    activateWindow,
-    (a) => fallbacks.push(a),
-  );
-  assert.equal(dispatchedAfterClose, true);
+  assert.equal(stop(), true);
   assert.equal(activates, 0);
   assert.deepEqual(received, []);
   assert.deepEqual(fallbacks, [

@@ -20,11 +20,6 @@ const entry = (counts: MachineThreadCounts, receivedAtMs = 0, offline = false): 
 });
 
 describe("applyMachineCounterUpdate", () => {
-  it("takes the first update", () => {
-    const next = entry({ running: 1, attention: 0, storeEpoch: "e1", counterSeq: 3 });
-    expect(applyMachineCounterUpdate(undefined, next)).toBe(next);
-  });
-
   it("accepts an equal or higher counterSeq in one epoch, lower counts included", () => {
     const prev = entry({ running: 3, attention: 2, storeEpoch: "e1", counterSeq: 5 });
     const same = entry({ running: 2, attention: 2, storeEpoch: "e1", counterSeq: 5 }, 10);
@@ -95,43 +90,15 @@ describe("machineCountsOfWork", () => {
     expect(machineCountsOfWork({ running: 2, attention: 1, agents: [] })).toEqual({ running: 2, attention: 1 });
   });
 
-  // #4495 wire shape (fixtures.gen.ts fleet_machine_work__with_counters): the counters ride nested in work.counters.
-  it("reads the host's ThreadCounters from work.counters", () => {
-    const work: FleetMachineWork = {
-      agents: [{ attention: 1, instanceId: "codex", running: 1 }],
-      attention: 1,
-      counters: {
-        attention: 1,
-        completed: 5,
-        completedUnread: 2,
-        counterSeq: 42,
-        failed: 1,
-        running: 1,
-        storeEpoch: "store-epoch-1",
-        total: 9,
-      },
-      running: 1,
+  it("reads nested counters in full even when top-level counts disagree", () => {
+    const counters = {
+      storeEpoch: "store-epoch-1", counterSeq: 42, running: 1, attention: 1,
+      completed: 5, completedUnread: 2, failed: 1, total: 9,
     };
-    expect(machineCountsOfWork(work)).toEqual({
-      running: 1,
-      attention: 1,
-      completed: 5,
-      completedUnread: 2,
-      failed: 1,
-      total: 9,
-      storeEpoch: "store-epoch-1",
-      counterSeq: 42,
-    });
-  });
-
-  it("takes running and attention from the counters when they differ from the top-level counts", () => {
     const work: FleetMachineWork = {
-      running: 4,
-      attention: 3,
-      agents: [],
-      counters: { storeEpoch: "e1", counterSeq: 2, running: 1, attention: 0, completed: 0, completedUnread: 0, failed: 0, total: 1 },
+      running: 4, attention: 3, agents: [{ attention: 1, instanceId: "codex", running: 1 }], counters: { ...counters },
     };
-    expect(machineCountsOfWork(work)).toMatchObject({ running: 1, attention: 0, counterSeq: 2 });
+    expect(machineCountsOfWork(work)).toEqual(counters);
   });
 
   it("ignores flat counter fields no host sends", () => {

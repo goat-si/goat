@@ -55,10 +55,24 @@ describe("media studio store", () => {
     expect(store.getState().items.map((i) => i.id)).toEqual(["b", "a"]);
     void store.loadMore();
     expect(f.lists[1]?.query).toBe("?kind=image&cursor=1.a&limit=2");
-    f.lists[1]?.d.resolve({ items: [item("z", 0)], total: 3 });
+    f.lists[1]?.d.resolve({ items: [item("z", 0), item("a", 1, { saved: true })], total: 3 });
     await flush();
     expect(store.getState().items.map((i) => i.id)).toEqual(["b", "a", "z"]);
+    expect(store.getState().items[1]?.saved).toBe(true);
     expect(store.getState().nextCursor).toBeNull();
+  });
+
+  it("caps oversized pages and escapes cursors", async () => {
+    const f = fakeApi();
+    const store = createMediaStudioStore(f.api, { createAbort, pageSize: 500 });
+    store.setFilter("saved");
+    expect(f.lists[0]?.query).toBe("?saved=true&limit=100");
+    f.lists[0]?.d.resolve({ items: [item("a", 1, { saved: true })], nextCursor: "17.ml_a b", total: 2 });
+    await flush();
+    store.refreshIfStale(6_000);
+    expect(f.lists).toHaveLength(1);
+    void store.loadMore();
+    expect(f.lists[1]?.query).toBe("?saved=true&cursor=17.ml_a%20b&limit=100");
   });
 
   it("ignores an older filter's answer", async () => {

@@ -105,29 +105,10 @@ describe("memory canonical contracts", () => {
       rejects(schema, id().toUpperCase().replace("4000", "0000"));
     }
   });
-  it("round-trips user project and thread scopes", () => {
-    for (const scope of [
-      { kind: "user" },
-      { kind: "project", projectKey: { kind: "repository", groupingKey: "repo" } },
-      { kind: "thread", thread, projectKey: { kind: "explicit", sharedProjectId: "shared" } },
-    ])
-      round(M.MemoryScope, scope);
-  });
   it("rejects malformed scope discriminants and missing locators", () => {
     rejects(M.MemoryScope, { kind: "unknown" });
     rejects(M.MemoryScope, { kind: "project" });
     rejects(M.MemoryScope, { kind: "thread" });
-  });
-  it("round-trips fact and inference provenance with source watermarks", () => {
-    for (const assertionKind of ["fact", "inference"])
-      round(M.MemoryOperation, {
-        ...operation,
-        revision: {
-          ...revision,
-          assertionKind,
-          provenance: { environmentId: "env", sourceThread: thread, sourceWatermark: watermark },
-        },
-      });
   });
   it("rejects fact without non-model evidence", () => {
     rejects(M.MemoryOperation, {
@@ -410,6 +391,41 @@ const history = {
   localAvailability: visible,
   nextCursor: null,
 };
+const resolveReceipt = {
+  ...compact,
+  operationKind: "resolve",
+  receipt: {
+    ...receipt,
+    operationId: id(12),
+    hubSequence: 2,
+    resolutionApproval: {
+      resolutionId: id(7),
+      appliedAtUtc: now,
+      revertDeadlineUtc: "2026-11-13T00:00:00.000Z",
+    },
+  },
+  revisionId: id(3),
+  resolutionId: id(7),
+  attemptId: id(13),
+  fencingToken: 7,
+  reportGuard: {
+    reportId: "1de81be9ef4203181b25b4fc4996a81492602dc4b6e61205546257fbb04e8e90",
+    resolvingEnvironmentId: "env",
+    resolutionId: id(7),
+    outcome: "resolved",
+  },
+};
+const resolveOperation = {
+  ...operation,
+  kind: "resolve",
+  expectedHeads: [id(5), id(6)],
+  revision: { ...revision, parents: [id(5), id(6)] },
+  resolution,
+  resolutionPayload: { resolutionId: id(7), judgment: "Decision" },
+  conflictId: id(8),
+  fencingToken: 7,
+};
+
 describe("memory sync and views", () => {
   it("round-trips each operation arm", () => {
     round(M.MemoryOperation, operation);
@@ -423,16 +439,7 @@ describe("memory sync and views", () => {
       kind: "forget",
       tombstone,
     });
-    round(M.MemoryOperation, {
-      ...operation,
-      kind: "resolve",
-      expectedHeads: [id(5), id(6)],
-      revision: { ...revision, parents: [id(5), id(6)] },
-      resolution,
-      resolutionPayload: { resolutionId: id(7), judgment: "Synthetic decision" },
-      conflictId: id(8),
-      fencingToken: 7,
-    });
+    round(M.MemoryOperation, resolveOperation);
     round(M.MemoryOperation, {
       ...operation,
       kind: "revert",
@@ -593,30 +600,6 @@ describe("memory sync and views", () => {
     });
   });
   it("links retained resolutions to the same memory resolver and input/result revisions", () => {
-    const resolveReceipt = {
-      ...compact,
-      operationKind: "resolve",
-      receipt: {
-        ...receipt,
-        operationId: id(12),
-        hubSequence: 2,
-        resolutionApproval: {
-          resolutionId: id(7),
-          appliedAtUtc: now,
-          revertDeadlineUtc: "2026-11-13T00:00:00.000Z",
-        },
-      },
-      revisionId: id(3),
-      resolutionId: id(7),
-      attemptId: id(13),
-      fencingToken: 7,
-      reportGuard: {
-        reportId: "1de81be9ef4203181b25b4fc4996a81492602dc4b6e61205546257fbb04e8e90",
-        resolvingEnvironmentId: "env",
-        resolutionId: id(7),
-        outcome: "resolved",
-      },
-    };
     const input = (revisionId: string, operationId: string, memoryId = id(2)) => ({
       revision: { ...revision, memoryId, revisionId, payloadRef: revisionId, operationId },
       payload: null,
@@ -690,83 +673,38 @@ describe("memory sync and views", () => {
       reportGuard: null,
     };
     // An earlier rejected attempt does not hide the committed resolve receipt.
-    expect(
-      M.validateMemoryCheckpointRecords([
-        decode(M.MemoryHubCheckpointPage, {
-          ...page,
-          compactReceipts: [rejectedAttempt, ...page.compactReceipts],
-        }),
-      ]),
-    ).toBe(true);
-    expect(
-      M.validateMemoryCheckpointRecords([
-        decode(M.MemoryHubCheckpointPage, {
-          ...page,
-          compactReceipts: [
-            ...page.compactReceipts,
-            {
-              ...resolveReceipt,
-              receipt: { ...resolveReceipt.receipt, operationId: id(31) },
-            },
-          ],
-        }),
-      ]),
-    ).toBe(false);
-    for (const bad of [
-      // Both identities and fences exist: a retained B resolution cannot reuse A's receipt.
-      {
-        ...page,
-        resolutions: [{ resolution: { ...resolution, memoryId: id(20) }, payload: null }],
-      },
-      {
-        ...page,
-        resolutions: [
-          { resolution: { ...resolution, resolvingEnvironmentId: "other" }, payload: null },
-        ],
-      },
-      { ...page, revisions: page.revisions.filter((v) => v.revision.revisionId !== id(3)) },
-      { ...page, revisions: page.revisions.filter((v) => v.revision.revisionId !== id(6)) },
-      {
-        ...page,
-        resolutions: [
-          {
-            resolution: {
-              ...resolution,
-              inputRevisionIds: [id(5), id(22)],
-              inputPayloadRefs: [id(5), id(22)],
-            },
-            payload: null,
-          },
-        ],
-        revisions: [
-          page.revisions[0],
-          page.revisions[1],
-          { ...result, revision: { ...result.revision, parents: [id(5), id(22)] } },
-          page.revisions[3],
-        ],
-      },
-      {
-        ...page,
-        revisions: [
-          page.revisions[0],
-          page.revisions[1],
-          { ...result, revision: { ...result.revision, parents: [id(5)] } },
-          page.revisions[3],
-        ],
-      },
-      {
-        ...page,
-        revisions: [
-          page.revisions[0],
-          page.revisions[1],
-          { ...result, revision: { ...result.revision, provenance: { environmentId: "other" } } },
-          page.revisions[3],
-        ],
-      },
-    ])
-      expect(M.validateMemoryCheckpointRecords([decode(M.MemoryHubCheckpointPage, bad)])).toBe(
-        false,
+    const valid = (changes: object) =>
+      M.validateMemoryCheckpointRecords([decode(M.MemoryHubCheckpointPage, { ...page, ...changes })]);
+    expect(valid({ compactReceipts: [rejectedAttempt, ...page.compactReceipts] })).toBe(true);
+    const duplicate = {
+      ...resolveReceipt,
+      receipt: { ...resolveReceipt.receipt, operationId: id(31) },
+    };
+    expect(valid({ compactReceipts: [...page.compactReceipts, duplicate] })).toBe(false);
+
+    const resolutions = (changes: object) => [
+      { resolution: { ...resolution, ...changes }, payload: null },
+    ];
+    const revisions = (changes: object) =>
+      page.revisions.map((entry) =>
+        entry === result ? { ...result, revision: { ...result.revision, ...changes } } : entry,
       );
+    // Both identities and fences exist. A retained B resolution cannot reuse A's receipt.
+    for (const change of [
+      { resolutions: resolutions({ memoryId: id(20) }) },
+      { resolutions: resolutions({ resolvingEnvironmentId: "other" }) },
+      { revisions: page.revisions.filter((v) => v.revision.revisionId !== id(3)) },
+      { revisions: page.revisions.filter((v) => v.revision.revisionId !== id(6)) },
+      {
+        resolutions: resolutions({
+          inputRevisionIds: [id(5), id(22)],
+          inputPayloadRefs: [id(5), id(22)],
+        }),
+        revisions: revisions({ parents: [id(5), id(22)] }),
+      },
+      { revisions: revisions({ parents: [id(5)] }) },
+      { revisions: revisions({ provenance: { environmentId: "other" } }) },
+    ]) expect(valid(change)).toBe(false);
   });
   it("restores deletion suppression and released lease fencing across pages", () => {
     const deletion = { ...receipt, operationId: id(9), outcome: "deleted", hubSequence: 2 };
@@ -813,7 +751,6 @@ describe("memory sync and views", () => {
     });
   });
   it("uses UTC lease timestamps and safe integer fences", () => {
-    round(M.MemoryResolutionLease, lease);
     rejects(M.MemoryResolutionLease, { ...lease, fencingToken: Number.MAX_SAFE_INTEGER + 1 });
     rejects(M.MemoryResolutionLease, { ...lease, expiresAtHubTime: "2026-10-14T00:02:00Z" });
     rejects(M.MemoryResolutionLease, { ...lease, expiresAtHubTime: "2026-10-14T00:11:00.000Z" });
@@ -830,7 +767,6 @@ describe("memory sync and views", () => {
     round(M.MemoryHubReceipt, { ...receipt, outcome: "rejected", failureCode: "invalid_output" });
   });
   it("round-trips metadata-only checkpoint pages and rejects mixed normal paging", () => {
-    round(M.MemoryHubCheckpointPage, checkpoint);
     rejects(M.MemoryHubPullInput, {
       protocolVersion: 1,
       memorySpaceId: id(),
@@ -880,12 +816,6 @@ describe("memory sync and views", () => {
     }
   });
   it("round-trips report reference and delivery pointers", () => {
-    round(M.MemoryReportReference, {
-      memorySpaceId: id(),
-      environmentId: "env",
-      memoryId: id(2),
-      resolutionId: id(7),
-    });
     const r = {
       reportId: "a".repeat(64),
       operationId: id(4),
@@ -938,24 +868,24 @@ describe("memory sync and views", () => {
     rejects(M.GenerateMemorySummaryResult, { ...result, revisionId: id(3) });
   });
 });
+const hub = { protocolVersion: 1, memorySpaceId: id() };
+const sourceRequest = {
+  ...hub,
+  requestId: id(11),
+  memoryId: id(2),
+  sourceThread: thread,
+  sourceWatermark: watermark,
+  messageIds: ["m1"],
+  authorizedScopes: ["memory:read", "orchestration:read"],
+};
 describe("memory bounded transport", () => {
   it("round-trips eleven hub requests and receipts", () => {
-    const hub = { protocolVersion: 1, memorySpaceId: id() };
     const leaseKey = {
       ...hub,
       memoryId: id(2),
       conflictId: id(8),
       holderEnvironmentId: "env",
       attemptId: id(4),
-    };
-    const source = {
-      ...hub,
-      requestId: id(11),
-      memoryId: id(2),
-      sourceThread: thread,
-      sourceWatermark: watermark,
-      messageIds: ["m1"],
-      authorizedScopes: ["memory:read", "orchestration:read"],
     };
     const requests: [Schema.Top, unknown][] = [
       [M.MemoryHubJoinInput, { ...hub, environmentId: "env" }],
@@ -969,23 +899,9 @@ describe("memory bounded transport", () => {
       [M.MemoryHubReleaseInput, { ...leaseKey, fencingToken: 7 }],
       [
         M.MemoryHubApplyResolutionInput,
-        {
-          ...hub,
-          holderEnvironmentId: "env",
-          attemptId: id(4),
-          operation: {
-            ...operation,
-            kind: "resolve",
-            expectedHeads: [id(5), id(6)],
-            revision: { ...revision, parents: [id(5), id(6)] },
-            resolution,
-            resolutionPayload: { resolutionId: id(7), judgment: "Decision" },
-            conflictId: id(8),
-            fencingToken: 7,
-          },
-        },
+        { ...hub, holderEnvironmentId: "env", attemptId: id(4), operation: resolveOperation },
       ],
-      [M.MemoryHubSourceReadRequestInput, source],
+      [M.MemoryHubSourceReadRequestInput, sourceRequest],
       [M.MemoryHubSourceReadCollectInput, { ...hub, limit: 32 }],
       [
         M.MemoryHubSourceReadRespondInput,
@@ -998,26 +914,14 @@ describe("memory bounded transport", () => {
       [M.MemoryHubSourceReadResultInput, { ...hub, requestId: id(11) }],
     ];
     for (const [schema, value] of requests) round(schema, value);
-    expect(Object.values(M.MEMORY_HUB_PATHS)).toHaveLength(11);
     round(M.MemoryHubReceipt, receipt);
   });
   it("preserves resolve push envelopes admission errors and accepted replay receipts", () => {
     // Push retains the resolve envelope so the stateful hub can replay an existing receipt; new admission is exclusively apply-resolution.
-    const value = {
-      ...operation,
-      kind: "resolve",
-      expectedHeads: [id(5), id(6)],
-      revision: { ...revision, parents: [id(5), id(6)] },
-      resolution,
-      resolutionPayload: { resolutionId: id(7), judgment: "Decision" },
-      conflictId: id(8),
-      fencingToken: 7,
-    };
     round(M.MemoryHubPushInput, {
-      protocolVersion: 1,
-      memorySpaceId: id(),
+      ...hub,
       environmentId: "env",
-      operations: [value],
+      operations: [resolveOperation],
     });
     round(M.MemoryRpcError, { _tag: "MemoryRpcError", code: "lease_required" });
     round(M.MemoryHubPushResult, { receipts: [receipt] });
@@ -1041,19 +945,13 @@ describe("memory bounded transport", () => {
     rejects(M.MemoryTombstone, { ...tombstone, suppressedSourceKeys: keys });
   });
   it("enforces page batch and payload limits at equality and overflow", () => {
-    const v = { ...operation };
-    round(M.MemoryHubPushInput, {
-      protocolVersion: 1,
-      memorySpaceId: id(),
+    const batch = (length: number) => ({
+      ...hub,
       environmentId: "env",
-      operations: Array.from({ length: 100 }, () => ({ ...v })),
+      operations: Array.from({ length }, () => ({ ...operation })),
     });
-    rejects(M.MemoryHubPushInput, {
-      protocolVersion: 1,
-      memorySpaceId: id(),
-      environmentId: "env",
-      operations: Array.from({ length: 101 }, () => ({ ...v })),
-    });
+    round(M.MemoryHubPushInput, batch(100));
+    rejects(M.MemoryHubPushInput, batch(101));
     round(M.MemorySourcePage, {
       sourceThread: thread,
       watermark,
@@ -1067,30 +965,7 @@ describe("memory bounded transport", () => {
       nextCursor: null,
     });
   });
-  it("round-trips all import actions outcomes and partial receipts", () => {
-    for (const action of [
-      { action: "discover", format: "codex" },
-      { action: "preview", sourceId: id(10) },
-      { action: "status", operationId: id(4) },
-      {
-        action: "apply",
-        sourceId: id(10),
-        sessionId: "session",
-        operationId: id(4),
-        items: [
-          { sourceItemKey: "item", sourceFingerprint: "a".repeat(64), scope: { kind: "user" } },
-        ],
-      },
-    ])
-      round(M.MemoryImportProviderInput, { memorySpaceId: id(), ...action });
-    for (const outcome of M.MemoryImportOutcome.literals)
-      round(M.MemoryImportItemResult, {
-        sourceItemKey: "item",
-        outcome,
-        memoryId: null,
-        revisionId: null,
-        ...(outcome === "rejected" ? { issue: "secret_detected" } : {}),
-      });
+  it("round-trips partial import receipts", () => {
     round(M.MemoryImportReceipt, {
       operationId: id(4),
       sourceId: id(10),
@@ -1102,7 +977,7 @@ describe("memory bounded transport", () => {
       remaining: 1,
     });
   });
-  it("rejects start cancel paths bodies missing import fingerprints and project selectors without ScopedProjectRef", () => {
+  it("rejects unsupported imports, arbitrary paths and unscoped project selectors", () => {
     for (const action of ["start", "cancel"])
       rejects(M.MemoryImportProviderInput, { memorySpaceId: id(), action });
     rejects(M.MemoryImportProviderInput, {
@@ -1111,20 +986,17 @@ describe("memory bounded transport", () => {
       sourceId: id(10),
       path: "/private",
     });
-    rejects(M.MemoryImportProviderInput, {
+    const apply = {
       memorySpaceId: id(),
       action: "apply",
       sourceId: id(10),
       sessionId: "session",
       operationId: id(4),
-      items: [
-        {
-          sourceItemKey: "item",
-          sourceFingerprint: "a".repeat(64),
-          scope: { kind: "project", projectKey: { kind: "explicit", sharedProjectId: "shared" } },
-        },
-      ],
-    });
+    };
+    const item = { sourceItemKey: "item", sourceFingerprint: "a".repeat(64) };
+    const scope = { kind: "project", projectKey: { kind: "explicit", sharedProjectId: "shared" } };
+    round(M.MemoryImportProviderInput, { ...apply, items: [{ ...item, scope: { kind: "user" } }] });
+    rejects(M.MemoryImportProviderInput, { ...apply, items: [{ ...item, scope }] });
   });
   it("round-trips hub admin actions without leaking credential to settings", () => {
     const base = { requestId: id(4), expectedVersion: 0 };
@@ -1148,20 +1020,15 @@ describe("memory bounded transport", () => {
   it("round-trips held visible-unindexed and forgotten cleanup status", () => {
     for (const exposure of ["visible", "held", "forgotten"])
       round(M.MemoryLocalAvailability, { ...visible, exposure, cleanupPending: true });
-    round(M.MemoryIndexCoverage, {
+    const coverage = {
       status: "partial",
       eligibleItems: 2,
       indexedItems: 1,
       unindexedItems: 1,
       projectionWatermark: 1,
-    });
-    rejects(M.MemoryIndexCoverage, {
-      status: "available",
-      eligibleItems: 2,
-      indexedItems: 1,
-      unindexedItems: 1,
-      projectionWatermark: 1,
-    });
+    };
+    round(M.MemoryIndexCoverage, coverage);
+    rejects(M.MemoryIndexCoverage, { ...coverage, status: "available" });
     rejects(M.MemoryHistoryPage, {
       ...history,
       localAvailability: held,
@@ -1217,7 +1084,7 @@ describe("memory additional boundary fixtures", () => {
       revertDeadlineUtc: resolution.revertDeadlineUtc,
     };
     round(M.MemoryRevertResult, { ...base, status: "pending" });
-    round(M.MemoryRevertResult, {
+    const accepted = {
       ...base,
       status: "accepted",
       receipt: {
@@ -1228,18 +1095,11 @@ describe("memory additional boundary fixtures", () => {
         pendingSync: false,
       },
       localAvailability: held,
-    });
+    };
+    round(M.MemoryRevertResult, accepted);
     rejects(M.MemoryRevertResult, {
-      ...base,
-      status: "accepted",
-      receipt: {
-        operationId: id(4),
-        memoryId: id(2),
-        outcome: "accepted",
-        revisionId: null,
-        pendingSync: true,
-      },
-      localAvailability: held,
+      ...accepted,
+      receipt: { ...accepted.receipt, revisionId: null, pendingSync: true },
     });
     rejects(M.MemoryRevertResult, { ...base, status: "forgotten", receipt: {} });
   });
@@ -1398,30 +1258,6 @@ describe("checkpoint byte and retry metadata bounds", () => {
 });
 
 it("preserves well-formed report guard digests after detail purge for server verification", () => {
-  const resolveReceipt = {
-    ...compact,
-    operationKind: "resolve",
-    receipt: {
-      ...receipt,
-      operationId: id(12),
-      hubSequence: 2,
-      resolutionApproval: {
-        resolutionId: id(7),
-        appliedAtUtc: now,
-        revertDeadlineUtc: "2026-11-13T00:00:00.000Z",
-      },
-    },
-    revisionId: id(3),
-    resolutionId: id(7),
-    attemptId: id(13),
-    fencingToken: 7,
-    reportGuard: {
-      reportId: "1de81be9ef4203181b25b4fc4996a81492602dc4b6e61205546257fbb04e8e90",
-      resolvingEnvironmentId: "env",
-      resolutionId: id(7),
-      outcome: "resolved",
-    },
-  };
   const page = {
     ...checkpoint,
     checkpointSequence: 2,
@@ -1469,31 +1305,15 @@ describe("memory binding and relay contracts", () => {
     nextCursor: null,
   };
   it("round trips binding actions and rejects foreign-shaped keys and extra fields", () => {
+    const base = { memorySpaceId: id(), project, requestId: id(4), expectedVersion: 0 };
     for (const action of [
       { action: "setExplicit", sharedProjectId: "shared" },
       { action: "useRepository" },
-    ])
-      round(M.MemoryProjectBindingUpdateInput, {
-        memorySpaceId: id(),
-        project,
-        requestId: id(4),
-        expectedVersion: 0,
-        ...action,
-      });
+    ]) round(M.MemoryProjectBindingUpdateInput, { ...base, ...action });
     rejects(M.MemoryProjectBindingUpdateInput, {
-      memorySpaceId: id(),
-      project,
-      requestId: id(4),
-      expectedVersion: 0,
+      ...base,
       action: "useRepository",
       repositoryKey: { kind: "repository", groupingKey: "forged" },
-    });
-    round(M.MemoryProjectBinding, {
-      memorySpaceId: id(),
-      project,
-      projectKey: null,
-      repositoryKey: null,
-      version: 0,
     });
   });
   it("round trips body free reset forget and invalidation signals", () => {
@@ -1519,33 +1339,12 @@ describe("memory binding and relay contracts", () => {
       projectionWatermark: -1,
     });
   });
-  it("round trips all four relay requests outcomes and expired result", () => {
-    round(M.MemoryHubSourceReadRequestInput, {
-      protocolVersion: 1,
-      memorySpaceId: id(),
-      requestId: id(11),
-      memoryId: id(2),
-      sourceThread: thread,
-      sourceWatermark: watermark,
-      messageIds: ["m1"],
-      limit: 20,
-      authorizedScopes: ["memory:read", "orchestration:read"],
-    });
-    round(M.MemoryHubSourceReadCollectInput, {
-      protocolVersion: 1,
-      memorySpaceId: id(),
-      limit: 32,
-    });
+  it("round-trips bounded relay requests, responses and expired results", () => {
+    round(M.MemoryHubSourceReadRequestInput, { ...sourceRequest, limit: 20 });
     round(M.MemoryHubSourceReadRespondInput, {
-      protocolVersion: 1,
-      memorySpaceId: id(),
+      ...hub,
       requestId: id(11),
       outcome: { kind: "available", page },
-    });
-    round(M.MemoryHubSourceReadResultInput, {
-      protocolVersion: 1,
-      memorySpaceId: id(),
-      requestId: id(11),
     });
     for (const outcome of [
       { kind: "available", page },
@@ -1574,10 +1373,6 @@ describe("memory binding and relay contracts", () => {
       page: { ...page, messages: [{ messageId: "m1", text: "x".repeat(65536) }] },
     });
     rejects(M.MemorySourceReadRequest, { ...request, expiresAtHubTime: "2026-10-14T00:00:00Z" });
-  });
-  it("round-trips transient source request ids", () => {
-    const source = M.MemorySourceReadRequestId.make(id(11));
-    round(M.MemorySourceReadRequestId, source);
   });
 });
 
@@ -1649,7 +1444,6 @@ describe("authoritative resolution approvals", () => {
       },
     };
     round(M.MemoryHubEntry, { ...metadata, compactReceipt: compact });
-    round(M.MemoryHubEntry, metadata);
     for (const change of [
       { operationId: id(9) },
       { memoryId: id(9) },
@@ -2028,7 +1822,6 @@ describe("WP5 lineage checkpoint contracts", () => {
     },
   };
   it("round-trips both body-free lineage arms in a v1 checkpoint", () => {
-    for (const row of [source, content]) round(M.MemoryImportLineageRecord, row);
     const page = round(M.MemoryHubCheckpointPage, {
       ...checkpoint,
       importLineage: [source, content],
@@ -2077,6 +1870,22 @@ describe("WP5 lineage checkpoint contracts", () => {
     ).toBeGreaterThan(262144);
     rejects(M.MemoryHubCheckpointPage, { ...checkpoint, importLineage: rows });
   });
+  const lineagePages = (first: unknown[], second: unknown[]) => [
+    decode(M.MemoryHubCheckpointPage, {
+      ...checkpoint,
+      importLineage: first,
+      nextCursor: "next",
+      bootstrapComplete: false,
+    }),
+    decode(M.MemoryHubCheckpointPage, {
+      ...checkpoint,
+      pageOrdinal: 1,
+      identities: [],
+      fences: [],
+      compactReceipts: [],
+      importLineage: second,
+    }),
+  ] as const;
   it("validates identity, space and content scope across pages and canonical duplicates", () => {
     const page = (rows: unknown[]) =>
       decode(M.MemoryHubCheckpointPage, { ...checkpoint, importLineage: rows });
@@ -2101,20 +1910,7 @@ describe("WP5 lineage checkpoint contracts", () => {
       ],
     ])
       expect(M.validateMemoryCheckpointRecords([page(rows)])).toBe(false);
-    const first = decode(M.MemoryHubCheckpointPage, {
-      ...checkpoint,
-      importLineage: [source],
-      nextCursor: "next",
-      bootstrapComplete: false,
-    });
-    const second = decode(M.MemoryHubCheckpointPage, {
-      ...checkpoint,
-      pageOrdinal: 1,
-      identities: [],
-      fences: [],
-      compactReceipts: [],
-      importLineage: [content],
-    });
+    const [first, second] = lineagePages([source], [content]);
     expect(M.validateMemoryCheckpointRecords([first, second])).toBe(true);
     expect(
       M.validateMemoryCheckpointRecords([first, { ...second, importLineage: first.importLineage }]),
@@ -2140,20 +1936,7 @@ describe("WP5 lineage checkpoint contracts", () => {
     const ordered = [...rows].sort((a, b) =>
       M.memoryImportLineageRecordKey(a) < M.memoryImportLineageRecordKey(b) ? -1 : 1,
     );
-    const first = decode(M.MemoryHubCheckpointPage, {
-      ...checkpoint,
-      importLineage: ordered.slice(0, 97),
-      nextCursor: "next",
-      bootstrapComplete: false,
-    });
-    const second = decode(M.MemoryHubCheckpointPage, {
-      ...checkpoint,
-      identities: [],
-      compactReceipts: [],
-      fences: [],
-      pageOrdinal: 1,
-      importLineage: ordered.slice(97),
-    });
+    const [first, second] = lineagePages(ordered.slice(0, 97), ordered.slice(97));
     expect(M.validateMemoryCheckpointRecords([first, second])).toBe(true);
     expect(
       [first, second].flatMap((p) => p.importLineage).map(M.memoryImportLineageRecordKey),

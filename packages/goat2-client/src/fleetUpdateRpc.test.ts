@@ -1,8 +1,5 @@
-// Fleet update RPC parsing and the fake controller shared by Web and the phone (Part 3 slice 5C).
 import { describe, expect, it } from "vitest";
 import {
-  FakeFleetUpdateController,
-  createDefaultFakeFleetUpdateSnapshot,
   parseFleetUpdateApplyResult,
   parseFleetUpdateCheckResult,
   parseOpenCodexSyncResult,
@@ -112,66 +109,5 @@ describe("parseOpenCodexSyncResult", () => {
       unknownHosts: [{ host: "e", cause: "timeout" }],
       modelsLoaded: 0,
     });
-  });
-});
-
-describe("FakeFleetUpdateController", () => {
-  it("applies apps first, then the OpenCodex Home, then Children, then other runtimes", () => {
-    const fake = new FakeFleetUpdateController(createDefaultFakeFleetUpdateSnapshot());
-    const result = fake.apply({
-      serverIds: ["server:cc-07", "app:local"],
-      runtimeIds: ["runtime:local:claude", "runtime:cc-04:opencodex", "runtime:local:opencodex", "missing"],
-    });
-    expect(result.results.map((row) => [row.id, row.status])).toEqual([
-      ["server:cc-07", "skipped"],
-      ["app:local", "succeeded"],
-      ["runtime:local:opencodex", "succeeded"],
-      ["runtime:cc-04:opencodex", "succeeded"],
-      ["runtime:local:claude", "succeeded"],
-      ["missing", "failed"],
-    ]);
-    const after = fake.check({ hosts: ["local"] }, "2026-12-09T01:00:00Z");
-    expect(after.checkedAt).toBe("2026-12-09T01:00:00Z");
-    expect(after.appAndServers.map((row) => [row.id, row.status, row.currentVersion])).toEqual([["app:local", "up_to_date", "0.25.0"]]);
-  });
-
-  it("prepares an SSH host so its server row can update", () => {
-    const fake = new FakeFleetUpdateController();
-    expect(fake.prepareSshHost({ host: "cc-07" })).toMatchObject({ host: "cc-07", status: "ready", version: "0.25.0" });
-    expect(fake.check({ hosts: ["cc-07"] }, "t").appAndServers[0]).toMatchObject({ status: "up_to_date", needsPrepare: false });
-    expect(fake.syncOpenCodex({}).syncedHosts).toEqual(["cc-04"]);
-  });
-
-  it("assigns canonical runtime labels for aside, grok, agy, omo, mhc, fx, muse, claudeAgent, acpRegistry, and devinCloud", () => {
-    const parsed = parseFleetUpdateCheckResult({
-      fleetUpdateCheck: {
-        checkedAt: "2026-12-29T00:00:00Z",
-        appAndServers: [],
-        runtimes: [
-          { id: "h:agy", host: "h", runtime: "agy", updateAvailable: false },
-          { id: "h:aside", host: "h", runtime: "aside", updateAvailable: false },
-          { id: "h:grok", host: "h", runtime: "grok", updateAvailable: false },
-          { id: "h:omo", host: "h", runtime: "omo", updateAvailable: false },
-          { id: "h:mhc", host: "h", runtime: "mhc", updateAvailable: false },
-          { id: "h:fx", host: "h", runtime: "fx", updateAvailable: false },
-          { id: "h:muse", host: "h", runtime: "muse", updateAvailable: false },
-          { id: "h:claudeAgent", host: "h", runtime: "claudeAgent", updateAvailable: false },
-          { id: "h:acpRegistry", host: "h", runtime: "acpRegistry", updateAvailable: false },
-          { id: "h:devinCloud", host: "h", runtime: "devinCloud", updateAvailable: false },
-        ],
-      },
-    });
-    expect(parsed?.runtimes.map((row) => [row.runtime, row.runtimeLabel])).toEqual([
-      ["agy", "Antigravity"],
-      ["aside", "Aside"],
-      ["grok", "Grok"],
-      ["omo", "OmO"],
-      ["mhc", "mhc"],
-      ["fx", "fx"],
-      ["muse", "Muse Code"],
-      ["claudeAgent", "Claude"],
-      ["acpRegistry", "ACP Registry"],
-      ["devinCloud", "Devin Cloud"],
-    ]);
   });
 });

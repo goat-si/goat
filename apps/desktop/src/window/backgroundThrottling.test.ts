@@ -14,7 +14,7 @@ function makeFakeContents() {
   let throttled = true;
   let failNextSetError: Error | null = null;
   const calls: boolean[] = [];
-  const contents: BackgroundThrottlingWebContentsLike = {
+  const contents = {
     isDestroyed: () => destroyed,
     getBackgroundThrottling: () => throttled,
     setBackgroundThrottling: (allowed) => {
@@ -26,7 +26,7 @@ function makeFakeContents() {
       }
       throttled = allowed;
     },
-  };
+  } satisfies BackgroundThrottlingWebContentsLike;
   return {
     contents,
     calls,
@@ -40,42 +40,20 @@ function makeFakeContents() {
   };
 }
 
-function makeFakeWindow(initialThrottling = true) {
-  let destroyed = false;
-  let throttled = initialThrottling;
+function makeFakeWindow() {
+  const wc = makeFakeContents();
   let closedListener: (() => void) | undefined;
-  let failNextSetError: Error | null = null;
-  const calls: boolean[] = [];
-
   const window: BackgroundThrottlingWindowLike = {
-    isDestroyed: () => destroyed,
+    isDestroyed: wc.contents.isDestroyed,
     once: (event, listener) => {
       if (event === "closed") closedListener = listener;
     },
-    webContents: {
-      isDestroyed: () => destroyed,
-      getBackgroundThrottling: () => throttled,
-      setBackgroundThrottling: (allowed) => {
-        calls.push(allowed);
-        if (failNextSetError !== null) {
-          const err = failNextSetError;
-          failNextSetError = null;
-          throw err;
-        }
-        throttled = allowed;
-      },
-    },
+    webContents: wc.contents,
   };
-
   return {
-    window,
-    calls,
-    isThrottled: () => throttled,
-    failNextSet: (err: Error) => {
-      failNextSetError = err;
-    },
-    close: () => {
-      destroyed = true;
+    ...wc, window,
+    close() {
+      wc.destroy();
       closedListener?.();
     },
   };
@@ -147,7 +125,7 @@ describe("holdBackgroundThrottlingOff", () => {
 
   it("a frame-capture controller release leaves the main window unthrottled while thread popouts hold it", () => {
     const controller = createBackgroundThrottlingController();
-    const main = makeFakeWindow(true);
+    const main = makeFakeWindow();
     controller.attachWindow(main.window);
 
     const releaseCapture = controller.acquire("preview-frame-capture");
@@ -168,7 +146,7 @@ describe("holdBackgroundThrottlingOff", () => {
 
   it("releaseAll on quit keeps the thread-popouts hold until the popouts release it", () => {
     const controller = createBackgroundThrottlingController();
-    const main = makeFakeWindow(true);
+    const main = makeFakeWindow();
     controller.attachWindow(main.window);
     controller.acquire("recording:tab-1");
     holdBackgroundThrottlingOff(main.window.webContents, "thread-popouts", true);
@@ -179,8 +157,8 @@ describe("holdBackgroundThrottlingOff", () => {
 
   it("reconcile leaves a window it never attached alone (a popout revealed during a capture)", () => {
     const controller = createBackgroundThrottlingController();
-    const main = makeFakeWindow(true);
-    const popout = makeFakeWindow(true);
+    const main = makeFakeWindow();
+    const popout = makeFakeWindow();
     controller.attachWindow(main.window);
     const release = controller.acquire("preview-frame-capture");
     controller.reconcile(popout.window);
@@ -193,7 +171,7 @@ describe("holdBackgroundThrottlingOff", () => {
 describe("createBackgroundThrottlingController", () => {
   it("keeps throttling enabled by default and disables it only while holds are active", () => {
     const controller = createBackgroundThrottlingController();
-    const win = makeFakeWindow(true);
+    const win = makeFakeWindow();
 
     controller.attachWindow(win.window);
     assert.equal(controller.isUnthrottled(), false);
@@ -230,7 +208,7 @@ describe("createBackgroundThrottlingController", () => {
 
   it("reconcile never re-enables throttling during an active hold and restores it when idle", () => {
     const controller = createBackgroundThrottlingController();
-    const win = makeFakeWindow(true);
+    const win = makeFakeWindow();
     controller.attachWindow(win.window);
 
     // Active hold: reconcile keeps throttling off
@@ -257,7 +235,7 @@ describe("createBackgroundThrottlingController", () => {
     const controller = createBackgroundThrottlingController();
     const release = controller.acquire("recording:tab-1");
 
-    const win = makeFakeWindow(true);
+    const win = makeFakeWindow();
     controller.attachWindow(win.window);
     assert.deepEqual(win.calls, [false]);
     assert.equal(win.isThrottled(), false);
@@ -273,7 +251,7 @@ describe("createBackgroundThrottlingController", () => {
       restoreRetries: 2,
       log: (line) => logs.push(line),
     });
-    const win = makeFakeWindow(true);
+    const win = makeFakeWindow();
     controller.attachWindow(win.window);
 
     win.failNextSet(new Error("cannot unthrottle"));
@@ -293,8 +271,8 @@ describe("createBackgroundThrottlingController", () => {
 
   it("cleans up closed windows and releaseAll clears every hold", () => {
     const controller = createBackgroundThrottlingController();
-    const first = makeFakeWindow(true);
-    const second = makeFakeWindow(true);
+    const first = makeFakeWindow();
+    const second = makeFakeWindow();
     controller.attachWindow(first.window);
     controller.attachWindow(second.window);
 

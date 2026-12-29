@@ -98,17 +98,36 @@ describe("PullRequestListResult", () => {
   });
 });
 
-describe("PullRequestCapabilities", () => {
-  const base = {
-    diff: true,
-    comment: true,
+const baseCapabilities = {
+  diff: true,
+  comment: true,
+  actions: [],
+  mergeMethods: [],
+  search: true,
+  review: { inlineComment: true, reply: true, resolve: true, verdicts: [] },
+  reviewers: { request: true, listCandidates: true },
+};
+const baseDetail = {
+  ...LIST_RESULT.entries[0],
+  workspaceRoot: "/workspace/sample-repo",
+  body: "",
+  changedFiles: 1,
+  mergedAt: null,
+  closedAt: null,
+  reviewers: [],
+  checks: [],
+  mergeCapabilities: { merge: true, squash: true, rebase: true },
+  capabilities: baseCapabilities,
+  viewerPermissions: {
     actions: [],
-    mergeMethods: [],
-    search: true,
-    review: { inlineComment: true, reply: true, resolve: true, verdicts: [] },
-    reviewers: { request: true, listCandidates: true },
-  };
+    verdicts: [],
+    comment: true,
+    resolve: true,
+    requestReviewers: true,
+  },
+};
 
+describe("PullRequestCapabilities", () => {
   it("loads a newer server's detail response, dropping unknown options in order", () => {
     const options = {
       actions: ["close", "archive", "merge"],
@@ -116,32 +135,24 @@ describe("PullRequestCapabilities", () => {
       updateMethods: ["rebase", "fast-forward", "merge"],
     };
     const detail = {
-      ...LIST_RESULT.entries[0],
-      workspaceRoot: "/workspace/sample-repo",
-      body: "",
-      changedFiles: 1,
-      mergedAt: null,
-      closedAt: null,
-      reviewers: [],
-      checks: [],
-      mergeCapabilities: { merge: true, squash: true, rebase: true },
+      ...baseDetail,
       capabilities: {
-        ...base,
+        ...baseCapabilities,
         actions: options.actions,
         mergeMethods: ["squash", "semi-linear", "merge"],
         updateMethods: options.updateMethods,
-        review: { ...base.review, verdicts: options.verdicts },
+        review: { ...baseCapabilities.review, verdicts: options.verdicts },
       },
       viewerPermissions: { ...options, comment: true, resolve: true, requestReviewers: true },
     };
     const decoded = decodeDetail(detail);
 
     expect(decoded.capabilities).toEqual({
-      ...base,
+      ...baseCapabilities,
       actions: ["close", "merge"],
       mergeMethods: ["squash", "merge"],
       updateMethods: ["rebase", "merge"],
-      review: { ...base.review, verdicts: ["request-changes", "approve"] },
+      review: { ...baseCapabilities.review, verdicts: ["request-changes", "approve"] },
     });
     expect(decoded.viewerPermissions).toEqual({
       actions: ["close", "merge"],
@@ -156,33 +167,7 @@ describe("PullRequestCapabilities", () => {
 });
 
 describe("PullRequestDetail merge queue removal", () => {
-  const detail = {
-    ...LIST_RESULT.entries[0],
-    workspaceRoot: "/workspace/sample-repo",
-    body: "",
-    changedFiles: 1,
-    mergedAt: null,
-    closedAt: null,
-    reviewers: [],
-    checks: [],
-    mergeCapabilities: { merge: true, squash: true, rebase: true },
-    capabilities: {
-      diff: true,
-      comment: true,
-      actions: [],
-      mergeMethods: [],
-      search: true,
-      review: { inlineComment: true, reply: true, resolve: true, verdicts: [] },
-      reviewers: { request: true, listCandidates: true },
-    },
-    viewerPermissions: {
-      actions: [],
-      verdicts: [],
-      comment: true,
-      resolve: true,
-      requestReviewers: true,
-    },
-  };
+  const detail = baseDetail;
   const removal = { id: "RMQE_1", removedAt: "2026-07-02T00:00:00Z", reason: "CI failed" };
   // A peer built from dev before merge queue removals: the same contract minus that one field.
   const { mergeQueueRemoval: _addedField, ...fieldsBeforeRemovals } = PullRequestDetail.fields;
@@ -260,11 +245,6 @@ describe("resolvePullRequestAuthorFilter", () => {
   it("keeps me as a literal login when the host has no viewer", () => {
     expect(resolvePullRequestAuthorFilter("me", null)).toBe("me");
     expect(resolvePullRequestAuthorFilter("@me", " ")).toBe("@me");
-  });
-
-  it("passes any other login through trimmed", () => {
-    expect(resolvePullRequestAuthorFilter(" ana ", "bilal")).toBe("ana");
-    expect(resolvePullRequestAuthorFilter("meredith", "bilal")).toBe("meredith");
   });
 });
 

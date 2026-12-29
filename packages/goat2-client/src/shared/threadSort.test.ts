@@ -25,62 +25,21 @@ function makeThread(overrides: Partial<TestThread> = {}): TestThread {
 }
 
 describe("resolveSettledThreadTimestamp", () => {
-  it("prefers the persisted settlement stamp over later activity", () => {
-    expect(
-      resolveSettledThreadTimestamp({
-        settledAt: "2026-03-09T10:00:00.000Z",
-        latestUserMessageAt: "2026-03-09T11:00:00.000Z",
-        latestRun: null,
-        updatedAt: "2026-03-09T12:00:00.000Z",
-      }),
-    ).toBe("2026-03-09T10:00:00.000Z");
-  });
-
-  it("falls back to the latest activity when the stamp is missing or malformed", () => {
-    expect(
-      resolveSettledThreadTimestamp({
-        settledAt: "invalid",
-        latestUserMessageAt: "2026-03-09T11:00:00.000Z",
-        latestRun: null,
-        updatedAt: "2026-03-09T12:00:00.000Z",
-      }),
-    ).toBe("2026-03-09T11:00:00.000Z");
-    expect(
-      resolveSettledThreadTimestamp({
-        settledAt: null,
-        latestUserMessageAt: null,
-        latestRun: null,
-        updatedAt: "2026-03-09T12:00:00.000Z",
-      }),
-    ).toBe("2026-03-09T12:00:00.000Z");
+  const settled = "2026-03-09T10:00:00.000Z";
+  const message = "2026-03-09T11:00:00.000Z";
+  const updatedAt = "2026-03-09T12:00:00.000Z";
+  it.each([
+    [settled, message, settled],
+    ["invalid", message, message],
+    [null, null, updatedAt],
+  ])("uses settlement then user activity then update time (%s)", (settledAt, latestUserMessageAt, expected) => {
+    expect(resolveSettledThreadTimestamp({ settledAt, latestUserMessageAt, latestRun: null, updatedAt })).toBe(expected);
   });
 });
 
 describe("sortThreads", () => {
-  it("orders recent project threads by the latest user message, not assistant updates", () => {
-    const threads = [
-      makeThread({
-        id: "earlier-send",
-        createdAt: "2026-03-09T09:30:00.000Z",
-        latestUserMessageAt: "2026-03-09T10:00:00.000Z",
-        updatedAt: "2026-03-09T12:00:00.000Z",
-      }),
-      makeThread({
-        id: "later-send",
-        createdAt: "2026-03-09T09:00:00.000Z",
-        latestUserMessageAt: "2026-03-09T11:00:00.000Z",
-        updatedAt: "2026-03-09T11:00:00.000Z",
-      }),
-    ];
-    expect(sortThreads(threads, "updated_at").map((thread) => thread.id)).toEqual([
-      "later-send",
-      "earlier-send",
-    ]);
-    expect(sortThreads(threads, "created_at").map((thread) => thread.id)).toEqual([
-      "earlier-send",
-      "later-send",
-    ]);
-  });
+  const at = (minute: string) => `2026-03-09T10:${minute}:00.000Z`;
+
   it.each(["created_at", "updated_at"] as const)(
     "preserves references, input order and descending id ties for %s",
     (sortOrder) => {
@@ -97,76 +56,33 @@ describe("sortThreads", () => {
     },
   );
 
-  it("falls back to updatedAt and createdAt when latestUserMessageAt is invalid and there are no messages", () => {
-    const sorted = sortThreads(
-      [
-        makeThread({
-          id: "thread-1",
-          latestUserMessageAt: "not-a-date",
-          createdAt: "2026-03-09T10:00:00.000Z",
-          updatedAt: "2026-03-09T10:05:00.000Z",
-        }),
-        makeThread({
-          id: "thread-2",
-          latestUserMessageAt: "still-not-a-date",
-          createdAt: "invalid-created-at",
-          updatedAt: "invalid-updated-at",
-        }),
-        makeThread({
-          id: "thread-3",
-          latestUserMessageAt: "invalid-latest-user-message-at",
-          createdAt: "2026-03-09T10:06:00.000Z",
-          updatedAt: "invalid-updated-at",
-        }),
-      ],
-      "updated_at",
-    );
-
-    expect(sorted.map((thread) => thread.id)).toEqual(["thread-3", "thread-1", "thread-2"]);
+  it("falls back to updatedAt and createdAt when user timestamps are invalid", () => {
+    const threads = [
+      makeThread({ id: "a", latestUserMessageAt: "bad", updatedAt: at("05") }),
+      makeThread({ id: "b", latestUserMessageAt: "bad", createdAt: "invalid", updatedAt: "invalid" }),
+      makeThread({ id: "c", latestUserMessageAt: "bad", createdAt: at("06"), updatedAt: "invalid" }),
+    ];
+    expect(sortThreads(threads, "updated_at").map((thread) => thread.id)).toEqual(["c", "a", "b"]);
   });
 
   it("falls back to the latest valid user message when latestUserMessageAt is invalid", () => {
-    const sorted = sortThreads(
-      [
-        makeThread({
-          id: "thread-1",
-          latestUserMessageAt: "invalid-latest-user-message-at",
-          updatedAt: "2026-03-09T10:00:00.000Z",
-          messages: [
-            { role: "user", createdAt: "2026-03-09T10:05:00.000Z" },
-            { role: "assistant", createdAt: "2026-03-09T10:30:00.000Z" },
-            { role: "user", createdAt: "2026-03-09T10:20:00.000Z" },
-          ],
-        }),
-        makeThread({
-          id: "thread-2",
-          createdAt: "2026-03-09T10:15:00.000Z",
-          updatedAt: "2026-03-09T10:15:00.000Z",
-        }),
-      ],
-      "updated_at",
-    );
-
+    const messages = [
+      { role: "user", createdAt: at("05") },
+      { role: "assistant", createdAt: at("30") },
+      { role: "user", createdAt: at("20") },
+    ] as const;
+    const sorted = sortThreads([
+      makeThread({ id: "thread-1", latestUserMessageAt: "invalid", messages }),
+      makeThread({ id: "thread-2", createdAt: at("15"), updatedAt: at("15") }),
+    ], "updated_at");
     expect(sorted.map((thread) => thread.id)).toEqual(["thread-1", "thread-2"]);
   });
 
   it("orders last user message by what the user wrote, not agent messages in the user role", () => {
-    const sorted = sortThreads(
-      [
-        makeThread({
-          id: "agent-posted",
-          latestUserAuthoredMessageAt: "2026-03-09T10:00:00.000Z",
-          latestUserMessageAt: "2026-03-09T10:30:00.000Z",
-        }),
-        makeThread({
-          id: "user-wrote",
-          latestUserAuthoredMessageAt: "2026-03-09T10:10:00.000Z",
-          latestUserMessageAt: "2026-03-09T10:10:00.000Z",
-        }),
-      ],
-      "updated_at",
-    );
-
+    const sorted = sortThreads([
+      makeThread({ id: "agent-posted", latestUserAuthoredMessageAt: at("00"), latestUserMessageAt: at("30") }),
+      makeThread({ id: "user-wrote", latestUserAuthoredMessageAt: at("10"), latestUserMessageAt: at("10") }),
+    ], "updated_at");
     expect(sorted.map((thread) => thread.id)).toEqual(["user-wrote", "agent-posted"]);
   });
 });
@@ -252,27 +168,13 @@ describe("sortActiveThreadsByOrderKey", () => {
 
   it("keeps new and reopened threads ahead of the saved order", () => {
     const sorted = sortActiveThreadsByOrderKey([
+      { id: "arranged-first", createdAt: "2026-03-09T09:00:00.000Z", activeOrderKey: "f" },
+      { id: "new", createdAt: "2026-03-09T11:00:00.000Z", activeOrderKey: null },
       {
-        id: "arranged-first",
-        createdAt: "2026-03-09T09:00:00.000Z",
-        activeOrderKey: "f",
+        id: "arranged-last", createdAt: "2026-03-09T12:00:00.000Z",
+        unsettledAt: "2026-03-09T13:00:00.000Z", activeOrderKey: "t",
       },
-      {
-        id: "new",
-        createdAt: "2026-03-09T11:00:00.000Z",
-        activeOrderKey: null,
-      },
-      {
-        id: "arranged-last",
-        createdAt: "2026-03-09T12:00:00.000Z",
-        unsettledAt: "2026-03-09T13:00:00.000Z",
-        activeOrderKey: "t",
-      },
-      {
-        id: "reopened",
-        createdAt: "2026-03-01T09:00:00.000Z",
-        unsettledAt: "2026-03-09T12:00:00.000Z",
-      },
+      { id: "reopened", createdAt: "2026-03-01T09:00:00.000Z", unsettledAt: "2026-03-09T12:00:00.000Z" },
     ]);
     expect(sorted.map((thread) => thread.id)).toEqual([
       "reopened",

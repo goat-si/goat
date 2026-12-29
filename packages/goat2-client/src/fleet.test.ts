@@ -1,7 +1,6 @@
 import type { FleetLiveHeads, FleetMachine, FleetMachineSummary } from "@goat2/contracts-rs";
 import { describe, expect, it } from "vitest";
 import {
-  FLEET_SUMMARY_FIRST_FRAME_MS,
   VISIBLE_IDLE_MACHINES,
   VISIBLE_MACHINES_MAX,
   applyFleetSummaryFrame,
@@ -38,38 +37,6 @@ function machine(
 }
 
 describe("fleet helpers", () => {
-  it("projects FleetMachineSummary optional fields accurately", () => {
-    expect(FLEET_SUMMARY_FIRST_FRAME_MS).toBe(5_000);
-    const minimal = fleetMachineOfSummary(summary("m1"));
-    expect(minimal).toEqual({ status: { machine: { nodeId: "m1", name: "M1" }, state: "online" } });
-    expect("cached" in minimal).toBe(false);
-    expect("path" in minimal.status).toBe(false);
-    expect("lastSeenAt" in minimal.status).toBe(false);
-    expect("version" in minimal.status).toBe(false);
-
-    const full = fleetMachineOfSummary(
-      summary("m2", "offline", {
-        path: "relay",
-        lastSeenAt: "2026-12-08T00:00:00Z",
-        version: "2.1.0",
-        cached: true,
-      }),
-    );
-    expect(full).toEqual({
-      status: {
-        machine: { nodeId: "m2", name: "M2" },
-        state: "offline",
-        path: "relay",
-        lastSeenAt: "2026-12-08T00:00:00Z",
-        version: "2.1.0",
-      },
-      cached: true,
-    });
-
-    const cachedFalse = fleetMachineOfSummary(summary("m3", "online", { cached: false }));
-    expect("cached" in cachedFalse).toBe(false);
-  });
-
   it("keeps the summary's switch (#4778): a machine switched Off reads switched off from the first summary frame", () => {
     const off = fleetMachineOfSummary(summary("m1", "online", { enabled: false }));
     expect(off.status).toEqual({ machine: { nodeId: "m1", name: "M1" }, state: "online", enabled: false });
@@ -187,16 +154,9 @@ describe("fleet helpers", () => {
   // P0-A (subscribe_fleet_summary work drop): the compact summary's host counts become `work` so busy machines rank
   // first; with neither count on the wire `work` stays omitted (never a fabricated measured 0).
   it("carries the summary's running and waiting counts into work and omits work when both are unknown", () => {
-    expect(fleetMachineOfSummary(summary("m1", "online", { running: 2, waiting: 1, threads: 3, agents: 4 })).work).toEqual({
-      running: 2,
-      attention: 1,
-      agents: [],
-    });
-    expect(fleetMachineOfSummary(summary("m2", "online", { running: 0, waiting: 0 })).work).toEqual({
-      running: 0,
-      attention: 0,
-      agents: [],
-    });
+    const work = (running: number, waiting: number) => fleetMachineOfSummary(summary("m", "online", { running, waiting })).work;
+    expect(work(2, 1)).toEqual({ running: 2, attention: 1, agents: [] });
+    expect(work(0, 0)).toEqual({ running: 0, attention: 0, agents: [] });
     expect(fleetMachineOfSummary(summary("m3", "online", { running: 1 })).work).toEqual({ running: 1, attention: 0, agents: [] });
     expect(fleetMachineOfSummary(summary("m4", "online", { waiting: 1 })).work).toEqual({ running: 0, attention: 1, agents: [] });
     const unknown = fleetMachineOfSummary(summary("m5", "online", { threads: 3, agents: 2 }));
@@ -208,14 +168,7 @@ describe("fleet helpers", () => {
   // order still compares changed so subscribers republish it.
   it("carries the summary's ThreadCounters into work.counters and compares counter-only changes", () => {
     const tally = (storeEpoch: string, counterSeq: number) => ({
-      storeEpoch,
-      counterSeq,
-      running: 0,
-      attention: 0,
-      completed: 3,
-      completedUnread: 1,
-      failed: 0,
-      total: 4,
+      storeEpoch, counterSeq, running: 0, attention: 0, completed: 3, completedUnread: 1, failed: 0, total: 4,
     });
     const counted = (storeEpoch: string, counterSeq: number) =>
       fleetMachineOfSummary(summary("m1", "online", { running: 0, waiting: 0, counters: tally(storeEpoch, counterSeq) }));

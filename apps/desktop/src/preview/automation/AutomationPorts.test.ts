@@ -5,8 +5,8 @@ import type { DesktopPreviewTabState } from "../previewContracts.ts";
 import { hasCompleteMetadataSources, readObservationCookies } from "./ObservationMetadata.ts";
 import { eventFrame } from "../../screen/ScreenRelay.ts";
 import type { AgentTabRef, AutomationEvent, CdpLease } from "./AutomationPort.ts";
-import { MAX_AGENT_TABS_PER_THREAD, runtimeTabIdFor } from "./AutomationPorts.ts";
-import { THREAD, OTHER, state, harness, flush, id, openTab, echoPage } from "./testing/automationPorts.test.harness.ts";
+import { createAutomationPorts, MAX_AGENT_TABS_PER_THREAD, runtimeTabIdFor, type AutomationTabSource } from "./AutomationPorts.ts";
+import { THREAD, OTHER, state, harness, flush, id, openTab, echoPage, readyCdpStub } from "./testing/automationPorts.test.harness.ts";
 
 /** The shared harness, its ports destroyed after the test, also when the test fails. */
 function harnessFor(t: TestContext, ...args: Parameters<typeof harness>) {
@@ -15,26 +15,48 @@ function harnessFor(t: TestContext, ...args: Parameters<typeof harness>) {
   return h;
 }
 
+async function subscribedTab(t: TestContext) {
+  const h = harnessFor(t);
+  const port = h.ports.portFor(THREAD);
+  const events: AutomationEvent[] = [];
+  port.subscribe((event) => events.push(event));
+  return { h, port, events, ...await openTab(h, port) };
+}
+
 test("relay owner frames never contain page metadata for any source or controller", async (t) => {
   const h = harnessFor(t);
   const events: AutomationEvent[] = [];
   const port = h.ports.portFor(THREAD);
   port.subscribe((event) => events.push(event));
-  h.setSources(echoPage("field-secret"));
+  const secret = "s3ssionCookieValue42";
+  const page = echoPage(secret);
+  h.setSources(page);
   const opening = port.openAgentTab({ requestId: id(1), url: "https://example.com/" });
   await flush();
-  const runtime = h.attach(7, { navStatus: { kind: "Success", url: "https://example.com/private", title: "Private" } });
+  const runtime = h.attach(7, { navStatus: { kind: "Success", url: `https://example.com/${secret}`, title: secret } });
   await opening;
   await flush();
-  h.setSources({ ...echoPage("field-secret"), cookies: [], cookiesComplete: false });
-  h.set(runtime, { ...(h.tabs.get(runtime) as DesktopPreviewTabState), navStatus: { kind: "Loading", url: "https://example.com/fail", title: "Failure" } });
+  assert.ok(events.some((event) => event.kind === "state" && event.controller === "agent"));
+  assert.ok(!JSON.stringify(events).includes(secret));
+
+  for (const [title, source] of [
+    ["cookie", { ...page, cookies: [], cookiesComplete: false }],
+    ["child", { ...page, frameTree: { ...page.frameTree, childFrames: [{ frame: { id: "child", url: "https://other.test/" } }] } }],
+    ["incomplete", { ...page, metadataSourcesComplete: false }],
+    ["unavailable", "unavailable"],
+    ["throws", null],
+  ] as const) {
+    const start = events.length;
+    h.setSources(source);
+    h.setSourcesThrow(title === "throws");
+    h.set(runtime, { ...h.tabs.get(runtime)!, navStatus: { kind: "Loading", url: `https://example.com/${title}`, title } });
+    await flush();
+    assert.ok(events.slice(start).some((event) => event.kind === "state" && event.controller === "agent"), title);
+  }
+  h.set(runtime, { ...h.tabs.get(runtime)!, controller: "human" });
   await flush();
-  const page = echoPage("field-secret");
-  h.setSources({ ...page, frameTree: { ...page.frameTree, childFrames: [{ frame: { id: "child", url: "https://other.test/" } }] } });
-  h.set(runtime, { ...(h.tabs.get(runtime) as DesktopPreviewTabState), navStatus: { kind: "Loading", url: "https://example.com/child", title: "Child" } });
-  await flush();
-  h.set(runtime, { ...(h.tabs.get(runtime) as DesktopPreviewTabState), controller: "human" });
-  await flush();
+  assert.ok(events.some((event) => event.kind === "state" && event.controller === "human"));
+  assert.ok(events.every((event) => !("title" in event) && !("url" in event)));
   const unknown = { kind: "state", ref: { threadId: THREAD, tabId: runtime, generation: 1 }, surfaceGeneration: 1, controller: "unknown", nav: { phase: "idle", canGoBack: false, canGoForward: false } } as unknown as AutomationEvent;
   const frames = [...events, unknown].map((event) => eventFrame(THREAD, event)).filter((frame) => frame?.type === "screen_tab_event" && frame.kind === "state");
   assert.ok(frames.filter((frame) => frame?.controller === "agent").length >= 3, "successful, failed-cookie, and cross-origin states must each emit an owner");
@@ -44,22 +66,8 @@ test("relay owner frames never contain page metadata for any source or controlle
   assert.equal(h.sourcesReads(), 0, "owner reports do not collect page content");
 });
 
-test("cookie source failure withholds metadata while retaining the agent owner", async (t) => {
-  const h = harnessFor(t);
-  const port = h.ports.portFor(THREAD);
-  const events: AutomationEvent[] = [];
-  port.subscribe((event) => events.push(event));
+test("failed cookie reads and incomplete metadata sources are flagged", async () => {
   const cookies = await readObservationCookies(async () => { throw new Error("cookie read failed"); }, "https://example.com/");
-  h.setSources({ ...echoPage("different-field-secret"), ...cookies });
-  const opening = port.openAgentTab({ requestId: id(1), url: "https://example.com/" });
-  await flush();
-  const secret = "cookie-secret-79";
-  h.attach(7, { navStatus: { kind: "Success", url: `https://example.com/${secret}`, title: secret } });
-  await opening;
-  await flush();
-  const reports = events.filter((event) => event.kind === "state" && event.controller === "agent");
-  assert.ok(reports.length > 0, "owner record must still flow");
-  assert.ok(reports.every((event) => !("title" in event) && !("url" in event)), "incomplete cookies must withhold metadata");
   assert.deepEqual(cookies, { cookies: [], cookiesComplete: false });
   assert.deepEqual(await readObservationCookies(async () => ({ cookies: [{ name: "sid", value: "safe" }] }), "https://example.com/"), { cookies: [{ name: "sid", value: "safe" }], cookiesComplete: true });
   const page = echoPage("different-field-secret");
@@ -68,39 +76,6 @@ test("cookie source failure withholds metadata while retaining the agent owner",
   assert.equal(hasCompleteMetadataSources(page.snapshot, {}, { frameTree: page.frameTree }, metrics), false);
   assert.equal(hasCompleteMetadataSources(page.snapshot, { nodes: page.ax }, { frameTree: page.frameTree }, {}), false);
   assert.equal(hasCompleteMetadataSources({ strings: [], documents: [] }, { nodes: [] }, { frameTree: page.frameTree }, metrics), false);
-  events.length = 0;
-  h.setSources({ ...echoPage("different-field-secret"), metadataSourcesComplete: false });
-  const runtime = [...h.tabs.keys()][0] as string;
-  h.set(runtime, { ...(h.tabs.get(runtime) as DesktopPreviewTabState), navStatus: { kind: "Loading", url: "https://example.com/changed", title: "changed" } });
-  await flush();
-  assert.ok(events.some((event) => event.kind === "state" && event.controller === "agent"));
-  assert.ok(events.every((event) => !("title" in event) && !("url" in event)), "incomplete page sources must withhold metadata");
-});
-
-test("owner reports omit page secrets even when collection is unavailable", async (t) => {
-  const h = harnessFor(t);
-  const port = h.ports.portFor(THREAD);
-  const events: AutomationEvent[] = [];
-  port.subscribe((event) => events.push(event));
-  const secret = "s3ssionCookieValue42";
-  h.setSources(echoPage(secret));
-  const opening = port.openAgentTab({ requestId: id(1), url: "https://example.com/" });
-  await flush();
-  const runtime = h.attach(7, { navStatus: { kind: "Success", url: `https://example.com/${secret}`, title: secret } });
-  await opening;
-  await flush();
-  assert.ok(events.some((event) => event.kind === "state" && event.controller === "agent"));
-  assert.ok(!JSON.stringify(events).includes(secret), "first owner report must not leak the cookie");
-  for (const failure of ["unavailable", "throws"] as const) {
-    events.length = 0;
-    h.setSources(failure === "unavailable" ? "unavailable" : null);
-    h.setSourcesThrow(failure === "throws");
-    h.set(runtime, { ...(h.tabs.get(runtime) as DesktopPreviewTabState), navStatus: { kind: "Loading", url: `https://example.com/${failure}`, title: failure } });
-    await flush();
-    const reports = events.filter((event) => event.kind === "state" && event.controller === "agent");
-    assert.ok(reports.length > 0, "owner record must still flow");
-    assert.ok(reports.every((event) => !("title" in event) && !("url" in event)), `metadata must be withheld when collection ${failure}`);
-  }
 });
 
 test("takeover and guest replacement never produce owner metadata", async (t) => {
@@ -125,37 +100,8 @@ test("takeover and guest replacement never produce owner metadata", async (t) =>
   }
 });
 
-test("agent and human ownership reports omit navigation metadata", async (t) => {
-  const h = harnessFor(t);
-  h.setSources(echoPage("test-secret-value"));
-  const events: AutomationEvent[] = [];
-  const port = h.ports.portFor(THREAD);
-  port.subscribe((event) => events.push(event));
-  const opening = port.openAgentTab({ requestId: id(1), url: "https://example.com/" });
-  await flush();
-  const runtime = h.attach(7, { navStatus: { kind: "Success", url: "https://example.com/", title: "Example" } });
-  await opening;
-  await flush();
-  const agent = events.find((event) => event.kind === "state" && event.controller === "agent") as AutomationEvent & { title?: string; url?: string };
-  assert.equal(agent.title, undefined);
-  assert.equal(agent.url, undefined);
-  const current = h.tabs.get(runtime) as DesktopPreviewTabState;
-  h.set(runtime, { ...current, controller: "human" });
-  await flush();
-  const person = events.at(-1) as AutomationEvent & { title?: string; url?: string };
-  assert.equal(person.title, undefined);
-  assert.equal(person.url, undefined);
-});
-
 test("human takeover is emitted and an idle tab can be claimed again", async (t) => {
-  const h = harnessFor(t);
-  const port = h.ports.portFor(THREAD);
-  const events: AutomationEvent[] = [];
-  port.subscribe((event) => events.push(event));
-  const opening = port.openAgentTab({ requestId: id(1), url: "https://example.com/" });
-  await flush();
-  const runtime = h.attach();
-  const ref = (await opening) as AgentTabRef;
+  const { h, port, events, runtime, ref } = await subscribedTab(t);
   const current = h.tabs.get(runtime) as DesktopPreviewTabState;
   h.set(runtime, { ...current, controller: "human" });
   await flush();
@@ -176,14 +122,7 @@ test("human takeover is emitted and an idle tab can be claimed again", async (t)
 });
 
 test("claiming an already agent-controlled tab emits its owner again", async (t) => {
-  const h = harnessFor(t);
-  const port = h.ports.portFor(THREAD);
-  const events: AutomationEvent[] = [];
-  port.subscribe((event) => events.push(event));
-  const opening = port.openAgentTab({ requestId: id(1), url: "https://example.com/" });
-  await flush();
-  h.attach();
-  const ref = (await opening) as AgentTabRef;
+  const { port, events, ref } = await subscribedTab(t);
   await flush();
   events.length = 0;
   assert.equal((await port.claimTab(id(2), ref)).claimed, true);
@@ -196,14 +135,7 @@ test("claiming an already agent-controlled tab emits its owner again", async (t)
 });
 
 test("reports human ownership once per input episode, including after idle", async (t) => {
-  const h = harnessFor(t);
-  const port = h.ports.portFor(THREAD);
-  const events: AutomationEvent[] = [];
-  port.subscribe((event) => events.push(event));
-  const opening = port.openAgentTab({ requestId: id(1), url: "https://example.com/" });
-  await flush();
-  const runtime = h.attach();
-  const ref = (await opening) as AgentTabRef;
+  const { h, port, events, runtime, ref } = await subscribedTab(t);
   await flush();
   events.length = 0;
   const current = h.tabs.get(runtime) as DesktopPreviewTabState;
@@ -223,14 +155,7 @@ test("reports human ownership once per input episode, including after idle", asy
 });
 
 test("a replaced guest still reports its sticky human owner", async (t) => {
-  const h = harnessFor(t);
-  const port = h.ports.portFor(THREAD);
-  const events: AutomationEvent[] = [];
-  port.subscribe((event) => events.push(event));
-  const opening = port.openAgentTab({ requestId: id(1), url: "https://example.com/" });
-  await flush();
-  const runtime = h.attach();
-  await opening;
+  const { h, events, runtime } = await subscribedTab(t);
   const current = h.tabs.get(runtime) as DesktopPreviewTabState;
   h.set(runtime, { ...current, controller: "human" });
   h.set(runtime, { ...current, controller: "human", webContentsId: 8 });
@@ -242,14 +167,7 @@ test("a replaced guest still reports its sticky human owner", async (t) => {
 });
 
 test("a human takeover during claim settlement produces one human report", async (t) => {
-  const h = harnessFor(t);
-  const port = h.ports.portFor(THREAD);
-  const events: AutomationEvent[] = [];
-  port.subscribe((event) => events.push(event));
-  const opening = port.openAgentTab({ requestId: id(1), url: "https://example.com/" });
-  await flush();
-  const runtime = h.attach();
-  const ref = (await opening) as AgentTabRef;
+  const { h, port, events, runtime, ref } = await subscribedTab(t);
   await flush();
   events.length = 0;
   const claim = port.claimTab(id(2), ref);
@@ -301,10 +219,7 @@ test("state events go only to the thread's subscribers; an old port's dispose ne
 test("navigate and history: receipts, no second dispatch on replay, no_history_entry, other thread not_owner", async (t) => {
   const h = harnessFor(t);
   const port = h.ports.portFor(THREAD);
-  const opening = port.openAgentTab({ requestId: id(1), url: "https://example.com/" });
-  await flush();
-  const runtime = h.attach();
-  const ref = (await opening) as AgentTabRef;
+  const { runtime, ref } = await openTab(h, port);
   const receipt = await port.navigate(id(2), ref, "https://example.com/next");
   assert.equal(receipt.kind, "dispatched");
   assert.equal((await port.navigate(id(2), ref, "https://example.com/next")).kind, "dispatched");
@@ -320,14 +235,7 @@ test("navigate and history: receipts, no second dispatch on replay, no_history_e
 });
 
 test("close: the renderer closes the surface, the closed event arrives, later calls answer tab_closed", async (t) => {
-  const h = harnessFor(t);
-  const port = h.ports.portFor(THREAD);
-  const events: AutomationEvent[] = [];
-  port.subscribe((event) => events.push(event));
-  const opening = port.openAgentTab({ requestId: id(1), url: "https://example.com/" });
-  await flush();
-  h.attach();
-  const ref = (await opening) as AgentTabRef;
+  const { port, events, ref, h } = await subscribedTab(t);
   assert.equal((await port.closeAgentTab(id(2), ref)).kind, "dispatched");
   await flush();
   assert.ok(events.some((event) => event.kind === "state" && event.reset === "closed"));
@@ -340,10 +248,7 @@ test("close: the renderer closes the surface, the closed event arrives, later ca
 test("a replaced guest bumps the generation: old refs are stale", async (t) => {
   const h = harnessFor(t);
   const port = h.ports.portFor(THREAD);
-  const opening = port.openAgentTab({ requestId: id(1), url: "https://example.com/" });
-  await flush();
-  const runtime = h.attach(7);
-  const ref = (await opening) as AgentTabRef;
+  const { runtime, ref } = await openTab(h, port);
   h.set(runtime, { ...(h.tabs.get(runtime) as DesktopPreviewTabState), webContentsId: 8 });
   assert.equal(((await port.navigate(id(2), ref, "https://example.com/")) as { reason?: string }).reason, "stale_generation");
   assert.equal((await port.navigate(id(3), { ...ref, generation: 2 }, "https://example.com/")).kind, "dispatched");
@@ -403,10 +308,7 @@ test("a throwing subscriber ends its own subscription; others keep receiving", a
     throw new Error("boom");
   });
   port.subscribe((event) => good.push(event));
-  const opening = port.openAgentTab({ requestId: id(1), url: "https://example.com/" });
-  await flush();
-  const runtime = h.attach();
-  await opening;
+  const { runtime } = await openTab(h, port);
   h.set(runtime, { ...(h.tabs.get(runtime) as DesktopPreviewTabState), canGoBack: true });
   await flush();
   assert.equal(calls, 1);
@@ -558,76 +460,18 @@ test("I2 fix-forward: destroy ends every live lease", async (t) => {
 });
 
 test("B029/B031: immediate_query_selector_after_open_tab_succeeds_without_observe", async (t) => {
-  const { createAutomationPorts } = await import("./AutomationPorts.ts");
-  const { newAutomationEpoch } = await import("./AutomationPort.ts");
   const { createAutomationDomHelpers } = await import("./AutomationDomHelpers.ts");
-  const EPOCH = newAutomationEpoch();
   let getDocCalls = 0;
   let queryCalls = 0;
-
-  // 1. openAgentTab verifies DOM.getDocument({ depth: 0 }) readiness before resolving
-  const states = new Map<string, DesktopPreviewTabState>();
-  const subs = new Set<(id: string, state: DesktopPreviewTabState) => void>();
-  const ports = createAutomationPorts({
-    epoch: EPOCH,
-    newTabId: () => "t-b029",
-    renderer: {
-      open({ threadKey, tabId, url }) {
-        const runtimeTabId = runtimeTabIdFor(threadKey, tabId)!;
-        queueMicrotask(() => {
-          const st: DesktopPreviewTabState = {
-            tabId: runtimeTabId,
-            webContentsId: 901,
-            navStatus: { kind: "Success", url, title: "Ready" },
-            canGoBack: false,
-            canGoForward: false,
-            zoomFactor: 1,
-            pictureInPicture: false,
-            colorScheme: "system",
-            audioMuted: false,
-            audible: false,
-            controller: "none",
-            capturing: false,
-            updatedAt: "2026-12-10T00:00:00.000Z",
-          };
-          states.set(runtimeTabId, st);
-          for (const listener of subs) listener(runtimeTabId, st);
-        });
-        return true;
-      },
-      close: () => true,
-    },
-    tabs: {
-      state: (id) => states.get(id) ?? null,
-      subscribe: (listener) => {
-        subs.add(listener);
-        return () => subs.delete(listener);
-      },
-      navigate: async () => undefined,
-      goBack: async () => undefined,
-      goForward: async () => undefined,
-      observeSources: async () => "unavailable",
-      cdp: async () => ({
-        devtoolsOpen: () => false,
-        onEvent: () => () => undefined,
-        onDetach: () => () => undefined,
-        send: async (method) => {
-          if (method === "DOM.getDocument") {
-            getDocCalls += 1;
-            if (getDocCalls === 1) throw new Error("Document is not available");
-            return { root: { nodeId: 1 } };
-          }
-          return {};
-        },
-      }),
-    },
+  const h = harnessFor(t, 30_000);
+  h.setOnSend(async (method) => {
+    if (method !== "DOM.getDocument") return {};
+    if (++getDocCalls === 1) throw new Error("Document is not available");
+    return { root: { nodeId: 1 } };
   });
-  t.after(() => ports.destroy());
-  const port = ports.portFor(THREAD);
-  const opened = await port.openAgentTab({ requestId: `${EPOCH}.b029:90`, url: "https://example.com/" });
-  assert.equal("kind" in opened, false, "openAgentTab must recover after transient DOM.getDocument error");
-  assert.ok(getDocCalls >= 2, `expected openAgentTab to verify DOM.getDocument readiness (>=2 calls), got ${getDocCalls}`);
-  ports.destroy();
+  const { ref } = await openTab(h, h.ports.portFor(THREAD));
+  assert.ok(!("kind" in ref), "openAgentTab must recover after transient DOM.getDocument error");
+  assert.ok(getDocCalls >= 2);
 
   // 2. AutomationDomHelpers.querySelector retries once on transient document-not-ready error, never on syntax error
   let transientAttempts = 0;
@@ -678,264 +522,93 @@ test("B029/B031: immediate_query_selector_after_open_tab_succeeds_without_observ
 });
 
 test("B029/B031 review regressions: hung CDP or missing DOM root is bounded and returns unknown lost_channel", async (t) => {
-  const { createAutomationPorts } = await import("./AutomationPorts.ts");
-  const { newAutomationEpoch } = await import("./AutomationPort.ts");
-  const EPOCH = newAutomationEpoch();
-  // The readiness budget here is openCommitWaitMs (60 ms). Every other bound is far larger: the open wait (30 s) and the
-  // DOM readiness cap (DOM_READY_MAX_WAIT_MS, 1.5 s), so "under 1 s" proves the 60 ms budget ended the wait, with a clear
-  // margin below the cap and close to a second for a loaded machine.
-  const readyBoundMs = 1_000;
-
-  const runReadinessCase = async (cdpImpl: () => Promise<never> | Promise<{
-    send: (method: string, params: Record<string, unknown>) => Promise<unknown>;
-    onEvent: () => () => void;
-    onDetach: () => () => void;
-    devtoolsOpen: () => boolean;
-  }>) => {
-    const states = new Map<string, DesktopPreviewTabState>();
-    const subs = new Set<(id: string, state: DesktopPreviewTabState) => void>();
+  const { GOAT2_BROWSER_PARTITION } = await import("../previewContracts.ts");
+  function readinessPorts(cdp: AutomationTabSource["cdp"], profile?: "failed" | "cancelled") {
+    const tabs = new Map<string, DesktopPreviewTabState>();
+    const listeners = new Set<(id: string, state: DesktopPreviewTabState) => void>();
+    const calls = { open: 0, close: 0, navigate: 0 };
+    let attach!: () => void;
     const ports = createAutomationPorts({
-      epoch: EPOCH,
-      newTabId: () => "t-bound",
-      openWaitMs: 30_000,
-      openCommitWaitMs: 60,
+      epoch: "0".repeat(32),
+      newTabId: () => `tab-${calls.open}`,
+      openWaitMs: profile ? 500 : 30_000,
+      openCommitWaitMs: profile === "cancelled" ? 500 : profile ? 50 : 60,
       renderer: {
         open({ threadKey, tabId, url }) {
-          const runtimeTabId = runtimeTabIdFor(threadKey, tabId)!;
-          queueMicrotask(() => {
-            const st: DesktopPreviewTabState = {
-              tabId: runtimeTabId,
-              webContentsId: 902,
-              navStatus: { kind: "Success", url, title: "Loaded" },
-              canGoBack: false,
-              canGoForward: false,
-              zoomFactor: 1,
-              pictureInPicture: false,
-              colorScheme: "system",
-              audioMuted: false,
-              audible: false,
-              controller: "none",
-              capturing: false,
-              updatedAt: "2026-12-10T00:00:00.000Z",
-            };
-            states.set(runtimeTabId, st);
-            for (const listener of subs) listener(runtimeTabId, st);
-          });
+          calls.open++;
+          const runtime = runtimeTabIdFor(threadKey, tabId)!;
+          attach = () => {
+            const next = state(runtime, {
+              webContentsId: 950 + calls.open,
+              navStatus: { kind: profile === "cancelled" ? "Loading" : "Success", url, title: "" },
+            });
+            tabs.set(runtime, next);
+            for (const listener of listeners) listener(runtime, next);
+          };
+          if (profile !== "cancelled") queueMicrotask(attach);
           return true;
         },
-        close: () => true,
+        close: () => { calls.close++; return true; },
       },
       tabs: {
-        state: (id) => states.get(id) ?? null,
-        subscribe: (listener) => {
-          subs.add(listener);
-          return () => subs.delete(listener);
-        },
-        navigate: async () => undefined,
+        state: (key) => tabs.get(key) ?? null,
+        subscribe: (listener) => (listeners.add(listener), () => listeners.delete(listener)),
+        navigate: async () => { calls.navigate++; },
         goBack: async () => undefined,
         goForward: async () => undefined,
         observeSources: async () => "unavailable",
-        cdp: cdpImpl,
+        ...(profile ? { guestPartition: () => GOAT2_BROWSER_PARTITION, hasPartition: () => true } : {}),
+        cdp,
       },
     });
     t.after(() => ports.destroy());
-    const t0 = Date.now();
-    const res = await ports.portFor(THREAD).openAgentTab({ requestId: `${EPOCH}.b029:91`, url: "https://example.com/" });
-    const elapsed = Date.now() - t0;
-    ports.destroy();
-    return { res, elapsed };
-  };
-
-  // Case A: hung tabs.cdp() is strictly bounded by budget and returns unknown lost_channel
-  const hungCdp = await runReadinessCase(() => new Promise<never>(() => undefined));
-  assert.ok("kind" in hungCdp.res && hungCdp.res.kind === "unknown" && hungCdp.res.reason === "lost_channel");
-  assert.ok(hungCdp.elapsed < readyBoundMs, `hung tabs.cdp must be bounded by readyBudget, took ${hungCdp.elapsed}ms`);
-
-  // Case B: hung DOM.getDocument is strictly bounded by budget and returns unknown lost_channel
-  const hungSend = await runReadinessCase(async () => ({
-    devtoolsOpen: () => false,
-    onEvent: () => () => undefined,
-    onDetach: () => () => undefined,
-    send: () => new Promise<never>(() => undefined),
-  }));
-  assert.ok("kind" in hungSend.res && hungSend.res.kind === "unknown" && hungSend.res.reason === "lost_channel");
-  assert.ok(hungSend.elapsed < readyBoundMs, `hung DOM.getDocument must be bounded by readyBudget, took ${hungSend.elapsed}ms`);
-
-  // Case C: missing root ({ root: undefined }) times out cleanly and returns unknown lost_channel
-  const missingRoot = await runReadinessCase(async () => ({
-    devtoolsOpen: () => false,
-    onEvent: () => () => undefined,
-    onDetach: () => () => undefined,
-    send: async () => ({ root: undefined }),
-  }));
-  assert.ok("kind" in missingRoot.res && missingRoot.res.kind === "unknown" && missingRoot.res.reason === "lost_channel");
-  assert.ok(missingRoot.elapsed < readyBoundMs, `missing DOM root must be bounded by readyBudget, took ${missingRoot.elapsed}ms`);
-
-  // Case D: empty {} doc, cdp=null, cdp="unavailable", and cdp="devtools_open" ALL fail closed (never return ready ref)
-  for (const unverified of [
-    async () => ({ devtoolsOpen: () => false, onEvent: () => () => undefined, onDetach: () => () => undefined, send: async () => ({}) }),
-    async () => null as never,
-    async () => "unavailable" as never,
-    async () => "devtools_open" as never,
-  ]) {
-    const out = await runReadinessCase(unverified);
-    assert.ok("kind" in out.res && out.res.kind === "unknown" && out.res.reason === "lost_channel");
+    return { port: ports.portFor(THREAD), calls, attach: () => attach() };
   }
 
-  // Case E: profile open ledger stays pending until profile landing + DOM readiness finish;
-  // replay after readiness failure NEVER returns a blank tab and NEVER opens a duplicate tab.
-  const { GOAT2_BROWSER_PARTITION } = await import("../previewContracts.ts");
-  const states = new Map<string, DesktopPreviewTabState>();
-  const subs = new Set<(id: string, state: DesktopPreviewTabState) => void>();
-  let openCalls = 0;
-  let closeCalls = 0;
-  let navigateCalls = 0;
-  const profilePorts = createAutomationPorts({
-    epoch: EPOCH,
-    newTabId: () => `t-prof-${openCalls}`,
-    openWaitMs: 500,
-    openCommitWaitMs: 50,
-    renderer: {
-      open({ threadKey, tabId, url }) {
-        openCalls += 1;
-        const runtimeTabId = runtimeTabIdFor(threadKey, tabId)!;
-        queueMicrotask(() => {
-          const st: DesktopPreviewTabState = {
-            tabId: runtimeTabId,
-            webContentsId: 950 + openCalls,
-            navStatus: { kind: "Success", url, title: "" },
-            canGoBack: false,
-            canGoForward: false,
-            zoomFactor: 1,
-            pictureInPicture: false,
-            colorScheme: "system",
-            audioMuted: false,
-            audible: false,
-            controller: "none",
-            capturing: false,
-            updatedAt: "2026-12-10T00:00:00.000Z",
-          };
-          states.set(runtimeTabId, st);
-          for (const l of subs) l(runtimeTabId, st);
-        });
-        return true;
-      },
-      close: () => {
-        closeCalls += 1;
-        return true;
-      },
-    },
-    tabs: {
-      state: (id) => states.get(id) ?? null,
-      subscribe: (l) => (subs.add(l), () => subs.delete(l)),
-      navigate: async () => {
-        navigateCalls += 1;
-      },
-      goBack: async () => undefined,
-      goForward: async () => undefined,
-      observeSources: async () => "unavailable",
-      guestPartition: () => GOAT2_BROWSER_PARTITION,
-      hasPartition: () => true,
-      cdp: async () => ({
-        devtoolsOpen: () => false,
-        onEvent: () => () => undefined,
-        onDetach: () => () => undefined,
-        send: async () => ({ root: undefined }),
-      }),
-    },
-  });
-  t.after(() => profilePorts.destroy());
-  const profPort = profilePorts.portFor(THREAD);
-  const firstOpen = await profPort.openAgentTab({
-    requestId: `${EPOCH}.b029:95`,
-    url: "https://example.com/profile-page",
-    profile: { profileId: "default" },
-  });
-  assert.ok("kind" in firstOpen && firstOpen.kind === "unknown" && firstOpen.reason === "lost_channel");
-  assert.equal(navigateCalls, 1, "profile open must validate partition and navigate before DOM readiness check");
-  assert.equal(closeCalls, 1, "unready tab must be closed rather than leaked");
-  const replayOpen = await profPort.openAgentTab({
-    requestId: `${EPOCH}.b029:95`,
-    url: "https://example.com/profile-page",
-    profile: { profileId: "default" },
-  });
-  assert.ok("kind" in replayOpen && replayOpen.kind === "unknown", "replay after readiness failure must not falsely succeed with blank/unready tab");
-  assert.equal(openCalls, 1, "replay must not open a duplicate tab");
-  profilePorts.destroy();
+  const missingRoot = async () => ({ ...readyCdpStub(), send: async () => ({ root: undefined }) });
+  const cases: Record<string, AutomationTabSource["cdp"]> = {
+    hungCdp: () => new Promise<never>(() => undefined),
+    hungSend: async () => ({ ...readyCdpStub(), send: () => new Promise<never>(() => undefined) }),
+    missingRoot,
+    empty: async () => ({ ...readyCdpStub(), send: async () => ({}) }),
+    absent: async () => null,
+    unavailable: async () => "unavailable",
+    devtools: async () => "devtools_open",
+  };
+  let now = 0;
+  const clock = t.mock.method(performance, "now", () => now);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  for (const [name, cdp] of Object.entries(cases)) {
+    const { port } = readinessPorts(cdp);
+    const opening = port.openAgentTab({ requestId: id(91), url: "https://example.com/" });
+    await flush();
+    now += 60;
+    t.mock.timers.tick(60);
+    await flush();
+    const res = await Promise.race([opening, Promise.resolve("still pending" as const)]);
+    assert.notEqual(res, "still pending", name);
+    assert.ok(typeof res === "object" && "kind" in res && res.kind === "unknown" && res.reason === "lost_channel", name);
+  }
+  t.mock.timers.reset();
+  clock.mock.restore();
 
-  // Case F: disposing the port while a profile open waits for its guest to attach must abort BEFORE
-  // landAgentTabInProfile — ZERO external tabs.navigate calls may fire after cancellation.
-  const cancelStates = new Map<string, DesktopPreviewTabState>();
-  const cancelSubs = new Set<(id: string, state: DesktopPreviewTabState) => void>();
-  let cancelNavCalls = 0;
-  let cancelCloseCalls = 0;
-  let attachCancelTab: () => void = () => undefined;
-  const cancelPorts = createAutomationPorts({
-    epoch: EPOCH,
-    newTabId: () => "t-cancel-prof",
-    openWaitMs: 500,
-    openCommitWaitMs: 500,
-    renderer: {
-      open({ threadKey, tabId, url }) {
-        const runtimeTabId = runtimeTabIdFor(threadKey, tabId)!;
-        attachCancelTab = () => {
-          const st: DesktopPreviewTabState = {
-            tabId: runtimeTabId,
-            webContentsId: 960,
-            navStatus: { kind: "Loading", url, title: "" },
-            canGoBack: false,
-            canGoForward: false,
-            zoomFactor: 1,
-            pictureInPicture: false,
-            colorScheme: "system",
-            audioMuted: false,
-            audible: false,
-            controller: "none",
-            capturing: false,
-            updatedAt: "2026-12-10T00:00:00.000Z",
-          };
-          cancelStates.set(runtimeTabId, st);
-          for (const l of cancelSubs) l(runtimeTabId, st);
-        };
-        return true;
-      },
-      close: () => {
-        cancelCloseCalls += 1;
-        return true;
-      },
-    },
-    tabs: {
-      state: (id) => cancelStates.get(id) ?? null,
-      subscribe: (l) => (cancelSubs.add(l), () => cancelSubs.delete(l)),
-      navigate: async () => {
-        cancelNavCalls += 1;
-      },
-      goBack: async () => undefined,
-      goForward: async () => undefined,
-      observeSources: async () => "unavailable",
-      guestPartition: () => GOAT2_BROWSER_PARTITION,
-      hasPartition: () => true,
-      cdp: async () => ({
-        devtoolsOpen: () => false,
-        onEvent: () => () => undefined,
-        onDetach: () => () => undefined,
-        send: async (method) => (method === "DOM.getDocument" ? { root: { nodeId: 1 } } : {}),
-      }),
-    },
-  });
-  t.after(() => cancelPorts.destroy());
-  const cancelPort = cancelPorts.portFor(THREAD);
-  const openingCancel = cancelPort.openAgentTab({
-    requestId: `${EPOCH}.b029:96`,
-    url: "https://example.com/must-not-navigate",
-    profile: { profileId: "default" },
-  });
+  const failed = readinessPorts(missingRoot, "failed");
+  const request = { requestId: id(95), url: "https://example.com/profile-page", profile: { profileId: "default" } };
+  const firstOpen = await failed.port.openAgentTab(request);
+  assert.ok("kind" in firstOpen && firstOpen.kind === "unknown" && firstOpen.reason === "lost_channel");
+  assert.equal(failed.calls.navigate, 1);
+  assert.equal(failed.calls.close, 1);
+  const replayOpen = await failed.port.openAgentTab(request);
+  assert.ok("kind" in replayOpen && replayOpen.kind === "unknown");
+  assert.equal(failed.calls.open, 1);
+
+  const cancelled = readinessPorts(async () => readyCdpStub(), "cancelled");
+  const opening = cancelled.port.openAgentTab({ ...request, requestId: id(96), url: "https://example.com/must-not-navigate" });
   await flush();
-  cancelPort.dispose();
-  attachCancelTab();
-  const cancelledRes = await openingCancel;
+  cancelled.port.dispose();
+  cancelled.attach();
+  const cancelledRes = await opening;
   assert.ok("kind" in cancelledRes && cancelledRes.kind === "unknown" && cancelledRes.reason === "lost_channel");
-  assert.equal(cancelNavCalls, 0, "disposed profile open must NEVER dispatch tabs.navigate");
-  assert.equal(cancelCloseCalls, 1, "disposed profile open must close the unready about:blank tab");
-  cancelPorts.destroy();
+  assert.equal(cancelled.calls.navigate, 0);
+  assert.equal(cancelled.calls.close, 1);
 });

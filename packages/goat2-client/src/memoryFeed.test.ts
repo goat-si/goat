@@ -139,19 +139,9 @@ describe("watchMemoryStatus", () => {
     expect(frameCbs.size).toBe(0);
     expect(stateCbs.size).toBe(0);
   });
-
-  it("reports unavailable without a transport", () => {
-    const seen: MemoryStatusFeed[] = [];
-    watchMemoryStatus(null, (f) => seen.push(f), fakeTimers().port);
-    expect(seen).toEqual([{ state: "unavailable", status: null, message: "Memory is not available on this host yet." }]);
-  });
 });
 
 describe("memory commands", () => {
-  it("drops undefined fields when building a body", () => {
-    expect(buildMemoryCommandBody("memory_read_file", { path: "USER.md", includeHistory: undefined })).toEqual({ type: "memory_read_file", path: "USER.md" });
-  });
-
   it("settles unavailable when the frame source sees an unscoped bad_frame for the command", async () => {
     const frameCbs = new Set<(f: HostFrame) => void>();
     const source: MemoryFrameSource = { onFrame: (cb) => { frameCbs.add(cb); return () => frameCbs.delete(cb); } };

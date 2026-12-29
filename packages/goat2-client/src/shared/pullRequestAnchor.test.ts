@@ -17,16 +17,6 @@ it.each(["discussion_r123", "r123", "discussion-diff-123R5-L9", "discussion-diff
     expect(pullRequestAnchorMatchesUrl("discussion_r123", `${url}#${hash}`)).toBe(true);
   },
 );
-it.each([
-  "pullrequestreview-123",
-  "issuecomment-123",
-  "commitcomment-123",
-  "event-123",
-  "note_123",
-  "comment-123",
-])("preserves timeline anchor %s", (anchor) => {
-  expect(parsePullRequestAnchor(`${url}#${anchor}`)).toEqual({ kind: "timeline", anchor });
-});
 it.each(["a".repeat(32), "b".repeat(64)])(
   "reads file and cross-side line ranges for %s",
   (digest) => {

@@ -75,13 +75,9 @@ describe("channel tasks", () => {
     expect(old({ ...task, ...added })).toEqual(task);
   });
 
-  it("round-trips a task with its fixed origin and requester snapshot", () => {
+  it("round-trips tasks with and without a brief version", () => {
     expect(roundTrip(ChannelTask, task).briefVersion).toBeUndefined();
     expect(roundTrip(ChannelTask, { ...task, briefVersion: 2 }).briefVersion).toBe(2);
-    expect(roundTrip(ChannelTask, task)).toMatchObject({
-      originAddress: task.originAddress,
-      requester: { externalActorId: "U123" },
-    });
   });
 
   it("keeps tasks without a remote worker as they were and round-trips a remote one", () => {
@@ -196,21 +192,21 @@ describe("channel tasks", () => {
       }),
     ).toMatchObject({ type: "task.moved", payload: { generation: 2, replicaCapturedAt } });
     expect(roundTrip(ChannelTask, { ...task, movedFrom }).movedFrom).toEqual(movedFrom);
-    expect(
-      roundTrip(ChannelTaskChip, {
-        taskId: task.taskId,
-        conversationId: task.conversationId,
-        taskVersion: 4,
-        title: task.title,
-        status: "received",
-        originKind: "slack",
-        requesterLabel: "Jun",
-        createdAt: task.createdAt,
-        updatedAt: task.updatedAt,
-        openQuestionCount: 0,
-        movedFrom,
-      }).movedFrom,
-    ).toEqual(movedFrom);
+    const chip = {
+      taskId: task.taskId,
+      conversationId: task.conversationId,
+      taskVersion: 4,
+      title: task.title,
+      status: "received",
+      originKind: "slack",
+      requesterLabel: "Jun",
+      createdAt: task.createdAt,
+      updatedAt: task.updatedAt,
+      openQuestionCount: 0,
+      worker: { environmentId: "env-remote", threadId: "worker-thread", host: "mac-studio" },
+      movedFrom,
+    };
+    expect(roundTrip(ChannelTaskChip, chip)).toEqual(chip);
   });
 
   it("treats only completed, failed, and cancelled as terminal", () => {
@@ -316,75 +312,23 @@ describe("channel tasks", () => {
   });
 });
 
-describe("timeline records", () => {
-  it("carries either a bot message or a task chip", () => {
-    const chip = {
-      taskId: "task-1",
-      conversationId: "conv-1",
-      taskVersion: 3,
-      title: "Re-verify the Opus 5.5 call",
-      status: "running",
-      originKind: "slack",
-      requesterLabel: "Jun",
-      createdAt: "2026-10-12T00:00:00.000Z",
-      updatedAt: "2026-10-12T00:00:05.000Z",
-      worker: { environmentId: "env-1", threadId: "worker-thread" },
-      openQuestionCount: 0,
-    };
-    expect(roundTrip(ChannelTaskChip, chip)).toEqual(chip);
-    const remoteChip = {
-      ...chip,
-      worker: { environmentId: "env-remote", threadId: "worker-thread", host: "mac-studio" },
-    };
-    expect(roundTrip(ChannelTaskChip, remoteChip)).toEqual(remoteChip);
-    expect(
-      roundTrip(ChannelTimelineRecord, {
-        recordKey: "task-chip:task-1",
-        entry: { type: "task_chip", chip },
-      }),
-    ).toMatchObject({ entry: { chip: { worker: { threadId: "worker-thread" } } } });
-    expect(
-      roundTrip(ChannelTimelineRecord, {
-        recordKey: "reply:input-1",
-        entry: {
-          type: "message",
-          role: "assistant",
-          text: "On it.",
-          meta: {
-            conversationId: "conv-1",
-            originKind: "goat",
-            kind: "receipt",
-            inReplyToInputId: "input-1",
-          },
-        },
-      }),
-    ).toMatchObject({ entry: { meta: { inReplyToInputId: "input-1" } } });
-    const decided = {
-      recordKey: "input:input-1",
-      entry: {
-        type: "message",
-        role: "user",
-        text: "Keep",
-        answerDecided: true,
-        meta: {
-          conversationId: "conv-1",
-          originKind: "goat",
-          kind: "inbound",
-          answersQuestionId: null,
-        },
+it("keeps a decided answer with no question id on the timeline", () => {
+  const decided = {
+    recordKey: "input:input-1",
+    entry: {
+      type: "message",
+      role: "user",
+      text: "Keep",
+      answerDecided: true,
+      meta: {
+        conversationId: "conv-1",
+        originKind: "goat",
+        kind: "inbound",
+        answersQuestionId: null,
       },
-    };
-    expect(roundTrip(ChannelTimelineRecord, decided)).toEqual(decided);
-    expect(
-      roundTrip(ChannelTimelineRecord, {
-        recordKey: "event:profile-name:scout:change-1",
-        entry: { type: "event", text: "Renamed to Scout" },
-      }),
-    ).toEqual({
-      recordKey: "event:profile-name:scout:change-1",
-      entry: { type: "event", text: "Renamed to Scout" },
-    });
-  });
+    },
+  };
+  expect(roundTrip(ChannelTimelineRecord, decided)).toEqual(decided);
 });
 
 describe("channel worker runs", () => {

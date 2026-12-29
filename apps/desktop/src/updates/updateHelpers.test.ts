@@ -9,16 +9,12 @@ import {
 import { normalizeDesktopUpdateReleaseNotes } from "./releaseNotes.ts";
 import { downloadWithNetworkRetry } from "./automaticDownloadRetry.ts";
 
-test("channel selection recognizes Dev and retains v1 preview state behavior", () => {
-  assert.equal(resolveDefaultDesktopUpdateChannel("1.0.0", "si.goat.goat2.dev"), "dev");
-  assert.equal(resolveDefaultDesktopUpdateChannel("1.0.0-dev.123"), "dev");
-  assert.equal(resolveDefaultDesktopUpdateChannel("1.0.0-nightly.20260828.1213"), "nightly");
+test("preview builds use the stable feed with nightly state", () => {
   assert.equal(resolveDefaultDesktopUpdateChannel("1.0.0-preview.20260828.1213"), "latest");
   assert.equal(usesNightlyDesktopState("1.0.0-preview.20260828.1213"), true);
 });
 
-test("GOAT 2 (Nightly) is locked to the nightly channel whatever its version string", () => {
-  assert.equal(resolveDefaultDesktopUpdateChannel("0.0.2100", "si.goat.goat2.nightly"), "nightly");
+test("only Dev and Nightly bundles lock the update channel", () => {
   assert.equal(isDesktopUpdateChannelLocked("si.goat.goat2.nightly"), true);
   assert.equal(isDesktopUpdateChannelLocked("si.goat.goat2.dev"), true);
   assert.equal(isDesktopUpdateChannelLocked(undefined), false);

@@ -1,6 +1,7 @@
 // Observe, logs, caller deadlines, initial navigation and JS dialog tests for the automation port implementation
 // (AutomationPorts.ts) with a fake tab source; the lifecycle and lease tests are in AutomationPorts.test.ts.
 import { strict as assert } from "node:assert";
+import { EventEmitter } from "node:events";
 import { test } from "node:test";
 import type { DesktopPreviewTabState } from "../previewContracts.ts";
 import { createBrowserJavaScriptDialogs } from "../BrowserJavaScriptDialogs.ts";
@@ -292,24 +293,11 @@ function settlesWithin<T>(promise: Promise<T>, ms = 5_000): Promise<T> {
 function dialogHarness() {
   const guestId = 41;
   const dialogs = createBrowserJavaScriptDialogs();
-  const guestListeners = new Map<string, Array<(...args: unknown[]) => void>>();
-  const guest = {
+  const guest = Object.assign(new EventEmitter(), {
     id: guestId,
     isDestroyed: () => false,
     getURL: () => "https://dialogs.example/",
-    on(event: string, listener: (...args: unknown[]) => void) {
-      guestListeners.set(event, [...(guestListeners.get(event) ?? []), listener]);
-    },
-    once(event: string, listener: (...args: unknown[]) => void) {
-      guest.on(event, listener);
-    },
-    off(event: string, listener: (...args: unknown[]) => void) {
-      guestListeners.set(event, (guestListeners.get(event) ?? []).filter((fn) => fn !== listener));
-    },
-    removeAllListeners(event: string) {
-      guestListeners.delete(event);
-    },
-  };
+  });
   dialogs.install(guest as unknown as Electron.WebContents);
   const tabs = new Map<string, DesktopPreviewTabState>();
   const listeners = new Set<(id: string, s: DesktopPreviewTabState) => void>();
@@ -355,9 +343,7 @@ function dialogHarness() {
   /** The page calls alert()/confirm(); returns the replies the renderer receives. */
   const pageDialog = (dialogType: "alert" | "confirm", messageText: string): Array<[boolean, string]> => {
     const replies: Array<[boolean, string]> = [];
-    for (const fn of [...(guestListeners.get("-run-dialog") ?? [])]) {
-      fn({ dialogType, messageText, defaultPromptText: "" }, (ok: boolean, text: string) => replies.push([ok, text]));
-    }
+    guest.emit("-run-dialog", { dialogType, messageText, defaultPromptText: "" }, (ok: boolean, text: string) => replies.push([ok, text]));
     return replies;
   };
   return { ports, dialogs, guestId, sent, pageDialog };

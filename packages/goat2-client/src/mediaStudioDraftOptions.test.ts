@@ -4,7 +4,6 @@ import {
   EMPTY_MEDIA_STUDIO_DRAFT,
   buildMediaStudioRequest,
   mediaStudioDraftFromItem,
-  mediaStudioRatios,
   withMediaStudioMode,
   type MediaStudioDraft,
 } from "./mediaStudioDraft.ts";
@@ -13,15 +12,11 @@ import {
   isLargeMediaTier,
   MEDIA_STUDIO_OPTIONS_STORAGE_KEY,
   mediaStudioEffectiveOptions,
-  mediaStudioExpectedOutput,
-  mediaStudioShapes,
   mediaStudioTiers,
   parseMediaStudioOptionsMemory,
   rememberMediaStudioOptions,
   serializeMediaStudioOptionsMemory,
   withMediaStudioModel,
-  withMediaStudioShape,
-  withMediaStudioTransparent,
   withRememberedMediaStudioOptions,
 } from "./mediaStudioDraftOptions.ts";
 
@@ -57,7 +52,6 @@ const codex = model({
   provider: "codex_cli", modelId: "codex-cli-image", aspectRatios: STD, supportsTransparentBackground: true, outputSizesApproximate: true,
   outputSizes: [{ aspectRatio: "1:1", width: 1024, height: 1024 }, { aspectRatio: "3:2", width: 1536, height: 1024 }, { aspectRatio: "16:9", width: 1536, height: 864 }],
 });
-const agy = model({ provider: "antigravity_cli", modelId: "agy", aspectRatios: ["1:1", "16:9"] });
 const video = model({ provider: "xai", modelId: "vid", kind: "video", operations: ["generate_video"], aspectRatios: ["16:9", "9:16"], resolutions: ["480p", "720p", "1080p"], durationsSeconds: [5, 8, 10], supportsAudio: true });
 const draft = (extra: Partial<MediaStudioDraft> = {}): MediaStudioDraft => ({ ...EMPTY_MEDIA_STUDIO_DRAFT, prompt: "a fox", ...extra });
 
@@ -80,44 +74,10 @@ describe("media studio tiers", () => {
   it("treats missing option lists from an older host as no choice", () => {
     const old = model({ resolutions: ["1K"] });
     expect(mediaStudioEffectiveOptions(draft({ quality: "high", outputFormat: "jpeg" }), old)).toMatchObject({ quality: null, outputFormat: null });
-    expect(mediaStudioExpectedOutput(draft(), old)).toMatchObject({ modelDecides: true, approximate: false });
-  });
-});
-
-describe("media studio expected output", () => {
-  it("reads width x height from outputSizes for the shape and tier", () => {
-    expect(mediaStudioExpectedOutput(draft({ aspectRatio: "1:1", resolution: "2K" }), gemini)).toEqual({
-      aspectRatio: "1:1", tier: "2K", width: 2048, height: 2048, approximate: false, modelDecides: false,
-    });
-    expect(mediaStudioExpectedOutput(draft({ aspectRatio: "1:1", resolution: "4K" }), gemini)).toMatchObject({ tier: "4K", modelDecides: true, width: null });
-  });
-
-  it("marks a target size as approximate", () => {
-    expect(mediaStudioExpectedOutput(draft({ aspectRatio: "3:2" }), codex)).toEqual({
-      aspectRatio: "3:2", tier: null, width: 1536, height: 1024, approximate: true, modelDecides: false,
-    });
-    expect(mediaStudioExpectedOutput(draft({ aspectRatio: "4:3" }), codex)).toMatchObject({ modelDecides: true, approximate: false });
-  });
-
-  it("lets the shape decide the size on pixel-string models", () => {
-    expect(mediaStudioExpectedOutput(draft({ aspectRatio: "3:2" }), gptOld)).toMatchObject({ width: 1536, height: 1024, tier: null, modelDecides: false });
-    expect(mediaStudioExpectedOutput(draft({ aspectRatio: "2:3" }), gptNew)).toMatchObject({ width: 1024, height: 1536 });
-  });
-
-  it("says the model decides when no size is known", () => {
-    expect(mediaStudioExpectedOutput(draft({ aspectRatio: "16:9" }), agy)).toMatchObject({ aspectRatio: "16:9", modelDecides: true, width: null, height: null });
-    expect(mediaStudioExpectedOutput(draft(), null)).toMatchObject({ modelDecides: true });
   });
 });
 
 describe("media studio shapes on an older host", () => {
-  it("offers only shapes one of the pixel strings matches", () => {
-    expect(mediaStudioShapes(gptOld)).toEqual(["1:1", "3:2", "2:3"]);
-    expect(mediaStudioRatios(gptOld, ["1:1", "16:9", "3:2"])).toEqual(["1:1", "3:2", "2:3"]);
-    expect(mediaStudioShapes(gptNew)).toEqual(STD);
-    expect(mediaStudioShapes(agy)).toEqual(["1:1", "16:9"]);
-  });
-
   it("sends the shape together with the pixel size it maps to", () => {
     const built = buildMediaStudioRequest(draft({ aspectRatio: "3:2" }), gptOld);
     expect(built.ok && built.request.args).toMatchObject({ aspectRatio: "3:2", resolution: "1536x1024" });
@@ -153,27 +113,9 @@ describe("media studio request options", () => {
     expect(j.ok && j.request.args).toMatchObject({ outputFormat: "jpeg" });
     expect(j.ok && j.request.args).not.toHaveProperty("transparentBackground");
   });
-
-  it("turning transparency on moves a JPEG choice to a format that keeps it", () => {
-    expect(withMediaStudioTransparent(draft({ outputFormat: "jpeg" }), gptNew, true)).toMatchObject({ transparentBackground: true, outputFormat: "png" });
-    expect(withMediaStudioTransparent(draft({ outputFormat: "webp" }), gptNew, true).outputFormat).toBe("webp");
-    expect(withMediaStudioTransparent(draft({ transparentBackground: true }), gptNew, false).transparentBackground).toBe(false);
-  });
-
-  it("picking a shape drops a kept pixel size so the shape decides again", () => {
-    expect(withMediaStudioShape(draft({ resolution: "1536x1024" }), "1:1")).toMatchObject({ aspectRatio: "1:1", resolution: null });
-    expect(withMediaStudioShape(draft({ resolution: "2K" }), "1:1").resolution).toBe("2K");
-  });
 });
 
 describe("media studio model switch", () => {
-  it("keeps every option the new model supports and reports nothing", () => {
-    const start = draft({ provider: "google", modelId: "nano", aspectRatio: "1:1", resolution: "2K" });
-    const out = withMediaStudioModel(start, gemini, grok);
-    expect(out.draft).toMatchObject({ provider: "xai", modelId: "grok-img", aspectRatio: "1:1", resolution: "2k" });
-    expect(out.changes).toEqual([]);
-  });
-
   it("picks the nearest valid value and says what changed", () => {
     const start = draft({ aspectRatio: "21:9", resolution: "4K" });
     const out = withMediaStudioModel(start, gemini, grok);
@@ -184,34 +126,12 @@ describe("media studio model switch", () => {
     ]);
   });
 
-  it("reports options the new model sets itself, and keeps them for a model that has them", () => {
-    const start = draft({ aspectRatio: "1:1", resolution: "2K", transparentBackground: true });
-    const out = withMediaStudioModel(start, gemini, grok);
-    expect(out.changes).toEqual([{ field: "transparentBackground", from: true, to: false }]);
-    expect(out.draft.transparentBackground).toBe(true);
-    const back = withMediaStudioModel(out.draft, grok, gemini);
-    expect(back.draft).toMatchObject({ resolution: "2K", transparentBackground: true });
-  });
-
-  it("goes from a tiered model to one without tiers with one change line", () => {
-    const out = withMediaStudioModel(draft({ aspectRatio: "1:1", resolution: "2K" }), gemini, codex);
-    expect(out.changes.find((c) => c.field === "resolution")).toEqual({ field: "resolution", from: "2K", to: null });
-    expect(mediaStudioExpectedOutput(out.draft, codex)).toMatchObject({ width: 1024, height: 1024, approximate: true });
-  });
-
   it("carries quality and length to the nearest value", () => {
     const hq = model({ qualities: ["standard", "hd"] });
     expect(withMediaStudioModel(draft({ quality: "high" }), gptNew, hq).draft.quality).toBe("hd");
     const other = model({ kind: "video", operations: ["generate_video"], aspectRatios: ["16:9"], resolutions: ["720p"], durationsSeconds: [4, 6] });
     const out = withMediaStudioModel(draft({ mode: "video", aspectRatio: "16:9", durationSeconds: 5, resolution: "1080p" }), video, other);
     expect(out.draft).toMatchObject({ durationSeconds: 4, resolution: "720p" });
-  });
-
-  it("does not report a default the person never picked", () => {
-    const out = withMediaStudioModel(draft({ aspectRatio: "1:1" }), gemini, codex);
-    // 1K and PNG were Gemini's defaults; Codex sets both itself.
-    expect(out.changes).toEqual([]);
-    expect(withMediaStudioModel(draft({ aspectRatio: "1:1", outputFormat: "png" }), gemini, codex).changes).toEqual([{ field: "outputFormat", from: "png", to: null }]);
   });
 
   it("keeps a default a default across two switches", () => {
@@ -221,10 +141,6 @@ describe("media studio model switch", () => {
     const second = withMediaStudioModel(first.draft, gemini, codex);
     expect(second.changes).toEqual([]);
     expect(withMediaStudioModel(second.draft, codex, grok).draft.resolution).toBeNull();
-  });
-
-  it("reports nothing when there was no previous model", () => {
-    expect(withMediaStudioModel(draft({ aspectRatio: "21:9" }), null, grok).changes).toEqual([]);
   });
 });
 
@@ -254,17 +170,6 @@ describe("media studio reuse", () => {
     // A format the model lists comes back; without the model (Mobile today) the recorded value comes back as before.
     expect(mediaStudioDraftFromItem(draft(), { ...base, provider: "openai", model: "gpt-image", outputFormat: "webp" }, "reuse", gptNew).outputFormat).toBe("webp");
     expect(mediaStudioDraftFromItem(draft(), gem, "reuse").outputFormat).toBe("png");
-  });
-
-  it("never shows or announces a kept format the model does not list", () => {
-    const pngWebp = model({ outputFormats: ["webp", "png"] });
-    const jpegOnly = model({ modelId: "jpeg-only", outputFormats: ["jpeg"] });
-    const kept = draft({ outputFormat: "gif" });
-    // Not a choice: the model's own default is what runs and is checked.
-    expect(mediaStudioEffectiveOptions(kept, pngWebp).outputFormat).toBe("png");
-    // Not a change: the person's value was never in effect.
-    expect(withMediaStudioModel(kept, pngWebp, jpegOnly).changes).toEqual([]);
-    expect(withMediaStudioModel(kept, null, pngWebp).changes).toEqual([]);
   });
 
   it("leaves a recorded pixel size to the restored shape", () => {

@@ -12,8 +12,7 @@ function fakeWindow(initial: DesktopWindowBounds, opts?: { maximized?: boolean; 
   let bounds = { ...initial };
   let maximized = opts?.maximized ?? false;
   const fullScreen = opts?.fullScreen ?? false;
-  const closeListeners: Array<() => void> = [];
-  const win: TileableWindowPort & { emitClose(): void } = {
+  const win: TileableWindowPort = {
     isDestroyed: () => false,
     isFullScreen: () => fullScreen,
     isMaximized: () => maximized,
@@ -27,22 +26,16 @@ function fakeWindow(initial: DesktopWindowBounds, opts?: { maximized?: boolean; 
     maximize: () => {
       maximized = true;
     },
-    once: (_ev, fn) => {
-      closeListeners.push(fn);
-    },
-    emitClose: () => {
-      for (const fn of closeListeners.splice(0)) fn();
-    },
+    once: () => {},
   };
   return win;
 }
 
 describe("Electron OS tiling Stage Mode", () => {
   it("accepts only the 4 closed presets and rejects raw coordinates or invalid payloads", () => {
-    assert.deepEqual(parseStageModeTilingRequest({ preset: "split-left" }), { preset: "split-left" });
-    assert.deepEqual(parseStageModeTilingRequest({ preset: "split-right" }), { preset: "split-right" });
-    assert.deepEqual(parseStageModeTilingRequest({ preset: "focus-stage" }), { preset: "focus-stage" });
-    assert.deepEqual(parseStageModeTilingRequest({ preset: "restore" }), { preset: "restore" });
+    for (const preset of ["split-left", "split-right", "focus-stage", "restore"]) {
+      assert.deepEqual(parseStageModeTilingRequest({ preset }), { preset });
+    }
     assert.equal(parseStageModeTilingRequest({ preset: "custom", x: 0, y: 0 }), null);
     assert.equal(parseStageModeTilingRequest(null), null);
   });

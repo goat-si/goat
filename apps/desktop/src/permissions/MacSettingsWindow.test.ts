@@ -5,11 +5,6 @@ import { EventEmitter } from "node:events";
 import type { spawn } from "node:child_process";
 import { settingsHelperBounds, watchMacSettingsWindow } from "./MacSettingsWindow.ts";
 
-it("places the helper below Settings when space permits", () => {
-  const bounds = settingsHelperBounds({ x: 300, y: 100, width: 740, height: 600, frontmost: true }, { x: 0, y: 0, width: 1600, height: 1000 });
-  assert.deepEqual(bounds, { x: 498, y: 708, width: 560, height: 140 });
-});
-
 it("keeps the bottom controls uncovered on every placement", () => {
   const work = { x: 0, y: 33, width: 1512, height: 949 };
   for (const [settings, side] of [

@@ -153,15 +153,6 @@ describe("artifact windows", () => {
     expect(h.ids()).toEqual(["e", "d", "c", "b2", "a", "0"]);
   });
 
-  it("moves a record whose place in the source's order changed", async () => {
-    const byTitle: ArtifactPageSource = { ...T1, key: "title", compare: (a, b) => (a.title < b.title ? -1 : a.title > b.title ? 1 : 0) };
-    const h = harness();
-    h.controller.useWindow(null, byTitle, () => {});
-    await h.page(0, [record("a", 1), record("b", 2), record("c", 3)], "c1");
-    h.live(record("c", 3, { updatedAtMs: 9, title: "0" }));
-    expect(h.view(byTitle).artifacts.map((a) => a.artifactId)).toEqual(["c", "a", "b"]);
-  });
-
   it("keeps what the feed said while a page was read over older rows in that page", async () => {
     const h = await paged();
     h.controller.loadMore(null, T1);

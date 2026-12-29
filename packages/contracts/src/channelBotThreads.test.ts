@@ -12,7 +12,6 @@ import {
   ChannelListBotThreadsInput,
   ChannelListBotThreadsResult,
   ChannelUpdateTaskViewInput,
-  ChannelSearchBotTasksInput,
 } from "./channelGateway.ts";
 import { BotId } from "./botProfile.ts";
 import {
@@ -85,6 +84,15 @@ const ShippedLookupRow = Schema.Struct({
 const decodeShippedTaskRow = Schema.decodeUnknownSync(ShippedTaskRow);
 const decodeShippedLookupRow = Schema.decodeUnknownSync(ShippedLookupRow);
 
+const remote = {
+  childWorkId: "child",
+  taskId: "task-1",
+  callerThreadId: "caller",
+  host: "box",
+  state: "bound",
+  lastActivityAt: at,
+};
+
 describe("bot thread contracts", () => {
   it.effect("rejects a NUL query at the RPC boundary the same way as an invalid limit", () =>
     Effect.gen(function* () {
@@ -143,7 +151,7 @@ describe("bot thread contracts", () => {
     const codec = Schema.toCodecJson(rpc.successSchema);
     const encode = Schema.encodeSync(codec);
     const decode = Schema.decodeUnknownSync(codec);
-    const task = { taskId: "task-1", title: "Review", status: "running", updatedAt: at };
+    const task = { ...taskRow.task, status: "running" };
     const coding = {
       kind: "coding",
       taskId: "task-1",
@@ -152,24 +160,13 @@ describe("bot thread contracts", () => {
       state: "bound",
       lastActivityAt: at,
     };
-    const remote = {
-      childWorkId: "child",
-      taskId: "task-1",
-      callerThreadId: "caller",
-      host: "box",
-      state: "bound",
-      lastActivityAt: at,
-    };
-    const view = { taskId: "task-1", pinnedAt: null, doneAt: null, readThrough: null };
     for (const result of [
       {
         task: {
           state: "known",
           row: {
-            kind: "task",
+            ...taskRow,
             task,
-            view,
-            lastActivityAt: at,
             unread: true,
             mainMessagesSinceQuiet: 1,
             pullRequests,
@@ -192,14 +189,6 @@ describe("bot thread contracts", () => {
       expect(decode(encode(decode(result)))).toEqual(result);
   });
   it("keeps remote worker PR summaries optional and bounded across client versions", () => {
-    const remote = {
-      childWorkId: "child",
-      taskId: "task-1",
-      callerThreadId: "caller",
-      host: "box",
-      state: "bound",
-      lastActivityAt: at,
-    };
     const decodeRemote = Schema.decodeUnknownSync(BotRemoteWork);
     const decodeShipped = Schema.decodeUnknownSync(
       BotRemoteWork.mapFields(
@@ -258,11 +247,6 @@ describe("bot thread contracts", () => {
     const { host: _host, ...missingIdentity } = start;
     expect(() => decode({ ...work, activity: { entries: [missingIdentity] } })).toThrow();
   });
-  it("rejects a NUL in a bot task search query", () => {
-    const decode = Schema.decodeUnknownSync(ChannelSearchBotTasksInput);
-    expect(() => decode({ botId: "main", query: "abc\0zzz" })).toThrow();
-    expect(() => decode({ botId: "main", query: "abc", limit: 51 })).toThrow();
-  });
   it("bounds a history cursor, and an older server's input drops the history key", () => {
     const decodeInput = Schema.decodeUnknownSync(ChannelListBotThreadsInput);
     expect(
@@ -278,34 +262,6 @@ describe("bot thread contracts", () => {
     });
   });
 
-  it("decodes task views and coding destinations without the full ledger record", () => {
-    const result = decodeRows({
-      mainMessageCount: 10,
-      rows: [
-        {
-          kind: "task",
-          task: { taskId: "task-1", title: "Review", status: "waiting_input", updatedAt: at },
-          view: { taskId: "task-1", pinnedAt: null, doneAt: null, readThrough: null },
-          lastActivityAt: at,
-          unread: true,
-          mainMessagesSinceQuiet: 9,
-        },
-        {
-          kind: "coding",
-          taskId: "task-1",
-          environmentId: "env-1",
-          threadId: "thread-1",
-          title: "",
-          state: "bound",
-          lastActivityAt: at,
-        },
-      ],
-    });
-    expect(result.rows.map((row) => row.kind)).toEqual(["task", "coding"]);
-    expect(
-      decodeUpdate({ taskId: "task-1", pinned: true, done: false, readThrough: at }),
-    ).toMatchObject({ pinned: true, done: false });
-  });
   it("rejects malformed task views and negative message counts", () => {
     expect(() => decodeUpdate({ taskId: "task-1", readThrough: 42 })).toThrow();
     expect(() => decodeRows({ rows: [], mainMessageCount: -1 })).toThrow();

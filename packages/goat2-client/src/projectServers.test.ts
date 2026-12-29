@@ -1,22 +1,5 @@
-// What the client makes of the host's answers about project servers: the list after a change, and output longer than one read.
 import { describe, expect, it } from "vitest";
-import type { ProjectServer } from "@goat2/contracts-rs";
-import { PROJECT_SERVER_LOG_CHARS, isActiveProjectServer, mergeProjectServerLog, withProjectServers } from "./projectServers.ts";
-
-const server = (serverId: string, status: ProjectServer["status"] = "running"): ProjectServer => ({
-  serverId, projectId: "prj_1", name: serverId, url: "http://127.0.0.1:19001/", status, command: "npm run dev", cwd: "/work/app", port: 19001, keepRunning: false, lastUsedAtMs: 1,
-});
-
-describe("withProjectServers", () => {
-  it("replaces the answered servers in place and adds unknown ones at the end", () => {
-    const next = withProjectServers([server("a"), server("b")], [server("a", "stopped"), server("c")]);
-    expect(next.map((entry) => [entry.serverId, entry.status])).toEqual([["a", "stopped"], ["b", "running"], ["c", "running"]]);
-  });
-
-  it("counts a starting server as active and an ended one not", () => {
-    expect((["starting", "running", "stopped", "crashed"] as const).map((status) => isActiveProjectServer(server("a", status)))).toEqual([true, true, false, false]);
-  });
-});
+import { PROJECT_SERVER_LOG_CHARS, mergeProjectServerLog } from "./projectServers.ts";
 
 describe("mergeProjectServerLog", () => {
   it("keeps what the host's tail has already dropped", () => {

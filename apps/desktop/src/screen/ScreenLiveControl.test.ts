@@ -4,19 +4,21 @@ import { HUMAN_INPUT_CHANNEL } from "../preview/GuestProtocol.ts";
 import { createGuestInput } from "../preview/Input.ts";
 import type { DesktopPreviewTabState } from "../preview/previewContracts.ts";
 import { createTabStore } from "../preview/TabLife.ts";
-import { createAutomationPorts, runtimeTabIdFor } from "../preview/automation/AutomationPorts.ts";
+import { createAutomationPorts, runtimeTabIdFor, type AutomationTabSource } from "../preview/automation/AutomationPorts.ts";
 import { makeListenedWebContents, makeTestPort } from "../test-fixtures/previewTestkit.ts";
+import { readyCdpStub, state } from "../preview/automation/testing/automationPorts.test.harness.ts";
 import { serveRequest } from "./ScreenRelay.ts";
 
 const EPOCH = "0123456789abcdef0123456789abcdef";
 const THREAD = "goat2-local:thread-live-control";
 const reqId = (n: number) => `${EPOCH}.host0123456789abcdef-1:${n}`;
 
-test("human_take_control / human_input / human_release_control: exclusive lease, agent block, shortcut guard, probe, and held-key/button release", async () => {
+const relay = (port: Parameters<typeof serveRequest>[0]) => (n: number, request: Record<string, unknown>) =>
+  serveRequest(port, reqId(n), request, 60_000, () => 0);
+
+function liveTab(webContentsId: number, overrides: Partial<AutomationTabSource>) {
   const states = new Map<string, DesktopPreviewTabState>();
   const listeners = new Set<(id: string, state: DesktopPreviewTabState) => void>();
-  const cdpCalls: Array<{ readonly method: string; readonly params?: Record<string, unknown> }> = [];
-  let editableAtPoint = true;
   const emit = (id: string, state: DesktopPreviewTabState) => {
     states.set(id, state);
     for (const l of listeners) l(id, state);
@@ -26,95 +28,82 @@ test("human_take_control / human_input / human_release_control: exclusive lease,
     renderer: {
       open({ threadKey, tabId, url }) {
         const runtimeId = runtimeTabIdFor(threadKey, tabId)!;
-        emit(runtimeId, {
-          tabId: runtimeId,
-          webContentsId: 801,
+        emit(runtimeId, state(runtimeId, {
+          webContentsId, controller: "agent", canGoBack: true,
           navStatus: { kind: "Success", url, title: "Interactive App" },
-          canGoBack: true,
-          canGoForward: false,
-          zoomFactor: 1,
-          pictureInPicture: false,
-          colorScheme: "system",
-          audioMuted: false,
-          audible: false,
-          controller: "agent",
-          capturing: false,
-          updatedAt: "2026-12-06T00:00:00.000Z",
-        });
+        }));
         return true;
       },
-      close() {
-        return true;
-      },
+      close: () => true,
     },
     tabs: {
       state: (id) => states.get(id) ?? null,
-      subscribe: (listener) => {
-        listeners.add(listener);
-        return () => listeners.delete(listener);
-      },
+      subscribe: (listener) => (listeners.add(listener), () => listeners.delete(listener)),
       navigate: async () => undefined,
-      goBack: async () => {
-        cdpCalls.push({ method: "tabs.goBack" });
-      },
-      goForward: async () => {
-        cdpCalls.push({ method: "tabs.goForward" });
-      },
-      cdp: async () => ({
-        send: async (method, params) => {
-          if (method === "DOM.getDocument") return { root: { nodeId: 1 } };
-          cdpCalls.push({ method, ...(params ? { params } : {}) });
-          if (method === "Page.getLayoutMetrics") {
-            return { cssVisualViewport: { clientWidth: 1280, clientHeight: 800 } };
-          }
-          if (method === "Page.getFrameTree") {
-            return { frameTree: { frame: { id: "frame-main" } } };
-          }
-          if (method === "Page.createIsolatedWorld") {
-            return { executionContextId: 42 };
-          }
-          if (method === "Runtime.evaluate") {
-            return { result: { value: editableAtPoint } };
-          }
-          return {};
-        },
-        onEvent: () => () => undefined,
-        onDetach: () => () => undefined,
-        devtoolsOpen: () => false,
-      }),
+      goBack: async () => undefined,
+      goForward: async () => undefined,
       observeSources: async () => "unavailable",
+      cdp: async () => ({
+        ...readyCdpStub(),
+        send: async (method) => {
+          if (method === "Page.getLayoutMetrics") return { cssVisualViewport: { clientWidth: 1280, clientHeight: 800 } };
+          return readyCdpStub().send(method);
+        },
+      }),
+      ...overrides,
     },
   });
-
   const port = ports.portFor(THREAD);
-  const opened = await serveRequest(port, reqId(1), { op: "open", url: "https://app.example/form" }, 60_000, () => 0);
+  return { states, emit, ports, port, send: relay(port) };
+}
+
+test("human_take_control / human_input / human_release_control: exclusive lease, agent block, shortcut guard, probe, and held-key/button release", async () => {
+  const cdpCalls: Array<{ readonly method: string; readonly params?: Record<string, unknown> }> = [];
+  let editableAtPoint = true;
+  const { states, emit, ports, port, send } = liveTab(801, {
+    cdp: async () => ({
+      ...readyCdpStub(),
+      send: async (method, params) => {
+        if (method === "DOM.getDocument") return { root: { nodeId: 1 } };
+        cdpCalls.push({ method, ...(params ? { params } : {}) });
+        if (method === "Page.getLayoutMetrics") {
+          return { cssVisualViewport: { clientWidth: 1280, clientHeight: 800 } };
+        }
+        if (method === "Page.getFrameTree") {
+          return { frameTree: { frame: { id: "frame-main" } } };
+        }
+        if (method === "Page.createIsolatedWorld") {
+          return { executionContextId: 42 };
+        }
+        if (method === "Runtime.evaluate") {
+          return { result: { value: editableAtPoint } };
+        }
+        return {};
+      },
+    }),
+  });
+  const opened = await send(1, { op: "open", url: "https://app.example/form" });
   assert.equal(opened.kind, "ok");
   const ref = opened.tabRef!;
 
   // 1. human_input BEFORE human_take_control is refused not_in_control.
   assert.deepEqual(
-    await serveRequest(
-      port,
-      reqId(2),
-      { op: "human_input", tabRef: ref, event: { type: "text", text: "nope" } },
-      60_000,
-      () => 0,
-    ),
+    await send(2, { op: "human_input", tabRef: ref, event: { type: "text", text: "nope" } }),
     { kind: "refused", reason: "not_in_control" },
   );
 
   // 2. human_take_control acquires takeover, returns CSS viewport, and blocks agent ops with user_in_control.
-  const taken = await serveRequest(port, reqId(3), { op: "human_take_control", tabRef: ref }, 60_000, () => 0);
+  const taken = await send(3, { op: "human_take_control", tabRef: ref });
   assert.equal(taken.kind, "ok");
   assert.deepEqual(taken.value, { viewportWidth: 1280, viewportHeight: 800 });
 
   assert.deepEqual(
-    await serveRequest(port, reqId(4), { op: "reload", tabRef: ref }, 60_000, () => 0),
+    await send(4, { op: "reload", tabRef: ref }),
     { kind: "refused", reason: "user_in_control" },
   );
   // P0-1: agent tab.claim() must ALSO be refused user_in_control while remote takeover is active.
   assert.deepEqual(
-    await serveRequest(port, reqId(40), { op: "claim", tabRef: ref }, 60_000, () => 0),
+    await send(40, { op: "claim", tabRef: ref }),
     { kind: "refused", reason: "user_in_control" },
   );
 
@@ -132,82 +121,33 @@ test("human_take_control / human_input / human_release_control: exclusive lease,
     { type: "key", action: "down", key: "Unidentified", code: "", keyCode: 115, modifiers: 1 },
   ]) {
     assert.deepEqual(
-      await serveRequest(port, reqId(5), { op: "human_input", tabRef: ref, event: badKey }, 60_000, () => 0),
+      await send(5, { op: "human_input", tabRef: ref, event: badKey }),
       { kind: "refused", reason: "params_not_allowed" },
     );
   }
 
-  // 4. Probe returns isolated-world boolean editable status; mouse/wheel/key/text/history dispatch cleanly.
+  // Probe returns isolated-world boolean editable status.
   editableAtPoint = true;
-  const probeTrue = await serveRequest(
-    port,
-    reqId(6),
-    { op: "human_input", tabRef: ref, event: { type: "probe", x: 100, y: 200 } },
-    60_000,
-    () => 0,
-  );
+  const probeTrue = await send(6, { op: "human_input", tabRef: ref, event: { type: "probe", x: 100, y: 200 } });
   assert.deepEqual(probeTrue, { kind: "ok", value: { editable: true } });
 
   editableAtPoint = false;
-  const probeFalse = await serveRequest(
-    port,
-    reqId(7),
-    { op: "human_input", tabRef: ref, event: { type: "probe", x: 10, y: 10 } },
-    60_000,
-    () => 0,
-  );
+  const probeFalse = await send(7, { op: "human_input", tabRef: ref, event: { type: "probe", x: 10, y: 10 } });
   assert.deepEqual(probeFalse, { kind: "ok", value: { editable: false } });
 
   // Hold down Shift key and left mouse button without releasing them, plus insert UTF-8 CJK text.
-  assert.equal(
-    (
-      await serveRequest(
-        port,
-        reqId(8),
-        {
-          op: "human_input",
-          tabRef: ref,
-          event: { type: "mouse", action: "down", x: 50, y: 60, button: "left", buttons: 1, clickCount: 1, modifiers: 0 },
-        },
-        60_000,
-        () => 0,
-      )
-    ).kind,
-    "ok",
-  );
-  assert.equal(
-    (
-      await serveRequest(
-        port,
-        reqId(9),
-        {
-          op: "human_input",
-          tabRef: ref,
-          event: { type: "key", action: "down", key: "Shift", code: "ShiftLeft", keyCode: 16, modifiers: 8 },
-        },
-        60_000,
-        () => 0,
-      )
-    ).kind,
-    "ok",
-  );
-  assert.equal(
-    (
-      await serveRequest(
-        port,
-        reqId(10),
-        { op: "human_input", tabRef: ref, event: { type: "text", text: "안녕하세요" } },
-        60_000,
-        () => 0,
-      )
-    ).kind,
-    "ok",
-  );
+  for (const [id, event] of [
+    [8, { type: "mouse", action: "down", x: 50, y: 60, button: "left", buttons: 1, clickCount: 1, modifiers: 0 }],
+    [9, { type: "key", action: "down", key: "Shift", code: "ShiftLeft", keyCode: 16, modifiers: 8 }],
+    [10, { type: "text", text: "안녕하세요" }],
+  ] as const) {
+    assert.equal((await send(id, { op: "human_input", tabRef: ref, event })).kind, "ok");
+  }
   assert.ok(cdpCalls.some((c) => c.method === "Input.insertText" && c.params?.["text"] === "안녕하세요"));
 
   // 5. human_release_control releases held Shift + left mouse button and restores agent control.
   cdpCalls.length = 0;
-  const released = await serveRequest(port, reqId(11), { op: "human_release_control", tabRef: ref }, 60_000, () => 0);
+  const released = await send(11, { op: "human_release_control", tabRef: ref });
   assert.equal(released.kind, "ok");
   assert.ok(
     cdpCalls.some((c) => c.method === "Input.dispatchKeyEvent" && c.params?.["type"] === "keyUp" && c.params?.["code"] === "ShiftLeft"),
@@ -220,30 +160,13 @@ test("human_take_control / human_input / human_release_control: exclusive lease,
 
   // Subsequent human_input is refused again; agent ops succeed again.
   assert.deepEqual(
-    await serveRequest(
-      port,
-      reqId(12),
-      { op: "human_input", tabRef: ref, event: { type: "text", text: "after" } },
-      60_000,
-      () => 0,
-    ),
+    await send(12, { op: "human_input", tabRef: ref, event: { type: "text", text: "after" } }),
     { kind: "refused", reason: "not_in_control" },
   );
 
   // P0-3a: Local desktop user taking control while remote holds takeover revokes remote, bumps generation, and releases held input.
-  assert.equal((await serveRequest(port, reqId(13), { op: "human_take_control", tabRef: ref }, 60_000, () => 0)).kind, "ok");
-  assert.equal(
-    (
-      await serveRequest(
-        port,
-        reqId(14),
-        { op: "human_input", tabRef: ref, event: { type: "key", action: "down", key: "Control", code: "ControlLeft", modifiers: 2 } },
-        60_000,
-        () => 0,
-      )
-    ).kind,
-    "ok",
-  );
+  assert.equal((await send(13, { op: "human_take_control", tabRef: ref })).kind, "ok");
+  assert.equal((await send(14, { op: "human_input", tabRef: ref, event: { type: "key", action: "down", key: "Control", code: "ControlLeft", modifiers: 2 } })).kind, "ok");
   cdpCalls.length = 0;
   const currentState = states.get(ref.tabId)!;
   emit(ref.tabId, { ...currentState, controller: "human" });
@@ -255,40 +178,29 @@ test("human_take_control / human_input / human_release_control: exclusive lease,
   );
   // Stale remote ref is now rejected, and fresh generation is refused user_in_control (cannot hijack local user).
   assert.equal(
-    (await serveRequest(port, reqId(15), { op: "human_input", tabRef: ref, event: { type: "text", text: "stale" } }, 60_000, () => 0)).kind,
+    (await send(15, { op: "human_input", tabRef: ref, event: { type: "text", text: "stale" } })).kind,
     "refused",
   );
   const nextGenRef = { ...ref, generation: ref.generation + 1 };
   assert.deepEqual(
-    await serveRequest(port, reqId(16), { op: "human_take_control", tabRef: nextGenRef }, 60_000, () => 0),
+    await send(16, { op: "human_take_control", tabRef: nextGenRef }),
     { kind: "refused", reason: "user_in_control" },
   );
   // Even after live desktop indicator goes idle ("none"), sticky local human ownership still refuses remote takeover AND live_frame.
   emit(ref.tabId, { ...currentState, controller: "none" });
   assert.deepEqual(
-    await serveRequest(port, reqId(17), { op: "human_take_control", tabRef: nextGenRef }, 60_000, () => 0),
+    await send(17, { op: "human_take_control", tabRef: nextGenRef }),
     { kind: "refused", reason: "user_in_control" },
   );
   assert.deepEqual(
-    await serveRequest(port, reqId(18), { op: "live_frame", tabRef: nextGenRef, allowHumanOwner: true }, 60_000, () => 0),
+    await send(18, { op: "live_frame", tabRef: nextGenRef, allowHumanOwner: true }),
     { kind: "refused", reason: "user_in_control" },
   );
 
   // P1-2: Re-claim by agent, re-take remote control, hold a key, then dispose port (ScreenRelay WS drop) -> held key released & agent restored.
-  assert.equal((await serveRequest(port, reqId(19), { op: "claim", tabRef: nextGenRef }, 60_000, () => 0)).kind, "ok");
-  assert.equal((await serveRequest(port, reqId(20), { op: "human_take_control", tabRef: nextGenRef }, 60_000, () => 0)).kind, "ok");
-  assert.equal(
-    (
-      await serveRequest(
-        port,
-        reqId(21),
-        { op: "human_input", tabRef: nextGenRef, event: { type: "key", action: "down", key: "Alt", code: "AltLeft", modifiers: 1 } },
-        60_000,
-        () => 0,
-      )
-    ).kind,
-    "ok",
-  );
+  assert.equal((await send(19, { op: "claim", tabRef: nextGenRef })).kind, "ok");
+  assert.equal((await send(20, { op: "human_take_control", tabRef: nextGenRef })).kind, "ok");
+  assert.equal((await send(21, { op: "human_input", tabRef: nextGenRef, event: { type: "key", action: "down", key: "Alt", code: "AltLeft", modifiers: 1 } })).kind, "ok");
   cdpCalls.length = 0;
   port.dispose();
   await new Promise((r) => setTimeout(r, 10));
@@ -324,21 +236,9 @@ test("R2-P1-1: end-to-end GuestInput + TabStore absorbs async remote CDP echoes 
       open({ threadKey, tabId, url }) {
         const id = runtimeTabIdFor(threadKey, tabId)!;
         runtimeTabId = id;
-        const initial: DesktopPreviewTabState = {
-          tabId: id,
-          webContentsId: 901,
-          navStatus: { kind: "Success", url, title: "Docs" },
-          canGoBack: false,
-          canGoForward: false,
-          zoomFactor: 1,
-          pictureInPicture: false,
-          colorScheme: "system",
-          audioMuted: false,
-          audible: false,
-          controller: "none",
-          capturing: false,
-          updatedAt: store.nowIso(),
-        };
+        const initial = state(id, {
+          webContentsId: 901, navStatus: { kind: "Success", url, title: "Docs" }, updatedAt: store.nowIso(),
+        });
         store.set(id, initial);
         detachInput = input.attach(id, guest.webContents as unknown as Electron.WebContents);
         store.emitIfCurrent(id, initial);
@@ -389,25 +289,16 @@ test("R2-P1-1: end-to-end GuestInput + TabStore absorbs async remote CDP echoes 
   });
 
   const port = ports.portFor(THREAD);
-  const opened = await serveRequest(port, reqId(101), { op: "open", url: "https://docs.example/" }, 60_000, () => 0);
+  const send = relay(port);
+  const opened = await send(101, { op: "open", url: "https://docs.example/" });
   assert.equal(opened.kind, "ok");
   const ref = opened.tabRef!;
 
-  assert.equal((await serveRequest(port, reqId(102), { op: "human_take_control", tabRef: ref }, 60_000, () => 0)).kind, "ok");
+  assert.equal((await send(102, { op: "human_take_control", tabRef: ref })).kind, "ok");
 
   // 1. Slow remote click (>400ms in flight + 30ms async IPC) is absorbed by Input.ts: TabStore
   // NEVER flips controller="human", Loading nav doesn't self-revoke, and Give back restores agent.
-  const clicked = await serveRequest(
-    port,
-    reqId(103),
-    {
-      op: "human_input",
-      tabRef: ref,
-      event: { type: "mouse", action: "down", x: 120, y: 240, button: "left", buttons: 1, clickCount: 1, modifiers: 0 },
-    },
-    60_000,
-    () => 0,
-  );
+  const clicked = await send(103, { op: "human_input", tabRef: ref, event: { type: "mouse", action: "down", x: 120, y: 240, button: "left", buttons: 1, clickCount: 1, modifiers: 0 } });
   assert.equal(clicked.kind, "ok");
   await Promise.resolve();
   assert.equal(store.get().get(runtimeTabId)?.controller, "none");
@@ -420,39 +311,19 @@ test("R2-P1-1: end-to-end GuestInput + TabStore absorbs async remote CDP echoes 
   store.set(runtimeTabId, loading);
   store.emitIfCurrent(runtimeTabId, loading);
 
-  const mouseUp = await serveRequest(
-    port,
-    reqId(104),
-    {
-      op: "human_input",
-      tabRef: ref,
-      event: { type: "mouse", action: "up", x: 120, y: 240, button: "left", buttons: 0, clickCount: 1, modifiers: 0 },
-    },
-    60_000,
-    () => 0,
-  );
+  const mouseUp = await send(104, { op: "human_input", tabRef: ref, event: { type: "mouse", action: "up", x: 120, y: 240, button: "left", buttons: 0, clickCount: 1, modifiers: 0 } });
   assert.equal(mouseUp.kind, "ok", "remote click + navigation must not self-revoke takeover");
 
   // Tapping "Give back" immediately restores agent control.
-  const released = await serveRequest(port, reqId(105), { op: "human_release_control", tabRef: ref }, 60_000, () => 0);
+  const released = await send(105, { op: "human_release_control", tabRef: ref });
   assert.equal(released.kind, "ok");
-  assert.equal((await serveRequest(port, reqId(106), { op: "status", tabRef: ref }, 60_000, () => 0)).kind, "ok");
+  assert.equal((await send(106, { op: "status", tabRef: ref })).kind, "ok");
 
   // 2. P1-1 regression: a REAL local desktop click arriving DURING an in-flight remote mouseMoved
   // MUST immediately flip TabStore to "human", revoke remote takeover, bump generation, and refuse
   // both further remote input AND re-taking control while the local desktop user is active!
-  assert.equal((await serveRequest(port, reqId(107), { op: "human_take_control", tabRef: ref }, 60_000, () => 0)).kind, "ok");
-  const inFlightMove = serveRequest(
-    port,
-    reqId(108),
-    {
-      op: "human_input",
-      tabRef: ref,
-      event: { type: "mouse", action: "move", x: 200, y: 200, button: "none", buttons: 0, clickCount: 0, modifiers: 0 },
-    },
-    60_000,
-    () => 0,
-  );
+  assert.equal((await send(107, { op: "human_take_control", tabRef: ref })).kind, "ok");
+  const inFlightMove = send(108, { op: "human_input", tabRef: ref, event: { type: "mouse", action: "move", x: 200, y: 200, button: "none", buttons: 0, clickCount: 0, modifiers: 0 } });
   await moveStarted;
 
   // Local desktop user clicks at (500, 300) WHILE remote mouseMoved is still in flight!
@@ -466,12 +337,12 @@ test("R2-P1-1: end-to-end GuestInput + TabStore absorbs async remote CDP echoes 
 
   // Old ref is stale (generation bumped), and fresh generation refuses remote takeover (user_in_control).
   assert.deepEqual(
-    await serveRequest(port, reqId(109), { op: "human_input", tabRef: ref, event: { type: "text", text: "blocked" } }, 60_000, () => 0),
+    await send(109, { op: "human_input", tabRef: ref, event: { type: "text", text: "blocked" } }),
     { kind: "refused", reason: "stale_generation" },
   );
   const nextGenRef = { ...ref, generation: ref.generation + 1 };
   assert.deepEqual(
-    await serveRequest(port, reqId(110), { op: "human_take_control", tabRef: nextGenRef }, 60_000, () => 0),
+    await send(110, { op: "human_take_control", tabRef: nextGenRef }),
     { kind: "refused", reason: "user_in_control" },
   );
 
@@ -483,102 +354,38 @@ test("human_navigate navigates in-place without releasing remote takeover or hij
   const navigated: Array<{ tabId: string; url: string }> = [];
   const reloads: Array<{ tabId: string; ignoreCache: boolean }> = [];
   const cdpMethods: string[] = [];
-  const states = new Map<string, DesktopPreviewTabState>();
-  const listeners = new Set<(id: string, state: DesktopPreviewTabState) => void>();
-  let activeRuntimeTabId = "";
-  const emit = (id: string, state: DesktopPreviewTabState) => {
-    states.set(id, state);
-    for (const l of listeners) l(id, state);
-  };
-  const ports = createAutomationPorts({
-    epoch: EPOCH,
-    tabs: {
-      state: (tabId) => states.get(tabId) ?? null,
-      subscribe: (listener) => {
-        listeners.add(listener);
-        return () => listeners.delete(listener);
-      },
-      navigate: async (tabId, url) => {
-        navigated.push({ tabId, url });
-      },
-      reload: async (tabId, ignoreCache) => {
-        reloads.push({ tabId, ignoreCache });
-      },
-      goBack: async () => undefined,
-      goForward: async () => undefined,
-      cdp: async () => ({
-        send: async (method: string) => {
-          cdpMethods.push(method);
-          if (method === "DOM.getDocument") return { root: { nodeId: 1 } };
-          if (method === "Page.getLayoutMetrics") {
-            return { cssVisualViewport: { clientWidth: 1280, clientHeight: 800 } };
-          }
-          return {};
-        },
-        onEvent: () => () => undefined,
-        onDetach: () => () => undefined,
-        devtoolsOpen: () => false,
-      }),
-      observeSources: async () => "unavailable",
+  const { ports, send, states, emit } = liveTab(901, {
+    navigate: async (tabId, url) => {
+      navigated.push({ tabId, url });
     },
-    renderer: {
-      open: ({ threadKey, tabId, url }) => {
-        const runtimeId = runtimeTabIdFor(threadKey, tabId)!;
-        activeRuntimeTabId = runtimeId;
-        emit(runtimeId, {
-          tabId: runtimeId,
-          webContentsId: 901,
-          controller: "agent",
-          navStatus: { kind: "Success", url, title: "Init" },
-          canGoBack: false,
-          canGoForward: false,
-          zoomFactor: 1,
-          pictureInPicture: false,
-          colorScheme: "system",
-          audioMuted: false,
-          audible: false,
-          capturing: false,
-          updatedAt: "2026-12-10T00:00:00.000Z",
-        });
-        return true;
-      },
-      close: () => true,
+    reload: async (tabId, ignoreCache) => {
+      reloads.push({ tabId, ignoreCache });
     },
+    cdp: async () => ({
+      ...readyCdpStub(),
+      send: async (method: string) => {
+        cdpMethods.push(method);
+        if (method === "DOM.getDocument") return { root: { nodeId: 1 } };
+        if (method === "Page.getLayoutMetrics") {
+          return { cssVisualViewport: { clientWidth: 1280, clientHeight: 800 } };
+        }
+        return {};
+      },
+    }),
   });
-  const port = ports.portFor(THREAD);
-  const openOutcome = await serveRequest(
-    port,
-    reqId(201),
-    { op: "open", url: "https://example.com" },
-    60_000,
-    () => 0,
-  );
+  const openOutcome = await send(201, { op: "open", url: "https://example.com" });
   assert.equal(openOutcome.kind, "ok");
   const tabRef = openOutcome.tabRef!;
+  const activeRuntimeTabId = tabRef.tabId;
 
   // Take remote human control, then call human_navigate -> navigates in-place while keeping control!
-  assert.equal(
-    (await serveRequest(port, reqId(202), { op: "human_take_control", tabRef }, 60_000, () => 0)).kind,
-    "ok",
-  );
-  const navOutcome = await serveRequest(
-    port,
-    reqId(203),
-    { op: "human_navigate", tabRef, url: "https://docs.rs/tokio" },
-    60_000,
-    () => 0,
-  );
+  assert.equal((await send(202, { op: "human_take_control", tabRef })).kind, "ok");
+  const navOutcome = await send(203, { op: "human_navigate", tabRef, url: "https://docs.rs/tokio" });
   assert.equal(navOutcome.kind, "ok");
   assert.deepEqual(navigated, [{ tabId: activeRuntimeTabId, url: "https://docs.rs/tokio" }]);
 
   // Remote takeover is still active: human_input still succeeds after human_navigate!
-  const reloadOutcome = await serveRequest(
-    port,
-    reqId(204),
-    { op: "human_input", tabRef, event: { type: "reload" } },
-    60_000,
-    () => 0,
-  );
+  const reloadOutcome = await send(204, { op: "human_input", tabRef, event: { type: "reload" } });
   assert.equal(reloadOutcome.kind, "ok");
   // The live-view reload goes to the guest's own reload: a CDP Page.reload on a <webview> guest reloads the window.
   assert.deepEqual(reloads, [{ tabId: activeRuntimeTabId, ignoreCache: false }]);
@@ -588,97 +395,32 @@ test("human_navigate navigates in-place without releasing remote takeover or hij
   const current = states.get(activeRuntimeTabId)!;
   emit(activeRuntimeTabId, { ...current, controller: "human" });
   const bumpedRef = { ...tabRef, generation: tabRef.generation + 1 };
-  const refusedOutcome = await serveRequest(
-    port,
-    reqId(205),
-    { op: "human_navigate", tabRef: bumpedRef, url: "https://example.org" },
-    60_000,
-    () => 0,
-  );
+  const refusedOutcome = await send(205, { op: "human_navigate", tabRef: bumpedRef, url: "https://example.org" });
   assert.deepEqual(refusedOutcome, { kind: "refused", reason: "user_in_control" });
   ports.destroy();
 });
 
 test("human_navigate updates authorizedLoopbackOrigin and inFlightAgentNavOrigin for localhost and clears them when leaving localhost", async () => {
-  const states = new Map<string, DesktopPreviewTabState>();
-  const listeners = new Set<(id: string, state: DesktopPreviewTabState) => void>();
-  let activeRuntimeTabId = "";
   const navSnapshots: Array<{ url: string; allowed: string | null; explicit: boolean }> = [];
-  const emit = (id: string, state: DesktopPreviewTabState) => {
-    states.set(id, state);
-    for (const l of listeners) l(id, state);
-  };
   let portsRef: ReturnType<typeof createAutomationPorts> | null = null;
-  const ports = createAutomationPorts({
-    epoch: EPOCH,
-    tabs: {
-      state: (tabId) => states.get(tabId) ?? null,
-      subscribe: (listener) => {
-        listeners.add(listener);
-        return () => listeners.delete(listener);
-      },
-      navigate: async (tabId, url) => {
-        navSnapshots.push({
-          url,
-          allowed: portsRef?.authorizedLoopbackOrigin(tabId) ?? null,
-          explicit: portsRef?.isExplicitAgentLoopbackNav(tabId, url) ?? false,
-        });
-      },
-      goBack: async () => undefined,
-      goForward: async () => undefined,
-      cdp: async () => ({
-        send: async (method: string) => {
-          if (method === "DOM.getDocument") return { root: { nodeId: 1 } };
-          if (method === "Page.getLayoutMetrics") {
-            return { cssVisualViewport: { clientWidth: 1280, clientHeight: 800 } };
-          }
-          return {};
-        },
-        onEvent: () => () => undefined,
-        onDetach: () => () => undefined,
-        devtoolsOpen: () => false,
-      }),
-      observeSources: async () => "unavailable",
-    },
-    renderer: {
-      open: ({ threadKey, tabId, url }) => {
-        const runtimeId = runtimeTabIdFor(threadKey, tabId)!;
-        activeRuntimeTabId = runtimeId;
-        emit(runtimeId, {
-          tabId: runtimeId,
-          webContentsId: 902,
-          controller: "agent",
-          navStatus: { kind: "Success", url, title: "Init" },
-          canGoBack: false,
-          canGoForward: false,
-          zoomFactor: 1,
-          pictureInPicture: false,
-          colorScheme: "system",
-          audioMuted: false,
-          audible: false,
-          capturing: false,
-          updatedAt: "2026-12-10T00:00:00.000Z",
-        });
-        return true;
-      },
-      close: () => true,
+  const { ports, send } = liveTab(902, {
+    navigate: async (tabId, url) => {
+      navSnapshots.push({
+        url,
+        allowed: portsRef?.authorizedLoopbackOrigin(tabId) ?? null,
+        explicit: portsRef?.isExplicitAgentLoopbackNav(tabId, url) ?? false,
+      });
     },
   });
   portsRef = ports;
-  const port = ports.portFor(THREAD);
-  const openOutcome = await serveRequest(port, reqId(301), { op: "open", url: "https://example.com" }, 60_000, () => 0);
+  const openOutcome = await send(301, { op: "open", url: "https://example.com" });
   assert.equal(openOutcome.kind, "ok");
   const tabRef = openOutcome.tabRef!;
+  const activeRuntimeTabId = tabRef.tabId;
   assert.equal(ports.authorizedLoopbackOrigin(activeRuntimeTabId), null);
 
   // Navigate existing external tab to localhost:3000 -> loopback origin authorized during & after nav, in-flight cleared after.
-  const toLocal = await serveRequest(
-    port,
-    reqId(302),
-    { op: "human_navigate", tabRef, url: "http://localhost:3000/app" },
-    60_000,
-    () => 0,
-  );
+  const toLocal = await send(302, { op: "human_navigate", tabRef, url: "http://localhost:3000/app" });
   assert.equal(toLocal.kind, "ok");
   assert.deepEqual(navSnapshots[0], {
     url: "http://localhost:3000/app",
@@ -689,13 +431,7 @@ test("human_navigate updates authorizedLoopbackOrigin and inFlightAgentNavOrigin
   assert.equal(ports.isExplicitAgentLoopbackNav(activeRuntimeTabId, "http://localhost:3000/app"), false);
 
   // Navigate away from localhost to external URL -> authorizedLoopbackOrigin is cleared BEFORE tabs.navigate runs.
-  const toExternal = await serveRequest(
-    port,
-    reqId(303),
-    { op: "human_navigate", tabRef, url: "https://docs.example.com/" },
-    60_000,
-    () => 0,
-  );
+  const toExternal = await send(303, { op: "human_navigate", tabRef, url: "https://docs.example.com/" });
   assert.equal(toExternal.kind, "ok");
   assert.deepEqual(navSnapshots[1], {
     url: "https://docs.example.com/",

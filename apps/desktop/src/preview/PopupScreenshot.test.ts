@@ -12,86 +12,86 @@ import {
   pngImage,
   TOP_FRAME,
 } from "../test-fixtures/captureTestkit.ts";
-import { calls, flush, makeClock } from "../test-fixtures/previewTestkit.ts";
+import { calls, flush } from "../test-fixtures/previewTestkit.ts";
 
 // Agent opens re-check DNS (Manager.ts egress.dnsCheck); a fixed public answer keeps these tests off the host resolver,
 // which may hand back a fake-IP proxy address (198.18.0.0/15) that the egress guard rightly refuses.
 const PUBLIC_DNS_EGRESS = { lookup: async () => [{ address: "93.184.216.34", family: 4 as const }] };
 
-const makeManager = (clock?: ReturnType<typeof makeClock>) => {
+const makePngHeader = (width: number, height: number): Buffer => {
+  const buf = Buffer.alloc(33);
+  Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(buf, 0);
+  buf.writeUInt32BE(13, 8);
+  buf.write("IHDR", 12, "ascii");
+  buf.writeUInt32BE(width, 16);
+  buf.writeUInt32BE(height, 20);
+  return buf;
+};
+const makeJpegHeader = (width: number, height: number): Buffer => {
+  const buf = Buffer.alloc(20);
+  buf[0] = 0xff;
+  buf[1] = 0xd8;
+  buf[2] = 0xff;
+  buf[3] = 0xc0;
+  buf.writeUInt16BE(11, 4);
+  buf[6] = 8;
+  buf.writeUInt16BE(height, 7);
+  buf.writeUInt16BE(width, 9);
+  buf[18] = 0xff;
+  buf[19] = 0xd9;
+  return buf;
+};
+
+const makeManager = () => {
   const logs: string[] = [];
-  let fromId: (id: number) => unknown = () => null;
+  const byId = new Map<number, Electron.WebContents>();
+  const croppedRects: Electron.Rectangle[] = [];
+  const makeNative = (width: number, height: number, pngBytes: Uint8Array = makePngHeader(width, height)) => ({
+    isEmpty: () => false,
+    toPNG: () => pngBytes,
+    toJPEG: () => makeJpegHeader(width, height),
+    getSize: () => ({ width, height }),
+    crop: (rect: Electron.Rectangle) => {
+      croppedRects.push(rect);
+      return makeNative(rect.width, rect.height);
+    },
+    resize: ({ width: w, height: h }: { width?: number; height?: number }) => makeNative(w ?? width, h ?? height),
+  });
   const port: PreviewPort = {
-    fromId: (id) => fromId(id) as Electron.WebContents | null,
+    fromId: (id) => byId.get(id) ?? null,
     platform: "darwin",
-    now: clock?.now ?? (() => Date.UTC(2026, 10, 29, 12)),
-    setTimeout: clock?.setTimeout ?? ((callback, delayMs) => setTimeout(callback, delayMs)), // discipline-allow: test-fixed-sleep PreviewPort timer adapter
-    clearTimeout: clock?.clearTimeout ?? ((handle) => clearTimeout(handle as ReturnType<typeof setTimeout>)),
+    now: () => Date.UTC(2026, 10, 29, 12),
+    setTimeout,
+    clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
     log: (line) => logs.push(line),
-  };
-  const artifacts = makeArtifactPort();
-  const manager = createPreviewManager(port, { artifacts, egress: PUBLIC_DNS_EGRESS });
-  return {
-    manager,
-    artifacts,
-    logs,
-    setFromId: (next: (id: number) => unknown) => {
-      fromId = next;
+    imageFromBuffer: (buf) => {
+      const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+      return makeNative(view.getUint32(16, false), view.getUint32(20, false), buf);
     },
   };
+  const manager = createPreviewManager(port, { artifacts: makeArtifactPort(), egress: PUBLIC_DNS_EGRESS });
+  const add = (guest: ReturnType<typeof makeCaptureGuest>) => {
+    byId.set(guest.wc.id, guest.wc as unknown as Electron.WebContents);
+  };
+  async function open(guest: ReturnType<typeof makeCaptureGuest>) {
+    add(guest);
+    const autoPort = manager.automation.portFor("goat2-local:thread-popup-cap");
+    manager.subscribeAgentTabRequests((req) => {
+      if (req.action !== "open") return;
+      const runtime = runtimeTabIdFor(req.threadKey, req.tabId)!;
+      void manager.createTab(runtime).then(() => manager.registerWebview(runtime, guest.wc.id));
+    });
+    const ref = await autoPort.openAgentTab({ requestId: `${autoPort.epoch}.c:1`, url: "https://example.com" });
+    assert.ok("tabId" in ref);
+    await flush();
+    return { autoPort, ref };
+  }
+  return { manager, add, open, makeNative, croppedRects, logs };
 };
 
 describe("Preview managed popup screenshots and redaction diagnostics", () => {
   it("captures managed popup :popup:1 via hidden CDP fast-path, live_frame JPEG, and visible capturePage with CaptureRedaction verify+cleanup", async () => {
-    const makePngHeader = (width: number, height: number): Buffer => {
-      const buf = Buffer.alloc(33);
-      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(buf, 0);
-      buf.writeUInt32BE(13, 8);
-      buf.write("IHDR", 12, "ascii");
-      buf.writeUInt32BE(width, 16);
-      buf.writeUInt32BE(height, 20);
-      return buf;
-    };
-    const makeJpegHeader = (width: number, height: number): Buffer => {
-      const buf = Buffer.alloc(20);
-      buf[0] = 0xff;
-      buf[1] = 0xd8;
-      buf[2] = 0xff;
-      buf[3] = 0xc0;
-      buf.writeUInt16BE(11, 4);
-      buf[6] = 8;
-      buf.writeUInt16BE(height, 7);
-      buf.writeUInt16BE(width, 9);
-      buf[18] = 0xff;
-      buf[19] = 0xd9;
-      return buf;
-    };
-    const makeNative = (width: number, height: number, pngBytes: Uint8Array) => ({
-      isEmpty: () => false,
-      toPNG: () => pngBytes,
-      toJPEG: (_quality: number) => makeJpegHeader(width, height),
-      getSize: () => ({ width, height }),
-      resize: ({ width: w, height: h }: { width?: number; height?: number }) => {
-        const nextW = w ?? width;
-        const nextH = h ?? height;
-        return makeNative(nextW, nextH, makePngHeader(nextW, nextH));
-      },
-    });
-    const logs: string[] = [];
-    const byId = new Map<number, Electron.WebContents>();
-    const port: PreviewPort = {
-      fromId: (id) => byId.get(id) ?? null,
-      platform: "darwin",
-      now: () => Date.UTC(2026, 10, 29, 12),
-      setTimeout: (callback, delayMs) => setTimeout(callback, delayMs), // discipline-allow: test-fixed-sleep PreviewPort timer adapter
-      clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
-      log: (line) => logs.push(line),
-      imageFromBuffer: (buf) => {
-        const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
-        return makeNative(view.getUint32(16, false), view.getUint32(20, false), buf);
-      },
-    };
-    const manager = createPreviewManager(port, { artifacts: makeArtifactPort(), egress: PUBLIC_DNS_EGRESS });
+    const { manager, add, open, makeNative } = makeManager();
     const openerGuest = makeCaptureGuest({ id: 51, capturePage: async () => pngImage(makePngHeader(800, 600)) });
     let openerWindowOpen: ((details: Electron.HandlerDetails) => Electron.WindowOpenHandlerResponse) | undefined;
     let openerDidCreateWindow: ((win: Electron.BrowserWindow) => void) | undefined;
@@ -103,22 +103,7 @@ describe("Preview managed popup screenshots and redaction diagnostics", () => {
         if (event === "did-create-window") openerDidCreateWindow = listener as (win: Electron.BrowserWindow) => void;
       }),
     });
-    byId.set(51, openerGuest.wc as unknown as Electron.WebContents);
-
-    const autoPort = manager.automation.portFor("goat2-local:thread-popup-cap");
-    manager.subscribeAgentTabRequests((req) => {
-      if (req.action === "open") {
-        const runtimeTabId = runtimeTabIdFor(req.threadKey, req.tabId);
-        if (!runtimeTabId) return;
-        void (async () => {
-          await manager.createTab(runtimeTabId);
-          await manager.registerWebview(runtimeTabId, 51);
-        })();
-      }
-    });
-    const openerRef = await autoPort.openAgentTab({ requestId: `${autoPort.epoch}.c:1`, url: "https://example.com" });
-    assert.ok("tabId" in openerRef, "expected opener tab ref");
-    await flush();
+    const { autoPort, ref: openerRef } = await open(openerGuest);
 
     // Open a hidden managed popup (:popup:1) via the opener's windowOpenHandler + did-create-window.
     const cdpPng = makePngHeader(640, 480);
@@ -136,7 +121,7 @@ describe("Preview managed popup screenshots and redaction diagnostics", () => {
       getURL: () => "https://accounts.example.com/oauth",
       getTitle: () => "OAuth",
     });
-    byId.set(52, popupGuest.wc as unknown as Electron.WebContents);
+    add(popupGuest);
 
     assert.ok(openerWindowOpen, "opener must have windowOpenHandler");
     const openDecision = openerWindowOpen({
@@ -205,54 +190,12 @@ describe("Preview managed popup screenshots and redaction diagnostics", () => {
   });
 
   it("scales CSS region to physical pixels and clamps bounds on Retina CDP Page.captureScreenshot captures", async () => {
-    const makePngHeader = (width: number, height: number): Buffer => {
-      const buf = Buffer.alloc(33);
-      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(buf, 0);
-      buf.writeUInt32BE(13, 8);
-      buf.write("IHDR", 12, "ascii");
-      buf.writeUInt32BE(width, 16);
-      buf.writeUInt32BE(height, 20);
-      return buf;
-    };
-    const croppedRects: Array<{ x: number; y: number; width: number; height: number }> = [];
-    const makePhysicalNativeImage = (w: number, h: number) => ({
-      isEmpty: () => false,
-      toPNG: () => makePngHeader(w, h),
-      // NativeImage.createFromBuffer reports physical dimensions at scaleFactor=1.0 for both getSize() and getSize(1).
-      getSize: () => ({ width: w, height: h }),
-      crop: (rect: { x: number; y: number; width: number; height: number }) => {
-        croppedRects.push(rect);
-        return makePhysicalNativeImage(rect.width, rect.height);
-      },
-      resize: ({ width, height }: { width?: number; height?: number }) =>
-        makePhysicalNativeImage(width ?? w, height ?? h),
-    });
-    const logs: string[] = [];
-    let fromId: (id: number) => unknown = () => null;
-    const port: PreviewPort = {
-      fromId: (id) => fromId(id) as Electron.WebContents | null,
-      platform: "darwin",
-      now: () => Date.UTC(2026, 10, 29, 12),
-      setTimeout: (callback, delayMs) => setTimeout(callback, delayMs), // discipline-allow: test-fixed-sleep PreviewPort timer adapter
-      clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
-      log: (line) => logs.push(line),
-      imageFromBuffer: (raw) => {
-        const view = new DataView(raw.buffer, raw.byteOffset, raw.byteLength);
-        return makePhysicalNativeImage(view.getUint32(16, false), view.getUint32(20, false));
-      },
-    };
-    const manager = createPreviewManager(port, { artifacts: makeArtifactPort(), egress: PUBLIC_DNS_EGRESS });
+    const { manager, add, croppedRects } = makeManager();
     const retinaCdpPng = makePngHeader(1600, 1200);
     const cdp = makeFakeCdp({
       frames: [TOP_FRAME],
       captureScreenshot: () => ({ data: retinaCdpPng.toString("base64") }),
-    });
-    const origSend = cdp.debuggee.sendCommand;
-    cdp.debuggee.sendCommand = mock.fn(async (method: string, params: Record<string, unknown> = {}, sessionId?: string) => {
-      if (method === "Page.getLayoutMetrics") {
-        return { cssLayoutViewport: { clientWidth: 800, clientHeight: 600 } };
-      }
-      return origSend(method, params, sessionId);
+      layoutMetrics: { cssLayoutViewport: { clientWidth: 800, clientHeight: 600 } },
     });
     const guest = makeCaptureGuest({
       id: 53,
@@ -261,7 +204,7 @@ describe("Preview managed popup screenshots and redaction diagnostics", () => {
         throw new Error("Current display surface not available for capture");
       },
     });
-    fromId = () => guest.wc;
+    add(guest);
     await manager.createTab("tab_retina_cdp_crop");
     await manager.registerWebview("tab_retina_cdp_crop", 53);
     await flush();
@@ -300,21 +243,7 @@ describe("Preview managed popup screenshots and redaction diagnostics", () => {
       getURL: () => "https://secret.example.com/private?token=super_secret_token_value",
       isDevToolsOpened: () => devToolsOpened,
     });
-    kit.setFromId(() => guest.wc);
-    const autoPort = kit.manager.automation.portFor("goat2-local:thread-redaction-log");
-    kit.manager.subscribeAgentTabRequests((req) => {
-      if (req.action === "open") {
-        const runtimeTabId = runtimeTabIdFor(req.threadKey, req.tabId);
-        if (!runtimeTabId) return;
-        void (async () => {
-          await kit.manager.createTab(runtimeTabId);
-          await kit.manager.registerWebview(runtimeTabId, 54);
-        })();
-      }
-    });
-    const ref = await autoPort.openAgentTab({ requestId: `${autoPort.epoch}.c:1`, url: "https://example.com" });
-    assert.ok("tabId" in ref);
-    await flush();
+    const { autoPort, ref } = await kit.open(guest);
 
     const refused = await autoPort.capturePng(ref);
     assert.equal("kind" in refused && refused.kind, "refused");

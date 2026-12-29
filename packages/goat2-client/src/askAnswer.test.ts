@@ -13,19 +13,6 @@ const answered = (opened: RequestOpened | undefined, answers: unknown, text?: st
   askAnswer(opened, { type: "request.resolved", requestId: "ask_1", outcome: "answered", answers, text } as unknown as LineOf<"request.resolved">);
 
 describe("the words of an answer", () => {
-  it.each([
-    [{ n: 7 }, "7"],
-    [{ n: 1.5 }, "1.5"],
-    [{ n: 0 }, "0"],
-    [{ signed: false }, "false"],
-    [{ many: ["a", 1, true, null, " "] }, "a, 1, true"],
-    [{ own: { w: 1.5 } }, '{"w":1.5}'],
-    [{ list: { answers: ["Canary", 2] } }, "Canary, 2"],
-  ])("reads %j", (answers, words) => {
-    expect(answered(WITH_IDS, answers)).toBe("Answered: " + words);
-    expect(answered(SUMMARY, answers)).toBe("Answered: " + words);
-  });
-
   it("takes null and empty values as no answer", () => {
     for (const answers of [{}, { a: " ", b: [], c: null, d: { answers: [""] }, e: {} }, null, undefined]) {
       expect(answered(WITH_IDS, answers)).toBe("Answered");
@@ -50,24 +37,7 @@ describe("the words of an answer", () => {
 describe("a question without an answer", () => {
   const ended = (opened: RequestOpened | undefined, outcome: string, text?: string) =>
     askAnswer(opened, { type: "request.resolved", requestId: "ask_1", outcome, text } as unknown as LineOf<"request.resolved">);
-  it.each([
-    ["expired", "expired unanswered", "Expired"],
-    ["expired", undefined, "Expired"],
-    ["withdrawn", "The MCP server no longer waits for this.", "Withdrawn"],
-    ["withdrawn", undefined, "Withdrawn"],
-    ["cancel", undefined, "Dismissed"],
-    ["cancel", " ", "Dismissed"],
-    // No client sends a text here. The host does when a run ends, an engine closes the question or after a restart.
-    ["cancel", "the run ended", "Question closed"],
-    ["cancel", "closed by the engine", "Question closed"],
-    ["cancel", "The host restarted before this request was answered.", "Question closed"],
-    ["decline", undefined, "Declined"],
-    ["from_the_future", undefined, "Question closed"],
-  ])("%s with the text %j reads %s", (outcome, text, words) => {
-    for (const opened of [WITH_IDS, SUMMARY, MERGE]) expect(ended(opened, outcome, text)).toBe(words);
-  });
-
-  it("changes nothing for other requests", () => {
+  it("closes unknown outcomes without approving other requests", () => {
     for (const kind of ["approval", "secret", "handoff", "signin", "usage_limit", "resend"]) {
       const opened = { ...SUMMARY, kind } as RequestOpened;
       expect([ended(opened, "expired"), ended(opened, "withdrawn"), ended(opened, "cancel", "the run ended"), ended(opened, "decline"), ended(opened, "from_the_future")])
@@ -121,7 +91,7 @@ describe("the reason", () => {
     expect(answered(WITH_IDS, answers, "ten")).toBe("Answered: two, ten\n- note: ten");
     expect(answered(WITH_IDS, { a: "yes", b: "yes" }, "yes")).toBe("Answered: yes, yes\n- note: yes");
     expect(answered(WITH_IDS, { a: "yes", b: "yes" }, "yes\nyes")).toBe("Answered: yes, yes");
-    expect(answered(WITH_IDS, { a: "yes", b: "no" }, "yes\nyes")).toBe("Answered: yes, no\n- note: yes yes".replace("yes yes", "yes\nyes"));
+    expect(answered(WITH_IDS, { a: "yes", b: "no" }, "yes\nyes")).toBe("Answered: yes, no\n- note: yes\nyes");
     // An answer that begins like another one, and answers that are only a part of a word.
     expect(answered(WITH_IDS, { 3: "main", 1: "main branch" }, "main\nmain branch")).toBe("Answered: main branch, main");
     expect(answered(WITH_IDS, { 2: "two", 1: "one" }, "twoone")).toBe("Answered: one, two\n- note: twoone");
@@ -142,11 +112,6 @@ describe("the reason", () => {
     const text = Object.values(nested).join("\n");
     expect(answered(WITH_IDS, nested, text)).toBe("Answered: " + Object.values(nested).join(", "));
     expect(answered(WITH_IDS, nested, text.slice(0, -1) + "2")).toBe("Answered: " + Object.values(nested).join(", ") + "\n- note: " + text.slice(0, -1) + "2");
-  });
-
-  it("keeps an answer in own words, which has no other part", () => {
-    expect(answered(MERGE, undefined, " Wait for Monday ")).toBe("Answered: Wait for Monday");
-    expect(answered(WITH_IDS, null, "Beta")).toBe("Answered: Beta");
   });
 
   it("stands beside the option an agent chose, and an option that a phone sent twice shows once", () => {

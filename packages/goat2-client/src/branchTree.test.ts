@@ -7,49 +7,24 @@ import { planReadOlder } from "./threadCommands.ts";
 const TS = "2026-12-16T00:00:00Z";
 
 function makeTurn(startSeq: number, runId: string, inputId: string, text: string): LogLine[] {
+  const line = { v: 1, at: TS } as const;
   return [
     {
-      v: 1,
-      seq: startSeq,
-      at: TS,
-      type: "input.accepted",
-      inputId,
-      clientRequestId: `req_${inputId}`,
-      from: { kind: "user" },
-      text,
-      mode: "steer",
-      attachments: [],
-      startsRun: true,
+      ...line, seq: startSeq, type: "input.accepted", inputId, clientRequestId: "req_" + inputId,
+      from: { kind: "user" }, text, mode: "steer", attachments: [], startsRun: true,
     },
-    {
-      v: 1,
-      seq: startSeq + 1,
-      at: TS,
-      type: "run.started",
-      runId,
-      inputIds: [inputId],
-      generation: 1,
-      engineRef: null,
-    },
-    {
-      v: 1,
-      seq: startSeq + 2,
-      at: TS,
-      type: "input.delivered",
-      inputId,
-      runId,
-      as: "turn",
-      outcome: "accepted",
-    },
-    {
-      v: 1,
-      seq: startSeq + 3,
-      at: TS,
-      type: "run.finished",
-      runId,
-      outcome: "completed",
-    },
+    { ...line, seq: startSeq + 1, type: "run.started", runId, inputIds: [inputId], generation: 1, engineRef: null },
+    { ...line, seq: startSeq + 2, type: "input.delivered", inputId, runId, as: "turn", outcome: "accepted" },
+    { ...line, seq: startSeq + 3, type: "run.finished", runId, outcome: "completed" },
   ];
+}
+
+function switchBranch(seq: number, previousHeadRunId: string, activeHeadRunId: string | null, rewoundBeforeRunId?: string): LogLine {
+  return {
+    v: 5, seq, at: TS, type: "branch.switched", activeHeadRunId, previousHeadRunId,
+    ...(rewoundBeforeRunId ? { rewoundBeforeRunId } : {}),
+    executionMode: activeHeadRunId === null ? "fresh_root" : "context_carryover",
+  };
 }
 
 describe("projectThreadBranches", () => {
@@ -66,16 +41,7 @@ describe("projectThreadBranches", () => {
       ...makeTurn(2, "run_1", "in_1", "Build X"),
       ...makeTurn(6, "run_2", "in_2", "Use SQLite"),
       ...makeTurn(10, "run_3", "in_3", "Add index"),
-      {
-        v: 5,
-        seq: 14,
-        at: TS,
-        type: "branch.switched",
-        activeHeadRunId: "run_1",
-        previousHeadRunId: "run_3",
-        rewoundBeforeRunId: "run_2",
-        executionMode: "context_carryover",
-      },
+      switchBranch(14, "run_3", "run_1", "run_2"),
       ...makeTurn(15, "run_4", "in_4", "Use Postgres"),
     ];
 
@@ -102,20 +68,7 @@ describe("projectThreadBranches", () => {
     expect(onBranch2.visibleLineSeqs?.has(15)).toBe(true);
 
     // Rewound-without-sending state offers rejoinRunId pointing at MRU leaf (run_4).
-    const rewoundLines: LogLine[] = [
-      ...lines,
-      {
-        v: 5,
-        seq: 19,
-        at: TS,
-        type: "branch.switched",
-        activeHeadRunId: "run_1",
-        previousHeadRunId: "run_4",
-        rewoundBeforeRunId: "run_4",
-        executionMode: "context_carryover",
-      },
-    ];
-    const rewound = projectThreadBranches(rewoundLines);
+    const rewound = projectThreadBranches([...lines, switchBranch(19, "run_4", "run_1", "run_4")]);
     expect(rewound.activeHeadRunId).toBe("run_1");
     expect(rewound.rejoinRunId).toBe("run_4");
     expect(rewound.rewoundBeforeRunId).toBe("run_4");
@@ -125,36 +78,11 @@ describe("projectThreadBranches", () => {
     const lines: LogLine[] = [
       ...makeTurn(2, "r1", "in1", "First root prompt"),
       {
-        v: 1,
-        seq: 6,
-        at: TS,
-        type: "input.accepted",
-        inputId: "in1_steer",
-        from: { kind: "user" },
-        mode: "steer",
-        text: "Mid-run steer",
-        clientRequestId: "c-steer",
+        v: 1, seq: 6, at: TS, type: "input.accepted", inputId: "in1_steer", from: { kind: "user" },
+        mode: "steer", text: "Mid-run steer", clientRequestId: "c-steer",
       },
-      {
-        v: 1,
-        seq: 7,
-        at: TS,
-        type: "input.delivered",
-        inputId: "in1_steer",
-        runId: "r1",
-        as: "steer",
-        outcome: "accepted",
-      },
-      {
-        v: 5,
-        seq: 8,
-        at: TS,
-        type: "branch.switched",
-        activeHeadRunId: null,
-        previousHeadRunId: "r1",
-        rewoundBeforeRunId: "r1",
-        executionMode: "fresh_root",
-      },
+      { v: 1, seq: 7, at: TS, type: "input.delivered", inputId: "in1_steer", runId: "r1", as: "steer", outcome: "accepted" },
+      switchBranch(8, "r1", null, "r1"),
     ];
     const atRoot = projectThreadBranches(lines);
     expect(atRoot.hasBranches).toBe(true);
@@ -166,15 +94,7 @@ describe("projectThreadBranches", () => {
       ...lines,
       ...makeTurn(9, "r2", "in2", "Second root prompt"),
       ...makeTurn(13, "r3", "in3", "Follow-up on root 2"),
-      {
-        v: 5,
-        seq: 17,
-        at: TS,
-        type: "branch.switched",
-        activeHeadRunId: "r1",
-        previousHeadRunId: "r3",
-        executionMode: "context_carryover",
-      },
+      switchBranch(17, "r3", "r1"),
     ];
     const backToR1 = projectThreadBranches(withBranch2);
     expect(backToR1.activeHeadRunId).toBe("r1");
@@ -200,13 +120,9 @@ describe("projectThreadBranches", () => {
       { seq: 50, type: "branch.switched" },
     ];
     expect(newestSeqGapBefore(sparse)).toBe(50);
-    const plan = planReadOlder({
-      thread: { hasOlder: true, childHasOlder: true, pageReqId: null, lines: sparse },
-      threadId: "t1",
-      machine: undefined,
-      reqId: "p1",
-      limit: 100,
-    });
+    const read = { threadId: "t1", machine: undefined, limit: 100 };
+    const thread = { hasOlder: true, childHasOlder: true, pageReqId: null };
+    const plan = planReadOlder({ ...read, reqId: "p1", thread: { ...thread, lines: sparse } });
     expect(plan).toEqual({
       kind: "send",
       cursor: undefined,
@@ -217,14 +133,7 @@ describe("projectThreadBranches", () => {
 
     // Skipped unknown event tags inside a gap: once `read_page(before: 50)` returns without seq 49,
     // `recordResolvedGapBefore` records 50 so pagination advances monotonically instead of looping.
-    const afterSkippedPage = [
-      { seq: 1, type: "thread.created" },
-      { seq: 2, type: "input.accepted" },
-      { seq: 3, type: "run.started" },
-      { seq: 4, type: "run.finished" },
-      { seq: 20, type: "run.finished" },
-      { seq: 50, type: "branch.switched" },
-    ];
+    const afterSkippedPage = [...sparse.slice(0, 4), { seq: 20, type: "run.finished" }, ...sparse.slice(4)];
     const cleared1 = recordResolvedGapBefore(afterSkippedPage, 50, undefined);
     expect(cleared1).toEqual([50]);
     expect(newestSeqGapBefore(afterSkippedPage, undefined, cleared1)).toBe(20);
@@ -234,42 +143,20 @@ describe("projectThreadBranches", () => {
 
     // When the oldest seq (e.g. 500) was already cleared after an all-skipped page, planReadOlder
     // stops cleanly instead of falling back to 500 or 1.
-    expect(
-      planReadOlder({
-        thread: {
-          hasOlder: true,
-          childHasOlder: true,
-          pageReqId: null,
-          lines: [{ seq: 500, type: "branch.switched" }],
-          clearedGapBefores: [500],
-        },
-        threadId: "t1",
-        machine: undefined,
-        reqId: "p-stop",
-        limit: 100,
-      }),
-    ).toBeNull();
+    expect(planReadOlder({
+      ...read, reqId: "p-stop",
+      thread: { ...thread, lines: [{ seq: 500, type: "branch.switched" }], clearedGapBefores: [500] },
+    })).toBeNull();
 
     // Forked thread with all local lines loaded (no local gap) and inherited.status === "pending"
     // must still plan `before: 1, includeInherited: true` to load the first inherited page.
-    expect(
-      planReadOlder({
-        thread: {
-          hasOlder: true,
-          childHasOlder: true,
-          pageReqId: null,
-          lines: [
-            { seq: 1, type: "thread.created" },
-            { seq: 2, type: "branch.switched" },
-          ],
-          inherited: { status: "pending" },
-        },
-        threadId: "t1",
-        machine: undefined,
-        reqId: "p-inh",
-        limit: 100,
-      }),
-    ).toEqual({
+    expect(planReadOlder({
+      ...read, reqId: "p-inh",
+      thread: {
+        ...thread, lines: [{ seq: 1, type: "thread.created" }, { seq: 2, type: "branch.switched" }],
+        inherited: { status: "pending" },
+      },
+    })).toEqual({
       kind: "send",
       cursor: undefined,
       frame: { type: "read_page", reqId: "p-inh", threadId: "t1", before: 1, limit: 100, includeInherited: true },

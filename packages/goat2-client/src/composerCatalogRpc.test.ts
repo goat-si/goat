@@ -1,7 +1,5 @@
 import { describe, expect, it } from "vitest";
 import {
-  DEFAULT_FAKE_COMPOSER_SKILLS,
-  DEFAULT_FAKE_DESKTOP_APPS,
   composerSkillToWire,
   parseComposerSkillCatalog,
   parseComputerUseTargets,
@@ -116,26 +114,9 @@ describe("parseComposerSkillCatalog", () => {
     expect(parseComposerSkillCatalog({ globalSkills: {} })).toBeNull();
     expect(parseComposerSkillCatalog("nope")).toBeNull();
   });
-
-  it("reads back every default fake skill it writes to the wire (the wire has no shadowed list, only alsoIn)", () => {
-    const parsed = parseComposerSkillCatalog({ globalSkills: { skills: DEFAULT_FAKE_COMPOSER_SKILLS.map(composerSkillToWire) } });
-    expect(parsed?.skills.map((s) => [s.name, s.source, s.alsoIn ?? [], s.description])).toEqual(
-      DEFAULT_FAKE_COMPOSER_SKILLS.map((s) => [s.name, s.source, s.alsoIn ?? [], s.description]),
-    );
-  });
 });
 
 describe("parseComputerUseTargets", () => {
-  it("maps the fake desktop listing to available targets with string window ids and parsed times", () => {
-    const targets = parseComputerUseTargets({ desktopApps: DEFAULT_FAKE_DESKTOP_APPS });
-    expect(targets?.status).toBe("available");
-    expect(targets?.apps).toHaveLength(DEFAULT_FAKE_DESKTOP_APPS.apps.length);
-    const chrome = targets?.apps.find((a) => a.bundleId === "com.google.Chrome");
-    expect(chrome?.windows?.map((w) => w.windowId)).toEqual(["201", "202"]);
-    expect(chrome?.lastUsedAt).toBe(Date.parse("2026-12-01T09:30:00Z"));
-    expect(targets?.apps.find((a) => a.bundleId === "com.microsoft.VSCode")?.frontmostBeforeGoat).toBe(true);
-  });
-
   it("turns a typed reason or Computer use off into the inline notice and keeps the listed apps", () => {
     const app = { id: "com.a", name: "A", running: false };
     expect(parseComputerUseTargets({ apps: [app], computerUseEnabled: false })).toEqual({

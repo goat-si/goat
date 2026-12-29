@@ -22,8 +22,8 @@ import { calls, flush, makeClock, makeTestHostWebContents } from "../test-fixtur
 // which may hand back a fake-IP proxy address (198.18.0.0/15) that the egress guard rightly refuses.
 const PUBLIC_DNS_EGRESS = { lookup: async () => [{ address: "93.184.216.34", family: 4 as const }] };
 
-const makePngHeader = (width: number, height: number): Buffer => {
-  const buf = Buffer.alloc(33);
+const makePngHeader = (width: number, height: number, bytes = 33): Buffer => {
+  const buf = Buffer.alloc(Math.max(33, bytes));
   Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(buf, 0);
   buf.writeUInt32BE(13, 8);
   buf.write("IHDR", 12, "ascii");
@@ -33,7 +33,7 @@ const makePngHeader = (width: number, height: number): Buffer => {
 };
 
 /** Real timers (capture retries wait 120 ms), a fixed clock for the artifact names. */
-const makeManager = (clock?: ReturnType<typeof makeClock>) => {
+const makeManager = (clock?: ReturnType<typeof makeClock>, backgroundThrottling?: ReturnType<typeof createBackgroundThrottlingController>) => {
   const logs: string[] = [];
   let fromId: (id: number) => unknown = () => null;
   const port: PreviewPort = {
@@ -45,7 +45,7 @@ const makeManager = (clock?: ReturnType<typeof makeClock>) => {
     log: (line) => logs.push(line),
   };
   const artifacts = makeArtifactPort();
-  const manager = createPreviewManager(port, { artifacts, egress: PUBLIC_DNS_EGRESS });
+  const manager = createPreviewManager(port, { artifacts, egress: PUBLIC_DNS_EGRESS, ...(backgroundThrottling ? { backgroundThrottling } : {}) });
   return {
     manager,
     artifacts,
@@ -434,21 +434,7 @@ describe("PreviewManager frame capture", () => {
 
   it("coordinates with a shared backgroundThrottling controller so window reveal never breaks active capture", async () => {
     const controller = createBackgroundThrottlingController();
-    const logs: string[] = [];
-    let fromId: (id: number) => unknown = () => null;
-    const port: PreviewPort = {
-      fromId: (id) => fromId(id) as Electron.WebContents | null,
-      platform: "darwin",
-      now: () => Date.UTC(2026, 10, 29, 12),
-      setTimeout: (callback, delayMs) => setTimeout(callback, delayMs),
-      clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
-      log: (line) => logs.push(line),
-    };
-    const manager = createPreviewManager(port, {
-      artifacts: makeArtifactPort(),
-      egress: PUBLIC_DNS_EGRESS,
-      backgroundThrottling: controller,
-    });
+    const { manager, setFromId } = makeManager(undefined, controller);
     let throttled = true;
     const setBackgroundThrottling = mock.fn((enabled: boolean) => {
       throttled = enabled;
@@ -466,7 +452,7 @@ describe("PreviewManager frame capture", () => {
       },
     } as unknown as Electron.BrowserWindow;
     const guest = makeCaptureGuest({ capturePage: async () => pngImage(Buffer.from("a")) });
-    fromId = () => guest.wc;
+    setFromId(() => guest.wc);
 
     await manager.createTab("tab_shared_throttle");
     await manager.registerWebview("tab_shared_throttle", guest.wc.id);
@@ -778,18 +764,9 @@ describe("PreviewManager artifacts", () => {
   });
 
   it("iteratively downscales oversized automation PNGs to fit budget while preserving CSS viewport dimensions", async () => {
-    const makeOversizedPng = (width: number, height: number, bytes: number): Buffer => {
-      const buf = Buffer.alloc(Math.max(33, bytes));
-      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(buf, 0);
-      buf.writeUInt32BE(13, 8);
-      buf.write("IHDR", 12, "ascii");
-      buf.writeUInt32BE(width, 16);
-      buf.writeUInt32BE(height, 20);
-      return buf;
-    };
     const resizedWidths: number[] = [];
     const makeResizable = (w: number, h: number) => ({
-      toPNG: () => makeOversizedPng(w, h, w >= 1200 ? 3 * 1024 * 1024 : 512 * 1024),
+      toPNG: () => makePngHeader(w, h, w >= 1200 ? 3 * 1024 * 1024 : 512 * 1024),
       getSize: () => ({ width: w, height: h }),
       resize: ({ width, height }: { width?: number; height?: number }) => {
         const nextW = width ?? w;
@@ -811,6 +788,21 @@ describe("PreviewManager artifacts", () => {
     assert.ok(resizedWidths.length >= 1);
   });
 
+  async function captureAgentTab(manager: ReturnType<typeof createPreviewManager>, guestId: number, url = "https://example.com") {
+    const port = manager.automation.portFor("goat2-local:thread-diag");
+    manager.subscribeAgentTabRequests((req) => {
+      if (req.action !== "open") return;
+      const runtime = runtimeTabIdFor(req.threadKey, req.tabId)!;
+      void manager.createTab(runtime).then(() => manager.registerWebview(runtime, guestId));
+    });
+    const opened = await port.openAgentTab({ requestId: `${port.epoch}.c:1`, url });
+    assert.ok("tabId" in opened);
+    await flush();
+    const res = await port.capturePng(opened);
+    port.dispose();
+    return { res, tabId: opened.tabId };
+  }
+
   it("logs diagnostics and maps unrecoverable capturePage failures to capture_surface_unavailable via Manager automation", async () => {
     const kit = makeManager();
     const guest = makeCaptureGuest({
@@ -820,30 +812,14 @@ describe("PreviewManager artifacts", () => {
       },
     });
     kit.setFromId(() => guest.wc);
-    const port = kit.manager.automation.portFor("goat2-local:thread-diag");
-    kit.manager.subscribeAgentTabRequests((req) => {
-      if (req.action === "open") {
-        const runtimeTabId = runtimeTabIdFor(req.threadKey, req.tabId);
-        if (!runtimeTabId) return;
-        void (async () => {
-          await kit.manager.createTab(runtimeTabId);
-          await kit.manager.registerWebview(runtimeTabId, guest.wc.id);
-        })();
-      }
-    });
-    const opened = await port.openAgentTab({ requestId: `${port.epoch}.c:1`, url: "https://example.com" });
-    assert.ok("tabId" in opened, "expected opened tab ref");
-    await flush();
-    const res = await port.capturePng(opened);
-    assert.equal("kind" in res && res.kind, "refused");
-    if ("kind" in res) {
-      assert.equal(res.reason, "capture_surface_unavailable");
-    }
+    const { res } = await captureAgentTab(kit.manager, guest.wc.id);
+    assert.ok("kind" in res && res.kind === "refused");
+    assert.equal(res.reason, "capture_surface_unavailable");
     assert.ok(
       kit.logs.some((line) => line.includes("Preview automation screenshot failed") && line.includes("captureScreenshot.capturePage")),
       `expected diagnostic log, got: ${JSON.stringify(kit.logs)}`,
     );
-    port.dispose();
+    await kit.manager.destroy();
   });
 
   it("bounds hung CDP Page.captureScreenshot fallback with a timeout, cleans up masks, resets capturing, and maps to capture_timeout", async () => {
@@ -871,33 +847,13 @@ describe("PreviewManager artifacts", () => {
     fromId = () => guest.wc;
     const latestCapturing = new Map<string, boolean>();
     manager.subscribeStateChanges((tabId, state) => latestCapturing.set(tabId, state.capturing));
-    const autoPort = manager.automation.portFor("goat2-local:thread-hang");
-    let openedRuntimeId: string | undefined;
-    manager.subscribeAgentTabRequests((req) => {
-      if (req.action === "open") {
-        const runtimeTabId = runtimeTabIdFor(req.threadKey, req.tabId);
-        if (!runtimeTabId) return;
-        openedRuntimeId = runtimeTabId;
-        void (async () => {
-          await manager.createTab(runtimeTabId);
-          await manager.registerWebview(runtimeTabId, guest.wc.id);
-        })();
-      }
-    });
-    const opened = await autoPort.openAgentTab({ requestId: `${autoPort.epoch}.c:1`, url: "https://example.com" });
-    assert.ok("tabId" in opened, "expected opened tab ref");
-    await flush();
-
-    const res = await autoPort.capturePng(opened);
-    assert.equal("kind" in res && res.kind, "refused");
-    if ("kind" in res) {
-      assert.equal(res.reason, "capture_timeout");
-    }
-    assert.ok(openedRuntimeId, "expected runtimeTabId");
-    assert.equal(latestCapturing.get(openedRuntimeId), false, "capturing must reset false after hung fallback timeout");
+    const { res, tabId } = await captureAgentTab(manager, guest.wc.id);
+    assert.ok("kind" in res && res.kind === "refused");
+    assert.equal(res.reason, "capture_timeout");
+    assert.equal(latestCapturing.get(tabId), false, "capturing must reset after timeout");
     assert.equal(cdp.helperCalls.at(-1)?.method, "cleanup", "redaction masks must be cleaned up after hung fallback timeout");
     assert.ok(logs.some((line) => line.includes("Preview CDP screenshot fallback failed")));
-    autoPort.dispose();
+    await manager.destroy();
   });
 
   it("BR-N1: retries once after 250ms settle on subframe-navigated, masks persistently churning ad iframes opaquely, and keeps main-frame/secret-fence fail-closed as transient_frame_navigation", async () => {
@@ -916,73 +872,28 @@ describe("PreviewManager artifacts", () => {
       log: (line) => logs.push(line),
     });
 
-    // Layer 1 + 2: Ad iframe navigates on attempt 1 AND keeps navigating on attempt 2 ->
-    // attempt 2 keeps ownerShown=false (opaque parent mask, zero pixel leak) and screenshot succeeds!
-    const logs1: string[] = [];
-    const cdp1 = makeFakeCdp({ frames: [TOP_FRAME, adFrame] });
-    let captureCount1 = 0;
-    const guest1 = makeCaptureGuest({
-      id: 91,
-      cdp: cdp1,
-      capturePage: async () => {
-        captureCount1 += 1;
-        // Emit navigation on every real capture pass (warmup + attempt 1 + attempt 2)
-        cdp1.emit("Page.frameNavigated", { frame: { id: adFrame.frameId } });
-        return pngImage(Buffer.from("redacted-png"));
-      },
-    });
-    const manager1 = createPreviewManager(makeFastPort(logs1, () => guest1.wc), { artifacts: makeArtifactPort(), egress: PUBLIC_DNS_EGRESS });
-    const autoPort1 = manager1.automation.portFor("goat2-local:thread-brn1-ok");
-    manager1.subscribeAgentTabRequests((req) => {
-      if (req.action === "open") {
-        const rt = runtimeTabIdFor(req.threadKey, req.tabId);
-        if (!rt) return;
-        void (async () => {
-          await manager1.createTab(rt);
-          await manager1.registerWebview(rt, guest1.wc.id);
-        })();
-      }
-    });
-    const opened1 = await autoPort1.openAgentTab({ requestId: `${autoPort1.epoch}.c:1`, url: "https://www.naver.com" });
-    assert.ok("tabId" in opened1);
-    await flush();
-    const shot1 = await autoPort1.capturePng(opened1);
-    assert.ok(!("kind" in shot1), `expected screenshot success after settle+mask retry, got ${JSON.stringify(shot1)}`);
-    assert.equal(cdp1.nodeCalls.filter((c) => c.method === "showOwner").length, 1, "attempt 2 must keep churning ad subframe owner hidden");
-    assert.ok(captureCount1 >= 2, "expected settle retry after subframe navigation");
-    autoPort1.dispose();
-
-    // Layer 3a: Top-frame navigation stays strictly fail-closed as transient_frame_navigation (not redaction_refused).
-    const logs2: string[] = [];
-    const cdp2 = makeFakeCdp({ frames: [TOP_FRAME] });
-    const guest2 = makeCaptureGuest({
-      id: 92,
-      cdp: cdp2,
-      capturePage: async () => {
-        cdp2.emit("Page.frameNavigated", { frame: { id: TOP_FRAME.frameId } });
-        return pngImage(Buffer.from("leaked-top-nav"));
-      },
-    });
-    const manager2 = createPreviewManager(makeFastPort(logs2, () => guest2.wc), { artifacts: makeArtifactPort(), egress: PUBLIC_DNS_EGRESS });
-    const autoPort2 = manager2.automation.portFor("goat2-local:thread-brn1-top");
-    manager2.subscribeAgentTabRequests((req) => {
-      if (req.action === "open") {
-        const rt = runtimeTabIdFor(req.threadKey, req.tabId);
-        if (!rt) return;
-        void (async () => {
-          await manager2.createTab(rt);
-          await manager2.registerWebview(rt, guest2.wc.id);
-        })();
-      }
-    });
-    const opened2 = await autoPort2.openAgentTab({ requestId: `${autoPort2.epoch}.c:1`, url: "https://www.naver.com" });
-    assert.ok("tabId" in opened2);
-    await flush();
-    const shot2 = await autoPort2.capturePng(opened2);
-    assert.equal("kind" in shot2 && shot2.kind, "refused");
-    if ("kind" in shot2) {
-      assert.equal(shot2.reason, "transient_frame_navigation");
+    async function navigateDuringCapture(frame: typeof TOP_FRAME) {
+      const cdp = makeFakeCdp({ frames: frame === TOP_FRAME ? [TOP_FRAME] : [TOP_FRAME, frame] });
+      const guest = makeCaptureGuest({
+        cdp,
+        capturePage: async () => {
+          cdp.emit("Page.frameNavigated", { frame: { id: frame.frameId } });
+          return pngImage(Buffer.from("frame"));
+        },
+      });
+      const manager = createPreviewManager(makeFastPort([], () => guest.wc), { artifacts: makeArtifactPort(), egress: PUBLIC_DNS_EGRESS });
+      const { res } = await captureAgentTab(manager, guest.wc.id, "https://www.naver.com");
+      await manager.destroy();
+      return { res, cdp, captures: guest.wc.capturePage.mock.callCount() };
     }
-    autoPort2.dispose();
+
+    const ad = await navigateDuringCapture(adFrame);
+    assert.ok(!("kind" in ad.res), JSON.stringify(ad.res));
+    assert.equal(ad.cdp.nodeCalls.filter((c) => c.method === "showOwner").length, 1, "keep the ad masked on retry");
+    assert.ok(ad.captures >= 2);
+
+    const top = await navigateDuringCapture(TOP_FRAME);
+    assert.ok("kind" in top.res && top.res.kind === "refused");
+    assert.equal(top.res.reason, "transient_frame_navigation");
   });
 });

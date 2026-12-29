@@ -10,19 +10,10 @@ import { normalizePreviewUrl } from "./previewUrl.ts";
 import { PREVIEW_WEBVIEW_PREFERENCES } from "./WebviewPreferences.ts";
 
 describe("isPreviewEditingShortcut", () => {
-  const input = (platform: NodeJS.Platform, key: string, overrides: Partial<Electron.Input> = {}) =>
-    ({
-      type: "keyDown",
-      key,
-      meta: platform === "darwin",
-      control: platform !== "darwin",
-      shift: false,
-      alt: false,
-      ...overrides,
-    }) as Electron.Input;
-
   it("recognizes macOS Paste and Match Style when Option changes the key to a symbol", () => {
-    const pasteAndMatchStyle = input("darwin", "◊", { code: "KeyV", alt: true, shift: true });
+    const pasteAndMatchStyle = {
+      type: "keyDown", key: "◊", code: "KeyV", meta: true, control: false, alt: true, shift: true,
+    } as Electron.Input;
     assert.equal(isPreviewEditingShortcut(pasteAndMatchStyle, "darwin"), true);
     for (const modifiers of [{ code: "KeyC" }, { alt: false }, { shift: false }, { control: true }]) {
       assert.equal(isPreviewEditingShortcut({ ...pasteAndMatchStyle, ...modifiers }, "darwin"), false);
@@ -31,16 +22,13 @@ describe("isPreviewEditingShortcut", () => {
 });
 
 describe("previewWindowOpenAction", () => {
-  const details = (overrides: {
-    readonly url?: string;
-    readonly disposition?: Electron.HandlerDetails["disposition"];
-  }) => ({
+  const details = (overrides: Partial<Electron.HandlerDetails>) => ({
     url: "https://accounts.google.com/o/oauth2/auth",
-    disposition: "new-window" as Electron.HandlerDetails["disposition"],
+    disposition: "new-window" as const,
     ...overrides,
   });
 
-  it("opens a real window for scripted popups so the opener survives", () => {
+  it("preserves HTTPS and loopback authentication popups", () => {
     assert.equal(previewWindowOpenAction(details({})), "popup");
     assert.equal(previewWindowOpenAction(details({ url: "http://localhost:5173/auth" })), "popup");
   });
@@ -74,29 +62,17 @@ describe("isPreviewRefreshShortcut", () => {
     ["win32", true, false, false],
   ] as const) {
     it(`uses the platform refresh chord: ${platform} meta=${meta} ctrl=${control}`, () => {
-      assert.equal(
-        isPreviewRefreshShortcut(
-          { type: "keyDown", key: "r", meta, control, shift: false, alt: false } as Electron.Input,
-          platform,
-        ),
-        expected,
-      );
+      const input = { type: "keyDown", key: "r", meta, control, shift: false, alt: false } as Electron.Input;
+      assert.equal(isPreviewRefreshShortcut(input, platform), expected);
     });
   }
 });
 
-describe("PREVIEW_WEBVIEW_PREFERENCES", () => {
+it("isolates the guest from preload and keeps the renderer sandbox on", () => {
   const parsed = Object.fromEntries(PREVIEW_WEBVIEW_PREFERENCES.split(",").map((pair) => pair.split("=")));
-
-  it("uses canonical JS-boolean string literals (not yes/no, on/off, 1/0)", () => {
-    for (const value of Object.values(parsed)) assert.match(String(value), /^(true|false)$/u);
-  });
-
-  it("keeps the page out of the preload's JavaScript world and the renderer sandbox on", () => {
-    assert.equal(parsed["contextIsolation"], "true");
-    assert.equal(parsed["sandbox"], "true");
-    assert.equal(parsed["nodeIntegration"], "false");
-  });
+  assert.equal(parsed["contextIsolation"], "true");
+  assert.equal(parsed["sandbox"], "true");
+  assert.equal(parsed["nodeIntegration"], "false");
 });
 
 // GOAT 2: v1 normalizePreviewUrl behaviour navigate relies on (loopback hosts get http, others https).

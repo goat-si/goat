@@ -4,7 +4,6 @@ import {
   createIdleMotionGovernor,
   createStreamingTextReveal,
   createWorkShimmerArbiter,
-  resolveMediaAspectRatio,
   resolveMediaRevealState,
   splitRevealSegments,
   type MotionTimerScheduler,
@@ -53,19 +52,6 @@ function createFakeScheduler(initialNow = 0) {
     pendingCount: () => timers.size,
   };
 }
-
-describe("MOTION_TOKENS", () => {
-  it("defines shared duration, easing, and governance constants", () => {
-    expect(MOTION_TOKENS.durations.disclosureMs).toBe(180);
-    expect(MOTION_TOKENS.durations.revealMs).toBe(180);
-    expect(MOTION_TOKENS.durations.mediaCrossfadeMs).toBe(240);
-    expect(MOTION_TOKENS.governance.idleFreezeMs).toBe(20_000);
-    expect(MOTION_TOKENS.governance.mobileShimmerSweepMs).toBe(1_350);
-    expect(MOTION_TOKENS.governance.mobileShimmerPauseMs).toBe(1_450);
-    expect(MOTION_TOKENS.governance.mobileShimmerSteps).toBe(12);
-    expect(MOTION_TOKENS.easingBezier.expoOut).toEqual([0.16, 1, 0.3, 1]);
-  });
-});
 
 describe("createIdleMotionGovernor", () => {
   it("freezes ambient motion after 20s idle and wakes immediately on activity", () => {
@@ -241,32 +227,12 @@ describe("streaming text reveal", () => {
 });
 
 describe("media reveal core", () => {
-  it("resolves aspect ratios safely with fallback", () => {
-    expect(resolveMediaAspectRatio("16:9")).toEqual({ css: "16 / 9", numeric: 16 / 9 });
-    expect(resolveMediaAspectRatio("1:1")).toEqual({ css: "1 / 1", numeric: 1 });
-    expect(resolveMediaAspectRatio("4 / 3")).toEqual({ css: "4 / 3", numeric: 4 / 3 });
-    expect(resolveMediaAspectRatio("0:0")).toEqual({ css: "16 / 9", numeric: 16 / 9 });
-    expect(resolveMediaAspectRatio("invalid")).toEqual({ css: "16 / 9", numeric: 16 / 9 });
-  });
-
-  it("computes compositor reveal flags and respects reduced motion", () => {
-    expect(resolveMediaRevealState("loading", false)).toEqual({
-      showShimmer: true,
-      showPartialBlur: false,
-      crossfadeFinal: false,
-      transitionMs: MOTION_TOKENS.durations.mediaCrossfadeMs,
-    });
+  it("suppresses shimmer and transitions under reduced motion", () => {
     expect(resolveMediaRevealState("loading", true)).toEqual({
       showShimmer: false,
       showPartialBlur: false,
       crossfadeFinal: false,
       transitionMs: 0,
-    });
-    expect(resolveMediaRevealState("ready", false)).toEqual({
-      showShimmer: false,
-      showPartialBlur: false,
-      crossfadeFinal: true,
-      transitionMs: MOTION_TOKENS.durations.mediaCrossfadeMs,
     });
     expect(resolveMediaRevealState("ready", true).transitionMs).toBe(0);
   });

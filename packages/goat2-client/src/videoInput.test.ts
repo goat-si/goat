@@ -38,53 +38,14 @@ describe("resolveModelVideoInput", () => {
 });
 
 describe("classifyVideoDelivery", () => {
-  it("marks supported videos within limit as native", () => {
-    expect(
-      classifyVideoDelivery(NATIVE_VIDEO, { mimeType: "video/mp4", sizeBytes: 1024 }),
-    ).toEqual({
-      mode: "native",
-      reason: "native",
-      maxBytes: NATIVE_VIDEO.maxBytes,
-    });
-  });
-
-  it("marks videos as path-only when model lacks capability", () => {
-    expect(
-      classifyVideoDelivery(null, { mimeType: "video/mp4", sizeBytes: 1024 }),
-    ).toEqual({
-      mode: "path-only",
-      reason: "unsupported-model",
-      maxBytes: null,
-    });
-  });
-
-  it("marks unsupported video containers as path-only", () => {
-    expect(
-      classifyVideoDelivery(NATIVE_VIDEO, { mimeType: "video/x-matroska", sizeBytes: 1024 }),
-    ).toEqual({
-      mode: "path-only",
-      reason: "unsupported-format",
-      maxBytes: NATIVE_VIDEO.maxBytes,
-    });
-  });
-
-  it("marks oversized or empty videos as path-only", () => {
-    expect(
-      classifyVideoDelivery(NATIVE_VIDEO, {
-        mimeType: "video/mp4",
-        sizeBytes: NATIVE_VIDEO.maxBytes + 1,
-      }),
-    ).toEqual({
-      mode: "path-only",
-      reason: "too-large",
-      maxBytes: NATIVE_VIDEO.maxBytes,
-    });
-    expect(
-      classifyVideoDelivery(NATIVE_VIDEO, { mimeType: "video/mp4", sizeBytes: 0 }),
-    ).toEqual({
-      mode: "path-only",
-      reason: "unsupported-format",
-      maxBytes: NATIVE_VIDEO.maxBytes,
-    });
+  const max = NATIVE_VIDEO.maxBytes;
+  it.each([
+    [NATIVE_VIDEO, "video/mp4", 1024, "native", "native", max],
+    [null, "video/mp4", 1024, "path-only", "unsupported-model", null],
+    [NATIVE_VIDEO, "video/x-matroska", 1024, "path-only", "unsupported-format", max],
+    [NATIVE_VIDEO, "video/mp4", max + 1, "path-only", "too-large", max],
+    [NATIVE_VIDEO, "video/mp4", 0, "path-only", "unsupported-format", max],
+  ] as const)("classifies video delivery %#", (model, mimeType, sizeBytes, mode, reason, maxBytes) => {
+    expect(classifyVideoDelivery(model, { mimeType, sizeBytes })).toEqual({ mode, reason, maxBytes });
   });
 });

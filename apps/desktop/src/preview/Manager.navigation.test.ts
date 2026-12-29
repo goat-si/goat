@@ -2,38 +2,23 @@
 import assert from "node:assert/strict";
 import * as NodeEvents from "node:events";
 import { it, mock } from "node:test";
-import { makeTestManager } from "../test-fixtures/previewTestkit.ts";
+import { makeTestManager, makeTestPreviewWebContents } from "../test-fixtures/previewTestkit.ts";
 
 const makeContents = (id: number, loadURL: (url: string) => Promise<void>, extra: object = {}) => {
-  const contents = Object.assign(new NodeEvents.EventEmitter(), {
-    id,
-    isDestroyed: () => false,
-    getType: () => "webview",
+  const events = new NodeEvents.EventEmitter();
+  return {
+    ...makeTestPreviewWebContents(id),
+    on: events.on.bind(events),
+    once: events.once.bind(events),
+    off: events.off.bind(events),
+    emit: events.emit.bind(events),
     getURL: () => "about:blank",
     getTitle: () => "",
-    isLoadingMainFrame: () => false,
-    isDevToolsOpened: () => false,
-    getZoomFactor: () => 1,
-    setZoomFactor: mock.fn(),
-    setAudioMuted: mock.fn(),
-    isCurrentlyAudible: () => false,
-    send: mock.fn(),
-    setIgnoreMenuShortcuts: mock.fn(),
-    setWindowOpenHandler: mock.fn(),
-    isFocused: () => true,
-    focusedFrame: {},
     ipc: new NodeEvents.EventEmitter(),
     session: Object.assign(new NodeEvents.EventEmitter(), { fetch: mock.fn() }),
-    navigationHistory: { canGoBack: () => false, canGoForward: () => false },
-    debugger: Object.assign(new NodeEvents.EventEmitter(), {
-      isAttached: () => false,
-      attach: mock.fn(),
-      sendCommand: mock.fn(),
-    }),
     loadURL: mock.fn(loadURL),
     ...extra,
-  });
-  return contents;
+  };
 };
 
 it("accepts a redirect but rejects a load superseded by another navigate", async () => {
@@ -41,7 +26,7 @@ it("accepts a redirect but rejects a load superseded by another navigate", async
   const started = Promise.withResolvers<void>();
   let rejectFirst: (error: Error) => void = () => {};
   const aborted = () => Object.assign(new Error("ERR_ABORTED"), { errno: -3 });
-  const contents: NodeEvents.EventEmitter = makeContents(42, (url: string) => {
+  const contents: ReturnType<typeof makeContents> = makeContents(42, (url: string) => {
     contents.emit("did-start-navigation", { isMainFrame: true, isSameDocument: false, url });
     if (url.endsWith("/first"))
       return new Promise<void>((_resolve, reject) => {

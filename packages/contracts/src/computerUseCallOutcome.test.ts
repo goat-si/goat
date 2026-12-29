@@ -4,25 +4,14 @@ import { ComputerUseLeaseReport } from "./cua.ts";
 
 const decode = Schema.decodeUnknownSync(ComputerUseLeaseReport);
 it("decodes a call outcome and existing lease reports", () => {
-  assert.deepEqual(
-    decode({
-      type: "callOutcome",
-      controlId: "control:1",
-      tool: "click",
-      app: { id: "fixture.app", name: "Fixture" },
-      verdict: "sent",
-    }),
-    {
-      type: "callOutcome",
-      controlId: "control:1",
-      tool: "click",
-      app: { id: "fixture.app", name: "Fixture" },
-      verdict: "sent",
-    },
-  );
-  assert.deepEqual(decode({ controlId: "control:1", pid: 10, windowId: 20 }), {
+  const outcome = {
+    type: "callOutcome",
     controlId: "control:1",
-    pid: 10,
-    windowId: 20,
-  });
+    tool: "click",
+    app: { id: "fixture.app", name: "Fixture" },
+    verdict: "sent",
+  } as const;
+  const legacy = { controlId: "control:1", pid: 10, windowId: 20 };
+  assert.deepEqual(decode(outcome), outcome);
+  assert.deepEqual(decode(legacy), legacy);
 });

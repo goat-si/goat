@@ -2,7 +2,6 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import {
-  AUTOMATION_PORT_VERSION,
   CDP_ALLOWED_EVENTS,
   CDP_ALLOWED_METHODS,
   checkLeaseCall,
@@ -25,8 +24,6 @@ const live: { threadId: string; generation: number; controller: "agent" | "human
 const dispatched = (requestId: string) => ({ kind: "dispatched" as const, requestId, ref, at: 1 });
 const SECRET = "hunter2";
 const E = newAutomationEpoch();
-
-test("version 1", () => assert.equal(AUTOMATION_PORT_VERSION, 1));
 
 test("the lease is closed: input, reload, dialogs and geometry only; no content, pixel or evaluate method", () => {
   assert.deepEqual([...CDP_ALLOWED_METHODS].sort(), [

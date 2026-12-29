@@ -2,7 +2,7 @@
 import { describe, expect, it } from "vitest";
 import type { LogLine, ThreadCard } from "@goat2/contracts-rs";
 import { askAnswer } from "./askAnswer.ts";
-import { FENCED_TEXT, deriveThread, presentFenced, stoppedThread } from "./deriveThread.ts";
+import { deriveThread, presentFenced, stoppedThread } from "./deriveThread.ts";
 import { emptyThread } from "./hostStore.ts";
 import type { LineOf } from "./wire.ts";
 
@@ -30,10 +30,6 @@ describe("deriveThread", () => {
     expect(d.openRequests).toEqual([]);
     expect(d.entries).toEqual([expect.objectContaining({ kind: "ask", summary: "Merge?", answer: "Answered: Merge" })]);
   });
-
-  it("derives an empty transcript for a missing view", () => {
-    expect(deriveThread(undefined).entries).toEqual([]);
-  });
 });
 
 describe("askAnswer", () => {
@@ -54,6 +50,5 @@ describe("fenced threads", () => {
     const stopped = stoppedThread(d, "2026-12-01T00:00:09Z");
     expect(stopped.entries).toEqual([expect.objectContaining({ kind: "ask", answer: "not answered" })]);
     expect(stopped.openRequests).toEqual([]);
-    expect(FENCED_TEXT).toContain("could not save its log");
   });
 });

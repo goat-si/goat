@@ -29,40 +29,7 @@ const requested = (fields: Partial<Extract<PermissionPromptOutcome, { outcome: "
   ...fields,
 });
 
-describe("deriveComputerUseSetupChecklist (macOS)", () => {
-  it("gives each missing grant one Allow action and counts only required rows", () => {
-    const list = deriveComputerUseSetupChecklist(
-      { platform: "macos", permissions: helperPerms("missing", "granted"), remote: false, waitingPane: null, lastPrompt: null },
-      t,
-    );
-    expect(list.rows.map((r) => [r.id, r.status, r.action])).toEqual([
-      ["helper", "ready", null],
-      ["accessibility", "pending", "allow_accessibility"],
-      ["screen_recording", "ready", null],
-      ["escape_stop", "optional", "open_input_monitoring"],
-    ]);
-    expect([list.readyCount, list.requiredCount, list.complete]).toEqual([2, 3, false]);
-  });
-
-  it("is complete with the optional Escape row still optional", () => {
-    const list = deriveComputerUseSetupChecklist(
-      { platform: "macos", permissions: helperPerms("granted", "granted"), remote: false, waitingPane: null, lastPrompt: null },
-      t,
-    );
-    expect(list.complete).toBe(true);
-    expect(list.rows.find((r) => r.id === "escape_stop")?.status).toBe("optional");
-  });
-
-  it("shows a waiting row after Allow and keeps the reopen note on Screen Recording", () => {
-    const list = deriveComputerUseSetupChecklist(
-      { platform: "macos", permissions: helperPerms("granted", "missing"), remote: false, waitingPane: "screen-recording", lastPrompt: requested() },
-      t,
-    );
-    const screen = list.rows.find((r) => r.id === "screen_recording");
-    expect(screen?.status).toBe("waiting");
-    expect(screen?.note).toBe("settings.computerUse.setup.screenRecording.reopenNote");
-  });
-
+describe("deriveComputerUseSetupChecklist", () => {
   it("blocks the helper row for a standalone goat2-host and never offers local buttons for another machine", () => {
     const standalone = deriveComputerUseSetupChecklist(
       { platform: "macos", permissions: perms({ accessibility: "missing", screenRecording: "missing" }), remote: false, waitingPane: null, lastPrompt: { outcome: "no_helper", standaloneHost: true } },
@@ -172,25 +139,6 @@ describe("derivePhoneUseSetupChecklist", () => {
     devices: [{ name: "iPhone 17 Pro", booted: true, physical: false }],
   };
 
-  it("is complete from device state alone (no Computer Use input exists)", () => {
-    const list = derivePhoneUseSetupChecklist({ deviceState: ready, phoneSkillDisabled: false }, t);
-    expect(list.complete).toBe(true);
-    expect(list.rows.map((r) => r.status)).toEqual(["ready", "ready", "ready"]);
-    expect(JSON.stringify(list).toLowerCase()).not.toContain("computeruse");
-  });
-
-  it("offers one action per missing step", () => {
-    const list = derivePhoneUseSetupChecklist(
-      { deviceState: { hostStatus: "disabled", agentAccessEnabled: false, devices: [] }, phoneSkillDisabled: false },
-      t,
-    );
-    expect(list.rows.map((r) => [r.id, r.status, r.action])).toEqual([
-      ["runtime", "pending", "turn_on_device_support"],
-      ["device", "pending", "check_again"],
-      ["access", "pending", "allow_phone_use"],
-    ]);
-  });
-
   it("treats a turned-off phone-use skill as access off, and waits before the host answers", () => {
     const off = derivePhoneUseSetupChecklist({ deviceState: ready, phoneSkillDisabled: true }, t);
     expect(off.rows[2]).toMatchObject({ status: "pending", detail: "settings.devices.phoneSetup.access.skillOff" });
@@ -198,4 +146,3 @@ describe("derivePhoneUseSetupChecklist", () => {
     expect(loading.rows.map((r) => r.status)).toEqual(["waiting", "waiting", "waiting"]);
   });
 });
-

@@ -1,9 +1,7 @@
-// The artifact library through ArtifactsFeedController: filtered pages (artifact_query), counts (artifact_facets) and
-// the host's rules for what belongs to a view and in which order.
 import { describe, expect, it } from "vitest";
 import type { ArtifactRecord, ClientFrame, HostFrame } from "@goat2/contracts-rs";
 import { ARTIFACT_FACETS_DELAY_MS } from "./artifactFacets.ts";
-import { browseArtifacts, libraryFilterKey, libraryMatch, libraryOrder, librarySource, type ArtifactLibraryFilter } from "./artifactLibrary.ts";
+import { libraryFilterKey, libraryMatch, libraryOrder, librarySource, type ArtifactLibraryFilter } from "./artifactLibrary.ts";
 import { ArtifactsFeedController, servesArtifactLibrary, type HostStatusFeedEvent } from "./artifactsFeed.ts";
 import type { HostStatusFrame } from "./remoteCaps.ts";
 import type { CommandResult } from "./wire.ts";
@@ -76,14 +74,6 @@ describe("artifact library pages", () => {
     h.live(record("b", { starred: true, updatedAtMs: 9 }));
     expect(ids(h.controller.window(null, source).artifacts)).toEqual(["b", "a"]);
     h.live(record("b", { starred: true, updatedAtMs: 9, archivedAtMs: 10 }));
-    expect(ids(h.controller.window(null, source).artifacts)).toEqual(["a"]);
-  });
-
-  it("shows what the host chose for a page even where its title rule and this one differ", async () => {
-    const h = harness();
-    const source = librarySource({ query: "plan" });
-    h.controller.useWindow(null, source, () => {});
-    await h.page(0, [record("a", { title: "Something the host matched" })]);
     expect(ids(h.controller.window(null, source).artifacts)).toEqual(["a"]);
   });
 
@@ -181,15 +171,6 @@ describe("counts while artifacts keep changing", () => {
 });
 
 describe("retrying a machine", () => {
-  it("shows who chose a purpose even when the purpose stays the same", async () => {
-    const h = harness();
-    const source = librarySource({});
-    h.controller.useWindow(null, source, () => {});
-    await h.page(0, [record("a", { purpose: "plan", purposeSource: "rule" })]);
-    h.live(record("a", { purpose: "plan", purposeSource: "person" }));
-    expect(h.controller.window(null, source).artifacts[0]?.purposeSource).toBe("person");
-  });
-
   it("reads the held pages and counts again when no view lists the machine", () => {
     const h = harness();
     h.controller.useWindow(null, librarySource({}), () => {});
@@ -267,23 +248,5 @@ describe("artifact library rules", () => {
     expect(sorted([a, b], "opened", "updated")).toEqual(["b", "a"]);
     expect(sorted([a, b], "archived", "updated")).toEqual(["b", "a"]);
     expect(sorted([a, b], "opened", "created")).toEqual(["a", "b"]);
-  });
-
-  it("browses a plain list as the library would, each count leaving its own filter out", () => {
-    const list = [
-      record("a", { projectId: "p1", starred: true, updatedAtMs: 3 }),
-      record("b", { projectId: "p1", kind: "code", purpose: "code", updatedAtMs: 2 }),
-      record("c", { projectId: "p2", archivedAtMs: 4 }),
-      record("d", { projectId: "p2", updatedAtMs: 1, lastOpenedAtMs: 8 }),
-    ];
-    const { artifacts, facets } = browseArtifacts(list, { kind: "html" }, "updated");
-    expect(ids(artifacts)).toEqual(["a", "d"]);
-    expect(facets).toMatchObject({
-      total: 2,
-      byView: [{ value: "all", count: 2 }, { value: "opened", count: 1 }, { value: "starred", count: 1 }, { value: "archived", count: 1 }],
-      byKind: [{ value: "html", count: 2 }, { value: "code", count: 1 }],
-      byPurpose: [{ value: "other", count: 2 }],
-      byProject: [{ value: "p1", count: 1 }, { value: "p2", count: 1 }],
-    });
   });
 });

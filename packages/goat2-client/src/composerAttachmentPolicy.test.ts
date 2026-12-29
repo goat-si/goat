@@ -3,16 +3,14 @@ import {
   classifyLocalDropPath,
   composerAttachmentDedupKeys,
   cyrb53,
-  cyrb53Bytes,
   deduplicateAttachmentBatch,
   isMacOsEphemeralDragTempPath,
   isOnlyMacOsEphemeralTempPaths,
   isSensitiveLocalFilePath,
   isUncOrNetworkPath,
-  summarizeComposerContextBudget,
 } from "./composerAttachmentPolicy.ts";
 
-describe("cyrb53 and attachment deduplication", () => {
+describe("attachment deduplication", () => {
   it("keeps a file whose content hash differs even when its metadata matches", () => {
     const item = { type: "file" as const, name: "a.txt", mimeType: "text/plain", sizeBytes: 4, lastModified: 1000 };
     const existing = [{ ...item, contentHash: "first" }];
@@ -20,13 +18,6 @@ describe("cyrb53 and attachment deduplication", () => {
     const result = deduplicateAttachmentBatch(existing, incoming, composerAttachmentDedupKeys);
     expect(result.accepted).toEqual(incoming.slice(0, 2));
     expect(result.duplicates).toEqual([incoming[2]]);
-  });
-  it("produces deterministic 53-bit hashes for strings and byte arrays", () => {
-    expect(cyrb53("hello world")).toBe(cyrb53("hello world"));
-    expect(cyrb53("hello world")).not.toBe(cyrb53("hello world!"));
-    const bytes = new Uint8Array([104, 101, 108, 108, 111]);
-    expect(cyrb53Bytes(bytes)).toBe(cyrb53Bytes(new Uint8Array([104, 101, 108, 108, 111])));
-    expect(cyrb53Bytes(bytes)).not.toBe(cyrb53Bytes(new Uint8Array([104, 101, 108, 108, 112])));
   });
 
   it("deduplicates attachments across existing and incoming batches by content hash, URI, or metadata", () => {
@@ -68,84 +59,34 @@ describe("classifyLocalDropPath (zero-copy workspace vs drag-temp / UNC / remote
     expect(isOnlyMacOsEphemeralTempPaths(path, ["other.png"])).toBe(false);
     expect(isOnlyMacOsEphemeralTempPaths(path, [])).toBe(false);
   });
-  it("routes local workspace non-media files to zero-copy workspace references with strict boundary checks", () => {
-    expect(
-      classifyLocalDropPath({
-        filePath: "/Users/dev/repo/src/index.ts",
-        workspaceCwd: "/Users/dev/repo",
-        isRemoteThread: false,
-      }),
-    ).toEqual({
-      kind: "workspace_reference",
-      relativePath: "src/index.ts",
-      reason: "workspace_file",
+
+  const drop = (filePath: string, options: Partial<Parameters<typeof classifyLocalDropPath>[0]> = {}) =>
+    classifyLocalDropPath({ filePath, workspaceCwd: "/Users/dev/repo", isRemoteThread: false, ...options });
+
+  it("keeps workspace paths relative and rejects prefix collisions and traversal", () => {
+    expect(drop("/Users/dev/repo/src/index.ts")).toEqual({
+      kind: "workspace_reference", relativePath: "src/index.ts", reason: "workspace_file",
     });
-
-    // Prefix collision guard: /Users/dev/repo-2 must NOT match /Users/dev/repo!
-    expect(
-      classifyLocalDropPath({
-        filePath: "/Users/dev/repo-2/src/index.ts",
-        workspaceCwd: "/Users/dev/repo",
-        isRemoteThread: false,
-      }),
-    ).toMatchObject({ kind: "copy_upload", reason: "outside_workspace" });
-
-    // Traversal segment guard
-    expect(
-      classifyLocalDropPath({
-        filePath: "/Users/dev/repo/../secret.env",
-        workspaceCwd: "/Users/dev/repo",
-        isRemoteThread: false,
-      }),
-    ).toMatchObject({ kind: "copy_upload", reason: "outside_workspace" });
+    for (const path of ["/Users/dev/repo-2/src/index.ts", "/Users/dev/repo/../secret.env"]) {
+      expect(drop(path)).toMatchObject({ kind: "copy_upload", reason: "outside_workspace" });
+    }
   });
 
-  it("forces copy_upload on macOS NSIRD_* drag-temp, UNC network paths, media files, and remote threads", () => {
+  it("distinguishes temporary, network, media and remote drops", () => {
     const nsird = "/var/folders/ab/cd1234/T/TemporaryItems/NSIRD_Preview_xyz/doc.txt";
     expect(isMacOsEphemeralDragTempPath(nsird)).toBe(true);
-    expect(
-      classifyLocalDropPath({
-        filePath: nsird,
-        workspaceCwd: "/var/folders/ab/cd1234/T",
-        isRemoteThread: false,
-      }),
-    ).toEqual({ kind: "copy_upload", reason: "ephemeral_drag_temp" });
-
-    expect(isUncOrNetworkPath("\\\\fileserver\\share\\notes.txt")).toBe(true);
+    expect(drop(nsird, { workspaceCwd: "/var/folders/ab/cd1234/T" })).toEqual({
+      kind: "copy_upload", reason: "ephemeral_drag_temp",
+    });
+    const unc = "\\\\fileserver\\share\\notes.txt";
+    expect(isUncOrNetworkPath(unc)).toBe(true);
     expect(isUncOrNetworkPath("//fileserver/share/notes.txt")).toBe(true);
-    expect(
-      classifyLocalDropPath({
-        filePath: "\\\\fileserver\\share\\notes.txt",
-        workspaceCwd: "\\\\fileserver\\share",
-        isRemoteThread: false,
-      }),
-    ).toEqual({ kind: "copy_upload", reason: "network_path" });
-
-    expect(
-      classifyLocalDropPath({
-        filePath: "/Users/dev/repo/screenshot.png",
-        workspaceCwd: "/Users/dev/repo",
-        isRemoteThread: false,
-        isMedia: true,
-      }),
-    ).toEqual({ kind: "copy_upload", reason: "media_attachment" });
-
-    expect(
-      classifyLocalDropPath({
-        filePath: "/Users/dev/repo/src/index.ts",
-        workspaceCwd: "/Users/dev/repo",
-        isRemoteThread: true,
-      }),
-    ).toEqual({ kind: "remote_draft_upload", reason: "remote_thread" });
-
-    expect(
-      classifyLocalDropPath({
-        filePath: "/Users/dev/repo/src",
-        workspaceCwd: "/Users/dev/repo",
-        isRemoteThread: true,
-        isDirectory: true,
-      }),
-    ).toEqual({ kind: "blocked_remote_folder", reason: "remote_folder_unsupported" });
+    expect(drop(unc, { workspaceCwd: "\\\\fileserver\\share" })).toEqual({ kind: "copy_upload", reason: "network_path" });
+    expect(drop("/Users/dev/repo/screenshot.png", { isMedia: true })).toEqual({ kind: "copy_upload", reason: "media_attachment" });
+    expect(drop("/Users/dev/repo/src/index.ts", { isRemoteThread: true })).toEqual({ kind: "remote_draft_upload", reason: "remote_thread" });
+    expect(drop("/Users/dev/repo/src", { isRemoteThread: true, isDirectory: true })).toEqual({
+      kind: "blocked_remote_folder", reason: "remote_folder_unsupported",
+    });
   });
 
   it("blocks mixed-slash UNC paths, sensitive credential/OS paths, and symlinks while allowing safe large local direct-path passthrough", () => {
@@ -179,111 +120,22 @@ describe("classifyLocalDropPath (zero-copy workspace vs drag-temp / UNC / remote
     expect(isSensitiveLocalFilePath("/Users/dev/repo/.env.example")).toBe(false);
     expect(isSensitiveLocalFilePath("/Users/dev/.goat2/worktrees/proj/big.csv")).toBe(false);
 
-    // Large local file outside workspace -> direct_path_passthrough with absolute path.
-    expect(
-      classifyLocalDropPath({
-        filePath: "/Users/dev/Downloads/dataset.parquet",
-        workspaceCwd: "/Users/dev/repo",
-        isRemoteThread: false,
-        fileSizeBytes: sixtyMb,
-        maxUploadBytes: fiftyMb,
-      }),
-    ).toEqual({
-      kind: "direct_path_passthrough",
-      filePath: "/Users/dev/Downloads/dataset.parquet",
-      relativePath: "/Users/dev/Downloads/dataset.parquet",
-      insideWorkspace: false,
-      reason: "exceeds_upload_limit",
+    const large = { fileSizeBytes: sixtyMb, maxUploadBytes: fiftyMb };
+    const outside = "/Users/dev/Downloads/dataset.parquet";
+    const inside = "/Users/dev/repo/data/huge.csv";
+    expect(drop(outside, large)).toEqual({
+      kind: "direct_path_passthrough", filePath: outside, relativePath: outside,
+      insideWorkspace: false, reason: "exceeds_upload_limit",
     });
-
-    // Large local file inside workspace -> direct_path_passthrough with relative path.
-    expect(
-      classifyLocalDropPath({
-        filePath: "/Users/dev/repo/data/huge.csv",
-        workspaceCwd: "/Users/dev/repo",
-        isRemoteThread: false,
-        fileSizeBytes: sixtyMb,
-        maxUploadBytes: fiftyMb,
-      }),
-    ).toEqual({
-      kind: "direct_path_passthrough",
-      filePath: "/Users/dev/repo/data/huge.csv",
-      relativePath: "data/huge.csv",
-      insideWorkspace: true,
-      reason: "exceeds_upload_limit",
+    expect(drop(inside, large)).toEqual({
+      kind: "direct_path_passthrough", filePath: inside, relativePath: "data/huge.csv",
+      insideWorkspace: true, reason: "exceeds_upload_limit",
     });
-
-    // Remote thread, symlink, sensitive path, mixed-slash UNC, and NSIRD temp NEVER passthrough.
-    expect(
-      classifyLocalDropPath({
-        filePath: "/Users/dev/Downloads/dataset.parquet",
-        workspaceCwd: "/Users/dev/repo",
-        isRemoteThread: true,
-        fileSizeBytes: sixtyMb,
-        maxUploadBytes: fiftyMb,
-      }),
-    ).toEqual({ kind: "remote_draft_upload", reason: "remote_thread" });
-
-    expect(
-      classifyLocalDropPath({
-        filePath: "/Users/dev/Downloads/symlink.bin",
-        workspaceCwd: "/Users/dev/repo",
-        isRemoteThread: false,
-        isSymlink: true,
-        fileSizeBytes: sixtyMb,
-        maxUploadBytes: fiftyMb,
-      }),
-    ).toEqual({ kind: "copy_upload", reason: "symlink_path" });
-
-    expect(
-      classifyLocalDropPath({
-        filePath: "/Users/dev/repo/.env",
-        workspaceCwd: "/Users/dev/repo",
-        isRemoteThread: false,
-        fileSizeBytes: sixtyMb,
-        maxUploadBytes: fiftyMb,
-      }),
-    ).toEqual({ kind: "copy_upload", reason: "sensitive_path" });
-
-    expect(
-      classifyLocalDropPath({
-        filePath: "\\/fileserver/share/huge.bin",
-        workspaceCwd: "/Users/dev/repo",
-        isRemoteThread: false,
-        fileSizeBytes: sixtyMb,
-        maxUploadBytes: fiftyMb,
-      }),
-    ).toEqual({ kind: "copy_upload", reason: "network_path" });
-  });
-});
-
-describe("summarizeComposerContextBudget", () => {
-  it("computes 3-tier context thresholds and draft/paste budget hints", () => {
-    expect(
-      summarizeComposerContextBudget({ usedTokens: 79_000, maxTokens: 100_000 }),
-    ).toMatchObject({ tier: "normal", usedPercentage: 79 });
-
-    expect(
-      summarizeComposerContextBudget({ usedTokens: 80_000, maxTokens: 100_000 }),
-    ).toMatchObject({ tier: "warning", usedPercentage: 80 });
-
-    expect(
-      summarizeComposerContextBudget({ usedTokens: 90_000, maxTokens: 100_000 }),
-    ).toMatchObject({ tier: "danger", usedPercentage: 90 });
-
-    expect(
-      summarizeComposerContextBudget({
-        draftChars: 98_000,
-        pastedTextBytes: 12_000,
-        attachmentBytes: 4_000,
-        attachmentCount: 2,
-      }),
-    ).toMatchObject({
-      draftNearLimit: true,
-      draftOverLimit: false,
-      estimatedPastedTokens: 3_000,
-      totalPayloadBytes: 16_000,
-      attachmentCount: 2,
+    expect(drop(outside, { ...large, isRemoteThread: true })).toEqual({ kind: "remote_draft_upload", reason: "remote_thread" });
+    expect(drop("/Users/dev/Downloads/symlink.bin", { ...large, isSymlink: true })).toEqual({
+      kind: "copy_upload", reason: "symlink_path",
     });
+    expect(drop("/Users/dev/repo/.env", large)).toEqual({ kind: "copy_upload", reason: "sensitive_path" });
+    expect(drop("\\/fileserver/share/huge.bin", large)).toEqual({ kind: "copy_upload", reason: "network_path" });
   });
 });

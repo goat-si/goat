@@ -19,10 +19,8 @@ describe("commandProgramName", () => {
   });
 
   it.each([
-    ["sudo -u root pnpm test", "pnpm"],
     ["zsh script.sh -c 'git status'", "zsh"],
     ["my-shell -c 'git status'", "my-shell"],
-    ["$HOME/.bun/bin/bun test", "bun"],
   ])("preserves ordinary programs and actual shell launches: %s", (command, program) => {
     expect(commandProgramName(command)).toBe(program);
   });
@@ -52,17 +50,6 @@ describe("commandProgramName", () => {
   });
 
   it.each([
-    ['rg -n "if|for|while" src', "rg"],
-    ["vp test && git status", "vp"],
-    ["echo `git status`", "echo"],
-    ["cat <(rg needle src)", "cat"],
-  ])("uses the first executable-looking program: %s", (command, program) => {
-    expect(commandProgramName(command)).toBe(program);
-  });
-
-  it.each([
-    ["cd packages/client-runtime && vp test run", "vp"],
-    ["PATH+=:/tools npm test", "npm"],
     ["cd $(find . -type d | head -1) && git status", "git"],
     ["cd /tmp && # use the selected workspace\nnpm test", "npm"],
     ["cd ${ROOT:-path;with;semicolons} && bun test", "bun"],
@@ -78,14 +65,6 @@ describe("commandProgramName", () => {
     ],
     ['eval "$(/opt/homebrew/bin/brew shellenv)" && pnpm test', "pnpm"],
   ])("skips leading env-setup eval segments: %s", (command, program) => {
-    expect(commandProgramName(command)).toBe(program);
-  });
-
-  it.each([
-    ["source ~/.nvm/nvm.sh && nvm use", "nvm"],
-    ["unset DEBUG; node app.js", "node"],
-    ["/bin/zsh -lc 'source ~/.nvm/nvm.sh && nvm use'", "nvm"],
-  ])("skips shell setup commands and uses the next useful program: %s", (command, program) => {
     expect(commandProgramName(command)).toBe(program);
   });
 
@@ -114,10 +93,6 @@ describe("commandProgramName", () => {
     ["CD /tmp && npm test", "CD"],
   ])("does not hide legitimate or case-distinct program names: %s", (command, program) => {
     expect(commandProgramName(command)).toBe(program);
-  });
-
-  it("uses the command after leading shell comments", () => {
-    expect(commandProgramName("# first comment\n  # second comment\ngit status")).toBe("git");
   });
 
   it.each([

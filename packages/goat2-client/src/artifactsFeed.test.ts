@@ -7,7 +7,6 @@ import type { HostStatusFrame } from "./remoteCaps.ts";
 import {
   ArtifactsFeedController,
   EMPTY_ARTIFACTS_FEED,
-  artifactsScopeKey,
   type ArtifactListRequest,
   type ArtifactsFeed,
   type HostStatusFeedEvent,
@@ -108,10 +107,6 @@ describe("watchUpdates", () => {
 });
 
 describe("ArtifactsFeedController", () => {
-  it("names scopes by machine", () => {
-    expect(artifactsScopeKey(null)).toBe("local");
-    expect(artifactsScopeKey(REMOTE)).toBe("m:studio-node");
-  });
   it("retries an unavailable scope without dropping its subscribers", () => {
     const h = harness([]);
     h.controller.onOpen(); h.status({ artifacts: true });
@@ -345,7 +340,10 @@ describe("ArtifactsFeedController record holds", () => {
     await h.answerList();
     expect(h.feed().scopes.local?.artifacts.map((a) => a.artifactId)).toEqual(["b", "a"]);
     // The list already has b, live: no read of its own.
+    const list = h.feed().scopes.local;
     h.controller.useRecord(null, "b", () => {})();
+    expect(h.feed().scopes.local).toBe(list);
+    expect(count(h.sent, "unsubscribe")).toBe(0);
     expect(h.gets).toHaveLength(1);
     releaseList();
     expect(h.feed().scopes).toEqual({});
@@ -362,16 +360,6 @@ describe("ArtifactsFeedController record holds", () => {
     expect(h.feed().scopes).toEqual({});
     releaseRecord();
     expect(count(h.sent, "unsubscribe")).toBe(1);
-  });
-
-  it("keeps a list live when the record hold leaves", async () => {
-    const h = served([{ artifacts: [record("a", 1)] }]);
-    h.controller.use(null);
-    await h.answerList();
-    const list = h.feed().scopes.local;
-    h.controller.useRecord(null, "a", () => {})();
-    expect(h.feed().scopes.local).toBe(list);
-    expect(count(h.sent, "unsubscribe")).toBe(0);
   });
 
   it("says why a scope is unavailable and reads once it is served", async () => {

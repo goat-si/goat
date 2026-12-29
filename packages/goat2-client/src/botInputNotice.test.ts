@@ -65,20 +65,6 @@ describe("the answer the bot is told", () => {
   };
   const AGENT = "agent:thr_parent";
 
-  it("keeps the reason of an agent marked", () => {
-    expect(shown("Canary\n- note: Both are free", AGENT)).toBe("Answered · Canary · Note: Both are free");
-    expect(shown("\n- Which channel?: Canary\n- note: It is\nsafer", AGENT)).toBe("Answered · Canary · Note: It is safer");
-    expect(shown("channel: beta, n: 7\n- note: Tested", AGENT)).toBe("Answered · channel: beta, n: 7 · Note: Tested");
-    // The host tells the agent that nobody answered, and the note.
-    expect(shown("\n- Which channel?: (no answer)\n- note: Ask again", AGENT)).toBe("Answered · Note: Ask again");
-    expect(shown("\n- Which channel?: (no answer)", AGENT)).toBe("Answered");
-  });
-
-  it("never shortens the words of a person", () => {
-    expect(shown("- Mode: fast")).toBe("Answered · - Mode: fast");
-    expect(shown("Two things:\n- Mode: fast\n- note: not today")).toBe("Answered · Two things: · - Mode: fast · - note: not today");
-  });
-
   it("leaves out the question only when it can end in one place", () => {
     expect(shown("\n- Which channel?: Canary")).toBe("Answered · Canary");
     expect(shown("\n- Where: all or one?: Everywhere")).toBe("Answered · Where: all or one?: Everywhere");

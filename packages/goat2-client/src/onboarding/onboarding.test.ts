@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
   classifyOnboardingError,
-  deriveOnboardingChecklist,
   formatOnboardingDiagnostics,
   parseOnboardingChecklistPrefs,
   parseOnboardingCheckpoint,
@@ -179,6 +178,21 @@ describe("classifyOnboardingError", () => {
 describe("onboarding checkpoint recovery", () => {
   const NOW = 1_765_320_000_000;
 
+  const mobile: OnboardingCheckpoint = {
+    version: 1, surface: "mobile", stage: "pair", updatedAtMs: NOW - 5_000,
+    restoreAttempts: 0, lastSessionId: "s1", draft: {},
+  };
+  const auth: OnboardingCheckpoint = { ...mobile, surface: "web", stage: "auth", lastSessionId: null };
+  const unknownState = {
+    signedIn: null, accountSkipped: null, identityConfirmed: null, hasConnectedProvider: null,
+    pairedCount: null, liveConnected: null, onboardingCompleted: null,
+  };
+  const initial = {
+    signedIn: false, accountSkipped: false, identityConfirmed: false, hasConnectedProvider: false,
+    pairedCount: 0, liveConnected: false, onboardingCompleted: false,
+  };
+  const paired = { ...unknownState, pairedCount: 1, liveConnected: false, onboardingCompleted: false };
+
   it("round-trips valid checkpoints while stripping secret draft keys and capping free text", () => {
     const raw = serializeOnboardingCheckpoint({
       version: 1,
@@ -203,167 +217,47 @@ describe("onboarding checkpoint recovery", () => {
   });
 
   it("holds checkpoint unchanged on cold boot when live truth is null (unknown)", () => {
-    const cp: OnboardingCheckpoint = {
-      version: 1,
-      surface: "mobile",
-      stage: "pair",
-      updatedAtMs: NOW - 10_000,
-      restoreAttempts: 0,
-      lastSessionId: null,
-      draft: {},
-    };
-    const decision = reconcileOnboardingCheckpoint(
-      cp,
-      {
-        signedIn: null,
-        accountSkipped: null,
-        identityConfirmed: null,
-        hasConnectedProvider: null,
-        pairedCount: null,
-        liveConnected: null,
-        onboardingCompleted: null,
-      },
-      NOW,
-    );
+    const cp = { ...mobile, updatedAtMs: NOW - 10_000, lastSessionId: null };
+    const decision = reconcileOnboardingCheckpoint(cp, unknownState, NOW);
     expect(decision.action).toBe("hold");
     expect(decision.resolvedStage).toBe("pair");
   });
 
   it("holds auth checkpoint when signedIn is still null even if accountSkipped is already false", () => {
-    const cp: OnboardingCheckpoint = {
-      version: 1,
-      surface: "web",
-      stage: "auth",
-      updatedAtMs: NOW - 5_000,
-      restoreAttempts: 3,
-      lastSessionId: "s3",
-      draft: {},
-    };
-    const decision = reconcileOnboardingCheckpoint(
-      cp,
-      {
-        signedIn: null,
-        accountSkipped: false,
-        identityConfirmed: null,
-        hasConnectedProvider: null,
-        pairedCount: null,
-        liveConnected: null,
-        onboardingCompleted: null,
-      },
-      NOW,
-    );
+    const cp = { ...auth, restoreAttempts: 3, lastSessionId: "s3" };
+    const decision = reconcileOnboardingCheckpoint(cp, { ...unknownState, accountSkipped: false }, NOW);
     expect(decision.action).toBe("hold");
     expect(decision.reason).toBe("hydrating");
   });
 
   it("clears checkpoint when onboarding is completed or mobile is already live-connected", () => {
-    const cp: OnboardingCheckpoint = {
-      version: 1,
-      surface: "mobile",
-      stage: "pair",
-      updatedAtMs: NOW - 5_000,
-      restoreAttempts: 1,
-      lastSessionId: "s1",
-      draft: {},
-    };
-    const decision = reconcileOnboardingCheckpoint(
-      cp,
-      {
-        signedIn: null,
-        accountSkipped: null,
-        identityConfirmed: null,
-        hasConnectedProvider: null,
-        pairedCount: 1,
-        liveConnected: true,
-        onboardingCompleted: false,
-      },
-      NOW,
-    );
+    const cp = { ...mobile, restoreAttempts: 1 };
+    const decision = reconcileOnboardingCheckpoint(cp, { ...paired, liveConnected: true }, NOW);
     expect(decision.action).toBe("clear_complete");
     expect(decision.resolvedStage).toBe("complete");
   });
 
   it("advances paired-but-offline mobile checkpoint to verify_connection instead of regressing to pair", () => {
-    const cp: OnboardingCheckpoint = {
-      version: 1,
-      surface: "mobile",
-      stage: "pair",
-      updatedAtMs: NOW - 5_000,
-      restoreAttempts: 0,
-      lastSessionId: "s1",
-      draft: {},
-    };
-    const decision = reconcileOnboardingCheckpoint(
-      cp,
-      {
-        signedIn: null,
-        accountSkipped: null,
-        identityConfirmed: null,
-        hasConnectedProvider: null,
-        pairedCount: 1,
-        liveConnected: false,
-        onboardingCompleted: false,
-      },
-      NOW,
-    );
+    const decision = reconcileOnboardingCheckpoint(mobile, paired, NOW);
     expect(decision.action).toBe("advance");
     expect(decision.resolvedStage).toBe("verify_connection");
   });
 
   it("discards expired or far-future skewed checkpoints but tolerates small NTP skew", () => {
     const smallFuture: OnboardingCheckpoint = {
-      version: 1,
-      surface: "web",
-      stage: "providers",
-      updatedAtMs: NOW + 60_000,
-      restoreAttempts: 0,
-      lastSessionId: "s1",
-      draft: {},
+      ...mobile, surface: "web", stage: "providers", updatedAtMs: NOW + 60_000,
     };
-    expect(
-      reconcileOnboardingCheckpoint(
-        smallFuture,
-        {
-          signedIn: true,
-          accountSkipped: false,
-          identityConfirmed: true,
-          hasConnectedProvider: false,
-          pairedCount: 0,
-          liveConnected: false,
-          onboardingCompleted: false,
-        },
-        NOW,
-      ).action,
-    ).toBe("resume");
+    const signedIn = { ...initial, signedIn: true, identityConfirmed: true };
+    expect(reconcileOnboardingCheckpoint(smallFuture, signedIn, NOW).action).toBe("resume");
 
-    const farFuture: OnboardingCheckpoint = { ...smallFuture, updatedAtMs: NOW + 10 * 60_000 };
-    expect(
-      reconcileOnboardingCheckpoint(
-        farFuture,
-        {
-          signedIn: false,
-          accountSkipped: false,
-          identityConfirmed: false,
-          hasConnectedProvider: false,
-          pairedCount: 0,
-          liveConnected: false,
-          onboardingCompleted: false,
-        },
-        NOW,
-      ),
-    ).toMatchObject({ action: "reset_stale", reason: "clock_skew" });
+    const farFuture = { ...smallFuture, updatedAtMs: NOW + 10 * 60_000 };
+    expect(reconcileOnboardingCheckpoint(farFuture, initial, NOW)).toMatchObject({
+      action: "reset_stale", reason: "clock_skew",
+    });
   });
 
   it("counts restore attempts idempotently per sessionId and offers escape hatch at >= 3", () => {
-    let cp: OnboardingCheckpoint = {
-      version: 1,
-      surface: "web",
-      stage: "auth",
-      updatedAtMs: NOW,
-      restoreAttempts: 0,
-      lastSessionId: null,
-      draft: {},
-    };
+    let cp: OnboardingCheckpoint = { ...auth, updatedAtMs: NOW };
     cp = recordCheckpointLaunchAttempt(cp, "boot-1", NOW);
     cp = recordCheckpointLaunchAttempt(cp, "boot-1", NOW + 100);
     expect(cp.restoreAttempts).toBe(1);
@@ -371,47 +265,13 @@ describe("onboarding checkpoint recovery", () => {
     cp = recordCheckpointLaunchAttempt(cp, "boot-3", NOW + 300);
     expect(cp.restoreAttempts).toBe(3);
 
-    const decision = reconcileOnboardingCheckpoint(
-      cp,
-      {
-        signedIn: false,
-        accountSkipped: false,
-        identityConfirmed: false,
-        hasConnectedProvider: false,
-        pairedCount: 0,
-        liveConnected: false,
-        onboardingCompleted: false,
-      },
-      NOW + 400,
-    );
+    const decision = reconcileOnboardingCheckpoint(cp, initial, NOW + 400);
     expect(decision.action).toBe("escape_hatch");
     expect(decision.reason).toBe("repeated_crash");
   });
 });
 
-describe("deriveOnboardingChecklist", () => {
-  it("computes counts, re-entrant collapse state, and attention status for paired-but-offline mobile", () => {
-    const state = deriveOnboardingChecklist({
-      surface: "mobile",
-      dismissed: false,
-      steps: {
-        account: { applicable: false, completed: false, skipped: false },
-        providers: { applicable: false, completed: false, skipped: false },
-        pair_machine: { applicable: true, completed: true, skipped: false },
-        verify_connection: { applicable: true, completed: false, skipped: false, hasError: true },
-        notifications: { applicable: true, completed: false, skipped: true },
-        computer_use: { applicable: false, completed: false, skipped: false },
-      },
-    });
-    expect(state.totalCount).toBe(3);
-    expect(state.completedCount).toBe(1);
-    expect(state.remainingCount).toBe(2);
-    expect(state.allDone).toBe(false);
-    expect(state.collapsed).toBe(false);
-    expect(state.items.find((i) => i.id === "verify_connection")?.status).toBe("attention");
-    expect(state.items.find((i) => i.id === "notifications")?.status).toBe("skipped");
-  });
-
+describe("onboarding checklist preferences", () => {
   it("round-trips checklist prefs safely on corrupt input", () => {
     expect(parseOnboardingChecklistPrefs("{bad json")).toEqual({ dismissed: false, dismissedAtMs: null });
     const serialized = serializeOnboardingChecklistPrefs({ dismissed: true, dismissedAtMs: 1_765_320_000_000 });

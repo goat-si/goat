@@ -1,12 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createClientWatch } from "./capability.ts";
 
-const counted = <S extends { subscribe: (listener: () => void) => () => void }>(store: S) => {
-  const seen = { count: 0 };
-  store.subscribe(() => { seen.count++; });
-  return seen;
-};
-
 describe("createClientWatch", () => {
   const fakeWatch = () => {
     const state = { starts: 0, stops: 0, emit: (_value: boolean | null) => {} };

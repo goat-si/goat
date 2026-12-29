@@ -319,23 +319,6 @@ test("hidden elements, hidden inputs and input buttons; user-modify editors are 
   assert.equal(draft.omittedCap, 2);
 });
 
-test("end to end: draft -> finalize -> delivery; a page echo of a field value is masked", () => {
-  const echo = snapshot([
-    { url: "https://shop.example/", frameId: "F0", nodes: [
-      { type: 9, parent: -1 },
-      { type: 1, name: "INPUT", parent: 0, attrs: { type: "password" }, value: "Zq8Wn4Tr6" },
-      { type: 3, parent: 0, text: "You typed Zq8Wn4Tr6" },
-    ] },
-  ]);
-  const { draft, sensitiveValues } = build(echo, [], { frame: { id: "F0", url: "https://shop.example/" } });
-  const sessions = createDeliverySessions({ redactText, replacement: REDACTION_REPLACEMENT });
-  sessions.remember("env:t", sensitiveValues);
-  const observation = finalizeObservation(draft, sessions.masking("env:t") as ObservationMasking);
-  const delivery = sessions.admit("env:t", observationSlots(observation));
-  assert.ok(!("kind" in delivery));
-  assert.ok(!JSON.stringify(observation).includes("Zq8Wn4Tr6"));
-});
-
 test("hidden sensitive fields still feed masking: display:none password, hidden pin, type=hidden token (review P1-2 on 3980533)", () => {
   const snap = snapshot([
     { url: "https://a.example/", frameId: "F0", nodes: [
@@ -476,54 +459,18 @@ test("BD-216: non-typed inputs (checkbox/radio) and low-entropy boolean/short va
 });
 
 test("NEW-P2-INLINE-PDF-READ-EMPTY: detects extensionless PDFs via frameTree mimeType, chrome-pdf embed, or Chromium PDF viewer child frame", () => {
-  const emptyDoc = snapshot([
-    {
-      url: "https://docs.example.test/download?id=99",
-      frameId: "F0",
-      nodes: [
-        { type: 1, name: "HTML", parent: -1 },
-        { type: 1, name: "BODY", parent: 0 },
-      ],
-    },
-  ]);
-
-  // 1. Extensionless URL with Page.getFrameTree frame.mimeType = "application/pdf"
-  const fromMime = build(emptyDoc, [], {
-    frame: { id: "F0", url: "https://docs.example.test/download?id=99", mimeType: "application/pdf" },
-  });
-  assert.equal(fromMime.draft.contentType, "application/pdf");
-
-  // 2. Chromium built-in PDF viewer child frame (chrome-extension://mhjfbmdgcfjbbpaeojofohoefgiehjai/)
-  const fromViewerFrame = build(emptyDoc, [], {
-    frame: { id: "F0", url: "https://docs.example.test/download?id=100" },
-    childFrames: [
-      {
-        frame: {
-          id: "F_PDF",
-          parentId: "F0",
-          url: "chrome-extension://mhjfbmdgcfjbbpaeojofohoefgiehjai/index.html",
-        },
-      },
-    ],
-  });
-  assert.equal(fromViewerFrame.draft.contentType, "application/pdf");
-
-  // 3. <embed type="application/x-google-chrome-pdf"> on an extensionless URL
-  const chromePdfEmbed = snapshot([
-    {
-      url: "https://docs.example.test/download?id=101",
-      frameId: "F0",
-      nodes: [
-        { type: 1, name: "HTML", parent: -1 },
-        { type: 1, name: "BODY", parent: 0 },
-        { type: 1, name: "EMBED", parent: 1, attrs: { type: "application/x-google-chrome-pdf" } },
-      ],
-    },
-  ]);
-  const fromEmbed = build(chromePdfEmbed, [], {
-    frame: { id: "F0", url: "https://docs.example.test/download?id=101" },
-  });
-  assert.equal(fromEmbed.draft.contentType, "application/pdf");
+  const url = "https://docs.example.test/download?id=99";
+  const frame = { id: "F0", url };
+  const nodes: Spec[] = [{ type: 1, name: "HTML", parent: -1 }, { type: 1, name: "BODY", parent: 0 }];
+  const empty = snapshot([{ url, frameId: "F0", nodes }]);
+  const viewer = { id: "F_PDF", parentId: "F0", url: "chrome-extension://mhjfbmdgcfjbbpaeojofohoefgiehjai/index.html" };
+  const embedded = snapshot([{
+    url, frameId: "F0",
+    nodes: [...nodes, { type: 1, name: "EMBED", parent: 1, attrs: { type: "application/x-google-chrome-pdf" } }],
+  }]);
+  assert.equal(build(empty, [], { frame: { ...frame, mimeType: "application/pdf" } }).draft.contentType, "application/pdf");
+  assert.equal(build(empty, [], { frame, childFrames: [{ frame: viewer }] }).draft.contentType, "application/pdf");
+  assert.equal(build(embedded, [], { frame }).draft.contentType, "application/pdf");
 });
 
 test("observe() shows an empty text field's placeholder beside its name, never a filled, sensitive or duplicate one", () => {

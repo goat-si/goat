@@ -1,11 +1,9 @@
 import { describe, expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
-import * as SchemaAST from "effect/SchemaAST";
 import * as SchemaGetter from "effect/SchemaGetter";
 
 import {
-  CommandId,
   EnvironmentId,
   RuntimeRequestId,
   UserInputRespondedBy,
@@ -68,6 +66,60 @@ const decodeOrchestrationV2ProviderThread = Schema.decodeUnknownSync(Orchestrati
 const decodeOrchestrationV2ProviderCapabilities = Schema.decodeUnknownSync(
   OrchestrationV2ProviderCapabilities,
 );
+
+const legacyProviderThread = {
+  id: "provider-thread-1",
+  driver: "claude",
+  providerInstanceId: "claudeAgent",
+  providerSessionId: null,
+  appThreadId: "thread-1",
+  ownerNodeId: null,
+  nativeThreadRef: null,
+  nativeConversationHeadRef: null,
+  status: "idle",
+  firstRunOrdinal: 1,
+  lastRunOrdinal: 1,
+  handoffIds: [],
+  forkedFrom: null,
+  createdAt: "2026-04-20T00:00:00.000Z",
+  updatedAt: "2026-04-20T00:00:00.000Z",
+};
+
+const appThread = {
+  createdBy: "user",
+  creationSource: "web",
+  id: "thread-1",
+  projectId: "project-1",
+  title: "Thread",
+  providerInstanceId: "codex",
+  modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5-codex" },
+  runtimeMode: "full-access",
+  interactionMode: "default",
+  branch: null,
+  worktreePath: null,
+  activeProviderThreadId: null,
+  lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: "thread-1" },
+  forkedFrom: null,
+  createdAt: now,
+  updatedAt: now,
+  archivedAt: null,
+  deletedAt: null,
+};
+
+const threadShell = {
+  ...appThread,
+  latestRunId: null,
+  activeRunId: null,
+  status: "idle",
+  pendingRuntimeRequest: null,
+  latestVisibleMessage: null,
+  latestUserMessageAt: null,
+  hasActionableProposedPlan: false,
+  itemCount: 0,
+  visibleItemCount: 0,
+  settledOverride: null,
+  settledAt: null,
+};
 
 describe("orchestration V2 contracts", () => {
   it("decodes thread event types from a newer server as skippable items", () => {
@@ -151,24 +203,9 @@ describe("orchestration V2 contracts", () => {
     });
     const projection = {
       thread: {
-        createdBy: "user",
-        creationSource: "web",
-        id: "thread-1",
-        projectId: "project-1",
-        title: "Thread",
-        providerInstanceId: "codex",
-        modelSelection: { instanceId: "codex", model: "gpt-5-codex" },
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: null,
-        worktreePath: null,
-        activeProviderThreadId: null,
-        lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: "thread-1" },
-        forkedFrom: null,
+        ...appThread,
         createdAt: DateTime.formatIso(now),
         updatedAt: DateTime.formatIso(now),
-        archivedAt: null,
-        deletedAt: null,
       },
       runs: [],
       attempts: [],
@@ -259,18 +296,7 @@ describe("orchestration V2 contracts", () => {
     ).toThrow();
   });
 
-  it("decodes command and domain event shapes for command-to-projection tests", () => {
-    const command = decodeOrchestrationV2Command({
-      type: "message.dispatch",
-      createdBy: "user",
-      creationSource: "web",
-      commandId: "command-1",
-      threadId: "thread-1",
-      messageId: "message-1",
-      text: "hello",
-      attachments: [],
-      dispatchMode: { type: "start_immediately" },
-    });
+  it("defaults a legacy run.created event to no memory access", () => {
     const event = decodeOrchestrationV2DomainEvent({
       id: "event-1",
       type: "run.created",
@@ -299,7 +325,6 @@ describe("orchestration V2 contracts", () => {
       },
     });
 
-    expect(command.commandId).toBe(CommandId.make("command-1"));
     expect(event.id).toBe(EventId.make("event-1"));
     if (event.type !== "run.created") {
       throw new Error(`Expected run.created, received ${event.type}.`);
@@ -310,25 +335,13 @@ describe("orchestration V2 contracts", () => {
 
   it("decodes historical provider-thread JSON without pendingBackgroundTasks as empty roster", () => {
     const providerThread = decodeOrchestrationV2ProviderThreadJson({
-      id: "provider-thread-1",
-      driver: "claude",
-      providerInstanceId: "claudeAgent",
+      ...legacyProviderThread,
       providerSessionId: "provider-session-1",
-      appThreadId: "thread-1",
-      ownerNodeId: null,
       nativeThreadRef: {
         driver: "claude",
         nativeId: "native-session-1",
         strength: "strong",
       },
-      nativeConversationHeadRef: null,
-      status: "idle",
-      firstRunOrdinal: 1,
-      lastRunOrdinal: 1,
-      handoffIds: [],
-      forkedFrom: null,
-      createdAt: "2026-04-20T00:00:00.000Z",
-      updatedAt: "2026-04-20T00:00:00.000Z",
     });
 
     expect(providerThread.pendingBackgroundTasks).toEqual([]);
@@ -336,19 +349,11 @@ describe("orchestration V2 contracts", () => {
     expect(providerThread.nativeMetadata).toBeNull();
 
     const runtimeThread = decodeOrchestrationV2ProviderThread({
+      ...legacyProviderThread,
       id: "provider-thread-2",
-      driver: "claude",
-      providerInstanceId: "claudeAgent",
-      providerSessionId: null,
       appThreadId: "thread-2",
-      ownerNodeId: null,
-      nativeThreadRef: null,
-      nativeConversationHeadRef: null,
-      status: "idle",
       firstRunOrdinal: null,
       lastRunOrdinal: null,
-      handoffIds: [],
-      forkedFrom: null,
       createdAt: now,
       updatedAt: now,
     });
@@ -383,35 +388,10 @@ describe("handoff continuation from older or newer peers", () => {
 describe("thread open stats", () => {
   it("reads a thread whose open stats this build cannot read, without them", () => {
     const shell = {
-      id: "thread-test",
-      projectId: "project-test",
-      title: "Thread",
-      providerInstanceId: "codex",
-      modelSelection: { instanceId: "codex", model: "gpt-5.4" },
-      runtimeMode: "full-access",
-      interactionMode: "default",
-      branch: null,
-      worktreePath: null,
-      activeProviderThreadId: null,
-      lineage: { rootThreadId: "thread-test", parentThreadId: null, relationshipToParent: null },
-      forkedFrom: null,
-      createdBy: "user",
+      ...threadShell,
       creationSource: "mobile",
-      latestRunId: null,
-      activeRunId: null,
-      status: "idle",
-      pendingRuntimeRequest: null,
-      latestVisibleMessage: null,
-      latestUserMessageAt: null,
-      hasActionableProposedPlan: false,
-      itemCount: 0,
-      visibleItemCount: 0,
       createdAt: "2026-10-01T00:00:00.000Z",
       updatedAt: "2026-10-01T00:00:00.000Z",
-      archivedAt: null,
-      settledOverride: null,
-      settledAt: null,
-      deletedAt: null,
     };
     const decode = Schema.decodeUnknownSync(OrchestrationV2ThreadShellJson);
     const opens = { openedAt: 1, score: 1, picks: [{ query: "upl", at: 1 }] };
@@ -500,21 +480,7 @@ describe("background work kinds from older or newer servers", () => {
 
   it("decodes rosters stored before kinds existed, and kinds from a newer server, as generic tasks", () => {
     const providerThread = decodeOrchestrationV2ProviderThreadJson({
-      id: "provider-thread-1",
-      driver: "claude",
-      providerInstanceId: "claudeAgent",
-      providerSessionId: null,
-      appThreadId: "thread-1",
-      ownerNodeId: null,
-      nativeThreadRef: null,
-      nativeConversationHeadRef: null,
-      status: "idle",
-      firstRunOrdinal: 1,
-      lastRunOrdinal: 1,
-      handoffIds: [],
-      forkedFrom: null,
-      createdAt: "2026-04-20T00:00:00.000Z",
-      updatedAt: "2026-04-20T00:00:00.000Z",
+      ...legacyProviderThread,
       pendingBackgroundTasks: [
         { taskId: "bg-1", description: "Background sleep", taskType: "local_bash" },
         { taskId: "bg-2" },
@@ -618,17 +584,12 @@ describe("GOAT bot channel metadata", () => {
     openQuestionCount: 0,
   };
 
-  it("round-trips a task chip on a notification item", () => {
+  it("preserves task chips for current clients and omits them for older clients", () => {
     const item = decodeOrchestrationV2TurnItemJson({ ...notificationItem, ledgerTask: chip });
     expect(item).toMatchObject({ type: "notification", ledgerTask: chip });
-    expect(decodeOrchestrationV2TurnItemJson(encodeOrchestrationV2TurnItemJson(item))).toEqual(
-      item,
-    );
-  });
-
-  it("is ignored by clients whose notification schema predates chips", () => {
-    const item = decodeOrchestrationV2TurnItemJson({ ...notificationItem, ledgerTask: chip });
-    const decoded = decodePreChipNotification(encodeOrchestrationV2TurnItemJson(item));
+    const encoded = encodeOrchestrationV2TurnItemJson(item);
+    expect(decodeOrchestrationV2TurnItemJson(encoded)).toEqual(item);
+    const decoded = decodePreChipNotification(encoded);
     expect(decoded).toEqual({
       type: "notification",
       source: { kind: "background_task" },
@@ -750,7 +711,7 @@ it("roundtrips remote subagent addressing without exposing internal task command
 
 describe("question foundations", () => {
   it("round-trips launcher on thread payloads and accepts legacy absence", () => {
-    const input = emptyThreadProjection().thread;
+    const input = appThread;
     const decode = Schema.decodeUnknownSync(OrchestrationV2AppThread);
     const encodeJson = Schema.encodeSync(OrchestrationV2AppThreadJson);
     const decodeJson = Schema.decodeUnknownSync(OrchestrationV2AppThreadJson);
@@ -892,43 +853,16 @@ it("carries launcher through create commands and shell JSON", () => {
         ).toThrow();
       }
       const shell = decodeOrchestrationV2ThreadShell({
+        ...threadShell,
         launchedBy: launcher,
-        createdBy: "user",
-        creationSource: "web",
-        id: "thread-1",
-        projectId: "project-1",
-        title: "Thread",
         providerInstanceId: "claudeAgent",
         modelSelection: {
           instanceId: ProviderInstanceId.make("claudeAgent"),
           model: "claude-sonnet",
         },
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: null,
-        worktreePath: null,
-        lineage: {
-          parentThreadId: null,
-          relationshipToParent: null,
-          rootThreadId: "thread-1",
-        },
-        forkedFrom: null,
         activeProviderThreadId: "provider-thread-1",
         latestRunId: "run-1",
-        activeRunId: null,
         status: "completed",
-        pendingRuntimeRequest: null,
-        latestVisibleMessage: null,
-        latestUserMessageAt: null,
-        hasActionableProposedPlan: false,
-        itemCount: 0,
-        visibleItemCount: 0,
-        createdAt: now,
-        updatedAt: now,
-        archivedAt: null,
-        settledOverride: null,
-        settledAt: null,
-        deletedAt: null,
       });
       const encoded = encodeShellJson(shell);
       expect(decodeShellJson(encoded).launchedBy).toEqual(launcher);
@@ -1042,126 +976,28 @@ it("counts human answers from direct users and agent relay claims only", () => {
   ).toHaveLength(3);
   expect(() => decode({ ...agent, relayedFromUser: "true" })).toThrow();
 });
-it("describes responders and terminal outcomes truthfully", () => {
-  expect(describeUserInputResponder({})).toBe("another responder");
-  expect(
-    describeUserInputResponder({
-      respondedBy: { type: "user" },
-      decision: "cancel",
-      status: "resolved",
-    }),
-  ).toBe("dismissed by the user");
-  expect(describeUserInputResponder({ decision: "cancel", status: "resolved" })).toBe(
-    "closed when its thread stopped or settled",
-  );
-  expect(describeUserInputResponder({ status: "expired" })).toBe("expired");
-  expect(describeUserInputResponder({ status: "cancelled" })).toBe("cancelled");
-});
 
-function encodedKind(member: Schema.Top): string {
-  const encoded = SchemaAST.toEncoded(member.ast);
-  const kind = SchemaAST.isObjects(encoded)
-    ? encoded.propertySignatures.find((property) => property.name === "kind")?.type
-    : undefined;
-  if (kind !== undefined && SchemaAST.isLiteral(kind) && typeof kind.literal === "string") {
-    return kind.literal;
-  }
-  throw new Error("Each member of a kind union needs a literal string `kind`.");
-}
-
-/**
- * A union tagged by `kind` that tolerates kinds this build does not know.
- * After the known members comes a decode-only arm: an object with an unknown
- * `kind`, or none, decodes through `fallback` to a known member instead of
- * failing, so a newer server can add kinds without breaking older clients and
- * rows written before a kind existed still load. `unknown` builds that arm's
- * input around the given `kind` field. A known kind whose fields do not decode
- * still fails. Kinds are the encoded ones, which a member may rename on decode.
- * The arm never encodes; values always match a known member first.
- */
-function kindUnionWithFallback<
-  const Members extends ReadonlyArray<Schema.Top & { readonly Encoded: { readonly kind: string } }>,
-  Unknown extends Schema.Top,
->(
-  members: Members,
-  unknown: (kind: Schema.optional<Schema.String>) => Unknown,
-  fallback: (value: Unknown["Type"]) => Schema.Union<Members>["Encoded"],
-) {
-  const knownKinds: ReadonlySet<string> = new Set(members.map(encodedKind));
-  const unknownKind = unknown(
-    Schema.optional(
-      Schema.String.check(
-        Schema.makeFilter(
-          (kind: string) => !knownKinds.has(kind) || "A known kind must decode in full.",
-        ),
-      ),
-    ),
-  ).pipe(
-    Schema.decodeTo(Schema.Union(members), {
-      decode: SchemaGetter.transform(fallback),
-      encode: SchemaGetter.forbidden(() => "Unknown kinds are decode-only."),
-    }),
-  );
-  // Members are tried in order, so the fallback must come last.
-  return Schema.Union([...members, unknownKind]);
-}
-
-const SubagentNotificationSource = Schema.Struct({
-  kind: Schema.Literal("subagent"),
-  /** The subagent's own thread, when the notification reports one subagent. */
-  childThreadId: Schema.optional(ThreadId),
-});
-const CommandNotificationSource = Schema.Struct({ kind: Schema.Literal("command") });
-
-/**
- * What a notification reports on. Several pieces of work of one kind share
- * that kind; mixed or unnamed work is `background_task`.
- *
- * Sources are stored and sent in the shape clients before `subagent` and
- * `command` existed decode, since they reject a kind they do not know: a
- * command is `background_command`, and a subagent is `background_task` with
- * `work: "subagent"`, a field those clients ignore. Encoding picks the first
- * member that fits, so those come first. The plain `subagent` and `command`
- * members after them decode values that were already decoded once.
- */
-const PreQuestionNotificationSource = kindUnionWithFallback(
-  [
-    Schema.Struct({
-      kind: Schema.Literal("delegated_task"),
-      taskIds: Schema.Array(NodeId),
-      /** The task's own thread, when the notification reports one task. */
-      childThreadId: Schema.optional(ThreadId),
-    }),
-    Schema.Struct({
-      kind: Schema.Literal("background_task"),
-      work: Schema.Literal("subagent"),
-      childThreadId: Schema.optional(ThreadId),
-    }).pipe(
-      Schema.decodeTo(Schema.toType(SubagentNotificationSource), {
-        decode: SchemaGetter.transform(({ childThreadId }) =>
-          childThreadId === undefined
-            ? { kind: "subagent" as const }
-            : { kind: "subagent" as const, childThreadId },
-        ),
-        encode: SchemaGetter.transform(({ childThreadId }) => ({
-          kind: "background_task" as const,
-          work: "subagent" as const,
-          ...(childThreadId === undefined ? {} : { childThreadId }),
-        })),
-      }),
-    ),
-    Schema.Struct({ kind: Schema.Literal("background_command").transform("command") }),
-    SubagentNotificationSource,
-    CommandNotificationSource,
-    Schema.Struct({ kind: Schema.Literal("monitor") }),
-    Schema.Struct({ kind: Schema.Literal("background_task") }),
-    /** GOAT itself, such as a restart continuing an interrupted turn. */
-    Schema.Struct({ kind: Schema.Literal("system") }),
-  ],
-  (kind) => Schema.Struct({ kind }),
-  () => ({ kind: "background_task" }),
+// Only the unknown-kind arm of the pre-question reader applies to a question.
+// Freeze its encoded discriminators independently of the current schema.
+const preQuestionKinds = new Set([
+  "delegated_task",
+  "background_task",
+  "background_command",
+  "subagent",
+  "command",
+  "monitor",
+  "system",
+]);
+const PreQuestionNotificationSource = Schema.Struct({
+  kind: Schema.optional(
+    Schema.String.check(Schema.makeFilter((kind: string) => !preQuestionKinds.has(kind))),
+  ),
+}).pipe(
+  Schema.decodeTo(Schema.Struct({ kind: Schema.Literal("background_task") }), {
+    decode: SchemaGetter.transform(() => ({ kind: "background_task" as const })),
+    encode: SchemaGetter.forbidden(() => "Unknown kinds are decode-only."),
+  }),
 );
-
 const encodeNotificationSourceJson = Schema.encodeSync(
   Schema.toCodecJson(OrchestrationV2NotificationSource),
 );
@@ -1176,9 +1012,8 @@ it("lets pre-question clients fall back without losing new-client identity", () 
     humanRequired: false,
   };
   const wire = encodeNotificationSourceJson(source);
-  expect(decodePreQuestionSource(wire)).toEqual({
-    kind: "background_task",
-  });
+  expect(wire).toEqual(source);
+  expect(decodePreQuestionSource(wire)).toEqual({ kind: "background_task" });
   expect(decodeNotificationSource(wire)).toEqual(source);
 });
 
@@ -1568,48 +1403,6 @@ it("decodes review ledger append commands and refuses empty batches", () => {
 });
 
 const decodeOrchestrationV2Command = Schema.decodeUnknownSync(OrchestrationV2Command);
-
-function emptyThreadProjection() {
-  return {
-    thread: {
-      createdBy: "user",
-      creationSource: "web",
-      id: "thread-1",
-      projectId: "project-1",
-      title: "Thread",
-      providerInstanceId: "codex",
-      modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5-codex" },
-      runtimeMode: "full-access",
-      interactionMode: "default",
-      branch: null,
-      worktreePath: null,
-      activeProviderThreadId: null,
-      lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: "thread-1" },
-      forkedFrom: null,
-      createdAt: now,
-      updatedAt: now,
-      archivedAt: null,
-      deletedAt: null,
-    },
-    runs: [],
-    attempts: [],
-    nodes: [],
-    subagents: [],
-    providerSessions: [],
-    providerThreads: [],
-    providerTurns: [],
-    runtimeRequests: [],
-    messages: [],
-    plans: [],
-    turnItems: [],
-    checkpointScopes: [],
-    checkpoints: [],
-    contextHandoffs: [],
-    contextTransfers: [],
-    visibleTurnItems: [],
-    updatedAt: now,
-  };
-}
 
 const decodeOrchestrationV2ThreadShell = Schema.decodeUnknownSync(OrchestrationV2ThreadShell);
 

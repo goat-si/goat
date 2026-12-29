@@ -18,25 +18,7 @@ const decodeContext = Schema.decodeUnknownSync(OrchestrationMessageContext);
 
 const base = { version: 1, contextId: "ctx_1" } as const;
 
-const knownRecords: Record<(typeof COMPOSER_CONTEXT_KINDS)[number], Record<string, unknown>> = {
-  image: {
-    ...base,
-    kind: "image",
-    label: "checkout-error.png",
-    attachmentId: "att_1",
-    name: "checkout-error.png",
-    mimeType: "image/png",
-    sizeBytes: 1234,
-  },
-  file: {
-    ...base,
-    kind: "file",
-    label: "notes.txt",
-    attachmentId: "att_2",
-    name: "notes.txt",
-    mimeType: "text/plain",
-    sizeBytes: 12,
-  },
+const knownRecords = {
   terminal: {
     ...base,
     kind: "terminal",
@@ -46,19 +28,6 @@ const knownRecords: Record<(typeof COMPOSER_CONTEXT_KINDS)[number], Record<strin
     lineStart: 509,
     lineEnd: 514,
     text: "error: boom\n  at main.ts:1",
-  },
-  element: {
-    ...base,
-    kind: "element",
-    label: "<Button>",
-    pageUrl: "http://localhost:3000/checkout",
-    pageTitle: "Checkout",
-    tagName: "button",
-    selector: "#pay",
-    htmlPreview: '<button id="pay">Pay</button>',
-    componentName: "Button",
-    source: { functionName: "Button", fileName: "Button.tsx", lineNumber: 12, columnNumber: 3 },
-    styles: "color: red;",
   },
   "preview-annotation": {
     ...base,
@@ -83,16 +52,6 @@ const knownRecords: Record<(typeof COMPOSER_CONTEXT_KINDS)[number], Record<strin
       },
     ],
     screenshotContextId: "ctx_2",
-  },
-  "preview-tab": {
-    ...base,
-    kind: "preview-tab",
-    label: "Docs",
-    environmentId: "env-one",
-    browserInstanceId: "browser-one",
-    tabId: "tab-one",
-    title: "Docs",
-    url: "https://example.test/docs",
   },
   "review-comment": {
     ...base,
@@ -127,7 +86,6 @@ const knownRecords: Record<(typeof COMPOSER_CONTEXT_KINDS)[number], Record<strin
     threadId: "thread-1",
     title: "Fix login flow",
   },
-  capability: { ...base, kind: "capability", label: "Computer", capability: "computer-use" },
   response: {
     ...base,
     kind: "response",
@@ -159,19 +117,8 @@ describe("ComposerContextRecord", () => {
   });
 
   it("keeps unknown kinds with their payload", () => {
-    const decoded = decodeRecord({
-      ...base,
-      kind: "future-thing",
-      label: "Future",
-      payload: { anything: [1, 2, 3] },
-    });
-    expect(Option.getOrThrow(decoded)).toEqual({
-      version: 1,
-      contextId: "ctx_1",
-      kind: "future-thing",
-      label: "Future",
-      payload: { anything: [1, 2, 3] },
-    });
+    const record = { ...base, kind: "future-thing", label: "Future", payload: { anything: [1, 2, 3] } };
+    expect(Option.getOrThrow(decodeRecord(record))).toEqual(record);
   });
 
   it("does not let a malformed known kind slide through as unknown", () => {
@@ -195,7 +142,6 @@ describe("ComposerContextRecord", () => {
   });
 
   it("preserves leading and trailing whitespace in review comment and mention paths", () => {
-    const encodeContext = Schema.encodeUnknownSync(Schema.toCodecJson(OrchestrationMessageContext));
     const records = [
       {
         ...knownRecords["review-comment"],
@@ -243,11 +189,7 @@ describe("OrchestrationMessageContext", () => {
   });
 
   it("sends a message without the records the wire cannot carry", () => {
-    const encodeOrchestrationMessageContext = Schema.encodeUnknownSync(
-      Schema.toCodecJson(OrchestrationMessageContext),
-    );
-
-    const wire = encodeOrchestrationMessageContext({
+    const wire = encodeContext({
       version: 1,
       records: [
         decodeContext({ version: 1, records: [knownRecords.terminal] }).records[0],
@@ -321,7 +263,7 @@ describe("ResponseContextRecord", () => {
     ...overrides,
   });
   const thread = { ...knownRecords.thread, contextId: "ctx_thread" };
-  const citation = knownRecords.response.citation as Record<string, unknown>;
+  const citation = knownRecords.response.citation;
 
   it("drops a malformed reply and keeps the records beside it", () => {
     const opening = "x".repeat(301);

@@ -128,60 +128,47 @@ describe("webhook filters", () => {
   });
 });
 
+const publicInput = {
+  title: "Synthetic schedule",
+  prompt: "Synthetic prompt",
+  enabled: true,
+  schedule: { type: "interval", everyMs: 60000 },
+  projectId: "project",
+  workspaceStrategy: { type: "root" },
+  modelSelection: { instanceId: "codex", model: "model" },
+  runtimeMode: "full-access",
+  interactionMode: "default",
+};
+const row = {
+  ...publicInput,
+  id: "task",
+  threadId: null,
+  createdBy: "agent",
+  creationSource: "mcp",
+  createdAt: "2026-10-15T00:00:00.000Z",
+  updatedAt: "2026-10-15T00:00:00.000Z",
+  nextRunAt: null,
+  lastRunAt: null,
+  lastRunStatus: "never",
+  lastRunError: null,
+  runCount: 0,
+};
+
 describe("persisted task memory ceiling", () => {
   it("omits default ceilings from JSON and preserves explicit access ceilings", () => {
-    const row = {
-      id: "task",
-      title: "Synthetic schedule",
-      prompt: "Synthetic prompt",
-      enabled: true,
-      schedule: { type: "interval", everyMs: 60000 },
-      projectId: "project",
-      threadId: null,
-      workspaceStrategy: { type: "root" },
-      modelSelection: { instanceId: "codex", model: "model" },
-      runtimeMode: "full-access",
-      interactionMode: "default",
-      createdBy: "agent",
-      creationSource: "mcp",
-      createdAt: "2026-10-15T00:00:00.000Z",
-      updatedAt: "2026-10-15T00:00:00.000Z",
-      nextRunAt: null,
-      lastRunAt: null,
-      lastRunStatus: "never",
-      lastRunError: null,
-      runCount: 0,
-    };
     const persisted = Schema.decodeUnknownSync(ScheduledTask)(row);
     expect(persisted.memoryGrantCeiling).toBe("none");
     expect(persisted).not.toHaveProperty("currentMemoryAccess");
     const assessment = { access: "read", reason: "read_only_destination" } as const;
-    const current = Schema.decodeUnknownSync(ScheduledTask)({
-      ...row,
-      currentMemoryAccess: assessment,
-    });
-    expect(
-      Schema.decodeSync(Schema.fromJsonString(ScheduledTask))(
-        Schema.encodeSync(Schema.fromJsonString(ScheduledTask))(current),
-      ).currentMemoryAccess,
-    ).toEqual(assessment);
-    expect(() =>
-      Schema.decodeUnknownSync(ScheduledTask)({
-        ...row,
-        currentMemoryAccess: { access: "write", reason: "ceiling" },
-      }),
-    ).toThrow();
-    expect(() =>
-      Schema.decodeUnknownSync(ScheduledTask)({
-        ...row,
-        currentMemoryAccess: { access: "none", reason: "/private/path" },
-      }),
-    ).toThrow();
-    expect(
-      Schema.decodeSync(Schema.fromJsonString(ScheduledTask))(
-        Schema.encodeSync(Schema.fromJsonString(ScheduledTask))(persisted),
-      ).memoryGrantCeiling,
-    ).toBe("none");
+    const json = Schema.fromJsonString(ScheduledTask);
+    const encode = Schema.encodeSync(json);
+    const decode = Schema.decodeSync(json);
+    const withAccess = (currentMemoryAccess: unknown) =>
+      Schema.decodeUnknownSync(ScheduledTask)({ ...row, currentMemoryAccess });
+    expect(decode(encode(withAccess(assessment))).currentMemoryAccess).toEqual(assessment);
+    expect(() => withAccess({ access: "write", reason: "ceiling" })).toThrow();
+    expect(() => withAccess({ access: "none", reason: "/private/path" })).toThrow();
+    expect(decode(encode(persisted)).memoryGrantCeiling).toBe("none");
     expect(() =>
       Schema.decodeSync(ScheduledTaskUpsertInput)({
         ...row,
@@ -189,41 +176,19 @@ describe("persisted task memory ceiling", () => {
       }),
     ).toThrow();
     const codec = Schema.Struct({ memoryGrantCeiling: MemoryTaskGrantCeilingField });
-    expect(Schema.decodeSync(codec)({})).toEqual({ memoryGrantCeiling: "none" });
-    expect(Schema.encodeSync(codec)({})).toEqual({});
-    expect(
-      JSON.parse(Schema.encodeSync(Schema.fromJsonString(ScheduledTask))(persisted)),
-    ).not.toHaveProperty("memoryGrantCeiling");
+    expect(JSON.parse(encode(persisted))).not.toHaveProperty("memoryGrantCeiling");
     for (const memoryGrantCeiling of ["none", "read", "read_write"] as const) {
-      expect(Schema.decodeSync(codec)({ memoryGrantCeiling })).toEqual({
-        memoryGrantCeiling,
-      });
-      expect(Schema.encodeSync(codec)({ memoryGrantCeiling })).toEqual(
-        memoryGrantCeiling === "none" ? {} : { memoryGrantCeiling },
-      );
-      const json = Schema.fromJsonString(ScheduledTask);
       const task = Schema.decodeUnknownSync(ScheduledTask)({ ...row, memoryGrantCeiling });
-      const encoded = Schema.encodeSync(json)(task);
+      const encoded = encode(task);
       if (memoryGrantCeiling === "none") {
         expect(JSON.parse(encoded)).not.toHaveProperty("memoryGrantCeiling");
       } else {
         expect(JSON.parse(encoded)).toHaveProperty("memoryGrantCeiling", memoryGrantCeiling);
       }
-      expect(Schema.decodeSync(json)(encoded).memoryGrantCeiling).toBe(memoryGrantCeiling);
+      expect(decode(encoded).memoryGrantCeiling).toBe(memoryGrantCeiling);
     }
     const rpc = WsRpcGroup.requests.get(WS_METHODS.scheduledTasksUpsert)!;
     const decodeRpc = Schema.decodeUnknownSync(Schema.fromJsonString(rpc.payloadSchema));
-    const publicInput = {
-      title: row.title,
-      prompt: row.prompt,
-      enabled: true,
-      schedule: row.schedule,
-      projectId: row.projectId,
-      workspaceStrategy: row.workspaceStrategy,
-      modelSelection: row.modelSelection,
-      runtimeMode: row.runtimeMode,
-      interactionMode: row.interactionMode,
-    };
     expect(decodeRpc(JSON.stringify(publicInput))).toHaveProperty("title", row.title);
     for (const memoryGrantCeiling of ["none", "read", "read_write"])
       expect(() => decodeRpc(JSON.stringify({ ...publicInput, memoryGrantCeiling }))).toThrow();
@@ -233,25 +198,10 @@ describe("persisted task memory ceiling", () => {
 
 describe("scheduled run outcomes", () => {
   const task = {
-    id: "task",
-    title: "Synthetic schedule",
-    prompt: "Synthetic prompt",
-    enabled: true,
-    schedule: { type: "interval", everyMs: 60000 },
-    projectId: "project",
-    threadId: null,
-    workspaceStrategy: { type: "root" },
-    modelSelection: { instanceId: "codex", model: "model" },
-    runtimeMode: "full-access",
-    interactionMode: "default",
+    ...row,
     createdBy: "user",
     creationSource: "web",
-    createdAt: "2026-10-15T00:00:00.000Z",
-    updatedAt: "2026-10-15T00:00:00.000Z",
-    nextRunAt: null,
-    lastRunAt: null,
     lastRunStatus: "running",
-    lastRunError: null,
     runCount: 1,
   };
   const codec = Schema.fromJsonString(ScheduledTask);
@@ -304,15 +254,6 @@ describe("scheduled run outcomes", () => {
     expect(input).not.toHaveProperty("lastRun");
     expect(input).not.toHaveProperty("firingId");
   });
-  it("old schema decodes new-server output", () => {
-    const old = ScheduledTask.mapFields(({ lastRun: _lastRun, ...fields }) => fields);
-    const output = Schema.decodeUnknownSync(ScheduledTask)(task);
-    expect(
-      Schema.decodeUnknownSync(Schema.fromJsonString(old))(Schema.encodeSync(codec)(output))
-        .lastRunStatus,
-    ).toBe("running");
-  });
-
   const run = (index: number, overrides: Record<string, unknown> = {}) => ({
     firingId: `scheduled-task:goat-bot-check-in:thread:${index}:manual`,
     status: "completed",
@@ -378,17 +319,7 @@ describe("scheduled run outcomes", () => {
 });
 
 it("accepts only known policy writes and keeps future policies on task reads", () => {
-  const base = {
-    title: "Task",
-    prompt: "Run",
-    enabled: true,
-    schedule: { type: "interval", everyMs: 60000 },
-    projectId: "project",
-    workspaceStrategy: { type: "root" },
-    modelSelection: { instanceId: "codex", model: "model" },
-    runtimeMode: "full-access",
-    interactionMode: "default",
-  };
+  const base = publicInput;
   const decode = Schema.decodeUnknownSync(ScheduledTaskUpsertInput);
   for (const notificationPolicy of ["all_runs", "failed_runs_only", "important_updates"])
     expect(decode({ ...base, notificationPolicy })).toHaveProperty(
@@ -426,20 +357,13 @@ describe("mcp_event schedules", () => {
       server: "github.tools:prod",
       eventKind: "resources_updated",
     });
-    expect(decodeUpsertSchedule({ type: "mcp_event", server: "github", eventKind: "notification" })).toEqual({
-      type: "mcp_event",
-      server: "github",
-      eventKind: "notification",
-    });
   });
 
-  it("accepts filter null on upsert to clear the stored filter", () => {
-    expect(decodeUpsertSchedule({ type: "mcp_event", server: "github", eventKind: "notification", filter: null })).toEqual({
-      type: "mcp_event",
-      server: "github",
-      eventKind: "notification",
-      filter: null,
-    });
+  it("distinguishes an omitted filter from a clear", () => {
+    const input = { type: "mcp_event", server: "github", eventKind: "notification" };
+    expect(decodeUpsertSchedule(input)).toEqual(input);
+    const cleared = { ...input, filter: null };
+    expect(decodeUpsertSchedule(cleared)).toEqual(cleared);
   });
 
   it("stays out of the app task schedule until the routine screens can show it", () => {
@@ -450,44 +374,17 @@ describe("mcp_event schedules", () => {
     const rejects = (schedule: unknown) => {
       expect(() => decodeUpsertSchedule(schedule)).toThrow();
     };
+    const input = { type: "mcp_event", server: "github", eventKind: "notification" };
     rejects({ type: "mcp_event", eventKind: "notification" });
-    rejects({ type: "mcp_event", server: "a..b", eventKind: "notification" });
-    rejects({ type: "mcp_event", server: ".", eventKind: "notification" });
-    rejects({ type: "mcp_event", server: "with space", eventKind: "notification" });
-    rejects({ type: "mcp_event", server: "s".repeat(129), eventKind: "notification" });
-    rejects({ type: "mcp_event", server: "github", eventKind: "nope" });
-    rejects({
-      type: "mcp_event",
-      server: "github",
-      eventKind: "notification",
-      filter: { method: " " },
-    });
-    rejects({
-      type: "mcp_event",
-      server: "github",
-      eventKind: "notification",
-      filter: { payload: [{ path: "a..b", op: "exists" }] },
-    });
-    rejects({
-      type: "mcp_event",
-      server: "github",
-      eventKind: "notification",
-      filter: { payload: [{ path: "state", op: "in", value: [null] }] },
-    });
-    rejects({
-      type: "mcp_event",
-      server: "github",
-      eventKind: "notification",
-      filter: { payload: [{ path: "state", op: "equals", value: null }] },
-    });
-    rejects({
-      type: "mcp_event",
-      server: "github",
-      eventKind: "notification",
-      filter: {
-        payload: Array.from({ length: 17 }, (_, index) => ({ path: `k${index}`, op: "exists" })),
-      },
-    });
+    for (const server of ["a..b", ".", "with space", "s".repeat(129)]) rejects({ ...input, server });
+    rejects({ ...input, eventKind: "nope" });
+    rejects({ ...input, filter: { method: " " } });
+    for (const payload of [
+      [{ path: "a..b", op: "exists" }],
+      [{ path: "state", op: "in", value: [null] }],
+      [{ path: "state", op: "equals", value: null }],
+      Array.from({ length: 17 }, (_, index) => ({ path: "k" + index, op: "exists" })),
+    ]) rejects({ ...input, filter: { payload } });
   });
 });
 
@@ -498,19 +395,7 @@ describe("thread_event schedules", () => {
     filter: { payload: [{ path: "outcome", op: "equals", value: "completed" }] },
   };
 
-  it("accepts every thread event kind on upsert and clears the filter with null", () => {
-    for (const eventKind of [
-      "thread.completed",
-      "thread.needs_input",
-      "thread.failed",
-      "approval.requested",
-      "pr.updated",
-    ]) {
-      expect(decodeUpsertSchedule({ type: "thread_event", eventKind })).toEqual({
-        type: "thread_event",
-        eventKind,
-      });
-    }
+  it("accepts a payload predicate and clears the filter with null", () => {
     expect(decodeUpsertSchedule(accepted)).toEqual(accepted);
     expect(decodeUpsertSchedule({ ...accepted, filter: null })).toMatchObject({ filter: null });
   });

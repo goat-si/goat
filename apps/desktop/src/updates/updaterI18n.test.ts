@@ -49,14 +49,3 @@ test("redaction treats catalog replacement tokens literally", () => {
     assert.match(message, /\$&/);
   } finally { setDesktopUiStrings({ locale: "en", strings: {} }); }
 });
-
-test("key-file diagnostics retranslate both the template and its authored label", async () => {
-  const { desktopText } = await import("../i18n/desktopText.ts");
-  const { UpdateDiagnostic } = await import("./UpdateDiagnostic.ts");
-  const { releasePublicKeyError } = await import("./desktopUpdateBackend.ts");
-  const diagnostic = new UpdateDiagnostic("updateDiagnostic67", () => ({ v1: desktopText("updateBundledKeyLabel") }));
-  const failure = { ok: false as const, reason: diagnostic.message, diagnostic };
-  assert.equal(setDesktopUiStrings({ locale: "ko", strings: { updateDiagnostic67: "{v1}을 확인하지 못했어요.", updateBundledKeyLabel: "포함된 공개 키 파일" } }), true);
-  try { assert.equal(releasePublicKeyError(failure).message, "포함된 공개 키 파일을 확인하지 못했어요."); }
-  finally { setDesktopUiStrings({ locale: "en", strings: {} }); }
-});

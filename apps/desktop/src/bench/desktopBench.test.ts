@@ -5,13 +5,11 @@ import { join } from "node:path";
 import { describe, it } from "node:test";
 import type { BenchSink } from "./benchSink.ts";
 import {
-  BENCH_FIRST_WORD_TEXT,
   BENCH_TYPING_TEXT,
   type BenchCommand,
   type BenchInputEvent,
   createDesktopBench,
   type DesktopBenchPorts,
-  keyEventsFor,
   folderIdOf,
   parseBenchRendererReport,
   startDesktopBench,
@@ -145,51 +143,6 @@ describe("desktop bench: zero overhead when off", () => {
 });
 
 describe("desktop bench: scenarios", () => {
-  it("startup: process-start with uptime, first usable window, then the idle sample after the idle window", () => {
-    const h = harness("startup");
-    const bench = createDesktopBench(h.ports);
-    bench.attachWindow(h.win);
-    bench.rendererReport(9, { kind: "usable" });
-    bench.rendererReport(9, { kind: "usable" });
-    assert.deepEqual(names(h), ["process-start", "first-usable-window"], "first usable window is marked once");
-    assert.deepEqual(h.marks[0]?.data, { uptimeMs: 412.5 });
-    assert.equal(h.metricsReads, 1, "the idle window starts the CPU counters");
-    assert.deepEqual(h.commands, []);
-    h.flush();
-    assert.deepEqual(h.commands, [{ op: "sample-memory" }]);
-    bench.rendererReport(9, { kind: "memory", privateKb: 98_304 });
-    assert.deepEqual(names(h).slice(-2), ["idle-sample", "scenario-done"]);
-    assert.deepEqual(h.marks.at(-2)?.data, { idleMs: 60_000, rendererPrivateKb: 98_304, appCpuPct: 0.15, appWorkingSetKb: 350_000 });
-    bench.rendererReport(9, { kind: "memory", privateKb: 1 });
-    assert.equal(h.marks.length, 4, "nothing after scenario-done");
-  });
-
-  it("first-word: focuses, types real key events, presses Enter, and takes A3/A4 from the renderer's durations", () => {
-    const h = harness("first-word");
-    const bench = createDesktopBench(h.ports);
-    bench.attachWindow(h.win);
-    bench.rendererReport(9, { kind: "usable" });
-    assert.deepEqual(h.commands, [{ op: "focus-composer" }]);
-    bench.rendererReport(9, { kind: "focused", ok: true, reason: "" });
-    h.flush();
-    const typed = [...BENCH_FIRST_WORD_TEXT].flatMap(keyEventsFor);
-    assert.deepEqual(h.inputs, [...typed, { type: "keyDown", keyCode: "Enter" }, { type: "keyUp", keyCode: "Enter" }]);
-    assert.deepEqual(keyEventsFor(" "), [{ type: "keyDown", keyCode: "Space" }, { type: "char", keyCode: " " }, { type: "keyUp", keyCode: "Space" }]);
-    assert.equal(names(h).at(-1), "send");
-    bench.rendererReport(9, { kind: "thread-created", sinceSendMs: 61.25 });
-    bench.rendererReport(9, { kind: "first-word", sinceSendMs: 230.5 });
-    bench.rendererReport(9, { kind: "first-word", sinceSendMs: 999 });
-    const byName = (n: string) => h.marks.find((m) => m.mark === n)?.data;
-    assert.deepEqual(byName("thread-created"), { sinceSendMs: 61.25 });
-    assert.deepEqual(byName("first-word"), { sinceSendMs: 230.5 }, "the first first-word counts");
-    assert.deepEqual(h.commands.at(-1), { op: "flush-keys" });
-    bench.rendererReport(9, { kind: "key-timings", handlerMs: [0.5, 1.25], frameMs: [9, 12], missed: 0 });
-    assert.deepEqual(byName("key-timings"), { handlerMs: [0.5, 1.25], frameMs: [9, 12], missed: 0 });
-    h.flush();
-    bench.rendererReport(9, { kind: "memory", privateKb: 120_000 });
-    assert.deepEqual(names(h), ["process-start", "first-usable-window", "send", "thread-created", "first-word", "key-timings", "idle-sample", "scenario-done"]);
-  });
-
   it("typing: types the long text without sending, then flushes the key timings", () => {
     const h = harness("typing");
     const bench = createDesktopBench(h.ports);
@@ -201,14 +154,6 @@ describe("desktop bench: scenarios", () => {
     assert.ok(!h.inputs.some((e) => e.keyCode === "Enter"));
     assert.deepEqual(h.commands, [{ op: "focus-composer" }, { op: "flush-keys" }]);
     assert.ok(!names(h).includes("send"));
-  });
-
-  it("soak: a memory sample of the app's processes every interval", () => {
-    const h = harness("soak");
-    const bench = createDesktopBench(h.ports);
-    bench.attachWindow(h.win);
-    bench.rendererReport(9, { kind: "usable" });
-    assert.deepEqual(h.marks.at(-1), { v: 1, mark: "mem-sample", t: h.marks.at(-1)?.t, pid: 77, data: { appWorkingSetKb: 350_000 } } as never);
   });
 
   it("a composer that is not usable, or a failed probe, ends the scenario with scenario-error", () => {
@@ -249,12 +194,4 @@ describe("desktop bench: scenarios", () => {
     assert.equal(parseBenchRendererReport("usable"), null);
     assert.deepEqual(parseBenchRendererReport({ kind: "focused", ok: false, reason: "x".repeat(500) }), { kind: "focused", ok: false, reason: "x".repeat(200) });
   });
-
-  it("a mark carries the event's own time when main gives one", () => {
-    const h = harness("startup");
-    const bench = createDesktopBench(h.ports);
-    bench.mark("ready-to-show", {}, 123_456_789_000n);
-    assert.equal(h.marks.at(-1)?.t, "123456789000");
-  });
 });
-

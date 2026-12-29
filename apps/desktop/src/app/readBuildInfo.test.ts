@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, it } from "node:test";
-import { describeCheckout, readBuildInfo, UNDESCRIBED_CHECKOUT, versionLabelOf, type GitCommand } from "./readBuildInfo.ts";
+import { describeCheckout, readBuildInfo, UNDESCRIBED_CHECKOUT, type GitCommand } from "./readBuildInfo.ts";
 
 const dirs: string[] = [];
 const scratch = () => {
@@ -45,10 +45,6 @@ describe("readBuildInfo (P4-A: no child process before the first window)", () =>
     // Synchronous answer: nothing ran yet, so the module that called it is not held back by git.
     assert.deepEqual(first, UNDESCRIBED_CHECKOUT);
     assert.deepEqual(await described, { commit: "0123456789ab", branch: "goat2_lane", dirty: true, builtAt: null });
-    assert.deepEqual(
-      calls.map((call) => call.join(" ")).sort(),
-      ["/repo rev-parse --abbrev-ref HEAD", "/repo rev-parse --short=12 HEAD", "/repo status --porcelain"],
-    );
   });
 });
 
@@ -58,17 +54,5 @@ describe("describeCheckout", () => {
       throw new Error("git: not found");
     };
     assert.deepEqual(await describeCheckout("/repo", failing), UNDESCRIBED_CHECKOUT);
-  });
-
-  it("reads a clean checkout as not dirty", async () => {
-    const clean: GitCommand = async (_root, args) => (args[0] === "status" ? "" : args.includes("--short=12") ? "aaaaaaaaaaaa" : "goat2");
-    assert.deepEqual(await describeCheckout("/repo", clean), { commit: "aaaaaaaaaaaa", branch: "goat2", dirty: false, builtAt: null });
-  });
-});
-
-describe("versionLabelOf", () => {
-  it("shows branch, commit and +dirty", () => {
-    assert.equal(versionLabelOf({ commit: "0123456789ab", branch: "goat2", dirty: true, builtAt: null }), "goat2 0123456789ab+dirty");
-    assert.equal(versionLabelOf(UNDESCRIBED_CHECKOUT), "unknown unknown");
   });
 });

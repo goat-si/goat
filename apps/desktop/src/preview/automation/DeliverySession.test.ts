@@ -261,32 +261,18 @@ test("BD-216: short/low-entropy/non-HttpOnly UI preference cookies (MDN & Amazon
 });
 
 test("BD-216: real high-entropy session cookies & HttpOnly/CSRF tokens remain strictly fail-closed in coverage", () => {
-  // 1) HttpOnly high-entropy session cookie
-  const s1 = sessions();
-  const sessToken = "9f8e7d6c5b4a3210fedcba9876543210";
-  assert.equal(s1.remember("t", [], [{ name: "session_id", value: sessToken, httpOnly: true }]), true);
-  assert.ok("delivery" in observe(s1, page("t", "a", [sessToken.slice(0, 16) + " unrelated trailing words"])));
-  assert.equal((observe(s1, page("t", "b", [sessToken.slice(16) + " trailing"])) as { reason?: string }).reason, "redaction_refused");
-
-  // 2) Unspecified httpOnly (like Network.getCookies { name, value }) high-entropy session cookie
-  const s2 = sessions();
-  const sidToken = "s3ssionCookieValue42";
-  assert.equal(s2.remember("t", [], [{ name: "sid", value: sidToken }]), true);
-  assert.ok("delivery" in observe(s2, page("t", "a", [sidToken.slice(0, 10) + " unrelated trailing words"])));
-  assert.equal((observe(s2, page("t", "b", [sidToken.slice(10) + " trailing"])) as { reason?: string }).reason, "redaction_refused");
-
-  // 3) Non-HttpOnly CSRF token (credential-named, high entropy)
-  const s3 = sessions();
-  const csrfToken = "a8f9b2c3d4e5f6a7b8c9d0e1";
-  assert.equal(s3.remember("t", [], [{ name: "csrftoken", value: csrfToken, httpOnly: false }]), true);
-  assert.ok("delivery" in observe(s3, page("t", "a", [csrfToken.slice(0, 12) + " unrelated trailing words"])));
-  assert.equal((observe(s3, page("t", "b", [csrfToken.slice(12) + " trailing"])) as { reason?: string }).reason, "redaction_refused");
-
-  // 4) Filled secret cookie (even short) stays strictly fail-closed
-  const s4 = sessions();
-  assert.equal(s4.remember("t", [], [{ name: "otp", value: "481516", filled: true }]), true);
-  assert.ok("delivery" in observe(s4, page("t", "a", ["481 trailing"])));
-  assert.equal((observe(s4, page("t", "b", ["516 trailing"])) as { reason?: string }).reason, "redaction_refused");
+  for (const [cookie, split, suffix] of [
+    [{ name: "session_id", value: "9f8e7d6c5b4a3210fedcba9876543210", httpOnly: true }, 16, " unrelated trailing words"],
+    [{ name: "sid", value: "s3ssionCookieValue42" }, 10, " unrelated trailing words"],
+    [{ name: "csrftoken", value: "a8f9b2c3d4e5f6a7b8c9d0e1", httpOnly: false }, 12, " unrelated trailing words"],
+    [{ name: "otp", value: "481516", filled: true }, 3, " trailing"],
+  ] as const) {
+    const session = sessions();
+    assert.equal(session.remember("t", [], [cookie]), true);
+    assert.ok("delivery" in observe(session, page("t", "a", [cookie.value.slice(0, split) + suffix])));
+    const next = observe(session, page("t", "b", [cookie.value.slice(split) + " trailing"]));
+    assert.ok("reason" in next && next.reason === "redaction_refused", cookie.name);
+  }
 });
 
 test("BD-216 C-GATE R1: selectLabels cannot poison session.values against later real secret coverage", () => {

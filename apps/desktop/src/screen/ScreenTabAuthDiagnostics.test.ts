@@ -14,44 +14,24 @@ const dispatched = (requestId: string): AutomationReceipt => ({
 });
 
 function makeStubPort(overrides: Partial<AutomationPort>): AutomationPort {
-  const unexpected = () => {
-    throw new Error("unexpected AutomationPort call");
-  };
   return {
-    openAgentTab: unexpected,
-    closeAgentTab: unexpected,
-    navigate: unexpected,
-    history: unexpected,
-    reload: unexpected,
-    observe: unexpected,
-    capturePng: unexpected,
-    readLogs: unexpected,
-    listTabs: unexpected,
-    selectTab: unexpected,
     tabStatus: async () => ({ url: `${ORIGIN}/login`, title: "Sign in", phase: "loaded" }),
-    claim: unexpected,
-    keep: unexpected,
-    cdp: unexpected,
-    setSelectValues: unexpected,
-    evaluate: unexpected,
-    handleDialog: unexpected,
-    uploadFiles: unexpected,
     fillSecret: async (id: string) => dispatched(id),
     fillLogin: async (id: string) => ({
       receipt: dispatched(id),
       delivery: "complete",
       filledFields: ["username", "password"],
     }),
-    fillCard: async (id: string) => ({
-      receipt: dispatched(id),
-      delivery: "complete",
-      filledFields: ["number", "expMonth", "expYear", "cvc", "name"],
-    }),
     querySelector: async () => ({ backendNodeId: 42 }),
     actionProbe: async () => ({ url: `${ORIGIN}/login`, surfaceGeneration: 1 }),
     ...overrides,
   } as unknown as AutomationPort;
 }
+
+const input = (port: AutomationPort, id: string, request: Record<string, unknown>) => ({
+  port, id, tabRef: TAB_REF, deadline: 100_000, now: () => 1_000, maxReplyBytes: 65_536,
+  request: { origin: ORIGIN, target: { kind: "selector", selector: "#pw" }, ...request },
+});
 
 test("serveFillSecretOp retries at most once with fresh element indices on pre-release locator_error", async () => {
   let resolveCalls = 0;
@@ -72,21 +52,11 @@ test("serveFillSecretOp retries at most once with fresh element indices on pre-r
     },
   });
 
-  const outcome = await serveFillSecretOp({
-    port,
-    id: "req-retry-1",
-    tabRef: TAB_REF,
-    request: {
-      op: "fill_secret",
-      origin: ORIGIN,
-      value: "CANARY-PW-RETRY-991",
-      target: { kind: "selector", selector: "#pw" },
-      submissionMode: "private",
-    },
-    deadline: 100_000,
-    now: () => 1_000,
-    maxReplyBytes: 65_536,
-  });
+  const outcome = await serveFillSecretOp(input(port, "req-retry-1", {
+    op: "fill_secret",
+    value: "CANARY-PW-RETRY-991",
+    submissionMode: "private",
+  }));
 
   assert.equal(outcome.kind, "ok");
   assert.equal(resolveCalls, 2);
@@ -117,20 +87,11 @@ test("serveFillSecretOp stops after 1 retry when locator_error persists and retu
     },
   });
 
-  const outcome = await serveFillSecretOp({
-    port,
-    id: "req-retry-exhaust",
-    tabRef: TAB_REF,
-    request: {
-      op: "fill_secret",
-      origin: ORIGIN,
-      value: "CANARY-PW-EXHAUST-222",
-      target: { kind: "selector", selector: "#missing" },
-    },
-    deadline: 100_000,
-    now: () => 1_000,
-    maxReplyBytes: 65_536,
-  });
+  const outcome = await serveFillSecretOp(input(port, "req-retry-exhaust", {
+    op: "fill_secret",
+    value: "CANARY-PW-EXHAUST-222",
+    target: { kind: "selector", selector: "#missing" },
+  }));
 
   assert.equal(outcome.kind, "refused");
   assert.equal(resolveCalls, 2, "must allow at most 1 automatic retry");
@@ -158,21 +119,11 @@ test("serveFillLoginOp NEVER auto-retries when origin changed between preflight 
     },
   });
 
-  const outcome = await serveFillLoginOp({
-    port,
-    id: "req-origin-shift",
-    tabRef: TAB_REF,
-    request: {
-      op: "fill_login",
-      origin: ORIGIN,
-      username: "user@example.test",
-      password: "CANARY-PW-ORIGIN-SHIFT",
-      target: { kind: "selector", selector: "#pw" },
-    },
-    deadline: 100_000,
-    now: () => 1_000,
-    maxReplyBytes: 65_536,
-  });
+  const outcome = await serveFillLoginOp(input(port, "req-origin-shift", {
+    op: "fill_login",
+    username: "user@example.test",
+    password: "CANARY-PW-ORIGIN-SHIFT",
+  }));
 
   assert.equal(outcome.kind, "refused");
   assert.equal(resolveCalls, 1, "must never retry after origin_changed");
@@ -189,20 +140,10 @@ test("serveFillSecretOp NEVER auto-retries after credential release / submit_sta
     },
   });
 
-  const outcome = await serveFillSecretOp({
-    port,
-    id: "req-post-release",
-    tabRef: TAB_REF,
-    request: {
-      op: "fill_secret",
-      origin: ORIGIN,
-      value: "CANARY-PW-POST-RELEASE",
-      target: { kind: "selector", selector: "#pw" },
-    },
-    deadline: 100_000,
-    now: () => 1_000,
-    maxReplyBytes: 65_536,
-  });
+  const outcome = await serveFillSecretOp(input(port, "req-post-release", {
+    op: "fill_secret",
+    value: "CANARY-PW-POST-RELEASE",
+  }));
 
   assert.equal(outcome.kind, "refused");
   assert.equal(fillCalls, 1, "must never auto-retry once credential fill was dispatched");
@@ -227,20 +168,10 @@ test("serveFillSecretOp fails closed when tabStatus refuses (never retries witho
     },
   });
 
-  const outcome = await serveFillSecretOp({
-    port,
-    id: "req-status-fail",
-    tabRef: TAB_REF,
-    request: {
-      op: "fill_secret",
-      origin: ORIGIN,
-      value: "CANARY-PW-STATUS-FAIL",
-      target: { kind: "selector", selector: "#pw" },
-    },
-    deadline: 100_000,
-    now: () => 1_000,
-    maxReplyBytes: 65_536,
-  });
+  const outcome = await serveFillSecretOp(input(port, "req-status-fail", {
+    op: "fill_secret",
+    value: "CANARY-PW-STATUS-FAIL",
+  }));
 
   assert.equal(outcome.kind, "refused");
   assert.equal(resolveCalls, 1, "must fail closed and never retry when tabStatus fails");
@@ -257,20 +188,11 @@ test("serveFillSecretOp does not blindly retry a bare ref target with unchanged 
     },
   });
 
-  const outcome = await serveFillSecretOp({
-    port,
-    id: "req-bare-ref",
-    tabRef: TAB_REF,
-    request: {
-      op: "fill_secret",
-      origin: ORIGIN,
-      value: "CANARY-PW-BARE-REF",
-      target: { kind: "ref", elementRef: { backendNodeId: 10 } },
-    },
-    deadline: 100_000,
-    now: () => 1_000,
-    maxReplyBytes: 65_536,
-  });
+  const outcome = await serveFillSecretOp(input(port, "req-bare-ref", {
+    op: "fill_secret",
+    value: "CANARY-PW-BARE-REF",
+    target: { kind: "ref", elementRef: { backendNodeId: 10 } },
+  }));
 
   assert.equal(outcome.kind, "refused");
   assert.equal(fillCalls, 1, "bare ref target must never auto-retry unchanged node id");

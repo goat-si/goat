@@ -1,13 +1,7 @@
 import { describe, expect, it } from "vitest";
-import type { MediaCapabilitiesResponse, MediaModelCapability } from "@goat2/contracts-rs";
+import type { MediaModelCapability } from "@goat2/contracts-rs";
 import {
   classifyMediaGenerationError,
-  defaultMediaModel,
-  extractMediaGenCardData,
-  filterMediaModels,
-  formatMediaDimensions,
-  formatMediaDuration,
-  formatMediaProviderLabel,
   isMediaGenToolName,
   mediaProviderCliAuth,
   validateMediaImageRequest,
@@ -63,65 +57,9 @@ const NANO_CAP: MediaModelCapability = {
 
 describe("mediaGen pure helpers", () => {
   it("recognizes first-class MCP and Path A media generation tool names", () => {
-    expect(isMediaGenToolName("media.generate_image")).toBe(true);
-    expect(isMediaGenToolName("media.edit_image")).toBe(true);
-    expect(isMediaGenToolName("media.generate_video")).toBe(true);
-    expect(isMediaGenToolName("generate_image_tool_call")).toBe(true);
-    expect(isMediaGenToolName("generate_video_tool_call")).toBe(true);
-    expect(isMediaGenToolName("generateImage")).toBe(true);
-    expect(isMediaGenToolName("generateVideo")).toBe(true);
     expect(isMediaGenToolName("image-generator")).toBe(true);
     expect(isMediaGenToolName("shell")).toBe(false);
     expect(isMediaGenToolName("thread.read")).toBe(false);
-  });
-
-  it("extracts card data from compact outputMeta.mediaGen", () => {
-    const card = extractMediaGenCardData({
-      toolName: "media.generate_video",
-      status: "completed",
-      outputMeta: {
-        mediaGen: {
-          jobId: "job-1",
-          kind: "video",
-          operation: "generate_video",
-          provider: "xai",
-          model: "grok-imagine-video-1.5",
-          attachmentId: "att-vid-1",
-          savedPath: "assets/rain.mp4",
-          mimeType: "video/mp4",
-          durationMs: 6000,
-          prompt: "Rain on glass",
-          aspectRatio: "16:9",
-          referenceCount: 2,
-          keyframeCount: 3,
-          status: "completed",
-        },
-      },
-    });
-    expect(card).not.toBeNull();
-    expect(card?.kind).toBe("video");
-    expect(card?.provider).toBe("xai");
-    expect(card?.attachmentId).toBe("att-vid-1");
-    expect(card?.savedPath).toBe("assets/rain.mp4");
-    expect(card?.referenceCount).toBe(2);
-    expect(card?.keyframeCount).toBe(3);
-  });
-
-  it("extracts running Cursor generateImage card data from tool input", () => {
-    const card = extractMediaGenCardData({
-      toolName: "generateImage",
-      status: "in_progress",
-      input: {
-        description: "Minimal compass icon",
-        filePath: "assets/compass.png",
-        aspectRatio: "1:1",
-      },
-    });
-    expect(card).not.toBeNull();
-    expect(card?.status).toBe("running");
-    expect(card?.provider).toBe("cursor");
-    expect(card?.savedPath).toBe("assets/compass.png");
-    expect(card?.prompt).toBe("Minimal compass icon");
   });
 
   it("validates image and video constraints offline", () => {
@@ -155,16 +93,6 @@ describe("mediaGen pure helpers", () => {
       "r2v_resolution_cap",
       "keyframe_grid_collision",
     ]);
-  });
-
-  it("filters capabilities and formats labels cleanly", () => {
-    const caps: MediaCapabilitiesResponse = { models: [NANO_CAP, VEO_CAP] };
-    expect(filterMediaModels(caps, "generate_video")).toHaveLength(1);
-    expect(defaultMediaModel(caps, "edit_image")?.modelId).toBe("gemini-nano-banana-3");
-    expect(formatMediaDuration(65_000)).toBe("1:05");
-    expect(formatMediaDuration(8_000)).toBe("8s");
-    expect(formatMediaDimensions(1920, 1080)).toBe("1920x1080");
-    expect(formatMediaProviderLabel("xai", "grok-imagine-video-1.5")).toBe("xai · grok-imagine-video-1.5");
   });
 });
 

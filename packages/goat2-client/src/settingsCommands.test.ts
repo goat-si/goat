@@ -5,15 +5,8 @@ import {
   FLEET_COMMAND_TIMEOUT_MS,
   awaitHostAnswer,
   commandTimeoutFor,
-  composerSkillsBody,
-  fleetUpdateApplyBody,
-  fleetUpdateCheckBody,
-  forwardReadKind,
-  openCodexSyncBody,
   parsedAnswer,
   patchMcpServerBody,
-  rescanGlobalSkillsBody,
-  sshHostPrepareBody,
   type PendingAnswerPort,
 } from "./settingsCommands.ts";
 import type { CommandResult } from "./wire.ts";
@@ -98,19 +91,10 @@ describe("awaitHostAnswer", () => {
   });
 });
 
-describe("timeouts and routing", () => {
+describe("command timeouts", () => {
   it("uses the per-command timeout only while the client keeps the default", () => {
     expect(commandTimeoutFor(15_000, 15_000, FLEET_COMMAND_TIMEOUT_MS.opencodex_sync)).toBe(480_000);
     expect(commandTimeoutFor(50, 15_000, FLEET_COMMAND_TIMEOUT_MS.opencodex_sync)).toBe(50);
-  });
-
-  it("routes forwarded reads to the tracker the frame handler reads", () => {
-    expect(forwardReadKind("client_settings_get")).toBe("client_settings");
-    expect(forwardReadKind("client_settings_update")).toBe("client_settings");
-    expect(forwardReadKind("read_appearance")).toBe("appearance");
-    expect(forwardReadKind("update_appearance")).toBe("appearance");
-    expect(forwardReadKind("rescan_global_skills")).toBe("forward_read");
-    expect(forwardReadKind("list_desktop_apps")).toBe("forward_read");
   });
 });
 
@@ -125,7 +109,6 @@ describe("parsedAnswer", () => {
     });
     expect(parsedAnswer(failed(unknownCommand), parse, "fleet_update_check")).toEqual({ ok: false, unsupported: true, error: unknownCommand });
   });
-
 });
 
 describe("command bodies", () => {
@@ -134,23 +117,5 @@ describe("command bodies", () => {
     expect(patchMcpServerBody("s", { enabled: false, removeKeys: ["K"] }, { nodeId: "n", name: "N" })).toEqual({
       type: "patch_mcp_server", name: "s", enabled: false, removeKeys: ["K"], machine: { nodeId: "n", name: "N" },
     });
-  });
-
-  it("builds rescan and composer skill reads for local and remote threads", () => {
-    expect(rescanGlobalSkillsBody({ cwd: "/w", includeBuiltIn: true })).toEqual({ type: "rescan_global_skills", cwd: "/w", includeBuiltIn: true });
-    expect(composerSkillsBody({ threadId: "t", cwd: "/w" }, null)).toEqual({ type: "rescan_global_skills", threadId: "t", cwd: "/w", includeBuiltIn: true });
-    const machine = { nodeId: "n", name: "N" };
-    expect(composerSkillsBody({ threadId: "k", cwd: "/w" }, { threadId: "raw", machine })).toEqual({ type: "rescan_global_skills", threadId: "raw", machine, includeBuiltIn: true });
-  });
-
-  it("builds fleet update bodies without undefined fields", () => {
-    expect(fleetUpdateCheckBody({})).toEqual({ type: "fleet_update_check" });
-    expect(fleetUpdateCheckBody({ force: true, hosts: ["a"] } as never)).toEqual({ type: "fleet_update_check", force: true, hosts: ["a"] });
-    const serverIds = ["s"];
-    const apply = fleetUpdateApplyBody({ serverIds, runtimeIds: [] });
-    expect(apply).toEqual({ type: "fleet_update_apply", serverIds: ["s"], runtimeIds: [] });
-    expect(apply.serverIds).not.toBe(serverIds);
-    expect(openCodexSyncBody({ dryRun: true })).toEqual({ type: "opencodex_sync", dryRun: true });
-    expect(sshHostPrepareBody({ host: "h" })).toEqual({ type: "ssh_host_prepare", host: "h" });
   });
 });

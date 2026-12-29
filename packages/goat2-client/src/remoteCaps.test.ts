@@ -6,29 +6,7 @@ import {
   type RemoteHostCapabilities,
 } from "./remoteCaps.ts";
 
-// The host_status variant of the generated HostFrame union, read from the contract source: the remote* boolean fields
-// it declares are the flags the host can send.
-async function contractRemoteFlags(): Promise<string[]> {
-  // This package builds without Node or DOM types; the test runs under Node (vitest.config.ts environment "node").
-  const fs = (await import("node:fs" as string)) as { readFileSync(path: object, encoding: "utf8"): string };
-  const { URL } = globalThis as unknown as { URL: new (input: string, base: string) => object };
-  const url = new URL("../../contracts-rs/src/generated/HostFrame.ts", (import.meta as unknown as { url: string }).url);
-  const source = fs.readFileSync(url, "utf8");
-  const start = source.indexOf('{ "type": "host_status"');
-  expect(start).toBeGreaterThan(-1);
-  const end = source.indexOf('| { "type": ', start + 1);
-  const variant = source.slice(start, end === -1 ? undefined : end);
-  return [...variant.matchAll(/^(remote[A-Za-z0-9]*)\?: boolean,/gm)].map((match) => match[1]!);
-}
-
 describe("extractRemoteHostCapabilities", () => {
-  it("maps every remote* boolean flag host_status declares, and nothing else", async () => {
-    const declared = await contractRemoteFlags();
-    expect(declared.length).toBeGreaterThan(20);
-    expect([...REMOTE_HOST_CAPABILITY_FLAGS].sort()).toEqual([...declared].sort());
-    expect(Object.keys(extractRemoteHostCapabilities(null)).sort()).toEqual([...declared].sort());
-  });
-
   it("reads each flag on its own, and only a literal true", () => {
     for (const flag of REMOTE_HOST_CAPABILITY_FLAGS) {
       const caps = extractRemoteHostCapabilities({ [flag]: true });

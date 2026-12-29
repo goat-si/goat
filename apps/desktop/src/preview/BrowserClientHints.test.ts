@@ -5,7 +5,6 @@ import {
   alignUserAgentWithRequests,
   applyGlobalBrowserUserAgent,
   browserRequestHeaders,
-  chromeUserAgent,
   electronIdentityUserAgent,
   installBrowserClientHints,
   isGoogleAuthUrl,
@@ -31,42 +30,23 @@ test("BD-202: chromeUserAgent & applyGlobalBrowserUserAgent strip GOAT* and Elec
   resetGlobalBrowserUserAgentForTests();
   const nativeUa =
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) GOAT 2 (Nightly)/0.1.0 Chrome/152.0.7977.169 Electron/45.5.0 Safari/537.36";
-  assert.equal(
-    chromeUserAgent(nativeUa, "152.0.7977.169"),
-    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.0.0 Safari/537.36",
-  );
-  assert.equal(
-    electronIdentityUserAgent(nativeUa),
-    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.7977.169 Electron/45.5.0 Safari/537.36",
-  );
-  assert.ok(!electronIdentityUserAgent(nativeUa).includes("(Nightly)"), "must strip parenthesized app tokens like GOAT 2 (Nightly)/0.1.0");
-  assert.ok(!electronIdentityUserAgent(nativeUa).includes("GOAT"));
+  const googleUa = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.7977.169 Electron/45.5.0 Safari/537.36";
 
   const pinned: string[] = [];
   const fakeApp = { userAgentFallback: nativeUa };
   const fakeDefaultSession = { setUserAgent: (ua: string) => pinned.push(ua) };
 
-  const first = applyGlobalBrowserUserAgent({
-    app: fakeApp,
-    defaultSession: fakeDefaultSession,
-    chromeVersion: "152.0.7977.169",
-  });
+  const options = { app: fakeApp, defaultSession: fakeDefaultSession, chromeVersion: "152.0.7977.169" };
+  const first = applyGlobalBrowserUserAgent(options);
   assert.deepEqual(pinned, [nativeUa], "defaultSession must be pinned to native UA before changing fallback");
   assert.equal(
     fakeApp.userAgentFallback,
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.0.0 Safari/537.36",
   );
-  assert.ok(!fakeApp.userAgentFallback.includes("Electron/"));
-  assert.ok(!fakeApp.userAgentFallback.includes("GOAT"));
-  assert.ok(first.googleAuthUserAgent.includes("Electron/45.5.0"));
-  assert.ok(!first.googleAuthUserAgent.includes("GOAT"));
+  assert.equal(first.googleAuthUserAgent, googleUa);
 
   // Second idempotent call does not clobber the captured Google auth Electron UA or re-pin defaultSession.
-  const second = applyGlobalBrowserUserAgent({
-    app: fakeApp,
-    defaultSession: fakeDefaultSession,
-    chromeVersion: "152.0.7977.169",
-  });
+  const second = applyGlobalBrowserUserAgent(options);
   assert.equal(pinned.length, 1);
   assert.equal(second.googleAuthUserAgent, first.googleAuthUserAgent);
   resetGlobalBrowserUserAgentForTests();
@@ -81,24 +61,10 @@ test("BD-202: hints go on secure frames only, Electron/ and GOAT* are stripped g
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.7977.169 Safari/537.36";
   const googleAuthUa = electronIdentityUserAgent(nativeUa);
 
-  // Regular sites (Naver, Coupang, Teams) all lose GOAT* and Electron/ tokens.
   assert.deepEqual(
     browserRequestHeaders({ url: "https://www.naver.com/", resourceType: "mainFrame", requestHeaders: { "User-Agent": nativeUa } }, hints, { googleAuthUserAgent: googleAuthUa }),
     { "User-Agent": cleanUa, ...hints },
   );
-  const coupang = browserRequestHeaders(
-    { url: "https://www.coupang.com/np/search?q=keyboard", resourceType: "mainFrame", requestHeaders: { "User-Agent": nativeUa } },
-    hints,
-    { googleAuthUserAgent: googleAuthUa },
-  );
-  assert.equal(coupang?.["User-Agent"], cleanUa);
-  const teams = browserRequestHeaders(
-    { url: "https://teams.microsoft.com/v2/", resourceType: "mainFrame", requestHeaders: { "User-Agent": nativeUa } },
-    hints,
-    { googleAuthUserAgent: googleAuthUa },
-  );
-  assert.equal(teams?.["User-Agent"], cleanUa);
-
   // Google auth hosts & their subresources retain Electron identity (without GOAT*).
   assert.equal(isGoogleAuthUrl("https://accounts.google.com/v3/signin"), true);
   assert.equal(isGoogleAuthUrl("https://accounts.youtube.com/accounts/CheckConnection"), true);

@@ -1,45 +1,6 @@
-// The "Remote viewer active" guard and the hunk apply command on the shared client: what goes on the wire and what the
-// UI hears back.
 import { describe, expect, it, vi } from "vitest";
-import type { ClientFrame, HostFrame, LiveViewRemoteState } from "@goat2/contracts-rs";
-import { memoryStorage } from "../outbox.ts";
-import { HostClientCore } from "./core.ts";
-import type { HostClientPlatform, HostClientTransport } from "./platform.ts";
-
-function setup() {
-  const sent: ClientFrame[] = [];
-  let deliver: (frame: HostFrame) => void = () => {};
-  const transport: HostClientTransport = {
-    state: "open",
-    send: (frame) => { sent.push(frame); },
-    onFrame: (cb) => { deliver = cb; return () => {}; },
-    onState: () => () => {},
-    close: () => {},
-  };
-  const platform = {
-    timers: { setTimeout: () => ({}), clearTimeout: () => {} },
-    queueMicrotask: (run: () => void) => run(),
-    hasAnimationFrames: () => false,
-    requestAnimationFrame: vi.fn<(run: () => void) => number>(() => 0),
-    cancelAnimationFrame: vi.fn<(handle: number) => void>(),
-    documentHidden: () => false,
-    perfHook: () => undefined,
-    monotonicNow: () => 0,
-    recordSendTrace: vi.fn<HostClientPlatform["recordSendTrace"]>(),
-    sendTraceDigest: (id: string) => `digest:${id}`,
-    recordCardsReset: vi.fn<HostClientPlatform["recordCardsReset"]>(),
-    hostHttpBase: () => "http://host.test",
-    sanitizeProviders: () => [],
-    remoteThreadContextError: () => null,
-    remoteProviderFlowsOutdatedError: vi.fn<HostClientPlatform["remoteProviderFlowsOutdatedError"]>(),
-    botSessionThreadId: vi.fn<HostClientPlatform["botSessionThreadId"]>(() => "bot-thread"),
-    computerUseStopped: vi.fn<HostClientPlatform["computerUseStopped"]>(),
-    warn: vi.fn(),
-    error: vi.fn(),
-  } satisfies HostClientPlatform;
-  const client = new HostClientCore(transport, { outbox: memoryStorage(), cache: null, demo: null, platform });
-  return { client, sent, deliver: (frame: unknown) => deliver(frame as HostFrame) };
-}
+import type { LiveViewRemoteState } from "@goat2/contracts-rs";
+import { setup } from "./coreSetup.test-utils.ts";
 
 const active: LiveViewRemoteState = {
   sessions: [{ threadId: "t-1", surface: "browser", tabId: "tab-2", viewer: "phone" }],

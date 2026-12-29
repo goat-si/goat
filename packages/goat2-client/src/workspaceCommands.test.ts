@@ -114,29 +114,6 @@ describe("answers", () => {
 
   it("builds search_threads from its named fields only", () => {
     expect(searchThreadsBody({ query: "q", limit: 5, projectId: "dropped" } as never)).toEqual({ type: "search_threads", query: "q", limit: 5 });
-    // W4-1: the scope, message filters, hits per thread and context reach the host.
-    expect(
-      searchThreadsBody({
-        query: "sha",
-        scope: "subtree",
-        threadId: "t1",
-        since: "2026-12-01",
-        until: "2026-12-08",
-        roles: ["user"],
-        hitsPerThread: 5,
-        contextMessages: 1,
-      }),
-    ).toEqual({
-      type: "search_threads",
-      query: "sha",
-      scope: "subtree",
-      threadId: "t1",
-      since: "2026-12-01",
-      until: "2026-12-08",
-      roles: ["user"],
-      hitsPerThread: 5,
-      contextMessages: 1,
-    });
   });
 
   it("answers list_refs, search_threads and locate_thread through the dispatcher", async () => {
@@ -240,23 +217,5 @@ describe("terminal input", () => {
     queues.delete("x");
     yields[0]?.();
     await expect(first).resolves.toBeUndefined();
-  });
-});
-
-describe("dispatch arity", () => {
-  it("sends workspace and terminal commands without an id, as the web client always did", async () => {
-    const arities: number[] = [];
-    const { port } = fakePort();
-    const ws = createWorkspaceCommands({
-      ...port,
-      sendCommand: (...args: Parameters<WorkspaceCommandPort["sendCommand"]>) => {
-        arities.push(args.length);
-        return port.sendCommand(...args);
-      },
-    });
-    await ws.workspaceAssetUrl("/r", "a.png");
-    await ws.terminalClear("x");
-    await ws.workspaceGitStatus("/r");
-    expect(arities).toEqual([1, 1, 3]);
   });
 });

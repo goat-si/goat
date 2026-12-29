@@ -3,9 +3,6 @@ import { describe, expect, it } from "vitest";
 import type { ClientFrame, HostFrame, MachineRef } from "@goat2/contracts-rs";
 import {
   RemoteSettingsFeedRegistry,
-  remoteMachineLabel,
-  remoteOutdatedCommandError,
-  remoteSettingsOutdatedError,
   type RemoteProviderFeedState,
   type RemoteSettingsFeedState,
 } from "./remoteSettingsFeeds.ts";
@@ -139,18 +136,5 @@ describe("RemoteSettingsFeedRegistry", () => {
     registry.handleFrame(frame({ type: "settings", subId: "remote-settings-node-mac-b-1", settings: {} }));
     expect(watcherErrors).toHaveLength(2);
     expect(seen).toEqual(["connecting", "live"]);
-  });
-});
-
-describe("outdated errors", () => {
-  it("label the machine by name, falling back to its node id", () => {
-    expect(remoteMachineLabel({ nodeId: "n1", name: "  " })).toBe("n1");
-    expect(remoteSettingsOutdatedError(MAC_B)).toEqual({
-      code: "failed_precondition",
-      reason: "remote_outdated",
-      message: "This host runs an older GOAT 2; update it to manage settings on Mac B.",
-      retryable: false,
-    });
-    expect(remoteOutdatedCommandError("x")).toEqual({ code: "failed_precondition", reason: "remote_outdated", message: "x", retryable: false });
   });
 });

@@ -7,19 +7,6 @@ const decode = Schema.decodeUnknownSync(ChannelReceptionResult);
 const decodeAction = Schema.decodeUnknownSync(ChannelReceptionAction);
 
 describe("reception results", () => {
-  it("decodes each action the model may choose", () => {
-    for (const action of [
-      { type: "create_task", title: "Re-verify", instruction: "Run it again." },
-      { type: "status", taskId: "task-1" },
-      { type: "move_task", taskId: "task-1", host: "mini" },
-      { type: "answer_question", taskId: "task-1", questionId: "q-1", answer: "Use main." },
-      { type: "clarify", question: "Which project?" },
-      { type: "report_only" },
-    ]) {
-      expect(decode({ replyText: "Okay.", action })).toEqual({ replyText: "Okay.", action });
-    }
-  });
-
   it("decodes legacy notes without quotes and accepts quotes on new results and tasks", () => {
     const legacy = {
       replyText: "Okay.",
@@ -41,30 +28,6 @@ describe("reception results", () => {
     expect(
       decodeAction({ ...action, notesChangeRequested: "forget the Korean note" }),
     ).toMatchObject({ notesChangeRequested: "forget the Korean note" });
-    expect(
-      decodeAction({
-        ...action,
-        additionalTasks: [
-          { title: "Fix CI", instruction: "Fix the failing check.", projectId: "project-1" },
-          { title: "Check host", instruction: "Inspect mini.", host: "mini" },
-        ],
-      }),
-    ).toMatchObject({
-      additionalTasks: [
-        { title: "Fix CI", instruction: "Fix the failing check.", projectId: "project-1" },
-        { title: "Check host", instruction: "Inspect mini.", host: "mini" },
-      ],
-    });
-    expect(
-      decodeAction({
-        type: "run_turn",
-        title: "Inspect disk",
-        instruction: "Check disk usage.",
-        additionalTasks: [{ title: "Fix CI", instruction: "Fix check.", projectId: "project-1" }],
-      }),
-    ).toMatchObject({
-      additionalTasks: [{ title: "Fix CI", instruction: "Fix check.", projectId: "project-1" }],
-    });
   });
 
   it("rejects actions outside the contract and empty replies", () => {

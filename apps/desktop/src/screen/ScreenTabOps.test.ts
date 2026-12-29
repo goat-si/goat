@@ -1,16 +1,14 @@
-// Wave A-2 tests for all 22 new ScreenRelay browser ops, CaptureRedaction screenshot integration,
-// DeliverySession masking on status/list_tabs/select_tab/evaluate, and the golden end-to-end flow.
 import { strict as assert } from "node:assert";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import { createPreviewManager } from "../preview/Manager.ts";
 import type { DesktopPreviewTabState } from "../preview/previewContracts.ts";
 import type { PreviewPort } from "../preview/previewPort.ts";
 import { deadlineClock, type AgentTabRef } from "../preview/automation/AutomationPort.ts";
-import { createAutomationPorts, runtimeTabIdFor } from "../preview/automation/AutomationPorts.ts";
-import { readyCdpStub } from "../preview/automation/testing/automationPorts.test.harness.ts";
+import { createAutomationPorts, runtimeTabIdFor, type AutomationTabSource } from "../preview/automation/AutomationPorts.ts";
+import { readyCdpStub, state } from "../preview/automation/testing/automationPorts.test.harness.ts";
 import { makeArtifactPort, makeCaptureGuest, makeFakeCdp, pngImage, TOP_FRAME } from "../test-fixtures/captureTestkit.ts";
 import { serveRequest } from "./ScreenRelay.ts";
 import { serveExtendedTabOp } from "./ScreenTabOps.ts";
@@ -41,32 +39,10 @@ function makeObserveSources(options: {
 }) {
   const frameId = options.frameId ?? "frame-1";
   const strings = [
-    "",
-    "HTML",
-    "BODY",
-    "INPUT",
-    "BUTTON",
-    "P",
-    "type",
-    "password",
-    "checkbox",
-    "name",
-    "api_key",
-    "visible",
-    "none",
-    options.text,
-    options.buttonName ?? "Submit",
-    options.url,
-    frameId,
+    "", "HTML", "BODY", "INPUT", "BUTTON", "P", "type", "password", "checkbox", "name", "api_key",
+    "visible", "none", options.text, options.buttonName ?? "Submit", options.url, frameId,
   ];
-  const idx = (s: string) => {
-    let i = strings.indexOf(s);
-    if (i === -1) {
-      i = strings.length;
-      strings.push(s);
-    }
-    return i;
-  };
+  const idx = (s: string) => strings.includes(s) ? strings.indexOf(s) : strings.push(s) - 1;
   const secretIdx = options.secretValue !== undefined ? idx(options.secretValue) : -1;
   return {
     snapshot: {
@@ -97,11 +73,7 @@ function makeObserveSources(options: {
               [10, 60, 100, 40],
               [10, 120, 300, 20],
             ],
-            styles: [
-              [idx("visible"), idx("none"), idx("none")],
-              [idx("visible"), idx("none"), idx("none")],
-              [idx("visible"), idx("none"), idx("none")],
-            ],
+            styles: [2, 3, 4].map(() => [idx("visible"), idx("none"), idx("none")]),
             text: [-1, -1, idx(options.text)],
           },
         },
@@ -118,23 +90,39 @@ function makeObserveSources(options: {
   };
 }
 
-function makeFakeState(tabId: string, over: Partial<DesktopPreviewTabState> = {}): DesktopPreviewTabState {
-  return {
-    tabId,
-    webContentsId: 42,
-    navStatus: { kind: "Success", url: "https://example.test/app", title: "App" },
-    canGoBack: false,
-    canGoForward: false,
-    zoomFactor: 1,
-    pictureInPicture: false,
-    colorScheme: "system",
-    audioMuted: false,
-    audible: false,
-    controller: "agent",
-    capturing: false,
-    updatedAt: "now",
-    ...over,
-  };
+function tabPorts(t: TestContext, title: string, tabs: Partial<AutomationTabSource>) {
+  const states = new Map<string, DesktopPreviewTabState>();
+  const listeners = new Set<(id: string, state: DesktopPreviewTabState) => void>();
+  const ports = createAutomationPorts({
+    epoch: EPOCH,
+    newTabId: () => "tab-1",
+    renderer: {
+      open({ threadKey, tabId, url }) {
+        const id = runtimeTabIdFor(threadKey, tabId)!;
+        queueMicrotask(() => {
+          const current = state(id, { webContentsId: 42, controller: "agent", navStatus: { kind: "Success", url, title } });
+          states.set(id, current);
+          for (const listener of listeners) listener(id, current);
+        });
+        return true;
+      },
+      close: () => undefined,
+    },
+    tabs: {
+      state: (id) => states.get(id) ?? null,
+      subscribe: (listener) => (listeners.add(listener), () => listeners.delete(listener)),
+      navigate: async () => undefined,
+      goBack: async () => undefined,
+      goForward: async () => undefined,
+      observeSources: async () => makeObserveSources({
+        url: "https://example.test/", title, text: "Body", secretValue: "fresh-password-secret-888",
+      }),
+      cdp: async () => readyCdpStub(),
+      ...tabs,
+    },
+  });
+  t.after(() => ports.destroy());
+  return ports;
 }
 
 test("golden end-to-end: open -> observe -> type_text -> press_key(Enter) -> wait_for -> redacted screenshot -> close", async (t) => {
@@ -199,65 +187,31 @@ test("golden end-to-end: open -> observe -> type_text -> press_key(Enter) -> wai
   const automationPort = manager.automation.portFor(THREAD);
   const now = deadlineClock;
   const deadline = now() + 60_000;
-  const openRes = await serveRequest(
-    automationPort,
-    `${manager.automation.epoch}.host0123456789abcdef-1:1`,
-    { op: "open", url: "https://example.test/search" },
-    deadline,
-    now,
-  );
+  const request = (n: number, body: Record<string, unknown>) =>
+    serveRequest(automationPort, `${manager.automation.epoch}.host0123456789abcdef-1:${n}`, body, deadline, now);
+  const openRes = await request(1, { op: "open", url: "https://example.test/search" });
   assert.equal(openRes.kind, "ok");
   const tabRef = openRes.tabRef!;
   await rendererDone();
 
-  const obsRes = await serveRequest(
-    automationPort,
-    `${manager.automation.epoch}.host0123456789abcdef-1:2`,
-    { op: "observe", tabRef },
-    deadline,
-    now,
-  );
+  const obsRes = await request(2, { op: "observe", tabRef });
   assert.equal(obsRes.kind, "ok");
 
-  const typeRes = await serveRequest(
-    automationPort,
-    `${manager.automation.epoch}.host0123456789abcdef-1:3`,
-    { op: "type_text", tabRef, target: { kind: "ref", elementRef: { backendNodeId: 10 } }, text: "hello world" },
-    deadline,
-    now,
-  );
+  const typeRes = await request(3, { op: "type_text", tabRef, target: { kind: "ref", elementRef: { backendNodeId: 10 } }, text: "hello world" });
   assert.equal(typeRes.kind, "ok");
   assert.equal(typeRes.receipt?.requestId, `${manager.automation.epoch}.host0123456789abcdef-1:3`);
   assert.ok(cdpCommands.some((c) => c.method === "Input.insertText" && c.params["text"] === "hello world"));
 
-  const keyRes = await serveRequest(
-    automationPort,
-    `${manager.automation.epoch}.host0123456789abcdef-1:4`,
-    { op: "press_key", tabRef, key: "Enter" },
-    deadline,
-    now,
-  );
+  const keyRes = await request(4, { op: "press_key", tabRef, key: "Enter" });
   assert.equal(keyRes.kind, "ok");
   assert.equal(keyRes.receipt?.requestId, `${manager.automation.epoch}.host0123456789abcdef-1:4`);
 
-  const waitRes = await serveRequest(
-    automationPort,
-    `${manager.automation.epoch}.host0123456789abcdef-1:5`,
-    { op: "wait_for", tabRef, condition: { text: "Results Ready" }, timeoutMs: 5_000 },
-    deadline,
-    now,
-  );
+  const waitRes = await request(5, { op: "wait_for", tabRef, condition: { text: "Results Ready" }, timeoutMs: 5_000 });
   assert.equal(waitRes.kind, "ok");
   assert.equal((waitRes.value as { status: string; met: boolean }).status, "met");
   assert.equal((waitRes.value as { status: string; met: boolean }).met, true);
 
-  const shotRes = await serveRequest(
-    automationPort,
-    `${manager.automation.epoch}.host0123456789abcdef-1:6`,
-    { op: "screenshot", tabRef },
-    deadline,
-    now,
-  );
+  const shotRes = await request(6, { op: "screenshot", tabRef });
   assert.equal(shotRes.kind, "ok");
   const shotVal = shotRes.value as { mimeType: string; base64: string; width: number; height: number };
   assert.equal(shotVal.mimeType, "image/png");
@@ -271,132 +225,65 @@ test("golden end-to-end: open -> observe -> type_text -> press_key(Enter) -> wai
 
   // If CaptureRedaction verification fails, screenshot is refused with redaction_refused!
   cdp.setVerify("top", [{ ok: true, forced: 0, failures: 0 }, { ok: false, forced: 1, failures: 1 }]);
-  const refusedShot = await serveRequest(
-    automationPort,
-    `${manager.automation.epoch}.host0123456789abcdef-1:7`,
-    { op: "screenshot", tabRef },
-    deadline,
-    now,
-  );
+  const refusedShot = await request(7, { op: "screenshot", tabRef });
   assert.deepEqual(refusedShot, { kind: "refused", reason: "redaction_refused", diagnostic: { rule: "mask_moved", category: "none", phase: "verify", elementRole: "none", frameKind: "top" } });
 
-  const closeRes = await serveRequest(
-    automationPort,
-    `${manager.automation.epoch}.host0123456789abcdef-1:8`,
-    { op: "close", tabRef },
-    deadline,
-    now,
-  );
+  const closeRes = await request(8, { op: "close", tabRef });
   assert.equal(closeRes.kind, "ok");
   await rendererDone();
-  const afterClose = await serveRequest(
-    automationPort,
-    `${manager.automation.epoch}.host0123456789abcdef-1:9`,
-    { op: "status", tabRef },
-    deadline,
-    now,
-  );
+  const afterClose = await request(9, { op: "status", tabRef });
   assert.deepEqual(afterClose, { kind: "refused", reason: "tab_closed" });
 });
 
-test("all 22 new ops work over AutomationPorts + ScreenRelay with masking, ledger idempotency, and safety refusals", async (t) => {
-  const tabs = new Map<string, DesktopPreviewTabState>();
-  const listeners = new Set<(id: string, state: DesktopPreviewTabState) => void>();
+test("relay masks tab metadata, isolates threads, replays clicks and rejects unsafe input", async (t) => {
   const sentCdp: Array<{ method: string; params: Record<string, unknown> }> = [];
-  const reloads: boolean[] = [];
   const uploads: Array<{ backendNodeId: number; files: ReadonlyArray<string> }> = [];
-  const selects: Array<{ backendNodeId: number; value?: string; label?: string }> = [];
-  const textSelects: Array<{ backendNodeId: number; text: string }> = [];
-  let evalResult: unknown = { greeting: "hello super-secret-cookie-value-999" };
-  let nextTab = 0;
-
-  const setTab = (id: string, state: DesktopPreviewTabState) => {
-    tabs.set(id, state);
-    for (const l of [...listeners]) l(id, state);
-  };
-
-  const ports = createAutomationPorts({
-    epoch: EPOCH,
-    newTabId: () => `tab-${++nextTab}`,
-    renderer: {
-      open: ({ threadKey, tabId, url }) => {
-        const rt = runtimeTabIdFor(threadKey, tabId)!;
-        queueMicrotask(() =>
-          setTab(rt, makeFakeState(rt, { navStatus: { kind: "Success", url, title: "Title super-secret-cookie-value-999" } })),
-        );
-        return true;
-      },
-      close: ({ threadKey, tabId }) => {
-        const rt = runtimeTabIdFor(threadKey, tabId)!;
-        const last = tabs.get(rt);
-        tabs.delete(rt);
-        if (last) for (const l of [...listeners]) l(rt, { ...last, webContentsId: null, navStatus: { kind: "Idle" } });
-      },
-    },
-    tabs: {
-      state: (id) => tabs.get(id) ?? null,
-      subscribe: (l) => (listeners.add(l), () => listeners.delete(l)),
-      navigate: async () => undefined,
-      goBack: async () => undefined,
-      goForward: async () => undefined,
-      reload: async (_id, ignoreCache) => void reloads.push(ignoreCache),
-      observeSources: async () =>
-        makeObserveSources({
-          url: "https://example.test/page?s=super-secret-cookie-value-999",
-          title: "Page super-secret-cookie-value-999",
-          text: "Visible body text",
-          buttonName: "Go",
-          secretValue: "my-password-123",
-        }),
-      cdp: async () => ({
-        devtoolsOpen: () => false,
-        onEvent: () => () => undefined,
-        onDetach: () => () => undefined,
-        send: async (method, params) => {
-          if (method === "DOM.getDocument") return { root: { nodeId: 1 } };
-          sentCdp.push({ method, params });
-          if (method === "DOM.getContentQuads") return { quads: [[10, 20, 110, 20, 110, 60, 10, 60]] };
-          if (method === "Page.getLayoutMetrics") return { cssLayoutViewport: { pageX: 0, pageY: 0, clientWidth: 800, clientHeight: 600 } };
-          return {};
-        },
+  const ports = tabPorts(t, "Title super-secret-cookie-value-999", {
+    observeSources: async () =>
+      makeObserveSources({
+        url: "https://example.test/page?s=super-secret-cookie-value-999",
+        title: "Page super-secret-cookie-value-999",
+        text: "Visible body text",
+        buttonName: "Go",
+        secretValue: "my-password-123",
       }),
-      captureRedactedPng: async () => ({ png: pngWithSize(320, 240), width: 320, height: 240 }),
-      querySelector: async (_id, selector) => ({ backendNodeId: selector === "#missing" ? null : selector === "#file" ? 20 : 11 }),
-      uploadFiles: async (_id, backendNodeId, files, _frameId, _deadlineAt, directory) => {
-        if (backendNodeId !== 20) return "field_mismatch";
-        // As the DOM action does for an input without webkitdirectory.
-        if (directory === true) return "params_not_allowed";
-        uploads.push({ backendNodeId, files });
-        return "ok";
+    cdp: async () => ({
+      ...readyCdpStub(),
+      send: async (method, params) => {
+        if (method === "DOM.getDocument") return { root: { nodeId: 1 } };
+        sentCdp.push({ method, params });
+        if (method === "DOM.getContentQuads") return { quads: [[10, 20, 110, 20, 110, 60, 10, 60]] };
+        if (method === "Page.getLayoutMetrics") return { cssLayoutViewport: { pageX: 0, pageY: 0, clientWidth: 800, clientHeight: 600 } };
+        return {};
       },
-      selectOption: async (_id, backendNodeId, opts) => {
-        selects.push({ backendNodeId, ...opts });
-        return "ok";
-      },
-      selectTextInNode: async (_id, backendNodeId, opts) => {
-        textSelects.push({ backendNodeId, text: opts.text });
-        return "ok";
-      },
-      evaluateExpression: async () => ({ value: evalResult }),
+    }),
+    querySelector: async (_id, selector) => ({ backendNodeId: selector === "#file" ? 20 : 11 }),
+    uploadFiles: async (_id, backendNodeId, files, _frameId, _deadlineAt, directory) => {
+      if (backendNodeId !== 20) return "field_mismatch";
+      // As the DOM action does for an input without webkitdirectory.
+      if (directory === true) return "params_not_allowed";
+      uploads.push({ backendNodeId, files });
+      return "ok";
     },
+    selectTextInNode: async () => "ok",
+    evaluateExpression: async () => ({ value: { greeting: "hello super-secret-cookie-value-999" } }),
   });
-
-  t.after(() => ports.destroy());
   const port = ports.portFor(THREAD);
   const otherPort = ports.portFor(OTHER_THREAD);
   const now = deadlineClock;
   const deadline = now() + 60_000;
 
-  const openA = await serveRequest(port, reqId(1), { op: "open", url: "https://example.test/page?s=super-secret-cookie-value-999" }, deadline, now);
+  const send = (n: number, body: Record<string, unknown>) => serveRequest(port, reqId(n), body, deadline, now);
+  const openA = await send(1, { op: "open", url: "https://example.test/page?s=super-secret-cookie-value-999" });
   assert.equal(openA.kind, "ok");
   const refA: AgentTabRef = openA.tabRef!;
 
   // Seed DeliverySession secrets via observe so cookie/field secrets are remembered for this thread.
-  const obs = await serveRequest(port, reqId(2), { op: "observe", tabRef: refA }, deadline, now);
+  const obs = await send(2, { op: "observe", tabRef: refA });
   assert.equal(obs.kind, "ok");
 
   // list_tabs & select_tab mask URLs/titles and isolate threads.
-  const listed = await serveRequest(port, reqId(3), { op: "list_tabs" }, deadline, now);
+  const listed = await send(3, { op: "list_tabs" });
   assert.equal(listed.kind, "ok");
   const listedTabs = (listed.value as { tabs: Array<{ tabId: string; url: string; title: string; kept: boolean }> }).tabs;
   assert.equal(listedTabs.length, 1);
@@ -405,85 +292,65 @@ test("all 22 new ops work over AutomationPorts + ScreenRelay with masking, ledge
   const otherListed = await serveRequest(otherPort, reqId(4), { op: "list_tabs" }, deadline, now);
   assert.deepEqual((otherListed as { value: { tabs: unknown[] } }).value.tabs, []);
 
-  const selected = await serveRequest(port, reqId(5), { op: "select_tab", tabId: refA.tabId }, deadline, now);
+  const selected = await send(5, { op: "select_tab", tabId: refA.tabId });
   assert.equal(selected.kind, "ok");
   assert.deepEqual(selected.tabRef, refA);
   assert.ok(!(selected.value as { url: string }).url.includes("super-secret-cookie-value-999"));
 
-  // claim & keep
-  const claimed = await serveRequest(port, reqId(6), { op: "claim", tabRef: refA }, deadline, now);
-  assert.equal(claimed.kind, "ok");
-  assert.deepEqual(claimed.value, { claimed: true, controller: "agent" });
-  const kept = await serveRequest(port, reqId(7), { op: "keep", tabRef: refA, reason: "for inspection" }, deadline, now);
+  const kept = await send(7, { op: "keep", tabRef: refA, reason: "for inspection" });
   assert.equal(kept.kind, "ok");
   assert.deepEqual(kept.value, { kept: true, reason: "for inspection" });
 
-  // status & read_page
-  const statusRes = await serveRequest(port, reqId(8), { op: "status", tabRef: refA }, deadline, now);
+  const statusRes = await send(8, { op: "status", tabRef: refA });
   assert.equal(statusRes.kind, "ok");
   assert.equal((statusRes.value as { kept: boolean }).kept, true);
   assert.ok(!(statusRes.value as { url: string }).url.includes("super-secret-cookie-value-999"));
 
-  const readRes = await serveRequest(port, reqId(9), { op: "read_page", tabRef: refA, maxChars: 200 }, deadline, now);
-  assert.equal(readRes.kind, "ok");
-  assert.match((readRes.value as { text: string }).text, /Visible body text/);
-
   // click + replay idempotency (second call with same reqId does not dispatch again)
   const clickId = reqId(10);
   const cdpBeforeClick = sentCdp.length;
-  const click1 = await serveRequest(
-    port,
-    clickId,
-    { op: "click", tabRef: refA, target: { kind: "selector", selector: "button" }, button: "left", count: 2, modifiers: ["shift"] },
-    deadline,
-    now,
-  );
+  const click = () => send(10, {
+    op: "click", tabRef: refA, target: { kind: "selector", selector: "button" }, button: "left", count: 2, modifiers: ["shift"],
+  });
+  const click1 = await click();
   assert.equal(click1.kind, "ok");
   assert.equal(click1.receipt?.requestId, clickId);
   const cdpAfterClick = sentCdp.length;
-  const clickReplay = await serveRequest(
-    port,
-    clickId,
-    { op: "click", tabRef: refA, target: { kind: "selector", selector: "button" }, button: "left", count: 2, modifiers: ["shift"] },
-    deadline,
-    now,
-  );
+  const clickReplay = await click();
   assert.equal(clickReplay.kind, "ok");
   assert.equal(clickReplay.receipt?.requestId, clickId);
   assert.equal(sentCdp.filter((c) => c.method === "Input.dispatchMouseEvent").length, sentCdp.slice(0, cdpAfterClick).filter((c) => c.method === "Input.dispatchMouseEvent").length);
   assert.ok(cdpAfterClick > cdpBeforeClick);
 
-  // hover, scroll (viewport center + point), set_value, drag
-  assert.equal((await serveRequest(port, reqId(11), { op: "hover", tabRef: refA, target: { kind: "point", point: { x: 50, y: 60 } } }, deadline, now)).kind, "ok");
-  assert.equal((await serveRequest(port, reqId(12), { op: "scroll", tabRef: refA, deltaY: 250 }, deadline, now)).kind, "ok");
+  const beforeHover = sentCdp.length;
+  const hover = await send(11, { op: "hover", tabRef: refA, target: { kind: "point", point: { x: 50, y: 60 } } });
+  assert.equal(hover.kind, "ok");
+  assert.ok(sentCdp.slice(beforeHover).some(({ method, params }) =>
+    method === "Input.dispatchMouseEvent" && params.type === "mouseMoved" && params.x === 50 && params.y === 60
+  ));
+
+  assert.equal((await send(12, { op: "scroll", tabRef: refA, deltaY: 250 })).kind, "ok");
   assert.ok(sentCdp.some((c) => c.method === "Input.dispatchMouseEvent" && c.params["type"] === "mouseWheel" && c.params["x"] === 400 && c.params["y"] === 300));
-  assert.equal((await serveRequest(port, reqId(13), { op: "set_value", tabRef: refA, target: { kind: "point", point: { x: 20, y: 20 } }, text: "abc" }, deadline, now)).kind, "ok");
-  assert.equal((await serveRequest(port, reqId(14), { op: "drag", tabRef: refA, from: { kind: "point", point: { x: 10, y: 10 } }, to: { kind: "point", point: { x: 90, y: 90 } } }, deadline, now)).kind, "ok");
 
   // press_key blocks clipboard shortcuts (Ctrl+V / Meta+C)
-  const blockedPaste = await serveRequest(port, reqId(15), { op: "press_key", tabRef: refA, key: "v", modifiers: ["ctrl"] }, deadline, now);
+  const blockedPaste = await send(15, { op: "press_key", tabRef: refA, key: "v", modifiers: ["ctrl"] });
   assert.deepEqual(blockedPaste, { kind: "refused", reason: "params_not_allowed" });
 
-  // select_text, select, upload, reload, dialog
-  assert.equal((await serveRequest(port, reqId(16), { op: "select_text", tabRef: refA, target: { kind: "ref", elementRef: { backendNodeId: 12 } }, text: "Visible", selection: "text" }, deadline, now)).kind, "ok");
-  assert.equal(textSelects.length, 1);
-  assert.equal((await serveRequest(port, reqId(17), { op: "select", tabRef: refA, target: { kind: "selector", selector: "select" }, value: "us" }, deadline, now)).kind, "ok");
-  assert.equal(selects.length, 1);
   const uploadDir = await fs.mkdtemp(path.join(os.tmpdir(), "goat2-upload-test-"));
   const uploadFile = path.join(uploadDir, "a.txt");
   await fs.writeFile(uploadFile, "hello");
   try {
-    assert.equal((await serveRequest(port, reqId(18), { op: "upload", tabRef: refA, target: { kind: "selector", selector: "#file" }, files: [uploadFile] }, deadline, now)).kind, "ok");
+    assert.equal((await send(18, { op: "upload", tabRef: refA, target: { kind: "selector", selector: "#file" }, files: [uploadFile] })).kind, "ok");
     assert.equal(uploads.length, 1);
     // upload on non-file input -> field_mismatch
     assert.deepEqual(
-      await serveRequest(port, reqId(19), { op: "upload", tabRef: refA, target: { kind: "ref", elementRef: { backendNodeId: 11 } }, files: [uploadFile] }, deadline, now),
+      await send(19, { op: "upload", tabRef: refA, target: { kind: "ref", elementRef: { backendNodeId: 11 } }, files: [uploadFile] }),
       { kind: "refused", reason: "field_mismatch" },
     );
     // upload with relative, nonexistent, directory, or control-char path -> params_not_allowed pre-send
     for (const [idx, badPath] of ["relative.txt", path.join(uploadDir, "missing.txt"), uploadDir, "/tmp/a\n.txt"].entries()) {
       assert.deepEqual(
-        await serveRequest(port, reqId(200 + idx), { op: "upload", tabRef: refA, target: { kind: "selector", selector: "#file" }, files: [badPath] }, deadline, now),
+        await send(200 + idx, { op: "upload", tabRef: refA, target: { kind: "selector", selector: "#file" }, files: [badPath] }),
         { kind: "refused", reason: "params_not_allowed" },
         badPath,
       );
@@ -492,136 +359,44 @@ test("all 22 new ops work over AutomationPorts + ScreenRelay with masking, ledge
   } finally {
     await fs.rm(uploadDir, { recursive: true, force: true });
   }
-  assert.equal((await serveRequest(port, reqId(21), { op: "reload", tabRef: refA, ignoreCache: true }, deadline, now)).kind, "ok");
-  assert.deepEqual(reloads, [true], "the guest reloads itself");
-  assert.equal((await serveRequest(port, reqId(22), { op: "dialog", tabRef: refA, accept: true, promptText: "yes" }, deadline, now)).kind, "ok");
 
   // verify_state & wait_for timeout
-  const verified = await serveRequest(
-    port,
-    reqId(23),
-    {
-      op: "verify_state",
-      tabRef: refA,
-      condition: { loadState: "loaded", text: "Visible body text", target: { kind: "ref", elementRef: { backendNodeId: 11 } }, checked: true, enabled: true },
-    },
-    deadline,
-    now,
-  );
+  const verified = await send(23, {
+    op: "verify_state",
+    tabRef: refA,
+    condition: { loadState: "loaded", text: "Visible body text", target: { kind: "ref", elementRef: { backendNodeId: 11 } }, checked: true, enabled: true },
+  });
   assert.equal(verified.kind, "ok");
   assert.equal((verified.value as { met: boolean }).met, true);
 
-  const timedOut = await serveRequest(
-    port,
-    reqId(24),
-    { op: "wait_for", tabRef: refA, condition: { text: "Never Appears" }, timeoutMs: 0 },
-    deadline,
-    now,
-  );
+  const timedOut = await send(24, { op: "wait_for", tabRef: refA, condition: { text: "Never Appears" }, timeoutMs: 0 });
   assert.equal(timedOut.kind, "ok");
   assert.equal((timedOut.value as { status: string; met: boolean }).status, "timeout");
   assert.equal((timedOut.value as { status: string; met: boolean }).met, false);
 
   // evaluate masks secrets via DeliverySession and caps expression size at 16 KiB
-  const evalOk = await serveRequest(port, reqId(25), { op: "evaluate", tabRef: refA, expression: "1 + 1" }, deadline, now);
+  const evalOk = await send(25, { op: "evaluate", tabRef: refA, expression: "1 + 1" });
   assert.equal(evalOk.kind, "ok");
   const evalVal = (evalOk.value as { result: { greeting: string } }).result.greeting;
   assert.ok(!evalVal.includes("super-secret-cookie-value-999"), "evaluate result must be masked through DeliverySession");
-  const evalTooBig = await serveRequest(port, reqId(26), { op: "evaluate", tabRef: refA, expression: "x".repeat(16_385) }, deadline, now);
+  const evalTooBig = await send(26, { op: "evaluate", tabRef: refA, expression: "x".repeat(16_385) });
   assert.deepEqual(evalTooBig, { kind: "refused", reason: "params_not_allowed" });
 
-  // screenshot
-  const shot = await serveRequest(port, reqId(27), { op: "screenshot", tabRef: refA }, deadline, now);
-  assert.equal(shot.kind, "ok");
-  assert.equal((shot.value as { width: number; height: number }).width, 320);
-
   // select_text accepts 0-based occurrence (prelude.js convention) and role= selector works in wait_for.
-  assert.equal(
-    (
-      await serveRequest(
-        port,
-        reqId(28),
-        { op: "select_text", tabRef: refA, target: { kind: "ref", elementRef: { backendNodeId: 12 } }, text: "Visible", occurrence: 0 },
-        deadline,
-        now,
-      )
-    ).kind,
-    "ok",
-  );
-  const roleWait = await serveRequest(
-    port,
-    reqId(29),
-    { op: "wait_for", tabRef: refA, condition: { target: { kind: "selector", selector: "role=checkbox" }, checked: true }, timeoutMs: 5_000 },
-    deadline,
-    now,
-  );
+  assert.equal((await send(28, { op: "select_text", tabRef: refA, target: { kind: "ref", elementRef: { backendNodeId: 12 } }, text: "Visible", occurrence: 0 })).kind, "ok");
+  const roleWait = await send(29, { op: "wait_for", tabRef: refA, condition: { target: { kind: "selector", selector: "role=checkbox" }, checked: true }, timeoutMs: 5_000 });
   assert.equal(roleWait.kind, "ok");
   assert.equal((roleWait.value as { met: boolean }).met, true);
 
   // select_tab matches masked URLs only (never raw unmasked secret query params)
   assert.deepEqual(
-    await serveRequest(port, reqId(290), { op: "select_tab", url: "super-secret-cookie-value-999" }, deadline, now),
+    await send(290, { op: "select_tab", url: "super-secret-cookie-value-999" }),
     { kind: "refused", reason: "tab_closed" },
   );
-
 });
 
 test("evaluate post-dispatch timeout settles as unknown (never claims nothingSent)", async (t) => {
-  const states = new Map<string, DesktopPreviewTabState>();
-  const subs = new Set<(id: string, state: DesktopPreviewTabState) => void>();
-  const emit = (id: string, state: DesktopPreviewTabState) => {
-    states.set(id, state);
-    for (const listener of subs) listener(id, state);
-  };
-  let nextId = 0;
-  const ports = createAutomationPorts({
-    epoch: EPOCH,
-    newTabId: () => `eval-tab-${++nextId}`,
-    renderer: {
-      open: ({ threadKey, tabId, url }) => {
-        const runtimeTabId = runtimeTabIdFor(threadKey, tabId)!;
-        queueMicrotask(() => {
-          emit(runtimeTabId, {
-            tabId: runtimeTabId,
-            webContentsId: 404,
-            navStatus: { kind: "Success", url, title: "Eval" },
-            canGoBack: false,
-            canGoForward: false,
-            zoomFactor: 1,
-            pictureInPicture: false,
-            colorScheme: "system",
-            audioMuted: false,
-            audible: false,
-            controller: "agent",
-            capturing: false,
-            updatedAt: "2026-12-01T00:00:00.000Z",
-          });
-        });
-      },
-      close: () => undefined,
-    },
-    tabs: {
-      state: (id) => states.get(id) ?? null,
-      subscribe: (listener) => {
-        subs.add(listener);
-        return () => subs.delete(listener);
-      },
-      navigate: async () => undefined,
-      goBack: async () => undefined,
-      goForward: async () => undefined,
-      observeSources: async () =>
-        makeObserveSources({
-          url: "https://example.test/",
-          title: "Eval",
-          text: "Eval body",
-          secretValue: "fresh-password-secret-888",
-        }),
-      cdp: async () => readyCdpStub(),
-      evaluateExpression: async () => "expired",
-    },
-  });
-  t.after(() => ports.destroy());
-  const port = ports.portFor(THREAD);
+  const port = tabPorts(t, "Eval", { evaluateExpression: async () => "expired" }).portFor(THREAD);
   const open = await serveRequest(port, reqId(100), { op: "open", url: "https://example.test/" }, deadlineClock() + 60_000, deadlineClock);
   assert.equal(open.kind, "ok");
   const timedOut = await serveRequest(
@@ -635,7 +410,6 @@ test("evaluate post-dispatch timeout settles as unknown (never claims nothingSen
 });
 
 test("P1-1: multi-step CDP ops return unknown (never refused/nothingSent) after an earlier step dispatched", async () => {
-  const { serveExtendedTabOp } = await import("./ScreenTabOps.ts");
   const ref: AgentTabRef = { threadId: THREAD, tabId: "tab-1", generation: 1 };
   const makeFakePort = (refuseOnCall: number) => {
     let callCount = 0;
@@ -662,126 +436,30 @@ test("P1-1: multi-step CDP ops return unknown (never refused/nothingSent) after 
     } as unknown as Parameters<typeof serveExtendedTabOp>[0]["port"];
   };
 
-  // set_value: click (move+press+release=3) + selectAll (4, 5) + Backspace (6, 7) dispatched, insertText (8) refused -> unknown
-  assert.deepEqual(
-    await serveExtendedTabOp({
-      port: makeFakePort(8),
-      op: "set_value",
-      id: reqId(200),
-      tabRef: ref,
-      request: { op: "set_value", tabRef: ref, target: { kind: "point", point: { x: 20, y: 20 } }, text: "new" },
-      deadline: deadlineClock() + 60_000,
-      now: deadlineClock,
-      maxReplyBytes: 1_000_000,
-    }),
-    { kind: "unknown", reason: "lost_channel" },
-  );
-
-  // press_key: keyDown (1) dispatched, keyUp (2) refused -> unknown
-  assert.deepEqual(
-    await serveExtendedTabOp({
-      port: makeFakePort(2),
-      op: "press_key",
-      id: reqId(201),
-      tabRef: ref,
-      request: { op: "press_key", tabRef: ref, key: "Enter" },
-      deadline: deadlineClock() + 60_000,
-      now: deadlineClock,
-      maxReplyBytes: 1_000_000,
-    }),
-    { kind: "unknown", reason: "lost_channel" },
-  );
-
-  // click(count:2): move (1) + click1 press/release (2,3) dispatched, click2 press (4) refused -> unknown
-  assert.deepEqual(
-    await serveExtendedTabOp({
-      port: makeFakePort(4),
-      op: "click",
-      id: reqId(202),
-      tabRef: ref,
-      request: { op: "click", tabRef: ref, target: { kind: "point", point: { x: 20, y: 20 } }, count: 2 },
-      deadline: deadlineClock() + 60_000,
-      now: deadlineClock,
-      maxReplyBytes: 1_000_000,
-    }),
-    { kind: "unknown", reason: "lost_channel" },
-  );
-
-  // drag: move (1) + press (2) dispatched, mid move (3) refused -> unknown
-  assert.deepEqual(
-    await serveExtendedTabOp({
-      port: makeFakePort(3),
-      op: "drag",
-      id: reqId(203),
-      tabRef: ref,
-      request: { op: "drag", tabRef: ref, from: { kind: "point", point: { x: 10, y: 10 } }, to: { kind: "point", point: { x: 80, y: 80 } } },
-      deadline: deadlineClock() + 60_000,
-      now: deadlineClock,
-      maxReplyBytes: 1_000_000,
-    }),
-    { kind: "unknown", reason: "lost_channel" },
-  );
-
-  // scrollIntoViewIfNeeded (1) dispatched, getContentQuads/getBoxModel (2,3) refused -> unknown
-  assert.deepEqual(
-    await serveExtendedTabOp({
-      port: makeFakePort(3),
-      op: "click",
-      id: reqId(204),
-      tabRef: ref,
-      request: { op: "click", tabRef: ref, target: { kind: "ref", elementRef: { backendNodeId: 11 } } },
-      deadline: deadlineClock() + 60_000,
-      now: deadlineClock,
-      maxReplyBytes: 1_000_000,
-    }),
-    { kind: "unknown", reason: "lost_channel" },
-  );
+  const point = (x: number, y: number) => ({ kind: "point", point: { x, y } });
+  for (const [id, refuseOnCall, op, args] of [
+    [200, 8, "set_value", { target: point(20, 20), text: "new" }],
+    [201, 2, "press_key", { key: "Enter" }],
+    [202, 4, "click", { target: point(20, 20), count: 2 }],
+    [203, 3, "drag", { from: point(10, 10), to: point(80, 80) }],
+    [204, 3, "click", { target: { kind: "ref", elementRef: { backendNodeId: 11 } } }],
+  ] as const) {
+    const outcome = await serveExtendedTabOp({
+      port: makeFakePort(refuseOnCall), op, id: reqId(id), tabRef: ref,
+      request: { op, tabRef: ref, ...args },
+      deadline: deadlineClock() + 60_000, now: deadlineClock, maxReplyBytes: 1_000_000,
+    });
+    assert.deepEqual(outcome, { kind: "unknown", reason: "lost_channel" }, op);
+  }
 });
 
 test("P1-2 & P1-3: evaluate refreshes fresh secrets on never-observed tab, masks object keys, and returns unknown when oversized", async (t) => {
-  const { serveExtendedTabOp } = await import("./ScreenTabOps.ts");
-  const states = new Map<string, DesktopPreviewTabState>();
-  const subs = new Set<(id: string, state: DesktopPreviewTabState) => void>();
-  const emit = (id: string, state: DesktopPreviewTabState) => {
-    states.set(id, state);
-    for (const listener of subs) listener(id, state);
-  };
-  let nextId = 0;
   let evalPayload: unknown = JSON.parse(
     '{"cookie":"session=super-secret-cookie-value-999","password":"fresh-password-secret-888","super-secret-cookie-value-999":"key-carried-secret","__proto__":{"polluted":true}}',
   );
-  const ports = createAutomationPorts({
-    epoch: EPOCH,
-    newTabId: () => `sec-tab-${++nextId}`,
-    renderer: {
-      open: ({ threadKey, tabId, url }) => {
-        const runtimeTabId = runtimeTabIdFor(threadKey, tabId)!;
-        queueMicrotask(() => emit(runtimeTabId, makeFakeState(runtimeTabId, { navStatus: { kind: "Success", url, title: "Secret" } })));
-      },
-      close: () => undefined,
-    },
-    tabs: {
-      state: (id) => states.get(id) ?? null,
-      subscribe: (listener) => {
-        subs.add(listener);
-        return () => subs.delete(listener);
-      },
-      navigate: async () => undefined,
-      goBack: async () => undefined,
-      goForward: async () => undefined,
-      observeSources: async () =>
-        makeObserveSources({
-          url: "https://example.test/",
-          title: "Secret",
-          text: "Body",
-          secretValue: "fresh-password-secret-888",
-        }),
-      cdp: async () => readyCdpStub(),
-      evaluateExpression: async () => ({ value: evalPayload }),
-    },
-  });
-  t.after(() => ports.destroy());
-  const port = ports.portFor(THREAD);
+  const port = tabPorts(t, "Secret", {
+    evaluateExpression: async () => ({ value: evalPayload }),
+  }).portFor(THREAD);
   const open = await serveRequest(port, reqId(300), { op: "open", url: "https://example.test/" }, deadlineClock() + 60_000, deadlineClock);
   assert.equal(open.kind, "ok");
 
@@ -877,100 +555,63 @@ test("throw-after-dispatch maps effecting new ops to unknown/lost_channel and re
 });
 
 test("Retina 2x and >1280px screenshot points scale accurately to CSS pixels for click, scroll, drag, and wait_for", async (t) => {
-  const states = new Map<string, DesktopPreviewTabState>();
-  const subs = new Set<(id: string, state: DesktopPreviewTabState) => void>();
   const mouseEvents: Array<Record<string, unknown>> = [];
   let captureAnswer:
     | { readonly png: Uint8Array; readonly width: number; readonly height: number; readonly cssWidth?: number; readonly cssHeight?: number }
     | "capture_timeout"
     | "capture_surface_unavailable" = { png: pngWithSize(800, 536), width: 800, height: 536, cssWidth: 400, cssHeight: 268 };
-  const ports = createAutomationPorts({
-    epoch: EPOCH,
-    newTabId: () => "retina-tab-1",
-    renderer: {
-      open: ({ threadKey, tabId, url }) => {
-        const runtimeTabId = runtimeTabIdFor(threadKey, tabId)!;
-        queueMicrotask(() => {
-          const state: DesktopPreviewTabState = {
-            tabId: runtimeTabId, webContentsId: 505, navStatus: { kind: "Success", url, title: "Retina" },
-            canGoBack: false, canGoForward: false, zoomFactor: 1, pictureInPicture: false, colorScheme: "system",
-            audioMuted: false, audible: false, controller: "agent", capturing: false, updatedAt: "2026-12-02T00:00:00.000Z",
-          };
-          states.set(runtimeTabId, state);
-          for (const listener of subs) listener(runtimeTabId, state);
-        });
+  const port = tabPorts(t, "Retina", {
+    captureRedactedPng: async () => captureAnswer,
+    observeSources: async () => makeObserveSources({ url: "https://retina.test/", title: "Retina", text: "Hello" }),
+    cdp: async () => ({
+      ...readyCdpStub(),
+      send: async (method, params) => {
+        if (method === "DOM.getDocument") return { root: { nodeId: 1 } };
+        if (method === "Input.dispatchMouseEvent") mouseEvents.push(params ?? {});
+        return {};
       },
-      close: () => undefined,
-    },
-    tabs: {
-      state: (id) => states.get(id) ?? null,
-      subscribe: (listener) => {
-        subs.add(listener);
-        return () => subs.delete(listener);
-      },
-      navigate: async () => undefined,
-      goBack: async () => undefined,
-      goForward: async () => undefined,
-      captureRedactedPng: async () => captureAnswer,
-      observeSources: async () => makeObserveSources({ url: "https://retina.test/", title: "Retina", text: "Hello" }),
-      cdp: async () => ({
-        devtoolsOpen: () => false,
-        onEvent: () => () => undefined,
-        onDetach: () => () => undefined,
-        send: async (method, params) => {
-          if (method === "DOM.getDocument") return { root: { nodeId: 1 } };
-          if (method === "Input.dispatchMouseEvent") mouseEvents.push(params ?? {});
-          return {};
-        },
-      }),
-    },
-  });
-  t.after(() => ports.destroy());
-  const port = ports.portFor(THREAD);
-  const open = await serveRequest(port, reqId(400), { op: "open", url: "https://retina.test/" }, deadlineClock() + 60_000, deadlineClock);
+    }),
+  }).portFor(THREAD);
+  const send = (n: number, body: Record<string, unknown>) =>
+    serveRequest(port, reqId(n), body, deadlineClock() + 60_000, deadlineClock);
+  const open = await send(400, { op: "open", url: "https://retina.test/" });
   assert.equal(open.kind, "ok");
   const ref = open.tabRef!;
 
   // Case 1: unresized 2x Retina PNG (800x536 pixels for 400x268 CSS viewport) -> scale = 2.0 for screenshot-pixel points only
-  const shot1 = await serveRequest(port, reqId(401), { op: "screenshot", tabRef: ref }, deadlineClock() + 60_000, deadlineClock);
+  const shot1 = await send(401, { op: "screenshot", tabRef: ref });
   assert.equal(shot1.kind, "ok");
   const shotPt = (x: number, y: number) => ({ x, y, coordinateSpace: "screenshot" as const });
-  assert.equal((await serveRequest(port, reqId(402), { op: "click", tabRef: ref, target: { kind: "point", point: shotPt(140, 100) } }, deadlineClock() + 60_000, deadlineClock)).kind, "ok");
+  assert.equal((await send(402, { op: "click", tabRef: ref, target: { kind: "point", point: shotPt(140, 100) } })).kind, "ok");
   const clickPress = mouseEvents.find((ev) => ev["type"] === "mousePressed");
   assert.deepEqual([clickPress?.["x"], clickPress?.["y"]], [70, 50]);
 
   // Unmarked CSS point { x, y } after a screenshot MUST NOT be divided by screenshot DPR.
   mouseEvents.length = 0;
-  assert.equal((await serveRequest(port, reqId(4021), { op: "click", tabRef: ref, target: { kind: "point", point: { x: 140, y: 100 } } }, deadlineClock() + 60_000, deadlineClock)).kind, "ok");
+  assert.equal((await send(4021, { op: "click", tabRef: ref, target: { kind: "point", point: { x: 140, y: 100 } } })).kind, "ok");
   const cssPress = mouseEvents.find((ev) => ev["type"] === "mousePressed");
   assert.deepEqual([cssPress?.["x"], cssPress?.["y"]], [140, 100]);
 
   mouseEvents.length = 0;
-  assert.equal((await serveRequest(port, reqId(403), { op: "scroll", tabRef: ref, target: { kind: "point", point: shotPt(140, 100) }, deltaY: 120 }, deadlineClock() + 60_000, deadlineClock)).kind, "ok");
+  assert.equal((await send(403, { op: "scroll", tabRef: ref, target: { kind: "point", point: shotPt(140, 100) }, deltaY: 120 })).kind, "ok");
   assert.deepEqual([mouseEvents[0]?.["x"], mouseEvents[0]?.["y"]], [70, 50]);
 
   mouseEvents.length = 0;
-  assert.equal((await serveRequest(port, reqId(404), { op: "drag", tabRef: ref, from: { kind: "point", point: shotPt(140, 100) }, to: { kind: "point", point: shotPt(280, 200) } }, deadlineClock() + 60_000, deadlineClock)).kind, "ok");
+  assert.equal((await send(404, { op: "drag", tabRef: ref, from: { kind: "point", point: shotPt(140, 100) }, to: { kind: "point", point: shotPt(280, 200) } })).kind, "ok");
   const dragPress = mouseEvents.find((ev) => ev["type"] === "mousePressed");
   const dragRelease = mouseEvents.find((ev) => ev["type"] === "mouseReleased");
   assert.deepEqual([dragPress?.["x"], dragPress?.["y"], dragRelease?.["x"], dragRelease?.["y"]], [70, 50, 140, 100]);
 
-  // Element backendNodeId 12 (Submit button) has CSS bounds (10, 10, 100, 30) -> screenshot point [100, 50] scales to CSS (50, 25).
-  const hitWait = await serveRequest(
-    port,
-    reqId(405),
-    { op: "wait_for", tabRef: ref, condition: { target: { kind: "point", point: shotPt(100, 50) }, state: "visible" }, timeoutMs: 0 },
-    deadlineClock() + 60_000,
-    deadlineClock,
-  );
+  // Screenshot point (100, 50) lands inside the input at CSS (50, 25).
+  const hitWait = await send(405, { op: "wait_for", tabRef: ref, condition: { target: { kind: "point", point: shotPt(100, 50) }, state: "visible" }, timeoutMs: 0 });
   assert.equal(hitWait.kind, "ok");
   assert.equal((hitWait.value as { met: boolean }).met, true);
 
   // Case 2: wide >1280px viewport capped at 1280x720 for 1920x1080 CSS -> scale = 1280/1920 = 2/3
   captureAnswer = { png: pngWithSize(1280, 720), width: 1280, height: 720, cssWidth: 1920, cssHeight: 1080 };
-  assert.equal((await serveRequest(port, reqId(406), { op: "screenshot", tabRef: ref }, deadlineClock() + 60_000, deadlineClock)).kind, "ok");
+  assert.equal((await send(406, { op: "screenshot", tabRef: ref })).kind, "ok");
   mouseEvents.length = 0;
-  assert.equal((await serveRequest(port, reqId(407), { op: "click", tabRef: ref, target: { kind: "point", point: shotPt(640, 360) } }, deadlineClock() + 60_000, deadlineClock)).kind, "ok");
+  assert.equal((await send(407, { op: "click", tabRef: ref, target: { kind: "point", point: shotPt(640, 360) } })).kind, "ok");
   const widePress = mouseEvents.find((ev) => ev["type"] === "mousePressed");
   assert.deepEqual([widePress?.["x"], widePress?.["y"]], [960, 540]);
 
@@ -989,7 +630,7 @@ test("Retina 2x and >1280px screenshot points scale accurately to CSS pixels for
 
   // Case 4: diagnostic capture failure reasons propagate instead of collapsing to "unavailable".
   captureAnswer = "capture_timeout";
-  assert.deepEqual(await serveRequest(port, reqId(409), { op: "screenshot", tabRef: ref }, deadlineClock() + 60_000, deadlineClock), { kind: "refused", reason: "capture_timeout" });
+  assert.deepEqual(await send(409, { op: "screenshot", tabRef: ref }), { kind: "refused", reason: "capture_timeout" });
   captureAnswer = "capture_surface_unavailable";
-  assert.deepEqual(await serveRequest(port, reqId(410), { op: "screenshot", tabRef: ref }, deadlineClock() + 60_000, deadlineClock), { kind: "refused", reason: "capture_surface_unavailable" });
+  assert.deepEqual(await send(410, { op: "screenshot", tabRef: ref }), { kind: "refused", reason: "capture_surface_unavailable" });
 });

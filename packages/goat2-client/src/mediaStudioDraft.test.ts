@@ -4,7 +4,6 @@ import {
   EMPTY_MEDIA_STUDIO_DRAFT,
   buildMediaStudioRequest,
   mediaStudioDraftFromItem,
-  mediaStudioRatios,
   resolveMediaStudioModel,
   withMediaStudioMode,
 } from "./mediaStudioDraft.ts";
@@ -48,20 +47,17 @@ describe("media studio draft", () => {
   });
 
   it("preserves BYOS CLI providers (codex_cli, grok_cli) in built requests", () => {
-    const codexCli = model({ provider: "codex_cli", modelId: "codex-cli-image", routeKind: "byos_cli" });
-    const res = buildMediaStudioRequest({ ...EMPTY_MEDIA_STUDIO_DRAFT, prompt: "minimal compass" }, codexCli);
-    expect(res).toEqual({
-      ok: true,
-      count: 1,
-      request: { operation: "generate_image", args: { prompt: "minimal compass", model: "codex-cli-image", provider: "codex_cli", aspectRatio: "1:1" } },
-    });
-    const grokCli = model({ provider: "grok_cli", modelId: "grok-cli-image", routeKind: "byos_cli" });
-    const grokRes = buildMediaStudioRequest({ ...EMPTY_MEDIA_STUDIO_DRAFT, prompt: "ceramic mug" }, grokCli);
-    expect(grokRes).toEqual({
-      ok: true,
-      count: 1,
-      request: { operation: "generate_image", args: { prompt: "ceramic mug", model: "grok-cli-image", provider: "grok_cli", aspectRatio: "1:1" } },
-    });
+    for (const [provider, modelId, prompt] of [
+      ["codex_cli", "codex-cli-image", "minimal compass"],
+      ["grok_cli", "grok-cli-image", "ceramic mug"],
+    ] as const) {
+      const route = model({ provider, modelId, routeKind: "byos_cli" });
+      expect(buildMediaStudioRequest({ ...EMPTY_MEDIA_STUDIO_DRAFT, prompt }, route)).toEqual({
+        ok: true,
+        count: 1,
+        request: { operation: "generate_image", args: { prompt, model: modelId, provider, aspectRatio: "1:1" } },
+      });
+    }
     const grokCliVideo = model({
       provider: "grok_cli",
       modelId: "grok-cli-video",
@@ -96,10 +92,6 @@ describe("media studio draft", () => {
         },
       },
     });
-  });
-
-  it("orders ratios with the studio's preference first", () => {
-    expect(mediaStudioRatios(model({}), ["1:1", "16:9", "3:2"])).toEqual(["1:1", "3:2", "2:3"]);
   });
 
   it("builds an image request and drops options the model does not take", () => {

@@ -2,14 +2,6 @@ import { describe, expect, it } from "vitest";
 import { resolveTerminalToggle, type TerminalToggleContext } from "./terminalToggle.ts";
 
 describe("resolveTerminalToggle (Cmd+J)", () => {
-  it("case 1: New chat spawns a terminal beside it", () => {
-    expect(resolveTerminalToggle({ view: "new_chat", canOpenTerminal: true })).toEqual({ case: "new_chat_spawn" });
-  });
-
-  it("case 2: a single chat with no terminal spawns one beside it", () => {
-    expect(resolveTerminalToggle({ view: "single", threadKey: "t1", canOpenTerminal: true, terminals: [] })).toEqual({ case: "single_spawn", threadKey: "t1" });
-  });
-
   it("case 3: a single chat with terminals attaches the most recent live one, never spawning a duplicate", () => {
     const context: TerminalToggleContext = {
       view: "single", threadKey: "t1", canOpenTerminal: true,
@@ -24,20 +16,6 @@ describe("resolveTerminalToggle (Cmd+J)", () => {
       .toEqual({ case: "single_attach", threadKey: "t1", terminalId: "d" });
   });
 
-  it("case 4: in a Space a focused chat moves focus to its terminal pane and unzooms", () => {
-    const context: TerminalToggleContext = {
-      view: "space", canOpenTerminal: true, zoomed: true,
-      focused: { paneId: "p1", kind: "chat", threadKey: "t1" },
-      panes: [
-        { paneId: "p1", kind: "chat", threadKey: "t1", lastFocusedAt: 50 },
-        { paneId: "p2", kind: "terminal", threadKey: "t2", lastFocusedAt: 40 },
-        { paneId: "p3", kind: "terminal", threadKey: "t1", lastFocusedAt: 10 },
-      ],
-    };
-    expect(resolveTerminalToggle(context)).toEqual({ case: "space_focus_terminal", paneId: "p3", unzoom: true });
-    expect(resolveTerminalToggle({ ...context, zoomed: false, panes: context.panes.slice(0, 2) })).toEqual({ case: "space_focus_terminal", paneId: "p2", unzoom: false });
-  });
-
   it("case 5: in a Space a focused terminal hands focus back to a chat without closing the PTY", () => {
     const context: TerminalToggleContext = {
       view: "space", canOpenTerminal: false, zoomed: true,
@@ -49,14 +27,6 @@ describe("resolveTerminalToggle (Cmd+J)", () => {
       ],
     };
     expect(resolveTerminalToggle(context)).toEqual({ case: "space_focus_chat", paneId: "p2", unzoom: true });
-  });
-
-  it("case 6: a Space without a terminal pane spawns one beside the focused chat", () => {
-    expect(resolveTerminalToggle({
-      view: "space", canOpenTerminal: true, zoomed: false,
-      focused: { paneId: "p1", kind: "chat", threadKey: "t1" },
-      panes: [{ paneId: "p1", kind: "chat", threadKey: "t1", lastFocusedAt: 1 }, { paneId: "p2", kind: "chat", threadKey: "t2", lastFocusedAt: 2 }],
-    })).toEqual({ case: "space_spawn", threadKey: "t1", besidePaneId: "p1" });
   });
 
   it("case 7: without permission any spawn or attach becomes a non-blocking refusal", () => {

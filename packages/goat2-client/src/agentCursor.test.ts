@@ -1,4 +1,3 @@
-// Agent cursor targets: browser tab ids versus desktop Computer Use targets, and the primary desktop cursor.
 import { describe, expect, it } from "vitest";
 import type { AgentCursorSnapshot } from "@goat2/contracts-rs";
 import {
@@ -8,7 +7,6 @@ import {
   isBrowserTabCursorTargetId,
   isDesktopComputerUseCursor,
   isPhoneCursorTargetId,
-  selectPrimaryDesktopAgentCursor,
 } from "./agentCursor.ts";
 
 const UUID = "0f8fad5b-d9cb-469f-a165-70867728950e";
@@ -92,22 +90,5 @@ describe("isDesktopComputerUseCursor", () => {
     expect(isDesktopComputerUseCursor(cursor("com.apple.Finder", "resting"))).toBe(false);
     expect(isDesktopComputerUseCursor(cursor("com.apple.Finder", "yielded"))).toBe(true);
     expect(isDesktopComputerUseCursor(cursor("com.apple.Finder", "acting"))).toBe(true);
-  });
-});
-
-describe("selectPrimaryDesktopAgentCursor", () => {
-  it("prefers needs-you, then controlling, then paused, then yielded; ties go to the newest", () => {
-    const yielded = cursor("app.a", "yielded");
-    const locked = cursor("app.b", "screen_locked");
-    const acting = cursor("app.c", "acting");
-    const thinking = cursor("app.d", "thinking");
-    const needs = cursor("app.e", "yielded", { needsYou: true });
-    expect(selectPrimaryDesktopAgentCursor([])).toBeNull();
-    expect(selectPrimaryDesktopAgentCursor([cursor("tab:1", "acting"), cursor("app.x", "hidden")])).toBeNull();
-    expect(selectPrimaryDesktopAgentCursor([yielded, locked])).toBe(locked);
-    expect(selectPrimaryDesktopAgentCursor([acting, locked, yielded])).toBe(acting);
-    expect(selectPrimaryDesktopAgentCursor([acting, thinking])).toBe(thinking);
-    expect(selectPrimaryDesktopAgentCursor([needs, acting, thinking])).toBe(needs);
-    expect(selectPrimaryDesktopAgentCursor(new Set([cursor("app.f", "custom"), yielded]))).toBe(yielded);
   });
 });

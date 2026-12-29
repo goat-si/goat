@@ -62,24 +62,16 @@ describe("ChunkedCowMap", () => {
   });
 });
 
+const append = (itemId: string, offset: number, text: string) =>
+  ({ type: "text_append", subId: "s1", threadId: "t1", itemId, offset, text }) as const;
+
 function completedLine(seq: number, runId: string, itemId: string): LogLine {
+  const at = "2026-12-13T00:00:00Z";
   return {
-    v: 1,
-    seq,
-    at: "2026-12-13T00:00:00Z",
-    type: "item.completed",
-    runId,
-    engineLocator: null,
+    v: 1, seq, at, type: "item.completed", runId, engineLocator: null,
     item: {
-      id: itemId,
-      threadId: "t1",
-      runId,
-      type: "assistant_message",
-      messageId: itemId,
-      text: "done",
-      streaming: false,
-      createdAt: "2026-12-13T00:00:00Z",
-      updatedAt: "2026-12-13T00:00:00Z",
+      id: itemId, threadId: "t1", runId, type: "assistant_message", messageId: itemId,
+      text: "done", streaming: false, createdAt: at, updatedAt: at,
     },
   } as unknown as LogLine;
 }
@@ -102,15 +94,7 @@ describe("StreamingDeltaDraft (Chunked CoW streaming coalescer)", () => {
     const draft = createStreamingDeltaDraft();
 
     for (let i = 0; i < 40; i++) {
-      const res = draft.stage(base, {
-        type: "text_append",
-        subId: "s1",
-        threadId: "t1",
-        itemId: "m1",
-        offset: i * 3,
-        text: "abc",
-        streamKind: "assistant_text",
-      });
+      const res = draft.stage(base, { ...append("m1", i * 3, "abc"), streamKind: "assistant_text" });
       expect(res).toBe("streaming");
     }
     expect(draft.hasPending()).toBe(true);
@@ -130,15 +114,7 @@ describe("StreamingDeltaDraft (Chunked CoW streaming coalescer)", () => {
 
     // Second wave preserves streamKinds reference since kind did not change.
     const kindsAfterFirst = flushed.state.threads["t1"]?.streamKinds;
-    draft.stage(flushed.state, {
-      type: "text_append",
-      subId: "s1",
-      threadId: "t1",
-      itemId: "m1",
-      offset: 120,
-      text: "!",
-      streamKind: "assistant_text",
-    });
+    draft.stage(flushed.state, { ...append("m1", 120, "!"), streamKind: "assistant_text" });
     const second = draft.flush(flushed.state);
     expect(second.state.threads["t1"]?.streamKinds).toBe(kindsAfterFirst);
     expect(second.state.threads["t1"]?.streaming["m1"]).toBe("abc".repeat(40) + "!");
@@ -147,31 +123,11 @@ describe("StreamingDeltaDraft (Chunked CoW streaming coalescer)", () => {
   });
 
   it("routes streamKind-less toolOutput follow-ups correctly and obeys finishedRunId reuse rules", () => {
-    const base: HostState = {
-      ...emptyState(),
-      threads: { t1: emptyThread("t1", "s1") },
-    };
+    const base: HostState = { ...emptyState(), threads: { t1: emptyThread("t1", "s1") } };
     const draft = createStreamingDeltaDraft();
 
-    expect(draft.stage(base, {
-      type: "text_append",
-      subId: "s1",
-      threadId: "t1",
-      itemId: "cmd1",
-      offset: 0,
-      text: "line1\n",
-      streamKind: "command_output",
-    })).toBe("tool_output");
-
-    // Follow-up delta omits streamKind while still buffered in draft.
-    expect(draft.stage(base, {
-      type: "text_append",
-      subId: "s1",
-      threadId: "t1",
-      itemId: "cmd1",
-      offset: 6,
-      text: "line2\n",
-    })).toBe("tool_output");
+    expect(draft.stage(base, { ...append("cmd1", 0, "line1\n"), streamKind: "command_output" })).toBe("tool_output");
+    expect(draft.stage(base, append("cmd1", 6, "line2\n"))).toBe("tool_output");
 
     const flushed = draft.flush(base);
     expect(flushed.state.threads).toBe(base.threads);
@@ -198,73 +154,21 @@ describe("StreamingDeltaDraft (Chunked CoW streaming coalescer)", () => {
         t1: { "reused-id": { kind: "command_output", text: "old", finishedRunId: "r1" } },
       },
     };
-    expect(draft.stage(withOldRun, {
-      type: "text_append",
-      subId: "s1",
-      threadId: "t1",
-      itemId: "reused-id",
-      offset: 0,
-      text: "hello new run",
-      streamKind: "assistant_text",
-    })).toBe("streaming");
+    expect(draft.stage(withOldRun, { ...append("reused-id", 0, "hello new run"), streamKind: "assistant_text" })).toBe("streaming");
     const reusedFlushed = draft.flush(withOldRun);
     expect(reusedFlushed.state.threads["t1"]?.streaming["reused-id"]).toBe("hello new run");
     expect(reusedFlushed.state.toolOutput["t1"]?.["reused-id"]?.finishedRunId).toBe("r1");
   });
 
   it("matches apply() parity for resync, offset-0 prefix noop, replace, and command tailing across chunks", () => {
-    const base: HostState = {
-      ...emptyState(),
-      threads: { t1: emptyThread("t1", "s1") },
-    };
+    const base: HostState = { ...emptyState(), threads: { t1: emptyThread("t1", "s1") } };
     const draft = createStreamingDeltaDraft();
 
-    // Stale subId -> noop (never resyncs)
-    expect(draft.stage(base, {
-      type: "text_append",
-      subId: "wrong-sub",
-      threadId: "t1",
-      itemId: "m1",
-      offset: 50,
-      text: "gap",
-    })).toBe("noop");
-
-    // Offset gap -> resync
-    expect(draft.stage(base, {
-      type: "text_append",
-      subId: "s1",
-      threadId: "t1",
-      itemId: "m1",
-      offset: 10,
-      text: "gap",
-    })).toBe("resync");
-
-    // Streaming replace forces offset 0 even when frame.offset > 0
-    expect(draft.stage(base, {
-      type: "text_append",
-      subId: "s1",
-      threadId: "t1",
-      itemId: "m1",
-      offset: 0,
-      text: "hello world",
-    })).toBe("streaming");
-    expect(draft.stage(base, {
-      type: "text_append",
-      subId: "s1",
-      threadId: "t1",
-      itemId: "m1",
-      offset: 0,
-      text: "hello",
-    })).toBe("noop");
-    expect(draft.stage(base, {
-      type: "text_append",
-      subId: "s1",
-      threadId: "t1",
-      itemId: "m1",
-      offset: 99,
-      text: "replaced",
-      replace: true,
-    })).toBe("streaming");
+    expect(draft.stage(base, { ...append("m1", 50, "gap"), subId: "wrong-sub" })).toBe("noop");
+    expect(draft.stage(base, append("m1", 10, "gap"))).toBe("resync");
+    expect(draft.stage(base, append("m1", 0, "hello world"))).toBe("streaming");
+    expect(draft.stage(base, append("m1", 0, "hello"))).toBe("noop");
+    expect(draft.stage(base, { ...append("m1", 99, "replaced"), replace: true })).toBe("streaming");
     expect(draft.flush(base).state.threads["t1"]?.streaming["m1"]).toBe("replaced");
 
     // Command output tailing beyond COMMAND_OUTPUT_TAIL_UTF16 matches sequential apply()
@@ -318,17 +222,7 @@ describe("StreamingDeltaDraft (Chunked CoW streaming coalescer)", () => {
       },
     };
     const draft = createStreamingDeltaDraft();
-    expect(
-      draft.stage(base, {
-        type: "text_append",
-        subId: "s1",
-        threadId: "t1",
-        itemId: "cmd1",
-        offset: 0,
-        text: "hello",
-        streamKind: "command_output",
-      }),
-    ).toBe("tool_output");
+    expect(draft.stage(base, { ...append("cmd1", 0, "hello"), streamKind: "command_output" })).toBe("tool_output");
     const withoutT1: HostState = { ...base, threads: { t2: base.threads["t2"]! } };
     const flushed = draft.flush(withoutT1);
     expect(flushed.state).toBe(withoutT1);
