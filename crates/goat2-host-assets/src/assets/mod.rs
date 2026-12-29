@@ -25,6 +25,9 @@ mod html_list;
 mod image_dedupe;
 mod link_count;
 pub mod surface_icons;
+mod thread_folder_media;
+#[cfg(all(test, unix))]
+mod thread_folder_media_tests;
 mod thread_media;
 mod thread_referenced;
 pub mod video_metadata;
@@ -227,7 +230,8 @@ pub fn sniff_media_mime(bytes: &[u8]) -> Option<&'static str> {
     if bytes.len() >= 18 && &bytes[0..2] == b"BM" && bytes[6..10] == [0, 0, 0, 0] {
         return Some("image/bmp");
     }
-    if bytes.len() >= 12 && &bytes[4..8] == b"ftyp" {
+    // The first box states its size: a small number, where text has letters.
+    if bytes.len() >= 12 && bytes[..2] == [0, 0] && &bytes[4..8] == b"ftyp" {
         return match &bytes[8..12] {
             b"avif" | b"avis" => Some("image/avif"),
             b"heic" | b"heix" | b"hevc" | b"hevx" => Some("image/heic"),
@@ -256,7 +260,8 @@ pub fn sniff_media_mime(bytes: &[u8]) -> Option<&'static str> {
     if bytes.starts_with(b"fLaC") {
         return Some("audio/flac");
     }
-    if bytes.starts_with(b"ID3") {
+    // ID3v2.2 to 2.4: the version byte is no letter, so text that begins with "ID3" is none.
+    if bytes.starts_with(b"ID3") && matches!(bytes.get(3), Some(2..=4)) {
         return Some("audio/mpeg");
     }
     if bytes.len() >= 2 && bytes[0] == 0xFF {
@@ -264,8 +269,12 @@ pub fn sniff_media_mime(bytes: &[u8]) -> Option<&'static str> {
         if (bytes[1] & 0xF6) == 0xF0 {
             return Some("audio/aac");
         }
-        // MPEG audio frame sync (11 sync bits, non-reserved version & non-zero layer).
-        if (bytes[1] & 0xE0) == 0xE0 && (bytes[1] & 0x18) != 0x08 && (bytes[1] & 0x06) != 0x00 {
+        // MPEG audio frame sync (11 sync bits, non-reserved version), layer II or III. Layer I would make
+        // the byte order mark of UTF-16 text (FF FE) an MP3.
+        if (bytes[1] & 0xE0) == 0xE0
+            && (bytes[1] & 0x18) != 0x08
+            && matches!(bytes[1] & 0x06, 0x02 | 0x04)
+        {
             return Some("audio/mpeg");
         }
     }

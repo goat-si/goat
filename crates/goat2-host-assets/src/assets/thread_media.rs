@@ -379,13 +379,27 @@ mod tests {
     }
 }
 
+/// The content type of an opened file in a thread's own folder: raster images, video, audio and PDF, by the
+/// rules every other local file has ([verify_host_media_fd]). An SVG is not served from here.
+#[cfg(any(unix, windows))]
+fn verify_thread_media_fd(
+    file: &mut File,
+    name: &std::path::Path,
+    len: u64,
+) -> Result<&'static str, AssetError> {
+    match super::host_media::verify_host_media_fd(file, name, len) {
+        Ok("image/svg+xml") | Err(_) => Err(AssetError::Outside),
+        Ok(mime) => Ok(mime),
+    }
+}
+
 impl AssetService {
     /// Verifies that an opened multi-link (`nlink > 1`) blob file inside `<thread>/blobs/` matches
     /// a recorded `(size_bytes, sha256)` entry in this thread's `assets.json` (allowing legitimate
     /// draft-bound attachments that `uploads.rs` linked into `blobs/` while refusing hard-link
     /// replacements pointing to another file). Reads from the already-opened descriptor and checks
     /// its strong ETag before rewinding to offset 0.
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     fn verify_indexed_thread_blob_fd(
         &self,
         thread_id: &ThreadId,
@@ -456,6 +470,28 @@ impl AssetService {
         expected_hashes.iter().any(|h| h == &digest) && file.seek(SeekFrom::Start(0)).is_ok()
     }
 
+    /// Whether an opened file in the thread's own folder has no name anywhere else, or is an attachment whose
+    /// second name is the draft it came from ([Self::verify_indexed_thread_blob_fd]).
+    #[cfg(any(unix, windows))]
+    fn thread_media_links_ok(
+        &self,
+        thread_id: &ThreadId,
+        name: &std::path::Path,
+        blobs: bool,
+        file: &mut File,
+    ) -> bool {
+        match super::link_count::link_count(file) {
+            Ok(1) => true,
+            Ok(_) if blobs => {
+                let (Some(name), Ok(meta)) = (name.to_str(), file.metadata()) else {
+                    return false;
+                };
+                self.verify_indexed_thread_blob_fd(thread_id, name, file, &meta)
+            }
+            _ => false,
+        }
+    }
+
     pub fn mint_thread_media_file(
         &self,
         thread_id: &ThreadId,
@@ -473,12 +509,9 @@ impl AssetService {
         thread_id: &ThreadId,
         raw: &str,
     ) -> Result<(File, String), AssetError> {
-        use super::{
-            MAX_WORKSPACE_FILE, content_type_for_path, normalize_safe_media_mime, sha256_hex,
-            sniff_media_mime, thread_folder,
-        };
+        use super::thread_folder_media::{is_asked_file, names_below};
+        use super::{sha256_hex, thread_folder};
         use goat2_contracts::EngineDriver;
-        use std::io::{Read, Seek, SeekFrom};
         use std::path::Path;
 
         let Some(local) = windows_local_media_spelling(raw) else {
@@ -555,7 +588,7 @@ impl AssetService {
         let requested_fold = super::agent_files::strip_verbatim(&local)
             .replace('/', "\\")
             .to_lowercase();
-        let mut matched_anchor: Option<(std::path::PathBuf, Vec<String>, bool)> = None;
+        let mut matched_anchor: Option<(std::path::PathBuf, Vec<String>, bool, Vec<String>)> = None;
         for (base, prefix, blobs) in anchors {
             let Ok(real_base_raw) = base.canonicalize() else {
                 continue;
@@ -576,14 +609,18 @@ impl AssetService {
                 .or_else(|| check_anchor_tail(&requested_fold, &real_base_fold, &prefix, blobs));
             match check {
                 Some(true) => {
-                    matched_anchor = Some((real_base, prefix, blobs));
+                    // `None` for a name with a `:` (an alternate data stream).
+                    let asked = names_below(&requested_fold, &lexical_base_fold, true)
+                        .or_else(|| names_below(&requested_fold, &real_base_fold, true))
+                        .ok_or(AssetError::Outside)?;
+                    matched_anchor = Some((real_base, prefix, blobs, asked));
                     break;
                 }
                 Some(false) => return Err(AssetError::Outside),
                 None => continue,
             }
         }
-        let Some((real_base, prefix, blobs)) = matched_anchor else {
+        let Some((real_base, prefix, blobs, asked)) = matched_anchor else {
             return Err(AssetError::Outside);
         };
         let canonical = std::fs::canonicalize(&local).map_err(|_| AssetError::Outside)?;
@@ -595,33 +632,20 @@ impl AssetService {
             .replace('/', "\\")
             .to_lowercase();
         let target_fold = clean.to_string_lossy().replace('/', "\\").to_lowercase();
-        if check_anchor_tail(&target_fold, &real_base_fold, &prefix, blobs) != Some(true) {
+        if check_anchor_tail(&target_fold, &real_base_fold, &prefix, blobs) != Some(true)
+            || !is_asked_file(&asked, &target_fold, &real_base_fold, true)
+        {
             return Err(AssetError::Outside);
         }
         // `clean` is already proven inside the thread's own `blobs/` or Antigravity `brain/<uuid>`
         // anchor, so pass `internal_check: None` (otherwise `InternalGuard` blocks `threads/<tid>/blobs/*`).
         let (mut file, file_len, verified_path) =
             super::host_media::open_windows_handle_verified(&clean, None, None)?;
-        if file_len == 0 || file_len > MAX_WORKSPACE_FILE {
+        let name = Path::new(verified_path.file_name().ok_or(AssetError::Outside)?);
+        if !self.thread_media_links_ok(thread_id, name, blobs, &mut file) {
             return Err(AssetError::Outside);
         }
-        let mime = normalize_safe_media_mime(content_type_for_path(Path::new(&verified_path)))
-            .ok_or(AssetError::Outside)?;
-        let mut header = [0; 512];
-        let mut n = 0;
-        while n < header.len() {
-            match file.read(&mut header[n..]) {
-                Ok(0) => break,
-                Ok(read) => n += read,
-                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                Err(_) => return Err(AssetError::Outside),
-            }
-        }
-        if sniff_media_mime(&header[..n]) != Some(mime) {
-            return Err(AssetError::Outside);
-        }
-        file.seek(SeekFrom::Start(0))
-            .map_err(|_| AssetError::Outside)?;
+        let mime = verify_thread_media_fd(&mut file, name, file_len)?;
         Ok((file, mime.to_owned()))
     }
 
@@ -640,15 +664,11 @@ impl AssetService {
         thread_id: &ThreadId,
         raw: &str,
     ) -> Result<(File, String), AssetError> {
-        use super::{
-            MAX_WORKSPACE_FILE, content_type_for_path, normalize_safe_media_mime, sha256_hex,
-            sniff_media_mime, thread_folder,
-        };
+        use super::{MAX_WORKSPACE_FILE, sha256_hex, thread_folder};
         use crate::files::anchored;
+        use crate::files::policy::{AccessPurpose, is_sensitive_path};
         use goat2_contracts::EngineDriver;
-        use std::io::{Read, Seek, SeekFrom};
-        use std::os::unix::fs::MetadataExt;
-        use std::path::Path;
+        use std::path::{Path, PathBuf};
 
         if !raw.starts_with('/')
             || raw.starts_with("//")
@@ -725,6 +745,10 @@ impl AssetService {
             {
                 return Err(AssetError::Outside);
             }
+            // The names below the thread's own folder, by the rule every other local file has.
+            if is_sensitive_path(&tail.iter().collect::<PathBuf>(), AccessPurpose::MediaAsset) {
+                return Err(AssetError::Outside);
+            }
             let mut dir = anchored::open_root(&real).map_err(|_| AssetError::Outside)?;
             for segment in &parts[..parts.len() - 1] {
                 dir = anchored::open_dir_at(&dir, segment).map_err(|_| AssetError::Outside)?;
@@ -735,32 +759,11 @@ impl AssetService {
             if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_WORKSPACE_FILE {
                 return Err(AssetError::Outside);
             }
-            let nlink_ok = meta.nlink() == 1
-                || (blobs
-                    && parts[parts.len() - 1].to_str().is_some_and(|name| {
-                        self.verify_indexed_thread_blob_fd(thread_id, name, &mut file, &meta)
-                    }));
-            if !nlink_ok {
+            let name = Path::new(parts[parts.len() - 1]);
+            if !self.thread_media_links_ok(thread_id, name, blobs, &mut file) {
                 return Err(AssetError::Outside);
             }
-            let mime =
-                normalize_safe_media_mime(content_type_for_path(Path::new(parts[parts.len() - 1])))
-                    .ok_or(AssetError::Outside)?;
-            let mut header = [0; 512];
-            let mut n = 0;
-            while n < header.len() {
-                match file.read(&mut header[n..]) {
-                    Ok(0) => break,
-                    Ok(read) => n += read,
-                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                    Err(_) => return Err(AssetError::Outside),
-                }
-            }
-            if sniff_media_mime(&header[..n]) != Some(mime) {
-                return Err(AssetError::Outside);
-            }
-            file.seek(SeekFrom::Start(0))
-                .map_err(|_| AssetError::Outside)?;
+            let mime = verify_thread_media_fd(&mut file, name, meta.len())?;
             return Ok((file, mime.to_owned()));
         }
         Err(AssetError::Outside)
@@ -784,8 +787,9 @@ impl AssetService {
         {
             return false;
         }
-        if self.open_thread_media_file(thread_id, trimmed).is_ok() {
-            return true;
+        if let Ok((_, mime)) = self.open_thread_media_file(thread_id, trimmed) {
+            // A viewed PDF or clip cannot be drawn in place of the tool's image.
+            return mime.starts_with("image/");
         }
         // Client workspace asset URL minting never expands `~` and rejects any `..` segment.
         if trimmed == "~" || trimmed.starts_with("~/") || trimmed.starts_with("~\\") {

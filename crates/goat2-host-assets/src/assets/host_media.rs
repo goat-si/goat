@@ -29,6 +29,7 @@ use crate::files::file_io::{self, CandidateHit, FileFailure, InternalGuard};
 use crate::files::paths;
 use crate::files::policy::{self, AccessPurpose, ThreadInternalScope};
 
+use super::thread_folder_media::OtherThreads;
 use super::{
     AssetError, AssetService, AssetSource, MAX_WORKSPACE_FILE, content_type_for_path,
     normalize_safe_media_mime, sniff_media_mime,
@@ -595,7 +596,8 @@ impl AssetService {
     /// Unified `workspace_asset_url` dispatcher shared by local WS (`goat2-host-ws`) and remote
     /// peer panel (`goat2-host-core`):
     /// 1. Absolute or `~/` paths try thread-owned media (`blobs/`, Antigravity `brain/`) first,
-    ///    then fall back to owner-authorized `HostMediaFile` (secret-guarded, magic-byte checked).
+    ///    then media another live thread keeps (thread_folder_media.rs), then fall back to
+    ///    owner-authorized `HostMediaFile` (secret-guarded, magic-byte checked).
     /// 2. Workspace-relative paths resolve inside `cwd` (`WorkspaceFile`); if a non-`.git`
     ///    workspace symlink resolves outside `cwd` to a valid non-secret media file, falls back to
     ///    `HostMediaFile` so symlinked dot-folders (e.g. `.gestalt/shot.png`) render seamlessly.
@@ -605,10 +607,36 @@ impl AssetService {
         relative_path: &str,
         thread_id: Option<&ThreadId>,
     ) -> Result<AssetUrl, FileFailure> {
+        self.mint_workspace_asset_for(cwd, relative_path, thread_id, OtherThreads::Any)
+    }
+
+    /// [Self::mint_workspace_asset] for a paired machine: another thread's file also has to be named
+    /// in `thread_id`'s own assistant or tool output.
+    pub fn mint_peer_workspace_asset(
+        &self,
+        cwd: &str,
+        relative_path: &str,
+        thread_id: &ThreadId,
+    ) -> Result<AssetUrl, FileFailure> {
+        self.mint_workspace_asset_for(cwd, relative_path, Some(thread_id), OtherThreads::Named)
+    }
+
+    fn mint_workspace_asset_for(
+        &self,
+        cwd: &str,
+        relative_path: &str,
+        thread_id: Option<&ThreadId>,
+        others: OtherThreads,
+    ) -> Result<AssetUrl, FileFailure> {
         if is_absolute_or_home_media_path(relative_path) {
             if let Some(tid) = thread_id
                 && super::is_absolute_media_path(relative_path)
                 && let Ok(url) = self.mint_thread_media_file(tid, relative_path)
+            {
+                return Ok(url);
+            }
+            if let Some(tid) = thread_id
+                && let Some(url) = self.mint_other_thread_media(tid, relative_path, others)
             {
                 return Ok(url);
             }
@@ -661,6 +689,10 @@ impl AssetService {
                 }
                 Err(FileFailure::ResolvedPathOutsideRoot)
             }
+            // The file is in GOAT's own data folder, below `cwd`.
+            Err(failure @ FileFailure::WorkspacePathOutsideRoot) => thread_id
+                .and_then(|tid| self.mint_shortened_thread_media(tid, cwd, relative_path, others))
+                .ok_or(failure),
             Err(failure) => Err(failure),
         }
     }

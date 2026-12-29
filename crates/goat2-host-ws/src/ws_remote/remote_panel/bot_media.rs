@@ -50,7 +50,8 @@ fn resolve_workspaceless_peer_media_path(
 /// Narrow exception (#6968): workspaceless Bot/Worker threads (`kind != ThreadKind::User &&
 /// workspace.is_none()`) are refused by `validate_peer_card_cwd` (which stays strict for remote
 /// file reads, terminals, and Git), so they may mint ONLY media explicitly named in that thread's
-/// own assistant or tool output via `mint_thread_referenced_media_file`.
+/// own assistant or tool output via `mint_thread_referenced_media_file`. For every thread, a media file that
+/// another thread keeps is minted only when this thread's output names that file.
 pub(crate) async fn mint_peer_workspace_asset(
     host: &Host,
     thread_id: &ThreadId,
@@ -85,7 +86,7 @@ pub(crate) async fn mint_peer_workspace_asset(
     let canonical = ws.canonical_cwd;
     tokio::task::spawn_blocking(move || {
         assets
-            .mint_workspace_asset(&canonical, &relative_path, Some(&thread_id))
+            .mint_peer_workspace_asset(&canonical, &relative_path, &thread_id)
             .map_err(|failure| Box::new(failure.to_command_error()))
     })
     .await

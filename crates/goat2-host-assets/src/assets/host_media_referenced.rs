@@ -19,6 +19,7 @@ use super::host_media::{
     HostMediaReject, names_dos_device_segment, path_within_windows_root,
     resolve_unicode_whitespace_fallback, verify_host_media_fd,
 };
+use super::thread_folder_media::OtherThreads;
 use super::{AssetService, AssetSource};
 
 impl AssetService {
@@ -128,6 +129,12 @@ impl AssetService {
         if let Some(abs_str) = lexical.to_str()
             && super::is_absolute_media_path(abs_str)
             && let Ok(url) = self.mint_thread_media_file(thread_id, abs_str)
+        {
+            return Ok(url);
+        }
+        // Another live thread's media, when this thread's output names that very file.
+        if let Some(abs_str) = lexical.to_str()
+            && let Some(url) = self.mint_other_thread_media(thread_id, abs_str, OtherThreads::Named)
         {
             return Ok(url);
         }
