@@ -9,19 +9,13 @@ export interface CookieFlushSchedulerOptions {
 }
 
 export interface CookieFlushScheduler {
-  /** Schedules (debounced) a cookie-store flush for `partition` after interactive login/navigation. */
   schedule(partition: string): void;
-  /** Flushes all pending partitions immediately (e.g. before quit). */
   flushPendingNow(): Promise<void>;
-  /** Cancels all pending flush timers. */
   dispose(): void;
   readonly pendingCount: () => number;
 }
 
-/**
- * Debounced 5-second cookie-store flush scheduler (`session.cookies.flushStore()`) triggered after
- * interactive login navigations so Chromium persists newly written session cookies promptly to disk.
- */
+// Debounce per partition so Chromium persists new login cookies promptly after navigation.
 export function createCookieFlushScheduler(options: CookieFlushSchedulerOptions): CookieFlushScheduler {
   const delayMs = options.delayMs ?? INTERACTIVE_LOGIN_COOKIE_FLUSH_DELAY_MS;
   const setTimer = options.setTimeoutFn ?? ((fn, ms) => setTimeout(fn, ms));

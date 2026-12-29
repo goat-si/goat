@@ -17,11 +17,7 @@ function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-/**
- * Pure parser for `/bin/ps -axwwo pid=,command=` output: returns PIDs of `chrome_crashpad_handler` daemons bound
- * strictly to one of `crashDirs` via `--database=<dir>`, handling spaces in `.app` and `dataDir` paths while
- * ignoring wrapper commands (`sh`, `rg`) and sibling directories.
- */
+// Match the helper itself and its exact database path, which may contain spaces.
 export function findMatchingCrashpadPids(
   psOutput: string,
   crashDirs: readonly string[],
@@ -53,12 +49,7 @@ export function findMatchingCrashpadPids(
 
 const CRASHPAD_VERSION_FLAG_RE = /(?:^|\s)--annotation=_version=(\S+)/;
 
-/**
- * Pure parser for `/bin/ps -axwwo pid=,command=` output: returns PIDs of stale `chrome_crashpad_handler`
- * daemons bound strictly to one of `crashDirs` via `--database=<dir>` whose `--annotation=_version=<ver>`
- * is present and differs from `currentVersion`. Fails closed: returns `[]` if `currentVersion` is blank,
- * skips processes missing `_version`, and never matches wrapper commands or unrelated apps/directories.
- */
+// Missing version evidence cannot establish that a handler is stale.
 export function findStaleCrashpadPids(
   psOutput: string,
   crashDirs: readonly string[],
@@ -93,11 +84,6 @@ export function findStaleCrashpadPids(
   return pids;
 }
 
-/**
- * Safely sweeps orphaned macOS `chrome_crashpad_handler` daemons left behind after an auto-update whose
- * `--database=<dataDir>/crashes` belongs to this instance and whose `--annotation=_version` differs from
- * `currentVersion`. Never touches the current app's handler or unrelated processes, and never throws.
- */
 export function sweepStaleMacCrashpadHandlers(
   dataDir: string | undefined,
   currentVersion: string,
@@ -138,11 +124,8 @@ export function sweepStaleMacCrashpadHandlers(
   return stopped;
 }
 
-/**
- * Stops `chrome_crashpad_handler` daemons bound to this instance's `<dataDir>/crashes` database on macOS before
- * `app.exit(0)`. Detached children (`goat2-host`, update swap helper) inherit Mach task exception ports across
- * `posix_spawn`, which otherwise keeps old crashpad handlers alive indefinitely across updates and keep-host quits.
- */
+// Detached children inherit Mach exception ports through posix_spawn, keeping old Crashpad
+// handlers alive after an update or a quit that leaves the host running.
 function stopMacCrashpadHandlers(dataDir: string | undefined, log: (line: string) => void): void {
   if (!dataDir) return;
   const crashDir = join(dataDir, "crashes");
@@ -204,7 +187,6 @@ export interface MainQuitContext {
     preservedHost(): { readonly pid: number } | null;
     stopOwnedEngineGroups?(dataDir: string | undefined, ownedPid: number): Promise<void>;
     dispose(): void;
-    /** The downloaded version this quit would install, or null. */
     installOnQuitVersion(): string | null;
     installOnQuit(): Promise<boolean>;
   };
@@ -218,9 +200,8 @@ export interface MainQuitContext {
   readonly localPreview: () => { revokeAll(): void };
   readonly previewManager: () => { destroy(): Promise<void> };
   readonly desktopRuntime?: () => { dispose(): void } | undefined;
-  /** #7090: notifies the agent-tab host when quit begins or is cancelled so it fails fast without spawning hidden windows. */
+  // Reject new agent tabs during quit so they cannot spawn hidden windows.
   readonly onQuittingChange?: (quitting: boolean) => void;
-  /** Test seam for macOS crashpad teardown right before app exit. */
   readonly cleanupCrashpad?: () => void;
 }
 
@@ -280,8 +261,7 @@ export function createMainQuit(ctx: MainQuitContext): {
       ctx.log("quit: the retained host changed before the update; keeping the UI open");
       return;
     }
-    // A quit that installs an update takes an idle attached host of this app along: swapping only the app would leave
-    // it behind. Work keeps it, and with it the installed app, until a later quit.
+    // Swapping only the app would leave an idle attached host on the previous version.
     const installs = !updating && !skipInstall && inst() && sup.state.mode === "attached" && ctx.updater().installOnQuitVersion();
     if (installs) {
       const { kind } = await sup.stopForUpdate(installs, false).catch((error: unknown) => ({ kind: String(error) }));

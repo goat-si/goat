@@ -1,4 +1,3 @@
-// B029/B031 post-openTab DOM readiness, B097 scroll-settle, and B021/B061 per-tab agent activity tracking helpers.
 import type { AgentTab } from "./AutomationAgentTab.ts";
 import { landAgentTabInProfile, type AgentTabProfile } from "./AutomationLeapfrogActions.ts";
 import {
@@ -49,7 +48,6 @@ function mapSessionError(session: LiveSession): "devtools_open" | "unavailable" 
 
 const DEEP_SELECTOR_WORLD_NAME = "goat2-deep-selector";
 const DEEP_SELECTOR_TIMEOUT_MS = 250;
-/** The first match in an open shadow root or in a frame of the page's own origin, outermost first; null past the bounds. */
 const DEEP_SELECTOR_SOURCE = `((selector) => {
   const roots = [document];
   let looked = 0;
@@ -90,10 +88,7 @@ async function querySelectorInNestedRoots(session: LiveSession, selector: string
   return typeof backendNodeId === "number" && backendNodeId > 0 ? backendNodeId : null;
 }
 
-/**
- * Retries DOM.querySelector once (35ms) on transient document-not-ready errors; never retries CSS syntax errors. What the
- * document itself does not have is looked for in its open shadow roots and same-origin frames.
- */
+// Retry only transient document errors. Invalid selectors must fail immediately.
 export async function querySelectorWithRetry(
   sessionFor: SessionLookup,
   tabId: string,
@@ -130,7 +125,6 @@ export async function querySelectorWithRetry(
   return mapSessionError(found);
 }
 
-/** Waits one bounded rAF + MessageChannel turn on the target frame after DOM.scrollIntoViewIfNeeded moved scroll. */
 export async function settleAfterScrollFrame(sessionFor: SessionLookup, tabId: string, frameId?: string): Promise<void> {
   const found = await sessionFor(tabId, frameId);
   if (found === null || typeof found === "string") return;
@@ -144,7 +138,6 @@ export async function settleAfterScrollFrame(sessionFor: SessionLookup, tabId: s
     .catch(() => undefined);
 }
 
-/** Verifies DOM.getDocument({ depth: 0 }) readiness within a bounded budget before openAgentTab resolves (B029/B031). */
 export async function waitForDomDocumentReady(input: {
   readonly tabs: AutomationTabSource;
   readonly runtimeTabId: string;
@@ -188,7 +181,6 @@ export async function waitForDomDocumentReady(input: {
 
 type UnknownOpen = Extract<AutomationReceipt, { kind: "unknown" }>;
 
-/** Finalizes an attached agent tab: waits for initial commit, lands profile partition/nav, verifies DOM readiness, and settles the open ledger once. */
 export async function finalizeAgentTabOpen(input: {
   readonly settled: AgentTab;
   readonly requestId: string;
@@ -237,7 +229,6 @@ export async function finalizeAgentTabOpen(input: {
   };
   if (settled.closed || input.isCancelled()) return abortUnready();
   const navStatus = () => input.tabs.state(runtimeTabId)?.navStatus;
-  /** Closes a new tab whose page did not load. A replay of the request answers the same and opens nothing. */
   const abortFailedLoad = (): UnknownOpen | null => {
     const reason = failedOpenReason(navStatus());
     if (reason === null) return null;
@@ -283,7 +274,6 @@ export async function finalizeAgentTabOpen(input: {
   return ref;
 }
 
-/** Tracks per-tab active CDP leases and stepsInFlight transitions for 60 Hz renderingActive + throttling holds. */
 export function createAgentActivityTracker(deps: {
   readonly agentTabs: ReadonlyMap<string, AgentTab>;
   readonly isDestroyed: () => boolean;

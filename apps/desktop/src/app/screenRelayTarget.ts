@@ -8,11 +8,7 @@ export interface MainScreenRelayTarget {
   readonly credential: string;
 }
 
-/**
- * The ready host address and token, plus the relay credential of the same server start.
- * host.json token, pid and generation must match what the supervisor knows; a reused
- * GOAT2_HOST_TOKEN alone does not. Otherwise null.
- */
+// GOAT2_HOST_TOKEN can survive a restart. Match the PID and any announced generation as well.
 export function createScreenRelayTargetLookup(dataDir: string): (state: HostState) => MainScreenRelayTarget | null {
   let relayCredential: { readonly start: string; readonly credential: string | null } | null = null;
   return function screenRelayTarget(state: HostState): MainScreenRelayTarget | null {

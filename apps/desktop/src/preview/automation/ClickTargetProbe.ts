@@ -73,11 +73,7 @@ async function topViewportCenter(send: Send, backendNodeId: number): Promise<Poi
   return { x: (x1 + x2 + x3 + x4) / 4, y: (y1 + y2 + y3 + y4) / 4 };
 }
 
-/**
- * Hit-tests the point in every document above the frame, from the top one down: each must hit the iframe element that
- * leads to the frame, so a parent page's dialog over the iframe counts as covering the target. "unknown" when a parent
- * document cannot be read.
- */
+// An overlay in any parent document can cover the iframe even if the target passes its own hit test.
 async function probeParentDocuments(sendFor: FrameSendLookup, topFrameId: string, frameId: string, point: Point): Promise<ClickTargetState> {
   const hops: Array<{ readonly send: Send; readonly parentFrameId: string; readonly ownerNodeId: number }> = [];
   for (let current = frameId; current !== topFrameId; ) {
@@ -106,11 +102,7 @@ async function probeParentDocuments(sendFor: FrameSendLookup, topFrameId: string
   return "visible";
 }
 
-/**
- * Read-only hit test before a click. The point is in top-level coordinates. A target in the top document is tested at
- * that point. A child-frame target is tested in two stages: first its parent documents at the point, then its box center
- * inside its own frame. A parent document that cannot be read leaves the answer to the second stage.
- */
+// If a parent is unreadable, rely on the hit test at the target's center inside its frame.
 export async function probeClickTargetAcrossFrames(
   sendFor: FrameSendLookup,
   target: { readonly backendNodeId: number; readonly frameId?: string },

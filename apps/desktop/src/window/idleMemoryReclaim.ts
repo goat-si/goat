@@ -1,33 +1,11 @@
-// Perf-R1: idle memory reclamation for the app's own renderer (docs/design/devlog/2026-12-11-perf-r1-desktop-reclaim-compile-cache.md).
-//
-// A long-lived GOAT window keeps JS heap, Blink (Oilpan / PartitionAlloc) memory and decoded WebCache resources that
-// V8 and Blink would give back only under memory pressure. This module decides when giving them back is worth a short
-// main-thread pause, and it does so without polling: at rest it holds no timer at all. A single one-shot timer is armed
-// only by a candidate event (a thread switch, a closed panel, a stream that went idle, the window hiding or losing
-// focus), restarted by later candidates, and gone once it fired. User input never arms a timer; it only holds an armed
-// one back until the person has been idle for IDLE_RECLAIM.inputGuardMs.
-//
-// When the timer fires, the controller asks the renderer for one memory sample and opens a reclaim only when one of four
-// gates is open (unused JS heap, JS heap growth over a baseline, Blink growth, reclaimable WebCache). A full reclaim
-// (a V8 full GC that also traces Oilpan, then the WebCache) is followed by a cooldown that grows with what the reclaim
-// cost, so a large heap is never collected over and over. While the window is hidden and a turn is streaming, only the
-// WebCache is cleared; the full GC waits for the stream-idle signal.
-//
-// Critical memory pressure (pressure(), the low-memory watchdog) skips the quiet window and the gates and keeps the
-// cooldown. It waits for input to pause, but at most IDLE_RECLAIM.pressureMaxInputDeferMs, and a request that has to wait
-// stays pending on the same one timer.
-//
-// Pure logic: the clock, the timers and the renderer/debugger ports are injected (idleMemoryReclaimWindow.ts wires
-// Electron). Kill switch: GOAT2_RENDERER_IDLE_RECLAIM=0.
+// Candidate events share one timer so idle windows never poll. Costlier collections
+// get longer cooldowns to limit repeated pauses on large heaps.
 
 const MiB = 1024 * 1024;
 
 export const IDLE_RECLAIM = Object.freeze({
-  /** Quiet time after a candidate event while the window is visible. */
   visibleQuietMs: 20_000,
-  /** Quiet time after a candidate event while the window is hidden or minimized. */
   hiddenQuietMs: 30_000,
-  /** An armed reclaim waits until the last user input is at least this old. */
   inputGuardMs: 10_000,
   minCooldownMs: 30_000,
   maxCooldownMs: 300_000,
@@ -39,19 +17,14 @@ export const IDLE_RECLAIM = Object.freeze({
   heapGrowthBytes: 16 * MiB,
   blinkGrowthBytes: 4 * MiB,
   webCacheBytes: 4 * MiB,
-  /** Bounded heap-growth fallback: never defer full GC forever while hidden+busy once heap grows past this ceiling. */
   maxDeferredHeapGrowthBytes: 128 * MiB,
-  /** Bounded absolute JS heap fallback: override hidden+busy deferral once renderer JS heap reaches this ceiling. */
   maxDeferredHeapUsedBytes: 512 * MiB,
 });
 
-/** What may arm the reclaim timer. */
 export type ReclaimCandidate = "thread-switch" | "panel-close" | "stream-idle" | "window-hidden" | "window-blur";
-/** What the trusted renderer reports (window.goat2Desktop.noteRendererActivity). */
 export type RendererActivity = "thread-switch" | "panel-close" | "stream-busy" | "stream-idle";
 const RENDERER_ACTIVITIES: ReadonlySet<string> = new Set<RendererActivity>(["thread-switch", "panel-close", "stream-busy", "stream-idle"]);
 
-/** One reading of the renderer's memory, in bytes (preload.cts answers goat2:renderer-memory-probe with it). */
 export interface RendererMemorySample {
   readonly heapUsedBytes: number;
   readonly heapTotalBytes: number;
@@ -78,7 +51,6 @@ export interface ReclaimDecision {
 export type IdleReclaimOutcome =
   | {
       readonly kind: "skipped";
-      /** interrupted: input or a new candidate arrived while the sample was out; the quiet window starts again. */
       readonly reason: "no-sample" | "below-thresholds" | "deferred-while-streaming" | "interrupted";
       readonly gates: readonly ReclaimGate[];
     }
@@ -93,13 +65,11 @@ export type IdleReclaimOutcome =
       readonly after: RendererMemorySample | null;
     };
 
-/** clamp(30 s, round(durationMs * 500), 5 min). */
 export function reclaimCooldownMs(durationMs: number): number {
   const scaled = Number.isFinite(durationMs) && durationMs > 0 ? Math.round(durationMs * IDLE_RECLAIM.cooldownPerReclaimMs) : 0;
   return Math.min(IDLE_RECLAIM.maxCooldownMs, Math.max(IDLE_RECLAIM.minCooldownMs, scaled));
 }
 
-/** The gates a sample opens against the baseline, in a fixed order. */
 export function reclaimGates(sample: RendererMemorySample, baseline: ReclaimBaseline): ReclaimGate[] {
   const gates: ReclaimGate[] = [];
   if (sample.heapTotalBytes - sample.heapUsedBytes >= IDLE_RECLAIM.unusedHeapBytes) gates.push("unused-heap");
@@ -109,12 +79,8 @@ export function reclaimGates(sample: RendererMemorySample, baseline: ReclaimBase
   return gates;
 }
 
-/**
- * A heap or Blink gate asks for a full reclaim; the WebCache gate alone only clears the WebCache (no GC pause). Hidden
- * while streaming, the full reclaim is deferred and only the WebCache is cleared — up to the bounded heap ceiling
- * (`maxDeferredHeapGrowthBytes` / `maxDeferredHeapUsedBytes`), beyond which full reclaim runs anyway so long-running
- * hidden streams cannot balloon memory unboundedly.
- */
+// Hidden streams can clear WebCache without a GC pause. Limit GC deferral by both
+// heap growth and total usage so a long stream cannot grow unchecked.
 export function decideReclaim(
   sample: RendererMemorySample,
   baseline: ReclaimBaseline,
@@ -142,7 +108,6 @@ export function ratchetBaseline(baseline: ReclaimBaseline | null, sample: Render
   };
 }
 
-/** Kill switch: GOAT2_RENDERER_IDLE_RECLAIM=0 turns the whole feature off. */
 export function idleReclaimEnabled(env: Readonly<Record<string, string | undefined>>): boolean {
   return env["GOAT2_RENDERER_IDLE_RECLAIM"]?.trim() !== "0";
 }
@@ -198,14 +163,10 @@ export interface IdleMemoryReclaimer {
   activity(kind: RendererActivity): void;
   /** The window was hidden/minimized (true) or shown/restored (false). Never arms a timer by itself. */
   setHidden(hidden: boolean): void;
-  /** The page navigated: a new page starts idle, with a fresh baseline. */
   resetRenderer(): void;
   /** User input: holds an armed timer back; never arms one. */
   recordUserInput(): void;
-  /**
-   * Critical memory pressure: a full reclaim now (true), or as soon as the cooldown and the person's input allow (false).
-   * Requests that wait share one.
-   */
+  // Pending pressure requests share one timer and respect cooldown and bounded input delay.
   pressure(): Promise<boolean>;
   armedTimerCount(): number;
   snapshot(): IdleReclaimSnapshot;
@@ -233,7 +194,6 @@ export function createIdleMemoryReclaimer(options: IdleMemoryReclaimerOptions): 
   let cooldownUntil = Number.NEGATIVE_INFINITY;
   let baseline: ReclaimBaseline | null = null;
   let deferredFull = false;
-  /** When the waiting critical-pressure request was made. */
   let pressureSince: number | null = null;
 
   const disarm = (): void => {
@@ -247,7 +207,6 @@ export function createIdleMemoryReclaimer(options: IdleMemoryReclaimerOptions): 
     deadline = clock.now() + delay;
     timer = clock.setTimer(fire, delay);
   };
-  /** How long a critical-pressure request still has to wait; 0 when it may run. */
   const pressureWaitMs = (since: number): number => {
     const now = clock.now();
     const input =

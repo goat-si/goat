@@ -39,7 +39,6 @@ export interface TrayDependencies {
   actions: TrayMenuActions;
 }
 
-/** The tray tooltip: the running count, then "Needs you N" while anything waits on the person (N-2 badge sync). */
 export function trayToolTip(appName: string, menu: Pick<TrayMenuPayload, 'running' | 'needsYou'>): string {
   const running = desktopText(desktopPluralId("trayRunning", menu.running), { name: appName, count: menu.running });
   if (menu.needsYou <= 0) return sanitizeToolTip(running);

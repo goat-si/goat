@@ -1,6 +1,3 @@
-// N-2: IPC between the renderer's notification coordinator and the main-process notification service. Clicks reach a
-// renderer only after it said it listens (NOTIFICATION_CLICK_READY), so a click during a reload waits for the new page
-// (the DEEP_LINK_READY pattern); a click whose renderer is gone goes to another live app window.
 import { IPC_CHANNELS } from "../ipcChannels.ts";
 import {
   createDesktopNotificationService,
@@ -47,19 +44,14 @@ export interface NotificationIpcDeps<W extends NotificationWindow> {
   readonly liveAppWindows: () => readonly W[];
   readonly isAppUrl: (url: string) => boolean;
   readonly reveal: (win: W) => void;
-  /**
-   * P15: brings forward the thread popout showing this thread (the click's cards key) and says whether one did. The
-   * main window then stays where it is and its page is not sent to the thread.
-   */
+  // If a popout handles the click, leave the main window on its current thread.
   readonly focusThreadWindow?: (threadId: string) => boolean;
   readonly log: (line: string) => void;
-  /** N-3: Electron's Notification.isSupported(), the Windows AppUserModelID and the OS URL opener. */
   readonly supported: () => boolean;
   readonly appUserModelId: string;
   readonly openExternal: (url: string) => Promise<void>;
   /** macOS: where the packaged add-on lives; without it the status stays unknown. */
   readonly macAddon?: { readonly isPackaged: boolean; readonly resourcesPath: string };
-  /** Test seams; production runs the real programs. */
   readonly run?: ProbeRun;
   readonly launch?: Launch;
   readonly readMac?: ReadMacNotifications;
@@ -76,7 +68,6 @@ const ID = /^[A-Za-z0-9._:-]{1,128}$/u;
 const text = (value: unknown, max: number): string | undefined =>
   typeof value === "string" && value.length <= max ? value : undefined;
 
-/** The renderer's show payload, or null when any field is off. */
 export function parseNotificationRequest(raw: unknown): DesktopNotificationRequest | null {
   if (typeof raw !== "object" || raw === null) return null;
   const r = raw as Record<string, unknown>;
@@ -159,7 +150,6 @@ export function installDesktopNotificationIpc<W extends NotificationWindow>(ipc:
     if (!usable(event.sender)) return;
     for (const click of pending.splice(0)) event.sender.send(IPC_CHANNELS.NOTIFICATION_CLICK, click);
   });
-  // N-3: Settings › Notifications reads what the OS allows and opens the OS notification settings.
   const currentDesktop = () => d.currentDesktop ?? process.env.XDG_CURRENT_DESKTOP;
   const readMac = d.readMac ?? (d.macAddon ? createMacNotificationReader(d.macAddon) : undefined);
   ipc.handle(IPC_CHANNELS.NOTIFICATION_STATUS, (event: IpcEvent) =>

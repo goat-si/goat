@@ -1,7 +1,3 @@
-// GOAT v1 apps/desktop/src/preview/captureErrors.ts:1-38 @ 916b5ccc1b2, adapted: returns v1's encoded
-// PreviewCaptureFailure (the plain object v1's Schema encoded for IPC) instead of the Schema class, and checks
-// GOAT 2's CapturePageTimeoutError for v1's Cause.isTimeoutError. GOAT 2 addition: a refused redaction
-// (PreviewCaptureRedactionError) answers "redaction-refused" (screenshots, and recordings since slice 2b).
 import type { PreviewManagerError } from "./ManagerErrors.ts";
 import type { PreviewCaptureFailureEncoded, PreviewCaptureFailureReason } from "./previewContracts.ts";
 

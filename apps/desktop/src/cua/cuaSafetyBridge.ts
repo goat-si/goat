@@ -1,5 +1,3 @@
-// Coordinates desktop CUA safety guards (SessionLockGuard, powerSaveBlocker, global Esc fallback,
-// host-verified permission polling, and readiness invalidation) with goat2-host over localhost HTTP.
 import type { PowerSaveBlockMode } from "../app/DesktopPowerGuard.ts";
 import {
   makeSessionLockGuard,
@@ -65,7 +63,6 @@ export interface CuaSafetyBridgeDeps {
   readonly log?: ((line: string) => void) | undefined;
   readonly setTimer?: ((callback: () => void, delayMs: number) => unknown) | undefined;
   readonly clearTimer?: ((handle: unknown) => void) | undefined;
-  /** Bounded timeout (ms) for localhost POST requests such as emergency-stop (default: 5000ms). */
   readonly postTimeoutMs?: number | undefined;
 }
 
@@ -691,7 +688,6 @@ export function createCuaSafetyBridge(deps: CuaSafetyBridgeDeps): CuaSafetyBridg
       if (host !== null) await postTo(host, "/lifecycle/cua/invalidate-readiness");
     },
 
-    /** Immediate teardown when the Computer Use feature toggle turns OFF. */
     async teardownForDisabled(): Promise<boolean> {
       clearActiveState();
       const target = host;
@@ -699,7 +695,6 @@ export function createCuaSafetyBridge(deps: CuaSafetyBridgeDeps): CuaSafetyBridg
       return postTo(target, "/lifecycle/cua/emergency-stop", { reason: "computer_use_disabled" });
     },
 
-    /** B-F13: Direct HTTP emergency stop via /lifecycle/cua/emergency-stop (no redundant WS feed). */
     async emergencyStop(reason = EMERGENCY_STOP_REASON): Promise<boolean> {
       const target = host;
       if (disposed || target === null) return false;
@@ -755,7 +750,6 @@ export function createCuaSafetyBridge(deps: CuaSafetyBridgeDeps): CuaSafetyBridg
       }
     },
 
-    /** Settings Allow: the host has its computer use helper raise macOS's prompts (JSON body). */
     async requestPermissionPrompt(): Promise<unknown> {
       const target = host;
       if (disposed || target === null) throw new Error("Host unavailable for permission request");

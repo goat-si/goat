@@ -1,10 +1,6 @@
-// Lifted from GOAT v1 packages/shared/src/shellEnvironmentCapture.ts (origin/dev 916b5ccc1b2): verbatim except
-// the Windows PowerShell builder (the Dev app is macOS only) and the name rule, which also takes lowercase names
-// (http_proxy & co., #5613). Markers keep the __GOAT_ prefix.
 import * as NodePath from "node:path";
 
-// A shell identifier: letters, digits and underscores, not starting with a digit. Names go into the command
-// unquoted, so nothing else (quotes, spaces, $, ;, -, newlines) may pass.
+// Names enter the command unquoted, so only shell identifiers are safe.
 const SHELL_ENV_NAME_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const POSIX_PATH_DELIMITER = ":";
 

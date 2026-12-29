@@ -1,34 +1,5 @@
-// Lifted from GOAT v1 apps/desktop/src/app/DesktopObservability.ts makeRotatingLogFileWriter (adapted:
-// plain node:fs instead of Effect, and a Writable so the host's stdout/stderr can be piped into it).
-// The live file rotates to <file>.1 .. <file>.<maxFiles> once it passes maxBytes, so one log never
-// holds more than maxBytes * (maxFiles + 1). Startup prunes rotation suffixes above maxFiles (only
-// canonical integer suffixes, as v1). GOAT 2 additions (perf and logcap review rounds):
-// - a managed name (the live file or a backup) that is over the cap (a log from before the cap) or
-//   is a symlink or a hard link shared with another file is unlinked at startup and before each
-//   rotation. Only the name in the logs folder goes; the file a link points to is never opened,
-//   truncated or written. Nothing is trimmed and no temp file is ever made;
-// - when the writer cannot establish that its names are safe (a name that cannot be unlinked, a
-//   folder at a managed name) it is blocked: nothing is written, and it checks again every 5 s
-//   (review logcap6-1/2);
-// - each append opens the live file with O_NOFOLLOW (never through a symlink), owner-only when
-//   created, and writes only if fstat shows a regular file with exactly one link; a link made after
-//   startup therefore never receives a line (review logcap6-1);
-// - Node on Windows has no O_NOFOLLOW (nor O_NONBLOCK): OR-ing the undefined flag adds nothing, so
-//   the open would follow a symlink (corpus node-windows-no-nofollow-flag). Best effort without the
-//   flag, not an atomic no-follow open: the name is lstat'ed before the open, and a link or
-//   non-file found there is not opened. A missing name is created only with O_EXCL (fails on any
-//   existing name, a dangling link included) and an existing file is opened without O_CREAT, so a
-//   link swapped in between cannot create a file elsewhere. Such a link can still be opened for
-//   writing (the open's own side effects, e.g. access time, reach its target), but nothing is
-//   written: after the open the name must be a non-link with the fd's file id and creation time
-//   (and device, when both report one). On a file system without stable file ids that last check
-//   proves less;
-// - a write larger than maxBytes keeps only its newest bytes;
-// - Audit #4 P0-7: Writable stream chunks (_write / _writev) buffer in memory (capped at maxBytes)
-//   and flush coalesced batches asynchronously via node:fs/promises on libuv's threadpool instead of
-//   executing 4 sync syscalls per chunk on Electron's Main thread, with a single module-level
-//   process.on("exit") hook that drains any pending bytes synchronously on shutdown.
-// Nothing here throws into the app: a failed write, rotation or prune is skipped.
+// Adapted from GOAT v1 DesktopObservability.ts (makeRotatingLogFileWriter).
+// Batch stream writes to keep file I/O off Electron's main thread. Drain synchronously on exit.
 import {
   closeSync,
   constants,
@@ -50,7 +21,6 @@ export const LOG_FILE_MAX_BYTES = 10 * 1024 * 1024;
 const DEFAULT_FLUSH_INTERVAL_MS = 100;
 const DEFAULT_FLUSH_THRESHOLD_BYTES = 32 * 1024;
 
-/** Size of the name itself (a symlink is not followed); 0 when it is missing. */
 const fileSizeSync = (path: string): number => {
   try {
     return lstatSync(path).size;
@@ -103,29 +73,17 @@ export interface LogOpenFlags {
   readonly nonBlock: number | undefined;
 }
 
-/** This platform's flags, read when a write opens the file. */
 const platformOpenFlags = (): LogOpenFlags => ({ noFollow: constants.O_NOFOLLOW, nonBlock: constants.O_NONBLOCK });
 
-/**
- * The open fd and the name are one regular file: the name is no link, with the fd's file id and
- * creation time, and its device when both report one. Observed on Windows (Node 22.14, libuv
- * 1.49.2): lstat of a path reports dev 0 while fstat of the open handle reports the volume serial,
- * with the same ino and birthtime; requiring equal devices there refused every write.
- */
+// On Windows, lstat can report dev 0 while fstat reports the volume serial for the same file.
 function sameFile(fd: BigIntStats, name: BigIntStats | undefined): boolean {
   if (name === undefined || !name.isFile()) return false;
   if (name.ino !== fd.ino || name.birthtimeNs !== fd.birthtimeNs) return false;
   return name.dev === 0n || fd.dev === 0n || name.dev === fd.dev;
 }
 
-/**
- * Appends to the live file only when the open fd is a regular file with exactly one link and room
- * for the data under maxBytes (its real size, not a cached one). With O_NOFOLLOW and O_NONBLOCK the
- * open never goes through a symlink and a FIFO swapped in cannot hang the app; owner-only when
- * created. Without them (Windows) the name is checked with lstat around the open instead: best
- * effort, see the header. Throws when the open fails (a symlink, a FIFO with no reader, no
- * permission, a name created meanwhile).
- */
+// Without O_NOFOLLOW, check file identity around open. A swapped link may still open.
+// O_EXCL prevents creating a link target. Detecting swaps depends on stable file IDs.
 function appendIfSafeSync(path: string, data: Uint8Array, maxBytes: number, flags: LogOpenFlags): AppendResult {
   const checkName = flags.noFollow === undefined;
   let before: BigIntStats | undefined;
@@ -133,7 +91,6 @@ function appendIfSafeSync(path: string, data: Uint8Array, maxBytes: number, flag
     before = lstatSync(path, { bigint: true, throwIfNoEntry: false });
     if (before !== undefined && !before.isFile()) return { kind: "unsafe" };
   }
-  // With no-follow: create when missing. Without: create only a name that was missing, exclusively.
   const create = !checkName ? constants.O_CREAT : before === undefined ? constants.O_CREAT | constants.O_EXCL : 0;
   const fd = openSync(
     path,
@@ -205,11 +162,7 @@ async function appendIfSafeAsync(
   }
 }
 
-/**
- * Brings one managed name within the rules: over the cap, a symlink or a shared hard link -> the name
- * is unlinked (a link's target is untouched). False when the name is a folder, a FIFO, socket or
- * device (left untouched), or could not be unlinked: the writer is then blocked.
- */
+// Unlink the log entry without touching link targets. Return false to block writes if cleanup fails.
 export function enforceCap(path: string, maxBytes: number): boolean {
   let stat;
   try {
@@ -246,7 +199,6 @@ async function enforceCapAsync(path: string, maxBytes: number): Promise<boolean>
   return !(await existsAsync(path));
 }
 
-/** How often a blocked writer checks again whether it may write. */
 const BLOCKED_RECHECK_MS = 5_000;
 
 /** Only instances with buffered bytes stay in this set (zero leaks, one process exit hook total). */
@@ -277,7 +229,6 @@ export class RotatingLogFile extends Writable {
   readonly #flushIntervalMs: number;
   readonly #flushThresholdBytes: number;
   #size = 0;
-  /** True while the managed names cannot be made safe: nothing is written. */
   #blocked = false;
   #checkedAt = 0;
   #pendingChunks: Uint8Array[] = [];
@@ -328,7 +279,6 @@ export class RotatingLogFile extends Writable {
     this.#checkSync();
   }
 
-  /** Every managed name (live and backups 1..maxFiles) within the rules; blocks the writer otherwise. */
   #checkSync(): boolean {
     this.#checkedAt = this.#now();
     let safe = enforceCap(this.#path, this.#maxBytes);
@@ -454,7 +404,6 @@ export class RotatingLogFile extends Writable {
     }
   }
 
-  /** Flushes all buffered bytes asynchronously (resolves once written to disk). */
   async flush(): Promise<void> {
     this.#clearFlushTimer();
     this.#kickQueued = false;
@@ -488,7 +437,6 @@ export class RotatingLogFile extends Writable {
     if (this.#pendingBytes === 0 && !this.#draining) dirtyInstances.delete(this);
   }
 
-  /** Appends bytes synchronously (draining any pending/in-flight buffered bytes first), rotating before/after cap (v1). */
   writeBytes(chunk: Uint8Array): void {
     if (this.#pendingBytes > 0 || (this.#inFlightBatch !== null && !this.#inFlightWritten)) this.flushSync();
     if (chunk.byteLength === 0) return;
@@ -637,8 +585,6 @@ export class RotatingLogFile extends Writable {
 
   #rotateSync(): void {
     try {
-      // Names that are over the cap or links are unlinked before anything is kept; a folder or a name
-      // that cannot be unlinked blocks the writer, so nothing is moved and nothing more is written.
       if (!this.#checkSync()) return;
       rmSync(this.#suffixed(this.#maxFiles), { force: true });
       for (let index = this.#maxFiles - 1; index >= 1; index -= 1) {

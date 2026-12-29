@@ -66,10 +66,6 @@ export interface DesktopOAuthCallbackDeepLink {
   readonly url: string;
 }
 
-/**
- * #5621: `<own scheme>://settings[/<page>...]`, or an app link to `/settings[/<page>...]` with no query or fragment.
- * Opens Settings in the running page at `path` (the renderer's resolveSettingsRoute maps `/settings` to General).
- */
 export interface DesktopSettingsDeepLink {
   readonly kind: "settings";
   readonly path: string;
@@ -85,12 +81,10 @@ export type ClassifiedIncomingLink =
 /** What main hands the renderer on goat2:deep-link, queued until the page says it listens (DEEP_LINK_READY). */
 export type DesktopRendererDeepLink = DesktopThreadDeepLink | DesktopSettingsDeepLink;
 
-/** The schemes GOAT 2 desktop apps serve their page from; a settings link must use the running app's own one. */
 const DESKTOP_APP_SCHEMES: ReadonlySet<string> = new Set(DESKTOP_OAUTH_CALLBACK_SCHEMES);
 const SETTINGS_PAGE_SEGMENT = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const MAX_SETTINGS_SEGMENTS = 3;
 
-/** The settings link `rawUrl` names for the app served at `applicationUrl`; null when it is not one. */
 export function parseSettingsDeepLink(rawUrl: string, applicationUrl: string): DesktopSettingsDeepLink | null {
   // Page names are plain: no encoded characters and no dot segments the URL parser would fold away.
   if (CONTROL_OR_WHITESPACE.test(rawUrl) || rawUrl.includes("%") || /\/\.{1,2}(?:[/?#]|$)/.test(rawUrl)) return null;
@@ -125,11 +119,7 @@ export function parseSettingsDeepLink(rawUrl: string, applicationUrl: string): D
   return { kind: "settings", path: ["/settings", ...segments].join("/"), url: rawUrl };
 }
 
-/**
- * Parses `goat-thread://v1/<threadId>`, preserving exact threadId as written (v1 threadLinks.ts:33-38).
- * Rejects empty ids, path traversal segments, slashes, query/fragment, whitespace, or control chars
- * in both raw and percent-decoded forms.
- */
+// Check the decoded segment for traversal but return the ID as written (v1 threadLinks.ts:33-38).
 export function parseThreadLinkUrl(rawUrl: string): string | null {
   if (typeof rawUrl !== "string") return null;
   if (rawUrl.length <= GOAT_THREAD_LINK_PREFIX.length) return null;
@@ -193,7 +183,6 @@ export function parseOAuthCallbackDeepLink(
   if (expectedScheme !== undefined && expectedScheme !== null && scheme !== expectedScheme) {
     return null;
   }
-  // Canonicalize only an exact trailing slash `/callback/` -> `/callback`; reject `/callback/extra` and `/callback//`.
   if (
     parsed.username !== "" ||
     parsed.password !== "" ||
@@ -286,12 +275,7 @@ function decodedSegment(segment: string | undefined): string | null {
   return isUnsafeThreadIdSegment(decoded) ? null : decoded;
 }
 
-/**
- * #5665: a thread link in this channel's own scheme, the one the OS hands this app (GOAT 2 never claims goat-thread):
- * `<scheme>://threads/<id>`, the mobile shape `<scheme>://threads/<environment>/<id>` (environment not used), or the
- * app-route form `<scheme>://app/threads/<id>`, each with an optional `?machine=<node id>`. Ids are percent-decoded and
- * held to the goat-thread segment rules; anything else (credentials, port, fragment, other parameters) is refused.
- */
+// Mobile links include an environment before the thread ID. Validate it but route by machine.
 export function parseAppThreadLink(rawUrl: string, applicationUrl: string): AppThreadLink | null {
   if (typeof rawUrl !== "string" || rawUrl.length === 0 || CONTROL_OR_WHITESPACE.test(rawUrl)) return null;
   let app: URL;
@@ -361,11 +345,7 @@ export function classifyIncomingDeepLink(
 const URL_SCHEME = /^([a-z][a-z0-9+.-]*):\/\//i;
 const LOGGED_HOST = /^[a-z0-9.-]{1,64}$/;
 
-/**
- * #5665: one line for desktop.log about a URL the app received (open-url, argv, a second launch) and what it did with
- * it. Only the scheme and, for this app's own schemes, the host are written: thread ids, OAuth state and handoff codes
- * live in the path and query. Values that are not URLs (the executable path, flags) give null.
- */
+// Keep paths and queries out of logs. They can contain thread IDs, OAuth state and handoff codes.
 export function describeIncomingDeepLink(
   rawUrl: string | undefined,
   classified: ClassifiedIncomingLink | null,
@@ -401,22 +381,14 @@ export function describeIncomingDeepLink(
   return `deep link ${scheme}://${LOGGED_HOST.test(host) ? host : "?"}: ${decision}`;
 }
 
-/**
- * Decides which URL schemes this build should register with the OS via `setAsDefaultProtocolClient`.
- * - The app's own scheme (`goat2-dev` in Dev, `goat2` in Stable) is registered when packaged or on Windows.
- * - `goat-thread` is registered automatically only in packaged Stable builds, or when explicitly requested
- *   via `GOAT2_REGISTER_THREAD_PROTOCOL=1`, so Dev builds never unexpectedly hijack GOAT 1's protocol handler.
- */
+// Dev must opt in to claiming GOAT 1's thread protocol.
 export function resolveProtocolRegistrationSchemes(options: {
   readonly isDevelopment: boolean;
   readonly isPackaged: boolean;
   readonly platform: NodeJS.Platform;
   readonly env: NodeJS.ProcessEnv;
   readonly desktopScheme?: string;
-  /**
-   * False for GOAT 2 (Nightly): it never registers goat-thread, even with GOAT2_REGISTER_THREAD_PROTOCOL=1
-   * inherited from the environment, so GOAT 1 keeps its thread links. Defaults to true (Dev and Stable unchanged).
-   */
+  // Nightly leaves goat-thread to GOAT 1 even when it inherits GOAT2_REGISTER_THREAD_PROTOCOL=1.
   readonly allowThreadProtocol?: boolean;
 }): readonly string[] {
   const schemes: string[] = [];

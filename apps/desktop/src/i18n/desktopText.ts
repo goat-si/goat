@@ -1,6 +1,4 @@
-// The English fallback names this computer the way its platform does (macOS "Mac", Windows "PC", Linux "computer";
-// apps/web/src/i18n/machine.ts).
-// The web app imports this module for its ids, where there is no process: it then reads as macOS.
+// The web client imports these IDs without a Node process, so it uses the Mac fallback.
 const HOST_PLATFORM = typeof process === "undefined" ? "darwin" : process.platform;
 const THIS_MACHINE_EN = HOST_PLATFORM === "darwin" ? "this Mac" : HOST_PLATFORM === "win32" ? "this PC" : "this computer";
 
@@ -389,7 +387,6 @@ const listeners = new Set<(previous: DesktopUiStringsSnapshot) => void>();
 export function subscribeDesktopUiStrings(listener: (previous: DesktopUiStringsSnapshot) => void): () => void { listeners.add(listener); return () => listeners.delete(listener); }
 export function desktopUiStringsVersion(): number { return uiStringsRevision; }
 
-/** Reject untrusted renderer data, unknown ids, oversized values and malformed placeholders. */
 export function setDesktopUiStrings(value: unknown): boolean {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const data = value as Record<string, unknown>;
@@ -450,7 +447,6 @@ export function localizeHostBlocked(reason: string): string {
   return reason;
 }
 
-/** Reformat a retained message from its previous template without losing its dynamic diagnostic. */
 export function relocalizeDesktopText(value: string, ids: readonly DesktopTextId[], previous: DesktopUiStringsSnapshot): string {
   for (const id of ids) {
     const template = previous[id] ?? DESKTOP_TEXT_EN[id];

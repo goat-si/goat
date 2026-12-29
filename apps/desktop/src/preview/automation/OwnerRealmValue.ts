@@ -1,13 +1,5 @@
-// Page source that writes a form control's value the way a person's edit looks to the page's framework.
-
-/**
- * Function declarations to place inside a page function body:
- * goatWriteValue(el, next) sets the value with the native setter of the element's own document (an element in an iframe
- * has another realm than the caller) and returns the previous value.
- * goatNotifyValue(el, previous) resets React's value tracker to the previous value, so React sees a change, then sends
- * composed input and change events that cross shadow roots.
- * goatCommitValue(el, next) does both.
- */
+// Use the native setter from the element's own realm for iframe controls.
+// Restore React's previous tracked value before dispatching events so React detects the change.
 export const OWNER_REALM_VALUE_SOURCE = `
   function goatRealmOf(el) {
     var view = el.ownerDocument && el.ownerDocument.defaultView;

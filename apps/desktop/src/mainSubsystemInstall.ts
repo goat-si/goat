@@ -73,11 +73,9 @@ export interface DesktopSubsystemInstallDeps {
   readonly reclaimRenderersOnPressure: (severity: "warning" | "critical") => Promise<number>;
   readonly getAvailableEditors: () => Promise<unknown>;
   readonly dataDir: string;
-  /** The managed popups' preload (preview/popupPreload.cts), beside the guests' own. */
   readonly popupPreload: string;
 }
 
-/** Whether the window that holds this guest (or this popup's own window) is behind another one. */
 const guestWindowInBackground = (contents: Electron.WebContents): boolean =>
   isBackgroundWindow(BrowserWindow.fromWebContents(contents.hostWebContents ?? contents));
 
@@ -158,7 +156,6 @@ export function buildEarlyDesktopSubsystems(m: Subsystems, deps: DesktopSubsyste
     }
     agentTabHost.onRendererReady(sender, active);
   });
-  // Only a Linux run without Chromium's sandbox has a gate (docs/design/devlog/2026-12-24-linux-desktop-sandbox.md).
   const pageGate = m.createChromiumSandboxPageGate({
     log,
     mainWindow,
@@ -181,7 +178,6 @@ export function buildEarlyDesktopSubsystems(m: Subsystems, deps: DesktopSubsyste
       agentTabHost,
       onGuestPromptReset: (webContentsId) => getPromptBridge().cancelForWebContents(webContentsId),
       onGuestRegistered: (webContentsId) => pageGate?.guestRegistered(webContentsId),
-      // Browser 4.1: agent profile tabs read their guest's partition back; download waits read the agent tab's records.
       browserPartitions: {
         partitionOf: (guestSession) => getBrowserSessions()?.partitionOfSession(guestSession),
         has: (partition) => getBrowserSessions()?.listPartitions().includes(partition) === true,
@@ -189,8 +185,6 @@ export function buildEarlyDesktopSubsystems(m: Subsystems, deps: DesktopSubsyste
       downloads: () => [...(getBrowserDownloads()?.listDownloads() ?? []), ...(getBrowserDownloads()?.listRefusedDownloads() ?? [])],
       onPersonDialog: ({ webContentsId, tabId, dialog: info, answer }) => {
         if (info.type === "prompt") {
-          // B-P0-2: Route user-owned window.prompt() to the renderer input dialog bridge;
-          // fails closed ({ accept: false }) when cancelled or when no renderer prompt listener is active.
           void getPromptBridge()
             .requestPrompt({
               webContentsId,
@@ -219,9 +213,7 @@ export function buildEarlyDesktopSubsystems(m: Subsystems, deps: DesktopSubsyste
           .then((res) => answer({ accept: res.response === 0, promptText: info.defaultPromptText }))
           .catch(() => answer({ accept: false }));
       },
-      // #5783: a person-owned tab's beforeunload. Electron wants the answer before will-prevent-unload returns, so
-      // the prompt is synchronous (Electron's documented pattern); Cancel is the default and the Esc answer, so a
-      // stray Enter keeps unsaved work.
+      // Electron needs the answer before will-prevent-unload returns. Default to Cancel to protect unsaved work.
       onBeforeUnload: () => {
         const win = mainWindow();
         const parent = win && !win.isDestroyed() ? win : undefined;
@@ -236,25 +228,21 @@ export function buildEarlyDesktopSubsystems(m: Subsystems, deps: DesktopSubsyste
         };
         return (parent ? dialog.showMessageBoxSync(parent, opts) : dialog.showMessageBoxSync(opts)) === 0;
       },
-      // Screenshots: <userData>/browser-artifacts.
       artifacts: {
         directory: join(app.getPath("userData"), "browser-artifacts"),
         makeDirectory: async (directory) => {
           await mkdir(directory, { recursive: true });
         },
-        // Recordings pass flag "wx" (v1 Manager.ts:3157): an existing file is never replaced.
+        // Recordings pass wx to prevent overwriting existing files.
         writeFile: (filePath, data, options) => writeFile(filePath, data, options?.flag === undefined ? undefined : { flag: options.flag }),
         randomUUID: () => randomUUID(),
         showItemInFolder: (filePath) => shell.showItemInFolder(filePath),
         loadImage: (filePath) => nativeImage.createFromPath(filePath),
-        // v1 Manager.ts:3200-3204.
         writeClipboardPng: (png) =>
           clipboard.write([new ClipboardItem({ "image/png": new Blob([png as Uint8Array<ArrayBuffer>], { type: "image/png" }) })]),
       },
     },
   );
-  // Lane P3-S: the desktop half of the host's tab relay (screen/ScreenRelay.ts). Main attaches to the host with the relay
-  // credential from host.json and serves screen cells' tab requests through the automation port above.
   const screenRelay = createScreenRelay({
     guide: { showPermissionGuide: m.showPermissionGuide, closePermissionGuide: m.closePermissionGuide },
     permissionGuideAvailable: packagedGuideAvailable(process.platform, app.isPackaged),
@@ -340,7 +328,6 @@ export function buildEarlyDesktopSubsystems(m: Subsystems, deps: DesktopSubsyste
       log,
     }),
     runningWork: runningWorkAdapterRef,
-    // An automatic update quits only after this computer has been idle a while (updatePresence.ts).
     presence: { awaySeconds: () => powerMonitor.getSystemIdleTime() },
     updateWindowDate: () => m.openWindowDate(m.readUpdateWindow(deps.dataDir), new Date()),
     ipcMain,
@@ -390,7 +377,6 @@ export function buildEarlyDesktopSubsystems(m: Subsystems, deps: DesktopSubsyste
       }),
     quitApp: () => app.quit(),
     quitLimit: m.createUpdateQuitLimit({ exitApp: () => app.exit(0), log }),
-    // Windows & Unix: wait for the host this app started (or owns inside the app bundle).
     hostProcessId: () => (supervisor.state.mode === "owned" ? supervisor.state.pid : null),
     hostHandoff: {
       currentPid: () => supervisor.state.phase === "ready" ? supervisor.state.pid : null,
@@ -527,9 +513,7 @@ export function buildLateDesktopSubsystems(
     promptPendingCount: () => promptBridge.listPending().length,
     rendererBlocked: () => liveAppWindows().some((win) => !win.isDestroyed() && !win.webContents.isDestroyed() && win.webContents.isCrashed()),
   });
-  // BD-205: Person-owned tabs keep Electron's native Save dialog; agent/background tabs save
-  // headlessly into an isolated per-thread host directory (`<dataDir>/agent-downloads/<bucket>`) that
-  // matches the Rust host's authorized `upload_roots`, avoiding OS Save sheets and personal ~/Downloads.
+  // Agent downloads stay under the host's per-thread upload roots and avoid native Save dialogs.
   const agentDownloadsBaseDir = join(dataDir, AGENT_DOWNLOADS_DIR_NAME);
   const browserDownloads = createBrowserDownloadManager({
     log,
@@ -570,17 +554,14 @@ export function buildLateDesktopSubsystems(
         isAgentControlledOrigin: previewManager.isAgentControlledOrigin,
         log,
       });
-      // BD-202: strip app & Electron/ tokens globally (incl. Workers) while keeping Google Sign-In exception.
       applyGlobalBrowserUserAgent({ app, defaultSession: session.defaultSession, chromeVersion: process.versions.chrome });
-      // v1 BrowserSession.ts:845-870: client hints on page loads (Electron sends them on subresources only).
+      // Electron only supplies client hints on subresources.
       installBrowserClientHints(browserSession);
       browserDownloads.installOnSession(browserSession);
       return { clearOriginDecisions: () => permissions.clearOriginDecisions(), ready: pageGate?.guardSession(browserSession) };
     },
     log,
   });
-  // Lane P3-B / W2-H: the built-in browser's handlers answer only the manager's window, in its top frame, on the app's
-  // origin (preview/ipc.ts); its state, open-link, and download events go to the app's own pages.
   const previewIpc = {
     ipcMain,
     manager: previewManager,
@@ -719,7 +700,6 @@ export function buildLateDesktopSubsystems(
       rpc.dispose();
     },
   };
-  // The Files panel document viewer's memory-only session, shared with nothing (security/docViewerIsolation.ts).
   const docViewerIsolation = createDocViewerIsolation({
     fromPartition: (partition) => session.fromPartition(partition) as unknown as DocViewerSessionLike,
     fromId: (id) => (webContents.fromId(id) ?? undefined) as DocViewerContentsLike | undefined,

@@ -1,6 +1,3 @@
-// Inline PDF support for tab.read() and tab.fetch(): PDF detection (content type, URL, magic bytes), text extraction
-// through PdfText.ts before any masking (so text hidden in compressed or CID-encoded streams is masked and admitted
-// like any other page text), and the structured fallback an agent reads when a PDF gives no text.
 import { extractPdfText, pdfTextNote, type PdfTextStatus } from "./PdfText.ts";
 
 export function isPdfContentType(contentType: string | undefined): boolean {
@@ -19,23 +16,17 @@ export function isLikelyPdfUrl(url: string | undefined): boolean {
   }
 }
 
-/** A body that starts like a PDF file (a few bytes of junk or a BOM may come first). */
 export function looksLikePdfBody(body: string): boolean {
   return body.slice(0, 1024).includes("%PDF-");
 }
 
-/** What tab.fetch() and tab.read() say about a PDF next to its text. */
 export interface PdfFetchInfo {
   readonly status: PdfTextStatus;
   readonly pages: number;
   readonly note?: string;
 }
 
-/**
- * Turns a fetched body into what an agent reads. A PDF (by content type or by its bytes) becomes its extracted text,
- * never the raw file, with its status, page count and a note when no (or only part of the) text came out. Runs
- * before DeliverySession masking and admission, so the extracted text is masked like any other page text.
- */
+// Extract PDF text before masking so compressed or encoded content gets the same checks as page text.
 export function preparePdfFetchText(
   contentType: string,
   rawText: string,
@@ -55,7 +46,6 @@ export function preparePdfFetchText(
   };
 }
 
-/** Structured PDF metadata, the reason no text came out, and what to do instead. */
 export function formatInlinePdfFallback(input: {
   readonly url: string;
   readonly title: string;

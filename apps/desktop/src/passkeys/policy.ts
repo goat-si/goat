@@ -18,44 +18,31 @@ function paymentRule(host: string): BlockedHostRule {
   return { host, includeSubdomains: true, category: "payment_checkout" };
 }
 
-/**
- * Immutable identity-provider sign-in host rules mirrored from
- * `crates/goat2-host/src/secrets/blocked_hosts.rs`.
- *
- * For passkey ceremonies (credential actions), all listed hosts are unconditionally blocked.
- */
+// Both lists mirror crates/goat2-host-secrets/src/blocked_hosts.rs. Passkeys always block listed hosts.
 export const IDENTITY_PROVIDER_HOSTS: readonly BlockedHostRule[] = [
-  // Google
   idpRule("accounts.google.com", true),
   idpRule("myaccount.google.com", true),
   idpRule("signin.google.com", true),
   idpRule("accounts.youtube.com", true),
-  // Apple
   idpRule("appleid.apple.com", true),
   idpRule("idmsa.apple.com", true),
   idpRule("account.apple.com", true),
-  // Microsoft
   idpRule("login.microsoft.com", true),
   idpRule("login.microsoftonline.com", true),
   idpRule("login.live.com", true),
   idpRule("account.live.com", true),
   idpRule("login.windows.net", true),
   idpRule("account.microsoft.com", true),
-  // Okta
   idpRule("okta.com", true),
   idpRule("oktapreview.com", true),
   idpRule("okta-emea.com", true),
-  // Auth0
   idpRule("auth0.com", true),
-  // OneLogin / Duo / Ping
   idpRule("onelogin.com", true),
   idpRule("duosecurity.com", true),
   idpRule("pingone.com", true),
   idpRule("pingidentity.com", true),
-  // AWS
   idpRule("signin.aws.amazon.com", true),
   idpRule("awsapps.com", true),
-  // GitHub / GitLab / Facebook (unconditional for credential actions)
   idpRule("github.com", false),
   idpRule("www.github.com", false),
   idpRule("gitlab.com", false),
@@ -63,7 +50,6 @@ export const IDENTITY_PROVIDER_HOSTS: readonly BlockedHostRule[] = [
   idpRule("facebook.com", false),
   idpRule("www.facebook.com", false),
   idpRule("m.facebook.com", false),
-  // Atlassian / Salesforce / dedicated auth endpoints
   idpRule("id.atlassian.com", true),
   idpRule("auth.atlassian.com", true),
   idpRule("login.salesforce.com", true),
@@ -75,10 +61,6 @@ export const IDENTITY_PROVIDER_HOSTS: readonly BlockedHostRule[] = [
   idpRule("auth.anthropic.com", true),
 ];
 
-/**
- * Immutable list of 23 payment and checkout host rules mirrored from
- * `crates/goat2-host/src/secrets/blocked_hosts.rs`.
- */
 export const PAYMENT_CHECKOUT_HOSTS: readonly BlockedHostRule[] = [
   paymentRule("stripe.com"),
   paymentRule("paypal.com"),
@@ -123,12 +105,7 @@ function hostMatchesRule(host: string, rule: BlockedHostRule): boolean {
   return host.endsWith(`.${rule.host}`);
 }
 
-/**
- * Checks whether a canonical lowercase hostname is blocked as a passkey origin or RP ID.
- * Mirrors Rust `evaluate_url(..., PasskeyAssertion)` and `evaluate_passkey_rp_id` including
- * exact, subdomain, and parent-domain matches (e.g. `google.com` is blocked because
- * `accounts.google.com` is a subdomain of `google.com`).
- */
+// An RP ID covers its subdomains, so blocking accounts.google.com also rules out google.com as an RP ID.
 export function findBlockedPasskeyRule(host: string, checkParentDomain: boolean): BlockedHostRule | null {
   for (const rule of ALL_BLOCKED_RULES) {
     if (hostMatchesRule(host, rule)) {
@@ -149,10 +126,6 @@ export function isPublicSuffix(rpId: string): boolean {
   return isVendoredPublicSuffix(rpId);
 }
 
-/**
- * Strictly validates a WebAuthn Relying Party Identifier (`rpId`).
- * Throws `PasskeyBridgeError("invalid_request", ...)` on any syntax or public-suffix violation.
- */
 export function validatePasskeyRpId(rpId: unknown): string {
   if (typeof rpId !== "string" || rpId.length === 0 || Buffer.byteLength(rpId, "utf8") > 253) {
     throw new PasskeyBridgeError("invalid_request", "Invalid rpId");
@@ -189,10 +162,6 @@ export function validatePasskeyRpId(rpId: unknown): string {
   return rpId;
 }
 
-/**
- * Strictly validates a WebAuthn origin URL, enforces `origin` / `rpId` domain scoping, and
- * enforces the immutable IdP and payment-checkout host blocklist on both `origin` and `rpId`.
- */
 export function validatePasskeyOriginAndPolicy(origin: unknown, rpId: string): string {
   if (typeof origin !== "string" || origin.length === 0 || origin.trim() !== origin) {
     throw new PasskeyBridgeError("invalid_request", "Invalid origin");

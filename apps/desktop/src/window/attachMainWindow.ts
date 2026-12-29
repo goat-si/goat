@@ -84,7 +84,6 @@ export function reveal(win: BrowserWindow, reconcile: (win: BrowserWindow) => vo
   if (win.isMinimized()) win.restore();
   win.show();
   win.focus();
-  // Keep normal background throttling enabled unless an explicit recording/screencast hold is active.
   reconcile(win);
 }
 
@@ -137,13 +136,11 @@ export function attachPreviewWebviews(
           claim(ownerId: number, guest: Electron.WebContents): boolean;
         }
       | undefined;
-    /** Part 4-2 2.9c: follows a browser tab's HTML fullscreen so a GOAT deep link can leave it (window/fullscreenExit.ts). */
     readonly trackGuestFullscreen?: (guest: Electron.WebContents) => void;
   },
 ): void {
   const { log, browserSessions, guestPreload, installGuestContextMenu, previewManager } = deps;
-  // v1 DesktopWindow.ts:465-490: only our browser partition may attach, and the guest always runs the app's own
-  // preload, whatever the element asked for.
+  // Browser guests must use a registered partition and the app's preload regardless of element attributes.
   previewManager.setMainWindow(win);
   win.webContents.on("will-attach-webview", (event, webPreferences, params) => {
     // The document viewer's guest never gets the browser's preload or preferences: its own gate locks them.
@@ -187,7 +184,6 @@ export function attachPreviewWebviews(
     // A drop must never navigate the tab around the automation port's navigate() (review on c29c7e5).
     webPreferences.navigateOnDragDrop = false;
   });
-  // v1 DesktopWindow.ts:585-588.
   win.webContents.on("did-attach-webview", (_event, contents) => {
     // A document viewer guest is not a browser tab: no context menu, no preview manager.
     if (deps.docViewer?.()?.claim(win.webContents.id, contents) === true) return;
@@ -221,7 +217,6 @@ export function attachMainWindowBounds(
   },
 ): void {
   const { windowStateFile, log, displayBounds, shouldPersist } = deps;
-  // v1 persists main window bounds (debounced, flushed on close) and restores them on display changes.
   let persistTimer: ReturnType<typeof setTimeout> | null = null;
   let lastPersistedKey: string | null = null;
   const persistBounds = () => {

@@ -22,10 +22,6 @@ export interface ValidatedSetCookiesInput {
 const VALID_SAME_SITE = new Set<string>(["unspecified", "no_restriction", "lax", "strict"]);
 const MAX_SET_COOKIES_BATCH = 250;
 
-/**
- * Validates a `set-cookies` IPC payload: requires an explicit, registered browser partition
- * (never an implicit/default fallback) and restricts every cookie target URL to `http:` or `https:`.
- */
 export function validateSetCookiesPayload(
   payload: unknown,
   isRegisteredPartition: (partition: string) => boolean,

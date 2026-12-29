@@ -1,5 +1,3 @@
-// Redacts and bounds a single host stderr diagnostic line before it is stored in HostState,
-// logged, or forwarded to the renderer endpoint when the host fails to start.
 import { redactDiagnosticText, redactText } from "@goat2/secret-redaction";
 
 const MAX_ERROR_LINE_CHARS = 240;

@@ -31,11 +31,6 @@ import {
 /** Safe Unix domain socket path byte limit below macOS `SUN_LEN` (104 bytes). */
 export const MAX_UNIX_SOCKET_PATH_BYTES = 96;
 
-/**
- * Resolves a Unix domain socket path that always satisfies macOS `SUN_LEN` bounds.
- * When `runtimeDir` would produce a path exceeding `MAX_UNIX_SOCKET_PATH_BYTES`, derives a
- * deterministic owner-only directory in `/tmp` (`/tmp/g2pk-<uid>-<8hex>/pk.sock`).
- */
 export function resolvePasskeySocketPath(options: {
   readonly socketPath?: string;
   readonly runtimeDir?: string;
@@ -79,13 +74,9 @@ export function resolvePasskeySocketPath(options: {
 
 export interface PasskeyBridgeServerOptions {
   readonly executor: MacNativePasskeyExecutor;
-  /** Runtime directory where the owner-only Unix socket will be created. */
   readonly runtimeDir?: string;
-  /** Explicit socket path (overrides `runtimeDir`). */
   readonly socketPath?: string;
-  /** Optional explicit per-session bearer token (primarily for deterministic tests). */
   readonly authToken?: string;
-  /** Maximum accepted wire request size in bytes (defaults to 64 KiB). */
   readonly maxMessageBytes?: number;
   readonly now?: () => Date;
   readonly log?: (line: string) => void;
@@ -251,10 +242,6 @@ function validateWirePayload(payload: unknown, policy: typeof PasskeyPolicy): Ma
   };
 }
 
-/**
- * Local Unix domain socket server bridging `goat2-host`'s `UnixSocketMacPasskeyBridge` to
- * macOS `AuthenticationServices` while publishing value-free ceremony prompt states to Electron UI.
- */
 export class PasskeyBridgeServer {
   readonly #executor: MacNativePasskeyExecutor;
   readonly #socketPath: string | null;

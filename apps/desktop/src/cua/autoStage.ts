@@ -1,5 +1,4 @@
-// Wires the automatic stage (autoStageCoordinator.ts) to GOAT's main window, the host and the person's switch.
-// Off until a person turns it on in Settings, and macOS only: only that helper can place another app's window.
+// Only the macOS helper can place another app's window.
 import { readFileSync } from "node:fs";
 import type { BrowserWindow } from "electron";
 import { writeFileAtomicGraceful } from "../app/enospcFallback.ts";
@@ -18,7 +17,6 @@ export interface AutoStageState {
 
 export interface AutoStageControl {
   state(): AutoStageState;
-  /** Answers the state that is now saved. */
   setEnabled(enabled: boolean): AutoStageState;
 }
 
@@ -68,7 +66,6 @@ function readEnabled(file: string): boolean {
   }
 }
 
-/** The safety bridge, which also tells the stage about the host and the app's end. */
 export function withAutoStage(bridge: CuaSafetyBridge, deps: AutoStageGlueDeps): CuaSafetyBridge & { readonly autoStage: AutoStageControl } {
   const supported = deps.platform === "darwin";
   let enabled = supported && readEnabled(deps.settingsFile);

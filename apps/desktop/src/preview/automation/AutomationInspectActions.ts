@@ -1,7 +1,4 @@
-// Port methods for the browser test ops (2026-12-09): emulateTab (tab.emulate), networkLog (tab.network), wsFrames
-// (tab.wsFrames) and siteSnapshot (tab.analyze). Every debugger call goes through the tab's own session here, never
-// the lease allowlist. Reads refuse redaction_refused on a page fenced by a secret fill (like evaluate) and pass the
-// whole reply through the thread's masking session before it leaves the desktop.
+// Use the tab's debugger session for inspection. Fence sensitive reads and mask replies before delivery.
 import {
   emulationPlan,
   mergeEmulation,
@@ -22,7 +19,6 @@ import { EffectRefusedError } from "./AutomationRoutes.ts";
 import { createDocIdentityReader, liveOriginOf } from "./AutomationSecretFence.ts";
 import { maskAndCapSlots, scrubLogUrl, type Slot } from "./Observation.ts";
 
-/** Characters of text one inspect reply may carry after masking (the host trims to the cell's budget). */
 const MAX_INSPECT_CHARS = 400_000;
 const PROBE_TIMEOUT_MS = 3_000;
 
@@ -54,18 +50,13 @@ export interface SiteSnapshot {
   readonly emulation: TabEmulationState | null;
 }
 
-/** The browser test methods of AutomationPort (tab.emulate / network / wsFrames / analyze); all optional for older builds. */
 export interface AutomationInspectPort extends AutomationLeapfrogPort {
   clearStorage?(requestId: string, ref: AgentTabRef, kinds: readonly StorageKind[], options?: { readonly deadlineAt?: number }): Promise<{ readonly receipt: AutomationReceipt; readonly origin?: string }>;
-  /** Applies (or with reset clears) viewport, media and network emulation; cell-scoped (ScreenTabEmulate.ts). */
   emulateTab?(requestId: string, ref: AgentTabRef, request: TabEmulationRequest, options?: { readonly deadlineAt?: number }): Promise<{ readonly receipt: AutomationReceipt; readonly emulation?: TabEmulationState | null; readonly clearPending?: true }>;
-  /** The tab's recorded HTTP requests, redacted and masked (AutomationNetworkRecorder.ts). */
   networkLog?(ref: AgentTabRef, query: NetworkQuery): Promise<{ readonly value: { readonly entries: ReadonlyArray<HttpEntry>; readonly matched: number; readonly dropped: number } } | AutomationRefusal>;
   /** Whether the page's network is idle now; content-free, so a page a secret was filled into answers too. */
   networkIdleState?(ref: AgentTabRef): Promise<{ readonly state: "quiet" | "busy" | "incomplete" } | AutomationRefusal>;
-  /** The tab's recorded WebSocket frames, redacted and masked. */
   wsFrames?(ref: AgentTabRef, query: WsQuery): Promise<{ readonly value: { readonly entries: ReadonlyArray<WsEntry>; readonly matched: number; readonly dropped: number } } | AutomationRefusal>;
-  /** Page, isolated-world probe, recorded traffic and emulation in one masked snapshot. */
   siteSnapshot?(ref: AgentTabRef): Promise<{ readonly value: SiteSnapshot } | AutomationRefusal>;
 }
 
@@ -83,11 +74,9 @@ export interface InspectTabRecord {
 export interface InspectContext extends Pick<ActionContext, "threadKey" | "tabs" | "sessions" | "fence" | "effect"> {
   readonly now: () => number;
   readonly live: (ref: AgentTabRef) => { readonly tab: InspectTabRecord; readonly state: DesktopPreviewTabState } | AutomationRefusal;
-  /** Starts (or finds) the tab's collector, which owns its recorder. */
   readonly startRecording: (runtimeTabId: string) => Promise<true | "devtools_open" | "unavailable">;
   /** Console errors and exceptions of the page so far; turns console events on for the tab when nothing has yet. */
   readonly consoleErrorsOf: (runtimeTabId: string) => Promise<number>;
-  /** Marks the tab's emulation for clearing and tries now; false while it is still pending (retried until it lands). */
   readonly requestEmulationClear: (runtimeTabId: string) => Promise<boolean>;
 }
 
@@ -127,7 +116,6 @@ export function maskInspectReply<T>(sessions: ActionContext["sessions"], threadK
 
 const dialogProbe = (ctx: InspectContext, runtimeTabId: string) => () => ctx.tabs.hasOpenDialog?.(runtimeTabId) === true;
 
-/** Clears the emulation. False when it is still pending: it is retried until it lands. */
 async function clearedInTime(ctx: InspectContext, runtimeTabId: string): Promise<boolean> {
   const clearing = ctx.requestEmulationClear(runtimeTabId);
   // A dialog holds the renderer: the clear waits for it, and the host waits only briefly.
@@ -168,7 +156,6 @@ async function runSiteProbe(session: AutomationCdpSession): Promise<SiteProbe | 
 export function createInspectActions(ctx: InspectContext) {
   const readDoc = createDocIdentityReader(ctx.tabs);
   const historyWired = typeof ctx.tabs.mainFrameHistoryEntryId === "function";
-  /** The live tab when its page is not fenced by a secret fill, with its recorder running. */
   const readable = async (ref: AgentTabRef): Promise<{ readonly tab: InspectTabRecord; readonly state: DesktopPreviewTabState } | AutomationRefusal> => {
     const checked = ctx.live(ref);
     if ("kind" in checked) return checked;
@@ -217,7 +204,6 @@ export function createInspectActions(ctx: InspectContext) {
       const held = ctx.live(ref);
       if ("kind" in held) return { receipt: held };
       const { tab, state } = held;
-      // What a repeated request is answered with; the plan is made once nothing else is under way.
       let next = mergeEmulation(tab.emulation ?? null, request);
       const receipt = await ctx.effect(
         requestId,
@@ -240,7 +226,6 @@ export function createInspectActions(ctx: InspectContext) {
           setAgentMedia(state.webContentsId, merged);
           const zoom = ctx.tabs.zoomControl?.(ref.tabId) ?? undefined;
           const applying = runEmulationPlan(session, steps, dialogOpen, undefined, zoom, (restoreZoom) => { Object.assign(tab, { restoreZoom }); }).then((answer) => {
-            // Settled here, before anything that waits for the plan goes on.
             if (tab.emulationApplying === applying) tab.emulationApplying = undefined;
             if (tab.emulation === pending) { if (answer === "ok") tab.emulation = merged; else tab.emulationMustClear = true; }
             return answer;

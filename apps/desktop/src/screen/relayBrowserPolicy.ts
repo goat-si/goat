@@ -1,10 +1,7 @@
-// Track 6A-2: what the desktop relay does when the host's agent browser policy changes. The egress guard already
-// refuses every new request the policy forbids (browserPolicy.ts); this also closes agent tabs whose page the policy no
-// longer allows (all of them when agent access is off), so a tab never stays on a blocked host with live connections.
+// The egress guard blocks new requests. Close disallowed agent tabs to end existing connections.
 import type { AutomationPort } from "../preview/automation/AutomationPort.ts";
 import { agentPolicyRefusal, type AgentBrowserPolicy } from "../preview/automation/browserPolicy.ts";
 
-/** Closes the disallowed agent tabs of these ports; returns how many it closed. Never throws. */
 export async function closeDisallowedAgentTabs(
   ports: Iterable<AutomationPort>,
   policy: AgentBrowserPolicy,

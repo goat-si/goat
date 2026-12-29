@@ -1,6 +1,3 @@
-// GOAT v1 packages/shared/src/keybindings.ts:14-158 @ 916b5ccc1b2, verbatim: the shortcut matcher the preview
-// guest uses for forwarded shortcuts (v1 Manager.ts imports matchesKeybindingShortcut from @goat/shared).
-// Only the import lines changed (the types now come from ./previewContracts.ts).
 import { US_MAC_OPTION_GLYPH_LETTERS } from "./keybindingOptionGlyphs.ts";
 import type { KeybindingShortcut } from "./previewContracts.ts";
 

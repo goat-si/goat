@@ -1,7 +1,4 @@
-// One question before the built-in browser opens external pages while the app runs without Chromium's sandbox
-// (docs/design/devlog/2026-12-24-linux-desktop-sandbox.md). Installed only in such a run. It holds document requests in the
-// partition's request listener, so it covers every way a page loads: the first <webview src>, links, redirects, popups,
-// history, frames (iframe, object, embed) and agent tabs. Pages on this computer (loopback addresses) never ask.
+// Gate external documents per partition so consent covers initial loads, redirects, frames and popups.
 import type { ChromiumSandboxMonitor } from "../app/chromiumSandbox.ts";
 import { canonicalLoopbackOrigin, setSessionPageGate, type GuardableSession, type SessionPageGate } from "./automation/egressGuard.ts";
 
@@ -18,10 +15,8 @@ interface GateGuest {
 
 export interface UnsandboxedPageGateDeps {
   readonly monitor: Pick<ChromiumSandboxMonitor, "externalPagesAllowed" | "allowExternalPages">;
-  /** Asks the person; true opens external pages from now on. */
   readonly confirm: () => Promise<boolean>;
   readonly guest: (webContentsId: number) => GateGuest | undefined;
-  /** Tells an agent that drives this guest what happened to its page. */
   readonly notice: (webContentsId: number, state: "waiting" | "refused") => void;
   readonly log: (line: string) => void;
 }
@@ -35,7 +30,6 @@ export interface UnsandboxedPageGate {
   guardSession(session: GatedSession): Promise<void>;
   /** A guest's notices exist only after it registers, which can be after its first page began to wait. */
   guestRegistered(webContentsId: number): void;
-  /** The person sent a tab somewhere from GOAT's own browser controls: a question they cancelled may be asked again. */
   personNavigated(): void;
 }
 
@@ -48,7 +42,6 @@ export function createUnsandboxedPageGate(deps: UnsandboxedPageGateDeps): Unsand
   /** Cancel holds until personNavigated(), so a page or an agent that tries again cannot raise the dialog in a loop. */
   let declined = false;
   let question: Promise<boolean> | undefined;
-  /** The page request each guest is held on, until its load ends or a newer page replaces it. */
   const held = new Map<number, number>();
 
   const ask = (): Promise<boolean> =>
@@ -68,11 +61,7 @@ export function createUnsandboxedPageGate(deps: UnsandboxedPageGateDeps): Unsand
       }
     })());
 
-  /**
-   * Follows a held page to the end of its load, which is all Chromium reports for a cancelled request: without a reason the
-   * tab would only be blank. A load that ends before the answer (stopped, or past an agent's deadline) is not marked, nor is
-   * one the guest already left.
-   */
+  // Chromium only signals a load stop on cancellation. Report refusal if the same request is still current.
   const hold = (webContentsId: number, requestId: number, url: string): { refuse(): void } => {
     let refused = false;
     const guest = deps.guest(webContentsId);
@@ -97,7 +86,6 @@ export function createUnsandboxedPageGate(deps: UnsandboxedPageGateDeps): Unsand
   };
 
   const admit: SessionPageGate = ({ id, url, mainFrame, webContentsId }) => {
-    // Any newer page takes the place of one that was held.
     if (webContentsId !== undefined && mainFrame) held.delete(webContentsId);
     if (allowed || !isExternalPage(url)) return true;
     const page = webContentsId !== undefined && mainFrame ? hold(webContentsId, id, url) : undefined;

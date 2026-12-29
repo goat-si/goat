@@ -1,12 +1,8 @@
-// The engine process groups an ended host left behind (split out of ./hostProcessGroup.ts). Only an ended host's
-// cleanup reaches this, so the supervisor loads it with import() and it stays out of the desktop boot chunk
-// (bootBundle.test.ts budget). No Electron imports.
 import { readFileSync } from "node:fs";
 import { hostRecordPath, parseHostRecord } from "./hostAttach.ts";
 import { processIdentity } from "./hostOwnership.ts";
 import { groupAlive, signalGroup } from "./hostProcessGroup.ts";
 
-/** How endRecordedEngineGroups reaches processes; tests pass fakes. */
 export interface EngineGroupOps {
   readonly platform: NodeJS.Platform;
   readonly alive: (pgid: number) => boolean;
@@ -21,20 +17,9 @@ const platformEngineOps = (): EngineGroupOps => ({
   kill: (pgid) => signalGroup(pgid, "SIGKILL"),
 });
 
-/**
- * SIGKILLs the engine process groups an ended host recorded in <dataDir>/host.json (engineGroups,
- * crates/goat2-host-service host_process.rs GroupRecord). Engines (codex and the like) run in their own
- * groups, so the host-group signal never reaches them: the host ends them itself in its shutdown and
- * then removes host.json. A host.json still naming this host means its shutdown was cut short (the
- * app's grace ran out, or it crashed), and those engines would run on until the next host start
- * (server.rs kill_leftovers). Only a record of this very server start (its pid and the instance it
- * published, so a later host that got the same pid is never taken for it), and only a group whose
- * leader still has the recorded identity (start time + executable, as kill_leftovers), so a reused
- * group id is never signalled. POSIX only. The identity probes run at once under one deadline that
- * never waits for a probe to exit; each group is signalled right after its own probe matched (a result
- * kept while slower probes run could outlive its group), and nothing after the deadline. Resolves with
- * the groups signalled.
- */
+// Engines have separate process groups and survive an interrupted host shutdown.
+// Check the host instance and each leader's start time and executable to avoid reused IDs.
+// Signal each match immediately since waiting for other probes could invalidate it.
 export async function endRecordedEngineGroups(
   dataDir: string | undefined,
   hostPid: number,

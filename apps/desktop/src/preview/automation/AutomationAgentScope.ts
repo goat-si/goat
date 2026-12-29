@@ -1,6 +1,3 @@
-// The agent-scoped state of an agent tab (#4816 emulation + Browser 4.1 routes) behind one keeper, so AutomationPorts
-// hooks both at the same points: a new guest or a closed tab drops them, every state event retries pending clears and
-// clears them on a real takeover, and a disposed port clears the routes of its thread.
 import { createAgentEmulationKeeper, type AgentEmulationFields } from "./AutomationEmulation.ts";
 import type { AutomationController } from "./AutomationPort.ts";
 import type { AutomationTabSource } from "./AutomationPortsContract.ts";
@@ -41,7 +38,6 @@ export function createAgentScopeKeeper(deps: RoutePrivacy & {
       routes.afterState(runtimeTabId, tab);
       emulation.afterState(runtimeTabId, tab);
     },
-    /** The port of a thread went away: let every held request of its tabs go, and give their pages back as they were. */
     disposeThread(threadKey: string): void {
       const ids = [...deps.tabIds()].filter((id) => deps.tabOf(id)?.threadKey === threadKey);
       routes.clearAll(ids);

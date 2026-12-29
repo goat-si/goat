@@ -1,5 +1,3 @@
-// Upkeep of this app's Windows shortcuts: Start Menu, taskbar and Start pins, desktop. Loaded with import() after startup (mainReady.ts): nothing here is
-// needed before the first window, so it stays out of the boot chunk (bootBundle.test.ts).
 import { existsSync, readdirSync, unlinkSync } from "node:fs";
 import { join, win32 } from "node:path";
 import type { DesktopChannelIdentity } from "../app/desktopChannel.ts";
@@ -10,10 +8,6 @@ function startMenuPrograms(appDataDir: string | undefined): string | null {
   return base ? join(base, "Microsoft", "Windows", "Start Menu", "Programs") : null;
 }
 
-/**
- * Start Menu shortcut written by the Windows NSIS installer (`$SMPROGRAMS\<displayName>.lnk`).
- * Returns null when APPDATA is unavailable.
- */
 export function windowsStartMenuShortcutPath(
   identity: DesktopChannelIdentity,
   appDataDir: string | undefined,
@@ -35,12 +29,7 @@ export interface ShortcutDetailsLike {
   readonly iconIndex?: number;
 }
 
-/**
- * Stamps `PKEY_AppUserModel_ID` and the toast activator CLSID onto the existing Start Menu `.lnk` created by the installer using
- * Electron's native `shell.readShortcutLink` / `shell.writeShortcutLink(..., "update", ...)` so
- * Windows Action Center toasts and taskbar pins resolve to the same channel AUMID as the process.
- * With both set, Electron finds the shortcut valid and leaves it as the installer wrote it.
- */
+// Match the process identity and toast activator so Electron leaves the installer's shortcut intact.
 export function syncWindowsStartMenuShortcutAumid(deps: {
   readonly platform: NodeJS.Platform;
   readonly isPackaged: boolean;
@@ -78,11 +67,7 @@ export function syncWindowsStartMenuShortcutAumid(deps: {
   }
 }
 
-/**
- * #7235: builds whose exe still said ProductName "Electron" made Electron write an Electron.lnk for this app. Removes it
- * only when the link itself proves it is ours: its target is this exe and its AppUserModelID is this channel's. Any
- * other Electron app's shortcut, or one that cannot be read, stays.
- */
+// Older builds created Electron.lnk. Both target and channel ID must match to exclude other Electron apps.
 export function removeStaleElectronShortcut(deps: {
   readonly platform: NodeJS.Platform;
   readonly identity: DesktopChannelIdentity;
@@ -111,7 +96,6 @@ export function removeStaleElectronShortcut(deps: {
   }
 }
 
-/** Folders beside the install that only exist while the installer replaces it (or after its exit 7). */
 const UPDATE_FOLDER_SUFFIXES = [".update-old", ".update-new"] as const;
 
 export interface ShortcutRepairOptions {
@@ -129,11 +113,8 @@ export function windowsShortcutFolders(appDataDir: string | undefined, desktopDi
   return [programs, join(pinned, "TaskBar"), join(pinned, "StartMenu"), ...(desktopDir ? [desktopDir] : [])];
 }
 
-/**
- * A shortcut made or resolved while the installer had this app's folder renamed ("<install>.update-old", or
- * ".update-new") keeps naming a folder that is gone. Points it back at this exe. A shortcut is ours only when its target
- * is exactly this exe's name in one of those two folders; every other property stays as the person set it.
- */
+// A pin resolved during an update can point into a temporary install directory.
+// Only repair an exact match for this executable there and preserve the user's other properties.
 export function repairUpdateFolderShortcuts(deps: {
   readonly platform: NodeJS.Platform;
   readonly isPackaged: boolean;
@@ -150,7 +131,6 @@ export function repairUpdateFolderShortcuts(deps: {
   if (UPDATE_FOLDER_SUFFIXES.some((suffix) => installDir.toLowerCase().endsWith(suffix))) return 0;
   const stale = UPDATE_FOLDER_SUFFIXES.map((suffix) => installDir + suffix);
   const exe = win32.basename(deps.execPath);
-  /** The same path inside the install, when path is in a stale folder. */
   const moved = (path: string | undefined): string | undefined => {
     const own = path?.trim() ?? "";
     // Compared piece by piece at the folder's own length: some letters change length in lower case.
@@ -198,7 +178,6 @@ interface StartMenuElectron {
   };
 }
 
-/** The desktop folder (it may be in OneDrive), or undefined when Windows does not name one. */
 function desktopFolder(app: StartMenuElectron["app"]): string | undefined {
   try {
     return app.getPath("desktop");
@@ -207,7 +186,6 @@ function desktopFolder(app: StartMenuElectron["app"]): string | undefined {
   }
 }
 
-/** Startup upkeep: shortcuts name this exe, the installer's one carries its identity, and no Electron.lnk of ours is left. */
 export function maintainWindowsStartMenu(
   { app, shell }: StartMenuElectron,
   identity: DesktopChannelIdentity,

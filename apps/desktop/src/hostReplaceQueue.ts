@@ -1,15 +1,10 @@
-// "Restart after the current runs finish": waits for a stale attached host to become idle and replaces it then
-// (hostSupervisor.ts replaceAttachedWhenIdle). No Electron imports.
 import type { ReplaceOutcome } from "./hostSupervisorContract.ts";
 
 export interface HostReplaceQueueDeps {
   readonly replace: (ownerId: string, stillWanted: () => boolean) => Promise<ReplaceOutcome>;
-  /** The host this app is attached to now, or null. */
   readonly attachedPid: () => number | null;
   readonly onQueued: (queued: boolean) => void;
-  /** How often a busy host is asked again. */
   readonly retryMs: number;
-  /** How long the attached watch needs to notice a host that went away. */
   readonly goneMs: number;
 }
 
@@ -22,7 +17,6 @@ export class HostReplaceQueue {
     this.#deps = deps;
   }
 
-  /** The proof is repeated while it reports busy or a probe does not answer (a loaded machine). */
   queue(ownerId: string, retryRefusal: boolean): Promise<ReplaceOutcome> {
     this.cancel();
     const { replace, attachedPid, onQueued, retryMs, goneMs } = this.#deps;
@@ -42,7 +36,6 @@ export class HostReplaceQueue {
           if (this.#cancel !== cancel) return;
           let again = outcome.kind === "busy" ? retryMs : null;
           if (outcome.kind === "refused") {
-            // The host it waited for is gone (stopped by hand, or replaced): nothing to restart.
             if (waitedFor === null || attachedPid() !== waitedFor) return cancel();
             if (outcome.transient) again = retryMs;
             else if (retryRefusal && !refusedOnce) {

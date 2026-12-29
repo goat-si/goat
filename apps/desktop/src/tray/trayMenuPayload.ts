@@ -17,7 +17,6 @@ export interface TrayBot {
   name: string;
   role: 'main' | 'member';
   pinned?: boolean;
-  /** The machine the bot runs on when it is not this one (the Pool's main bot on another desktop). */
   machine?: string;
 }
 export interface TrayMenuPayload {
@@ -26,7 +25,6 @@ export interface TrayMenuPayload {
   recentThreads: TrayThread[];
   computerUse?: TrayComputerUse | null;
   bots?: TrayBot[];
-  /** The Pool's failover line, already worded by the renderer (W2-Pool Step 3). */
   poolNotice?: string;
 }
 export type TrayAction =
@@ -50,7 +48,6 @@ const isNonEmptyId = (s: unknown): s is string =>
 const isTrayThreadStatus = (s: unknown): s is TrayThreadStatus =>
   s === 'needs_you' || s === 'running' || s === 'idle';
 
-/** Validate data crossing the untrusted renderer boundary. */
 export function parseTrayMenuPayload(value: unknown): TrayMenuPayload | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   const v = value as Record<string, unknown>;

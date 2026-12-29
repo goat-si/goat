@@ -1,17 +1,5 @@
-// Discussion #2667: Desktop "Open at login" setting for packaged Windows (NSIS/Squirrel/standalone) and macOS apps.
-// Pure and Electron-free: mainSettingsBridge.ts injects Electron's app.getLoginItemSettings / setLoginItemSettings
-// adapters and loads this module lazily via mainSubsystems.ts so the boot chunk stays under budget.
-//
-// Platform behavior:
-// - Windows (win32): uses HKCU\...\Run via Electron's login item API with explicit path/args (handling Squirrel
-//   app-* + ..\Update.exe as well as GOAT 2's per-user NSIS install path). Re-reads state after write so silent OS
-//   or Group Policy refusals and Task Manager Startup Apps disables (executableWillLaunchAtLogin === false) are
-//   reported honestly.
-// - macOS (darwin): uses Electron's openAtLogin (SMAppService.mainApp on macOS 13+) without Windows path/args.
-//   This registers the GUI .app bundle in System Settings -> Login Items and does not touch or conflict with the
-//   separate headless goat2-host LaunchAgent (~/Library/LaunchAgents/si.goat.goat2*.plist), which Desktop already
-//   attaches to when running.
-// - Unpackaged / dev runs and Linux: reported as unsupported and never touch OS login-item state.
+// Re-read Windows state after writes because Group Policy or Task Manager can silently prevent startup.
+// On macOS this registers the GUI bundle independently of the host LaunchAgent.
 import { win32 as win32Path } from "node:path";
 
 export type DesktopLoginItemUnsupportedReason = "unsupported_platform" | "unpackaged";
@@ -90,11 +78,7 @@ function errorState(
   };
 }
 
-/**
- * Resolves the Windows startup target for Electron's login-item API.
- * - Squirrel layout (`<root>\app-<ver>\<App>.exe` with `<root>\Update.exe`): launches via `Update.exe --processStart <App>.exe`.
- * - NSIS / standalone packaged `.exe`: launches `execPath` directly with empty args.
- */
+// Squirrel's app directory changes with each release, so launch through Update.exe.
 export function resolveWindowsLoginItemTarget(input: {
   readonly execPath: string;
   readonly existsSync: (path: string) => boolean;
@@ -121,10 +105,6 @@ export function resolveWindowsLoginItemTarget(input: {
   };
 }
 
-/**
- * Guards against registering unpackaged dev Electron binaries (electron.exe / Electron.app) or calling
- * Electron's login-item API on platforms that do not support it (Linux).
- */
 export function isPackagedLoginItemTargetSafe(input: {
   readonly platform: NodeJS.Platform;
   readonly isPackaged: boolean;
