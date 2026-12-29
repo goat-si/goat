@@ -69,8 +69,8 @@ function startSubCheck(spec: SubCheckSpec): Promise<SubCheckResult> {
     child.on("error", (err) => {
       resolve({ spec, status: 1, stdout, stderr: stderr + String(err) + "\n" });
     });
-    child.on("close", (code, signal) => {
-      resolve({ spec, status: code ?? (signal ? 1 : 0), stdout, stderr });
+    child.on("close", (code) => {
+      resolve({ spec, status: code ?? 1, stdout, stderr });
     });
   });
 }

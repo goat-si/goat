@@ -417,9 +417,14 @@ NodeTest.test("Stage 1 fast optimization scopes runners: pure Rust vs Windows-to
   NodeAssert.equal(pureRust.get("windows_rust"), "false");
   NodeAssert.equal(pureRust.get("windows_rust_more"), "false");
 
-  // Platform cfg / Unix OS API / Windows path / Cargo.toml triggers 1 Windows runner (lib-bins) on Stage 1.
+  // Platform cfg / cfg! / all|any cfg / Unix OS API / Windows path / Cargo.toml / >64 KiB diff triggers 1 Windows runner (lib-bins) on Stage 1.
+  const largeWinDiff = "#[cfg(windows)]\npub fn w() {}\n" + "pub fn filler() -> usize { 42 }\n".repeat(4000);
   for (const [label, files] of [
     ["cfg(windows)", { "crates/goat2-mesh/src/lib.rs": "#[cfg(windows)]\npub fn w() {}\n" }],
+    ["cfg!(windows)", { "crates/goat2-mesh/src/lib.rs": "pub fn w() -> bool { cfg!(windows) }\n" }],
+    ["cfg(all(unix))", { "crates/goat2-mesh/src/lib.rs": "#[cfg(all(unix, not(test)))]\npub fn u() {}\n" }],
+    ["multiline target_os", { "crates/goat2-mesh/src/lib.rs": "#[cfg(any(\n  target_os = \"macos\",\n))]\npub fn m() {}\n" }],
+    ["large >64KiB diff (no SIGPIPE)", { "crates/goat2-mesh/src/lib.rs": largeWinDiff }],
     ["std::os::unix", { "crates/goat2-mesh/src/lib.rs": "use std::os::unix::fs::PermissionsExt;\n" }],
     ["windows path", { "crates/goat2-host-service/src/windows_acl.rs": "pub fn acl() {}\n" }],
     ["Cargo.toml", { "crates/goat2-mesh/Cargo.toml": "[package]\nname = \"goat2-mesh\"\n" }],
@@ -442,7 +447,7 @@ NodeTest.test("Stage 1 fast optimization scopes runners: pure Rust vs Windows-to
   NodeAssert.equal(trainRust.get("ts_code"), "true");
   NodeAssert.equal(trainRust.get("ts_web"), "true");
 
-  // Non-web TS package skips @goat2/web typecheck/entry-bundle while checking non-web packages; Web PR runs all.
+  // Non-web TS package skips @goat2/web typecheck/entry-bundle while checking non-web packages; Web PR and web-imported scripts run all.
   const nonWebTs = detect(["apps/chrome-extension/src/background.ts"]);
   NodeAssert.equal(nonWebTs.get("ts"), "true");
   NodeAssert.equal(nonWebTs.get("ts_code"), "true");
@@ -451,6 +456,9 @@ NodeTest.test("Stage 1 fast optimization scopes runners: pure Rust vs Windows-to
   NodeAssert.equal(webTs.get("ts"), "true");
   NodeAssert.equal(webTs.get("ts_code"), "true");
   NodeAssert.equal(webTs.get("ts_web"), "true");
+  const webImportedScript = detect(["scripts/lib/ratchet-recessed-precision.ts"]);
+  NodeAssert.equal(webImportedScript.get("ts_code"), "true");
+  NodeAssert.equal(webImportedScript.get("ts_web"), "true");
 });
 
 NodeTest.test("Repo Hygiene path-gates heavy self-tests on Stage 1 PRs and fails open on ci:train/push", POSIX, () => {
@@ -460,8 +468,11 @@ NodeTest.test("Repo Hygiene path-gates heavy self-tests on Stage 1 PRs and fails
   NodeAssert.equal(normal.get("installer_tests"), "false");
 
   NodeAssert.equal(hygieneScope(["scripts/install-goat2-server.sh"]).get("installer_tests"), "true");
+  NodeAssert.equal(hygieneScope(["apps/desktop/resources/release-public-key.pem"]).get("installer_tests"), "true");
   NodeAssert.equal(hygieneScope(["scripts/release/host-size.ts"]).get("release_tests"), "true");
   NodeAssert.equal(hygieneScope(["apps/desktop/src/runtime/compileCache.ts"]).get("ademark_tests"), "true");
+  NodeAssert.equal(hygieneScope(["apps/desktop/src/bench/benchSink.ts"]).get("ademark_tests"), "true");
+  NodeAssert.equal(hygieneScope(["apps/desktop/src/test-fixtures/cleanTestEnv.ts"]).get("ademark_tests"), "true");
 
   // ci:train, ci:full, and push fail open to all three self-test suites.
   for (const env of [{ HAS_CI_TRAIN: "true" }, { HAS_CI_FULL: "true" }, { EVENT_NAME: "push" }]) {

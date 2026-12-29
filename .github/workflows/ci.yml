@@ -889,8 +889,8 @@ jobs:
             exit 0
           fi
           release_re='^(scripts/release/|scripts/goat2-release|\.github/workflows/(ci|goat2-release|goat2-windows-release|goat2-promote|goat2-rollback|mobile-.*-release)\.yml$|Cargo\.toml$|package\.json$)'
-          ademark_re='^(scripts/bench/ademark/|apps/desktop/scripts/|apps/desktop/src/runtime/compileCache|\.github/workflows/ci\.yml$)'
-          installer_re='^(scripts/install-goat2-server\.|scripts/test-install-goat2-server\.sh$|scripts/release/(installer-ed25519|pen-install-trust)|pen/install/|\.github/workflows/(ci|goat2-release|goat2-promote|goat2-rollback)\.yml$)'
+          ademark_re='^(scripts/bench/ademark/|apps/desktop/scripts/|apps/desktop/src/runtime/compileCache|apps/desktop/src/bench/benchSink\.ts$|apps/desktop/src/test-fixtures/cleanTestEnv\.ts$|\.github/workflows/ci\.yml$)'
+          installer_re='^(scripts/install-goat2-server\.|scripts/test-install-goat2-server\.sh$|scripts/release/(installer-ed25519|pen-install-trust)|pen/install/|apps/desktop/resources/release-public-key\.pem$|\.github/workflows/(ci|goat2-release|goat2-promote|goat2-rollback)\.yml$)'
           run_release=false
           run_ademark=false
           run_installer=false
@@ -1324,17 +1324,18 @@ jobs:
           # browser-core, oxlint-plugin) typecheck non-web packages without @goat2/web. Fail-open on unknown paths,
           # root configs, ci:train, ci:web, ci:full, and pushes.
           ts_code_skip_re='^(crates/|pen/|native/|apps/server/|Cargo\.toml$|Cargo\.lock$|rust-toolchain(\.toml)?$|\.cargo/|scripts/|docs/|assets/|LICENSES/|\.github/PULL_REQUEST_TEMPLATE\.md$|[^/]+\.md$|LICENSE$|NOTICE$)'
+          ts_web_script_re='^scripts/lib/(ratchet-recessed-precision|feature-index-codegen|third-party-licenses)\.ts$'
           ts_non_web_only_re='^(apps/chrome-extension/|packages/(channels-bridge|browser-core)/|tools/oxlint-plugin-goat2/)'
           rust_ci_meta_re='^(Cargo\.toml$|crates/[^/]+/Cargo\.toml$|scripts/ci-.*\.(py|sh)$|\.github/workflows/ci\.yml$)'
           win_path_re='((^|[/_.-])(win|windows|win32|msvc|dacl|powershell|xwin)([/_.-]|$)|\.ps1$|^pen/install/|^scripts/ci-|^scripts/release/windows-|^\.github/workflows/ci\.yml$|^\.github/actions/setup-cargo-xwin/)'
-          win_diff_re='^[+-].*(cfg(_attr)?\((target_os|target_family|unix|windows|not\()|std::os::(unix|windows)|libc::|windows_sys|winapi|CommandExt|OpenOptionsExt|PermissionsExt|MetadataExt|FileExt|nix::|rustix::)'
+          win_diff_re='^[+-].*(cfg(_attr|!)?\([^)]*(target_os|target_family|unix|windows|not\()|(target_os|target_family)[[:space:]]*=|std::os::(unix|windows)|libc::|windows_sys|winapi|CommandExt|OpenOptionsExt|PermissionsExt|MetadataExt|FileExt|nix::|rustix::)'
 
           need_win_by_path="false"
           while IFS= read -r path; do
             [ -n "$path" ] || continue
-            if ! [[ "$path" =~ $ts_code_skip_re ]] && ! [[ "$path" =~ $native_mobile_re ]]; then
+            if [[ "$path" =~ $ts_web_script_re ]] || { ! [[ "$path" =~ $ts_code_skip_re ]] && ! [[ "$path" =~ $native_mobile_re ]]; }; then
               need_ts_code="true"
-              if ! [[ "$path" =~ $ts_non_web_only_re ]]; then
+              if [[ "$path" =~ $ts_web_script_re ]] || ! [[ "$path" =~ $ts_non_web_only_re ]]; then
                 need_ts_web="true"
               fi
             fi
@@ -1415,7 +1416,7 @@ jobs:
               if [ "$rust_deps_changed" = "true" ] || [ "$need_win_by_path" = "true" ]; then
                 windows_rust="true"
               elif git rev-parse --verify -q 'HEAD^1' >/dev/null && \
-                   git -c core.quotepath=false diff -U0 'HEAD^1' HEAD -- crates/ | grep -Eq "$win_diff_re"; then
+                   git -c core.quotepath=false diff -U0 'HEAD^1' HEAD -- crates/ | grep -E "$win_diff_re" >/dev/null; then
                 windows_rust="true"
               fi
               windows_rust_more="false"
