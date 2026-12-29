@@ -4,6 +4,7 @@ use std::sync::{Arc, Barrier};
 use crate::contract::{Epoch, ThreadStatus};
 use crate::test_common as common;
 
+use super::sql::{save_cursor, write_card};
 use super::*;
 
 const AT: &str = "2026-12-08T00:00:00Z";

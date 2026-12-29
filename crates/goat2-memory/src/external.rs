@@ -889,31 +889,7 @@ fn external_reclaim_pages(conn: &Connection) -> u32 {
 
 fn maintain_external_sqlite(conn: &Connection, truncate: bool) {
     let pages = external_reclaim_pages(conn);
-    if pages > 0
-        && let Ok(mut stmt) = conn.prepare(&format!("PRAGMA incremental_vacuum({pages});"))
-        && let Ok(mut rows) = stmt.query([])
-    {
-        while let Ok(Some(_)) = rows.next() {}
-    }
-    let passive: rusqlite::Result<(i64, i64, i64)> =
-        conn.query_row("PRAGMA wal_checkpoint(PASSIVE);", [], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-        });
-    let can_truncate = match passive {
-        Ok((busy, log, checkpointed)) => truncate || (busy == 0 && log > 0 && checkpointed == log),
-        Err(_) => false,
-    };
-    if can_truncate {
-        let _ = conn.busy_timeout(Duration::ZERO);
-        let _ = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE);", [], |r| {
-            Ok((
-                r.get::<_, i64>(0)?,
-                r.get::<_, i64>(1)?,
-                r.get::<_, i64>(2)?,
-            ))
-        });
-        let _ = conn.busy_timeout(Duration::from_millis(SQLITE_BUSY_TIMEOUT_MS));
-    }
+    crate::sqlite_maintain::maintain_sqlite(conn, pages, truncate);
 }
 
 #[cfg(all(test, not(unix)))]

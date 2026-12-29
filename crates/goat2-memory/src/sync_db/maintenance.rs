@@ -225,8 +225,8 @@ impl SyncDb {
         &self,
         truncate_wal: bool,
     ) -> Result<(), MemoryError> {
-        let sql = format!("PRAGMA incremental_vacuum({});", self.limits.vacuum_pages);
-        {
+        if self.limits.vacuum_pages > 0 {
+            let sql = format!("PRAGMA incremental_vacuum({});", self.limits.vacuum_pages);
             let mut stmt = self.conn.prepare(&sql)?;
             let mut rows = stmt.query([])?;
             while rows.next()?.is_some() {}
@@ -238,32 +238,7 @@ impl SyncDb {
     /// Best-effort non-blocking WAL checkpoint (`PASSIVE`, plus non-blocking `TRUNCATE` when
     /// requested or idle). Never fails normal reads or writes on `SQLITE_BUSY`.
     pub fn checkpoint_wal(&self, truncate: bool) {
-        let passive: rusqlite::Result<(i64, i64, i64)> =
-            self.conn
-                .query_row("PRAGMA wal_checkpoint(PASSIVE);", [], |r| {
-                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-                });
-        let can_truncate = match passive {
-            Ok((busy, log, checkpointed)) => {
-                truncate || (busy == 0 && log > 0 && checkpointed == log)
-            }
-            Err(_) => false,
-        };
-        if can_truncate {
-            let _ = self.conn.busy_timeout(Duration::ZERO);
-            let _ = self
-                .conn
-                .query_row("PRAGMA wal_checkpoint(TRUNCATE);", [], |r| {
-                    Ok((
-                        r.get::<_, i64>(0)?,
-                        r.get::<_, i64>(1)?,
-                        r.get::<_, i64>(2)?,
-                    ))
-                });
-            let _ = self
-                .conn
-                .busy_timeout(Duration::from_millis(SQLITE_BUSY_TIMEOUT_MS));
-        }
+        crate::sqlite_maintain::checkpoint_wal(&self.conn, truncate);
     }
 
     pub fn journal_stats(&self) -> Result<(u32, u64), MemoryError> {

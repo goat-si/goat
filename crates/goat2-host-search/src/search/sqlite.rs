@@ -238,22 +238,7 @@ impl SearchIndex {
     }
 }
 
-pub(super) fn maintain_sqlite(conn: &Connection, vacuum_pages: u32, truncate: bool) {
-    if let Err(why) = vacuum(conn, vacuum_pages) {
-        tracing::debug!(%why, "search index incremental vacuum deferred");
-    }
-    let passive: rusqlite::Result<(i64, i64, i64)> =
-        conn.query_row("PRAGMA wal_checkpoint(PASSIVE);", [], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-        });
-    let can_truncate = match passive {
-        Ok((busy, log, checkpointed)) => truncate || (busy == 0 && log > 0 && checkpointed == log),
-        Err(_) => false,
-    };
-    if can_truncate {
-        let _ = nonblocking(conn, || truncate_wal(conn));
-    }
-}
+pub(super) use goat2_host_kit::sqlite_journal::maintain_sqlite;
 
 /// True unless `message_search` exists with a tokenizer other than [MESSAGE_TOKENIZER].
 pub(super) fn message_tokenizer_ok(conn: &Connection) -> rusqlite::Result<bool> {

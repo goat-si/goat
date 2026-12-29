@@ -406,3 +406,86 @@ fn count_proc_posix_locks(target_ino: u64) -> usize {
         })
         .count()
 }
+
+fn setup_incremental_db_with_freelist(path: &Path) -> Connection {
+    let conn = Connection::open(path).unwrap();
+    conn.busy_timeout(Duration::from_millis(5_000)).unwrap();
+    conn.execute_batch(
+        "PRAGMA auto_vacuum = INCREMENTAL;
+         PRAGMA journal_mode = WAL;
+         CREATE TABLE items (id INTEGER PRIMARY KEY, payload BLOB);
+         INSERT INTO items (payload)
+         SELECT zeroblob(4096) FROM (
+             WITH RECURSIVE cnt(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM cnt WHERE x < 80)
+             SELECT x FROM cnt
+         );
+         DELETE FROM items WHERE id <= 60;",
+    )
+    .unwrap();
+    conn
+}
+
+#[test]
+fn maintain_sqlite_zero_vacuum_pages_does_not_reclaim_freelist() {
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("zero_vacuum.sqlite");
+    let conn = setup_incremental_db_with_freelist(&db_path);
+
+    let freelist_before: i64 = conn
+        .pragma_query_value(None, "freelist_count", |r| r.get(0))
+        .unwrap();
+    assert!(
+        freelist_before > 20,
+        "expected > 20 freelist pages before maintenance, got {freelist_before}"
+    );
+
+    // SQLite treats PRAGMA incremental_vacuum(0) as an unbounded vacuum of ALL free pages;
+    // maintain_sqlite(..., 0, ...) must skip vacuuming completely.
+    maintain_sqlite(&conn, 0, true);
+
+    let freelist_after: i64 = conn
+        .pragma_query_value(None, "freelist_count", |r| r.get(0))
+        .unwrap();
+    assert_eq!(
+        freelist_after, freelist_before,
+        "vacuum_pages == 0 must not vacuum freelist pages (before={freelist_before}, after={freelist_after})"
+    );
+
+    let restored_timeout: i64 = conn
+        .pragma_query_value(None, "busy_timeout", |r| r.get(0))
+        .unwrap();
+    assert_eq!(restored_timeout, 5_000);
+}
+
+#[test]
+fn maintain_sqlite_positive_vacuum_pages_reclaims_freelist_and_truncates_wal() {
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("pos_vacuum.sqlite");
+    let conn = setup_incremental_db_with_freelist(&db_path);
+    conn.busy_timeout(Duration::from_millis(2_500)).unwrap();
+
+    let freelist_before: i64 = conn
+        .pragma_query_value(None, "freelist_count", |r| r.get(0))
+        .unwrap();
+    assert!(freelist_before > 20);
+
+    maintain_sqlite(&conn, 256, true);
+
+    let freelist_after: i64 = conn
+        .pragma_query_value(None, "freelist_count", |r| r.get(0))
+        .unwrap();
+    assert!(
+        freelist_before - freelist_after >= 20,
+        "expected incremental_vacuum(256) to free >= 20 pages (before={freelist_before}, after={freelist_after})"
+    );
+
+    let wal_path = sqlite_sidecar_path(&db_path, "-wal");
+    if wal_path.exists() {
+        assert_eq!(std::fs::metadata(&wal_path).unwrap().len(), 0);
+    }
+
+    let restored_timeout: i64 = conn
+        .pragma_query_value(None, "busy_timeout", |r| r.get(0))
+        .unwrap();
+    assert_eq!(restored_timeout, 2_500);
+}

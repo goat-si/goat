@@ -26,10 +26,11 @@ use thiserror::Error;
 use crate::bot::mcp::NOTES_LOCK;
 use crate::bot::notes::{self, NOTES_SCAN_BYTES, WriteError};
 
+use goat2_host_kit::sqlite_journal::maintain_sqlite;
+
 use self::index::{
-    is_corruption_error, is_db_moved_error, load_bot_rows, maintain_sqlite, map_memory_err,
-    match_kind_rank, open_and_init_db, query_fts_candidates, remove_sqlite_files,
-    sync_bot_index_locked,
+    is_corruption_error, is_db_moved_error, load_bot_rows, map_memory_err, match_kind_rank,
+    open_and_init_db, query_fts_candidates, remove_sqlite_files, sync_bot_index_locked,
 };
 pub use self::migrate::{
     BotNotesMigrationOutcome, migrate_all_legacy_bot_notes, migrate_legacy_bot_notes,

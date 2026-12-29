@@ -32,6 +32,7 @@ pub mod search;
 pub mod search_meta;
 pub mod secrets;
 pub mod semantic;
+mod sqlite_maintain;
 pub mod sync_db;
 pub mod taxonomy;
 pub mod thread_entries;
