@@ -39,6 +39,8 @@ import si.goat.mobile.core.transport.LiveRemoteThreadRecovery
 import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.core.transport.PersistedPairedHost
 import si.goat.mobile.core.transport.SupervisorHostState
+import si.goat.mobile.core.transport.ThreadReadMarks
+import si.goat.mobile.core.transport.WaitingReads
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.prs.PullRequestRoutingPermissions
 import si.goat.mobile.features.threads.ThreadDetailSnapshot
@@ -173,7 +175,12 @@ internal class LiveGoatCoreClientRuntime(
     internal val rpc = LiveGoatCoreClientRpc(bridge, ::resolveAttachedSocket, clockMs)
     internal val rpcCoordinator = LiveHostRpcSessionCoordinator(LiveHostRpcSessionCoordinator.DEFAULT_MAX_PENDING_PER_ENV)
 
+    /** Reads that wait for their computers. */
+    internal val waitingReads = WaitingReads(clockMs)
+    internal val readMarks = ThreadReadMarks(this)
+
     val frames = LiveGoatCoreClientFrames(
+        waitingReads = waitingReads,
         workspaceFlow = workspaceFlow, threadFlows = threadFlows, streamingDeltaFlows = streamingDeltaFlows,
         latestSeqByThread = latestSeqByThread, defaultThreadSnapshot = ::defaultThreadSnapshot, isConnected = ::isConnected, isDirectlyConnected = ::isDirectlyConnected,
         onPhoneHelloConnected = ::handlePhoneHelloConnected,

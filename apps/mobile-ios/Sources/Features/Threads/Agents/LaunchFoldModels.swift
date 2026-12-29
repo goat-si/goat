@@ -187,13 +187,6 @@ public func launchStateOfLift(_ lift: LaunchLift?) -> LaunchChildState {
     }
 }
 
-/// RN `liftedPriorityRank` (`packages/client-runtime/src/state/launchFold.ts:396-400`).
-public func liftedPriorityRank(_ ownRank: Int?, lift: LaunchLift?) -> Int? {
-    if lift == .approval || lift == .input { return 0 }
-    if lift == .working, ownRank == nil || ownRank == 2 { return 1 }
-    if lift == .unseen { return ownRank ?? 2 }
-    return ownRank
-}
 public func foldsUnderLauncher(launchedByKind: String?, via: String?, isSubagentLineage: Bool, pinned: Bool) -> Bool { launchedByKind == "launch" && via != "delegate_task" && !isSubagentLineage && !pinned }
 public func isRemoteDelegatedChild(launchedByKind: String?, via: String?, launcherEnvironmentID: String?, isSubagentLineage: Bool) -> Bool { launchedByKind == "launch" && via == "delegate_task" && launcherEnvironmentID != nil && !isSubagentLineage }
 public func foldsUnderLauncherRow(launchedByKind: String?, via: String?, launcherEnvironmentID: String?, isSubagentLineage: Bool, pinned: Bool) -> Bool {

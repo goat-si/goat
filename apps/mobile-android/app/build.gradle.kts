@@ -428,12 +428,30 @@ val agentApprovalsRequiredUniFfiExports = listOf(
     "func_project_agent_approvals_json",
     "func_project_human_approval_card_json",
 )
+// Reads that wait for their computers, and the rows of Priority (thread_reads_ffi).
+val threadReadsRequiredUniFfiExports = listOf(
+    "constructor_readqueuehandle_new",
+    "method_readqueuehandle_finish",
+    "method_readqueuehandle_forget",
+    "method_readqueuehandle_forget_host",
+    "method_readqueuehandle_host_gone",
+    "method_readqueuehandle_host_ready",
+    "method_readqueuehandle_machine_back",
+    "method_readqueuehandle_machine_heard",
+    "method_readqueuehandle_next_commands",
+    "method_readqueuehandle_note",
+    "method_readqueuehandle_routes",
+    "method_readqueuehandle_save",
+    "method_readqueuehandle_waiting",
+    "func_place_priority_rows",
+    "func_threads_show_unread",
+)
 val requiredUniFfiExports = wave20RequiredUniFfiExports + wave21RequiredUniFfiExports + wave22RequiredUniFfiExports +
     remoteBranchingRequiredUniFfiExports + botFaceRequiredUniFfiExports + crossThreadRequiredUniFfiExports +
     inboxRequiredUniFfiExports + botRosterRequiredUniFfiExports + cloudAgentsRequiredUniFfiExports + threadGroupsRequiredUniFfiExports +
     terminalErgonomicsRequiredUniFfiExports + approvalLinkRequiredUniFfiExports + quotedReplyRequiredUniFfiExports +
     replyArtifactsRequiredUniFfiExports + skillRankingRequiredUniFfiExports + workflowRequiredUniFfiExports + agentApprovalsRequiredUniFfiExports +
-    sideChatsRequiredUniFfiExports
+    sideChatsRequiredUniFfiExports + threadReadsRequiredUniFfiExports
 val wave20UniFfiSymbolRegex = Regex("""uniffi_goat2_client_ffi_fn_((?:func|method|constructor)_\w+)""")
 // The link rules of the supervisor and client-ping/1. Not required: bindings without them compile `src/linkHealthStub`.
 val linkHealthUniFfiExports = listOf(

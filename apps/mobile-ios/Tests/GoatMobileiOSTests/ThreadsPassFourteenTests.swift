@@ -86,7 +86,7 @@ final class ThreadsPassFourteenTests: XCTestCase {
         await F.loadHostPage(vm, client)
         let threads = vm.listedThreads(snapshot: nil)
         await vm.loadLifecycle(threads: threads, client: client)
-        vm.notePriorityRows(vm.layout(threads: threads, selectedThreadID: nil).priorityThreadIDs)
+        vm.notePriorityRows(vm.layout(threads: threads, selectedThreadID: nil).settledByPriorityID)
         XCTAssertNotNil(vm.priorityHolds["thr-ci-nightly"])
         client.forcedError = .rpcFailure(message: "offline")
         await vm.clearReadThreads(threads: threads, client: client, refresh: {})
@@ -100,7 +100,7 @@ final class ThreadsPassFourteenTests: XCTestCase {
         await F.loadHostPage(vm, client)
         let threads = vm.listedThreads(snapshot: nil)
         await vm.loadLifecycle(threads: threads, client: client)
-        vm.notePriorityRows(["thr-elsewhere"])
+        vm.notePriorityRows(["thr-elsewhere": false])
         XCTAssertFalse(vm.priorityClearPlan(threads: threads).releaseIDs.contains("thr-elsewhere"))
     }
 

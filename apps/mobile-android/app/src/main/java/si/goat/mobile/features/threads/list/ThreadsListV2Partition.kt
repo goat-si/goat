@@ -332,16 +332,21 @@ fun buildThreadListV2Partition(input: ThreadListV2Input): ThreadListV2PartitionR
     }
     val roots = withoutJobThreads(scoped.filterNot { it.id in foldedChildIds }, childrenByParentId, input)
 
-    val priority = mutableListOf<Pair<Int, ThreadSummary>>()
     val pinned = mutableListOf<ThreadSummary>()
     val active = mutableListOf<ThreadSummary>()
     val working = mutableListOf<ThreadSummary>()
     val snoozed = mutableListOf<ThreadSummary>()
     val settled = mutableListOf<ThreadSummary>()
 
+    // Pinned and snoozed threads stand outside Priority.
+    val orderedRanked = placeInPriority(
+        roots.filter { !it.isPinned && !isThreadSnoozed(it, metaMap[it.id], input.nowEpochMs) }, metaMap, liftByThreadId,
+        holds = input.priorityHolds - input.priorityReleases,
+    )
+    val priorityIds = orderedRanked.mapTo(HashSet()) { it.second.id }
+
     for (thread in roots) {
         val meta = metaMap[thread.id]
-        val key = threadScopeKey(thread)
         val isSnoozed = isThreadSnoozed(thread, meta, input.nowEpochMs)
         val isSettled = isThreadSettled(thread, meta)
         // Pinned threads stand at the very top, above Priority, as on web (sidebarPartitionCache.ts
@@ -351,17 +356,9 @@ fun buildThreadListV2Partition(input: ThreadListV2Input): ThreadListV2PartitionR
             pinned += thread
             continue
         }
-        val rawRank = resolvePriorityRank(thread, meta, liftByThreadId[thread.id])
-        val heldRank = applyPriorityHold(
-            rank = rawRank,
-            key = key,
-            isSettled = isSettled,
-            holds = input.priorityHolds,
-            released = key in input.priorityReleases,
-        )
         when {
             isSnoozed -> snoozed += thread
-            heldRank != null -> priority += heldRank to thread
+            thread.id in priorityIds -> Unit
             isSettled -> settled += thread
             input.workingShelfEnabled && meta?.isWorkingShelfCandidate == true -> working += thread
             thread.restsWhenIdle && meta?.settlementSupported != false && !isNeedsYouOrRunning(thread, meta) -> settled += thread
@@ -369,13 +366,6 @@ fun buildThreadListV2Partition(input: ThreadListV2Input): ThreadListV2PartitionR
         }
     }
 
-    val orderedRanked = priority.sortedWith(
-        compareBy<Pair<Int, ThreadSummary>> { it.first }
-            .thenByDescending { (_, thread) ->
-                resolvePromptTimestampMs(thread, metaMap[thread.id])
-            }
-            .thenBy { (_, thread) -> threadScopeKey(thread) },
-    )
     val orderedPriority = orderedRanked.map { it.second }
     val orderedPinned = pinned.sortedWith(pinnedThreadOrder(metaMap))
     val orderedActive = active.sortedWith(
@@ -415,7 +405,7 @@ fun buildThreadListV2Partition(input: ThreadListV2Input): ThreadListV2PartitionR
     val scopedDrafts = input.pendingDrafts.filter { draft -> pendingDraftInScope(draft, input) }
     val fill = fillScopeOf(input)
 
-    val markAllPlan = buildMarkAllReadPlan(orderedPriority, childrenByParentId, metaMap, input.launched.groupCounts)
+    val markAllPlan = buildMarkAllReadPlan(orderedPriority, childrenByParentId, metaMap, input.launched.groupCounts).withUnloadedProjects(input)
     val clearReadPlan = buildClearReadPlan(orderedPriority, childrenByParentId, liftByThreadId, metaMap, input.launched.groupCounts)
     val priorityRootKeys = orderedPriority.associate { threadScopeKey(it) to isThreadSettled(it, metaMap[it.id]) }
 

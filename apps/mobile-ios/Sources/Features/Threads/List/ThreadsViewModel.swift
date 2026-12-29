@@ -68,6 +68,8 @@ public final class ThreadsViewModel {
 
     public private(set) var lifecycle: ThreadListLifecycleSnapshot = .empty
     public private(set) var priorityHolds: [String: Bool] = [:]
+    /// Rows that Mark all as read or Clear read threads let go and Priority still shows, until the list knows that they were read.
+    private var releasedPriorityIDs: Set<String> = []
     /// RN `budget` (`usePagedThreadList.ts:79-83`): the window and the machine and project scope it grew in.
     struct PageWindow: Equatable {
         var scope: String
@@ -491,11 +493,12 @@ public final class ThreadsViewModel {
 
     /// RN holds every row Priority shows until Clear read threads releases it (`threadListPriority.ts:187-205`),
     /// observing only once the page is no longer pending (`useThreadListV2.ts:292-296`).
-    public func notePriorityRows(_ ids: [String]) {
-        guard !pager.isPending else { return }
-        for id in ids where priorityHolds[id] == nil {
-            priorityHolds[id] = lifecycle.lifecycle(for: id).settled
-        }
+    func notePriorityRows(_ settledByID: [String: Bool]?) {
+        guard !pager.isPending, let settledByID else { return }
+        // Made again from the rows that are shown, as on the web (sidebarPartitionCache.ts), so a hold ends when its row leaves.
+        releasedPriorityIDs.formIntersection(settledByID.keys)
+        let next = settledByID.filter { !releasedPriorityIDs.contains($0.key) }
+        if next != priorityHolds { priorityHolds = next }
     }
 
     /// RN `selectPriorityClear` (`threadListPriority.ts:256-291`): a held row with no rank of its own is released; a
@@ -504,34 +507,33 @@ public final class ThreadsViewModel {
     /// rows this layout's Priority header shows are considered (`thread-list-v2-priority-header.tsx:32-47`).
     public func priorityClearPlan(threads: [ThreadSummary]) -> ThreadsPriorityClearPlan {
         let currentLayout = layout(threads: threads, selectedThreadID: nil)
-        let priorityIDs = currentLayout.priorityThreadIDs
-        let rowsByID = Dictionary(
-            currentLayout.rows.filter { $0.depth == 0 }.map { ($0.id, $0) },
-            uniquingKeysWith: { first, _ in first }
-        )
+        let priorityIDs = currentLayout.everyPriorityThreadID
         let threadsByID = Dictionary(threads.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        func effectiveUnheldRank(for id: String, thread: ThreadSummary, life: ThreadListLifecycle) -> Int? {
-            let ownRank = ThreadListPartition.priorityRank(thread, lifecycle: life, settled: life.settled, heldSettled: nil)
-            return liftedPriorityRank(ownRank, lift: rowsByID[id]?.lift)
-        }
+        let shown = priorityIDs.compactMap { threadsByID[$0] }
+        // Their ranks without the holds.
+        let ranks = Dictionary(ThreadListPartition.placeInPriority(shown.map { thread in
+            let life = lifecycle.lifecycle(for: thread.id)
+            return ThreadListPartition.priorityRow(thread, lifecycle: life, settled: life.settled, lift: currentLayout.liftByPriorityID[thread.id])
+        }).map { (shown[$0.row].id, $0.rank) }, uniquingKeysWith: min)
         var plan = PriorityReadPlanBuilder(layout: currentLayout, lifecycle: lifecycle, threadsByID: threadsByID)
         plan.release(priorityIDs.filter { id in
-            guard priorityHolds[id] != nil, let thread = threadsByID[id] else { return false }
-            let life = lifecycle.lifecycle(for: id)
-            return effectiveUnheldRank(for: id, thread: thread, life: life) == nil
+            priorityHolds[id] != nil && threadsByID[id] != nil && ranks[id] == nil
         })
         if lifecycle.calls.contains(.markRead) {
-            for id in priorityIDs {
-                guard let thread = threadsByID[id] else { continue }
-                let life = lifecycle.lifecycle(for: id)
-                plan.add(thread, stays: effectiveUnheldRank(for: id, thread: thread, life: life) != 2)
-            }
+            for thread in shown { plan.add(thread, stays: ranks[thread.id] != 2) }
         }
         return plan.plan
     }
 
-    func releasePriorityHolds(_ ids: [String]) { for id in ids { priorityHolds[id] = nil } }
-    func holdInPriority(_ id: String, settled: Bool) { priorityHolds[id] = settled }
+    func releasePriorityHolds(_ ids: [String]) {
+        releasedPriorityIDs.formUnion(ids)
+        for id in ids { priorityHolds[id] = nil }
+    }
+
+    func holdInPriority(_ id: String, settled: Bool) {
+        releasedPriorityIDs.remove(id)
+        priorityHolds[id] = settled
+    }
 
     public func toggleShelf(_ shelf: ThreadListShelf) {
         // RN resets the pages when the Settled shelf collapses (`HomeScreen.tsx:640-645`).

@@ -55,9 +55,10 @@ struct PriorityReadPlanBuilder {
     /// cleared, keeps its own state, and only what it started is read.
     mutating func add(_ thread: ThreadSummary, stays: Bool = false) {
         func canOperate(_ id: String) -> Bool { lifecycle.lifecycle(for: id).canOperate }
+        func canRead(_ id: String) -> Bool { canOperate(id) || lifecycle.lifecycle(for: id).keepsReads }
         let own = lifecycle.lifecycle(for: thread.id)
-        let isUnread = !stays && own.canOperate && (thread.unreadCount > 0 || own.isWoke || own.isMarkedUnread)
-        let folded = (layout.foldedUnseenByParentID[thread.id] ?? []).filter { canOperate($0) && !seen.contains($0) }.compactMap { threadsByID[$0] }
+        let isUnread = !stays && (own.canOperate || own.keepsReads) && (thread.unreadCount > 0 || own.isWoke || own.isMarkedUnread)
+        let folded = (layout.foldedUnseenByParentID[thread.id] ?? []).filter { canRead($0) && !seen.contains($0) }.compactMap { threadsByID[$0] }
         let unread = (layout.unreadGroupsByRowID[thread.id] ?? []).filter { canOperate($0.coordinator.id) }
         guard isUnread || !folded.isEmpty || !unread.isEmpty else { return }
         if !stays { release.insert(thread.id) }

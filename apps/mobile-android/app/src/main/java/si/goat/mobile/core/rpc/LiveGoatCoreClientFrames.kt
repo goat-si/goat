@@ -32,6 +32,7 @@ import si.goat.mobile.features.threads.LiveThreadModels
 import si.goat.mobile.features.threads.ThreadDetailSnapshot
 import si.goat.mobile.features.threads.ThreadFeedItem
 import si.goat.mobile.features.threads.ThreadListItemMetadata
+import si.goat.mobile.core.transport.WaitingReads
 import si.goat.mobile.features.threads.list.ThreadHostAccessStore
 import si.goat.mobile.features.usage.LiveGoatCoreClientUsageAndCatalog
 import java.util.Collections
@@ -73,6 +74,7 @@ internal class LiveGoatCoreClientFrames(
     private val cardsPublishDebounceMs: Long = DEFAULT_CARDS_PUBLISH_DEBOUNCE_MS,
     private val terminalOutputCoalesceMs: Long = LiveTerminalFrameState.DEFAULT_OUTPUT_COALESCE_MS,
     private val coalesceYieldOnly: Boolean = false,
+    private val waitingReads: WaitingReads = WaitingReads(clockMs),
 ) {
     @Volatile var onTerminalFrame: ((String, JSONObject) -> Unit)? = null
     /** Replaced only by tests. */
@@ -117,8 +119,10 @@ internal class LiveGoatCoreClientFrames(
         workspaceFlow, threadFlows, streamingDeltaFlows, latestSeqByThread, threadModels,
         onFleetUpdated, { onCardsCaughtUp }, { onCardsCursorUpdated }, ::localNodeIdToEnvironmentIdSnapshot,
         usageAndCatalog::providerDriversFor,
-        clockMs, coalesceScope, cardsPublishDebounceMs, coalesceYieldOnly, newestLine = coverage::newest,
+        clockMs, coalesceScope, cardsPublishDebounceMs, coalesceYieldOnly, newestLine = coverage::newest, waitingReads = WaitingReadOverlay(latestSeqByThread) { waitingReads.sequences },
     )
+
+    init { waitingReads.onChanged = { cardsStore.flushCardsNow(forceIfDirtyOnly = false) } }
 
     internal val threadFrames = LiveGoatCoreClientThreadFrames(
         threadFlows, streamingDeltaFlows, latestSeqByThread, threadModels, defaultThreadSnapshot,
@@ -241,6 +245,7 @@ internal class LiveGoatCoreClientFrames(
     fun onEnvironmentDisconnected(environmentId: String) {
         threadWork.disconnected(environmentId)
         cardDigests.clearEnvironment(environmentId)
+        waitingReads.hostGone(environmentId)
         cardsStore.onEnvironmentDisconnected(environmentId); groupsAndJobs.disconnect(environmentId)
         inbox.onDisconnected(environmentId); firstCards?.endConnection(environmentId)
         onEnvironmentDisconnectedCallback?.invoke(environmentId)
@@ -348,7 +353,11 @@ internal class LiveGoatCoreClientFrames(
         for ((_, entry) in previewFrameListeners) if (entry.first == null || entry.first == environmentId) runCatching { entry.second(event) }
     }
 
+    /** False only when a host says that the machine is away. */
+    fun isMachineOnline(nodeId: String): Boolean = fleetState.allMachines().firstOrNull { it.nodeId == nodeId }?.isOnline ?: true
+
     fun clearEnvironment(environmentId: String) {
+        waitingReads.forgetHost(environmentId)
         cardsStore.clearEnvironment(environmentId); groupsAndJobs.clearEnvironment(environmentId); firstCards?.clearEnvironment(environmentId)
         threadFrames.clearEnvironment(environmentId)
         memoryStatusByEnv.remove(environmentId)
@@ -575,6 +584,7 @@ internal class LiveGoatCoreClientFrames(
                 GoatCoreLog.w("Host error frame env=$environmentId code=$errCode reqId=$errReqId subId=${routed?.subId ?: root.optString("subId", "")} msg=$errMsg")
             }
         }
+        waitingReads.onFrame(environmentId, socketId, type, root, ::isMachineOnline)
         return type
     }
 

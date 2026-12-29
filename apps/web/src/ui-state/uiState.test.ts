@@ -73,17 +73,14 @@ describe("UiStore persistence debounce and legacy readPositions cap (P1-1)", () 
     setItem.mockRestore();
   });
 
-  it("caps bloated legacy hostReadState=true readPositions to 100 entries on load", () => {
-    const bloated: Record<string, { seq: number; excerpt: string }> = {};
-    for (let i = 0; i < 300; i++) bloated[`t-${i}`] = { seq: i, excerpt: "" };
+  it("keeps every read position on load: which ones were sent is known only once the cards are here", () => {
+    const saved: Record<string, { seq: number; excerpt: string }> = {};
+    for (let i = 0; i < 300; i++) saved[`t-${i}`] = { seq: i, excerpt: "" };
     localStorage.setItem(
-      "goat2.ui.bloated.test",
-      JSON.stringify({ hostReadState: true, readPositions: bloated }),
+      "goat2.ui.unsent.test",
+      JSON.stringify({ hostReadState: true, readPositions: saved }),
     );
-    const store = new UiStore({}, "goat2.ui.bloated.test");
-    const keys = Object.keys(store.get().readPositions ?? {});
-    expect(keys).toHaveLength(100);
-    expect(keys[0]).toBe("t-200");
-    expect(keys[99]).toBe("t-299");
+    const store = new UiStore({}, "goat2.ui.unsent.test");
+    expect(store.get().readPositions).toEqual(saved);
   });
 });

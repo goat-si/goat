@@ -7,5 +7,6 @@
 pub mod errors;
 pub mod id;
 pub mod priority;
+pub mod priority_rows;
 pub mod redaction;
 pub mod time;

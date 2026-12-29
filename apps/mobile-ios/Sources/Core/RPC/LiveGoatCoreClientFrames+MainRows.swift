@@ -19,7 +19,7 @@ extension LiveGoatCoreClientFrames {
     }
 
     /// The host's key of the group that a row under no other thread is in (rollups/group.rs).
-    private static func topLevelGroupKey(_ thread: ThreadSummary) -> String {
+    static func topLevelGroupKey(_ thread: ThreadSummary) -> String {
         if let botID = thread.botID { return "bot:\(botID)" }
         return thread.projectID.isEmpty ? "other" : "project:\(thread.projectID)"
     }

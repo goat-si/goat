@@ -40,6 +40,8 @@ data class RustMainGroup(
     val botId: String? = null,
     val counts: RustGroupCounts = RustGroupCounts(),
     val latestActivityMs: Long? = null,
+    /** Where the counts end, for a read of the whole group. */
+    val latestSeq: Long = 0L,
 )
 
 /** The groups of the main list on one machine that has reported them. */
@@ -53,6 +55,7 @@ data class RustMainGroups(
     /** Whether at least every group of a project, a bot or no project was reported. */
     val hasAllTopLevel: Boolean,
     val groups: List<RustMainGroup>,
+    val epoch: String? = null,
 )
 
 data class RustFillGroupId(

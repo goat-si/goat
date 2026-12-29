@@ -147,6 +147,12 @@ function baselinePatch(ui: UiState, cards: Cards, settled: boolean, changed: rea
 
 const PRUNE_CONFIRMED_DEBOUNCE_MS = 500;
 
+/** Whether no host confirmed this read yet. A thread whose machine is away has no card, and its read was never sent. */
+const isReadPending = (cards: Cards, id: string, pos: ReadPosition): boolean => {
+  const card = cards[id];
+  return card === undefined ? threadKeyParts(id) !== null : card.unread === true && card.appliedSeq <= pos.seq;
+};
+
 function readPruneOptions(ui: UiState, cards: Cards) {
   if (!ui.hostReadState) return undefined;
   return {
@@ -155,10 +161,7 @@ function readPruneOptions(ui: UiState, cards: Cards) {
       const card = cards[id];
       return card !== undefined && (card.unread !== true || card.appliedSeq > pos.seq);
     },
-    isPendingLiveRead: (id: string, pos: ReadPosition): boolean => {
-      const card = cards[id];
-      return card !== undefined && card.unread === true && card.appliedSeq <= pos.seq;
-    },
+    isPendingLiveRead: (id: string, pos: ReadPosition): boolean => isReadPending(cards, id, pos),
     maxReadPositions: MAX_READ_POSITIONS,
   };
 }
@@ -212,7 +215,7 @@ export function useReadBaselines(ui: UiState, setUi: UiStore["set"]): void {
       for (const [id, pos] of entries) {
         const card = cards[id];
         if (card !== undefined && (card.unread !== true || card.appliedSeq > pos.seq)) return true;
-        if (!(card !== undefined && card.unread === true && card.appliedSeq <= pos.seq)) nonPending += 1;
+        if (!isReadPending(cards, id, pos)) nonPending += 1;
       }
       return nonPending > MAX_READ_POSITIONS;
     };

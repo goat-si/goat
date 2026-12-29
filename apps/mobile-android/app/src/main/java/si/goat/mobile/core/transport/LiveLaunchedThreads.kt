@@ -30,8 +30,8 @@ internal class LiveLaunchedThreads(
     private val actions: LiveGoatCoreClientActions,
 ) : LaunchedThreadsClient {
     private val held get() = runtime.frames.groupsAndJobs
-    private val singleReads = ThreadReadMarks(runtime, actions, ::sequenceOf)
     override val groupCounts get() = held.groupCounts
+    override val unreadProjects get() = held.unreadProjects
     override val externalJobs get() = held.jobs
     override val changedJobs get() = held.changedJobs
     override val threadsOnScreen get() = runtime.threadScreens.ids
@@ -133,16 +133,19 @@ internal class LiveLaunchedThreads(
         for ((ownerId, read) in plan.groups) for (shown in read.groups) {
             if (shown.group.counts.unread <= 0L || !runtime.firstCards.mayCountGroups(shown.environmentId)) continue
             val threads = read.threads.filterKeys { runtime.resolveScopedThreadId(it).environmentId == shown.machineId }
-            covered += threads.keys
             val name = runtime.workspaceFlow.value.hosts.firstOrNull { it.id == shown.machineId }?.name
             val params = readJson { DirectThreadGroupsUniFfi.markGroupReadParamsJson(shown.group, name) }
-            requests += if (params != null && runtime.firstCards.sendsOnlyActive(shown.environmentId)) {
-                request(threads, ownerId, shown.environmentId, METHOD_MARK_GROUP_READ, params)
-            } else {
-                ThreadReadRequest(threads.keys.toList(), ownerId) { CoreActionResult.Unavailable(NOT_CONNECTED) }
+            // Its counts can not be kept for later, but its threads on this phone can: they are read one by one.
+            if (params == null || !runtime.firstCards.sendsOnlyActive(shown.environmentId)) {
+                if (shown.group.counts.unread > threads.size) {
+                    requests += ThreadReadRequest(emptyList(), ownerId) { CoreActionResult.Unavailable(NOT_CONNECTED) }
+                }
+                continue
             }
+            covered += threads.keys
+            requests += request(threads, ownerId, shown.environmentId, METHOD_MARK_GROUP_READ, params)
         }
-        return requests + singleReads.note(plan.threads.filterKeys { it !in covered })
+        return requests + runtime.readMarks.note(plan.threads.filterKeys { it !in covered })
     }
 
     /** [threads] are what the request covers, each with the sequence it is read up to. */

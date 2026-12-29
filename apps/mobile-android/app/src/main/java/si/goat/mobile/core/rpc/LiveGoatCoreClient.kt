@@ -359,9 +359,11 @@ class LiveGoatCoreClient private constructor(
             terminalsStore.onEnvironmentDisconnected(envId)
         }
         runtime.outboxSync.onEnsureRemoteProviders = ::ensureRemoteProvidersSubscribed
+        runtime.waitingReads.onDue = runtime.readMarks::resume
         applicationContext?.applicationContext?.let { ctx ->
             runtime.outboxSync.appStorageDirsProvider = { listOfNotNull(ctx.filesDir, ctx.cacheDir) }
             runtime.outboxSync.uploads.attach(ctx)
+            runtime.waitingReads.attach(ctx)
             runtime.outboxSync.quoteForms.attach(ctx)
         }
         runtime.frames.onArtifactFrame = { envId, frame -> richContent.handleArtifactUpdatedFrame(envId, frame) }
@@ -733,6 +735,5 @@ class LiveGoatCoreClient private constructor(
         const val METHOD_SNOOZE_THREAD: String = "snooze_thread"
         const val METHOD_UNSNOOZE_THREAD: String = "unsnooze_thread"
         const val METHOD_MARK_READ: String = "mark_read"
-        const val METHOD_MARK_READ_MANY: String = "mark_read_many"
     }
 }

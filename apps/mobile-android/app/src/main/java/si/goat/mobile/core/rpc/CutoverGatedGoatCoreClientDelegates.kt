@@ -466,9 +466,7 @@ internal class CutoverGatedGoatCoreClientDelegates(
     override fun leaveThread(environmentId: String, rawThreadId: String, screen: Any) {
         currentAs<ClientPresenceClient>()?.leaveThread(environmentId, rawThreadId, screen)
     }
-    override fun resubscribeThread(environmentId: String, rawThreadId: String) {
-        currentAs<ClientPresenceClient>()?.resubscribeThread(environmentId, rawThreadId)
-    }
+    override fun resubscribeThread(environmentId: String, rawThreadId: String) { currentAs<ClientPresenceClient>()?.resubscribeThread(environmentId, rawThreadId) }
     override suspend fun handleOAuthCallback(callbackUrl: String) =
         optValue<OAuthCallbackClient, si.goat.mobile.features.library.projects.CloudAccountSnapshot>("OAuth sign-in is unavailable.") { it.handleOAuthCallback(callbackUrl) }
 
@@ -699,6 +697,7 @@ internal class CutoverGatedGoatCoreClientDelegates(
     override suspend fun stopThread(threadId: String) = optAction<ThreadsListActionsClient>("Thread actions unavailable.") { it.stopThread(threadId) }
     override suspend fun markThreadRead(threadId: String, visitedAtEpochMs: Long) = optAction<ThreadsListActionsClient>("Thread actions unavailable.") { it.markThreadRead(threadId, visitedAtEpochMs) }
     override suspend fun markThreadUnread(threadId: String) = optAction<ThreadsListActionsClient>("Thread actions unavailable.") { it.markThreadUnread(threadId) }
+    override fun cancelWaitingRead(threadId: String) { currentAs<ThreadsListActionsClient>()?.cancelWaitingRead(threadId) }
     override suspend fun renameThread(threadId: String, title: String) = optAction<ThreadsListActionsClient>("Thread actions unavailable.") { it.renameThread(threadId, title) }
     override suspend fun deleteThread(threadId: String) = optAction<ThreadsListActionsClient>("Thread actions unavailable.") { it.deleteThread(threadId) }
     override suspend fun archiveThread(threadId: String) = optAction<ThreadsListActionsClient>("Thread actions unavailable.") { it.archiveThread(threadId) }

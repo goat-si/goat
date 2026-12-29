@@ -806,7 +806,7 @@ final class LiveTF3ChildThreadFoldTests: XCTestCase {
         XCTAssertEqual(layout.foldedUnseenByParentID[parentUnseen.id], [childUnseen.id])
 
         // Hold both parents in Priority and verify `priorityClearPlan` NEVER clears parentApproval (rank 0 lift)
-        vm.notePriorityRows([parentApproval.id, parentUnseen.id])
+        vm.notePriorityRows([parentApproval.id: false, parentUnseen.id: false])
         let clearWithoutMarkRead = vm.priorityClearPlan(threads: all)
         XCTAssertFalse(clearWithoutMarkRead.releaseIDs.contains(parentApproval.id), "Parent lifted by child approval must NEVER be released as clearable read")
         XCTAssertFalse(clearWithoutMarkRead.releaseIDs.contains(parentUnseen.id), "Parent lifted by folded unseen child must not be dropped when markRead is unavailable")

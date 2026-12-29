@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(GoatClientCore)
+import GoatClientCore
+#endif
 
 /// Port of RN `buildThreadListV2Items`, `buildThreadListV2ListItems`, and `foldThreadListV2`
 /// (`threadListV2.ts:432-855`, `threadListV2LaunchFold.ts`, `launchFold.ts`) with O(N) single-pass
@@ -9,41 +12,35 @@ public enum ThreadListPartition {
     /// RN `PROJECT_THREAD_PAGE_COUNT`: ordinary rows each Show more adds.
     public static let pageCount = 20
 
-    /// RN `resolveThreadPriorityRank` + `holdThreadPriorityRank` (`threadListPriority.ts:164-205`):
-    /// 0 approval, input or child attention; 1 working or waiting; 2 unseen completion or woke, or a held
-    /// row whose settled state is unchanged.
-    public static func priorityRank(
-        _ thread: ThreadSummary,
-        lifecycle: ThreadListLifecycle = ThreadListLifecycle(),
-        settled: Bool,
-        heldSettled: Bool?
-    ) -> Int? {
-        // RN ranks only Approval and Input as asking the person; a guest Request is not ranked
-        // (`threadListPriority.ts:170-176`).
-        switch thread.status {
-        case .approval, .input: return 0
-        default: break
+    /// What the shared core needs to place a row (priority.rs). `held` is the settled state it had when Priority last showed it.
+    static func priorityRow(_ thread: ThreadSummary, lifecycle: ThreadListLifecycle, settled: Bool, lift: LaunchLift?, held: Bool? = nil) -> FfiPriorityRow {
+        let promptedAt = thread.lastPromptAt ?? thread.updatedAt
+        return FfiPriorityRow(
+            // Rows without any time keep the order they came in.
+            key: promptedAt == nil ? "" : "\(thread.machineID):\(HostScopedThreadID.rawThreadID(from: thread.id))",
+            needsPerson: thread.status == .approval || thread.status == .input || lifecycle.needsInput || lifecycle.hasChildAttention
+                || thread.childCounts.needsYou > 0,
+            isRemoteTask: thread.organizedParent == .unspecified && isRemoteDelegatedChild(
+                launchedByKind: thread.launchOrigin?.kind, via: thread.launchOrigin?.via, launcherEnvironmentID: thread.launchOrigin?.environmentID,
+                isSubagentLineage: thread.parentThreadID != nil
+            ),
+            isRunning: thread.status == .working || thread.status == .waiting || (lifecycle.isWaiting && thread.status == .ready),
+            isUnread: thread.unreadCount > 0 || lifecycle.isWoke || lifecycle.isMarkedUnread,
+            launchLift: lift.map { lift in
+                switch lift { case .approval: .approval; case .input: .input; case .working: .working; case .unseen: .unseen }
+            },
+            isSettled: settled, heldSettled: held, promptedAtMs: Int64(saturating: (promptedAt?.timeIntervalSince1970 ?? 0) * 1000)
+        )
+    }
+
+    /// The rows that Priority shows, in order: 0 needs the person, 1 works, 2 has news or is held.
+    static func placeInPriority(_ rows: [FfiPriorityRow]) -> [(row: Int, rank: Int)] {
+        // Only these can have a place, so a long list stays cheap.
+        let asked = rows.indices.filter { index in
+            let row = rows[index]
+            return row.needsPerson || row.isRunning || row.isUnread || row.launchLift != nil || row.heldSettled != nil
         }
-        if lifecycle.needsInput || lifecycle.hasChildAttention || thread.childCounts.needsYou > 0 { return 0 }
-        // RN `threadListPriority.ts:170-173`: a remote `task.create` (`delegate_task`) child belongs
-        // to its parent's work and never takes a Priority slot on its own unless asking the user.
-        if thread.organizedParent == .unspecified,
-           isRemoteDelegatedChild(
-               launchedByKind: thread.launchOrigin?.kind,
-               via: thread.launchOrigin?.via,
-               launcherEnvironmentID: thread.launchOrigin?.environmentID,
-               isSubagentLineage: thread.parentThreadID != nil
-           ) {
-            return nil
-        }
-        // A waiting runtime lifts only a thread the host calls ready; RN resolves Request before Waiting
-        // (`threadListPriority.ts:36-59`).
-        if thread.status == .working || thread.status == .waiting || (lifecycle.isWaiting && thread.status == .ready) {
-            return 1
-        }
-        if thread.unreadCount > 0 || lifecycle.isWoke || lifecycle.isMarkedUnread { return 2 }
-        if let heldSettled, heldSettled == settled { return 2 }
-        return nil
+        return asked.isEmpty ? [] : placePriorityRows(rows: asked.map { rows[$0] }).map { (asked[Int($0.row)], Int($0.rank)) }
     }
 
     enum Section { case snoozed, priority(Int), settled, pinned, active, working }
@@ -121,15 +118,19 @@ public enum ThreadListPartition {
             return (snoozed, settled, caps)
         }
 
-        func section(_ thread: ThreadSummary, lift: LaunchLift? = nil) -> Section {
+        /// Asks the core once for all of them.
+        func ranked(_ threads: [ThreadSummary], lift: (String) -> LaunchLift?) -> [(thread: ThreadSummary, rank: Int)] {
+            placeInPriority(threads.map { thread in
+                priorityRow(thread, lifecycle: lifecycle.lifecycle(for: thread.id), settled: state(thread).settled, lift: lift(thread.id),
+                            held: input.priorityHolds[thread.id])
+            }).map { (threads[$0.row], $0.rank) }
+        }
+
+        func section(_ thread: ThreadSummary, ranks: [String: Int]) -> Section {
             let current = state(thread)
             if current.snoozed { return .snoozed }
             let life = lifecycle.lifecycle(for: thread.id)
-            let ownRank = priorityRank(thread, lifecycle: life, settled: current.settled,
-                                       heldSettled: input.priorityHolds[thread.id])
-            if let rank = liftedPriorityRank(ownRank, lift: lift) {
-                return .priority(rank)
-            }
+            if let rank = ranks[thread.id] { return .priority(rank) }
             if current.settled { return .settled }
             if thread.isPinned { return .pinned }
             if input.preferences.workingShelfEnabled && life.isWorking {
@@ -144,7 +145,8 @@ public enum ThreadListPartition {
         let hasAnyThreads = live.contains { !$0.isHiddenLineageChild } || !runningBotThreads.isEmpty
 
         if !query.isEmpty {
-            return searchLayout(scoped: scoped, query: query, input: input, section: { section($0, lift: nil) }, hasAny: hasAnyThreads)
+            let ranks = Dictionary(ranked(scoped) { _ in nil }.map { ($0.thread.id, $0.rank) }, uniquingKeysWith: min)
+            return searchLayout(scoped: scoped, query: query, input: input, section: { section($0, ranks: ranks) }, hasAny: hasAnyThreads)
         }
 
         // Cross-machine / cross-project launch join (RN `threadListV2.ts:570-615`):
@@ -184,48 +186,28 @@ public enum ThreadListPartition {
             return moreUrgentLaunchLift(loadedLift, rollupLift)
         }
 
-        var priority: [(Int, ThreadSummary)] = []
+        // Pinned and snoozed threads stand outside Priority.
+        let priority = ranked(roots.filter { !$0.isPinned && !state($0).snoozed }, lift: effectiveLift)
+        let ranks = Dictionary(priority.map { ($0.thread.id, $0.rank) }, uniquingKeysWith: min)
         var pinned: [ThreadSummary] = []
         var active: [ThreadSummary] = []
         var working: [ThreadSummary] = []
         var snoozed: [ThreadSummary] = []
         var settled: [ThreadSummary] = []
         for thread in roots {
-            switch section(thread, lift: effectiveLift(for: thread.id)) {
+            switch section(thread, ranks: ranks) {
             case .snoozed: snoozed.append(thread)
             // Web `ThreadSidebarProjectsView.tsx`: every pinned root that is not snoozed shows once in Pinned at the top,
             // a Priority or settled one included, and keeps its status on the row.
             case _ where thread.isPinned: pinned.append(thread)
-            case .priority(let rank): priority.append((rank, thread))
+            case .priority: break
             case .settled: settled.append(thread)
             case .pinned: pinned.append(thread)
             case .active: active.append(thread)
             case .working: working.append(thread)
             }
         }
-        // RN `sortByRankThenPrompt` (`packages/goat2-client/src/shared/threadSort.ts:49-61`,
-        // `apps/mobile/src/features/threads/threadListV2.ts:843-847`):
-        // lowest rank first (0 requests -> 1 working/waiting -> 2 unread/woke/held), then newest
-        // user prompt (`lastPromptAt ?? updatedAt`) descending — NEVER pinned-first or `updatedAt` churn —
-        // then deterministic key ascending (preserving input offset when neither thread has a timestamp).
-        let orderedPriority = priority.enumerated()
-            .sorted { lhs, rhs in
-                if lhs.element.0 != rhs.element.0 {
-                    return lhs.element.0 < rhs.element.0
-                }
-                let lhsAt = lhs.element.1.lastPromptAt ?? lhs.element.1.updatedAt
-                let rhsAt = rhs.element.1.lastPromptAt ?? rhs.element.1.updatedAt
-                if lhsAt != nil || rhsAt != nil {
-                    let lSec = lhsAt?.timeIntervalSince1970 ?? 0
-                    let rSec = rhsAt?.timeIntervalSince1970 ?? 0
-                    if lSec != rSec { return lSec > rSec }
-                    let lKey = "\(lhs.element.1.machineID):\(HostScopedThreadID.rawThreadID(from: lhs.element.1.id))"
-                    let rKey = "\(rhs.element.1.machineID):\(HostScopedThreadID.rawThreadID(from: rhs.element.1.id))"
-                    if lKey != rKey { return lKey.localizedCompare(rKey) == .orderedAscending }
-                }
-                return lhs.offset < rhs.offset
-            }
-            .map(\.element.1)
+        let orderedPriority = priority.map(\.thread)
         let orderedSnoozed = snoozed.enumerated().sorted { lhs, rhs in
             let left = lifecycle.lifecycle(for: lhs.element.id).snoozedUntil ?? .distantFuture
             let right = lifecycle.lifecycle(for: rhs.element.id).snoozedUntil ?? .distantFuture
@@ -241,7 +223,7 @@ public enum ThreadListPartition {
 
         let prefs = input.preferences
         let window = Self.window(
-            unread: priority.filter { $0.0 == 2 }.map(\.1), active: active, settled: settled,
+            unread: priority.filter { $0.rank == 2 }.map(\.thread), active: active, settled: settled,
             expanded: prefs.settledShelfExpanded, limit: input.pageLimit, order: roots,
             isSelected: isSelectedRoot, isOrdinary: { thread in
                 let life = lifecycle.lifecycle(for: thread.id)
@@ -291,7 +273,7 @@ public enum ThreadListPartition {
                 total: resolved.summary.count, running: resolved.summary.running, needsYou: resolved.summary.attention,
                 unread: children.count { LaunchedThread.isUnread($0, lifecycle: lifecycle.lifecycle(for: $0.id)) }
             ) : LaunchedGroupCounts())
-            items.append(.row(ThreadListRowModel(
+            var row = ThreadListRowModel(
                 thread: thread,
                 lifecycle: lifecycle.lifecycle(for: thread.id),
                 variant: variant,
@@ -301,7 +283,9 @@ public enum ThreadListPartition {
                 canMoveDown: moveIndex.map { $0 < moveCount - 1 } ?? false,
                 lift: effectiveLift(for: thread.id),
                 hasLaunchGroup: counts.total > 0
-            )))
+            )
+            row.priorityRank = ranks[thread.id]
+            items.append(.row(row))
             if counts.total > 0 { items.append(.launchGroup(ThreadListLaunchGroupModel(thread: thread, counts: counts))) }
         }
 
@@ -309,7 +293,7 @@ public enum ThreadListPartition {
         let projects = input.projectView.flatMap { view in
             projectBlocks(input, view: view, threads: (orderedPriority + active + working + settled).map { thread in
                 projectThread(
-                    thread, life: lifecycle.lifecycle(for: thread.id), lift: effectiveLift(for: thread.id), isQuiet: quietIDs.contains(thread.id),
+                    thread, life: lifecycle.lifecycle(for: thread.id), lift: effectiveLift(for: thread.id), rank: ranks[thread.id], isQuiet: quietIDs.contains(thread.id),
                     canSettle: lifecycle.capabilities(forMachine: thread.machineID).contains(.settlement)
                 )
             }, pinned: pinned, snoozed: orderedSnoozed, selectedRootID: selectedRootID)
@@ -373,7 +357,7 @@ public enum ThreadListPartition {
         }
         var foldedUnseenByParentID: [String: [String]] = [:]
         if !fold.unseenChildIDs.isEmpty {
-            for thread in windowPriority {
+            for thread in orderedPriority {
                 let unseen = collectFoldedUnseenIDs(under: thread.id, fold: fold)
                 if !unseen.isEmpty {
                     foldedUnseenByParentID[thread.id] = unseen
@@ -393,7 +377,12 @@ public enum ThreadListPartition {
             foldedUnseenByParentID: foldedUnseenByParentID,
             runningBotThreads: runningBotThreads
         )
-        for thread in windowPriority {
+        if projects == nil {
+            layout.everyPriorityThreadID = orderedPriority.map(\.id)
+            layout.settledByPriorityID = Dictionary(orderedPriority.map { ($0.id, state($0).settled) }, uniquingKeysWith: { first, _ in first })
+        }
+        for thread in orderedPriority {
+            layout.liftByPriorityID[thread.id] = effectiveLift(for: thread.id)
             let groups = unreadGroups(under: thread, fold: fold)
             if !groups.isEmpty { layout.unreadGroupsByRowID[thread.id] = groups }
         }

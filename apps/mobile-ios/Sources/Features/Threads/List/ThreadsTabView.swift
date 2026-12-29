@@ -648,7 +648,7 @@ private struct ThreadsLiveObservers: ViewModifier {
             }
             .onChange(of: layout.projects?.closedKeys) { _, keys in viewModel.noteClosedProjects(keys) }
             .onChange(of: viewModel.byProject) { _, _ in viewModel.syncMainListFill(client: workspace.client) }
-            .onChange(of: layout.priorityThreadIDs) { _, ids in viewModel.notePriorityRows(ids) }
+            .onChange(of: layout.settledByPriorityID) { _, settled in viewModel.notePriorityRows(settled) }
             .onChange(
                 of: isTabActive
                     ? viewModel.workspaceThreadsRevision(for: workspace.loadPhase == .loaded ? workspace.threads : nil)
@@ -664,7 +664,7 @@ private struct ThreadsLiveObservers: ViewModifier {
                 viewModel.noteWorkspaceThreads(nextPhase == .loaded ? workspace.threads : nil)
             }
             .onChange(of: viewModel.pager.isPending) { _, pending in
-                if !pending { viewModel.notePriorityRows(layout.priorityThreadIDs) }
+                if !pending { viewModel.notePriorityRows(layout.settledByPriorityID) }
             }
             .onReceive(
                 NotificationCenter.default.publisher(for: .goatLiveWorkspaceDidChange)
