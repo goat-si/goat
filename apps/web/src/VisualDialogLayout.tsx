@@ -42,25 +42,32 @@ export function VisualDialogLayout(props: {
         initialFocus={closeButtonRef}
       >
         <DialogTitle className="sr-only">{props.dialogTitle}</DialogTitle>
-        <div className="relative w-[92vw]">
+        <div className="relative" style={{ width: "92vw" }}>
           <Button
             ref={closeButtonRef}
             aria-label={t("previewSessions.close")}
             size="icon-xs"
             variant="media-close"
-            className="absolute right-0 -top-10 z-20"
+            className="absolute right-0 z-20"
+            style={{ top: "calc(var(--spacing) * -10)" }}
             onClick={props.onClose}
           >
             <XIcon aria-hidden="true" />
           </Button>
-          <div className="max-h-[min(86vh,calc(100vh-160px))] overflow-y-auto overscroll-contain rounded-(--radius-menu) border border-[var(--goat2-overlay-border-dialog)] bg-[var(--goat2-overlay-dialog-surface)] p-4 shadow-[var(--goat2-overlay-shadow-dialog)]">
+          <div
+            className="overflow-y-auto overscroll-contain rounded-(--radius-menu) border border-[var(--goat2-overlay-border-dialog)] bg-[var(--goat2-overlay-dialog-surface)] p-4 shadow-[var(--goat2-overlay-shadow-dialog)]"
+            style={{ maxHeight: "min(86vh, calc(100vh - 160px))" }}
+          >
             <div ref={measureBox}>
               <div style={{ zoom, height }}>{props.children}</div>
             </div>
             {props.banner}
           </div>
           <div className="mt-2 flex min-w-0 items-center justify-center">
-            <div className="inline-flex min-w-0 max-w-full items-center gap-3 rounded-lg border border-[var(--goat2-overlay-border)] bg-[var(--goat2-overlay-surface-solid)] px-3 py-1 text-xs text-popover-foreground shadow-[var(--goat2-overlay-shadow)]">
+            <div
+              className="inline-flex min-w-0 max-w-full items-center gap-3 rounded-lg border border-[var(--goat2-overlay-border)] px-3 py-1 text-xs text-popover-foreground shadow-[var(--goat2-overlay-shadow)]"
+              style={{ backgroundColor: "var(--goat2-overlay-surface-solid)" }}
+            >
               <span className="truncate">{props.htmlRender.title}</span>
               <div className="flex shrink-0 items-center gap-1">
                 <Button
