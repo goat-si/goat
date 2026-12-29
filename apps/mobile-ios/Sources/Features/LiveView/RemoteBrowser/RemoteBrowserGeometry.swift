@@ -101,8 +101,8 @@ public enum RemoteBrowserCoordinateMapper {
             return nil
         }
         return RemoteBrowserViewportPoint(
-            x: Int(javaScriptRound(point.x * viewportWidth)),
-            y: Int(javaScriptRound(point.y * viewportHeight))
+            x: Int(saturating: javaScriptRound(point.x * viewportWidth)),
+            y: Int(saturating: javaScriptRound(point.y * viewportHeight))
         )
     }
 

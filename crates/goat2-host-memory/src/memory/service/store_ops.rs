@@ -491,22 +491,16 @@ impl MemoryService {
             })
             .await?;
         if !res.noop || forgotten_memory_id.is_some() || forgotten_sentence.is_some() {
-            let receipts = Arc::clone(&self.receipts);
-            let removed = res.removed_files.clone();
-            let updated = res.updated_files.clone();
-            let _ = tokio::task::spawn_blocking(move || {
-                receipts.scrub_forgotten_all_threads(
-                    forgotten_memory_id.as_deref(),
-                    forgotten_sentence.as_deref(),
-                    &removed,
-                    &updated,
-                );
-            })
-            .await;
+            let mut forgotten = ForgottenItems::new(&res.removed_files, &res.updated_files);
+            forgotten.add(
+                forgotten_memory_id.as_deref(),
+                forgotten_sentence.as_deref(),
+            );
+            self.scrub_receipts(forgotten).await;
         }
         // Track per-device tombstone purge ACK starting with local device ACKed.
         if !res.tombstone_id.is_empty() {
-            self.register_tombstone_for_ack(&res.tombstone_id, &self.device_id, local_seq);
+            self.track_tombstone_acks(&[(&res.tombstone_id, &self.device_id, local_seq)]);
         }
         self.mark_status_dirty();
         let _ = self.sync_triggers.send(SyncTrigger::LocalWrite);
@@ -541,15 +535,14 @@ impl MemoryService {
             })
             .await?;
         if res.pruned_shards > 0 {
-            let receipts = Arc::clone(&self.receipts);
-            let modified = res.modified_paths.clone();
-            let _ = tokio::task::spawn_blocking(move || {
-                receipts.scrub_forgotten_all_threads(None, None, &[], &modified);
-            })
-            .await;
-            for tid in &res.tombstone_ids {
-                self.register_tombstone_for_ack(tid, &self.device_id, local_seq);
-            }
+            self.scrub_receipts(ForgottenItems::new(&[], &res.modified_paths))
+                .await;
+            let retired: Vec<_> = res
+                .tombstone_ids
+                .iter()
+                .map(|id| (id.as_str(), self.device_id.as_str(), local_seq))
+                .collect();
+            self.track_tombstone_acks(&retired);
             self.mark_status_dirty();
             let _ = self.sync_triggers.send(SyncTrigger::LocalWrite);
         }

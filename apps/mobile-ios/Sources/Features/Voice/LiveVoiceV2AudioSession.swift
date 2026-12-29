@@ -88,7 +88,9 @@ public extension LiveVoiceAudioSessionManaging {
 ///   lightweight atomic state under `stateLock` and converts PCM16 under a dedicated
 ///   `uplinkConverterLock` so resampling never delays barge-in flushes.
 public final class AVFoundationLiveVoiceAudioManager: LiveVoiceAudioSessionManaging, @unchecked Sendable {
-    private let engineQueue = DispatchQueue(label: "si.goat.mobile.livevoice.audio.engine", qos: .userInitiated)
+    private let engineQueue: DispatchQueue
+    private let sessionID = UUID()
+    private static let sessionOwner = LiveVoiceSessionOwner()
     private let stateLock = NSLock()
     private let uplinkConverterLock = NSLock()
     private let hardwareMode: LiveVoiceAudioHardwareMode
@@ -111,24 +113,27 @@ public final class AVFoundationLiveVoiceAudioManager: LiveVoiceAudioSessionManag
 
     // Owned exclusively by `engineQueue` (except `uplinkConverter`, owned by `uplinkConverterLock`).
     #if canImport(AVFoundation)
-    private var audioEngine: AVAudioEngine?
-    private var playerNode: AVAudioPlayerNode?
+    private var graph: LiveVoiceEngineGraph?
     private var uplinkConverter: AVAudioConverter?
-    private var isInputTapInstalled = false
     /// The call runs on this engine. It stays true while a restart failed and there is none.
     private var needsEngine = false
     /// The call started with a microphone, so a restart without one is a failure.
     private var needsMicrophone = false
+    /// Engines given up since the last sound that one of them took.
+    private var lostGraphs = 0
+    private static let maxLostGraphs = 3
     private let startEngine: (@Sendable (AVAudioEngine) throws -> Void)?
     #endif
 
-    /// `startEngine` replaces the start of the engine in tests. Nil starts it on live hardware only.
+    /// `startEngine` replaces the start of the engine in tests. Nil starts it on live hardware only. Tests can hold `engineQueue`.
     public init(
         hardwareMode: LiveVoiceAudioHardwareMode = .platformDefault,
         maxPendingDownlinkBuffers: Int = LiveVoicePcmConstants.maxDownlinkPendingBuffers,
         maxPendingDownlinkBytes: Int = LiveVoicePcmConstants.maxDownlinkPendingBytes,
+        engineQueue: DispatchQueue = DispatchQueue(label: "si.goat.mobile.livevoice.audio.engine", qos: .userInitiated),
         startEngine: (@Sendable (AVAudioEngine) throws -> Void)? = nil
     ) {
+        self.engineQueue = engineQueue
         self.startEngine = startEngine
         self.hardwareMode = hardwareMode
         self.downlinkGate = LiveVoiceDownlinkBufferGate(
@@ -140,21 +145,20 @@ public final class AVFoundationLiveVoiceAudioManager: LiveVoiceAudioSessionManag
     deinit {
         removeObserversSync()
         #if canImport(AVFoundation)
-        let engine = audioEngine
-        let player = playerNode
-        let tap = isInputTapInstalled
-        if let player {
-            player.stop()
-            player.reset()
-        }
-        if let engine {
-            if tap { engine.inputNode.removeTap(onBus: 0) }
-            if engine.isRunning { engine.stop() }
-            engine.reset()
+        // The last owner can let go on any thread, and only the engine queue may touch the engine and the session.
+        let graph = UncheckedSendableBox(graph), sessionID = sessionID
+        let endsSession = isAudioSessionActive && hardwareMode == .liveHardware
+        engineQueue.async {
+            graph.value?.tearDown()
+            if endsSession { Self.endAudioSession(of: sessionID) }
         }
         #endif
+    }
+
+    /// The app has one audio session. A call that ends late leaves it alone once a newer call has taken it.
+    private static func endAudioSession(of sessionID: UUID) {
         #if os(iOS) && canImport(AVFoundation)
-        if isAudioSessionActive, hardwareMode == .liveHardware {
+        sessionOwner.release(sessionID) {
             let session = AVAudioSession.sharedInstance()
             try? session.overrideOutputAudioPort(.none)
             try? session.setActive(false, options: [.notifyOthersOnDeactivation])
@@ -221,8 +225,9 @@ public final class AVFoundationLiveVoiceAudioManager: LiveVoiceAudioSessionManag
                 if withEngine {
                     let rate = stateLock.withLock { configuredDownlinkSampleRateHz }
                     needsMicrophone = false
+                    lostGraphs = 0
                     try prepareAndStartAudioEngineOnQueue(sampleRateHz: rate)
-                    needsMicrophone = isInputTapInstalled
+                    needsMicrophone = graph?.hasMicrophone == true
                     installEngineConfigurationObserverOnQueue()
                 } else {
                     teardownEngineOnlyOnQueue()
@@ -289,24 +294,26 @@ public final class AVFoundationLiveVoiceAudioManager: LiveVoiceAudioSessionManag
 
         await onEngineQueue { [self] in
             let canAccept = stateLock.withLock { isActivated && !isPausedForInterruption }
-            guard canAccept, let engine = audioEngine, let player = playerNode else { return }
+            guard canAccept, let graph else { return }
 
-            let currentRate = stateLock.withLock { configuredDownlinkSampleRateHz }
-            if currentRate != safeRate {
-                guard reconfigurePlayerNodeFormatOnQueue(engine: engine, player: player, sampleRateHz: safeRate) else {
-                    return
-                }
-            }
-
-            if hardwareMode == .liveHardware {
-                if !engine.isRunning {
-                    do {
-                        try engine.start()
-                    } catch {
-                        return
+            do {
+                if stateLock.withLock({ configuredDownlinkSampleRateHz }) != safeRate {
+                    // Flushed first, so the callbacks of buffers from before the switch are ignored.
+                    // The rate is kept first too: an engine that takes the place of this one starts with it.
+                    stateLock.withLock {
+                        _ = downlinkGate.flush()
+                        configuredDownlinkSampleRateHz = safeRate
                     }
+                    try graph.switchPlayback(toSampleRateHz: safeRate)
                 }
-                guard engine.isRunning else { return }
+                try graph.resume()
+            } catch let error as LiveVoiceV2Error {
+                loseGraphOnQueue(error)
+                return
+            } catch {
+                // The system does not let the engine start now. The next sound tries again.
+                GoatCoreLog.warning("Live voice audio engine did not start: \(error.localizedDescription)")
+                return
             }
 
             let decision = stateLock.withLock {
@@ -315,23 +322,20 @@ public final class AVFoundationLiveVoiceAudioManager: LiveVoiceAudioSessionManag
             guard case .schedule(let generation) = decision else { return }
 
             if hardwareMode == .liveHardware {
-                guard engine.isRunning else {
-                    stateLock.withLock {
-                        downlinkGate.rollbackEnqueue(generation: generation, byteCount: aligned.count)
+                do {
+                    try graph.play(boxedBuffer.value) { [weak self] in
+                        self?.markDownlinkBufferCompleted(generation: generation, byteCount: aligned.count)
                     }
+                } catch {
+                    loseGraphOnQueue(error)
                     return
-                }
-                player.scheduleBuffer(boxedBuffer.value, completionCallbackType: .dataPlayedBack) { [weak self] _ in
-                    self?.markDownlinkBufferCompleted(generation: generation, byteCount: aligned.count)
-                }
-                if !player.isPlaying {
-                    player.play()
                 }
             } else {
                 // Headless macOS test mode: buffer decoded and accounted in `downlinkGate` without
                 // starting CoreAudio output hardware.
                 _ = boxedBuffer.value
             }
+            lostGraphs = 0
         }
         #endif
     }
@@ -342,10 +346,7 @@ public final class AVFoundationLiveVoiceAudioManager: LiveVoiceAudioSessionManag
                 _ = downlinkGate.flush()
             }
             #if canImport(AVFoundation)
-            if let player = playerNode {
-                player.stop()
-                player.reset()
-            }
+            graph?.silence()
             #endif
         }
     }
@@ -363,18 +364,10 @@ public final class AVFoundationLiveVoiceAudioManager: LiveVoiceAudioSessionManag
             }
 
             #if canImport(AVFoundation)
-            pauseEngineOnQueue()
+            graph?.pause()
             #endif
 
-            #if os(iOS) && canImport(AVFoundation)
-            if shouldDeactivate, hardwareMode == .liveHardware {
-                let session = AVAudioSession.sharedInstance()
-                try? session.overrideOutputAudioPort(.none)
-                try? session.setActive(false, options: [.notifyOthersOnDeactivation])
-            }
-            #else
-            _ = shouldDeactivate
-            #endif
+            if shouldDeactivate, hardwareMode == .liveHardware { Self.endAudioSession(of: sessionID) }
         }
     }
 
@@ -386,6 +379,10 @@ public final class AVFoundationLiveVoiceAudioManager: LiveVoiceAudioSessionManag
             guard snapshot.0, !snapshot.1 else { return }
             #if canImport(AVFoundation)
             guard needsEngine else { return }
+            // Each new engine starts and then refuses the sound. The call ends with a reason instead of going on like that.
+            guard lostGraphs < Self.maxLostGraphs else {
+                throw LiveVoiceV2Error.transportUnavailable("The audio engine keeps refusing the sound.")
+            }
             #endif
 
             stateLock.withLock { isPerformingSelfConfig = true }
@@ -419,8 +416,8 @@ public final class AVFoundationLiveVoiceAudioManager: LiveVoiceAudioSessionManag
         await onEngineQueue { [self] in
             stateLock.withLock {
                 #if canImport(AVFoundation)
-                let running = audioEngine?.isRunning ?? false
-                let playing = playerNode?.isPlaying ?? false
+                let running = graph?.isRunning ?? false
+                let playing = graph?.isPlaying ?? false
                 #else
                 let running = false
                 let playing = false
@@ -502,112 +499,25 @@ public final class AVFoundationLiveVoiceAudioManager: LiveVoiceAudioSessionManag
 
     private func prepareAndStartAudioEngineOnQueue(sampleRateHz: Int) throws {
         teardownEngineOnlyOnQueue()
-
-        let engine = AVAudioEngine()
-        let player = AVAudioPlayerNode()
-        engine.attach(player)
-
         let safeRate = LiveVoiceV2PcmAudioCodec.sanitizedSampleRateHz(sampleRateHz)
-        guard let playbackFormat = AVAudioFormat(
-            commonFormat: .pcmFormatFloat32,
-            sampleRate: Double(safeRate),
-            channels: 1,
-            interleaved: false
-        ) else {
-            throw LiveVoiceV2Error.transportUnavailable("Unsupported downlink audio format.")
-        }
-
-        var vpEnabled = false
-        var tapInstalled = false
-
-        if hardwareMode == .liveHardware {
-            #if os(iOS)
-            do {
-                try engine.inputNode.setVoiceProcessingEnabled(true)
-                vpEnabled = true
-            } catch {
-                vpEnabled = false
-            }
-            #endif
-
-            engine.connect(player, to: engine.mainMixerNode, format: playbackFormat)
-
-            let inputNode = engine.inputNode
-            let inputFormat = inputNode.outputFormat(forBus: 0)
-            if inputFormat.sampleRate > 0 && inputFormat.channelCount > 0 {
-                let tapFrames = AVAudioFrameCount(max(512, min(4096, Int(inputFormat.sampleRate * 0.04))))
-                inputNode.installTap(onBus: 0, bufferSize: tapFrames, format: inputFormat) { [weak self] buffer, _ in
-                    self?.processCapturedInputBuffer(buffer)
-                }
-                tapInstalled = true
-            } else if needsMicrophone {
-                throw LiveVoiceV2Error.transportUnavailable("The microphone did not come back.")
-            }
-        } else {
-            engine.connect(player, to: engine.mainMixerNode, format: playbackFormat)
-        }
-        do {
-            if let startEngine { try startEngine(engine) } else if hardwareMode == .liveHardware { engine.prepare(); try engine.start() }
-        } catch {
-            if tapInstalled { engine.inputNode.removeTap(onBus: 0) }
-            throw error
-        }
-
-        audioEngine = engine
-        playerNode = player
-        isInputTapInstalled = tapInstalled
+        let graph = try LiveVoiceEngineGraph(
+            sampleRateHz: safeRate, isLive: hardwareMode == .liveHardware, needsMicrophone: needsMicrophone, startEngine: startEngine
+        ) { [weak self] buffer in self?.processCapturedInputBuffer(buffer) }
+        self.graph = graph
         stateLock.withLock {
             configuredDownlinkSampleRateHz = safeRate
-            isVoiceProcessingEnabled = vpEnabled
+            isVoiceProcessingEnabled = graph.usesVoiceProcessing
         }
     }
 
-    private func reconfigurePlayerNodeFormatOnQueue(
-        engine: AVAudioEngine,
-        player: AVAudioPlayerNode,
-        sampleRateHz: Int
-    ) -> Bool {
-        let safeRate = LiveVoiceV2PcmAudioCodec.sanitizedSampleRateHz(sampleRateHz)
-        guard let targetFormat = AVAudioFormat(
-            commonFormat: .pcmFormatFloat32,
-            sampleRate: Double(safeRate),
-            channels: 1,
-            interleaved: false
-        ) else {
-            return false
-        }
-
-        // Flush gate before disconnecting so pre-switch completion callbacks are ignored.
-        stateLock.withLock {
-            _ = downlinkGate.flush()
-        }
-        player.stop()
-        player.reset()
-        engine.disconnectNodeOutput(player)
-        engine.connect(player, to: engine.mainMixerNode, format: targetFormat)
-        stateLock.withLock {
-            configuredDownlinkSampleRateHz = safeRate
-        }
-        if hardwareMode == .liveHardware && !engine.isRunning {
-            try? engine.start()
-        }
-        return true
-    }
-
-    private func pauseEngineOnQueue() {
-        if let player = playerNode {
-            player.stop()
-            player.reset()
-        }
-        if let engine = audioEngine {
-            if isInputTapInstalled {
-                engine.inputNode.removeTap(onBus: 0)
-                isInputTapInstalled = false
-            }
-            if engine.isRunning {
-                engine.pause()
-            }
-        }
+    /// An engine that refused a change is not used again. The call hears that it needs a new one, as after a change by the system, and
+    /// ends with a reason when that does not work either.
+    private func loseGraphOnQueue(_ error: any Error) {
+        GoatCoreLog.warning("Live voice gives up its audio engine: \(error.localizedDescription)")
+        teardownEngineOnlyOnQueue()
+        lostGraphs += 1
+        let handler = stateLock.withLock { eventHandler }
+        handler?(.engineConfigurationChanged)
     }
 
     private func teardownEngineOnlyOnQueue() {
@@ -618,22 +528,8 @@ public final class AVFoundationLiveVoiceAudioManager: LiveVoiceAudioSessionManag
         uplinkConverterLock.withLock {
             uplinkConverter = nil
         }
-        if let player = playerNode {
-            player.stop()
-            player.reset()
-        }
-        if let engine = audioEngine {
-            if isInputTapInstalled {
-                engine.inputNode.removeTap(onBus: 0)
-            }
-            if engine.isRunning {
-                engine.stop()
-            }
-            engine.reset()
-        }
-        audioEngine = nil
-        playerNode = nil
-        isInputTapInstalled = false
+        graph?.tearDown()
+        graph = nil
     }
 
     private func installEngineConfigurationObserverOnQueue() {
@@ -645,7 +541,7 @@ public final class AVFoundationLiveVoiceAudioManager: LiveVoiceAudioSessionManag
         if let oldToken {
             NotificationCenter.default.removeObserver(oldToken)
         }
-        guard let engine = audioEngine else { return }
+        guard let engine = graph?.engine else { return }
         let token = NotificationCenter.default.addObserver(
             forName: .AVAudioEngineConfigurationChange,
             object: engine,
@@ -685,16 +581,7 @@ public final class AVFoundationLiveVoiceAudioManager: LiveVoiceAudioSessionManag
         teardownEngineOnlyOnQueue()
         #endif
 
-        #if os(iOS) && canImport(AVFoundation)
-        if deactivateAudioSession, shouldDeactivate, hardwareMode == .liveHardware {
-            let session = AVAudioSession.sharedInstance()
-            try? session.overrideOutputAudioPort(.none)
-            try? session.setActive(false, options: [.notifyOthersOnDeactivation])
-        }
-        #else
-        _ = deactivateAudioSession
-        _ = shouldDeactivate
-        #endif
+        if deactivateAudioSession, shouldDeactivate, hardwareMode == .liveHardware { Self.endAudioSession(of: sessionID) }
     }
 
     private func removeObserversSync() {
@@ -727,7 +614,7 @@ public final class AVFoundationLiveVoiceAudioManager: LiveVoiceAudioSessionManag
             try? session.setPreferredSampleRate(Double(LiveVoicePcmConstants.canonicalUplinkSampleRateHz))
             try? session.setPreferredIOBufferDuration(0.02)
         }
-        try session.setActive(true)
+        try Self.sessionOwner.take(sessionID) { try session.setActive(true) }
         stateLock.withLock { isAudioSessionActive = true }
         try? session.overrideOutputAudioPort(speakerEnabled ? .speaker : .none)
     }
@@ -790,6 +677,29 @@ public final class AVFoundationLiveVoiceAudioManager: LiveVoiceAudioSessionManag
         }
     }
     #endif
+}
+
+/// Which call the app's one audio session belongs to. The session changes with the lock held, so the end of one call and the start of the
+/// next cannot come between each other.
+final class LiveVoiceSessionOwner: @unchecked Sendable {
+    private let lock = NSLock()
+    private var owner: UUID?
+
+    func take(_ id: UUID, activate: () throws -> Void) rethrows {
+        try lock.withLock {
+            try activate()
+            owner = id
+        }
+    }
+
+    /// Runs `deactivate` only when `id` still has the session.
+    func release(_ id: UUID, deactivate: () -> Void) {
+        lock.withLock {
+            guard owner == id else { return }
+            owner = nil
+            deactivate()
+        }
+    }
 }
 
 private struct UncheckedSendableBox<T>: @unchecked Sendable {

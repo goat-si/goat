@@ -23,10 +23,12 @@
 //!   the group (the job on Windows) is killed and the subprocess reaped. Cancelling
 //!   [`SharedMcpStdioPool::shutdown`] does not stop this, and overlapping calls all wait for it.
 
+mod secret_env;
 mod spec;
 mod teardown;
 mod transport;
 
+pub use secret_env::StdioSecretSpawnContext;
 pub use spec::{
     DEFAULT_IDLE_TTL, DEFAULT_MAX_IN_FLIGHT_PER_SERVER, DEFAULT_MAX_LINE_BYTES,
     DEFAULT_MAX_POOLED_SERVERS, DEFAULT_REQUEST_TIMEOUT, DEFAULT_SHUTDOWN_GRACE,
@@ -142,7 +144,7 @@ impl PooledServerSlot {
             slot_id,
             generation,
             server_name: spec.server_name.clone(),
-            env_key_count: spec.env.len(),
+            env_key_count: spec.env.len() + spec.env_secret_refs.len(),
             key,
             spec,
             pid: AtomicU32::new(0),
@@ -221,6 +223,7 @@ impl PooledServerSlot {
 struct SharedPoolState {
     config: StdioPoolConfig,
     hmac_key: [u8; 32],
+    secret_resolver: Option<Arc<dyn goat2_host_secrets::mcp_env_ref::McpEnvSecretResolver>>,
     inner: Mutex<PoolInner>,
     change_tx: watch::Sender<u64>,
 }
@@ -240,6 +243,21 @@ impl Default for SharedMcpStdioPool {
 impl SharedMcpStdioPool {
     /// Construct a new pool with validated `config` and a fresh per-pool random HMAC key.
     pub fn new(config: StdioPoolConfig) -> Result<Self, StdioPoolError> {
+        Self::new_inner(config, None)
+    }
+
+    /// Construct a new pool equipped with a spawn-time `McpEnvSecretResolver` for `env_secret_refs`.
+    pub fn with_secret_resolver(
+        config: StdioPoolConfig,
+        resolver: Arc<dyn goat2_host_secrets::mcp_env_ref::McpEnvSecretResolver>,
+    ) -> Result<Self, StdioPoolError> {
+        Self::new_inner(config, Some(resolver))
+    }
+
+    fn new_inner(
+        config: StdioPoolConfig,
+        secret_resolver: Option<Arc<dyn goat2_host_secrets::mcp_env_ref::McpEnvSecretResolver>>,
+    ) -> Result<Self, StdioPoolError> {
         config.validate()?;
         let mut hmac_key = [0u8; 32];
         rand::rng().fill_bytes(&mut hmac_key);
@@ -248,6 +266,7 @@ impl SharedMcpStdioPool {
             state: Arc::new(SharedPoolState {
                 config,
                 hmac_key,
+                secret_resolver,
                 inner: Mutex::new(PoolInner {
                     closed: false,
                     next_slot_id: 1,
@@ -275,6 +294,7 @@ impl SharedMcpStdioPool {
                     state: Arc::new(SharedPoolState {
                         config: StdioPoolConfig::default(),
                         hmac_key: [0u8; 32],
+                        secret_resolver: None,
                         inner: Mutex::new(PoolInner {
                             closed: true,
                             next_slot_id: 1,
@@ -302,7 +322,12 @@ impl SharedMcpStdioPool {
     pub fn canonical_key(&self, spec: &StdioServerSpec) -> Result<StdioPoolKey, StdioPoolError> {
         validate_spec(spec)?;
         let canon_cwd = canonicalize_existing_dir(&spec.cwd)?;
-        let env_digest = compute_env_digest(&self.state.hmac_key, &spec.env);
+        let env_digest = compute_env_digest(
+            &self.state.hmac_key,
+            &spec.env,
+            &spec.env_secret_refs,
+            spec.secret_spawn_context.as_ref(),
+        );
         Ok(StdioPoolKey {
             command: spec.command.clone(),
             args: spec.args.clone(),
@@ -329,6 +354,19 @@ impl SharedMcpStdioPool {
             spec,
             slot: Mutex::new(Arc::clone(&slot)),
         };
+        if !created_new && !lease.spec.env_secret_refs.is_empty() {
+            let now_ms =
+                i64::try_from(std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_millis()))
+                    .unwrap_or(i64::MAX);
+            if let Err(err) = secret_env::verify_secret_env_active(
+                &lease.spec,
+                self.state.secret_resolver.as_deref(),
+                now_ms,
+            ) {
+                self.evict_slot(&slot, "secretRef revoked or drifted", false);
+                return Err(err);
+            }
+        }
         if let Err(err) = self.ensure_slot_started(&slot, &handle).await {
             if created_new {
                 self.evict_slot(&slot, "initial spawn failed", false);
@@ -482,7 +520,14 @@ impl SharedMcpStdioPool {
             return Err(StdioPoolError::PoolClosed);
         };
 
-        let (process, stdin, stdout) = match spawn_stdio_child(&slot.spec, &slot.key.cwd) {
+        let now_ms = i64::try_from(std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_millis()))
+            .unwrap_or(i64::MAX);
+        let (process, stdin, stdout) = match spawn_stdio_child(
+            &slot.spec,
+            &slot.key.cwd,
+            self.state.secret_resolver.as_deref(),
+            now_ms,
+        ) {
             Ok(parts) => parts,
             Err(err) => {
                 *rt = SlotRuntime::Dead(err.to_string());
@@ -560,6 +605,13 @@ impl SharedMcpStdioPool {
 
     fn evict_slot(&self, slot: &Arc<PooledServerSlot>, reason: &str, count_eviction: bool) {
         self.retire_slot(slot, count_eviction);
+        let process = {
+            let inner = self.state.inner.lock().unwrap_or_else(|e| e.into_inner());
+            inner.processes.get(&slot.slot_id).cloned()
+        };
+        if let Some(process) = process {
+            process.request(reason);
+        }
         slot.fail_all_pending(reason);
     }
 

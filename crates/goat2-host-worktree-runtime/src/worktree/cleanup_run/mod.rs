@@ -807,6 +807,11 @@ async fn run_pass_inner(
             )
             .await;
             let e = record_removal_outcome(&data_dir, &d, reason, size, outcome, &mut removed);
+            if e.outcome != StorageCleanupOutcome::Removed {
+                // The report lives in memory only; without this line nobody could tell later.
+                let path = d.facts.entry.path.display();
+                tracing::info!(%path, reason = %e.reason.0, "a worktree due for cleanup stayed");
+            }
             progress.checked(&e.outcome);
             entries.push(e);
         }

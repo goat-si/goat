@@ -72,7 +72,7 @@ struct BotRosterLayout {
     /// The core leaves out a bot without a computer.
     private static let noComputer = "-"
     private static var now: Int64 { Int64(Date().timeIntervalSince1970 * 1_000) }
-    static func milliseconds(_ date: Date) -> Int64 { Int64((date.timeIntervalSince1970 * 1_000).rounded()) }
+    static func milliseconds(_ date: Date) -> Int64 { Int64(saturating: (date.timeIntervalSince1970 * 1_000).rounded()) }
 
     private static func store(_ bots: [BotRosterItem]) -> RustBotSessionStoreBridge {
         let store = RustBotSessionStoreBridge()

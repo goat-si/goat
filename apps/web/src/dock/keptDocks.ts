@@ -29,7 +29,10 @@ export interface KeptDock {
   readonly own?: string | undefined;
   /** The composer draft store key of that message, whose quote stays with it. This page only. */
   readonly messageDraftKey?: string | null | undefined;
-  /** Puts the set-aside message back into the composer's draft, also after the chat is gone. */
+  /**
+   * Puts the set-aside message back where a composer without a draft store key keeps its text. It holds the chat that made it,
+   * unmounted or not, so it is here only while a question has that composer (its message may be empty).
+   */
   readonly restore?: ((message: string) => void) | undefined;
 }
 
@@ -73,6 +76,12 @@ export function keptDock(key: string, draftKey?: string | null): KeptDock | unde
   }
 }
 
+/** The kept dock's values for a chat that mounts. Holding the dock itself would keep the chat before it alive, and that one the chat before. */
+export function keptDockValues(key: string, draftKey?: string | null): Pick<KeptDock, "drafts" | "indexes" | "message" | "shownMode"> | undefined {
+  const dock = keptDock(key, draftKey);
+  return dock && { drafts: dock.drafts, indexes: dock.indexes, message: dock.message, shownMode: dock.shownMode };
+}
+
 /**
  * `open`: the requests still open, null while the host has not said. An answer to a closed one is not stored. Only what
  * this page changed is written, so a window that merely shows the thread never replaces what another one typed.
@@ -104,7 +113,10 @@ registerTypedCarrier((from) => {
     if (thread === null) continue;
     const own = dockKeys(from, thread);
     if (own.key !== key) continue;
-    if (dock.message !== null) dock.restore?.(dock.message);
+    if (dock.message !== null) {
+      if (dock.messageDraftKey) setComposerDraftText(dock.messageDraftKey, dock.message);
+      else dock.restore?.(dock.message);
+    }
     const settled: KeptDock = { drafts: dock.drafts, indexes: dock.indexes, message: null, shownMode: null };
     keepDock(key, settled, own.draftKey, null);
     left.push({ thread, dock: { ...settled, own: dock.own }, ...quoteOf(from, dock.messageDraftKey) });

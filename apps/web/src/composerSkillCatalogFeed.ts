@@ -5,6 +5,7 @@ import { useSyncExternalStore } from "react";
 import type { ComposerSkillCatalog, ComposerSkillEntry } from "@goat2/client";
 import type { HostClient } from "./host/client.ts";
 import type { ConnectionState } from "./host/transport.ts";
+import { createKeyedStores } from "./lib/keyedStores.ts";
 
 export const COMPOSER_SKILL_CATALOG_TTL_MS = 30_000;
 
@@ -47,6 +48,7 @@ interface EnsureOptions {
 class ComposerSkillCatalogStore {
   private readonly client: HostClient;
   private readonly cwd: string | null;
+  private readonly onUsed: () => void;
   private catalog: ComposerSkillCatalog | null = null;
   private fetchedAt: number | null = null;
   private loading = false;
@@ -62,9 +64,10 @@ class ComposerSkillCatalogStore {
   private pendingEnsure: EnsureOptions | null = null;
   private lastConnection: ConnectionState | undefined;
 
-  constructor(client: HostClient, cwd: string | null) {
+  constructor(client: HostClient, cwd: string | null, onUsed: () => void) {
     this.client = client;
     this.cwd = cwd;
+    this.onUsed = onUsed;
     this.lastConnection = readConnection(client);
     // Mock clients without `watchComposerSkillsCapability` allow direct RPC testing.
     if (typeof client.watchComposerSkillsCapability !== "function") {
@@ -153,6 +156,7 @@ class ComposerSkillCatalogStore {
   readonly subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener);
     if (this.listeners.size === 1) {
+      this.onUsed();
       this.attachWatchers();
     }
     return () => {
@@ -162,6 +166,14 @@ class ComposerSkillCatalogStore {
       }
     };
   };
+
+  isIdle(): boolean {
+    return this.listeners.size === 0 && this.inFlight === null;
+  }
+
+  release(): void {
+    this.detachWatchers();
+  }
 
   readonly getSnapshot = (): ComposerSkillCatalogFeedSnapshot => this.snapshot;
 
@@ -250,23 +262,13 @@ class ComposerSkillCatalogStore {
   }
 }
 
-let clientStores = new WeakMap<HostClient, Map<string, ComposerSkillCatalogStore>>();
-
-/** A thread on another machine has its own catalog (that machine's skills); `scope` keys it apart from any cwd. */
-function getStore(client: HostClient, cwd: string | null, scope?: string): ComposerSkillCatalogStore {
-  let byCwd = clientStores.get(client);
-  if (!byCwd) {
-    byCwd = new Map<string, ComposerSkillCatalogStore>();
-    clientStores.set(client, byCwd);
-  }
-  const key = scope !== undefined ? `scope:${scope}` : (cwd ?? "");
-  let store = byCwd.get(key);
-  if (!store) {
-    store = new ComposerSkillCatalogStore(client, cwd);
-    byCwd.set(key, store);
-  }
-  return store;
-}
+const SCOPE = "scope:";
+/** One catalog per folder. A thread on another machine has its own (that machine's skills); `scope` keys it apart from any cwd. */
+const stores = createKeyedStores((client: HostClient, key: string, onUsed) => {
+  const cwd = key === "" || key.startsWith(SCOPE) ? null : key;
+  return new ComposerSkillCatalogStore(client, cwd, onUsed);
+});
+const storeKey = (cwd: string | null, scope?: string): string => (scope !== undefined ? SCOPE + scope : (cwd ?? ""));
 
 const NOOP_SUBSCRIBE = () => () => {};
 const GET_EMPTY_SNAPSHOT = () => EMPTY_SNAPSHOT;
@@ -277,7 +279,7 @@ export function ensureComposerSkillCatalogLoaded(
   options?: EnsureOptions & { readonly scope?: string },
 ): Promise<void> | null {
   if (!client) return null;
-  return getStore(client, cwd, options?.scope).ensureLoaded(options);
+  return stores.get(client, storeKey(cwd, options?.scope)).ensureLoaded(options);
 }
 
 /** A thread (or new thread draft) on another machine reads that machine's skills when this host can (host status
@@ -305,7 +307,7 @@ export function useComposerSkillCatalogFeed(
   cwd: string | null,
   scope?: string,
 ): ComposerSkillCatalogFeedSnapshot {
-  const store = client ? getStore(client, cwd, scope) : null;
+  const store = client ? stores.get(client, storeKey(cwd, scope)) : null;
   return useSyncExternalStore(
     store ? store.subscribe : NOOP_SUBSCRIBE,
     store ? store.getSnapshot : GET_EMPTY_SNAPSHOT,
@@ -314,5 +316,10 @@ export function useComposerSkillCatalogFeed(
 }
 
 export function __resetComposerSkillCatalogFeedForTests(): void {
-  clientStores = new WeakMap<HostClient, Map<string, ComposerSkillCatalogStore>>();
+  stores.clear();
+}
+
+/** The catalog kept for a folder or scope, if any. */
+export function composerSkillCatalogFeedForTest(client: HostClient, cwd: string | null, scope?: string): ComposerSkillCatalogStore | undefined {
+  return stores.peek(client, storeKey(cwd, scope));
 }

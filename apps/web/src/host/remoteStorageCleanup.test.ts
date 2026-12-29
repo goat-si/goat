@@ -4,9 +4,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ClientFrame, HostFrame, MachineRef } from "@goat2/contracts-rs";
 import { HostClient } from "./client.ts";
-import type { StorageCleanupFeed } from "@goat2/client";
+import { REMOTE_STORAGE_RETRY_MS, type RemoteStorageCleanupFeed, type StorageCleanupFeed } from "@goat2/client";
 import { memoryStorage } from "./outbox.ts";
-import { REMOTE_STORAGE_RETRY_MS, type RemoteStorageCleanupFeed } from "./remoteStorageCleanup.ts";
 import type { ConnectionState, Transport } from "./transport.ts";
 
 const MAC_B: MachineRef = { nodeId: "node-mac-b", name: "Mac B" };

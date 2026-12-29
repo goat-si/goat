@@ -147,14 +147,15 @@ extension SelectableMarkdownTextView {
             let selection = view.selectedRange
             ThreadMarkdownLiveText.append(addition, to: view.textStorage, content: view.textLayoutManager?.textContentManager)
             if view.selectedRange != selection { view.selectedRange = selection }
+            view.textGrew(by: addition)
         } else {
             view.attributedText = next
+            view.textWasReplaced()
         }
         coordinator.lastAppliedText = next
         coordinator.lastAppliedCacheKey = result.cacheKey
         coordinator.lastAppliedHighlightInlineTokens = highlightInlineTokens
         view.markTextLayoutDirty()
-        view.setNeedsDisplay()
     }
 }
 #endif

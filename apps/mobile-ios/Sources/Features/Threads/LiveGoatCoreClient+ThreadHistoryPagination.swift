@@ -350,7 +350,7 @@ extension LiveGoatCoreClient: ThreadHistoryPaginationClient {
     /// The store keeps no time with a page, so the page carries it as its first field.
     static func stamped(_ pageJSON: String, at date: Date) -> String {
         guard pageJSON.first == "{", pageJSON.dropFirst().first(where: { !$0.isWhitespace }) == "\"" else { return pageJSON }
-        return "\(savedAtPrefix)\(Int64(date.timeIntervalSince1970 * 1_000)),\(pageJSON.dropFirst())"
+        return "\(savedAtPrefix)\(Int64(saturating: date.timeIntervalSince1970 * 1_000)),\(pageJSON.dropFirst())"
     }
 
     static func savedDate(ofPage pageJSON: String) -> Date? {

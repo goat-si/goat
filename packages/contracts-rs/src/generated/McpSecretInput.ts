@@ -7,4 +7,4 @@ import type { SecretReference } from "./SecretReference.ts";
  * `Debug` is redacted and deserialization errors are fixed strings so secret material is never
  * printed or echoed.
  */
-export type McpSecretInput = { "kind": "keep" } | { "kind": "value", value: string, } | { "kind": "reference", reference: SecretReference, };
+export type McpSecretInput = { "kind": "keep" } | { "kind": "value", value: string, } | { "kind": "reference", reference: SecretReference, } | { "kind": "secret_ref", secretRef: string, };

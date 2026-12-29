@@ -25,7 +25,7 @@ public final class WorkspaceConversationFindBridge: @unchecked Sendable {
         #if canImport(GoatClientCore)
         return handle.parseIso8601TimestampMs(iso: iso)
         #else
-        return RFC3339FastParser.parseDate(iso).map { Int64(($0.timeIntervalSince1970 * 1000.0).rounded()) }
+        return RFC3339FastParser.parseDate(iso).map { Int64(saturating: ($0.timeIntervalSince1970 * 1000.0).rounded()) }
         #endif
     }
 
@@ -105,7 +105,7 @@ extension WorkspaceViewModel {
         #if canImport(GoatClientCore)
         let nowMs = Int64(now.timeIntervalSince1970 * 1000)
         let candidates: [[String: Any]] = threads.map { t in
-            let updatedMs = Int64((t.updatedAt ?? now).timeIntervalSince1970 * 1000)
+            let updatedMs = Int64(saturating: (t.updatedAt ?? now).timeIntervalSince1970 * 1000)
             var row: [String: Any] = [
                 "environmentId": t.machineID,
                 "threadId": t.id,
@@ -125,7 +125,7 @@ extension WorkspaceViewModel {
             case .approval, .input, .request, .ready: break
             }
             if let promptAt = t.lastPromptAt {
-                row["latestUserMessageAtMs"] = Int64(promptAt.timeIntervalSince1970 * 1000)
+                row["latestUserMessageAtMs"] = Int64(saturating: promptAt.timeIntervalSince1970 * 1000)
             }
             return row
         }
@@ -137,7 +137,7 @@ extension WorkspaceViewModel {
                let root = try? JSONSerialization.jsonObject(with: outData) as? [String: Any],
                (root["ok"] as? Bool) == true,
                let result = root["data"] as? [String: Any] {
-                let byKey = Dictionary(uniqueKeysWithValues: threads.map { ("\($0.machineID):\($0.id)", $0) })
+                let byKey = Dictionary(threads.map { ("\($0.machineID):\($0.id)", $0) }, uniquingKeysWith: { _, latest in latest })
                 var ordered: [ThreadSummary] = []
                 var seen = Set<String>()
                 if let priority = result["priority"] as? [[String: Any]] {

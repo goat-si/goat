@@ -116,6 +116,7 @@ public struct PullRequestEditView: View {
                             activeToken = nil
                             completionItems = []
                         }
+                        .disabled(isSaving)
                     }
 
                     editorArea

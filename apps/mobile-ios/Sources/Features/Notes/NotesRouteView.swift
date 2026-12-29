@@ -413,7 +413,7 @@ public struct NotesRouteScreen: View {
             }
         }
         .onChange(of: workspace.snapshot?.machines) { _, machines in
-            let previousByID = Dictionary(uniqueKeysWithValues: viewModel.hubs.map { ($0.id, $0) })
+            let previousByID = Dictionary(viewModel.hubs.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
             viewModel.hubs = Self.makeHubs(from: machines ?? [], client: workspace.client).map { hub in
                 guard hub.isConnected,
                       hub.accessState == .checking,

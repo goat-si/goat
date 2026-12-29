@@ -63,6 +63,8 @@ pub struct BotState {
     pub alerts_wake: std::sync::Arc<tokio::sync::Notify>,
     /// Bumped when routing changes what the inbox shows ([decisions::watch]).
     pub inbox_gen: tokio::sync::watch::Sender<u64>,
+    /// What the log said about open requests ([decisions::inbox]).
+    pub asked: goat2_host_mcp::asked_items::AskedItems,
     /// The bot model policy switch, read once when the host is made ([model_policy::SWITCH_ENV]).
     pub model_policy_on: std::sync::atomic::AtomicBool,
     pub expiry: goat2_host_kit::armed_timer::ArmedTimer, // the expiry tick (Perf-R8)
@@ -78,6 +80,7 @@ impl Default for BotState {
             alerts_seq: tokio::sync::watch::channel(0).0,
             alerts_wake: std::sync::Arc::default(),
             inbox_gen: tokio::sync::watch::channel(0).0,
+            asked: Default::default(),
             model_policy_on: std::sync::atomic::AtomicBool::new(false),
             expiry: Default::default(),
         }

@@ -496,8 +496,8 @@ public final class GoatTerminalCoreView: UIView, UITextFieldDelegate, @preconcur
         Self.minimumVerticalScrollStepPoints
       )
       let totalVerticalPoints = pendingVerticalScrollPoints + translation.y
-      let verticalSteps = Int(totalVerticalPoints / stepSize)
-      pendingVerticalScrollPoints = totalVerticalPoints - (CGFloat(verticalSteps) * stepSize)
+      let (verticalSteps, rest) = TerminalPixelGeometry.scrollSteps(points: totalVerticalPoints, step: stepSize)
+      pendingVerticalScrollPoints = rest
 
       guard verticalSteps != 0 else {
         gesture.setTranslation(.zero, in: terminalViewport)

@@ -17,8 +17,11 @@ var packageTargets: [Target] = [
         name: "GhosttyKit",
         path: "../../native/libghostty-ios/GhosttyKit.xcframework"
     ),
+    // Turns the Objective-C exceptions of AVFoundation into errors, which Swift alone cannot.
+    .target(name: "GoatObjCExceptionGuard", path: "ObjC/GoatObjCExceptionGuard"),
 ]
 var coreDependencies: [Target.Dependency] = [
+    .target(name: "GoatObjCExceptionGuard"),
     .target(name: "GhosttyKit", condition: .when(platforms: [.iOS])),
 ]
 
@@ -46,6 +49,7 @@ if hasLocalGoatClientCore {
 var coreExcludes: [String] = [
     "Configs",
     "Extensions",
+    "ObjC",
     "README.md",
     "Resources/Assets.xcassets",
     "Resources/InfoPlist.xcstrings",

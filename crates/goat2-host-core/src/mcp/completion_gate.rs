@@ -1097,4 +1097,75 @@ mod restart_tests {
         assert_eq!(attempts.load(Ordering::SeqCst), 1);
         host.shutdown().await;
     }
+
+    /// A launched thread nobody views holds no live ring and no warm slot, and its questions, failed
+    /// preparations and run ends still wake the launcher.
+    #[tokio::test]
+    async fn an_unviewed_launch_holds_no_live_ring_and_still_wakes_its_launcher() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = open_host(&dir).await;
+        let launcher = thread(&host, &dir, "launcher");
+        let lanes: Vec<_> = (0..40).map(|_| thread(&host, &dir, "lane")).collect();
+        for lane in &lanes {
+            bind(&host, &launcher, lane);
+            let (host, lane, to) = (host.clone(), lane.clone(), launcher.clone());
+            spawn_local_completion_watcher(host, lane, to, CORRELATION.into(), true, None);
+        }
+        host.sweep_live();
+        assert_eq!(
+            host.live_residency().hot_entries,
+            0,
+            "{:?}",
+            host.live_residency()
+        );
+        let lane = lanes.last().unwrap();
+        assert!(!host.holds_warm_slot(lane));
+
+        let wakes = |prefix: &str| {
+            let lines = host.inner.store.read_after(&launcher, 0).unwrap();
+            let key = |l: &goat2_contracts::LogLine| match &l.event {
+                LogEvent::InputAccepted(input) => input.client_request_id.starts_with(prefix),
+                _ => false,
+            };
+            lines.iter().filter(|l| key(l)).count()
+        };
+        let mut item = crate::engine::fake::assistant_item(lane, &"prep".into(), "turn", "");
+        item.body = serde_json::from_value(serde_json::json!({
+            "type": "workspace_preparation", "error": "no space", "canRetry": true, "log": null
+        }))
+        .unwrap();
+        let failed = goat2_contracts::ItemCompleted::new("run-prep".into(), item, None);
+        host.append(lane, vec![LogEvent::ItemCompleted(Box::new(failed))])
+            .unwrap();
+        until("the failed preparation wakes", || {
+            wakes("local-preparation:") == 1
+        })
+        .await;
+        run(&host, lane, &RunId::new("run-unviewed"));
+        until("the run end wakes", || wakes("local-complete:") == 1).await;
+        assert!(!host.has_live_entry(lane));
+
+        // More lines at once than the watcher's channel holds: it reads them from the log.
+        let text = |n| {
+            let id = format!("t{n}").as_str().into();
+            crate::engine::fake::assistant_item(lane, &id, "turn", "")
+        };
+        let done = |n| goat2_contracts::ItemCompleted::new("run-burst".into(), text(n), None);
+        let burst = (0..100).map(|n| LogEvent::ItemCompleted(Box::new(done(n))));
+        host.append(lane, burst.collect()).unwrap();
+        run(&host, lane, &RunId::new("run-burst"));
+        until("the run end after a burst wakes", || {
+            wakes("local-complete:") == 2
+        })
+        .await;
+
+        // The watchers of a deleted thread end.
+        use tokio::sync::broadcast::error::RecvError;
+        let mut rx = host.inner.mesh.remote_dispatch().lines.watch(&lanes[0]);
+        host.delete_thread_hard(&lanes[0]).await.unwrap();
+        let ended = async { while !matches!(rx.recv().await, Err(RecvError::Closed)) {} };
+        let ended = tokio::time::timeout(Duration::from_secs(10), ended).await;
+        ended.expect("the channel of a deleted thread is open");
+        host.shutdown().await;
+    }
 }

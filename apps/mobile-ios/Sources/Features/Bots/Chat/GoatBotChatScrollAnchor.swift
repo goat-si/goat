@@ -30,8 +30,8 @@ struct GoatBotFeedScrollGeometry: Equatable, Sendable {
         let topScrolled = offsetY.isFinite ? max(0, offsetY + safeInsetTop) : 0
         let bucket: UInt8 = topScrolled <= 0.5 ? 0 : (topScrolled < ThreadFeedTopEdgeFadeOverlay.fadeHeight ? 1 : 2)
         return GoatBotFeedScrollGeometry(
-            roundedContentHeight: Int(safeContent.rounded()),
-            roundedViewportHeight: Int(safeContainer.rounded()),
+            roundedContentHeight: Int(saturating: safeContent.rounded()),
+            roundedViewportHeight: Int(saturating: safeContainer.rounded()),
             nearBottom: nearBottom,
             contentFits: contentFits,
             topFadeBucket: bucket,

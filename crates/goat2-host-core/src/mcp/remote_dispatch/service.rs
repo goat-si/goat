@@ -62,6 +62,7 @@ impl RemoteDispatchService {
                 next_remote_view: 0,
             }),
             attachments: Default::default(),
+            lines: Default::default(),
             artifacts: Default::default(),
             legacy_cancel_for_tests: std::sync::atomic::AtomicBool::new(false),
             child_refresh: Mutex::new(()),

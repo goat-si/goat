@@ -424,7 +424,7 @@ public enum BotWorkStallFilter {
               let d2 = RFC3339FastParser.parseDate(rhs) else {
             return !lhs.isEmpty && lhs == rhs
         }
-        return Int64((d1.timeIntervalSince1970 * 1000).rounded()) == Int64((d2.timeIntervalSince1970 * 1000).rounded())
+        return Int64(saturating: (d1.timeIntervalSince1970 * 1000).rounded()) == Int64(saturating: (d2.timeIntervalSince1970 * 1000).rounded())
     }
 
     /// Mirrors `currentStalls` (`BotStallDock.tsx:45-64`): keeps only stalls whose ledger row

@@ -249,33 +249,6 @@ export const textInputStyle: CSSProperties = {
   paddingInline: 10,
 };
 
-export const switchTrackStyle = (checked: boolean, disabled: boolean): CSSProperties => ({
-  boxSizing: "border-box",
-  appearance: "none",
-  position: "relative",
-  width: 36,
-  height: 20,
-  padding: 2,
-  borderRadius: 999,
-  border: "none",
-  backgroundColor: checked ? "var(--fg-primary, var(--goat2-ink))" : "var(--goat2-toggle-off)",
-  cursor: disabled ? "not-allowed" : "pointer",
-  opacity: disabled ? 0.5 : 1,
-  display: "inline-flex",
-  alignItems: "center",
-  flexShrink: 0,
-});
-
-export const switchThumbStyle = (checked: boolean): CSSProperties => ({
-  width: 16,
-  height: 16,
-  borderRadius: 999,
-  backgroundColor: "var(--goat2-surface)",
-  boxShadow: "var(--goat2-shadow-switch-thumb)",
-  transform: checked ? "translateX(16px)" : "translateX(0px)",
-  display: "block",
-});
-
 export function disabledStyle(disabled: boolean): CSSProperties {
   return disabled ? { opacity: 0.48, cursor: "not-allowed" } : {};
 }

@@ -182,9 +182,8 @@ final class MobileLoginBrowser: NSObject, ASWebAuthenticationPresentationContext
     }
 
     func cancel() {
-        let activeSession = session
-        session = nil
-        activeSession?.cancel()
+        session?.cancel()
+        releaseSession()
         resumeCancellation()
     }
 
@@ -192,8 +191,13 @@ final class MobileLoginBrowser: NSObject, ASWebAuthenticationPresentationContext
         finish(outcome: Self.classifyCompletion(url: url, error: error))
     }
 
-    private func finish(outcome: MobileLoginBrowserOutcome) {
+    private func releaseSession() {
+        if let session { FinishedWebSignIn.hold(session) }
         session = nil
+    }
+
+    private func finish(outcome: MobileLoginBrowserOutcome) {
+        releaseSession()
         let continuation = pending
         pending = nil
         switch outcome {

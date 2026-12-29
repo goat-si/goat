@@ -25,13 +25,15 @@ pub(super) enum CandidateKind {
     Conversation(String),
     /// One-off conversation marked by GOAT — no reference scan, goes after `min_idle`.
     OneOff,
-    /// Strictly ephemeral brain sub-artifact of a referenced conversation
+    /// Strictly ephemeral brain sub-artifact of a conversation that stays: one a thread runs in
+    /// ("on_card"), or one only named somewhere (an agent another conversation started)
     /// (`steps/<n>/output.txt`, `tasks/`, `.tempmediaStorage/<entry>`,
     /// `logs/transcript_full.jsonl`, `logs/chunks/transcript_full`).
     /// Never deletes the conversation DB, UI media in `steps/`, or active/`<7d` threads.
     BrainEphemera {
         profile: PathBuf,
         conversation_id: String,
+        on_card: bool,
     },
 }
 
@@ -64,6 +66,7 @@ impl Candidate {
             CandidateKind::BrainEphemera {
                 profile,
                 conversation_id,
+                ..
             } => locked(
                 &profile
                     .join("presence")
@@ -355,7 +358,7 @@ pub(super) fn candidates(
     }
 }
 
-/// Strictly ephemeral brain sub-artifacts of a referenced conversation:
+/// Strictly ephemeral brain sub-artifacts of a conversation that stays:
 /// - `.system_generated/steps/<n>` when it holds ONLY `output.txt` (or `.system_generated/steps/<n>/output.txt`
 ///   when other files such as `media_*.png` served by thread media sit beside it),
 /// - `.system_generated/tasks`,
@@ -365,7 +368,7 @@ pub(super) fn candidates(
 ///
 /// Every intermediate directory is verified with `symlink_metadata` (never following symlinks),
 /// and actual renames are anchored via `openat(O_NOFOLLOW)` + `renameat` in [super::tree].
-fn brain_ephemera(profile: &Path, id: &str, ctx: &Context) -> Vec<Candidate> {
+pub(super) fn brain_ephemera(profile: &Path, id: &str, ctx: &Context) -> Vec<Candidate> {
     let brain_root = profile.join("brain");
     if !is_real_dir(&brain_root) {
         return Vec::new();
@@ -375,6 +378,7 @@ fn brain_ephemera(profile: &Path, id: &str, ctx: &Context) -> Vec<Candidate> {
         return Vec::new();
     }
     let (used, active) = conversation_use(profile, id, ctx);
+    let on_card = has_conversation(ctx, id);
     let conversations_dir = profile.join("conversations");
     let guard_paths = vec![
         conversations_dir.join(format!("{id}.db")),
@@ -392,6 +396,7 @@ fn brain_ephemera(profile: &Path, id: &str, ctx: &Context) -> Vec<Candidate> {
         kind: CandidateKind::BrainEphemera {
             profile: profile.to_path_buf(),
             conversation_id: id.to_owned(),
+            on_card,
         },
     };
     let mut out = Vec::new();

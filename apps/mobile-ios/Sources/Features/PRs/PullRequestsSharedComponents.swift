@@ -421,7 +421,6 @@ public enum PullRequestMentionDetector {
     public struct ActiveToken: Sendable, Equatable {
         public let sigil: String
         public let query: String
-        public let replacementRange: Range<String.Index>
     }
 
     public static func detect(in text: String, allowMentions: Bool, referenceSigils: [String]) -> ActiveToken? {
@@ -440,13 +439,15 @@ public enum PullRequestMentionDetector {
         guard allowed else { return nil }
         let query = String(token.dropFirst())
         guard query.count <= 64 else { return nil }
-        return ActiveToken(sigil: sigil, query: query, replacementRange: lastTokenStart..<text.endIndex)
+        return ActiveToken(sigil: sigil, query: query)
     }
 
+    /// Puts the item in the place of the token `text` ends with now. The text can have changed since `token` was found, so a position
+    /// from then may lie outside of it. Without such a token the text stays as it is.
     public static func apply(item: PullRequestFilterOptionItem, to text: String, token: ActiveToken) -> String {
-        let insertion = token.sigil == "@" ? "@\(item.value) " : "\(item.value) "
-        var updated = text
-        updated.replaceSubrange(token.replacementRange, with: insertion)
-        return updated
+        let isMention = token.sigil == "@"
+        guard detect(in: text, allowMentions: isMention, referenceSigils: isMention ? [] : [token.sigil]) != nil else { return text }
+        let before = text.lastIndex(where: \.isWhitespace).map { text[...$0] } ?? ""
+        return before + (isMention ? "@\(item.value) " : "\(item.value) ")
     }
 }

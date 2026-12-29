@@ -103,8 +103,10 @@ final class BotFacePen {
         for layer in layers where roles.contains(layer.role) {
             let first = Int(layer.firstContour)
             for contour in first..<first + Int(layer.contours) {
+                // A picture that names more than it holds is drawn without the rest.
+                guard contour < ends.count else { break }
                 let start = contour == 0 ? 0 : Int(ends[contour - 1]), end = Int(ends[contour])
-                guard end - start > 2 else { continue }
+                guard end - start > 2, end <= points.count else { continue }
                 path.move(to: point(start), transform: transform)
                 for index in start + 1..<end { path.addLine(to: point(index), transform: transform) }
                 path.closeSubpath()

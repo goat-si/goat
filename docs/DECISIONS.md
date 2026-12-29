@@ -294,9 +294,12 @@ Newest at the bottom.
   This amends both 2026-12-09 entries, which kept agents away from these settings. On an agent's proposal,
   `computerUseEnabled` turns on and `HostSettings.remoteLiveAccess` changes only under a `human_approval/1` approval of class
   R2 (turning computer use off stays open to agents): the
-  target machine signs the offer, an enrolled device of a person signs the answer with user presence (biometrics or
-  authentication on each use), and the target verifies both. A request whose origin is unknown counts as an agent's. Until
+  target machine signs the offer, an enrolled paired device of a person signs the answer after explicit in-app confirmation
+  (`in_app_confirmation`), and the target verifies both. A request whose origin is unknown counts as an agent's. Until
   that path is connected, the refusals of 2026-12-09 (`setting_person_only_enable` among them) stay in force.
+- **Biometric hardware key-store binding (`biometry_current_set`) is permanently retired** (owner, 2026-12-29).
+  Face ID / Touch ID biometric key-store binding is NOT required for phone remote approvals (R2–R4). Explicit in-app
+  confirmation on the unlocked paired device (`UvMethod::InAppConfirmation`) is sufficient user presence.
 - **Secrets for another machine travel sealed or not at all** (owner, 2026-12-29). Provider API keys and MCP environment
   secrets for a remote machine stay forbidden in plaintext (`remote_api_key_local_only`). They may cross Pen peers only in
   `secret_envelopes/2`, bound to the sink they are for and with Pen Lock on.
