@@ -1,35 +1,90 @@
 package si.goat.mobile.core.transport
 
 import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 import si.goat.mobile.core.ffi.DirectSideChatsUniFfi
 import si.goat.mobile.core.ffi.RustLastSideChat
 import si.goat.mobile.core.ffi.RustSideChatCard
+import si.goat.mobile.core.ffi.RustSideChatState
 import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.models.ThreadSummary
 import si.goat.mobile.core.rpc.LiveGoatCoreClientRuntime
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.threads.ThreadListItemMetadata
 import si.goat.mobile.features.threads.ThreadListStatus
+import si.goat.mobile.features.threads.ThreadSideChat
+import si.goat.mobile.features.threads.ThreadSideChats
 
 /** Finds the side chat a main thread goes back to, over the live connections. */
 internal class LiveSideChats(private val runtime: LiveGoatCoreClientRuntime) {
     private class Last(val id: String, val openedAtMs: Long)
-    private class Held(val key: String, val card: RustSideChatCard)
+    private class Held(val thread: ThreadSummary, val card: RustSideChatCard) { val key get() = thread.id }
 
     /** The side chat opened last for each main thread, while the app runs. After a restart the cards decide. */
     private val lastOpened = ConcurrentHashMap<String, Last>()
 
     fun opened(main: HostScopedThreadId, sideChatId: String) { lastOpened[main.compositeId] = Last(sideChatId, runtime.clockMs()) }
 
+    fun opened(threadKey: String, sideChatKey: String) = opened(mainThread(threadKey), runtime.resolveScopedThreadId(sideChatKey).threadId)
+
+    private fun mainThread(threadKey: String): HostScopedThreadId {
+        val scoped = runtime.resolveScopedThreadId(threadKey)
+        return if (scoped.environmentId.isBlank()) HostScopedThreadId(runtime.activeEnvironmentId.orEmpty(), scoped.threadId) else scoped
+    }
+
+    private data class Read(val list: String, val retryAtMs: Long)
+
+    /** For which list of the computer the side chats of a main thread were read, by the thread. */
+    private val reads = ConcurrentHashMap<String, Read>()
+
+    /** The side chats [threadKey] shows, from the cards this phone holds. */
+    fun shown(threadKey: String): Flow<ThreadSideChats> =
+        combine(runtime.workspaceFlow, runtime.frames.threadsListMetadata, runtime.frames.groupsAndJobs.groupCounts) { _, _, _ -> }.conflate().map {
+            val main = mainThread(threadKey)
+            readShown(main)
+            val sides = held(main)
+            val shown = if (sides.isEmpty()) null else DirectSideChatsUniFfi.shown(
+                main.threadId, main.environmentId, sides.values.map { it.card }, lastOpened[main.compositeId]?.id,
+            )
+            if (shown == null) ThreadSideChats() else ThreadSideChats(
+                shown.ids.mapNotNull { sides[it] }.map { ThreadSideChat(it.thread, it.card.state) }, shown.state,
+            )
+        }.distinctUntilChanged().flowOn(runtime.ioDispatcher)
+
+    /** Once for each list the computer sends, and only when it counts threads under this one. Their cards arrive as a change of the list. */
+    private fun readShown(main: HostScopedThreadId) {
+        val (host, machine) = runtime.resolveTransportAndMachine(main.environmentId)
+        val socketId = host?.let { runtime.attachedSockets[it]?.socketId } ?: return
+        if (!runtime.firstCards.sendsOnlyActive(host) || runtime.frames.groupsAndJobs.groupsOf(main.compositeId).none { it.group.counts.total > 0 }) return
+        val once = Read("$socketId#${runtime.firstCards.listVersion(host)}", Long.MAX_VALUE)
+        // The header and the status line both follow this flow, so only one of them starts the read.
+        var isFirst = false
+        reads.compute(main.compositeId) { _, before ->
+            isFirst = before?.list != once.list || runtime.clockMs() >= before.retryAtMs
+            if (isFirst) once else before
+        }
+        if (!isFirst) return
+        runtime.scope.launch {
+            val failure = read(main, host, machine?.optString("nodeId")?.ifBlank { null }, pages = SHOWN_PAGES) as? CoreValueResult.Failure
+            // A machine that is too old stays so on this connection.
+            if (failure != null && failure.errorCode != REMOTE_OUTDATED) reads.replace(main.compositeId, once, once.copy(retryAtMs = runtime.clockMs() + RETRY_WAIT_MS))
+        }
+    }
+
     /**
      * The side chat of [threadKey] to go back to, or null when it has none. The rule is the core's `resume_side_chat`. Fails when the phone
      * cannot know, so that nobody gets a new side chat in place of the one they left.
      */
     suspend fun resumable(threadKey: String): CoreValueResult<String?> {
-        val scoped = runtime.resolveScopedThreadId(threadKey)
-        val main = if (scoped.environmentId.isBlank()) HostScopedThreadId(runtime.activeEnvironmentId.orEmpty(), scoped.threadId) else scoped
+        val main = mainThread(threadKey)
         val last = lastOpened[main.compositeId]
         val (host, machine) = runtime.resolveTransportAndMachine(main.environmentId)
         val isConnected = host != null && runtime.attachedSockets.containsKey(host)
@@ -73,9 +128,10 @@ internal class LiveSideChats(private val runtime: LiveGoatCoreClientRuntime) {
      * Reads the threads under the main thread on its machine. A computer that sends only active cards first leaves idle side chats out. Their
      * cards join the thread cards, so the side chat has its header, and the computer keeps them up to date.
      */
-    private suspend fun read(main: HostScopedThreadId, host: String, nodeId: String?): CoreValueResult<Map<String, Held>> {
+    private suspend fun read(main: HostScopedThreadId, host: String, nodeId: String?, pages: Int = Int.MAX_VALUE): CoreValueResult<Map<String, Held>> {
         val found = HashMap<String, Held>()
         var before: String? = null
+        var left = pages
         do {
             val request = runCatching { JSONObject(DirectSideChatsUniFfi.pageJson(main.threadId, nodeId, before)) }.getOrNull()
                 ?: return CoreValueResult.Failure(LiveLaunchedThreads.NOT_READABLE)
@@ -97,7 +153,7 @@ internal class LiveSideChats(private val runtime: LiveGoatCoreClientRuntime) {
                 runtime.frames.handleInboundFrame(host, socketId, JSONObject().put("type", "cards_changed").put("cards", JSONArray(fresh)).toString())
             }
             val next = answer.before
-            val goesOn = next != null && next != before
+            val goesOn = next != null && next != before && --left > 0
             before = next
         } while (goesOn)
         return CoreValueResult.Success(found)
@@ -109,8 +165,18 @@ internal class LiveSideChats(private val runtime: LiveGoatCoreClientRuntime) {
     private fun add(thread: ThreadSummary, side: ThreadListItemMetadata, main: HostScopedThreadId, into: HashMap<String, Held>) {
         val own = runtime.resolveScopedThreadId(HostScopedThreadId.format(side.environmentId, HostScopedThreadId.parse(side.threadId).threadId))
         if (own.environmentId != main.environmentId) return
-        val card = RustSideChatCard(own.threadId, own.environmentId, main.threadId, thread.isArchived, hasConversation(thread, side), side.createdAtEpochMs)
-        into[own.threadId] = Held(thread.id, card)
+        val card = RustSideChatCard(
+            own.threadId, own.environmentId, main.threadId, thread.isArchived, hasConversation(thread, side), side.createdAtEpochMs,
+            stateOf(thread, side), thread.updatedEpochMs.takeIf { it > 0 },
+        )
+        into[own.threadId] = Held(thread, card)
+    }
+
+    private fun stateOf(thread: ThreadSummary, details: ThreadListItemMetadata): RustSideChatState = when (details.status) {
+        ThreadListStatus.APPROVAL, ThreadListStatus.INPUT, ThreadListStatus.REQUEST -> RustSideChatState.NEEDS_YOU
+        ThreadListStatus.WORKING, ThreadListStatus.WAITING -> RustSideChatState.WORKING
+        ThreadListStatus.FAILED, ThreadListStatus.LIMITED -> RustSideChatState.FAILED
+        else -> if (thread.unreadCount > 0) RustSideChatState.NEW_ANSWER else RustSideChatState.IDLE
     }
 
     private fun hasConversation(thread: ThreadSummary, details: ThreadListItemMetadata): Boolean {
@@ -123,5 +189,11 @@ internal class LiveSideChats(private val runtime: LiveGoatCoreClientRuntime) {
         /** A card that is not here by then is not on the way any more. */
         const val CARD_WAIT_MS = 30_000L
         const val REMOTE_OUTDATED = "remote_outdated"
+
+        /** The wait after a failed read. */
+        const val RETRY_WAIT_MS = 30_000L
+
+        /** Pages read for the line on the main thread. A coordinator can have thousands of threads under it. */
+        const val SHOWN_PAGES = 3
     }
 }

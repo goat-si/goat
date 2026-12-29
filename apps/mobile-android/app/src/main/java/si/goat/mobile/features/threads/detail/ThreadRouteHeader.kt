@@ -232,8 +232,7 @@ internal fun headerProjection(
     } else {
         val isSubagent = meta?.isSubagent == true
         val canOperate = meta?.canOperate ?: true
-        val remoteAllowed = meta?.isRemoteMachine != true || meta.remoteThreadCommandsSupported
-        ThreadSideChatRole.MainThread(canOpen = !isSubagent && canOperate && remoteAllowed)
+        ThreadSideChatRole.MainThread(canOpen = !isSubagent && canOperate && canStartSideChat(meta))
     }
     val remoteManagementReason = if (meta?.isRemoteMachine == true) {
         val machineName = meta.remoteMachineName?.takeIf(String::isNotBlank)
@@ -288,6 +287,7 @@ internal fun resolveThreadRouteHeaderModel(
     onOpenFind: (() -> Unit)? = null,
     onOpenHistorySearch: ((String) -> Unit)? = null,
     onOpenSideChat: (() -> Unit)? = null,
+    onNewSideChat: (() -> Unit)? = null,
     onBackToMainThread: (() -> Unit)? = null,
     onArchiveSideChat: (() -> Unit)? = null,
     onOpenComputerUseHistory: (() -> Unit)? = null,
@@ -336,6 +336,7 @@ internal fun resolveThreadRouteHeaderModel(
         openFind = resolvedFind,
         openHistorySearch = resolvedHistorySearch,
         openSideChat = resolvedSideChat,
+        newSideChat = routes.newSideChat ?: onNewSideChat,
         backToMainThread = resolvedBackToMain,
         archiveSideChat = resolvedArchiveSideChat,
         openComputerUseHistory = resolvedComputerUseHistory,
@@ -403,9 +404,10 @@ internal suspend fun openSideChatAndNavigate(
     prompt: String?,
     onOpenThread: ((String) -> Unit)?,
     onFeedback: ((String) -> Unit)? = null,
+    startsNew: Boolean = false,
 ): CoreActionResult {
     return try {
-        val (result, createdId) = client.openSideChat(threadKey, prompt)
+        val (result, createdId) = if (startsNew) client.createSideChat(threadKey, prompt) else client.openSideChat(threadKey, prompt)
         if (result == CoreActionResult.Accepted && !createdId.isNullOrBlank()) {
             onOpenThread?.invoke(createdId)
         } else if (result == CoreActionResult.Accepted) {
@@ -588,6 +590,8 @@ internal fun ThreadRouteHeader(
         })
         else -> null
     }
+    val sideChats = rememberSideChats(coreClient, ref)
+    val newSideChat = effectiveOnOpenThread?.let { rememberNewSideChat(coreClient, ref, it) { problem -> feedbackSink?.invoke(problem) } }
     val defaultArchiveSideChat: (() -> Unit)? = coreClient?.let { client ->
         {
             if (archiveSideChatBusy.compareAndSet(false, true)) {
@@ -690,6 +694,7 @@ internal fun ThreadRouteHeader(
         onOpenFind = { surfaces.openFind() },
         onOpenHistorySearch = null,
         onOpenSideChat = defaultOpenSideChat,
+        onNewSideChat = newSideChat.takeIf { sideChats.chats.isNotEmpty() },
         onBackToMainThread = if (parentRef != null) resolvedBackToMainAction else null,
         onArchiveSideChat = defaultArchiveSideChat,
         onOpenComputerUseHistory = onOpenComputerUseHistory,

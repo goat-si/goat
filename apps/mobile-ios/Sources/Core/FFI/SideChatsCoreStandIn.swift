@@ -11,6 +11,15 @@ struct FfiSideChatCard {
     var sideChatOf: String?
     var isArchived, hasConversation: Bool
     var createdMs: Int64?
+    var state: FfiSideChatState
+    var updatedMs: Int64?
+}
+
+enum FfiSideChatState: Sendable { case idle, newAnswer, failed, working, needsYou }
+
+struct FfiShownSideChats {
+    var ids: [String]
+    var state: FfiSideChatState
 }
 
 struct FfiLastSideChat {
@@ -32,6 +41,24 @@ func resumeSideChat(parentId: String, machine: String, cards: [FfiSideChatCard],
     }
     func rank(_ card: FfiSideChatCard) -> (Int, Int64, String) { (card.hasConversation ? 1 : 0, card.createdMs ?? .min, card.id) }
     return own.filter { !$0.isArchived }.max { rank($0) < rank($1) }?.id
+}
+
+func shownSideChats(parentId: String, machine: String, cards: [FfiSideChatCard], lastId: String?) -> FfiShownSideChats? {
+    let parent = parentId.trimmingCharacters(in: .whitespacesAndNewlines)
+    func rank(_ card: FfiSideChatCard) -> (Int64, Int64, String) {
+        let created = card.createdMs ?? .min
+        return (max(card.updatedMs ?? .min, created), created, card.id)
+    }
+    func isUsed(_ card: FfiSideChatCard) -> Bool { card.hasConversation || card.state != .idle || card.id == lastId }
+    func urgency(_ state: FfiSideChatState) -> Int {
+        switch state { case .idle: 0 case .newAnswer: 1 case .failed: 2 case .working: 3 case .needsYou: 4 }
+    }
+    let open = cards.filter {
+        !parent.isEmpty && !$0.isArchived && $0.machine == machine && $0.sideChatOf?.trimmingCharacters(in: .whitespacesAndNewlines) == parent
+    }.sorted { rank($0) > rank($1) }
+    let shown = open.contains(where: isUsed) ? open.filter(isUsed) : Array(open.prefix(1))
+    guard let state = shown.map(\.state).max(by: { urgency($0) < urgency($1) }) else { return nil }
+    return FfiShownSideChats(ids: shown.map(\.id), state: state)
 }
 
 func sideChatPageJson(parentId: String, nodeId: String?, before: String?) -> String {

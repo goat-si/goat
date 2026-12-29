@@ -253,6 +253,8 @@ internal class LiveGoatCoreClientHostDelegates :
     override suspend fun clearThreadSession(threadId: String) = actions.clearThreadSession(threadId)
     override suspend fun createSideChat(threadId: String, prompt: String?) = actions.createSideChat(threadId, prompt)
     override suspend fun resumableSideChat(threadId: String) = actions.sideChats.resumable(threadId)
+    override fun sideChats(threadId: String) = actions.sideChats.shown(threadId)
+    override fun noteOpenedSideChat(threadId: String, sideChatId: String) = actions.sideChats.opened(threadId, sideChatId)
     override suspend fun rewindThreadBranch(threadId: String, targetRunId: String, newText: String?, clientRequestId: String?) =
         actions.rewindThreadBranch(threadId, targetRunId, newText, clientRequestId)
     override suspend fun switchThreadBranch(threadId: String, targetRunId: String) = actions.switchThreadBranch(threadId, targetRunId)

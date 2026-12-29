@@ -28,6 +28,8 @@ public struct ThreadChromeDestinations {
     /// Copies the thread chip (RN `copyThreadShell`, composer-context clipboard).
     public var copyThread: (() -> Void)?
     public var openSideChat: (() -> Void)?
+    /// Starts another side chat. Set only while the thread shows one already.
+    public var newSideChat: (() -> Void)?
     public var backToMainThread: (() -> Void)?
     public var archiveSideChat: (() -> Void)?
     public var openComputerUseHistory: (() -> Void)?
@@ -140,6 +142,7 @@ public struct ThreadChromeDestinations {
             (.copyThread, copyThread != nil),
             (.openBrowser, floating.openBrowserPreview != nil),
             (.openSideChat, openSideChat != nil),
+            (.newSideChat, newSideChat != nil),
             (.backToMainThread, backToMainThread != nil),
             (.openParentThread, openThread != nil),
             (.archiveSideChat, archiveSideChat != nil),
@@ -171,6 +174,7 @@ public struct ThreadChromeDestinations {
         case .copyThread: return run(copyThread)
         case .openBrowser: return run(floating.openBrowserPreview.map { open in { open(gitActionsThread?.environmentId ?? "") } })
         case .openSideChat: return run(openSideChat)
+        case .newSideChat: return run(newSideChat)
         case .backToMainThread: return run(backToMainThread)
         case .openParentThread(let parent): return run(openThread.map { open in { open(parent.threadID, parent.environmentID) } })
         case .archiveSideChat: return run(archiveSideChat)

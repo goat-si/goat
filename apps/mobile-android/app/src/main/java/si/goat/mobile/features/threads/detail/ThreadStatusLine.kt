@@ -50,6 +50,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import si.goat.mobile.R
 import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.designsystem.theme.GoatLayout
 import si.goat.mobile.designsystem.theme.GoatRadius
 import si.goat.mobile.designsystem.theme.GoatTheme
@@ -57,9 +58,14 @@ import si.goat.mobile.features.liveview.overlay.Wave11FThreadSurfaces
 import si.goat.mobile.features.liveview.overlay.resolve
 import si.goat.mobile.features.liveview.remotebrowser.automationStopLabel
 import si.goat.mobile.features.threads.GoalControlAction
+import si.goat.mobile.features.threads.ThreadExtendedActionsClient
 import si.goat.mobile.features.threads.ThreadMessageKind
+import si.goat.mobile.features.threads.ThreadSideChat
+import si.goat.mobile.features.threads.ThreadSideChats
 import si.goat.mobile.navigation.GoatNavigator
+import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatThreadRef
+import si.goat.mobile.navigation.GoatThreadTarget
 
 /** Above this text size the line may take a second row. */
 private const val TWO_ROWS_FROM_FONT_SCALE = 1.5f
@@ -97,9 +103,20 @@ internal fun ThreadStatusLineSlot(
     }
     val activity = live?.activity ?: ThreadLiveActivity()
     var isOpen by rememberSaveable(ref.environmentId, ref.threadId) { mutableStateOf(false) }
+    val sideChats = rememberSideChats(coreClient, ref)
+    var showsSideChats by rememberSaveable(ref.environmentId, ref.threadId) { mutableStateOf(false) }
+    val openThread: (String) -> Unit = { id ->
+        val target = HostScopedThreadId.parse(id, ref.environmentId)
+        navigator.navigate(GoatRoute.Thread(GoatThreadTarget.Existing(GoatThreadRef(target.environmentId, target.threadId))))
+    }
+    val openSideChat: (ThreadSideChat) -> Unit = {
+        (coreClient as? ThreadExtendedActionsClient)?.noteOpenedSideChat(coreClient.threadKey(ref.environmentId, ref.threadId), it.thread.id)
+        openThread(it.thread.id)
+    }
+    val newSideChat = rememberNewSideChat(coreClient, ref, openThread, onProblem)
     val isStopping = pending.isStoppingWork
 
-    if (line.isShown || activity.isShown) {
+    if (line.isShown || activity.isShown || sideChats.chats.isNotEmpty()) {
         ThreadStatusLine(
             line = line, isStopping = isStopping, canStop = canOperateThread,
             onOpen = { isOpen = true },
@@ -114,7 +131,13 @@ internal fun ThreadStatusLineSlot(
             activity = activity,
             onEmergencyStop = live?.onEmergencyStop ?: {},
             onForceStop = onForceStop,
+            sideChats = sideChats,
+            // The only one opens at once. Of several the person picks one.
+            onOpenSideChats = { sideChats.chats.singleOrNull()?.let(openSideChat) ?: run { showsSideChats = true } },
         )
+    }
+    if (showsSideChats) {
+        ThreadSideChatsSheet(sideChats, openSideChat, newSideChat.takeIf { canOperateThread }, onClose = { showsSideChats = false })
     }
     if (isOpen) {
         ThreadWorkSheet(
@@ -152,6 +175,8 @@ internal fun ThreadStatusLine(
     activity: ThreadLiveActivity = ThreadLiveActivity(),
     onEmergencyStop: () -> Unit = {},
     onForceStop: () -> Unit = {},
+    sideChats: ThreadSideChats = ThreadSideChats(),
+    onOpenSideChats: () -> Unit = {},
 ) {
     val colors = GoatTheme.colors
     val resources = LocalContext.current.resources
@@ -162,6 +187,10 @@ internal fun ThreadStatusLine(
         shape = RoundedCornerShape(GoatRadius.Card), color = colors.card, border = BorderStroke(GoatLayout.BorderWidth, colors.border),
         modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp).fillMaxWidth().testTag("thread_status_line"),
     ) {
+        if (!line.isShown && !activity.isShown) {
+            ThreadSideChatsSegment(sideChats, isAlone = true, onOpen = onOpenSideChats, modifier = Modifier.fillMaxWidth())
+            return@Surface
+        }
         Row(Modifier.heightIn(min = GoatLayout.MinTouchTarget), verticalAlignment = Alignment.CenterVertically) {
             Row(
                 modifier = Modifier.weight(1f).heightIn(min = GoatLayout.MinTouchTarget)
@@ -187,6 +216,10 @@ internal fun ThreadStatusLine(
                 }
                 LineText(texts, Modifier.weight(1f))
             }
+            // With the largest text an urgent stop needs the room. The menu still opens the side chat.
+            val isUrgent = activity.forceStop != ThreadForceStop.NONE || computerUse is ThreadComputerUse.Active
+            val hasRoom = !isUrgent || LocalDensity.current.fontScale < TWO_ROWS_FROM_FONT_SCALE
+            if (sideChats.chats.isNotEmpty() && hasRoom) ThreadSideChatsSegment(sideChats, isAlone = false, onOpen = onOpenSideChats)
             if (activity.forceStop != ThreadForceStop.NONE) {
                 val forcing = activity.forceStop == ThreadForceStop.STOPPING
                 PillAction(

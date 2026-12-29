@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="side_chats_title">サイドチャット</string>
+    <string name="side_chats_count">サイドチャット: %1$d</string>
+    <string name="side_chats_new">新しいサイドチャット</string>
+    <string name="side_chats_new_answer">新しい回答</string>
+</resources>

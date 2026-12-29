@@ -7,13 +7,30 @@ import GoatClientCore
 final class LastSideChats: @unchecked Sendable {
     /// A card that is not here by then is not on the way any more.
     static let cardWait: TimeInterval = 30
+    /// The wait after a failed read.
+    private static let retryWait: TimeInterval = 30
     private let lock = NSLock()
     private var entries: [String: (thread: ThreadSummary, openedAt: Date)] = [:]
+    /// The threads whose side chats were read, each with the list of the host it was read for.
+    private var reads: [String: (list: String, retryAt: Date)] = [:]
 
     func opened(_ thread: ThreadSummary, of parent: String) { lock.withLock { entries[parent] = (thread, Date()) } }
 
     func last(of parent: String) -> (thread: ThreadSummary, awaitsCard: Bool)? {
         lock.withLock { entries[parent].map { ($0.thread, Date().timeIntervalSince($0.openedAt) < Self.cardWait) } }
+    }
+
+    /// True once for each list, and again some time after a read that failed.
+    func beginsRead(of parent: String, list: String) -> Bool {
+        lock.withLock {
+            if let read = reads[parent], read.list == list, Date() < read.retryAt { return false }
+            reads[parent] = (list, .distantFuture)
+            return true
+        }
+    }
+
+    func readFailed(of parent: String, list: String) {
+        lock.withLock { if reads[parent]?.list == list { reads[parent]?.retryAt = Date().addingTimeInterval(Self.retryWait) } }
     }
 }
 
@@ -55,12 +72,7 @@ extension LiveGoatCoreClient {
         }
         let id = resumeSideChat(
             parentId: target.wireThreadID, machine: machine,
-            cards: threads.map { id, thread in
-                FfiSideChatCard(
-                    id: id, machine: machine, sideChatOf: target.wireThreadID, isArchived: thread.isArchived, hasConversation: Self.hasConversation(thread),
-                    createdMs: thread.createdAt.map { Int64($0.timeIntervalSince1970 * 1000) }
-                )
-            },
+            cards: threads.map { Self.card($0, $1, of: target.wireThreadID, on: machine) },
             last: last.map { FfiLastSideChat(id: Self.ownID($0.thread.id), hadCard: hadCard) }
         )
         guard let id, let found = threads[id] ?? last?.thread else { return nil }
@@ -79,9 +91,10 @@ extension LiveGoatCoreClient {
     /// Reads the threads under the main thread on its machine. A host that sends only active cards first leaves idle side chats
     /// out. Their cards join the thread cards, so the side chat has its header, and the host keeps them up to date. Nil when the
     /// machine of the thread is linked and too old to be asked.
-    private func readSideChats(of target: ReadPageTarget) async throws -> [String: ThreadSummary]? {
-        var found: [String: ThreadSummary] = [:], cursor: String?
+    private func readSideChats(of target: ReadPageTarget, pages: Int = .max) async throws -> [String: ThreadSummary]? {
+        var found: [String: ThreadSummary] = [:], cursor: String?, left = pages
         repeat {
+            left -= 1
             let cards = ReadCards()
             let page: LaunchedGroupPage
             do {
@@ -108,8 +121,16 @@ extension LiveGoatCoreClient {
                 )
             }
             cursor = page.nextCursor == cursor ? nil : page.nextCursor
-        } while cursor != nil
+        } while cursor != nil && left > 0
         return found
+    }
+
+    private static func card(_ id: String, _ thread: ThreadSummary, of parentID: String, on machine: String) -> FfiSideChatCard {
+        func ms(_ date: Date?) -> Int64? { date.map { Int64($0.timeIntervalSince1970 * 1000) } }
+        return FfiSideChatCard(
+            id: id, machine: machine, sideChatOf: parentID, isArchived: thread.isArchived, hasConversation: hasConversation(thread),
+            createdMs: ms(thread.createdAt), state: ThreadSideChats.state(of: thread), updatedMs: ms(thread.updatedAt)
+        )
     }
 
     private static func ownID(_ id: String) -> String {
@@ -121,6 +142,66 @@ extension LiveGoatCoreClient {
         if !thread.previewText.isEmpty || thread.runState != .idle { return true }
         guard let asked = thread.lastPromptAt else { return false }
         return thread.createdAt.map { asked > $0 } ?? true
+    }
+}
+
+// MARK: - On the main thread
+
+extension LiveGoatCoreClient {
+    /// Pages read for the line on the main thread. A coordinator can have thousands of threads under it.
+    private static let shownPages = 3
+
+    /// Follows the list. So it also works before the computer is connected, and for a thread of a linked machine.
+    public func subscribeSideChats(environmentID: String, threadID: String) -> AsyncThrowingStream<ThreadSideChats, any Error> {
+        let id = environmentID.isEmpty ? threadID
+            : HostScopedThreadID.format(environmentID: environmentID, threadID: HostScopedThreadID.rawThreadID(from: threadID))
+        return AsyncThrowingStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
+            let task = Task { [weak self] in
+                var changes = NotificationCenter.default.notifications(named: .goatLiveWorkspaceDidChange).makeAsyncIterator()
+                var last: ThreadSideChats?
+                repeat {
+                    guard let self else { break }
+                    let chats = sideChatsOnLine(ofThread: id)
+                    if chats != last { continuation.yield(chats) }
+                    last = chats
+                } while await changes.next() != nil && !Task.isCancelled
+                continuation.finish()
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    /// The side chats the main thread shows, from the cards this phone holds.
+    private func sideChatsOnLine(ofThread threadID: String) -> ThreadSideChats {
+        guard let target = try? resolveReadPageTarget(threadID: threadID, machineID: nil) else { return ThreadSideChats() }
+        readShownSideChats(of: target)
+        let machine = HostScopedThreadID.environmentID(from: target.cacheScopedID) ?? target.logicalEnvironmentID
+        let held = heldSideChats(of: target.wireThreadID, on: machine)
+        guard !held.isEmpty, let shown = shownSideChats(
+            parentId: target.wireThreadID, machine: machine, cards: held.map { Self.card($0, $1, of: target.wireThreadID, on: machine) },
+            lastId: lastSideChats.last(of: target.cacheScopedID).map { Self.ownID($0.thread.id) }
+        ) else { return ThreadSideChats() }
+        return ThreadSideChats(threads: shown.ids.compactMap { held[$0] }, state: shown.state)
+    }
+
+    /// Once for each list the host sends, and only when it counts threads under this one. Their cards arrive as a change of the list.
+    private func readShownSideChats(of target: ReadPageTarget) {
+        let host = target.transportEnvironmentID, parent = target.cacheScopedID
+        guard let socketID = lock.withLock({ socketIDByEnv[host] }), !socketID.isEmpty, frames.fleetPages.supportsZeroIdle(for: host),
+              frames.groupsAndJobs.groups(ownedBy: parent).contains(where: { $0.group.counts.total > 0 }),
+              case let list = "\(socketID)#\(frames.groupsAndJobs.listVersion(of: host))",
+              lastSideChats.beginsRead(of: parent, list: list) else { return }
+        Task { [weak self] in
+            guard let self, let target = try? resolveReadPageTarget(threadID: parent, machineID: nil) else { return }
+            do { _ = try await readSideChats(of: target, pages: Self.shownPages) } catch { lastSideChats.readFailed(of: parent, list: list) }
+        }
+    }
+
+    public func noteOpenedSideChat(_ thread: ThreadSummary) {
+        guard let parentID = thread.sideChatOfThreadID.map(Self.ownID), let target = try? resolveReadPageTarget(threadID: thread.id, machineID: nil)
+        else { return }
+        let machine = HostScopedThreadID.environmentID(from: target.cacheScopedID) ?? target.logicalEnvironmentID
+        lastSideChats.opened(thread, of: HostScopedThreadID.format(environmentID: machine, threadID: parentID))
     }
 }
 

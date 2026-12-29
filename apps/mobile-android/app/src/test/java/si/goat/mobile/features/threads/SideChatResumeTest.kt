@@ -3,8 +3,10 @@ package si.goat.mobile.features.threads
 import java.io.File
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.json.JSONObject
 import org.junit.After
@@ -21,6 +23,7 @@ import si.goat.mobile.ZeroIdleHost
 import si.goat.mobile.core.ffi.DirectSideChatsUniFfi
 import si.goat.mobile.core.ffi.RustLastSideChat
 import si.goat.mobile.core.ffi.RustSideChatCard
+import si.goat.mobile.core.ffi.RustSideChatState
 import si.goat.mobile.features.threads.detail.openSideChatAndNavigate
 import si.goat.mobile.features.threads.list.ThreadHostAccessStore
 
@@ -58,10 +61,16 @@ class SideChatResumeTest {
         }
 
         /** Taps Open side chat on [thread] and returns the thread that opens. */
-        suspend fun open(thread: String = "$ENV::main"): String? {
+        suspend fun open(thread: String = "$ENV::main", startsNew: Boolean = false): String? {
             var opened: String? = null
-            answered { openSideChatAndNavigate(host.computer.client, thread, prompt = null, onOpenThread = { opened = it }, onFeedback = { said = it }) }
+            answered { openSideChatAndNavigate(host.computer.client, thread, prompt = null, onOpenThread = { opened = it }, onFeedback = { said = it }, startsNew = startsNew) }
             return opened
+        }
+
+        fun settle() = repeat(5) {
+            scope.runCurrent()
+            host.computer.pump()
+            host.serve()
         }
 
         suspend fun ask(question: String) = answered { host.computer.client.openSideChat("$ENV::main", question) }.second
@@ -219,7 +228,147 @@ class SideChatResumeTest {
         assertEquals(1, phone.starts.size)
     }
 
+    @Test
+    fun theMainThreadShowsTheIdleSideChatsTheHostLeftOut() = runTest {
+        val phone = Phone(this)
+        phone.host.thread("main")
+        phone.side("one", minute = 1, answer = "Yes")
+        phone.side("two", minute = 2, answer = "No")
+        phone.side("empty", minute = 3)
+        var shown = ThreadSideChats()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { phone.host.computer.client.sideChats("$ENV::main").collect { shown = it } }
+        phone.host.answer()
+        phone.settle()
+        assertEquals(listOf("$ENV::two", "$ENV::one"), shown.chats.map { it.thread.id })
+        assertEquals(RustSideChatState.IDLE, shown.state)
+        phone.host.change("one") { put("hasPendingApprovals", true) }
+        phone.settle()
+        assertEquals(RustSideChatState.NEEDS_YOU, shown.state)
+        assertEquals("one read for each connection", 1, phone.host.asked.count { it.getString("groupKey") == "thread:main" })
+    }
+
+    private fun TestScope.follow(phone: Phone, main: String = "$ENV::main"): () -> List<String> {
+        var shown = ThreadSideChats()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { phone.host.computer.client.sideChats(main).collect { shown = it } }
+        return { shown.chats.map { it.thread.id } }
+    }
+
+    private fun Phone.reads() = host.asked.count { it.getString("groupKey") == "thread:main" }
+
+    @Test
+    fun aThreadOfALinkedMachineShowsItsSideChats() = runTest {
+        val phone = Phone(this)
+        val shown = follow(phone, "$REMOTE::main")
+        phone.host.thread("main", node = REMOTE)
+        phone.side("talk", minute = 1, answer = "Yes", node = REMOTE)
+        phone.side("here", minute = 2, answer = "Not this one")
+        phone.host.answer()
+        phone.settle()
+        assertEquals(listOf("$REMOTE::talk"), shown())
+    }
+
+    @Test
+    fun theyStayWhenTheComputerStartsItsListOverOnTheSameConnection() = runTest {
+        val phone = Phone(this)
+        phone.host.thread("main") { put("status", "running") }
+        phone.side("talk", minute = 1, answer = "Yes")
+        val shown = follow(phone)
+        phone.host.answer()
+        phone.settle()
+        assertEquals(listOf("$ENV::talk"), shown())
+        phone.host.startOver(null)
+        phone.settle()
+        assertEquals(listOf("$ENV::talk"), shown())
+        assertEquals(2, phone.reads())
+    }
+
+    @Test
+    fun aRefusedReadWaitsBeforeTheNextOne() = runTest {
+        val phone = Phone(this)
+        phone.host.thread("main")
+        phone.side("talk", minute = 1, answer = "Yes")
+        phone.host.refused += "thread:main"
+        val shown = follow(phone)
+        phone.host.answer()
+        repeat(2) { turn -> phone.host.change("main") { put("latestAnswerExcerpt", "Turn $turn") }; phone.settle() }
+        assertEquals(1, phone.reads())
+        phone.host.refused.clear()
+        testScheduler.advanceTimeBy(31_000)
+        phone.host.change("main") { put("latestAnswerExcerpt", "Later") }
+        phone.settle()
+        assertEquals(2, phone.reads())
+        assertEquals(listOf("$ENV::talk"), shown())
+    }
+
+    @Test
+    fun aMachineThatIsTooOldIsAskedOnce() = runTest {
+        val phone = Phone(this)
+        phone.host.thread("main", node = REMOTE)
+        phone.side("talk", minute = 1, answer = "Yes", node = REMOTE)
+        phone.host.outdated += REMOTE
+        follow(phone, "$REMOTE::main")
+        phone.host.answer()
+        repeat(3) { turn ->
+            testScheduler.advanceTimeBy(31_000)
+            phone.host.change("main", node = REMOTE) { put("latestAnswerExcerpt", "Turn $turn") }
+            phone.settle()
+        }
+        assertEquals(1, phone.reads())
+    }
+
+    @Test
+    fun aQuestionKeepsTheFirstSideChatInReach() = runTest {
+        val phone = Phone(this)
+        phone.host.thread("main")
+        phone.side("first", minute = 1, answer = "Yes")
+        var shown = ThreadSideChats()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { phone.host.computer.client.sideChats("$ENV::main").collect { shown = it } }
+        phone.host.answer()
+        phone.settle()
+        assertEquals("$ENV::new-1", phone.ask("Which file?"))
+        phone.side("new-1", minute = 2)
+        phone.host.change("new-1") { put("latestAnswerExcerpt", "This one") }
+        phone.settle()
+        assertEquals(listOf("$ENV::new-1", "$ENV::first"), shown.chats.map { it.thread.id })
+        phone.host.computer.client.noteOpenedSideChat("$ENV::main", "$ENV::first")
+        assertEquals("the one that was picked", "$ENV::first", phone.open())
+        assertEquals(1, phone.starts.size)
+    }
+
+    @Test
+    fun aNewSideChatStartsAlthoughTheThreadHasOne() = runTest {
+        val phone = Phone(this)
+        phone.host.thread("main")
+        phone.side("first", minute = 1, answer = "Yes")
+        phone.host.answer()
+        assertEquals("$ENV::new-1", phone.open(startsNew = true))
+        assertEquals(1, phone.starts.size)
+    }
+
+    @Test
+    fun theShownSideChatsFollowTheCoreVectors() {
+        val cases = JSONObject(vectors.readText()).getJSONArray("shown")
+        assertTrue(cases.length() >= 10)
+        for (index in 0 until cases.length()) {
+            val case = cases.getJSONObject(index)
+            val shown = DirectSideChatsUniFfi.shown(case.getString("parent"), case.getString("machine"), cards(case), case.text("lastId"))
+            assertEquals(case.getString("name"), case.optJSONArray("shows")?.let { ids -> List(ids.length()) { ids.getString(it) } }, shown?.ids)
+            assertEquals(case.getString("name"), case.text("state")?.let(::state), shown?.state)
+        }
+    }
+
     private companion object {
+        fun state(word: String) = RustSideChatState.valueOf(word.replace(Regex("[A-Z]")) { "_" + it.value }.uppercase())
+
+        fun JSONObject.long(key: String): Long? = if (isNull(key)) null else getLong(key)
+
+        fun cards(case: JSONObject) = case.getJSONArray("cards").let { all -> List(all.length()) { all.getJSONObject(it) } }.map {
+            RustSideChatCard(
+                it.getString("id"), it.getString("machine"), it.text("sideChatOf"), it.optBoolean("archived"), it.optBoolean("conversation"),
+                it.long("createdMs"), state(it.optString("state", "idle")), it.long("updatedMs"),
+            )
+        }
+
         fun JSONObject.text(key: String): String? = if (isNull(key)) null else getString(key)
 
         val vectors: File = generateSequence(File("").absoluteFile) { it.parentFile }
@@ -232,14 +381,8 @@ class SideChatResumeTest {
         assertTrue(cases.length() >= 12)
         for (index in 0 until cases.length()) {
             val case = cases.getJSONObject(index)
-            val cards = case.getJSONArray("cards").let { all -> List(all.length()) { all.getJSONObject(it) } }.map {
-                RustSideChatCard(
-                    it.getString("id"), it.getString("machine"), it.text("sideChatOf"), it.optBoolean("archived"), it.optBoolean("conversation"),
-                    if (it.isNull("createdMs")) null else it.getLong("createdMs"),
-                )
-            }
             val last = case.optJSONObject("last")?.let { RustLastSideChat(it.getString("id"), it.getBoolean("hadCard")) }
-            assertEquals(case.getString("name"), case.text("resumes"), DirectSideChatsUniFfi.resume(case.getString("parent"), case.getString("machine"), cards, last))
+            assertEquals(case.getString("name"), case.text("resumes"), DirectSideChatsUniFfi.resume(case.getString("parent"), case.getString("machine"), cards(case), last))
         }
     }
 }

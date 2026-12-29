@@ -522,6 +522,7 @@ public struct ThreadDetailView: View {
                 onAlert: { chrome.alert = $0 }
             )
             resolved.openSideChat = side.openSideChat
+            resolved.newSideChat = chrome.snapshot.sideChat == .mainThread(canOpen: true) && !floating.sideChats.threads.isEmpty ? side.newSideChat : nil
             resolved.backToMainThread = side.backToMainThread
             resolved.archiveSideChat = side.archiveSideChat
             if resolved.mergeBack == nil, let target = chrome.snapshot.mergeBackTarget {

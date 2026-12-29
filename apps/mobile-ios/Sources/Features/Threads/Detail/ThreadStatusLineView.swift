@@ -5,11 +5,14 @@ struct ThreadStatusLineView: View {
     static let height: CGFloat = 44
     static let bottomGap: CGFloat = 8
 
-    let line: ThreadStatusLine
+    /// Nil when the thread has only side chats to show.
+    let line: ThreadStatusLine?
     /// Why Emergency Stop failed, under the line.
     var note: String? = nil
     let onOpen: () -> Void
     let onStop: () -> Void
+    var sideChats = ThreadSideChats()
+    var onOpenSideChats: () -> Void = {}
     @Environment(\.goatPalette) private var palette
     @Environment(\.locale) private var locale
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -17,7 +20,11 @@ struct ThreadStatusLineView: View {
     var body: some View {
         let copy = ThreadStatusCopy(locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
         VStack(alignment: .leading, spacing: 0) {
-            row(copy)
+            if let line {
+                row(line, copy)
+            } else {
+                ThreadSideChatsSegment(chats: sideChats, isAlone: true, onOpen: onOpenSideChats)
+            }
             if let note {
                 Text(note)
                     .font(.caption)
@@ -36,7 +43,7 @@ struct ThreadStatusLineView: View {
         .threadFeedTapExcluded()
     }
 
-    private func row(_ copy: ThreadStatusCopy) -> some View {
+    private func row(_ line: ThreadStatusLine, _ copy: ThreadStatusCopy) -> some View {
         HStack(spacing: 0) {
             Button(action: onOpen) {
                 HStack(spacing: 8) {
@@ -44,7 +51,7 @@ struct ThreadStatusLineView: View {
                         .font(.system(size: 13, weight: .medium))
                         .foregroundStyle(line.symbol == .attention || line.symbol == .computer ? palette.foreground.color : palette.foregroundMuted.color)
                         .accessibilityHidden(true)
-                    words.frame(maxWidth: .infinity, alignment: .leading)
+                    words(line).frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .padding(.leading, 14)
                 .padding(.vertical, typeSize.isAccessibilitySize ? 8 : 0)
@@ -54,8 +61,10 @@ struct ThreadStatusLineView: View {
             .buttonStyle(.plain)
             .accessibilityLabel(line.text())
             .accessibilityHint(copy.opens)
+            // With the largest text Emergency Stop needs the room. The menu still opens the side chat.
+            if !sideChats.threads.isEmpty, !(typeSize.isAccessibilitySize && line.stop == .computerUse) { ThreadSideChatsSegment(chats: sideChats, isAlone: false, onOpen: onOpenSideChats) }
             if line.stop == .computerUse {
-                emergencyStop
+                emergencyStop(line)
             } else if let stop = line.stop {
                 Button(action: onStop) {
                     Group {
@@ -88,7 +97,7 @@ struct ThreadStatusLineView: View {
     }
 
     /// One tap, always in the danger ink, never behind the sheet.
-    private var emergencyStop: some View {
+    private func emergencyStop(_ line: ThreadStatusLine) -> some View {
         let locale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
         return Button(action: onStop) {
             HStack(spacing: 6) {
@@ -116,17 +125,17 @@ struct ThreadStatusLineView: View {
 
     /// The most that fits. The last form is cut at its end.
     @ViewBuilder
-    private var words: some View {
+    private func words(_ line: ThreadStatusLine) -> some View {
         if typeSize.isAccessibilitySize {
-            label(ThreadStatusLine.steps).lineLimit(2).minimumScaleFactor(0.75).fixedSize(horizontal: false, vertical: true)
+            label(line, ThreadStatusLine.steps).lineLimit(2).minimumScaleFactor(0.75).fixedSize(horizontal: false, vertical: true)
         } else {
             ViewThatFits(in: .horizontal) {
-                ForEach(0...ThreadStatusLine.steps, id: \.self) { label($0).lineLimit(1) }
+                ForEach(0...ThreadStatusLine.steps, id: \.self) { label(line, $0).lineLimit(1) }
             }
         }
     }
 
-    private func label(_ step: Int) -> some View {
+    private func label(_ line: ThreadStatusLine, _ step: Int) -> some View {
         Text(line.text(step: step))
             .font(.caption.weight(.medium))
             .monospacedDigit()
@@ -146,6 +155,7 @@ struct ThreadStatusLineMount: View {
     let destinations: ThreadChromeDestinations
     @Environment(\.locale) private var locale
     @State private var showsSheet = false
+    @State private var showsSideChats = false
     @State private var computer = ThreadComputerUseStopModel()
 
     private var effectiveLocale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
@@ -160,12 +170,17 @@ struct ThreadStatusLineMount: View {
         )
         let line = facts.flatMap { ThreadStatusLine.resolve($0, locale: effectiveLocale) }
         let goal = viewModel.turnControl.control.goal
+        let sideChats = isDraft ? ThreadSideChats() : floating.sideChats
         VStack(spacing: 0) {
-            if let line {
-                ThreadStatusLineView(line: line, note: computerUse == nil ? nil : computer.errorMessage, onOpen: open) {
-                    Task { await stop(line.stop) }
-                }
+            if line != nil || !sideChats.threads.isEmpty {
+                ThreadStatusLineView(
+                    line: line, note: computerUse == nil ? nil : computer.errorMessage, onOpen: open,
+                    onStop: { Task { await stop(line?.stop) } }, sideChats: sideChats, onOpenSideChats: { openSideChats(sideChats) }
+                )
             }
+        }
+        .sheet(isPresented: $showsSideChats) {
+            ThreadSideChatsSheet(chats: floating.sideChats, onOpen: openSideChat, onStart: destinations.newSideChat)
         }
         .onChange(of: goal, initial: true) { _, goal in
             ThreadFinishedGoals.shared.note(goal, thread: thread.threadId, lastMessage: Self.lastMessage(of: viewModel))
@@ -188,6 +203,17 @@ struct ThreadStatusLineMount: View {
     private func open() {
         viewModel.requestKeyboardDismissal()
         showsSheet = true
+    }
+
+    /// The only one opens at once. Of several the person picks one.
+    private func openSideChats(_ chats: ThreadSideChats) {
+        viewModel.requestKeyboardDismissal()
+        if chats.threads.count == 1, let only = chats.threads.first { openSideChat(only) } else { showsSideChats = true }
+    }
+
+    private func openSideChat(_ chat: ThreadSummary) {
+        viewModel.client.noteOpenedSideChat(chat)
+        destinations.openThread?(chat.id, chat.machineID.isEmpty ? thread.environmentId : chat.machineID)
     }
 
     private func stop(_ stop: ThreadStatusLine.Stop?) async {

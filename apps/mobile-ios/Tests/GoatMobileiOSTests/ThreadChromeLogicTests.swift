@@ -283,7 +283,7 @@ final class ThreadChromeLogicTests: XCTestCase {
         let entries = ThreadHeaderLogic.threadActionEntries(snapshot: snapshot, layout: .phone, available: everything)
         XCTAssertEqual(entries.map(\.title), [
             "Board", "Copy thread", "Find in thread", "Open browser", "Revert to checkpoint…", "Undo last revert",
-            "Run Test", "Open side chat", "Computer use history", "Ask a bot to follow…", "Stop following",
+            "Run Test", "Open side chat", "New side chat", "Computer use history", "Ask a bot to follow…", "Stop following",
         ])
         XCTAssertEqual(entries[0].subtitle, "2 need you · 1 active")
     }

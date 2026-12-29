@@ -51,6 +51,7 @@ final class LiveGroupsAndJobsStore: @unchecked Sendable {
     /// Every host has its own connection. One result after the other, so an older one never replaces a newer one.
     private let refreshLock = NSLock()
     private var hosts: [String: Host] = [:]
+    private var listStarts: [String: Int] = [:]
     /// By the scoped id of the thread that started the groups.
     private var coordinators: [String: Coordinator] = [:]
     private var waits: [String: PageWait] = [:]
@@ -200,8 +201,14 @@ final class LiveGroupsAndJobsStore: @unchecked Sendable {
         lock.withLock {
             if let subID, hosts[environmentID]?.answer?.subID == subID { return }
             hosts[environmentID, default: Host()].answer = Answer(subID: subID)
+            listStarts[environmentID, default: 0] += 1
         }
     }
+
+    /// How often the host started its list over. Then it holds back idle threads that were read before.
+    func listVersion(of environmentID: String) -> Int { lock.withLock { listStarts[environmentID] ?? 0 } }
+
+    func noteListReset(environmentID: String) { lock.withLock { listStarts[environmentID, default: 0] += 1 } }
 
     func noteAnswered(_ scopedIDs: @autoclosure () -> [String], environmentID: String) {
         guard let complete = lock.withLock({ hosts[environmentID]?.answer?.complete }) else { return }

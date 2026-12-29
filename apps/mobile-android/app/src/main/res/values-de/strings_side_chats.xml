@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="side_chats_title">Side-Chats</string>
+    <string name="side_chats_count">Side-Chats: %1$d</string>
+    <string name="side_chats_new">Neuer Side-Chat</string>
+    <string name="side_chats_new_answer">Neue Antwort</string>
+</resources>

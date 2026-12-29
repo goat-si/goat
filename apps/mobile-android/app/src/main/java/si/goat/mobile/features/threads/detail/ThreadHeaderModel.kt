@@ -248,6 +248,7 @@ fun threadActionsMenuItems(
                         onClick = destinations.openSideChat,
                     ),
                 )
+                destinations.newSideChat?.let { add(ThreadActionsMenuItem(id = "side-chat-new", title = "New side chat", onClick = it)) }
             }
         }
         is ThreadSideChatRole.SideChat -> {

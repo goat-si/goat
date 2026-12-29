@@ -21,6 +21,31 @@ pub struct SideChatCard {
     /// A question, an answer or a run. False for a side chat that was only opened.
     pub has_conversation: bool,
     pub created_ms: Option<i64>,
+    pub state: SideChatState,
+    /// Its last activity.
+    pub updated_ms: Option<i64>,
+}
+
+/// What the person wants to know of a side chat, from the least to the most urgent.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum SideChatState {
+    #[default]
+    Idle,
+    /// An answer nobody has read.
+    NewAnswer,
+    Failed,
+    Working,
+    /// It waits for an approval or an answer.
+    NeedsYou,
+}
+
+/// The side chats a main thread shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShownSideChats {
+    /// Never empty, the latest activity first.
+    pub ids: Vec<String>,
+    /// The most urgent one of them all.
+    pub state: SideChatState,
 }
 
 /// The side chat of this main thread that the person opened last on this device.
@@ -47,6 +72,52 @@ pub fn side_chat_page_request(
     let mut page = group_page_request(&key, node_id, GroupPageFilter::All, before);
     page["limit"] = json!(FILL_PAGE_SIZE);
     page
+}
+
+/// The side chats the main thread shows, or None without one. Side chats that were only opened stay out as long as there is
+/// another one, except the one opened last: that is where "Open side chat" leads. Of several empty ones the newest shows.
+pub fn shown_side_chats(
+    parent_id: &str,
+    machine: &str,
+    cards: &[SideChatCard],
+    last_id: Option<&str>,
+) -> Option<ShownSideChats> {
+    let parent_id = parent_id.trim();
+    if parent_id.is_empty() {
+        return None;
+    }
+    let mut open: Vec<&SideChatCard> = cards
+        .iter()
+        .filter(|card| is_open_side_chat(card, parent_id, machine))
+        .collect();
+    open.sort_by_key(|card| {
+        std::cmp::Reverse((
+            card.updated_ms.max(card.created_ms),
+            card.created_ms,
+            card.id.as_str(),
+        ))
+    });
+    let is_used = |card: &SideChatCard| {
+        card.has_conversation
+            || card.state != SideChatState::Idle
+            || last_id == Some(card.id.as_str())
+    };
+    if open.iter().any(|card| is_used(card)) {
+        open.retain(|card| is_used(card));
+    } else {
+        open.truncate(1);
+    }
+    let state = open.iter().map(|card| card.state).max()?;
+    Some(ShownSideChats {
+        ids: open.into_iter().map(|card| card.id.clone()).collect(),
+        state,
+    })
+}
+
+fn is_open_side_chat(card: &SideChatCard, parent_id: &str, machine: &str) -> bool {
+    !card.is_archived
+        && card.machine == machine
+        && card.side_chat_of.as_deref().map(str::trim) == Some(parent_id)
 }
 
 /// The side chat to go back to: the one opened last, else the newest with a conversation, else the newest. None when the
