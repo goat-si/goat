@@ -315,4 +315,50 @@ NodeTest.test("PR Fast Gate fails whenever an activated train/opt-in slice is sk
     NodeAssert.equal(runGate({ [neededKey]: "true", [resultKey]: "skipped" }), 1, `${neededKey} activated-skipped`);
     NodeAssert.equal(runGate({ [neededKey]: "true", [resultKey]: "failure" }), 1, `${neededKey} failure`);
   }
+  // All opt-in slices validly reused (0 runners spawned -> skipped, *_NEEDED=false) passes cleanly.
+  NodeAssert.equal(
+    runGate({
+      PR_RUST_TEST_NEEDED: "false",
+      R_PR_RUST_TEST: "skipped",
+      PR_WEB_NEEDED: "false",
+      R_PR_WEB: "skipped",
+      PR_WEB_BROWSER_NEEDED: "false",
+      R_PR_WEB_BROWSER: "skipped",
+      REUSED_SUMMARY: "pr-rust-test:core@abcdef012345,pr-web:unit-changed@fedcba543210",
+    }),
+    0,
+  );
+});
+
+NodeTest.test("incremental slice reuse enforces permissions, fork/Dependabot/ci:no-reuse guards, proof steps, and Stage 3 isolation", () => {
+  // Workflow-level permissions stay contents: read; only changes gets actions: read.
+  const workflowTop = ciYml.split("\njobs:\n", 1)[0] ?? "";
+  NodeAssert.match(workflowTop, /\npermissions:\n  contents: read\n/);
+  NodeAssert.doesNotMatch(workflowTop, /actions:\s*(?:read|write)/);
+
+  const changesBlock = job(ciYml, "changes");
+  NodeAssert.match(changesBlock, /\n    permissions:\n      contents: read\n      actions: read\n/);
+  const reuseStep = changesBlock
+    .split(/\n(?=      - )/)
+    .find((s) => s.startsWith("      - name: Resolve incremental slice reuse proofs\n"));
+  NodeAssert.ok(reuseStep, "changes must have Resolve incremental slice reuse proofs step");
+  NodeAssert.match(reuseStep, /GH_TOKEN:.*head\.repo\.full_name == github\.repository.*dependabot\[bot\].*ci:no-reuse/);
+  NodeAssert.match(reuseStep, /REUSE_DISABLED_REASON:.*'fork'.*'dependabot'.*'ci:no-reuse'/);
+  NodeAssert.match(reuseStep, /run: python3 scripts\/ci-slice-reuse\.py/);
+
+  // Every opt-in PR slice job emits a success()-gated Slice proof step only when reuse_enabled == 'true'.
+  for (const jobId of ["pr-rust-test", "pr-rust-clippy", "pr-macos", "pr-web", "pr-web-browser"]) {
+    const block = job(ciYml, jobId);
+    const proofStep = block
+      .split(/\n(?=      - )/)
+      .find((s) => s.startsWith("      - name: Slice proof [v1 "));
+    NodeAssert.ok(proofStep, `${jobId} must emit a Slice proof step`);
+    NodeAssert.match(proofStep, /if: \$\{\{ success\(\) && needs\.changes\.outputs\.reuse_enabled == 'true' && /);
+  }
+
+  // Stage 3 workflow_dispatch full-suite jobs MUST NEVER reference reuse outputs or emit slice proofs.
+  for (const fullJobId of ["rust-lint", "rust-tests", "macos", "web-desktop", "web-browser"]) {
+    const block = job(ciYml, fullJobId);
+    NodeAssert.doesNotMatch(block, /reuse_enabled|slice_fingerprints|Slice proof/);
+  }
 });

@@ -857,11 +857,13 @@ jobs:
         shell: bash
         run: node --test scripts/ci-wire-budget-gate.test.ts scripts/goat2-release.test.ts
 
-      # Stage 2 `ci:train` changed-area routing and bounded Web unit/browser test selection (Python stdlib + Node built-ins only).
+      # Stage 2 `ci:train` changed-area routing, incremental slice reuse, and bounded Web test selection (Python stdlib + Node built-ins only).
       - name: Test ci:train changed-area routing and web test selection
         shell: bash
         run: |
           python3 scripts/ci-select-web-tests.test.py
+          python3 scripts/ci-slice-fingerprint.test.py
+          python3 scripts/ci-slice-reuse.test.py
           node --test scripts/ci-train-routing.test.ts
 
       # The release input preflight, the memory gate of the macOS host build (with fake tools, so it builds nothing) and the
@@ -1072,6 +1074,9 @@ jobs:
     if: "${{ github.event_name != 'workflow_dispatch' && (github.event_name != 'push' || github.event.forced == true || (!contains(github.event.head_commit.message, '(#') && !startsWith(github.event.head_commit.message, 'Merge pull request #'))) && !(github.event_name == 'pull_request' && github.event.pull_request.user.login == 'dependabot[bot]' && (vars.DEPENDABOT_PAUSED == 'true' || (!contains(github.event.pull_request.labels.*.name, 'ci:run') && !contains(github.event.pull_request.labels.*.name, 'ci:full')))) }}"
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
     outputs:
       mode: ${{ steps.detect.outputs.mode }}
       train: ${{ steps.detect.outputs.train }}
@@ -1080,15 +1085,21 @@ jobs:
       rust: ${{ steps.detect.outputs.rust }}
       rust_full: ${{ steps.detect.outputs.rust_full }}
       rust_deps_changed: ${{ steps.detect.outputs.rust_deps_changed }}
-      pr_rust_test: ${{ steps.detect.outputs.pr_rust_test }}
-      pr_rust_shards: ${{ steps.pr_rust.outputs.shards || '["smoke"]' }}
-      pr_rust_clippy: ${{ steps.detect.outputs.pr_rust_clippy }}
-      pr_macos: ${{ steps.detect.outputs.pr_macos }}
-      pr_web: ${{ steps.detect.outputs.pr_web }}
+      pr_rust_test: ${{ steps.reuse.outputs.pr_rust_test || steps.detect.outputs.pr_rust_test }}
+      pr_rust_shards: ${{ steps.reuse.outputs.pr_rust_shards || steps.pr_rust.outputs.shards || '["smoke"]' }}
+      pr_rust_clippy: ${{ steps.reuse.outputs.pr_rust_clippy || steps.detect.outputs.pr_rust_clippy }}
+      pr_macos: ${{ steps.reuse.outputs.pr_macos || steps.detect.outputs.pr_macos }}
+      pr_web: ${{ steps.reuse.outputs.pr_web || steps.detect.outputs.pr_web }}
       pr_web_full: ${{ steps.detect.outputs.pr_web_full }}
-      pr_web_shards: ${{ steps.pr_web.outputs.shards || '["build-desktop"]' }}
-      pr_web_browser: ${{ steps.pr_web.outputs.pr_web_browser || 'false' }}
+      pr_web_shards: ${{ steps.reuse.outputs.pr_web_shards || steps.pr_web.outputs.shards || '["build-desktop"]' }}
+      pr_web_browser: ${{ steps.reuse.outputs.pr_web_browser || steps.pr_web.outputs.pr_web_browser || 'false' }}
       pr_web_browser_mode: ${{ steps.pr_web.outputs.pr_web_browser_mode || 'changed' }}
+      reuse_enabled: ${{ steps.reuse.outputs.reuse_enabled || 'false' }}
+      slice_fingerprints: ${{ steps.reuse.outputs.slice_fingerprints || '{}' }}
+      fp_pr_rust_clippy: ${{ steps.reuse.outputs.fp_pr_rust_clippy || '' }}
+      fp_pr_macos: ${{ steps.reuse.outputs.fp_pr_macos || '' }}
+      fp_pr_web_browser: ${{ steps.reuse.outputs.fp_pr_web_browser || '' }}
+      reused_summary: ${{ steps.reuse.outputs.reused_summary || 'none' }}
       wire: ${{ steps.detect.outputs.wire }}
       golden: ${{ steps.rust_parts.outputs.golden }}
       rust_parts: ${{ steps.rust_parts.outputs.parts }}
@@ -1373,6 +1384,40 @@ jobs:
           else
             printf '%s\n' "$out" >> "$GITHUB_OUTPUT"
           fi
+
+      # Opt-in incremental slice reuse for same-repo PRs (0 runner seconds for unchanged passing slices).
+      # Fork PRs, Dependabot PRs, and PRs with `ci:no-reuse` receive no token and always run fresh.
+      - name: Resolve incremental slice reuse proofs
+        id: reuse
+        if: >-
+          ${{ github.event_name == 'pull_request' &&
+          (steps.detect.outputs.pr_rust_test == 'true' ||
+           steps.detect.outputs.pr_rust_clippy == 'true' ||
+           steps.detect.outputs.pr_macos == 'true' ||
+           steps.detect.outputs.pr_web == 'true' ||
+           steps.pr_web.outputs.pr_web_browser == 'true') }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]' && !contains(github.event.pull_request.labels.*.name, 'ci:no-reuse') && github.token || '' }}
+          REUSE_DISABLED_REASON: ${{ github.event.pull_request.head.repo.full_name != github.repository && 'fork' || github.event.pull_request.user.login == 'dependabot[bot]' && 'dependabot' || contains(github.event.pull_request.labels.*.name, 'ci:no-reuse') && 'ci:no-reuse' || '' }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_BASE_REF: ${{ github.base_ref }}
+          PR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_CREATED_AT: ${{ github.event.pull_request.created_at }}
+          PR_COMMITS: ${{ github.event.pull_request.commits }}
+          LIDGE_RUNNERS: ${{ vars.LIDGE_RUNNERS }}
+          MAC_STUDIO_RUNNERS: ${{ vars.MAC_STUDIO_RUNNERS }}
+          PR_RUST_TEST: ${{ steps.detect.outputs.pr_rust_test }}
+          PR_RUST_SHARDS: ${{ steps.pr_rust.outputs.shards || '["smoke"]' }}
+          RUST_FULL: ${{ steps.detect.outputs.rust_full }}
+          PR_RUST_CLIPPY: ${{ steps.detect.outputs.pr_rust_clippy }}
+          PR_MACOS: ${{ steps.detect.outputs.pr_macos }}
+          PR_WEB: ${{ steps.detect.outputs.pr_web }}
+          PR_WEB_SHARDS: ${{ steps.pr_web.outputs.shards || '["build-desktop"]' }}
+          PR_WEB_BROWSER: ${{ steps.pr_web.outputs.pr_web_browser || 'false' }}
+          PR_WEB_BROWSER_MODE: ${{ steps.pr_web.outputs.pr_web_browser_mode || 'changed' }}
+        run: python3 scripts/ci-slice-reuse.py
 
   # Fast subset (push and pull_request, path-filtered via `changes`; see the CI policy at the top). Names differ from
   # every REQUIRED_CI_JOBS entry on purpose: a run with only these jobs never satisfies the release gate.
@@ -2208,6 +2253,14 @@ jobs:
           done <<< "$cmds"
           exit "$rc"
 
+      - name: Slice proof [v1 pr-rust-test:${{ matrix.shard }} ${{ fromJSON(needs.changes.outputs.slice_fingerprints || '{}')[format('pr-rust-test:{0}', matrix.shard)] }}]
+        if: ${{ success() && needs.changes.outputs.reuse_enabled == 'true' && (fromJSON(needs.changes.outputs.slice_fingerprints || '{}')[format('pr-rust-test:{0}', matrix.shard)] || '') != '' }}
+        shell: bash
+        env:
+          SLICE_SHARD: ${{ matrix.shard }}
+          SLICE_FP: ${{ fromJSON(needs.changes.outputs.slice_fingerprints || '{}')[format('pr-rust-test:{0}', matrix.shard)] }}
+        run: echo "slice_proof=pr-rust-test:${SLICE_SHARD}@${SLICE_FP}"
+
   pr-rust-clippy:
     name: PR Rust clippy (opt-in)
     needs: [changes]
@@ -2262,6 +2315,13 @@ jobs:
 
       - name: Check and lint workspace targets (Clippy)
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Slice proof [v1 pr-rust-clippy ${{ needs.changes.outputs.fp_pr_rust_clippy }}]
+        if: ${{ success() && needs.changes.outputs.reuse_enabled == 'true' && needs.changes.outputs.fp_pr_rust_clippy != '' }}
+        shell: bash
+        env:
+          SLICE_FP: ${{ needs.changes.outputs.fp_pr_rust_clippy }}
+        run: echo "slice_proof=pr-rust-clippy@${SLICE_FP}"
 
   pr-macos:
     name: PR macOS lint & tests (opt-in)
@@ -2346,6 +2406,13 @@ jobs:
           for crate in "${crates[@]}"; do args+=(-p "$crate"); done
           echo "+ cargo test --locked --no-fail-fast --lib ${args[*]}"
           cargo test --locked --no-fail-fast --lib "${args[@]}"
+
+      - name: Slice proof [v1 pr-macos ${{ needs.changes.outputs.fp_pr_macos }}]
+        if: ${{ success() && needs.changes.outputs.reuse_enabled == 'true' && needs.changes.outputs.fp_pr_macos != '' }}
+        shell: bash
+        env:
+          SLICE_FP: ${{ needs.changes.outputs.fp_pr_macos }}
+        run: echo "slice_proof=pr-macos@${SLICE_FP}"
 
   pr-web:
     name: PR Web & Desktop (opt-in)
@@ -2436,6 +2503,14 @@ jobs:
           part="${SHARD#unit-}"
           pnpm --filter @goat2/web test --shard="${part/-of-//}"
 
+      - name: Slice proof [v1 pr-web:${{ matrix.shard }} ${{ fromJSON(needs.changes.outputs.slice_fingerprints || '{}')[format('pr-web:{0}', matrix.shard)] }}]
+        if: ${{ success() && needs.changes.outputs.reuse_enabled == 'true' && (fromJSON(needs.changes.outputs.slice_fingerprints || '{}')[format('pr-web:{0}', matrix.shard)] || '') != '' }}
+        shell: bash
+        env:
+          SLICE_SHARD: ${{ matrix.shard }}
+          SLICE_FP: ${{ fromJSON(needs.changes.outputs.slice_fingerprints || '{}')[format('pr-web:{0}', matrix.shard)] }}
+        run: echo "slice_proof=pr-web:${SLICE_SHARD}@${SLICE_FP}"
+
   # Changed or full Chromium/Playwright browser tests for Stage 2 `ci:train` (and `ci:full`) PRs.
   # Distinct name from `Web browser` (REQUIRED_CI_JOBS) so PR runs never satisfy release gates.
   # Intentionally excludes `browser-perf` so train runs stay fast and deterministic; Stage 3 `lane=full` runs it.
@@ -2505,6 +2580,13 @@ jobs:
           echo "Running ${#files[@]} changed web browser test file(s) (excluding browser-perf)"
           printf '  %s\n' "${files[@]}"
           pnpm --filter @goat2/web exec vitest run --project browser --passWithNoTests "${files[@]}"
+
+      - name: Slice proof [v1 pr-web-browser ${{ needs.changes.outputs.fp_pr_web_browser }}]
+        if: ${{ success() && needs.changes.outputs.reuse_enabled == 'true' && needs.changes.outputs.fp_pr_web_browser != '' }}
+        shell: bash
+        env:
+          SLICE_FP: ${{ needs.changes.outputs.fp_pr_web_browser }}
+        run: echo "slice_proof=pr-web-browser@${SLICE_FP}"
 
       - name: Upload failure screenshots
         if: ${{ failure() }}
@@ -2667,10 +2749,11 @@ jobs:
           PR_MACOS_NEEDED: ${{ needs.changes.outputs.pr_macos }}
           PR_WEB_NEEDED: ${{ needs.changes.outputs.pr_web }}
           PR_WEB_BROWSER_NEEDED: ${{ needs.changes.outputs.pr_web_browser }}
+          REUSED_SUMMARY: ${{ needs.changes.outputs.reused_summary }}
           R_WIRE_BUDGET: ${{ needs.wire-budget.result }}
         run: |
           set -euo pipefail
-          echo "PR Fast Gate (mode=${PR_MODE:-unknown}): hygiene=$R_HYGIENE changes=$R_CHANGES fast-ts=$R_FAST_TS fast-rust=$R_FAST_RUST fast-rust-more=$R_FAST_RUST_MORE fast-rust-golden=$R_FAST_RUST_GOLDEN fast-windows=$R_FAST_WINDOWS fast-windows-more=$R_FAST_WINDOWS_MORE pr-rust-test=$R_PR_RUST_TEST pr-rust-clippy=$R_PR_RUST_CLIPPY pr-macos=$R_PR_MACOS pr-web=$R_PR_WEB pr-web-browser=$R_PR_WEB_BROWSER wire-budget=$R_WIRE_BUDGET (needed=${WIRE_NEEDED:-false})"
+          echo "PR Fast Gate (mode=${PR_MODE:-unknown}): hygiene=$R_HYGIENE changes=$R_CHANGES fast-ts=$R_FAST_TS fast-rust=$R_FAST_RUST fast-rust-more=$R_FAST_RUST_MORE fast-rust-golden=$R_FAST_RUST_GOLDEN fast-windows=$R_FAST_WINDOWS fast-windows-more=$R_FAST_WINDOWS_MORE pr-rust-test=$R_PR_RUST_TEST pr-rust-clippy=$R_PR_RUST_CLIPPY pr-macos=$R_PR_MACOS pr-web=$R_PR_WEB pr-web-browser=$R_PR_WEB_BROWSER wire-budget=$R_WIRE_BUDGET (needed=${WIRE_NEEDED:-false}) reused=${REUSED_SUMMARY:-none}"
           if [ "$R_HYGIENE" != "success" ] || [ "$R_CHANGES" != "success" ]; then
             echo "ERROR: mandatory PR gate job failed (hygiene=$R_HYGIENE, changes=$R_CHANGES)"
             exit 1
