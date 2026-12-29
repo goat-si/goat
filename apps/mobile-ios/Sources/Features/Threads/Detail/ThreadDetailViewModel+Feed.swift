@@ -15,9 +15,9 @@ extension ThreadDetailViewModel {
 
         if streamingTail.messageID != messageID {
             let existingBody = ensureStreamingRowExists(messageID: messageID)
-            streamingTail.reset(messageID: messageID, initialText: existingBody + chunk)
+            resetStreamingTail(messageID: messageID, initialText: existingBody + chunk)
         } else {
-            streamingTail.appendChunk(chunk)
+            appendStreamingTailChunk(chunk)
         }
 
         // Increment detached unread count at most ONCE per message (never per token chunk).
@@ -46,31 +46,33 @@ extension ThreadDetailViewModel {
                 )
             }
             let existingBody = ensureStreamingRowExists(messageID: rowID)
-            if let offsetUTF16, offsetUTF16 > UInt64((isNewItem ? "" : existingBody).utf16.count) { _ = asksForWholeStream(itemID) }
+            let existingUTF16 = isNewItem ? UInt64(0) : UInt64(existingBody.utf16.count)
+            if let offsetUTF16, offsetUTF16 > existingUTF16 { _ = asksForWholeStream(itemID) }
             if offsetUTF16 == 0 || isNewItem || existingBody.isEmpty {
-                streamingTail.reset(messageID: rowID, initialText: text)
+                resetStreamingTail(messageID: rowID, initialText: text)
             } else {
-                streamingTail.reset(messageID: rowID, initialText: Self.spliceUTF16(existing: existingBody, offset: offsetUTF16, incoming: text))
+                let spliced = Self.spliceUTF16(existing: existingBody, offset: offsetUTF16, incoming: text)
+                resetStreamingTail(messageID: rowID, initialText: spliced.text, knownUTF16Count: spliced.utf16Count)
             }
         } else if offsetUTF16 == 0 || isNewItem {
             if let offsetUTF16, offsetUTF16 > 0 { _ = asksForWholeStream(itemID) }
-            streamingTail.reset(messageID: rowID, initialText: text)
+            resetStreamingTail(messageID: rowID, initialText: text)
         } else if let offsetUTF16 {
-            let currentUTF16 = UInt64(streamingTail.text.utf16.count)
+            let currentUTF16 = currentStreamingTailUTF16Count()
             if offsetUTF16 == currentUTF16 {
-                streamingTail.appendChunk(text)
+                appendStreamingTailChunk(text)
             } else if offsetUTF16 < currentUTF16 {
                 let spliced = Self.spliceUTF16(existing: streamingTail.text, offset: offsetUTF16, incoming: text)
-                streamingTail.reset(messageID: rowID, initialText: spliced)
+                resetStreamingTail(messageID: rowID, initialText: spliced.text, knownUTF16Count: spliced.utf16Count)
             } else if asksForWholeStream(itemID) {
                 // A piece is missing. The machine sends the text again from its start, so nothing goes behind the hole.
             } else {
                 // Nobody to ask: append what arrived and reconcile from read_page.
-                streamingTail.appendChunk(text)
+                appendStreamingTailChunk(text)
                 requestLiveRefresh(debounceMs: 100, urgent: false)
             }
         } else {
-            streamingTail.appendChunk(text)
+            appendStreamingTailChunk(text)
         }
 
         if !scrollState.isPinnedToBottom, detachedCountedMessageIDs.insert(rowID).inserted {
@@ -87,9 +89,10 @@ extension ThreadDetailViewModel {
         return true
     }
 
-    private static func spliceUTF16(existing: String, offset: UInt64?, incoming: String) -> String {
-        guard let offset else { return existing + incoming }
-        if offset == 0 || existing.isEmpty { return incoming }
+    private static func spliceUTF16(existing: String, offset: UInt64?, incoming: String) -> (text: String, utf16Count: UInt64) {
+        let incomingUTF16 = UInt64(incoming.utf16.count)
+        guard let offset else { return (existing + incoming, UInt64(existing.utf16.count) + incomingUTF16) }
+        if offset == 0 || existing.isEmpty { return (incoming, incomingUTF16) }
         let utf16 = existing.utf16
         var clampedOffset = min(Int(clamping: offset), utf16.count)
         var utf16Index = utf16.index(utf16.startIndex, offsetBy: clampedOffset)
@@ -98,9 +101,9 @@ extension ThreadDetailViewModel {
             utf16Index = utf16.index(utf16.startIndex, offsetBy: clampedOffset)
         }
         guard let stringIndex = utf16Index.samePosition(in: existing) else {
-            return incoming
+            return (incoming, incomingUTF16)
         }
-        return String(existing[..<stringIndex]) + incoming
+        return (String(existing[..<stringIndex]) + incoming, UInt64(clampedOffset) + incomingUTF16)
     }
 
     public func finalizeStreamingTail() {
@@ -117,7 +120,7 @@ extension ThreadDetailViewModel {
             text: tailText,
             clearAllStreamingFlags: true
         )
-        streamingTail.reset(messageID: nil, initialText: "")
+        resetStreamingTail(messageID: nil, initialText: "")
         activeDeltaItemID = nil
     }
 
@@ -459,11 +462,11 @@ extension ThreadDetailViewModel {
         hasAppliedDetail = true
         syncActionableProposedPlanBridge()
         if let streaming = merged.last(where: \.isStreaming) {
-            if streamingTail.messageID != streaming.id || streamingTail.text.count < streaming.body.count {
-                streamingTail.reset(messageID: streaming.id, initialText: streaming.body)
+            if streamingTail.messageID != streaming.id || streamingTail.text.utf8.count < streaming.body.utf8.count {
+                resetStreamingTail(messageID: streaming.id, initialText: streaming.body)
             }
         } else {
-            streamingTail.reset(messageID: nil, initialText: "")
+            resetStreamingTail(messageID: nil, initialText: "")
             activeDeltaItemID = nil
             lastAppliedZeroRevDeltaSignature = nil
             lastAppliedDeltaRevision = 0
@@ -684,5 +687,110 @@ extension ThreadDetailViewModel {
         case .idle, .loading:
             break
         }
+    }
+
+    // MARK: - O(1) Streaming Tail UTF-16 Length Tracking
+
+    func resetStreamingTail(messageID: String?, initialText: String, knownUTF16Count: UInt64? = nil) {
+        streamingTail.reset(messageID: messageID, initialText: initialText)
+        let utf16Count = knownUTF16Count ?? (initialText.isEmpty ? 0 : UInt64(initialText.utf16.count))
+        StreamingTailUTF16Tracker.shared.set(
+            for: self, messageID: messageID, utf8Count: initialText.utf8.count, utf16Count: utf16Count
+        )
+    }
+
+    func appendStreamingTailChunk(_ chunk: String) {
+        guard !chunk.isEmpty else { return }
+        let addedUTF8 = chunk.utf8.count
+        let addedUTF16 = UInt64(chunk.utf16.count)
+        streamingTail.appendChunk(chunk)
+        StreamingTailUTF16Tracker.shared.append(
+            for: self,
+            messageID: streamingTail.messageID,
+            expectedUTF8: streamingTail.text.utf8.count,
+            addedUTF8: addedUTF8,
+            addedUTF16: addedUTF16,
+            fallbackFullUTF16: { UInt64(self.streamingTail.text.utf16.count) }
+        )
+    }
+
+    func currentStreamingTailUTF16Count() -> UInt64 {
+        StreamingTailUTF16Tracker.shared.currentUTF16(
+            for: self,
+            messageID: streamingTail.messageID,
+            utf8Count: streamingTail.text.utf8.count,
+            fallbackFullUTF16: { UInt64(self.streamingTail.text.utf16.count) }
+        )
+    }
+
+    #if DEBUG
+    var perfStreamingUTF16FullScanCount: Int {
+        StreamingTailUTF16Tracker.shared.fullScanCount(for: self)
+    }
+    #endif
+}
+
+/// Weak-keyed `@MainActor` O(1) UTF-16 length cache for `ThreadDetailViewModel.streamingTail`,
+/// validated against Swift's O(1) `String.utf8.count` without retaining `streamingTail.text` (zero CoW copy).
+@MainActor
+private final class StreamingTailUTF16Tracker {
+    static let shared = StreamingTailUTF16Tracker()
+    private struct Entry {
+        weak var vm: ThreadDetailViewModel?
+        var messageID: String?
+        var utf8Count: Int
+        var utf16Count: UInt64
+        var fullScans: Int
+    }
+    private var entries: [ObjectIdentifier: Entry] = [:]
+
+    func set(for vm: ThreadDetailViewModel, messageID: String?, utf8Count: Int, utf16Count: UInt64) {
+        let key = ObjectIdentifier(vm)
+        if messageID == nil && utf8Count == 0 {
+            entries.removeValue(forKey: key)
+            pruneIfNeeded()
+            return
+        }
+        let prevScans = entries[key]?.fullScans ?? 0
+        entries[key] = Entry(vm: vm, messageID: messageID, utf8Count: utf8Count, utf16Count: utf16Count, fullScans: prevScans)
+        pruneIfNeeded()
+    }
+
+    func append(
+        for vm: ThreadDetailViewModel, messageID: String?, expectedUTF8: Int,
+        addedUTF8: Int, addedUTF16: UInt64, fallbackFullUTF16: () -> UInt64
+    ) {
+        let key = ObjectIdentifier(vm)
+        if var entry = entries[key], entry.vm === vm, entry.messageID == messageID, entry.utf8Count + addedUTF8 == expectedUTF8 {
+            entry.utf8Count = expectedUTF8
+            entry.utf16Count &+= addedUTF16
+            entries[key] = entry
+            return
+        }
+        let full = fallbackFullUTF16()
+        let prevScans = entries[key]?.fullScans ?? 0
+        entries[key] = Entry(vm: vm, messageID: messageID, utf8Count: expectedUTF8, utf16Count: full, fullScans: prevScans + 1)
+    }
+
+    func currentUTF16(
+        for vm: ThreadDetailViewModel, messageID: String?, utf8Count: Int, fallbackFullUTF16: () -> UInt64
+    ) -> UInt64 {
+        let key = ObjectIdentifier(vm)
+        if let entry = entries[key], entry.vm === vm, entry.messageID == messageID, entry.utf8Count == utf8Count {
+            return entry.utf16Count
+        }
+        let full = fallbackFullUTF16()
+        let prevScans = entries[key]?.fullScans ?? 0
+        entries[key] = Entry(vm: vm, messageID: messageID, utf8Count: utf8Count, utf16Count: full, fullScans: prevScans + 1)
+        return full
+    }
+
+    func fullScanCount(for vm: ThreadDetailViewModel) -> Int {
+        entries[ObjectIdentifier(vm)]?.fullScans ?? 0
+    }
+
+    private func pruneIfNeeded() {
+        guard entries.count > 16 else { return }
+        entries = entries.filter { $0.value.vm != nil }
     }
 }
