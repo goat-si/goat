@@ -25,27 +25,29 @@ Avoid re-spawning runners for already-passed opt-in PR test slices (`pr-rust-tes
 - Tests & Docs: `scripts/ci-slice-fingerprint.test.py`, `scripts/ci-slice-reuse.test.py`, extended `scripts/ci-train-routing.test.ts`, updated `AGENTS.md` and `docs/operations/landing-speed.md`.
 
 ## Active Branches / SHAs
-| Branch | Scope | Base SHA | Head SHA |
+| Branch | Scope | Base SHA (`origin/goat2`) | Tip SHA |
 | --- | --- | --- | --- |
-| `feat/ci-train-incremental-reuse` | `.github/workflows/ci.yml`, `scripts/ci-slice-{fingerprint,reuse}.{py,test.py}`, `scripts/ci-train-routing.test.ts`, `AGENTS.md`, `docs/operations/landing-speed.md`, this devlog | `1ae79a83d9e` | pending final commit |
+| `feat/ci-train-incremental-reuse` | `.github/workflows/ci.yml`, `scripts/ci-slice-{fingerprint,reuse}.{py,test.py}`, `scripts/ci-train-routing.test.ts`, `AGENTS.md`, `docs/operations/landing-speed.md`, this devlog | `fe74019ce3b` (merged PR #7776) | `4f50bf4b048` + devlog finalization commit |
 
 ## Verification Proofs
-- `python3 scripts/ci-slice-fingerprint.test.py -v` -> PASS (8/8).
-- `python3 scripts/ci-slice-reuse.test.py -v` -> PASS (7/7).
-- `python3 scripts/ci-select-web-tests.test.py` -> PASS (12/12).
-- `python3 scripts/ci-rust-tests.test.py` -> PASS (9/9).
-- `python3 scripts/ci-select-rust-crates.test.py` -> PASS (40/40).
-- `python3 scripts/ci-fast-check.test.py` -> PASS (18/18).
+- Independent C-Gate Final Diff & Security Review (Gemini Neon high):
+  - Round 1 (`REVISE`): caught 2 P0 tamper-then-revert bypasses (`scripts/ci-select-{rust-crates,web-tests}.py` missing from `GUARDED_TRUST_PREFIXES`; `python3` without `-I` allowing `scripts/*.py` stdlib shadowing) and 1 P1 false-green prefix bug (`CRATE_TEST_SCAN_PREFIXES["goat2-host-ws"]` missing trailing `/`), plus 4 P2 hardening items (`pen/` in `BUILD_DESKTOP_RATCHET_PREFIXES`, 3 web cross-boundary files, `break` on truncated job pagination, segment-exact Cargo workspace glob).
+  - Round 2 (`APPROVE` on `4f50bf4b048`): 0 remaining P0/P1 findings; verified clean merge with `origin/goat2` (`fe74019ce3b`, PR #7776) and retroactive compatibility across PR #7776's Stage 1 edits.
+- `python3 -I scripts/ci-slice-fingerprint.test.py -v` -> PASS (9/9).
+- `python3 -I scripts/ci-slice-reuse.test.py -v` -> PASS (8/8).
+- `python3 -I scripts/ci-select-web-tests.test.py` -> PASS (12/12).
+- `python3 -I scripts/ci-rust-tests.test.py` -> PASS (9/9).
+- `python3 -I scripts/ci-select-rust-crates.test.py` -> PASS (40/40).
+- `python3 -I scripts/ci-fast-check.test.py` -> PASS (20/20).
 - `actionlint -shellcheck="$(which shellcheck)" .github/workflows/ci.yml` -> PASS (0 errors).
 - `ruby -ryaml -e 'YAML.safe_load_file(".github/workflows/ci.yml"); puts "YAML valid"'` -> PASS.
-- `python3 scripts/check-workflow-pins.py` -> PASS (27 files, every `uses:` ref pinned).
-- `node --test scripts/ci-train-routing.test.ts scripts/ci-wire-budget-gate.test.ts scripts/goat2-release.test.ts scripts/ci-windows-tests.test.ts scripts/check-discipline.test.ts .github/scripts/windows-release-cache.test.cjs .github/scripts/fast-check-cache.test.cjs` -> PASS (65/65).
-- `node --test scripts/release/signpath-workflows.test.ts scripts/check-workflow-pins.test.mjs` -> PASS (36/36).
+- `python3 -I scripts/check-workflow-pins.py` -> PASS (27 files, every `uses:` ref pinned).
+- `node --test scripts/ci-train-routing.test.ts scripts/ci-wire-budget-gate.test.ts scripts/goat2-release.test.ts scripts/ci-windows-tests.test.ts scripts/check-discipline.test.ts scripts/release/signpath-workflows.test.ts scripts/check-workflow-pins.test.mjs .github/scripts/windows-release-cache.test.cjs .github/scripts/fast-check-cache.test.cjs` -> PASS (103/103).
 - `node --test --test-name-pattern='all workflows|ci\.yml|setup-cargo-xwin|windows-sdk-cache|wire-budget|native|jobs that can run|pr-cache-cleanup|hardcodes|lidge slot' scripts/check-ci-cache-policy.test.ts` -> PASS (14/14).
 - `node scripts/check-surface-parity.ts --no-diff` -> PASS (`0 finding(s)`).
-- `node scripts/check-discipline.ts origin/goat2` -> PASS (`0 finding(s)`).
+- `node scripts/check-discipline.ts origin/goat2 HEAD` -> PASS (`0 finding(s)`).
 - `git diff --stat origin/goat2 -- crates/goat2-host-core/src` -> empty (`+0L`).
 - `NOT RUN:` Live GitHub Actions `ci:train` PR run and live retroactive lookup against GitHub API (branch is not pushed to `origin` per coordinator delivery contract; verified locally via synthetic git merge repos + fake GitHub API harnesses, live workspace fingerprint tests, `actionlint`, YAML parse, pin checks, and workflow contract tests); `pnpm check:ratchets` (worktree has no `node_modules` installed; no JS/TS production code or Rust code was modified).
 
 ## Open Gaps
-- Pending final C-Gate independent read-only review before bundle creation and coordinator handoff.
+- None. Verified git bundle, `pr-body.md`, and `SHA256SUMS` delivered to coordinator via `origin.report`.
