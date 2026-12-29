@@ -1,18 +1,9 @@
-//! Native GitLab backend (Forge-to-Rust Track B Step 3).
-//!
-//! It answers every forge call the helper's GitLab driver answered (`apps/forge-helper/src/drivers/
-//! gitlab.ts` over `packages/v1/source-control-gitlab`), with the same JSON, the same refusals and the
-//! same error codes, by talking to GitLab's REST and GraphQL APIs through [ForgeHttpClient] instead of
-//! the `glab` CLI. Each answer goes through the host's own helper-answer validation before it leaves.
-//! Calls the helper's GitLab driver refused (lists, search, issues, logs, workflow runs, deployments,
-//! viewed files, repository parent, spend) stay refused: the trait defaults answer `Unavailable`.
-//!
-//! No `QuotaGuard`: self-managed GitLab sends no `RateLimit-*` headers unless an administrator turns
-//! rate limits on, and a fail-closed guard would refuse every call there. Like the helper, a 429 (or
-//! a 403 with an exhausted count) is `rate_limited`.
-//!
-//! Parity proof: `testkit.rs` replays the fixtures in `tests/fixtures/forge-contract/gitlab/`, which
-//! `recorder/record.ts` records from the real TypeScript helper on the same upstream data.
+//! GitLab REST and GraphQL via [ForgeHttpClient]. Match
+//! `apps/forge-helper/src/drivers/gitlab.ts` over `packages/v1/source-control-gitlab`, including
+//! host response validation and `Unavailable` for unsupported calls. See
+//! `tests/fixtures/forge-contract/gitlab/` for recorded helper replies.
+//! Self-managed GitLab can omit `RateLimit-*` entirely, so a fail-closed `QuotaGuard` would
+//! block all calls. A 429 or a 403 with an exhausted count still maps to `rate_limited`.
 
 use std::{
     collections::HashMap,
@@ -89,7 +80,6 @@ pub(super) fn build(context: &NativeContext) -> Option<Arc<dyn NativeForgeBacken
     )))
 }
 
-/// What every call of one backend shares.
 pub(crate) struct Shared {
     config: ForgeHttpConfig,
     /// Tests only: allow a plain-HTTP loopback origin.
@@ -148,7 +138,6 @@ pub(crate) struct Call {
     pub cwd: String,
 }
 
-/// The native GitLab backend.
 pub(crate) struct GitLabBackend {
     shared: Arc<Shared>,
 }
@@ -211,8 +200,7 @@ fn check_value(
     Ok(())
 }
 
-/// The requested pull request, checked as the helper's `parsePullRequestRequest` and `gitlab.ts`
-/// `call` did: the host is the credential origin's authority, the repository a plain project path.
+/// `gitlab.ts` requires the credential origin's authority and a plain project path.
 fn admit(request: &PullRequestRef, identity: &CredentialIdentity) -> Result<MrKey, ForgeError> {
     // Helper `bad_request` reaches the host as `Transport` (helper/receive.rs).
     if request.cwd.to_str().is_none_or(str::is_empty) {
@@ -335,13 +323,11 @@ pub(crate) async fn write_value(
     .and_then(|result| result);
     let value = match outcome {
         Ok(value) => value,
-        // Any failure after a mutation was invoked may follow an applied first step:
-        // the helper answers `result_unknown`, which the host reads as `Transport`.
+        // An earlier step may have applied. Map `result_unknown` to `Transport`.
         Err(GlError::Forge(ForgeError::WritePrecondition)) => {
             return Err(ForgeError::WritePrecondition);
         }
-        // The fence refused before any mutating request of this call was written: nothing was
-        // applied, so the host may treat it as the credential change it is (as v1_wire does).
+        // A fence refusal before any write is a credential change with no side effects.
         Err(GlError::Forge(ForgeError::Invalidated)) if !call.api.wrote() => {
             return Err(ForgeError::Invalidated);
         }
@@ -411,9 +397,8 @@ fn boxed(error: ForgeError) -> ForgeBackendError {
 }
 
 impl GitLabBackend {
-    /// Admit the call synchronously, then run it: the fence first (as the helper's frame write),
-    /// then the checkout binding (`checkout.rs`), then the call. The fence is checked again right
-    /// before every request (`GitLabApi::with_fence`), so an invalidated credential sends nothing more.
+    /// Admit synchronously, then check the fence and checkout binding before running the call.
+    /// Recheck before each request so revoked credentials send nothing further.
     fn start<T: Send + 'static>(
         &self,
         request: &PullRequestRef,
@@ -575,8 +560,7 @@ impl ScopedForgeBackend for GitLabBackend {
                 old_path: old_path.clone(),
                 new_path: new_path.clone(),
             }),
-            // Issues, viewed files, check logs, workflow runs and deployments: the helper's GitLab
-            // driver had none of them.
+            // The GitLab driver never supported these reads.
             _ => return Err(boxed(ForgeError::Unavailable)),
         };
         if !matches!(

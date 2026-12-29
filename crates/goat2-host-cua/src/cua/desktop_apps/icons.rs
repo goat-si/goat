@@ -6,11 +6,8 @@ const MAX_EAGER_LIST_ICON_EXTRACTIONS: usize = 40;
 /// Total wall-clock budget for eager pure-Rust icon extraction during one `list_desktop_apps` call.
 const LIST_ICON_ENRICH_BUDGET: Duration = Duration::from_millis(150);
 
-/// Attaches signed `/api/assets/{token}/native-app-icon.png` URLs onto discovered desktop app
-/// entries without blocking or triggering OS permission prompts.
-///
-/// Cache hits attach immediately for all entries; uncached top-ranked entries are extracted in
-/// pure Rust within a bounded wall-clock budget (never spawning subprocesses during listing).
+/// Attach signed `/api/assets/{token}/native-app-icon.png` URLs for all cache hits. Extract
+/// top-ranked misses in Rust within a time budget, without prompts or subprocesses.
 pub fn enrich_desktop_app_icons(
     apps: &mut [DesktopAppEntry],
     assets: &crate::assets::AssetService,
@@ -21,7 +18,7 @@ pub fn enrich_desktop_app_icons(
         let Some(ref path) = app.path else {
             continue;
         };
-        // P1-1: skip any path outside zero-TCC allowed roots BEFORE touching the filesystem.
+        // Check zero-TCC roots before any filesystem access.
         if !assets.is_app_bundle_path_allowed(path) {
             continue;
         }

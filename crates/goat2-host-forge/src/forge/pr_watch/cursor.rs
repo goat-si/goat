@@ -1,5 +1,4 @@
-//! The watch cursor: what a watch has seen of a pull request (head, checks, remarks), and the
-//! workflow approval bookkeeping. Moved out of goat2-host-core's core/pr_watch.rs (Wave F).
+//! Track observed heads, checks, remarks and workflow approvals.
 
 use crate::forge::protocol::{PullRequestActivity, PullRequestRemark};
 use goat2_contracts::{
@@ -182,8 +181,7 @@ pub fn approval_check_states(detail: &PullRequestDetail) -> Option<Vec<String>> 
     Some(states)
 }
 
-/// Whether the watch needs a fresh workflow approvals read for this detail: none succeeded yet, or
-/// the head or the checks changed since the last one.
+/// Retry missing approvals and refresh on head or check changes.
 pub fn approval_read_due(watch: &Watch, detail: &PullRequestDetail) -> bool {
     // A pending update may have read approvals after the last delivered cursor.
     let cursor = watch

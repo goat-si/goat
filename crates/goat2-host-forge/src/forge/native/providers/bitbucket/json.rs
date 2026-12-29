@@ -32,7 +32,6 @@ pub(super) struct PullRequest {
     pub reviews: Vec<Value>,
 }
 
-/// A page and its `next` link.
 pub(super) struct Page<T> {
     pub items: Vec<T>,
     pub next: Option<String>,
@@ -532,7 +531,6 @@ pub(super) fn sort_checks(mut checks: Vec<Check>) -> Vec<Check> {
     checks
 }
 
-/// Totals of one diffstat page.
 pub(super) struct DiffStat {
     pub additions: u64,
     pub deletions: u64,

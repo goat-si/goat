@@ -1,10 +1,8 @@
 use super::*;
 
-/// Rejects dangerous host/window/DevTools AND desktop OS app-switcher / launcher / screenshot
-/// shortcuts before sending anything to `cua-driver` (Rule 2: prevents escaping an admitted app).
-/// Checks normalized `key`, `code`, and `key_code` so whitespace padding, embedded `+` driver
-/// combos, keysym aliases, or macOS Alt-composed glyphs cannot bypass the guard.
-/// Modifier bits match GOAT 1 `serverBrowserStream.ts:206-209`: Alt=1, Ctrl=2, Meta=4, Shift=8.
+/// Block host, window, DevTools, app switching, launch and screenshot shortcuts before dispatch.
+/// Normalize key, code and key_code to catch padding, embedded combinations, aliases and macOS Alt
+/// glyphs. GOAT 1 serverBrowserStream.ts:206-209 uses Alt=1, Ctrl=2, Meta=4, Shift=8.
 pub fn is_forbidden_desktop_live_key(
     key: &str,
     code: &str,

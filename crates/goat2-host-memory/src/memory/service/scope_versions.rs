@@ -1,19 +1,11 @@
-//! `CommittedScopeVersions`: what each memory scope held after the last snapshot was committed, so the
-//! same snapshot received again changes nothing on disk.
+//! Under the store lock, skip repeated snapshot files only when the received scope, disk
+//! contents and store records agree ([is_settled]). This avoids rewriting conflict copies. Skip
+//! empty work and rebuild the index only for changed files.
 //!
-//! The store ignores a page it already has, but it writes every received conflict copy again and
-//! rebuilds the whole full-text index after each snapshot. Here a file is left out of a snapshot when
-//! its scope was committed with the same content received, the file on disk is still what that commit
-//! left, and the store's own records agree ([is_settled]). The index is rebuilt only when a file
-//! changed. A snapshot that leaves nothing to do does not reach the store.
-//!
-//! **Crash safety.** The file is replaced atomically and only ever saves work. It is written before
-//! the store is called (an index rebuild is owed) and after it returned (the new versions). A crash
-//! in between, a file that cannot be read and a `scope_version` that does not fit its entries all mean
-//! that the snapshot is applied in full. The sync database can lose its last writes in a power loss
-//! while this file keeps them, which is why the database is asked too.
-//!
-//! All of it runs under the store lock. Paths are kept as hashes: a forgotten page leaves no name.
+//! Atomically record a pending rebuild before applying changes, then save committed versions.
+//! Apply in full after interruption, unreadable state or a mismatched `scope_version`. Check
+//! the sync database independently because power loss can roll back its writes alone. Hash
+//! paths so forgotten names do not persist.
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};

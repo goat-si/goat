@@ -36,8 +36,8 @@ fn join_err(e: tokio::task::JoinError) -> ExternalError {
     }
 }
 
-/// Whether registered external folders join a memory search (#5709): an unscoped or user-scope search with no
-/// project or thread filter, and never for a bot whose memory is kept apart from shared memory.
+/// Include external folders only for unfiltered user or unscoped searches. Isolated bots never
+/// see them.
 pub fn external_search_applies(scope: Option<MemoryScope>, filtered: bool, isolated: bool) -> bool {
     !isolated && !filtered && matches!(scope, None | Some(MemoryScope::User))
 }
@@ -105,7 +105,7 @@ fn index_one(memory_root: &Path, state: &ExternalState, src: &ExternalSource) {
             {
                 Ok(())
             }
-            // index_source recorded this one itself and kept the last report (#5758).
+            // `index_source` already recorded the error and kept the last report.
             Err(e) if e.code == "external_source_unreadable" => Err(e),
             Err(e) => {
                 let _ = idx.record_error(&src.id, e.code);
@@ -266,9 +266,8 @@ impl MemoryService {
         .map_err(join_err)?
     }
 
-    /// Merges external hits for `query` into `res`, one policy for the Settings `memory_search` command and the MCP
-    /// `memory_search` tool (#5709): up to a third of `limit` (at least two, never more than `limit`) is kept for
-    /// them, and a failed external search marks `res` incomplete. The caller checks [external_search_applies].
+    /// Settings and MCP check [external_search_applies] before merging. Reserve a third of
+    /// `limit` for external hits, at least two if space allows. Errors mark results incomplete.
     pub async fn merge_external_hits(
         &self,
         res: &mut MemorySearchResult,

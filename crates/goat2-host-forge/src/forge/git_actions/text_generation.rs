@@ -17,10 +17,8 @@ pub trait GitTextGenerator: Send + Sync {
         output_schema: Value,
     ) -> Result<Value, GitActionError>;
 
-    /// Whether the generator can answer right now (the host's gitTextGeneration readiness).
-    /// While false a git action runs as without a generator: an empty commit message is refused
-    /// and a PR takes its title from the commit, as the clients expect when they show no
-    /// "leave blank to generate" affordance.
+    /// Host `gitTextGeneration` readiness. When unavailable, reject blank commit messages and
+    /// derive PR titles from commits.
     fn available(&self) -> bool {
         true
     }

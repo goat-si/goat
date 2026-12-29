@@ -529,7 +529,7 @@ fn policy_check(raw: &Evaluation<'_>, is_draft: bool) -> Option<Check> {
         }
         _ => ("pending", None),
     };
-    // `(configuration.url ?? "").split("/_apis/", 2)`
+    // Build results use the project URL before the first `/_apis/` segment.
     let url = raw.build_id.and_then(|build| {
         let (project_url, _) = raw.url.unwrap_or("").split_once("/_apis/")?;
         Some(format!("{project_url}/_build/results?buildId={build}"))

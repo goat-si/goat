@@ -45,15 +45,11 @@ pub const MAY_HAVE_ACTED: &str = "This call was already with the driver when it 
 pub const READ_CUT_OFF: &str =
     "This read was cut off before it answered and changed nothing; read again before acting.";
 
-/// LEASE_END_MESSAGES.stopped.
 pub const LEASE_END_STOPPED: &str =
     "A person pressed Stop on this thread. Do not continue on the screen in this turn.";
-/// PAUSE_STATE.screen_locked.
 pub const PAUSE_STATE_SCREEN_LOCKED: &str = "The screen is locked, so computer use is paused";
-/// PAUSE_NEXT.screen_locked.
 pub const PAUSE_NEXT_SCREEN_LOCKED: &str =
     "Do not retry; wait for the person to unlock the screen and hand control back.";
-/// PAUSE_MESSAGES.screen_locked (pauseMessage("screen_locked")).
 pub const PAUSE_MESSAGE_SCREEN_LOCKED: &str = "The screen is locked, so computer use is paused and your call did not run. Do not retry; wait for the person to unlock the screen and hand control back.";
 
 #[cfg(test)]

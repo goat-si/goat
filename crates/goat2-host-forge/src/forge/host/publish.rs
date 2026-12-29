@@ -3,8 +3,8 @@
 use super::*;
 
 impl ForgeHost {
-    /// Publish a local repository without a primary remote to GitHub (lane right panel row 19): create it,
-    /// add the remote and push with upstream, fenced by the publish journal so a retry never creates twice.
+    /// Create a GitHub repository, add the missing primary remote and push with upstream. The
+    /// publish journal prevents duplicate creation on retry.
     pub async fn publish_repository(
         self: &Arc<Self>,
         input: PublishRepositoryInput,

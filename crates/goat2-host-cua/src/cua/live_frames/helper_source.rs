@@ -286,11 +286,9 @@ impl HelperFrameSource {
             cleanup_failed_start(Some(stdin), child, stderr_task).await;
             return Err("unexpected helper greeting".into());
         }
-        // Require `frames` and GOAT 2's helper features (`framesPrivacy` alongside `frames`,
-        // `overlayAck`, ...): older helpers (e.g. the pinned v1 shared helper) advertise `frames`
-        // without live title privacy checks, `privateMode` RPC support, or case-insensitive bundle
-        // checks and must never receive capture targets; an older generation is refused here as
-        // at driver start (owner 2026-12-05).
+        // Never send targets based on `frames` alone. Older helpers lack live title privacy,
+        // `privateMode` and case-insensitive bundle checks. Require all startup features including
+        // `framesPrivacy` and `overlayAck`.
         let features = crate::cua::helper::hello_features(&hello);
         let missing = crate::cua::helper::missing_goat2_helper_features(&features);
         if !missing.is_empty() {

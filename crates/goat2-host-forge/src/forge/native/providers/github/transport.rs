@@ -1,11 +1,8 @@
-//! [Ctx]: one admitted GitHub call (pinned credential, host, fence) and its REST and GraphQL
-//! transport, ported from v1 `GitHubRest.ts`, `gitHubGraphQlClient.ts` and the request policy.
-//!
-//! Every request: checks the dispatch fence, takes one of eight slots, passes the quota reserve and
-//! rate-limit pauses ([Policy::admit]), is sent once through [ForgeHttpClient] with the helper's
-//! headers (`authorization: Bearer`, `x-github-api-version: 2022-11-28`), and is classified like
-//! v1: rate limited, 401, 404, other failures, or OK. Failures are [GhError]; each operation maps
-//! them to a host error exactly as its helper code did (see [GhError::reason], [fixed_failure]).
+//! [Ctx] pins the GitHub host, credential and fence for v1 `GitHubRest.ts` and
+//! `gitHubGraphQlClient.ts`. API requests take one of eight slots, respect [Policy::admit]
+//! reserves and pauses, and send once via [ForgeHttpClient] with bearer auth and API version
+//! 2022-11-28. Each operation maps [GhError] using v1 rules (see [GhError::reason] and
+//! [fixed_failure]).
 
 use std::any::{Any, TypeId};
 use std::collections::HashMap;
@@ -118,8 +115,7 @@ impl Shared {
         (self.clock)()
     }
 
-    /// Remember the host's time from an answer that just arrived. `Date` has whole seconds and was
-    /// written before the answer travelled, so the host never looks ahead of its real time.
+    /// GitHub's whole-second `Date` predates transit, so this estimate never runs ahead.
     fn note_clock(&self, host: &str, headers: &HeaderMap) {
         let offset = super::policy::header(headers, "date")
             .and_then(|date| chrono::DateTime::parse_from_rfc2822(date).ok())
@@ -142,9 +138,8 @@ impl Shared {
             .copied()
     }
 
-    /// The helper sent GitHub HTTP through gh's `http_unix_socket` when one is configured. The shared
-    /// [ForgeHttpClient] has no socket transport, so such a machine is refused rather than sent
-    /// around the socket (and whatever proxy it fronts).
+    /// Refuse gh's `http_unix_socket` configuration. [ForgeHttpClient] cannot use the socket and
+    /// direct HTTP could bypass its proxy.
     async fn socket_configured(&self) -> bool {
         *self
             .socket_configured
@@ -180,8 +175,7 @@ impl Shared {
         }
     }
 
-    /// One client per origin and API (REST, GraphQL). GraphQL queries are POSTs, which the
-    /// client treats as mutations that drop its ETag cache, so they never share REST's client.
+    /// Keep GraphQL POSTs on a separate client per origin so they cannot flush REST ETags.
     fn client(&self, api: Api, origin: &str) -> Result<Arc<ForgeHttpClient>, GhError> {
         let mut clients = self
             .clients
@@ -191,9 +185,7 @@ impl Shared {
         if let Some(client) = clients.get(&key) {
             return Ok(client.clone());
         }
-        // Each request carries its own deadline (30 s by default, longer for whole patches). The
-        // helper never retried a GitHub request (v1 GitHubRest/GraphQL send once), so neither do
-        // we: one attempt per request, reads included.
+        // v1 sends once, even for reads. Per-request deadlines allow longer patch reads.
         let config = ForgeHttpConfig {
             timeout: self.config.timeout.max(Duration::from_secs(300)),
             read_retries: 0,
@@ -280,8 +272,7 @@ impl GhError {
         }
     }
 
-    /// The error every operation passes through unchanged: the fence's own error when the
-    /// credential changed under the call, and `Unavailable` when gh's socket cannot be honored.
+    /// All operations preserve fence errors and `Unavailable` for unsupported gh sockets.
     pub fn fence(&self) -> Option<ForgeError> {
         match self {
             Self::Fence(error) => Some(*error),
@@ -295,8 +286,7 @@ impl GhError {
     }
 }
 
-/// `fixedFailure` applied to a v1 provider call: not-found, unauthenticated/forbidden ->
-/// unavailable, rate-limited, else transport. A fence error passes through.
+/// v1 `fixedFailure` maps auth failures to `Unavailable` and preserves fence errors.
 pub(crate) fn fixed_failure(error: &GhError) -> ForgeError {
     if let Some(fence) = error.fence() {
         return fence;
@@ -309,8 +299,7 @@ pub(crate) fn fixed_failure(error: &GhError) -> ForgeError {
     }
 }
 
-/// The reason as its own error: sign-in problems are not "unavailable" here, because callers fall
-/// back to another read for that one.
+/// Preserve sign-in errors because `Unavailable` would trigger a fallback read.
 pub(crate) fn reason_failure(error: &GhError) -> ForgeError {
     if let Some(fence) = error.fence() {
         return fence;
@@ -329,8 +318,7 @@ pub(crate) fn raw_failure(error: &GhError) -> ForgeError {
     error.fence().unwrap_or(ForgeError::Transport)
 }
 
-/// `workflowRestFailure` (and the helper's other tag-based maps): 404 -> not_found, rate limits
-/// -> rate_limited, 401 -> `unauthorized`, everything else transport.
+/// `workflowRestFailure` lets each caller choose the error for HTTP 401.
 pub(crate) fn tagged_failure(error: &GhError, unauthorized: ForgeError) -> ForgeError {
     if let Some(fence) = error.fence() {
         return fence;
@@ -442,8 +430,7 @@ impl RestReply {
     }
 }
 
-/// One GraphQL operation: the document exactly as the helper sent it (with `goatRateLimit` when
-/// it is a query), its operation name and variables.
+/// Use the helper's document, including `goatRateLimit` for queries.
 #[derive(Clone, Debug)]
 pub(crate) struct Graphql {
     pub operation: &'static str,
@@ -475,7 +462,6 @@ impl Graphql {
     }
 }
 
-/// One admitted GitHub call.
 pub(crate) struct Ctx {
     pub host: String,
     pub urls: ApiUrls,
@@ -483,8 +469,7 @@ pub(crate) struct Ctx {
     pinned: Pinned,
     pub shared: Arc<Shared>,
     fence: Option<DispatchFence>,
-    /// A slot admitted together with sibling requests ([Ctx::admit_together]); the first request
-    /// made through this context uses it instead of passing admission again.
+    /// The first request consumes its [Ctx::admit_together] ticket without readmission.
     ticket: std::sync::Mutex<Option<Ticket>>,
     /// v1 `SourceControlRateLimit.Interactive`: every request of this call may use the reserve.
     interactive: bool,
@@ -492,8 +477,8 @@ pub(crate) struct Ctx {
     receipts: Arc<Receipts>,
 }
 
-/// Mutations a call already got accepted (shared by every context derived from it), so a
-/// whole-call deadline can answer like the helper: result_unknown with `acceptedRuns`.
+/// Share accepted mutations across contexts to report `acceptedRuns` on `result_unknown` at the
+/// whole-call deadline.
 #[derive(Debug, Default)]
 pub(crate) struct Receipts {
     accepted_runs: std::sync::atomic::AtomicU8,
@@ -563,9 +548,7 @@ impl Ctx {
         }
     }
 
-    /// The value-free credential snapshot the helper received for this call (`credential` without
-    /// `value`): provider, origin, account, sourceFingerprint and, when present, credentialId,
-    /// generation and secretKind. Helper cursors hash these fields (e.g. `diff-frame.ts` scope).
+    /// `diff-frame.ts` and other cursors hash this snapshot of `credential` without `value`.
     pub fn credential_snapshot(&self) -> Value {
         let fingerprint = self
             .shared
@@ -629,8 +612,7 @@ impl Ctx {
         }
     }
 
-    /// The write fence, for credentialed work that leaves outside [Ctx::rest] and [Ctx::graphql]
-    /// (the stack cascade's git children): each such attempt runs under [DispatchFence::run].
+    /// Run each credentialed git child under [DispatchFence::run], like REST and GraphQL.
     pub(super) fn dispatch_fence(&self) -> Option<&DispatchFence> {
         self.fence.as_ref()
     }

@@ -1,19 +1,10 @@
-//! The connector-level dispatch fence (Forge Track B Step 6A).
-//!
-//! A provider checks its [DispatchFence] right before [super::ForgeHttpClient::send], but the
-//! request can still wait on DNS, a TCP connect, a proxy tunnel, TLS or the connection pool before
-//! its first byte leaves. A credential rotated or revoked during that wait must not go out. The
-//! fence therefore travels with the request: explicitly ([super::ForgeRequest::fence]) or as the
-//! ambient fence of the dispatch ([fenced], which the router puts around every fenced dispatch),
-//! and [FenceLayer] checks it again inside reqwest's connector, after DNS, connect, proxy and TLS
-//! resolved and before the connection is handed back to send the request.
-//!
-//! What remains: after the connector returns, hyper-util awaits the local HTTP/1 handshake and
-//! `tx.ready()` and hands the request to the spawned connection task that writes it
-//! (hyper-util 0.1.21 `src/client/legacy/client.rs:540-659`, `:278-331`). No network wait is
-//! left there; it is the same class of window as the check right before `send`. A fence held
-//! across the first `poll_write` itself needs a transport that exposes the socket: reqwest
-//! 0.12.28 seals its `Conn` (`src/connect.rs:1287-1355`), so a connector layer cannot wrap it.
+//! [FenceLayer] rechecks the explicit [super::ForgeRequest::fence] or ambient [fenced] after
+//! DNS, connect, proxy and TLS. A credential revoked during setup must never leave on that
+//! connection. Pooled reads can skip the connector, so the client checks their replies too.
+//! After this check, hyper-util 0.1.21 still performs the local HTTP/1 handshake, awaits
+//! `tx.ready()` and hands off to the writer (`src/client/legacy/client.rs:540-659`, `:278-331`).
+//! No network wait remains. Fencing through the first `poll_write` would require socket access,
+//! but reqwest 0.12.28 seals `Conn` (`src/connect.rs:1287-1355`).
 
 use std::{
     future::Future,
@@ -27,10 +18,8 @@ tokio::task_local! {
     static AMBIENT: DispatchFence;
 }
 
-/// Run `future` with `fence` as its ambient dispatch fence: every [super::ForgeHttpClient::send]
-/// it makes (in this task) passes the fence before each attempt and again once its connection is
-/// up. Work a provider spawns onto another task does not inherit it; such a request names its
-/// fence explicitly with [super::ForgeRequest::fence].
+/// Set this task's fence for every attempt and new connection. Spawned tasks do not inherit it
+/// and must use [super::ForgeRequest::fence] explicitly.
 pub fn fenced<F: Future>(fence: DispatchFence, future: F) -> impl Future<Output = F::Output> {
     AMBIENT.scope(fence, future)
 }
@@ -40,8 +29,7 @@ pub(super) fn ambient() -> Option<DispatchFence> {
     AMBIENT.try_with(DispatchFence::clone).ok()
 }
 
-/// A new connection dropped before use because the fence of the request that opened it no longer
-/// held. String-free like every other transport failure.
+/// String-free failure for a new connection discarded before use after a fence refusal.
 #[derive(Debug)]
 pub(super) struct FenceRefused(pub(super) ForgeError);
 
@@ -99,8 +87,7 @@ where
     }
 
     fn call(&mut self, destination: R) -> Self::Future {
-        // hyper-util calls the connector from the request's own future, so the ambient fence of
-        // the request that needs this connection is in scope here.
+        // hyper-util calls from the request future, where its task-local fence is visible.
         let fence = ambient();
         let connecting = self.inner.call(destination);
         Box::pin(async move {

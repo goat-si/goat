@@ -5,7 +5,7 @@ use crate::cua::js::utf16_len;
 use crate::cua::screen_error::ScreenRunError;
 use crate::screen::app_port::CandidateWindow;
 
-/// Projects up to 8 alternate windows into structured [CandidateWindow] entries (`CUA-N1`).
+/// Return up to eight alternate windows as [CandidateWindow] entries.
 pub fn candidate_windows_from(
     windows: &[WindowEntry],
     exclude_window_id: u64,

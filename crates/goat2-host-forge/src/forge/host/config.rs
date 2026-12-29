@@ -169,9 +169,8 @@ pub enum ForgeHostError {
     },
 }
 
-/// Structured error returned by [`ForgeHost::git_run_action`] carrying whether any repository
-/// mutation occurred (`mutated == false` -> passing pre-mutation refusal) and any completed
-/// steps (`details` on partial failure).
+/// Records repository mutations and completed steps on partial failure. `mutated == false`
+/// indicates a pre-mutation refusal.
 #[derive(Debug, Clone)]
 pub struct GitRunActionError {
     pub error: ForgeHostError,

@@ -167,9 +167,7 @@ pub(super) fn cua_action_points(
 pub(super) enum InputDispatch {
     Envelope(Value),
     PassThroughRefusal(AppReply),
-    /// The driver answered with an inconclusive `unverifiable` or `partial` error
-    /// (desktop/expected_change.rs). The caller returns `error` unless it proves the input's
-    /// expected change from its own read.
+    /// Preserve the ambiguous driver error unless a host read proves the expected change.
     Ambiguous {
         envelope: Value,
         error: Box<ScreenRunError>,
@@ -192,10 +190,8 @@ pub(super) fn unverified_activation_warning(reply: Option<&Value>, bound_window:
     )
 }
 
-/// Only pre-dispatch Tier 2 refusals where nothing could have been committed may pass through
-/// as a non-fatal `RefusedResult` (`Effect::NotSent`). Any error with `effect_started`,
-/// `possible_commit`, or transport/generic failure codes (`downstream_failure`, `unknown_outcome`,
-/// `unavailable`) MUST return `Err(AppError)`.
+/// Pass through only Tier 2 `NotSent` refusals. Any possible commit, started effect, transport
+/// failure or generic failure remains an `AppError`.
 pub(crate) fn can_pass_through_refusal(
     tool: &str,
     envelope: &Value,
@@ -216,9 +212,8 @@ pub(crate) fn can_pass_through_refusal(
     classify_refusal_tier(raw_code, error.code) == RefusalTier::PassThrough
 }
 
-/// The `nextCall` of a Tier 2 refusal: the driver's structured call projected onto the safe cell
-/// whitelist, else the host guidance's call. For codes where re-reading the window cannot help
-/// (`window_not_key`: a read does not make the window key), the host guidance's call wins.
+/// Allowlist the driver's `nextCall` or use host guidance. Prefer the host when rereading cannot
+/// help, as with `window_not_key`.
 fn refusal_next_call(
     raw_code: &str,
     envelope: &Value,
@@ -232,9 +227,7 @@ fn refusal_next_call(
     }
 }
 
-/// Builds a non-fatal Tier 2 Pass-Through `AppReply` (`category: "refused"`, `recoverable: true`,
-/// `effect: Effect::NotSent`) carrying a PII-zero `SafeRefusalCode`, host-cataloged static hint,
-/// and optional whitelisted `nextCall` / `playbook` / `retryAfterMs`.
+/// Recoverable `NotSent` reply with a privacy-safe code, static hint and allowlisted guidance.
 pub(super) fn refused_app_reply(envelope: &Value, error: &ScreenRunError) -> AppReply {
     let raw_code = driver_refusal_code(envelope)
         .or(error.detail.as_deref())
@@ -329,9 +322,7 @@ fn refusal_guidance_and_detail(
     (guidance, sub_reason)
 }
 
-/// Builds a clean Tier 2 Pass-Through refusal for background `type_text` when the driver reported
-/// `keys_sent: false` (`not_editable` / `window_not_key`) and post-action readback proved no state
-/// changed in the window (`#4436`).
+/// A background typing refusal needs explicit proof of no keys sent and unchanged state.
 pub(super) fn verified_type_text_refusal_reply(
     raw_code: &str,
     mut evidence: Vec<String>,

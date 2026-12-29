@@ -1,6 +1,4 @@
-//! Pull request core shared by GitHub reads and writes (v1 `getChangeRequest`).
-//!
-//! The returned value is an owned snapshot: it must not mix checks from another head revision.
+//! Keep v1 `getChangeRequest` checks and head revision in one snapshot across reads and writes.
 
 use super::api;
 use super::transport::{Ctx, GhError, Graphql};
@@ -71,8 +69,7 @@ pub(crate) struct ChangeRequest {
     pub base_comparison: String,
 }
 
-/// The raw core request. Comparison-only NOT_FOUND is explicitly tolerated by the transport,
-/// while any malformed body still fails the mapping.
+/// Tolerate comparison-only NOT_FOUND but still reject malformed core responses.
 async fn core_query(cx: &Ctx, host: &str, repository: &str, number: u64) -> Result<Value, GhError> {
     let (owner, name) = api::split_repository(repository).ok_or(GhError::Invalid)?;
     let github_com = host.eq_ignore_ascii_case("github.com");

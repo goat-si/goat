@@ -1,12 +1,7 @@
-//! Detects a desktop window that is fully covered and stopped reacting to input.
-//!
-//! The system may stop redrawing a window that other windows cover completely, and input sent to
-//! it in the background can then be lost without an error. A write counts as frozen only when the
-//! window was fully covered and neither its pixels nor its tree changed. Two such writes in a row
-//! latch the window for [SILENT_FREEZE_LATCH], during which the engine refuses more input to it.
-//! One foreground recovery is allowed until the window is seen changing again.
-//!
-//! Pixel hashes and tree rows stay in memory. They are never logged or returned.
+//! Covered windows can silently lose background input. Two consecutive writes under full
+//! coverage with unchanged pixels and tree block input for [SILENT_FREEZE_LATCH]. Allow one
+//! foreground recovery until a change. Keep hashes and rows in memory only, never logged or
+//! returned.
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -135,10 +130,8 @@ impl SilentFreezeTracker {
     }
 }
 
-/// The target's bounds and the ordinary windows of other processes in front of it, from an
-/// unscoped list_windows reply. None when the target or its place in the stack is unknown, which
-/// never counts as covered. The list has no transparency, so only layer 0 windows count: system
-/// surfaces such as the Dock sit above it and may span the screen.
+/// Use only other processes' layer 0 windows in front from an unscoped listing. Unknown stacking
+/// cannot prove coverage. Higher layers like the Dock may span the screen transparently.
 pub fn windows_in_front(
     listing: Option<&Value>,
     pid: u64,

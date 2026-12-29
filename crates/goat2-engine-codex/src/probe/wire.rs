@@ -75,12 +75,8 @@ pub(super) struct AccountResponse {
     pub(super) requires_openai_auth: bool,
 }
 
-/// `account/read` checked by the pinned `GetAccountResponse` (schema/codex-0.180.0/v2/
-/// GetAccountResponse.json) for what the probe reads, as v1 decodes it (packages/effect-codex-app-server/
-/// src/client.ts:276-288): `requiresOpenaiAuth` required, `account` null or one of the tagged variants,
-/// a ChatGPT account with `email` present (may be null) and a string `planType`. Written difference
-/// (owner decision): any `planType` string and unchecked workspace fields, as v1's older decoder; the
-/// 0.167.0 `gcp` account, which v1's decoder predates, is accepted. Unknown fields are tolerated.
+/// Validate GetAccountResponse tags and required fields. ChatGPT requires a nullable email and any
+/// string planType. Accept gcp accounts, extra fields and unvalidated workspace metadata.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[allow(dead_code)]
@@ -118,13 +114,9 @@ where
     Option::<T>::deserialize(deserializer)
 }
 
-/// `config/read` checked by the pinned `ConfigReadResponse` (schema/codex-0.180.0/v2/
-/// ConfigReadResponse.json) for its required fields (`config` object, `origins` with each layer's `name`
-/// and `version`) and the typed config fields the probe reads (`model_provider`, `service_tier`). An
-/// answer that fails counts as an unread config, as v1's failed decode does. Written difference
-/// (owner decision): config fields the probe never reads are not type-checked, so a mistyped
-/// unrelated field cannot change the sign-in state. `openai_base_url`, `model_providers` and `features`
-/// are not in the pinned schema; v1 reads them leniently and so does the route code.
+/// Validate ConfigReadResponse layers and the typed fields used here. Malformed required fields
+/// count as an unread config. Ignore unrelated types so they cannot change sign-in state. Read route
+/// extensions leniently.
 #[derive(Deserialize)]
 #[allow(dead_code)]
 pub(super) struct ConfigReadShape {

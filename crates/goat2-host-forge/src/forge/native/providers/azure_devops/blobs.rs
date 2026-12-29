@@ -1,8 +1,7 @@
-//! The blobs zip Azure answers a batch read with (`azureDevOpsBlobZip.ts`). Azure streams entries with data
-//! descriptors, so sizes come from the central directory; an archive this cannot read is `None` and the
-//! caller falls back to per-file reads. Stored entries are copied, deflated ones raw-inflated (as
-//! Node's `inflateRawSync`, without a CRC check); any other method, or an entry past the bounds, is
-//! left out.
+//! `azureDevOpsBlobZip.ts` reads sizes from the central directory because Azure streams data
+//! descriptors. Copy stored entries or inflate raw deflate without CRC checks
+//! (`inflateRawSync`). Skip unsupported or oversized entries. Unreadable archives trigger
+//! per-file reads.
 
 use std::io::Read;
 
@@ -104,8 +103,7 @@ pub(super) fn read_blob_zip(
     Some(entries)
 }
 
-/// `blobContent`: the text an item read would give, or `None` where Azure decodes the bytes itself
-/// (UTF-16, or text that is not UTF-8) and only that read is faithful.
+/// Leave UTF-16 and invalid UTF-8 to Azure's per-item decoder.
 pub(super) fn blob_content(bytes: &[u8]) -> Option<ItemContent> {
     if bytes.starts_with(&[0xff, 0xfe]) || bytes.starts_with(&[0xfe, 0xff]) {
         return None;

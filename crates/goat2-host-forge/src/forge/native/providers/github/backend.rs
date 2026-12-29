@@ -1,9 +1,5 @@
-//! [GitHubBackend]: the native GitHub provider behind `RouterForgeBackend`.
-//!
-//! Each `ScopedForgeBackend` dispatch builds the helper method and params exactly as
-//! `HelperBackend` built its frame ([super::wire]), pins the admitted credential to the request's
-//! host ([super::api::bind]), runs the method's handler ([super::rpc]) and checks the answer as
-//! `HelperBackend` checked the helper's reply.
+//! [GitHubBackend] builds `HelperBackend` params via [super::wire], pins the host credential via
+//! [super::api::bind], dispatches via [super::rpc] and validates replies.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -33,7 +29,6 @@ const MAX_IDENTITIES: usize = 64;
 
 type Dispatched<T> = Result<BoxFuture<'static, Result<T, ForgeBackendError>>, ForgeBackendError>;
 
-/// The native GitHub provider.
 pub(crate) struct GitHubBackend {
     shared: Arc<Shared>,
     /// Credentials this backend has served, by policy scope, for the quota report.
@@ -107,8 +102,7 @@ fn gh_version_probe() -> GhVersionProbe {
     })
 }
 
-/// `gh config get http_unix_socket` (helper `noReplayGitHubHttpLayer`): a missing gh, a failure or
-/// an empty answer means no socket.
+/// Treat missing gh, probe failure or empty `http_unix_socket` output as no socket.
 fn gh_socket_probe() -> GhSocketProbe {
     Arc::new(|| {
         async {
@@ -241,9 +235,8 @@ impl GitHubBackend {
         .await
         {
             Ok(answer) => answer,
-            // The helper never cancels a write it started: a mutating write cut by the deadline
-            // may have been applied, so it answers like the helper's result_unknown, with the
-            // re-runs GitHub already accepted.
+            // A timed-out mutation may have applied. Preserve accepted reruns in the helper's
+            // `result_unknown` response.
             Err(_) if wire::is_mutation(method) => Err(match receipts.accepted_runs() {
                 0 => ForgeError::Transport,
                 accepted_runs => ForgeError::PartialRerunUnknown { accepted_runs },

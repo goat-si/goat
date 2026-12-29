@@ -1,17 +1,8 @@
-//! Bridge from a ported v1 pull request provider to [NativeForgeBackend] (Forge-to-Rust Track B
-//! Step 5: Forgejo/Gitea, GitCafe, Cursor Origin).
-//!
-//! In the helper, each of these providers is a pinned v1 `PullRequestProviderApi`
-//! (`packages/v1/source-control-*/src/server/*PullRequestProvider.ts`) wrapped by a thin driver
-//! (`apps/forge-helper/src/drivers/{forgejo,gitcafe,cursor-origin}.ts`) and by the helper's shared
-//! glue: `drivers/pr-reads.ts` (timeline, diff, contents, checkout), `drivers/provider-writes.ts`
-//! (writes), `drivers/mapping.ts` (summary/detail DTOs), `list-cursor.ts`, `diff-frame.ts` and the
-//! request/answer validation in `server.ts`, `pr-writes.ts` and `validation.ts`.
-//!
-//! Here a provider port implements [V1Provider] (the Rust form of that v1 API, answering in the
-//! same JSON shapes the TypeScript objects had), and the bridge does the helper's part once for all
-//! three. Every upstream request goes through [Call::send], which checks the dispatch fence before
-//! the request leaves and scopes it to the admitted credential.
+//! Forgejo/Gitea, GitCafe and Cursor Origin adapt v1 `PullRequestProviderApi`
+//! (`packages/v1/source-control-*/src/server/*PullRequestProvider.ts`) via [V1Provider]. The
+//! bridge shares the read, write, DTO, cursor, framing and validation rules from
+//! `apps/forge-helper/src/` across the three drivers. Every upstream request goes through
+//! [Call::send] under the admitted credential and dispatch fence.
 
 use std::{
     collections::HashMap,
@@ -94,9 +85,8 @@ impl Failure {
     }
 }
 
-/// What a provider method fails with: a v1 provider failure (mapped to the host's error by the
-/// provider's own driver rules, [V1Provider::forge_error]) or an error the helper's driver or glue
-/// raised directly (`bad_request`, `write_precondition`, `checkout_unsupported`, a fence refusal).
+/// [V1Provider::forge_error] maps provider failures. Driver and bridge errors such as
+/// `bad_request` or a fence refusal pass through directly.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum V1Error {
     Provider(Failure),
@@ -117,8 +107,7 @@ impl From<Failure> for V1Error {
 
 pub(crate) type V1Result<T> = Result<T, V1Error>;
 
-/// Optional v1 API members (`readonly x?: ...` in `PullRequestProviderApi`). The bridge asks
-/// before calling one, exactly where the helper tested `api.x` for presence.
+/// Optional `PullRequestProviderApi` methods checked via [V1Provider::supports] before use.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Optional {
     /// `getChangeRequestSummary`: without it `pr.get` is unavailable.
@@ -131,13 +120,10 @@ pub(crate) enum Optional {
     DiffFileContents,
     /// `getRoutingIdentity`.
     RoutingIdentity,
-    /// `updateChangeRequest`.
     UpdateChangeRequest,
-    /// `updateComment`.
     UpdateComment,
     /// `listLabelCandidates`.
     LabelCandidates,
-    /// `setLabels`.
     SetLabels,
 }
 
@@ -191,9 +177,8 @@ impl std::fmt::Debug for Call {
 }
 
 impl Call {
-    /// Send one upstream request under this call's credential. The fence is checked first, so a
-    /// rotated or revoked snapshot never sends another request (outer error); the inner result is
-    /// the transport's answer for the provider to map with its own v1 rules.
+    /// A revoked or rotated credential fails the fence before dispatch (outer error). The
+    /// provider maps the inner transport result using its v1 rules.
     pub(crate) async fn send(
         &self,
         client: &ForgeHttpClient,
@@ -245,9 +230,7 @@ impl Clock {
 /// Most distinct upstream origins one provider keeps clients for (one per Forgejo server).
 const MAX_CLIENTS: usize = 64;
 
-/// [ForgeHttpClient]s by origin, built from the native context's HTTP settings. In tests every
-/// origin can be sent to one loopback replay server instead (`transport`), so a provider whose
-/// API origin is fixed (`https://api.cursor.com`, `https://git.cafe`) still replays fixtures.
+/// Per-origin clients share native HTTP settings. Replay can redirect fixed origins to loopback.
 pub(crate) struct ClientPool {
     config: ForgeHttpConfig,
     transport: Option<String>,
@@ -257,9 +240,7 @@ pub(crate) struct ClientPool {
 impl ClientPool {
     pub(crate) fn new(config: ForgeHttpConfig) -> Self {
         Self {
-            // One attempt per request: [Call::send] checks the dispatch fence before each request
-            // it sends, and a retry inside the client would send again without that check. The
-            // helper's v1 providers never retried a read either.
+            // Internal retries would bypass Call::send's fence check. Like v1, send once.
             config: ForgeHttpConfig {
                 read_retries: 0,
                 ..config
@@ -276,8 +257,7 @@ impl ClientPool {
         self
     }
 
-    /// The client for `origin` (`scheme://host[:port]`). Build request URLs with
-    /// [ForgeHttpClient::url] on the returned client.
+    /// Build URLs for `scheme://host[:port]` with the returned client's [ForgeHttpClient::url].
     pub(crate) fn client(&self, origin: &str) -> Result<ForgeHttpClient, ForgeError> {
         let target = self.transport.as_deref().unwrap_or(origin);
         let mut clients = self.clients.lock().map_err(|_| ForgeError::Transport)?;
@@ -294,11 +274,8 @@ impl ClientPool {
     }
 }
 
-/// The Rust form of the v1 `PullRequestProviderApi` members the helper used for these providers.
-/// Answers are the JSON the v1 TypeScript provider returned (camelCase keys, `null` where v1 has
-/// `null`, absent keys where v1 left a property out), so the bridge maps them exactly as
-/// `apps/forge-helper` did. Optional members default to `Unavailable` and are reported by
-/// [V1Provider::supports].
+/// Preserve v1 JSON exactly, including camelCase keys, explicit nulls and omitted fields.
+/// [V1Provider::supports] reports optional methods, which default to `Unavailable`.
 #[async_trait]
 pub(crate) trait V1Provider: Send + Sync + 'static {
     fn kind(&self) -> ProviderKind;
@@ -333,8 +310,7 @@ pub(crate) trait V1Provider: Send + Sync + 'static {
         url: &str,
     ) -> Result<(), ForgeError>;
 
-    /// The driver's `status` (one `ForgeProviderStatus` JSON object). `call` is `None` without
-    /// a credential of this provider.
+    /// `ForgeProviderStatus` with `call` absent when this provider has no credential.
     async fn status(&self, cwd: &str, call: Option<&Call>) -> V1Result<Value>;
 
     /// `getViewer`: the account login the token belongs to.
@@ -348,8 +324,7 @@ pub(crate) trait V1Provider: Send + Sync + 'static {
     /// `getChangeRequest` (`ProviderChangeRequestDetail` JSON).
     async fn change_request(&self, call: &Call, number: u32) -> V1Result<Value>;
 
-    /// `getChangeRequestActivity` (`ProviderChangeRequestActivity` JSON; threads may carry
-    /// `nextCommentsCursor`).
+    /// `ProviderChangeRequestActivity` threads may carry `nextCommentsCursor`.
     async fn activity(&self, call: &Call, number: u32) -> V1Result<Value>;
 
     /// `getReviewThreadComments` (`PullRequestThreadCommentsResult` JSON).
@@ -395,9 +370,8 @@ pub(crate) trait V1Provider: Send + Sync + 'static {
         Err(ForgeError::Unavailable.into())
     }
 
-    /// `runAction`: `Some` change request summary JSON as the host's reply left it, `None` (v1
-    /// `void`) when the reply lacks it. `input` is the validated write input (`action`,
-    /// `headSha`, `mergeMethod`, `updateMethod`, ...).
+    /// `runAction` takes validated write input and returns the host's summary JSON, or `None`
+    /// for a reply without a summary (v1 `void`).
     async fn run_action(
         &self,
         call: &Call,
@@ -415,7 +389,6 @@ pub(crate) trait V1Provider: Send + Sync + 'static {
         Err(ForgeError::Unavailable.into())
     }
 
-    /// `comment`.
     async fn comment(&self, call: &Call, number: u32, body: &str) -> V1Result<()>;
 
     /// `updateComment` (`commentId`, `kind`, `body`).
@@ -436,7 +409,6 @@ pub(crate) trait V1Provider: Send + Sync + 'static {
         input: &Map<String, Value>,
     ) -> V1Result<()>;
 
-    /// `replyToThread`.
     async fn reply_to_thread(
         &self,
         call: &Call,
@@ -445,7 +417,6 @@ pub(crate) trait V1Provider: Send + Sync + 'static {
         body: &str,
     ) -> V1Result<()>;
 
-    /// `setThreadResolution`.
     async fn set_thread_resolution(
         &self,
         call: &Call,
@@ -493,8 +464,7 @@ pub(crate) trait V1Provider: Send + Sync + 'static {
         Err(ForgeError::Unavailable.into())
     }
 
-    /// The driver's whole `listPullRequests` (forgejo.ts only): `pr.list` answered as the
-    /// helper's `PullRequestListResult` JSON for `scope_id`. Default: no list (`unavailable`).
+    /// Only Forgejo implements `pr.list`, returning `PullRequestListResult` for `scope_id`.
     async fn list(
         &self,
         _call: &Call,

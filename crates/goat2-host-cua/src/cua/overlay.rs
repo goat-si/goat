@@ -1,17 +1,10 @@
-//! Host-side native agent cursor overlay translator and state machine (Stage 1B).
+//! Translate host cursor settings and agent visibility into macOS helper fd 3 commands
+//! (`apps/desktop/native/computer-use-helper/Overlay.swift` and `OverlayOrder.swift`).
 //!
-//! Lifted from GOAT v1 @ `916b5ccc1b2`:
-//! - `apps/server/src/cua/ComputerUseOverlay.ts` (owner ordering, point retention across
-//!   positionless phases, capture-in-flight hide suppression, pause/end hides)
-//! - `apps/server/src/cua/agentCursorReports.ts` (`setEnabled` overlay-only toggle, redraw
-//!   without bumping sequence)
-//! - `packages/contracts/src/computerUseOverlay.ts` (`AgentCursorOwner`, nested `{fx, fy}` point,
-//!   hide reasons, phases)
-//!
-//! Produces the JSON commands written to the macOS helper's fd 3 overlay channel
-//! (`apps/desktop/native/computer-use-helper/Overlay.swift` & `OverlayOrder.swift`), honoring
-//! `HostCursorConfig` (`showAgentCursor`, `cursorNameLabel`, `cursorWindowBorder`, multi-bot /
-//! `waiting_for_user` badge, and agent `screen.cursor.setEnabled`).
+//! Port of GOAT v1 `916b5ccc1b2`. `apps/server/src/cua/ComputerUseOverlay.ts` defines owner
+//! ordering, point retention and capture/pause/end hides. `agentCursorReports.ts` toggles overlays
+//! without advancing sequence. `packages/contracts/src/computerUseOverlay.ts` defines owners,
+//! points, reasons and phases.
 
 use std::collections::{HashMap, VecDeque};
 
@@ -249,11 +242,9 @@ fn build_scoped_hide_command(
     reason: Option<CursorHideReason>,
     overlay_only: bool,
 ) -> Value {
-    // v1 ComputerUseOverlay.ts:184-186: "The macOS helper ends its MCP session on a pause or end
-    // reason; only the lease's own pause and end may send one. A target's cursor ending, turning
-    // private or being taken over only hides." Scoped hides therefore send `reason: "idle"` (or
-    // `"capture"` for screenshot hides) while preserving `phase` (`"hidden"` / `"yielded"`) and
-    // `identity` so `OverlayOrder.swift` still enforces terminal generation ordering.
+    // Only lease pause/end may end the helper MCP session (v1 ComputerUseOverlay.ts:184-186).
+    // Scoped hides use idle or capture and retain phase and identity for OverlayOrder.swift
+    // terminal generation checks.
     let reason_str = match reason {
         Some(CursorHideReason::Capture) => "capture",
         _ => "idle",

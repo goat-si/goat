@@ -1,19 +1,15 @@
-//! GitHub App device sign-in with refresh, as a stored forge credential (forge lane L2,
-//! docs/design/forge-github-app.md).
+//! GitHub App device sign-in and refresh (`docs/design/forge-github-app.md`).
 //!
 //! Adapted from T3 Code (github.com/pingdotgg/t3code @ 1516df5c74d)
 //! packages/source-control-github/src/server/GitHubAppSignIn.ts:1-468:
 //! Copyright (c) 2026 T3 Tools Inc. Licensed under the MIT License (LICENSES/T3-Code-MIT.txt).
-//! Ported to Rust: session shape (:30-36), token grant handling (:44-63), refresh ahead of expiry with
-//! a compare on the stored session (:154-165, :182-247), serve a still-valid token when a refresh
-//! fails (:249-296), device-code poll (:308-376), start/replace/cancel (:378-465).
+//! Session and grants (:30-63), conditional refresh and still-valid fallback (:154-296), polling
+//! and flow lifecycle (:308-465).
 //!
-//! GOAT 2 changes: the access token is a normal stored credential (CredentialStore, lane F's order
-//! step 1) whose account is verified with GET /user before it is stored (fail closed, as #4148);
-//! the refresh token is sealed with AES-256-GCM under a key kept in the host's secrets folder; every
-//! commit compares the record generation, so a stale refresh or an old device flow never overwrites a
-//! sign-out or a newer sign-in; a background refresher keeps the stored token fresh for the plain
-//! stored source; only allowlisted hosts with an exact endpoint origin are used.
+//! Require allowlisted hosts and exact endpoint origins. Verify GET /user before storing access
+//! tokens. Seal refresh tokens with AES-256-GCM using a host secrets key. Background refresh
+//! keeps stored credentials current. Generation checks prevent stale flows and refreshes from
+//! overwriting newer sign-ins or sign-outs.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -59,10 +55,6 @@ const REFRESHER_MIN: Duration = Duration::from_secs(30);
 const REFRESHER_MAX: Duration = Duration::from_secs(5 * 60);
 const IDENTITY_ATTEMPTS: usize = 3;
 
-// ---------------------------------------------------------------------------------------------
-// Errors
-// ---------------------------------------------------------------------------------------------
-
 /// A refusal shown to the user. Messages are fixed texts plus host names; never a token.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum GithubAppError {
@@ -73,10 +65,6 @@ pub enum GithubAppError {
     #[error("{0}")]
     Unavailable(String),
 }
-
-// ---------------------------------------------------------------------------------------------
-// The sign-in service
-// ---------------------------------------------------------------------------------------------
 
 /// GitHub App sign-in for one host data dir. Cheap to clone.
 #[derive(Clone)]
@@ -126,8 +114,7 @@ pub enum RefreshOutcome {
     Superseded,
     /// Kept: a network or GitHub failure; the current token stays until it expires.
     Kept,
-    /// Signed out: GitHub ended the session, the account changed, or the app config no longer
-    /// covers it.
+    /// Signed out on GitHub session loss, account change or loss of app coverage.
     SignedOut,
 }
 
@@ -201,9 +188,8 @@ impl GithubAppCredentials {
         Ok(self.status())
     }
 
-    /// Refreshing source for lane F's lookup order: Some when the stored record for `host` is an
-    /// active App session on an allowed host. Each snapshot refreshes first when due and fails
-    /// closed once the access token has expired.
+    /// Active App session on an allowed host. Each snapshot refreshes when due and refuses
+    /// expired tokens.
     pub fn source_for_host(&self, host: &str) -> Option<Arc<dyn CredentialSource>> {
         let host = normalize_host(host)?;
         let ConfigState::On(config) = self.config() else {
@@ -232,7 +218,7 @@ impl GithubAppCredentials {
         self.inner.sweep().await
     }
 
-    /// Refresh one record now if it is due (tests, lane F).
+    /// Refresh the record if due.
     pub async fn refresh_record(&self, id: &CredentialId) -> RefreshOutcome {
         self.inner.refresh_if_due(id).await
     }
@@ -241,8 +227,7 @@ impl GithubAppCredentials {
         self.inner.status()
     }
 
-    /// Every sign-in state change from now on: a code shown, a sign-in finished, failed, expired
-    /// or was cancelled, or a sign-out (by the person or the refresher). The value is a counter.
+    /// Counter of sign-in prompts, outcomes and sign-outs, including automatic sign-outs.
     pub fn watch_changes(&self) -> tokio::sync::watch::Receiver<u64> {
         self.inner.changes.subscribe()
     }
@@ -284,8 +269,8 @@ impl GithubAppCredentials {
             .web
             .join("login/device/code")
             .map_err(|_| GithubAppError::Unavailable("GOAT cannot sign in to this host.".into()))?;
-        // Reserve the flow before any network call (review r2 P1): a cancel, sign-out or newer start
-        // during the device-code request ends this flow, and it then never shows a code or stores.
+        // Reserve before I/O so cancellation, sign-out or replacement during the request prevents
+        // both code display and storage.
         let flow_id = inner.next_flow.fetch_add(1, Ordering::SeqCst);
         let (abort, registration) = AbortHandle::new_pair();
         let expected = {
@@ -376,8 +361,7 @@ impl GithubAppCredentials {
         }
     }
 
-    /// End any pending flow, then sign the host's App record out, under the flows lock so a flow
-    /// can never commit after this returns.
+    /// Hold the flows lock through cancellation and sign-out to prevent a late commit.
     fn sign_out(&self, host: &str) -> Result<(), GithubAppError> {
         let inner = &self.inner;
         let mut flows = inner.flows.lock().unwrap_or_else(|e| e.into_inner());
@@ -415,8 +399,7 @@ fn storage_error() -> GithubAppError {
 }
 
 impl AppGate for Inner {
-    /// Serve an App record only while this configuration covers it and its token is valid (review
-    /// r2 P1). A token close to expiry wakes the refresher.
+    /// Require a covered session and valid token. Wake the refresher near expiry.
     fn admit(&self, app: &AppSession) -> bool {
         let ConfigState::On(config) = self.config() else {
             return false;
@@ -477,8 +460,7 @@ impl Inner {
         }
     }
 
-    /// What the store holds for the host's origin when a sign-in starts; refuses when another
-    /// stored credential already serves the origin.
+    /// Reject origins already served by another credential.
     fn expectation(&self, host: &str) -> Result<AppExpect, GithubAppError> {
         let origin = origin_of(host);
         let records = self.store.app_records().map_err(|_| storage_error())?;
@@ -667,8 +649,7 @@ impl Inner {
             return RefreshOutcome::NotApp;
         };
         let now = self.now();
-        // One configuration snapshot for the whole refresh (review r2 P2): the client id sent with the
-        // refresh token is the one the session was issued to.
+        // Pin the config so the refresh token goes with its original client ID.
         let config = match self.config() {
             ConfigState::On(config)
                 if config.client_id == app.client_id
@@ -766,7 +747,7 @@ impl Inner {
         }
     }
 
-    /// Sign a record out only if it is still the one this refresh read (review r1 P1).
+    /// Sign out only the generation this refresh read.
     fn end(&self, record: &AppRecordView, host: &str, message: &str) -> RefreshOutcome {
         match self
             .store
@@ -882,8 +863,7 @@ impl Inner {
             .is_some_and(|f| f.id == flow_id)
     }
 
-    /// Store a verified sign-in only while this flow is still current and the store still holds
-    /// what it held when the flow started (review r1 P1).
+    /// Commit only while the flow is current and its initial store expectation still holds.
     // discipline-allow: suppression-reason One flow's commit names its host, id, expectation, client, deadline and grant.
     #[allow(clippy::too_many_arguments)]
     fn commit(
@@ -904,7 +884,7 @@ impl Inner {
             return false;
         }
         entry.current = None;
-        // A late answer or a setup changed meanwhile never stores (review r2 P2).
+        // Never store late replies or grants for a superseded configuration.
         if self.now() >= deadline {
             entry.last = Some(result(
                 ForgeGithubAppOutcome::Expired,
@@ -966,7 +946,6 @@ impl Inner {
     }
 }
 
-/// Refresh-on-read source (entry point for lane F's lookup order).
 struct GithubAppSource {
     inner: Arc<Inner>,
     id: CredentialId,

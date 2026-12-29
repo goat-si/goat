@@ -1,5 +1,4 @@
-//! Restricted fail-closed workflow parser: strict JSON and a small block YAML subset.
-//! Unsupported YAML constructs are refused rather than guessed.
+//! Accept strict JSON and a limited block YAML subset. Refuse unsupported syntax.
 use super::super::super::super::shared::uri::encode_component as encode;
 use super::super::super::transport::{RestReply, raw_failure};
 use super::*;

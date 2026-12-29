@@ -676,10 +676,8 @@ pub async fn run_observe(
                     .or_else(|| string(state.get("title")))
                     .map(str::to_owned),
             });
-            // Preserve `last_tree` cleanly (`DF-603`): any unfiltered whole read (including
-            // unfiltered query/interactive/depth reads whose driver response already carries the
-            // full tree) keeps its raw tree for `observe({within})`, and a `no_change` diff
-            // rebinds the existing kept tree to the new observation id instead of discarding it.
+            // Keep full raw trees for `observe({within})` even when display filters apply. A
+            // `no_change` diff reuses the tree under the new observation ID.
             let has_usable_raw = !crate::cua::js::js_trim(&raw.tree).is_empty()
                 || can_slice_structured(&whole.elements);
             bound.last_tree = if !is_diff && !filtered && has_usable_raw {

@@ -1,10 +1,6 @@
-//! Query embeddings for search, computed before the store lock is taken (PERF-P1-02).
-//!
-//! A search used to hold the store mutex while it waited for the Bekko embedder, so with a slow
-//! embedding worker or a vector rebuild holding the embedder, concurrent searches and every other
-//! memory operation queued behind one another's waits. Now a search first embeds its queries holding
-//! only the embedder, bounded by its time budget ([`precompute_query_vectors`]), and then runs against
-//! the store with a [`PrecomputedQueryEmbedder`] that answers from those vectors without any lock.
+//! Compute query vectors before taking the store lock so a slow Bekko worker or vector rebuild
+//! cannot stall unrelated operations. [`PrecomputedQueryEmbedder`] serves those vectors without
+//! locking during search.
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -54,10 +50,8 @@ impl Embedder for PrecomputedQueryEmbedder {
     }
 }
 
-/// Embeds the search text of each query (as the search lanes normalise it) within half of `budget`,
-/// waiting for a busy embedder no longer than that, so the Exact + FTS5 lanes keep the other half.
-/// Returns the vectors (None: Exact + FTS5 only) and the
-/// time spent, which the caller takes out of the search budget.
+/// Spend at most half of `budget` waiting for the embedder and embedding normalized queries.
+/// Deduct elapsed time from search. `None` leaves Exact and FTS5 available.
 pub fn precompute_query_vectors(
     mm: &BekkoModelManager,
     queries: &[String],

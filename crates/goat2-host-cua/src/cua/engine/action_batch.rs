@@ -1,13 +1,8 @@
-//! Mixed action batches: up to 25 decided steps on one window, checked together, sent in order.
-//!
-//! Every step is prepared on a scratch copy of the bound window before anything is audited or sent.
-//! A run of keys goes out as one run_steps call, which holds one key-window lease across it. Every
-//! other step goes out as a call of its own, in order, under the same engine lock, and the next one
-//! waits for its answer: run_steps keeps going after a step that seemed to do nothing.
-//!
-//! Nothing is sent twice. Only when the very first step comes back as a stale element with nothing
-//! sent is the window read once, every element step found again and checked again, and the batch sent
-//! once more. After any step may have reached the app, the first step that fails ends the batch.
+//! Prepare up to 25 steps on a scratch window before audit or dispatch. Under one engine lock,
+//! group keys in `run_steps` under one key-window lease. Await other steps individually because
+//! `run_steps` continues after apparent no-ops. Retry only a stale, unsent first step, rereading
+//! once and revalidating every element. Once any step may have reached the app, stop on the
+//! first failure.
 
 #![allow(
     clippy::result_large_err,

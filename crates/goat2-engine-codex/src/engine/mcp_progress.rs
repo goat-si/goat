@@ -1,8 +1,5 @@
-//! Progress an MCP server reports on a running tool call (`item/mcpToolCall/progress`), shown as the
-//! one-line summary of the call's running row.
-//!
-//! The row is sent again as it started, with the new summary: the host and its clients replace a
-//! running item by its id, and the completed item takes its place without the progress text.
+//! Reuse the running item ID for each MCP progress summary. Completion replaces the row and drops
+//! the temporary text.
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -100,7 +97,6 @@ impl McpProgress {
             .collect()
     }
 
-    /// When a waiting message may go out.
     pub(super) fn deadline(&self, now: Instant) -> Option<Instant> {
         if self.held {
             return None;

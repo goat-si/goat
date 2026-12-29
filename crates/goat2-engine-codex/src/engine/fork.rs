@@ -1,13 +1,7 @@
-//! Native fork ([EngineFactory::fork]): one short-lived `codex app-server` answers
-//! `thread/fork` (pinned codex 0.167.0 `ThreadForkParams`). Codex copies the source thread's
-//! persisted history (through `lastTurnId` when the fork starts from an earlier turn) into a new
-//! thread, so the fork resumes with the same prompt prefix. No turn and no input is sent; the host
-//! resumes the new thread later like any other.
-//!
-//! Errors keep the [EngineFactory::fork] contract: `Unsupported` only while no `thread/fork` has
-//! been written (or Codex answered that it has no such method), so the host's portable fork is a
-//! safe fallback; once the request is out, an error answer, a lost connection or a missed deadline
-//! leaves the outcome open (a native thread may exist), so they are never `Unsupported`.
+//! A short-lived app-server copies persisted history through the optional `lastTurnId` without
+//! starting a turn. The host resumes the fork later. Return Unsupported only before writing or on
+//! method-not-found. Other failures after dispatch may leave a native thread and must never trigger
+//! portable fallback.
 
 use super::fence::Purpose;
 use super::*;

@@ -2,16 +2,14 @@
 
 use super::*;
 
-/// Closes a shown guide however the wait ends, also when the call's future is dropped (Stop,
-/// the cell's deadline: H3b review P2-2): the close then runs on its own task.
+/// Close the guide on a separate task even if Stop or a deadline drops the wait.
 pub(super) struct ShownGuide {
     pub(super) guide: Arc<dyn PermissionGuide>,
     pub(super) id: Option<String>,
 }
 
 impl ShownGuide {
-    /// Keep `id` as the shown guide; the previous one is closed on its own task, so a drop
-    /// in the middle can never leave it open (H3b light check P3-1).
+    /// Close the previous guide independently so cancellation cannot strand it.
     pub(super) fn replace(&mut self, id: Option<String>) {
         let old = std::mem::replace(&mut self.id, id);
         drop(ShownGuide {

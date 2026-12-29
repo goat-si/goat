@@ -169,9 +169,8 @@ pub fn inspect_tree_elements(
         let raw_label = string(entry.get("label")).unwrap_or("").to_owned();
         let raw_value = entry.get("value").and_then(Value::as_str);
         let raw_value_desc = string(entry.get("value_description"));
-        // cua-driver's element_entry falls back label = title ?? description ?? value ??
-        // identifier; when label equals value or value_description and no title shows it, the
-        // raw label may come from the field's value, so it is left out of search-field identity.
+        // The driver may derive labels from field values. Without a verified title, exclude
+        // value and value-description matches from search-field identity.
         let explicit_title = string(entry.get("title")).map(str::to_owned).or_else(|| {
             element_index
                 .filter(|i| titled.contains(i))

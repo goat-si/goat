@@ -1,7 +1,5 @@
-//! Fast, non-blocking preflight and stderr classification for Codex state folders
-//! (`sqlite_home` / `CODEX_SQLITE_HOME` / `CODEX_HOME`), especially external macOS volumes
-//! (`/Volumes/...`) that are locked, unmounted, or blocked by macOS TCC permissions
-//! (Removable Volumes / Full Disk Access).
+//! Check Codex state paths and classify volume and macOS access failures without blocking on
+//! unavailable storage.
 
 use std::collections::BTreeMap;
 use std::io::ErrorKind;
@@ -668,10 +666,8 @@ pub(crate) fn classify_stderr_issue_for_os(
     None
 }
 
-/// Return a bounded, single-line, redacted cause from Codex's stderr (classifying volume/TCC
-/// failures first, otherwise returning the last meaningful scrubbed line).
-/// Lines referencing a private per-instance overlay home or auth credential file stay strictly in
-/// the local diagnostics log rather than the public error reason.
+/// Prefer a volume or TCC diagnosis over the last scrubbed stderr line. Keep private overlay paths
+/// and credential filenames in local diagnostics only.
 pub fn brief_stderr_cause(
     redact: &Redactor,
     stderr: &str,

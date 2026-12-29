@@ -1,9 +1,7 @@
-//! The capability manifest the host writes at each cua-driver start: port of v1
-//! packages/shared/src/cuaDriverManifest.ts at 25cd07b7ba5 (ADR-0022, v3 schema of the pinned
-//! driver's session_manifest.rs). It is a launch-time ceiling the driver enforces on every call,
-//! nested run_steps steps included: which tools exist for GOAT and which apps they may reach. It
-//! narrows what an agent can do; it cannot judge intent (approvals and leases do).
-//! v1's browser claims are not ported: GOAT 2 agents use GOAT's browser.
+//! The driver enforces the launch manifest's tool and app limits on every call, including nested
+//! `run_steps`. Approvals and leases govern intent. GOAT uses its own browser, omitting v1 browser
+//! claims. Port of v1 packages/shared/src/cuaDriverManifest.ts @ 25cd07b7ba5 (ADR-0022,
+//! session_manifest.rs v3).
 
 /// The tools the host sends, by the names of the pinned driver: observation, input, batching and the host cursor
 /// session. The host is the driver's only client, so a tool no host path sends is excluded below.
@@ -46,10 +44,8 @@ pub enum ToolSet {
     Merged,
 }
 
-/// The first version with [ToolSet::Merged]. Upstream 0.87.0 dropped the split tools, whereas
-/// GOAT's 0.87.0-goat.* releases are additive dual-surface builds that keep the split tools
-/// (including `move_cursor` with macOS `window_basis`, `zoom`, and cursor theme/motion) alongside
-/// the merged tools.
+/// Upstream 0.87.0 replaced split tools with [ToolSet::Merged]. GOAT's 0.87.0-goat.* retains both,
+/// including macOS `window_basis`, `zoom` and cursor theme/motion.
 const MERGED_TOOLS_MIN_DRIVER_VERSION: &str = "0.87.0-0";
 
 impl ToolSet {
@@ -138,10 +134,8 @@ pub fn read_only_capability_manifest(applications: &[AdmittedApp]) -> String {
     capability_manifest(applications, Some(&tools))
 }
 
-/// Tools only the host itself sends, never for an agent: the production manifest allows them so
-/// the driver admits the host's own call, and the host refuses them on every agent path
-/// (`call_raw`, `call_envelope`). `type_secret` (host secret fill) also needs the per-start host
-/// key, and the driver refuses it inside `run_steps`.
+/// Manifest grants are for host use only. Reject on `call_raw` and `call_envelope`. The driver
+/// also requires a per-start key for `type_secret` and forbids it inside `run_steps`.
 pub const HOST_ONLY_TOOLS: &[&str] = &["type_secret"];
 
 /// True for a tool in [HOST_ONLY_TOOLS].
@@ -349,9 +343,8 @@ pub const GOAT_EXCLUDED_BUNDLE_IDS: &[&str] = &[
     "si.goat.goat2.nightly.computer-use",
 ];
 
-/// GOAT's own and driver executables by file name — excluded even when `include_protected` is true. The Linux
-/// desktop names (scripts/release/package-platform-release.ts linuxDesktopExeName) matter once a Linux bind names
-/// an app by its executable (#5789).
+/// Exclude GOAT and driver names even with `include_protected`. Keep Linux names aligned with
+/// `linuxDesktopExeName` in scripts/release/package-platform-release.ts for executable binds.
 pub const GOAT_EXCLUDED_EXECUTABLES: &[&str] = &[
     "cua-cursor-theme",
     "cua-cursor-theme.exe",

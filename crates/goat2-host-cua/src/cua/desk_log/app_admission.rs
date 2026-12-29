@@ -1,10 +1,6 @@
-//! Whether a `FullAccess` run may use an app without the per-app approval card (owner 2026-12-26:
-//! per-app computer use is always allowed in full access).
-//!
-//! The mode is the boundary here. A full-access run already has a shell that never asks, so it does
-//! not matter whether a person, a schedule, a report or another machine started it. Everything else
-//! full access lifts (foreground control, secret fill in the foreground, the control gates) keeps
-//! the stricter person provenance of [super::is_full_access_cua_run_with_views].
+//! FullAccess permits per-app use regardless of who started the run, matching shell access (owner
+//! 2026-12-26). Foreground control, foreground secret fill and control gates still require
+//! [super::is_full_access_cua_run_with_views] provenance.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
@@ -110,10 +106,8 @@ fn local_links<H: CuaProvenanceHost>(host: &H, card: &ThreadCard) -> Vec<ThreadI
     links
 }
 
-/// Whether the shape of `card` is one GOAT makes: a thread a person talks to, a worker with its
-/// parent, or a launch. A launch from another machine (`thread.launch` or `task.create`) counts when
-/// that machine vouched for the run behind it: only it can see whether an outsider was. Both
-/// machines held the launch to its launcher's mode when it started.
+/// Accept known thread, worker and launch shapes. Only the launching machine can vouch for a
+/// remote launch's origin. Both machines enforce the launcher's mode at launch.
 fn has_known_origin<H: CuaProvenanceHost>(host: &H, id: &ThreadId, card: &ThreadCard) -> bool {
     match (&card.parent, &card.launched_by) {
         (None, None) => person_facing_thread(card),

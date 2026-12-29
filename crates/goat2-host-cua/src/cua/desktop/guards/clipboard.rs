@@ -66,10 +66,8 @@ fn is_count(text: &str) -> bool {
     !text.is_empty() && text.chars().all(|c| c.is_ascii_digit())
 }
 
-/// Finder's Edit menu copy of the selected items (live field retro 20261211.1): "Copy 3 Items",
-/// "Copy \"name\"" with straight or curly quotes, and the Korean "“name” 복사하기" or "항목 3개 복사하기"
-/// forms. It writes the clipboard exactly like Copy, so it makes the cell the owner; lookalikes
-/// such as "Copy Style" or "Copy \"x\" as Pathname" stay out. `lower` is trimmed and lowercased.
+/// Accept Finder's English and Korean item counts and quoted names (live field retro
+/// 20261211.1). Exclude Copy Style and Copy as Pathname. Input is trimmed and lowercase.
 fn is_item_copy_label(lower: &str) -> bool {
     if let Some(rest) = lower.strip_prefix("copy ") {
         let rest = rest.trim();
@@ -103,10 +101,8 @@ pub fn is_copy_menu_item(element: Option<&GuardElement>) -> bool {
     })
 }
 
-/// A copy or cut the cell sends: exactly cmd+c/x, ctrl+c/x, ctrl+shift+c/x, ctrl+insert or
-/// shift+delete, a click (or Enter/Space) on the Copy or Cut menu item, or an invoke_menu path
-/// ending in Copy or Cut. Its clipboard write is what makes the cell the clipboard's owner (see
-/// clipboard_owner), so other chords never count.
+/// Only exact copy/cut chords, menu activation or an explicit menu path can confer clipboard
+/// ownership. See clipboard_owner for write verification.
 pub fn is_copy_action(
     method: &str,
     args: &Map<String, Value>,
@@ -166,7 +162,6 @@ pub fn is_paste_action(
     }
     if method == "press_key" || method == "hotkey" {
         let (key, modifiers) = resolve_key_press(args);
-        // Guard macOS (`cmd+v`) AND Windows/Linux (`ctrl+v`, `shift+insert`) paste chords (WL-406).
         if (key == "v" && (modifiers.contains("cmd") || modifiers.contains("ctrl")))
             || (key == "insert" && modifiers.contains("shift"))
         {

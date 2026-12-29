@@ -1,11 +1,6 @@
-//! Native GitHub backend, Forge-to-Rust Track B Step 2 (GitHub lane).
-//!
-//! Replaces the forge helper's GitHub driver (`apps/forge-helper/src/drivers/github*.ts` over v1
-//! `packages/v1/source-control-github`) when `GOAT2_FORGE_NATIVE` selects `github` or `all`. It
-//! serves every helper method the driver served ([rpc::METHODS]) through [ForgeHttpClient] with
-//! the helper's request policy ([policy]), for github.com, `*.ghe.com` and GitHub Enterprise
-//! Server. Parity is proved by fixtures recorded from the real helper
-//! (`tests/fixtures/forge-contract/github/`, replayed by [testkit]).
+//! [rpc::METHODS] and [policy] port `apps/forge-helper/src/drivers/github*.ts` over v1
+//! `packages/v1/source-control-github` to [ForgeHttpClient] for github.com, `*.ghe.com` and
+//! Enterprise Server. [testkit] replays `tests/fixtures/forge-contract/github/`.
 //!
 //! [ForgeHttpClient]: crate::forge::native::ForgeHttpClient
 

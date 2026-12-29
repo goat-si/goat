@@ -12,9 +12,8 @@ pub(super) struct CaptureStopMark {
 }
 
 impl CuaAppEngine {
-    /// Resolves the current launch target: for a real host (`data_dir.is_some()`), re-runs
-    /// signature/driver/protocol verification on every use so user-writable helper bundles can
-    /// never be swapped or go stale after host boot.
+    /// Reverify signature, driver and protocol on every real host use because writable helper
+    /// bundles can change after boot.
     pub(super) async fn resolve_launch(&self, busy: bool) -> Option<DriverLaunch> {
         self.resolve_launch_with_diagnostic(busy).await.0
     }
@@ -32,16 +31,13 @@ impl CuaAppEngine {
         }
     }
 
-    /// Why this engine's host has no driver (#4147): the typed cause for a real host (it has a
-    /// data dir), [crate::cua::driver_setup::DriverMissingCause::Unknown] for a test engine.
+    /// Typed installation failure, or Unknown without a host data directory.
     pub(crate) fn driver_missing_cause(&self) -> crate::cua::driver_setup::DriverMissingCause {
         crate::cua::driver_setup::DriverMissingCause::for_this_host(self.data_dir.is_some())
     }
 
-    /// Formats the `computer_use_driver_missing` error for the host at `host_exe` with its typed
-    /// cause (#4147): a macOS host outside the GOAT 2 app, a packaged Windows build with an
-    /// incomplete bundle, a Linux or unpackaged host that can run the verified installer, ... Each
-    /// cause has its own message and a next step that works for that install; nothing is sent.
+    /// Report `computer_use_driver_missing` without dispatch, with recovery specific to the host
+    /// platform and packaging.
     pub(crate) fn missing_driver_error(
         host_exe: Option<&std::path::Path>,
         diagnostic_reason: Option<&str>,
@@ -74,9 +70,7 @@ impl CuaAppEngine {
         }
     }
 
-    /// Attach the host's live settings watch so toggling `computerUseEnabled` or cursor settings
-    /// takes effect immediately, shutting down any running driver when disabled and pushing updated
-    /// cursor settings to an active driver.
+    /// Apply live settings immediately, stopping disabled drivers or syncing cursor changes.
     pub fn attach_settings(
         self: &Arc<Self>,
         rx: tokio::sync::watch::Receiver<goat2_contracts::HostSettings>,
@@ -470,12 +464,9 @@ impl CuaAppEngine {
         }
     }
 
-    /// A hard stop signalled after the capture began: the frame may show what the person did
-    /// after it, so the capture is refused (overlay hide reason, error) instead of returned.
-    /// A stop, lock or turn-off reversed before the frame came back counts too. The settings
-    /// watch keeps only its newest value, so any settings change during the capture is treated
-    /// as a possible turn-off. Ordinary person input is not a hard stop; the window-yield board
-    /// handles it.
+    /// Refuse frames spanning a stop, lock or disable even if reversed before capture ends. The
+    /// watch retains only the latest value, so any settings change may hide a disable. Ordinary
+    /// input uses window yield instead.
     pub(super) fn capture_stop_refusal(
         &self,
         mark: &CaptureStopMark,
@@ -596,9 +587,8 @@ impl CuaAppEngine {
         }
     }
 
-    /// Pushes the latest host cursor settings to a currently running driver, if one is active.
-    /// Reads `cursor_config()` under `self.inner` so concurrent callers cannot reorder stale state.
-    /// Returns `true` when no driver is active or the latest config synced cleanly.
+    /// Read settings under `inner` to prevent reordered updates. Return true when idle or
+    /// synchronized.
     pub(super) async fn sync_cursor_if_running(&self) -> bool {
         let Ok(mut inner) = tokio::time::timeout(Duration::from_secs(2), self.inner.lock()).await
         else {

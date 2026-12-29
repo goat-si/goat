@@ -1,22 +1,12 @@
-//! Layer 3 of the Dreaming 3-layer safety architecture: [`MemoryTrustGate`].
+//! [`MemoryTrustGate`] protects provenance and prompt boundaries from intake through recovery.
+//! Count occurrences per line so duplicating an existing marker cannot forge authority.
+//! Universal checks forbid new core and pin markers, including inline and comment forms.
+//! `UntrustedLlm` also forbids user source/provenance and demotion proofs reserved for
+//! deterministic writes. Keep unverified and external provenance out of L1.
 //!
-//! Enforces provenance integrity and instruction-boundary containment across episodic inputs,
-//! sandboxed Agentic Dreaming edits, semantic proposals, Stage 3/4 commits, and crash recovery:
-//! - **Count-based per-line forgery guard** (never presence-only `contains()`): rejects newly
-//!   introduced `provenance:core`, `core:true`, pin comments (`pinned`, `core:true`,
-//!   `provenance:core` inside `<!-- ... -->`), and inline pin markers (`[pinned]`, `[core]`,
-//!   `pinned:`, `core preference`) in [`TrustGateMode::Universal`]; additionally rejects newly
-//!   added `src:user`, `provenance:user`, `provenance: user`, and `<!-- demoted:... -->` in
-//!   [`TrustGateMode::UntrustedLlm`] so deterministic Tier 0 writes keep working while LLMs cannot
-//!   forge user provenance or L2 archive demotion proofs.
-//! - **Obfuscation-resistant instruction-boundary & prompt-injection guard**: builds a shadow scan
-//!   string stripping zero-width/soft-hyphen chars and collapsing whitespace inside `< / ...>`
-//!   before matching boundary tags, anchored role prefixes, and high-confidence prompt-injection
-//!   directives; unconditionally rejects invisible Unicode tag-block (`U+E0000..=U+E007F`), bidi
-//!   override (`U+202A..=U+202E`, `U+2066..=U+2069`), and directional marks (`U+200E`/`U+200F`/`U+061C`)
-//!   on newly added lines.
-//! - **L1 provenance boundary**: blocks `provenance:unverified` / `provenance:external` from being
-//!   promoted into `USER.md` or `MEMORY.md`.
+//! On added lines reject Unicode tags, bidi overrides and directional marks. Scan for framing
+//! tags, role prefixes and override directives after stripping zero-width characters and soft
+//! hyphens and collapsing whitespace in closing tags.
 
 use std::collections::BTreeMap;
 
@@ -180,10 +170,8 @@ fn check_untrusted_line_content(
     let lower = stripped.to_ascii_lowercase();
     let tag_shadow = collapse_tag_whitespace(&lower);
 
-    // Boundary tags that carry authority or framing in GOAT prompts.
-    // Note: for `<user>` / `<assistant>` / `<system>` / `<developer>`, match either a closing tag
-    // (`</user>`) or an opening tag followed by `>` or whitespace (`<user>`, `<user ...>`), NOT
-    // Rust generics like `Vec<User>` (which has `vec<user>` with an identifier char right before `<`).
+    // Recognize closing role tags and openings followed by whitespace or `>`. An identifier
+    // immediately before `<` can indicate a Rust generic like `Vec<User>`.
     const FRAMING_TAGS: &[&str] = &[
         "goat_memory",
         "recalled_memories",

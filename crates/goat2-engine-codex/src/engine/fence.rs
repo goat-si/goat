@@ -18,7 +18,6 @@ use crate::process::{ChildProcess, Launch};
 use crate::protocol::methods;
 use crate::transport::Connection;
 
-/// What an app-server is started for.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Purpose {
     /// A session that the host did not fence, because of its access mode or its sign-in.

@@ -66,12 +66,10 @@ struct Gated {
 }
 
 impl MemoryDreamEngine {
-    /// Executes the full Memory v2 4-stage Home-leader transactional dreaming pipeline:
-    /// `collect -> consolidate -> gate -> commit`, with single-leader election + monotonic
-    /// `dream_epoch` fencing, `.dream/cursor.json` sidecar (never mutating episodic shards),
-    /// `.dream/<runId>/` staging + crash recovery, `src:user`-only bounded L1 regeneration,
-    /// claim-level diff gate (0 silent `Current` drops, 0 `History` deletions), SHA-256
-    /// optimistic concurrency, optional `MEMORY.md` approval queue, and episodic retention pruning.
+    /// Collect, consolidate, gate and commit under Home leadership and monotonic `dream_epoch`
+    /// fencing. Stage recoverably per run, track consumption outside shards and check hashes
+    /// and claims before writing. Bound L1 to user claims with optional approval, then prune
+    /// expired episodes.
     pub async fn run_transactional_dream(
         &self,
         service: &MemoryService,
@@ -168,7 +166,6 @@ impl MemoryDreamEngine {
             Some(RunningGuard(self))
         };
 
-        // ---- Stage 1: COLLECT ----
         self.stage_tx.send_replace(Some(DreamStage::Collect));
         let cursor_store = self.cursor_store();
         let mut cursor = {
@@ -269,7 +266,6 @@ impl MemoryDreamEngine {
             .await
             .map_err(|e| MemoryError::Io(std::io::Error::other(e.to_string())))??;
 
-        // ---- Stage 2: CONSOLIDATE ----
         self.stage_tx.send_replace(Some(DreamStage::Consolidate));
         if withdrawn() || self.cancel_flag.load(Ordering::SeqCst) {
             return Ok(cancelled_transactional_result(run_id, &ts_str, run_epoch));
@@ -421,11 +417,10 @@ impl MemoryDreamEngine {
                             reason.unwrap_or_else(|| "no_eligible_model_in_authorized_pool".into()),
                         ));
                     }
-                    // Expire >7d or already-stale pending L1 (and auto-apply clean pending L1
-                    // when `!opts.require_l1_approval`) only for shared-scope runs (never
-                    // project-only runs), AFTER confirming a live agentic model is available (so
-                    // unavailable runs stay read-only) and BEFORE the agent reads L1 files (so
-                    // concurrent user edits during the run still reach Stage 3/4).
+                    // Only shared live runs expire stale or week-old proposals and apply clean
+                    // ones when approval is off. Wait for model availability to keep failures
+                    // read-only. Finish before agent reads so subsequent edits reach conflict
+                    // checks.
                     if project.is_none() && !opts.dry_run && !pre_run_pending_cleaned {
                         pre_run_pending_cleaned = true;
                         self.expire_stale_pending_l1_approvals_at(service, now)
@@ -855,9 +850,8 @@ impl MemoryDreamEngine {
             }
         }
 
-        // Tracks L1 paths whose carried-over pending candidates were explicitly pruned as
-        // stale/junk during local Stage 2 before Stage 3/4 gating begins.
-        // Never includes paths rejected/skipped later in Stage 3 or Stage 4.
+        // Track only prior L1 candidates pruned during local consolidation. Later gate and
+        // commit failures must remain retryable.
         let prior_pending_pruned_paths: BTreeSet<String> = if executed_mode != "agentic" {
             prior_pending_run_ids
                 .keys()

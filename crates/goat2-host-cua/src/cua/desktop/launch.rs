@@ -1,4 +1,4 @@
-//! Port of v1 DesktopLaunch.ts @ 916b5ccc1b2 (slice 4b, in progress).
+//! Port of v1 DesktopLaunch.ts @ 916b5ccc1b2.
 use std::path::Path;
 
 use crate::cua::screen_error::{ScreenRunError, fail};

@@ -3,10 +3,8 @@ use serde_json::{Map, Value, json};
 use std::collections::BTreeSet;
 
 pub const PRIVATE_MODE_ENV: &str = "GOAT2_CUA_PRIVATE_MODE";
-/// Forward-compatible allowlisted driver environment variables for DisplayMaskPolicy.
-/// Host-side capture masking (`evaluate_capture_privacy`, `scrub_secure_elements_in_tree`,
-/// `extract_secure_redact_rects`) enforces privacy regardless of whether the pinned driver
-/// binary reads these env vars.
+/// Host masking and secure-element redaction remain mandatory even when the driver ignores these
+/// DisplayMaskPolicy settings.
 pub const DRIVER_ALLOWED_PIDS_ENV: &str = "CUA_DRIVER_ALLOWED_PIDS";
 pub const DRIVER_EXCLUDED_BUNDLES_ENV: &str = "CUA_DRIVER_EXCLUDED_BUNDLES";
 pub const DRIVER_SECRET_FILL_HOST_KEY_ENV: &str = "CUA_DRIVER_SECRET_FILL_HOST_KEY";
@@ -395,10 +393,8 @@ pub fn map_redact_rects_to_pixels(
     Ok(mapped)
 }
 
-/// Decodes a PNG or Baseline JPEG screenshot, paints opaque black over every mapped `RedactRect`
-/// (expanded by `safety_margin_px` and clamped to image bounds), and re-encodes in the same format.
-/// Fails closed with a typed `ImageRedactionError` whenever `rects` is non-empty and decoding,
-/// dimension validation, coordinate conversion, or re-encoding fails.
+/// Black out mapped rectangles with clamped margins in PNG or Baseline JPEG, preserving format.
+/// With nonempty `rects`, codec, dimensions and coordinate failures return `ImageRedactionError`.
 pub fn redact_image_bytes(
     bytes: &[u8],
     mime_type: &str,
@@ -623,10 +619,7 @@ pub fn scrub_secure_elements_in_tree(state: &mut Map<String, Value>) -> usize {
     count
 }
 
-// ---------------------------------------------------------------------------
-// Pure-Rust PNG (RFC 2083 + RFC 1950/1951) and Baseline JPEG (ITU-T T.81)
-// pixel redaction codecs (zero external crate dependencies, fail-closed).
-// ---------------------------------------------------------------------------
+// Fail-closed Rust codecs for PNG (RFC 2083, 1950, 1951) and Baseline JPEG (ITU-T T.81).
 
 mod jpeg_decode;
 mod jpeg_encode;

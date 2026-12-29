@@ -1,10 +1,7 @@
-//! The GitLab REST/GraphQL transport over [ForgeHttpClient], with the helper's error taxonomy.
-//!
-//! The helper ran reads through `glab api <path>` and mutations through a direct, non-redirecting
-//! HTTPS request (`apps/forge-helper/src/drivers/gitlab-direct.ts`). Both end up here as plain HTTP:
-//! `<origin>/api/v4/<path>` and `<origin>/api/graphql`, with `Authorization: Bearer <token>`.
-//! Reads larger than [RAW_LIMIT] are re-read as aligned smaller pages when the path is a paged list
-//! (`gitlab-paging.ts`, P3G-PAGING); anything else that large is [GlError::TooLarge].
+//! GitLab REST (`/api/v4/`) and GraphQL (`/api/graphql`) use bearer auth through
+//! [ForgeHttpClient] with no redirects (`apps/forge-helper/src/drivers/gitlab-direct.ts`). Above
+//! [RAW_LIMIT], retry paged lists in smaller aligned pages (`gitlab-paging.ts`) or return
+//! [GlError::TooLarge].
 
 use reqwest::header::HeaderMap;
 use serde_json::Value;
@@ -49,15 +46,12 @@ impl GlError {
         matches!(self, Self::Http { status: 404 })
     }
 
-    /// v1 `gitLabProviderFailure` + the helper's `call` mapping (`gitlab.ts`): a rate limit is
-    /// `rate_limited`, anything else `transport`. glab prints an API failure as
-    /// `glab: <message> (HTTP <status>)`, which v1 classifies as a plain command failure: a 401
-    /// (no `glab auth login` hint) and a 404 are `transport`, never `unavailable` or
-    /// `not_found` (recorded: `diff-http-401`, `labels-http-401`, `timeline-notes-401`).
+    /// v1 `gitLabProviderFailure` and `gitlab.ts` classify ordinary HTTP failures as
+    /// `transport`, including 401 without a login hint and 404. Rate limits stay distinct. See
+    /// `diff-http-401`, `labels-http-401` and `timeline-notes-401`.
     pub fn into_forge(self) -> ForgeError {
         match self {
-            // A glab child that timed out was a command failure too; the operation's own budget
-            // (mod.rs) is what answers `Timeout`, like the host's deadline on a helper call.
+            // Only operation deadlines yield `Timeout`. Request timeouts mimic glab failure.
             Self::Http { .. }
             | Self::Transport
             | Self::UnknownOutcome
@@ -145,21 +139,18 @@ impl GitLabApi {
         }
     }
 
-    /// Check `fence` immediately before every request: a credential replaced or revoked since
-    /// admission sends nothing more (the helper fenced each frame write the same way).
+    /// Fence every request to prevent sends after credential replacement or revocation.
     pub fn with_fence(mut self, fence: DispatchFence) -> Self {
         self.fence = Some(fence);
         self
     }
 
-    /// Whether a mutating request of this call may have been written: one was handed to the
-    /// transport and its fence did not refuse it. A failure before that is not an unknown outcome.
+    /// A mutation may have reached GitLab only if the transport fence let it through.
     pub(crate) fn wrote(&self) -> bool {
         self.wrote.load(std::sync::atomic::Ordering::SeqCst) > 0
     }
 
-    /// Re-prove the checkout binding before every request, as the helper re-read the folder's
-    /// remotes before each glab child (`gitlab.ts` `binding.run`).
+    /// Recheck checkout remotes before every request (`gitlab.ts` `binding.run`).
     pub(crate) fn with_binding(mut self, binding: super::checkout::Binding) -> Self {
         self.binding = Some(std::sync::Arc::new(binding));
         self
@@ -201,13 +192,11 @@ impl GitLabApi {
         Ok(answer)
     }
 
-    /// `get` decoded as JSON.
     pub async fn get_json(&self, path: &str) -> Result<Value, GlError> {
         self.get(path).await?.json()
     }
 
-    /// `POST /api/graphql` with `{query, variables}`. GitLab answers GraphQL errors with 200; the
-    /// caller's decoder judges `data`/`errors` as v1 did.
+    /// GraphQL errors can arrive with HTTP 200. Callers must check `data` and `errors`.
     pub async fn graphql(&self, query: &str, variables: Value) -> Result<Answer, GlError> {
         let body = serde_json::json!({"query": query, "variables": variables});
         let answer = self
@@ -242,8 +231,7 @@ impl GitLabApi {
         self.send(method, &rest_path(path)?, body, true).await
     }
 
-    /// `writes`: the request may change state (a REST mutation or a GraphQL mutation); only such
-    /// a request counts toward [GitLabApi::wrote].
+    /// Only possible REST or GraphQL mutations count toward [GitLabApi::wrote].
     async fn send(
         &self,
         method: ForgeMethod,
@@ -293,8 +281,7 @@ impl GitLabApi {
                 body: response.into_body(),
             });
         }
-        // glab's stderr carried GitLab's message; the helper classified rate limits by its text
-        // (apps/forge-helper/src/host/process.ts) whatever the status.
+        // As in `host/process.ts`, a rate limit message can override the HTTP status.
         let limited = rate_limit_text(response.body());
         let error = response
             .error_for_status()
@@ -467,9 +454,7 @@ fn positive(value: &str) -> Option<usize> {
     valid.then(|| value.parse().ok()).flatten()
 }
 
-/// `/api/v4/<path>` for a relative API path; an absolute or scheme-bearing path is refused.
-/// Whether a GraphQL document may change state. Only a document that opens with the `query`
-/// keyword is a read; anything else (a `mutation`, or a shape this cannot tell) counts as a write.
+/// Only a leading `query` proves a read. Treat ambiguous GraphQL documents as writes.
 fn graphql_writes(query: &str) -> bool {
     query
         .trim_start()

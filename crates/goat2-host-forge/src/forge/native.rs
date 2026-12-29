@@ -1,20 +1,13 @@
-//! Native Rust forge providers behind one router (Forge-to-Rust Track B).
+//! [RouterForgeBackend] routes each call to the admitted credential's native provider. All seven
+//! providers must use [ForgeHttpClient] for HTTP to enforce transport security.
 //!
-//! Every credential-scoped forge call goes through [RouterForgeBackend], which sends it to the
-//! native Rust backend of the admitted credential's provider. All seven providers are native; the
-//! Node forge helper was removed in Track B Step 6B. `GOAT2_FORGE_NATIVE` (read once at host start,
-//! production only) accepts only values that select every provider; a value that asks for the
-//! removed helper, or any value the router does not understand, refuses every forge call until it
-//! is fixed or unset (`native/selection.rs`).
+//! Production reads `GOAT2_FORGE_NATIVE` once at startup. Only selections enabling all providers
+//! work. Unknown values and requests for the retired Node helper block all calls until corrected
+//! or unset (`native/selection.rs`).
 //!
-//! Provenance comments in this module that cite `helper*.rs`, `helper/*.rs`, `HelperBackend` or
-//! `apps/forge-helper/**` name the retired Node forge helper and its Rust supervisor as they were at
-//! 82fda87602 (the last commit before Step 6B removed them).
-//!
-//! Provider lanes add their backend in their own file under `native/providers/` and talk HTTP only
-//! through [ForgeHttpClient], which holds the transport security rules. The contract replay harness
-//! (`native/replay.rs`, tests only) proves a native backend answers like the retired helper did, from
-//! its recorded answers.
+//! References to `helper*.rs`, `helper/*.rs`, `HelperBackend` and `apps/forge-helper/**` refer to
+//! the helper and supervisor at 82fda87602. `native/replay.rs` checks parity against recorded
+//! replies.
 
 mod http;
 mod providers;

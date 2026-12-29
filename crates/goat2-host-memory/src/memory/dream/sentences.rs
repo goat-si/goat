@@ -3,10 +3,6 @@
 
 use super::*;
 
-// ---------------------------------------------------------------------------
-// Linguistic / deterministic extraction, subject, polarity & grounding helpers
-// ---------------------------------------------------------------------------
-
 pub(super) fn split_sentences(text: &str) -> Vec<String> {
     let mut sentences = Vec::new();
     for raw_line in text.lines() {
@@ -140,23 +136,15 @@ pub(super) fn is_ephemeral_chatter(sentence: &str) -> bool {
     CHATTER.contains(&norm.as_str())
 }
 
-/// Returns `true` when `sentence` is a low-signal structural Markdown fragment that carries no
-/// standalone durable fact:
-/// - Markdown headings (`####`, `### Summary`, `## Decision`)
-/// - Horizontal rules (`---`, `***`, `___`)
-/// - Markdown table rows or divider rows (`| Col | Val |`, `|---|---|`)
-/// - Trailing-colon intro headers (`These need your decision:`, `**Next steps:**`, `결정 필요:`)
-/// - Formatting/punctuation-only lines with fewer than 2 alphanumeric/CJK characters.
-///
-/// Substantive key-value facts (`Rule: Always run cargo fmt.`, `배포 도구: pnpm`) have content
-/// AFTER the colon and return `false`.
+/// Skip Markdown headings, dividers, table rows, trailing-colon introductions and fragments
+/// with fewer than two alphanumeric or CJK characters. Keep facts with values after the colon,
+/// such as `배포 도구: pnpm`.
 pub(crate) fn is_low_signal_markdown_fragment(sentence: &str) -> bool {
     let trimmed = sentence.trim();
     if trimmed.is_empty() {
         return true;
     }
 
-    // 1. Markdown heading (`#`, `## `, `### `, `####`, ...).
     if let Some(after_hashes) = trimmed.strip_prefix('#') {
         let rest = after_hashes.trim_start_matches('#');
         if rest.is_empty() || rest.starts_with(char::is_whitespace) {
@@ -164,7 +152,6 @@ pub(crate) fn is_low_signal_markdown_fragment(sentence: &str) -> bool {
         }
     }
 
-    // 2. Horizontal rules / dividers (`---`, `***`, `___`, `===`).
     if trimmed.len() >= 3
         && trimmed
             .chars()
@@ -173,18 +160,15 @@ pub(crate) fn is_low_signal_markdown_fragment(sentence: &str) -> bool {
         return true;
     }
 
-    // 3. Markdown table rows (`| a | b |`, `|---|---|`) or pipe-delimited table rows ending in `|`.
     if trimmed.starts_with('|') || (trimmed.ends_with('|') && trimmed.matches('|').count() >= 2) {
         return true;
     }
 
-    // 4. Trailing-colon intro header (`These need your decision:`, `**Next steps:**`, `결정 필요:`).
     let unstyled = strip_outer_markdown_emphasis(trimmed);
     if unstyled.ends_with(':') || unstyled.ends_with('：') {
         return true;
     }
 
-    // 5. Formatting/punctuation-only fragments.
     let substantive_chars = unstyled
         .chars()
         .filter(|c| c.is_alphanumeric() || is_cjk_char(*c))
@@ -213,13 +197,8 @@ fn strip_outer_markdown_emphasis(mut s: &str) -> &str {
     }
 }
 
-/// Returns `true` when `sentence` is a colloquial, one-off session-local imperative command
-/// (e.g., "계속 루프 돌려", "한번 푸시해봐", "내 브랜치 지금 푸시해줘", "keep looping until green")
-/// that should NOT be extracted into episodic memory or promoted into L1 `USER.md` / `MEMORY.md`.
-///
-/// Sentences anchored by an explicit durable rule/preference marker (`항상`, `절대`, `원칙`, `규칙`,
-/// `정책`, `금지`, `선호`, `always`, `never`, `policy:`, `rule:`, `prefer`, `forbid`, etc.) are
-/// never rejected as one-off imperatives.
+/// Exclude one-off commands like "계속 루프 돌려" from episodic memory and L1. Explicit durable rule
+/// or preference markers such as `항상`, `금지` or `prefer` take precedence.
 pub(crate) fn is_ephemeral_session_imperative(sentence: &str) -> bool {
     let trimmed = sentence.trim();
     if trimmed.is_empty() {
@@ -714,13 +693,9 @@ pub fn extract_subject(text: &str) -> String {
     toks.join(" ")
 }
 
-/// Single-pass allowlist HTML entity decoder for episodic bullets promoted into L1/topic pages.
-///
-/// Decodes `&amp;`, `&quot;`, `&#39;`/`&apos;`, and `&lt;X&gt;` ONLY when `X` matches the strict
-/// placeholder allowlist `^[A-Za-z][A-Za-z0-9_-]{0,23}$` and is NOT a reserved prompt-framing,
-/// role, or active HTML tag (never decoding `/`, `!`, `?`, `|`, spaces, attributes, or zero-width
-/// chars). Single-pass scanning guarantees `&amp;lt;system&amp;gt;` decodes once to literal
-/// `&lt;system&gt;` and can never double-decode into an active tag.
+/// Decode ampersands and quotes once when promoting episodic bullets. Decode angle brackets
+/// only around `[A-Za-z][A-Za-z0-9_-]{0,23}` placeholders, excluding role, prompt and active
+/// HTML tags. A single pass keeps `&amp;lt;system&amp;gt;` escaped.
 pub(crate) fn decode_safe_html_entities(input: &str) -> String {
     if !input.contains('&') {
         return input.to_owned();

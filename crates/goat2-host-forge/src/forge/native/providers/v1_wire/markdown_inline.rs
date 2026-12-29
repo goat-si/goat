@@ -1,7 +1,5 @@
-//! The inline phase of `markdownTextLines`: the text remark's inline nodes carry. Text and code keep
-//! their value, a break is a newline, raw HTML, images and footnote calls carry nothing, and every
-//! other node (emphasis, strong, strikethrough, links) carries its children's text. Emphasis follows
-//! CommonMark's delimiter algorithm, so only matched delimiters disappear.
+//! `markdownTextLines` keeps text and code, maps breaks to newlines and skips HTML, images and
+//! footnote calls. Other nodes contribute child text. Only matched CommonMark delimiters vanish.
 
 use std::collections::HashSet;
 
@@ -166,8 +164,7 @@ fn tag_name(text: &str) -> usize {
         .unwrap_or(text.len())
 }
 
-/// The length of a raw HTML construct at the start of `text` (an open or closing tag, comment,
-/// processing instruction, declaration or CDATA section).
+/// Length of a leading HTML tag, comment, processing instruction, declaration or CDATA.
 pub(super) fn html_tag_length(text: &str) -> Option<usize> {
     if let Some(rest) = text.strip_prefix("<!--") {
         if rest.starts_with('>') {

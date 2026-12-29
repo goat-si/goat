@@ -1,9 +1,6 @@
-//! The Linux (X11) and Windows backends of the human-input monitor. Both systems report only the
-//! time since the newest input of any kind, so an event's kind is not known: it is reported as
-//! keyboard or pointer ([EITHER]) and a covering agent span of either kind makes it the agents'
-//! (ScreenPause::human_input_of_kinds). Guessing the kind from the core pointer would label the
-//! driver's own pointer input (an MPX master on Linux, a background click on Windows) as a key and
-//! pause or revoke a live view over the agent's own click.
+//! X11 and Windows report a single last-input time. Report [EITHER] so a covering span of either
+//! kind counts as agent input. Inferring from the core pointer could mistake an MPX or background
+//! click for a human key, pausing or revoking the agent's own view.
 
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 use std::sync::atomic::AtomicBool;
@@ -166,11 +163,9 @@ pub(super) mod x11 {
         (!sym.is_null()).then_some(sym)
     }
 
-    /// Process-wide Xlib setup, done once before this process's first Xlib call: XInitThreads (a
-    /// monitor restarted while an old worker is still inside Xlib runs two threads in libX11) and
-    /// an I/O error handler that returns for the monitor's own displays, whose exit handler then
-    /// marks them lost, and hands every other display to the handler that was there before.
-    /// Xlib's default I/O error handler prints and exits the process (libX11 1.8.7, observed).
+    /// Initialize Xlib threading before first use because restarted monitors can overlap. Xlib's
+    /// default I/O handler exits the process (libX11 1.8.7). Let our exit handler flag lost
+    /// displays and delegate other displays to the previous handler.
     static XLIB_READY: OnceLock<bool> = OnceLock::new();
     static OURS: Mutex<Vec<usize>> = Mutex::new(Vec::new());
     static PREVIOUS: OnceLock<Option<IoErrorHandler>> = OnceLock::new();

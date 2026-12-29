@@ -1,11 +1,6 @@
-//! `pr.run_action`: the helper's request checks (`parseWriteRequest` in
-//! `apps/forge-helper/src/pr-writes.ts`), then one handler per family of actions:
-//!
-//! - [v1]: actions v1 `GitHubPullRequestProvider.runAction` performs (merge, ready, draft, close,
-//!   reopen, delete-branch, update-branch, enable/disable-auto-merge, revert, approve-workflows);
-//! - [ci]: actions on checks, runs and deployments the helper performs itself (rerun-failed-checks,
-//!   rerun-all-checks, cancel-workflow-run, dispatch-workflow, approve/reject-deployment);
-//! - [queue]: dismiss-review and enqueue/dequeue-merge-queue.
+//! Validate `pr.run_action` via `parseWriteRequest` (`apps/forge-helper/src/pr-writes.ts`). [v1]
+//! handles `GitHubPullRequestProvider.runAction`, [ci] handles checks, runs and deployments, and
+//! [queue] handles review dismissal and merge queue changes.
 
 use serde_json::{Map, Value};
 
@@ -24,7 +19,6 @@ mod tests;
 #[path = "actions_v1.rs"]
 mod v1;
 
-/// Every action the helper accepts.
 pub(crate) const ACTIONS: [&str; 20] = [
     "merge",
     "ready",
@@ -88,7 +82,6 @@ const HEAD_GUARDED: [&str; 10] = [
 fn js_len(value: &str) -> usize {
     value.encode_utf16().count()
 }
-/// `text(value, max)`.
 fn text(value: Option<&Value>, max: usize) -> bool {
     value
         .and_then(Value::as_str)
@@ -120,8 +113,8 @@ fn only_keys(input: &Map<String, Value>, keys: &[&str]) -> bool {
     input.keys().all(|key| keys.contains(&key.as_str()))
 }
 
-/// `parseWriteRequest("pr.run_action", ...)`: the action input (the fields the helper copies), or
-/// the helper's refusal: `bad_request` (the host sees Transport) or `write_precondition`.
+/// Return only validated action fields. Map `bad_request` to `Transport` and preserve
+/// `write_precondition`.
 pub(crate) fn parse_input(params: &Value) -> Result<Map<String, Value>, ForgeError> {
     let bad = ForgeError::Transport;
     let object = params.as_object().ok_or(bad)?;

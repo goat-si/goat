@@ -149,12 +149,9 @@ impl CuaAppEngine {
                     .await);
             }
         };
-        // Invalidate `cursor_synced` the moment the driver cursor is confirmed hidden on the
-        // driver-owned cursor path so any early return (error, privacy refusal, redaction
-        // failure, safety blocker, or task cancellation) never leaves a stale cache entry
-        // pretending the driver cursor is enabled. When the helper owns the overlay (fd 3),
-        // the driver's native cursor is already synced disabled and `CaptureOverlayGuard`
-        // owns the overlay lifecycle.
+        // Invalidate `cursor_synced` immediately after hiding the driver cursor so cancellation
+        // or refusal cannot leave a stale enabled state. With fd 3, the driver cursor stays
+        // disabled and `CaptureOverlayGuard` owns the overlay.
         let mut cursor_synced = None;
         let mut cursor_session = None;
         if hide_state == CursorHideConfirmation::Hidden && !helper_owns_overlay {
@@ -222,10 +219,8 @@ impl CuaAppEngine {
                 .apply_unrevived_session_dead_locked(inner, Some(&ctx.thread))
                 .await;
         } else {
-            // Capture errored before evaluate_capture_privacy returned Allowed;
-            // never resurrect the overlay or driver cursor, and mark the driver dirty
-            // when the capture outcome may still be unsettled so the next call
-            // recycles it.
+            // Before privacy admission keep both cursors hidden. Recycle the driver on the next
+            // call if capture may still be in flight.
             if !evicted && !read.optional {
                 self.capture_cancel_dirty
                     .store(true, std::sync::atomic::Ordering::SeqCst);

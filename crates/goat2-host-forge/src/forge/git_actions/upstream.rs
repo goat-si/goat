@@ -108,8 +108,7 @@ async fn read_branch_base_configs(git: &Git, cwd: &Path, branch: &str) -> Branch
                 }
                 let trimmed = val.trim();
                 let value = (!trimmed.is_empty()).then(|| trimmed.to_owned());
-                // Overwrite unconditionally (including `None` for empty/valueless entries) so
-                // last-value-wins matches `git config --get`.
+                // Match `git config --get` by retaining the last value, even if empty.
                 if var.eq_ignore_ascii_case("goat2-merge-base") {
                     cfg.goat2_base = value;
                 } else if var.eq_ignore_ascii_case("goat2-merge-base-ref") {
@@ -151,8 +150,7 @@ fn select_recorded_base(cfg: &BranchBaseConfig) -> (Option<String>, Option<Strin
     (None, None)
 }
 
-/// The base recorded for a branch and its full ref. Both come from one generation of keys, so a ref
-/// left by an earlier build never overrides a newer base.
+/// Read base and full ref from one key generation to exclude stale refs.
 pub(super) async fn recorded_base(
     git: &Git,
     cwd: &Path,
@@ -187,8 +185,7 @@ async fn comparison_with_probes(
         .then_some(reference)
 }
 
-/// Port of resolveBaseBranchForNoUpstream, also returning every ref path probed via `show-ref` so
-/// callers can cache the resolution and invalidate cleanly when any probed ref appears/disappears.
+/// Return all probed refs so appearance or removal invalidates the cached base.
 pub(super) async fn resolve_base_with_probes(
     git: &Git,
     cwd: &Path,

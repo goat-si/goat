@@ -1,15 +1,10 @@
-//! The GitHub request policy, ported from v1 `GitHubRequestPolicy.ts`, `GitHubQuota.ts` and
-//! `SourceControlRateLimit.ts` as the helper ran them (no `Interactive` context: the 10% reserve
-//! holds unless a call asks for it).
-//!
-//! Per credential scope (the pinned fingerprint) and host it keeps the last quota GitHub reported
-//! for each resource, rate-limit pauses for the host and for each resource with exponential backoff,
-//! the last 32 rate-limit refusals and the spend of the current and previous clock hour. Everything
-//! here is value-free: no token, path or id, only counts, route templates and times.
-//!
-//! The shared `ForgeHttpClient` `QuotaGuard` is not used: it fails closed on an answer without
-//! quota headers, which GitHub Enterprise Server sends when its rate limiting is off, and refuses a
-//! second request while the first is in flight; the helper did neither.
+//! v1 `GitHubRequestPolicy.ts`, `GitHubQuota.ts` and `SourceControlRateLimit.ts` reserve 10%
+//! unless a call explicitly requests interactive access. Track resource quotas, exponential host
+//! and resource pauses, the last 32 refusals and current and previous hour spend per host and
+//! pinned fingerprint. Report counts, route templates and times only. Omit tokens, paths and
+//! IDs.
+//! `QuotaGuard` would block concurrent first requests and reject Enterprise Server replies
+//! without quota headers when rate limiting is disabled. v1 allows both.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::Mutex;
@@ -29,7 +24,6 @@ const MAX_SCOPES: usize = 64;
 const MAX_REFUSALS: usize = 32;
 /// GitHub's secondary limits penalize concurrent bursts: at most this many requests in flight.
 pub(crate) const CONCURRENCY: usize = 8;
-/// The resources this provider reads and reports.
 pub(crate) const RESOURCES: [&str; 4] = ["core", "graphql", "search", "code_search"];
 
 /// The quota a request spends.
@@ -72,7 +66,6 @@ impl Resource {
     }
 }
 
-/// One request as the policy sees it.
 #[derive(Clone, Debug)]
 pub(crate) struct RequestKey {
     pub host: String,
@@ -97,7 +90,6 @@ pub(crate) enum LimitKind {
     Secondary,
 }
 
-/// One answer as [Policy::settle] records it.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Answer<'a> {
     pub tag: AnswerTag,
@@ -427,8 +419,7 @@ impl Policy {
         buckets
     }
 
-    /// Active pauses as the helper's `pauseUpdates` names them: reserves under 10%, bucket
-    /// backoffs and the host backoff.
+    /// `pauseUpdates` reports holds below the 10% reserve plus host and bucket backoffs.
     pub fn pauses(&self, host: &str, scope: &str, now: u64) -> Vec<(&'static str, u64)> {
         let mut pauses = Vec::new();
         for (resource, limit, remaining, reset, _) in self.quota_buckets(host, scope) {

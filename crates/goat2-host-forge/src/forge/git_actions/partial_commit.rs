@@ -1,7 +1,6 @@
-//! Partial-file commit safety (lane goat2_git_sync item 4), ported from GOAT 1 @ 064e2b2814d:
-//! `apps/server/src/vcs/commitOperationHeads.ts:1-6` (operation heads) and
-//! `apps/server/src/vcs/GitVcsDriverCore.ts:1839-1904` (`stageCommitChanges`: operation heads
-//! including reftable refs, unselected conflicts kept).
+//! Preserve unselected conflicts and detect operation heads including reftable refs. GOAT 1 @
+//! 064e2b2814d, `apps/server/src/vcs/commitOperationHeads.ts:1-6` and
+//! `apps/server/src/vcs/GitVcsDriverCore.ts:1839-1904`.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -10,8 +9,7 @@ use std::time::Duration;
 use super::{GitActionError, map_git_error, non_interactive_env, restat_index, text_context};
 use crate::worktree::git::{Git, GitCommandError, GitOptions, QUICK_TIMEOUT, complete};
 
-/// Specific lock category detected when a Git staging, patch, or commit operation hits a locked
-/// working-tree file or transient lockfile (`[P1 B3]`).
+/// Distinguish locked working files from Git lock contention.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LockedFileErrorKind {
     /// Windows sharing violation (`ERROR_SHARING_VIOLATION`, error 32/33, held by another process).
@@ -24,14 +22,12 @@ pub enum LockedFileErrorKind {
     TransientLock,
 }
 
-/// Structured locked-file failure returned when staging/commit/patch operations abort atomically
-/// without mutating `.git/index` (`[P1 B3]`).
+/// Staging, patch or commit failure that leaves `.git/index` intact.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LockedFileError {
     pub locked_path: Option<String>,
     pub kind: LockedFileErrorKind,
-    /// Pre-staged tree OID from `git write-tree` captured before the attempted operation, when
-    /// available (None when the index had unmerged conflicts or was unborn).
+    /// Pre-operation `git write-tree` OID if available (absent for conflicts or unborn index).
     pub preserved_index_tree: Option<String>,
     pub retry_guidance: String,
     pub detail: String,
@@ -89,8 +85,7 @@ pub(crate) fn resolve_index_path(mut index: PathBuf) -> Option<PathBuf> {
     std::fs::read_link(&index).is_err().then_some(index)
 }
 
-/// Resolves the repository's real index file path via `git rev-parse --git-path index` without
-/// touching or locking `.git/index`.
+/// Resolve the index via `--git-path` without locking it.
 pub(crate) async fn resolve_repo_index_path(
     git: &Git,
     repo_root: &Path,
@@ -192,10 +187,8 @@ pub(super) fn is_lock_io_error_for_platform(
     false
 }
 
-/// Classifies a Git stderr/detail string into a structured [`LockedFileError`] when it reflects
-/// a Windows sharing violation (`ERROR_SHARING_VIOLATION`, OS error 32/33), POSIX busy error
-/// (`EBUSY`/`ETXTBSY`), or transient Git lockfile contention. Generic POSIX `EACCES`/`Permission
-/// denied` without an explicit lock/sharing indicator returns `None`.
+/// Recognize Windows sharing violations (32/33), POSIX busy files (`EBUSY`/`ETXTBSY`) and Git
+/// lock contention. Permission denial alone is insufficient.
 pub fn classify_locked_file_error(
     detail: &str,
     candidate_paths: &[String],
@@ -298,10 +291,8 @@ pub(super) fn classify_locked_file_error_for_platform(
     })
 }
 
-/// Holds `.git/index.lock` and a private `GIT_INDEX_FILE` copy so staging, patch application,
-/// and commit operations never mutate `.git/index` until [`AtomicIndexSession::publish`] succeeds.
-/// Dropping the session without publishing releases `.git/index.lock` and leaves all previously
-/// staged user hunks 100% atomically preserved.
+/// Hold `.git/index.lock` while editing a private `GIT_INDEX_FILE`. Dropping without
+/// [`AtomicIndexSession::publish`] releases the lock and preserves all staged hunks.
 pub(crate) struct AtomicIndexSession {
     real_index: PathBuf,
     lock: tempfile::TempPath,
@@ -474,8 +465,7 @@ impl AtomicIndexSession {
         let publish_error =
             || GitActionError::GitFailed("Could not publish the updated Git index.".into());
         if !self.private_index.exists() && !self.had_real_index {
-            // Unborn repository where no index existed before and the command made no index edits
-            // (for example, `git rm --cached --ignore-unmatch` on an unstaged file).
+            // Unborn repository with no index before or after the command.
             drop(self.lock);
             restat_index::forget(&self.real_index);
             return Ok(());
@@ -539,8 +529,7 @@ impl AtomicIndexSession {
     }
 }
 
-/// v1 `commitOperationHeads.ts:1-6`: the state files (or refs) of an operation a partial commit
-/// would break, with the name the refusal uses.
+/// Operation heads and refusal names (v1 `commitOperationHeads.ts:1-6`).
 const OPERATION_HEADS: [(&str, &str); 4] = [
     ("MERGE_HEAD", "merge"),
     ("CHERRY_PICK_HEAD", "cherry-pick"),
@@ -553,10 +542,8 @@ const OPERATION_REFS: [&str; 2] = ["CHERRY_PICK_HEAD", "REVERT_HEAD"];
 
 const CHECK_FAILED: &str = "Could not check whether a merge, cherry-pick or revert is in progress.";
 
-/// One path per `--git-path` argument, exactly as git printed it: only the line break is
-/// dropped, never leading spaces (a relative git dir may start with one; v1's `trim()` at
-/// GitVcsDriverCore.ts:1844 would hide the operation, a deliberate safety difference). Any missing
-/// or empty line makes the whole check fail closed.
+/// Require one nonempty line per `--git-path`. Strip only line breaks because trimming leading
+/// spaces can hide an operation in a relative Git directory (v1 GitVcsDriverCore.ts:1844).
 pub(super) fn parse_git_path_lines(stdout: &str, expected: usize) -> Option<Vec<&str>> {
     let body = stdout.strip_suffix('\n').unwrap_or(stdout);
     let lines: Vec<&str> = body
@@ -575,9 +562,8 @@ fn quick(allow_non_zero_exit: bool) -> GitOptions<'static> {
     }
 }
 
-/// The operation in progress that forbids a partial commit, if any (v1
-/// `GitVcsDriverCore.ts:1840-1892`): the first head whose state file exists, or, for
-/// CHERRY_PICK_HEAD and REVERT_HEAD, which resolves as that very ref.
+/// First blocking state file or exact CHERRY_PICK_HEAD or REVERT_HEAD ref (v1
+/// `GitVcsDriverCore.ts:1840-1892`).
 pub(super) async fn in_progress_operation(
     git: &Git,
     cwd: &Path,
@@ -619,9 +605,8 @@ pub(super) async fn in_progress_operation(
     Ok(None)
 }
 
-/// v1 `GitVcsDriverCore.ts:1850-1864`: whether `head` resolves as that pseudo-ref. A branch of
-/// the same name resolves to its full name (`refs/heads/...`), and the ambiguity warning that
-/// would blank stdout is off.
+/// A same-named branch resolves to `refs/heads/...`. Disable ambiguity warnings to keep stdout
+/// available for exact pseudo-ref comparison (v1 `GitVcsDriverCore.ts:1850-1864`).
 pub(super) async fn is_operation_ref(
     git: &Git,
     cwd: &Path,
@@ -657,16 +642,15 @@ pub(super) async fn is_operation_ref_capped(
         )
         .await
         .map_err(|_| GitActionError::GitFailed(CHECK_FAILED.to_owned()))?;
-    // A cut-off answer cannot prove the ref is not an open operation (review R2 P2).
+    // Truncated output cannot rule out an active operation.
     if out.stdout_truncated || out.stdout_unfinished {
         return Err(GitActionError::GitFailed(CHECK_FAILED.to_owned()));
     }
     Ok(out.success() && out.stdout.trim() == head)
 }
 
-/// v1 `GitVcsDriverCore.ts:1893-1901`: whether a conflicted (unmerged) path is outside the
-/// selection. `reset` drops every conflict stage, so the caller then keeps the index and
-/// commits with `--only`. `cwd` is the repository root; paths are repository-relative.
+/// Check repo-relative paths from the root. Unselected conflicts require `--only` because reset
+/// drops all conflict stages (v1 `GitVcsDriverCore.ts:1893-1901`).
 pub(super) async fn has_unselected_conflicts(
     git: &Git,
     repo_root: &Path,

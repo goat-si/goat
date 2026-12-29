@@ -1,8 +1,6 @@
-//! The helper's v1-to-wire mapping (`apps/forge-helper/src/drivers/mapping.ts`,
-//! `provider-writes.ts` `capabilityMetadata`, `pr-writes.ts` `failClosedPermissions` and
-//! `pullRequestHoldReason`, `safeHttpUrl.ts`). A provider decodes its API into [ChangeRequest] (the
-//! v1 `ProviderChangeRequestDetail` shape) and these build the exact wire JSON (the same keys and values;
-//! `serde_json` maps keep keys sorted, so only values and presence are compared).
+//! Map v1 [ChangeRequest] to wire JSON, preserving values and key presence regardless of order.
+//! See `apps/forge-helper/src/drivers/mapping.ts`, `provider-writes.ts` (capabilities),
+//! `pr-writes.ts` (permissions and holds) and `safeHttpUrl.ts`.
 
 use serde_json::{Map, Value, json};
 
@@ -57,8 +55,7 @@ pub(in super::super) struct MergeCapabilities {
     pub fast_forward: Option<bool>,
 }
 
-/// The fields of v1 `ProviderChangeRequestSummary` / `ProviderChangeRequestDetail` the helper
-/// maps. `None` is "not reported" (the key is left out), as in the helper.
+/// v1 summary and detail fields. Omit `None` (unreported) from the wire.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(in super::super) struct ChangeRequest {
     pub number: u64,

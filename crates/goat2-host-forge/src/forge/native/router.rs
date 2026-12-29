@@ -19,9 +19,7 @@ use crate::forge::{
 };
 use crate::secrets::SecretValue;
 
-/// What a native provider backend implements: every credential-scoped forge operation
-/// ([ScopedForgeBackend]; an operation it leaves at the default answers `Unavailable`), plus the
-/// credential checks that belong to that provider.
+/// Provider credential checks extend [ScopedForgeBackend]. Defaults return `Unavailable`.
 #[async_trait]
 pub trait NativeForgeBackend: ScopedForgeBackend {
     /// The account a Forgejo/Gitea token belongs to, read with that token alone on `origin`
@@ -52,8 +50,7 @@ pub trait NativeForgeBackend: ScopedForgeBackend {
 #[derive(Clone, Debug, Default)]
 pub struct NativeContext {
     pub http: ForgeHttpConfig,
-    /// The host's credential context folder (its data folder): a call from exactly this folder
-    /// names its pull request by URL and needs no checkout.
+    /// Only this exact host data folder allows PRs named by URL without a checkout.
     pub credential_context: Option<PathBuf>,
 }
 
@@ -61,8 +58,7 @@ pub struct NativeContext {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Route {
     Native(NativeProvider),
-    /// Outside the selection, selected without a native backend, a provider slug GOAT does not
-    /// know, or a refused configuration: the call answers `Unavailable`.
+    /// `Unavailable` for unknown, unselected or missing backends and invalid configurations.
     Refused,
 }
 
@@ -87,8 +83,7 @@ impl RouterForgeBackend {
         Self::production(NativeSelection::from_env(), context)
     }
 
-    /// The production router for `selection`. A refused configuration (including a value that
-    /// asks for the removed Node forge helper) refuses every call and is logged as an error.
+    /// Invalid configurations log an error and refuse every call.
     pub fn production(
         selection: Result<NativeSelection, NativeConfigError>,
         context: &NativeContext,

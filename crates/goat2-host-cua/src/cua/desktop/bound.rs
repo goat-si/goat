@@ -1,8 +1,5 @@
-//! The per-target state of v1 DesktopTargetHost.ts BoundWindow @ 916b5ccc1b2 that the read path
-//! keeps, and the pure helpers of v1 DesktopObserveLatency.ts: the driver read's arguments, a
-//! read's timing, the driver's diff rows as the model reads them, whether a diff moved numbers,
-//! pairing titles a diff keeps, the screenshot that keeps a tree's observation, and the read
-//! receipt. The read itself (runDesktopObserve) is cua::desktop::observe.
+//! BoundWindow and read helpers from v1 DesktopTargetHost.ts and DesktopObserveLatency.ts @
+//! 916b5ccc1b2. See `cua::desktop::observe` for runDesktopObserve.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
@@ -29,8 +26,7 @@ pub struct KeptTree {
     pub reason: Option<DesktopReadReason>,
 }
 
-/// v1 BoundWindow, the fields the read path uses. The input path's fields (sheet triggers, table
-/// cell clicks, browser surface, cell window lists) come with the input slice.
+/// Per-window read and input state (v1 BoundWindow).
 #[derive(Debug, Clone)]
 pub struct BoundWindow {
     /// The cell's targetRef as the host accepted it (ctx.target_ref); a followed sheet raises its
@@ -39,8 +35,7 @@ pub struct BoundWindow {
     pub target_id: String,
     pub pid: u64,
     pub window_id: u64,
-    /// True when the caller explicitly named `window_id`/`windowId` (or a window mention) at bind
-    /// time; read-only ghost-window replacement rebind (`CUA-N1`) only runs when false.
+    /// Explicit window IDs and mentions disable automatic ghost replacement on reads.
     pub explicit_window_id: bool,
     pub app_id: String,
     pub bundle_id: Option<String>,
@@ -73,32 +68,25 @@ pub struct BoundWindow {
     pub full_observation_id: Option<String>,
     pub structural_diff: bool,
     pub last_read_cut: bool,
-    /// Whether the kept rows are from an earlier read and only their tokens are current. Their texts and
-    /// places then prove nothing about which control a token means.
+    /// Only carried tokens remain current. Old text and positions cannot identify controls.
     pub rows_carried: bool,
     pub points_stale: Option<PointsStale>,
     /// When the last read of the whole window began. None after a read of a part of it.
     pub tree_read_at: Option<std::time::Instant>,
-    /// How many inputs any app had got when this window's tree was read, and each of its pictures
-    /// taken (`engine/foreign_input.rs`).
+    /// Global input count at tree and screenshot capture (engine/foreign_input.rs).
     pub tree_seen_at: Option<u64>,
     pub pictures_seen_at: HashMap<String, u64>,
     pub needs_settle_before_capture: bool,
     pub input_driven_at: Option<i64>,
-    /// Wall-clock timestamp (ms) of the last completed input on this window, preserved across
-    /// `settle_capture_if_needed` solely for the bounded `GHOST_FADE_RECENT_INPUT_WINDOW_MS`
-    /// (`v2.1 D11`) fade-poll check without keeping `input_driven_at` set indefinitely.
+    /// Last input time in wall ms survives settling for the bounded ghost fade check.
     pub last_input_at: Option<i64>,
-    /// True after a completed input until the next screenshot checks for Chromium background
-    /// paint-freeze, so `settle_capture_if_needed` clearing `input_driven_at` does not hide a
-    /// frozen post-input screenshot and a later screenshot without fresh input does not repeat it.
+    /// Check Chromium paint freeze once after input, even if settling cleared `input_driven_at`.
     pub pending_paint_freeze_check: bool,
     pub frames: Option<ElementFrames>,
     /// An input went to this process since frames were read, so anything may sit elsewhere now.
     pub frames_outdated: bool,
     pub elements_by_token: Option<HashMap<String, GuardElement>>,
-    /// The last read did not list the window: the driver filtered it, or it was a picture without a
-    /// tree. elements_by_token then says nothing about what else is there.
+    /// Filtered and image-only reads cannot prove absence from `elements_by_token`.
     pub read_partial: bool,
     /// Set when the previous input on this window clicked a table cell (v1: number | string).
     pub last_clicked_table_cell: Option<Value>,
@@ -110,20 +98,17 @@ pub struct BoundWindow {
     /// The last picture was a cached zoom: a point must name another one.
     pub latest_not_clickable: bool,
     pub window_bounds: Option<Rect>,
-    /// True once a tree read on this window observed an `AXWebArea` (Chromium/Electron), used to
-    /// surface background paint-freeze hints when screenshots stay identical while occluded.
+    /// An observed `AXWebArea` enables Chromium paint-freeze hints behind other windows.
     pub has_ax_web_area: bool,
     /// The last picture of this window handed to the cell: the fingerprint of its redacted bytes
     /// and its imageRef. Made only after the privacy verdict and redaction, kept in memory only,
     /// never logged, and forgotten on a refusal and when the run ends ([Self::forget_last_screenshot]).
     pub last_screenshot_hash: Option<(u64, String)>,
-    /// How that picture was cut and sized. None when its pixels could not be read, and then
-    /// skipUnchanged never matches it.
+    /// Without a readable pixel plan, `skipUnchanged` cannot match.
     pub last_screenshot_plan: Option<super::shot_delivery::ShotPlan>,
     /// The run that took that picture, whose end forgets it, and when.
     pub last_screenshot_by: Option<(String, std::time::Instant)>,
-    /// Cached live macOS AX menubar shortcuts queried for this bound app, used synchronously by
-    /// `prepare_desktop_input` alongside the static destructive shortcut floor.
+    /// Live macOS AX shortcuts supplement the static destructive shortcut guards.
     pub menubar_shortcuts: Option<super::menubar_shortcuts::MenubarShortcutCache>,
 }
 
@@ -197,13 +182,12 @@ impl BoundWindow {
         }
     }
 
-    /// True when bound to a real window (`window_id > 0`); false for a macOS windowless app handle
-    /// (`window_id == 0`, C2).
+    /// A nonzero window ID distinguishes a real window from a windowless macOS app.
     pub fn has_window(&self) -> bool {
         self.window_id > 0
     }
 
-    /// True for a macOS windowless app handle (`window_id == 0`, C2).
+    /// True for a macOS windowless app handle (`window_id == 0`).
     pub fn is_windowless(&self) -> bool {
         self.window_id == 0
     }
@@ -252,18 +236,16 @@ impl BoundWindow {
         });
     }
 
-    /// Applies the host's strict-input-guards setting before planning an input (`DF-411`).
+    /// Apply host policy before input planning.
     pub fn apply_input_guard_policy(&mut self, strict: Option<bool>) {
         self.strict_input_guards = strict;
     }
 }
 
-/// Minimum pinned driver version supporting `press_key` `duration_ms` (`holdMs`) and `type_text`
-/// `replace` forwarding (`DF-307`).
+/// Minimum driver for `holdMs` (`duration_ms`) and `replace` forwarding.
 pub const INPUT_OPTIONS_MIN_DRIVER_VERSION: &str = "0.73.1-goat.1";
 
-/// Returns the `DriverVersions` descriptor enabling `holdMs` -> `duration_ms` forwarding on
-/// `0.73.1-goat.1+` drivers (`DF-307`).
+/// Gate `holdMs` forwarding on the driver version.
 pub fn driver_versions_for_input(driver_version: &str) -> super::input_plan::DriverVersions<'_> {
     super::input_plan::DriverVersions {
         version: driver_version,
@@ -271,17 +253,15 @@ pub fn driver_versions_for_input(driver_version: &str) -> super::input_plan::Dri
     }
 }
 
-/// Validated `holdMs` / `replace` forwarding options extracted before `prepare_desktop_input`
-/// (`DF-307`).
+/// Validated forwarding options for `prepare_desktop_input`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct InputForwardingOptions {
     pub duration_ms: Option<u64>,
     pub replace: Option<bool>,
 }
 
-/// Normalizes and validates `holdMs`/`hold_ms` on `press_key` and `replace` on `type_text` before
-/// `prepare_desktop_input` runs, returning the sanitized args copy plus options to attach to the
-/// forwarded driver payload (`DF-307`).
+/// Validate key holds and text replacement before planning. Return sanitized arguments and
+/// separate driver options.
 pub fn normalize_input_forwarding(
     method: &str,
     args: &Map<String, Value>,
@@ -327,8 +307,7 @@ pub fn normalize_input_forwarding(
                 "replace must be a boolean.",
             )));
         };
-        // Remove before `prepare_desktop_input` so the driver-supported `replace` option is
-        // forwarded cleanly via `apply_input_forwarding` without breaking legacy guard unit tests.
+        // Forward `replace` after legacy input guards run.
         normalized.remove("replace");
         if replace {
             opts.replace = Some(true);
@@ -338,8 +317,7 @@ pub fn normalize_input_forwarding(
     Ok((normalized, opts))
 }
 
-/// Applies validated `holdMs` (`duration_ms`) and `replace` options onto the forwarded driver
-/// payload (`DF-307`).
+/// Attach validated `duration_ms` and `replace` options to the driver payload.
 pub fn apply_input_forwarding(
     method: &str,
     opts: &InputForwardingOptions,
@@ -441,8 +419,8 @@ pub fn apply_desktop_read_extras(args: &mut Value, extras: &DesktopReadExtras) {
     }
 }
 
-/// Strip only encoding options unknown to older drivers. Keep the target, read limits,
-/// session and diff settings identical to the admitted request.
+/// Strip unsupported encoding options without changing admitted targets, limits, session or
+/// diff.
 pub(super) fn strip_screenshot_options(args: &mut Value) -> bool {
     let Some(map) = args.as_object_mut() else {
         return false;
@@ -490,8 +468,7 @@ pub fn build_desktop_read_args(
     Value::Object(args)
 }
 
-/// The tree's observation a screenshot keeps: one that kept the tree's driver snapshot keeps its
-/// tokens, so the tree's refs stay and the screenshot only adds its region.
+/// Reusing the tree snapshot preserves its tokens and refs. Only the screenshot region is new.
 pub fn kept_screenshot_observation_id(
     capture: bool,
     bound: &BoundWindow,
@@ -621,8 +598,7 @@ fn identity(row: &DesktopRow) -> Option<String> {
         .map(|title| json!([row.role, "title", title]).to_string())
 }
 
-/// Whether a diff moved numbers: rows added, removed or reindexed, or a changed row the earlier
-/// read cannot name the same way.
+/// Rows were added, removed, reindexed or no longer match their old numbers.
 pub fn structural_diff(
     diff: &str,
     previous: Option<&[DesktopRow]>,

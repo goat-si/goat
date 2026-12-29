@@ -1,18 +1,7 @@
-//! Codex native subagents (collab agents), projected as v1 projects them.
-//!
-//! v1 (`apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts@916b5ccc1b2`):
-//! `registerSubagentThreads` / `registerSubagentActivity` / `updateSubagentStates`
-//! (:2515-2620), `emitSubagentTaskUpdate` (:1922-1996), `reportSubagentProgress` (:2011-2025),
-//! child turns (`emitSubagentProviderTurnStarted` :2027-2110, `rememberSubagentTurnStarted`
-//! :2165-2185, child turn end :6030-6045), the child's final answer as the result (:4825-4840),
-//! Stop (`codexSubagents.ts` stopped / late turns, #1636 #1643).
-//!
-//! GOAT 2 has no child thread for a native subagent (`child_thread_id` stays None; the Codex
-//! child thread id is the subagent id). A subagent is one `subagent` item in the GOAT turn that
-//! spawned it: [Emit::Live] while it works (ItemStarted plus SubagentUpdate, live only) and
-//! [Emit::Final] when it ends (ItemCompleted, stored), written again if a later turn of the child
-//! reopens it or its result arrives after its end. Only direct children of the session's own
-//! thread are tracked; a grandchild (spawned by a child) shows only through its parent.
+//! Project direct Codex children as items on the spawning turn (CodexAdapterV2.ts:1922-2110,
+//! 2515-2620). The Codex thread ID identifies the subagent, with no GOAT child thread. [Emit::Live]
+//! updates are transient. Persist [Emit::Final] again if the child reopens or a result arrives late.
+//! Grandchildren appear through their parent.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -170,7 +159,7 @@ pub enum Emit {
 pub enum TurnStart {
     Nothing,
     Show(Emit),
-    /// Work GOAT stopped started late: interrupt this turn (v1 #1643 `interruptLateTurn`).
+    /// Interrupt work that started after Stop.
     Interrupt,
 }
 

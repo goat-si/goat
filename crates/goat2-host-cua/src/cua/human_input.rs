@@ -1,24 +1,12 @@
-//! A person's own keyboard and pointer use while computer use runs. The monitor exists only while
-//! the engine holds it (`ensure_input_monitor_locked`, dropped on stop), so nothing polls while
-//! computer use is idle, and nothing listens after the monitor is dropped.
+//! Monitor keyboard and pointer activity only while the engine holds the monitor. Stop drops it.
+//! `ScreenPause` distinguishes agent input using call spans (v1 agentInputLog.ts).
 //!
-//! - macOS: port of the polling path of v1
-//!   apps/desktop/native/computer-use-helper/HumanInput.swift @ 916b5ccc1b2 (InputActivity,
-//!   PolledKind). Each kind's newest event is read every [POLL] from the window server
-//!   (CGEventSourceSecondsSinceLastEventType, HID system state), which needs no grant.
-//! - Linux (X11): the MIT-SCREEN-SAVER extension's time since the last user input
-//!   (XScreenSaverQueryInfo, libXss) plus XQueryPointer for the kind, both loaded at run time so
-//!   a host without X still starts. Xlib would exit the process when the X server goes away; the
-//!   monitor needs libX11 1.7's XSetIOErrorExitHandler to stop on its own instead, and refuses to
-//!   start without it. No X display, a Wayland session (XWayland only sees X clients' input) or a
-//!   missing library start nothing: `None`, reported by the caller.
-//! - Windows: GetLastInputInfo (the session's last keyboard or pointer input) plus GetCursorPos
-//!   and the mouse buttons' state for the kind.
-//!
-//! Linux and Windows report one "any input" time, so each new event's kind comes from the pointer:
-//! moved or a button held is pointer, else keyboard ([AnyInputPoll]). Input the driver posts
-//! itself is told apart by the screen pause from the agents' call spans (cua::leases::ScreenPause,
-//! v1 agentInputLog.ts), as on macOS.
+//! macOS polls each HID event kind every [POLL] via `CGEventSourceSecondsSinceLastEventType`
+//! without grants (v1 apps/desktop/native/computer-use-helper/HumanInput.swift @ 916b5ccc1b2).
+//! Linux dynamically loads X11 and libXss for `XScreenSaverQueryInfo`. Require libX11 1.7's
+//! `XSetIOErrorExitHandler` to survive display loss. Missing libraries, no display and Wayland
+//! disable monitoring because XWayland sees only X clients. Windows uses `GetLastInputInfo`. Both
+//! single-clock sources report [EITHER].
 
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows", test))]
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -40,15 +28,10 @@ pub const POLL: Duration = Duration::from_millis(25);
 /// never re-reports the same pre-existing event while genuine new events fire on the next tick.
 const POLL_SLACK_SECS: f64 = 0.005;
 
-/// One kind's monotonic bracketed poll of its newest event (v1 PolledKind), kept free of the
-/// system so it can be tested: the system keeps only each kind's newest event, so a poll reports
-/// at most one.
-///
-/// Interval bracketing proof: sampling monotonic `before` and `after` around `seconds_since(s)`
-/// bounds the true event time `E` to `[before - s, after - s]`. Keeping `latest_upper` at least
-/// `start_mono` and at least `after_prev - s_prev` guarantees that an unchanged event (or any
-/// event before monitor start) always satisfies `before - s <= E <= latest_upper`, regardless of
-/// CoreGraphics IPC latency jitter, thread preemption, or wall-clock NTP adjustments.
+/// Each poll sees at most the latest event per kind. Bracket the age query `s` with monotonic
+/// timestamps so `before - s <= E <= after - s`. Keeping `latest_upper` at least the monitor start
+/// and previous upper bound excludes unchanged and pre-start events despite IPC jitter, preemption
+/// or wall-clock changes.
 #[derive(Debug, Clone, Copy)]
 pub struct PolledKind {
     latest_upper: f64,

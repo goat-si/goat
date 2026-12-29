@@ -1,4 +1,4 @@
-//! Host side of the out-of-process Bekko embedder (PERF-P1-02).
+//! Host side of the out-of-process Bekko embedder.
 //!
 //! [`HelperBekkoInferenceBackend`] implements [`BekkoInferenceBackend`] by driving a worker process
 //! ([`super::embed_worker`], normally `goat2-host --memory-embed-worker`: the same binary, so installers

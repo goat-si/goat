@@ -214,8 +214,7 @@ impl Actor {
             _ => None,
         });
         tokio::spawn(async move {
-            // P0-01.8: ungated on purpose. GOAT's context (frozen <goat_memory>) goes out only as turn/start additionalContext, under the send gate;
-            // goal get/set/clear carry only the goal's status and the person's objective.
+            // Goal RPCs carry no GOAT context and need no send permit.
             let (method, params) = if !mutation {
                 ("thread/goal/get", json!({"threadId": thread}))
             } else {
@@ -672,8 +671,7 @@ impl Actor {
         let rejected = Arc::clone(&self.rejected);
         tokio::spawn(async move {
             let ticket = rejected.ticket();
-            // P0-01.8: ungated on purpose. GOAT's context (frozen <goat_memory>) goes out only as turn/start additionalContext, under the send gate;
-            // compaction carries only the thread id.
+            // Compaction carries only the thread ID and needs no send permit.
             let result = conn
                 .request_value("thread/compact/start", &json!({"threadId": thread}))
                 .await;
@@ -765,16 +763,11 @@ impl Actor {
         let internal = self.internal.clone();
         let rejected = Arc::clone(&self.rejected);
         tokio::spawn(async move {
-            // The ticket is taken in the task that writes turn/start, right before it is handed
-            // to the writer (API-key final review P2: not when the task was scheduled). The send
-            // gate's wait (P0-01.8) can sit between the ticket and the write; that only widens
-            // the window a credential change must miss, so a counted turn stays a true reading.
-            // Across sessions the ticket order can differ slightly from the order Codex reads the
-            // writes. That cannot misjudge a turn: a turn counts only if no credential change
-            // overlapped it, so two counted turns ran on the same credentials and either one's
-            // result is a true reading of them.
+            // Take the credential ticket at writer handoff. Waiting for a permit widens the excluded
+            // change window. Cross-session write order may differ from ticket order, but eligible
+            // overlapping turns necessarily used the same credentials.
             let ticket = rejected.ticket();
-            // P0-01.8: the transport's writer takes the gate's permit right before the write.
+            // The writer acquires the permit immediately before writing.
             let result = conn
                 .request_value_gated(methods::TURN_START, &params, gate)
                 .await;
@@ -949,10 +942,8 @@ impl Actor {
             )
         });
         tokio::spawn(async move {
-            // P0-01.8: ungated on purpose. GOAT's context (frozen <goat_memory>) goes out only as turn/start additionalContext, under the send gate;
-            // turn/steer has no additionalContext and carries only the steer's own input.
-            // Poll the steer RPC first in tokio::join! so Connection::call_inner enqueues
-            // turn/steer onto the writer channel before any background model/list warm frame.
+            // Ordinary steers carry no additionalContext. Poll steer first so it reaches the writer
+            // before any background model/list warmup.
             let steer_fut = async {
                 let result = conn.request_value(methods::TURN_STEER, &params).await;
                 let _ = internal.send(Internal::SteerAnswered { steer: id, result });

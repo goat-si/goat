@@ -15,13 +15,9 @@ use super::{
     RECALL_COMMENT, RecallScopeTag, RecalledChunk, SEMANTIC_RECALL_MIN_SCORE,
 };
 
-/// Absolute relevance gate (Invariant #7 & §2 #5 — zero-noise recall):
-/// Rejects unrelated hits (even when sharing common vocabulary like "build", "test", "file",
-/// "rules", "check") while passing:
-/// - Exact query phrase hits (when query contains >= 1 specific non-generic term)
-/// - High-signal entity / code-identifier / Hangul noun (`>= 2` syllables) exact hits
-/// - Hits matching `>= 2` substantive terms (at least 1 non-generic) or `>= 50%` coverage of all
-///   substantive terms (at least 1 non-generic) with sufficient score confidence.
+/// Require semantic confidence or a specific lexical match (invariant 7, §2 #5). Exact phrases
+/// can pass directly. Otherwise require score confidence and a strong entity, two terms or at
+/// least half the substantive terms.
 pub fn passes_absolute_relevance_gate(
     chunk: &RecalledChunk,
     substantive_terms: &[String],
@@ -35,9 +31,8 @@ pub fn passes_absolute_relevance_gate(
         return false;
     }
 
-    // Pure semantic Bekko hits (or hybrid hits with strong standalone Bekko cosine >= 0.42 on
-    // topic/L1/bot pages, or >= 0.50 on episodic logs) intentionally match synonyms, paraphrases,
-    // and cross-lingual queries with zero lexical token overlap.
+    // Synonyms and cross-language hits can pass without token overlap. Episodic logs require
+    // stronger cosine similarity (0.50 vs 0.42).
     let is_episodic_path = chunk.path.starts_with("episodic/") || chunk.path.contains("/episodic/");
     let semantic_floor_bps = if is_episodic_path {
         ABSOLUTE_EPISODIC_COSINE_GATE_BPS
@@ -91,12 +86,8 @@ pub fn passes_absolute_relevance_gate(
     stats.matched_total >= 2 || stats.matched_total * 2 >= substantive_terms.len()
 }
 
-/// Sanitizes an untrusted recalled snippet against XML tag breakout and role-header spoofing
-/// (§2 #3, §4.2):
-/// - Strips lines starting with role prefixes (`System:`, `Assistant:`, `Human:`, `User:`,
-///   `Developer:`, `Tool:`, `Model:`, `<|`)
-/// - Escapes ALL `<` and `>` as `&lt;` / `&gt;`
-/// - Collapses multiline output to a single line and clamps to `MEMORY_RECALL_SNIPPET_MAX_CHARS`.
+/// Prevent role and tag spoofing (§2 #3, §4.2). Strip role-prefixed lines, escape all angle
+/// brackets and flatten to one line capped at `MEMORY_RECALL_SNIPPET_MAX_CHARS`.
 pub fn neutralize_recall_snippet(raw: &str) -> String {
     let normalized = raw.replace("\r\n", "\n").replace('\r', "\n");
     let mut safe_lines: Vec<String> = Vec::new();

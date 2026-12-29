@@ -5,10 +5,8 @@
 use super::*;
 use goat2_contracts::{RequestResolved, TurnItem, TurnItemBody, TurnItemStatus};
 
-/// Whether a person's computer use card ([is_person_cua_card]) left open by a run that has
-/// ended is past its time: its `expiresAt`, else [PERSON_CARD_DEFAULT_TTL_MINUTES] after it
-/// opened (`openedAt`, which the fold stamps on every open request from its log line); a card
-/// with neither is due at once, as it was closed with its run before.
+/// After run end, use `expiresAt` or [PERSON_CARD_DEFAULT_TTL_MINUTES] from the fold's `openedAt`
+/// timestamp. Expire immediately if both are missing.
 pub fn person_card_expired(opened: &RequestOpened, now_ms: i64) -> bool {
     let at = |t: &str| goat2_engine_api::time::parse_rfc3339_ms(t);
     match (opened.expires_at.as_deref(), opened.opened_at.as_deref()) {
@@ -33,10 +31,8 @@ pub fn person_card_due(
         && person_card_expired(opened, now_ms)
 }
 
-/// Whether the person's `outcome` on `opened` answers a card whose run is no longer `active`:
-/// the host then wakes the thread with [late_answer_text] as a System follow-up (never
-/// person-authored, so the run it starts is not person-started and gets no FullAccess admission;
-/// it carries only the answer itself, [carry_late_answers]).
+/// A late answer wakes the thread via [late_answer_text] as a System follow-up. It carries only
+/// the answer ([carry_late_answers]) and grants no person-started FullAccess admission.
 pub fn is_late_card_answer(
     thread: &ThreadId,
     opened: &RequestOpened,
@@ -82,19 +78,13 @@ pub struct LateCarry {
     pub always_allows: Vec<(RequestOpened, RequestId)>,
 }
 
-/// The late answers whose input starts `run` (in answer order), recorded for `run` itself so every
-/// reader of the run's approvals sees them; a Decline wins over any approval for the same request.
-/// Owner 2026-12-11: the person who just clicked Always allow on an app card is not asked again by
-/// the run their click starts, so that answer carries as Allow once of that app for `run` only,
-/// through [carry_app_always_allows]. A late Allow once of an app does not carry (#5064): a revoke
-/// of an app with no Always allow leaves no durable record a later check could see.
+/// Record late answers in order for the run their input starts. Decline wins per request.
+/// [carry_app_always_allows] treats Always allow as Allow once for that run. A late Allow once
+/// cannot carry because revocation without Always allow may leave no durable record.
 ///
-/// The answers wait for their run in the thread actor's memory only, so a host restart before that
-/// run starts drops them and the agent asks again (#5240 review P2). That is deliberate: the
-/// person's Stop drops a waiting late approval from memory and writes nothing to the log (its
-/// `answer:` input stays queued), so a carry rebuilt from the log after a restart could not tell an
-/// approval the person stopped from one still waiting and would bring the stopped one back.
-/// Carrying across a restart needs a durable record of that drop first.
+/// Pending answers live only in actor memory. Stop can discard an approval without logging the
+/// drop while its `answer:` input stays queued. Rebuilding from the log could revive a stopped
+/// approval, so after restart the agent must ask again.
 pub fn carry_late_answers(
     thread: &ThreadId,
     run: &RunId,

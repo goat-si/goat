@@ -147,11 +147,9 @@ fn valid_repo_slug(repo: &str) -> bool {
 }
 
 impl ForgeHost {
-    /// Incrementally harvest pull requests and issues for a GitHub `(host, owner/repo)`.
-    ///
-    /// Runs strictly at background quota priority (`allow_reserve: false`) with conditional ETag
-    /// caching (`304 Not Modified`), returning items sorted in ascending `(updated_at, number)`
-    /// order so callers can advance watermarks safely without dropping tied or truncated items.
+    /// Harvest GitHub PRs and issues with background quota only (`allow_reserve: false`) and
+    /// ETag/304 reuse. Ascending `(updated_at, number)` order protects watermarks across ties and
+    /// truncated pages.
     pub async fn harvest_repo_activity(
         &self,
         input: RepoActivityHarvestInput,

@@ -177,8 +177,7 @@ fn split_pair(s: &str) -> Result<(&str, &str), ()> {
     Err(())
 }
 
-/// The items of a flow collection's inside, split at top-level commas (quotes and nested
-/// collections respected). A trailing comma leaves no empty last item, as in YAML.
+/// Split on top-level commas outside quotes and ignore a final trailing comma.
 fn flow_items(s: &str) -> Result<Vec<&str>, ()> {
     let mut out = Vec::new();
     let (mut start, mut depth, mut quote, mut escaped) = (0, 0_usize, '\0', false);
@@ -215,8 +214,7 @@ fn flow_items(s: &str) -> Result<Vec<&str>, ()> {
     Ok(out)
 }
 
-/// A one-line flow collection (`[a, b]`, `{a: 1, "b": [x]}`), nested to the helper's depth and
-/// node limits, with unique keys (the helper parses with `uniqueKeys: true`).
+/// Parse one-line flow collections with unique keys and the helper's depth and node limits.
 fn flow(text: &str, depth: usize, nodes: &mut usize) -> Result<Node, ()> {
     *nodes += 1;
     if depth > 32 || *nodes > 4096 {
@@ -659,8 +657,7 @@ pub(super) fn parse(source: &str) -> Result<Option<Vec<Value>>, ()> {
     validate(parsed)
 }
 
-/// `parseDispatchWorkflow` for a document already read as strict JSON (YAML 1.2 includes JSON):
-/// the top level must be a mapping, then the same `on` rules as the YAML path.
+/// Strict JSON is YAML 1.2. Require a top-level mapping and apply the same `on` rules.
 pub(super) fn validate_json(document: &Value) -> Result<Option<Vec<Value>>, ()> {
     fn node(value: &Value) -> Node {
         match value {

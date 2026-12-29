@@ -40,9 +40,8 @@ pub fn resume_request_id(thread: &ThreadId, run: &RunId, paused_at: i64) -> Requ
     ))
 }
 
-/// The "allow computer use" request's id (G36): one per thread and run. Deterministic, so the
-/// screen dispatcher derives the needs_human handoff from a call's thread and run when the
-/// engine refuses computer_use_permission_pending (agreed with P3-S, no port change).
+/// Stable per-thread, per-run ID lets the screen dispatcher derive the `needs_human` handoff after
+/// `computer_use_permission_pending`.
 pub fn permission_request_id(thread: &ThreadId, run: &RunId) -> RequestId {
     RequestId::new(format!(
         "cua_{}",
@@ -50,10 +49,8 @@ pub fn permission_request_id(thread: &ThreadId, run: &RunId) -> RequestId {
     ))
 }
 
-/// The allow-computer-use request currently open for `thread`'s `run` among `open` (the
-/// thread's open requests, e.g. its fold): the base id or a later attempt `<base>_<n>` (an
-/// Accept that left the grants missing closes an attempt and the next call opens n+1). The
-/// screen dispatcher's needs_human handoff names this one (P3-S G36 review P2).
+/// Find the open `needs_human` permission request for this run. An Accept without grants closes
+/// the attempt, advancing from the base ID to numbered `<base>_<n>` retries.
 pub fn open_permission_request<'a>(
     open: impl IntoIterator<Item = &'a RequestId>,
     thread: &ThreadId,
@@ -120,10 +117,8 @@ pub fn person_card_base_for(
         .then(|| request_id(thread, run, &app.app))
 }
 
-/// Whether `opened` is a person's computer use card (`computer_use.request` foreground or app
-/// approval, any attempt). Owner 2026-12-10: such a card stays open after its run ends normally
-/// (a report waking the thread or the asking turn ending never dismisses it); only the person's
-/// answer, the person's Stop or its expiry closes it.
+/// Foreground and app approval cards survive normal run completion and report wakes. Only a
+/// person's answer, Stop or expiry closes them.
 pub fn is_person_cua_card(thread: &ThreadId, opened: &goat2_contracts::RequestOpened) -> bool {
     opened
         .run_id
@@ -135,10 +130,8 @@ pub fn is_person_cua_card(thread: &ThreadId, opened: &goat2_contracts::RequestOp
 /// ended, counted from when it opened.
 pub const PERSON_CARD_DEFAULT_TTL_MINUTES: i64 = 15;
 
-/// The base id of a person's revokes of `app`'s Always allow in `thread`; revoke n is
-/// `<base>_<n>`. A revoke is an engine-origin, runless Approval request opened and resolved
-/// Withdrawn in one append (an audit row in the conversation); only the desk writes
-/// engine-origin requests, so an agent cannot forge or remove one.
+/// Revoke `<base>_<n>` opens and resolves a runless engine approval as Withdrawn in one append.
+/// Only the desk writes engine requests, so agents cannot forge or remove revokes.
 pub fn revoke_request_base(thread: &ThreadId, app: &str) -> RequestId {
     RequestId::new(format!(
         "cua_{}",

@@ -1,8 +1,5 @@
-//! The desktop-app engine's pure building blocks, ported from v1
-//! apps/server/src/screenCode/Desktop*.ts @ 916b5ccc1b2 as close to line by line as Rust allows
-//! (owner 2026-11-30), so the screen cell's prelude sees v1's element and observation shapes.
-//! Each file names its v1 source; the engine that wires them to the driver and the screen port
-//! comes in later slices.
+//! Desktop policy from v1 apps/server/src/screenCode/Desktop*.ts @ 916b5ccc1b2. Preserve the
+//! screen cell prelude's element and observation shapes.
 
 pub mod ax_text;
 pub mod bound;

@@ -30,7 +30,6 @@ pub(super) const LINUX_WRAPPED_REASONS: &[&str] = &[
     "client_not_bound",
     "client_xwayland",
     "client_unattested",
-    // Another call holds the input lane.
     "lane_busy",
     "primary_target_busy",
     // The compositor's agent input plugin went away.
@@ -43,10 +42,9 @@ pub(super) const LINUX_WRAPPED_REASONS: &[&str] = &[
     "target_changed",
 ];
 
-/// The real cause of a pinned Linux driver refusal the driver wrapped in `background_unavailable` /
-/// `foreground_unavailable`: a locked Hyprland session or a display in DPMS standby
-/// (wayland/hyprland_input.rs `explain_session_unavailable`), a `/dev/uinput` it cannot open
-/// (`cause`, tools/impl_.rs `input_error_result`), or a compositor code in `reason`.
+/// Unwrap background and foreground failures from Hyprland lock or DPMS
+/// (`explain_session_unavailable`), uinput `cause` (`input_error_result`) or compositor
+/// `reason`.
 pub(super) fn linux_lifted_code(structured: Option<&Map<String, Value>>) -> Option<&'static str> {
     let code = refusal_code(structured)?;
     if is_hyprland_plugin_abi_code(code) {
@@ -245,10 +243,8 @@ pub(super) const BACKGROUND_CONTAINMENT_CODES: &[&str] = &[
     "target_occluded",
     "wm_chord_unavailable",
 ];
-/// Windows UIPI: the target runs at a higher integrity level or elevated, so Windows would drop
-/// the input without an error. The pinned driver refuses with `target_elevated` (its integrity
-/// preflight), `input_preflight_failed` (a token it could not read, fail-closed) or
-/// `background_uipi_blocked` (the background route); older drivers used the `uipi_*` names.
+/// Windows UIPI can silently drop input to elevated targets. Recognize integrity,
+/// unreadable-token and background preflight refusals plus legacy `uipi_*` names.
 pub(crate) const UIPI_REFUSAL_CODES: &[&str] = &[
     "uipi_blocked",
     "uipi_elevation_mismatch",

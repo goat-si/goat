@@ -100,7 +100,6 @@ pub(super) fn auth(status: ServerProviderAuthStatus) -> ServerProviderAuth {
     ServerProviderAuth::with_status(status)
 }
 
-/// v1 `codexPlanLabel`.
 pub(super) fn plan_label(plan: Option<&str>) -> Option<&'static str> {
     Some(match plan? {
         "free" => "ChatGPT Free Subscription",
@@ -147,12 +146,10 @@ pub(super) fn hostname(url: &url::Url) -> &str {
     url.host_str().unwrap_or("")
 }
 
-/// v1 `url.origin`.
 pub(super) fn origin(url: &url::Url) -> String {
     url.origin().ascii_serialization()
 }
 
-/// v1 `/^https?:$/.test(url.protocol)`.
 pub(super) fn is_http(url: &url::Url) -> bool {
     matches!(url.scheme(), "http" | "https")
 }
@@ -199,7 +196,6 @@ pub(super) fn read_effective_base_url(
     Some(url.as_str().trim_end_matches('/').to_string())
 }
 
-/// v1 `routesAwayFromOpenAi`.
 pub(super) fn routes_away_from_openai(effective_base_url: Option<&str>) -> bool {
     let Some(url) = effective_base_url.and_then(parse_url) else {
         return false;
@@ -234,7 +230,6 @@ pub(super) fn route_base_url(config: &Value) -> Option<Option<String>> {
     text(entry.get("base_url"))
 }
 
-/// v1 `routesToNativeOpenai`.
 pub(super) fn routes_to_native_openai(config: &Value) -> bool {
     match route_base_url(config) {
         None => false,
@@ -277,12 +272,8 @@ pub(crate) enum UsageRoute {
     Routed(String),
 }
 
-/// The route of a session from its `config/read` answer for the session's cwd and the
-/// `OPENAI_BASE_URL` its Codex process sees; None when the answer is unreadable. The probe's
-/// rule (usage_from_snapshot, v1 `codexRoutesSpendNativeQuota`): only a config that routes to
-/// native OpenAI keeps the sign-in's limits. `OPENAI_BASE_URL` counts only where the config
-/// leaves Codex's built-in provider on its default endpoint, the one place it can apply, and
-/// keeps them only when it names native OpenAI the same way (`routes_to_native_openai`).
+/// Only native OpenAI routes inherit sign-in limits. Consult `OPENAI_BASE_URL` only for the built-in
+/// provider's default endpoint. An unreadable cwd config leaves the route unknown.
 pub(crate) fn session_usage_route(
     answer: Value,
     env_openai_base_url: Option<&str>,

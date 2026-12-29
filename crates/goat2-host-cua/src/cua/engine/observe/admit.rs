@@ -4,12 +4,9 @@ use super::settings_overlay::CaptureStopMark;
 use super::*;
 use crate::cua::driver::SizedImage;
 
-/// A picture the driver answered with that nothing has admitted yet.
-///
-/// Dropping it refuses the picture, whatever ended the call: an error, a verdict, a stop or a cancelled
-/// task. The overlay stays hidden, and the capture leaves no basis behind: cached_zoom needs
-/// `latest_screenshot`, so the refused frame (and the driver's backing copy of it) can never be
-/// cropped later. A fresh screenshot sets a new basis. Only [Self::admit] keeps the capture.
+/// Only [Self::admit] retains the capture. Dropping it, including on cancellation, keeps the
+/// overlay hidden and clears `latest_screenshot` so `cached_zoom` cannot recover refused pixels
+/// before a fresh capture.
 pub(super) struct UnadmittedCapture<'a> {
     pub(super) inner: &'a mut Inner,
     pub(super) key: &'a (ThreadId, String),
@@ -158,11 +155,9 @@ impl CuaAppEngine {
             .watch
             .take()
             .is_none_or(|w| w.finish(|| self.is_secure_input_active()));
-        // Tier B partial masking (D054): when a focused AXSecureTextField lives in a
-        // non-excluded bound app with valid `redact_rects` covering every secure field
-        // (and the window's basis is known), run partial `redact_image_bytes` instead of
-        // refusing the entire screenshot, provided any OS/helper secure-input signal
-        // belongs to this bound PID (never a foreign or unknown process).
+        // Partial masking requires a focused secure field on an allowed, non-private window,
+        // known geometry and rectangles for all secure fields. Any secure-input signal must
+        // belong to the bound PID.
         let bundle_id = read.bundle_id.as_deref();
         let window_masked = read.mask_policy.should_mask_window(read.pid, bundle_id);
         let private_title = read.mask_policy.private_mode_enabled

@@ -1,14 +1,7 @@
-//! The `forge.providers` answer (`apps/forge-helper/src/drivers/registry.ts` `getProviderStatus`): every provider
-//! the helper knows, in its registry order, with the admitted provider's own entry and every other
-//! provider's entry as its adapter answers without a credential.
-//!
-//! Those other entries belong to other lanes' providers; this reproduces what the helper answered:
-//! static entries, and the `gh`, `glab` and `origin` version probes run with the helper child's
-//! environment allowlist, a 5 second limit and bounded output. One difference is deliberate: the
-//! helper's GitLab adapter said "credentialed reads are unavailable until redirect safety is verified"
-//! until a redirect proof run against `glab` passed, because its reads went through `glab`. Native
-//! GitLab reads go over HTTP and need no such proof, so the GitLab entry carries no detail here, as
-//! the native GitLab backend's own entry does (`gitlab/status.rs`).
+//! `forge.providers` follows `apps/forge-helper/src/drivers/registry.ts` order. Only the
+//! admitted provider receives credentials. Others use static entries or `gh`, `glab` and
+//! `origin` version probes with the helper's environment allowlist, 5s limit and bounded output.
+//! GitLab reads use HTTP, so `gitlab/status.rs` omits the helper's `glab` redirect warning.
 
 use crate::forge::fenced_starts;
 use std::path::{Path, PathBuf};
@@ -23,7 +16,6 @@ use crate::forge::ForgeError;
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// One finished version probe.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(in crate::forge::native::providers) struct ProbeOutput {
     /// The program ran and exited 0 within the limit.
@@ -48,7 +40,6 @@ pub(in crate::forge::native::providers) trait Prober:
     fn resolve(&self, command: &str) -> Option<PathBuf>;
 }
 
-/// The real process port.
 pub(in crate::forge::native::providers) struct SystemProber;
 
 /// No CLI installed (contract replays: the helper was recorded with an empty PATH).
@@ -140,9 +131,8 @@ impl Prober for SystemProber {
     }
 }
 
-/// The executable ~command~ names on the search path ~path~: an executable regular file named
-/// ~command~, or ~command.exe~ on Windows (where ~glab~ installs as ~glab.exe~, as the native GitLab
-/// resolver ~gitlab/cli_auth.rs~ ~Glab::resolve~ already expects).
+/// Find an executable regular file on `PATH`. Windows uses `command.exe`, including `glab.exe`
+/// as in `gitlab/cli_auth.rs` (`Glab::resolve`).
 fn resolve_in(path: &std::ffi::OsStr, command: &str, windows: bool) -> Option<PathBuf> {
     let names: Vec<String> = if windows && !command.to_ascii_lowercase().ends_with(".exe") {
         vec![format!("{command}.exe"), command.to_owned()]

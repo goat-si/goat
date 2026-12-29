@@ -1,21 +1,7 @@
-//! Ghost window (`ax_window_unresolved` / empty AX tree on `!is_on_screen`) detection and safe
-//! read-only window replacement resolution (`CUA-N1`).
-//!
-//! Invariants:
-//! - Mutations (`click`, `type`, `setValue`, `menu`, `press`, `drag`) NEVER call this module to
-//!   retarget; they stay 100% fail-closed.
-//! - `resolve_ghost_window` NEVER rebinds or evicts a handle while `bound.window_id` is still
-//!   listed `is_on_screen: true`; rebind/eviction requires an authoritative closure signal
-//!   (`!is_on_screen` or absent from `list_windows`).
-//! - When `observe()` receives `ax_window_unresolved` while `bound.window_id` is transiently
-//!   `is_on_screen: true` (AppKit's ~500ms `orderOut:` fade window), `should_poll_fading_ghost`
-//!   guides a short bounded re-poll of `list_windows` (`GHOST_FADE_POLL_STEPS_MS`) so genuine
-//!   closing animations reach authoritative closure without ever rebinding a still-live window.
-//! - Read-only `observe()` on an implicit app bind (`!bound.explicit_window_id`) safely rebinds
-//!   ONLY after authoritative closure when the same PID has exactly ONE unambiguous live on-screen
-//!   replacement window (`layer == 0`, `width > 1`, `height > 1`).
-//! - Explicit `windowId` binds or ambiguous multi-window replacements ALWAYS fail closed with
-//!   `window_gone` and structured `candidateWindows`.
+//! Read-only recovery for `ax_window_unresolved` or an empty AX tree. Mutations never retarget.
+//! Only `list_windows` proving absence or `!is_on_screen` permits eviction or rebinding. An
+//! implicit bind may follow exactly one live same-PID replacement. Explicit or ambiguous binds
+//! fail with `window_gone` and `candidateWindows`.
 
 use serde_json::{Map, Value};
 
@@ -24,9 +10,7 @@ use super::gone_hint::candidate_windows_from;
 use super::windows::{WindowEntry, is_live_app_window, sort_front_first};
 use crate::cua::screen_error::{ScreenRunError, fail};
 
-/// Structured metadata returned in read-only `observe()` when an implicit handle safely rebinds
-/// from a closed/hidden ghost window (e.g. AppKit `NSOpenPanel` `orderOut:`) to a single live
-/// replacement window on the same PID.
+/// Receipt for an implicit read binding moved to the sole live same-PID replacement.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WindowReplacedNotice {
     pub from_window_id: u64,
@@ -60,8 +44,7 @@ pub fn is_ax_window_unresolved(state: &Map<String, Value>) -> bool {
             .is_some_and(|r| r.starts_with("ax_window_unresolved"))
 }
 
-/// True when a read-only `observe()` reply looks like a ghost window (either explicit
-/// `ax_window_unresolved` degradation or an unfiltered empty tree with zero elements).
+/// Unresolved AX window or an unfiltered empty tree with no elements.
 pub fn is_ghost_empty_state(state: &Map<String, Value>, filtered: bool, has_query: bool) -> bool {
     if is_ax_window_unresolved(state) {
         return true;
@@ -85,24 +68,18 @@ pub fn is_ghost_empty_state(state: &Map<String, Value>, filtered: bool, has_quer
 /// Outcome of probing `list_windows(bound.pid)` for a suspected ghost window.
 #[derive(Debug, Clone)]
 pub enum GhostWindowResolution {
-    /// Bound window is still on-screen and did not report `ax_window_unresolved` (e.g. a live
-    /// canvas/WebGL window with an empty AX tree). Keep existing behavior.
+    /// No proven closure. A live canvas can have an empty AX tree.
     NotGhost,
-    /// Implicit handle (`!explicit_window_id`), bound window is absent/`!is_on_screen` (or fading
-    /// out with `ax_window_unresolved` + fade evidence), and the same PID has exactly one
-    /// unambiguous live on-screen replacement window.
+    /// Closed implicit target with exactly one live replacement on the same PID.
     Rebind {
         replacement: WindowEntry,
         windows: Vec<WindowEntry>,
     },
-    /// Explicit `windowId` bind, ambiguous multi-window replacement, or dead/hidden window with
-    /// no single replacement. Fail closed with `window_gone` + structured `candidateWindows`.
+    /// Explicit bind or no unique replacement. Report `window_gone` with candidates.
     WindowGone { candidates: Vec<WindowEntry> },
 }
 
-/// Filters `windows` to live on-screen non-sliver app windows (layer 0 or a modal panel)
-/// belonging to `bound.pid` other than `bound.window_id`, front first, preferring non-sheet main
-/// windows when any exist.
+/// Other live same-PID app windows, front first. Consider sheets only without main windows.
 pub fn live_replacement_candidates(
     bound_pid: u64,
     exclude_window_id: u64,
@@ -117,8 +94,7 @@ pub fn live_replacement_candidates(
     if main_only.is_empty() { all } else { main_only }
 }
 
-/// Every other live on-screen app window of `bound_pid` (sheets and modal panels included), front
-/// first: what a caller refused because its still-visible window is not key can bind instead.
+/// All other visible app windows for this PID, including sheets and panels, front first.
 pub fn on_screen_alternatives(
     bound_pid: u64,
     exclude_window_id: u64,
@@ -133,18 +109,13 @@ pub fn on_screen_alternatives(
     all
 }
 
-/// Bounded backoff steps (600ms total) used by read-only `observe()` to re-poll `list_windows`
-/// when `ax_window_unresolved` arrives while the bound window is still transiently `is_on_screen`
-/// during AppKit's ~500ms `orderOut:` fade animation.
+/// Allow 600 ms for AppKit's roughly 500 ms `orderOut:` fade before deciding closure.
 pub const GHOST_FADE_POLL_STEPS_MS: &[i64] = &[150, 200, 250];
 
-/// Bounded fade window (ms) after a completed input during which an unobserved freshly bound
-/// window returning `ax_window_unresolved` triggers the short ghost-fade poll (`v2.1 D11`).
+/// Recent input can justify polling an unresolved window even before its first AX read.
 pub const GHOST_FADE_RECENT_INPUT_WINDOW_MS: i64 = 2_000;
 
-/// True when read-only `observe()` should briefly re-poll `list_windows` to wait for an
-/// authoritative closure signal (`!is_on_screen` or absent) during AppKit's ~500ms `orderOut:`
-/// fade window, while avoiding any sleep on untouched lone non-AX canvas windows.
+/// Poll through likely fades without delaying untouched lone non-AX canvases.
 pub fn should_poll_fading_ghost(
     bound: &BoundWindow,
     state: &Map<String, Value>,
@@ -180,11 +151,8 @@ pub fn should_poll_fading_ghost(
     previously_had_ax || recently_mutated || is_transient_panel || has_sibling
 }
 
-/// Resolves whether a ghost/empty read state should stay as-is, safely rebind (read-only implicit
-/// single replacement), or fail closed with `window_gone`.
-///
-/// Always returns [GhostWindowResolution::NotGhost] while `bound.window_id` is still reported
-/// `is_on_screen: true`; rebind and eviction require an authoritative closure signal.
+/// Keep the binding without proof of closure, even on AX failure. Otherwise rebind only an
+/// eligible implicit read or report `window_gone`.
 pub fn resolve_ghost_window(
     bound: &BoundWindow,
     _state: &Map<String, Value>,
@@ -210,8 +178,7 @@ pub fn resolve_ghost_window(
     GhostWindowResolution::WindowGone { candidates }
 }
 
-/// Builds a fail-closed `window_gone` [ScreenRunError] carrying structured `candidate_windows`
-/// and human/agent-readable `gone_hint` guidance.
+/// Return `window_gone` with `candidate_windows` and `gone_hint`.
 pub fn ghost_window_gone_error(bound: &BoundWindow, candidates: &[WindowEntry]) -> ScreenRunError {
     let mut err = fail(
         "target_missing",

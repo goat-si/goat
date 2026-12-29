@@ -1,8 +1,4 @@
-//! Codex keeps its logs in databases and text files that any account of the machine can read. The ones a
-//! process GOAT started makes are closed to everyone but their owner.
-//!
-//! Only files made since that process started are touched: a log that was there before keeps the mode
-//! its owner gave it.
+//! Restrict new Codex log files to their owner. Preserve modes on logs predating this process.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -71,7 +67,6 @@ pub(crate) struct NewLogFiles {
 }
 
 impl NewLogFiles {
-    /// For a process about to start.
     pub(crate) fn from_now(state_dirs: &[PathBuf]) -> Self {
         let now = SystemTime::now();
         Self {

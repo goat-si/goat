@@ -1,6 +1,5 @@
-//! GitHub App device-flow poll and background refresher tasks (forge lane L2). Split from
-//! github_app.rs; the poll follows T3 Code GitHubAppSignIn.ts:308-376 @ 1516df5c74d
-//! (Copyright (c) 2026 T3 Tools Inc., MIT, LICENSES/T3-Code-MIT.txt).
+//! GitHub App refresh and device polling, following T3 Code GitHubAppSignIn.ts:308-376 @
+//! 1516df5c74d (Copyright (c) 2026 T3 Tools Inc., MIT, LICENSES/T3-Code-MIT.txt).
 
 use super::*;
 

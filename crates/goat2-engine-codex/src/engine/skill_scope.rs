@@ -1,9 +1,6 @@
-//! B-14: a session's skill scope (a bot's `tools.skills`) on Codex. Codex loads every skill it
-//! finds; a skill is kept off only by `skills.config` (`{path, enabled = false}`, read when the
-//! app-server starts). So a narrowed session is started in three steps: a short-lived app-server
-//! of the same launch lists the skills Codex would load ([disallowed_paths]), the session's own
-//! app-server starts with those paths off ([config_args]), and before its thread opens it lists them
-//! again ([check_scope]): a skill the scope does not allow that is still on refuses the start.
+//! Codex reads disabled skill paths only at startup. Probe [disallowed_paths] with the same launch
+//! settings, pass [config_args] to the session, then [check_scope] before opening the thread. Refuse
+//! to start if any disallowed skill remains enabled.
 
 use super::start::{
     SKILLS_EXTRA_ROOTS_SET, SKILLS_EXTRA_ROOTS_TIMEOUT, collect_codex_skill_extra_roots, initialize,

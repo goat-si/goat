@@ -94,12 +94,12 @@ impl Actor {
             let turn = owned.turn_id.clone();
             self.stopped_turns.insert(turn.clone());
             self.stop_deadline = Some(Instant::now() + self.options.stop_grace);
-            // v1 Stop interrupts the turn's descendants too (codexSubagents.ts, #1636).
+            // Stop also interrupts descendants (codexSubagents.ts).
             let mut targets = vec![(self.codex_thread.clone(), turn.clone())];
             targets.extend(self.subagents.stop(&turn));
             if self.goal_active {
-                // The goal is paused first, so Codex does not continue it after the stop; the
-                // stop's grace counts from when the interrupt can go out (review r2 P2).
+                // Pause first to prevent continuation. Start the grace period when interrupt can go
+                // out.
                 self.stop_deadline =
                     Some(Instant::now() + GOAL_PAUSE_BOUND + self.options.stop_grace);
                 self.spawn_goal_pause(targets);
@@ -191,10 +191,8 @@ impl Actor {
         if !holding_named_unowned {
             return Ok(goat2_contracts::StopHeldTurnOutcome::None);
         }
-        // Do NOT insert into `self.stopped_turns`: that set turns the guard into
-        // `RestartSurvivor` (re-interrupting and declining this run after `stop_grace`).
-        // Here we only interrupt the foreign turn while keeping `self.dispatch` alive in
-        // `UnownedTurn` hold so the held message starts as soon as Codex ends that turn.
+        // Keep the dispatch in UnownedTurn so the message can start when the foreign turn ends.
+        // Adding it to stopped_turns would instead decline the run after stop_grace.
         let targets = vec![(self.codex_thread.clone(), native_turn_id.to_owned())];
         if self.goal_active {
             self.spawn_goal_pause(targets);
@@ -282,7 +280,7 @@ impl Actor {
                 let internal = self.internal.clone();
                 let thread = self.codex_thread.clone();
                 tokio::spawn(async move {
-                    // P0-01.8: ungated on purpose; goal set carries only the goal's status.
+                    // Goal status carries no context and needs no send permit.
                     let result = conn
                         .request_value(
                             methods::THREAD_GOAL_SET,
@@ -312,7 +310,7 @@ impl Actor {
                 let internal = self.internal.clone();
                 let thread = self.codex_thread.clone();
                 tokio::spawn(async move {
-                    // P0-01.8: ungated on purpose; goal set/clear carry no GOAT context.
+                    // Goal updates carry no GOAT context.
                     let (method, params) = match action {
                         GoalControlAction::Pause => (
                             methods::THREAD_GOAL_SET,
@@ -352,10 +350,8 @@ impl Actor {
         self.spawn_ordered(None, targets);
     }
 
-    /// thread/goal/set paused, then, once it answered, turn/interrupt for each target (v1 pauses
-    /// the goal before it stops a goal turn, CodexAdapterV2.ts:4068-4095, 6401-6412). The pause is
-    /// bounded at 10 s (v1 CodexAdapterV2.ts:5604-5610); until it answers, a turn Codex starts
-    /// counts as continuing the goal.
+    /// Pause the goal before interrupting its turns (CodexAdapterV2.ts:4068-4095). Treat new turns
+    /// as continuations until the pause answers or its 10 s deadline expires.
     pub(super) fn spawn_goal_pause(&mut self, targets: Vec<(String, String)>) {
         self.goal_revision = self.goal_revision.wrapping_add(1);
         self.goal_pausing += 1;
@@ -380,8 +376,7 @@ impl Actor {
                 // interrupt goes out, so Codex never sees a goal turn stopped while its goal
                 // still reads active (v1 awaits it, CodexAdapterV2.ts:4080-4090, 5605-5620).
                 let params = json!({ "threadId": thread, "origin": "user", "status": "paused" });
-                // P0-01.8: ungated on purpose. GOAT's context (frozen <goat_memory>) goes out only as turn/start additionalContext, under the send gate;
-                // goal set carries only the goal's status (and the person's objective).
+                // Goal updates carry status and objective only. The send gate protects turn context.
                 let call = conn.request_value(methods::THREAD_GOAL_SET, &params);
                 let goal = tokio::time::timeout(GOAL_PAUSE_BOUND, call)
                     .await
@@ -499,8 +494,6 @@ impl Actor {
         Ok(())
     }
 
-    // ---- inbound ----
-
     pub(super) async fn on_inbound(&mut self, inbound: Inbound) {
         if let Some(Dispatch {
             phase: DispatchPhase::CompactWaiting { ticket, .. },
@@ -567,8 +560,8 @@ impl Actor {
         {
             return self.owned.is_none();
         }
-        // Thread-scoped hook completions (turnId: null) that arrive while turn/start is in flight
-        // belong to the starting turn and must not be dropped before self.owned is populated (#5531).
+        // Attribute thread-scoped hooks during turn/start to the starting turn even before
+        // self.owned is set.
         if let Inbound::Notification(Notification::HookCompleted(p)) = inbound
             && p.turn_id.is_none()
         {
@@ -590,9 +583,8 @@ impl Actor {
     }
 
     pub(super) async fn handle_inbound(&mut self, inbound: Inbound) {
-        // SB-04: every native subagent thread of this process is asked for background terminals,
-        // and any turn or item movement (in any thread) asks again once quiet: a turn that starts
-        // and ends inside one batch of events is never seen busy by the loop.
+        // Recheck all subagent terminals after activity. A turn can start and end in one batch
+        // without the loop ever observing it busy.
         if let Inbound::Notification(notification) = &inbound {
             if let Some(thread) = notification_thread(notification)
                 && thread != self.codex_thread
@@ -649,9 +641,8 @@ impl Actor {
         self.stop_late_turn(turn);
     }
 
-    /// Interrupts a late turn no run owns and bounds it with the stop grace: Codex may accept the
-    /// interrupt and keep the turn running (v1 #3444), and the thread reads idle, so no Stop can
-    /// reach it.
+    /// Bound late unowned turns by the stop grace. Codex can acknowledge an interrupt yet keep
+    /// running while the thread appears idle and unreachable by Stop.
     pub(super) fn stop_late_turn(&mut self, turn: String) {
         self.stopped_turns.insert(turn.clone());
         self.late_stops
@@ -701,8 +692,6 @@ impl Actor {
         }
     }
 }
-
-// ---- settings that change while the session runs ----
 
 /// Runs a request up to its first wait, which writes its frame before anything sent later, and
 /// leaves the answer to a task.

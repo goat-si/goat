@@ -1,12 +1,7 @@
-//! macOS AX structured text read normalization and silent `AXValue` readback detection.
-//!
-//! Security invariants:
-//! - Never reads, logs, caches, or includes secure text (`AXSecureTextField` role or subrole)
-//!   in evidence or error messages.
-//! - Downgrades a `set_value` reply to Tier 2 `Refused` (`ax_value_not_applied`, `Effect::NotSent`)
-//!   ONLY when non-secure, `before != requested`, `after == before`, and full-window readback
-//!   proves `tree_change == None` on a non-degraded, untruncated observation; otherwise reports
-//!   `Unverifiable` (`Effect::Unknown`, `possible_commit: true`).
+//! Never read, store, log or expose text from secure AX roles or subroles. Report
+//! `ax_value_not_applied` (`NotSent`) only for a non-secure write differing from the old value
+//! when complete, non-degraded readback proves both value and tree unchanged. Otherwise an
+//! unverified write remains `Unknown` with possible commit.
 
 use serde_json::{Value, json};
 

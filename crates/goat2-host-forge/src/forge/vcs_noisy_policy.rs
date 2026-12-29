@@ -1,15 +1,9 @@
-//! Git-aware noisy-directory filtering and bounded rotating dirty-file fingerprinting for
-//! [`super::vcs_broadcaster`].
+//! Filter build and cache directories only when Git confirms they are ignored. Tracked files
+//! inside stay live across platforms.
 //!
-//! Common build/cache directory names (`target`, `node_modules`, `dist`, `build`, `.next`, etc.)
-//! are only excluded after Git confirms the directory is ignored, so tracked files inside those
-//! directories remain live-watched on macOS, Linux, and Windows while ignored build outputs emit
-//! zero churn.
-//!
-//! In degraded fallback-resync mode (Linux >512 dirs or OS watcher failure), every dirty tracked
-//! file and every file inside collapsed untracked directories (with zero permanent truncation at
-//! 64/128/32) is covered via a bounded 64-file-per-tick rotating bucket digest so edits — even
-//! same-line-count edits — never go stale indefinitely while idle polls emit zero churn.
+//! When OS watches fail or Linux exceeds its directory budget, rotate through 64 files per tick.
+//! Cover all dirty tracked files and collapsed untracked trees so equal-line-count edits
+//! eventually register and idle polls stay quiet.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Read;

@@ -1,28 +1,15 @@
-//! Linked pull request refreshes on the shared GitHub quota. Every machine and lane shares one
-//! GitHub account, and the host re-read every linked pull request of a thread (merged ones too)
-//! for its PR chip, list and card. Merged pull requests are kept as linked (they never change
-//! again), and closed ones too unless the caller asks to see a reopen (an explicit refresh). The
-//! rest are asked through the batched watch fingerprint
-//! ([ForgeHost::pull_request_watch_fingerprints]) and read only when it changed since the last
-//! read under the same credential. Forges without fingerprints read as before.
+//! [ForgeHost::refresh_linked_batch] shares GitHub quota across threads by grouping links by PR
+//! and credential. Keep merged summaries, revisit closed PRs only on explicit refresh, and use
+//! [ForgeHost::pull_request_watch_fingerprints] to skip unchanged PRs where supported.
 //!
-//! The host`s PR sync refreshes every due thread in one [ForgeHost::refresh_linked_batch]: the
-//! same pull request under the same credential takes one fingerprint slot and at most one summary
-//! read, whose answer goes to every thread linking it. The upstream version groups linked pull requests the
-//! same way, per project and pull request across threads
-//! (`apps/server/src/orchestration-v2/PullRequestSyncReactor.ts:558-566` @ e4cf750abd).
+//! A still-valid credential may no longer be selected. Recheck selection before reading, after
+//! failure and before recording or returning even cached results. On mismatch, fail without
+//! recording and use the new credential next pass. Try distinct checkouts in thread order only on
+//! checkout failures.
 //!
-//! The shared read runs under the credential its fingerprint was resolved under, or not at all
-//! (a credential selected meanwhile is read on the next pass). The host picks one of several
-//! stored credentials for an origin, so the selection can move while that credential stays
-//! valid: the credential selection is resolved again as a fresh request would before the read,
-//! after a failed read, and once more before anything is recorded or handed out (answers from
-//! memory included); a pull request whose credential is no longer selected fails with a changed
-//! credential and nothing is recorded for it. It starts from the first thread`s
-//! checkout and moves to the next distinct checkout only while a read fails on its checkout, so a
-//! removed or broken checkout does not fail the threads with a working one. GOAT 1 reads each
-//! watch from its own checkout (`apps/server/src/orchestration-v2/PullRequestWatchReactor.ts:145-147`
-//! @ origin/dev).
+//! GOAT 1 groups by project and PR
+//! (`apps/server/src/orchestration-v2/PullRequestSyncReactor.ts:558-566` @ e4cf750abd) and reads
+//! each watch from its own checkout (`PullRequestWatchReactor.ts:145-147` @ origin/dev).
 use super::pr_writes::{FingerprintUse, ResolvedCredential, ScopedPr, Selection};
 use super::{
     ExecutionContext, ForgeHost, ForgeHostError, ForgeOperation, ForgeRead,
@@ -39,10 +26,8 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-/// Fingerprints (status, updated) of linked pull requests as of their last summary read, by
-/// credential scope and pull request. Each entry keeps the summary that read returned: a thread
-/// whose saved copy differs (another thread read it, or its caller never stored the read) gets it
-/// without another read.
+/// Pair each credential-scoped (status, updated) fingerprint with its summary so threads with
+/// stale copies can catch up without a read.
 pub(super) type LinkedSeen = HashMap<ScopedPr, ((String, String), PullRequestSummary)>;
 const LINKED_SEEN_MAX: usize = 4096;
 
@@ -89,7 +74,6 @@ fn pr_ref(summary: &PullRequestSummary) -> PullRequestRef {
     }
 }
 
-/// What a batch does with one asked pull request of one thread.
 enum Plan {
     /// Read (shared by every thread linking it under the same credential).
     Read(usize),
@@ -102,7 +86,6 @@ enum Plan {
     Limited(Option<u64>),
 }
 
-/// One summary read of a batch.
 #[derive(Clone)]
 struct Read {
     /// The distinct checkouts of the threads sharing this read, in request order.
@@ -144,10 +127,8 @@ impl Outcome {
     }
 }
 
-/// A failure that can be the checkout's own (a removed folder, no repository there, the helper
-/// could not run in it): another checkout of the same credential may still read the pull
-/// request. A rate limit, a missing pull request, a refusal or a changed credential would answer
-/// the same from every checkout.
+/// Only checkout failures warrant trying another checkout. Quota, missing PRs, refusals and
+/// credential changes apply across checkouts.
 fn checkout_failure(error: &ForgeHostError) -> bool {
     matches!(
         error,
@@ -161,9 +142,7 @@ fn credential_changed() -> ForgeHostError {
     ForgeHostError::Precondition("Forge credential changed.".to_owned())
 }
 
-/// A credential source held to one identity: a snapshot under any other identity fails, so a read
-/// paired with a fingerprint never runs under a rotated or revoked credential. A switch to another
-/// credential is caught by resolving the selection again ([Selection]).
+/// Reject rotated or revoked snapshots. [Selection] separately detects account switches.
 struct Pinned {
     inner: Arc<dyn CredentialSource>,
     identity: CredentialIdentity,
@@ -187,23 +166,21 @@ pub struct ForgeQuotaEntry {
     pub provider: String,
     pub origin: String,
     pub account: Option<String>,
-    /// Where the host got this credential: `settings` (a token saved in Settings > Source
-    /// control), `github-app` (GOAT's GitHub App sign-in) or `cli` (`GH_TOKEN` /
-    /// `GITHUB_TOKEN`, else the gh CLI login).
+    /// Credential origin — `settings` token, `github-app` sign-in or `cli` (GH_TOKEN/GITHUB_TOKEN
+    /// before gh).
     pub source: &'static str,
     pub buckets: Vec<QuotaBucket>,
     pub observed_at_ms: Option<u64>,
     /// (mechanism, until in ms since the epoch): `primary-quota-reserve` or `rate-limit-backoff`.
     pub pauses: Vec<(&'static str, u64)>,
     pub refusals: Vec<Refusal>,
-    /// GitHub only, and only from [ForgeHost::forge_quota_with_spend]: what the helper counted.
+    /// GitHub only, populated by [ForgeHost::forge_quota_with_spend].
     pub spend: Option<super::ForgeSpend>,
 }
 
 impl ForgeHost {
-    /// Refreshes one thread's linked pull request summaries in order. `entries` are (checkout,
-    /// cached summary). `explicit` (a person or agent asked to refresh) reads every open and
-    /// closed one past the caches, so a reopen is seen too; otherwise only changes are read.
+    /// Refresh (checkout, cached summary) pairs in order. Explicit refresh bypasses caches for
+    /// open and closed PRs to detect reopens.
     pub async fn refresh_linked_summaries(
         &self,
         thread: &ThreadId,
@@ -220,13 +197,9 @@ impl ForgeHost {
         .unwrap_or_default()
     }
 
-    /// Refreshes many threads' linked pull requests at once; one answer list per request, in
-    /// order. Fingerprints are asked in batches per forge host and credential (at most ten pull
-    /// requests per request), each pull request once per credential; a changed or first-seen one
-    /// is read once past the summary cache and the read goes to every thread that links it. A rate
-    /// limit reads nothing for its own credential; other credentials refresh as usual. Nothing is
-    /// recorded as seen until its summary read succeeded, so a refusal or a cancelled call leaves
-    /// the last state in place.
+    /// Return one list per request in order. Batch up to ten unique PRs per host and credential.
+    /// Share one uncached read of each new or changed PR across threads. Only successful reads
+    /// advance the fingerprint. Rate limits skip reads for that credential alone.
     pub async fn refresh_linked_batch(
         &self,
         requests: Vec<LinkedRefreshRequest>,
@@ -337,10 +310,8 @@ impl ForgeHost {
         .buffered(THREAD_PR_FETCH_CONCURRENCY)
         .collect()
         .await;
-        // A read is recorded and handed out, and an answer from memory handed out, only while the
-        // host still selects the credential it was resolved under. The selection is resolved
-        // again here, after every read of the batch; recording and the hand-out follow without
-        // awaiting anything else.
+        // Recheck fresh and cached results after all reads. No awaits between completing these
+        // checks and recording or returning summaries.
         let mut selection = Selection::default();
         for (read, outcome) in reads.iter().zip(outcomes.iter_mut()) {
             if outcome.summary.is_some()
@@ -433,9 +404,7 @@ impl ForgeHost {
         outcome
     }
 
-    /// Reads one summary under `credential` (the fingerprint's), or under the credential resolved
-    /// now when there was none. A credential that changed since the fingerprint fails the read
-    /// with a precondition and reads nothing.
+    /// Use the fingerprint credential if present. A changed selection fails before any read.
     async fn linked_summary(
         &self,
         cwd: PathBuf,
