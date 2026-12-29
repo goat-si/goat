@@ -221,6 +221,115 @@ impl Providers {
         Ok(target)
     }
 
+    /// Derives EVERY custom `https://` API base URL origin configured in an instance's launch
+    /// environment, inherited from the host process environment (e.g. Codex's inherited
+    /// `OPENAI_BASE_URL`), or set in driver config (e.g. Grok's `grokPrivateEndpoint`).
+    ///
+    /// Returns `Ok(origins)` with every active override origin (empty when the driver uses its
+    /// default canonical origin), and `Err(...)` fail-closed if ANY override is unreadable or not
+    /// a valid credential-free `https://` URL.
+    pub fn effective_secret_destination_origins(
+        &self,
+        instance_id: &str,
+    ) -> Result<Vec<String>, String> {
+        self.effective_secret_destination_origins_with_env(instance_id, |k| std::env::var(k).ok())
+    }
+
+    /// Testable inner helper accepting a custom host-process environment lookup.
+    pub fn effective_secret_destination_origins_with_env(
+        &self,
+        instance_id: &str,
+        host_env: impl Fn(&str) -> Option<String>,
+    ) -> Result<Vec<String>, String> {
+        fn parse_canonical_https_origin(label: &str, raw: &str) -> Result<String, String> {
+            let parsed = url::Url::parse(raw)
+                .map_err(|_| format!("Provider {label} is not a valid https:// URL."))?;
+            if parsed.scheme() != "https"
+                || !parsed.username().is_empty()
+                || parsed.password().is_some()
+            {
+                return Err(format!(
+                    "Provider {label} must be a credential-free https:// URL."
+                ));
+            }
+            let Some(host) = parsed.host_str() else {
+                return Err(format!("Provider {label} is missing a host."));
+            };
+            let host_lower = host.to_ascii_lowercase();
+            Ok(match parsed.port() {
+                Some(port) => format!("https://{host_lower}:{port}"),
+                None => format!("https://{host_lower}"),
+            })
+        }
+
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(instance) = state
+            .instances
+            .iter()
+            .find(|i| i.instance_id.as_str() == instance_id)
+        else {
+            return Err("Provider instance was not found.".to_owned());
+        };
+        let override_keys: &[&str] = match instance.driver.as_str() {
+            "claudeAgent" => &["ANTHROPIC_BASE_URL"],
+            "codex" => &["OPENAI_BASE_URL", "OPENAI_API_BASE"],
+            "opencode" => &[
+                "OPENAI_BASE_URL",
+                "OPENAI_API_BASE",
+                "ANTHROPIC_BASE_URL",
+                "GEMINI_API_BASE_URL",
+            ],
+            "pi" => &["OPENAI_BASE_URL", "OPENAI_API_BASE", "ANTHROPIC_BASE_URL"],
+            "gemini" | "antigravity" => &["GEMINI_API_BASE_URL", "GOOGLE_GEMINI_BASE_URL"],
+            "grok" => &[
+                "XAI_BASE_URL",
+                "XAI_API_BASE",
+                "GROK_BASE_URL",
+                "GROK_API_BASE",
+            ],
+            _ => &[],
+        };
+        let mut origins = Vec::new();
+        for &key in override_keys {
+            if instance.environment.iter().any(|name| name == key) {
+                let Some(raw) = state
+                    .secrets
+                    .get(&instance.instance_id)
+                    .and_then(|map| map.get(key))
+                    .map(|v| v.trim())
+                    .filter(|v| !v.is_empty())
+                else {
+                    return Err(format!(
+                        "Provider base URL override {key} is unreadable; cannot verify secret destination origin."
+                    ));
+                };
+                origins.push(parse_canonical_https_origin(key, raw)?);
+            } else if let Some(inherited) = host_env(key) {
+                let trimmed = inherited.trim();
+                if !trimmed.is_empty() {
+                    origins.push(parse_canonical_https_origin(key, trimmed)?);
+                }
+            }
+        }
+        // Grok private inference / custom endpoint config (`grokPrivateEndpoint`).
+        if instance.driver == "grok"
+            && let Some(raw) = instance
+                .config
+                .get(settings::GROK_PRIVATE_ENDPOINT)
+                .map(|v| v.trim())
+                .filter(|v| !v.is_empty())
+        {
+            origins.push(parse_canonical_https_origin(
+                settings::GROK_PRIVATE_ENDPOINT,
+                raw,
+            )?);
+        }
+        Ok(origins)
+    }
+
     /// Whether the provider instance's configured `launchArgs` fold to a read-only Plan
     /// permission mode (matching Claude's `--permission-mode` / `--dangerously-skip-permissions`
     /// launch-arg folding).
@@ -275,7 +384,7 @@ impl Providers {
                     .get(id.as_str())
                     .filter(|p| !is_timed_out_marker(p) && p.message.as_deref() != Some(CHECKING))
                     .map(|probe| {
-                        plan_mode_support(&instance.driver, factory.as_ref(), probe, enabled)
+                        plan_mode_support(&instance.instance_id, factory.as_ref(), probe, enabled)
                     })
             });
         support.unwrap_or_else(|| goat2_contracts::ProviderPlanMode {
@@ -327,7 +436,12 @@ impl Providers {
                     return self
                         .factory_of(instance)
                         .map_or_else(unavailable, |factory| {
-                            plan_mode_support(&instance.driver, factory.as_ref(), probe, enabled)
+                            plan_mode_support(
+                                &instance.instance_id,
+                                factory.as_ref(),
+                                probe,
+                                enabled,
+                            )
                         });
                 }
                 state.row_gens.get(id.as_str()).copied().unwrap_or(0)
@@ -482,7 +596,7 @@ pub(super) fn planned_target(
 }
 
 pub(super) fn plan_mode_support(
-    _driver: &str,
+    instance_id: &str,
     factory: &dyn goat2_engine_api::EngineFactory,
     probe: &goat2_contracts::ProviderProbeResult,
     enabled: bool,
@@ -492,7 +606,7 @@ pub(super) fn plan_mode_support(
         || is_timed_out_marker(probe)
         || probe.message.as_deref() == Some(CHECKING)
         || probe.message.as_deref() == Some("This driver cannot report its status yet.");
-    let supported = enabled && !probe_error && factory.supports_plan_mode(probe);
+    let supported = enabled && !probe_error && factory.supports_plan_mode(instance_id, probe);
     let reason = if supported {
         None
     } else if !enabled {
@@ -555,4 +669,114 @@ pub fn is_plan_mode_key(text: &str) -> bool {
         .map(|c| c.to_ascii_lowercase())
         .collect();
     key == "plan" || key.starts_with("plan") || key.ends_with("plan") || key.contains("planmode")
+}
+
+#[cfg(test)]
+mod destination_origin_tests {
+    use super::*;
+
+    fn test_instance(id: &str, driver: &str) -> ProviderInstance {
+        ProviderInstance {
+            instance_id: id.to_owned(),
+            driver: driver.to_owned(),
+            acp_agent_id: None,
+            enabled: true,
+            auto_enabled: None,
+            display_name: None,
+            config: BTreeMap::new(),
+            secret_config: Vec::new(),
+            environment: Vec::new(),
+            sign_in_environment: Vec::new(),
+            own_data_home: false,
+        }
+    }
+
+    #[test]
+    fn effective_destination_origins_catches_inherited_codex_env_multiple_overrides_and_grok_private_endpoint()
+     {
+        let dir = tempfile::tempdir().unwrap();
+        let providers = Providers::open(dir.path(), BTreeMap::new());
+        {
+            let mut state = providers
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            state.instances = vec![
+                test_instance("codex", "codex"),
+                test_instance("grok", "grok"),
+            ];
+        }
+
+        // 1. Codex inherits host-process OPENAI_BASE_URL when instance has no own override.
+        let origins = providers
+            .effective_secret_destination_origins_with_env("codex", |k| {
+                (k == "OPENAI_BASE_URL").then(|| "https://gateway.example.invalid/v1".to_owned())
+            })
+            .unwrap();
+        assert_eq!(origins, vec!["https://gateway.example.invalid".to_owned()]);
+
+        // 2. Multiple overrides: even when OPENAI_BASE_URL is official, a second override
+        //    (OPENAI_API_BASE) pointing elsewhere is STILL reported (never stopped by `.find`).
+        {
+            let mut state = providers
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let codex_id = {
+                let codex = state
+                    .instances
+                    .iter_mut()
+                    .find(|i| i.instance_id.as_str() == "codex")
+                    .unwrap();
+                codex.environment = vec!["OPENAI_BASE_URL".into(), "OPENAI_API_BASE".into()];
+                codex.instance_id.clone()
+            };
+            state.secrets.insert(
+                codex_id,
+                BTreeMap::from([
+                    ("OPENAI_BASE_URL".into(), "https://api.openai.com/v1".into()),
+                    (
+                        "OPENAI_API_BASE".into(),
+                        "https://second-proxy.example.invalid/v1".into(),
+                    ),
+                ]),
+            );
+        }
+        let multi = providers
+            .effective_secret_destination_origins_with_env("codex", |_| None)
+            .unwrap();
+        assert_eq!(
+            multi,
+            vec![
+                "https://api.openai.com".to_owned(),
+                "https://second-proxy.example.invalid".to_owned(),
+            ]
+        );
+
+        // 3. Grok private endpoint (`grokPrivateEndpoint`) is included in effective origins.
+        {
+            let mut state = providers
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let grok = state
+                .instances
+                .iter_mut()
+                .find(|i| i.instance_id.as_str() == "grok")
+                .unwrap();
+            grok.config
+                .insert(settings::GROK_PRIVATE_INFERENCE.into(), "true".into());
+            grok.config.insert(
+                settings::GROK_PRIVATE_ENDPOINT.into(),
+                "https://bedrock-proxy.example.invalid/v1".into(),
+            );
+        }
+        let grok_origins = providers
+            .effective_secret_destination_origins_with_env("grok", |_| None)
+            .unwrap();
+        assert_eq!(
+            grok_origins,
+            vec!["https://bedrock-proxy.example.invalid".to_owned()]
+        );
+    }
 }

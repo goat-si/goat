@@ -136,6 +136,35 @@ pub async fn resolve_thread_cwd(card: &ThreadCard) -> Result<String, WorktreeCwd
     }
 }
 
+/// [resolve_thread_cwd] for a message or another request a person waits on: it looks again even while the folder's disk
+/// counts as not responding, so a disk that came back works from the next message on.
+pub async fn resolve_cwd_for_person(card: &ThreadCard) -> Result<String, WorktreeCwdError> {
+    match plan(card) {
+        Plan::Answer(answer) => answer,
+        Plan::Probe(wt) => {
+            let path = wt.clone();
+            let look = move || check_worktree_dir(&wt);
+            fs_gate::probe_for_person(path.as_ref(), look, Result::is_ok).await?
+        }
+    }
+}
+
+/// [resolve_thread_cwd] for work nobody asked for: a worktree on an external volume that macOS has not allowed is not read,
+/// because macOS would ask a person.
+pub async fn resolve_thread_cwd_in_background(
+    card: &ThreadCard,
+) -> Result<String, WorktreeCwdError> {
+    if let Plan::Probe(path) = plan(card)
+        && !goat2_engine_api::external_volume::background_may_read(std::path::Path::new(&path))
+    {
+        return Err(WorktreeCwdError::WorktreeUnreadable {
+            path,
+            detail: "macOS has not allowed GOAT to read this volume".to_owned(),
+        });
+    }
+    resolve_thread_cwd(card).await
+}
+
 /// What [resolve_existing_thread_cwd] answers from the card alone (no disk access): the card's own
 /// refusal, or the folder it would check on disk.
 pub fn thread_cwd_on_card(card: &ThreadCard) -> Result<String, WorktreeCwdError> {

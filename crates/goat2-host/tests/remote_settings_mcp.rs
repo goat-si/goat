@@ -561,6 +561,7 @@ async fn mcp_remote_settings_read_and_update_only_affect_target_machine_and_gate
             enable_computer_screen_capture: None,
             final_confirm: None,
             vault_fence_enabled: None,
+            enforce_workspace_transfer_in_full_access: None,
             default_execution_machine: None,
             prompt_suggestions: None,
             enable_agent_browser_access: None,
@@ -787,6 +788,158 @@ async fn mcp_remote_settings_read_and_update_only_affect_target_machine_and_gate
             .borrow()
             .new_worktrees_start_from_origin
     );
+
+    mesh.close().await;
+}
+
+fn setting_step(id: &str, host: Option<&str>, key: &str, value: Value) -> Value {
+    let action = json!({ "type": "update_setting", "key": key, "value": value });
+    let mut step = json!({ "id": id, "action": action });
+    if let Some(host) = host {
+        step["host"] = json!(host);
+    }
+    step
+}
+
+/// control.run changes two machines at once, and outside full access it asks for each of them before either changes.
+#[tokio::test]
+async fn mcp_control_run_covers_two_machines_and_asks_for_each() {
+    let mesh = McpMesh::new().await;
+    let suggestions = |host: &TestHost| {
+        WsHost::watch_settings(&host.host)
+            .borrow()
+            .prompt_suggestions
+    };
+    let plan = |value: bool| {
+        let steps = [
+            setting_step("here", None, "promptSuggestions", json!(value)),
+            setting_step("there", Some("Mac B"), "promptSuggestions", json!(value)),
+        ];
+        json!({ "schema": 1, "steps": steps, "maxParallel": 2 })
+    };
+    let (_, full) = mesh.start_thread("full", RuntimeMode::FullAccess).await;
+    let call = async |token: &str, path: &str, args: Value| {
+        goat_call(&mesh.mcp_url, token, path, args).await
+    };
+
+    let preview = call(&full, "control.plan", json!({ "plan": plan(false) })).await;
+    assert_eq!(preview["status"], "ok", "{preview}");
+    let preview = &preview["value"];
+    assert_eq!(preview["plan"]["steps"][1]["host"], "device-b", "{preview}");
+    assert_eq!(preview["steps"][1]["machine"]["nodeId"], "device-b");
+    assert_eq!(preview["steps"][1]["available"], json!(true));
+    assert!(suggestions(&mesh.a) && suggestions(&mesh.b));
+
+    let args = json!({
+        "plan": preview["plan"], "planHash": preview["planHash"], "clientRequestId": "two-1",
+    });
+    let ran = call(&full, "control.run", args.clone()).await;
+    assert_eq!(ran["value"]["state"], "applied", "{ran}");
+    assert!(!suggestions(&mesh.a) && !suggestions(&mesh.b));
+    let replayed = call(&full, "control.run", args).await;
+    assert_eq!(replayed["value"]["runId"], ran["value"]["runId"]);
+    let status = call(&full, "control.status", json!({})).await;
+    let machines = status["value"]["machines"].as_array().unwrap();
+    assert_eq!(machines.len(), 2, "{status}");
+    assert!(
+        machines
+            .iter()
+            .all(|m| m["steps"] == json!({ "applied": 1 }))
+    );
+    let runs = status["value"]["runs"].as_array().unwrap();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0]["steps"][1]["holds"], json!(true), "{status}");
+
+    let (thread, gated) = mesh
+        .start_thread("gated", RuntimeMode::ApprovalRequired)
+        .await;
+    let args = json!({ "plan": plan(true), "clientRequestId": "two-2" });
+    let mut asked = Vec::new();
+    for round in 0..2 {
+        let needs = call(&gated, "control.run", args.clone()).await;
+        assert_eq!(needs["status"], "needs_human", "{needs}");
+        assert_eq!(needs["handoff"]["kind"], "approval", "{needs}");
+        assert!(!suggestions(&mesh.a) && !suggestions(&mesh.b));
+        let id = needs["handoff"]["handoffId"].as_str().unwrap().to_owned();
+        assert!(!asked.contains(&id), "each machine has its own card");
+        asked.push(id.clone());
+        mesh.a
+            .host
+            .command(ClientFrame::ResolveRequest {
+                machine: None,
+                req_id: "answer".into(),
+                client_request_id: format!("answer-{round}"),
+                thread_id: thread.clone(),
+                request_id: id.into(),
+                outcome: RequestOutcome::Accept,
+                text: None,
+                answers: None,
+                option_id: None,
+            })
+            .await
+            .unwrap();
+    }
+    let ran = call(&gated, "control.run", args).await;
+    assert_eq!(ran["value"]["state"], "applied", "{ran}");
+    assert!(suggestions(&mesh.a) && suggestions(&mesh.b));
+
+    // One click covers a plan with a step for a person on the other machine, and applies it on both.
+    let steps = [
+        setting_step("here", None, "promptSuggestions", json!(false)),
+        setting_step(
+            "there",
+            Some("device-b"),
+            "publicWebhookBaseUrl",
+            json!("https://b.example.com"),
+        ),
+        json!({ "id": "account", "host": "device-b", "action": {
+            "type": "set_default_account", "driver": "codex", "instanceId": "codex",
+            "expected": { "email": "someone@example.com" },
+        }}),
+    ];
+    let args = json!({
+        "plan": { "schema": 1, "steps": steps, "maxParallel": 1 }, "clientRequestId": "two-3",
+    });
+    let (thread, token) = mesh.start_thread("asks", RuntimeMode::FullAccess).await;
+    let click = async {
+        let id = loop {
+            let open = mesh.a.host.store().fold(&thread).unwrap().open_requests;
+            if let Some(request) = open.first() {
+                assert!(request.context.as_ref().unwrap().contains("Mac B"));
+                break request.request_id.clone();
+            }
+            // discipline-allow: test-fixed-sleep bounded poll (30 s below) until the card is open
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        };
+        assert!(suggestions(&mesh.a), "nothing runs before the click");
+        let frame = ClientFrame::ResolveRequest {
+            machine: None,
+            req_id: "answer".into(),
+            client_request_id: "answer-click".into(),
+            thread_id: thread.clone(),
+            request_id: id,
+            outcome: RequestOutcome::Accept,
+            text: None,
+            answers: None,
+            option_id: None,
+        };
+        mesh.a.host.command(frame).await.unwrap();
+    };
+    let both = async { tokio::join!(call(&token, "control.run", args.clone()), click) };
+    let (ran, ()) = tokio::time::timeout(Duration::from_secs(30), both)
+        .await
+        .expect("the click applies the plan");
+    let steps = ran["value"]["steps"].as_array().expect("steps").clone();
+    assert_eq!(steps[0]["state"], "applied", "{ran}");
+    assert_eq!(steps[1]["state"], "applied", "{ran}");
+    assert!(!suggestions(&mesh.a));
+    // The other machine compares the account itself and says so without the address.
+    assert_eq!(ran["value"]["state"], "partial", "{ran}");
+    assert_eq!(steps[2]["state"], "failed", "{ran}");
+    assert_eq!(steps[2]["reason"], "identity_unconfirmed", "{ran}");
+    assert!(!ran.to_string().contains("someone@"), "{ran}");
+    let replayed = call(&token, "control.run", args).await;
+    assert_eq!(replayed["value"]["receiptId"], ran["value"]["receiptId"]);
 
     mesh.close().await;
 }
@@ -1421,6 +1574,7 @@ async fn mcp_remote_redacts_remote_only_secrets_in_metadata_and_settings() {
             enable_computer_screen_capture: None,
             final_confirm: None,
             vault_fence_enabled: None,
+            enforce_workspace_transfer_in_full_access: None,
             default_execution_machine: None,
             prompt_suggestions: None,
             enable_agent_browser_access: None,

@@ -1113,6 +1113,11 @@
         <item>repository origin unavailable</item>
         <item>Host revoked this device. Pair again.</item>
         <item>No paired host is connected.</item>
+        <item>Always allow</item>
+        <item>Auto review</item>
+        <item>Auto-approved</item>
+        <item>Auto-denied</item>
+        <item>Sent for review</item>
     </string-array>
     <string-array name="b29_copy_text">
         <item>* if billed at full API rate</item>
@@ -2206,5 +2211,10 @@
         <item>repository origin unavailable</item>
         <item>Host revoked this device. Pair again.</item>
         <item>No paired host is connected.</item>
+        <item>Always allow</item>
+        <item>Auto review</item>
+        <item>Auto-approved</item>
+        <item>Auto-denied</item>
+        <item>Sent for review</item>
     </string-array>
 </resources>

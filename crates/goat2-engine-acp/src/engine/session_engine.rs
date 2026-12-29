@@ -103,6 +103,7 @@ impl EngineSession for AcpSession {
                 prompt_seq: state.prompt_counter,
                 interrupted: false,
                 settled_tx,
+                resend: Default::default(),
                 work_accepted: false,
                 prompt_settled: Some(Ok(json!({"stopReason": "end_turn"}))),
                 finalize_generation: 0,
@@ -221,6 +222,11 @@ impl EngineSession for AcpSession {
                         reason: format!("turn {turn_id} is stopping"),
                     };
                 }
+                Some(turn) if turn.turn_id == turn_id && turn.resend.is_writing() => {
+                    return SteerResult::Declined {
+                        reason: format!("the prompt of turn {turn_id} is being sent again"),
+                    };
+                }
                 Some(turn) if turn.turn_id == turn_id => {
                     let prev = turn.prompt_seq;
                     turn.projector.close_segments_for_prompt_boundary(
@@ -228,6 +234,7 @@ impl EngineSession for AcpSession {
                         &mut boundary_events,
                     );
                     turn.prompt_seq = next;
+                    turn.resend = Default::default();
                     turn.add_pending_steer(next, steer_ids.clone());
                     turn.permission_decline = None;
                     turn.set_outgoing_prompt(outgoing_v2_prompt(shared.init.get(), &blocks));
@@ -266,9 +273,10 @@ impl EngineSession for AcpSession {
                 turn_id.to_owned(),
                 prompt_seq,
                 blocks,
-                None,
-                None,
-                replay_id,
+                PromptDelivery {
+                    replay_id,
+                    ..Default::default()
+                },
             )
             .await
         {

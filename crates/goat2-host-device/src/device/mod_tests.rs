@@ -1762,6 +1762,101 @@ async fn run_action_refuses_physical_ios_instead_of_routing_to_simctl() {
     }
 }
 
+/// Reading the settings, taking a picture and starting a device end in `xcrun simctl` for iOS. None of
+/// them may get the id of a physical iPhone, also when CoreDevice does not know the phone.
+#[tokio::test]
+async fn a_physical_iphone_never_reaches_simctl_for_detail_screenshot_or_boot() {
+    use super::test_support::{FakeDeviceHost, FakeHubDevice, enable_device_support};
+    const LISTED: &str = "00008110-001A2B3C4D5E801E";
+    const OFF: &str = "00008140-001A2B3C4D5E6F7A";
+    const SIMULATOR: &str = "0A7ED22A-DD38-470E-8CAC-A0F706BDA4FB";
+
+    let fake = FakeDeviceHost::new(vec![
+        FakeHubDevice::ios(LISTED, "iPhone").booted().physical(),
+        FakeHubDevice::ios(OFF, "iPhone").physical(),
+        FakeHubDevice::ios(SIMULATOR, "simulator").booted(),
+    ]);
+    let tmp = tempfile::tempdir().unwrap();
+    let svc = Arc::new(DeviceService::with_host(
+        tmp.path().to_path_buf(),
+        "ui-tok".to_owned(),
+        fake.clone(),
+    ));
+    enable_device_support(&svc, true).await;
+    let refused = |what: &str, err: DeviceError| {
+        assert_eq!(
+            (err.code, err.reason.as_str()),
+            ("device_action_unavailable", "unsupported"),
+            "{what}: {}",
+            err.message
+        );
+    };
+    // The second round reads the phone from the state that the first one filled.
+    for round in ["first", "again"] {
+        refused(round, svc.detail(None, LISTED).await.expect_err("detail"));
+        let picture = svc.screenshot(None, LISTED).await.map(|_| ());
+        refused(round, picture.expect_err("screenshot"));
+        let frame = svc.relay_phone_frame(None, LISTED).await.map(|_| ());
+        refused(round, frame.expect_err("relay frame"));
+        let opened = svc
+            .open(DeviceOpenInput {
+                thread_id: "t".into(),
+                host_id: None,
+                device_id: OFF.into(),
+                platform: DevicePlatform::Ios,
+                boot: Some(true),
+            })
+            .await;
+        refused(round, opened.expect_err("boot"));
+    }
+    let log = fake.hub().log();
+    assert!(log.screenshots.is_empty(), "{:?}", log.screenshots);
+    assert!(log.boots.is_empty(), "{:?}", log.boots);
+
+    // A simulator keeps all of it.
+    svc.detail(None, SIMULATOR).await.expect("detail");
+    svc.screenshot(None, SIMULATOR).await.expect("screenshot");
+    assert_eq!(fake.hub().log().screenshots, [SIMULATOR]);
+}
+
+/// A phone that CoreDevice reported before is refused without starting the hub.
+#[tokio::test]
+async fn detail_of_a_known_physical_iphone_does_not_start_the_hub() {
+    use super::test_support::FakeDeviceHost;
+    const CACHED: &str = "00008140-001A2B3C4D5E6F7A";
+    let fake = FakeDeviceHost::new(Vec::new());
+    let tmp = tempfile::tempdir().unwrap();
+    let svc = DeviceService::with_host(tmp.path().to_path_buf(), "ui-tok".to_owned(), fake);
+    svc.inner
+        .lock()
+        .unwrap()
+        .physical_ios_devices
+        .push(DeviceSummary {
+            host_id: LOCAL_DEVICE_HOST_ID.into(),
+            id: CACHED.into(),
+            platform: DevicePlatform::Ios,
+            name: "iPhone".into(),
+            version: "27.1".into(),
+            booted: true,
+            physical: true,
+            transport: Some("usb".into()),
+            paused: Some(false),
+            allow_control: Some(true),
+            locked: None,
+            wait_auth: None,
+        });
+    // Device support is off, so anything that needs the hub answers with another error.
+    for id in [CACHED.to_owned(), CACHED.to_lowercase()] {
+        let err = svc.detail(None, &id).await.expect_err("detail");
+        assert_eq!(
+            (err.code, err.reason.as_str()),
+            ("device_action_unavailable", "unsupported"),
+            "{}",
+            err.message
+        );
+    }
+}
+
 #[tokio::test]
 async fn simulator_ownership_records_only_goat_boots_and_guards_shutdown() {
     use super::test_support::{FakeDeviceHost, FakeHubDevice, enable_device_support};

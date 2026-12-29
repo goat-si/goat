@@ -182,7 +182,7 @@ internal object SettingsMemoryV2Parsers {
             ?: container.optJSONArray("results")
             ?: root.optJSONArray("hits")
             ?: return emptyList()
-        return buildList(arr.length()) {
+        return buildList<SettingsMemoryV2SearchHit>(arr.length()) {
             for (i in 0 until arr.length()) {
                 val h = arr.optJSONObject(i) ?: continue
                 val path = h.optClean("path")
@@ -191,7 +191,7 @@ internal object SettingsMemoryV2Parsers {
                 val line = if (h.has("line") && !h.isNull("line")) h.optInt("line", -1).takeIf { it > 0 } else null
                 add(SettingsMemoryV2SearchHit(path = path, line = line, excerpt = excerpt))
             }
-        }
+        }.distinct()
     }
 
     /**
@@ -208,7 +208,7 @@ internal object SettingsMemoryV2Parsers {
             ?: root.optJSONArray("runs")
             ?: root.optJSONArray("historyRuns")
             ?: return emptyList()
-        return buildList(arr.length()) {
+        return buildList<SettingsMemoryV2HistoryRun>(arr.length()) {
             for (i in 0 until arr.length()) {
                 val r = arr.optJSONObject(i) ?: continue
                 val runId = r.optClean("runId").ifEmpty { r.optClean("id") }
@@ -247,7 +247,7 @@ internal object SettingsMemoryV2Parsers {
                     ),
                 )
             }
-        }
+        }.distinctBy { it.runId }
     }
 
     fun groupLabelForPath(path: String): String {

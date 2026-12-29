@@ -16,7 +16,7 @@ use crate::core::Host;
 use crate::providers::mcp_list::{mask_emails, mask_emails_in};
 
 /// Applies one edit on machine, None for this one. The caller holds the approval.
-pub(super) async fn apply(
+pub async fn apply(
     host: &Host,
     machine: Option<&MachineRef>,
     client_request_id: String,
@@ -240,6 +240,7 @@ pub async fn use_account(host: &Host, caller: &Caller, args: ProviderUseArgs) ->
     };
     let edit = ProviderAccountEdit::SetDefault {
         instance_id: ProviderInstanceId::new(args.instance_id.clone()),
+        expected: None,
     };
     let key = crate::control::command_key(caller, PATH, &args.client_request_id);
     let accounts = match apply(host, machine.as_ref(), key, &args.driver, edit).await {

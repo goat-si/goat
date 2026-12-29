@@ -82,7 +82,7 @@ interface ResolvedEndpoint {
   readonly token: string | null;
 }
 
-function resolveEndpoint(): ResolvedEndpoint | null {
+export function resolveEndpoint(): ResolvedEndpoint | null {
   const hosted = hostedHttp();
   if (hosted) {
     return { base: hosted.base.replace(/\/$/, ""), fetchFn: hosted.fetch, token: null };
@@ -99,7 +99,7 @@ function buildUrl(base: string, path: string, remoteMachineId: string | null): s
   return `${base}${path}${query}`;
 }
 
-function buildHeaders(token: string | null, withJsonBody: boolean): Record<string, string> {
+export function buildHeaders(token: string | null, withJsonBody: boolean): Record<string, string> {
   const headers: Record<string, string> = {};
   if (token) headers.Authorization = `Bearer ${token}`;
   if (withJsonBody) headers["Content-Type"] = "application/json";
@@ -191,6 +191,23 @@ export async function refreshConnectors(
       errorCode: "network_error",
       errorMessage: caught instanceof Error ? caught.message : webT("providerSetup.hostUnreachable"),
     });
+  }
+}
+
+/** One request to this computer's host outside the snapshot. A GET without a payload. */
+export async function connectorsRequest<T>(path: string, payload?: Record<string, unknown>): Promise<{ readonly ok: boolean; readonly body: T | null }> {
+  const endpoint = resolveEndpoint();
+  if (!endpoint) return { ok: false, body: null };
+  try {
+    const response = await endpoint.fetchFn(buildUrl(endpoint.base, path, null), {
+      method: payload ? "POST" : "GET",
+      headers: buildHeaders(endpoint.token, payload !== undefined),
+      cache: "no-store",
+      ...(payload ? { body: JSON.stringify(payload) } : {}),
+    });
+    return { ok: response.ok, body: (await response.json().catch(() => null)) as T | null };
+  } catch {
+    return { ok: false, body: null };
   }
 }
 

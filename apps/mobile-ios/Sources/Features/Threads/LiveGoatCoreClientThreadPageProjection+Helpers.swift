@@ -348,9 +348,18 @@ extension LiveGoatCoreClientProjections {
     /// RN `ProviderApprovalOption` (`turn_item/types.rs` `ApprovalOption`); a decision this build does not know is left out.
     private static func parseApprovalOptions(_ raw: Any?) -> [ThreadApprovalOption] {
         ((raw as? [[String: Any]]) ?? []).compactMap { option in
-            guard let decision = (option["decision"] as? String).flatMap(ThreadApprovalDecision.init(rawValue:)),
+            guard let rawDecision = (option["decision"] as? String)?.helperTrimmedNonEmpty,
+                  let decision = normalizeApprovalDecision(rawDecision),
                   let label = (option["label"] as? String)?.helperTrimmedNonEmpty else { return nil }
             return ThreadApprovalOption(decision: decision, label: label, warning: (option["warning"] as? String)?.helperTrimmedNonEmpty)
+        }
+    }
+
+    private static func normalizeApprovalDecision(_ raw: String) -> ThreadApprovalDecision? {
+        switch raw {
+        case "accept_always": return .acceptAlways
+        case "accept_for_session": return .acceptForSession
+        default: return ThreadApprovalDecision(rawValue: raw)
         }
     }
 

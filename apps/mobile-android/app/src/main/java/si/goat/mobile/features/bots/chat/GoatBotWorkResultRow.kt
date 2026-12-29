@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Check
@@ -40,6 +39,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import si.goat.mobile.R
+import si.goat.mobile.designsystem.components.GoatSelectionContainer
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.bots.LocalBotLinks
@@ -212,7 +212,7 @@ internal fun GoatBotFailureDetails(entryId: String?, detail: String) {
             tint = GoatTheme.colors.foregroundMuted,
         )
     }
-    if (open) SelectionContainer {
+    if (open) GoatSelectionContainer {
         Text(detail, Modifier.fillMaxWidth(), style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace), color = GoatTheme.colors.foregroundMuted)
     }
 }

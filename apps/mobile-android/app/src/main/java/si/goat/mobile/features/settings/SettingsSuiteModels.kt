@@ -23,6 +23,7 @@ enum class SettingsRoute(val title: String) {
     GOAT_BOT("GOAT Bot"),
     CHANNELS("Channels"),
     CONNECTORS("Connectors"),
+    AGENT_APPROVALS("Agent approvals"),
     DECISION_INBOX("Decision inbox"),
     SCHEDULED_TASKS("Scheduled Tasks"),
     PROJECT_OVERVIEW("Project overview"),
@@ -263,6 +264,7 @@ object SettingsHub {
                 add(link("SettingsChannels", "Channels", SettingsRoute.CHANNELS))
                 add(link("SettingsConnectors", "Connectors", SettingsRoute.CONNECTORS))
             }
+            add(link("SettingsAgentApprovals", "Agent approvals", SettingsRoute.AGENT_APPROVALS))
             add(link("SettingsDecisionInbox", "Decision inbox", SettingsRoute.DECISION_INBOX))
             if (visibility.showScheduledTasksRow) {
                 add(link("SettingsScheduledTasks", "Scheduled tasks", SettingsRoute.SCHEDULED_TASKS))

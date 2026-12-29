@@ -6,7 +6,8 @@ import UIKit
 /// single timer wakes it.
 @MainActor
 final class BotFaceClock: NSObject {
-    /// Moves the face by this many milliseconds and says how long its picture then stays the same, 0 while it moves.
+    /// Moves the face by this many milliseconds and says how long its picture then stays the same, 0 while it moves and
+    /// infinite when it rests until something new happens.
     private let step: (Double) -> Double
     private var link: CADisplayLink?
     private var alarm: DispatchWorkItem?
@@ -53,6 +54,7 @@ final class BotFaceClock: NSObject {
         guard rest > 0 else { return }
         link.isPaused = true
         cancelAlarm()
+        guard rest.isFinite else { return }
         let alarm = DispatchWorkItem { [weak self] in
             self?.alarm = nil
             self?.link?.isPaused = false

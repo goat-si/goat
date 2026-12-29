@@ -75,23 +75,27 @@ public final class GoatReadingPreferences: Observable, @unchecked Sendable {
         return lock.withLock { values[keyPath: stored] }
     }
 
-    /// Settings writes on the main thread and is followed at once. Other writers of `UserDefaults` may be anywhere.
-    private func onMain(_ work: @escaping @Sendable (GoatReadingPreferences) -> Void) {
-        if Thread.isMainThread { work(self) } else { DispatchQueue.main.async { work(self) } }
+    /// Settings writes on the main queue and is followed at once. Other writers of `UserDefaults` may be anywhere.
+    private func onMain(_ work: @escaping @MainActor @Sendable (GoatReadingPreferences) -> Void) {
+        MainQueue.run { work(self) }
     }
 
+    @MainActor
     private func reloadDocument() {
         let data = storage.loadData()
         // This runs for every change to any default, so an unchanged document is not decoded again.
-        guard data != decodedData else { return }
-        decodedData = data
+        let isNew = lock.withLock {
+            defer { decodedData = data }
+            return data != decodedData
+        }
+        guard isNew else { return }
         apply(Self.decode(data, systemTextSize: lock.withLock { values.systemTextSize }))
     }
 
     #if canImport(UIKit)
+    @MainActor
     private func reloadSystemTextSize() {
-        let category = MainActor.assumeIsolated { UIApplication.shared.preferredContentSizeCategory }
-        if let size = DynamicTypeSize(category) { setSystemTextSize(size) }
+        if let size = DynamicTypeSize(UIApplication.shared.preferredContentSizeCategory) { setSystemTextSize(size) }
     }
     #endif
 

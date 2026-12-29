@@ -402,7 +402,7 @@ public final class BackgroundAppRefreshCoordinator: @unchecked Sendable {
     private func handleBGAppRefreshTask(_ task: BGAppRefreshTask, bootstrap: GoatAppBootstrap) {
         scheduleIfAvailable(bundleIdentifier: bootstrap.identity.bundleIdentifier)
         let completionBox = BGAppRefreshCompletionBox(task)
-        task.expirationHandler = { [weak self, weak bootstrap] in
+        task.expirationHandler = { @Sendable [weak self, weak bootstrap] in
             self?.cancelActiveRefresh()
             if let bootstrap {
                 bootstrap.handleBackgroundTimeExpiring()

@@ -569,6 +569,13 @@ pub struct HostSettings {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[ts(as = "Option<bool>", optional)]
     pub vault_fence_enabled: bool,
+    /// Whether Google Workspace data is also checked against the AI account it goes to in chats that run
+    /// in full access. Off by default: full access then never stops it, for a model, another chat or
+    /// another machine. The other runtime modes always check. A person's setting, never an agent's. Left
+    /// out of the JSON while off.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub enforce_workspace_transfer_in_full_access: bool,
     /// Whether the composer offers a predicted next prompt after a run completes (default true;
     /// persisted in settings.json; the "composer prompt suggestions" switch). A person's setting:
     /// when on, the host asks a Claude session for its native suggestion and, for a run a person
@@ -740,7 +747,7 @@ pub struct HostSettings {
     #[ts(as = "Option<crate::ProactiveBotSettings>", optional)]
     pub proactive_bot: crate::ProactiveBotSettings,
     /// Allowlist of model provider instance IDs, driver kinds, or ACP agent IDs permitted on this
-    /// host (empty = all configured providers allowed). Person-only (`SETTINGS_ACCESS` / `PERSON_ONLY_KEYS`).
+    /// host (empty = all configured providers allowed). Person-only (`SETTINGS_ACCESS` / [crate::CONTROL_REGISTRY]).
     #[serde(
         default,
         skip_serializing_if = "Vec::is_empty",
@@ -1038,6 +1045,7 @@ impl Default for HostSettings {
             cua_strict_input_guards: false,
             final_confirm: false,
             vault_fence_enabled: false,
+            enforce_workspace_transfer_in_full_access: false,
             prompt_suggestions: true,
             default_execution_machine: crate::execution_machine::default_execution_machine(),
             enable_agent_browser_access: true,
@@ -1199,6 +1207,8 @@ fn read_file_settings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HostSett
         final_confirm: bool,
         #[serde(default)]
         vault_fence_enabled: bool,
+        #[serde(default)]
+        enforce_workspace_transfer_in_full_access: bool,
         #[serde(default = "default_true")]
         prompt_suggestions: bool,
         #[serde(
@@ -1340,6 +1350,7 @@ fn read_file_settings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HostSett
         cua_strict_input_guards: f.cua_strict_input_guards,
         final_confirm: f.final_confirm,
         vault_fence_enabled: f.vault_fence_enabled,
+        enforce_workspace_transfer_in_full_access: f.enforce_workspace_transfer_in_full_access,
         prompt_suggestions: f.prompt_suggestions,
         default_execution_machine: f.default_execution_machine,
         enable_agent_browser_access: f.enable_agent_browser_access,

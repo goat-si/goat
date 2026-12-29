@@ -124,7 +124,7 @@ struct LaunchedThread: Sendable, Equatable, Identifiable {
             running: status == .working || status == .waiting || lifecycle.isWorking || (lifecycle.isWaiting && status == .ready),
             needsYou: status == .approval || status == .input || lifecycle.needsInput || lifecycle.hasChildAttention,
             unread: isUnread, archived: thread.isArchived,
-            updatedAtMs: Int64((thread.updatedAt?.timeIntervalSince1970 ?? 0) * 1000), cardSeq: sequence
+            updatedAtMs: Int64(saturating: (thread.updatedAt?.timeIntervalSince1970 ?? 0) * 1000), cardSeq: sequence
         )
     }
 }

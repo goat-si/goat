@@ -2523,7 +2523,7 @@ async fn forget_and_remote_forget_scrub_persisted_receipts_across_unloaded_threa
     // Verify tombstone_purge_progress is bounded on wire even when >MAX_TRACKED_TOMBSTONES exist.
     svc2.register_trusted_peer("laptop-peer");
     for i in 0..80u64 {
-        svc2.register_tombstone_for_ack(&format!("tomb-{i:03}"), "home-mac", i + 1);
+        svc2.track_tombstone_acks(&[(&format!("tomb-{i:03}"), "home-mac", i + 1)]);
     }
     let status = svc2.refresh_status_now().await.expect("refresh status");
     assert!(

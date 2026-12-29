@@ -133,10 +133,24 @@ internal class BotsTabState(
     fun openSearch() { searchOpen = true }
     fun cancelSearch() { searchOpen = false; query = "" }
     fun toggleMachinePin(id: String) { fleet.togglePin(id); fleetState = fleet.state }
+    /** Every bot's place, whatever the search shows. */
+    fun places(computer: String, entries: List<BotRosterEntry>): RosterSections = revision.let { pins.sections(computer, entries, showAll || query.isNotBlank()) }
     fun sections(computer: String, entries: List<BotRosterEntry>): RosterSections =
-        revision.let { if (query.isBlank()) pins.sections(computer, entries, showAll) else botSearchSections(pins.sections(computer, entries, showAll = true), query) }
+        places(computer, entries).let { if (query.isBlank()) it else botSearchSections(it, query) }
     fun pin(computer: String, entries: List<BotRosterEntry>, id: String) { pins.pin(computer, entries, id); revision++ }
     fun unpin(computer: String, entries: List<BotRosterEntry>, id: String) { pins.unpin(computer, entries, id); revision++ }
+    /** The pin of a bot for the switch on its own page. Null when its place cannot change: the main bot, a hidden one, or one this tab does not list. */
+    fun pinSwitch(botId: String?, environmentId: String?): BotPinSwitch? {
+        val roster = rosterClient?.botRoster?.value ?: return null
+        if (botId == null || roster.environmentId != environmentId) return null
+        val bot = roster.entries.firstOrNull { it.id == botId && !it.isMain && !it.hidden } ?: return null
+        val computer = roster.environmentId ?: fleetState.selectedMachineId.orEmpty()
+        val sections = places(computer, roster.entries)
+        val pinned = sections.pinned.any { it.id == botId }
+        return BotPinSwitch(pinned, if (pinned || sections.canPinMore) null else sections.pinned.size) { pin ->
+            if (pin) pin(computer, roster.entries, bot.id) else unpin(computer, roster.entries, bot.id)
+        }
+    }
     fun openBot(bot: BotRosterEntry, roster: BotRosterSnapshot) {
         val ws = client.workspace.value
         val effectiveEnvId = roster.environmentId?.trim()?.takeIf { it.isNotEmpty() }

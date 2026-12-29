@@ -2067,12 +2067,34 @@ fn one_time_dm_link_code_end_to_end_flow() {
         SlackIngestOutcome::LinkCodeRejected { .. }
     ));
 
-    // 7. Unlinking removes the user cleanly.
+    // 7. Unlinking removes the user, and neither an earlier code nor a new one links them again.
+    let issue = |at| {
+        mgr.issue_link_code("slack-link-e2e", "acct-bob", at, 300_000)
+            .unwrap()
+            .code
+    };
+    let early = issue(T0 + 2_000);
     assert!(
         mgr.unlink_user("slack-link-e2e", "T01234567", "U_BOB")
             .unwrap()
     );
+    let redeem = |user: &str, code: &str| {
+        mgr.auth()
+            .redeem_link_code("slack-link-e2e", "T01234567", user, code, T0 + 3_000)
+            .unwrap()
+    };
+    for code in [early.clone(), issue(T0 + 2_500)] {
+        assert_eq!(
+            redeem("U_BOB", &code),
+            crate::slack::RedeemLinkOutcome::InvalidOrExpired
+        );
+    }
     assert!(mgr.list_linked_users("slack-link-e2e").unwrap().is_empty());
+    // The refused code is not used up: another person can redeem it.
+    assert!(matches!(
+        redeem("U_CAROL", &early),
+        crate::slack::RedeemLinkOutcome::Linked { .. }
+    ));
 }
 
 // --- P3 bonus: flush_outbox_with_clock detects mid-batch lease expiry ---

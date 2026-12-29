@@ -83,6 +83,7 @@ fn summarize_secret_slot(slot: &McpSecretSlot) -> Value {
     let source = match slot.source {
         McpSecretSource::Stored => "stored",
         McpSecretSource::Reference => "reference",
+        McpSecretSource::SecretRef => "secret_ref",
     };
     map.insert("source".to_owned(), Value::String(source.to_owned()));
     if let Some(provider) = &slot.reference_provider {

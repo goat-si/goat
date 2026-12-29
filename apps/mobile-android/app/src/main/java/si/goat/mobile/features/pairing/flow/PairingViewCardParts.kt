@@ -22,7 +22,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Cancel
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -53,6 +52,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import si.goat.mobile.designsystem.components.GoatSelectionContainer
 import si.goat.mobile.features.pairing.pairing.NotificationStatus
 import si.goat.mobile.features.pairing.pairing.PenIdentityState
 import si.goat.mobile.features.secrets.LocalSecretWindowGuard
@@ -153,7 +153,7 @@ internal fun PairingVerificationCodeText(
     val label = if (codeVisible) stringResource(R.string.b23_pair_code_a11y, formattedCode) else stringResource(R.string.b23_pair_code_label)
     val displayed = if (codeVisible) formattedCode else MASKED_PAIRING_CODE
     if (codeVisible) {
-        SelectionContainer {
+        GoatSelectionContainer {
             Text(
                 text = displayed,
                 style = style,

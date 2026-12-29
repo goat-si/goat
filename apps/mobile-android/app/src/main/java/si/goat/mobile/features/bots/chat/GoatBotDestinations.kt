@@ -42,7 +42,10 @@ import si.goat.mobile.navigation.GoatRouteParams
 import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.navigation.GoatThreadTarget
 import si.goat.mobile.navigation.LocalGoatNavigator
+import si.goat.mobile.navigation.WorkspaceTabViewModelsHolder
+import si.goat.mobile.features.bots.GoatBotRosterClient
 import si.goat.mobile.features.bots.proactive.BotBriefingHiddenItems
+import si.goat.mobile.features.bots.tab.LocalBotPinSwitch
 
 // A client without full bot RPCs still exposes the bot's real conversation via BotProfile.sessionThreadId.
 internal val BotSummary.scopedSessionId: String?
@@ -93,7 +96,13 @@ fun GoatDestinationRegistry.registerGoatBot(coreClient: GoatCoreClient) {
             richHost?.let { host -> goatBotRichContentScope(host, snapshot, navigator, viewModel) }
         }
         val openPeerBot = remember(navigator) { botChatOpener(navigator) }
-        CompositionLocalProvider(LocalOpenPeerBot provides openPeerBot) {
+        val activity = LocalContext.current.findComponentActivity()
+        val botsTab = remember(activity, coreClient) { activity?.let { ViewModelProvider(it)[WorkspaceTabViewModelsHolder::class.java].botsTab(coreClient) } }
+        // Read here, so the switch follows a new roster too.
+        (coreClient as? GoatBotRosterClient)?.botRoster?.collectAsStateWithLifecycle()?.value
+        // The route names the computer whose list showed the bot. A Hub can answer for it from another one.
+        val pinSwitch = botsTab?.pinSwitch(snapshot?.botId, bot.rosterEnvironmentId ?: environmentId)
+        CompositionLocalProvider(LocalOpenPeerBot provides openPeerBot, LocalBotPinSwitch provides pinSwitch) {
             GoatBotChatScreen(
                 viewModel = viewModel,
                 onBack = { navigator.goBack() },

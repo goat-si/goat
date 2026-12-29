@@ -122,6 +122,8 @@ public final class WorkspaceViewModel {
     public var pendingNewTaskDrafts: NewTaskPendingDraftList?
     /// The Threads tab's list, kept here so the iPad's keyboard commands reach its rows and its search.
     @ObservationIgnored lazy var threadsListModel: ThreadsViewModel = ThreadsTabView.makeViewModel(for: self)
+    /// The Bots tab's list and pins, kept here so the switch on a bot's own page changes the same pins.
+    @ObservationIgnored lazy var botsTabModel = BotsViewModel()
     /// Library's selected segment, kept here so it survives tab switches (RN keeps the tab mounted).
     public var librarySegment: LibrarySegment = .memory
 

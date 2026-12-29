@@ -37,6 +37,8 @@ internal class ZeroIdleHost(
     val unnamed = HashMap<String?, Int>()
     val offline = HashSet<String>()
     val refused = HashSet<String>()
+    /** Linked machines that are too old to be asked for a group. */
+    val outdated = HashSet<String>()
     var isSilent = false
     var refusesPage: (JSONObject) -> Boolean = { false }
     var beforePage: (JSONObject) -> Unit = {}
@@ -173,8 +175,17 @@ internal class ZeroIdleHost(
             return
         }
         val node = if (env == MINI) REMOTE else if (page.has("nodeId")) page.getString("nodeId") else null
+        if (node in outdated) {
+            val message = "macmini runs an older GOAT 2; update it to open its groups"
+            computer.emit(JSONObject().put("type", "error").put("subId", subId).put("code", "remote_outdated").put("message", message), env)
+            return
+        }
         val members = live(node).filter { LiveGoatCoreClientCardMetadata.groupKeyOf(it) == key }
             .sortedWith(compareByDescending<JSONObject> { it.getString("updatedAt") }.thenBy { it.getString("id") })
+        if (members.isEmpty() && page.isNull("before")) {
+            computer.emit(JSONObject().put("type", "error").put("subId", subId).put("code", "bad_frame").put("message", "there is no such group"), env)
+            return
+        }
         val from = if (page.isNull("before")) 0 else page.getInt("before")
         val end = minOf(members.size, from + page.getInt("limit"))
         val cards = members.subList(from, end).map { own(it, env) }

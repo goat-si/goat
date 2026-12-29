@@ -51,6 +51,15 @@ internal object LiveGoatCoreClientFeedParser {
         Beta18TurnItemHelpers.recordFoldedTurns(root, pageObj)
         val rustCursors = rustProjected?.optJSONObject("cursors")
         val rustMeta = rustProjected?.optJSONObject("metadata")
+        rustMeta?.optJSONObject("todoList")?.let { todoObj ->
+            val todoId = todoObj.optNonNullString("itemId").trim()
+            val todoSteps = FeedRowFactsParser.planSteps(todoObj.optJSONArray("steps"))
+            if (todoId.isNotEmpty() && todoSteps.isNotEmpty()) {
+                val todoSeq = todoObj.optLong("seq", -1L).takeIf { it > 0L }
+                val todoExplanation = todoObj.optNonNullString("explanation").trim().ifEmpty { null }
+                FeedRowFactsStore.recordPlanSteps(todoId, todoSteps, todoExplanation, todoSeq)
+            }
+        }
         val explicitHasMore: Boolean? = when {
             pageObj != null && pageObj.has("hasMore") && !pageObj.isNull("hasMore") -> pageObj.optBoolean("hasMore", false)
             root.has("hasMore") && !root.isNull("hasMore") -> root.optBoolean("hasMore", false)
@@ -417,7 +426,11 @@ internal object LiveGoatCoreClientFeedParser {
         }
         val sameIdIdx = target.indexOfLast { it.id == item.id }
         if (sameIdIdx >= 0) {
-            val preservedReadAt = item.readAtEpochMs ?: target[sameIdIdx].readAtEpochMs
+            val existing = target[sameIdIdx]
+            // Older paginated history or lower seq must not regress a newer item (e.g., `todo_list` across reloads).
+            val incomingOlder = prepend || (item.seq != null && existing.seq != null && item.seq < existing.seq)
+            if (incomingOlder) return
+            val preservedReadAt = item.readAtEpochMs ?: existing.readAtEpochMs
             target[sameIdIdx] = if (preservedReadAt != item.readAtEpochMs) item.copy(readAtEpochMs = preservedReadAt) else item
         } else if (prepend) target.add(0, item) else target.add(item)
     }

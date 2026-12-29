@@ -4,6 +4,7 @@ use goat2_contracts::{
     FollowUpMode, ForkWorktreeOptions, GitRefName, LogEvent, RunId, RuntimeMode, ThreadCreated,
     ThreadId, ThreadKind, WorkspaceStrategy,
 };
+use goat2_host_ports::core::workspace_data::WorkspaceData as _;
 use sha2::{Digest, Sha256};
 
 use super::{command_error, source};

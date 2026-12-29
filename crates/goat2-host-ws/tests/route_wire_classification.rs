@@ -99,6 +99,7 @@ const ROUTES: &[(&str, Wire)] = &[
     ("/api/artifacts/shared/open", Wire::NoStore),
     ("/api/artifacts/shared/view/{ticket}", Wire::NoStore),
     ("/api/browser/chrome-bridge/status", Wire::NoStore),
+    ("/api/providers/aside/diagnostics", Wire::NoStore),
     ("/api/connectors/snapshot", Wire::NoStore),
     ("/api/gateway/outbound-webhooks", Wire::NoStore),
     (
@@ -107,6 +108,7 @@ const ROUTES: &[(&str, Wire)] = &[
     ),
     ("/api/connectors/bots", Wire::NoStore),
     ("/api/connectors/templates", Wire::NoStore),
+    ("/api/connectors/google-workspace-marks", Wire::NoStore),
     ("/peer/connectors/snapshot", Wire::NoStore),
     (
         "/api/threads/{thread_id}/code-cell-scripts/{blob_id}",
@@ -159,6 +161,7 @@ const ROUTES: &[(&str, Wire)] = &[
         Wire::NoStore,
     ),
     ("/api/pen/pair/result", Wire::NoStore),
+    ("/api/control/approvals", Wire::NoStore),
     ("/api/control/proofs/{thread_id}", Wire::NoStore),
     (
         "/api/control/proofs/{thread_id}/frames/{frame_ref}",

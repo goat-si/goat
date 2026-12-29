@@ -289,6 +289,27 @@ fn live_threads(host: &crate::core::Host) -> Vec<String> {
     host.live_thread_ids_for_cleanup()
 }
 
+/// Whether the automatic cleanups wait because they would read an external volume that macOS has not allowed or that does
+/// not answer ([InventoryContext::waits_for_volume]). A cleanup a person asks for never waits.
+pub(crate) async fn waits_for_volume(host: &crate::core::Host) -> bool {
+    let of = host.clone();
+    let folder = tokio::task::spawn_blocking(move || {
+        host_context(&of)
+            .ok()?
+            .waits_for_volume(&of.options().data_dir)
+    })
+    .await
+    .ok()
+    .flatten();
+    if let Some(folder) = &folder {
+        tracing::info!(
+            folder = %folder.display(),
+            "automatic worktree cleanup waits: macOS has not allowed this external volume, or it does not answer"
+        );
+    }
+    folder.is_some()
+}
+
 /// Start the automatic storage cleanup schedule (v1 `Schedule.spaced("1 hour")` + coalesced
 /// `requestSweep` worker, `storageCleanup.ts:1110-1155`). Never sweeps at `t = 0` so startup stays
 /// fast and tests are not raced; stops cleanly when the host drops or shuts down.
@@ -327,7 +348,7 @@ pub(crate) fn start_schedule(host: &crate::core::Host) {
             let settings = host.settings_store().get();
             let active = rules(&settings).is_some()
                 || settings.storage_cleanup.worktree_snapshot_days.is_some();
-            if active {
+            if active && !waits_for_volume(&host).await {
                 let when_active = if requested {
                     WhenActive::Join(Some(FollowUp {
                         force: true,
@@ -786,6 +807,11 @@ async fn run_pass_inner(
             )
             .await;
             let e = record_removal_outcome(&data_dir, &d, reason, size, outcome, &mut removed);
+            if e.outcome != StorageCleanupOutcome::Removed {
+                // The report lives in memory only; without this line nobody could tell later.
+                let path = d.facts.entry.path.display();
+                tracing::info!(%path, reason = %e.reason.0, "a worktree due for cleanup stayed");
+            }
             progress.checked(&e.outcome);
             entries.push(e);
         }

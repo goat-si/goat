@@ -67,7 +67,9 @@ public enum GoatAppDestinations {
                 guard let workspace, let route = GoatRouteName(rawValue: name.rawValue) else { return false }
                 return workspace.navigator.canOpen(route)
             },
-            accountService: accountService
+            accountService: accountService,
+            waitingCount: { [weak workspace] in workspace?.needsYouCount ?? 0 },
+            openInbox: { [weak workspace] in workspace?.navigator.selectTab(.inbox) }
         ))
         let openRoute: @MainActor (SettingsRouteRequest) -> Void = { [weak workspace] request in
             if let workspace { openSettingsRoute(request, in: workspace.navigator) }

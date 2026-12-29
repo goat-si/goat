@@ -145,6 +145,10 @@ pub struct PeerRpcClient {
     pub supports_ui_secret_answers: bool,
     /// Peer advertises [crate::peer::MESH_CAP_UI_SECRET_ENVELOPES].
     pub supports_ui_secret_envelopes: bool,
+    /// Peer advertises [crate::peer::MESH_CAP_UI_SECRET_ENVELOPES_V2].
+    pub supports_ui_secret_envelopes_v2: bool,
+    /// Peer advertises [crate::peer::MESH_CAP_UI_PROVIDER_SECRET_ENVELOPE].
+    pub supports_ui_provider_secret_envelope: bool,
     /// Peer advertises [crate::peer::MESH_CAP_UI_ASSETS].
     pub supports_ui_assets: bool,
     /// Peer advertises [crate::peer::MESH_CAP_UI_ARTIFACTS] (GOAT Artifacts P1-C).

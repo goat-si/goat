@@ -67,7 +67,7 @@ indented under their `impl`, class, trait, interface or protocol, and the member
 symbols in line order. The other fields:
 
 - `truncated`: more ranked symbols than the budget (or `maxFiles`) holds. Zoom in with focus or `path`.
-- `scanTruncated`: the folder held more than 20,000 source files. Narrow `path`.
+- `scanTruncated`: the folder held more than 20,000 source files, so some were left out. Narrow `path`.
 - `filesScanned`, `filesShown`, `symbolsShown`, `tokens`, `cache` (hits and misses), `elapsedMs`.
 
 ## What it reads, and what it never reads
@@ -106,24 +106,41 @@ The work is split across three layers:
 
 The steps:
 
-1. **Walk** with the `ignore` crate in name order, applying the skips and refusals above.
+1. **Walk** with the `ignore` crate in name order, applying the skips and refusals above. Past
+   20,000 source files the map keeps the focus files first, then code, tests and Markdown, and within
+   each takes the first file of every folder before any folder's second, so no folder is left out
+   for sorting last.
 2. **Extract** definitions and references per file. A definition carries a kind, line range,
    signature and parent container. A function body is searched for references but not for
    definitions, so closures and local helpers stay out. Member accesses (`x.name`) are kept apart
    from plain references. Go's `pkg.Name` counts as a plain reference.
-3. **Rank** with PageRank over files, where a file that uses a name votes for every other file
-   defining it. A vote is weighted by:
-   - `sqrt(uses)`, with member accesses at a tenth;
-   - the name's rarity, `ln(files / files using it)`;
+3. **Rank** with PageRank over files, where a file that uses a name votes for the other files
+   defining what the name can mean there:
+   - only definitions of the same language family: Rust; TypeScript, TSX and JavaScript; Swift;
+     Kotlin; Go; Python. Keyword-outline languages reference nothing, so nothing links to them;
+   - never `null`, `true` or `false`, which are literals even where a grammar reads them as names.
+     Java resolves with Kotlin, and Objective-C and C headers with Swift;
+   - for a plain reference, top-level and module definitions, plus the members (of an impl, class,
+     trait, protocol, ...) of the containers the file names or declares; a companion's members
+     belong to the class around it;
+   - for a member access (`x.name`, `.name`), whose receiver is unknown, every definition.
+
+   A vote is weighted by:
+   - `sqrt(uses)` split over the definers it can mean, with member accesses at a tenth;
+   - the rarity of what is meant, `ln(files / files linking to it)`;
    - x10 for a focus identifier and x10 for a long compound name;
-   - x0.1 for `_private` names and names defined in more than five files;
+   - x0.1 for `_private` names, standard library names (`Copy`, `setTimeout`) and names defined in
+     more than five files;
    - x50 from a focus file.
 
-   Names defined in more than 50 files (`new`, `default`) link nothing. The teleport vector favours
-   focus files and files that define, or are named after, a focus identifier. Each file's rank is
-   then spread over the definitions it uses. Test files rank at a tenth. Because every voter weighs
-   all defining files equally, each iteration runs over names: the cost is uses plus definitions,
-   not their product.
+   Names defined in more than 50 files (`new`, `default`) link nothing. Both counts include every
+   language, so a common word stays common in a language that rarely declares it. The teleport
+   vector favours focus files and files that define, or are named after, a focus identifier. Each
+   file's rank is then spread over the definitions it uses, and its best definition ranks with the
+   whole file, so a file used through many definitions still shows. Test files rank at a tenth. Each thing a
+   name can mean (its top-level definitions, one container's member, or any of them for `x.name`) is
+   a symbol, and a voter weighs all files defining a symbol equally, so each iteration runs over
+   symbols: the cost is uses plus definitions, not their product.
 4. **Pack** by binary search over the ranked order. The rendering only grows as items are added,
    so the largest prefix whose estimate (characters / 4, rounded up) fits the budget is taken.
 

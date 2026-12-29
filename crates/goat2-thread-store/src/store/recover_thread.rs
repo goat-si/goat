@@ -33,6 +33,9 @@ impl Store {
     /// settled as at a restart. An error leaves the thread out of use, to be tried again. A thread
     /// that is not out of use is only settled.
     ///
+    /// The one exception is a write that only cancelled queued messages: it is written again here,
+    /// before the thread takes anything else, so a message the person took back does not run.
+    ///
     /// The caller has stopped the engine: a run open in the log is taken as cut off.
     pub fn recover_thread(&self, id: &ThreadId) -> Result<RecoveredThread> {
         let entry = self
@@ -40,37 +43,30 @@ impl Store {
             .ok_or_else(|| StoreError::ThreadMissing(id.to_string()))?;
         let mut slot = lock(&entry);
         self.read_only_refusal(id)?;
-        let epoch = slot.card.epoch.clone();
-        let poisoned = match &slot.health {
-            Health::Poisoned(detail) => Some(detail.clone()),
-            _ => None,
-        };
-        if let Some(detail) = &poisoned {
-            // A compaction still reads and swaps this folder without the lock.
-            if slot.compacting {
-                return Err(StoreError::Poisoned {
-                    thread: id.to_string(),
-                    detail: format!("{detail}; its log is being compacted"),
-                });
-            }
-            if let Err(e) = self.reopen_log(&mut slot) {
-                slot.health = match &e {
-                    StoreError::CorruptLog { detail, .. } if !is_refusal(&e) => {
-                        Health::Corrupt(detail.clone())
-                    }
-                    _ => Health::Poisoned(detail.clone()),
-                };
-                return Err(e);
-            }
+        let recovered = self.recover_slot(&mut slot);
+        match &recovered {
+            Ok(_) => slot.forget_settled_cancels(),
+            // Failed after the log was reopened. A thread still out of use already says why.
+            Err(e) if matches!(slot.health, Health::Ready) => self.lock_unconfirmed(&mut slot, e),
+            Err(_) => {}
         }
-        self.ensure_ready(&mut slot)?;
-        let events = self.settlement(&slot, LOG_FAILED)?.events;
+        recovered
+    }
+
+    fn recover_slot(&self, slot: &mut Slot) -> Result<RecoveredThread> {
+        let epoch = slot.card.epoch.clone();
+        let poisoned = matches!(slot.health, Health::Poisoned(_));
+        if poisoned {
+            self.reopen_poisoned(slot)?;
+        }
+        let left_open = self.make_ready(slot)?;
+        let events = self.settlement(slot, LOG_FAILED)?.events;
         let settled = if events.is_empty() {
-            None
+            left_open
         } else {
-            Some(self.append_locked(&mut slot, events)?)
+            Some(self.append_locked(slot, events)?)
         };
-        if poisoned.is_some() {
+        if poisoned {
             slot.stale = true;
             let slot = &mut *slot;
             lock(&self.shared).put(&mut slot.card, &slot.fold, true);
@@ -80,6 +76,30 @@ impl Store {
             settled,
             new_epoch: (slot.card.epoch != epoch).then(|| slot.card.epoch.clone()),
         })
+    }
+
+    /// [Self::reopen_log] for a thread that is out of use. An error leaves it out of use.
+    pub(super) fn reopen_poisoned(&self, slot: &mut Slot) -> Result<()> {
+        let Health::Poisoned(detail) = slot.health.clone() else {
+            return Ok(());
+        };
+        // A compaction still reads and swaps this folder without the lock.
+        if slot.compacting {
+            return Err(StoreError::Poisoned {
+                thread: slot.id.to_string(),
+                detail: format!("{detail}; its log is being compacted"),
+            });
+        }
+        if let Err(e) = self.reopen_log(slot) {
+            slot.health = match &e {
+                StoreError::CorruptLog { detail, .. } if !is_refusal(&e) => {
+                    Health::Corrupt(detail.clone())
+                }
+                _ => Health::Poisoned(detail),
+            };
+            return Err(e);
+        }
+        Ok(())
     }
 
     /// Check the log on disk against what this store wrote, drop what no writer was told is
@@ -123,28 +143,40 @@ impl Store {
         Ok(())
     }
 
-    /// The lines that settle a thread nothing runs on any more: starts that never became a run are
-    /// withdrawn, its run's requests close, unread steers are held for resend and the run ends
-    /// (interrupted when it reached the engine, else unknown). Empty when nothing is open.
+    /// The lines that settle a thread nothing runs on any more: cancellations whose write failed
+    /// are written, starts that never became a run are withdrawn, its run's requests close, unread
+    /// steers are held for resend and the run ends (interrupted when it reached the engine, else
+    /// unknown). Empty when nothing is open.
     pub(super) fn settlement(&self, slot: &Slot, cause: &str) -> Result<Settlement> {
+        let cancels: Vec<&InputId> = slot
+            .unconfirmed_cancels
+            .iter()
+            .filter(|id| slot.fold.queued_inputs.iter().any(|q| &q.input_id == *id))
+            .collect();
+        let change = |id: &InputId, cancelled, starts_run| {
+            LogEvent::InputChanged(InputChanged {
+                input_id: id.clone(),
+                text: None,
+                mode: None,
+                cancelled,
+                position: None,
+                starts_run,
+            })
+        };
         // Inputs admitted to start (startsRun) whose run never started: the start died with
         // the host. They stay queued; a store-written input.changed withdraws each admission
         // so live, replay and restart agree.
-        let mut withdrawn: Vec<LogEvent> = slot
-            .fold
-            .starting_input_ids
+        // A cancelled one leaves the queue instead: a Stop keeps the message, a cancellation does not.
+        let mut withdrawn: Vec<LogEvent> = cancels
             .iter()
-            .map(|id| {
-                LogEvent::InputChanged(InputChanged {
-                    input_id: id.clone(),
-                    text: None,
-                    mode: None,
-                    cancelled: None,
-                    position: None,
-                    starts_run: Some(false),
-                })
-            })
+            .map(|id| change(id, Some(true), None))
             .collect();
+        let starting = slot.fold.starting_input_ids.iter();
+        withdrawn.extend(
+            starting
+                .filter(|id| !cancels.contains(id))
+                .map(|id| change(id, None, Some(false))),
+        );
         if let Some(pending) = &slot.card.title_regeneration {
             withdrawn.push(LogEvent::ThreadChanged(Box::new(ThreadChanged {
                 last_title_regeneration: Some(LastTitleRegeneration {

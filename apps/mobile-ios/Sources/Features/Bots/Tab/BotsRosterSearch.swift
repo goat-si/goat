@@ -23,8 +23,8 @@ extension BotsRosterProjection {
             botsByID: botsByID,
             sections: BotRosterSections(
                 defaultPinnedIds: sections.defaultPinnedIds, pinned: sections.pinned.filter(matches), unpinned: unpinned,
-                visibleUnpinned: unpinned, hiddenCount: 0, canPinMore: sections.canPinMore, collapsible: false,
-                hidden: sections.hidden.filter(matches)
+                visibleUnpinned: unpinned, hiddenCount: 0, canPinMore: sections.canPinMore,
+                pinnedTotal: sections.pinnedTotal, collapsible: false, hidden: sections.hidden.filter(matches)
             ),
             hasWorkingBot: hasWorkingBot
         )

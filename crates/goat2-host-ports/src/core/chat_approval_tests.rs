@@ -320,7 +320,9 @@ fn only_plain_approvals_are_eligible() {
 
 #[test]
 fn every_person_only_setting_needs_a_tap() {
-    let keys = crate::control::settings::PERSON_ONLY_KEYS;
+    let keys: Vec<&str> = crate::control::settings::known_setting_keys()
+        .filter(|key| crate::control::settings::is_person_only(key))
+        .collect();
     // Every key of the canonical list (35 at the lane's spec, more as keys are added).
     assert!(keys.len() >= 35, "{}", keys.len());
     for key in keys {
@@ -388,4 +390,16 @@ fn cards_only_the_host_recognises_need_a_tap() {
         )
         .is_ok()
     );
+}
+
+/// The click is the person's signature on a change to GOAT itself. A typed "yes" is none.
+#[test]
+fn a_control_plan_is_never_answered_with_words() {
+    let id = format!("{}abc", goat2_contracts::CONTROL_APPROVAL_PREFIX);
+    let owner = ChatApprovalCaller::LocalOwnerApp;
+    let mut card = approval(&id, "Let this agent make 1 change to GOAT?");
+    let why = ineligible_reason(&card, owner, |_| false);
+    assert_eq!(why, Some("a change to GOAT itself needs a tap"));
+    card.request_id = RequestId::new("grant_abc");
+    assert_eq!(ineligible_reason(&card, owner, |_| false), None);
 }

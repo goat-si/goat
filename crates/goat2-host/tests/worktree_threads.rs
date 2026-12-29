@@ -3679,3 +3679,64 @@ async fn clean_worktree_build_artifacts_removes_ignored_build_output() {
     );
     t.host.shutdown().await;
 }
+
+/// 2026-12-29: four reads that never returned made every ordinary check of their disk fail, so a thread whose own
+/// worktree was fine could not get a message until the host restarted.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_message_reaches_a_worktree_on_a_disk_where_older_reads_still_hang() {
+    use goat2_engine_api::external_volume::test_hooks::{Access, mount};
+    use goat2_engine_api::fs_gate::{probe, test_hooks::stick};
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let root = project(dir.path());
+    let t = open(&data).await;
+    let new = strategy(serde_json::json!({
+        "type": "worktree", "baseRef": "main", "startFromOrigin": false
+    }));
+    let id = start(&t, "disk-back", &root, new).await;
+    eventually("the first turn", 60, || turns(&t, &id).len() == 1).await;
+    let worktree = PathBuf::from(workspace(&t, &id).worktree_path.unwrap());
+
+    let disk = data.join("worktrees");
+    let _mounted = mount(&disk, Access::Allowed);
+    let mut hung = Vec::new();
+    let mut reads = tokio::task::JoinSet::new();
+    for n in 0..4 {
+        let folder = disk.join(format!("hung-{n}"));
+        std::fs::create_dir_all(&folder).unwrap();
+        hung.push(stick(&folder));
+        reads.spawn(async move { probe(&folder, || ()).await });
+    }
+    while let Some(read) = reads.join_next().await {
+        assert!(read.unwrap().is_err());
+    }
+    let ordinary = probe(&worktree, || ()).await;
+    assert!(ordinary.is_err(), "the disk counts as not responding");
+
+    t.host
+        .command(ClientFrame::SendInput {
+            machine: None,
+            context_records: None,
+            req_id: "r-again".into(),
+            client_request_id: "again".into(),
+            thread_id: id.clone(),
+            text: "more".into(),
+            mode: goat2_contracts::InputMode::Followup,
+            attachments: None,
+            workspace_strategy: None,
+            expected_pool_owner: None,
+            model_override: None,
+            quoted_message: None,
+        })
+        .await
+        .unwrap();
+    eventually("the second turn", 60, || turns(&t, &id).len() == 2).await;
+    assert!(
+        probe(&worktree, || ()).await.is_ok(),
+        "open for every caller"
+    );
+    assert!(hung.iter().all(|folder| folder.parked() == 1));
+    drop(hung);
+    t.host.shutdown().await;
+}

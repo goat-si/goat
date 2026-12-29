@@ -1,5 +1,10 @@
 package si.goat.mobile.features.bots.chat
 
+import androidx.compose.material.icons.outlined.PushPin
+import si.goat.mobile.designsystem.components.GoatSwitchRow
+import si.goat.mobile.features.bots.tab.BotPinSwitch
+import si.goat.mobile.features.bots.tab.LocalBotPinSwitch
+import si.goat.mobile.features.bots.tab.pinsFullText
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -83,6 +88,7 @@ internal fun GoatBotHomeTabBody(
         canCustomizeDestination = onCustomize != null,
     )
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        LocalBotPinSwitch.current?.let { BotPinSwitchCard(it) }
         GoatBotHomeStatusCard(
             snapshot = state.snapshot,
             onManageComputers = onManageComputers,
@@ -156,6 +162,26 @@ internal fun GoatBotHomeTabBody(
             onPairComputer = onPairComputer,
             onManageComputers = onManageComputers,
             onOpenChannels = onOpenChannels,
+        )
+    }
+}
+
+@Composable
+internal fun BotPinSwitchCard(pin: BotPinSwitch) {
+    val colors = GoatTheme.colors
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(GoatTokens.CardRadius),
+        color = colors.groupedCard,
+        border = BorderStroke(GoatTokens.BorderWidth, colors.border),
+    ) {
+        GoatSwitchRow(
+            title = stringResource(R.string.bot_pin_to_top),
+            checked = pin.isPinned,
+            onCheckedChange = pin.onChange,
+            subtitle = pin.fullAt?.let { pinsFullText(it) } ?: stringResource(R.string.bot_pin_to_top_detail),
+            leading = { Icon(Icons.Outlined.PushPin, null, Modifier.size(20.dp), tint = colors.foregroundMuted) },
+            enabled = pin.canChange,
         )
     }
 }

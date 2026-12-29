@@ -45,6 +45,10 @@ fn auth() -> EngineError {
     )
 }
 fn turn_failure(error: &Value) -> EngineError {
+    if super::failure::is_policy_refusal(error) {
+        let message = goat2_engine_api::policy_refusal_message("Muse Code");
+        return refused(RefusalReason::Policy, &message);
+    }
     let message = error
         .get("message")
         .and_then(Value::as_str)
@@ -343,6 +347,13 @@ mod tests {
     }
     #[test]
     fn failure_messages_are_classified() {
+        assert!(matches!(
+            turn_failure(&json!({"code":"content_filter", "message":"quota"})),
+            EngineError::Refused {
+                reason: RefusalReason::Policy,
+                ..
+            }
+        ));
         assert!(matches!(
             turn_failure(&json!({"message":"rate-limit reached"})),
             EngineError::Refused {

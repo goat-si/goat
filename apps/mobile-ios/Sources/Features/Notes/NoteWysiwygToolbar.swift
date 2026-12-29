@@ -86,7 +86,7 @@ public enum NoteMarkdownFormatter {
     ) -> Range<String.Index> {
         let total = text.utf16.count
         let clampedLoc = max(0, min(nsRange.location, total))
-        let clampedEnd = max(clampedLoc, min(clampedLoc + max(0, nsRange.length), total))
+        let clampedEnd = clampedLoc + min(max(0, nsRange.length), total - clampedLoc)
         let startUTF16 = text.utf16.index(text.utf16.startIndex, offsetBy: clampedLoc)
         let endUTF16 = text.utf16.index(text.utf16.startIndex, offsetBy: clampedEnd)
         let lower = alignIndex(startUTF16, in: text)

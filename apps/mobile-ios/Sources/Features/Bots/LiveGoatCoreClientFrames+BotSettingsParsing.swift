@@ -308,7 +308,7 @@ extension LiveGoatCoreClientBotSettingsStore {
         let snapshotObj = (root["snapshot"] as? [String: Any]) ?? root
         let homeID = nonEmpty(root["homeNodeId"]) ?? nonEmpty((snapshotObj["home"] as? [String: Any])?["nodeId"])
         if (root["type"] as? String) == "fleet_delta" || !isAbsentOrNull(root["updated"]) || !isAbsentOrNull(root["removed"]) {
-            var map = Dictionary(uniqueKeysWithValues: existing.map { ($0.nodeID, $0) })
+            var map = Dictionary(existing.map { ($0.nodeID, $0) }, uniquingKeysWith: { _, latest in latest })
             for id in stringArray(root["removed"]) { map.removeValue(forKey: id) }
             for row in dictionaryArray(root["updated"]) ?? [] {
                 if let parsed = parseFleetMachineRow(row, homeID: homeID) { map[parsed.nodeID] = parsed }
@@ -316,7 +316,7 @@ extension LiveGoatCoreClientBotSettingsStore {
             return map.values.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
         }
         guard let rawMachines = dictionaryArray(snapshotObj["machines"]) ?? dictionaryArray(snapshotObj["nodes"]) ?? dictionaryArray(snapshotObj["peers"]) else { return nil }
-        return rawMachines.compactMap { parseFleetMachineRow($0, homeID: homeID) }
+        return ThreadBoardViewModel.deduplicateLatest(rawMachines.compactMap { parseFleetMachineRow($0, homeID: homeID) })
     }
 }
 

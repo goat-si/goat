@@ -472,6 +472,11 @@ fn decode(root: &str, value: Value) -> Result<Value, String> {
         "google_ai_transfer_policy_state" => roundtrip::<GoogleAiTransferPolicyState>(value),
         "google_ai_transfer_consent_request" => roundtrip::<GoogleAiTransferConsentRequest>(value),
         "google_ai_transfer_paid_key_request" => roundtrip::<GoogleAiTransferPaidKeyRequest>(value),
+        "google_workspace_marks" => roundtrip::<GoogleWorkspaceMarks>(value),
+        "google_workspace_mark_review" => roundtrip::<GoogleWorkspaceMarkReview>(value),
+        "google_workspace_mark_review_request" => {
+            roundtrip::<GoogleWorkspaceMarkReviewRequest>(value)
+        }
         "bot_read_only_allow_record" => roundtrip::<BotReadOnlyAllowRecord>(value),
         "approval_origin" => roundtrip::<ApprovalOrigin>(value),
         "board_event" => roundtrip::<BoardEvent>(value),
@@ -520,6 +525,9 @@ fn decode(root: &str, value: Value) -> Result<Value, String> {
         "board_wake_result" => roundtrip::<BoardWakeResult>(value),
         "bot_waits_snapshot" => roundtrip::<BotWaitsSnapshot>(value),
         "bot_wait_cancel_result" => roundtrip::<BotWaitCancelResult>(value),
+        "control_approvals_snapshot" => roundtrip::<ControlApprovalsSnapshot>(value),
+        "control_lease_revoke_request" => roundtrip::<ControlLeaseRevokeRequest>(value),
+        "control_undo_request" => roundtrip::<ControlUndoRequest>(value),
         "team_routines_list_result" => roundtrip::<TeamRoutinesListResult>(value),
         _ => secret_envelope::decode(root, value),
     }
@@ -953,6 +961,9 @@ fn schema(root: &str) -> Value {
         "google_ai_transfer_policy_state" => s!(GoogleAiTransferPolicyState),
         "google_ai_transfer_consent_request" => s!(GoogleAiTransferConsentRequest),
         "google_ai_transfer_paid_key_request" => s!(GoogleAiTransferPaidKeyRequest),
+        "google_workspace_marks" => s!(GoogleWorkspaceMarks),
+        "google_workspace_mark_review" => s!(GoogleWorkspaceMarkReview),
+        "google_workspace_mark_review_request" => s!(GoogleWorkspaceMarkReviewRequest),
         "bot_read_only_allow_record" => s!(BotReadOnlyAllowRecord),
         "approval_origin" => s!(ApprovalOrigin),
         "board_event" => s!(BoardEvent),
@@ -1001,6 +1012,9 @@ fn schema(root: &str) -> Value {
         "board_wake_result" => s!(BoardWakeResult),
         "bot_waits_snapshot" => s!(BotWaitsSnapshot),
         "bot_wait_cancel_result" => s!(BotWaitCancelResult),
+        "control_approvals_snapshot" => s!(ControlApprovalsSnapshot),
+        "control_lease_revoke_request" => s!(ControlLeaseRevokeRequest),
+        "control_undo_request" => s!(ControlUndoRequest),
         "team_routines_list_result" => s!(TeamRoutinesListResult),
         _ => secret_envelope::schema(root),
     }

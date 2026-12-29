@@ -1,22 +1,33 @@
-//! Ranking: a PageRank over the files, where a file that references a name links to every other
-//! file defining it, then each file's rank spread over the definitions it uses.
+//! Ranking: a PageRank over the files, where a file that references a name links to the files
+//! defining what it can mean, then each file's rank spread over the definitions it uses; its best
+//! definition ranks with the whole file.
 //!
-//! Edge weight from a referencing file to a defining file is `sqrt(uses)` times the name's rarity
-//! (`ln(files / files referencing it)`, so names every file uses, like `map` or `new`, carry little),
-//! x10 for a focus identifier, x10 for a long compound name (`snake_case`/`camelCase`, 8+
-//! characters), x0.1 for a `_private` name or one defined in more than five files, and x50 when the
+//! A name resolves within one language family (Rust; TypeScript, TSX and JavaScript; Swift; Kotlin;
+//! Go; Python). A plain reference can mean the name's top-level and module definitions, and a member
+//! (of an impl, class, trait, protocol, ...) only where the file also names or declares that
+//! container. A member access (`x.name`), whose receiver is unknown, can mean any definition of it.
+//!
+//! Edge weight from a referencing file to a defining file is `sqrt(uses)` split over the definers
+//! the reference can mean (a tenth for a member access), times the rarity of what is meant
+//! (`ln(files / files linking to it)`, so names every file uses carry little), x10 for a focus
+//! identifier, x10 for a long compound name (`snake_case`/`camelCase`, 8+ characters), x0.1 for a
+//! `_private` or standard library name or one defined in more than five files, and x50 when the
 //! referencing file is a focus file. Names defined in more than [MAX_DEFINERS] files link nothing.
+//! "Five files" and [MAX_DEFINERS] count definers of every family: a common word stays common in a
+//! language that rarely declares it.
 //! The teleport vector favours focus files and files defining or named after a focus identifier
 //! (uniform without focus). Definitions in test files rank at a tenth. The iteration is bounded
 //! and deterministic.
 
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 
-use crate::extract::FileTags;
+use crate::extract::{Def, DefKind, FileTags};
+use crate::lang::Lang;
 
 const DAMPING: f64 = 0.85;
 const MAX_ITERATIONS: usize = 100;
-const TOLERANCE: f64 = 1e-9;
+const TOLERANCE: f64 = 1e-6;
 /// A name defined in more files than this (`new`, `default`, `render`) links no files.
 const MAX_DEFINERS: usize = 50;
 /// Rank factor of a test file's definitions.
@@ -38,6 +49,40 @@ pub(crate) struct Item {
     pub(crate) def: Option<usize>,
 }
 
+/// A linkable definition's word, and the two symbols it is reached by.
+type DefSymbols = Option<(usize, [usize; 2])>;
+
+/// What a name of one language family stands for.
+#[derive(Default)]
+struct Word {
+    /// The symbol of all its definitions (what `x.name` can mean), and of the top-level ones.
+    any: Option<usize>,
+    top: Option<usize>,
+    /// Its members as a container: `(member word, symbol)`.
+    members: Vec<(usize, usize)>,
+}
+
+/// The language a file's names resolve in: TypeScript, TSX and JavaScript are one family, and Java
+/// and Objective-C (with C headers) resolve with their interop language, Kotlin and Swift.
+fn family(rel: &str) -> Option<Lang> {
+    Some(match (Lang::of(Path::new(rel))?, rel.rsplit_once('.')?.1) {
+        (Lang::Tsx, _) => Lang::TypeScript,
+        (Lang::Outline, "java") => Lang::Kotlin,
+        (Lang::Outline, "m" | "mm" | "h") => Lang::Swift,
+        (lang, _) => lang,
+    })
+}
+
+/// The type a member belongs to (its impl, class, trait, ...); `None` at top level or in a module.
+fn container<'a>(defs: &'a [Def], def: &Def) -> Option<&'a str> {
+    let mut owner = defs.get(def.parent? as usize)?;
+    // A companion's members are reached through the class around it (`Type.create()`).
+    if owner.signature.contains("companion object") {
+        owner = defs.get(owner.parent? as usize)?;
+    }
+    (owner.kind != DefKind::Module).then_some(owner.name.as_str())
+}
+
 fn name_weight(name: &str, definers: usize, focus: bool) -> f64 {
     let mut weight = 1.0;
     if focus {
@@ -49,7 +94,12 @@ fn name_weight(name: &str, definers: usize, focus: bool) -> f64 {
     if compound && name.chars().count() >= 8 {
         weight *= 10.0;
     }
-    if name.starts_with('_') {
+    // Private names, and the standard library's or runtime's own: a use rarely means ours.
+    let std = matches!(
+        name,
+        "Copy" | "ErrorKind" | "Send" | "URL" | "clearTimeout" | "setTimeout"
+    );
+    if name.starts_with('_') || std {
         weight *= 0.1;
     }
     if definers > 5 {
@@ -86,11 +136,12 @@ pub(crate) fn is_test_path(rel: &str) -> bool {
 
 /// The ranked order of every definition (and, unless `exclude_unranked`, every file without one).
 ///
-/// A file's vote for a name reaches every other file defining it with the same weight, so the
-/// iteration runs over names: each round sums the votes per name, then hands each defining file the
-/// sum minus its own vote. That costs the number of uses plus definitions per round, not their product.
-pub(crate) fn rank(
-    files: &[RankFile<'_>],
+/// A file's vote for a symbol reaches every other file defining it with the same weight, so the
+/// iteration runs over symbols: each round sums the votes per symbol, then hands each defining file
+/// the sum minus its own vote. That costs the number of uses plus definitions per round, not their
+/// product.
+pub(crate) fn rank<'a>(
+    files: &[RankFile<'a>],
     focus_idents: &[String],
     exclude_unranked: bool,
 ) -> Vec<Item> {
@@ -101,52 +152,120 @@ pub(crate) fn rank(
     let focus: HashSet<String> = focus_idents.iter().map(|s| s.to_lowercase()).collect();
     let is_focus = |name: &str| !focus.is_empty() && focus.contains(&name.to_lowercase());
 
-    // Names by id and the files defining each, in file order.
-    let mut ids: HashMap<&str, usize> = HashMap::new();
+    // Symbols (what a reference can mean): each one's name and defining files, in file order.
+    let langs: Vec<Option<Lang>> = files.iter().map(|f| family(f.rel)).collect();
+    let size = files.iter().map(|f| f.tags.defs.len()).sum();
+    let mut index: HashMap<(Option<Lang>, &str), usize> = HashMap::with_capacity(size);
+    let mut words: Vec<Word> = Vec::new();
+    let mut members: HashMap<(usize, usize), usize> = HashMap::new();
     let mut names: Vec<&str> = Vec::new();
     let mut definers: Vec<Vec<usize>> = Vec::new();
+    // Per name, over all families: the files defining it.
+    let mut total: HashMap<&str, usize> = HashMap::with_capacity(size);
+    // Per file and definition.
+    let mut reached_by: Vec<Vec<DefSymbols>> = Vec::with_capacity(n);
     for (i, file) in files.iter().enumerate() {
-        for def in file.tags.defs.iter().filter(|d| d.graph) {
-            let id = *ids.entry(def.name.as_str()).or_insert_with(|| {
-                names.push(def.name.as_str());
+        let (lang, defs) = (langs[i], &file.tags.defs);
+        let symbols = defs.iter().map(|def| {
+            let name = def.name.as_str();
+            // Literals are never names, even where a grammar reads them as identifiers.
+            if !def.graph || matches!(name, "null" | "true" | "false") {
+                return None;
+            }
+            let mut intern = |text| {
+                *index.entry((lang, text)).or_insert_with(|| {
+                    words.push(Word::default());
+                    words.len() - 1
+                })
+            };
+            let (w, owner) = (intern(name), container(defs, def).map(&mut intern));
+            let mut symbol = || {
+                names.push(name);
                 definers.push(Vec::new());
                 definers.len() - 1
-            });
-            if definers[id].last() != Some(&i) {
-                definers[id].push(i);
+            };
+            let any = *words[w].any.get_or_insert_with(&mut symbol);
+            let own = match owner {
+                None => *words[w].top.get_or_insert_with(&mut symbol),
+                Some(owner) => *members.entry((owner, w)).or_insert_with(|| {
+                    let id = symbol();
+                    words[owner].members.push((w, id));
+                    id
+                }),
+            };
+            if definers[any].last() != Some(&i) {
+                *total.entry(name).or_default() += 1;
             }
-        }
+            for id in [any, own] {
+                if definers[id].last() != Some(&i) {
+                    definers[id].push(i);
+                }
+            }
+            Some((w, [any, own]))
+        });
+        reached_by.push(symbols.collect());
     }
+    let spread: Vec<usize> = names.iter().map(|name| total[name]).collect();
     let defines = |file: usize, id: usize| definers[id].binary_search(&file).is_ok();
-    // Per file: the linking names it uses, with `sqrt(plain) + MEMBER_FACTOR * sqrt(member)`.
+    // Per word, stamped with the file (plus one) that set it: a plain use's count and the definers
+    // it can mean, and whether the word's members were taken.
+    let mut plain = vec![(0, 0u32, 0usize); words.len()];
+    let mut taken = vec![0; words.len()];
+    let mut reach: Vec<(usize, usize)> = Vec::new();
+    // Per file: the symbols it links to, with `sqrt(uses)` shared over the definers it can mean.
     let mut uses: Vec<Vec<(usize, f64)>> = files
         .iter()
         .enumerate()
         .map(|(r, file)| {
-            let mut by_id: Vec<(usize, f64)> = Vec::new();
-            for (list, factor) in [
-                (&file.tags.refs, 1.0),
-                (&file.tags.member_refs, MEMBER_FACTOR),
-            ] {
-                for (name, count) in list {
-                    let Some(&id) = ids.get(name.as_str()) else {
-                        continue;
-                    };
-                    let others = definers[id].len() - usize::from(defines(r, id));
-                    if others > 0 && definers[id].len() <= MAX_DEFINERS {
-                        by_id.push((id, factor * f64::from(*count).sqrt()));
+            let stamp = r + 1;
+            let tags = file.tags;
+            let as_plain = tags.refs.iter().map(|x| (x, false));
+            let refs: Vec<(usize, u32, bool)> = as_plain
+                .chain(tags.member_refs.iter().map(|x| (x, true)))
+                .filter_map(|((name, count), access)| {
+                    let w = *index.get(&(langs[r], name.as_str()))?;
+                    Some((w, *count, access))
+                })
+                .collect();
+            for &(w, count, access) in &refs {
+                if !access {
+                    let top = words[w].top.map_or(0, |id| definers[id].len());
+                    plain[w] = (stamp, count, top);
+                }
+            }
+            // Plain names can also mean the members of containers the file names or declares.
+            reach.clear();
+            let declared = reached_by[r].iter().flatten().map(|(w, _)| *w);
+            for owner in refs.iter().map(|x| x.0).chain(declared) {
+                if std::mem::replace(&mut taken[owner], stamp) == stamp {
+                    continue;
+                }
+                for &(w, id) in &words[owner].members {
+                    if plain[w].0 == stamp {
+                        plain[w].2 += definers[id].len();
+                        reach.push((w, id));
                     }
                 }
             }
-            by_id.sort_by_key(|(id, _)| *id);
-            by_id.dedup_by(|later, kept| {
-                if later.0 == kept.0 {
-                    kept.1 += later.1;
-                    true
-                } else {
-                    false
+            let share = |count: u32, meant: usize| f64::from(count).sqrt() / meant as f64;
+            let mut by_id: Vec<(usize, f64)> = Vec::new();
+            for &(w, count, access) in &refs {
+                let Some(any) = words[w].any else {
+                    continue;
+                };
+                if access {
+                    by_id.push((any, MEMBER_FACTOR * share(count, definers[any].len())));
+                } else if let Some(top) = words[w].top {
+                    by_id.push((top, share(count, plain[w].2)));
                 }
+            }
+            for &(w, id) in &reach {
+                by_id.push((id, share(plain[w].1, plain[w].2)));
+            }
+            by_id.retain(|&(id, _)| {
+                spread[id] <= MAX_DEFINERS && definers[id].len() > usize::from(defines(r, id))
             });
+            by_id.sort_by_key(|(id, _)| *id);
             by_id
         })
         .collect();
@@ -162,26 +281,24 @@ pub(crate) fn rank(
         for (id, weight) in list.iter_mut() {
             let name = names[*id];
             let rarity = (n as f64 / f64::from(users[*id].max(1))).ln().max(0.1);
-            *weight *= name_weight(name, definers[*id].len(), is_focus(name)) * rarity;
+            *weight *= name_weight(name, spread[*id], is_focus(name)) * rarity;
             if files[r].focus {
                 *weight *= 50.0;
             }
             out_weight[r] += *weight * (definers[*id].len() - usize::from(defines(r, *id))) as f64;
         }
     }
-    // Per file: the linking names it defines, with its own vote weight for each (subtracted from
+    // Per file: the symbols it is reached by, with its own vote weight for each (subtracted from
     // what it receives: a file never votes for itself).
-    let defined: Vec<Vec<(usize, f64)>> = files
+    let defined: Vec<Vec<(usize, f64)>> = reached_by
         .iter()
         .enumerate()
-        .map(|(d, file)| {
-            let mut list: Vec<(usize, f64)> = file
-                .tags
-                .defs
+        .map(|(d, symbols)| {
+            let mut list: Vec<(usize, f64)> = symbols
                 .iter()
-                .filter(|def| def.graph)
-                .filter_map(|def| ids.get(def.name.as_str()).copied())
-                .filter(|id| definers[*id].len() <= MAX_DEFINERS)
+                .flatten()
+                .flat_map(|(_, ids)| *ids)
+                .filter(|&id| users[id] > 0)
                 .map(|id| {
                     let own = uses[d]
                         .binary_search_by_key(&id, |(u, _)| *u)
@@ -266,7 +383,7 @@ pub(crate) fn rank(
             break;
         }
     }
-    // What each definition receives: the votes for its name, less its own file's.
+    // What each definition receives: the votes for its symbols, less its own file's.
     votes(&rank, &mut mass);
     let flow = |d: usize, id: usize| -> f64 {
         let own_share = if out_weight[d] > 0.0 {
@@ -303,11 +420,10 @@ pub(crate) fn rank(
             bare.push(i);
             continue;
         }
+        let first = scored.len();
         for (k, def) in file.tags.defs.iter().enumerate() {
-            let mut score = match ids.get(def.name.as_str()) {
-                Some(&id) if def.graph && definers[id].len() <= MAX_DEFINERS => flow(i, id),
-                _ => 0.0,
-            };
+            let mut score: f64 =
+                reached_by[i][k].map_or(0.0, |(_, ids)| ids.iter().map(|&id| flow(i, id)).sum());
             if is_focus(&def.name) {
                 score += 1.0;
             } else if def
@@ -327,6 +443,14 @@ pub(crate) fn rank(
             } else {
                 rest.push((i, k));
             }
+        }
+        // A file's best definition ranks with the whole file, so a file used through many
+        // definitions shows even when no one of them is used enough by itself.
+        if let Some(best) = scored[first..]
+            .iter_mut()
+            .max_by(|a, b| a.0.total_cmp(&b.0))
+        {
+            best.0 = best.0.max(order_rank[i]);
         }
     }
     let by_file = |a: usize, b: usize| {
@@ -517,10 +641,32 @@ mod tests {
     }
 
     #[test]
+    fn a_literal_keyword_is_never_a_linkable_name() {
+        // The Kotlin grammar reads `null`, `true` and `false` as identifiers, and a misparsed
+        // declaration can end up named after one.
+        let misparsed = tags(&["null", "true", "false"], &[]);
+        let user = tags(&[], &[("false", 1), ("null", 6), ("true", 2)]);
+        let files = [
+            RankFile {
+                rel: "a.kt",
+                tags: &misparsed,
+                focus: false,
+            },
+            RankFile {
+                rel: "b.kt",
+                tags: &user,
+                focus: false,
+            },
+        ];
+        assert_eq!(rank(&files, &[], true), Vec::new());
+    }
+
+    #[test]
     fn weights_favour_focus_and_compound_names() {
         assert!(name_weight("compute_total", 1, false) > name_weight("total", 1, false));
         assert!(name_weight("total", 1, true) > name_weight("total", 1, false));
         assert!(name_weight("_hidden", 1, false) < name_weight("hidden", 1, false));
         assert!(name_weight("new", 9, false) < name_weight("new", 1, false));
+        assert!(name_weight("Copy", 1, false) < name_weight("Shape", 1, false));
     }
 }

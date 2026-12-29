@@ -194,8 +194,10 @@ extension GoatTerminalCoreView {
     }
 
     let scale = contentScaleFactor
-    let width = UInt32(max(floor(terminalViewport.bounds.width * scale), 1))
-    let height = UInt32(max(floor(terminalViewport.bounds.height * scale), 1))
+    // Before the view is in a window. It is laid out again with a scale of its own.
+    guard TerminalPixelGeometry.isUsable(scale: scale) else { return }
+    let width = TerminalPixelGeometry.pixels(terminalViewport.bounds.width, scale: scale)
+    let height = TerminalPixelGeometry.pixels(terminalViewport.bounds.height, scale: scale)
 
     terminalViewport.contentScaleFactor = scale
     ghostty_surface_set_content_scale(surface, Double(scale), Double(scale))
@@ -206,8 +208,8 @@ extension GoatTerminalCoreView {
     var surfaceWidth = width
     var surfaceHeight = height
     if sharedGrid.count == 2, sharedGrid[0] > 0, sharedGrid[1] > 0 {
-      surfaceWidth -= UInt32(max(fittedCols - sharedGrid[0], 0)) * fitted.cell_width_px
-      surfaceHeight -= UInt32(max(fittedRows - sharedGrid[1], 0)) * fitted.cell_height_px
+      surfaceWidth = TerminalPixelGeometry.trimmed(width, cells: fittedCols, shared: sharedGrid[0], cellPixels: fitted.cell_width_px)
+      surfaceHeight = TerminalPixelGeometry.trimmed(height, cells: fittedRows, shared: sharedGrid[1], cellPixels: fitted.cell_height_px)
       if surfaceWidth != width || surfaceHeight != height {
         ghostty_surface_set_size(surface, surfaceWidth, surfaceHeight)
       }
@@ -259,8 +261,8 @@ extension GoatTerminalCoreView {
   func observedIOSurfaceLayerPixelSize() -> (width: Int, height: Int) {
     let targetLayer = terminalViewport.layer.sublayers?.first ?? terminalViewport.layer
     let layerScale = targetLayer.contentsScale > 0 ? targetLayer.contentsScale : contentScaleFactor
-    let width = Int((targetLayer.bounds.width * layerScale).rounded())
-    let height = Int((targetLayer.bounds.height * layerScale).rounded())
+    let width = Int(saturating: (targetLayer.bounds.width * layerScale).rounded())
+    let height = Int(saturating: (targetLayer.bounds.height * layerScale).rounded())
     return (width, height)
   }
 
@@ -335,12 +337,8 @@ extension GoatTerminalCoreView {
   func emitEstimatedResize() {
     guard bounds.width > 0, bounds.height > 0 else { return }
 
-    let cellWidth = max(fontSize * 0.62, 1)
-    let cellHeight = max(fontSize * 1.35, 1)
-    let cols = max(20, min(400, Int(bounds.width / cellWidth)))
-    let terminalHeight = max(bounds.height, 0)
-    let rows = max(5, min(200, Int(terminalHeight / cellHeight)))
-    emitResize(cols: cols, rows: rows)
+    let grid = TerminalPixelGeometry.estimatedGrid(size: bounds.size, fontSize: fontSize)
+    emitResize(cols: grid.cols, rows: grid.rows)
   }
 
   func emitResize(cols: Int, rows: Int) {
@@ -359,7 +357,7 @@ extension GoatTerminalCoreView {
     // The trait collection follows the scene the view is in, which matters once
     // iPhone apps run resizable and on external displays; UIScreen.main does not.
     let scale = traitCollection.displayScale
-    if contentScaleFactor != scale {
+    if TerminalPixelGeometry.isUsable(scale: scale), contentScaleFactor != scale {
       contentScaleFactor = scale
     }
   }

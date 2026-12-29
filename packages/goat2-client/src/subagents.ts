@@ -111,13 +111,24 @@ export function buildDelegatedTaskSource(records: readonly DelegatedTaskWakeReco
     : { kind: "delegated_task", taskIds };
 }
 
-/** Driver kinds an instance id can name by itself (`codex`, `codex_work`, `claude-work`), as v1 ProviderDriverKind. */
+/** Driver kinds an instance id can name by itself (`codex`, `codex_work`, `claude-work`, `aside-2`), as v1 ProviderDriverKind. */
 const INSTANCE_DRIVER_PREFIXES: ReadonlyArray<readonly [string, string]> = [
+  ["claudecloud", "claudeCloud"],
+  ["claude-cloud", "claudeCloud"],
+  ["claude_cloud", "claudeCloud"],
   ["claudeagent", "claudeAgent"],
   ["claude", "claudeAgent"],
   ["codex", "codex"],
   ["antigravity", "antigravity"],
+  ["aside", "aside"],
   ["grok", "grok"],
+  ["devincloud", "devinCloud"],
+  ["devin-cloud", "devinCloud"],
+  ["devin_cloud", "devinCloud"],
+  ["devin", "devinCloud"],
+  ["acpregistry", "acpRegistry"],
+  ["acp-registry", "acpRegistry"],
+  ["acp_registry", "acpRegistry"],
   ["cursorcloud", "cursor"],
   ["cursor", "cursor"],
   ["geminicli", "gemini"],

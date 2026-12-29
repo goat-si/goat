@@ -666,6 +666,8 @@ impl Host {
             self.outbound_webhooks()
                 .noted(id, &appended.card, &appended.lines);
         }
+        let watched = &self.inner.mesh.remote_dispatch().lines;
+        watched.send(id, &appended.lines);
         // The card reaches `cards_tx` through the store's own card channel ([card_forward]), in
         // cardSeq order across threads; a send from here could overtake another thread's card.
         if let Some(live) = self.live_threads().get_mut(id) {
@@ -711,6 +713,12 @@ impl Host {
         });
         if wake_secret {
             self.notify_secret_request(id);
+        }
+        // Full access and the other modes differ in whether Google Workspace data is checked.
+        if (appended.lines.iter()).any(
+            |line| matches!(&line.event, LogEvent::ThreadChanged(c) if c.runtime_mode.is_some()),
+        ) {
+            self.workspace_transfer_setting_changed();
         }
     }
 

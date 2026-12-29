@@ -6,154 +6,6 @@ import AppKit
 #endif
 
 #if canImport(UIKit)
-/// Lightweight `UITextView` subclass that draws RN 1:1 rounded surface + 1pt hairline borders
-/// behind contiguous `.goatBlockquoteSurface` attributed ranges without breaking continuous
-/// cross-block text selection.
-final class GoatSelectableProseUITextView: UITextView {
-    static let defaultContainerWidth: CGFloat = 390
-    var quoteFillColor: UIColor = .clear
-    var quoteBorderColor: UIColor = .clear
-    private var lastSyncedLayoutWidth: CGFloat = 0
-    private var lastSyncedTextLength: Int = -1
-    private var needsTextLayoutSync: Bool = true
-    /// Set by a view that made its own TextKit objects; nothing else holds on to it.
-    var ownContent: NSTextContentStorage?
-
-    func markTextLayoutDirty() {
-        needsTextLayoutSync = true
-    }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        let targetWidth = bounds.width > 0 ? bounds.width : textContainer.size.width
-        guard targetWidth > 0 else { return }
-        let widthChanged = abs(textContainer.size.width - targetWidth) > 0.5
-        if widthChanged || textContainer.size.height < bounds.height {
-            textContainer.size = CGSize(width: targetWidth, height: .greatestFiniteMagnitude)
-        }
-        let currentLength = textStorage.length
-        if needsTextLayoutSync || widthChanged || abs(lastSyncedLayoutWidth - targetWidth) > 0.5 || lastSyncedTextLength != currentLength {
-            syncTextLayoutIfNeeded(width: targetWidth)
-        }
-    }
-
-    override func didMoveToWindow() {
-        super.didMoveToWindow()
-        guard window != nil else { return }
-        ensurePositiveContainerWidth(fallback: window?.windowScene?.screen.bounds.width ?? Self.defaultContainerWidth)
-        needsTextLayoutSync = true
-        setNeedsLayout()
-        setNeedsDisplay()
-    }
-
-    func ensurePositiveContainerWidth(fallback: CGFloat = GoatSelectableProseUITextView.defaultContainerWidth) {
-        let preferred = bounds.width > 0
-            ? bounds.width
-            : (fallback.isFinite && fallback > 0 ? fallback : Self.defaultContainerWidth)
-        if textContainer.size.width <= 0 || (bounds.width > 0 && abs(textContainer.size.width - bounds.width) > 0.5) {
-            textContainer.size = CGSize(width: preferred, height: .greatestFiniteMagnitude)
-            needsTextLayoutSync = true
-        }
-    }
-
-    func syncTextLayoutIfNeeded(width: CGFloat? = nil) {
-        guard textStorage.length > 0 else {
-            lastSyncedTextLength = 0
-            needsTextLayoutSync = false
-            return
-        }
-        let targetWidth = width ?? (bounds.width > 0 ? bounds.width : textContainer.size.width)
-        let effectiveWidth = targetWidth > 0 ? targetWidth : Self.defaultContainerWidth
-        if textContainer.size.width <= 0 || abs(textContainer.size.width - effectiveWidth) > 0.5 {
-            textContainer.size = CGSize(width: effectiveWidth, height: .greatestFiniteMagnitude)
-        }
-        if let layoutManager = textLayoutManager {
-            layoutManager.ensureLayout(for: layoutManager.documentRange)
-            layoutManager.textViewportLayoutController.layoutViewport()
-        }
-        lastSyncedLayoutWidth = effectiveWidth
-        lastSyncedTextLength = textStorage.length
-        needsTextLayoutSync = false
-    }
-
-    override func draw(_ rect: CGRect) {
-        drawBlockquoteSurfaces()
-        drawMarks()
-        super.draw(rect)
-    }
-
-    private func drawBlockquoteSurfaces() {
-        let attributed = textStorage
-        guard attributed.length > 0 else { return }
-        let fullRange = NSRange(location: 0, length: attributed.length)
-        var quoteRanges: [NSRange] = []
-        attributed.enumerateAttribute(.goatBlockquoteSurface, in: fullRange, options: []) { value, range, _ in
-            guard (value as? Bool) == true else { return }
-            if let last = quoteRanges.last, last.location + last.length == range.location {
-                quoteRanges[quoteRanges.count - 1] = NSRange(location: last.location, length: last.length + range.length)
-            } else {
-                quoteRanges.append(range)
-            }
-        }
-        guard !quoteRanges.isEmpty else { return }
-
-        let cornerRadius = ThreadRNFeedStyle.blockquoteCornerRadius
-        let verticalPad: CGFloat = 6
-
-        for nsRange in quoteRanges {
-            guard let textBounds = boundingVerticalSpan(for: nsRange) else { continue }
-            let topY = max(0.5, floor(textBounds.minY - verticalPad))
-            let bottomY = min(bounds.height - 0.5, ceil(textBounds.maxY + verticalPad))
-            let boxRect = CGRect(
-                x: 0.5,
-                y: topY,
-                width: max(0, bounds.width - 1),
-                height: max(0, bottomY - topY)
-            )
-            guard boxRect.width > 2, boxRect.height > 2 else { continue }
-            let path = UIBezierPath(roundedRect: boxRect, cornerRadius: cornerRadius)
-            quoteFillColor.setFill()
-            path.fill()
-            if quoteBorderColor.cgColor.alpha > 0.001 {
-                quoteBorderColor.setStroke()
-                path.lineWidth = ThreadRNFeedStyle.blockquoteBorderWidth
-                path.stroke()
-            }
-        }
-    }
-
-    private func boundingVerticalSpan(for nsRange: NSRange) -> CGRect? {
-        guard let textLayoutManager = textLayoutManager,
-              let contentManager = textLayoutManager.textContentManager,
-              let start = contentManager.location(contentManager.documentRange.location, offsetBy: nsRange.location),
-              let end = contentManager.location(start, offsetBy: nsRange.length),
-              let textRange = NSTextRange(location: start, end: end)
-        else {
-            return nil
-        }
-        textLayoutManager.ensureLayout(for: textRange)
-        var unionRect = CGRect.null
-        _ = textLayoutManager.enumerateTextLayoutFragments(from: start, options: [.ensuresLayout]) { fragment in
-            if fragment.rangeInElement.location.compare(end) != .orderedAscending { return false }
-            let frame = fragment.layoutFragmentFrame
-            if fragment.textLineFragments.isEmpty {
-                if frame.height > 0 {
-                    unionRect = unionRect.isNull ? frame : unionRect.union(frame)
-                }
-            } else {
-                for line in fragment.textLineFragments {
-                    let lineRect = line.typographicBounds.offsetBy(dx: frame.minX, dy: frame.minY)
-                    if lineRect.height > 0 {
-                        unionRect = unionRect.isNull ? lineRect : unionRect.union(lineRect)
-                    }
-                }
-            }
-            return true
-        }
-        return unionRect.isNull ? nil : unionRect
-    }
-}
-
 /// Unified full-width `UITextView` wrapper rendering one contiguous markdown prose segment
 /// (headings, paragraphs, bullet/ordered/nested lists, blockquotes) so iOS blue text-selection
 /// handles drag continuously across bullets and paragraphs without stopping, while keeping
@@ -182,7 +34,8 @@ struct SelectableMarkdownTextView: UIViewRepresentable {
         view.isSelectable = true
         view.isScrollEnabled = false
         view.backgroundColor = .clear
-        view.contentMode = .redraw
+        // Not .redraw: that draws every paragraph again whenever a growing reply gets a line. See layoutSubviews.
+        if #available(iOS 27.0, *) { view.contentMode = .topLeft } else { view.contentMode = .redraw }
         view.textContainerInset = .zero
         view.textContainer.lineFragmentPadding = 0
         view.textContainer.maximumNumberOfLines = 0
@@ -223,6 +76,7 @@ struct SelectableMarkdownTextView: UIViewRepresentable {
             uiView.resignFirstResponder()
         }
         uiView.delegate = nil
+        uiView.stopGrowingWithoutDrawing()
         uiView.selectedTextRange = nil
         uiView.attributedText = nil
         uiView.quoteFillColor = .clear
@@ -272,6 +126,7 @@ struct SelectableMarkdownTextView: UIViewRepresentable {
             view.setNeedsDisplay()
         }
 
+        view.isGrowing = liveSizes != nil
         // Avoid reassigning `attributedText` when the cached prose result is unchanged so active
         // iOS selection handles are never interrupted during parent SwiftUI re-renders.
         if needsApply(context.coordinator) {

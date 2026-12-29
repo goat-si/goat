@@ -781,6 +781,11 @@ pub struct ServerProviderEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub auto_compact_window: Option<u32>,
+    /// Aside only: the person lets Aside's one goat2 MCP server act as the GOAT thread whose turn is running. Absent
+    /// when it is off, for other drivers and on an older host.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(optional, as = "Option<bool>")]
+    pub share_active_thread_mcp: bool,
     /// Whether this account can take work and, if not, why and until when. Absent while the account is open
     /// with nothing to say, on an older host, and before the first check.
     #[serde(default, skip_serializing_if = "Option::is_none")]

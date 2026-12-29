@@ -161,18 +161,27 @@ internal object LiveGoatBotFullSupport {
             else -> request?.takeUnless { it.isItemMissing || it.kind == ProviderRequestKind.PERMISSION }?.let { botKind(it.kind) } ?: GoatBotApprovalKind.COMMAND
         }
         val detail = request?.detail?.takeIf(String::isNotBlank) ?: payload.command.ifBlank { payload.riskLabel }
+        val humanApproval = request?.humanApproval
+        val safeAppName = if (humanApproval != null) {
+            ""
+        } else {
+            payload.title.takeUnless { payload.itemId != null && it.length < detail.length && detail.startsWith(it.trim()) }
+                ?: request?.appName.orEmpty()
+        }
         return GoatBotApprovalRequest(
             requestId = payload.approvalId,
             kind = kind,
             // The start of a command is no name for it. The card then says what kind of request it is.
-            appName = payload.title.takeUnless { payload.itemId != null && it.length < detail.length && detail.startsWith(it.trim()) } ?: request?.appName.orEmpty(),
+            // Structured human_approval/1 cards never put untrusted root text into the bold card title.
+            appName = safeAppName,
             detail = detail,
             reason = payload.reason ?: request?.reason.orEmpty(),
             options = approvalChoices(request?.let(::offeredOptions), request?.isTextCut == true),
-            requiresBiometric = true,
+            requiresBiometric = humanApproval == null,
             isTextCut = request?.isTextCut == true,
             canLoadWhole = request?.canLoadWhole == true,
             codeCell = request?.codeCell,
+            humanApproval = humanApproval,
         )
     }
 
@@ -209,17 +218,20 @@ internal object LiveGoatBotFullSupport {
             ?: pending.reason?.takeIf { it.isNotBlank() }
             ?: pending.appName?.takeIf { it.isNotBlank() }
             ?: "Approval needed"
+        val humanApproval = pending.humanApproval
         return GoatBotApprovalRequest(
             requestId = pending.requestId,
             kind = botKind(pending.kind),
-            appName = pending.appName?.takeIf { it.isNotBlank() } ?: summary,
+            // Structured human_approval/1 cards never fall back to raw detail/reason as the bold card title.
+            appName = if (humanApproval != null) "" else (pending.appName?.takeIf { it.isNotBlank() } ?: summary),
             detail = summary,
             reason = pending.reason.orEmpty(),
             options = approvalChoices(offeredOptions(pending), pending.isTextCut),
-            requiresBiometric = true,
+            requiresBiometric = humanApproval == null,
             isTextCut = pending.isTextCut,
             canLoadWhole = pending.canLoadWhole,
             codeCell = pending.codeCell,
+            humanApproval = humanApproval,
         )
     }
 

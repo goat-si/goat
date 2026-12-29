@@ -221,21 +221,23 @@ impl FillPlanner {
     /// The next group that is read without being asked for.
     fn next_by_itself(&self) -> Option<&Entry> {
         let is_reading = |e: &Entry| e.state == FillState::Reading;
-        let taken: u64 = self
+        // A host can send any total, so the sums stop at the largest number, which is over the limit.
+        let asked = |e: &Entry| {
+            e.read()
+                .saturating_add(if is_reading(e) { e.next_page() } else { 0 })
+        };
+        let taken = self
             .entries
             .values()
-            .map(|e| e.read() + if is_reading(e) { e.next_page() } else { 0 })
-            .sum();
+            .fold(0u64, |sum, e| sum.saturating_add(asked(e)));
         // reads run side by side, so what the other groups still need is kept free for them
-        let kept_free: u64 = self
+        let kept_free = self
             .entries
             .values()
             .filter(|e| !e.group.is_owner_missing && (e.can_read() || is_reading(e)))
-            .map(|e| {
-                let asked = e.read() + if is_reading(e) { e.next_page() } else { 0 };
-                e.group.total.saturating_sub(asked)
-            })
-            .sum();
+            .fold(0u64, |sum, e| {
+                sum.saturating_add(e.group.total.saturating_sub(asked(e)))
+            });
         self.entries
             .values()
             .filter(|e| e.can_read())
@@ -246,7 +248,7 @@ impl FillPlanner {
                 } else {
                     0
                 };
-                taken + others + e.next_page() <= FILL_LIMIT
+                taken.saturating_add(others).saturating_add(e.next_page()) <= FILL_LIMIT
             })
     }
 

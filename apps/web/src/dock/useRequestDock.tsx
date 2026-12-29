@@ -42,7 +42,7 @@ import { checkPermissionsAgain, sendSecretAnswer } from "./requestDockRequests.t
 import { useNavigate } from "../npm-shims/tanstack-react-router";
 import { derivePendingUserInputProgress } from "../pendingUserInput.ts";
 import { composerPlaceholder } from "../composerPlaceholder.ts";
-import { keepDock, keptDock, keptDocks, useDockLoading, type DockDrafts } from "./keptDocks.ts";
+import { keepDock, keptDock, keptDocks, keptDockValues, useDockLoading, type DockDrafts } from "./keptDocks.ts";
 import { DockArrivalRegion, DockNewMark, DockPendingList } from "./DockPendingList.tsx";
 import { NO_ARRIVALS, nextArrivals } from "./pendingArrivals.ts";
 import { ComposerBanner } from "../components/chat/ComposerBanner.tsx";
@@ -179,7 +179,7 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
   const { threadId, resolve, draft, setDraft } = input;
   const keepKey = input.draftScope ?? threadId;
   const loading = useDockLoading(input.keptDraftKey);
-  const [kept] = useState(() => (keepKey === null || loading ? undefined : keptDock(keepKey, input.keptDraftKey)));
+  const [kept] = useState(() => (keepKey === null || loading ? undefined : keptDockValues(keepKey, input.keptDraftKey)));
   const loadedKey = useRef(loading ? undefined : keepKey);
   const hostClient = useOptionalHostClient();
   const navigate = useNavigate();
@@ -345,7 +345,7 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
     swapComposerText();
     // After every commit: what this dock holds now is what a remount finds (#3474).
     if (keepKey !== null && !loading) {
-      const now = { drafts: draftsRef.current, indexes, message: message.current, shownMode: shownMode.current, arrivals: listing ? arrivals : keptDocks.get(keepKey)?.arrivals, own: message.current ?? draft, messageDraftKey: input.messageDraftKey, restore: setDraft };
+      const now = { drafts: draftsRef.current, indexes, message: message.current, shownMode: shownMode.current, arrivals: listing ? arrivals : keptDocks.get(keepKey)?.arrivals, own: message.current ?? draft, messageDraftKey: input.messageDraftKey, ...(message.current !== null && !input.messageDraftKey ? { restore: setDraft } : {}) };
       keepDock(keepKey, now, input.keptDraftKey, input.disabled === true ? null : input.openRequests);
     }
   });

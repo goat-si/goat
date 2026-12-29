@@ -508,7 +508,7 @@ public final class LocalAgentActivityCoordinator {
                 } else {
                     date = Date()
                 }
-                return Int64(date.timeIntervalSince1970 * 1000)
+                return Int64(saturating: date.timeIntervalSince1970 * 1000)
             },
             onApprovalDecision: { [weak self] reply in
                 guard let self else { throw WatchApprovalClosedError() }

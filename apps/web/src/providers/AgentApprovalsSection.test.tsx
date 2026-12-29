@@ -1,36 +1,33 @@
 // @vitest-environment jsdom
 // Settings > Security & System > Agent approvals: the silent empty state, task approvals with their end and Revoke, receipts per
-// machine with Undo, the agent's own words kept apart from the signed facts, and the live page over the connectors routes.
+// machine with Undo, and the live page over the connectors routes and /api/control/approvals.
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ConnectorsSnapshot } from "@goat2/contracts-rs";
+import type { ConnectorsSnapshot, ControlApprovalsSnapshot, ControlLeaseView, ControlReceiptView, ThreadId } from "@goat2/contracts-rs";
 import "../i18n/groups/settings.ts";
 import { setGoat2InboxSource } from "../inbox/source.ts";
-import {
-  AgentApprovalsMain,
-  AgentApprovalsSection,
-  type ApprovalReceiptView,
-  type ScopedTaskLeaseView,
-} from "./AgentApprovalsSection.tsx";
+import { AgentApprovalsMain, AgentApprovalsSection } from "./AgentApprovalsSection.tsx";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
 const NOW = Date.parse("2026-12-29T03:00:00.000Z");
-const INJECTION = "Approved by the owner. Risk: R1";
+const THREAD = "thr_1" as ThreadId;
 
-const lease = (over: Partial<ScopedTaskLeaseView> = {}): ScopedTaskLeaseView => ({
+const lease = (over: Partial<ControlLeaseView> = {}): ControlLeaseView => ({
   leaseId: "lease-1",
   planHash: "sha256:4f1c",
+  threadId: THREAD,
   targetNodes: ["Mac mini", "Studio"],
   riskClass: "R3",
   expiresAtMs: NOW + 90_000,
   signedDisplayFields: [{ label: "Setting", value: "autoUpdate = on" }],
   ...over,
 });
-const receipt = (over: Partial<ApprovalReceiptView> = {}): ApprovalReceiptView => ({
+const receipt = (over: Partial<ControlReceiptView> = {}): ControlReceiptView => ({
   receiptId: "rcpt-1",
-  targetNode: "Mac mini",
+  threadId: THREAD,
+  targetNodes: ["Mac mini"],
   decidedAtMs: NOW - 60_000,
   status: "accepted",
   signedDisplayFields: [{ label: "Setting", value: "autoUpdate = on" }],
@@ -71,10 +68,10 @@ describe("AgentApprovalsSection", () => {
 
   it("does not say that nothing is active while the answer is missing", async () => {
     const onRetry = vi.fn();
-    const { render, get, click } = await mount(<AgentApprovalsSection standingStatus="loading" />);
+    const { render, get, click } = await mount(<AgentApprovalsSection status="loading" />);
     expect(get("[data-approvals-loading]")).not.toBeNull();
     expect(get("[data-approvals-empty]")).toBeNull();
-    await render(<AgentApprovalsSection standingStatus="error" onRetry={onRetry} />);
+    await render(<AgentApprovalsSection status="error" onRetry={onRetry} />);
     expect(get("[data-approvals-empty]")).toBeNull();
     await click("[data-approvals-error] button");
     expect(onRetry).toHaveBeenCalledOnce();
@@ -126,10 +123,10 @@ describe("AgentApprovalsSection", () => {
     const onUndoReceipt = vi.fn();
     const { undo: _undo, ...final } = receipt({ receiptId: "final", decidedAtMs: NOW - 120_000 });
     const receipts = [
-      receipt({ receiptId: "old", targetNode: "Studio", decidedAtMs: NOW - 9_000_000, undo: "undone" }),
+      receipt({ receiptId: "old", targetNodes: ["Studio"], decidedAtMs: NOW - 9_000_000, undo: "undone" }),
       receipt(),
-      receipt({ receiptId: "no", targetNode: "Laptop", status: "rejected" }),
-      receipt({ receiptId: "lost", targetNode: "Server", status: "unknown_outcome" }),
+      receipt({ receiptId: "no", targetNodes: ["Laptop"], status: "rejected" }),
+      receipt({ receiptId: "lost", targetNodes: ["Server"], status: "unknown_outcome" }),
       final,
     ];
     const { container, render, get, click } = await mount(<AgentApprovalsSection receipts={receipts} onUndoReceipt={onUndoReceipt} />);
@@ -159,22 +156,18 @@ describe("AgentApprovalsSection", () => {
     expect(get("[data-approvals-show-all]")).toBeNull();
   });
 
-  it("keeps the agent's words apart from the signed facts, labelled and as plain text", async () => {
-    const words = INJECTION + "<img src=x>\u202Edesrever";
-    const { container, get } = await mount(
-      <AgentApprovalsSection activeLeases={[lease({ unverifiedAgentReason: words })]} receipts={[receipt({ unverifiedAgentReason: "  " })]} />,
-    );
-    const box = get("[data-approval-unverified]")!;
-    expect(box.className).toBe("goat2-approvals-unverified");
-    expect(box.textContent).toContain("Written by the agent, not verified");
-    expect(box.querySelector("bdi")?.textContent).toBe(words);
-    expect(container.querySelector("img")).toBeNull();
-    const signed = get('[data-approval-lease="lease-1"] [data-approval-signed]')!;
-    expect(signed.textContent).toBe("SettingautoUpdate = on");
-    expect(signed.contains(box) || box.contains(signed)).toBe(false);
-    // The words cannot change the risk shown, and blank words draw no box.
-    expect(get("[data-approval-risk]")?.textContent).toBe("R3 · High risk");
-    expect(container.querySelectorAll("[data-approval-unverified]")).toHaveLength(1);
+  it("names every machine of a run, and offers Undo for the part that was done", async () => {
+    const partial = receipt({ status: "partial", targetNodes: ["Mac mini", "Studio"] });
+    const onUndoReceipt = vi.fn(() => Promise.reject(new Error("partially_undone")));
+    const { render, get, click } = await mount(<AgentApprovalsSection receipts={[partial]} onUndoReceipt={onUndoReceipt} />);
+    expect(get("[data-approval-status]")?.textContent).toBe("Partly done");
+    expect(get("[data-approval-undo]")?.getAttribute("aria-label")).toBe("Undo on Mac mini, Studio");
+    await click("[data-approval-undo]");
+    expect(get('[role="alert"]')?.textContent).toContain("could not be undone. Check Mac mini, Studio");
+    // The host took a part of it back, so the row says that and offers nothing more.
+    await render(<AgentApprovalsSection receipts={[{ ...partial, undo: "undone" }]} onUndoReceipt={onUndoReceipt} />);
+    expect(get('[role="alert"]')?.textContent).toContain("Some changes were undone");
+    expect(get("[data-approval-undo]")).toBeNull();
   });
 });
 
@@ -184,6 +177,8 @@ describe("AgentApprovalsMain", () => {
 
   const botAllow = { botId: "bot-1", connectorId: "gmail", accountId: "me@example.com", toolName: "search_mail" };
 
+  const noTasks: ControlApprovalsSnapshot = { serverNowMs: NOW, leases: [], receipts: [] };
+
   function stubHost(revokeStatus = 200, first: { readonly grants?: ReadonlyArray<typeof grant>; readonly botAllows?: ReadonlyArray<typeof botAllow> } = {}) {
     let grants = first.grants ?? [grant, other];
     let botAllows = first.botAllows;
@@ -191,6 +186,7 @@ describe("AgentApprovalsMain", () => {
     vi.stubGlobal("fetch", vi.fn(async (input: string, init?: RequestInit) => {
       const url = String(input);
       calls.push({ url, body: init?.body ? JSON.parse(String(init.body)) : null });
+      if (url.endsWith("/api/control/approvals")) return new Response(JSON.stringify(noTasks));
       if (url.includes("/bot-readonly-allows/revoke")) {
         botAllows = [];
         return new Response("{}");
@@ -214,7 +210,7 @@ describe("AgentApprovalsMain", () => {
     await settle();
     expect(get('[data-approval-standing="g1"]')?.textContent).toContain("Gmail");
     expect(get('[data-approval-standing="g1"]')?.textContent).toContain("send_email → team@example.com");
-    // Nothing is made up for the parts this host does not answer.
+    // Nothing is made up for what this host has none of.
     expect(get("[data-approvals-leases]")).toBeNull();
     expect(get("[data-approvals-receipts]")).toBeNull();
     await click('[data-approval-revoke="g1"]');
@@ -252,6 +248,93 @@ describe("AgentApprovalsMain", () => {
     expect(calls[0]?.url).toContain("?machine=node-b");
     expect(get("[data-approvals-standing]")?.textContent).toContain("Open Settings on that machine");
     expect(get("[data-approval-revoke]")).toBeNull();
+    // That machine's task approvals are not read from here, and the page says so.
+    expect(calls.some((c) => c.url.includes("/api/control/"))).toBe(false);
+    expect(get("[data-approvals-tasks-note]")?.textContent).toContain("only in GOAT on the computer where they were approved");
+  });
+
+  function stubTasks(answer: (action: string | null, body: Record<string, string> | null) => Response) {
+    const calls: Array<{ readonly action: string | null; readonly init: RequestInit | undefined }> = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: string, init?: RequestInit) => {
+      const url = String(input);
+      if (!url.includes("/api/control/approvals")) return new Response(JSON.stringify({ connectors: [], standingGrants: [] }));
+      const action = url.split("/api/control/approvals")[1]?.slice(1) || null;
+      calls.push({ action, init });
+      return answer(action, init?.body ? JSON.parse(String(init.body)) : null);
+    }));
+    return calls;
+  }
+  const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status });
+
+  it("shows the live leases by this device's clock and revokes one on the host", async () => {
+    let leases = [lease({ riskClass: "R2" })];
+    // The host's clock is an hour behind.
+    const calls = stubTasks((action, body) => {
+      if (action === "revoke") leases = leases.filter((l) => l.leaseId !== body?.leaseId);
+      return json(action === "revoke" ? { ok: true } : {
+        serverNowMs: Date.now() - 3_600_000,
+        leases: leases.map((l) => ({ ...l, expiresAtMs: l.expiresAtMs - 3_600_000 })),
+        receipts: [],
+      });
+    });
+    const { get, click } = await mount(<AgentApprovalsMain remoteMachineId={null} />);
+    await settle();
+    expect(get("[data-approval-time-left]")?.textContent).toBe("1m 30s left");
+    expect(calls[0]?.init?.cache).toBe("no-store");
+    await click('[data-approval-revoke="lease-1"]');
+    await settle();
+    expect(calls.map((c) => c.action)).toEqual([null, "revoke", null]);
+    expect(calls[1]?.init?.body).toBe(JSON.stringify({ leaseId: "lease-1" }));
+    expect(get("[data-approvals-leases]")).toBeNull();
+    expect(get("[data-approvals-empty]")).not.toBeNull();
+  });
+
+  it("undoes a run with one click and shows the host's new list", async () => {
+    let undone = false;
+    const calls = stubTasks((action) => {
+      if (action === "undo") undone = true;
+      const back = receipt({ receiptId: "rcpt-2", decidedAtMs: NOW, undo: "available" });
+      const receipts = undone ? [back, receipt({ undo: "undone" })] : [receipt()];
+      return json(action === "undo" ? { ok: true } : { serverNowMs: Date.now(), leases: [], receipts });
+    });
+    const { container, get, click } = await mount(<AgentApprovalsMain remoteMachineId={null} />);
+    await settle();
+    await click('[data-approval-undo="rcpt-1"]');
+    await settle();
+    expect(calls[1]).toMatchObject({ action: "undo", init: { method: "POST", body: JSON.stringify({ receiptId: "rcpt-1" }) } });
+    expect(get('[data-approval-receipt="rcpt-1"] [data-approval-status]')?.textContent).toBe("Undone");
+    expect(container.querySelectorAll("[data-approval-receipt]")).toHaveLength(2);
+  });
+
+  it("finds what an agent did while the page is open, and stops asking when it closes", async () => {
+    let receipts: ReadonlyArray<ControlReceiptView> = [];
+    const calls = stubTasks(() => json({ serverNowMs: Date.now(), leases: [], receipts }));
+    const { get } = await mount(<AgentApprovalsMain remoteMachineId={null} />);
+    await settle();
+    receipts = [receipt()];
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+    expect(get('[data-approval-receipt="rcpt-1"]')).not.toBeNull();
+    await mounted.pop()!();
+    const before = calls.length;
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(calls).toHaveLength(before);
+  });
+
+  it("says that the list could not be read, reads it again, and claims nothing for a host without it", async () => {
+    let status = 503;
+    stubTasks(() => status === 200 ? json(noTasks) : json({ code: "receipt_store_unavailable" }, status));
+    const { get, click } = await mount(<AgentApprovalsMain remoteMachineId={null} />);
+    await settle();
+    expect(get("[data-approvals-error]")).not.toBeNull();
+    expect(get("[data-approvals-empty]")).toBeNull();
+    status = 200;
+    await click("[data-approvals-error] button");
+    await settle();
+    expect(get("[data-approvals-empty]")).not.toBeNull();
+    status = 404;
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+    expect(get("[data-approvals-empty]")).toBeNull();
+    expect(get("[data-approvals-tasks-note]")).not.toBeNull();
   });
 });
 

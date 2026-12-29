@@ -1,0 +1,291 @@
+{
+  "approvals": [
+    {
+      "name": "empty_silent_state",
+      "input": {
+        "nowMs": 1798513200000
+      },
+      "expect": {
+        "waitingCount": 0,
+        "activeLeases": [],
+        "standing": [],
+        "receipts": [],
+        "defaultReceiptsShown": 5,
+        "isEmptyActive": true,
+        "isRemoteReadOnly": false
+      }
+    },
+    {
+      "name": "populated_local_with_expired_lease_and_bot_allow",
+      "input": {
+        "nowMs": 1798513200000,
+        "waitingCount": 2,
+        "supportsLeaseRevoke": true,
+        "supportsReceiptUndo": true,
+        "connectorsSnapshot": {
+          "connectors": [
+            { "id": "gmail", "displayName": "Gmail" }
+          ],
+          "standingGrants": [
+            {
+              "grantId": "g1",
+              "accountId": "me@example.com",
+              "connectorId": "gmail",
+              "action": "send_email",
+              "recipientOrTarget": "team@example.com",
+              "createdAtMs": 1798426800000
+            }
+          ],
+          "botReadOnlyAllows": [
+            {
+              "botId": "bot-1",
+              "connectorId": "gmail",
+              "accountId": "me@example.com",
+              "toolName": "search_mail"
+            }
+          ]
+        },
+        "bots": [
+          { "id": "bot-1", "name": "Reviewer" }
+        ],
+        "activeLeases": [
+          {
+            "leaseId": "lease-1",
+            "planHash": "sha256:4f1c",
+            "targetNodes": ["Mac mini", "Studio"],
+            "riskClass": "R3",
+            "expiresAtMs": 1798513290000,
+            "signedDisplayFields": [
+              { "label": "Setting", "value": "autoUpdate = on" }
+            ],
+            "unverifiedAgentReason": "Rollout patch"
+          },
+          {
+            "leaseId": "lease-gone",
+            "planHash": "sha256:0000",
+            "targetNodes": ["Laptop"],
+            "riskClass": "R1",
+            "expiresAtMs": 1798513200000,
+            "signedDisplayFields": []
+          }
+        ],
+        "receipts": [
+          {
+            "receiptId": "rcpt-old",
+            "targetNode": "Studio",
+            "decidedAtMs": 1798510000000,
+            "status": "unknown_outcome",
+            "signedDisplayFields": [],
+            "undo": "available"
+          },
+          {
+            "receiptId": "rcpt-new",
+            "targetNode": "Mac mini",
+            "decidedAtMs": 1798513140000,
+            "status": "accepted",
+            "signedDisplayFields": [
+              { "label": "Setting", "value": "autoUpdate = on" }
+            ],
+            "undo": "available"
+          }
+        ]
+      },
+      "expect": {
+        "waitingCount": 2,
+        "activeLeases": [
+          {
+            "leaseId": "lease-1",
+            "planHash": "sha256:4f1c",
+            "targetNodes": ["Mac mini", "Studio"],
+            "riskClass": "R3",
+            "riskTone": "warn",
+            "expiresAtMs": 1798513290000,
+            "remainingMs": 90000,
+            "compactTimeLeft": "1m 30s",
+            "signedDisplayFields": [
+              { "label": "Setting", "value": "autoUpdate = on" }
+            ],
+            "unverifiedAgentReason": "Rollout patch",
+            "canRevoke": true
+          }
+        ],
+        "standing": [
+          {
+            "grantId": "g1",
+            "app": "Gmail",
+            "account": "me@example.com",
+            "action": "send_email",
+            "target": "team@example.com",
+            "createdAtMs": 1798426800000,
+            "revokeKind": "standing_grant",
+            "canRevoke": true
+          },
+          {
+            "grantId": "[\"bot\",\"bot-1\",\"gmail\",\"me@example.com\",\"search_mail\"]",
+            "app": "Gmail",
+            "account": "me@example.com",
+            "action": "search_mail",
+            "bot": "Reviewer",
+            "revokeKind": "bot_readonly_allow",
+            "revokeBotAllow": {
+              "botId": "bot-1",
+              "connectorId": "gmail",
+              "accountId": "me@example.com",
+              "toolName": "search_mail"
+            },
+            "canRevoke": true
+          }
+        ],
+        "receipts": [
+          {
+            "receiptId": "rcpt-new",
+            "targetNode": "Mac mini",
+            "decidedAtMs": 1798513140000,
+            "status": "accepted",
+            "statusTone": "muted",
+            "signedDisplayFields": [
+              { "label": "Setting", "value": "autoUpdate = on" }
+            ],
+            "undo": "available",
+            "canUndo": true
+          },
+          {
+            "receiptId": "rcpt-old",
+            "targetNode": "Studio",
+            "decidedAtMs": 1798510000000,
+            "status": "unknown_outcome",
+            "statusTone": "warn",
+            "signedDisplayFields": [],
+            "undo": "available",
+            "canUndo": false
+          }
+        ],
+        "defaultReceiptsShown": 5,
+        "isEmptyActive": false,
+        "isRemoteReadOnly": false
+      }
+    },
+    {
+      "name": "remote_machine_hides_inbox_count_and_revoke",
+      "input": {
+        "nowMs": 1798513200000,
+        "waitingCount": 5,
+        "remoteMachineId": "node-b",
+        "supportsLeaseRevoke": true,
+        "supportsReceiptUndo": true,
+        "connectorsSnapshot": {
+          "connectors": [{ "id": "gmail", "displayName": "Gmail" }],
+          "standingGrants": [
+            {
+              "grantId": "g1",
+              "accountId": "me@example.com",
+              "connectorId": "gmail",
+              "action": "send_email",
+              "recipientOrTarget": "team@example.com"
+            }
+          ]
+        }
+      },
+      "expect": {
+        "waitingCount": 0,
+        "activeLeases": [],
+        "standing": [
+          {
+            "grantId": "g1",
+            "app": "Gmail",
+            "account": "me@example.com",
+            "action": "send_email",
+            "target": "team@example.com",
+            "revokeKind": "standing_grant",
+            "canRevoke": false
+          }
+        ],
+        "receipts": [],
+        "defaultReceiptsShown": 5,
+        "isEmptyActive": false,
+        "isRemoteReadOnly": true
+      }
+    }
+  ],
+  "humanApprovalCards": [
+    {
+      "name": "structured_card_with_origin_and_redaction",
+      "wire": {
+        "kind": "approval",
+        "humanApproval": {
+          "schema": "human_approval/1",
+          "actionSummary": "Apply update on fleet",
+          "targetHost": "mac-studio",
+          "scope": "control.update",
+          "riskClass": "R3",
+          "leaseTtlSeconds": 900,
+          "origin": "https://user:pass@hub.trygoat.ai:8443/control/plan?token=secret123",
+          "signedDisplayFields": [
+            { "label": "Target", "value": "mac-studio" },
+            { "label": "Authorization", "value": "Bearer tok_1234567890" }
+          ],
+          "unverifiedAgentReason": "Urgent security update"
+        }
+      },
+      "expect": {
+        "schema": "human_approval/1",
+        "actionSummary": "Apply update on fleet",
+        "targetHost": "mac-studio",
+        "scope": "control.update",
+        "riskClass": "R3",
+        "riskTone": "warn",
+        "leaseTtlSeconds": 900,
+        "leaseTtlLabel": "15m",
+        "safeOrigin": "https://hub.trygoat.ai:8443",
+        "signedDisplayFields": [
+          { "label": "Target", "value": "mac-studio" },
+          { "label": "Authorization", "value": "[redacted]" }
+        ],
+        "unverifiedAgentReason": "Urgent security update"
+      }
+    },
+    {
+      "name": "plain_approval_without_schema",
+      "wire": {
+        "kind": "approval",
+        "summary": "Run tests"
+      },
+      "expect": null
+    },
+    {
+      "name": "rejects_untyped_human_approval_without_schema",
+      "wire": {
+        "kind": "approval",
+        "humanApproval": {
+          "actionSummary": "Spoofed without schema"
+        }
+      },
+      "expect": null
+    },
+    {
+      "name": "does_not_pull_unsigned_root_fields_into_signed_card",
+      "wire": {
+        "kind": "approval",
+        "summary": "Agent-authored root summary that must not look signed",
+        "targetHost": "spoofed-root-host",
+        "origin": "https://spoofed-root.example.com",
+        "humanApproval": {
+          "schema": "human_approval/1",
+          "riskClass": "R2",
+          "signedDisplayFields": [
+            { "label": "Endpoint", "value": "Call (HTTPS://user:pass@api.example.com/v1?token=abc)\nnext" }
+          ]
+        }
+      },
+      "expect": {
+        "schema": "human_approval/1",
+        "actionSummary": "",
+        "riskClass": "R2",
+        "riskTone": "muted",
+        "signedDisplayFields": [
+          { "label": "Endpoint", "value": "Call (https://api.example.com)\nnext" }
+        ]
+      }
+    }
+  ]
+}

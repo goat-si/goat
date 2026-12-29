@@ -20,7 +20,7 @@ public struct BotsTabView: View {
 
     public init(workspace: WorkspaceViewModel) {
         self.workspace = workspace
-        _viewModel = State(initialValue: BotsViewModel())
+        _viewModel = State(initialValue: workspace.botsTabModel)
         let routes = BotsTabRoutes.attached(to: workspace)
         _routes = State(initialValue: routes)
         _connectApps = State(initialValue: BotsConnectApps.model(for: workspace, routes: routes))
@@ -48,12 +48,9 @@ public struct BotsTabView: View {
             if searchable, isSearchOpen {
                 WorkspaceSearchField(BotL10n.searchBots(effectiveLocale), text: $searchText, autoFocus: true, onClear: closeSearch)
             }
-            ScrollView {
-                content
-                    .padding(.bottom, 24)
-            }
-            .scrollIndicators(.hidden)
-            .scrollDismissesKeyboard(.immediately)
+            content
+                .scrollIndicators(.hidden)
+                .scrollDismissesKeyboard(.immediately)
         }
         .background(palette.screen.color)
         .environment(\.botFacesComeFromComputers, !(workspace.client is PreviewGoatCoreClient))
@@ -85,15 +82,15 @@ public struct BotsTabView: View {
             guard !machines.isEmpty else { return }
             await viewModel.preloadOfflineBotsIfNeeded(for: machines)
         }
-        .onChange(of: workspace.snapshot?.activeMachine?.id) { _, machineID in
-            viewModel.computerID = machineID ?? ""
+        .onChange(of: workspace.snapshot?.activeMachine?.id) { _, _ in
+            syncComputer()
             if let sheet, !sheet.isHubTarget, !sheet.openedOnMachineID.isEmpty, sheet.openedOnMachineID != viewModel.computerID {
                 self.sheet = nil
             }
             armRecovery()
         }
-        .onChange(of: workspace.fleetUI.selectedEnvironmentId) { _, selectedMachineID in
-            viewModel.computerID = selectedMachineID ?? workspace.snapshot?.activeMachine?.id ?? ""
+        .onChange(of: workspace.fleetUI.selectedEnvironmentId) { _, _ in
+            syncComputer()
         }
         .onChange(of: recoveryOffer) { _, _ in
             armRecovery()
@@ -206,83 +203,100 @@ public struct BotsTabView: View {
     private var content: some View {
         switch bodyState {
         case .pending(let pending):
-            BotsPendingSkeleton(
-                bodyState: pending,
-                showRecovery: viewModel.recoveryVisible,
-                isRetrying: viewModel.isRetryingSync,
-                onRecover: recoveryAction(pending.recovery)
-            )
-        case .pairCard:
-            BotsPairCard(onScan: routes.addEnvironmentAvailable() ? { routes.openAddEnvironment() } : nil)
-        case .roster(let strip):
-            let machines = workspace.snapshot?.machines ?? []
-            let effectiveBots = resolvedEffectiveBots(machines: machines)
-            if !effectiveBots.isEmpty {
-                let machineNamesByID = Dictionary(
-                    machines.map { ($0.id, $0.name) },
-                    uniquingKeysWith: { first, _ in first }
+            ScrollView {
+                BotsPendingSkeleton(
+                    bodyState: pending,
+                    showRecovery: viewModel.recoveryVisible,
+                    isRetrying: viewModel.isRetryingSync,
+                    onRecover: recoveryAction(pending.recovery)
                 )
-                let query = searchable && isSearchOpen ? searchText : ""
-                let projection = viewModel.rosterProjection(for: effectiveBots)
-                    .matching(query, machineNamesByID: machineNamesByID, locale: effectiveLocale)
-                if projection.sections.isEmpty {
+                .padding(.bottom, 24)
+            }
+        case .pairCard:
+            ScrollView {
+                BotsPairCard(onScan: routes.addEnvironmentAvailable() ? { routes.openAddEnvironment() } : nil)
+                    .padding(.bottom, 24)
+            }
+        case .roster(let strip):
+            roster(strip)
+        }
+    }
+
+    private func roster(_ strip: BotsConnectionStrip?) -> some View {
+        let machines = workspace.snapshot?.machines ?? []
+        let bots = viewModel.listedBots(in: workspace)
+        let machineNamesByID = Dictionary(machines.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
+        let query = searchable && isSearchOpen ? searchText : ""
+        let projection = viewModel.rosterProjection(for: bots)
+            .matching(query, machineNamesByID: machineNamesByID, locale: effectiveLocale)
+        let avatarLoader = makeAvatarLoader()
+        // RN ticks working time once a minute only while visible and a bot is actively working.
+        return TimelineView(ConditionalMinuteTimelineSchedule(isActive: isTabActive && projection.hasWorkingBot)) { context in
+            List {
+                if bots.isEmpty {
+                    if strip == nil { noBots.botsListRow() }
+                } else if projection.sections.isEmpty {
                     Text(BotL10n.noResults(effectiveLocale))
                         .font(.system(size: 14))
                         .foregroundStyle(palette.foregroundMuted.color)
                         .frame(maxWidth: .infinity)
                         .padding(.top, 36)
+                        .botsListRow()
                 }
-                let avatarLoader = makeAvatarLoader()
-                // RN ticks working time once a minute only while visible and a bot is actively working.
-                TimelineView(ConditionalMinuteTimelineSchedule(isActive: isTabActive && projection.hasWorkingBot)) { context in
-                    BotsRosterColumn(
-                        botsByID: projection.botsByID,
-                        sections: projection.sections,
-                        onlyBot: effectiveBots.count == 1,
-                        showAll: viewModel.showAllUnpinned,
-                        now: context.date,
-                        machines: machines,
-                        showMachineName: workspace.fleetUI.selectedEnvironmentId == nil,
-                        precomputedMachineNamesByID: machineNamesByID,
-                        loadAvatar: avatarLoader,
-                        onOpen: { open($0, in: projection.botsByID) },
-                        onPin: { viewModel.pin(botID: $0.id, in: effectiveBots) },
-                        onUnpin: { viewModel.unpin(botID: $0.id, in: effectiveBots) },
-                        onToggleMore: { viewModel.toggleShowAll() },
-                        hiddenOpen: viewModel.hiddenOpen || BotsRosterProjection.isSearch(query),
-                        // A search already shows them, so the tap must not change what comes back after it.
-                        onToggleHidden: { if !BotsRosterProjection.isSearch(query) { viewModel.toggleHiddenBots() } },
-                        onHide: { viewModel.hide(botID: $0.id, in: effectiveBots) },
-                        onUnhide: { viewModel.unhide(botID: $0.id) }
-                    )
-                }
-            } else if strip == nil {
-                VStack(spacing: 12) {
-                    Text(BotL10n.noBotsYet(effectiveLocale))
-                        .font(.system(size: 14))
-                        .foregroundStyle(palette.foregroundMuted.color)
-                    Button(GoatL10n.string(.actionRefresh, locale: effectiveLocale)) {
-                        Task { await workspace.refresh() }
-                    }
-                    .font(.system(size: 14, weight: .medium))
-                    .foregroundStyle(palette.foreground.color)
-                    .padding(.horizontal, 16)
-                    .frame(minHeight: 44)
-                    .background(palette.groupedCard.color, in: Capsule())
-                    .buttonStyle(.plain)
-                }
-                .frame(maxWidth: .infinity)
-                .padding(.top, 36)
-                .padding(.horizontal, 20)
-            }
-            if let strip {
-                BotsConnectionCard(
-                    strip: strip,
-                    isRetrying: viewModel.isRetryingSync,
-                    onRecover: recoveryAction(strip.recovery)
+                BotsRosterColumn(
+                    botsByID: projection.botsByID,
+                    sections: projection.sections,
+                    onlyBot: bots.count == 1,
+                    showAll: viewModel.showAllUnpinned,
+                    now: context.date,
+                    machines: machines,
+                    showMachineName: workspace.fleetUI.selectedEnvironmentId == nil,
+                    precomputedMachineNamesByID: machineNamesByID,
+                    loadAvatar: avatarLoader,
+                    onOpen: { open($0, in: projection.botsByID) },
+                    onPin: { viewModel.pin(botID: $0.id, in: bots) },
+                    onUnpin: { viewModel.unpin(botID: $0.id, in: bots) },
+                    onToggleMore: { viewModel.toggleShowAll() },
+                    hiddenOpen: viewModel.hiddenOpen || BotsRosterProjection.isSearch(query),
+                    // A search already shows them, so the tap must not change what comes back after it.
+                    onToggleHidden: { if !BotsRosterProjection.isSearch(query) { viewModel.toggleHiddenBots() } },
+                    onHide: { viewModel.hide(botID: $0.id, in: bots) },
+                    onUnhide: { viewModel.unhide(botID: $0.id) }
                 )
+                if let strip {
+                    BotsConnectionCard(
+                        strip: strip,
+                        isRetrying: viewModel.isRetryingSync,
+                        onRecover: recoveryAction(strip.recovery)
+                    )
+                    .botsListRow()
+                }
             }
+            .listStyle(.plain)
+            .scrollContentBackground(.hidden)
+            .environment(\.defaultMinListRowHeight, 1)
+            .contentMargins(.bottom, 24, for: .scrollContent)
         }
+    }
+
+    private var noBots: some View {
+        VStack(spacing: 12) {
+            Text(BotL10n.noBotsYet(effectiveLocale))
+                .font(.system(size: 14))
+                .foregroundStyle(palette.foregroundMuted.color)
+            Button(GoatL10n.string(.actionRefresh, locale: effectiveLocale)) {
+                Task { await workspace.refresh() }
+            }
+            .font(.system(size: 14, weight: .medium))
+            .foregroundStyle(palette.foreground.color)
+            .padding(.horizontal, 16)
+            .frame(minHeight: 44)
+            .background(palette.groupedCard.color, in: Capsule())
+            .buttonStyle(.plain)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.top, 36)
+        .padding(.horizontal, 20)
     }
 
     /// Closing the search shows the whole roster again, as on the Threads tab.
@@ -296,7 +310,7 @@ public struct BotsTabView: View {
     /// One bot needs no search. The button shows only over a roster (web BotSidebar.tsx).
     private var searchable: Bool {
         guard case .roster = bodyState else { return false }
-        return resolvedEffectiveBots(machines: workspace.snapshot?.machines ?? []).count > 1
+        return viewModel.listedBots(in: workspace).count > 1
     }
 
     private func makeAvatarLoader() -> BotAvatarImageLoader {
@@ -315,24 +329,12 @@ public struct BotsTabView: View {
         return "\(viewModel.computerID)|\(hasLive)|\(machineIDs)"
     }
 
-    private func resolvedEffectiveBots(machines: [MachineSummary]) -> [BotRosterItem] {
-        let liveBots = workspace.snapshot?.bots ?? []
-        let candidates: [BotRosterItem]
-        if liveBots.isEmpty {
-            let pairedIDs = Set(machines.map(\.id))
-            candidates = viewModel.preloadedOfflineBots.filter { pairedIDs.contains($0.machineID) }.withReach(of: machines)
-        } else {
-            candidates = liveBots
-        }
-        return BotsRosterScope.filtered(candidates, selectedMachineID: workspace.fleetUI.selectedEnvironmentId)
-    }
-
     var bodyState: BotsBodyState {
         let snapshot = workspace.snapshot
         let machines = snapshot?.machines ?? []
         let online = machines.onlineCount
         let active = snapshot?.activeMachine
-        let effectiveBots = resolvedEffectiveBots(machines: machines)
+        let effectiveBots = viewModel.listedBots(in: workspace)
         let phase: BotsBodyInput.Phase
         let hasSnapshot: Bool
         switch workspace.loadState {
@@ -374,7 +376,7 @@ public struct BotsTabView: View {
     }
 
     private func syncComputer() {
-        viewModel.computerID = workspace.fleetUI.selectedEnvironmentId ?? workspace.snapshot?.activeMachine?.id ?? ""
+        viewModel.computerID = BotsViewModel.shownComputerID(in: workspace)
     }
 
     private var newBotContext: BotsNewBotContext {

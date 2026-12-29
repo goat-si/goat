@@ -16,8 +16,12 @@
     <string name="bot_roster_bots">Bots</string>
     <string name="bot_roster_pin">Pin</string>
     <string name="bot_roster_unpin">Unpin</string>
-    <string name="bot_roster_pin_name">Pin %1$s</string>
-    <string name="bot_roster_unpin_name">Unpin %1$s</string>
+    <string name="bot_pin_to_top">Pin to top</string>
+    <string name="bot_pin_to_top_detail">Shows this bot at the top of Bots on this phone.</string>
+    <plurals name="bot_pins_full">
+        <item quantity="one">%1$d bot is pinned, the most that fit. Unpin it first.</item>
+        <item quantity="other">%1$d bots are pinned, the most that fit. Unpin one first.</item>
+    </plurals>
     <string name="bot_roster_open_name">Open %1$s</string>
     <string name="bot_roster_open_name_status">Open %1$s. %2$s</string>
     <string name="bot_roster_open_name_needs">Open %1$s, needs you</string>

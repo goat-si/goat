@@ -10,7 +10,7 @@ enum ThreadMarkdownMixedImages {
     /// Nil when the paragraph holds no image to draw. Image syntax in inline code, after a backslash or inside a link
     /// (`[![badge](src)](href)`) stays with the text.
     static func pieces(of paragraph: String) -> [Piece]? {
-        guard paragraph.contains("![") else { return nil }
+        guard MarkdownQuickLook.mayContain("![", in: paragraph), paragraph.contains("![") else { return nil }
         let text = paragraph as NSString
         let units = Array(paragraph.utf16)
         let code = codeSpans(units)

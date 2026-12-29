@@ -165,6 +165,13 @@ final class Build25Screen {
                   let text = element.perform(selector)?.takeUnretainedValue() as? String, !text.isEmpty else { continue }
             found.append(text)
         }
+        // A List is a table here, and a table answers with its rows only.
+        if let table = element as? NSTableView {
+            for row in 0..<table.numberOfRows {
+                if let view = table.rowView(atRow: row, makeIfNecessary: true) { collect(view, into: &found, depth: depth + 1) }
+            }
+            return
+        }
         let children = NSSelectorFromString("accessibilityChildren")
         guard element.responds(to: children), let list = element.perform(children)?.takeUnretainedValue() as? [Any] else { return }
         for child in list { collect(child, into: &found, depth: depth + 1) }
@@ -208,6 +215,46 @@ final class Build25Screen {
         }
         visit(host, 0)
         return found
+    }
+
+    /// The names of the actions VoiceOver offers on the first element whose label starts with this, once each.
+    func customActions(_ prefix: String) -> [String] { rowElements(prefix).first.map { Self.actions($0).map(\.name) } ?? [] }
+
+    @discardableResult
+    func runCustomAction(_ name: String, on prefix: String) -> Bool {
+        guard let action = rowElements(prefix).first.flatMap({ Self.actions($0).first { $0.name == name } }) else { return false }
+        let done = action.handler?() ?? (action.target?.perform(action.selector, with: action) != nil)
+        settled()
+        return done
+    }
+
+    private static func actions(_ element: NSObject) -> [NSAccessibilityCustomAction] {
+        (element as AnyObject).accessibilityCustomActions?() ?? []
+    }
+
+    private func rowElements(_ prefix: String) -> [NSObject] {
+        _ = labels
+        var found: [NSObject] = []
+        func visit(_ node: Any, _ depth: Int) {
+            guard depth < 90, let element = node as? NSObject else { return }
+            if (element as AnyObject).accessibilityLabel?()?.hasPrefix(prefix) == true { found.append(element) }
+            if let table = element as? NSTableView {
+                for row in 0..<table.numberOfRows { table.rowView(atRow: row, makeIfNecessary: true).map { visit($0, depth + 1) } }
+            } else {
+                for child in (element as AnyObject).accessibilityChildren?() ?? [] { visit(child, depth + 1) }
+            }
+        }
+        visit(host, 0)
+        return found
+    }
+
+    /// The names of the buttons a swipe from the leading edge shows, for each row of the first list.
+    var leadingSwipes: [[String]] {
+        func table(_ view: NSView) -> NSTableView? { view as? NSTableView ?? view.subviews.lazy.compactMap(table).first }
+        guard let table = table(host) else { return [] }
+        return (0..<table.numberOfRows).map { row in
+            (table.delegate?.tableView?(table, rowActionsForRow: row, edge: .leading) ?? []).map(\.title)
+        }
     }
 }
 #endif

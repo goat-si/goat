@@ -14,6 +14,11 @@ impl Translator {
             "message_start" if s(&record["message"], "role") == Some("assistant") => {
                 self.message += 1;
                 self.streams.clear();
+                // The model went on after a refused answer.
+                let refusal = goat2_engine_api::policy_refusal_message(self.name());
+                if self.failure.as_ref() == Some(&refusal) {
+                    self.failure = None;
+                }
             }
             "message_update" => {
                 let usage = &record["usage"];
@@ -57,6 +62,9 @@ impl Translator {
                 let kind = s(d, "type").unwrap_or("");
                 let index = d.get("contentIndex").and_then(Value::as_u64).unwrap_or(0);
                 if kind.ends_with("_start") {
+                    if kind == "toolcall_start" {
+                        self.thinking.tool_started();
+                    }
                     if let Some(item) = self.streams.get_mut(&index).filter(|item| !item.done) {
                         item.text.clear();
                     }
@@ -75,6 +83,11 @@ impl Translator {
                     if kind.ends_with("_delta") && !item.done {
                         let delta = s(d, "delta").unwrap_or("");
                         item.text.push_str(delta);
+                        if item.reasoning {
+                            self.thinking.thinking_text(delta);
+                        } else {
+                            self.thinking.output_text(delta);
+                        }
                         // An empty thinking delta says nothing, but the model is still thinking.
                         if !delta.is_empty() || (item.reasoning && s(d, "delta").is_some()) {
                             let item_id = Self::item_id(turn_id, &item.id);
@@ -92,6 +105,14 @@ impl Translator {
                                     text: delta.into(),
                                 }
                             });
+                        }
+                    }
+                    if kind == "thinking_end" && !item.done {
+                        let whole = s(d, "content").or_else(|| s(d, "thinking"));
+                        self.thinking.thinking_text(whole.unwrap_or(""));
+                        if self.thinking.thinking_finished() {
+                            self.looping = true;
+                            self.thinking_stop = true;
                         }
                     }
                     if kind.ends_with("_end")
@@ -112,7 +133,9 @@ impl Translator {
                     .any(|item| !item.reasoning && !item.text.trim().is_empty());
                 out.extend(self.finish_streams(turn_id));
                 let m = &record["message"];
-                if s(m, "stopReason") == Some("error") {
+                if super::super::failure::is_policy_refusal(m) {
+                    self.failure = Some(goat2_engine_api::policy_refusal_message(self.name()));
+                } else if s(m, "stopReason") == Some("error") {
                     self.failure = Some(super::super::failure::safe_answer(
                         self.name(),
                         s(m, "errorMessage"),
@@ -120,7 +143,8 @@ impl Translator {
                         self.progress,
                     ));
                 }
-                if s(m, "stopReason") == Some("aborted") {
+                // GOAT's own stop of a loop aborts the answer too.
+                if s(m, "stopReason") == Some("aborted") && !self.looping {
                     self.interrupted = true;
                 }
             }
@@ -131,6 +155,7 @@ impl Translator {
                 let phase = s(record, "type").unwrap_or("");
                 self.progress |= phase == "tool_execution_end";
                 if phase == "tool_execution_start" {
+                    self.thinking.tool_started();
                     // A start told twice is one running item.
                     let running = self.tools.get(id).filter(|tool| tool.active);
                     let shown = running.and_then(|tool| tool.shown.clone());
@@ -461,11 +486,16 @@ impl Translator {
             }
             "agent_settled" if !self.finished => {
                 out.extend(self.finish_streams(turn_id));
+                if self.looping {
+                    let failure = goat2_engine_api::empty_thinking_failure(self.name());
+                    self.failure = Some(failure.message);
+                }
+                let interrupted = self.interrupted || (record["aborted"] == true && !self.looping);
                 for key in std::mem::take(&mut self.pending) {
                     out.push(EngineEvent::RequestClosed { key });
                 }
                 if let Some((retry, message)) = self.retry.take() {
-                    let status = if self.interrupted || record["aborted"] == true {
+                    let status = if interrupted {
                         TurnItemStatus::Interrupted
                     } else if self.failure.is_some() {
                         TurnItemStatus::Failed
@@ -480,7 +510,7 @@ impl Translator {
                         status != TurnItemStatus::Failed,
                     ));
                 }
-                let outcome = if self.interrupted || record["aborted"] == true {
+                let outcome = if interrupted {
                     TurnOutcome::Interrupted
                 } else if let Some(reason) = self.failure.take() {
                     let (failure_class, auth_required) = super::super::failure::class_of(&reason);

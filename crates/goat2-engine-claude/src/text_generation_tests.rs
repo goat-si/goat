@@ -346,3 +346,16 @@ fn launch_arg_settings_rejects_fifo_without_blocking() {
         .expect("FIFO in text_generation --settings must never block");
     assert!(failed, "FIFO --settings must fail closed");
 }
+
+#[test]
+fn a_refused_generation_is_refused_for_good() {
+    let output = json!({"type": "result", "subtype": "success", "is_error": false,
+        "result": "I can't", "stop_reason": "refusal"});
+    assert!(matches!(
+        parse_claude_output(&output.to_string()),
+        Err(EngineError::Refused {
+            reason: goat2_engine_api::RefusalReason::Policy,
+            ..
+        })
+    ));
+}

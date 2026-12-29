@@ -84,6 +84,8 @@ const TIER1_HARD_BLOCK_CODES: &[&str] = &[
     "computer_use_disabled",
     // 3) Blocked / private / secret / excluded surfaces
     "app_excluded",
+    "self_ui_hard_excluded",
+    "self_ui_lease_refused",
     // A protected vault or one-time-code app (password managers, authenticators, wallets).
     "hard_denied_app",
     "computer_denylist_refused",
@@ -593,6 +595,8 @@ pub fn recovery_action_for_refusal_code(code: Option<&str>) -> RecoveryAction {
             | "private"
             | "screen_locked"
             | "app_excluded"
+            | "self_ui_hard_excluded"
+            | "self_ui_lease_refused"
             | "hard_denied_app"
             | "computer_denylist_refused",
         ) => RecoveryAction::AskUser,
@@ -843,6 +847,14 @@ pub fn static_app_error_text(code: &str) -> Option<(&'static str, &'static str)>
         "app_excluded" => Some((
             "Application excluded from computer use",
             "This application is excluded from computer use by safety or denylist policy; nothing was sent. Ask the person to handle this step directly.",
+        )),
+        "self_ui_hard_excluded" => Some((
+            "Part of GOAT that is never open to an agent",
+            "Nothing was sent. Ask the person to do this step in GOAT.",
+        )),
+        "self_ui_lease_refused" => Some((
+            "No valid lease on this GOAT window",
+            "Nothing was sent. Use a GOAT tool for this step, or ask the person to do it in GOAT.",
         )),
         "confirmation_required" => Some((
             "Confirmation required",

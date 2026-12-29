@@ -4,7 +4,7 @@ use goat2_contracts::{CloudAgentLifecycle as Lifecycle, CloudAgentRepoTarget};
 use serde_json::Value;
 
 use crate::cloud::repos::{self, Target};
-use crate::drivers::SessionUpdate;
+use crate::drivers::{Said, SessionUpdate};
 
 /// github.com/owner/name in lower case, from any form the API uses.
 pub(super) fn repository(url: &str) -> Option<String> {
@@ -83,13 +83,15 @@ impl Seen {
     }
 
     pub(super) fn update(&self) -> SessionUpdate {
+        let result = self.result.clone().filter(|_| !self.works());
         SessionUpdate {
             lifecycle: Some(self.lifecycle()),
             session_id: Some(self.id.clone()),
             title: self.name.clone(),
             branch: self.branch.clone(),
             pull_request_url: self.pull_request.clone(),
-            message: self.result.clone().filter(|_| !self.works()),
+            said: result.clone().map(Said::Agent).into_iter().collect(),
+            message: result,
             ..SessionUpdate::default()
         }
     }
@@ -128,6 +130,7 @@ mod tests {
         assert_eq!(update.lifecycle, Some(Lifecycle::PrReady));
         assert_eq!(update.branch.as_deref(), Some("two"));
         assert_eq!(update.message.as_deref(), Some("Done."));
+        assert_eq!(update.said, [Said::Agent("Done.".into())]);
     }
 
     #[test]

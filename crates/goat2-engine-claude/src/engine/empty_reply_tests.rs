@@ -22,6 +22,15 @@ def model(content, stop="end_turn", name="claude-opus-5-6"):
     out({"type": "assistant", "message": {"id": "msg_%d" % len(seen), "model": name, "content": content, "stop_reason": stop}})
 def result(uuids, text="", **more):
     out({"type": "result", "subtype": "success", "is_error": False, "result": text, "stop_reason": "end_turn", "user_message_uuids": uuids, **more})
+def event(event):
+    out({"type": "stream_event", "event": event})
+def thinks(count, text=""):
+    event({"type": "message_start", "message": {"id": "msg_%d" % len(seen)}})
+    for index in range(count):
+        event({"type": "content_block_start", "index": index, "content_block": {"type": "thinking", "thinking": ""}})
+        event({"type": "content_block_delta", "index": index, "delta": {"type": "thinking_delta", "thinking": text}})
+        event({"type": "content_block_delta", "index": index, "delta": {"type": "signature_delta", "signature": "c2ln"}})
+        event({"type": "content_block_stop", "index": index})
 held = None
 for line in sys.stdin:
     message = json.loads(line)
@@ -102,6 +111,37 @@ for line in sys.stdin:
     elif step == "refusal":
         model([], "refusal")
         result([uuid])
+    elif step == "refused-result":
+        model([{"type": "text", "text": "I can"}])
+        result([uuid], "I can", stop_reason="refusal")
+    elif step == "refused-stream":
+        event({"type": "message_start", "message": {"id": "m1"}})
+        event({"type": "message_delta", "delta": {"stop_reason": "refusal"}, "usage": {"output_tokens": 1}})
+        model([], None)
+        result([uuid], stop_reason=None)
+    elif step == "refused-after-retry":
+        out({"type": "system", "subtype": "api_retry", "attempt": 1, "max_retries": 3, "retry_delay_ms": 1, "error_status": 429, "error": "rate_limit_error"})
+        model([], "refusal")
+        result([uuid], stop_reason="refusal")
+    elif step == "refused-then-answer":
+        event({"type": "message_start", "message": {"id": "m1"}})
+        event({"type": "message_delta", "delta": {"stop_reason": "refusal"}})
+        event({"type": "message_start", "message": {"id": "m2"}})
+        model([{"type": "text", "text": "the answer"}], None)
+        result([uuid], "the answer")
+    elif step == "thinking-loop":
+        thinks(100)
+    elif step == "thinking-moves-on":
+        for block in ({"type": "tool_use", "id": "t1", "name": "Bash"}, {"type": "text", "text": ""}):
+            thinks(99)
+            event({"type": "content_block_start", "index": 99, "content_block": block})
+            if block["type"] == "text":
+                event({"type": "content_block_delta", "index": 99, "delta": {"type": "text_delta", "text": "so"}})
+        thinks(99)
+        thinks(1, "hm")
+        thinks(99)
+        model([{"type": "text", "text": "the answer"}])
+        result([uuid], "the answer")
     elif step == "blocked":
         result([uuid])
     elif step == "local":
@@ -127,6 +167,7 @@ struct Seen {
     outcome: TurnOutcome,
     texts: Vec<String>,
     notices: Vec<String>,
+    failures: Vec<goat2_contracts::ProviderFailure>,
 }
 
 fn prompt(text: &str) -> Vec<EngineInput> {
@@ -206,7 +247,7 @@ impl Fake {
     }
 
     async fn finished(&mut self) -> Seen {
-        let (mut texts, mut notices) = (Vec::new(), Vec::new());
+        let (mut texts, mut notices, mut failures) = (Vec::new(), Vec::new(), Vec::new());
         loop {
             let event = tokio::time::timeout(Duration::from_secs(15), self.events.recv())
                 .await
@@ -216,6 +257,7 @@ impl Fake {
                 EngineEvent::ItemCompleted { item, .. } => match item.body {
                     TurnItemBody::AssistantMessage { text, .. } => texts.push(text),
                     TurnItemBody::SystemNotice { message, .. } => notices.push(message),
+                    TurnItemBody::Error { failure, .. } => failures.push(failure),
                     _ => {}
                 },
                 EngineEvent::TurnFinished { outcome, .. } => {
@@ -223,6 +265,7 @@ impl Fake {
                         outcome,
                         texts,
                         notices,
+                        failures,
                     };
                 }
                 _ => {}
@@ -297,7 +340,6 @@ async fn a_result_that_echoes_the_first_prompt_ends_the_turn() {
 async fn other_empty_results_are_left_alone() {
     for (step, text) in [
         ("tool", "hello"),
-        ("refusal", "hello"),
         ("blocked", "hello"),
         ("local", "hello"),
         ("structured", "hello"),
@@ -312,6 +354,86 @@ async fn other_empty_results_are_left_alone() {
         assert_eq!(fake.sent().len(), 1, "{step} {text}");
         fake.session.shutdown().await;
     }
+}
+
+/// Claude ends a refused turn as a success, so only the stop reason tells it from an answer.
+#[tokio::test]
+async fn a_refused_turn_fails_with_the_policy_failure() {
+    for step in [
+        "refusal",
+        "refused-result",
+        "refused-stream",
+        "refused-after-retry",
+    ] {
+        let mut fake = Fake::start(step).await;
+        fake.send("hello").await;
+        let seen = fake.finished().await;
+        let failure = goat2_engine_api::policy_refusal_failure(
+            goat2_engine_api::policy_refusal_message("Claude"),
+        );
+        assert_eq!(
+            seen.outcome,
+            TurnOutcome::Failed {
+                reason: failure.message.clone()
+            },
+            "{step}"
+        );
+        assert_eq!(seen.failures, [failure], "{step}");
+        assert_eq!(fake.sent(), ["hello"], "{step}");
+        // The session goes on.
+        fake.send("again").await;
+        assert_eq!(fake.finished().await.outcome, TurnOutcome::Done, "{step}");
+        fake.session.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn an_answer_after_a_refused_message_is_an_answer() {
+    let mut fake = Fake::start("refused-then-answer").await;
+    fake.send("hello").await;
+    let seen = fake.finished().await;
+    assert_eq!(seen.outcome, TurnOutcome::Done);
+    assert_eq!(seen.texts, ["the answer"]);
+    assert!(seen.failures.is_empty());
+    fake.session.shutdown().await;
+}
+
+/// The fake never ends this turn: only the driver can.
+#[tokio::test]
+async fn a_loop_of_empty_thinking_ends_the_turn_and_the_process() {
+    let mut fake = Fake::start("thinking-loop").await;
+    fake.send("hello").await;
+    let seen = fake.finished().await;
+    let failure = goat2_engine_api::empty_thinking_failure("Claude");
+    assert_eq!(
+        seen.outcome,
+        TurnOutcome::Failed {
+            reason: failure.message.clone()
+        }
+    );
+    assert_eq!(seen.failures, [failure]);
+    let ended = async {
+        while let Some(event) = fake.events.recv().await {
+            if matches!(event, EngineEvent::Exited { .. }) {
+                return;
+            }
+        }
+        panic!("the process ends");
+    };
+    tokio::time::timeout(Duration::from_secs(15), ended)
+        .await
+        .expect("the process ends");
+    fake.session.shutdown().await;
+}
+
+#[tokio::test]
+async fn thinking_that_moves_on_is_not_a_loop() {
+    let mut fake = Fake::start("thinking-moves-on").await;
+    fake.send("hello").await;
+    let seen = fake.finished().await;
+    assert_eq!(seen.outcome, TurnOutcome::Done);
+    assert!(seen.failures.is_empty());
+    fake.session.shutdown().await;
 }
 
 #[tokio::test]

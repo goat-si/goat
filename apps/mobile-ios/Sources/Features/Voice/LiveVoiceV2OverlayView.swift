@@ -223,7 +223,7 @@ public struct LiveVoiceV2OverlayView: View {
                     .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
                     .padding(.vertical, 20)
                 }
-                .onScrollGeometryChange(for: Bool.self) { geometry in
+                .onScrollGeometryChange(for: Bool.self) { @Sendable geometry in
                     LiveVoiceTranscriptFollow.isAtBottom(contentHeight: geometry.contentSize.height, visibleMaxY: geometry.visibleRect.maxY)
                 } action: { _, atBottom in
                     transcriptFollow.observe(atBottom: atBottom)

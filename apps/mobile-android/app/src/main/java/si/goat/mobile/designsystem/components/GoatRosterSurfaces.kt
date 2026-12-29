@@ -18,11 +18,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -115,26 +112,6 @@ fun GoatRosterStatus(text: String, needsYou: Boolean, working: Boolean) {
             Box(Modifier.size(8.dp).clip(CircleShape).background(if (needsYou) colors.attention else colors.statusOnline))
             Text(text, fontSize = 13.sp, color = if (needsYou) colors.foreground else colors.foregroundMuted,
                 fontWeight = if (needsYou) FontWeight.Medium else FontWeight.Normal, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-    }
-}
-
-/** RN features/workspace/BotsTabScreen.tsx:240-245, 300-316. */
-@Composable
-fun GoatRosterPin(label: String, unpinText: String?, enabled: Boolean, onClick: () -> Unit) {
-    val colors = GoatTheme.colors
-    if (unpinText == null) {
-        IconButton(onClick = onClick, enabled = enabled, modifier = Modifier.semantics { contentDescription = label }) {
-            Icon(Icons.Outlined.PushPin, null, Modifier.size(15.dp), tint = colors.foregroundMuted.copy(alpha = if (enabled) 1f else .4f))
-        }
-    } else {
-        TextButton(onClick = onClick, enabled = enabled, modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = label }) {
-            Row(Modifier.clip(CircleShape).background(colors.groupedCard).border(1.dp, colors.border, CircleShape)
-                .padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                Icon(Icons.Outlined.PushPin, null, Modifier.size(14.dp), tint = colors.foregroundMuted)
-                Text(unpinText, fontSize = 12.sp, color = colors.foregroundMuted)
-            }
         }
     }
 }

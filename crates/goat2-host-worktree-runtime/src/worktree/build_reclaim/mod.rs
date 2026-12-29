@@ -19,7 +19,7 @@ use goat2_host_core::diagnostics::reclaim::{holder_within, holders};
 use goat2_host_core::store::{ColdHold, StopOnDrop, cold_tick_held_by};
 use serde::{Deserialize, Serialize};
 
-use self::plan::{Item, Planner, Policy, Why};
+use self::plan::{Item, MIN_IDLE, MIN_IDLE_RELEASE, MIN_IDLE_UNSEEN, Planner, Policy, Why};
 use self::producers::{MANIFESTS, Output, Tool};
 use self::remove::{Kept, Removal, Removed};
 use super::cleanup_core::{activity_at, rules};
@@ -31,12 +31,15 @@ use super::inventory::{
 use super::space;
 use super::{build_artifacts, lease, managed_record, other_homes};
 
+mod packages;
 mod plan;
 mod producers;
 mod remove;
 
 #[cfg(all(test, unix))]
 mod host_tests;
+#[cfg(all(test, unix))]
+mod layout_tests;
 #[cfg(all(test, unix))]
 mod tests;
 
@@ -55,6 +58,8 @@ const REQUEST_FOR: Duration = Duration::from_secs(40);
 /// Its answer comes within this, also while a large removal is still under way.
 const ANSWER_WITHIN: Duration = Duration::from_secs(50);
 const AUTOMATIC_FOR: Duration = Duration::from_secs(10 * 60);
+/// Looks in a row that memory, heat or a stalling host may put off: an hour of them.
+const HELD_LOOKS: u32 = 6;
 /// Less than this is not worth a rebuild (tests build less).
 const AT_LEAST: u64 = if cfg!(test) { 1 } else { 64 } * 1024 * 1024;
 const GIB: u64 = 1024 * 1024 * 1024;
@@ -360,7 +365,8 @@ fn measure(found: &mut Vec<Found>, sizes: &mut Sizes, now: SystemTime, time: Tim
             break;
         }
         let limit = deadline.min(start + MEASURE_ONE_FOR);
-        item.bytes = remove::frees(&item.output, Some(limit)).ok();
+        let read = remove::bytes(&item.output, Some(limit)).ok();
+        item.bytes = read.map(|bytes| bytes.frees);
         let size = Size {
             changed: nanos(item.changed),
             bytes: item.bytes,
@@ -379,12 +385,25 @@ async fn find(host: &Host, git: &Git, now: SystemTime, time: Time) -> Result<Vec
         .map_err(|e| e.to_string())?;
     let data_dir = host.options().data_dir.clone();
     let idle = blocking(move || {
-        let unused = facts.into_iter().filter_map(|facts| {
-            let last = users.last_use(&facts).ok()?;
-            let worktree = std::fs::canonicalize(&facts.entry.path).ok()?;
-            Some((facts, worktree, last))
-        });
-        unused.collect::<Vec<_>>()
+        // Worktrees the pass does not even look into: without this line nobody could tell why.
+        let mut left_alone: BTreeMap<String, u64> = BTreeMap::new();
+        let mut unused = Vec::new();
+        for facts in facts {
+            match users.last_use(&facts) {
+                Err(why) => *left_alone.entry(why).or_default() += 1,
+                Ok(last) => unused.extend(
+                    std::fs::canonicalize(&facts.entry.path)
+                        .ok()
+                        .map(|worktree| (facts, worktree, last)),
+                ),
+            }
+        }
+        tracing::info!(
+            idle = unused.len(),
+            ?left_alone,
+            "worktrees for the build output cleanup"
+        );
+        unused
     })
     .await?;
     let mut found = Vec::new();
@@ -494,11 +513,11 @@ async fn would_free(found: &Found, deadline: Instant) -> Result<Option<u64>, Str
     }
     let output = found.output.clone();
     let limit = deadline.min(Instant::now() + MEASURE_ONE_FOR);
-    match blocking(move || remove::frees(&output, Some(limit))).await? {
-        Ok(bytes) if bytes < AT_LEAST && found.output.leftovers.is_empty() => {
+    match blocking(move || remove::bytes(&output, Some(limit))).await? {
+        Ok(bytes) if bytes.holds < AT_LEAST && found.output.leftovers.is_empty() => {
             Err(Kept::Small.reason())
         }
-        Ok(bytes) => Ok(Some(bytes)),
+        Ok(bytes) => Ok(Some(bytes.frees)),
         Err(Kept::TooSlow) => Ok(None),
         Err(kept) => Err(kept.reason()),
     }
@@ -530,7 +549,11 @@ async fn pass(host: &Host, ask: Ask, stop: Arc<AtomicBool>) -> Result<BuildOutpu
         item.held.is_none().then_some(Item {
             idle: item.idle,
             bytes: item.bytes,
-            seen: item.output.tool == Tool::Cargo,
+            floor: match item.output.tool {
+                Tool::Cargo => MIN_IDLE,
+                Tool::CargoRelease => MIN_IDLE_RELEASE,
+                Tool::SwiftPm => MIN_IDLE_UNSEEN,
+            },
             disk_low: !ask.asked && item.disk_low,
         })
     });
@@ -645,6 +668,15 @@ fn late(dry_run: bool) -> &'static str {
     }
 }
 
+/// Whether a look waits. A pass needs little memory and frees disk, so pressure puts it off for
+/// [HELD_LOOKS] in a row and, while the disk is low, not at all: a machine that is always short of memory
+/// would fill its disk otherwise.
+fn waits(held: &mut u32, is_blocked: bool, is_disk_low: bool) -> bool {
+    let is_waiting = is_blocked && !is_disk_low && *held < HELD_LOOKS;
+    *held = if is_waiting { *held + 1 } else { 0 };
+    is_waiting
+}
+
 /// Starts the automatic cleanup. It ends with the host, and does not start where the storage
 /// cleanup's schedule is off or where open files cannot be read. Answers whether it started.
 pub(crate) fn start(host: &Host) -> bool {
@@ -660,18 +692,25 @@ pub(crate) fn start(host: &Host) -> bool {
         let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + every, every);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut last: Option<Instant> = None;
+        let mut held = 0;
         loop {
             tick.tick().await;
             let Some(host) = weak.upgrade() else { return };
             if host.is_shutting_down() {
                 return;
             }
-            if cold_tick_held_by(&host.pressure().reasons) == ColdHold::Always {
+            // First, and whatever the reasons for a pass: nothing below may touch such a volume.
+            if super::cleanup_run::waits_for_volume(&host).await {
+                continue;
+            }
+            let folder = host.options().data_dir.join("worktrees");
+            let is_disk_low = still_low(&folder).await;
+            let is_blocked = cold_tick_held_by(&host.pressure().reasons) == ColdHold::Always;
+            if waits(&mut held, is_blocked, is_disk_low) {
                 continue;
             }
             let due = last.is_none_or(|at| at.elapsed() >= PASS_EVERY.min(sweep));
-            let folder = host.options().data_dir.join("worktrees");
-            if !due && !still_low(&folder).await {
+            if !due && !is_disk_low {
                 continue;
             }
             last = Some(Instant::now());

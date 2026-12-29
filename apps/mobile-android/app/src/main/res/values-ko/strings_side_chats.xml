@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="side_chats_title">사이드 채팅</string>
+    <string name="side_chats_count">사이드 채팅: %1$d</string>
+    <string name="side_chats_new">새 사이드 채팅</string>
+    <string name="side_chats_new_answer">새 답변</string>
+</resources>

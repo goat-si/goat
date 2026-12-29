@@ -25,7 +25,7 @@ class BotsRefreshTest {
         } }
         val ui = ComposeWindowDriver()
         ui.settle()
-        assertFalse(ui.describeClickables().contains("Pin Bot 3"))
+        assertFalse(ui.describeClickables().contains("Bot 3"))
         controller.pause().stop().destroy()
     }
     @Test fun unregisteredBotRouteHasNoRosterTapTargets() {

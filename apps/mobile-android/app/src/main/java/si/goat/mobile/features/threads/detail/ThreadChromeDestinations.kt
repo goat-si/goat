@@ -27,6 +27,8 @@ data class ThreadChromeDestinations(
     val openHistorySearch: ((query: String) -> Unit)? = null,
     val runProjectScript: ((scriptId: String) -> Unit)? = null,
     val openSideChat: (() -> Unit)? = null,
+    /** Starts another side chat. Set only while the thread shows one already. */
+    val newSideChat: (() -> Unit)? = null,
     val backToMainThread: (() -> Unit)? = null,
     val archiveSideChat: (() -> Unit)? = null,
     val openComputerUseHistory: (() -> Unit)? = null,

@@ -120,12 +120,12 @@ final class Build25BotsVoiceTests: XCTestCase {
 
     private func row(_ unread: Int, _ needsYou: Bool) -> AnyView {
         let bot = bot(unread: unread, needsYou: needsYou)
-        return AnyView(BotRosterRow(bot: bot, status: status(bot), canPin: true, showsPin: true, onOpen: {}, onPin: {}).frame(height: 80))
+        return AnyView(BotRosterRow(bot: bot, status: status(bot), onOpen: {}).frame(height: 80))
     }
 
     private func face(_ unread: Int, _ needsYou: Bool) -> AnyView {
         let bot = bot(unread: unread, needsYou: needsYou)
-        return AnyView(PinnedBotFace(bot: bot, status: status(bot), showsStatus: false, onUnpin: nil, onOpen: {}).frame(height: 120))
+        return AnyView(PinnedBotFace(bot: bot, status: status(bot), showsStatus: false, onOpen: {}).frame(height: 120))
     }
 
     private func status(_ bot: BotRosterItem) -> BotStatusLine {

@@ -4,7 +4,8 @@
 //! checked by the machine that made the offer (goat2-host-mcp human_approval_lease). Byte fields are lowercase hex in
 //! JSON.
 //!
-//! Nothing advertises [HUMAN_APPROVAL_PROTOCOL] yet: no client can sign an answer.
+//! A machine asks its own person with control.run (goat2-host-mcp-dispatch mcp/control_plane/approval.rs). It does not
+//! advertise [HUMAN_APPROVAL_PROTOCOL] to other machines, which cannot answer for it.
 
 use std::collections::BTreeMap;
 
@@ -235,9 +236,14 @@ pub enum HumanApprovalDecision {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum UvMethod {
-    /// Apple: the key store asks for the enrolled biometry on each use, and new biometry voids the key.
+    /// Explicit in-app confirmation on the unlocked paired device (owner decision 2026-12-29:
+    /// sufficient user presence for R1–R4 remote approvals; Face ID / Touch ID hardware binding
+    /// is permanently retired).
+    InAppConfirmation,
+    /// Legacy wire variant (owner decision 2026-12-29 permanently retired mandatory biometric
+    /// hardware binding; kept for wire compatibility with existing test vectors).
     BiometryCurrentSet,
-    /// Android: the key store asks for authentication on each use.
+    /// Legacy Android key-store auth-per-use variant (kept for wire compatibility).
     AndroidAuthPerUse,
     /// The key signs without asking. It proves which device answered, and says nothing about a person.
     DeviceKey,
@@ -246,13 +252,14 @@ pub enum UvMethod {
 impl UvMethod {
     pub fn proves_user_presence(self) -> bool {
         match self {
-            Self::BiometryCurrentSet | Self::AndroidAuthPerUse => true,
+            Self::InAppConfirmation | Self::BiometryCurrentSet | Self::AndroidAuthPerUse => true,
             Self::DeviceKey => false,
         }
     }
 
     pub fn as_str(self) -> &'static str {
         match self {
+            Self::InAppConfirmation => "in_app_confirmation",
             Self::BiometryCurrentSet => "biometry_current_set",
             Self::AndroidAuthPerUse => "android_auth_per_use",
             Self::DeviceKey => "device_key",

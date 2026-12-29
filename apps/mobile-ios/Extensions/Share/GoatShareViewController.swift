@@ -188,50 +188,14 @@ private enum ShareExtensionHelpers {
         }
         return kept
     }
-
-    static func sniffImageFormat(from data: Data) -> (ext: String, mime: String)? {
-        guard data.count >= 4 else { return nil }
-        let bytes = Array(data.prefix(12))
-        if bytes.count >= 8,
-           bytes[0] == 0x89, bytes[1] == 0x50, bytes[2] == 0x4E, bytes[3] == 0x47,
-           bytes[4] == 0x0D, bytes[5] == 0x0A, bytes[6] == 0x1A, bytes[7] == 0x0A
-        {
-            return ("png", "image/png")
-        }
-        if bytes[0] == 0xFF, bytes[1] == 0xD8, bytes[2] == 0xFF {
-            return ("jpg", "image/jpeg")
-        }
-        if bytes.count >= 6,
-           bytes[0] == 0x47, bytes[1] == 0x49, bytes[2] == 0x46, bytes[3] == 0x38,
-           (bytes[4] == 0x37 || bytes[4] == 0x39), bytes[5] == 0x61
-        {
-            return ("gif", "image/gif")
-        }
-        if bytes.count >= 12,
-           bytes[0] == 0x52, bytes[1] == 0x49, bytes[2] == 0x46, bytes[3] == 0x46,
-           bytes[8] == 0x57, bytes[9] == 0x45, bytes[10] == 0x42, bytes[11] == 0x50
-        {
-            return ("webp", "image/webp")
-        }
-        if bytes.count >= 12,
-           bytes[4] == 0x66, bytes[5] == 0x74, bytes[6] == 0x79, bytes[7] == 0x70
-        {
-            let brand = String(bytes: bytes[8..<12], encoding: .ascii)?.lowercased() ?? ""
-            if brand.hasPrefix("hei") || brand.hasPrefix("hev") || brand == "mif1" || brand == "msf1" {
-                return ("heic", "image/heic")
-            }
-            if brand == "avif" || brand == "avis" {
-                return ("avif", "image/avif")
-            }
-        }
-        return nil
-    }
 }
 
 @MainActor
 @objc(GoatShareViewController)
 final class GoatShareViewController: UIViewController {
     private var hostingController: UIHostingController<GoatShareSheetView>?
+    /// One sheet sends once. A second tap would stage the files again and ask a second time while the first question is on screen.
+    private var isSending = false
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -242,7 +206,8 @@ final class GoatShareViewController: UIViewController {
                 self?.cancelShare()
             },
             onSend: { [weak self] noteText in
-                guard let self else { return }
+                guard let self, !isSending else { return }
+                isSending = true
                 Task { @MainActor in
                     await self.stageAndHandoff(noteText: noteText)
                 }
@@ -328,6 +293,8 @@ final class GoatShareViewController: UIViewController {
 
     /// Says which files stay behind before anything is sent. Returns whether to go on without them.
     private func confirmLeavingOut(_ omitted: ShareOmittedFiles, hasContent: Bool) async -> Bool {
+        // An alert that cannot be shown never answers.
+        guard presentedViewController == nil, view.window != nil else { return false }
         let isKorean = Locale.current.language.languageCode?.identifier.lowercased() == "ko"
         return await withCheckedContinuation { continuation in
             let alert = UIAlertController(
@@ -390,8 +357,8 @@ final class GoatShareViewController: UIViewController {
                         continue
                     }
                     let result = isFile
-                        ? await stageFile(from: provider, inboxURL: inboxURL, handoffID: handoffID, index: attachments.count)
-                        : await stageImageData(from: provider, inboxURL: inboxURL, handoffID: handoffID, index: attachments.count)
+                        ? await stage(provider, as: .item, inboxURL: inboxURL, handoffID: handoffID, index: attachments.count)
+                        : await stage(provider, as: .image, inboxURL: inboxURL, handoffID: handoffID, index: attachments.count)
                     switch result {
                     case .staged(let attachment): attachments.append(attachment)
                     case .tooLarge: omitted.overSize += 1
@@ -414,7 +381,7 @@ final class GoatShareViewController: UIViewController {
 
     private func loadURL(from provider: NSItemProvider) async -> URL? {
         await withCheckedContinuation { continuation in
-            provider.loadItem(forTypeIdentifier: UTType.url.identifier, options: nil) { item, _ in
+            provider.loadItem(forTypeIdentifier: UTType.url.identifier, options: nil) { @Sendable item, _ in
                 continuation.resume(returning: item as? URL)
             }
         }
@@ -422,104 +389,40 @@ final class GoatShareViewController: UIViewController {
 
     private func loadPlainText(from provider: NSItemProvider) async -> String? {
         await withCheckedContinuation { continuation in
-            provider.loadItem(forTypeIdentifier: UTType.plainText.identifier, options: nil) { item, _ in
+            provider.loadItem(forTypeIdentifier: UTType.plainText.identifier, options: nil) { @Sendable item, _ in
                 let raw = (item as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
                 continuation.resume(returning: raw)
             }
         }
     }
 
-    private func stageFile(
-        from provider: NSItemProvider,
-        inboxURL: URL,
-        handoffID: String,
-        index: Int
+    private func stage(
+        _ provider: NSItemProvider, as type: UTType, inboxURL: URL, handoffID: String, index: Int
     ) async -> ShareStagingResult {
         await withCheckedContinuation { continuation in
-            provider.loadFileRepresentation(forTypeIdentifier: UTType.item.identifier) { sourceURL, _ in
-                guard let sourceURL, sourceURL.isFileURL else {
-                    continuation.resume(returning: .unreadable)
-                    return
-                }
-                let fm = FileManager.default
-                guard let values = try? sourceURL.resourceValues(
-                    forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey, .contentTypeKey]
-                ),
-                      values.isRegularFile == true,
-                      values.isSymbolicLink != true,
-                      let size = values.fileSize,
-                      size > 0
-                else {
-                    continuation.resume(returning: .unreadable)
-                    return
-                }
-                guard Int64(size) <= ShareExtensionConstants.maxAttachmentBytes else {
-                    continuation.resume(returning: .tooLarge)
-                    return
-                }
-                let relative = ShareExtensionHelpers.buildSafeRelativeFileName(
-                    handoffID: handoffID,
-                    index: index,
-                    rawName: sourceURL.lastPathComponent,
-                    fallback: "shared-\(index)"
-                )
-                let destURL = inboxURL.appendingPathComponent(relative)
-                do {
-                    try fm.copyItem(at: sourceURL, to: destURL)
-                    let mime = values.contentType?.preferredMIMEType ?? "application/octet-stream"
-                    continuation.resume(
-                        returning: .staged(ShareEnvelopeAttachment(
-                            relativeFileName: relative,
-                            mimeType: mime,
-                            byteCount: Int64(size)
-                        ))
-                    )
-                } catch {
-                    continuation.resume(returning: .unreadable)
-                }
+            // The file goes away when this handler returns.
+            provider.loadFileRepresentation(forTypeIdentifier: type.identifier) { @Sendable url, _ in
+                continuation.resume(returning: Self.stage(url, isImage: type == .image, inboxURL: inboxURL, handoffID: handoffID, index: index))
             }
         }
     }
 
-    private func stageImageData(
-        from provider: NSItemProvider,
-        inboxURL: URL,
-        handoffID: String,
-        index: Int
-    ) async -> ShareStagingResult {
-        await withCheckedContinuation { continuation in
-            provider.loadDataRepresentation(forTypeIdentifier: UTType.image.identifier) { data, _ in
-                if let data, Int64(data.count) > ShareExtensionConstants.maxAttachmentBytes {
-                    continuation.resume(returning: .tooLarge)
-                    return
-                }
-                guard let data,
-                      !data.isEmpty,
-                      let format = ShareExtensionHelpers.sniffImageFormat(from: data)
-                else {
-                    continuation.resume(returning: .unreadable)
-                    return
-                }
-                let relative = ShareExtensionHelpers.buildSafeRelativeFileName(
-                    handoffID: handoffID,
-                    index: index,
-                    rawName: "image.\(format.ext)",
-                    fallback: "image.\(format.ext)"
-                )
-                let destURL = inboxURL.appendingPathComponent(relative)
-                do {
-                    try data.write(to: destURL, options: [.atomic])
-                    continuation.resume(
-                        returning: .staged(ShareEnvelopeAttachment(
-                            relativeFileName: relative,
-                            mimeType: format.mime,
-                            byteCount: Int64(data.count)
-                        ))
-                    )
-                } catch {
-                    continuation.resume(returning: .unreadable)
-                }
+    private nonisolated static func stage(_ url: URL?, isImage: Bool, inboxURL: URL, handoffID: String, index: Int) -> ShareStagingResult {
+        guard let url else { return .unreadable }
+        do {
+            let file = try ShareSourceFile(url, maxBytes: ShareExtensionConstants.maxAttachmentBytes)
+            var name = url.lastPathComponent, mimeType = file.mimeType
+            if isImage {
+                guard let format = file.imageFormat() else { return .unreadable }
+                (name, mimeType) = ("image.\(format.fileExtension)", format.mimeType)
             }
+            let relative = ShareExtensionHelpers.buildSafeRelativeFileName(
+                handoffID: handoffID, index: index, rawName: name, fallback: "shared-\(index)"
+            )
+            try file.copy(to: inboxURL.appendingPathComponent(relative))
+            return .staged(ShareEnvelopeAttachment(relativeFileName: relative, mimeType: mimeType, byteCount: file.byteCount))
+        } catch {
+            return error == .tooLarge ? .tooLarge : .unreadable
         }
     }
 
@@ -543,6 +446,7 @@ final class GoatShareViewController: UIViewController {
 private struct GoatShareSheetView: View {
     @Environment(\.locale) private var locale
     @State private var noteText = ""
+    @State private var isSending = false
     let onCancel: () -> Void
     let onSend: (String) -> Void
 
@@ -575,9 +479,11 @@ private struct GoatShareSheetView: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(isKorean ? "보내기" : "Send") {
+                        isSending = true
                         onSend(noteText)
                     }
                     .fontWeight(.semibold)
+                    .disabled(isSending)
                 }
             }
         }

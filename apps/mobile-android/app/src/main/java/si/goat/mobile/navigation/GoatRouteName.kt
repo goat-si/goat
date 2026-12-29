@@ -113,6 +113,7 @@ enum class GoatRouteName {
     SettingsGoatBot,
     SettingsChannels,
     SettingsConnectors,
+    SettingsAgentApprovals,
     SettingsHubNodes,
     SettingsDecisionInbox,
     SettingsLegal,

@@ -6,6 +6,7 @@ use crate::store::StoreError;
 impl McpOAuthTokenStore {
     /// Deletes every sealed connector vault secret whose slot key starts with `prefix`; an empty one deletes nothing.
     pub fn remove_sealed_connector_secrets_of(&self, prefix: &str) -> Result<usize, StoreError> {
+        let _store = self.lock_index()?;
         let start = format!("{CONNECTOR_PREFIX}{prefix}");
         let mut removed = 0;
         for name in self.secrets.names()? {

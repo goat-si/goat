@@ -2,8 +2,13 @@
 import type { CloudAgentProviderOverview } from "./CloudAgentProviderOverview.ts";
 import type { CloudAgentRepoPreflight } from "./CloudAgentRepoPreflight.ts";
 import type { CloudAgentSessionState } from "./CloudAgentSessionState.ts";
+import type { CloudAgentTimelineEntry } from "./CloudAgentTimelineEntry.ts";
 
 /**
  * The answer to [CloudAgentRequest].
  */
-export type CloudAgentResult = { "kind": "overview", providers: Array<CloudAgentProviderOverview>, } | { "kind": "preflight", preflight: CloudAgentRepoPreflight, } | { "kind": "preflightInvalidated", accounts: number, } | { "kind": "sessions", sessions: Array<CloudAgentSessionState>, nextCursor?: string, } | { "kind": "session", session: CloudAgentSessionState, };
+export type CloudAgentResult = { "kind": "overview", providers: Array<CloudAgentProviderOverview>, } | { "kind": "preflight", preflight: CloudAgentRepoPreflight, } | { "kind": "preflightInvalidated", accounts: number, } | { "kind": "sessions", sessions: Array<CloudAgentSessionState>, nextCursor?: string, } | { "kind": "session", session: CloudAgentSessionState,
+/**
+ * The session's conversation, oldest first. Only this answer has it. Absent: the host does not keep one.
+ */
+timeline?: Array<CloudAgentTimelineEntry>, };

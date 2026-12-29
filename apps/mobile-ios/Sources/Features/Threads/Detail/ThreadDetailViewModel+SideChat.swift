@@ -70,7 +70,9 @@ extension ThreadDetailViewModel {
         let submitted = draftText
         let submittedAttachments = stagedAttachments
         do {
-            let child = try await client.startSideChat(threadID: actionThreadID, prompt: command.prompt)
+            let child = command.prompt.isEmpty
+                ? try await client.openSideChat(threadID: actionThreadID)
+                : try await client.startSideChat(threadID: actionThreadID, prompt: command.prompt)
             // RN clears only an unchanged draft (useSideChatCommand.ts:319-325).
             if draftText == submitted && stagedAttachments == submittedAttachments { draftText = "" }
             openedSideChat = child

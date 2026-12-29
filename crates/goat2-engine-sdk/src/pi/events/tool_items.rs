@@ -46,8 +46,8 @@ pub(super) fn retry_failure(message: String, retryable: bool) -> ProviderFailure
     ProviderFailure {
         class: super::super::failure::class_of(&message).0,
         message,
-        code: code.map(str::to_owned),
-        retryable: Some(retryable || code.is_some()),
+        code: code.map(|(code, _)| code.to_owned()),
+        retryable: Some(code.map_or(retryable, |(_, again)| again)),
         reset_at: None,
         log: None,
     }

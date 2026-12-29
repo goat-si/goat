@@ -8,7 +8,7 @@ import { AppAnchoredToastProvider, AppToastProvider } from "./popup/AppToasts.ts
 import { registerSettingsScopeToast } from "./settings/settingsScopeToast.ts";
 import { V1Boundary } from "./V1Boundary";
 import { ConfirmDialogHost } from "./ConfirmDialogHost";
-import { CloudDialogHost } from "./cloud-agents/CloudSlots.tsx";
+import { CloudHandoffHost } from "./cloud-agents/CloudSlots.tsx";
 import { deferredDialog, deferredOverlay } from "./deferredDialog.ts";
 import { closeHistorySearch, useHistorySearchTarget, type HistoryTarget } from "./historySearch/historySearch.ts";
 import type { ThreadCleanup } from "./sidebar/threadCleanup.ts";
@@ -96,7 +96,7 @@ export function V1AppRootOverlay({ children }: { readonly children?: ReactNode }
           <AppAnchoredToastProvider>
             <ConfirmDialogHost />
             <RenameThreadDialogHost />
-            <CloudDialogHost />
+            <CloudHandoffHost />
             <LazyHistorySearchDialogHost />
             <LazyThreadCleanupDialogHost />
             <ThemeCssRejectionNotice />

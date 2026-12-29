@@ -83,6 +83,9 @@ pub enum McpSecretSource {
     Stored,
     /// Backed by a P3-V `SecretReference` (e.g. 1Password `op://...`) persisted in `FileSecretStore`.
     Reference,
+    /// Backed by a host-managed opaque `secretRef` (e.g. a `secret_envelopes/2` bound MCP env
+    /// secret) resolved strictly at subprocess spawn time.
+    SecretRef,
 }
 
 fn default_true() -> bool {
@@ -155,6 +158,11 @@ pub enum McpSecretInput {
     Value { value: String },
     /// Store a P3-V [crate::SecretReference] (e.g. `op://...`) for this key.
     Reference { reference: crate::SecretReference },
+    /// Bind an opaque host `secretRef` resolved strictly at child spawn time.
+    SecretRef {
+        #[serde(rename = "secretRef")]
+        secret_ref: String,
+    },
 }
 
 impl std::fmt::Debug for McpSecretInput {
@@ -169,6 +177,7 @@ impl std::fmt::Debug for McpSecretInput {
                     reference.provider
                 )
             }
+            Self::SecretRef { .. } => f.write_str("McpSecretInput::SecretRef(<redacted>)"),
         }
     }
 }
@@ -177,21 +186,30 @@ impl std::fmt::Debug for McpSecretInput {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum RawMcpSecretInput {
     Keep,
-    Value { value: String },
-    Reference { reference: crate::SecretReference },
+    Value {
+        value: String,
+    },
+    Reference {
+        reference: crate::SecretReference,
+    },
+    SecretRef {
+        #[serde(rename = "secretRef")]
+        secret_ref: String,
+    },
 }
 
 impl<'de> Deserialize<'de> for McpSecretInput {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let raw = RawMcpSecretInput::deserialize(deserializer).map_err(|_| {
             serde::de::Error::custom(
-                "invalid MCP secret input: expected kind keep, value, or reference",
+                "invalid MCP secret input: expected kind keep, value, reference, or secret_ref",
             )
         })?;
         Ok(match raw {
             RawMcpSecretInput::Keep => Self::Keep,
             RawMcpSecretInput::Value { value } => Self::Value { value },
             RawMcpSecretInput::Reference { reference } => Self::Reference { reference },
+            RawMcpSecretInput::SecretRef { secret_ref } => Self::SecretRef { secret_ref },
         })
     }
 }
@@ -237,6 +255,7 @@ impl std::fmt::Debug for McpServerInput {
                             McpSecretInput::Keep => "<keep>",
                             McpSecretInput::Value { .. } => "<redacted>",
                             McpSecretInput::Reference { .. } => "<reference:redacted>",
+                            McpSecretInput::SecretRef { .. } => "<secret_ref:redacted>",
                         };
                         (k.as_str(), tag)
                     })
@@ -260,6 +279,7 @@ impl std::fmt::Debug for McpServerInput {
                             McpSecretInput::Keep => "<keep>",
                             McpSecretInput::Value { .. } => "<redacted>",
                             McpSecretInput::Reference { .. } => "<reference:redacted>",
+                            McpSecretInput::SecretRef { .. } => "<secret_ref:redacted>",
                         };
                         (k.as_str(), tag)
                     })

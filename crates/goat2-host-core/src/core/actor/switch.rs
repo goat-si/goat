@@ -1,6 +1,7 @@
 //! Actor methods: Provider and bot switches, overflow requeue and the start gate.
 
 use super::*;
+use goat2_host_ports::core::workspace_data::WorkspaceData as _;
 
 impl Actor {
     /// A thread that holds Google Workspace data moves only to a provider that may have it.
@@ -9,7 +10,10 @@ impl Actor {
         selection: &goat2_contracts::ModelSelection,
     ) -> Result<(), Refusal> {
         match self.host.thread_transfer_refusal(&self.id, selection) {
-            Some(refusal) => Err(Refusal::new(Reason::NotAllowed, refusal.message())),
+            Some(refusal) => {
+                Err(Refusal::new(Reason::NotAllowed, refusal.message())
+                    .with_details(refusal.details()))
+            }
             None => Ok(()),
         }
     }

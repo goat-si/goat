@@ -53,4 +53,4 @@ NOT RUN:
 
 ## Open Gaps
 
-1. **P2 — Bind Aside flavor prompt hooks (`crates/goat2-engine-acp/src/agents/aside.rs`)**: Once Lane A1 lands, add 5-line overrides on `Aside::is_prompt_auth_error` -> `crate::usage_limit::classify_aside_prompt_auth_error(error)` and `Aside::prompt_usage_limit` -> `crate::usage_limit::classify_aside_prompt_usage_limit(error, extra_secrets)` so live Aside turns emit `EngineEvent::AuthRequired` and `EngineEvent::UsageLimited` in addition to `EngineEvent::AccountSignal` (which is already active).
+1. **CLOSED (2026-12-29, `feat/aside-agent-recovery-and-slash-defusal`) — Bind Aside flavor prompt hooks (`crates/goat2-engine-acp/src/agents/aside.rs`)**: Wired `Aside::is_prompt_auth_error`, `Aside::prompt_usage_limit`, `Aside::defuses_untrusted_slash_commands`, and `Aside::untrusted_slash_command_fallbacks` (`&["proactive"]`), and hardened the classifiers in `usage_limit.rs` / `usage_limit_aside.rs`. See [2026-12-29-aside-agent-recovery-slash-defusal.md](./2026-12-29-aside-agent-recovery-slash-defusal.md).

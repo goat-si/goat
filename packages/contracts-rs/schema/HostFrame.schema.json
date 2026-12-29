@@ -7626,6 +7626,13 @@
           },
           "type": "array"
         },
+        "readStatus": {
+          "description": "Whether the provider tells this machine where a session is. Absent: yes.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "resourceSamples": {
           "type": "boolean"
         },
@@ -7654,6 +7661,17 @@
             "null"
           ]
         },
+        "timeline": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CloudAgentTimelineMode"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How much of a session's conversation this machine gets. Absent: `summary`."
+        },
         "vmPresets": {
           "items": {
             "$ref": "#/$defs/CloudAgentVmPreset"
@@ -7671,6 +7689,35 @@
         "keepAwake",
         "spendingLimit",
         "resourceSamples"
+      ],
+      "type": "object"
+    },
+    "CloudAgentDiffStats": {
+      "description": "What a session changed in its repository.",
+      "properties": {
+        "filesChanged": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "linesAdded": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "linesRemoved": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "filesChanged",
+        "linesAdded",
+        "linesRemoved"
       ],
       "type": "object"
     },
@@ -8089,6 +8136,16 @@
             },
             "session": {
               "$ref": "#/$defs/CloudAgentSessionState"
+            },
+            "timeline": {
+              "description": "The session's conversation, oldest first. Only this answer has it. Absent: the host does not keep one.",
+              "items": {
+                "$ref": "#/$defs/CloudAgentTimelineEntry"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
             }
           },
           "required": [
@@ -8119,8 +8176,31 @@
             "null"
           ]
         },
+        "completedAt": {
+          "description": "When this machine saw the session's work end. Absent while it works.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "createdAt": {
           "type": "string"
+        },
+        "diffStats": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CloudAgentDiffStats"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "effort": {
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "id": {
           "description": "GOAT's id of the session, set before the provider answers.",
@@ -8129,6 +8209,13 @@
         "keepAwake": {
           "type": [
             "boolean",
+            "null"
+          ]
+        },
+        "lastPromptAt": {
+          "description": "When a person last sent the session something from this machine.",
+          "type": [
+            "string",
             "null"
           ]
         },
@@ -8146,6 +8233,20 @@
         },
         "message": {
           "description": "What the provider says about the state.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "messageIsNote": {
+          "description": "The message is GOAT's own note about the state. Absent: the agent said it, or the host is older than this field.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "model": {
+          "description": "The model and effort the start named. Absent: the provider's default.",
           "type": [
             "string",
             "null"
@@ -8222,6 +8323,85 @@
         "updatedAt"
       ],
       "type": "object"
+    },
+    "CloudAgentTimelineEntry": {
+      "description": "One entry of a session's conversation, as this machine saw it.",
+      "properties": {
+        "at": {
+          "description": "When this machine learned of it.",
+          "type": "string"
+        },
+        "count": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "id": {
+          "description": "Names the entry within its session, in the order the entries came.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "kind": {
+          "$ref": "#/$defs/CloudAgentTimelineKind"
+        },
+        "text": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "url": {
+          "description": "The page of a pull request.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "at"
+      ],
+      "type": "object"
+    },
+    "CloudAgentTimelineKind": {
+      "anyOf": [
+        {
+          "enum": [
+            "user_message",
+            "agent_message",
+            "tool_summary",
+            "pull_request",
+            "error"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "CloudAgentTimelineMode": {
+      "anyOf": [
+        {
+          "enum": [
+            "stream",
+            "summary",
+            "external_only"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
     },
     "CloudAgentVmPreset": {
       "description": "A machine size the provider offers.",
@@ -16427,11 +16607,25 @@
       ]
     },
     "GoogleWorkspaceData": {
-      "description": "google_workspace.data: Google Workspace data of these connectors is about to enter the thread.\nWritten before the data arrives. The thread's set only grows; nothing removes from it.",
+      "description": "google_workspace.data: Google Workspace data of these connectors is about to enter the thread.\nWritten before the data arrives. The thread's set grows with it; only `cleared` removes from it.",
       "properties": {
+        "cleared": {
+          "description": "Connectors a person took out of the set after GOAT looked through the history again and found\nnone of their data. Written by the owner's own command only, never by an agent. The lines that\nadded them stay in the log. A build older than this field ignores it and keeps the mark.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "connectors": {
           "items": {
             "type": "string"
+          },
+          "type": "array"
+        },
+        "fromThreadIds": {
+          "description": "The chats this data came with. Empty when the chat's own tool brought it, and on lines written\nbefore this field.",
+          "items": {
+            "$ref": "#/$defs/ThreadId"
           },
           "type": "array"
         },
@@ -17378,7 +17572,7 @@
           "description": "What `tools/list` exposes to agents: `core` (default), `full`, or `core_eval` (v1\n`agentToolListing`, `packages/contracts/src/agentSurface/listing.ts:7-14` @916b5ccc1b2)."
         },
         "allowedModelProviders": {
-          "description": "Allowlist of model provider instance IDs, driver kinds, or ACP agent IDs permitted on this\nhost (empty = all configured providers allowed). Person-only (`SETTINGS_ACCESS` / `PERSON_ONLY_KEYS`).",
+          "description": "Allowlist of model provider instance IDs, driver kinds, or ACP agent IDs permitted on this\nhost (empty = all configured providers allowed). Person-only (`SETTINGS_ACCESS` / [crate::CONTROL_REGISTRY]).",
           "items": {
             "type": "string"
           },
@@ -17522,6 +17716,10 @@
         },
         "enableComputerScreenCapture": {
           "description": "Whether computer use may capture screen pixels (Part 90 G-01; default true). False keeps\ncomputer use to accessibility-tree observation and actions: screenshots and image capture\nare refused with `screen_capture_disabled` and no pixels reach the model. Left out of the\nJSON while true, so the default costs no settings bytes.",
+          "type": "boolean"
+        },
+        "enforceWorkspaceTransferInFullAccess": {
+          "description": "Whether Google Workspace data is also checked against the AI account it goes to in chats that run\nin full access. Off by default: full access then never stops it, for a model, another chat or\nanother machine. The other runtime modes always check. A person's setting, never an agent's. Left\nout of the JSON while off.",
           "type": "boolean"
         },
         "excludeApiKeysFromAutoSwitch": {
@@ -21333,6 +21531,11 @@
         {
           "const": "reference",
           "description": "Backed by a P3-V `SecretReference` (e.g. 1Password `op://...`) persisted in `FileSecretStore`.",
+          "type": "string"
+        },
+        {
+          "const": "secret_ref",
+          "description": "Backed by a host-managed opaque `secretRef` (e.g. a `secret_envelopes/2` bound MCP env\nsecret) resolved strictly at subprocess spawn time.",
           "type": "string"
         }
       ]
@@ -25572,7 +25775,7 @@
       "type": "string"
     },
     "ProactiveBotSettings": {
-      "description": "Host-persisted Proactive Bot Activity Memory & Briefing configuration (`HostSettings.proactive_bot`).\nClassified person-only in `SETTINGS_ACCESS` and `PERSON_ONLY_KEYS`.",
+      "description": "Host-persisted Proactive Bot Activity Memory & Briefing configuration (`HostSettings.proactive_bot`).\nClassified person-only in `SETTINGS_ACCESS` and [crate::CONTROL_REGISTRY].",
       "properties": {
         "contextualNudgesEnabled": {
           "default": true,
@@ -37706,6 +37909,10 @@
               "type": "null"
             }
           ]
+        },
+        "shareActiveThreadMcp": {
+          "description": "Aside only: the person lets Aside's one goat2 MCP server act as the GOAT thread whose turn is running. Absent\nwhen it is off, for other drivers and on an older host.",
+          "type": "boolean"
         },
         "showInteractionModeToggle": {
           "default": false,

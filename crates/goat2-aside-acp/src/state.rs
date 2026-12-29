@@ -19,6 +19,9 @@ pub struct StoredSessionRecord {
     pub cwd: String,
     #[serde(default)]
     pub working_dirs: Vec<String>,
+    /// The folders the Aside session was told about. Records written before the field existed have none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub committed_dirs: Option<Vec<String>>,
     pub project_id: Option<String>,
     pub transport: String,
     #[serde(default)]
@@ -30,6 +33,9 @@ pub struct StoredSessionRecord {
     /// The options the Aside session last ran with; they differ from the ones above after a change.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub committed_selection: Option<SessionSelection>,
+    /// The last update of them was not confirmed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub options_unconfirmed: bool,
     /// The effort a session in Ultrabrowse goes back to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort_before_proactive: Option<String>,

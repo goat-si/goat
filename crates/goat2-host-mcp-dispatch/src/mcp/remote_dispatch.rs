@@ -137,6 +137,8 @@ use peer_send::*;
 mod peer_thread_ops;
 use peer_thread_ops::*;
 
+mod provider_secret;
+
 mod deliver_report;
 pub use deliver_report::handle_deliver_origin_report;
 

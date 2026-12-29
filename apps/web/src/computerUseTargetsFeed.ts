@@ -6,6 +6,7 @@ import { useSyncExternalStore } from "react";
 import type { ComputerUseTargets, CuApp } from "@goat2/client";
 import type { HostClient } from "./host/client.ts";
 import type { ConnectionState } from "./host/transport.ts";
+import { createKeyedStores } from "./lib/keyedStores.ts";
 
 export const COMPUTER_USE_TARGETS_TTL_MS = 5_000;
 
@@ -49,6 +50,7 @@ interface EnsureOptions {
 class ComputerUseTargetsStore {
   private readonly client: HostClient;
   private readonly threadId: string | null;
+  private readonly onUsed: () => void;
   private targets: ComputerUseTargets | null = null;
   private fetchedAt: number | null = null;
   private loading = false;
@@ -63,9 +65,10 @@ class ComputerUseTargetsStore {
   private pendingEnsure: EnsureOptions | null = null;
   private lastConnection: ConnectionState | undefined;
 
-  constructor(client: HostClient, threadId: string | null) {
+  constructor(client: HostClient, threadId: string | null, onUsed: () => void) {
     this.client = client;
     this.threadId = threadId;
+    this.onUsed = onUsed;
     this.lastConnection = readConnection(client);
     // Mock clients without `watchComputerUseTargetsCapability` allow direct RPC testing.
     if (typeof client.watchComputerUseTargetsCapability !== "function") {
@@ -160,6 +163,7 @@ class ComputerUseTargetsStore {
   readonly subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener);
     if (this.listeners.size === 1) {
+      this.onUsed();
       this.attachWatchers();
     }
     return () => {
@@ -169,6 +173,14 @@ class ComputerUseTargetsStore {
       }
     };
   };
+
+  isIdle(): boolean {
+    return this.listeners.size === 0 && this.inFlight === null;
+  }
+
+  release(): void {
+    this.detachWatchers();
+  }
 
   readonly getSnapshot = (): ComputerUseTargetsFeedSnapshot => this.snapshot;
 
@@ -256,22 +268,8 @@ class ComputerUseTargetsStore {
   }
 }
 
-let clientStores = new WeakMap<HostClient, Map<string, ComputerUseTargetsStore>>();
-
-function getStore(client: HostClient, threadId: string | null): ComputerUseTargetsStore {
-  let byThread = clientStores.get(client);
-  if (!byThread) {
-    byThread = new Map<string, ComputerUseTargetsStore>();
-    clientStores.set(client, byThread);
-  }
-  const key = threadId ?? "";
-  let store = byThread.get(key);
-  if (!store) {
-    store = new ComputerUseTargetsStore(client, threadId);
-    byThread.set(key, store);
-  }
-  return store;
-}
+/** One list per thread; the new-chat page has the empty key. */
+const stores = createKeyedStores((client: HostClient, key: string, onUsed) => new ComputerUseTargetsStore(client, key === "" ? null : key, onUsed));
 
 const NOOP_SUBSCRIBE = () => () => {};
 const GET_EMPTY_SNAPSHOT = () => EMPTY_SNAPSHOT;
@@ -282,14 +280,14 @@ export function ensureComputerUseTargetsLoaded(
   options?: EnsureOptions,
 ): Promise<void> | null {
   if (!client) return null;
-  return getStore(client, threadId).ensureLoaded(options);
+  return stores.get(client, threadId ?? "").ensureLoaded(options);
 }
 
 export function useComputerUseTargetsFeed(
   client: HostClient | null | undefined,
   threadId: string | null,
 ): ComputerUseTargetsFeedSnapshot {
-  const store = client ? getStore(client, threadId) : null;
+  const store = client ? stores.get(client, threadId ?? "") : null;
   return useSyncExternalStore(
     store ? store.subscribe : NOOP_SUBSCRIBE,
     store ? store.getSnapshot : GET_EMPTY_SNAPSHOT,
@@ -298,5 +296,10 @@ export function useComputerUseTargetsFeed(
 }
 
 export function __resetComputerUseTargetsFeedForTests(): void {
-  clientStores = new WeakMap<HostClient, Map<string, ComputerUseTargetsStore>>();
+  stores.clear();
+}
+
+/** The list kept for a thread, if any. */
+export function computerUseTargetsFeedForTest(client: HostClient, threadId: string | null): ComputerUseTargetsStore | undefined {
+  return stores.peek(client, threadId ?? "");
 }

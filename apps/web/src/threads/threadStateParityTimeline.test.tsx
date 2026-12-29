@@ -317,7 +317,7 @@ function seedThreadView(transport: TimelineTestTransport, threadId: string, line
 }
 
 describe("Fix 4: Unfinished todo_list scoping across settled turns", () => {
-  it("renders settled unfinished todo_list only on claudeAgent without newer run/switch in V1ThreadComposerBannerStack", () => {
+  it("renders settled unfinished todo_list on every provider until a newer session or a provider switch in V1ThreadComposerBannerStack", () => {
     const t = "2026-12-01T10:00:00Z";
     const unfinishedTodo: TurnItem = makeItem("t-todo", "r1", "todo-1", t, {
       type: "todo_list",
@@ -386,9 +386,9 @@ describe("Fix 4: Unfinished todo_list scoping across settled turns", () => {
     const { host, rerender } = mountWithHost(client, bannerOf(claudeCard, baseLines, false, {}, "claudeAgent"));
     expect(host.textContent).toContain("Step B");
 
-    // 2. Settled codex -> hidden
+    // 2. Settled codex -> also shows Step B
     rerender(bannerOf(codexCard, codexLines, false, {}, "codex"));
-    expect(host.textContent ?? "").not.toContain("Step B");
+    expect(host.textContent).toContain("Step B");
 
     // 3. Active codex run -> shown
     rerender(bannerOf(codexCard, codexLines.slice(0, 2), true, { "todo-1": unfinishedTodo }, "codex"));
@@ -418,6 +418,24 @@ describe("Fix 4: Unfinished todo_list scoping across settled turns", () => {
         false,
         {},
         "claudeAgent",
+      ),
+    );
+    expect(host.textContent ?? "").not.toContain("Step B");
+
+    // 6. Newer codex session r2 -> hidden
+    rerender(bannerOf(codexCard, codexLines, false, {}, "codex"));
+    expect(host.textContent).toContain("Step B");
+    rerender(
+      bannerOf(
+        { ...codexCard, engineRef: { driver: "codex", id: "codex-2" } },
+        [
+          ...codexLines,
+          makeLine(4, t, { type: "run.started", runId: "r2", inputIds: [], generation: 1, engineRef: { driver: "codex", id: "codex-2" } }),
+          makeLine(5, t, { type: "run.finished", runId: "r2", outcome: "completed" }),
+        ],
+        false,
+        {},
+        "codex",
       ),
     );
     expect(host.textContent ?? "").not.toContain("Step B");

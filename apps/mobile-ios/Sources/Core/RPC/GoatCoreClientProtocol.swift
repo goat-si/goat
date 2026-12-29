@@ -82,9 +82,14 @@ public protocol GoatCoreClientProtocol: Sendable, GoatCoreNewTaskClient, GoatCor
     ) async throws -> ComposerDispatchResult
     /// Continues a resumable run or releases a held queue (RN `resume-thread.ts:70-108`).
     func resumeThread(threadID: String) async throws -> ThreadDetailSnapshot
-    /// Forks or reuses the thread's side chat child, starts the prompt there and returns the child
-    /// (RN forkAsSideChat / create + startTurn, useSideChatCommand.ts:225-326).
+    /// Starts a new side chat of the thread with the prompt, if there is one. `openSideChat` goes back to an open one.
     func startSideChat(threadID: String, prompt: String) async throws -> ThreadSummary
+    /// The open side chat of a main thread to go back to. Nil when it has none. Throws when that cannot be found out now.
+    func resumableSideChat(threadID: String) async throws -> ThreadSummary?
+    /// The side chats a main thread shows, again with every change.
+    func subscribeSideChats(environmentID: String, threadID: String) -> AsyncThrowingStream<ThreadSideChats, any Error>
+    /// The person picked this side chat, so "Open side chat" goes back to it.
+    func noteOpenedSideChat(_ thread: ThreadSummary)
     func updateComposerConfiguration(threadID: String, configuration: ComposerConfiguration) async throws -> ComposerConfiguration
     /// Queues a message for a machine that is offline. An outbox that outlives the process must own its attachment
     /// bytes (copy them into its own storage before returning), as RN's outbox does; the composer additionally pins
@@ -390,6 +395,10 @@ public extension GoatCoreClientProtocol {
     func startSideChat(threadID: String, prompt: String) async throws -> ThreadSummary {
         throw GoatCoreError.coreBindingNotAttached(operation: "startSideChat(\(threadID))")
     }
+
+    func resumableSideChat(threadID: String) async throws -> ThreadSummary? { nil }
+    func subscribeSideChats(environmentID: String, threadID: String) -> AsyncThrowingStream<ThreadSideChats, any Error> { AsyncThrowingStream { $0.finish() } }
+    func noteOpenedSideChat(_ thread: ThreadSummary) {}
 
     /// Clients without a core binding have no header data: throw like every unbound operation.
     func loadThreadChrome(threadID: String) async throws -> ThreadChromeSnapshot {

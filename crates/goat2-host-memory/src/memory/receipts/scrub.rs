@@ -12,6 +12,57 @@ use goat2_memory::paths::resolve_no_symlinks;
 use super::persist::receipt_rel_path;
 use super::{RECEIPTS_DIR, TurnMemoryReceiptStore};
 
+/// What one forget, or a whole received batch of forgets, took out of memory. A batch is scrubbed in one
+/// pass over the receipts: a snapshot repeats every forget the peer ever recorded.
+#[derive(Debug, Default)]
+pub struct ForgottenItems {
+    memory_ids: HashSet<String>,
+    /// In lower case.
+    sentences: HashSet<String>,
+    removed_files: HashSet<String>,
+    updated_files: HashSet<String>,
+}
+
+impl ForgottenItems {
+    pub fn new(removed_files: &[String], updated_files: &[String]) -> Self {
+        Self {
+            removed_files: removed_files.iter().cloned().collect(),
+            updated_files: updated_files.iter().cloned().collect(),
+            ..Self::default()
+        }
+    }
+
+    pub fn add(&mut self, memory_id: Option<&str>, sentence: Option<&str>) {
+        let clean = |value: Option<&str>| {
+            value
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+        };
+        self.memory_ids.extend(clean(memory_id));
+        self.sentences
+            .extend(clean(sentence).map(|s| s.to_lowercase()));
+    }
+
+    pub fn add_removed_file(&mut self, path: &str) {
+        self.removed_files.insert(path.to_owned());
+    }
+
+    fn is_empty(&self) -> bool {
+        self.memory_ids.is_empty()
+            && self.sentences.is_empty()
+            && self.removed_files.is_empty()
+            && self.updated_files.is_empty()
+    }
+
+    fn mentioned_in(&self, text: Option<&str>) -> bool {
+        text.is_some_and(|text| {
+            let text = text.to_lowercase();
+            self.sentences.iter().any(|s| text.contains(s))
+        })
+    }
+}
+
 impl TurnMemoryReceiptStore {
     /// Scrubs excerpts and matching IDs from retained receipts for `thread_id` after a forget
     /// operation so forgotten content does not linger in in-memory or persisted turn receipts.
@@ -40,16 +91,9 @@ impl TurnMemoryReceiptStore {
         removed_files: &[String],
         updated_files: &[String],
     ) {
-        let target_mem_id = forgotten_memory_id.map(str::trim).filter(|s| !s.is_empty());
-        let target_sentence = sentence
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_lowercase);
-        if target_mem_id.is_none()
-            && target_sentence.is_none()
-            && removed_files.is_empty()
-            && updated_files.is_empty()
-        {
+        let mut forgotten = ForgottenItems::new(removed_files, updated_files);
+        forgotten.add(forgotten_memory_id, sentence);
+        if forgotten.is_empty() {
             return;
         }
         self.ensure_thread_loaded(thread_id);
@@ -60,13 +104,7 @@ impl TurnMemoryReceiptStore {
                 return;
             };
             for receipt in thread.turns.values_mut() {
-                if scrub_receipt_in_place(
-                    receipt,
-                    target_mem_id,
-                    target_sentence.as_deref(),
-                    removed_files,
-                    updated_files,
-                ) {
+                if scrub_receipt_in_place(receipt, &forgotten) {
                     scrubbed_any = true;
                 }
             }
@@ -80,23 +118,8 @@ impl TurnMemoryReceiptStore {
     /// `<memory_root>/.receipts/*.json` file on disk (even for threads not currently loaded in
     /// RAM). Used by UI forget, MCP forget, remote Pen 2 `Forget` ops, snapshot tombstones, and
     /// episodic retention pruning so forgotten text never lingers on disk.
-    pub fn scrub_forgotten_all_threads(
-        &self,
-        forgotten_memory_id: Option<&str>,
-        sentence: Option<&str>,
-        removed_files: &[String],
-        updated_files: &[String],
-    ) {
-        let target_mem_id = forgotten_memory_id.map(str::trim).filter(|s| !s.is_empty());
-        let target_sentence = sentence
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_lowercase);
-        if target_mem_id.is_none()
-            && target_sentence.is_none()
-            && removed_files.is_empty()
-            && updated_files.is_empty()
-        {
+    pub fn scrub_forgotten_all_threads(&self, forgotten: &ForgottenItems) {
+        if forgotten.is_empty() {
             return;
         }
 
@@ -112,13 +135,7 @@ impl TurnMemoryReceiptStore {
             for (tid, thread) in &mut state.threads {
                 let mut changed = false;
                 for receipt in thread.turns.values_mut() {
-                    if scrub_receipt_in_place(
-                        receipt,
-                        target_mem_id,
-                        target_sentence.as_deref(),
-                        removed_files,
-                        updated_files,
-                    ) {
+                    if scrub_receipt_in_place(receipt, forgotten) {
                         changed = true;
                     }
                 }
@@ -178,18 +195,15 @@ impl TurnMemoryReceiptStore {
             let Ok(raw) = fs::read_to_string(&abs) else {
                 continue;
             };
+            #[cfg(test)]
+            self.scrub_reads
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             let Ok(mut list) = serde_json::from_str::<Vec<TurnMemoryReceipt>>(&raw) else {
                 continue;
             };
             let mut changed = false;
             for receipt in &mut list {
-                if scrub_receipt_in_place(
-                    receipt,
-                    target_mem_id,
-                    target_sentence.as_deref(),
-                    removed_files,
-                    updated_files,
-                ) {
+                if scrub_receipt_in_place(receipt, forgotten) {
                     changed = true;
                 }
             }
@@ -200,34 +214,25 @@ impl TurnMemoryReceiptStore {
     }
 }
 
-fn scrub_receipt_in_place(
-    receipt: &mut TurnMemoryReceipt,
-    target_mem_id: Option<&str>,
-    target_sentence_lower: Option<&str>,
-    removed_files: &[String],
-    updated_files: &[String],
-) -> bool {
+fn scrub_receipt_in_place(receipt: &mut TurnMemoryReceipt, forgotten: &ForgottenItems) -> bool {
     let mut scrubbed_any = false;
     for entry in &mut receipt.entries {
         if entry.kind == TurnMemoryEntryKind::Forgotten {
             continue;
         }
-        let matches_mem = target_mem_id.is_some() && entry.memory_id.as_deref() == target_mem_id;
+        let matches_mem = entry
+            .memory_id
+            .as_ref()
+            .is_some_and(|id| forgotten.memory_ids.contains(id));
         let matches_path = entry.path.as_deref().is_some_and(|p| {
             let base = p.split('#').next().unwrap_or(p);
-            removed_files.iter().any(|r| r == p || r == base)
-                || updated_files.iter().any(|u| u == p || u == base)
+            [&forgotten.removed_files, &forgotten.updated_files]
+                .iter()
+                .any(|files| files.contains(p) || files.contains(base))
         });
-        let matches_sentence = target_sentence_lower.is_some_and(|needle| {
-            entry
-                .excerpt
-                .as_deref()
-                .is_some_and(|ex| ex.to_lowercase().contains(needle))
-                || entry
-                    .query
-                    .as_deref()
-                    .is_some_and(|q| q.to_lowercase().contains(needle))
-        });
+        let matches_sentence = !forgotten.sentences.is_empty()
+            && (forgotten.mentioned_in(entry.excerpt.as_deref())
+                || forgotten.mentioned_in(entry.query.as_deref()));
         if matches_mem || matches_path || matches_sentence {
             if entry.excerpt.take().is_some() {
                 scrubbed_any = true;
@@ -237,22 +242,12 @@ fn scrub_receipt_in_place(
             }
         }
     }
-    if let Some(mid) = target_mem_id {
-        let before = receipt.recalled_ids.len();
-        receipt.recalled_ids.retain(|id| id != mid);
-        if receipt.recalled_ids.len() != before {
-            scrubbed_any = true;
-        }
-    }
-    if !removed_files.is_empty() {
-        let before = receipt.recalled_ids.len();
-        receipt.recalled_ids.retain(|id| {
-            let base = id.split(':').next().unwrap_or(id);
-            !removed_files.iter().any(|r| r == id || r == base)
-        });
-        if receipt.recalled_ids.len() != before {
-            scrubbed_any = true;
-        }
-    }
-    scrubbed_any
+    let before = receipt.recalled_ids.len();
+    receipt.recalled_ids.retain(|id| {
+        let base = id.split(':').next().unwrap_or(id);
+        !(forgotten.memory_ids.contains(id)
+            || forgotten.removed_files.contains(id)
+            || forgotten.removed_files.contains(base))
+    });
+    scrubbed_any || receipt.recalled_ids.len() != before
 }

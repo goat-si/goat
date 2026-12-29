@@ -166,7 +166,7 @@ final class MobileLoginBrowser: NSObject, ASWebAuthenticationPresentationContext
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 pending = continuation
-                let browser = ASWebAuthenticationSession(url: url, callbackURLScheme: normalizedScheme) { [weak self] result, error in
+                let browser = ASWebAuthenticationSession(url: url, callbackURLScheme: normalizedScheme) { @Sendable [weak self] result, error in
                     Task { @MainActor in self?.finish(result, error: error) }
                 }
                 browser.presentationContextProvider = self
@@ -182,9 +182,8 @@ final class MobileLoginBrowser: NSObject, ASWebAuthenticationPresentationContext
     }
 
     func cancel() {
-        let activeSession = session
-        session = nil
-        activeSession?.cancel()
+        session?.cancel()
+        releaseSession()
         resumeCancellation()
     }
 
@@ -192,8 +191,13 @@ final class MobileLoginBrowser: NSObject, ASWebAuthenticationPresentationContext
         finish(outcome: Self.classifyCompletion(url: url, error: error))
     }
 
-    private func finish(outcome: MobileLoginBrowserOutcome) {
+    private func releaseSession() {
+        if let session { FinishedWebSignIn.hold(session) }
         session = nil
+    }
+
+    private func finish(outcome: MobileLoginBrowserOutcome) {
+        releaseSession()
         let continuation = pending
         pending = nil
         switch outcome {

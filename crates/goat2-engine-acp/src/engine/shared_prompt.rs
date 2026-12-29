@@ -319,16 +319,19 @@ impl Shared {
     /// With a gate (P0-01.8: the prompt carries the session's preamble or recalled memory) the
     /// prompt is written only under a permit of it, and this waits for the writer's verdict: a
     /// refused prompt is never written ([PromptNotSent::Refused]) and its answer is never awaited.
-    /// `replay_id` is the message's [AcpFlavor::prompt_replay_id].
     pub(super) async fn send_prompt(
         self: &Arc<Self>,
         turn_id: String,
         prompt_seq: u64,
         blocks: Vec<ContentBlock>,
-        gate: Option<Arc<dyn SendGate>>,
-        run_id: Option<goat2_contracts::RunId>,
-        replay_id: Option<String>,
+        delivery: PromptDelivery,
     ) -> Result<(), PromptNotSent> {
+        let PromptDelivery {
+            gate,
+            run_id,
+            replay_id,
+            again,
+        } = delivery;
         let failed = |e: &dyn std::fmt::Display| PromptNotSent::Failed(e.to_string());
         let conn = self.conn().map_err(|e| failed(&e))?.clone();
         self.flavor.prompt_sent(&self.session_id());
@@ -348,7 +351,8 @@ impl Shared {
         {
             turn.register_prompt_rpc_id(rpc_id.clone(), prompt_seq);
         }
-        let before_write = run_id.map(|run_id| {
+        // A stop between the failed answer and this write must win too.
+        let before_write = (run_id.is_some() || again).then(|| {
             let shared = Arc::downgrade(self);
             let turn_id = turn_id.clone();
             Box::new(move || {
@@ -366,16 +370,18 @@ impl Shared {
                 {
                     return false;
                 }
-                emit(
-                    &shared,
-                    EngineEvent::TurnStarted {
-                        run_id,
-                        turn: goat2_contracts::EngineTurnRef {
-                            driver: shared.flavor.engine_driver(),
-                            id: turn_id,
+                if let Some(run_id) = run_id {
+                    emit(
+                        &shared,
+                        EngineEvent::TurnStarted {
+                            run_id,
+                            turn: goat2_contracts::EngineTurnRef {
+                                driver: shared.flavor.engine_driver(),
+                                id: turn_id,
+                            },
                         },
-                    },
-                );
+                    );
+                }
                 true
             }) as Box<dyn FnOnce() -> bool + Send>
         });
@@ -487,18 +493,23 @@ impl Shared {
                         }
                     }
                 }
+                Err(error)
+                    if shared_resend::is_catch_all(&error.message, error.data.as_ref())
+                        && shared.resend_prompt(task_turn_id.clone(), prompt_seq).await => {}
                 Err(error) => {
                     let prompt_error = PromptError {
                         code: error.code.into(),
                         message: error.message.clone(),
                         data: error.data.clone(),
                     };
-                    let sign_in_message = shared.flavor.is_prompt_auth_error(&prompt_error);
-                    if let Some(msg) = sign_in_message.clone() {
+                    let failure = shared.read_account_failure(&prompt_error);
+                    if let Some(msg) = failure.sign_in_request() {
                         shared.auth_required(None, Some(msg));
                     }
-                    let refused_sign_in = sign_in_message.is_some();
-                    let formatted = sign_in_message
+                    shared.report_account_signal(&prompt_error, &failure);
+                    // Where only the shared reading found it, the turn fails with the agent's words.
+                    let formatted = failure
+                        .sign_in
                         .or_else(|| {
                             let id = replay_id.as_deref()?;
                             shared.flavor.replayed_prompt_message(&prompt_error, id)
@@ -521,18 +532,7 @@ impl Shared {
                     // Compute UsageLimited payload; settle_with_options emits it atomically inside
                     // finalize_checked only when this prompt actually settles the turn as Failed
                     // (never when interrupted, superseded, or rolled back to a prior prompt).
-                    let usage_limit = shared
-                        .flavor
-                        .prompt_usage_limit(&prompt_error, &shared.extra_secrets);
-                    if let Some(signal) = crate::usage_limit::prompt_account_signal(
-                        shared.flavor.driver(),
-                        &prompt_error,
-                        refused_sign_in,
-                        usage_limit.as_ref(),
-                        goat2_engine_api::now_ms(),
-                    ) {
-                        emit(&shared, EngineEvent::AccountSignal { signal });
-                    }
+                    let usage_limit = failure.usage_limit;
                     // v1 `restartRuntimeAfterPromptError` (adapter.ts:6982-6989).
                     let restart = shared.flavor.restart_after_prompt_error(&prompt_error);
                     let retire = shared
@@ -571,58 +571,6 @@ impl Shared {
             handle.abort();
         }
         Ok(())
-    }
-
-    /// A failure the stop reason hid ([AcpFlavor::watch_prompt_outcome]) says as much about the
-    /// account as a `session/prompt` error: it asks for the sign-in and reports the account signal.
-    /// Returns the turn's failure reason, and the usage limit for the settlement to report. The
-    /// flavor's reading comes first; without one the failure's own words count
-    /// ([crate::usage_limit]), as only its text is known here. The agent's own name stays out of
-    /// what GOAT says: it is as untrusted as any other text of the agent, and the reason is cleaned
-    /// as that of a prompt error is.
-    fn report_hidden_failure(&self, message: String) -> (String, Option<(String, Option<String>)>) {
-        const INTERNAL_ERROR: i32 = -32603;
-        const UNAUTHORIZED: u16 = 401;
-        let error = PromptError {
-            code: INTERNAL_ERROR,
-            message,
-            data: None,
-        };
-        let usage_limit = self
-            .flavor
-            .prompt_usage_limit(&error, &self.extra_secrets)
-            .or_else(|| {
-                crate::usage_limit::classify_prompt_usage_limit(
-                    self.flavor.driver(),
-                    &error,
-                    &self.extra_secrets,
-                )
-            });
-        let read_sign_in = self.flavor.is_prompt_auth_error(&error);
-        // Counts as a refused sign-in only where the text itself says that and nothing else.
-        let signal = crate::usage_limit::prompt_account_signal(
-            self.flavor.driver(),
-            &error,
-            true,
-            usage_limit.as_ref(),
-            goat2_engine_api::now_ms(),
-        );
-        let refused = usage_limit.is_none()
-            && signal
-                .as_ref()
-                .is_some_and(|signal| signal.http_status == Some(UNAUTHORIZED));
-        if read_sign_in.is_some() || refused {
-            let ask = read_sign_in
-                .clone()
-                .unwrap_or_else(|| "Sign in to the agent to continue.".to_owned());
-            self.auth_required(None, Some(ask));
-        }
-        if let Some(signal) = signal {
-            emit(self, EngineEvent::AccountSignal { signal });
-        }
-        let reason = read_sign_in
-            .unwrap_or_else(|| format_prompt_rpc_error(&error.message, None, &self.extra_secrets));
-        (reason, usage_limit)
     }
 
     pub(super) async fn apply_settings(&self, settings: &TurnSettings) -> Result<(), String> {

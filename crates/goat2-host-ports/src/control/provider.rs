@@ -26,9 +26,10 @@ pub fn update_fields_error(args: &ProviderUpdateArgs) -> Option<String> {
         && args.display_name.is_none()
         && args.paused.is_none()
         && args.account_order.is_none()
+        && args.share_active_thread_mcp.is_none()
     {
         return Some(
-            "at least one of enabled, codeMode, displayName, paused or accountOrder must be provided"
+            "at least one of enabled, codeMode, displayName, paused, accountOrder or shareActiveThreadMcp must be provided"
                 .to_owned(),
         );
     }

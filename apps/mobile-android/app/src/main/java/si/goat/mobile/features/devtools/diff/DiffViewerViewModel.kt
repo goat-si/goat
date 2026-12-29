@@ -477,6 +477,8 @@ class DiffViewerViewModel(
                         cur.copy(
                             snapshotState = nextSnap,
                             fileState = nextFile,
+                            // The range counts lines, so it is dropped when the file came back with others.
+                            rangeSelection = cur.rangeSelection.takeIf { (nextFile as? DiffFileLoadState.Loaded)?.detail?.hunks == cur.selectedFileDetail?.hunks },
                             actionBannerMessage = if (toggled.value) "Marked ${shortFileName(path)} reviewed." else "Marked ${shortFileName(path)} unreviewed.",
                         )
                     }

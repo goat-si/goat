@@ -15,8 +15,13 @@ fn a_lease_never_covers_a_secret_sink_or_a_higher_risk() {
     let refusal = lab.gate.use_lease(&lease_id, update()).unwrap_err();
     assert_eq!(refusal, Refusal::LeaseNotAllowed);
     lab.world.twist(|d| d.risk_class = ApprovalRiskClass::R3);
+    let refusal = lab
+        .gate
+        .issue_lease_offer(lease_request(1), None)
+        .unwrap_err();
+    assert_eq!(refusal, Refusal::LeaseNotAllowed);
     let refusal = lab.gate.use_lease(&lease_id, update()).unwrap_err();
-    assert_eq!(refusal, Refusal::StateChanged);
+    assert_eq!(refusal, Refusal::LeaseNotAllowed);
     lab.world.untwist();
     // The refused calls used nothing up.
     for _ in 0..2 {
@@ -117,7 +122,7 @@ fn a_lease_needs_user_presence_and_an_approval() {
     let no = lab.phone.answer(
         &offer,
         HumanApprovalDecision::Reject,
-        UvMethod::BiometryCurrentSet,
+        UvMethod::InAppConfirmation,
     );
     let refusal = lab
         .gate

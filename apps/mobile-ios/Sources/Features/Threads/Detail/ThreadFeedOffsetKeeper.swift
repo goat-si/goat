@@ -193,8 +193,8 @@ final class ThreadFeedOffsetKeeper {
         lastOffset = scroll.contentOffset.y
         lastHeight = scroll.contentSize.height
         observations = [
-            scroll.observe(\.contentOffset) { [weak self] _, _ in MainActor.assumeIsolated { self?.scrolled() } },
-            scroll.observe(\.contentInset) { [weak self] _, _ in MainActor.assumeIsolated { self?.settle() } },
+            scroll.observe(\.contentOffset) { @Sendable [weak self] _, _ in MainQueue.run { self?.scrolled() } },
+            scroll.observe(\.contentInset) { @Sendable [weak self] _, _ in MainQueue.run { self?.settle() } },
         ]
         sizeProbe?.removeFromSuperview()
         let probe = ThreadFeedSizeProbeView(frame: CGRect(x: 0, y: 0, width: 1, height: scroll.bounds.height))

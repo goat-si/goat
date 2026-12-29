@@ -39,6 +39,7 @@ import si.goat.mobile.features.bots.generatedBotName
 import si.goat.mobile.features.bots.rosterFailure
 import si.goat.mobile.features.bots.string
 import si.goat.mobile.designsystem.components.fleet.FleetSwitcherSheet
+import si.goat.mobile.designsystem.components.rememberSystemReduceMotionEnabled
 import si.goat.mobile.designsystem.theme.GoatTheme
 
 internal enum class BotsRecoveryKind { RETRY, MANAGE_MACHINES }
@@ -84,6 +85,7 @@ internal fun BotsScreen(coreClient: GoatCoreClient, state: BotsTabState, onOpenP
     LaunchedEffect(workspace.hosts, roster.environmentId, state.fleetState.selectedMachineId, paneVisible) { if (paneVisible) state.syncConnectApps(workspace) }
     val machines = workspace.fleetMachines()
     val computer = roster.environmentId ?: state.fleetState.selectedMachineId.orEmpty()
+    val places = state.places(computer, roster.entries)
     val sections = state.sections(computer, roster.entries)
     var lastCounts by remember(computer) { mutableStateOf(Triple(3, 0, false)) }
     SideEffect {
@@ -113,6 +115,7 @@ internal fun BotsScreen(coreClient: GoatCoreClient, state: BotsTabState, onOpenP
 
     val computerFallback = stringResource(R.string.bot_roster_its_computer)
     val canOpenBot = state.canOpenBot()
+    val reduceMotion = rememberSystemReduceMotionEnabled()
     LazyColumn(
         modifier = modifier.fillMaxSize().background(GoatTheme.colors.screen),
         contentPadding = PaddingValues(bottom = bottomClearance),
@@ -132,11 +135,13 @@ internal fun BotsScreen(coreClient: GoatCoreClient, state: BotsTabState, onOpenP
                 }
                 botsRosterItems(
                     sections = sections,
+                    places = places,
                     computer = roster.computerLabel ?: computerFallback,
                     nowMs = nowMs,
                     showAll = state.showAll,
                     hiddenOpen = state.hiddenOpen,
                     enabled = !roster.displayOnlyRefresh,
+                    reduceMotion = reduceMotion,
                     canOpenEntry = { bot -> canOpenBot || botTapAction(bot, roster.error, roster.environmentId) is BotTapAction.Alert },
                     onOpen = { state.openBot(it, roster) },
                     onPin = { state.pin(computer, roster.entries, it.id) },

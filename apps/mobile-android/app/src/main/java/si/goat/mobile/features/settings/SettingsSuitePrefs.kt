@@ -687,6 +687,10 @@ data class SettingsSuiteSnapshot(
     val connectorBotId: String? = null,
     /** False for a computer behind another one: connector requests would reach that other computer instead. */
     val connectorsReachable: Boolean = true,
+    /** True when the last connectors snapshot read failed or could not reach the host (never claim empty when unknown). */
+    val connectorsLoadFailed: Boolean = false,
+    /** The exact host environment id whose connector grants are displayed in this snapshot. */
+    val connectorsEnvironmentId: String? = null,
     val scheduledTasks: List<SettingsScheduledTask> = emptyList(),
     val providers: List<SettingsProviderAccount> = emptyList(),
     val server: SettingsServerControls = SettingsServerControls(),

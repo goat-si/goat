@@ -39,7 +39,6 @@ enum MockSinkBehavior {
     Accept,
     Reject,
     Timeout,
-    Unknown,
 }
 
 struct RecordedDelivery {
@@ -95,7 +94,6 @@ impl ProviderAuthRespondSink for MockSink {
             MockSinkBehavior::Accept => Ok(()),
             MockSinkBehavior::Reject => Err(SinkDeliveryError::Rejected),
             MockSinkBehavior::Timeout => Err(SinkDeliveryError::Timeout),
-            MockSinkBehavior::Unknown => Err(SinkDeliveryError::Unknown),
         }
     }
 }
@@ -104,6 +102,7 @@ fn default_spec(flow_id: &str) -> HandoffSessionSpec {
     HandoffSessionSpec {
         flow_id: flow_id.to_owned(),
         expected_state: ZeroizingString::new(CANARY_STATE),
+        allow_state_suffix: false,
         expected_origin: "http://127.0.0.1:45123".to_owned(),
         expected_path: "/auth/callback".to_owned(),
         target: HandoffDeliveryTarget::CredentialCode {
@@ -173,8 +172,7 @@ async fn canary_secret_never_leaks_across_outcome_debug_display_json_logs_or_err
     assert_no_canary("HandoffSessionSpec Debug", &format!("{spec:?}"));
     assert_no_canary("HandoffSessionSpec PrettyDebug", &format!("{spec:#?}"));
 
-    let summary = driver.register_session(spec).expect("register succeeds");
-    assert_no_canary("HandoffSessionSummary Debug", &format!("{summary:?}"));
+    driver.register_session(spec).expect("register succeeds");
     assert_no_canary("Driver Debug", &format!("{driver:?}"));
 
     let callback_url = format!(
@@ -735,13 +733,14 @@ async fn host_provider_auth_sink_delivers_directly_to_provider_auth_respond_and_
     codex.set_auth_respond_answer(Some(&flow_id), ProviderAuthPhase::Succeeded);
 
     let (_fc, clock) = FakeClock::new(600_000);
-    let sink = Arc::new(HostProviderAuthSink::new(host.clone()));
+    let sink = Arc::new(HostProviderAuthSink::new(&host));
     let driver = SignInHandoffDriver::with_clock(sink, clock);
 
     driver
         .register_session(HandoffSessionSpec {
             flow_id: flow_id.clone(),
             expected_state: ZeroizingString::new(CANARY_STATE),
+            allow_state_suffix: false,
             expected_origin: "http://127.0.0.1:45123".to_owned(),
             expected_path: "/auth/callback".to_owned(),
             target: HandoffDeliveryTarget::CredentialCode {
@@ -805,6 +804,7 @@ async fn host_provider_auth_sink_delivers_directly_to_provider_auth_respond_and_
         .register_session(HandoffSessionSpec {
             flow_id: flow_id_2.clone(),
             expected_state: ZeroizingString::new(state2),
+            allow_state_suffix: false,
             expected_origin: "http://127.0.0.1:45123".to_owned(),
             expected_path: "/auth/callback".to_owned(),
             target: HandoffDeliveryTarget::CallbackUrl {

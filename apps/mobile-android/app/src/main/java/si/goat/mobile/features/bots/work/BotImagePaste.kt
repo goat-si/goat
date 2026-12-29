@@ -18,6 +18,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.core.view.inputmethod.EditorInfoCompat
 import androidx.core.view.inputmethod.InputConnectionCompat
 import si.goat.mobile.designsystem.components.extractClipboardImageUris
+import si.goat.mobile.designsystem.components.rememberGuardedClipboard
 
 /**
  * Lets the text field in [content] take pasted images, from the Paste command and from the keyboard. Compose's
@@ -31,7 +32,8 @@ internal fun BotImagePasteTarget(
     content: @Composable () -> Unit,
 ) {
     val latest by rememberUpdatedState(onImages)
-    val system = LocalClipboardManager.current
+    // The person also cuts here, see GuardedClipboard.
+    val system = rememberGuardedClipboard()
     val clipboard = remember(system) { ImagePasteClipboard(system) { latest } }
     // One interceptor for the life of the field: a new one would restart the keyboard session mid-composition.
     val interceptor = remember {
@@ -58,7 +60,7 @@ private class ImagePasteClipboard(
     override fun getText(): AnnotatedString? {
         val take = onImages()
         if (take != null && holdsImage()) {
-            val images = extractClipboardImageUris(system.nativeClipboard.primaryClip)
+            val images = extractClipboardImageUris(runCatching { system.nativeClipboard.primaryClip }.getOrNull())
             if (images.isNotEmpty()) {
                 take(images) {}
                 return null
@@ -68,7 +70,7 @@ private class ImagePasteClipboard(
     }
 
     /** Reads only the description, so showing the Paste menu does not count as reading the clipboard. */
-    private fun holdsImage(): Boolean = system.nativeClipboard.primaryClipDescription?.hasMimeType("image/*") == true
+    private fun holdsImage(): Boolean = runCatching { system.nativeClipboard.primaryClipDescription }.getOrNull()?.hasMimeType("image/*") == true
 }
 
 private fun acceptKeyboardImages(

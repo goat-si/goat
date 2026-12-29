@@ -118,11 +118,9 @@ class BotsContactSheetTest {
             scroll(ui, 100_000f)
             shot("expanded")
             val bounds = AdaptiveTestSupport(ui)
-            val pin = bounds.boundsDp("Pin Bot 8")
             val row = bounds.boundsDp("Open Bot 8. Member bot")
             val floatingControl = bounds.boundsDp("Message GOAT")
-            assertTrue("Last row bottom ${row.bottom}, pin bottom ${pin.bottom}; floating control top ${floatingControl.top}",
-                maxOf(row.bottom, pin.bottom) <= floatingControl.top)
+            assertTrue("Last row bottom ${row.bottom}; floating control top ${floatingControl.top}", row.bottom <= floatingControl.top)
             scroll(ui, -100_000f)
             client.setPreviewBotRoster(roster.copy(entries = roster.entries.take(1)))
             ui.assertShows("Main assistant")

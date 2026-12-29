@@ -143,8 +143,8 @@ public final class MediaMaskCanvasModel {
         strokes: [MediaMaskStroke],
         pixelSize: CGSize
     ) -> Data? {
-        let width = max(1, min(4096, Int(pixelSize.width.rounded())))
-        let height = max(1, min(4096, Int(pixelSize.height.rounded())))
+        let width = max(1, min(4096, Int(saturating: pixelSize.width.rounded())))
+        let height = max(1, min(4096, Int(saturating: pixelSize.height.rounded())))
         let colorSpace = CGColorSpaceCreateDeviceRGB()
         let bitmapInfo = CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue)
         guard let ctx = CGContext(

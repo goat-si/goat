@@ -13,10 +13,11 @@ use security_framework::passwords::{
 };
 use zeroize::Zeroizing;
 
-use crate::keyring::{KEYRING_SERVICE, KeyStoreUnavailable, classify_macos_status};
+use crate::keyring::{KEYRING_SERVICE, KeyStoreUnavailable, NoteKeychain, classify_macos_status};
 
 const ERR_SEC_ITEM_NOT_FOUND: i32 = -25300;
 const ERR_SEC_MISSING_ENTITLEMENT: i32 = -34018;
+const BOTH: [KeychainTier; 2] = [KeychainTier::DataProtection, KeychainTier::LoginKeychain];
 
 fn options(account: &str, tier: KeychainTier) -> PasswordOptions {
     let mut options = PasswordOptions::new_generic_password(KEYRING_SERVICE, account);
@@ -43,11 +44,7 @@ pub(crate) fn load(
     tier: Option<KeychainTier>,
 ) -> Result<Option<Zeroizing<Vec<u8>>>, KeyStoreUnavailable> {
     let tier = tier.ok_or_else(KeyStoreUnavailable::unavailable)?;
-    match generic_password(options(account, tier)) {
-        Ok(bytes) => Ok(Some(Zeroizing::new(bytes))),
-        Err(e) if e.code() == ERR_SEC_ITEM_NOT_FOUND => Ok(None),
-        Err(e) => Err(unavailable("load", e.code())),
-    }
+    load_from(account, tier).map_err(|code| unavailable("load", code))
 }
 
 pub(crate) fn store(
@@ -87,9 +84,78 @@ fn store_in(account: &str, key: &[u8], tier: KeychainTier) -> Result<(), i32> {
 
 pub(crate) fn delete(account: &str, tier: Option<KeychainTier>) -> Result<(), KeyStoreUnavailable> {
     let tier = tier.ok_or_else(KeyStoreUnavailable::unavailable)?;
+    delete_from(account, tier).map_err(|code| unavailable("delete", code))
+}
+
+/// Whether nothing is stored under this name any more.
+fn delete_from(account: &str, tier: KeychainTier) -> Result<(), i32> {
     match delete_generic_password_options(options(account, tier)) {
         Ok(()) => Ok(()),
         Err(e) if e.code() == ERR_SEC_ITEM_NOT_FOUND => Ok(()),
-        Err(e) => Err(unavailable("delete", e.code())),
+        Err(e) => Err(e.code()),
     }
+}
+
+/// Both keychains are asked, also when the first refuses. A build without the entitlement cannot tell what the data
+/// protection keychain holds, so that is an error too.
+pub(crate) fn delete_everywhere(account: &str) -> Result<(), KeyStoreUnavailable> {
+    BOTH.map(|tier| delete_from(account, tier))
+        .into_iter()
+        .collect::<Result<(), i32>>()
+        .map_err(|code| unavailable("delete", code))
+}
+
+fn load_from(account: &str, tier: KeychainTier) -> Result<Option<Zeroizing<Vec<u8>>>, i32> {
+    match generic_password(options(account, tier)) {
+        Ok(bytes) => Ok(Some(Zeroizing::new(bytes))),
+        Err(e) if e.code() == ERR_SEC_ITEM_NOT_FOUND => Ok(None),
+        Err(e) => Err(e.code()),
+    }
+}
+
+pub(crate) fn load_note(
+    name: &str,
+    keychain: NoteKeychain,
+) -> Result<Option<Zeroizing<Vec<u8>>>, KeyStoreUnavailable> {
+    if let NoteKeychain::Of(tier) = keychain {
+        return load(name, tier);
+    }
+    match load_from(name, KeychainTier::DataProtection) {
+        Ok(None) | Err(ERR_SEC_MISSING_ENTITLEMENT) => {}
+        found => return found.map_err(|code| unavailable("load", code)),
+    }
+    load_from(name, KeychainTier::LoginKeychain).map_err(|code| unavailable("load", code))
+}
+
+pub(crate) fn store_note(
+    name: &str,
+    bytes: &[u8],
+    keychain: NoteKeychain,
+) -> Result<(), KeyStoreUnavailable> {
+    // Adds the item, or changes the value of the one that is there. It is never gone in between.
+    let store_in = |tier| {
+        let mut options = options(name, tier);
+        options.set_label("GOAT secret vault state");
+        set_generic_password_options(bytes, options).map_err(|e| e.code())
+    };
+    let stored = match keychain {
+        NoteKeychain::Of(tier) => store_in(tier.ok_or_else(KeyStoreUnavailable::unavailable)?),
+        NoteKeychain::Usable => match store_in(KeychainTier::DataProtection) {
+            Err(ERR_SEC_MISSING_ENTITLEMENT) => store_in(KeychainTier::LoginKeychain),
+            stored => stored,
+        },
+    };
+    stored.map_err(|code| unavailable("store", code))
+}
+
+pub(crate) fn delete_note(name: &str, keychain: NoteKeychain) -> Result<(), KeyStoreUnavailable> {
+    if let NoteKeychain::Of(tier) = keychain {
+        return delete(name, tier);
+    }
+    // What a build without the entitlement cannot reach, it cannot have read either.
+    match delete_from(name, KeychainTier::DataProtection) {
+        Ok(()) | Err(ERR_SEC_MISSING_ENTITLEMENT) => {}
+        Err(code) => return Err(unavailable("delete", code)),
+    }
+    delete_from(name, KeychainTier::LoginKeychain).map_err(|code| unavailable("delete", code))
 }

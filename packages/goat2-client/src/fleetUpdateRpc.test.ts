@@ -141,4 +141,37 @@ describe("FakeFleetUpdateController", () => {
     expect(fake.check({ hosts: ["cc-07"] }, "t").appAndServers[0]).toMatchObject({ status: "up_to_date", needsPrepare: false });
     expect(fake.syncOpenCodex({}).syncedHosts).toEqual(["cc-04"]);
   });
+
+  it("assigns canonical runtime labels for aside, grok, agy, omo, mhc, fx, muse, claudeAgent, acpRegistry, and devinCloud", () => {
+    const parsed = parseFleetUpdateCheckResult({
+      fleetUpdateCheck: {
+        checkedAt: "2026-12-29T00:00:00Z",
+        appAndServers: [],
+        runtimes: [
+          { id: "h:agy", host: "h", runtime: "agy", updateAvailable: false },
+          { id: "h:aside", host: "h", runtime: "aside", updateAvailable: false },
+          { id: "h:grok", host: "h", runtime: "grok", updateAvailable: false },
+          { id: "h:omo", host: "h", runtime: "omo", updateAvailable: false },
+          { id: "h:mhc", host: "h", runtime: "mhc", updateAvailable: false },
+          { id: "h:fx", host: "h", runtime: "fx", updateAvailable: false },
+          { id: "h:muse", host: "h", runtime: "muse", updateAvailable: false },
+          { id: "h:claudeAgent", host: "h", runtime: "claudeAgent", updateAvailable: false },
+          { id: "h:acpRegistry", host: "h", runtime: "acpRegistry", updateAvailable: false },
+          { id: "h:devinCloud", host: "h", runtime: "devinCloud", updateAvailable: false },
+        ],
+      },
+    });
+    expect(parsed?.runtimes.map((row) => [row.runtime, row.runtimeLabel])).toEqual([
+      ["agy", "Antigravity"],
+      ["aside", "Aside"],
+      ["grok", "Grok"],
+      ["omo", "OmO"],
+      ["mhc", "mhc"],
+      ["fx", "fx"],
+      ["muse", "Muse Code"],
+      ["claudeAgent", "Claude"],
+      ["acpRegistry", "ACP Registry"],
+      ["devinCloud", "Devin Cloud"],
+    ]);
+  });
 });

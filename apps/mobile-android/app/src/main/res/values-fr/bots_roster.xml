@@ -16,8 +16,13 @@
     <string name="bot_roster_bots">Bots</string>
     <string name="bot_roster_pin">Épingler</string>
     <string name="bot_roster_unpin">Désépingler</string>
-    <string name="bot_roster_pin_name">Épingler %1$s</string>
-    <string name="bot_roster_unpin_name">Désépingler %1$s</string>
+    <string name="bot_pin_to_top">Épingler en haut</string>
+    <string name="bot_pin_to_top_detail">Affiche ce bot en haut de Bots sur ce téléphone.</string>
+    <plurals name="bot_pins_full">
+        <item quantity="one">%1$d bot est épinglé, c’est le maximum. Désépinglez-le d’abord.</item>
+        <item quantity="many">%1$d bots sont épinglés, c’est le maximum. Désépinglez-en un d’abord.</item>
+        <item quantity="other">%1$d bots sont épinglés, c’est le maximum. Désépinglez-en un d’abord.</item>
+    </plurals>
     <string name="bot_roster_open_name">Ouvrir %1$s</string>
     <string name="bot_roster_open_name_status">Ouvrir %1$s. %2$s</string>
     <string name="bot_roster_open_name_needs">Ouvrir %1$s, requiert votre attention</string>

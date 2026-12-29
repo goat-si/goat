@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="side_chats_title">侧边聊天</string>
+    <string name="side_chats_count">侧边聊天: %1$d</string>
+    <string name="side_chats_new">新建侧边聊天</string>
+    <string name="side_chats_new_answer">新回答</string>
+</resources>

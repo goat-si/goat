@@ -123,6 +123,11 @@ struct Slot {
     /// This store swapped (or may have swapped) the hot file and could not finish: the recorded
     /// identity may name the old one ([Store::recover_thread]).
     swap_uncertain: bool,
+    /// Queued inputs whose cancellation could not be written. The thread takes no writes until
+    /// [Store::recover_thread] has written them.
+    unconfirmed_cancels: Vec<InputId>,
+    /// This process has not yet settled what the last one left open: the first touch does.
+    unsettled: bool,
     /// The index row's dirty mark is durably 1.
     durable_dirty: bool,
     /// card.json / index row lag the in-memory card.

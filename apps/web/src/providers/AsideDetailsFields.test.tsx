@@ -2,6 +2,10 @@
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
+const confirmDialogMock = vi.fn<(message: string, options?: unknown) => Promise<boolean>>();
+vi.mock("../surfaces.ts", () => ({
+  confirmDialog: (message: string, options?: unknown) => confirmDialogMock(message, options),
+}));
 import { AccountSection } from "./AccountSection.tsx";
 import { AsideDetailsFields } from "./AsideDetailsFields.tsx";
 import { ProvidersProvider } from "./context.tsx";
@@ -63,6 +67,9 @@ afterEach(() => {
     activeHost = null;
   }
   setProvidersOpener(null);
+  confirmDialogMock.mockReset();
+  vi.restoreAllMocks();
+  delete (window as { goat2Host?: unknown }).goat2Host;
 });
 
 function mount(node: ReactNode) {
@@ -315,6 +322,31 @@ describe("AsideDetailsFields", () => {
     );
   });
 
+  it("shares the active thread only when the host says so, and turns it on and off", async () => {
+    const call = vi.fn().mockResolvedValue(undefined);
+    const details = (entry: ServerProviderEntry, open: boolean) => (
+      <ProvidersProvider port={makePort(call)}>
+        <ProviderDetailsSection e={entry} open={open} onToggle={() => {}} />
+      </ProvidersProvider>
+    );
+    const { container, render } = mount(details(asideEntry(), true));
+    const toggle = () => rowByLabel(container, "Share active GOAT thread").querySelector<HTMLButtonElement>('[role="switch"]')!;
+    expect(toggle().getAttribute("aria-checked")).toBe("false");
+    await act(async () => toggle().click());
+    expect(call).toHaveBeenLastCalledWith("goat2.setProviderInstance", expect.objectContaining({ instanceId: "aside", config: { shareActiveThreadMcp: "true" } }));
+
+    render(details(asideEntry({ config: ["shareActiveThreadMcp"], shareActiveThreadMcp: true }), true));
+    expect(toggle().getAttribute("aria-checked")).toBe("true");
+    await act(async () => toggle().click());
+    expect(call).toHaveBeenLastCalledWith("goat2.setProviderInstance", expect.objectContaining({ instanceId: "aside", config: { shareActiveThreadMcp: null } }));
+
+    // The closed row names it only while it is on.
+    render(details(asideEntry({ shareActiveThreadMcp: true }), false));
+    expect(container.textContent).toContain("Share active GOAT thread");
+    render(details(asideEntry(), false));
+    expect(container.textContent).not.toContain("Share active GOAT thread");
+  });
+
   it("resets drafts and validation errors when switching instanceId directly", () => {
     const patch = vi.fn().mockResolvedValue(true);
     const field = (label: string, value: string, set: (v: string) => void, placeholder: string, secret = false) => (
@@ -324,6 +356,7 @@ describe("AsideDetailsFields", () => {
       <AsideDetailsFields
         instanceId="aside"
         config={[]}
+        sharesActiveThread={false}
         busy={false}
         patch={patch}
         field={field}
@@ -343,6 +376,7 @@ describe("AsideDetailsFields", () => {
       <AsideDetailsFields
         instanceId="aside-2"
         config={[]}
+        sharesActiveThread={false}
         busy={false}
         patch={patch}
         field={field}
@@ -396,5 +430,411 @@ describe("Aside setup guidance surfaces", () => {
       </ProvidersProvider>,
     );
     expect(container.querySelector("[data-needs-you-copy]")?.textContent).toBe(probeMessage);
+  });
+});
+
+describe("Aside diagnostics & folder grants panel", () => {
+  it("loads non-secret diagnostics, discovered selectors, and folder grants on expand, and revokes after confirmation", async () => {
+    (window as { goat2Host?: { wsUrl: string; token: string } }).goat2Host = {
+      wsUrl: "ws://127.0.0.1:4242/ws",
+      token: "ui-test-tok",
+    };
+    let grants = [
+      { path: "/Users/dev/goat2", grantId: "grant-1", scope: "read-write" },
+      { path: "/Users/dev/docs", grantId: "grant-2", scope: "read-only" },
+    ];
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes("/api/providers/aside/diagnostics")) {
+        return new Response(
+          JSON.stringify({
+            instanceId: "aside-diag",
+            diagnostics: {
+              config: {
+                apiUrl: "https://api.aside.example",
+                customApiUrl: true,
+                hasApiToken: true,
+                account: "u0",
+                accountSelectorActive: false,
+                profile: "prof-a",
+                host: "studio-1",
+                onThisMachine: false,
+                preferredTransport: "remote_control",
+              },
+              accounts: [
+                { selector: "u0", label: "Work", active: true, subscriptionPlan: "Pro", hasSession: true },
+                { selector: "u1", label: "Personal", active: false, subscriptionPlan: "Free", hasSession: false },
+              ],
+              hosts: [
+                { id: "studio-1", label: "Mac Studio", online: true, remoteControlEnabled: true, isDefault: true, isLocal: false },
+                { id: "mini-2", label: "Mac mini", online: false, remoteControlEnabled: true, isDefault: false, isLocal: false },
+              ],
+              profiles: [
+                { profileId: "prof-a", label: "Default", connected: true },
+                { profileId: "prof-b", label: "QA", connected: false },
+              ],
+              folderGrants: grants,
+              remoteHostId: "studio-1",
+              grantsAvailable: true,
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.includes("/api/providers/aside/folder-grants/revoke") && init?.method === "POST") {
+        const body = JSON.parse(String(init.body ?? "{}")) as { path?: string };
+        grants = grants.filter((g) => g.path !== body.path);
+        return new Response(JSON.stringify({ hostId: "studio-1", path: body.path, revoked: true }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response("not found", { status: 404 });
+    });
+
+    const call = vi.fn().mockResolvedValue(undefined);
+    const { container } = mount(
+      <ProvidersProvider port={makePort(call)}>
+        <ProviderDetailsSection
+          e={asideEntry({
+            instanceId: "aside-diag",
+            config: ["apiToken", "apiUrl", "asideAccount", "asideProfile", "asideHost"],
+          })}
+          open
+          onToggle={() => {}}
+        />
+      </ProvidersProvider>,
+    );
+
+    // Silent by default: collapsed until opened.
+    expect(container.querySelector("[data-aside-diag-api-url]")).toBeNull();
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    const toggle = Array.from(container.querySelectorAll("button")).find((b) =>
+      b.textContent?.includes("Diagnostics & folder grants"),
+    );
+    expect(toggle).toBeDefined();
+
+    await act(async () => {
+      toggle!.click();
+    });
+
+    expect(fetchSpy).toHaveBeenCalledWith(
+      expect.stringContaining("/api/providers/aside/diagnostics?instanceId=aside-diag"),
+      expect.objectContaining({
+        method: "GET",
+        headers: expect.objectContaining({ Authorization: "Bearer ui-test-tok" }),
+      }),
+    );
+    expect(container.querySelector("[data-aside-diag-api-url]")?.textContent).toBe("https://api.aside.example");
+    expect(container.querySelector("[data-aside-diag-account]")?.textContent).toBe("u0");
+    expect(container.querySelector("[data-aside-diag-profile]")?.textContent).toBe("prof-a");
+    expect(container.querySelector("[data-aside-diag-host]")?.textContent).toBe("studio-1");
+    expect(container.querySelector('[data-aside-folder-grant="/Users/dev/goat2"]')).not.toBeNull();
+    expect(container.querySelector('[data-aside-folder-grant="/Users/dev/docs"]')).not.toBeNull();
+
+    // Quick-apply discovered non-active account selector calls patch.
+    const applyAccountBtn = container.querySelector<HTMLButtonElement>('button[aria-label="Use u1"]');
+    expect(applyAccountBtn).not.toBeNull();
+    await act(async () => {
+      applyAccountBtn!.click();
+    });
+    expect(call).toHaveBeenCalledWith(
+      "goat2.setProviderInstance",
+      expect.objectContaining({ instanceId: "aside-diag", config: { asideAccount: "u1" } }),
+    );
+
+    // Cancelling confirmation does not revoke.
+    confirmDialogMock.mockResolvedValueOnce(false);
+    const revokeBtn = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Revoke folder grant for /Users/dev/goat2"]',
+    );
+    expect(revokeBtn).not.toBeNull();
+    await act(async () => {
+      revokeBtn!.click();
+    });
+    expect(confirmDialogMock).toHaveBeenCalledTimes(1);
+    expect(fetchSpy).not.toHaveBeenCalledWith(
+      expect.stringContaining("/api/providers/aside/folder-grants/revoke"),
+      expect.anything(),
+    );
+
+    // Confirming revokes and refreshes the list.
+    confirmDialogMock.mockResolvedValueOnce(true);
+    await act(async () => {
+      revokeBtn!.click();
+    });
+    expect(fetchSpy).toHaveBeenCalledWith(
+      "http://127.0.0.1:4242/api/providers/aside/folder-grants/revoke",
+      expect.objectContaining({
+        method: "POST",
+        headers: expect.objectContaining({
+          Authorization: "Bearer ui-test-tok",
+          "Content-Type": "application/json",
+        }),
+        body: JSON.stringify({
+          instanceId: "aside-diag",
+          path: "/Users/dev/goat2",
+          grantId: "grant-1",
+          hostId: "studio-1",
+        }),
+      }),
+    );
+    expect(container.querySelector('[data-aside-folder-grant="/Users/dev/goat2"]')).toBeNull();
+    expect(container.querySelector('[data-aside-folder-grant="/Users/dev/docs"]')).not.toBeNull();
+  });
+
+  it("shows token guidance when Remote Control apiToken is not configured", async () => {
+    (window as { goat2Host?: { wsUrl: string; token: string } }).goat2Host = {
+      wsUrl: "ws://127.0.0.1:4242/ws",
+      token: "ui-test-tok",
+    };
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          instanceId: "aside-cli-only",
+          diagnostics: {
+            config: {
+              apiUrl: "https://api.aside.com",
+              customApiUrl: false,
+              hasApiToken: false,
+              accountSelectorActive: false,
+              onThisMachine: true,
+              preferredTransport: "cli_fallback",
+            },
+            accounts: [],
+            hosts: [],
+            profiles: [],
+            folderGrants: [],
+            grantsAvailable: false,
+          },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+
+    const { container } = mount(
+      <ProvidersProvider port={makePort(vi.fn().mockResolvedValue(undefined))}>
+        <ProviderDetailsSection
+          e={asideEntry({ instanceId: "aside-cli-only", config: [] })}
+          open
+          onToggle={() => {}}
+        />
+      </ProvidersProvider>,
+    );
+
+    const toggle = Array.from(container.querySelectorAll("button")).find((b) =>
+      b.textContent?.includes("Diagnostics & folder grants"),
+    );
+    await act(async () => {
+      toggle!.click();
+    });
+    expect(container.textContent).toContain("Local CLI");
+    expect(container.textContent).toContain(
+      "Set an API token above to inspect and revoke Remote Control folder grants.",
+    );
+  });
+
+  it("recovers cleanly when closed mid-load and reopened with an AbortSignal-honoring fetch", async () => {
+    (window as { goat2Host?: { wsUrl: string; token: string } }).goat2Host = {
+      wsUrl: "ws://127.0.0.1:4242/ws",
+      token: "ui-test-tok",
+    };
+    let attempts = 0;
+    vi.spyOn(globalThis, "fetch").mockImplementation((_input, init) => {
+      attempts += 1;
+      if (attempts === 1) {
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => {
+            reject(new DOMException("Aborted", "AbortError"));
+          });
+        });
+      }
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            instanceId: "aside-abort",
+            diagnostics: {
+              config: {
+                apiUrl: "https://api.aside.com",
+                customApiUrl: false,
+                hasApiToken: true,
+                accountSelectorActive: false,
+                onThisMachine: true,
+                preferredTransport: "remote_control",
+              },
+              accounts: [],
+              hosts: [],
+              profiles: [],
+              folderGrants: [{ path: "/Users/dev/recovered" }],
+              folderGrantsOmitted: 2,
+              remoteHostId: "host-1",
+              grantsAvailable: true,
+              discoveryErrors: [{ scope: "profiles", kind: "signed_out", message: "Aside CLI is signed out." }],
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      );
+    });
+
+    const { container } = mount(
+      <ProvidersProvider port={makePort(vi.fn().mockResolvedValue(undefined))}>
+        <ProviderDetailsSection e={asideEntry({ instanceId: "aside-abort", config: ["apiToken"] })} open onToggle={() => {}} />
+      </ProvidersProvider>,
+    );
+
+    const toggle = () =>
+      Array.from(container.querySelectorAll("button")).find((b) =>
+        b.textContent?.includes("Diagnostics & folder grants"),
+      )!;
+
+    // Open -> loading -> close (aborts in-flight fetch) -> reopen -> must refetch and resolve!
+    await act(async () => {
+      toggle().click();
+    });
+    expect(container.textContent).toContain("Reading Aside diagnostics");
+
+    await act(async () => {
+      toggle().click();
+    });
+
+    await act(async () => {
+      toggle().click();
+    });
+    expect(attempts).toBe(2);
+    expect(container.querySelector('[data-aside-folder-grant="/Users/dev/recovered"]')).not.toBeNull();
+    expect(container.querySelector("[data-aside-folder-grants-omitted]")?.textContent).toContain("2");
+    expect(container.querySelector("[data-aside-discovery-errors]")?.textContent).toContain("profiles");
+  });
+
+  it("clears revoking state and removes grant even if post-revoke refresh fails with 504", async () => {
+    (window as { goat2Host?: { wsUrl: string; token: string } }).goat2Host = {
+      wsUrl: "ws://127.0.0.1:4242/ws",
+      token: "ui-test-tok",
+    };
+    let diagCalls = 0;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes("/api/providers/aside/diagnostics")) {
+        diagCalls += 1;
+        if (diagCalls === 1) {
+          return new Response(
+            JSON.stringify({
+              instanceId: "aside-504",
+              diagnostics: {
+                config: {
+                  apiUrl: "https://api.aside.com",
+                  customApiUrl: false,
+                  hasApiToken: true,
+                  accountSelectorActive: false,
+                  onThisMachine: false,
+                  preferredTransport: "remote_control",
+                },
+                accounts: [],
+                hosts: [],
+                profiles: [],
+                folderGrants: [{ path: "/Users/dev/a" }, { path: "/Users/dev/b" }],
+                remoteHostId: "host-1",
+                grantsAvailable: true,
+              },
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        return new Response(JSON.stringify({ error: { message: "Gateway timeout" } }), {
+          status: 504,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.includes("/api/providers/aside/folder-grants/revoke") && init?.method === "POST") {
+        return new Response(JSON.stringify({ hostId: "host-1", path: "/Users/dev/a", revoked: true }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response("not found", { status: 404 });
+    });
+
+    const { container } = mount(
+      <ProvidersProvider port={makePort(vi.fn().mockResolvedValue(undefined))}>
+        <ProviderDetailsSection e={asideEntry({ instanceId: "aside-504", config: ["apiToken"] })} open onToggle={() => {}} />
+      </ProvidersProvider>,
+    );
+
+    const toggle = Array.from(container.querySelectorAll("button")).find((b) =>
+      b.textContent?.includes("Diagnostics & folder grants"),
+    )!;
+    await act(async () => {
+      toggle.click();
+    });
+
+    confirmDialogMock.mockResolvedValueOnce(true);
+    const revokeA = container.querySelector<HTMLButtonElement>('button[aria-label="Revoke folder grant for /Users/dev/a"]')!;
+    await act(async () => {
+      revokeA.click();
+    });
+
+    // Revoked grant removed locally, revoking lock cleared, Retry button enabled!
+    expect(container.querySelector('[data-aside-folder-grant="/Users/dev/a"]')).toBeNull();
+    expect(container.querySelector('[data-aside-folder-grant="/Users/dev/b"]')).not.toBeNull();
+    const retryBtn = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
+      (b) => b.textContent === "Retry",
+    );
+    expect(retryBtn).toBeDefined();
+    expect(retryBtn!.disabled).toBe(false);
+  });
+
+  it("shows omitted grants notice instead of 'No granted folders.' when all grants were omitted", async () => {
+    (window as { goat2Host?: { wsUrl: string; token: string } }).goat2Host = {
+      wsUrl: "ws://127.0.0.1:4242/ws",
+      token: "ui-test-tok",
+    };
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          instanceId: "aside-omitted-only",
+          diagnostics: {
+            config: {
+              apiUrl: "https://api.aside.com",
+              customApiUrl: false,
+              hasApiToken: true,
+              accountSelectorActive: false,
+              onThisMachine: false,
+              preferredTransport: "remote_control",
+            },
+            accounts: [],
+            hosts: [],
+            profiles: [],
+            folderGrants: [],
+            folderGrantsOmitted: 3,
+            remoteHostId: "host-1",
+            grantsAvailable: true,
+          },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+
+    const { container } = mount(
+      <ProvidersProvider port={makePort(vi.fn().mockResolvedValue(undefined))}>
+        <ProviderDetailsSection
+          e={asideEntry({ instanceId: "aside-omitted-only", config: ["apiToken"] })}
+          open
+          onToggle={() => {}}
+        />
+      </ProvidersProvider>,
+    );
+
+    const toggle = Array.from(container.querySelectorAll("button")).find((b) =>
+      b.textContent?.includes("Diagnostics & folder grants"),
+    )!;
+    await act(async () => {
+      toggle.click();
+    });
+
+    expect(container.textContent).not.toContain("No granted folders.");
+    expect(container.textContent).toContain("3 granted");
+    expect(container.querySelector("[data-aside-folder-grants-omitted]")?.textContent).toContain("3");
   });
 });

@@ -4,6 +4,8 @@
 
 use super::*;
 use crate::core::actor::board_wake;
+use goat2_host_mcp::launch_lines::{pause_until, read_missed};
+use goat2_host_ports::core::workspace_data::WorkspaceData as _;
 use goat2_host_ports::thread_rules::ChildResult;
 
 pub fn spawn_remote_completion_watcher(host: Host, binding: RemoteOriginBinding) {
@@ -11,7 +13,7 @@ pub fn spawn_remote_completion_watcher(host: Host, binding: RemoteOriginBinding)
     let wakes_on_completion =
         completion_delivered(binding.notify_on_completion, binding.report_delivery);
     // Subscribe synchronously BEFORE returning so we never miss a fast completion.
-    let (mut rx, _) = host.watch_thread(&thread_id);
+    let mut rx = host.inner.mesh.remote_dispatch().lines.watch(&thread_id);
     let now_seq = host.inner.store.last_seq(&thread_id).unwrap_or(0);
     // A new binding starts at the log's end; a restored one resumes where delivery last stood, so
     // a completion that finished while the origin was unreachable (or this host was down) is
@@ -37,20 +39,14 @@ pub fn spawn_remote_completion_watcher(host: Host, binding: RemoteOriginBinding)
         loop {
             let lines = if catch_up {
                 catch_up = false;
-                let store = watched_host.inner.store.clone();
-                let tid = watched_tid.clone();
-                let after = last_seq;
-                match tokio::task::spawn_blocking(move || store.read_after(&tid, after)).await {
-                    Ok(Ok(lines)) => lines,
-                    _ => Vec::new(),
-                }
+                let store = &watched_host.inner.store;
+                read_missed(store, &watched_tid, last_seq, &rx, local_wake_backoff).await
             } else {
                 let wait = recheck_after(&watched_host, &watched_tid);
                 match tokio::time::timeout(wait, rx.recv()).await {
                     // No line for a while: check a held run end below.
                     Err(_) => Vec::new(),
-                    Ok(Ok(ThreadLive::Line(line))) => vec![Arc::unwrap_or_clone(line)],
-                    Ok(Ok(_)) => continue,
+                    Ok(Ok(line)) => vec![Arc::unwrap_or_clone(line)],
                     Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => {
                         catch_up = true;
                         continue;
@@ -443,7 +439,7 @@ pub fn spawn_local_completion_watcher(
     wakes_on_completion: bool,
     completion_seq: Option<u64>,
 ) {
-    let (mut rx, _) = host.watch_thread(&thread_id);
+    let mut rx = host.inner.mesh.remote_dispatch().lines.watch(&thread_id);
     let now_seq = host.inner.store.last_seq(&thread_id).unwrap_or(0);
     // As for a remote origin: a new binding starts at the log's end, a restored one resumes where
     // delivery last stood, so a run that ended while this host stopped still wakes the launcher.
@@ -470,27 +466,14 @@ pub fn spawn_local_completion_watcher(
         let mut held_attempts = 0usize;
         loop {
             let lines = if catch_up {
-                if let Some(at) = catch_up_retry_at.take() {
-                    let sleep = tokio::time::sleep_until(at);
-                    tokio::pin!(sleep);
-                    loop {
-                        tokio::select! {
-                            _ = &mut sleep => break,
-                            recv = rx.recv() => match recv {
-                                Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
-                                Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
-                            }
-                        }
-                    }
+                if let Some(at) = catch_up_retry_at.take()
+                    && !pause_until(at, &mut rx).await
+                {
+                    return;
                 }
                 catch_up = false;
-                let store = watched_host.inner.store.clone();
-                let tid = watched.clone();
-                let after = last_seq;
-                match tokio::task::spawn_blocking(move || store.read_after(&tid, after)).await {
-                    Ok(Ok(lines)) => lines,
-                    _ => Vec::new(),
-                }
+                let store = &watched_host.inner.store;
+                read_missed(store, &watched, last_seq, &rx, local_wake_backoff).await
             } else {
                 let wait = match held_retry_at {
                     Some(at) => at.saturating_duration_since(tokio::time::Instant::now()),
@@ -499,8 +482,7 @@ pub fn spawn_local_completion_watcher(
                 match tokio::time::timeout(wait, rx.recv()).await {
                     // No line for a while: check a held run end below.
                     Err(_) => Vec::new(),
-                    Ok(Ok(ThreadLive::Line(line))) => vec![Arc::unwrap_or_clone(line)],
-                    Ok(Ok(_)) => continue,
+                    Ok(Ok(line)) => vec![Arc::unwrap_or_clone(line)],
                     Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => {
                         catch_up = true;
                         continue;

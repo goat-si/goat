@@ -315,7 +315,13 @@ pub async fn read_key(folder: PathBuf) -> Result<FolderProbe, ()> {
 /// Like [`read_key`], authorizing explicit `GIT_DIR` only for verified managed bare repositories
 /// beneath `<data_dir>/repos` so bare-repo bootstrapped threads recover their key and checkout
 /// from disk as well as after host restarts.
+///
+/// Only the host's own sync asks, so a folder on an external volume that macOS has not allowed is a failed read, tried
+/// again later.
 pub async fn read_key_in(data_dir: Option<&Path>, folder: PathBuf) -> Result<FolderProbe, ()> {
+    if !goat2_engine_api::external_volume::background_may_read(&folder) {
+        return Err(());
+    }
     let base_git = goat2_host_worktree::git::Git::default();
     let git = match data_dir {
         Some(dir) => {

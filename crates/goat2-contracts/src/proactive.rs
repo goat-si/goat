@@ -71,7 +71,7 @@ impl ProactiveDeliveryMode {
 }
 
 /// Host-persisted Proactive Bot Activity Memory & Briefing configuration (`HostSettings.proactive_bot`).
-/// Classified person-only in `SETTINGS_ACCESS` and `PERSON_ONLY_KEYS`.
+/// Classified person-only in `SETTINGS_ACCESS` and [crate::CONTROL_REGISTRY].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ProactiveBotSettings {

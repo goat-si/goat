@@ -20,7 +20,7 @@ public final class NewTaskPendingDraftList {
     @ObservationIgnored private let openRoute: @MainActor (GoatRoute) -> Void
     @ObservationIgnored private var pendingCreations: [NewTaskPendingCreation] = []
     @ObservationIgnored private var submissionStates: [String: NewTaskPendingSubmissionState] = [:]
-    @ObservationIgnored private var observers: [any NSObjectProtocol] = []
+    @ObservationIgnored private var observers: [CacheNotificationToken] = []
     @ObservationIgnored private var refreshTask: Task<Void, Never>?
     @ObservationIgnored private var activeRefreshTask: Task<Void, Never>?
     @ObservationIgnored private var scheduledTaskToken: UInt64 = 0
@@ -61,7 +61,7 @@ public final class NewTaskPendingDraftList {
         syncLiveDraftStatesAndReload()
 
         let center = NotificationCenter.default
-        observers.append(center.addObserver(
+        observers.append(CacheNotificationToken(center.addObserver(
             forName: NewTaskDraftStore.errorDidChangeNotification, object: store, queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated {
@@ -71,8 +71,8 @@ public final class NewTaskPendingDraftList {
                     self?.scheduleRefresh()
                 }
             }
-        })
-        observers.append(center.addObserver(
+        }))
+        observers.append(CacheNotificationToken(center.addObserver(
             forName: .goatPendingOutboxDidChange, object: nil, queue: .main
         ) { [weak self] notification in
             let hasNewThreadChanges = notification.userInfo?[PendingOutboxNotificationKey.hasNewThreadChanges] as? Bool
@@ -84,8 +84,8 @@ public final class NewTaskPendingDraftList {
                 self.hasConfirmedEmptyOutbox = false
                 self.scheduleRefresh()
             }
-        })
-        observers.append(center.addObserver(
+        }))
+        observers.append(CacheNotificationToken(center.addObserver(
             forName: .goatLiveWorkspaceDidChange, object: nil, queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated {
@@ -98,20 +98,18 @@ public final class NewTaskPendingDraftList {
                 }
                 self.scheduleRefresh()
             }
-        })
-        observers.append(center.addObserver(
+        }))
+        observers.append(CacheNotificationToken(center.addObserver(
             forName: NewTaskDraftViewModel.liveStateDidChangeNotification, object: nil, queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.syncLiveDraftStatesAndReload() }
-        })
+        }))
     }
 
-    isolated deinit {
+    /// Plain: an isolated deinit aborts on iOS 26.0 when the last owner lets go outside a task. The tokens end their own observers.
+    deinit {
         refreshTask?.cancel()
         activeRefreshTask?.cancel()
-        for observer in observers {
-            NotificationCenter.default.removeObserver(observer)
-        }
     }
 
     private var canShortCircuitEmptyOutbox: Bool {

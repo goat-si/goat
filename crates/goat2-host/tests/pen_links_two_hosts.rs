@@ -44,6 +44,8 @@ const LOCAL_DEVICE_ID: &str = "local-dev-01";
 const REMOTE_DEVICE_ID: &str = "remote-dev-02";
 const UI_TOKEN: &str = "bridge1-ui-token";
 
+#[path = "pen_links_two_hosts/control_preflight.rs"]
+mod control_preflight;
 #[path = "pen_links_two_hosts/fleet_decommission.rs"]
 mod fleet_decommission;
 #[path = "pen_links_two_hosts/fleet_drain.rs"]
@@ -218,6 +220,7 @@ fn open_host_with_id(device_id: &str, name: &str) -> (tempfile::TempDir, Host) {
             goat2_host::worktree::WorktreeRuntimeDispatch,
         ))
         .with_peer_tools(std::sync::Arc::new(goat2_host_mcp_dispatch::McpDispatch))
+        .with_ws_remote(std::sync::Arc::new(goat2_host_ws::WsRemoteDispatch))
         // The remote answers fleet drain, decommission and forget RPCs (server.rs installs it too).
         .with_control_runtime(std::sync::Arc::new(
             goat2_host_control_runtime::ControlRuntimeDispatch,

@@ -108,6 +108,10 @@ fn has_forbidden_syntax(raw: &str, path: &Path) -> bool {
 
 /// System/OS directories that `repo.map` must never map, even in `full-access`.
 pub fn is_forbidden_repo_map_system_path(path: &Path) -> bool {
+    is_system_path(path, &protected_home_variants())
+}
+
+fn is_system_path(path: &Path, homes: &[PathBuf]) -> bool {
     let Some((drive, segs)) = normalized_drive_and_segments(path) else {
         return true;
     };
@@ -163,8 +167,8 @@ pub fn is_forbidden_repo_map_system_path(path: &Path) -> bool {
         }
     }
     // macOS user `~/Library` holds Keychains, Cookies, Mail, Messages, Application Support, etc.
-    for home in protected_home_variants() {
-        if let Some(rel) = normalized_rel_under(path, &home)
+    for home in homes {
+        if let Some(rel) = normalized_rel_under(path, home)
             && rel.first().is_some_and(|s| s == "library")
         {
             return true;
@@ -206,8 +210,12 @@ fn protected_home_variants() -> Vec<PathBuf> {
 /// `~/.goat2-dev`, `~/.goat2-nightly`), except a managed worktree folder at depth >= 2 under
 /// `worktrees/` (`<home>/.goat*/worktrees/<project>/<worktree>`).
 pub fn is_goat_home_data_path(path: &Path) -> bool {
-    for home in protected_home_variants() {
-        let Some(rel) = normalized_rel_under(path, &home) else {
+    is_data_path(path, &protected_home_variants())
+}
+
+fn is_data_path(path: &Path, homes: &[PathBuf]) -> bool {
+    for home in homes {
+        let Some(rel) = normalized_rel_under(path, home) else {
             continue;
         };
         let Some(first) = rel.first() else {
@@ -454,10 +462,12 @@ fn validate_canonical_target(
 /// Host-level `DenyFn` layered on top of `goat2-repo-map`'s own sensitive-name rules: blocks
 /// sensitive/secret paths, OS system trees, GOAT home data dirs, and this host's `data_dir`.
 pub fn host_repo_map_deny(root: PathBuf, private: PrivateData) -> DenyFn {
+    // Resolving a home is a system call per path component: once per map, not once per entry.
+    let homes = protected_home_variants();
     Arc::new(move |path: &Path, is_dir: bool| {
         is_sensitive_path(path, AccessPurpose::MediaAsset)
-            || is_forbidden_repo_map_system_path(path)
-            || is_goat_home_data_path(path)
+            || is_system_path(path, &homes)
+            || is_data_path(path, &homes)
             || (is_dir && private.contains(&root, path))
     })
 }

@@ -31,6 +31,7 @@ import si.goat.mobile.features.threads.detail.ThreadInternalDeliveryClassifier
 import si.goat.mobile.features.threads.detail.CrossThreadBot
 import si.goat.mobile.features.threads.detail.ThreadRemoteReportsParser
 import si.goat.mobile.features.threads.detail.ThreadRequestWireParser
+import si.goat.mobile.features.threads.detail.parseAutoReviewDecision
 import si.goat.mobile.features.threads.detail.parseCompactionTurnItem
 import si.goat.mobile.features.threads.detail.parseWireInputIntent
 import si.goat.mobile.features.threads.questionDetails
@@ -147,7 +148,7 @@ internal object LiveGoatCoreClientItemParser {
             "file_search" -> Beta18TurnItemHelpers.parseFileSearchItem(item, id, timestampLabel, durationLabel, runId, tsMs)
             "thread_created" -> Beta18TurnItemHelpers.parseThreadCreatedItem(item, id, timestampLabel, durationLabel, runId, tsMs)
             "checkpoint" -> Beta18TurnItemHelpers.parseCheckpointItem(item, id, timestampLabel, durationLabel, runId, tsMs)
-            "todo_list" -> parseTodoListItem(item, id, timestampLabel, durationLabel, runId, tsMs)
+            "todo_list" -> parseTodoListItem(item, id, itemSeq, timestampLabel, durationLabel, runId, tsMs)
             "start_hold", "held_turn" -> {
                 val nativeTurnId = item.optNonNullString("nativeTurnId").trim().ifEmpty { item.optNonNullString("turnId").trim() }
                 if (nativeTurnId.isEmpty()) null else ThreadFeedItem(
@@ -232,6 +233,9 @@ internal object LiveGoatCoreClientItemParser {
             }
             else -> null
         }
+        parseAutoReviewDecision(item)?.let { decision ->
+            FeedRowFactsStore.recordAutoReview(id, decision)
+        }
         val interrupted = item.optNonNullString("status").trim().lowercase() in setOf("interrupted", "cancelled")
         return parsed?.copy(seq = itemSeq, wasInterrupted = interrupted, hostMessageId = if (parsed.isMessage) item.hostId("messageId", "id") else null)
     }
@@ -308,13 +312,15 @@ internal object LiveGoatCoreClientItemParser {
     private fun parseTodoListItem(
         item: JSONObject,
         id: String,
+        seq: Long?,
         timestampLabel: String,
         durationLabel: String,
         runId: String?,
         tsMs: Long?,
     ): ThreadFeedItem {
         val steps = FeedRowFactsParser.planSteps(item.optJSONArray("steps"))
-        FeedRowFactsStore.record(FeedRowFacts(id, planSteps = steps))
+        val explanation = item.optNonNullString("explanation").trim().ifEmpty { null }
+        FeedRowFactsStore.recordPlanSteps(id, steps = steps, explanation = explanation, seq = seq)
         return ThreadFeedItem(
             id = id,
             revision = item.optNonNullString("revision").takeIf(String::isNotEmpty),
@@ -325,7 +331,7 @@ internal object LiveGoatCoreClientItemParser {
             toolCall = ToolCallPayload(
                 toolName = "todo_list",
                 commandOrPath = item.optNonNullString("pattern"),
-                summary = item.optNonNullString("explanation").ifBlank { "Updated plan" },
+                summary = explanation ?: "Updated plan",
                 // The steps as text, for the clipboard. The row draws them with their state.
                 outputPreview = steps.joinToString("\n") { "${if (it.status == FeedPlanStepStatus.COMPLETED) "[x]" else "[ ]"} ${it.text}" },
                 status = when (item.optNonNullString("status").lowercase()) {

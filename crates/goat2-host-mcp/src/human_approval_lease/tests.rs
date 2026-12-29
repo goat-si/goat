@@ -1,9 +1,12 @@
 use std::sync::Barrier;
 use std::sync::atomic::AtomicI64;
 
-use goat2_contracts::human_approval::{RequestOrigin, UvMethod};
+use goat2_contracts::human_approval::{
+    ApprovalDisplayField, HumanApprovalDecision, RequestOrigin, ScopedTaskLease, UvMethod,
+};
 use goat2_host_kit::push::sign::SeedSigner;
 use goat2_host_kit::remote_audit::{RemoteAuditRecord, remote_audit_log_path};
+use serde_json::json;
 
 use super::*;
 
@@ -114,7 +117,7 @@ impl Device {
         self.answer(
             offer,
             HumanApprovalDecision::Approve,
-            UvMethod::BiometryCurrentSet,
+            UvMethod::InAppConfirmation,
         )
     }
 }
@@ -145,7 +148,7 @@ impl Lab {
             gate,
             phone: Device::new(2),
         };
-        lab.enroll(&lab.phone, Some(UvMethod::BiometryCurrentSet), "phone_1");
+        lab.enroll(&lab.phone, Some(UvMethod::InAppConfirmation), "phone_1");
         lab
     }
 
@@ -317,7 +320,7 @@ fn a_changed_or_borrowed_answer_is_refused_and_uses_nothing() {
     let reject = lab.phone.answer(
         &offer,
         HumanApprovalDecision::Reject,
-        UvMethod::BiometryCurrentSet,
+        UvMethod::InAppConfirmation,
     );
     let flipped = ActionApproval {
         decision: HumanApprovalDecision::Approve,
@@ -348,7 +351,7 @@ fn only_an_enrolled_key_can_answer() {
     // A registry that answers with another key than the one asked for.
     let wrong = ApproverKey {
         public_key: stranger.0.public_key(),
-        uv_method: Some(UvMethod::BiometryCurrentSet),
+        uv_method: Some(UvMethod::InAppConfirmation),
         device_id: "phone_9".into(),
         enrollment: 1,
     };
@@ -401,11 +404,7 @@ fn a_key_with_no_recorded_method_approves_nothing() {
     lab.enroll(&old, None, "phone_old");
     let request = call(READ, RequestOrigin::PersonStarted);
     let offer = lab.offer(&request);
-    for method in [
-        UvMethod::DeviceKey,
-        UvMethod::BiometryCurrentSet,
-        UvMethod::AndroidAuthPerUse,
-    ] {
+    for method in [UvMethod::DeviceKey, UvMethod::InAppConfirmation] {
         let approval = old.answer(&offer, HumanApprovalDecision::Approve, method);
         let refusal = lab
             .gate
@@ -455,7 +454,7 @@ fn a_machine_cannot_approve_its_own_request() {
     let request = call(READ, RequestOrigin::PersonStarted);
     // The host's own signing key, enrolled by mistake.
     let host = Device::new(HOST_SEED);
-    lab.enroll(&host, Some(UvMethod::BiometryCurrentSet), "phone_2");
+    lab.enroll(&host, Some(UvMethod::InAppConfirmation), "phone_2");
     let offer = lab.offer(&request);
     let refusal = lab
         .gate
@@ -511,7 +510,7 @@ fn a_rejection_is_final() {
     let no = lab.phone.answer(
         &offer,
         HumanApprovalDecision::Reject,
-        UvMethod::BiometryCurrentSet,
+        UvMethod::InAppConfirmation,
     );
     assert_eq!(
         lab.gate.approve(&offer, &no, update()).unwrap_err(),
@@ -820,7 +819,7 @@ fn the_log_names_each_step_and_holds_no_request_text() {
         records[1].caller_node_id,
         format!("key:{}", lab.phone.key_id())
     );
-    assert_eq!(records[1].caller_role, "biometry_current_set");
+    assert_eq!(records[1].caller_role, "in_app_confirmation");
     assert_eq!(records[3].error_code.as_deref(), Some("execution_failed"));
     assert_eq!(
         lab.events(),
@@ -909,4 +908,127 @@ fn debug_output_and_errors_hold_no_arguments() {
     assert_eq!(wire["error"]["code"], "permission_denied");
     assert_eq!(wire["error"]["reason"], "approval_user_presence_required");
     assert_eq!(wire["error"]["retryable"], false);
+}
+
+#[test]
+fn empty_or_blank_device_id_is_refused_fail_closed() {
+    for bad_device_id in ["", "   ", " node_b "] {
+        let lab = Lab::new();
+        let blank_unattended = Device::new(41);
+        lab.enroll(&blank_unattended, Some(UvMethod::DeviceKey), bad_device_id);
+        let blank_bio = Device::new(42);
+        lab.enroll(
+            &blank_bio,
+            Some(UvMethod::BiometryCurrentSet),
+            bad_device_id,
+        );
+
+        let mut r1 = call(READ, RequestOrigin::PersonStarted);
+        r1.requester.machine = "node_b".into();
+        let r1_offer = lab.offer(&r1);
+        let r1_err = lab
+            .gate
+            .approve(
+                &r1_offer,
+                &blank_unattended.answer(
+                    &r1_offer,
+                    HumanApprovalDecision::Approve,
+                    UvMethod::DeviceKey,
+                ),
+                r1.clone(),
+            )
+            .unwrap_err();
+        assert_eq!(
+            r1_err,
+            Refusal::ApproverUnknown,
+            "blank device_id '{bad_device_id}' must fail closed in check_answer for DeviceKey"
+        );
+
+        let r2 = update();
+        let r2_offer = lab.offer(&r2);
+        let r2_err = lab
+            .gate
+            .approve(&r2_offer, &blank_bio.approve(&r2_offer), r2)
+            .unwrap_err();
+        assert_eq!(
+            r2_err,
+            Refusal::ApproverUnknown,
+            "blank device_id '{bad_device_id}' must fail closed in check_answer for BiometryCurrentSet"
+        );
+
+        // Defense-in-depth: check_unattended_key itself also refuses empty/blank device_id.
+        let bad_key = ApproverKey {
+            public_key: blank_unattended.0.public_key(),
+            uv_method: Some(UvMethod::DeviceKey),
+            device_id: bad_device_id.into(),
+            enrollment: 1,
+        };
+        assert_eq!(
+            check_unattended_key(&r1_offer, &bad_key),
+            Err(Refusal::SelfApproval),
+            "check_unattended_key must fail closed for '{bad_device_id}'"
+        );
+    }
+}
+
+#[test]
+fn in_app_confirmation_on_unlocked_paired_device_approves_r2_to_r4_without_biometry() {
+    let lab = Lab::new();
+    let paired_phone = Device::new(55);
+    lab.enroll(&paired_phone, Some(UvMethod::InAppConfirmation), "phone_55");
+
+    for action in [UPDATE, "machine.forget", WIPE] {
+        let req = call(action, RequestOrigin::Unattended);
+        let offer = lab.offer(&req);
+        let approval = paired_phone.answer(
+            &offer,
+            HumanApprovalDecision::Approve,
+            UvMethod::InAppConfirmation,
+        );
+        let permit = lab
+            .gate
+            .approve(&offer, &approval, req)
+            .expect("in_app_confirmation satisfies R2..R4 user presence");
+        let started = lab.gate.start(permit).unwrap();
+        started.finish(ExecutionOutcome::Succeeded).unwrap();
+    }
+
+    // P2-8: InAppConfirmation from the requesting or target device MUST be refused (SelfApproval).
+    let req = call(UPDATE, RequestOrigin::Unattended);
+    let offer = lab.offer(&req);
+    let same_requester = Device::new(56);
+    lab.enroll(
+        &same_requester,
+        Some(UvMethod::InAppConfirmation),
+        &offer.requester.machine,
+    );
+    let self_approval = same_requester.answer(
+        &offer,
+        HumanApprovalDecision::Approve,
+        UvMethod::InAppConfirmation,
+    );
+    assert_eq!(
+        lab.gate.approve(&offer, &self_approval, req).unwrap_err(),
+        Refusal::SelfApproval
+    );
+
+    let req2 = call(UPDATE, RequestOrigin::Unattended);
+    let offer2 = lab.offer(&req2);
+    let same_target = Device::new(57);
+    lab.enroll(
+        &same_target,
+        Some(UvMethod::InAppConfirmation),
+        &offer2.target_node_id,
+    );
+    let target_approval = same_target.answer(
+        &offer2,
+        HumanApprovalDecision::Approve,
+        UvMethod::InAppConfirmation,
+    );
+    assert_eq!(
+        lab.gate
+            .approve(&offer2, &target_approval, req2)
+            .unwrap_err(),
+        Refusal::SelfApproval
+    );
 }

@@ -53,8 +53,10 @@ final class Build21FeedBlankWorkingTokensTests: XCTestCase {
             .deletingLastPathComponent()
             .deletingLastPathComponent()
             .deletingLastPathComponent()
-        let selectableURL = root.appendingPathComponent("Sources/Features/Threads/Detail/SelectableMarkdownTextView.swift")
-        let source = try String(contentsOf: selectableURL, encoding: .utf8)
+        let detail = root.appendingPathComponent("Sources/Features/Threads/Detail")
+        let source = try ["SelectableMarkdownTextView.swift", "GoatSelectableProseUITextView.swift"]
+            .map { try String(contentsOf: detail.appendingPathComponent($0), encoding: .utf8) }
+            .joined(separator: "\n")
         let codeOnly = source
             .split(separator: "\n", omittingEmptySubsequences: false)
             .filter { !$0.trimmingCharacters(in: .whitespaces).hasPrefix("//") }

@@ -526,12 +526,18 @@ pub fn render_json_schemas() -> Files {
     schema_file::<ConnectorFailureHint>(&mut files, "ConnectorFailureHint");
     schema_file::<ConnectorApprovalPreview>(&mut files, "ConnectorApprovalPreview");
     schema_file::<ConnectorsSnapshot>(&mut files, "ConnectorsSnapshot");
+    schema_file::<ControlApprovalsSnapshot>(&mut files, "ControlApprovalsSnapshot");
+    schema_file::<ControlLeaseRevokeRequest>(&mut files, "ControlLeaseRevokeRequest");
+    schema_file::<ControlUndoRequest>(&mut files, "ControlUndoRequest");
     schema_file::<ConnectorApprovalDecisionRequest>(&mut files, "ConnectorApprovalDecisionRequest");
     schema_file::<ConnectorToolTierUpdateRequest>(&mut files, "ConnectorToolTierUpdateRequest");
     schema_file::<ConnectorDefaultWriteTierRequest>(&mut files, "ConnectorDefaultWriteTierRequest");
     schema_file::<GoogleAiTransferPolicyState>(&mut files, "GoogleAiTransferPolicyState");
     schema_file::<GoogleAiTransferConsentRequest>(&mut files, "GoogleAiTransferConsentRequest");
     schema_file::<GoogleAiTransferPaidKeyRequest>(&mut files, "GoogleAiTransferPaidKeyRequest");
+    schema_file::<GoogleWorkspaceMarks>(&mut files, "GoogleWorkspaceMarks");
+    schema_file::<GoogleWorkspaceMarkReview>(&mut files, "GoogleWorkspaceMarkReview");
+    schema_file::<GoogleWorkspaceMarkReviewRequest>(&mut files, "GoogleWorkspaceMarkReviewRequest");
     schema_file::<BotReadOnlyAllowRecord>(&mut files, "BotReadOnlyAllowRecord");
     schema_file::<ApprovalOrigin>(&mut files, "ApprovalOrigin");
     schema_file::<BoardEvent>(&mut files, "BoardEvent");

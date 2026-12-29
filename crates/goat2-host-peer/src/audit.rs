@@ -68,6 +68,8 @@ pub fn peer_rpc_audit_metadata(body: &PeerRpcBody) -> PeerRpcAuditMeta {
         PeerRpcBody::UiPatchProviderInstance { .. } => "ui_patch_provider_instance".to_owned(),
         PeerRpcBody::UiPatchProviderAccounts { .. } => "ui_patch_provider_accounts".to_owned(),
         PeerRpcBody::UiProviderFlow { .. } => "ui_provider_flow".to_owned(),
+        PeerRpcBody::OpenProviderSecret { .. } => "open_provider_secret".to_owned(),
+        PeerRpcBody::AnswerProviderSecret { .. } => "answer_provider_secret".to_owned(),
         PeerRpcBody::OpencodexChildSync { .. } => "opencodex_child_sync".to_owned(),
         PeerRpcBody::OpencodexChildLink { .. } => "opencodex_child_link".to_owned(),
         PeerRpcBody::FleetUpdateReport { .. } => "fleet_update_report".to_owned(),

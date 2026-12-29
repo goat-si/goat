@@ -59,7 +59,7 @@ struct BotChatActivity: Decodable {
         case .ready: "idle"
         }
         var card: [String: Any] = ["threadId": id, "status": status, "openAsks": max(0, thread.unreadCount), "isArchived": thread.isArchived]
-        card["activeRunStartedAtMs"] = startedAt.map { Int64($0.timeIntervalSince1970 * 1_000) }
+        card["activeRunStartedAtMs"] = startedAt.map { Int64(saturating: $0.timeIntervalSince1970 * 1_000) }
         // A thread with a creation time and no activity was never used (roster.rs parse_thread_card_summary).
         card["lastActivityAtMs"] = (thread.lastActivityAt ?? (thread.createdAt == nil ? thread.updatedAt : nil)).map(BotRosterLayout.milliseconds)
         card["createdAtMs"] = thread.createdAt.map(BotRosterLayout.milliseconds)

@@ -162,7 +162,7 @@ export declare const ThreadSidebarList: ComponentType<{
   readonly onError: (message: string) => void;
   /** Marks threads read in one update; answers with those that could not be marked (their rows return to Priority). */
   readonly onMarkThreadsRead: (threadIds: readonly string[]) => Promise<ReadonlySet<string>>;
-  readonly providers: ReadonlyArray<import("@goat2/contracts-rs").ServerProviderEntry> | null;
+  readonly providers: ReadonlyArray<import("./sidebar/ThreadSidebarVirtualList.tsx").Goat2SidebarProvider> | null;
   /** The host's projects (subscribe_projects) for the header's project scope; empty until the host serves them. */
   readonly projects?: ReadonlyArray<import("@goat2/contracts-rs").Project>;
   /** Sidebar view mode: Activity (Priority/Pinned/Snoozed/Threads) or Projects (grouped by project folder). */
@@ -237,7 +237,7 @@ export declare const NewThreadCanvas: ComponentType<{ readonly children: ReactNo
 export declare const NewThreadDetailsToggle: ComponentType;
 export declare const V1StartedThreadDetailsProvider: ComponentType<{ readonly children: ReactNode }>;
 export declare const V1StartedThreadCanvas: ComponentType<{ threadId: string; card: import("@goat2/contracts-rs").ThreadCard | null; cards: Readonly<Record<string, import("@goat2/contracts-rs").ThreadCard>>; agents?: ReactNode; stamp?: ReactNode; readonly children: ReactNode }>;
-export declare const V1ThreadDetailsPopover: ComponentType<{ threadId: string; card: import("@goat2/contracts-rs").ThreadCard; cards: Readonly<Record<string, import("@goat2/contracts-rs").ThreadCard>>; agents?: ReactNode }>;
+export declare const V1ThreadDetailsPopover: ComponentType<{ threadId: string; card?: import("@goat2/contracts-rs").ThreadCard; cards?: Readonly<Record<string, import("@goat2/contracts-rs").ThreadCard>>; agents?: ReactNode }>;
 /** After a started thread: the next new thread starts on the project checkout (v1 drops the draft after a send). */
 export interface PersistedModelSelection {
   readonly instanceId: string;

@@ -241,8 +241,10 @@ public struct GoatBotRouteScreen: View {
             },
             openURL: openURL,
             // RN puts the keyboard away before Home opens, so the sheet never opens over it (GoatBotScreen.tsx:344-351).
-            openHome: { [weak state] in
+            openHome: { [weak workspace, weak state] in
                 dismissKeyboard()
+                // The Bots tab may not have been shown yet, for example after a notification opened the chat.
+                if let workspace { workspace.botsTabModel.prepareForPinSwitch(in: workspace) }
                 state?.isHomePresented = true
             },
             openChannels: { [weak workspace, weak state] in
@@ -343,6 +345,10 @@ public struct GoatBotRouteScreen: View {
                 show(route)
             }
             return true
+        }
+        navigation.pinSwitch = { [weak workspace] bot in workspace.flatMap { $0.botsTabModel.pinSwitch(for: bot, in: $0) } }
+        navigation.setPinned = { [weak workspace] bot, pinned in
+            if let workspace { workspace.botsTabModel.setPinned(pinned, bot: bot, in: workspace) }
         }
         navigation.fileOpener = { [weak workspace] ref in
             guard let navigator = workspace?.navigator, navigator.canOpen(.threadFile) else { return nil }

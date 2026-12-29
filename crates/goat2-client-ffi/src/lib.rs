@@ -74,6 +74,8 @@ pub mod secret_seal_ffi;
 pub mod secret_store_ffi;
 mod shell_store_ffi;
 mod shell_store_methods;
+pub mod side_chats_ffi;
+pub use side_chats_ffi::*;
 pub mod steer_order_ffi;
 pub use steer_order_ffi::*;
 pub mod supervisor_ffi;

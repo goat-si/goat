@@ -36,6 +36,8 @@ struct TestFlavor {
     hidden_failure: Option<String>,
     /// [AcpFlavor::is_prompt_auth_error] reads "please sign in" as a refused sign-in.
     reads_sign_in: bool,
+    /// [AcpFlavor::reads_account_failures].
+    reads_failures: bool,
 }
 
 struct Reported(String);
@@ -87,6 +89,9 @@ impl AcpFlavor for TestFlavor {
     fn is_prompt_auth_error(&self, error: &PromptError) -> Option<String> {
         (self.reads_sign_in && error.message.contains("please sign in"))
             .then(|| "Sign in to Mock to continue.".to_owned())
+    }
+    fn reads_account_failures(&self) -> bool {
+        self.reads_failures
     }
 }
 
@@ -789,4 +794,179 @@ async fn other_hidden_failures_say_nothing_about_the_account() {
             "{text}: {events:?}"
         );
     }
+}
+
+/// A turn whose `session/prompt` the agent answers with this error.
+async fn prompt_error(mut flavor: TestFlavor, error: Value) -> (Vec<EngineEvent>, TurnOutcome) {
+    let dir = tempfile::tempdir().unwrap();
+    let steps = dir.path().join("steps.jsonl");
+    std::fs::write(&steps, json!({ "error": error }).to_string()).unwrap();
+    flavor.env = named_agent();
+    flavor
+        .env
+        .push(("GOAT_ACP_SCRIPT".into(), steps.display().to_string()));
+    hidden_failure(flavor).await
+}
+
+fn sign_ins(events: &[EngineEvent]) -> Vec<&str> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            EngineEvent::AuthRequired { message, .. } => Some(message.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn usage_limits(events: &[EngineEvent]) -> Vec<(&str, Option<&str>)> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            EngineEvent::UsageLimited {
+                message, reset_at, ..
+            } => Some((message.as_str(), reset_at.as_deref())),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A prompt an agent without its own reading refuses for the sign-in asks the person to sign in, and
+/// the turn fails with the agent's own words.
+#[tokio::test]
+async fn a_prompt_refused_for_the_sign_in_asks_for_it() {
+    for (code, message) in [
+        (-32000, "Authentication required"),
+        (-32000, "Authentication required: invalid_grant"),
+        (401, "The request was refused"),
+        (-32603, "Not logged in. Run the login command."),
+        (-32603, "Not logged in. Verify your account."),
+        (401, "Unauthorized: check your plan limit"),
+        (-32603, "Could not refresh the session: invalid_grant"),
+    ] {
+        let error = json!({"code": code, "message": message});
+        let (events, outcome) = prompt_error(TestFlavor::default(), error).await;
+        assert_eq!(
+            sign_ins(&events),
+            ["Sign in to the agent to continue."],
+            "{code} {message}: {events:?}"
+        );
+        assert!(usage_limits(&events).is_empty(), "{events:?}");
+        assert_eq!(account_codes(&events).len(), 1, "{events:?}");
+        assert!(!format!("{events:?}").contains(AGENT_NAME), "{events:?}");
+        match outcome {
+            TurnOutcome::Failed { reason } => assert!(reason.contains(message), "{reason}"),
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+/// HTTP 429 and quota words of such an agent are a usage limit, with the reset it named. The words
+/// win over ACP's sign-in code, which other servers use for any error.
+#[tokio::test]
+async fn a_prompt_refused_for_the_quota_reports_the_usage_limit() {
+    let reset = "2030-01-02T03:04:05Z";
+    for (error, reset_at) in [
+        (json!({"code": 429, "message": "slow down"}), None),
+        (
+            json!({"code": -32603, "message": "Internal error",
+                "data": {"details": format!("429 Too Many Requests, resets at {reset}")}}),
+            Some(reset),
+        ),
+        (
+            json!({"code": -32603, "message": "You exceeded your quota", "data": {"reason": "QUOTA_EXHAUSTED"}}),
+            None,
+        ),
+        (
+            json!({"code": -32000, "message": "Rate limit exceeded"}),
+            None,
+        ),
+    ] {
+        let (events, outcome) = prompt_error(TestFlavor::default(), error.clone()).await;
+        let limits = usage_limits(&events);
+        assert_eq!(limits.len(), 1, "{error}: {events:?}");
+        assert!(
+            limits[0].0.starts_with("ACP agent usage limit reached"),
+            "{limits:?}"
+        );
+        assert_eq!(limits[0].1, reset_at, "{error}");
+        assert!(sign_ins(&events).is_empty(), "{error}: {events:?}");
+        assert_eq!(account_codes(&events).len(), 1, "{events:?}");
+        assert!(matches!(outcome, TurnOutcome::Failed { .. }), "{outcome:?}");
+    }
+}
+
+/// A hint in the error's data does not hide what its message says.
+#[tokio::test]
+async fn a_hint_beside_a_refused_sign_in_does_not_hide_it() {
+    let error = json!({"code": -32603, "message": "Not logged in.", "data": {"hint": "Sign in with the CLI tool"}});
+    let (events, _) = prompt_error(TestFlavor::default(), error).await;
+    assert_eq!(sign_ins(&events).len(), 1, "{events:?}");
+}
+
+/// Another failure, or one that repeats what a tool or an MCP server met, asks for nothing and says
+/// nothing about the account, which the host would otherwise stop using.
+#[tokio::test]
+async fn other_prompt_errors_say_nothing_about_the_account() {
+    for error in [
+        json!({"code": -32603, "message": "The model stopped early."}),
+        json!({"code": -32603, "message": "tool web_fetch failed: HTTP 429 Too Many Requests"}),
+        json!({"code": -32603, "message": "MCP server github: invalid_grant"}),
+        json!({"code": -32603, "message": "Internal error", "data": {"details": "the search tool answered: quota exceeded"}}),
+        json!({"code": -32603, "message": "Internal error",
+            "data": {"error": {"cause": "the search tool answered: HTTP 429 Too Many Requests"}}}),
+    ] {
+        let (events, outcome) = prompt_error(TestFlavor::default(), error.clone()).await;
+        assert!(sign_ins(&events).is_empty(), "{error}: {events:?}");
+        assert!(usage_limits(&events).is_empty(), "{error}: {events:?}");
+        assert!(account_codes(&events).is_empty(), "{error}: {events:?}");
+        assert!(matches!(outcome, TurnOutcome::Failed { .. }), "{outcome:?}");
+    }
+    // A bare status in the data can be that of any request: it asks for no sign-in.
+    let error =
+        json!({"code": -32603, "message": "Internal error", "data": {"response": {"status": 401}}});
+    let (events, _) = prompt_error(TestFlavor::default(), error).await;
+    assert!(sign_ins(&events).is_empty(), "{events:?}");
+    // Nor does a failure the stop reason hid.
+    let (events, _) = hidden_failure(TestFlavor {
+        hidden_failure: Some("MCP server github: invalid_grant".into()),
+        ..Default::default()
+    })
+    .await;
+    assert!(sign_ins(&events).is_empty(), "{events:?}");
+    assert!(account_codes(&events).is_empty(), "{events:?}");
+}
+
+/// A flavor that knows its agent's errors is not second-guessed, for an error or a hidden failure.
+#[tokio::test]
+async fn a_flavor_that_reads_its_failures_has_the_last_word() {
+    let flavor = || TestFlavor {
+        reads_failures: true,
+        ..Default::default()
+    };
+    for (code, message) in [
+        (-32000, "Authentication required"),
+        (429, "Quota exceeded"),
+        (-32603, "Not logged in"),
+    ] {
+        let error = json!({"code": code, "message": message});
+        let (events, _) = prompt_error(flavor(), error).await;
+        assert!(sign_ins(&events).is_empty(), "{message}: {events:?}");
+        assert!(usage_limits(&events).is_empty(), "{message}: {events:?}");
+    }
+    let (events, _) = hidden_failure(TestFlavor {
+        hidden_failure: Some("Quota exceeded".into()),
+        ..flavor()
+    })
+    .await;
+    assert!(usage_limits(&events).is_empty(), "{events:?}");
+}
+
+/// Grok and Antigravity read their own errors: a full model or a passing 401 of Antigravity must not
+/// pause the account or ask for a sign-in.
+#[test]
+fn grok_and_antigravity_read_their_own_failures() {
+    use goat2_engine_acp::agents::{antigravity::Antigravity, grok::Grok};
+    assert!(Antigravity::default().reads_account_failures());
+    assert!(Grok::default().reads_account_failures());
+    assert!(!TestFlavor::default().reads_account_failures());
 }

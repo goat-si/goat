@@ -1034,7 +1034,7 @@ async fn prompt_error_and_refusal_fail_the_turn() {
     let (events, outcome) = until_finished(&mut handle).await;
     assert!(matches!(outcome, TurnOutcome::Failed { .. }));
     assert!(completed(&events).iter().any(
-        |b| matches!(b, TurnItemBody::SystemNotice { message, .. } if message.contains("refused"))
+        |b| matches!(b, TurnItemBody::Error { failure, .. } if failure.message.contains("refused"))
     ));
     handle.session.shutdown().await;
 }

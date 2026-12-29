@@ -133,6 +133,16 @@ struct ThreadRowView: View, Equatable {
         )
     }
 
+    /// Nobody knows whether the thread of a machine that is away still works, so its row does not look busy.
+    static func turnsSpinner(_ status: ThreadRowStatusPresentation, isMachineOnline: Bool, ticks: Bool) -> Bool {
+        status.showsSpinner && isMachineOnline && ticks
+    }
+
+    /// A machine that the list does not know counts as online.
+    static func isMachineOnline(_ id: String?, in machines: [MachineSummary]) -> Bool {
+        machines.first { $0.id == id }?.status.countsAsOnline ?? true
+    }
+
     private var shouldTick: Bool {
         Self.shouldAnimateRelativeTime(
             isTabActive: isTabActive,
@@ -149,6 +159,8 @@ struct ThreadRowView: View, Equatable {
     var onOpenPullRequest: (GoatRoute) -> Void = { _ in }
     /// RN shows the paired machine's label only when more than one machine is connected.
     var showsMachineLabel = true
+    /// False while the row's machine is away. The row keeps its last status, and nothing in it turns.
+    var isMachineOnline = true
     /// The row can mark its wake read (the Woke label's dismiss action).
     var canDismissWoke = false
     /// Open beside the list: filled, and never receding (RN `shouldRecedeThreadRow`).
@@ -171,6 +183,7 @@ struct ThreadRowView: View, Equatable {
             && lhs.pullRequest?.badge == rhs.pullRequest?.badge
             && lhs.pullRequest?.route == rhs.pullRequest?.route
             && lhs.showsMachineLabel == rhs.showsMachineLabel
+            && lhs.isMachineOnline == rhs.isMachineOnline
             && lhs.canDismissWoke == rhs.canDismissWoke
             && lhs.isSelected == rhs.isSelected
             && lhs.showsTrailingDivider == rhs.showsTrailingDivider
@@ -221,6 +234,9 @@ struct ThreadRowView: View, Equatable {
                                 .foregroundStyle(palette.foregroundMuted.color)
                                 .lineLimit(1)
                                 .frame(maxWidth: .infinity, alignment: .leading)
+                            if row.lifecycle.autoReviewActive {
+                                ThreadAutoReviewBadgeView(active: true)
+                            }
                             if let pullRequest {
                                 pullRequestBadge(pullRequest)
                             }
@@ -374,7 +390,7 @@ struct ThreadRowView: View, Equatable {
                 HStack(spacing: 4) {
                     Text(status.label)
                         .font(.footnote.weight(.bold))
-                    if status.showsSpinner && shouldTick {
+                    if Self.turnsSpinner(status, isMachineOnline: isMachineOnline, ticks: shouldTick) {
                         // RN scales the 20 pt indicator to the 13 pt status icons (`thread-list-v2-row-meta.tsx:68-70`).
                         // The hidden icon keeps the row's baseline; the spinner draws over it.
                         Image(systemName: status.systemImage)
@@ -506,12 +522,14 @@ struct ThreadRowView: View, Equatable {
     }
 
     private var accessibilityLabel: String {
-        ThreadRowTrailing.accessibilityLabel(
+        let base = ThreadRowTrailing.accessibilityLabel(
             row,
             timeLabel: ThreadRelativeTime.label(since: thread.updatedAt, now: Date(), locale: effectiveLocale),
             snoozeWakeLabel: resolvedSnoozeWakeLabel,
             locale: effectiveLocale
         )
+        guard row.lifecycle.autoReviewActive else { return base }
+        return "\(base), \(GoatL10n.sourceText("Auto review", locale: effectiveLocale))"
     }
 
     private var accessibilityHint: String {

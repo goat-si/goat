@@ -4306,6 +4306,29 @@
       "description": "Generation of a `goat.jsonl` file or of the card index. A UUID string.",
       "type": "string"
     },
+    "ExpectedAccount": {
+      "additionalProperties": false,
+      "description": "The account a switch is meant for. The machine that owns the accounts compares it before it writes, and answers\nwithout naming an address.",
+      "properties": {
+        "accountId": {
+          "description": "The provider's id of the account or workspace, when one address has several.",
+          "maxLength": 256,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "email": {
+          "description": "The full address of the account. A masked one is refused.",
+          "maxLength": 320,
+          "type": "string"
+        }
+      },
+      "required": [
+        "email"
+      ],
+      "type": "object"
+    },
     "ExpectedPoolOwner": {
       "additionalProperties": false,
       "description": "The applied Hub identity the person selected. The destination checks the bot and\nreadiness against its own roster. Counters stay lossless on JavaScript clients.",
@@ -6092,6 +6115,24 @@
             "reference"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Bind an opaque host `secretRef` resolved strictly at child spawn time.",
+          "properties": {
+            "kind": {
+              "const": "secret_ref",
+              "type": "string"
+            },
+            "secretRef": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "secretRef"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -7152,7 +7193,7 @@
       ]
     },
     "ProactiveBotSettings": {
-      "description": "Host-persisted Proactive Bot Activity Memory & Briefing configuration (`HostSettings.proactive_bot`).\nClassified person-only in `SETTINGS_ACCESS` and `PERSON_ONLY_KEYS`.",
+      "description": "Host-persisted Proactive Bot Activity Memory & Briefing configuration (`HostSettings.proactive_bot`).\nClassified person-only in `SETTINGS_ACCESS` and [crate::CONTROL_REGISTRY].",
       "properties": {
         "contextualNudgesEnabled": {
           "default": true,
@@ -8168,6 +8209,17 @@
           "additionalProperties": false,
           "description": "The account new work of the driver uses when it names none. A paused or disabled account is refused.",
           "properties": {
+            "expected": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ExpectedAccount"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Store it only while the account is confirmed as this one. Hosts that do not know the field refuse the edit."
+            },
             "instanceId": {
               "$ref": "#/$defs/ProviderInstanceId"
             },
@@ -14767,6 +14819,10 @@
         },
         "enableComputerScreenCapture": {
           "description": "Sets [crate::HostSettings::enable_computer_screen_capture]. Absent leaves it; null\nis invalid. A person's setting: when false, computer use never captures pixels.",
+          "type": "boolean"
+        },
+        "enforceWorkspaceTransferInFullAccess": {
+          "description": "Sets [crate::HostSettings::enforce_workspace_transfer_in_full_access]. Absent leaves it;\nnull is invalid. A person's setting: no agent tool writes it.",
           "type": "boolean"
         },
         "excludeApiKeysFromAutoSwitch": {

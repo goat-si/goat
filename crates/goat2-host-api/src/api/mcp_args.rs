@@ -28,6 +28,16 @@ pub struct McpGrant {
     pub agent_tool_listing: goat2_contracts::AgentToolListing,
     /// External MCP client token grant when authenticated outside a GOAT thread (`None` for thread tokens).
     pub client: Option<crate::auth::ClientTokenGrant>,
+    /// Set when an outside client acts as this thread for one Aside turn: what has to hold at each use of the grant.
+    pub aside_turn: Option<AsideTurnRef>,
+}
+
+/// The Aside turn a thread's grant was handed out for, and the client token that asked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AsideTurnRef {
+    pub lease_id: u64,
+    pub run_id: RunId,
+    pub client_token_id: String,
 }
 
 impl McpGrant {
@@ -44,6 +54,7 @@ impl McpGrant {
             code_mode_setting: goat2_contracts::ProviderCodeMode::Off,
             agent_tool_listing: goat2_contracts::AgentToolListing::Core,
             client: Some(client),
+            aside_turn: None,
         }
     }
 }
@@ -1375,6 +1386,9 @@ pub struct ProviderUpdateArgs {
     /// The order the accounts of the instance's driver are tried in, whole. Empty clears it.
     #[serde(default)]
     pub account_order: Option<Vec<String>>,
+    /// Aside only: whether Aside's goat2 MCP server acts as the running GOAT thread. Turning it on asks a person.
+    #[serde(default)]
+    pub share_active_thread_mcp: Option<bool>,
     pub client_request_id: String,
     #[serde(default)]
     pub host: Option<String>,

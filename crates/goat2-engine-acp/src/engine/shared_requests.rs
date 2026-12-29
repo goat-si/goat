@@ -20,6 +20,7 @@ impl Shared {
     ) {
         // Any inbound agent-to-client request (MCP, fs/read, terminal, permission, elicitation,
         // extension) proves the agent is actively working or waiting on the client.
+        self.note_agent_work();
         if (self.idle_turn_settlement.is_some() || self.transcript_settlement.is_some())
             && let Some(turn) = self.state().turn.as_mut()
         {

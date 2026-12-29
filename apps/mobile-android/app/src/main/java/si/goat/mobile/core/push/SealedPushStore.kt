@@ -106,15 +106,18 @@ internal class SealedPushStore(private val secrets: SecureSecretStore) {
         admission.takeIf { after == before || secrets.putString(LEDGER + kid, after.toJson()) }
     }
 
-    /** Keeps the newest [count] keys of a computer up to [epoch], and every later one. */
-    fun prune(pairedAs: String, count: Int, epoch: Long = Long.MAX_VALUE) = synchronized(LOCK) {
+    /** Keeps the newest [count] keys of a computer up to [epoch], and every later one. False when the others could not be removed. */
+    fun prune(pairedAs: String, count: Int, epoch: Long = Long.MAX_VALUE): Boolean = synchronized(LOCK) {
         val all = load()
         val old = all.filter { it.pairedAs == pairedAs && it.epoch <= epoch }.sortedByDescending { it.epoch }.drop(count).map { it.kid }.toSet()
-        if (old.isNotEmpty() && save(all.filter { it.kid !in old })) old.forEach { secrets.remove(LEDGER + it) }
+        if (old.isEmpty()) return true
+        if (!save(all.filter { it.kid !in old })) return false
+        old.forEach { secrets.remove(LEDGER + it) }
+        true
     }
 
     /** The computer seals with [kid] now, so its other keys of the same or a later epoch are from before it started over. */
-    fun confirm(pairedAs: String, kid: String, epoch: Long) = synchronized(LOCK) {
+    fun confirm(pairedAs: String, kid: String, epoch: Long): Unit = synchronized(LOCK) {
         val all = load()
         val stale = all.filter { it.pairedAs == pairedAs && it.kid != kid && it.epoch >= epoch }.map { it.kid }.toSet()
         if (stale.isNotEmpty() && save(all.filter { it.kid !in stale })) stale.forEach { secrets.remove(LEDGER + it) }

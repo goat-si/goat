@@ -21,7 +21,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -50,6 +49,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
+import si.goat.mobile.designsystem.components.GoatSelectionContainer
 import si.goat.mobile.features.richcontent.RichContentWebLinks
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -291,7 +291,7 @@ private fun CloudAgentSessionPage(
             )
             CloudAgentBadge(session, strings)
             session.message?.let { message ->
-                SelectionContainer { Text(message, style = MaterialTheme.typography.bodyLarge, color = colors.foreground) }
+                GoatSelectionContainer { Text(message, style = MaterialTheme.typography.bodyLarge, color = colors.foreground) }
             }
             val place = listOfNotNull(session.repository, session.branch).joinToString(" · ")
             listOfNotNull(place.ifEmpty { null }, session.accountName, strings.cost(session.spentCents, session.maxCostCents)).forEach {

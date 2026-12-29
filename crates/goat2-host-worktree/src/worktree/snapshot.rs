@@ -929,7 +929,12 @@ impl SnapshotStore {
     /// v1 `expire`: snapshots `days` old or older.
     pub async fn expire(&self, git: &Git, now_ms: i64, days: u32) -> usize {
         let cutoff = now_ms - i64::from(days) * DAY_MS;
-        self.remove(git, |r| r.created_at <= cutoff).await
+        // Nobody asked for this now, so a row on an external volume stays until macOS allows it.
+        self.remove(git, |r| {
+            r.created_at <= cutoff
+                && goat2_engine_api::external_volume::background_may_read(&r.workspace_root)
+        })
+        .await
     }
 }
 

@@ -1,7 +1,5 @@
 package si.goat.mobile.features.threads
 
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import android.net.Uri
 import android.widget.Toast
@@ -15,7 +13,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
@@ -49,7 +46,9 @@ import si.goat.mobile.designsystem.components.GoatFormSheetBack
 import si.goat.mobile.designsystem.components.GoatModalSheet
 import si.goat.mobile.designsystem.components.GoatPrimaryButton
 import si.goat.mobile.designsystem.components.GoatSecondaryButton
+import si.goat.mobile.designsystem.components.GoatSelectionContainer
 import si.goat.mobile.designsystem.components.GoatTextField
+import si.goat.mobile.designsystem.components.copyText
 import si.goat.mobile.designsystem.components.rememberGoatFormSheet
 import si.goat.mobile.designsystem.theme.GoatLayout
 import si.goat.mobile.designsystem.theme.GoatTheme
@@ -253,13 +252,12 @@ private fun ReportReady(report: String, onDone: () -> Unit) {
         style = GoatType.Body, color = colors.foreground,
         modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
     )
-    SelectionContainer { Text(report, style = GoatType.Body, color = colors.foregroundMuted) }
+    GoatSelectionContainer { Text(report, style = GoatType.Body, color = colors.foregroundMuted) }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         GoatPrimaryButton(
             text = stringResource(if (isCopied) R.string.b33_report_copied else R.string.b33_report_copy),
             onClick = {
-                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                isCopied = clipboard != null && runCatching { clipboard.setPrimaryClip(ClipData.newPlainText("AI output report", report)) }.isSuccess
+                isCopied = context.copyText("AI output report", report)
             },
             fullWidth = true,
         )

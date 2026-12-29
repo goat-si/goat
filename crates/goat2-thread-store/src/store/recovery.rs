@@ -845,8 +845,19 @@ impl Store {
             .cloned()
     }
 
-    /// First touch in this process: verify the tail and catch up the card.
+    /// First touch in this process: verify the tail, catch up the card and settle what the last
+    /// process left open, if the start could not.
     pub(super) fn ensure_ready(&self, slot: &mut Slot) -> Result<()> {
+        self.make_ready(slot).map(|_| ())
+    }
+
+    /// [Self::ensure_ready], with the lines that settled the thread now.
+    pub(super) fn make_ready(&self, slot: &mut Slot) -> Result<Option<Appended>> {
+        // That settlement failed half way. Nobody used the thread since, so no actor is there to
+        // recover it: this touch does.
+        if slot.unsettled {
+            self.reopen_poisoned(slot)?;
+        }
         if matches!(slot.health, Health::Unverified) {
             let mut scratch = StartupReport::empty();
             let before = slot.card.applied_seq;
@@ -874,6 +885,29 @@ impl Store {
                 Err(e) => return Err(e),
             }
         }
-        slot.check_health()
+        slot.check_health()?;
+        if !slot.unsettled {
+            return Ok(None);
+        }
+        let settled = self.settle_left_open(slot);
+        if settled.is_err() && matches!(slot.health, Health::Ready) {
+            // Not readable before it is settled: a reader would miss the lines that settle it.
+            slot.health = Health::Unverified;
+        }
+        settled
+    }
+
+    fn settle_left_open(&self, slot: &mut Slot) -> Result<Option<Appended>> {
+        let events = self
+            .settlement(slot, recover_thread::HOST_RESTARTED)?
+            .events;
+        let settled = if events.is_empty() {
+            None
+        } else {
+            Some(self.append_locked(slot, events)?)
+        };
+        slot.unsettled = false;
+        slot.forget_settled_cancels();
+        Ok(settled)
     }
 }

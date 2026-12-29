@@ -114,7 +114,7 @@ extension ThreadListPartition {
     }
 
     private static func sectionThread(_ thread: ThreadSummary, isSnoozed: Bool, facts: ProjectSectionFacts) -> FfiSectionThread {
-        func ms(_ date: Date?) -> Int64? { date.map { Int64(($0.timeIntervalSince1970 * 1000).rounded()) } }
+        func ms(_ date: Date?) -> Int64? { date.map { Int64(saturating: ($0.timeIntervalSince1970 * 1000).rounded()) } }
         let place = thread.place
         var projectID = thread.projectID.isEmpty ? place?.projectID : thread.projectID
         if projectID == nil, place == nil, !thread.projectName.isEmpty {

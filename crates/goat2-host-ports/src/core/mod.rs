@@ -109,6 +109,8 @@ pub mod turn_item;
 /// Pure turn input classification and plan-mode messaging helpers (moved from goat2-host-core, host free).
 pub mod turn_prep;
 pub mod usage_limit;
+/// What a host's chats hold of Google Workspace data, and which of it may go where, host free.
+pub mod workspace_data;
 /// The Files tab's writes in a thread's workspace and Add project's New folder (moved from goat2-host-core).
 pub mod workspace_files;
 /// Leaves out of a tool result what its reader may not get of Google Workspace data, host free.

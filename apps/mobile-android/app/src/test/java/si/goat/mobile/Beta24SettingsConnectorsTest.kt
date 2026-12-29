@@ -310,6 +310,170 @@ class Beta24SettingsConnectorsTest {
         assertFalse(ui.has("No connectors installed"))
     }
 
+    @Test
+    fun agentApprovalsRevokesBotAllowFromRustEnvelopeAndRejectsUnknownKey() = runTest {
+        val live = attachLive()
+        live.snapshot.put("connectors", JSONArray().put(connector("gmail", "connected")))
+            .put(
+                "botReadOnlyAllows",
+                JSONArray().put(
+                    JSONObject()
+                        .put("botId", "bot-1")
+                        .put("connectorId", "gmail")
+                        .put("accountId", "me@example.com")
+                        .put("toolName", "search_mail"),
+                ),
+            )
+        val loaded = live.load()
+        assertFalse(loaded.connectorsLoadFailed)
+        assertEquals(
+            si.goat.mobile.features.settings.agentapprovals.StandingApprovalsLoadStatus.READY,
+            si.goat.mobile.features.settings.agentapprovals.resolveStandingApprovalsStatus(loaded),
+        )
+        val rustId = si.goat.mobile.features.settings.agentapprovals.AgentApprovalsCore.botAllowGrantId(
+            "bot-1", "gmail", "me@example.com", "search_mail",
+        )
+        val envelope = JSONObject().put("ok", true).put(
+            "data",
+            JSONObject()
+                .put("waitingCount", 0)
+                .put("activeLeases", JSONArray())
+                .put(
+                    "standing",
+                    JSONArray().put(
+                        JSONObject()
+                            .put("grantId", rustId)
+                            .put("app", "Gmail")
+                            .put("account", "me@example.com")
+                            .put("action", "search_mail")
+                            .put("bot", "Reviewer")
+                            .put("revokeKind", "bot_readonly_allow")
+                            .put(
+                                "revokeBotAllow",
+                                JSONObject()
+                                    .put("botId", "bot-1")
+                                    .put("connectorId", "gmail")
+                                    .put("accountId", "me@example.com")
+                                    .put("toolName", "search_mail"),
+                            )
+                            .put("canRevoke", true),
+                    ),
+                )
+                .put("receipts", JSONArray())
+                .put("defaultReceiptsShown", 5)
+                .put("isEmptyActive", false)
+                .put("isRemoteReadOnly", false),
+        ).toString()
+        val projected = si.goat.mobile.features.settings.agentapprovals.AgentApprovalsCore.decodeProjectionEnvelope(envelope)!!
+        val row = projected.standing.single()
+        assertEquals("bot-1/gmail/me@example.com/search_mail", row.localGrantKey)
+
+        // Unknown key must fail rather than report success.
+        assertFalse(live.viewModel.revokeConnectorGrantResult("missing-grant-key", loaded.connectorsEnvironmentId))
+        assertTrue(live.posts("/api/connectors/bot-readonly-allows/revoke").isEmpty())
+
+        // Bot allow revoke sends the exact POST body to the bot-readonly-allows endpoint on the displayed machine.
+        assertTrue(live.viewModel.revokeConnectorGrantResult(row.localGrantKey, loaded.connectorsEnvironmentId))
+        val body = live.posts("/api/connectors/bot-readonly-allows/revoke").single()
+        assertEquals("bot-1", body.getString("botId"))
+        assertEquals("gmail", body.getString("connectorId"))
+        assertEquals("me@example.com", body.getString("accountId"))
+        assertEquals("search_mail", body.getString("toolName"))
+    }
+
+    @Test
+    fun agentApprovalsRevokeRefusesWhenDisplayedMachineGoesOfflineAndNeverTouchesOtherMachine() = runTest {
+        val live = Live(FakeNativeClientBridge())
+        val envA = ENV
+        val envB = "env-b24-second"
+        val context = RuntimeEnvironment.getApplication()
+        val store = InMemorySecretStore()
+        store.putString(
+            LiveGoatCoreClientPairing.KEY_PAIRED_HOSTS,
+            JSONArray()
+                .put(
+                    JSONObject().put("environmentId", envA).put("label", "Machine A").put("nodeId", "node-$envA")
+                        .put("remoteNoisePubB64", ApprovalCodec.encode(ByteArray(32) { 0x11 })).put("deviceId", "phone-dev-1")
+                        .put("relays", JSONArray().put("wss://relay.example")).put("direct", JSONArray()),
+                )
+                .put(
+                    JSONObject().put("environmentId", envB).put("label", "Machine B").put("nodeId", "node-$envB")
+                        .put("remoteNoisePubB64", ApprovalCodec.encode(ByteArray(32) { 0x22 })).put("deviceId", "phone-dev-1")
+                        .put("relays", JSONArray().put("wss://relay.example")).put("direct", JSONArray()),
+                )
+                .toString(),
+        )
+        val revokeTargets = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val sharedGrantSnapshot = JSONObject()
+            .put("connectors", JSONArray().put(connector("gmail", "connected")))
+            .put(
+                "standingGrants",
+                JSONArray().put(
+                    JSONObject()
+                        .put("grantId", "g-shared")
+                        .put("connectorId", "gmail")
+                        .put("accountId", "me@example.com")
+                        .put("action", "send_email"),
+                ),
+            )
+            .toString()
+        live.client = LiveGoatCoreClient(
+            penChannel = PenChannel.DEV, bridge = live.bridge, secretStore = store,
+            ioDispatcher = UnconfinedTestDispatcher(testScheduler), applicationContext = context,
+            penHttpExecute = { request, _ ->
+                val env = request.optString("environmentId")
+                val method = request.optString("method", "GET")
+                val path = request.optString("path")
+                if (method == "POST" && path == "/api/connectors/standing-grants/revoke") {
+                    revokeTargets += env
+                }
+                val body = if (method == "GET" && path == "/api/connectors/snapshot") sharedGrantSnapshot else "{}"
+                request.optString("sinkPath").takeIf { it.isNotBlank() }?.let { File(it).writeText(body) }
+                JSONObject().put("status", 200).put("body", body).put("bytesWritten", body.toByteArray().size.toLong())
+            },
+        )
+        runCurrent()
+        live.viewModel = SettingsSuiteViewModelHolder().forClient(live.client, context)
+        val sockA = live.bridge.openedManagedSockets.first { it.first == envA }.second.socketId
+        val sockB = live.bridge.openedManagedSockets.first { it.first == envB }.second.socketId
+        live.bridge.emitChange(NativeClientChange(revision = 1L, kind = NativeChangeKind.SOCKET_STATE_CHANGED, environmentId = envA, socketId = sockA, attachmentEpoch = 1L, connected = true))
+        live.bridge.emitChange(NativeClientChange(revision = 2L, kind = NativeChangeKind.SOCKET_STATE_CHANGED, environmentId = envB, socketId = sockB, attachmentEpoch = 1L, connected = true))
+        live.bridge.emitInboundFrame(envA, sockA, JSONObject().put("type", "phone_hello").put("environmentId", envA).put("label", "Machine A").put("phoneId", "p1").toString())
+        live.bridge.emitInboundFrame(envB, sockB, JSONObject().put("type", "phone_hello").put("environmentId", envB).put("label", "Machine B").put("phoneId", "p1").toString())
+        runCurrent()
+
+        val loadedA = live.load()
+        assertEquals(envA, loadedA.connectorsEnvironmentId)
+        assertTrue(loadedA.connectorGrants.any { it.grantId == "g-shared" })
+
+        // Machine A goes offline while Machine B remains online with the same grant id.
+        live.bridge.emitChange(NativeClientChange(revision = 3L, kind = NativeChangeKind.SOCKET_STATE_CHANGED, environmentId = envA, socketId = sockA, attachmentEpoch = 1L, connected = false))
+        runCurrent()
+
+        val revoked = live.viewModel.revokeConnectorGrantResult("g-shared", loadedA.connectorsEnvironmentId)
+        assertFalse("Must refuse to revoke when displayed Machine A went offline", revoked)
+        assertTrue("Must NEVER revoke Machine B's matching grant: $revokeTargets", revokeTargets.isEmpty())
+    }
+
+    @Test
+    fun agentApprovalsOfflineComputerReportsErrorNotEmpty() = runTest {
+        val live = attachLive()
+        // Disconnect the paired host before loading Settings.
+        live.bridge.emitChange(
+            NativeClientChange(
+                revision = 2L, kind = NativeChangeKind.SOCKET_STATE_CHANGED, environmentId = ENV,
+                socketId = live.socketId, attachmentEpoch = 1L, connected = false,
+            ),
+        )
+        runCurrent()
+        val snapshot = live.load()
+        assertTrue("Offline computer must mark connectors unread/failed", snapshot.connectorsLoadFailed)
+        assertEquals(
+            si.goat.mobile.features.settings.agentapprovals.StandingApprovalsLoadStatus.ERROR,
+            si.goat.mobile.features.settings.agentapprovals.resolveStandingApprovalsStatus(snapshot),
+        )
+    }
+
     // ---- GP-03: held actions ----
 
     @Test

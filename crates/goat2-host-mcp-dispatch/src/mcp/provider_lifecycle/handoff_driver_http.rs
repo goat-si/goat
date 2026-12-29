@@ -44,7 +44,6 @@ pub struct LoopbackCallbackReceiver {
     expected_port: u16,
     expires_at_ms: u64,
     cancel: Arc<CancelFlag>,
-    local_addr: SocketAddr,
     listeners: Vec<TcpListener>,
 }
 
@@ -56,54 +55,47 @@ fn bind_tcp_nonblocking(addr: SocketAddr) -> std::io::Result<TcpListener> {
 
 /// Bind loopback listener(s) atomically:
 /// - For `localhost`, bind BOTH `127.0.0.1:<port>` and `[::1]:<port>` so another local process
-///   cannot squat on `[::1]:<port>` and hijack the callback (keeps IPv4-only if IPv6 returns
-///   `AddrNotAvailable`/`Unsupported`; drops IPv4 immediately on `AddrInUse`).
+///   cannot squat on `[::1]:<port>` and hijack the callback (keeps IPv4-only if the machine has no
+///   IPv6 loopback, see [`is_missing_address`]; drops IPv4 immediately on `AddrInUse`).
 /// - For explicit IPv4 or IPv6 literals, bind that exact address only.
-fn bind_loopback_listeners(
+pub(super) fn bind_loopback_listeners<L>(
     is_localhost: bool,
     bind_addr: SocketAddr,
-    expected_port: u16,
-) -> Result<(SocketAddr, Vec<TcpListener>), HandoffRegisterError> {
+    mut bind: impl FnMut(SocketAddr) -> std::io::Result<L>,
+) -> Result<Vec<L>, HandoffRegisterError> {
     if !is_localhost {
-        let listener =
-            bind_tcp_nonblocking(bind_addr).map_err(|_| HandoffRegisterError::InvalidOrigin)?;
-        let local_addr = listener
-            .local_addr()
-            .map_err(|_| HandoffRegisterError::InvalidOrigin)?;
-        if local_addr.port() != expected_port {
-            return Err(HandoffRegisterError::InvalidOrigin);
-        }
-        return Ok((local_addr, vec![listener]));
+        let listener = bind(bind_addr).map_err(|_| HandoffRegisterError::InvalidOrigin)?;
+        return Ok(vec![listener]);
     }
 
-    let v4_addr = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, expected_port));
-    let v6_addr = SocketAddr::V6(SocketAddrV6::new(Ipv6Addr::LOCALHOST, expected_port, 0, 0));
-    let v4 = bind_tcp_nonblocking(v4_addr).map_err(|_| HandoffRegisterError::InvalidOrigin)?;
-    let listeners = match bind_tcp_nonblocking(v6_addr) {
-        Ok(v6) => vec![v4, v6],
-        Err(err)
-            if matches!(
-                err.kind(),
-                ErrorKind::AddrNotAvailable | ErrorKind::Unsupported
-            ) =>
-        {
-            vec![v4]
-        }
+    let port = bind_addr.port();
+    let v4_addr = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, port));
+    let v6_addr = SocketAddr::V6(SocketAddrV6::new(Ipv6Addr::LOCALHOST, port, 0, 0));
+    let v4 = bind(v4_addr).map_err(|_| HandoffRegisterError::InvalidOrigin)?;
+    match bind(v6_addr) {
+        Ok(v6) => Ok(vec![v4, v6]),
+        Err(err) if is_missing_address(&err) => Ok(vec![v4]),
         Err(_) => {
             drop(v4);
-            return Err(HandoffRegisterError::InvalidOrigin);
+            Err(HandoffRegisterError::InvalidOrigin)
         }
-    };
-    let primary = if bind_addr.is_ipv6() && listeners.len() == 2 {
-        listeners[1]
-            .local_addr()
-            .map_err(|_| HandoffRegisterError::InvalidOrigin)?
-    } else {
-        listeners[0]
-            .local_addr()
-            .map_err(|_| HandoffRegisterError::InvalidOrigin)?
-    };
-    Ok((primary, listeners))
+    }
+}
+
+/// Whether the machine lacks the address family or the address, as opposed to a port in use or a
+/// refused permission.
+fn is_missing_address(error: &std::io::Error) -> bool {
+    // std gives this error no kind of its own.
+    #[cfg(unix)]
+    let no_family = error.raw_os_error() == Some(libc::EAFNOSUPPORT);
+    // WSAEAFNOSUPPORT.
+    #[cfg(not(unix))]
+    let no_family = error.raw_os_error() == Some(10047);
+    no_family
+        || matches!(
+            error.kind(),
+            ErrorKind::AddrNotAvailable | ErrorKind::Unsupported
+        )
 }
 
 pub(super) fn bind_loopback_receiver(
@@ -148,7 +140,7 @@ pub(super) fn bind_loopback_receiver(
         return Err(HandoffRegisterError::InvalidOrigin);
     }
 
-    let (local_addr, listeners) = bind_loopback_listeners(is_localhost, bind_addr, expected_port)?;
+    let listeners = bind_loopback_listeners(is_localhost, bind_addr, bind_tcp_nonblocking)?;
     Ok(LoopbackCallbackReceiver {
         driver,
         flow_id: flow_id.to_owned(),
@@ -157,7 +149,6 @@ pub(super) fn bind_loopback_receiver(
         expected_port,
         expires_at_ms,
         cancel,
-        local_addr,
         listeners,
     })
 }
@@ -187,8 +178,9 @@ enum AcceptLoopResult {
 }
 
 impl LoopbackCallbackReceiver {
+    #[cfg(test)]
     pub fn local_addr(&self) -> SocketAddr {
-        self.local_addr
+        self.listeners[0].local_addr().unwrap()
     }
 
     /// Number of underlying loopback sockets bound (2 for dual-stack `localhost` when IPv6 is
@@ -391,7 +383,9 @@ impl LoopbackCallbackReceiver {
                                 match claimed {
                                     Ok(delivery) => {
                                         claimed_ref.store(true, Ordering::SeqCst);
-                                        let _ = claim_tx_clone.send((stream, delivery)).await;
+                                        // One session is claimed once, so there is room. No await here: an abort
+                                        // cannot come between the claim and its hand-over.
+                                        let _ = claim_tx_clone.try_send((stream, delivery));
                                     }
                                     Err(outcome) => {
                                         let resp = render_http_callback_response(outcome);
@@ -426,6 +420,14 @@ impl LoopbackCallbackReceiver {
         drop(unclaimed_tx);
         tasks.abort_all();
         while tasks.join_next().await.is_some() {}
+        // A connection can win its claim after the loop decided to leave. Every task is over now, so a claim is either
+        // here or never comes.
+        let loop_result = match (loop_result, claim_rx.try_recv()) {
+            (AcceptLoopResult::Unclaimed(_), Ok((stream, delivery))) => {
+                AcceptLoopResult::Claimed(stream, Box::new(delivery))
+            }
+            (decided, _) => decided,
+        };
 
         match loop_result {
             AcceptLoopResult::Claimed(mut stream, delivery) => {
@@ -436,7 +438,11 @@ impl LoopbackCallbackReceiver {
                 write_http_response(&mut stream, &resp).await;
                 outcome
             }
-            AcceptLoopResult::Unclaimed(outcome) => outcome,
+            AcceptLoopResult::Unclaimed(outcome) => {
+                // Nobody listens any more, so the session does not stay armed.
+                self.driver.disarm(&self.flow_id, &self.cancel);
+                outcome
+            }
         }
     }
 }
@@ -482,6 +488,12 @@ pub fn render_http_callback_response(outcome: HandoffOutcome) -> String {
         } => (
             "400 Bad Request",
             "Sign-in was cancelled or denied by the provider. Return to GOAT to try again.",
+        ),
+        HandoffOutcome::Rejected {
+            reason: HandoffRejectReason::HostUnreachable,
+        } => (
+            "503 Service Unavailable",
+            "GOAT could not reach the machine you are signing in. Return to GOAT, cancel this sign-in and start a new one once the machine is back.",
         ),
         HandoffOutcome::Rejected { .. } => (
             "400 Bad Request",

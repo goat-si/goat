@@ -238,11 +238,23 @@ fn parse_claude_output(stdout: &str) -> Result<Value, EngineError> {
             "Claude returned invalid structured output.".into(),
         ));
     };
-    if envelope.get("is_error").and_then(Value::as_bool) == Some(true) {
+    if envelope.get("is_error").and_then(Value::as_bool) == Some(true)
+        && !envelope
+            .get("stop_reason")
+            .and_then(Value::as_str)
+            .is_some_and(goat2_engine_api::is_policy_refusal)
+    {
         return Err(EngineError::Transport("Claude CLI command failed.".into()));
     }
+    let stop_reason = envelope.get("stop_reason").and_then(Value::as_str);
     match envelope.get("structured_output") {
         Some(value) if !value.is_null() => Ok(value.clone()),
+        _ if stop_reason.is_some_and(goat2_engine_api::is_policy_refusal) => {
+            Err(EngineError::Refused {
+                reason: goat2_engine_api::RefusalReason::Policy,
+                message: goat2_engine_api::policy_refusal_message("Claude"),
+            })
+        }
         _ => Err(EngineError::Transport(
             "Claude returned invalid structured output.".into(),
         )),

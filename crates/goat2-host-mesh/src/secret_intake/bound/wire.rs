@@ -66,6 +66,82 @@ pub(super) fn text(bytes: impl AsRef<[u8]>) -> String {
     URL_SAFE_NO_PAD.encode(bytes)
 }
 
+pub fn offer_from_wire(offer: &SecretIntakeOfferV2) -> Result<Offer, SealError> {
+    Ok(Offer {
+        meta: plain_meta(&offer.meta)?,
+        host_sign_pub: field(&offer.host_sign_pub)?,
+        host_sig: field(&offer.host_sig)?,
+    })
+}
+
+pub fn envelope_to_wire(envelope: &Envelope) -> SealedSecretEnvelopeV2 {
+    let meta = &envelope.meta;
+    let binding = &meta.binding;
+    SealedSecretEnvelopeV2 {
+        meta: SecretEnvelopeMetaV2 {
+            version: meta.version,
+            suite: meta.suite.clone(),
+            host_id: meta.host_id.clone(),
+            offer_id: binding.offer_id.clone(),
+            approval_offer_hash: text(binding.approval_offer_hash),
+            sink: wire_sink(&binding.sink),
+            config_revision: binding.config_revision,
+            durability: durability_to_wire(binding.durability),
+            allowed_callers: allowed_callers_to_wire(&binding.allowed_callers),
+            nonce: text(meta.nonce),
+            boot_id: text(meta.boot_id),
+            expires_at_ms: meta.expires_at_ms,
+            intake_pub: text(meta.intake_pub),
+        },
+        device_id: envelope.device_id.clone(),
+        device_key_id: text(envelope.device_key_id),
+        ephemeral_pub: text(envelope.ephemeral_pub),
+        nonce: text(envelope.nonce),
+        ciphertext: text(&envelope.ciphertext),
+        device_sig: text(envelope.device_sig),
+    }
+}
+
+pub fn durability_from_wire(durability: SecretDurability) -> Durability {
+    match durability {
+        SecretDurability::Once => Durability::Once,
+        SecretDurability::Run => Durability::Run,
+        SecretDurability::Keep => Durability::Keep,
+    }
+}
+
+pub fn durability_to_wire(durability: Durability) -> SecretDurability {
+    match durability {
+        Durability::Once => SecretDurability::Once,
+        Durability::Run => SecretDurability::Run,
+        Durability::Keep => SecretDurability::Keep,
+    }
+}
+
+pub fn allowed_callers_from_wire(callers: &SecretAllowedCallers) -> AllowedCallers {
+    match callers {
+        SecretAllowedCallers::PersonStarted {} => AllowedCallers::PersonStarted,
+        SecretAllowedCallers::NamedBots { bot_ids } => AllowedCallers::NamedBots(bot_ids.clone()),
+    }
+}
+
+pub fn allowed_callers_to_wire(callers: &AllowedCallers) -> SecretAllowedCallers {
+    match callers {
+        AllowedCallers::PersonStarted => SecretAllowedCallers::PersonStarted {},
+        AllowedCallers::NamedBots(bot_ids) => SecretAllowedCallers::NamedBots {
+            bot_ids: bot_ids.clone(),
+        },
+    }
+}
+
+pub fn hash32_from_wire(encoded: &str) -> Result<[u8; 32], SealError> {
+    field(encoded)
+}
+
+pub fn hash32_to_wire(bytes: [u8; 32]) -> String {
+    text(bytes)
+}
+
 pub(super) fn offer(offer: &Offer) -> SecretIntakeOfferV2 {
     let meta = &offer.meta;
     let binding = &meta.binding;

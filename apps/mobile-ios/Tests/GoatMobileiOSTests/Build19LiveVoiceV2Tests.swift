@@ -297,10 +297,12 @@ final class Build19LiveVoiceV2Tests: XCTestCase {
     func testAudioSessionInvariantsNoSelfRouteLoopAndRealEngineGraph() throws {
         let sourceURL = sourcesRoot().appendingPathComponent("Features/Voice/LiveVoiceV2AudioSession.swift")
         let source = try String(contentsOf: sourceURL, encoding: .utf8)
-        XCTAssertTrue(source.contains("AVAudioEngine"), "LiveVoiceV2AudioSession must wire a real AVAudioEngine")
-        XCTAssertTrue(source.contains("AVAudioPlayerNode"), "LiveVoiceV2AudioSession must wire a real AVAudioPlayerNode")
-        XCTAssertTrue(source.contains("installTap("), "LiveVoiceV2AudioSession must install an inputNode capture tap")
-        XCTAssertTrue(source.contains("setVoiceProcessingEnabled"), "LiveVoiceV2AudioSession must configure voice-processing IO AEC")
+        let graph = try String(contentsOf: sourcesRoot().appendingPathComponent("Features/Voice/LiveVoiceEngineGraph.swift"), encoding: .utf8)
+        XCTAssertTrue(source.contains("try LiveVoiceEngineGraph("), "LiveVoiceV2AudioSession must run on the engine graph")
+        XCTAssertTrue(graph.contains("= AVAudioEngine()"), "LiveVoiceEngineGraph must wire a real AVAudioEngine")
+        XCTAssertTrue(graph.contains("= AVAudioPlayerNode()"), "LiveVoiceEngineGraph must wire a real AVAudioPlayerNode")
+        XCTAssertTrue(graph.contains(".installTap("), "LiveVoiceEngineGraph must install an inputNode capture tap")
+        XCTAssertTrue(graph.contains("setVoiceProcessingEnabled(true)"), "LiveVoiceEngineGraph must configure voice-processing IO AEC")
         XCTAssertTrue(source.contains("engineQueue"), "LiveVoiceV2AudioSession must serialize engine mutations on engineQueue")
         XCTAssertTrue(source.contains("isAudioSessionActive"), "LiveVoiceV2AudioSession must track AVAudioSession activation independently")
         XCTAssertFalse(

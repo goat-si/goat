@@ -294,9 +294,21 @@ Newest at the bottom.
   This amends both 2026-12-09 entries, which kept agents away from these settings. On an agent's proposal,
   `computerUseEnabled` turns on and `HostSettings.remoteLiveAccess` changes only under a `human_approval/1` approval of class
   R2 (turning computer use off stays open to agents): the
-  target machine signs the offer, an enrolled device of a person signs the answer with user presence (biometrics or
-  authentication on each use), and the target verifies both. A request whose origin is unknown counts as an agent's. Until
-  that path is connected, the refusals of 2026-12-09 (`setting_person_only_enable` among them) stay in force.
+  target machine signs the offer, the person answers with one click in GOAT, and the target verifies both. A request whose
+  origin is unknown counts as an agent's. `control.run` is that path. Everywhere else the refusals of 2026-12-09
+  (`setting_person_only_enable` among them) stay in force.
+- **Biometric hardware key-store binding (`biometry_current_set`) is permanently retired** (owner, 2026-12-29).
+  Face ID / Touch ID biometric key-store binding is NOT required for phone remote approvals (R2–R4). Explicit in-app
+  confirmation on the unlocked paired device (`UvMethod::InAppConfirmation`) is sufficient user presence.
+- **One click in GOAT approves a change to GOAT** (owner, 2026-12-29; devlog
+  [2026-12-29-ucp-p1-live-approval-wireup](design/devlog/2026-12-29-ucp-p1-live-approval-wireup.md)). `in_app_confirmation`
+  is the user presence of `human_approval/1`: a click in the app of the machine itself, or on a paired phone its owner
+  trusts. Face ID, fingerprints and a system password are never asked for. Typed words, a messenger's buttons and other
+  machines do not answer such a card.
+  - A person may allow a change for one hour in the same run. That covers R1 with any value and R2 as exactly the change
+    shown. It never covers R3, a change that widens access, `remoteLiveAccess` or `computerUseEnabled`.
+  - R4 trust actions are in no plan and in no lease. The Vault fence is in no plan either: GOAT takes it only from the
+    person's own device, which a click on a card does not prove.
 - **Secrets for another machine travel sealed or not at all** (owner, 2026-12-29). Provider API keys and MCP environment
   secrets for a remote machine stay forbidden in plaintext (`remote_api_key_local_only`). They may cross Pen peers only in
   `secret_envelopes/2`, bound to the sink they are for and with Pen Lock on.

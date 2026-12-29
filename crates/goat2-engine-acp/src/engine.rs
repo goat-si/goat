@@ -76,6 +76,19 @@ use crate::wire::{
 
 type Conn = agent_client_protocol::ConnectionTo<Agent>;
 
+/// How [Shared::send_prompt] delivers a prompt.
+#[derive(Default)]
+struct PromptDelivery {
+    /// Asked for a permit right before the write (P0-01.8).
+    gate: Option<Arc<dyn SendGate>>,
+    /// The run to announce with `TurnStarted`.
+    run_id: Option<goat2_contracts::RunId>,
+    /// The message's [AcpFlavor::prompt_replay_id].
+    replay_id: Option<String>,
+    /// The prompt of a running turn goes out again (shared_resend.rs).
+    again: bool,
+}
+
 /// Why [Shared::send_prompt] did not send its prompt.
 #[derive(Debug)]
 enum PromptNotSent {
@@ -389,6 +402,8 @@ struct ActiveTurn {
     prompt_seq: u64,
     interrupted: bool,
     settled_tx: watch::Sender<bool>,
+    /// The start's prompt while it may go out again.
+    resend: shared_resend::ResendState,
     /// v1 `workAccepted`: the agent reported foreground work running during this turn.
     work_accepted: bool,
     /// The prompt answered while background work ran (v1 `promptSettled` with
@@ -745,9 +760,11 @@ struct HandshakeFailure {
 
 mod answer_limit;
 pub(crate) mod approval_prompt;
+mod shared_account;
 mod shared_prompt;
 mod shared_questions;
 mod shared_requests;
+mod shared_resend;
 mod shared_retry;
 mod shared_rpc;
 mod shared_settle;

@@ -13,12 +13,20 @@ pub const GOOGLE_AI_TRANSFER_CONSENT_PATH: &str = "/api/connectors/google-ai-tra
 pub const GOOGLE_AI_TRANSFER_PAID_KEY_PATH: &str =
     "/api/connectors/google-ai-transfer/paid-gemini-key";
 
+/// HTTP path that lists the chats whose Google Workspace mark limits where they may be sent (GET).
+pub const GOOGLE_WORKSPACE_MARKS_PATH: &str = "/api/connectors/google-workspace-marks";
+/// HTTP path that looks through one marked chat again, and clears what the person asks to clear (POST).
+pub const GOOGLE_WORKSPACE_MARK_REVIEW_PATH: &str = "/api/connectors/google-workspace-marks/review";
+
 /// The fingerprint a client sent is not the current one (409).
 pub const GOOGLE_AI_TRANSFER_FINGERPRINT_STALE: &str = "google_ai_transfer_fingerprint_stale";
 /// The provider sign-in may not receive Google Workspace data (403).
 pub const GOOGLE_AI_TRANSFER_BLOCKED: &str = "google_ai_transfer_blocked";
 /// No stored consent for this connector and fingerprint (403).
 pub const GOOGLE_AI_TRANSFER_CONSENT_REQUIRED: &str = "google_ai_transfer_consent_required";
+/// A mark was not cleared: the chat really holds this data, or the person has not confirmed that
+/// GOAT can no longer check it (409).
+pub const GOOGLE_WORKSPACE_MARK_KEPT: &str = "google_workspace_mark_kept";
 /// The host could not read or write what the check needs (503).
 pub const GOOGLE_AI_TRANSFER_UNAVAILABLE: &str = "google_ai_transfer_unavailable";
 
@@ -98,4 +106,73 @@ pub struct GoogleAiTransferPaidKeyRequest {
     pub provider_instance_id: String,
     pub fingerprint: String,
     pub attested: bool,
+}
+
+/// One chat that is marked as holding Google Workspace data, where the mark limits it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct GoogleWorkspaceMark {
+    pub thread_id: crate::ThreadId,
+    pub title: String,
+    pub connectors: Vec<String>,
+}
+
+/// Answer of [GOOGLE_WORKSPACE_MARKS_PATH].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct GoogleWorkspaceMarks {
+    pub marks: Vec<GoogleWorkspaceMark>,
+}
+
+/// Where a fresh look through the history finds the data of one connector.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum GoogleWorkspaceMarkBasis {
+    /// The chat used the connector itself, or GOAT noted the data as it came in.
+    UsedHere,
+    /// It came with a message, a result or the history of another chat.
+    Received,
+    /// Nothing brought it here. Every use GOAT finds happened after the last thing that arrived.
+    NotFound,
+    /// Nothing is left that shows it, and part of the history is gone, so GOAT cannot rule it out.
+    Unproven,
+}
+
+/// What a fresh look says about one connector of the mark.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct GoogleWorkspaceMarkFinding {
+    pub connector_id: String,
+    pub basis: GoogleWorkspaceMarkBasis,
+    /// The chat it came from, for `received`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub source_thread_id: Option<crate::ThreadId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub source_title: Option<String>,
+}
+
+/// Answer of [GOOGLE_WORKSPACE_MARK_REVIEW_PATH]: the mark as it is now, after any clearing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct GoogleWorkspaceMarkReview {
+    pub thread_id: crate::ThreadId,
+    pub findings: Vec<GoogleWorkspaceMarkFinding>,
+}
+
+/// Request body for [GOOGLE_WORKSPACE_MARK_REVIEW_PATH].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct GoogleWorkspaceMarkReviewRequest {
+    pub thread_id: crate::ThreadId,
+    /// Connectors to take off the mark. Absent only looks. One that was used here or received is
+    /// refused, and then nothing is cleared.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(optional, as = "Option<Vec<String>>")]
+    pub clear: Vec<String>,
+    /// The person says that the chat holds none of it, for connectors GOAT can no longer check.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(optional, as = "Option<bool>")]
+    pub accept_unproven: bool,
 }

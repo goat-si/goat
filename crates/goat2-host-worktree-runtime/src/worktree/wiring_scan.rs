@@ -78,6 +78,12 @@ async fn scan_roots(
             skipped += 1;
             continue;
         }
+        // This runs at start-up, for nobody: it must not make macOS ask about an external volume.
+        if !goat2_engine_api::external_volume::background_may_read(&root) {
+            tracing::debug!(root = %root.display(), "skipping fork snapshot scan: macOS has not allowed this volume");
+            skipped += 1;
+            continue;
+        }
         // A folder that does not answer (stuck disk, share or macOS permission prompt) is skipped
         // after one bounded probe, and at once while it is known not to answer: no git is started
         // there to hang until its deadline and leave a stuck process behind (a host on 2026-12-05

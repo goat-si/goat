@@ -8,6 +8,7 @@ pub mod record;
 mod redact;
 pub mod repos;
 pub mod sessions;
+mod timeline;
 pub mod turns;
 pub mod urls;
 

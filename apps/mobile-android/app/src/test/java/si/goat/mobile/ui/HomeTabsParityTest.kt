@@ -490,7 +490,6 @@ class HomeTabsParityTest {
         val shellSrc = source("navigation/WorkspaceShell.kt")
         val swipeSrc = source("designsystem/components/GoatRowInteractionComponents.kt")
         val inboxGroupSrc = source("designsystem/components/GoatInboxGroup.kt")
-        val botsRosterSrc = source("features/bots/tab/BotsRosterContent.kt")
         val inboxVmSrc = source("features/inbox/InboxViewModel.kt")
 
         // 12sp hard floor on AccountMenuPopover and HomeChromeParts
@@ -512,10 +511,9 @@ class HomeTabsParityTest {
         assertTrue(shellSrc.contains("GoatFloatingDockLayout("))
         assertTrue(chromeSrc.contains("GoatCapsuleDock("))
 
-        // C-Gate R1 P1 structural regressions: swipe tray guarded when closed, 48dp inbox pills, unpin semantics
+        // C-Gate R1 P1 structural regressions: swipe tray guarded when closed, 48dp inbox pills
         assertTrue(swipeSrc.contains("if (offsetPx < -1f || revealed)"))
         assertTrue(inboxGroupSrc.contains("heightIn(min = GoatTokens.MinTouchTarget)"))
-        assertTrue(botsRosterSrc.contains("R.string.bot_roster_unpin_name"))
 
         // Inbox approvals stay fail-closed gated on biometric verification
         assertTrue(

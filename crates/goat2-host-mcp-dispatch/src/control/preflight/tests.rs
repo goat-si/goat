@@ -54,10 +54,11 @@ fn action(path: &str, capability: Option<&str>, needs_idle: bool) -> RequiredAct
         path: path.to_owned(),
         capability: capability.map(str::to_owned),
         needs_idle,
+        on: None,
     }
 }
 
-fn request(risk: PlanRisk, actions: Vec<RequiredAction>) -> PreflightRequest {
+fn request(risk: ApprovalRiskClass, actions: Vec<RequiredAction>) -> PreflightRequest {
     PreflightRequest {
         risk,
         actions,
@@ -65,7 +66,7 @@ fn request(risk: PlanRisk, actions: Vec<RequiredAction>) -> PreflightRequest {
     }
 }
 
-fn settings(risk: PlanRisk) -> PreflightRequest {
+fn settings(risk: ApprovalRiskClass) -> PreflightRequest {
     let update = action("environment.settings_update", Some(CAP_PLAN), false);
     request(risk, vec![update])
 }
@@ -90,7 +91,7 @@ fn a_mixed_version_fleet_reaches_only_the_peers_that_speak_our_protocol() {
         speaking("b-v2", V2, &[CAP_PLAN]),
         speaking("c-both", V1_TO_2, &[CAP_PLAN]),
     ];
-    let report = evaluate(&settings(PlanRisk::R1), &fleet, V2);
+    let report = evaluate(&settings(ApprovalRiskClass::R1), &fleet, V2);
 
     let old = entry(&report, "a-v1");
     assert_eq!(old.readiness, HostReadiness::RemoteOutdated);
@@ -104,7 +105,7 @@ fn a_mixed_version_fleet_reaches_only_the_peers_that_speak_our_protocol() {
 #[test]
 fn a_newer_peer_asks_to_update_this_machine() {
     let fleet = [speaking("new", V2, &[CAP_PLAN])];
-    let report = evaluate(&settings(PlanRisk::R1), &fleet, V1);
+    let report = evaluate(&settings(ApprovalRiskClass::R1), &fleet, V1);
     let new = entry(&report, "new");
     assert_eq!(new.readiness, HostReadiness::RemoteOutdated);
     assert_eq!(code(&report, "new"), RemediationCode::UpdateThisHost);
@@ -119,7 +120,7 @@ fn a_peer_refused_before_it_reported_is_outdated_without_versions() {
         host("old", MachineState::UpdateNeeded, None),
         host("since", MachineState::UpdateNeeded, before),
     ];
-    let report = evaluate(&settings(PlanRisk::R1), &fleet, V2);
+    let report = evaluate(&settings(ApprovalRiskClass::R1), &fleet, V2);
     for id in ["old", "since"] {
         let refused = entry(&report, id);
         assert_eq!(refused.readiness, HostReadiness::RemoteOutdated, "{id}");
@@ -139,7 +140,7 @@ fn offline_hosts_are_skipped_by_default_and_never_contacted() {
         host("odd", MachineState::Unknown("hibernating".into()), last()),
         online("up"),
     ];
-    let report = evaluate(&settings(PlanRisk::R2), &fleet, V2);
+    let report = evaluate(&settings(ApprovalRiskClass::R2), &fleet, V2);
     for (id, hint) in [
         ("asleep", RemediationCode::BringOnline),
         ("app-off", RemediationCode::StartGoat),
@@ -156,7 +157,7 @@ fn offline_hosts_are_skipped_by_default_and_never_contacted() {
 #[test]
 fn an_all_or_nothing_plan_reaches_no_host_while_one_is_offline() {
     let fleet = [online("up"), host("asleep", MachineState::Offline, None)];
-    let mut plan = settings(PlanRisk::R1);
+    let mut plan = settings(ApprovalRiskClass::R1);
     plan.require_every_host = true;
     let report = evaluate(&plan, &fleet, V2);
     assert_eq!(report.blocked, Some(PlanBlock::HostNotReady));
@@ -174,31 +175,35 @@ fn a_risky_plan_goes_to_one_healthy_canary_first() {
     let mut own = online("0-own");
     own.is_local = true;
     let fleet = [own, strained, working, online("c-idle")];
-    for risk in [PlanRisk::R2, PlanRisk::R3, PlanRisk::R4] {
+    for risk in [
+        ApprovalRiskClass::R2,
+        ApprovalRiskClass::R3,
+        ApprovalRiskClass::R4,
+    ] {
         let report = evaluate(&settings(risk), &fleet, V2);
         assert_eq!(report.canary.as_deref(), Some("c-idle"), "{risk:?}");
         let rest = vec!["b-working", "0-own", "a-strained"];
         assert_eq!(report.waves, [vec!["c-idle"], rest], "{risk:?}");
     }
-    let report = evaluate(&settings(PlanRisk::R1), &fleet, V2);
+    let report = evaluate(&settings(ApprovalRiskClass::R1), &fleet, V2);
     assert_eq!((report.canary, report.waves.len()), (None, 1));
 }
 
 #[test]
 fn a_risky_plan_waits_when_no_ready_host_is_healthy() {
     let fleet = [with(online("strained"), |r| r.healthy = false)];
-    let report = evaluate(&settings(PlanRisk::R3), &fleet, V2);
+    let report = evaluate(&settings(ApprovalRiskClass::R3), &fleet, V2);
     assert_eq!(report.blocked, Some(PlanBlock::NoHealthyCanary));
     assert_eq!((report.canary.as_ref(), report.waves.len()), (None, 0));
     // The same host takes a plan without a canary.
-    let report = evaluate(&settings(PlanRisk::R1), &fleet, V2);
+    let report = evaluate(&settings(ApprovalRiskClass::R1), &fleet, V2);
     assert_eq!(targets(&report), ["strained"]);
 }
 
 #[test]
 fn a_missing_capability_names_the_actions_that_need_it() {
     let plan = request(
-        PlanRisk::R1,
+        ApprovalRiskClass::R1,
         vec![
             action("environment.settings_update", Some(CAP_PLAN), false),
             action("control.undo", Some(CAP_UNDO), false),
@@ -227,7 +232,7 @@ fn active_runs_hold_back_only_actions_that_would_interrupt_them() {
     let working = with(online("working"), |r| r.active_runs = 2);
     let fleet = [working, online("idle")];
     let restart = request(
-        PlanRisk::R3,
+        ApprovalRiskClass::R3,
         vec![
             action("environment.settings_update", None, false),
             action("host.restart", None, true),
@@ -242,21 +247,21 @@ fn active_runs_hold_back_only_actions_that_would_interrupt_them() {
     assert_eq!(code(&report, "working"), RemediationCode::WaitForRuns);
     assert_eq!(targets(&report), ["idle"]);
 
-    let report = evaluate(&settings(PlanRisk::R1), &fleet, V2);
+    let report = evaluate(&settings(ApprovalRiskClass::R1), &fleet, V2);
     assert_eq!(targets(&report), ["idle", "working"]);
 }
 
 #[test]
 fn a_host_listed_twice_is_contacted_once() {
     let fleet = [online("a"), online("a"), online("b")];
-    let report = evaluate(&settings(PlanRisk::R2), &fleet, V2);
+    let report = evaluate(&settings(ApprovalRiskClass::R2), &fleet, V2);
     assert_eq!(targets(&report), ["a", "b"]);
     assert_eq!(report.hosts.len(), 2);
 }
 
 #[test]
 fn an_empty_fleet_has_no_ready_host() {
-    let report = evaluate(&settings(PlanRisk::R1), &[], V2);
+    let report = evaluate(&settings(ApprovalRiskClass::R1), &[], V2);
     assert_eq!(report.blocked, Some(PlanBlock::NoReadyHost));
     assert_eq!(report.waves.len(), 0);
 }
@@ -264,7 +269,7 @@ fn an_empty_fleet_has_no_ready_host() {
 #[test]
 fn the_report_keeps_its_wire_names() {
     let fleet = [online("up"), host("old", MachineState::UpdateNeeded, None)];
-    let report = evaluate(&settings(PlanRisk::R2), &fleet, V2);
+    let report = evaluate(&settings(ApprovalRiskClass::R2), &fleet, V2);
     assert_eq!(
         serde_json::to_value(&report).unwrap(),
         json!({
@@ -358,7 +363,10 @@ fn peer_rows_leave_out_hidden_machines_and_distrust_old_statuses() {
         .collect();
     let want = [("fresh", true), ("stale", false), ("asleep", true)];
     assert_eq!(seen, want);
-    let restart = request(PlanRisk::R1, vec![action("host.restart", None, true)]);
+    let restart = request(
+        ApprovalRiskClass::R1,
+        vec![action("host.restart", None, true)],
+    );
     let report = evaluate(&restart, &peers, ProtocolRange::of_this_host());
     assert_eq!(targets(&report), ["fresh"]);
     assert_eq!(code(&report, "stale"), RemediationCode::WaitForStatus);
@@ -374,7 +382,10 @@ fn a_switched_off_or_refused_machine_is_never_contacted_while_it_reads_online() 
     let rows = vec![off, row("stranger", "online", None), on];
     let last = |id: &str| Some(status(id, 0, 0, Some("ok")));
     let peers = peer_snapshots(rows, |node| node != "pen-stranger", |_| false, last);
-    let plan = request(PlanRisk::R2, vec![action("host.restart", None, true)]);
+    let plan = request(
+        ApprovalRiskClass::R2,
+        vec![action("host.restart", None, true)],
+    );
     let report = evaluate(&plan, &peers, ProtocolRange::of_this_host());
     assert_eq!(entry(&report, "off").readiness, HostReadiness::Offline);
     assert_eq!(code(&report, "off"), RemediationCode::SwitchOn);
@@ -407,7 +418,10 @@ async fn a_live_host_without_peers_reads_itself_as_ready() {
     assert_eq!(fleet.len(), 1);
     assert!(fleet[0].is_local);
     let queue = goat2_host_peer::peer::MESH_CAP_REMOTE_QUEUE;
-    let plan = request(PlanRisk::R1, vec![action("queue.list", Some(queue), true)]);
+    let plan = request(
+        ApprovalRiskClass::R1,
+        vec![action("queue.list", Some(queue), true)],
+    );
     let report = evaluate(&plan, &fleet, ProtocolRange::of_this_host());
     assert_eq!(targets(&report), [fleet[0].node_id.as_str()]);
     host.shutdown().await;

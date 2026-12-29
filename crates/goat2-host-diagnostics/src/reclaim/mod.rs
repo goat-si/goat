@@ -10,7 +10,7 @@
 //!
 //! **It always gets there.** What a pass did is kept in `storage-reclaim.json`, so a restart goes on
 //! where the last host stopped. Load holds a pass back at most [MAX_HELD] times in a row, and not at
-//! all above the high mark or on a low disk. An area with work left and no progress for
+//! all above the high mark or on a low disk. Memory, heat and stalls hold it longer, but not for ever. An area with work left and no progress for
 //! [STALLED_AFTER] passes is a warning in the host diagnostics.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -263,6 +263,9 @@ pub struct Reclaimer {
     /// `running`: a person does not wait for a whole pass to empty the trash.
     trash: Mutex<()>,
     context: std::sync::OnceLock<ContextFn>,
+    /// Conversations the last look for names kept because something names them. The look runs once a day,
+    /// and the passes until the next one go on with these.
+    still_named: Mutex<Vec<(PathBuf, String)>>,
     in_use: InUseFn,
     rules: fn(Area) -> Rules,
 }
@@ -297,6 +300,8 @@ struct Scan {
     deferred: u64,
     /// Bytes of conversations proven `still_named` (protected; excluded from `over_high_mark`).
     still_named_bytes: u64,
+    /// Those conversations, each with its profile; None when the names were not read.
+    still_named: Option<Vec<(PathBuf, String)>>,
     /// What was open last, read again after the look.
     open: in_use::OpenPaths,
     /// When `open` was last read from `self.in_use`.
@@ -412,6 +417,7 @@ impl Reclaimer {
             running: Mutex::new(()),
             trash: Mutex::new(()),
             context: std::sync::OnceLock::new(),
+            still_named: Mutex::new(Vec::new()),
             in_use,
             rules,
         }
@@ -467,8 +473,19 @@ impl Reclaimer {
         skipped: &mut BTreeMap<String, u64>,
         stop: &dyn Fn() -> bool,
     ) -> (Vec<Found>, bool) {
+        let candidates = areas::candidates(area, &self.data_dir, ctx, stop);
+        Self::read(candidates, area, skipped, stop)
+    }
+
+    /// Reads "candidates": those that may be removed, oldest first, and whether that is all of them.
+    fn read(
+        candidates: Vec<areas::Candidate>,
+        area: Area,
+        skipped: &mut BTreeMap<String, u64>,
+        stop: &dyn Fn() -> bool,
+    ) -> (Vec<Found>, bool) {
         let mut found = Vec::new();
-        for candidate in areas::candidates(area, &self.data_dir, ctx, stop) {
+        for candidate in candidates {
             if stop() {
                 return (found, false);
             }
@@ -618,6 +635,25 @@ impl Reclaimer {
                     keep
                 });
             }
+            // What stays because something names it gives back its tool output, as the conversation of a
+            // thread does. A person approved conversations nothing names, not parts of others.
+            let mut still_named = lock(&self.still_named);
+            if let Some(names) = scan.still_named.take() {
+                *still_named = names;
+            }
+            let still_named = still_named.clone();
+            if !how.asked {
+                let output = still_named
+                    .iter()
+                    // One a thread runs in now is in the list of [Self::find] already.
+                    .filter(|(_, id)| !areas::has_conversation(ctx, id))
+                    .flat_map(|(profile, id)| areas::brain_ephemera(profile, id, ctx))
+                    .collect();
+                let (output, _) = Self::read(output, area, &mut skipped, stop);
+                due.extend(output.into_iter().filter(|entry| {
+                    now.duration_since(entry.last_used).unwrap_or_default() > rules.max_idle
+                }));
+            }
         }
         let started = Instant::now();
         for entry in due {
@@ -630,16 +666,19 @@ impl Reclaimer {
                 scan.open = (self.in_use)();
                 scan.open_at = Some(Instant::now());
             }
+            // Asking the host reads every thread: not for what this pass does not reach any more.
             let ephemera_blocked = if let areas::CandidateKind::BrainEphemera {
                 profile,
                 conversation_id,
+                on_card,
             } = &entry.candidate.kind
+                && !late
             {
                 let fresh_ctx = self.context.get().map(|context| context());
                 match &fresh_ctx {
                     Some(None) => Some("used_meanwhile"),
                     Some(Some(fresh)) => {
-                        if !areas::has_conversation(fresh, conversation_id) {
+                        if *on_card && !areas::has_conversation(fresh, conversation_id) {
                             Some("used_meanwhile")
                         } else {
                             let (used, active) =
@@ -682,6 +721,12 @@ impl Reclaimer {
                 None => {
                     removed += entry.count;
                     reclaimed += entry.bytes;
+                    if matches!(
+                        entry.candidate.kind,
+                        areas::CandidateKind::BrainEphemera { on_card: false, .. }
+                    ) {
+                        scan.still_named_bytes = scan.still_named_bytes.saturating_sub(entry.bytes);
+                    }
                 }
                 Some(why) => {
                     remaining += entry.count;
@@ -689,7 +734,7 @@ impl Reclaimer {
                 }
             }
         }
-        let after = before - reclaimed;
+        let after = before.saturating_sub(reclaimed);
         let reclaimable_after = after.saturating_sub(scan.still_named_bytes);
         self.update(area.as_str(), |report| {
             report.last_pass_at = Some(unix(now));
@@ -841,6 +886,7 @@ impl Reclaimer {
         let mut tainted_ids: HashSet<String> = touched_ids.clone();
         let mut excluded_by_touch: u64 = 0;
         if let Ok(names) = &named {
+            scan.still_named = Some(Vec::new());
             for (at, family) in names.families.iter().enumerate() {
                 if family.iter().any(|id| touched_ids.contains(id)) {
                     excluded_by_touch += 1;
@@ -875,6 +921,9 @@ impl Reclaimer {
                 (Ok(_), None) if tainted_ids.contains(id) => "used_meanwhile",
                 (Ok(_), None) => {
                     scan.still_named_bytes += entry.bytes;
+                    if let Some(names) = &mut scan.still_named {
+                        names.extend(entry.conversation());
+                    }
                     "still_named"
                 }
                 (Err(why), _) => why,

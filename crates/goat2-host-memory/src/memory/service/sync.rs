@@ -3,6 +3,16 @@
 
 use super::*;
 
+/// One forget a peer sent.
+struct ReceivedForget {
+    tombstone_id: String,
+    origin: String,
+    seq: u64,
+    memory_id: Option<String>,
+    sentence: Option<String>,
+    path: Option<String>,
+}
+
 impl MemoryService {
     /// Registers a trusted bound peer device ID for per-device tombstone purge ACK tracking.
     pub fn register_trusted_peer(&self, peer_device_id: &str) {
@@ -16,7 +26,7 @@ impl MemoryService {
             .unwrap_or_else(|p| p.into_inner());
         let mut tracker = load_tombstone_acks(&self.memory_root, &self.device_id);
         if tracker.trusted_peers.insert(peer.to_owned()) {
-            let _ = save_tombstone_acks(&self.memory_root, &tracker);
+            self.write_tombstone_acks(&tracker);
             self.mark_status_dirty();
         }
     }
@@ -61,19 +71,11 @@ impl MemoryService {
         ops: Vec<MemorySyncOp>,
     ) -> Result<(ApplyBatchOutcome, MemoryVersionVector), MemoryError> {
         let now = now_unix_ms();
-        struct RemoteForgetTarget {
-            tombstone_id: String,
-            origin: String,
-            seq: u64,
-            memory_id: Option<String>,
-            sentence: Option<String>,
-            path: Option<String>,
-        }
-        let forget_targets: Vec<RemoteForgetTarget> = ops
+        let forgets: Vec<ReceivedForget> = ops
             .iter()
             .filter(|op| op.kind == MemoryOpKind::Forget)
             .filter_map(|op| {
-                op.forget_target.as_ref().map(|ft| RemoteForgetTarget {
+                op.forget_target.as_ref().map(|ft| ReceivedForget {
                     tombstone_id: ft.tombstone_id.clone(),
                     origin: op.origin.clone(),
                     seq: op.seq,
@@ -115,35 +117,9 @@ impl MemoryService {
                 Ok(((outcome, vec), episodic_sessions))
             })
             .await?;
-        if !forget_targets.is_empty() {
-            let receipts = Arc::clone(&self.receipts);
-            let mut removed = res.0.removed_paths.clone();
-            let updated = res.0.written_paths.clone();
-            let selectors: Vec<(Option<String>, Option<String>)> = forget_targets
-                .iter()
-                .map(|ft| {
-                    if let Some(ref p) = ft.path {
-                        removed.push(p.clone());
-                    }
-                    (ft.memory_id.clone(), ft.sentence.clone())
-                })
-                .collect();
-            let _ = tokio::task::spawn_blocking(move || {
-                for (mem_id, sent) in &selectors {
-                    receipts.scrub_forgotten_all_threads(
-                        mem_id.as_deref(),
-                        sent.as_deref(),
-                        &removed,
-                        &updated,
-                    );
-                }
-            })
+        self.scrub_received_forgets(&forgets, &res.0.removed_paths, &res.0.written_paths)
             .await;
-        }
-        for ft in forget_targets {
-            self.register_tombstone_for_ack(&ft.tombstone_id, &ft.origin, ft.seq);
-            self.record_peer_tombstone_ack_for_id(&ft.tombstone_id, &ft.origin);
-        }
+        self.track_received_forgets(&forgets);
         let changed_count = res
             .0
             .written_paths
@@ -247,15 +223,7 @@ impl MemoryService {
         is_final: bool,
     ) -> Result<MemoryVersionVector, MemoryError> {
         let now = now_unix_ms();
-        struct SnapshotTombstoneInfo {
-            tombstone_id: String,
-            origin: String,
-            seq: u64,
-            memory_id: Option<String>,
-            sentence: Option<String>,
-            path: Option<String>,
-        }
-        let snapshot_tombstones: Vec<SnapshotTombstoneInfo> = forgotten_lines
+        let forgets: Vec<ReceivedForget> = forgotten_lines
             .iter()
             .filter_map(|line| {
                 let val: serde_json::Value = serde_json::from_str(line.trim()).ok()?;
@@ -280,7 +248,7 @@ impl MemoryService {
                     .and_then(|v| v.as_str())
                     .map(str::to_owned);
                 let path = val.get("path").and_then(|v| v.as_str()).map(str::to_owned);
-                Some(SnapshotTombstoneInfo {
+                Some(ReceivedForget {
                     tombstone_id: tid,
                     origin,
                     seq,
@@ -327,42 +295,11 @@ impl MemoryService {
                 ))
             })
             .await?;
-        if !snapshot_tombstones.is_empty() {
-            let receipts = Arc::clone(&self.receipts);
-            let mut removed = outcome.removed_paths.clone();
-            let updated = outcome.written_paths.clone();
-            let selectors: Vec<(Option<String>, Option<String>)> = snapshot_tombstones
-                .iter()
-                .map(|st| {
-                    if let Some(ref p) = st.path {
-                        removed.push(p.clone());
-                    }
-                    (st.memory_id.clone(), st.sentence.clone())
-                })
-                .collect();
-            let _ = tokio::task::spawn_blocking(move || {
-                for (mem_id, sent) in &selectors {
-                    receipts.scrub_forgotten_all_threads(
-                        mem_id.as_deref(),
-                        sent.as_deref(),
-                        &removed,
-                        &updated,
-                    );
-                }
-            })
+        self.scrub_received_forgets(&forgets, &outcome.removed_paths, &outcome.written_paths)
             .await;
-        }
-        // Only register the newest bounded window of snapshot tombstones for ACK tracking so
-        // historical snapshots never flood `.sync/tombstone_acks.json` or status frames.
-        let register_start = snapshot_tombstones
-            .len()
-            .saturating_sub(MAX_TRACKED_TOMBSTONES);
-        for st in &snapshot_tombstones[register_start..] {
-            self.register_tombstone_for_ack(&st.tombstone_id, &st.origin, st.seq);
-            if st.origin != self.device_id {
-                self.record_peer_tombstone_ack_for_id(&st.tombstone_id, &st.origin);
-            }
-        }
+        // A snapshot repeats forgets of devices that left long ago. Those must not become trusted again and
+        // hold up the purge progress, so the old ones are left out here.
+        self.track_received_forgets(newest_tracked(&forgets));
         if new_episodic_shards > 0
             && self.is_enabled()
             && self.dream.leader_status().await.is_leader
@@ -411,53 +348,86 @@ impl MemoryService {
 // ---------------------------------------------------------------------------
 
 impl MemoryService {
-    pub(super) fn register_tombstone_for_ack(
-        &self,
-        tombstone_id: &str,
-        origin_device: &str,
-        seq: u64,
-    ) {
+    fn write_tombstone_acks(&self, tracker: &TombstoneAckFile) {
+        #[cfg(test)]
+        self.tombstone_ack_saves.fetch_add(1, Ordering::SeqCst);
+        let _ = save_tombstone_acks(&self.memory_root, tracker);
+    }
+
+    /// Follows the purge of forgets, given as (tombstone id, device it came from, its sequence number,
+    /// oldest first), on the trusted devices, which every device named here becomes. This device and the one
+    /// it came from have purged it. Only the newest are followed, and the file is written once.
+    pub(super) fn track_tombstone_acks(&self, forgets: &[(&str, &str, u64)]) {
         let _guard = self
             .tombstone_ack_lock
             .lock()
             .unwrap_or_else(|p| p.into_inner());
         let mut tracker = load_tombstone_acks(&self.memory_root, &self.device_id);
         let saved = tracker.clone();
-        let entry = tracker
-            .tombstones
-            .entry(tombstone_id.to_owned())
-            .or_insert_with(|| TombstoneAckEntry {
-                tombstone_id: tombstone_id.to_owned(),
-                origin_device: origin_device.to_owned(),
-                required_seq: seq,
-                recorded_at_ms: now_unix_ms(),
-                acked_devices: BTreeSet::new(),
-            });
-        entry.acked_devices.insert(self.device_id.clone());
+        tracker.trusted_peers.extend(
+            forgets
+                .iter()
+                .filter(|(_, origin, _)| *origin != self.device_id)
+                .map(|(_, origin, _)| (*origin).to_owned()),
+        );
+        for &(tombstone_id, origin, seq) in newest_tracked(forgets) {
+            let entry = tracker
+                .tombstones
+                .entry(tombstone_id.to_owned())
+                .or_insert_with(|| TombstoneAckEntry {
+                    tombstone_id: tombstone_id.to_owned(),
+                    origin_device: origin.to_owned(),
+                    required_seq: seq,
+                    recorded_at_ms: now_unix_ms(),
+                    acked_devices: BTreeSet::new(),
+                });
+            entry.acked_devices.insert(self.device_id.clone());
+            entry.acked_devices.insert(origin.to_owned());
+        }
         prune_tombstone_acks(&mut tracker, &self.device_id);
         // The same snapshot received again tells nothing new.
         if tracker != saved {
-            let _ = save_tombstone_acks(&self.memory_root, &tracker);
+            self.write_tombstone_acks(&tracker);
         }
     }
 
-    pub(super) fn record_peer_tombstone_ack_for_id(&self, tombstone_id: &str, peer_device: &str) {
-        let _guard = self
-            .tombstone_ack_lock
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
-        let mut tracker = load_tombstone_acks(&self.memory_root, &self.device_id);
-        let saved = tracker.clone();
-        if peer_device != self.device_id {
-            tracker.trusted_peers.insert(peer_device.to_owned());
+    /// Takes what was forgotten out of the turn receipts of every thread.
+    pub(super) async fn scrub_receipts(&self, forgotten: ForgottenItems) {
+        let receipts = Arc::clone(&self.receipts);
+        let _ = tokio::task::spawn_blocking(move || {
+            receipts.scrub_forgotten_all_threads(&forgotten);
+        })
+        .await;
+    }
+
+    async fn scrub_received_forgets(
+        &self,
+        forgets: &[ReceivedForget],
+        removed_files: &[String],
+        updated_files: &[String],
+    ) {
+        if forgets.is_empty() {
+            return;
         }
-        if let Some(entry) = tracker.tombstones.get_mut(tombstone_id) {
-            entry.acked_devices.insert(peer_device.to_owned());
-            prune_tombstone_acks(&mut tracker, &self.device_id);
-            if tracker != saved {
-                let _ = save_tombstone_acks(&self.memory_root, &tracker);
+        let mut forgotten = ForgottenItems::new(removed_files, updated_files);
+        for forget in forgets {
+            forgotten.add(forget.memory_id.as_deref(), forget.sentence.as_deref());
+            if let Some(path) = &forget.path {
+                forgotten.add_removed_file(path);
             }
         }
+        self.scrub_receipts(forgotten).await;
+    }
+
+    fn track_received_forgets(&self, forgets: &[ReceivedForget]) {
+        if forgets.is_empty() {
+            return;
+        }
+        let tracked: Vec<_> = forgets
+            .iter()
+            .map(|f| (f.tombstone_id.as_str(), f.origin.as_str(), f.seq))
+            .collect();
+        self.track_tombstone_acks(&tracked);
     }
 
     pub(super) fn advance_tombstone_acks_from_vector(
@@ -483,9 +453,14 @@ impl MemoryService {
         }
         if changed {
             prune_tombstone_acks(&mut tracker, &self.device_id);
-            let _ = save_tombstone_acks(&self.memory_root, &tracker);
+            self.write_tombstone_acks(&tracker);
         }
     }
+}
+
+/// The newest of `forgets` (oldest first) that the purge progress has room for.
+fn newest_tracked<T>(forgets: &[T]) -> &[T] {
+    &forgets[forgets.len().saturating_sub(MAX_TRACKED_TOMBSTONES)..]
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

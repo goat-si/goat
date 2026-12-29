@@ -75,6 +75,54 @@ pub(super) async fn handle_peer_rpc_ui_settings(
     }
 }
 
+/// Owner side of `PeerRpcBody::UiPatchProviderInstance`.
+#[inline(never)]
+async fn handle_peer_rpc_patch_provider_instance(
+    host: &Host,
+    peer: &Peer,
+    access: Option<&Arc<PeerAccess>>,
+    req_id: String,
+    patch: (
+        String,
+        goat2_contracts::ProviderInstanceId,
+        Option<bool>,
+        Option<goat2_contracts::ProviderCodeMode>,
+    ),
+) -> PeerRpcResponse {
+    let (client_request_id, instance_id, enabled, code_mode) = patch;
+    if !access.is_some_and(|a| a.peer_may(&peer.node_id, PeerCapability::ManageSettings)) {
+        return PeerRpcResponse::err(
+            req_id,
+            ErrorCode::PermissionDenied,
+            "not_allowed",
+            "Peer is not permitted to manage settings on this machine",
+            false,
+        );
+    }
+    let reply = Box::pin(async {
+        host.ws_remote()?
+            .execute_peer_patch_provider_instance(
+                host,
+                client_request_id,
+                instance_id,
+                enabled,
+                code_mode,
+            )
+            .await
+    })
+    .await;
+    match serde_json::to_value(reply) {
+        Ok(value) => PeerRpcResponse::ok(req_id, value),
+        Err(_) => PeerRpcResponse::err(
+            req_id,
+            ErrorCode::UnknownOutcome,
+            "unknown_outcome",
+            "The provider patch result could not be encoded",
+            true,
+        ),
+    }
+}
+
 /// Owner side of `PeerRpcBody::UiProviderFlow`: a person on the Pen-proved `peer` runs a provider
 /// install, sign-in, sign-out or registry step on this machine. Needs the same trust as starting
 /// a thread here ([PeerCapability::ControlThreads]); the step runs with this machine's own CLI and
@@ -162,7 +210,8 @@ pub(super) fn boxed_ui_thread_control<'a>(
     device: Option<Box<goat2_host_peer::rpc::EnvelopeDevice>>,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = PeerRpcResponse> + Send + 'a>> {
     Box::pin(async move {
-        if matches!(&frame, goat2_contracts::ClientFrame::ResolveRequest { request_id, .. } if crate::bot::escalation::is_request(request_id))
+        if matches!(&frame, goat2_contracts::ClientFrame::ResolveRequest { request_id, .. } if crate::bot::escalation::is_request(request_id)
+            || goat2_contracts::is_control_approval(request_id))
         {
             return PeerRpcResponse::err(
                 req_id,
@@ -432,6 +481,38 @@ pub(super) fn route_peer_rpc_body<'a>(
         )),
         PeerRpcBody::UiProviderFlow { frame } => Box::pin(handle_peer_rpc_ui_provider_flow(
             host, peer, access, req_id, frame,
+        )),
+        PeerRpcBody::UiPatchProviderInstance {
+            client_request_id,
+            instance_id,
+            enabled,
+            code_mode,
+        } => Box::pin(handle_peer_rpc_patch_provider_instance(
+            host,
+            peer,
+            access,
+            req_id,
+            (client_request_id, instance_id, enabled, code_mode),
+        )),
+        PeerRpcBody::OpenProviderSecret { request, device } => {
+            Box::pin(super::provider_secret::handle_open_provider_secret(
+                host, peer, access, req_id, request, device,
+            ))
+        }
+        PeerRpcBody::AnswerProviderSecret {
+            client_request_id,
+            request,
+            envelope,
+            device,
+        } => Box::pin(super::provider_secret::handle_answer_provider_secret(
+            host,
+            peer,
+            access,
+            req_id,
+            client_request_id,
+            request,
+            envelope,
+            device,
         )),
         PeerRpcBody::PhoneCall {
             caller_thread_id,

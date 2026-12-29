@@ -125,7 +125,7 @@ class IssuesViewModel(
                     it.copy(
                         isLoading = false,
                         errorMessage = null,
-                        items = res.value.items,
+                        items = res.value.items.distinctBy { item -> item.repository to item.number },
                         hasMore = res.value.hasMore,
                         nextPage = res.value.nextPage,
                         nextOffset = res.value.nextOffset,
@@ -167,8 +167,7 @@ class IssuesViewModel(
                     it.copy(isLoadingMore = false, bannerMessage = res.message)
                 }
                 is CoreValueResult.Success -> _uiState.update { state ->
-                    val existingNums = state.items.mapTo(HashSet()) { it.number }
-                    val merged = state.items + res.value.items.filter { existingNums.add(it.number) }
+                    val merged = (state.items + res.value.items).distinctBy { it.repository to it.number }
                     state.copy(
                         isLoadingMore = false,
                         items = merged,
@@ -209,7 +208,7 @@ class IssuesViewModel(
                 is CoreValueResult.Success -> if (gen == detailGeneration) {
                     _uiState.update {
                         it.copy(
-                            comments = commentsRes.value.items,
+                            comments = commentsRes.value.items.distinctBy { comment -> comment.id },
                             commentsPage = commentsRes.value.page,
                             hasOlderComments = commentsRes.value.hasOlder,
                         )

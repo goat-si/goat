@@ -6,6 +6,7 @@ use goat2_contracts::{
     DecisionRoute, DecisionSource, DecisionStatus, LogEvent, RequestId, RequestKind, RequestOpened,
     RequestOutcome, RuntimeMode, ThreadCard, ThreadId, TurnItemBody,
 };
+use goat2_host_ports::core::workspace_data::WorkspaceData as _;
 use serde_json::json;
 
 use crate::api::{Caller, ErrorCode, SurfaceResult};
@@ -64,7 +65,7 @@ fn project(
             });
         }
     };
-    let open: Vec<RequestOpened> = fold
+    let mut open: Vec<RequestOpened> = fold
         .open_requests
         .into_iter()
         .filter(|r| resend || r.kind != RequestKind::Resend)
@@ -75,16 +76,37 @@ fn project(
     if open.is_empty() {
         return Ok(Vec::new());
     }
-    // The log is read only when an item needs it (a legacy question/approval card without an
-    // inline `item`, or an opened time the fold does not have): the inbox recomputes often, and a
-    // long thread's log is costly.
-    let read_log = open
-        .iter()
-        .any(|r| (r.item_id.is_some() && r.item.is_none()) || r.opened_at.is_none());
-    let Some(ctx) = Ctx::new(host, card, read_log)? else {
-        return Ok(Vec::new());
-    };
+    // The inbox recomputes often and a long log is costly: only lines not read before are read.
+    let read = |after| read_log(host, card, after);
+    match host.inner.bot.state().asked.fill(card, &mut open, read) {
+        Ok(()) => {}
+        Err(None) => return Ok(Vec::new()),
+        Err(Some(err)) => return Err(err),
+    }
+    let ctx = Ctx::new(host, card, Vec::new());
     Ok(open.iter().map(|r| ctx.item(r, limit.as_ref())).collect())
+}
+
+/// The thread's lines after `after`. Err(None): the thread was deleted while it was read.
+fn read_log(
+    host: &Host,
+    card: &ThreadCard,
+    after: u64,
+) -> Result<Vec<goat2_contracts::LogLine>, Option<InboxError>> {
+    let store = host.store();
+    store.read_after(&card.id, after).map_err(|err| {
+        // Damage first: a quarantined thread's card() reads as None too, which is
+        // not a deletion. card_checked tells gone (Ok(None)) from unreadable.
+        if damaged(&err) {
+            tracing::warn!(thread = %card.id, %err, "decisions: a thread's log is damaged");
+            return Some(InboxError::Damaged);
+        }
+        if matches!(store.card_checked(&card.id), Ok(None)) {
+            return None;
+        }
+        tracing::warn!(thread = %card.id, %err, "decisions: a thread's log could not be read");
+        Some(InboxError::Log)
+    })
 }
 
 /// What every item of one thread shares.
@@ -97,36 +119,10 @@ struct Ctx<'a> {
 }
 
 impl<'a> Ctx<'a> {
-    /// None = the thread was deleted while it was read (no items, no error).
-    fn new(
-        host: &'a Host,
-        card: &'a ThreadCard,
-        read_log: bool,
-    ) -> Result<Option<Self>, InboxError> {
-        let store = host.store();
+    fn new(host: &'a Host, card: &'a ThreadCard, lines: Vec<goat2_contracts::LogLine>) -> Self {
         let parent_id = super::routing::parent_thread_id(host, card);
-        let parent = parent_id.as_ref().and_then(|id| store.card(id));
-        let lines = if read_log {
-            match store.read_after(&card.id, 0) {
-                Ok(lines) => lines,
-                Err(err) => {
-                    // Damage first: a quarantined thread's card() reads as None too, which is
-                    // not a deletion. card_checked tells gone (Ok(None)) from unreadable.
-                    if damaged(&err) {
-                        tracing::warn!(thread = %card.id, %err, "decisions: a thread's log is damaged");
-                        return Err(InboxError::Damaged);
-                    }
-                    if matches!(store.card_checked(&card.id), Ok(None)) {
-                        return Ok(None);
-                    }
-                    tracing::warn!(thread = %card.id, %err, "decisions: a thread's log could not be read");
-                    return Err(InboxError::Log);
-                }
-            }
-        } else {
-            Vec::new()
-        };
-        Ok(Some(Self {
+        let parent = parent_id.as_ref().and_then(|id| host.store().card(id));
+        Self {
             host,
             card,
             lines,
@@ -137,7 +133,7 @@ impl<'a> Ctx<'a> {
                 .clone()
                 .or_else(|| parent.as_ref().and_then(|c| c.bot_id.clone())),
             parent_title: parent.map(|c| c.title),
-        }))
+        }
     }
 
     fn opened_at(&self, r: &RequestOpened) -> String {
@@ -258,8 +254,10 @@ impl<'a> Ctx<'a> {
 
 /// Closed items of one thread, newest first (I-6 history: answered, expired, withdrawn).
 pub fn closed(host: &Host, card: &ThreadCard) -> Result<Vec<DecisionItem>, InboxError> {
-    let Some(ctx) = Ctx::new(host, card, true)? else {
-        return Ok(Vec::new());
+    let ctx = match read_log(host, card, 0) {
+        Ok(lines) => Ctx::new(host, card, lines),
+        Err(None) => return Ok(Vec::new()),
+        Err(Some(err)) => return Err(err),
     };
     let mut opened: std::collections::HashMap<RequestId, RequestOpened> =
         std::collections::HashMap::new();
@@ -307,7 +305,7 @@ pub fn closed(host: &Host, card: &ThreadCard) -> Result<Vec<DecisionItem>, Inbox
 /// costs only its own items and is named in [InboxRead::unreadable].
 pub fn inbox(host: &Host) -> Result<InboxRead, InboxError> {
     let mut read = InboxRead::default();
-    for c in host
+    let cards = host
         .store()
         // Every item comes from fold.open_requests (asks, approvals, resend holds, usage limits,
         // secrets, handoffs; routes and escalations only annotate one), and the store keeps the
@@ -316,8 +314,9 @@ pub fn inbox(host: &Host) -> Result<InboxRead, InboxError> {
         // an idle thread is never folded: host start and the inbox feed do not grow with idle
         // threads (demo criterion 1). tests/inbox_feed.rs holds a resend hold and a usage limit
         // on quiet threads to it.
-        .cards_where(&mut |c| c.needs_you.is_some())
-    {
+        .cards_where(&mut |c| c.needs_you.is_some());
+    host.inner.bot.state().asked.keep(&cards);
+    for c in cards {
         match project(host, &c, None, true) {
             Ok(items) => read.items.extend(items),
             Err(InboxError::Damaged) => read.unreadable.push(c.id.clone()),
@@ -533,7 +532,7 @@ pub async fn answer(
             "the asking thread cannot answer its own question; the person or its parent does",
         );
     }
-    if let Err(refusal) = host.admit_into_thread(&thread, [&caller.thread_id]) {
+    if let Err(refusal) = host.admit_from_senders(&thread, [&caller.thread_id]) {
         return refusal.into();
     }
     let answerer = host

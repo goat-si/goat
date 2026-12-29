@@ -7,6 +7,7 @@ import si.goat.mobile.designsystem.theme.GoatColorTokens
 import si.goat.mobile.features.threads.ComposerModelOption
 import si.goat.mobile.features.threads.ComposerModelTrait
 import si.goat.mobile.features.threads.ComposerOptionValue
+import si.goat.mobile.features.threads.ComposerProviderSourceResolver
 import si.goat.mobile.features.threads.ComposerRuntimeMode
 import si.goat.mobile.features.threads.ComposerSelection
 import si.goat.mobile.features.threads.isDefaultProviderInstance
@@ -91,6 +92,8 @@ internal data class ModelPickerState(
     val chosenTab: ModelPickerProviderTab? = null,
     /** The account picked in a tab since Stage 2 opened, by [ModelPickerProviderTab.Provider.key]. */
     val chosenAccounts: Map<String, String> = emptyMap(),
+    /** The upstream `providerSources` id picked in a multi-source provider tab, by `providerInstanceKey`. */
+    val chosenProviderSources: Map<String, String> = emptyMap(),
     val favoriteModelIds: Set<String> = emptySet(),
     val showLegacy: Boolean = false,
     val manageHidden: Boolean = false,
@@ -191,6 +194,8 @@ internal data class ModelPickerState(
         return tabs.firstOrNull { it.key == selectedKey } ?: tabs.firstOrNull() ?: ModelPickerProviderTab.Favorites
     }
 
+    internal fun draftProviderInstanceKey(models: List<ComposerModelOption>): String? = draftAccount(models)?.providerInstanceKey
+
     /** The account the draft sends with. It comes before resolve(), which may answer with a sibling that lists the same model. */
     private fun draftAccount(models: List<ComposerModelOption>): ComposerModelOption? {
         val id = draft.providerInstanceId?.trim()
@@ -221,7 +226,11 @@ internal data class ModelPickerState(
         val revealLegacy = manageHidden || showLegacy
         val scoped = when (val tab = activeTab(models)) {
             ModelPickerProviderTab.Favorites -> if (needle.isEmpty()) models.filter { isFavorite(it) } else models
-            is ModelPickerProviderTab.Provider -> activeAccount(models, tab.key)?.providerInstanceKey.let { key -> models.filter { it.providerInstanceKey == key } }
+            is ModelPickerProviderTab.Provider -> {
+                val accountKey = activeAccount(models, tab.key)?.providerInstanceKey
+                val providerScoped = models.filter { it.providerInstanceKey == accountKey }
+                if (needle.isEmpty() && accountKey != null) filterByActiveProviderSource(models, providerScoped, accountKey) else providerScoped
+            }
         }
         val visibilityFiltered = scoped.filter { option ->
             val selected = rowMarking(option, draft).selectedFill
@@ -275,8 +284,14 @@ internal data class ModelPickerState(
 
     /** Picking a model returns to Stage 1 and keeps the effort and mode when the model has them. */
     fun chooseModel(option: ComposerModelOption): ModelPickerState {
-        if (option.isUnavailable) return this
+        if (option.isUnavailable || isSourceUnavailable(option)) return this
         val steps = effortSteps(option)
+        val matchedSource = ComposerProviderSourceResolver.sourceForModel(option, option.providerSources)
+        val nextSources = if (matchedSource != null && matchedSource.available) {
+            chosenProviderSources + (option.providerInstanceKey to matchedSource.id)
+        } else {
+            chosenProviderSources
+        }
         return copy(
             draft = draft.copy(
                 modelId = option.id,
@@ -291,6 +306,7 @@ internal data class ModelPickerState(
                     ?: defaultMode(option)
                     ?: draft.mode,
             ),
+            chosenProviderSources = nextSources,
             stage = ModelPickerStage.EFFORT,
             query = "",
         )

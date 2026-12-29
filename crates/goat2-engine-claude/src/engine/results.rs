@@ -6,6 +6,22 @@ const BILLING_GUIDANCE: &str = "Claude API billing blocked this request. Check y
 
 const SCHEMA_ENFORCEMENT_FAILED: &str = "schema_enforcement_failed";
 
+/// Whether a stop reason, if there is one, says that the content policy ended the answer.
+pub(super) fn names_policy_refusal(stop_reason: Option<&Value>) -> bool {
+    stop_reason
+        .and_then(Value::as_str)
+        .is_some_and(goat2_engine_api::is_policy_refusal)
+}
+
+impl Turn {
+    /// The stop reason of the newest model message; a frame without one says nothing.
+    pub(super) fn note_stop_reason(&mut self, stop_reason: Option<&Value>) {
+        if stop_reason.is_some_and(Value::is_string) {
+            self.refused = names_policy_refusal(stop_reason);
+        }
+    }
+}
+
 fn is_credit_balance_error(text: &str) -> bool {
     text.starts_with("Your credit balance is too low to access the Anthropic API.")
         || matches!(

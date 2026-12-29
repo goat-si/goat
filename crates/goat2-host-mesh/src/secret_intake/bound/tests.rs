@@ -1209,3 +1209,98 @@ fn the_value_appears_in_no_receipt_error_debug_text_log_or_file() {
         assert!(!seen.contains(&hidden), "{hidden}");
     }
 }
+
+#[test]
+fn clock_rollback_before_ledger_loss_still_dates_loss_at_last_answer() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = intake(dir.path());
+    // Simulate a prior answer recorded when the host clock was 10 days ahead of wall time
+    // (equivalently, the clock rolled back 10 days before the ledger was lost).
+    let future_answer_ms =
+        i64::try_from(std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_millis()))
+            .unwrap_or(NOW)
+            .saturating_add(10 * 24 * 60 * 60 * 1000);
+    let approved = binding("offer_future_1");
+    let route = direct();
+    let sender = BoundSender {
+        ingress: phone("phone_3"),
+        route: &route,
+    };
+    let offer = host
+        .open_bound(
+            &Approval {
+                binding: &approved,
+                approved_at: future_answer_ms - 1000,
+                expires_at: Some(future_answer_ms + 60_000),
+            },
+            &sender,
+            future_answer_ms,
+        )
+        .unwrap();
+    let sealed = sealed(&offer, &approved, "phone_3", &person(3));
+    let receipt = host.submit_bound(
+        &BoundSubmission {
+            envelope: &sealed,
+            current: &approved,
+            scope: "scope_future",
+        },
+        &sender,
+        future_answer_ms,
+        |_| Commit::Stored,
+    );
+    assert_eq!(receipt, SecretEnvelopeReceipt::Accepted);
+    drop(host);
+
+    // Ledger is deleted/lost after the host clock rolled back to real wall time.
+    remove_ledger(dir.path());
+    let reopened = intake(dir.path());
+
+    // An approval dated 1 day before the prior future answer MUST still be refused with
+    // OutcomeUnknown because the loss is dated no earlier than secret-burn.current's last_answer.
+    let before_last = future_answer_ms - 24 * 60 * 60 * 1000;
+    let retry_offer = binding("offer_before_rollback");
+    assert_eq!(
+        reopened.open_bound(
+            &Approval {
+                binding: &retry_offer,
+                approved_at: before_last,
+                expires_at: Some(future_answer_ms + 60_000),
+            },
+            &sender,
+            future_answer_ms,
+        ),
+        Err(IntakeError::OutcomeUnknown)
+    );
+    // And a peer offering only v1 at that time is still refused as downgraded.
+    let old = |cap: &str| cap == MESH_CAP_UI_SECRET_ENVELOPES;
+    assert_eq!(
+        reopened.choose_envelope_version("peer_rolled_back", old, before_last),
+        Err(IntakeError::PeerDowngraded)
+    );
+}
+
+#[test]
+fn clock_rollback_after_v2_peer_without_answers_still_refuses_downgrade() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = intake(dir.path());
+    let future_ms = i64::try_from(std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_millis()))
+        .unwrap_or(NOW)
+        .saturating_add(10 * DAY);
+    let new = |cap: &str| cap == MESH_CAP_UI_SECRET_ENVELOPES || cap == SECRET_ENVELOPES_V2;
+    let old = |cap: &str| cap == MESH_CAP_UI_SECRET_ENVELOPES;
+    // Record a v2 peer with ZERO sealed answers ever stored.
+    assert_eq!(
+        host.choose_envelope_version("peer_only_v2", new, future_ms),
+        Ok(EnvelopeVersion::V2)
+    );
+    drop(host);
+
+    // Ledger is lost after clock rollback to real wall time.
+    remove_ledger(dir.path());
+    let reopened = intake(dir.path());
+    let before_seen = future_ms - DAY;
+    assert_eq!(
+        reopened.choose_envelope_version("peer_only_v2", old, before_seen),
+        Err(IntakeError::PeerDowngraded)
+    );
+}

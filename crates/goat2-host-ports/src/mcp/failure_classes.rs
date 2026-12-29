@@ -65,6 +65,8 @@ pub fn class_of(reason: &str) -> Option<FailureClass> {
         "thread_not_interruptible" => before(Conflict),
         "not_home" => before(Conflict),
         "conflict" => before(Conflict),
+        // An approval ended between the check and the start of a control plan: ask again under the same key.
+        "approval_ended" => fixable(Conflict),
         // Circuit breaker refused the call before invoking the downstream tool/provider.
         "circuit_open" => before(Unavailable),
         "provider_unavailable" => before(Unavailable),
@@ -117,6 +119,9 @@ pub fn class_of(reason: &str) -> Option<FailureClass> {
         "duplicate_task" => before(Conflict),
         // Provider accounts. The owning machine keeps a refused edit under its key, so the key is not released.
         "account_paused" => before(FailedPrecondition),
+        "preflight_blocked" => before(FailedPrecondition),
+        "account_mismatch" => before(FailedPrecondition),
+        "identity_unconfirmed" => before(FailedPrecondition),
         "account_disabled" => before(FailedPrecondition),
         "ambiguous_account" => before(InvalidRequest),
         // No account of the driver takes work now. Nothing was started, so the same key may start it later.

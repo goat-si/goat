@@ -22,6 +22,7 @@
   "thread.cancel": "Отмена",
   "thread.cancelEditing": "Отменить редактирование",
   "thread.clearSessionFailed": "Не удалось очистить сессию.",
+  "thread.cloudComposerPlaceholder": "Опишите задачу для облачного агента",
   "thread.composerAria": "Сообщение",
   "thread.composerPlaceholder": "Задайте любой вопрос. @ — файлы, $ — навыки, / — команды",
   "thread.confirm.archive": "Архивировать тред «{title}»?",

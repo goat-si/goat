@@ -50,7 +50,7 @@ public enum ThreadWorkLogText {
             let tenths = (milliseconds / 100).rounded() / 10
             return ThreadWorkLogL10n.seconds(tenths >= 10 ? "10" : String(format: "%.1f", tenths), locale)
         }
-        let totalSeconds = Int((milliseconds / 1_000).rounded())
+        let totalSeconds = Int(saturating: (milliseconds / 1_000).rounded())
         if totalSeconds < 60 { return ThreadWorkLogL10n.seconds("\(totalSeconds)", locale) }
         let hours = totalSeconds / 3_600
         let minutes = (totalSeconds % 3_600) / 60

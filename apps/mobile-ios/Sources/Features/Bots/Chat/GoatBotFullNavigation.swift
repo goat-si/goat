@@ -8,6 +8,9 @@ public struct GoatBotFullNavigation {
     public var openURL: @MainActor (URL) -> Void
     /// Shows a pull request or an issue in the app. False when it is neither, or no project here has its repository.
     public var openForgeLink: @MainActor (URL) -> Bool = { _ in false }
+    /// The pin of a bot on the Bots tab. Nil hides the switch: the main bot always stays on top.
+    var pinSwitch: @MainActor (GoatBotFullBot) -> BotPinSwitch? = { _ in nil }
+    var setPinned: @MainActor (GoatBotFullBot, Bool) -> Void = { _, _ in }
     public var openHome: @MainActor () -> Void
     public var openChannels: @MainActor () -> Void
     /// Whether Settings › Channels can open; the Home sheet's Channels action shows only then (P7T1a-05).

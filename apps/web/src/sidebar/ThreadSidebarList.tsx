@@ -1,5 +1,6 @@
 // GOAT 2 seam (lane F, wp8 / thread sidebar, structure/72): the thread sidebar's list drawn with v1's SortableThreadRow,
 // SidebarLaunchGroup, Priority holds, Snoozed & Threads shelves, and createSidebarListMotion. Cards become v1 shells in cardShell.ts.
+import { cloudCode, cloudRowOrigin } from "../cloud-agents/cloudSidebarCode.ts";
 import { cardProjectLabel } from "@goat2/contracts-rs";
 import { projectOf, pruneProjectCache } from "./sidebarProjectCache.ts";
 import { useLaunchRows } from "./useProjectLaunchFold.ts";
@@ -81,7 +82,6 @@ import { SidebarThreadUndoNotice } from "../components/sidebar/SidebarThreadUndo
 import { buildSidebarVirtualItems, providerEntriesOf, SECTION_INITIAL_COUNT, SECTION_PAGE_COUNT, ShowMoreRow, SIDEBAR_VIRTUALIZE_THRESHOLD, SidebarSnoozedRow, ThreadSidebarVirtualList, topOfPinnedRunOrderKey, virtualItemsAreEqual, windowRows, type Goat2SidebarProvider, type SidebarVirtualModel } from "./ThreadSidebarVirtualList.tsx";
 import { useWebT } from "../i18n/index.ts";
 export { SECTION_INITIAL_COUNT, SECTION_PAGE_COUNT, SIDEBAR_VIRTUALIZE_THRESHOLD, topOfPinnedRunOrderKey, windowRows, type Goat2SidebarProvider };
-import { CloudSessionsSlot } from "../cloud-agents/CloudSlots.tsx";
 import { jobsCode } from "../external-jobs/jobsCode.ts";
 import { jobCardId } from "../external-jobs/model.ts";
 import { SidebarEmptyList } from "./SidebarEmptyList.tsx";
@@ -512,6 +512,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
     if (!card) return;
     const job = jobs.active.find((entry) => jobCardId(entry.id) === card.id);
     if (job) return hostClient ? void jobsCode()?.openJobMenu({ client: hostClient, job, position, open: () => props.onOpenJob?.(job.id) }) : undefined;
+    if (hostClient && cloudCode()?.openCloudMenu(hostClient, card, position, { ...props, shells, onRenameStart: () => setRenaming({ key, title: card.title, ...(from === "section" ? { section: true as const } : {}) }) })) return;
     openSidebarThreadMenu({
       card, position, fromSearch: from === true, isActiveThread: key === selectedKey, threadsBelow: hasThreadsBelow(card, cards), projectGroups, scopeKeys: search.scopeKeys,
       setScopeKeys: setThreadSidebarScopeKeys, hostClient, forkingRef,
@@ -614,7 +615,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
           environmentLabel={card.machine?.name ?? null}
           environmentHueClassName={remoteHues.hueFor(thread.environmentId)}
           environmentMachine="server"
-          {...rowProject(thread, card)}
+          {...rowProject(thread, card)} {...cloudRowOrigin(card)}
           providerEntryByInstanceId={providerEntries}
           timestampFormat={timestampFormat}
           onThreadClick={handleThreadClick}
@@ -756,7 +757,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
       <SidebarSearchResultRow
         isSettled={thread.pinnedAt == null && ownRank(thread) === null}
         thread={thread}
-        {...rowProject(thread, card)}
+        {...rowProject(thread, card)} {...cloudRowOrigin(card)}
         environmentLabel={card.machine ? (card.machine.name.trim() || card.machine.nodeId) : null}
         environmentMachine="server"
         providerEntryByInstanceId={providerEntries}
@@ -985,7 +986,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
         </div>
       )}
     </DndContext>
-    {isSearching || archivedOnly ? null : <>{PastJobs ? <PastJobs client={hostClient} openJobId={props.openJobId ?? null} onOpenJob={(id) => props.onOpenJob?.(id)} /> : null}<CloudSessionsSlot client={hostClient} /></>}
+    {isSearching || archivedOnly ? null : PastJobs ? <PastJobs client={hostClient} openJobId={props.openJobId ?? null} onOpenJob={(id) => props.onOpenJob?.(id)} /> : null}
     {isSearching || isGroupedNonActivity || archivedOnly ? <SidebarThreadUndoNotice className="mx-0.5 mt-1 shrink-0 bg-sidebar surface-grain" /> : null}
     {/* v1's Custom snooze dialog, mounted once for every sidebar row's context menu. */}
     <CustomSnoozeDialogHost />

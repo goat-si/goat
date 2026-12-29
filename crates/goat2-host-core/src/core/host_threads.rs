@@ -2,6 +2,7 @@
 //! deletes, held queues and provider readiness; moved out of `core/mod.rs` unchanged (R3-SPLIT-HOST-CORE-MCP-MOD).
 
 use super::*;
+use goat2_host_ports::core::workspace_data::WorkspaceData as _;
 
 impl Host {
     #[cfg(any(test, feature = "test-support"))]
@@ -545,6 +546,7 @@ impl Host {
         self.inner.runtime.lock().expect("runtime").remove(id);
         self.inner.sessions.lock().expect("sessions").remove(id);
         self.inner.live.lock().expect("live").remove(id);
+        self.inner.mesh.remote_dispatch().lines.forget(id);
         self.inner
             .publish_order
             .threads

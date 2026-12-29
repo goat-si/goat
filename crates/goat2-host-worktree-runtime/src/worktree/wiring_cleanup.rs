@@ -173,6 +173,10 @@ pub async fn cleanup_orphan_forks(host: &crate::core::Host) {
             }
         };
         drop(admission_guard);
+        // Kept for a later start: git there would make macOS ask about an external volume.
+        if !goat2_engine_api::external_volume::background_may_read(&admission.source_root) {
+            continue;
+        }
         let unchanged = std::fs::read(&path).is_ok_and(|now| now == bytes);
         let still_old = is_expired(&path);
         if !unchanged || !still_old {

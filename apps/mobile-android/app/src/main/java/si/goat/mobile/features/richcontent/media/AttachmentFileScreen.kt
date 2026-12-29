@@ -35,6 +35,8 @@ import si.goat.mobile.R
 import si.goat.mobile.core.media.GoatRichContentHost
 import si.goat.mobile.core.media.HostCallResult
 import si.goat.mobile.core.media.HostMediaPayload
+import si.goat.mobile.designsystem.components.CLIPBOARD_WHOLE_FILE
+import si.goat.mobile.designsystem.components.copyText
 import si.goat.mobile.features.richcontent.ProvideRichContent
 import si.goat.mobile.features.richcontent.RichContentScope
 import si.goat.mobile.features.richcontent.RichContentSharing
@@ -417,7 +419,7 @@ private fun AttachmentFileScreenContent(
                         onToggleWordWrap = { wordWrap = !wordWrap },
                         onCopy = {
                             activeDoc.textContent?.let { content ->
-                                RichContentSharing.copyText(context = context, text = content.text, label = fileName)
+                                context.copyText(fileName, content.text, maxBytes = CLIPBOARD_WHOLE_FILE)
                             }
                         },
                         onShare = triggerShare,

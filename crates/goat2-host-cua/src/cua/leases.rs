@@ -135,7 +135,7 @@ const WINDOW_MUTATIONS: &[&str] = &[
 
 /// v1 foreground(): any `delivery_mode`/`dispatch` "foreground", or a `*foreground*` key set to
 /// true, at any depth (16 levels; deeper counts as foreground).
-fn foreground(value: &Value, depth: usize) -> bool {
+pub(super) fn foreground(value: &Value, depth: usize) -> bool {
     if depth > 16 {
         return true;
     }

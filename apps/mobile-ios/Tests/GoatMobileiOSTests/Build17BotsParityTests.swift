@@ -1203,7 +1203,7 @@ final class Build17BotsParityTests: XCTestCase {
         XCTAssertFalse(vm.isWorkActivityExpanded("work-1"))
 
         // Coordinator Perf Note + R2 P1-2: no unused `.scrollTargetLayout()` in GoatBotChatView,
-        // and BotsComponents wires `onHide` via confirmationDialog without `.contextMenu`.
+        // and BotsComponents still offers Hide, in the long-press menu.
         let chatViewSource = try String(
             contentsOf: Self.botsChatRoot.appendingPathComponent("GoatBotChatView.swift"),
             encoding: .utf8
@@ -1213,8 +1213,7 @@ final class Build17BotsParityTests: XCTestCase {
             contentsOf: Self.botsChatRoot.deletingLastPathComponent().appendingPathComponent("Tab/BotsComponents.swift"),
             encoding: .utf8
         )
-        XCTAssertTrue(botsComponentsSource.contains("onHide(entry)"))
-        XCTAssertFalse(botsComponentsSource.contains(".contextMenu"))
+        XCTAssertTrue(botsComponentsSource.contains("change(entry, onHide)"))
     }
 
     // MARK: - Helpers

@@ -2692,3 +2692,245 @@ fn terminal_output_over_the_bound_is_omitted() {
         "{out:?}"
     );
 }
+
+fn plain_plan(steps: &[(&str, &str)]) -> Value {
+    let entries: Vec<_> = steps
+        .iter()
+        .map(|(text, status)| json!({"content": text, "status": status, "priority": "medium"}))
+        .collect();
+    json!({"sessionUpdate": "plan", "entries": entries})
+}
+
+/// A todo list row: its id, its ordinal and each step's text and state.
+type TodoRow = (String, u32, Vec<(String, PlanStepStatus)>);
+
+fn todo_lists(out: &[EngineEvent]) -> Vec<TodoRow> {
+    finished(out)
+        .iter()
+        .filter_map(|item| match &item.body {
+            TurnItemBody::TodoList { steps, .. } => Some((
+                item.id.to_string(),
+                item.ordinal,
+                steps
+                    .iter()
+                    .map(|step| (step.text.clone(), step.status.clone()))
+                    .collect(),
+            )),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A plain plan is written as it changes, each time as the same row. Never as a running row: the host
+/// would take it for work the turn waits on and stop saying that the provider went silent.
+#[test]
+fn a_plain_plan_is_written_while_the_turn_runs() {
+    let text = |t: &str| json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": t}});
+    let mut p = projector();
+    let mut out = Vec::new();
+    p.apply(&plain_plan(&[]), &mut out);
+    assert!(out.is_empty(), "an empty first list is no row: {out:?}");
+    p.apply(&plain_plan(&[("Read", "in_progress")]), &mut out);
+    assert_eq!(todo_lists(&out).len(), 1, "{out:?}");
+    // The same list again, and other updates, write nothing.
+    p.apply(&plain_plan(&[("Read", "in_progress")]), &mut out);
+    p.apply(&text("Reading."), &mut out);
+    assert_eq!(todo_lists(&out).len(), 1, "{out:?}");
+    // A change is written at once, also while a tool runs.
+    p.apply(&json!({"sessionUpdate": "tool_call", "toolCallId": "c1", "title": "ls", "kind": "execute", "status": "in_progress"}), &mut out);
+    p.apply(&plain_plan(&[("Read", "completed")]), &mut out);
+    let lists = todo_lists(&out);
+    assert_eq!(lists.len(), 2, "{lists:?}");
+    assert_eq!(lists[1].2, [("Read".into(), PlanStepStatus::Completed)]);
+    // A list the agent emptied is written empty.
+    p.apply(&plain_plan(&[]), &mut out);
+    assert!(todo_lists(&out)[2].2.is_empty());
+    p.apply(&plain_plan(&[("Write", "pending")]), &mut out);
+    p.finish(TurnItemStatus::Completed, &mut out);
+    let lists = todo_lists(&out);
+    assert_eq!(
+        lists.last().unwrap().2,
+        [("Write".into(), PlanStepStatus::Pending)]
+    );
+    assert!(
+        lists
+            .iter()
+            .all(|(id, ordinal, _)| (id, ordinal) == (&lists[0].0, &lists[0].1)),
+        "{lists:?}"
+    );
+    assert!(
+        !out.iter().any(|event| matches!(
+            event,
+            EngineEvent::ItemStarted { item, .. } if matches!(item.body, TurnItemBody::TodoList { .. })
+        )),
+        "{out:?}"
+    );
+}
+
+/// The first list that arrives while a tool is shown running waits for the next update only.
+#[test]
+fn a_first_plan_beside_a_running_tool_is_written_with_the_next_update() {
+    let mut p = projector();
+    let mut out = Vec::new();
+    p.apply(&json!({"sessionUpdate": "tool_call", "toolCallId": "c1", "title": "build", "kind": "execute", "status": "in_progress"}), &mut out);
+    p.apply(&plain_plan(&[("Build", "in_progress")]), &mut out);
+    assert!(todo_lists(&out).is_empty());
+    p.apply(
+        &json!({"sessionUpdate": "tool_call_update", "toolCallId": "c1", "status": "in_progress"}),
+        &mut out,
+    );
+    assert_eq!(todo_lists(&out).len(), 1, "{out:?}");
+}
+
+/// The last list written is the current one, also while the turn runs: a plan with an id is written when
+/// a plain plan displaces it, and the plain plan after it.
+#[test]
+fn the_last_written_list_is_the_current_one() {
+    let named = json!({"sessionUpdate": "plan_update", "plan": {"type": "items", "planId": "a", "entries": [{"content": "Named", "status": "pending"}]}});
+    let plain = plain_plan(&[("Plain", "pending")]);
+    let texts = |out: &[EngineEvent]| -> Vec<String> {
+        todo_lists(out)
+            .iter()
+            .map(|list| list.2[0].0.clone())
+            .collect()
+    };
+    let mut p = projector();
+    let mut out = Vec::new();
+    p.apply(&plain, &mut out);
+    p.apply(&named, &mut out);
+    assert_eq!(texts(&out), ["Plain"], "a written list is not repeated");
+    p.apply(&plain, &mut out);
+    assert_eq!(texts(&out), ["Plain", "Named", "Plain"]);
+    p.apply(&named, &mut out);
+    p.finish(TurnItemStatus::Completed, &mut out);
+    assert_eq!(texts(&out).last().unwrap(), "Named");
+}
+
+/// An image row: its tool name, title, ordinal and output.
+type ImageRow = (Option<String>, Option<String>, u32, Value);
+
+fn image_rows(out: &[EngineEvent]) -> Vec<ImageRow> {
+    finished(out)
+        .iter()
+        .filter_map(|item| match &item.body {
+            TurnItemBody::DynamicTool {
+                tool_name,
+                output: Some(output),
+                ..
+            } => Some((
+                tool_name.clone(),
+                item.title.clone(),
+                item.ordinal,
+                output.clone(),
+            )),
+            _ => None,
+        })
+        .collect()
+}
+
+/// An image the agent sends in its reply is kept as a finished image row, and the text around it stays
+/// one reply.
+#[test]
+fn an_image_in_a_reply_is_kept_beside_its_text() {
+    let png = json!({"type": "image", "mimeType": "image/png", "data": "AAAA"});
+    let chunk =
+        |content: Value| json!({"sessionUpdate": "agent_message_chunk", "content": content});
+    let mut p = projector();
+    let mut out = Vec::new();
+    p.apply(
+        &chunk(json!({"type": "text", "text": "Here is "})),
+        &mut out,
+    );
+    p.apply(&chunk(png.clone()), &mut out);
+    let rows = image_rows(&out);
+    assert_eq!(rows.len(), 1, "{out:?}");
+    // Clients show only the images of known image tools once a turn is folded.
+    assert_eq!(rows[0].0.as_deref(), Some("image_gen.imagegen"));
+    assert_eq!(rows[0].1.as_deref(), Some("Image"));
+    assert_eq!(rows[0].3, json!([png]));
+    p.apply(
+        &chunk(json!({"type": "text", "text": "the chart."})),
+        &mut out,
+    );
+    p.finish(TurnItemStatus::Completed, &mut out);
+    assert_eq!(image_rows(&out).len(), 1);
+    assert_eq!(p.answer, "Here is the chart.");
+    let reply: Vec<_> = finished(&out)
+        .into_iter()
+        .filter(|item| matches!(item.body, TurnItemBody::AssistantMessage { .. }))
+        .collect();
+    assert_eq!(reply.len(), 1, "{reply:?}");
+    assert!(reply[0].ordinal < rows[0].2);
+}
+
+/// A whole message brings its text and all its images; a reply of only an image is a reply, and ends the
+/// reasoning before it.
+#[test]
+fn images_of_a_whole_message_and_a_reply_of_only_an_image_are_kept() {
+    let png = |data: &str| json!({"type": "image", "mimeType": "image/png", "data": data});
+    let mut p = projector();
+    let mut out = Vec::new();
+    p.apply(
+        &json!({"sessionUpdate": "agent_message", "content": [
+            {"type": "text", "text": "Two:"}, png("AAAA"), png("BBBB")]}),
+        &mut out,
+    );
+    let rows = image_rows(&out);
+    assert_eq!(rows.len(), 1, "{out:?}");
+    assert_eq!(rows[0].3, json!([png("AAAA"), png("BBBB")]));
+
+    let mut p = projector();
+    let mut out = Vec::new();
+    p.apply(&json!({"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": "Draw it"}}), &mut out);
+    let before = p.assistant_text_seq();
+    p.apply(
+        &json!({"sessionUpdate": "agent_message_chunk", "content": png("AAAA")}),
+        &mut out,
+    );
+    assert_eq!(p.assistant_text_seq(), before + 1);
+    assert!(!p.has_open_reasoning());
+    let kinds: Vec<_> = finished(&out).iter().map(|item| item.ordinal).collect();
+    assert_eq!(kinds, [0, 1], "{out:?}");
+    assert_eq!(image_rows(&out).len(), 1);
+}
+
+/// An image that cannot be shown is no row and no reply.
+#[test]
+fn an_unusable_image_changes_nothing() {
+    for content in [
+        json!({"type": "image", "mimeType": "image/svg+xml", "data": "AAAA"}),
+        json!({"type": "image", "mimeType": "image/png", "data": ""}),
+        json!({"type": "image", "mimeType": "image/png", "uri": "file:///tmp/a.png"}),
+    ] {
+        let mut p = projector();
+        let mut out = Vec::new();
+        p.apply(
+            &json!({"sessionUpdate": "agent_message_chunk", "content": content}),
+            &mut out,
+        );
+        assert!(out.is_empty(), "{content}: {out:?}");
+        assert_eq!(p.assistant_text_seq(), 0);
+    }
+}
+
+/// An image in the chunk that ends a held reply comes before the reply's end, so nothing follows the
+/// answer the host may be holding for its files.
+#[test]
+fn an_image_does_not_follow_the_reply_its_message_ends() {
+    let mut p = projector();
+    let mut out = Vec::new();
+    p.apply(&json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "See [the"}}), &mut out);
+    p.apply(&json!({"sessionUpdate": "tool_call", "toolCallId": "c1", "title": "ls", "kind": "execute", "status": "completed"}), &mut out);
+    p.apply(
+        &json!({"sessionUpdate": "agent_message", "content": [
+            {"type": "text", "text": " chart](https://example.test)"},
+            {"type": "image", "mimeType": "image/png", "data": "AAAA"}]}),
+        &mut out,
+    );
+    let last = finished(&out).last().unwrap().body.clone();
+    assert!(
+        matches!(&last, TurnItemBody::AssistantMessage { text, .. } if text.ends_with("(https://example.test)")),
+        "{last:?}"
+    );
+    assert_eq!(image_rows(&out).len(), 1);
+}

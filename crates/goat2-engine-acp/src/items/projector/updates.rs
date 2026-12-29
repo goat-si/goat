@@ -4,11 +4,11 @@ use goat2_contracts::{
     ContentStreamKind, ItemId, NoticeSeverity, PlanId, PlanStep, PlanStepStatus, TurnItemBody,
     TurnItemStatus,
 };
-use goat2_engine_api::EngineEvent;
+use goat2_engine_api::{EngineEvent, tool_media};
 use serde_json::{Value, json};
 
 use super::{TurnProjector, put_tool_output};
-use crate::items::body::COMPACTION_TOOL_PREFIX;
+use crate::items::body::{COMPACTION_TOOL_PREFIX, inline_result_images};
 use crate::items::segments::chunk_message_id;
 use crate::items::tool_text::tool_output_text;
 use crate::items::{ToolState, now_ms};
@@ -21,18 +21,29 @@ use crate::wire::{str_field, text_field};
 const TERMINAL_TOOL_PREFIX: &str = " acp-agent-terminal:";
 /// The terminals of an agent one turn keeps the output of. That of any further one is not shown.
 const MAX_AGENT_TERMINALS: usize = 256;
+/// The tool an image of the agent's reply is shown as, Codex's name for the images it makes: once a turn
+/// is folded, clients still show the images of the tools they know as image makers.
+const REPLY_IMAGE_TOOL: &str = "image_gen.imagegen";
 
 impl TurnProjector {
     /// Apply one normalized `update` object.
     pub fn apply(&mut self, update: &Value, out: &mut Vec<EngineEvent>) {
+        self.apply_update(update, out);
+        if self.plan_changed {
+            self.show_plan(str_field(update, "sessionUpdate") == Some("plan"), out);
+        }
+    }
+
+    fn apply_update(&mut self, update: &Value, out: &mut Vec<EngineEvent>) {
         let kind = update
             .get("sessionUpdate")
             .and_then(Value::as_str)
             .unwrap_or_default();
         match kind {
             "agent_message_chunk" | "agent_message" => {
+                let images = reply_images(update.get("content"));
                 let Some(text) = content_text(update.get("content")) else {
-                    return;
+                    return self.show_reply_images(images, out);
                 };
                 self.close_reasoning(out);
                 let (item_id, delta, release) =
@@ -44,6 +55,9 @@ impl TurnProjector {
                         text: delta,
                     });
                 }
+                // Before the reply's end: the host may hold a finished reply for its files, and takes work
+                // after it as a sign that it was not the answer.
+                self.show_reply_images(images, out);
                 if release {
                     self.close_assistant(out);
                 }
@@ -127,8 +141,11 @@ impl TurnProjector {
                 }
             }
             "plan" => {
-                let plan_id = PlanId::new(format!("{}:plan", self.turn_id));
-                self.set_todo_plan(plan_id, plan_steps(update), out);
+                let id = PlanId::new(format!("{}:plan", self.turn_id));
+                let displaced = self.plan.as_ref().is_some_and(|(open, _)| *open != id);
+                self.set_todo_plan(id, plan_steps(update), out);
+                // After another list, the same steps are written again: the last list is the current one.
+                self.plan_changed = displaced || !self.plan_is_written();
             }
             "plan_update" => {
                 let Some(plan) = update.get("plan") else {
@@ -188,6 +205,23 @@ impl TurnProjector {
     pub fn notice(&mut self, message: String, warning: bool, out: &mut Vec<EngineEvent>) {
         self.close_segments(out);
         self.notice_preserving_segments(message, warning, out);
+    }
+
+    /// The row for a stop reason with an [unfinished_stop_message]: an error for a content policy stop, a
+    /// warning for a limit.
+    pub fn unfinished_stop(&mut self, stop: &str, message: &str, out: &mut Vec<EngineEvent>) {
+        if !goat2_engine_api::is_policy_refusal(stop) {
+            return self.notice(message.to_owned(), true, out);
+        }
+        self.close_segments(out);
+        let failure = goat2_engine_api::policy_refusal_failure(message.to_owned());
+        let id = self.new_item_id("failure");
+        let body = TurnItemBody::Error {
+            failure,
+            retry: None,
+        };
+        let item = self.item(id, None, TurnItemStatus::Failed, None, None, body);
+        out.push(self.completed(item));
     }
 
     /// In-turn information does not decide the phase of the still-open reply.
@@ -295,34 +329,96 @@ impl TurnProjector {
             self.write_tool(index, Some(open_tool_status.clone()), out);
         }
         self.write_plan(out);
+        self.plan = None;
     }
 
-    /// Write the turn's todo list, if it has steps.
-    fn write_plan(&mut self, out: &mut Vec<EngineEvent>) {
-        if let Some((plan_id, steps)) = self.plan.take()
-            && !steps.is_empty()
-        {
-            let id = ItemId::new(plan_id.as_str());
-            let item = self.item(
-                id,
-                None,
-                TurnItemStatus::Completed,
-                None,
-                None,
-                TurnItemBody::TodoList {
-                    plan_id,
-                    steps,
-                    explanation: None,
-                },
-            );
-            out.push(self.completed(item));
+    /// Images the agent sent in its reply, as a finished row: the host stores images only from a tool's
+    /// output. The reply stays open, so text after them continues it.
+    fn show_reply_images(&mut self, images: Vec<Value>, out: &mut Vec<EngineEvent>) {
+        if images.is_empty() {
+            return;
         }
+        self.close_reasoning(out);
+        self.assistant_text_seq += 1;
+        let id = self.new_item_id("image");
+        let item = self.item(
+            id,
+            None,
+            TurnItemStatus::Completed,
+            Some("Image".into()),
+            None,
+            TurnItemBody::DynamicTool {
+                tool_name: Some(REPLY_IMAGE_TOOL.into()),
+                input: json!({}),
+                output: Some(Value::Array(images)),
+                output_omitted: None,
+                tool_summary: None,
+                output_meta: None,
+            },
+        );
+        out.push(self.completed(item));
+    }
+
+    /// Write the turn's todo list, if it has steps or replaces a written one that had.
+    fn write_plan(&mut self, out: &mut Vec<EngineEvent>) {
+        let Some((plan_id, steps)) = self.plan.clone() else {
+            return;
+        };
+        let written = self.written_plans.get(&plan_id);
+        if steps.is_empty() && written.is_none_or(|(_, before)| before.is_empty()) {
+            return;
+        }
+        let ordinal = match written {
+            Some((ordinal, _)) => *ordinal,
+            None => self.take_ordinal(),
+        };
+        self.written_plans
+            .insert(plan_id.clone(), (ordinal, steps.clone()));
+        let item = self.item_at(
+            ordinal,
+            ItemId::new(plan_id.as_str()),
+            None,
+            TurnItemStatus::Completed,
+            None,
+            None,
+            TurnItemBody::TodoList {
+                plan_id,
+                steps,
+                explanation: None,
+            },
+        );
+        out.push(self.completed(item));
+    }
+
+    /// The open list is written as it is now.
+    fn plan_is_written(&self) -> bool {
+        self.plan.as_ref().is_some_and(|(id, steps)| {
+            (self.written_plans.get(id)).is_some_and(|(_, written)| written == steps)
+        })
+    }
+
+    /// While the turn runs, write a plain `plan` whenever it changes: a finished row again under the same
+    /// id, as Codex does. A running row would count as work the turn waits on, and the host would not say
+    /// that the provider went silent. The first list waits for the next update when it arrives
+    /// (`arrived`) beside a tool shown running, so that a turn ending there closes the tool first.
+    /// A plan with an id is written when the turn ends: the agent can still remove it.
+    fn show_plan(&mut self, arrived: bool, out: &mut Vec<EngineEvent>) {
+        let first =
+            (self.plan.as_ref()).is_some_and(|(id, _)| !self.written_plans.contains_key(id));
+        if first && arrived && !self.tool_ordinals.is_empty() {
+            return;
+        }
+        self.plan_changed = false;
+        self.write_plan(out);
     }
 
     /// One todo list is open at a time: another plan's is written before this one.
     fn set_todo_plan(&mut self, id: PlanId, steps: Vec<PlanStep>, out: &mut Vec<EngineEvent>) {
         if self.plan.as_ref().is_some_and(|(open, _)| *open != id) {
-            self.write_plan(out);
+            if !self.plan_is_written() {
+                self.write_plan(out);
+            }
+            self.plan_changed = false;
         }
         self.plan = Some((id, steps));
     }
@@ -678,6 +774,27 @@ fn content_block_text(content: &Value) -> Option<String> {
     }
 }
 
+/// The images of an ACP content block or array of content blocks a client can show, as the blocks of a
+/// tool's output and within its bounds.
+fn reply_images(content: Option<&Value>) -> Vec<Value> {
+    let blocks = match content {
+        Some(Value::Array(blocks)) => blocks.as_slice(),
+        Some(block) => std::slice::from_ref(block),
+        None => &[],
+    };
+    let images: Vec<Value> = blocks
+        .iter()
+        .filter_map(tool_media::inline_image_block)
+        .collect();
+    if images.is_empty() {
+        return images;
+    }
+    inline_result_images(&ToolState {
+        raw_output: Some(Value::Array(images)),
+        ..ToolState::default()
+    })
+}
+
 /// Text of a `user_message_chunk` (single content block) or ACP v2 `user_message` (array of
 /// content blocks).
 pub fn user_message_text(content: Option<&Value>) -> Option<String> {
@@ -728,6 +845,10 @@ pub fn unfinished_stop_message(stop_reason: &str) -> Option<&'static str> {
     match stop_reason {
         "refusal" => Some(
             "The agent refused this request. The agent's next turn won't include this message or its reply.",
+        ),
+        // Agents hand on their provider's own word for the same thing.
+        reason if goat2_engine_api::is_policy_refusal(reason) => Some(
+            "The agent stopped: the provider's content policy refused this request. Rephrase it or choose another model.",
         ),
         "max_tokens" => Some("The agent stopped because its reply reached the output token limit."),
         "max_turn_requests" => {

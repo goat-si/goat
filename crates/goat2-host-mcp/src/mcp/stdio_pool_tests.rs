@@ -80,6 +80,8 @@ fn mock_spec(
         args: vec!["-c".to_owned(), mock_mcp_script().to_owned()],
         cwd: cwd.to_path_buf(),
         env: BTreeMap::from([("MCP_TEST_SECRET".to_owned(), secret.to_owned())]),
+        env_secret_refs: BTreeMap::new(),
+        secret_spawn_context: None,
         trust_partition: TrustPartition::new(principal, workspace, sandbox),
         inherit_minimal_env: true,
     }
@@ -366,6 +368,8 @@ fn fail_closed_validation_rejects_blank_partitions_missing_cwd_and_invalid_env_k
         args: vec![],
         cwd: dir.path().to_path_buf(),
         env: BTreeMap::from([("VALID_KEY".to_owned(), "secret-val".to_owned())]),
+        env_secret_refs: BTreeMap::new(),
+        secret_spawn_context: None,
         trust_partition: TrustPartition::new("user-1", "ws-1", "strict"),
         inherit_minimal_env: true,
     };
@@ -552,6 +556,8 @@ done
         args: vec!["-c".to_owned(), probe_script.to_owned()],
         cwd: dir.path().to_path_buf(),
         env: BTreeMap::from([("ALLOWED_VAR".to_owned(), "present".to_owned())]),
+        env_secret_refs: BTreeMap::new(),
+        secret_spawn_context: None,
         trust_partition: TrustPartition::new("user-1", "ws-1", "strict"),
         inherit_minimal_env: true,
     };
@@ -598,6 +604,8 @@ done
         args: vec!["-c".to_owned(), script.to_owned()],
         cwd: dir.path().to_path_buf(),
         env: BTreeMap::new(),
+        env_secret_refs: BTreeMap::new(),
+        secret_spawn_context: None,
         trust_partition: TrustPartition::new("user-1", "ws-1", "strict"),
         inherit_minimal_env: true,
     };
@@ -634,4 +642,170 @@ done
 
     drop(lease);
     pool.shutdown().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn stdio_pool_resolves_secret_ref_strictly_at_spawn_time_and_fails_closed_on_revocation_or_wrong_caller()
+ {
+    use goat2_host_secrets::mcp_env_ref::{
+        McpEnvSecretError, McpEnvSecretResolver, McpEnvSpawnContext, McpSpawnCaller,
+    };
+    use goat2_host_secrets::requests::ZeroizingString;
+    use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
+
+    const CANARY: &str = "spawn-time-secret-canary-7731";
+
+    struct MockResolver {
+        revoked: AtomicBool,
+        expected_revision: u64,
+    }
+
+    impl McpEnvSecretResolver for MockResolver {
+        fn as_any(&self) -> &(dyn std::any::Any + Send + Sync) {
+            self
+        }
+
+        fn is_secret_ref_active_for_caller(
+            &self,
+            secret_ref: &str,
+            ctx: &McpEnvSpawnContext,
+            _now_ms: i64,
+        ) -> Result<(), McpEnvSecretError> {
+            if secret_ref != "mcp-bound:0123456789abcdef0123456789abcdef" {
+                return Err(McpEnvSecretError::Missing);
+            }
+            if self.revoked.load(AtomicOrdering::SeqCst) {
+                return Err(McpEnvSecretError::Revoked);
+            }
+            if ctx.caller != McpSpawnCaller::Bot("bot_allowed".to_owned()) {
+                return Err(McpEnvSecretError::CallerNotAllowed);
+            }
+            if ctx.config_revision != self.expected_revision {
+                return Err(McpEnvSecretError::ConfigRevisionMismatch);
+            }
+            Ok(())
+        }
+
+        fn resolve_env_secret(
+            &self,
+            secret_ref: &str,
+            ctx: &McpEnvSpawnContext,
+            _now_ms: i64,
+        ) -> Result<ZeroizingString, McpEnvSecretError> {
+            self.is_secret_ref_active_for_caller(secret_ref, ctx, _now_ms)?;
+            Ok(ZeroizingString::new(CANARY))
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let resolver = Arc::new(MockResolver {
+        revoked: AtomicBool::new(false),
+        expected_revision: 42,
+    });
+    let pool = SharedMcpStdioPool::with_secret_resolver(
+        StdioPoolConfig {
+            idle_ttl: Duration::from_secs(30),
+            ..Default::default()
+        },
+        Arc::clone(&resolver) as Arc<dyn McpEnvSecretResolver>,
+    )
+    .unwrap();
+
+    let make_spec = |caller: McpSpawnCaller, secret_ref: &str, rev: u64| StdioServerSpec {
+        server_name: "secret-ref-mcp".to_owned(),
+        command: "/bin/sh".to_owned(),
+        args: vec!["-c".to_owned(), mock_mcp_script().to_owned()],
+        cwd: dir.path().to_path_buf(),
+        env: BTreeMap::new(),
+        env_secret_refs: BTreeMap::from([("MCP_TEST_SECRET".to_owned(), secret_ref.to_owned())]),
+        secret_spawn_context: Some(StdioSecretSpawnContext {
+            config_revision: rev,
+            caller,
+            run_id: None,
+        }),
+        trust_partition: TrustPartition::new("user-1", "ws-1", "strict"),
+        inherit_minimal_env: true,
+    };
+
+    // 1. Authorized caller spawns child and receives the secret strictly in child env;
+    //    spec/key/stats NEVER hold plaintext.
+    let ok_spec = make_spec(
+        McpSpawnCaller::Bot("bot_allowed".into()),
+        "mcp-bound:0123456789abcdef0123456789abcdef",
+        42,
+    );
+    let key = pool.canonical_key(&ok_spec).unwrap();
+    assert!(!format!("{ok_spec:?}").contains(CANARY));
+    assert!(!format!("{key:?}").contains(CANARY));
+
+    let lease = pool.acquire(ok_spec.clone()).await.unwrap();
+    let res = lease.request("echo", json!({})).await.unwrap();
+    assert_eq!(res["env"], json!(CANARY));
+    let stats_json = serde_json::to_string(&pool.stats()).unwrap();
+    assert!(!stats_json.contains(CANARY));
+
+    // 2. Wrong caller fails closed (distinct pool key, never shares allowed caller's subprocess!).
+    let wrong_caller_spec = make_spec(
+        McpSpawnCaller::Bot("bot_denied".into()),
+        "mcp-bound:0123456789abcdef0123456789abcdef",
+        42,
+    );
+    assert_ne!(pool.canonical_key(&wrong_caller_spec).unwrap(), key);
+    let err = pool
+        .acquire(wrong_caller_spec)
+        .await
+        .err()
+        .expect("wrong caller should fail closed");
+    assert!(matches!(err, StdioPoolError::SecretRefUnavailable { .. }));
+    assert!(!err.to_string().contains(CANARY));
+
+    // 3. Missing ref fails closed.
+    let missing_spec = make_spec(
+        McpSpawnCaller::Bot("bot_allowed".into()),
+        "mcp-bound:ffffffffffffffffffffffffffffffff",
+        42,
+    );
+    let err = pool
+        .acquire(missing_spec)
+        .await
+        .err()
+        .expect("missing ref should fail closed");
+    assert!(matches!(err, StdioPoolError::SecretRefUnavailable { .. }));
+
+    // 4. Config revision mismatch fails closed.
+    let drifted_spec = make_spec(
+        McpSpawnCaller::Bot("bot_allowed".into()),
+        "mcp-bound:0123456789abcdef0123456789abcdef",
+        43,
+    );
+    let err = pool
+        .acquire(drifted_spec)
+        .await
+        .err()
+        .expect("drifted revision should fail closed");
+    assert!(matches!(err, StdioPoolError::SecretRefUnavailable { .. }));
+
+    // 5. P2-7: Revocation evicts an ALREADY-RUNNING pooled child immediately on next acquire!
+    resolver.revoked.store(true, AtomicOrdering::SeqCst);
+    let err = pool
+        .acquire(ok_spec.clone())
+        .await
+        .err()
+        .expect("revoked ref must evict warm pooled child and fail closed");
+    assert!(matches!(err, StdioPoolError::SecretRefUnavailable { .. }));
+    drop(lease);
+    pool.shutdown().await;
+    let pool2 = SharedMcpStdioPool::with_secret_resolver(
+        StdioPoolConfig::default(),
+        resolver as Arc<dyn McpEnvSecretResolver>,
+    )
+    .unwrap();
+    let err = pool2
+        .acquire(ok_spec)
+        .await
+        .err()
+        .expect("revoked ref should fail closed on fresh pool");
+    assert!(matches!(err, StdioPoolError::SecretRefUnavailable { .. }));
+    pool2.shutdown().await;
 }

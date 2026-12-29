@@ -276,12 +276,18 @@ fn the_one_shot_task_runs_the_command_once_and_is_never_stopped_by_task_schedule
 #[derive(Default)]
 struct Scheduler {
     calls: RefCell<Vec<String>>,
+    /// The task each schtasks verb named.
+    names: RefCell<Vec<String>>,
     xml: RefCell<Option<String>>,
     sweep: RefCell<Option<String>>,
     identity_fails: bool,
     create_code: Option<i32>,
     run: Option<Result<i32, String>>,
     state: Option<(Option<i32>, String)>,
+    /// How many `/Create` calls fail before one works.
+    create_fails: std::cell::Cell<u32>,
+    /// What the account settings script answers.
+    lost: String,
 }
 
 fn script(args: &[&str]) -> String {
@@ -305,6 +311,10 @@ impl Runner for Scheduler {
         };
         if program == "powershell.exe" {
             let text = script(args);
+            if text.contains("GetEnvironmentVariable") {
+                self.calls.borrow_mut().push(text);
+                return Ok(output(0, &self.lost));
+            }
             if text.contains("WindowsIdentity") {
                 self.calls.borrow_mut().push("identity".into());
                 return if self.identity_fails {
@@ -330,12 +340,17 @@ impl Runner for Scheduler {
         }
         assert_eq!(program, "schtasks.exe");
         self.calls.borrow_mut().push(args[0].to_owned());
-        assert_eq!(args[1..3], ["/TN", "\\goat2-auto-update-1-2"]);
+        assert_eq!(args[1], "/TN");
+        self.names.borrow_mut().push(args[2].to_owned());
         match args[0] {
             "/Create" => {
                 let file = args[args.iter().position(|a| *a == "/XML").unwrap() + 1];
                 let bytes = std::fs::read(file).unwrap();
                 *self.xml.borrow_mut() = Some(crate::service::task::decode_output(&bytes).unwrap());
+                if self.create_fails.get() > 0 {
+                    self.create_fails.set(self.create_fails.get() - 1);
+                    return Ok(output(1, ""));
+                }
                 Ok(output(self.create_code.unwrap_or(0), ""))
             }
             "/Run" => match self.run.clone().unwrap_or(Ok(0)) {
@@ -383,6 +398,7 @@ fn the_one_shot_task_is_registered_then_started_and_confirmed_by_exit_codes_only
         *scheduler.calls.borrow(),
         ["identity", "sweep", "/Create", "/Run"]
     );
+    assert_eq!(*scheduler.names.borrow(), [NAME, NAME]);
     let xml = scheduler.xml.borrow().clone().unwrap();
     assert!(xml.contains("<UserId>DESKTOP\\김</UserId>"));
     let log = dir.path().join("auto-update.log");
@@ -441,6 +457,186 @@ fn a_refused_registration_starts_nothing_and_leaves_no_task() {
     };
     assert!(start(&scheduler, dir.path()).is_err());
     assert_eq!(*scheduler.calls.borrow(), ["identity"]);
+}
+
+/// #5892: on some PCs explorer.exe's own job allows no breakaway, so no terminal can start a server that
+/// leaves it. Task Scheduler can, and is asked only then.
+#[test]
+fn a_server_that_cannot_leave_the_job_may_start_as_a_task() {
+    assert_eq!(start_preflight_with(Ok(()), || unreachable!()), Ok(()));
+    let kept = || probe_verdict(Ok(true));
+    assert_eq!(start_preflight_with(kept(), || Ok(())), Ok(()));
+    let refused = start_preflight_with(kept(), || Err("refused by policy".into())).unwrap_err();
+    assert!(refused.contains("stays inside a Windows job"), "{refused}");
+    assert!(refused.contains("refused by policy"), "{refused}");
+    // The person may already be in a terminal, and every one of theirs is in that job.
+    assert!(!refused.contains("from a terminal"), "{refused}");
+}
+
+#[test]
+fn the_start_check_runs_a_harmless_command_and_leaves_no_task() {
+    let dir = tempfile::tempdir().unwrap();
+    let check = |scheduler: &Scheduler, answered: bool| {
+        prove_task_start(
+            scheduler,
+            Path::new(&exe()),
+            dir.path(),
+            Duration::from_millis(1),
+            |_| answered,
+        )
+    };
+    let ended = || Scheduler {
+        state: Some((Some(0), "3 1 0".into())),
+        ..Scheduler::default()
+    };
+    let scheduler = ended();
+    assert_eq!(check(&scheduler, true), Ok(()));
+    assert_eq!(
+        *scheduler.calls.borrow(),
+        ["identity", "sweep", "/Create", "/Run", "state", "/Delete"]
+    );
+    let names = scheduler.names.borrow().clone();
+    assert!(names[0].starts_with("\\goat2-start-check-"), "{names:?}");
+    assert!(names.iter().all(|name| *name == names[0]), "{names:?}");
+    let xml = scheduler.xml.borrow().clone().unwrap();
+    assert!(xml.contains("&quot;version&quot;</Arguments>"), "{xml}");
+    // It ran without an answer, never ended, or could not be registered: no proof.
+    assert!(check(&ended(), false).is_err());
+    let running = Scheduler {
+        state: Some((Some(0), "4 1 267009".into())),
+        ..Scheduler::default()
+    };
+    assert!(check(&running, true).unwrap_err().contains("in time"));
+    assert_eq!(running.calls.borrow().last().unwrap(), "/Delete");
+    let refused = Scheduler {
+        create_code: Some(1),
+        ..Scheduler::default()
+    };
+    assert!(check(&refused, true).is_err());
+    // Another check removed it after it ended: its answer counts.
+    let swept = || Scheduler {
+        state: Some((Some(0), "absent".into())),
+        ..Scheduler::default()
+    };
+    assert_eq!(check(&swept(), true), Ok(()));
+    assert!(check(&swept(), false).is_err());
+}
+
+#[test]
+fn the_server_task_serves_the_same_folder_and_port() {
+    let dir = tempfile::tempdir().unwrap();
+    let scheduler = Scheduler::default();
+    let log = dir.path().join("service.log");
+    let task = start_server_task(
+        &scheduler,
+        Path::new(&exe()),
+        Path::new("C:\\Users\\김\\.goat2"),
+        Some(4123),
+        &log,
+        Duration::ZERO,
+    )
+    .unwrap();
+    assert!(task.confirmed);
+    assert!(task.name.starts_with("\\goat2-server-"), "{}", task.name);
+    let xml = scheduler.xml.borrow().clone().unwrap();
+    assert!(
+        xml.contains("&quot;serve&quot; &quot;--data-dir&quot; &quot;C:\\Users\\김\\.goat2&quot; &quot;--port&quot; &quot;4123&quot;</Arguments>"),
+        "{xml}"
+    );
+}
+
+/// The old server is stopped when this runs: one bad answer of Task Scheduler must not leave no server.
+#[test]
+fn a_server_task_that_did_not_start_is_tried_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("service.log");
+    let start = |scheduler: &Scheduler| {
+        let data = Path::new("C:\\g");
+        start_server_task(
+            scheduler,
+            Path::new(&exe()),
+            data,
+            None,
+            &log,
+            Duration::ZERO,
+        )
+    };
+    let count = |scheduler: &Scheduler, verb: &str| {
+        let calls = scheduler.calls.borrow();
+        calls.iter().filter(|call| *call == verb).count()
+    };
+    let refused_once = Scheduler {
+        create_fails: std::cell::Cell::new(1),
+        ..Scheduler::default()
+    };
+    assert!(start(&refused_once).unwrap().confirmed);
+    assert_eq!(count(&refused_once, "/Create"), 2);
+    // /Run failed and the task never ran: removed, tried again, then reported.
+    let unconfirmed = |state: &str| Scheduler {
+        run: Some(Ok(1)),
+        state: Some((Some(0), state.into())),
+        ..Scheduler::default()
+    };
+    let never = unconfirmed("3 0 267011");
+    assert!(start(&never).unwrap_err().contains("did not start it"));
+    assert_eq!(count(&never, "/Run"), 3);
+    assert_eq!(count(&never, "/Delete"), 3);
+    // Its answer was lost but it runs: one start.
+    let runs = unconfirmed("4 1 267009");
+    assert!(!start(&runs).unwrap().confirmed);
+    assert_eq!(count(&runs, "/Run"), 1);
+}
+
+/// A task starts with the account's settings, so a proxy or engine path set only in this session would be lost.
+#[test]
+fn settings_a_task_would_lose_are_named_and_no_value_is_read() {
+    let scheduler = Scheduler {
+        lost: "https_proxy\r\nGOAT2_CLAUDE_BIN\r\n".into(),
+        ..Scheduler::default()
+    };
+    let names = |list: &[&str]| list.iter().map(|n| (*n).to_owned()).collect::<Vec<_>>();
+    let here = names(&[
+        "Path",
+        "https_proxy",
+        "GOAT2_CLAUDE_BIN",
+        "GOAT2_HOST_TOKEN",
+        "GOAT2_HOST_BIN",
+        "GOAT2_MAX_RUNS",
+        "NO_PROXY",
+        "x'y_PROXY",
+    ]);
+    let lost = settings_lost_in_a_task(&scheduler, here.into_iter()).unwrap();
+    assert_eq!(lost, ["https_proxy", "GOAT2_CLAUDE_BIN"]);
+    let script = scheduler.calls.borrow()[0].clone();
+    assert!(
+        script.contains("in 'https_proxy','GOAT2_CLAUDE_BIN','GOAT2_MAX_RUNS','NO_PROXY')"),
+        "{script}"
+    );
+    // None of them set: Windows is not even asked.
+    let quiet = Scheduler::default();
+    assert!(
+        settings_lost_in_a_task(&quiet, names(&["Path"]).into_iter())
+            .unwrap()
+            .is_empty()
+    );
+    assert!(quiet.calls.borrow().is_empty());
+}
+
+/// Task Scheduler is used only where it is needed and proven; the service's own task always needs it.
+#[test]
+fn an_updater_goes_to_a_task_only_when_that_works() {
+    let stuck = || Err("in a job".to_owned());
+    let in_task = needs_own_task_with(true, || unreachable!(), || unreachable!());
+    assert_eq!(in_task, Ok(true));
+    let free = needs_own_task_with(false, || Ok(()), || unreachable!());
+    assert_eq!(free, Ok(false));
+    assert_eq!(needs_own_task_with(false, stuck, || Ok(())), Ok(true));
+    // Neither works: an updater started here would end with the server it stops, so none starts.
+    let why = needs_own_task_with(false, stuck, || Err("no logon".into())).unwrap_err();
+    assert!(
+        why.contains("in a job") && why.contains("no logon"),
+        "{why}"
+    );
 }
 
 #[test]

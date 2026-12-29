@@ -344,8 +344,8 @@ impl Service {
                 | "machine.hide"
                 | "machine.unhide"
                 | "appearance.theme_set"
-                | "machine.color_set"
-        ) || control_extended::is_write_path(path)
+                | "machine.color_set" // The precheck of control.run asked for every machine of the plan, or a person approved the plan itself.
+        ) || (path != "control.run" && control_extended::is_write_path(path))
         {
             let target = match authorize::control_write_gate_target(path, &args, e) {
                 Ok(t) => t,

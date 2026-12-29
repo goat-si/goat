@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -67,6 +68,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import si.goat.mobile.R
 import si.goat.mobile.designsystem.components.GoatDiscardDialog
 import si.goat.mobile.designsystem.components.rememberDiscardGuard
+import si.goat.mobile.designsystem.components.uniqueListKeys
 import si.goat.mobile.designsystem.theme.GoatLayout
 import si.goat.mobile.designsystem.theme.GoatRadius
 import si.goat.mobile.designsystem.theme.GoatTheme
@@ -295,7 +297,9 @@ internal fun SettingsMemoryV2Screen(
                     item(key = "search-hits-header") {
                         Text(localizedSettingsText("Search matches"), style = MaterialTheme.typography.labelLarge, color = colors.foregroundMuted)
                     }
-                    items(state.memoryV2SearchHits, key = { "hit:${it.path}:${it.line ?: 0}" }) { hit ->
+                    // A computer that names no lines can find one file more than once.
+                    val hitKeys = state.memoryV2SearchHits.uniqueListKeys { "hit:${it.path}:${it.line ?: 0}" }
+                    itemsIndexed(state.memoryV2SearchHits, key = { index, _ -> hitKeys[index] }) { _, hit ->
                         Surface(
                             shape = RoundedCornerShape(14.dp),
                             color = colors.card,

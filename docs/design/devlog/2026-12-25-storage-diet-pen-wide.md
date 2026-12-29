@@ -86,6 +86,7 @@ managed worktree records, 34 of them holding build output. GB = 10^9 bytes.
     It was 9.8 GB of the idle output here. It goes with the whole worktree, or by a click through `buildOutputs`.
   - Every folder must be ignored by git, with nothing tracked and no repository inside; the folder that will hold the renamed part must be ignored too. A part holding a database file
     (`.db`, `.sqlite`, `.sqlite3`, `.mdb`, or a `-wal` file) stays whole.
+  - Changed on 2026-12-29 for release profiles, nested target folders and Swift 6 (2026-12-29-storage-diet-wave-4.md).
   - Never automatic: `release` profiles, `.dSYM` of releases, Gradle `build/`, `node_modules`, `dist`, `.gradle`,
     goat.json `buildOutputs`. A person's click keeps working for those as today. `clean` is not changed.
   - Under 64 MiB freed: not worth a rebuild, stays.

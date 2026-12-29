@@ -90,6 +90,8 @@ fn closed_refusal_code(code: &str) -> String {
         | "app_denied"
         | "app_needs_approval"
         | "app_excluded"
+        | "self_ui_hard_excluded"
+        | "self_ui_lease_refused"
         | "app_not_approved"
         | "app_busy"
         | "app_mismatch"
@@ -249,7 +251,9 @@ impl Record {
                 match error.code() {
                     "app_denied" => self.verdict = Some(Verdict::Denied),
                     "app_needs_approval" => self.verdict = Some(Verdict::ApprovalRequired),
-                    "app_excluded" => self.verdict = Some(Verdict::Excluded),
+                    "app_excluded" | "self_ui_hard_excluded" | "self_ui_lease_refused" => {
+                        self.verdict = Some(Verdict::Excluded)
+                    }
                     "computer_use_permission_missing" => {
                         self.permission = Some(Permission::Missing)
                     }

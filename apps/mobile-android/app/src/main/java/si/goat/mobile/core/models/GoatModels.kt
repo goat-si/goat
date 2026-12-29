@@ -154,6 +154,8 @@ data class ThreadSummary(
     val lastActivityAtMs: Long? = null,
     /** When a bot's chat was created. Null for other threads and when the card does not say. */
     val createdAtMs: Long? = null,
+    /** Host reports auto-review active on this thread card; silent (`false`) by default (`PHIL-02`). */
+    val autoReviewActive: Boolean = false,
 )
 
 data class ThreadPageCursor(

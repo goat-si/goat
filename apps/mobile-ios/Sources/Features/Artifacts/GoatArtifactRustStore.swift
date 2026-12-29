@@ -314,8 +314,8 @@ public final class GoatArtifactRustStore: @unchecked Sendable {
             "kind": r.kind,
             "latestVersion": r.latestVersion,
             "latestVersionId": r.latestVersionId,
-            "createdAtMs": Int64(r.createdAt.timeIntervalSince1970 * 1000),
-            "updatedAtMs": Int64(r.updatedAt.timeIntervalSince1970 * 1000),
+            "createdAtMs": Int64(saturating: r.createdAt.timeIntervalSince1970 * 1000),
+            "updatedAtMs": Int64(saturating: r.updatedAt.timeIntervalSince1970 * 1000),
             "starred": r.starred,
             "pinnedCount": r.pinnedCount ?? 0,
         ]

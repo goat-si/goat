@@ -223,6 +223,7 @@ internal fun ComposerModelPickerSheet(
                     picker = shown,
                     onSelectTab = { tab: ModelPickerProviderTab -> picker = picker.selectTab(tab) },
                     onSelectAccount = { picker = picker.selectAccount(it) },
+                    onSelectProviderSource = { key, source -> picker = picker.selectProviderSource(key, source) },
                     onQueryChange = { picker = picker.updateQuery(it) },
                     onBack = { picker = picker.back() ?: picker },
                     onClose = ::closeAnimated,

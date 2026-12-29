@@ -2,6 +2,7 @@
 import GoatClientCore
 import SwiftUI
 import UIKit
+import UIKit.UIGestureRecognizerSubclass
 
 /// The one face that moves. SwiftUI makes it when a face gets the screen's motion and changes it when the state or the
 /// colours do. Between those only its layers change.
@@ -32,7 +33,12 @@ final class BotFaceMotionUIView: UIView {
         let size: CGFloat
         let state: BotFaceMotionState
         let paint: BotFacePaint
+        /// Not drawn. A new message wakes a face that rests, also when its state stays the same.
+        var facts: BotFaceFacts?
     }
+
+    /// An idle face that nobody touched and that has no news rests after this long, until the next touch or news.
+    static let idleLimit = 60_000.0
 
     private var face: Face
     private var engine: BotFaceEngine
@@ -45,6 +51,9 @@ final class BotFaceMotionUIView: UIView {
     var onShaken: (() -> Void)?
     private var hasShaken: Bool
     private var hasStopped = false
+    /// Milliseconds since the last touch or news.
+    private var quiet = 0.0
+    private lazy var hand = BotFaceHandWatch { [weak self] in self?.wakeUp() }
     /// Told when the view is on the screen.
     weak var cues: BotFaceCues?
 
@@ -52,6 +61,8 @@ final class BotFaceMotionUIView: UIView {
     var ticks: Int { clock.ticks }
     var isTicking: Bool { clock.isTicking }
     var isWaiting: Bool { clock.isWaiting }
+    /// It rests and no timer will wake it.
+    var isAtRest: Bool { clock.isRunning && !clock.isTicking && !clock.isWaiting }
 
     init(_ face: Face, id: UUID = UUID(), hasShaken: Bool = false) {
         self.face = face
@@ -81,6 +92,7 @@ final class BotFaceMotionUIView: UIView {
         let before = face
         clock.wake {
             // Not before: the rest that ends here still belongs to the old state.
+            quiet = 0
             face = next
             hasShaken = false
             if next.state != before.state { engine.setState(state: next.state.shared) }
@@ -92,8 +104,15 @@ final class BotFaceMotionUIView: UIView {
         }
     }
 
+    /// The person is there.
+    func wakeUp() {
+        guard isAtRest else { return quiet = 0 }
+        clock.wake { quiet = 0 }
+    }
+
     func perform(_ cue: BotFaceCue) {
         clock.wake {
+            quiet = 0
             switch cue {
             case .tap: engine.tap()
             case .dragStart: engine.dragStart()
@@ -106,6 +125,7 @@ final class BotFaceMotionUIView: UIView {
     }
 
     func stop() {
+        hand.view?.removeGestureRecognizer(hand)
         guard clock.isRunning else { return }
         clock.stop()
         hasStopped = true
@@ -114,7 +134,9 @@ final class BotFaceMotionUIView: UIView {
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
-        guard window != nil else { return stop() }
+        guard let window else { return stop() }
+        window.addGestureRecognizer(hand)
+        quiet = 0
         picture.contentsScale = traitCollection.displayScale
         if hasStopped { engine = Self.engine(of: id, for: face, hasShaken: hasShaken) }
         draw(engine.frame())
@@ -129,12 +151,21 @@ final class BotFaceMotionUIView: UIView {
             hasShaken = true
             onShaken?()
         }
-        return step.nextWakeMs
+        quiet += milliseconds
+        return step.nextWakeMs > 0 && mayRest ? .infinity : step.nextWakeMs
+    }
+
+    /// Between two moves an idle face mostly comes back to its still picture. It stops there, so no move is cut short.
+    private var mayRest: Bool {
+        guard face.state == .idle, quiet >= Self.idleLimit else { return false }
+        return engine.frame() == botFaceRest(rig: face.rig.name, state: face.state.shared)
     }
 
     #if DEBUG
     /// Moves the face without the display.
-    func advanceForTests(_ milliseconds: Double) { _ = step(milliseconds) }
+    @discardableResult
+    func advanceForTests(_ milliseconds: Double) -> Double { step(milliseconds) }
+    var showsStillPictureForTests: Bool { engine.frame() == botFaceRest(rig: face.rig.name, state: face.state.shared) }
     /// Where the head, horns and ears are.
     var outlineForTests: CGRect { picture.outline }
     #endif
@@ -144,6 +175,27 @@ final class BotFaceMotionUIView: UIView {
         pen.read(frame)
         picture.draw(pen, frame)
     }
+}
+
+/// Notices that a finger comes down anywhere in the window and leaves the touch to everyone else.
+private final class BotFaceHandWatch: UIGestureRecognizer {
+    private let onTouch: () -> Void
+
+    init(onTouch: @escaping () -> Void) {
+        self.onTouch = onTouch
+        super.init(target: nil, action: nil)
+        cancelsTouchesInView = false
+        delaysTouchesBegan = false
+        delaysTouchesEnded = false
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        onTouch()
+        state = .failed
+    }
+
+    override func canPrevent(_ other: UIGestureRecognizer) -> Bool { false }
+    override func canBePrevented(by other: UIGestureRecognizer) -> Bool { false }
 }
 
 /// The engine of the face that stopped last. When that face moves again it goes on with it, because it knows when it last

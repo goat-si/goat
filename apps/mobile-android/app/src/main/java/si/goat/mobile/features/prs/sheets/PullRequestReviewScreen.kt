@@ -1,6 +1,7 @@
 package si.goat.mobile.features.prs.sheets
 
 import androidx.compose.foundation.background
+import si.goat.mobile.designsystem.components.GoatSelectionContainer
 import si.goat.mobile.features.prs.ui.rememberRetained
 import si.goat.mobile.features.prs.ui.retainedKey
 import androidx.compose.foundation.clickable
@@ -9,7 +10,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -303,7 +303,7 @@ internal fun PullRequestReviewSheetBody(
         }
         val errorText = state.submitError ?: state.loadError ?: state.draftError
         if (errorText != null) {
-            SelectionContainer {
+            GoatSelectionContainer {
                 Text(
                     text = tr.message(errorText),
                     style = MaterialTheme.typography.bodyMedium,

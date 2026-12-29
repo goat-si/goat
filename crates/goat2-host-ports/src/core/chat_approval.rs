@@ -249,6 +249,9 @@ pub fn ineligible_reason(
     if request.request_id.as_str().starts_with(MCP_PROMPT_PREFIX) {
         return Some("a request of an external server needs a tap");
     }
+    if goat2_contracts::is_control_approval(&request.request_id) {
+        return Some("a change to GOAT itself needs a tap");
+    }
     // Phone authentication waits are `handoff` requests, excluded above.
     if request.computer_use_app.is_some() {
         return Some("computer use grants need a tap");

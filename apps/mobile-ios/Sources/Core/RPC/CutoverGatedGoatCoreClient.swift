@@ -176,6 +176,9 @@ extension GoatCoreClientForwarding {
     }
     public func resumeThread(threadID: String) async throws -> ThreadDetailSnapshot { try await forwardingTarget(operation: "resuming thread").resumeThread(threadID: threadID) }
     public func startSideChat(threadID: String, prompt: String) async throws -> ThreadSummary { try await forwardingTarget(operation: "starting a side chat").startSideChat(threadID: threadID, prompt: prompt) }
+    public func resumableSideChat(threadID: String) async throws -> ThreadSummary? { try await forwardingTarget(operation: "opening a side chat").resumableSideChat(threadID: threadID) }
+    public func subscribeSideChats(environmentID: String, threadID: String) -> AsyncThrowingStream<ThreadSideChats, any Error> { forwardStream("subscribing to side chats") { $0.subscribeSideChats(environmentID: environmentID, threadID: threadID) } }
+    public func noteOpenedSideChat(_ thread: ThreadSummary) { readyForwardingTarget?.noteOpenedSideChat(thread) }
     public func updateComposerConfiguration(threadID: String, configuration: ComposerConfiguration) async throws -> ComposerConfiguration { try await forwardingTarget(operation: "updating composer settings").updateComposerConfiguration(threadID: threadID, configuration: configuration) }
     public func queueOutboxMessage(threadID: String, text: String, attachments: [ComposerAttachmentItem]) async throws -> OutboxMessageEntry { try await forwardingTarget(operation: "queueing message").queueOutboxMessage(threadID: threadID, text: text, attachments: attachments) }
     public func queueOutboxMessage(threadID: String, text: String, attachments: [ComposerAttachmentItem], quote: GoatQuotedMessage?) async throws -> OutboxMessageEntry {

@@ -109,9 +109,10 @@ impl ForgeHost {
 
     /// Read local branch identity without contacting a forge. An answer git gave while the
     /// repository's fingerprint (revision_probe.rs) was the same before and after is reused without
-    /// running git while that fingerprint stays the same.
+    /// running git while that fingerprint stays the same. No git starts in a folder that did not answer the
+    /// fingerprint's check: it would hang there too.
     pub async fn discovery_revision(&self, cwd: &Path) -> Option<(String, Option<String>)> {
-        let fingerprint = Self::revision_fingerprint(cwd).await;
+        let fingerprint = Self::revision_fingerprint(cwd).await.ok()?;
         if let Some(fingerprint) = &fingerprint
             && let Some(revision) = self
                 .revision_cache
@@ -159,7 +160,7 @@ impl ForgeHost {
         let revision = (head.trim().to_owned(), upstream.clone().unwrap_or(None));
         // Kept only when nothing moved while git read: the fingerprint is taken again and must match.
         if let (Some(fingerprint), Ok(_)) = (fingerprint, upstream)
-            && Self::revision_fingerprint(cwd).await == Some(fingerprint)
+            && Self::revision_fingerprint(cwd).await == Ok(Some(fingerprint))
         {
             self.revision_cache
                 .lock()
@@ -169,13 +170,13 @@ impl ForgeHost {
         Some(revision)
     }
 
-    /// [revision_probe::fingerprint] off the async workers, bounded like every folder probe.
-    async fn revision_fingerprint(cwd: &Path) -> Option<revision_probe::Fingerprint> {
+    /// [revision_probe::fingerprint] off the async workers, bounded like every folder probe; an error when the
+    /// folder does not answer.
+    async fn revision_fingerprint(
+        cwd: &Path,
+    ) -> Result<Option<revision_probe::Fingerprint>, goat2_engine_api::fs_gate::FsGateError> {
         let folder = cwd.to_path_buf();
-        goat2_engine_api::fs_gate::probe(cwd, move || revision_probe::fingerprint(&folder))
-            .await
-            .ok()
-            .flatten()
+        goat2_engine_api::fs_gate::probe(cwd, move || revision_probe::fingerprint(&folder)).await
     }
 
     /// Bounded TTL-cached, single-flight wrapper around `self.pr_driver.find_open_prs(cwd, branch)`.

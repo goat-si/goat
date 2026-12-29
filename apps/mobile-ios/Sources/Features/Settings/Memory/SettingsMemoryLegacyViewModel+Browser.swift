@@ -397,7 +397,7 @@ extension SettingsMemoryLegacyViewModel {
             detail = nil
             return
         }
-        let labels = Dictionary(uniqueKeysWithValues: machines.map { ($0.id, $0.label) })
+        let labels = Dictionary(machines.map { ($0.id, $0.label) }, uniquingKeysWith: { _, latest in latest })
         let detailVM = SettingsMemoryLegacyDetailViewModel(
             environmentID: environmentID,
             memorySpaceID: spaceID,

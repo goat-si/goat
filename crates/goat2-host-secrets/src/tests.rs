@@ -22,6 +22,7 @@ use goat2_engine_api::private_fs::is_private;
 const THREAD: &str = "thread-orchestrator";
 const REQUEST: &str = "turn-item:secret-request:1";
 mod discard;
+mod fresh_refs;
 mod multi_step;
 
 const SCOPE: &str = "project-1";
@@ -956,8 +957,7 @@ async fn a_failed_file_write_keeps_the_value_so_the_request_can_retry() {
         ..Options::default()
     });
     h.answer(save("cf_token")).await.unwrap();
-    let secret_ref = h.saved_ref().unwrap();
-    let name = secret_ref.as_str().strip_prefix("secret-ref:").unwrap();
+    let name = h.request_key();
     // A non-empty directory where the partial file goes makes the write fail.
     let partial = directory
         .path()
@@ -1919,12 +1919,7 @@ async fn a_failed_file_rename_leaves_no_partial_copy_and_the_request_can_retry()
         ..Options::default()
     });
     h.answer(save("cf_token")).await.unwrap();
-    let secret_ref = h.saved_ref().unwrap();
-    let name = secret_ref
-        .as_str()
-        .strip_prefix("secret-ref:")
-        .unwrap()
-        .to_owned();
+    let name = h.request_key();
     // A non-empty directory where the file goes: the partial is fully written, then the rename
     // fails.
     let target = directory
@@ -2896,7 +2891,13 @@ async fn an_answer_being_recorded_has_no_ref_and_cannot_be_used_or_filed() {
     until(|| ledger.status() == SecretRequestStatus::Saved).await;
     assert!(store_has_value(&store));
     assert!(service.saved_ref(&thread(), &request_id()).is_none());
-    let secret_ref = service.ref_for(&thread(), &request_id());
+    let name = store
+        .names()
+        .unwrap()
+        .into_iter()
+        .find(|name| name != "secret-request-salt" && name.starts_with("secret-request-"));
+    let id = name.unwrap().replace("secret-request-", "");
+    let secret_ref = SecretRef::new(format!("secret-ref:{id}"));
     assert_eq!(
         reason(service.consume(&secret_ref, SCOPE)),
         Reason::RefUnavailable

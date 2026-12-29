@@ -159,6 +159,8 @@ public final class ThreadFloatingControlModel {
     private(set) var canStopAgents = false
     /// The thread's pending background work (RN `pendingBackgroundTasks` on the thread shell).
     public internal(set) var backgroundWork: ThreadBackgroundWork?
+    /// The thread's side chats, for its status line.
+    private(set) var sideChats = ThreadSideChats()
     /// RN `statusRequests`, kept per thread above the screen so a remounted screen sees a stop still pending.
     let stopStore: ThreadBackgroundStopStore
     /// RN `Dialog.alert("Could not stop background work", …)` (`ThreadDetailScreen.tsx:747-756`).
@@ -221,6 +223,7 @@ public final class ThreadFloatingControlModel {
         await withTaskGroup(of: Void.self) { group in
             group.addTask { await self.followAgents(environmentID: environmentID, threadID: threadID, client: client) }
             group.addTask { await self.followBackgroundWork(environmentID: environmentID, threadID: threadID, client: client) }
+            group.addTask { await self.followSideChats(environmentID: environmentID, threadID: threadID, client: client) }
             if let browser = scopedLive.browser {
                 group.addTask { await self.followTabs(threadID: threadID, service: browser) }
             }
@@ -229,6 +232,18 @@ public final class ThreadFloatingControlModel {
                 group.addTask { await self.readDevicesOnReturn() }
             }
         }
+    }
+
+    func receiveSideChats(_ chats: ThreadSideChats) { sideChats = chats }
+
+    /// The last ones stay while the computer is away.
+    private func followSideChats(environmentID: String, threadID: String, client: any GoatCoreClientProtocol) async {
+        do {
+            for try await chats in client.subscribeSideChats(environmentID: environmentID, threadID: threadID) {
+                guard !Task.isCancelled else { return }
+                receiveSideChats(chats)
+            }
+        } catch {}
     }
 
     private func followAgents(environmentID: String, threadID: String, client: any GoatCoreClientProtocol) async {

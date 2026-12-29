@@ -16,8 +16,11 @@
     <string name="bot_roster_bots">ボット</string>
     <string name="bot_roster_pin">固定</string>
     <string name="bot_roster_unpin">ピン留めを解除</string>
-    <string name="bot_roster_pin_name">%1$s をピン留め</string>
-    <string name="bot_roster_unpin_name">%1$s のピン留めを解除</string>
+    <string name="bot_pin_to_top">上部にピン留め</string>
+    <string name="bot_pin_to_top_detail">このスマートフォンのボット一覧の上部に表示します。</string>
+    <plurals name="bot_pins_full">
+        <item quantity="other">%1$d件のボットをピン留め済みで、これが上限です。先に1件解除してください。</item>
+    </plurals>
     <string name="bot_roster_open_name">%1$s を開く</string>
     <string name="bot_roster_open_name_status">%1$s を開く。%2$s</string>
     <string name="bot_roster_open_name_needs">%1$s を開く、対応が必要</string>

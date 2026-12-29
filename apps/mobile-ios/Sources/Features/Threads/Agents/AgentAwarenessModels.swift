@@ -131,7 +131,7 @@ public struct AgentStopConfirmation: Sendable, Equatable {
 public struct AgentOpenTarget: Sendable, Equatable { public var environmentID: String; public var threadID: String }
 public struct AgentSheetRow: Sendable, Equatable { public var model: AgentRowModel; public var openTarget: AgentOpenTarget?; public var openHint: String; public var metadata: String?; public var elapsedLabel: String?; public var stop: AgentStopTarget?; public var stopConfirmation: AgentStopConfirmation? = nil }
 
-private func epochMs(_ date: Date) -> Int64 { Int64((date.timeIntervalSince1970 * 1000).rounded()) }
+private func epochMs(_ date: Date) -> Int64 { Int64(saturating: (date.timeIntervalSince1970 * 1000).rounded()) }
 
 private func capitalizeWords(_ name: String) -> String {
     var result = ""; var shouldCap = true

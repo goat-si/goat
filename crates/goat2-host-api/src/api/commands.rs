@@ -44,6 +44,14 @@ impl Refusal {
         }
     }
 
+    /// An answer that only a person in GOAT itself can give.
+    pub fn local_person_only() -> Self {
+        Self::new(
+            Reason::NotAllowed,
+            "this approval requires a person in the local app",
+        )
+    }
+
     pub fn with_details(mut self, details: serde_json::Value) -> Self {
         self.details = Some(details);
         self

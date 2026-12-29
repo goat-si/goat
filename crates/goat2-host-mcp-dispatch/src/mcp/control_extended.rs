@@ -7,6 +7,7 @@
 //! - `secret.fetch`
 //! - `secret.locate_peer_vault`
 //! - `channel.list`, `channel.status`
+//! - `control.*` (routed to control_plane.rs)
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -215,7 +216,7 @@ pub(crate) async fn handle_host(
         "secret.locate_peer_vault" => Some(Box::pin(peer_vault::handle_locate(host, args)).await),
         "channel.list" => Some(handle_channel_list(host, args)),
         "channel.status" => Some(handle_channel_status(host, args)),
-        _ => None,
+        _ => super::control_plane::handle_host(host, caller, path, args).await,
     }
 }
 
@@ -313,6 +314,7 @@ mod tests {
             // Left out of the JSON while false (their default).
             keep_awake_display: true,
             vault_fence_enabled: true,
+            enforce_workspace_transfer_in_full_access: true,
             artifact_storage_limit_gib: 20,
             project_server_idle_minutes: 45,
             project_server_max_per_project: 2,

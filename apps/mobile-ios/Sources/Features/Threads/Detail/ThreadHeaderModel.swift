@@ -18,6 +18,7 @@ public enum ThreadChromeAction: Sendable, Equatable, Hashable {
     case copyThread
     case findInThread
     case openSideChat
+    case newSideChat
     case backToMainThread
     case openBrowser
     /// Opens the thread this one was forked from or started by.
@@ -45,6 +46,7 @@ public enum ThreadChromeAction: Sendable, Equatable, Hashable {
         case .copyThread: return .copyThread
         case .findInThread: return .findInThread
         case .openSideChat: return .openSideChat
+        case .newSideChat: return .newSideChat
         case .openBrowser: return .openBrowser
         case .backToMainThread: return .backToMainThread
         case .openParentThread: return .openParentThread
@@ -65,7 +67,7 @@ public enum ThreadChromeActionKind: Sendable, Equatable, Hashable, CaseIterable 
     case openReview, mergeBack, openGitOverview, openFiles
     case openTerminal, openNewTerminal, closeTerminals, runProjectScript
     case openBoard, copyThread, findInThread, openBrowser
-    case openSideChat, backToMainThread, openParentThread, archiveSideChat
+    case openSideChat, newSideChat, backToMainThread, openParentThread, archiveSideChat
     case openComputerUseHistory, followThread, stopFollowing
     case startNewTask, openHistorySearch
     case revertCheckpoint, undoCheckpointRevert
@@ -366,6 +368,7 @@ public enum ThreadHeaderLogic {
                 add(.openSideChat, ThreadMenuEntry(
                     id: "side-chat-open", title: GoatL10n.sourceText("Open side chat", ko: "사이드 채팅 열기", locale: locale), action: .openSideChat
                 ))
+                add(.newSideChat, ThreadMenuEntry(id: "side-chat-new", title: GoatL10n.sourceText("New side chat", locale: locale), action: .newSideChat))
             }
         case .sideChat(let hasParent, let canArchive, _):
             if hasParent {

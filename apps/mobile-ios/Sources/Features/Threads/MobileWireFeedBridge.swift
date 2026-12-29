@@ -16,7 +16,7 @@ enum ThreadRFC3339Parser {
         }
         func parseMs(_ value: String) -> Int64? {
             lock.withLock {
-                (fractional.date(from: value) ?? plain.date(from: value)).map { Int64(($0.timeIntervalSince1970 * 1000.0).rounded()) }
+                (fractional.date(from: value) ?? plain.date(from: value)).map { Int64(saturating: ($0.timeIntervalSince1970 * 1000.0).rounded()) }
             }
         }
     }
@@ -217,10 +217,10 @@ enum MobileWireFeedBridge {
         (rawList ?? []).compactMap { obj in
             guard let runID = obj["runId"] as? String else { return nil }
             return WireProjectedFoldedTurn(
-                turnIndex: UInt32(LiveGoatCoreClientProjections.uint64Value(obj["turnIndex"]) ?? 0), runID: runID,
+                turnIndex: LiveGoatCoreClientProjections.uint64Value(obj["turnIndex"]).flatMap { UInt32(exactly: $0) } ?? 0, runID: runID,
                 fromSeq: LiveGoatCoreClientProjections.uint64Value(obj["fromSeq"]) ?? 0,
                 toSeq: LiveGoatCoreClientProjections.uint64Value(obj["toSeq"]) ?? 0,
-                omittedItems: UInt32(LiveGoatCoreClientProjections.uint64Value(obj["omittedItems"]) ?? 0),
+                omittedItems: LiveGoatCoreClientProjections.uint64Value(obj["omittedItems"]).flatMap { UInt32(exactly: $0) } ?? 0,
                 omittedBytes: LiveGoatCoreClientProjections.uint64Value(obj["omittedBytes"]) ?? 0,
                 durationMs: LiveGoatCoreClientProjections.uint64Value(obj["durationMs"])
             )

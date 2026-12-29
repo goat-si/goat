@@ -128,6 +128,7 @@ import si.goat.mobile.features.threads.ThreadListActionCall
 import si.goat.mobile.features.threads.ThreadListItemMetadata
 import si.goat.mobile.features.threads.ThreadMoveDirection
 import si.goat.mobile.features.threads.ThreadRequestCalls
+import si.goat.mobile.features.threads.ThreadSideChats
 import si.goat.mobile.features.threads.ThreadWorkspaceStrategy
 import si.goat.mobile.features.threads.ThreadsIndexPageRequest
 import si.goat.mobile.features.threads.ThreadsIndexPageResult
@@ -272,6 +273,8 @@ internal class CutoverGatedGoatCoreClientDelegates(
         override suspend fun deleteAccount(email: String, phrase: String) = gatedM4c { it.settingsSuite.deleteAccount(email, phrase) }
         override suspend fun revokeWebSession(sessionId: String) = gatedM4c { it.settingsSuite.revokeWebSession(sessionId) }
         override suspend fun revokeAllWebSessions() = gatedM4c { it.settingsSuite.revokeAllWebSessions() }
+        override suspend fun revokeConnectorGrant(environmentId: String?, grantKey: String) =
+            gatedM4c { it.settingsSuite.revokeConnectorGrant(environmentId, grantKey) }
         override suspend fun setChecklistDismissed(dismissed: Boolean) = gatedM4c { it.settingsSuite.setChecklistDismissed(dismissed) }
         override suspend fun resetChecklistProgress() = gatedM4c { it.settingsSuite.resetChecklistProgress() }
         override suspend fun reconnectMachine(machineId: String) = gatedM4c { it.settingsSuite.reconnectMachine(machineId) }
@@ -711,6 +714,10 @@ internal class CutoverGatedGoatCoreClientDelegates(
 
     override suspend fun clearThreadSession(threadId: String) = optAction<ThreadExtendedActionsClient>("Session clear unavailable.") { it.clearThreadSession(threadId) }
     override suspend fun createSideChat(threadId: String, prompt: String?) = optPair<ThreadExtendedActionsClient>("Side chat unavailable.") { it.createSideChat(threadId, prompt) }
+    override suspend fun resumableSideChat(threadId: String) = optValue<ThreadExtendedActionsClient, String?>("Side chat unavailable.") { it.resumableSideChat(threadId) }
+    override fun sideChats(threadId: String) = combine(cutoverState, resolvedClientFlow) { state, client -> (client as? ThreadExtendedActionsClient)?.takeIf { isAllowed(state) } }
+        .flatMapLatest { it?.sideChats(threadId) ?: flowOf(ThreadSideChats()) }
+    override fun noteOpenedSideChat(threadId: String, sideChatId: String) { currentAs<ThreadExtendedActionsClient>()?.noteOpenedSideChat(threadId, sideChatId) }
     override suspend fun rewindThreadBranch(threadId: String, targetRunId: String, newText: String?, clientRequestId: String?) = optAction<ThreadExtendedActionsClient>("Branch rewind unavailable.") { it.rewindThreadBranch(threadId, targetRunId, newText, clientRequestId) }
     override suspend fun switchThreadBranch(threadId: String, targetRunId: String) = optAction<ThreadExtendedActionsClient>("Branch switch unavailable.") { it.switchThreadBranch(threadId, targetRunId) }
     override suspend fun preCompactForkThread(threadId: String) = optPair<ThreadExtendedActionsClient>("Pre-compact fork unavailable.") { it.preCompactForkThread(threadId) }

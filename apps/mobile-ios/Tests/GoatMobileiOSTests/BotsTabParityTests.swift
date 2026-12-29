@@ -371,7 +371,11 @@ final class BotsTabParityTests: XCTestCase {
         let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
             .filter { $0.pathExtension == "swift" }
         XCTAssertFalse(files.isEmpty)
-        let banned = [".contextMenu", ".refreshable", "Message Bot", "Pin to top", "Open conversation"]
+        // The long-press menu holds Pin and Hide since 2026-12-29. Only the shared modifier draws it.
+        for file in files where file.lastPathComponent != "BotPinActions.swift" {
+            XCTAssertFalse(try String(contentsOf: file, encoding: .utf8).contains(".contextMenu {"), file.lastPathComponent)
+        }
+        let banned = [".refreshable", "Message Bot", "Open conversation"]
         for file in files {
             let text = try String(contentsOf: file, encoding: .utf8)
             for token in banned {

@@ -23,6 +23,8 @@ object TerminalAnsiParser {
         val width: Int = 1,
     )
 
+    private const val MAX_COLUMN = 4096
+
     private val ANSI_16_RGB = intArrayOf(
         0x7A8291, // 0: black (lifted for dark canvas legibility)
         0xF87171, // 1: red
@@ -146,16 +148,15 @@ object TerminalAnsiParser {
                                 when (raw[i]) {
                                     'm' -> style = applySgr(params.toString(), style)
                                     'C' -> {
-                                        val count = (params.toString().toIntOrNull() ?: 1).coerceAtLeast(1)
-                                        cursorCol = (cursorCol + count).coerceAtMost(4096)
+                                        val count = cursorCount(params)
+                                        cursorCol = (cursorCol + count).coerceAtMost(MAX_COLUMN)
                                     }
                                     'D' -> {
-                                        val count = (params.toString().toIntOrNull() ?: 1).coerceAtLeast(1)
+                                        val count = cursorCount(params)
                                         cursorCol = (cursorCol - count).coerceAtLeast(0)
                                     }
                                     'G' -> {
-                                        val col1Based = (params.toString().toIntOrNull() ?: 1).coerceAtLeast(1)
-                                        cursorCol = (col1Based - 1).coerceAtMost(4096)
+                                        cursorCol = cursorCount(params) - 1
                                     }
                                     'J' -> {
                                         val mode = params.toString().toIntOrNull() ?: 0
@@ -302,6 +303,13 @@ object TerminalAnsiParser {
         flushRun()
 
         return if (spans.isEmpty()) listOf(TerminalStyledSpan("")) else spans
+    }
+
+    /** The number of a cursor movement. A program can write any number there, so it ends one past the last column. */
+    private fun cursorCount(params: CharSequence): Int {
+        val text = params.toString()
+        val number = text.toLongOrNull() ?: if (text.isNotEmpty() && text.all { it in '0'..'9' }) Long.MAX_VALUE else 1L
+        return number.coerceIn(1L, MAX_COLUMN + 1L).toInt()
     }
 
     fun stripAnsi(raw: String): String = parse(raw).joinToString("") { it.text }

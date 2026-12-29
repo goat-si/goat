@@ -3,20 +3,6 @@
 use super::*;
 
 impl SecretRequests {
-    /// v1 `savedRef` (:327-333): the ref minted when this request was saved, for the tool that
-    /// asked.
-    pub fn saved_ref(&self, thread_id: &ThreadId, request_id: &RequestId) -> Option<SecretRef> {
-        let secret_ref = self.ref_for(thread_id, request_id);
-        let name = secret_ref.store_name()?;
-        // An answer still being recorded has no ref yet (final review 7).
-        let usable = matches!(
-            self.store.get(&name),
-            Ok(Some(bytes)) if serde_json::from_slice::<StoredSecret>(&bytes)
-                .is_ok_and(|stored| stored.unconfirmed.is_none())
-        );
-        usable.then_some(secret_ref)
-    }
-
     /// v1 `consume` (:347-355): a plain ref's value, once, in its scope.
     pub fn consume(
         &self,
@@ -505,7 +491,10 @@ impl SecretRequests {
             live_reservations()
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .insert(name.clone());
+                .insert(
+                    name.clone(),
+                    stored.request_key_of(&name).unwrap_or_default().to_owned(),
+                );
             (stored, item)
         };
         let mut reservation = Reservation {
@@ -642,22 +631,32 @@ impl SecretRequests {
         thread_id: &ThreadId,
         request_id: &RequestId,
     ) -> Result<bool, SecretRequestError> {
-        let secret_ref = self.ref_for(thread_id, request_id);
-        let name = secret_ref.store_name().ok_or(Reason::InvalidRef)?;
-        let hex = secret_ref.hex().ok_or(Reason::InvalidRef)?;
+        let request_key = self.request_key(thread_id, request_id);
         let _guard = self.lock();
-        let answering = AnswerSlot::is_taken(&name);
+        let answering = AnswerSlot::is_taken(&request_key);
+        // By request, not by name: the fill holds its value also when the stored copy is gone already.
         let filling = live_reservations()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .contains(&name);
-        let stored = self.store.remove_present(&name);
-        let file = self.discard_file(thread_id, hex);
+            .values()
+            .any(|key| *key == request_key);
+        let answers = self.answers_to(&request_key);
+        let (mut stored, mut failed) = (false, false);
+        for answer in &answers.found {
+            match self.store.remove_present(&answer.name) {
+                Ok(removed) => stored |= removed,
+                Err(_) => failed = true,
+            }
+        }
+        let file = self.discard_file(thread_id, &request_key);
         if answering || filling {
             return Err(Reason::ConsumeFailed.into());
         }
-        match (stored, file) {
-            (Ok(stored), Ok(file)) => Ok(stored || file),
+        // A value that could not be read may be this one, also when its delivered file was found. A damaged one is no
+        // use to anybody, and counts only when nothing else was found.
+        let sure = |file: bool| !answers.unread && (stored || file || !answers.damaged);
+        match file {
+            Ok(file) if !failed && sure(file) => Ok(stored || file),
             _ => {
                 tracing::warn!(
                     target: "goat2_host_secrets::requests",
@@ -691,15 +690,21 @@ impl SecretRequests {
             _ => return Err(Reason::NotAFileRequest.into()),
         };
         let scope = self.scope_of(None, thread_id).await?;
-        let secret_ref = self.ref_for(thread_id, &item.request_id);
-        let hex = secret_ref.hex().ok_or(Reason::InvalidRef)?;
-        let name = format!("secret-request-{hex}");
-        let file = self.turn_file(thread_id, hex).ok_or(Reason::StoreFailed)?;
+        let request_key = self.request_key(thread_id, &item.request_id);
+        // Named after the request, so that a retry and a discard find the file once the stored copy is gone.
+        let file = self
+            .turn_file(thread_id, &request_key)
+            .ok_or(Reason::StoreFailed)?;
         let _guard = self.lock();
+        let answers = self.answers_to(&request_key);
         // One use: the file counts as delivered only once the stored copy is gone. A retry gets
         // the file the first call wrote and finishes that removal.
         let remove_stored = |file: PathBuf| {
-            if self.remove_logged(&name) {
+            if answers
+                .found
+                .iter()
+                .all(|answer| self.remove_logged(&answer.name))
+            {
                 Ok(file)
             } else {
                 Err(SecretRequestError::new(Reason::ConsumeFailed))
@@ -709,19 +714,19 @@ impl SecretRequests {
         if std::fs::symlink_metadata(&file).is_ok_and(|m| m.is_file()) {
             // A fill holding this ref decides it; the file is not handed out alongside it. A row
             // that cannot be read or decoded counts as held (fail closed).
-            let held = match self.store.get(&name) {
-                Ok(None) => false,
-                Ok(Some(bytes)) => serde_json::from_slice::<StoredSecret>(&bytes)
-                    .map_or(true, |stored| stored.login_in_flight == Some(true)),
-                Err(_) => true,
-            };
-            if held {
+            if answers.unread || answers.found.iter().any(|answer| answer.in_flight) {
                 return Err(Reason::RefUnavailable.into());
             }
             self.schedule_removal(file.clone());
             return remove_stored(file);
         }
         // The stored value goes only after the file is complete, so a failed write can retry.
+        let missing = if answers.unread {
+            Reason::ReadFailed
+        } else {
+            Reason::RefUnavailable
+        };
+        let secret_ref = answers.confirmed().ok_or(missing)?;
         let stored = self.read_ref(&secret_ref, &scope, false)?;
         if stored.origin.is_some() {
             return Err(Reason::OriginBound.into());
@@ -743,7 +748,7 @@ impl SecretRequests {
         match self.store.names() {
             Ok(names) => {
                 for name in names {
-                    let Some(hex) = name.strip_prefix("secret-request-") else {
+                    let Some(hex) = name.strip_prefix(STORE_NAME_PREFIX) else {
                         continue;
                     };
                     if hex.len() != 32
@@ -774,7 +779,7 @@ impl SecretRequests {
                         && !live_reservations()
                             .lock()
                             .unwrap_or_else(|poisoned| poisoned.into_inner())
-                            .contains(&name);
+                            .contains_key(&name);
                     let live = !abandoned
                         && stored.is_some_and(|stored| {
                             match (stored.login_consumed, stored.code_expires_at) {

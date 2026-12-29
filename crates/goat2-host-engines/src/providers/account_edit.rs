@@ -2,7 +2,9 @@
 
 use goat2_contracts::account_settings::{MAX_ACCOUNT_NAME_CHARS, MAX_MOVE_THREADS};
 use goat2_contracts::settings::provider_order;
-use goat2_contracts::{HostSettings, ProviderAccountEdit, ProviderAccounts, ThreadId};
+use goat2_contracts::{
+    ExpectedAccount, HostSettings, ProviderAccountEdit, ProviderAccounts, ThreadId,
+};
 
 use super::account_identity::{AccountExpectation, AccountMatchOutcome};
 use super::account_moves::{AccountMove, default_account};
@@ -108,7 +110,14 @@ fn apply(
     let mut display_name = None;
     let mut affected_threads = None;
     let settings = match edit {
-        ProviderAccountEdit::SetDefault { instance_id } => {
+        ProviderAccountEdit::SetDefault {
+            instance_id,
+            expected: Some(expected),
+        } => return expecting(providers, host, driver, instance_id.as_str(), &expected),
+        ProviderAccountEdit::SetDefault {
+            instance_id,
+            expected: None,
+        } => {
             let account = account_of(providers, driver, instance_id.as_str())?;
             // The person chose this entry itself, whoever it is signed in as.
             let (settings, moved) =
@@ -181,6 +190,27 @@ fn apply(
     let mut accounts = accounts_in(providers, driver, &settings, display_name);
     accounts.affected_threads = affected_threads;
     Ok(accounts)
+}
+
+/// The switch of a caller that named the account it means. A refusal names entries by id only.
+fn expecting(
+    providers: &Providers,
+    host: &dyn ProvidersHost,
+    driver: &str,
+    id: &str,
+    expected: &ExpectedAccount,
+) -> Result<ProviderAccounts, EditRefusal> {
+    let expected = AccountExpectation::new(&expected.email, expected.account_id.as_deref())
+        .ok_or_else(|| invalid("expected.email must be the full address of the account".into()))?;
+    providers
+        .set_default_expecting(host, driver, id, &expected)
+        .map_err(|refusal| match refusal {
+            DefaultRefusal::Edit(refusal) => refusal,
+            DefaultRefusal::Identity(outcome) => match outcome.refusal() {
+                Some((reason, message)) => EditRefusal::NoDefault { reason, message },
+                None => invalid("the account was not compared".into()),
+            },
+        })
 }
 
 /// Stores account as the default of its driver once confirm lets it, and answers with the settings and how many threads
