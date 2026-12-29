@@ -818,7 +818,7 @@ pub(super) async fn already_ran(
     Ok(receipt.is_settled())
 }
 
-/// Waits for the flight of run_id when there is one for the same arguments. True means it ended and its receipt is there.
+/// Waits for the flight of run_id when there is one. Its id belongs to its own arguments until it ends. True means it ended and its receipt is there.
 /// A flight comes before any receipt: while it runs, the file already names it.
 pub(super) async fn join(
     host: &Host,
@@ -829,8 +829,10 @@ pub(super) async fn join(
     let progress = {
         let approvals = service(host);
         let flights = lock(&approvals.flights);
-        let flight = flights.get(run_id).filter(|f| f.asked_hash == asked_hash);
-        flight.map(|flight| flight.progress.clone())
+        match flights.get(run_id) {
+            Some(flight) if flight.asked_hash != asked_hash => return Err(other_plan()),
+            flight => flight.map(|flight| flight.progress.clone()),
+        }
     };
     match progress {
         Some(progress) => follow(host, caller, progress).await.map(|()| true),

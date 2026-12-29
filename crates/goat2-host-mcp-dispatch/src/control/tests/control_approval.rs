@@ -771,3 +771,17 @@ async fn an_undo_needs_the_value_that_was_there_before() {
     assert!(!now.final_confirm);
     host.shutdown().await;
 }
+
+#[tokio::test]
+async fn an_open_card_keeps_its_id_from_another_plan() {
+    let (host, _codex, _dir, caller) = person_run(RuntimeMode::FullAccess).await;
+    let asked = [set("a", "goatBotAlerts", json!("off"))];
+    let (task, id) = asks(&host, &caller, run_args(&asked, "open"), 1).await;
+    let routine = [set("a", "promptSuggestions", json!(false))];
+    let (_, reason, _) = err_parts(run(&host, &caller, run_args(&routine, "open")).await);
+    assert_eq!(reason, "idempotency_mismatch");
+    assert!(host.settings_store().get().prompt_suggestions);
+    click(&host, &caller, &id, RequestOutcome::Accept).await;
+    assert_eq!(ok_val(answered(task).await)["state"], "applied");
+    host.shutdown().await;
+}
