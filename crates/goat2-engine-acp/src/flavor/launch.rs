@@ -86,7 +86,7 @@ impl AgentEnv {
 }
 
 /// The interactive CLI's arguments that reopen a session in a terminal
-/// ([AcpFlavor::terminal_resume]).
+/// ([AcpFlavor::terminal_resume](super::AcpFlavor::terminal_resume)).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TerminalResume {
     /// Everything after the program: runtime-mode flags, then the resume flag and the id.
