@@ -4,8 +4,10 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import android.os.Looper
 import android.provider.OpenableColumns
 import android.widget.Toast
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
@@ -16,7 +18,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import si.goat.mobile.R
 import si.goat.mobile.designsystem.l10n.firstLocale
@@ -105,12 +107,26 @@ internal object DurableAttachmentCopies {
         (started.remove(uri) ?: copyAsync(context, DRAFTS, uri, name)).await()
 
     /**
-     * The length the opened file names, or 0. A share arrives on the main thread and a cloud app may download the file first, so the
-     * wait is short.
+     * The length the opened file names, or 0. Always runs off the Main thread with a short timeout
+     * so cloud document providers never cause an ANR.
      */
+    suspend fun lengthOfSuspend(
+        context: Context,
+        uri: Uri,
+        ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    ): Long = withContext(ioDispatcher) {
+        withTimeoutOrNull(MAX_LENGTH_WAIT_MS) {
+            runCatching { context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length } }.getOrNull()
+        }
+    }?.coerceAtLeast(0L) ?: 0L
+
+    /** Non-blocking synchronous fallback; returns 0 on the Main thread to avoid blocking Binder IPC. */
     fun lengthOf(context: Context, uri: Uri): Long {
-        val length = scope.async { runCatching { context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length } }.getOrNull() }
-        return runBlocking { withTimeoutOrNull(MAX_LENGTH_WAIT_MS) { length.await() } }?.coerceAtLeast(0L) ?: 0L
+        if (Looper.myLooper() == Looper.getMainLooper()) return 0L
+        return runCatching { context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length } }
+            .getOrNull()
+            ?.coerceAtLeast(0L)
+            ?: 0L
     }
 
     /**
@@ -284,6 +300,50 @@ object ShareIntentIntake {
     ): ValidatedIncomingShare? = inspectIntent(context, intent, mimeResolver, metadataResolver)
         ?.takeUnless { it.text.isEmpty() && it.attachments.isEmpty() }
 
+    /** Off-main-thread suspend validator executing all ContentResolver MIME/metadata/length queries on [ioDispatcher]. */
+    suspend fun validateIntentAsync(
+        context: Context,
+        intent: Intent?,
+        ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+        mimeResolver: (Uri) -> String? = { uri ->
+            runCatching { context.contentResolver.getType(uri) }.getOrNull()
+        },
+        metadataResolver: suspend (Uri) -> Pair<String, Long> = { uri ->
+            queryUriNameAndSizeAsync(context, uri, ioDispatcher)
+        },
+    ): ValidatedIncomingShare? = inspectIntentAsync(context, intent, ioDispatcher, mimeResolver, metadataResolver)
+        ?.takeUnless { it.text.isEmpty() && it.attachments.isEmpty() }
+
+    /** Off-main-thread counterpart to [inspectIntent] for activity share delivery without blocking the UI thread. */
+    private suspend fun inspectIntentAsync(
+        context: Context,
+        intent: Intent?,
+        ioDispatcher: CoroutineDispatcher,
+        mimeResolver: (Uri) -> String?,
+        metadataResolver: suspend (Uri) -> Pair<String, Long>,
+    ): ValidatedIncomingShare? = withContext(ioDispatcher) {
+        if (intent == null) return@withContext null
+        val action = intent.action ?: return@withContext null
+        if (action != Intent.ACTION_SEND && action != Intent.ACTION_SEND_MULTIPLE) return@withContext null
+        val rawUris = extractSharedUris(action, intent).distinct()
+        val resolvedMimes = HashMap<Uri, String?>(rawUris.size)
+        val resolvedMeta = HashMap<Uri, Pair<String, Long>>(rawUris.size)
+        var allowedCount = 0
+        for (uri in rawUris) {
+            if (!isAllowedExternalContentUri(context, uri)) continue
+            if (allowedCount >= MAX_ATTACHMENTS) break
+            allowedCount += 1
+            resolvedMimes[uri] = mimeResolver(uri)
+            resolvedMeta[uri] = metadataResolver(uri)
+        }
+        inspectIntent(
+            context = context,
+            intent = intent,
+            mimeResolver = { uri -> resolvedMimes[uri] },
+            metadataResolver = { uri -> resolvedMeta[uri] ?: ("shared-file" to 0L) },
+        )
+    }
+
     /** Like [validateIntent], but a share with nothing left still says why in its warnings. Null when this is no share. */
     private fun inspectIntent(
         context: Context,
@@ -411,25 +471,80 @@ object ShareIntentIntake {
             activeThreadRef.threadId.isNotBlank() &&
             draftStore != null
         ) {
-            val threadKey = threadKeyResolver(activeThreadRef.environmentId, activeThreadRef.threadId)
-            val overflowDropped = applyToThreadDraftStore(threadKey, validated, draftStore)
-            DurableAttachmentCopies.copyInto(context, threadKey, validated.attachments, draftStore)
-            val allWarnings = buildList {
-                addAll(validated.warnings)
-                if (overflowDropped > 0) {
-                    add(ComposerAttachText.Res(R.string.a8_composer_err_max_attachments, MAX_COMPOSER_ATTACHMENTS).resolve(context.resources))
-                }
-            }
-            if (allWarnings.isNotEmpty()) {
-                ThreadShareComposerBridge.recordNotice(threadKey, allWarnings.joinToString(" "))
-            }
-            return RouteDestination.ACTIVE_THREAD_COMPOSER
+            return deliverToActiveThread(context, activeThreadRef, threadKeyResolver, draftStore, validated)
         }
 
         validated.attachments.forEach { DurableAttachmentCopies.start(context, it.uri.toString(), it.name) }
         val sanitizedIntent = buildSanitizedNewTaskIntent(validated)
         val ingested = IncomingShareIntentInbox.ingestIntent(context, sanitizedIntent, warnings = validated.warnings)
         return if (ingested != null) RouteDestination.NEW_TASK_SHEET else RouteDestination.REJECTED
+    }
+
+    /**
+     * Off-main-thread share intent router for `MainActivity.onCreate` / `onNewIntent`.
+     * Runs all ContentResolver queries and file-length lookups on [ioDispatcher] and dispatches UI side
+     * effects (`Toast`) on [mainDispatcher] so sharing multiple cloud files never triggers an ANR.
+     */
+    suspend fun routeShareIntentAsync(
+        context: Context,
+        intent: Intent?,
+        activeThreadRef: GoatThreadRef?,
+        threadKeyResolver: (environmentId: String, threadId: String) -> String,
+        draftStore: ThreadDraftStore?,
+        ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+        mainDispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
+        mimeResolver: (Uri) -> String? = { uri ->
+            runCatching { context.contentResolver.getType(uri) }.getOrNull()
+        },
+        metadataResolver: suspend (Uri) -> Pair<String, Long> = { uri ->
+            queryUriNameAndSizeAsync(context, uri, ioDispatcher)
+        },
+    ): RouteDestination {
+        val validated = inspectIntentAsync(context, intent, ioDispatcher, mimeResolver, metadataResolver)
+            ?: return RouteDestination.REJECTED
+        if (validated.text.isEmpty() && validated.attachments.isEmpty()) {
+            if (validated.warnings.isNotEmpty()) {
+                withContext(mainDispatcher) {
+                    Toast.makeText(context, validated.warnings.joinToString(" "), Toast.LENGTH_LONG).show()
+                }
+            }
+            return RouteDestination.REJECTED
+        }
+        if (activeThreadRef != null &&
+            activeThreadRef.environmentId.isNotBlank() &&
+            activeThreadRef.threadId.isNotBlank() &&
+            draftStore != null
+        ) {
+            return deliverToActiveThread(context, activeThreadRef, threadKeyResolver, draftStore, validated)
+        }
+        validated.attachments.forEach { DurableAttachmentCopies.start(context, it.uri.toString(), it.name) }
+        val sanitizedIntent = buildSanitizedNewTaskIntent(validated)
+        val ingested = withContext(ioDispatcher) {
+            IncomingShareIntentInbox.ingestIntent(context, sanitizedIntent, warnings = validated.warnings)
+        }
+        return if (ingested != null) RouteDestination.NEW_TASK_SHEET else RouteDestination.REJECTED
+    }
+
+    private fun deliverToActiveThread(
+        context: Context,
+        activeThreadRef: GoatThreadRef,
+        threadKeyResolver: (environmentId: String, threadId: String) -> String,
+        draftStore: ThreadDraftStore,
+        validated: ValidatedIncomingShare,
+    ): RouteDestination {
+        val threadKey = threadKeyResolver(activeThreadRef.environmentId, activeThreadRef.threadId)
+        val overflowDropped = applyToThreadDraftStore(threadKey, validated, draftStore)
+        DurableAttachmentCopies.copyInto(context, threadKey, validated.attachments, draftStore)
+        val allWarnings = buildList {
+            addAll(validated.warnings)
+            if (overflowDropped > 0) {
+                add(ComposerAttachText.Res(R.string.a8_composer_err_max_attachments, MAX_COMPOSER_ATTACHMENTS).resolve(context.resources))
+            }
+        }
+        if (allWarnings.isNotEmpty()) {
+            ThreadShareComposerBridge.recordNotice(threadKey, allWarnings.joinToString(" "))
+        }
+        return RouteDestination.ACTIVE_THREAD_COMPOSER
     }
 
     fun applyToThreadDraftStore(
@@ -616,7 +731,7 @@ object ShareIntentIntake {
         null
     }
 
-    private fun queryUriNameAndSize(context: Context, uri: Uri): Pair<String, Long> {
+    private fun queryCursorNameAndSize(context: Context, uri: Uri): Pair<String?, Long> {
         var displayName: String? = null
         var sizeBytes = 0L
         runCatching {
@@ -635,11 +750,24 @@ object ShareIntentIntake {
                 }
             }
         }
-        if (sizeBytes <= 0L) {
-            // Some apps leave the size out. Asking the file keeps one that is too large from being taken and then failing on Send.
-            sizeBytes = DurableAttachmentCopies.lengthOf(context, uri)
-        }
+        return displayName to sizeBytes
+    }
+
+    private fun queryUriNameAndSize(context: Context, uri: Uri): Pair<String, Long> {
+        val (displayName, queriedSize) = queryCursorNameAndSize(context, uri)
+        val sizeBytes = if (queriedSize > 0L) queriedSize else DurableAttachmentCopies.lengthOf(context, uri)
         val fallbackName = uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() } ?: "shared-file"
         return (displayName ?: fallbackName) to sizeBytes
+    }
+
+    private suspend fun queryUriNameAndSizeAsync(
+        context: Context,
+        uri: Uri,
+        ioDispatcher: CoroutineDispatcher,
+    ): Pair<String, Long> = withContext(ioDispatcher) {
+        val (displayName, queriedSize) = queryCursorNameAndSize(context, uri)
+        val sizeBytes = if (queriedSize > 0L) queriedSize else DurableAttachmentCopies.lengthOfSuspend(context, uri, ioDispatcher)
+        val fallbackName = uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() } ?: "shared-file"
+        (displayName ?: fallbackName) to sizeBytes
     }
 }

@@ -140,6 +140,15 @@ final class GoatBotOutbox {
         }
     }
 
+    /// Attaches a live workspace client and pumps waiting bot messages across all currently online machines.
+    func pumpOnline(workspace: WorkspaceViewModel) {
+        guard workspace.client is any GoatBotClientCalls, !(workspace.client is PreviewGoatCoreClient) else { return }
+        attach(workspace.client)
+        let online = (workspace.snapshot?.machines ?? []).filter { $0.status == .online }.map(\.id).sorted()
+        guard !online.isEmpty else { return }
+        pumpAll(environmentIDs: online, service: ClientGoatBotFullService(client: workspace.client))
+    }
+
     func attachments(of record: GoatBotOutboxRecord) -> [ComposerAttachmentItem] {
         picked[record.clientKey] ?? keptAttachments(of: record)
     }
@@ -165,7 +174,58 @@ final class GoatBotOutbox {
         }
     }
 
-    /// False when the connection is gone, so the next message would fail the same way.
+    private enum FailureDisposition {
+        case transientDrop
+        case ambiguousTimeout
+        case permanentEntryFailure
+    }
+
+    /// Distinguishes pre-send / transient transport drops (keep waiting, preserve FIFO, stop pump)
+    /// from ambiguous timeouts (mark failed to prevent duplicate sends, stop pump without burning queue)
+    /// and per-message rejections (mark failed/rejected, continue pumping subsequent messages).
+    private static func failureDisposition(
+        for error: any Error,
+        rejection: GoatBotRejection?,
+        reason: GoatBotFailureReason?
+    ) -> FailureDisposition {
+        guard rejection == nil else { return .permanentEntryFailure }
+        let lowered = ((error as? GoatBotServiceError)?.message ?? error.englishDescription).lowercased()
+        let isTimeout = lowered.contains("timed out") || lowered.contains("timeout")
+        if isTimeout || reason == .unknownDelivery {
+            return .ambiguousTimeout
+        }
+        switch error {
+        case GoatCoreError.environmentOffline, GoatCoreError.transportBackpressure:
+            return .transientDrop
+        default:
+            break
+        }
+        if reason == .preparing || reason == .connection {
+            return .transientDrop
+        }
+        return .permanentEntryFailure
+    }
+
+    /// Re-queues a transiently dropped head message back to `.waiting` while preserving exact FIFO order
+    /// for any waiting messages queued behind it in the same chat.
+    private func requeueTransientDrop(
+        clientKey: String,
+        environmentID: String,
+        chatID: String,
+        failure: String
+    ) {
+        let following = (try? backend.view(environmentID: environmentID).entries
+            .filter { $0.record.bot.threadId == chatID && $0.state == .waiting && $0.record.clientKey != clientKey }
+            .map(\.record)) ?? []
+        _ = try? backend.apply(.failed(clientKey: clientKey, failure: failure), environmentID: environmentID)
+        _ = try? backend.apply(.retry(clientKey: clientKey), environmentID: environmentID)
+        for later in following {
+            _ = try? backend.apply(.discard(clientKey: later.clientKey), environmentID: environmentID)
+            _ = try? backend.apply(.submit(later), environmentID: environmentID)
+        }
+    }
+
+    /// False when the connection is gone or timed out, so queued messages behind this one are not burned.
     private func deliver(_ record: GoatBotOutboxRecord, _ service: any GoatBotFullServicing) async -> Bool {
         let key = record.clientKey, environmentID = record.bot.environmentId
         let attachments = keptAttachments(of: record)
@@ -185,14 +245,28 @@ final class GoatBotOutbox {
             return true
         } catch {
             let (rejection, reason) = GoatBotFullViewModel.classifySendFailure(error)
-            if let rejection {
-                _ = try? backend.apply(.rejected(clientKey: key, reason: rejection.stored), environmentID: environmentID)
-            } else {
+            switch Self.failureDisposition(for: error, rejection: rejection, reason: reason) {
+            case .transientDrop:
+                requeueTransientDrop(
+                    clientKey: key,
+                    environmentID: environmentID,
+                    chatID: record.bot.threadId,
+                    failure: (reason ?? .connection).stored
+                )
+                return false
+            case .ambiguousTimeout:
                 _ = try? backend.apply(.failed(clientKey: key, failure: (reason ?? .unknownDelivery).stored), environmentID: environmentID)
+                report(key, .failed(nil, reason))
+                return false
+            case .permanentEntryFailure:
+                if let rejection {
+                    _ = try? backend.apply(.rejected(clientKey: key, reason: rejection.stored), environmentID: environmentID)
+                } else {
+                    _ = try? backend.apply(.failed(clientKey: key, failure: (reason ?? .unknownDelivery).stored), environmentID: environmentID)
+                }
+                report(key, .failed(rejection, reason))
+                return true
             }
-            report(key, .failed(rejection, reason))
-            if case GoatCoreError.environmentOffline = error { return false }
-            return true
         }
     }
 

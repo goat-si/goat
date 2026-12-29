@@ -227,10 +227,11 @@ extension InboxViewModel {
 
 /// The outbox entry of an answer given while its computer was away.
 enum InboxOutboxEntryID {
-    private static let kinds = ["approval-", "dismiss-"]
+    private static let kinds = ["approval-", "dismiss-", "answer-"]
 
     static func approval(_ requestID: String, key: String) -> String { kinds[0] + requestID + "-" + key }
     static func dismissal(_ requestID: String, key: String) -> String { kinds[1] + requestID + "-" + key }
+    static func answer(_ requestID: String, key: String) -> String { kinds[2] + requestID + "-" + key }
 
     /// The key is a UUID, so its length says where the request id ends.
     static func requestID(in entryID: String) -> String? {
