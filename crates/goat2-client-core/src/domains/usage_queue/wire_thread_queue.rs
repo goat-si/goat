@@ -9,12 +9,16 @@ use serde_json::{Map, Value, json};
 
 use super::UsageQueueError;
 use super::wire_common::{
-    MAX_STOP_AGENTS_TARGETS, WireFrameOutput, WireMachineRef, build_frame_output,
-    parse_closed_params, validate_absolute_worktree_path, validate_frame_id,
-    validate_lowercase_sha256, validate_optional_frame_id, validate_optional_machine,
-    validate_safe_nonneg_i64, validate_trimmed_bounded, validate_u32_from_i64,
+    MAX_STOP_AGENTS_TARGETS, WireFrameOutput, build_frame_output, parse_closed_params,
+    validate_absolute_worktree_path, validate_frame_id, validate_lowercase_sha256,
+    validate_optional_frame_id, validate_safe_nonneg_i64, validate_trimmed_bounded,
+    validate_u32_from_i64,
 };
 use super::wire_thread_queue_types::*;
+
+#[path = "wire_helpers.rs"]
+pub(super) mod wire_helpers;
+use wire_helpers::insert_opt_machine;
 
 /// All 17 `PAR-07` Thread Worktree, Goal & Queue Control frame discriminants.
 pub const SUPPORTED_THREAD_QUEUE_FRAME_TYPES: &[&str] = &[
@@ -36,18 +40,6 @@ pub const SUPPORTED_THREAD_QUEUE_FRAME_TYPES: &[&str] = &[
     "get_turn_item",
     "set_machine_interest",
 ];
-
-fn insert_opt_machine(
-    obj: &mut Map<String, Value>,
-    machine: Option<WireMachineRef>,
-) -> Result<(), UsageQueueError> {
-    if let Some(m) = validate_optional_machine(machine)? {
-        let v = serde_json::to_value(m)
-            .map_err(|err| UsageQueueError::invalid_json(err.to_string()))?;
-        obj.insert("machine".to_owned(), v);
-    }
-    Ok(())
-}
 
 /// Builds a closed-schema wire frame for any of the 17 `PAR-07` thread/queue operations.
 pub fn build_thread_queue_frame(

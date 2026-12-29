@@ -1,3 +1,4 @@
+pub(super) use crate::text_util::decode_hex_pair;
 use url::Url;
 
 use super::prompt::{read_prompt, split_prompt};
@@ -222,21 +223,6 @@ fn contains_encoded_backslash(s: &str) -> bool {
         i += 1;
     }
     false
-}
-
-pub(super) fn decode_hex_pair(hi: u8, lo: u8) -> Option<u8> {
-    let h = hex_nibble(hi)?;
-    let l = hex_nibble(lo)?;
-    Some((h << 4) | l)
-}
-
-fn hex_nibble(b: u8) -> Option<u8> {
-    match b {
-        b'0'..=b'9' => Some(b - b'0'),
-        b'a'..=b'f' => Some(b - b'a' + 10),
-        b'A'..=b'F' => Some(b - b'A' + 10),
-        _ => None,
-    }
 }
 
 fn extract_raw_scheme(s: &str) -> Result<&str, DeepLinkError> {

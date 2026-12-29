@@ -88,63 +88,20 @@ pub enum FfiLiveViewInputAction {
 
 impl fmt::Debug for FfiLiveViewInputAction {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Avoid cloning secret keystroke/text strings while reusing `LiveViewInputAction`'s
+        // canonical redacted Debug formatting.
         match self {
-            Self::Tap { x, y } => f.debug_struct("Tap").field("x", x).field("y", y).finish(),
-            Self::PointerMove { x, y } => f
-                .debug_struct("PointerMove")
-                .field("x", x)
-                .field("y", y)
-                .finish(),
-            Self::PointerDown { x, y, button } => f
-                .debug_struct("PointerDown")
-                .field("x", x)
-                .field("y", y)
-                .field("button", button)
-                .finish(),
-            Self::PointerUp { x, y, button } => f
-                .debug_struct("PointerUp")
-                .field("x", x)
-                .field("y", y)
-                .field("button", button)
-                .finish(),
-            Self::Scroll {
-                x,
-                y,
-                delta_x,
-                delta_y,
-            } => f
-                .debug_struct("Scroll")
-                .field("x", x)
-                .field("y", y)
-                .field("delta_x", delta_x)
-                .field("delta_y", delta_y)
-                .finish(),
-            Self::Swipe {
-                start_x,
-                start_y,
-                end_x,
-                end_y,
-                duration_ms,
-            } => f
-                .debug_struct("Swipe")
-                .field("start_x", start_x)
-                .field("start_y", start_y)
-                .field("end_x", end_x)
-                .field("end_y", end_y)
-                .field("duration_ms", duration_ms)
-                .finish(),
             Self::TextInput { text } => {
                 write!(f, "TextInput {{ text: <{} bytes> }}", text.len())
             }
-            Self::KeyPress { down, .. } => f
-                .debug_struct("KeyPress")
-                .field("key", &"<redacted>")
-                .field("down", down)
-                .finish(),
-            Self::HistoryNavigate { back } => f
-                .debug_struct("HistoryNavigate")
-                .field("back", back)
-                .finish(),
+            Self::KeyPress { down, .. } => fmt::Debug::fmt(
+                &LiveViewInputAction::KeyPress {
+                    key: String::new(),
+                    down: *down,
+                },
+                f,
+            ),
+            other => fmt::Debug::fmt(&LiveViewInputAction::from(other.clone()), f),
         }
     }
 }
