@@ -57,14 +57,36 @@ pub struct RemoteHostInfo {
     pub id: String,
     #[serde(default)]
     pub device_name: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_lenient_opt_string"
+    )]
     pub hostname: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_lenient_opt_bool"
+    )]
     pub is_local: Option<bool>,
     #[serde(default)]
     pub online: bool,
     #[serde(default)]
     pub remote_control_enabled: bool,
+}
+
+fn deserialize_lenient_opt_string<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<Value>::deserialize(deserializer)?.and_then(|v| v.as_str().map(str::to_owned)))
+}
+
+fn deserialize_lenient_opt_bool<'de, D>(deserializer: D) -> Result<Option<bool>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<Value>::deserialize(deserializer)?.and_then(|v| v.as_bool()))
 }
 
 /// Normalized names that identify this local machine for confirming Remote Control locality.
@@ -122,7 +144,38 @@ impl LocalMachineIdentity {
 fn normalize_machine_name(raw: &str) -> Option<String> {
     let lower = raw.trim().trim_end_matches('.').to_lowercase();
     let stripped = lower.strip_suffix(".local").unwrap_or(&lower).trim();
-    (!stripped.is_empty()).then(|| stripped.to_owned())
+    if stripped.is_empty() || is_generic_machine_name(stripped) {
+        return None;
+    }
+    Some(stripped.to_owned())
+}
+
+fn is_generic_machine_name(normalized: &str) -> bool {
+    matches!(
+        normalized,
+        "localhost"
+            | "localhost.localdomain"
+            | "127.0.0.1"
+            | "::1"
+            | "mac"
+            | "macbook"
+            | "macbook pro"
+            | "macbook-pro"
+            | "macbook air"
+            | "macbook-air"
+            | "imac"
+            | "mac mini"
+            | "mac-mini"
+            | "mac studio"
+            | "mac-studio"
+            | "mac pro"
+            | "mac-pro"
+            | "desktop"
+            | "laptop"
+            | "pc"
+            | "computer"
+            | "unknown"
+    )
 }
 
 fn os_hostname() -> Option<String> {
@@ -226,6 +279,9 @@ fn host_matches_local_name(host: &RemoteHostInfo, local: &LocalMachineIdentity) 
 }
 
 /// Fail-closed check: true ONLY when `host` is confirmed to be THIS local machine.
+///
+/// Note: when `/remote/hosts` does not report a stable local host flag (`isLocal`), locality falls
+/// back to a unique non-generic machine-name match against this host's OS hostname / friendly name.
 fn is_host_confirmed_local_in(
     host: &RemoteHostInfo,
     all_hosts: &[RemoteHostInfo],
@@ -238,14 +294,25 @@ fn is_host_confirmed_local_in(
     if host.is_local == Some(false) {
         return false;
     }
-    if host.is_local == Some(true) || host.id.eq_ignore_ascii_case("local") {
-        return true;
-    }
-    if all_hosts.iter().any(|other| {
+    let is_explicit_local = host.is_local == Some(true) || host.id.eq_ignore_ascii_case("local");
+    let other_explicit_local = all_hosts.iter().any(|other| {
         other.id != host.id
             && (other.is_local == Some(true) || other.id.eq_ignore_ascii_case("local"))
-    }) {
+    });
+    if other_explicit_local {
         return false;
+    }
+    if is_explicit_local {
+        // If the server also sent an explicit hostname, reject contradictory locality claims.
+        if let Some(hostname) = host
+            .hostname
+            .as_deref()
+            .filter(|value| !value.trim().is_empty())
+            && !local.matches(hostname)
+        {
+            return false;
+        }
+        return true;
     }
     if !host_matches_local_name(host, local) {
         return false;
@@ -1142,7 +1209,7 @@ mod tests {
 
     #[test]
     fn host_locality_confirmation_is_strict_and_fail_closed() {
-        let local = LocalMachineIdentity::from_names(&["Mac-Studio.local", "Jun's Mac Studio"]);
+        let local = LocalMachineIdentity::from_names(&["juns-studio.local", "Jun's Mac Studio"]);
         let host = |id: &str,
                     device_name: Option<&str>,
                     hostname: Option<&str>,
@@ -1157,7 +1224,7 @@ mod tests {
 
         // Matching deviceName (case-insensitive, .local stripped) uniquely confirms local.
         let remote = host("host-r", Some("office-mac"), None, None);
-        let mine = host("host-l", Some("mac-studio"), None, None);
+        let mine = host("host-l", Some("juns-studio"), None, None);
         let pair = [remote.clone(), mine.clone()];
         assert!(is_host_confirmed_local_in(&mine, &pair, None, &local));
         assert!(!is_host_confirmed_local_in(&remote, &pair, None, &local));
@@ -1179,15 +1246,25 @@ mod tests {
             &local
         ));
 
+        // Generic/loopback names fail closed even if unique.
+        let generic_local = LocalMachineIdentity::from_names(&["MacBook Pro", "localhost"]);
+        let generic_host = host("host-g", Some("MacBook Pro"), None, None);
+        assert!(!is_host_confirmed_local_in(
+            &generic_host,
+            std::slice::from_ref(&generic_host),
+            None,
+            &generic_local
+        ));
+
         // Duplicate matching deviceNames fail closed (ambiguous).
         let dup_a = host("host-a", Some("Jun's Mac Studio"), None, None);
         let dup_b = host("host-b", Some("Jun's Mac Studio"), None, None);
         let dups = [dup_a.clone(), dup_b];
         assert!(!is_host_confirmed_local_in(&dup_a, &dups, None, &local));
 
-        // Explicit isLocal flag is authoritative.
+        // Explicit isLocal flag is authoritative when unambiguous and non-contradictory.
         let flag_local = host("host-1", Some("other-label"), None, Some(true));
-        let flag_remote = host("host-2", Some("mac-studio"), None, Some(false));
+        let flag_remote = host("host-2", Some("juns-studio"), None, Some(false));
         assert!(is_host_confirmed_local_in(
             &flag_local,
             &[flag_local.clone(), flag_remote.clone()],
@@ -1196,18 +1273,57 @@ mod tests {
         ));
         assert!(!is_host_confirmed_local_in(
             &flag_remote,
-            &[flag_local, flag_remote.clone()],
+            &[flag_local.clone(), flag_remote.clone()],
+            None,
+            &local
+        ));
+
+        // Multiple hosts claiming isLocal: true fail closed (ambiguous).
+        let flag_local_2 = host("host-3", Some("another-label"), None, Some(true));
+        assert!(!is_host_confirmed_local_in(
+            &flag_local,
+            &[flag_local.clone(), flag_local_2],
+            None,
+            &local
+        ));
+
+        // Contradictory isLocal: true with mismatched hostname fails closed.
+        let conflicting = host(
+            "host-c",
+            Some("juns-studio"),
+            Some("other-box.local"),
+            Some(true),
+        );
+        assert!(!is_host_confirmed_local_in(
+            &conflicting,
+            std::slice::from_ref(&conflicting),
             None,
             &local
         ));
 
         // Mismatched hostname overrides a matching deviceName.
-        let mismatch = host("host-m", Some("mac-studio"), Some("other-box.local"), None);
+        let mismatch = host("host-m", Some("juns-studio"), Some("other-box.local"), None);
         assert!(!is_host_confirmed_local_in(
             &mismatch,
             std::slice::from_ref(&mismatch),
             None,
             &local
         ));
+
+        // Malformed optional fields (non-bool isLocal, non-string hostname) do not break host list parsing.
+        let parsed: Vec<RemoteHostInfo> = serde_json::from_value(json!([
+            {
+                "id": "host-1",
+                "deviceName": "juns-studio",
+                "hostname": 12345,
+                "isLocal": "yes",
+                "online": true,
+                "remoteControlEnabled": true
+            }
+        ]))
+        .expect("lenient deserialization preserves host entry");
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].hostname, None);
+        assert_eq!(parsed[0].is_local, None);
     }
 }

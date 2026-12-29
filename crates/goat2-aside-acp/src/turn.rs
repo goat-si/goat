@@ -345,7 +345,10 @@ async fn run_remote_turn(
         })
         .map_err(|e| AsideError::internal(format!("failed writing active session journal: {e}")))?;
 
-    let confirmed_local = remote.is_host_confirmed_local(host_id).await;
+    let confirmed_local = tokio::select! {
+        () = raised(&mut cancel_rx) => return Ok((String::new(), CANCELLED.to_owned())),
+        confirmed = remote.is_host_confirmed_local(host_id) => confirmed,
+    };
     let effective_prompt = if snap.committed_selection.is_none()
         && snap.project_id.is_none()
         && !snap.working_dirs.is_empty()

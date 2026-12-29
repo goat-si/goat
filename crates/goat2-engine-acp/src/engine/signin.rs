@@ -154,6 +154,36 @@ impl SigninPending {
             }
         }
     }
+
+    async fn start_continuation_with(
+        &self,
+        key: &str,
+        inputs: Vec<EngineInput>,
+        settings: &TurnSettings,
+        gate: Option<Arc<dyn SendGate>>,
+    ) -> TurnStartResult {
+        let goat_turn = self
+            .goat_turn
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        let Some(live) = self.live() else {
+            return TurnStartResult::Declined {
+                reason: "the agent has not started".into(),
+            };
+        };
+        let res = match gate {
+            Some(gate) => {
+                live.start_continuation_gated(key, inputs, settings, Some(gate))
+                    .await
+            }
+            None => live.start_continuation(key, inputs, settings).await,
+        };
+        if matches!(res, TurnStartResult::Accepted { .. }) {
+            live.set_goat_turn(goat_turn);
+        }
+        res
+    }
 }
 
 #[async_trait]
@@ -237,12 +267,8 @@ impl EngineSession for SigninPending {
         inputs: Vec<EngineInput>,
         settings: &TurnSettings,
     ) -> TurnStartResult {
-        match self.live() {
-            Some(live) => live.start_continuation(key, inputs, settings).await,
-            None => TurnStartResult::Declined {
-                reason: "the agent has not started".into(),
-            },
-        }
+        self.start_continuation_with(key, inputs, settings, None)
+            .await
     }
 
     async fn start_continuation_gated(
@@ -252,15 +278,8 @@ impl EngineSession for SigninPending {
         settings: &TurnSettings,
         gate: Option<Arc<dyn SendGate>>,
     ) -> TurnStartResult {
-        match self.live() {
-            Some(live) => {
-                live.start_continuation_gated(key, inputs, settings, gate)
-                    .await
-            }
-            None => TurnStartResult::Declined {
-                reason: "the agent has not started".into(),
-            },
-        }
+        self.start_continuation_with(key, inputs, settings, gate)
+            .await
     }
 
     async fn withdraw_memory(
