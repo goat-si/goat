@@ -727,6 +727,8 @@ export declare const V1ThreadRightPanel: ComponentType<{
   /** The panel is the whole page (the Artifacts page, no chat column): it always fills the row, with no width cap, resize
    * handle or Maximize, and stays inline below 980px instead of becoming a sheet. */
   readonly fullPane?: boolean | undefined;
+  /** True when an outer host (Bot Chat's overlay sheet) already owns sheet presentation, keeping inline mode and its resize handle below 980px. */
+  readonly disableSheet?: boolean | undefined;
   /** False when this panel sits below a shared TopBar (Artifacts, BotHome) rather than at the window's top edge. */
   readonly ownsDesktopTitleBar?: boolean | undefined;
   /** The page of a side chat tab, by side thread id (P3-T's V1SideChatSurface); null when the thread offers no side chat. */

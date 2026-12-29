@@ -43,7 +43,7 @@ import type { InspectorTab, InspectorView } from "../feature-sdk/slots.ts";
 import { FeatureSlot } from "../feature-slots/FeatureSlot.tsx";
 import { DeferredMount } from "../bot-home/deferredMount.tsx";
 import { BotPanelSkeleton } from "../bot-home/BotTranscriptSkeleton.tsx";
-import { BOT_CHAT_MIN_WIDTH, BOT_PANEL_SHEET_SELECTOR, botPanelSheetQuery } from "../bot-home/botPanelLayout.ts";
+import { BOT_CHAT_MIN_WIDTH, BOT_PANEL_SHEET_GUTTER, BOT_PANEL_SHEET_SELECTOR, botPanelSheetQuery } from "../bot-home/botPanelLayout.ts";
 import { useNeedsYouCount } from "../requests/inboxCountFeed.ts";
 import { BotTopActions } from "../shell/BotTopActions.tsx";
 import { paneChordLabel, SPLIT_PICKER_KEYS } from "../split/paneChords.ts";
@@ -587,30 +587,29 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
   // v1's Home); opening it shows the sheet as left. Widening with the sheet open docks it.
   const botPanelShown = responsiveRightPanel.effectiveOpen || Boolean(ui.splitThreadId && ui.panelOpen);
   const botPanelKept = (responsiveRightPanel.isNarrow && ui.panelOpen) || responsiveRightPanel.overlayHeld;
+  const botPanelSheet = botPanelShown && responsiveRightPanel.overlayOpen && !ui.splitThreadId;
+  const botDiffPanelOpen = Boolean(!splitThreadId && !ui.panelThreadId && bot?.threadId && botDiffThreadId === bot.threadId && botDiffPanel.open);
+  const botDiffPanelMaximized = botPanelShown && botDiffPanelOpen && botDiffPanel.maximized;
   const [inspectorTabState, setInspectorTabState] = useState<InspectorView>({
     botId: null,
     tab: "activity",
   });
   const inspectorBot = bot ? threadKey(bot.botId, bot.card?.machine) : null; // main bots on two machines share an id
   const activeInspectorTab: InspectorTab = inspectorTabState.botId === inspectorBot ? inspectorTabState.tab : "activity";
-  const botInspectorActivityVisible =
-    botPanelShown &&
-    !splitThreadId &&
-    !ui.panelThreadId &&
-    !(bot?.threadId && botDiffThreadId === bot.threadId && botDiffPanel.open) &&
-    activeInspectorTab === "activity";
+  const botInspectorActivityVisible = botPanelShown && !splitThreadId && !ui.panelThreadId && !botDiffPanelOpen && activeInspectorTab === "activity";
   const botRightPanelContent = bot && (botPanelShown || botPanelKept)
     ? (splitThreadId
         ? <WithHostCards render={(cards) => <SplitThreadPaneRoute threadId={splitThreadId} cards={cards} onOpen={openSplitThreadFull} onOpenComputerUseSettings={() => setUi((s) => ({ mode: "settings", settingsPath: SETTINGS_COMPUTER_USE_PATH, settingsSearch: withPreservedScope(s.settingsSearch) }))} />} />
         : ui.panelThreadId
         ? <WorkerPanelRoute threadId={ui.panelThreadId} onBack={() => setUi({ panelThreadId: null })} onOpen={() => { responsiveRightPanel.closeOverlay(); setUi((s) => ({ mode: "threads", threadId: s.panelThreadId, panelThreadId: null })); }} />
-        : bot.threadId && botDiffThreadId === bot.threadId && botDiffPanel.open
-          ? <V1Boundary style={{ display: "flex", flexDirection: "column", height: "100%", minWidth: 0 }}>
+        : botDiffPanelOpen
+          ? <V1Boundary data-right-panel-column="" style={{ display: "flex", flex: botDiffPanelMaximized ? "1 1 0%" : "none", height: "100%", maxWidth: "100%", minWidth: 0, ["--workspace-topbar-height" as string]: "40px" }}>
               <V1ThreadRightPanel
                 threadId={botPanelThreadId}
                 cwd={effectiveThreadCwd(bot.card)}
                 container={botPanelRow}
-                siblingMinWidth={BOT_CHAT_MIN_WIDTH}
+                siblingMinWidth={botPanelSheet ? BOT_PANEL_SHEET_GUTTER : BOT_CHAT_MIN_WIDTH}
+                disableSheet
                 ownsDesktopTitleBar={false}
                 agentsSurface={botAgentsSurface}
                 back={{ label: webTForLocale("botHome.peekBack", undefined, locale), onClick: () => setBotDiffThreadId(null) }}
@@ -635,38 +634,19 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
               activeTab: activeInspectorTab, activeBucket: inspectorTabState.botId === inspectorBot ? (inspectorTabState.bucket ?? null) : null, onBucketChange: (bucket) => setInspectorTabState({ botId: inspectorBot, tab: activeInspectorTab, bucket }),
               onTabChange: (nextTab) => setInspectorTabState((s) => ({ botId: inspectorBot, tab: nextTab, bucket: s.botId === inspectorBot ? (s.bucket ?? null) : null })) }} /></DeferredMount>)
     : null;
-  const botPanelSheet = botPanelShown && responsiveRightPanel.overlayOpen && !ui.splitThreadId;
-  // The docked inspector and worker panel resize by their left edge (#4245); a split thread pane and the turn diff
-  // size themselves.
-  const botPanelResizable = !botPanelSheet && !splitThreadId && !(bot?.threadId && botDiffThreadId === bot.threadId && botDiffPanel.open);
+  // The docked inspector and worker panel resize by their left edge (#4245); a split thread pane and the turn diff size themselves.
+  const botPanelResizable = !botPanelSheet && !splitThreadId && !botDiffPanelOpen;
   const botRightPanel = !botRightPanelContent ? null : (
     <>
-      {botPanelSheet ? <div
-        data-right-panel-scrim=""
-        aria-hidden="true"
-        onClick={responsiveRightPanel.closeOverlay}
-        style={{
-          backgroundColor: "var(--goat2-backdrop, #F2F2F3)",
-          inset: 0,
-          opacity: 0.65,
-          position: "absolute",
-          zIndex: 35,
-        }}
-      /> : null}
+      {botPanelSheet ? <div data-right-panel-scrim="" aria-hidden="true" onClick={responsiveRightPanel.closeOverlay} style={{ backgroundColor: "var(--goat2-backdrop, #F2F2F3)", inset: 0, opacity: 0.65, position: "absolute", zIndex: 35 }} /> : null}
       <div
         data-right-panel-overlay={botPanelSheet ? "true" : undefined}
         {...(botPanelSheet && bot ? { role: "dialog", "aria-modal": true, "aria-label": bot.name, tabIndex: -1 } : {})}
         hidden={!botPanelShown}
         style={!botPanelShown ? { display: "none" } : !botPanelSheet ? { display: "contents" } : {
-          backgroundColor: "var(--goat2-canvas, #FFFFFF)",
-          bottom: 0,
-          boxShadow: "var(--goat2-shadow-dialog)",
-          display: "flex",
-          maxWidth: "calc(100% - 16px)",
-          position: "absolute",
-          right: 0,
-          top: 0,
-          zIndex: 40,
+          backgroundColor: "var(--goat2-canvas, #FFFFFF)", bottom: 0, boxShadow: "var(--goat2-shadow-dialog)", display: "flex",
+          ...(botDiffPanelMaximized ? { left: 0, maxWidth: "100%", width: "100%" } : { maxWidth: `calc(100% - ${BOT_PANEL_SHEET_GUTTER}px)` }),
+          position: "absolute", right: 0, top: 0, zIndex: 40,
         }}
       >
         <BotPanelDock resizable={botPanelResizable}>{botRightPanelContent}</BotPanelDock>
@@ -676,7 +656,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
   const mainArea = pendingChat
     ? <P.Main chat={<>{chatTabs}{pendingChat}</>} panel={null} />
     : bot
-    ? <SplitThreadLayout split={Boolean(ui.splitThreadId && botRightPanelContent)} title={splitTitle} onSwitch={openSplitDialog} onOpenFull={splitThreadId && splitTitle !== null ? () => openSplitThreadFull(splitThreadId) : undefined} onClose={closeSplitPane} rowRef={setBotPanelRow} navigationKey={botPanelThreadId ?? ""} chat={<div data-bot-chat-column="" style={{ display: "flex", flexDirection: "column", flex: 1, minWidth: 0, minHeight: 0 }}>{chatTabs}<BotChatRoute key={JSON.stringify([bot.poolKey, bot.botId, botPanelThreadId])} bot={bot} rightPanelOpen={botInspectorActivityVisible} onOpenTask={(id) => { setUi({ splitThreadId: null, panelThreadId: id, panelOpen: true }); responsiveRightPanel.openOverlay(); }} onOpenWork={() => { setBotDiffThreadId(null); setInspectorTabState({ botId: inspectorBot, tab: "activity" }); setUi({ splitThreadId: null, panelThreadId: null, panelOpen: true }); responsiveRightPanel.openOverlay(); setBotWorkFocusNonce((n) => n + 1); setWorkFocusRequest((r) => ({ botId: bot.botId, nonce: (r?.nonce ?? 0) + 1 })); }} onShowTurnDiff={showBotThreadPanel} onOpenComputerUseSettings={() => setUi((s) => ({ mode: "settings", settingsPath: SETTINGS_COMPUTER_USE_PATH, settingsSearch: bot.card?.machine ? { scopeMachine: bot.card.machine.nodeId } : withPreservedScope(s.settingsSearch) }))}
+    ? <SplitThreadLayout split={Boolean(ui.splitThreadId && botRightPanelContent)} chatAway={botDiffPanelMaximized && !botPanelSheet} title={splitTitle} onSwitch={openSplitDialog} onOpenFull={splitThreadId && splitTitle !== null ? () => openSplitThreadFull(splitThreadId) : undefined} onClose={closeSplitPane} rowRef={setBotPanelRow} navigationKey={botPanelThreadId ?? ""} chat={<div data-bot-chat-column="" style={{ display: "flex", flexDirection: "column", flex: 1, minWidth: 0, minHeight: 0 }}>{chatTabs}<BotChatRoute key={JSON.stringify([bot.poolKey, bot.botId, botPanelThreadId])} bot={bot} rightPanelOpen={botInspectorActivityVisible} onOpenTask={(id) => { setUi({ splitThreadId: null, panelThreadId: id, panelOpen: true }); responsiveRightPanel.openOverlay(); }} onOpenWork={() => { setBotDiffThreadId(null); setInspectorTabState({ botId: inspectorBot, tab: "activity" }); setUi({ splitThreadId: null, panelThreadId: null, panelOpen: true }); responsiveRightPanel.openOverlay(); setBotWorkFocusNonce((n) => n + 1); setWorkFocusRequest((r) => ({ botId: bot.botId, nonce: (r?.nonce ?? 0) + 1 })); }} onShowTurnDiff={showBotThreadPanel} onOpenComputerUseSettings={() => setUi((s) => ({ mode: "settings", settingsPath: SETTINGS_COMPUTER_USE_PATH, settingsSearch: bot.card?.machine ? { scopeMachine: bot.card.machine.nodeId } : withPreservedScope(s.settingsSearch) }))}
       onOpenBotSettings={() => leaveBotFor({ mode: "settings", settingsPath: SETTINGS_GOAT_BOT_PATH, settingsSearch: { botId: bot.botId, ...(bot.card?.machine ? { scopeMachine: bot.card.machine.nodeId } : {}) } })} onOpenProviderSettings={(instanceId) => leaveBotFor({ mode: "settings", settingsPath: SETTINGS_PROVIDERS_PATH, settingsSearch: { instanceId, ...(bot.card?.machine ? { scopeMachine: bot.card.machine.nodeId } : {}) } })} /></div>} panel={botRightPanel} />
     : <P.Main chat={poolMain && poolMain !== "waiting" && connection === "open"
       ? <div role="status" style={{ alignItems: "center", color: "var(--goat2-muted)", display: "flex", flex: 1, fontSize: 13, justifyContent: "center", padding: 24, textAlign: "center" }}>{webT("context.cannotAccept")}</div>

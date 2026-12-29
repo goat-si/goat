@@ -154,6 +154,8 @@ export interface V1ThreadRightPanelProps {
   readonly siblingMinWidth?: number | undefined;
   /** The whole page (Artifacts, no chat): maximized frame while open, never a sheet, no Maximize (surfaces.types.ts). */
   readonly fullPane?: boolean | undefined;
+  /** True when an outer host (Bot Chat's overlay sheet) already owns sheet presentation, keeping inline mode and its resize handle below 980px. */
+  readonly disableSheet?: boolean | undefined;
   /** False when this panel sits below a shared TopBar (Artifacts, BotHome) rather than at the window's top edge. */
   readonly ownsDesktopTitleBar?: boolean | undefined;
   /** The page of a side chat tab, by side thread id (P3-T's V1SideChatSurface); null when the thread offers no side chat (v1 draws nothing). */
@@ -203,7 +205,7 @@ const sideChatThreadId = (surface: RightPanelSurface): string | null =>
 const NO_CARDS: Readonly<Record<string, ThreadCard>> = {};
 
 export function V1ThreadRightPanel(props: V1ThreadRightPanelProps) {
-  const panel = useThreadRightPanel(props.panelKey ?? props.threadId, props.fullPane === true);
+  const panel = useThreadRightPanel(props.panelKey ?? props.threadId, props.fullPane === true, props.disableSheet === true);
   const panelKey = scopedThreadKey(panel.ref);
   // ratchet-allow react-effect-hooks -- tracks the currently viewed thread so Goat2BrowserHost auto-reveals agent tabs only for the active thread
   useEffect(() => retainViewedRightPanelThread(panelKey), [panelKey]);
