@@ -247,10 +247,7 @@ where
         return SurfaceResult::NeedsHuman {
             handoff: Handoff {
                 handoff_id: offer.offer_id.clone(),
-                approval: Some(Box::new(HandoffApproval {
-                    request_id: offer.offer_id.clone(),
-                    approval_digest: offer_hash.clone(),
-                })),
+                approval: HandoffApproval::message(offer.offer_id.clone(), offer_hash.clone()),
                 kind: "human_approval_r4".to_owned(),
                 title,
                 state: "pending".to_owned(),
