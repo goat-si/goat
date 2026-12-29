@@ -51,7 +51,7 @@ pub const DENY_WORDS: [&str; 6] = ["no", "n", "deny", "reject", "거절", "취�
 /// first-time SSH host keys and machine identities. Matched as a path (`storage.clean`), a
 /// direct tool name (`goat_storage_clean`, `mcp__goat__goat_storage_clean`) or a code-cell
 /// blocked path.
-pub const EXPLICIT_CARD_PATHS: [&str; 11] = [
+pub const EXPLICIT_CARD_PATHS: [&str; 12] = [
     "project.delete",
     "thread.delete",
     "thread.delete_finished",
@@ -61,6 +61,7 @@ pub const EXPLICIT_CARD_PATHS: [&str; 11] = [
     "request.ask",
     "ssh.host_add",
     "machine.trust",
+    "machine.forget",
     "host_key_changed",
     "hostkeychanged",
 ];

@@ -233,6 +233,12 @@ pub(in super::super) const MCP_CATALOG_GROUPS: &[CatalogGroup] = &[
             "ssh.host_add",
             "ssh.host_forget",
             "ssh.thread_launch",
+            "pen.phone_pairings",
+            "pen.pair_machine",
+            "pen.unpair_machine",
+            "pen.create_phone_invite",
+            "pen.answer_phone_pairing",
+            "pen.cancel_phone_invite",
         ],
     },
     CatalogGroup {

@@ -1,0 +1,405 @@
+[
+  {
+    "path": "pen.phone_pairings",
+    "name": "goat_pen_phone_pairings",
+    "summary": "List paired phones and pending phone pairing requests with 6-digit SAS codes.",
+    "description": "Read-only inspection of paired phones (redacted metadata only; no private keys) and pending phone pairing requests waiting for human confirmation (including each request's 6-digit SAS verification code).",
+    "guide": "Call before pen.answer_phone_pairing or after pen.create_phone_invite to inspect paired phones and waiting pairings. Never returns private keys, signing seeds, or raw QR secrets.",
+    "effect": "read",
+    "requires": "thread",
+    "hostRoutable": false,
+    "annotations": {
+      "title": "List phone pairings",
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "required": [],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Inspect paired phones and pending pairing requests",
+        "args": {}
+      }
+    ]
+  },
+  {
+    "path": "pen.pair_machine",
+    "name": "goat_pen_pair_machine",
+    "summary": "Guided R4 single-use human-confirmed VM/machine Pen attach, reattach, re-trust, or invite.",
+    "description": "Attach or reattach a VM/machine over Pen 2 (`enable` a disabled bound machine, `retrust` a changed Pen node identity, or create a 10-minute `invite` for a new VM). Always RiskClass R4: never auto-approved in FullAccess or Auto, never leasable via ScopedTaskLease, and never approvable by DeviceKey. Without humanApproval, returns a signed single-use R4 confirmation offer in needs_human showing exact target identity, fingerprint, and reversibility.",
+    "guide": "First call without humanApproval to receive a signed R4 human_approval/1 offer showing the exact VM/machine identity, Pen node fingerprint, and action summary. A person confirms with 1 click in-app on desktop or a paired phone (no biometric prompt required); submit the signed offer and approval in humanApproval to execute once. Raw private keys and invite secrets never appear in logs or unapproved responses. Reconcile with machine.status.",
+    "effect": "destructive",
+    "capability": "settings.write",
+    "idempotency": "key",
+    "keyRequired": true,
+    "reconcile": "machine.status",
+    "requires": "thread",
+    "hostRoutable": false,
+    "annotations": {
+      "title": "Pair or reattach a Pen machine (R4)",
+      "idempotentHint": false,
+      "openWorldHint": false
+    },
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": ["enable", "retrust", "invite"],
+          "description": "enable: reattach a disabled bound VM/machine; retrust: accept a changed Pen node identity; invite: open a 10-minute Pen invite for a new VM."
+        },
+        "target": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Required for mode='enable': bound device id, Pen node id, or unique machine name."
+        },
+        "penNodeId": {
+          "type": "string",
+          "minLength": 26,
+          "maxLength": 26,
+          "description": "Required for mode='retrust': 26-character lowercase base32 Pen node id."
+        },
+        "deviceId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Required for mode='retrust': bound machine device id."
+        },
+        "machineLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "Required for mode='invite': human-readable label for the VM/machine being onboarded (e.g. cc-15)."
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500,
+          "description": "Optional agent explanation shown separately as unverified context on the R4 popup."
+        },
+        "leaseId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Always refused for R4 actions (approval_lease_not_allowed)."
+        },
+        "humanApproval": {
+          "type": "object",
+          "description": "Single-use R4 human_approval/1 offer and signed human confirmation.",
+          "properties": {
+            "offer": { "type": "object" },
+            "approval": { "type": "object" }
+          },
+          "required": ["offer", "approval"],
+          "additionalProperties": false
+        },
+        "clientRequestId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Caller-generated idempotency key."
+        }
+      },
+      "required": ["mode", "clientRequestId"],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Request R4 human confirmation to reattach a disabled VM",
+        "args": {
+          "mode": "enable",
+          "target": "cc-15",
+          "reason": "Reattach cc-15 worker VM for Linux builds",
+          "clientRequestId": "pen-pair-cc15-1"
+        }
+      }
+    ]
+  },
+  {
+    "path": "pen.unpair_machine",
+    "name": "goat_pen_unpair_machine",
+    "summary": "Guided R4 single-use human-confirmed VM/machine Pen detach or hard unpair.",
+    "description": "Detach a bound VM/machine from this host over Pen 2 (`disable` for reversible soft-detach keeping its binding, or `forget` to drop the binding, link, and cached cards). Always RiskClass R4: never auto-approved, never leasable, and never approvable by DeviceKey.",
+    "guide": "First call without humanApproval to receive a signed R4 human_approval/1 offer showing exact target machine name, device id, Pen node fingerprint, and reversibility details. After 1-click human confirmation on desktop or a paired phone, submit humanApproval to execute once. Reconcile with machine.status.",
+    "effect": "destructive",
+    "capability": "settings.write",
+    "idempotency": "key",
+    "keyRequired": true,
+    "reconcile": "machine.status",
+    "requires": "thread",
+    "hostRoutable": false,
+    "annotations": {
+      "title": "Detach or unpair a Pen machine (R4)",
+      "idempotentHint": false,
+      "openWorldHint": false
+    },
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "target": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Bound device id, Pen node id, or unique machine name to detach."
+        },
+        "mode": {
+          "type": "string",
+          "enum": ["disable", "forget"],
+          "description": "disable (default): reversible soft-detach; forget: hard unpair dropping binding and cached cards."
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500,
+          "description": "Optional agent explanation shown separately as unverified context on the R4 popup."
+        },
+        "leaseId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Always refused for R4 actions (approval_lease_not_allowed)."
+        },
+        "humanApproval": {
+          "type": "object",
+          "description": "Single-use R4 human_approval/1 offer and signed human confirmation.",
+          "properties": {
+            "offer": { "type": "object" },
+            "approval": { "type": "object" }
+          },
+          "required": ["offer", "approval"],
+          "additionalProperties": false
+        },
+        "clientRequestId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Caller-generated idempotency key."
+        }
+      },
+      "required": ["target", "clientRequestId"],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Request R4 human confirmation to soft-detach a VM",
+        "args": {
+          "target": "cc-15",
+          "mode": "disable",
+          "reason": "Pause cc-15 worker VM while idle",
+          "clientRequestId": "pen-unpair-cc15-1"
+        }
+      }
+    ]
+  },
+  {
+    "path": "pen.create_phone_invite",
+    "name": "goat_pen_create_phone_invite",
+    "summary": "Guided R4 single-use human-confirmed 2-minute phone pairing invite creation.",
+    "description": "Open a single-use 2-minute phone pairing invite on this host. Always RiskClass R4: never auto-approved, never leasable, and never approvable by DeviceKey. Raw QR secrets never leave the local UI socket and never appear in MCP responses, errors, or logs.",
+    "guide": "Call without humanApproval to receive a signed R4 offer naming this machine and its Pen node fingerprint. After 1-click human confirmation, submit humanApproval to arm the 2-minute phone invite and then monitor pending pairings with pen.phone_pairings.",
+    "effect": "destructive",
+    "capability": "settings.write",
+    "idempotency": "key",
+    "keyRequired": true,
+    "reconcile": "pen.phone_pairings",
+    "requires": "thread",
+    "hostRoutable": false,
+    "annotations": {
+      "title": "Create a 2-minute phone pairing invite (R4)",
+      "idempotentHint": false,
+      "openWorldHint": false
+    },
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500,
+          "description": "Optional agent explanation shown separately as unverified context on the R4 popup."
+        },
+        "leaseId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Always refused for R4 actions (approval_lease_not_allowed)."
+        },
+        "humanApproval": {
+          "type": "object",
+          "description": "Single-use R4 human_approval/1 offer and signed human confirmation.",
+          "properties": {
+            "offer": { "type": "object" },
+            "approval": { "type": "object" }
+          },
+          "required": ["offer", "approval"],
+          "additionalProperties": false
+        },
+        "clientRequestId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Caller-generated idempotency key."
+        }
+      },
+      "required": ["clientRequestId"],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Request R4 human confirmation to open a 2-minute phone invite",
+        "args": {
+          "reason": "Pair owner's phone to this host",
+          "clientRequestId": "pen-phone-invite-1"
+        }
+      }
+    ]
+  },
+  {
+    "path": "pen.answer_phone_pairing",
+    "name": "goat_pen_answer_phone_pairing",
+    "summary": "Guided R4 single-use human-confirmed phone pairing accept or decline with 6-digit SAS code.",
+    "description": "Accept or decline a waiting phone pairing request. Always RiskClass R4: displays the waiting phone's name, platform, pairingId, and exact 6-digit SAS verification code in the signed R4 confirmation popup.",
+    "guide": "Inspect waiting pairings with pen.phone_pairings first, then call pen.answer_phone_pairing without humanApproval to generate the R4 offer containing the exact 6-digit SAS code. Submit the signed humanApproval after 1-click human confirmation.",
+    "effect": "destructive",
+    "capability": "settings.write",
+    "idempotency": "key",
+    "keyRequired": true,
+    "reconcile": "pen.phone_pairings",
+    "requires": "thread",
+    "hostRoutable": false,
+    "annotations": {
+      "title": "Answer a pending phone pairing (R4)",
+      "idempotentHint": false,
+      "openWorldHint": false
+    },
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "pairingId": {
+          "type": "string",
+          "minLength": 26,
+          "maxLength": 26,
+          "description": "26-character lowercase base32 pairing id from pen.phone_pairings."
+        },
+        "accept": {
+          "type": "boolean",
+          "description": "true to admit the phone; false to decline."
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500,
+          "description": "Optional agent explanation shown separately as unverified context on the R4 popup."
+        },
+        "leaseId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Always refused for R4 actions (approval_lease_not_allowed)."
+        },
+        "humanApproval": {
+          "type": "object",
+          "description": "Single-use R4 human_approval/1 offer and signed human confirmation.",
+          "properties": {
+            "offer": { "type": "object" },
+            "approval": { "type": "object" }
+          },
+          "required": ["offer", "approval"],
+          "additionalProperties": false
+        },
+        "clientRequestId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Caller-generated idempotency key."
+        }
+      },
+      "required": ["pairingId", "accept", "clientRequestId"],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Request R4 human confirmation to accept a pending phone pairing",
+        "args": {
+          "pairingId": "aaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "accept": true,
+          "clientRequestId": "pen-phone-answer-1"
+        }
+      }
+    ]
+  },
+  {
+    "path": "pen.cancel_phone_invite",
+    "name": "goat_pen_cancel_phone_invite",
+    "summary": "Guided R4 single-use human-confirmed cancellation of a live phone pairing invite.",
+    "description": "Cancel a live 2-minute phone pairing invite by inviteId, ending any pending pairings waiting on it. Always RiskClass R4.",
+    "guide": "First call without humanApproval to generate the signed R4 offer naming the live inviteId, then submit humanApproval after 1-click human confirmation. Reconcile with pen.phone_pairings.",
+    "effect": "destructive",
+    "capability": "settings.write",
+    "idempotency": "key",
+    "keyRequired": true,
+    "reconcile": "pen.phone_pairings",
+    "requires": "thread",
+    "hostRoutable": false,
+    "annotations": {
+      "title": "Cancel a live phone pairing invite (R4)",
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "inviteId": {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 16,
+          "description": "16-character base64url phone invite id to cancel."
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500,
+          "description": "Optional agent explanation shown separately as unverified context on the R4 popup."
+        },
+        "leaseId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Always refused for R4 actions (approval_lease_not_allowed)."
+        },
+        "humanApproval": {
+          "type": "object",
+          "description": "Single-use R4 human_approval/1 offer and signed human confirmation.",
+          "properties": {
+            "offer": { "type": "object" },
+            "approval": { "type": "object" }
+          },
+          "required": ["offer", "approval"],
+          "additionalProperties": false
+        },
+        "clientRequestId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Caller-generated idempotency key."
+        }
+      },
+      "required": ["inviteId", "clientRequestId"],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Request R4 human confirmation to cancel a live phone invite",
+        "args": {
+          "inviteId": "abcdefghijklmnop",
+          "clientRequestId": "pen-phone-cancel-1"
+        }
+      }
+    ]
+  }
+]

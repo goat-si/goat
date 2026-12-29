@@ -148,7 +148,14 @@ fn registry_schema_fields_match_structs() {
                 full["examples"][0]["args"]["capabilities"] =
                     json!(goat2_contracts::BotSessionCapabilities::PERSONAL_CAPABILITIES);
                 // An outside client's grouping, absent for a GOAT thread.
-                for name in ["parentThreadId", "jobId", "jobKey", "sessionKey", "jobTitle", "agent"] {
+                for name in [
+                    "parentThreadId",
+                    "jobId",
+                    "jobKey",
+                    "sessionKey",
+                    "jobTitle",
+                    "agent",
+                ] {
                     full["examples"][0]["args"][name] = json!("x");
                 }
                 fields::<api::ThreadLaunchArgs>(&full);
@@ -245,10 +252,9 @@ fn registry_schema_fields_match_structs() {
                 e,
                 json!({"state": "past", "cursor": "c", "limit": 25}),
             ),
-            "job.read" => fields_of::<api::JobReadArgs>(
-                e,
-                json!({"jobId": "job_1", "completedCursor": "c"}),
-            ),
+            "job.read" => {
+                fields_of::<api::JobReadArgs>(e, json!({"jobId": "job_1", "completedCursor": "c"}))
+            }
             "job.stop_running" => fields::<api::JobStopRunningArgs>(e),
             "mailbox.register" => fields::<api::MailboxRegisterArgs>(e),
             "mailbox.send" => fields_of::<api::MailboxSendArgs>(
@@ -323,6 +329,24 @@ fn registry_schema_fields_match_structs() {
             }
             "provider.logout" => {
                 fields::<goat2_host_ports::mcp::provider_lifecycle::ProviderLogoutArgs>(e)
+            }
+            "pen.phone_pairings" => {
+                fields::<goat2_host_ports::mcp::pen_pairing::PenPhonePairingsArgs>(e)
+            }
+            "pen.pair_machine" => {
+                fields::<goat2_host_ports::mcp::pen_pairing::PenPairMachineArgs>(e)
+            }
+            "pen.unpair_machine" => {
+                fields::<goat2_host_ports::mcp::pen_pairing::PenUnpairMachineArgs>(e)
+            }
+            "pen.create_phone_invite" => {
+                fields::<goat2_host_ports::mcp::pen_pairing::PenCreatePhoneInviteArgs>(e)
+            }
+            "pen.answer_phone_pairing" => {
+                fields::<goat2_host_ports::mcp::pen_pairing::PenAnswerPhonePairingArgs>(e)
+            }
+            "pen.cancel_phone_invite" => {
+                fields::<goat2_host_ports::mcp::pen_pairing::PenCancelPhoneInviteArgs>(e)
             }
             "machine.status" => fields::<api::MachineStatusArgs>(e),
             "machine.connect" => fields::<api::MachineConnectArgs>(e),

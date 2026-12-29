@@ -18,13 +18,13 @@
 //!   `settings.write` "Always allow"), and name `botId` in the `bot.update` approval prompt.
 //! - `machine.forget`: isolated single-target scope `machine.forget:<nodeId>` (`Accept` /
 //!   `Decline` only; never silently covered by a prior `settings.write` "Always allow" or by
-//!   forgetting a different machine). Inside `RuntimeMode::FullAccess`, executes directly.
-//! - `machine.trust`: isolated single-call scope `machine.trust:<penNodeId>:<deviceId>`. Inside
-//!   `RuntimeMode::FullAccess`, executes directly for a run the person stands behind (respecting
-//!   any prior same-run `Decline`); other runs and modes require explicit person approval, offer
-//!   `Accept` / `Decline` only
-//!   (never `AcceptForSession`), scopes the request to the exact `(penNodeId, deviceId)` binding,
-//!   and name both identifiers in the approval prompt.
+//!   forgetting a different machine). Always requires explicit human confirmation in every
+//!   runtime mode (never bypassed in `RuntimeMode::FullAccess`).
+//! - `machine.trust`: isolated single-call scope `machine.trust:<penNodeId>:<deviceId>`. Always
+//!   requires explicit person approval in every runtime mode (never bypassed in
+//!   `RuntimeMode::FullAccess`), offers `Accept` / `Decline` only (never `AcceptForSession`),
+//!   scopes the request to the exact `(penNodeId, deviceId)` binding, and names both identifiers
+//!   in the approval prompt.
 //! - `secret.fetch`: isolated scope `secret.fetch:<digest>` of the exact request, `Accept` /
 //!   `Decline` only. A person approves every request in every mode. The one exception is a session that runs
 //!   behind the Vault fence and counts as enforced, in full access and in a run a person stands behind. The prompt
@@ -230,7 +230,8 @@ impl GatePolicy {
                 }
                 Ok(Self {
                     scope: format!("machine.trust:{pen_node_id}:{device_id}"),
-                    full_access_bypass: true,
+                    // Trust-root identity changes NEVER auto-approve in any runtime mode (2026-12-29 owner decision).
+                    full_access_bypass: false,
                     allow_session: false,
                     summary: "Trust changed machine identity?".to_owned(),
                     detail: format!(
@@ -255,7 +256,8 @@ impl GatePolicy {
                 };
                 Ok(Self {
                     scope: format!("{MACHINE_FORGET_SCOPE}:{node_id}"),
-                    full_access_bypass: true,
+                    // Trust-root machine detach/forget NEVER auto-approves in any runtime mode (2026-12-29 owner decision).
+                    full_access_bypass: false,
                     allow_session: false,
                     summary: "Allow this agent to forget a bound machine?".to_owned(),
                     detail: format!(

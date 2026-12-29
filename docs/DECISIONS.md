@@ -315,3 +315,25 @@ Newest at the bottom.
 - **An outside MCP client may act as the active thread only when the person turns it on** (owner, 2026-12-29).
   `shareActiveThreadMcp` is off by default. When on, it lets a local external MCP client with full access act as the active
   local Aside thread while a turn runs.
+- **R4 trust-root pairing and VM attach/detach are agent-initiated and strictly single-use human-confirmed (`human_approval/1`)**
+  (owner, 2026-12-29; devlog [2026-12-29-ucp-r4-guided-pairing-popup](design/devlog/2026-12-29-ucp-r4-guided-pairing-popup.md)).
+  Pen VM/machine attach, reattach, re-trust, onboarding invite creation, detach/forget, and phone pairing invite creation,
+  cancellation, or acceptance are **never auto-approved** (even in `FullAccess` or `Auto`), **never leasable**
+  (`ApprovalRiskClass::R4`, always refused by `ScopedTaskLease`), and **never approvable by `DeviceKey`**. An agent may
+  initiate them through the lazy-catalog `pen.*` guided pairing tools; the target machine signs a single-use R4
+  `human_approval/1` confirmation offer displaying the exact target identity (machine/VM name, Pen node/key fingerprint or
+  6-digit SAS code, action summary, and reversibility), and executes the change only after a verified single-use human
+  confirmation, writing a structured audit record. Legacy `machine.trust` and `machine.forget` also require explicit
+  human confirmation in every runtime mode (`full_access_bypass: false`, `allow_session: false`, tap-only card) and migrate
+  onto `human_approval/1` once UCP PR-9 connects desktop/mobile popup signing (mutating `pen.*` tools ship behind the
+  default-off `GOAT2_ENABLE_R4_GUIDED_PAIRING` switch until PR-9 enables the popup; legacy `ssh.host_add` onboarding
+  remains an open follow-up pending owner disposition and R4 migration). Raw private keys and invite/QR secrets
+  never appear in logs, errors, or MCP responses (invite secrets travel only over the local-UI-only delivery channel, and
+  invite creation fails closed if no local UI listener is attached).
+- **Face ID / Touch ID biometric prompts and `biometry_current_set` hardware binding are permanently retired**
+  (owner, 2026-12-29; devlog [2026-12-29-ucp-r4-guided-pairing-popup](design/devlog/2026-12-29-ucp-r4-guided-pairing-popup.md)).
+  For `human_approval/1` (including R4 single-use VM/device pairing popups), an explicit 1-click in-app confirmation by the
+  human on desktop or a paired phone (`UvMethod::InAppConfirmation`, wire value `"in_app_confirmation"`, displaying exact
+  target machine name, node/key fingerprint or 6-digit SAS code, and action summary) counts as valid user presence. No Face
+  ID, Touch ID, or hardware biometry gate is required. `DeviceKey` (unattended signing without explicit human confirmation)
+  still never proves user presence and stays strictly refused for R2/R3/R4.

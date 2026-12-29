@@ -165,12 +165,27 @@ impl PenLinks {
     /// node may bind it again for [FORGET_HOLD], which its next hello does. Never moves a device id to another node.
     /// False when no such device id is bound.
     pub fn forget(self: &Arc<Self>, device: &str) -> bool {
+        self.forget_checked(device, None)
+    }
+
+    /// Like [Self::forget], atomically verifying under `reconcile_lock` that `device` is still
+    /// bound to `expected_pen_node_id` before removing its binding.
+    pub fn forget_for_node(self: &Arc<Self>, device: &str, expected_pen_node_id: &str) -> bool {
+        self.forget_checked(device, Some(expected_pen_node_id))
+    }
+
+    fn forget_checked(self: &Arc<Self>, device: &str, expected_pen_node_id: Option<&str>) -> bool {
         {
             let _reconcile = self
                 .reconcile_lock
                 .lock()
                 .unwrap_or_else(|p| p.into_inner());
             if self.stopped.load(Ordering::SeqCst) {
+                return false;
+            }
+            if let Some(expected) = expected_pen_node_id
+                && self.bindings.node_of(device).as_deref() != Some(expected)
+            {
                 return false;
             }
             let Some(node) = self.bindings.forget_device(device) else {

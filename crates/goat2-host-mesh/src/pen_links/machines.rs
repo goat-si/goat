@@ -158,6 +158,25 @@ impl PenLinks {
         self.bindings.device_of(node_id)
     }
 
+    /// Resolve a bound device id to its persisted Pen node id, including offline peers.
+    pub fn bound_node_for_device(&self, device_id: &str) -> Option<String> {
+        self.bindings.node_of(device_id)
+    }
+
+    /// Strictly monotonic binding-table generation counter (increments on every saved binding edit).
+    pub fn bindings_generation(&self) -> u64 {
+        *self.bindings.watch_changes().borrow()
+    }
+
+    /// Pen Noise public key of a current mesh member, when known.
+    pub fn member_noise_pub(&self, pen_node_id: &str) -> Option<String> {
+        self.members
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(pen_node_id)
+            .map(|m| m.info.noise_pub.clone())
+    }
+
     /// Whether this host's mesh has a binding for `device_id` (only a bound machine is ever linked).
     pub fn is_bound_device(&self, device_id: &str) -> bool {
         self.bindings.node_of(device_id).is_some()
@@ -215,12 +234,37 @@ impl PenLinks {
         device_id: &str,
         enabled: bool,
     ) -> Result<(), MachineEnableError> {
+        self.set_machine_enabled_checked(device_id, None, enabled)
+    }
+
+    /// Like [Self::set_machine_enabled], atomically verifying under `reconcile_lock` that
+    /// `device_id` is still bound to `expected_pen_node_id` before changing anything.
+    pub fn set_machine_enabled_for_node(
+        self: &Arc<Self>,
+        device_id: &str,
+        expected_pen_node_id: &str,
+        enabled: bool,
+    ) -> Result<(), MachineEnableError> {
+        self.set_machine_enabled_checked(device_id, Some(expected_pen_node_id), enabled)
+    }
+
+    fn set_machine_enabled_checked(
+        self: &Arc<Self>,
+        device_id: &str,
+        expected_pen_node_id: Option<&str>,
+        enabled: bool,
+    ) -> Result<(), MachineEnableError> {
         {
             let _guard = self
                 .reconcile_lock
                 .lock()
                 .unwrap_or_else(|p| p.into_inner());
             if self.stopped.load(Ordering::SeqCst) {
+                return Err(MachineEnableError::NotFound);
+            }
+            if let Some(expected) = expected_pen_node_id
+                && self.bindings.node_of(device_id).as_deref() != Some(expected)
+            {
                 return Err(MachineEnableError::NotFound);
             }
             let (node, changed) = self.bindings.set_enabled(device_id, enabled)?;
