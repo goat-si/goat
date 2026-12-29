@@ -293,7 +293,7 @@ public enum GoatDeepLink: Equatable, Sendable {
     private enum NormalizedPushRoute {
         case thread(env: String?, threadID: String)
         case bot(env: String?, botID: String?, threadID: String?)
-        case decision(env: String?, decisionID: String?, threadID: String?)
+        case decision(env: String?, decisionID: String?, requestID: String?, threadID: String?)
         case handoff(env: String?, threadID: String?)
         case pullRequest(env: String?, repo: String?, number: Int?, host: String?, threadID: String?)
         case artifact(env: String?, artifactID: String?, threadID: String?)
@@ -387,10 +387,11 @@ public enum GoatDeepLink: Equatable, Sendable {
                 ))
             }
             return threadID.map { .route(.threadPullRequests(scopedRef(env: env, threadID: $0))) } ?? .route(.pullRequests)
-        case .decision(let env, let decisionID, let threadID):
-            // The question is asked in its thread, which is where it is answered.
-            if rawKind != "needs_you", let threadID { return .detail(.thread(.existing(scopedRef(env: env, threadID: threadID)))) }
-            return (rawKind == "needs_you" || (decisionID == nil && !decisionKinds.contains(rawKind))) ? .tab(.inbox) : .route(.decisions)
+        case .decision(let env, let decisionID, let requestID, let threadID):
+            // Any needs_you / decision / approval push that names its thread opens that thread directly
+            // (matching Android GoatDeepLink.kt and SealedPushTests).
+            if let threadID { return .detail(.thread(.existing(scopedRef(env: env, threadID: threadID)))) }
+            return (decisionID != nil || requestID != nil || decisionKinds.contains(rawKind)) ? .route(.decisions) : .tab(.inbox)
         case .handoff(let env, let threadID):
             return threadID.map { .detail(.thread(.existing(scopedRef(env: env, threadID: $0)))) } ?? .route(.decisions)
         case .thread(let env, let threadID): return .detail(.thread(.existing(scopedRef(env: env, threadID: threadID))))
@@ -409,7 +410,7 @@ public enum GoatDeepLink: Equatable, Sendable {
         let route: NormalizedPushRoute = switch n.route {
         case .thread(let e, let m, let t, _): .thread(env: e ?? m, threadID: t)
         case .bot(let e, let m, let b, let t): .bot(env: e ?? m, botID: b, threadID: t)
-        case .decision(let e, let m, let d, _, let t): .decision(env: e ?? m, decisionID: d, threadID: t)
+        case .decision(let e, let m, let d, let req, let t): .decision(env: e ?? m, decisionID: d, requestID: req, threadID: t)
         case .handoff(let e, let m, _, let t): .handoff(env: e ?? m, threadID: t)
         case .pullRequest(let e, let m, let r, let num, let h, let t): .pullRequest(env: e ?? m, repo: r, number: num.flatMap(Int.init(exactly:)), host: h, threadID: t)
         case .artifact(let e, let m, let a, let t): .artifact(env: e ?? m, artifactID: a, threadID: t)
@@ -437,11 +438,12 @@ public enum GoatDeepLink: Equatable, Sendable {
         if botKinds.contains(kind) { route = .bot(env: env, botID: bid, threadID: tid) }
         else if artifactKinds.contains(kind) || artID != nil { route = .artifact(env: env, artifactID: artID, threadID: tid) }
         else if isPR || prNum != nil { route = .pullRequest(env: env, repo: safeNotificationID(in: payload, keys: ["repository", "repo", "prRepository", "pr_repository"]), number: prNum, host: safeNotificationID(in: payload, keys: ["host", "prHost", "pr_host"]), threadID: tid) }
-        else if decisionKinds.contains(kind) || safeNotificationID(in: payload, keys: ["decisionId", "decision_id"]) != nil { route = .decision(env: env, decisionID: safeNotificationID(in: payload, keys: ["decisionId", "decision_id"]), threadID: tid) }
+        else if decisionKinds.contains(kind) || kind == "needs_you" || safeNotificationID(in: payload, keys: ["decisionId", "decision_id"]) != nil || safeNotificationID(in: payload, keys: ["requestId", "request_id"]) != nil {
+            route = .decision(env: env, decisionID: safeNotificationID(in: payload, keys: ["decisionId", "decision_id"]), requestID: safeNotificationID(in: payload, keys: ["requestId", "request_id"]), threadID: tid)
+        }
         else if handoffKinds.contains(kind) || safeNotificationID(in: payload, keys: ["handoffId", "handoff_id"]) != nil { route = .handoff(env: env, threadID: tid) }
         else if let tid { route = .thread(env: env, threadID: tid) }
         else if bid != nil { route = .bot(env: env, botID: bid, threadID: nil) }
-        else if kind == "needs_you" || safeNotificationID(in: payload, keys: ["requestId", "request_id"]) != nil { route = .inbox(filter: nil) }
         else { route = .ignore(env: env, reason: "no_routable_target") }
         return NormalizedPushResult(threadID: rawTID, requestID: rawReqID, badgeCount: badge, route: route)
         #endif

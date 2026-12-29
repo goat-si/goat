@@ -102,6 +102,23 @@ internal tailrec fun GoatCoreClient.unwrapLiveCoreClient(): LiveGoatCoreClient? 
     return inner.unwrapLiveCoreClient()
 }
 
+/**
+ * Awaits startup cutover settlement when wrapped by [CutoverGatedGoatCoreClient] and returns the
+ * live client behind any wrappers, or `null` (fail-closed) if cutover fails/is incomplete or the
+ * client is not live-backed.
+ */
+internal suspend fun GoatCoreClient.awaitLiveCoreClient(): LiveGoatCoreClient? {
+    var current: GoatCoreClient = this
+    while (true) {
+        if (current is LiveGoatCoreClient) return current
+        current = when (current) {
+            is CutoverGatedGoatCoreClient -> current.awaitResolvedClient() ?: return null
+            is GoatCoreClientWrapper -> current.wrappedCoreClient ?: return null
+            else -> return null
+        }
+    }
+}
+
 /** Whether this client serves a paired host. Already true while startup gates it, so callers may cache the answer. */
 internal fun GoatCoreClient.isLiveBacked(): Boolean = this is LiveGoatCoreClient || this is GoatCoreClientWrapper
 
@@ -257,6 +274,18 @@ class CutoverGatedGoatCoreClient private constructor(
 
     override val wrappedCoreClient: GoatCoreClient?
         get() = if (isCutoverAllowed(cutoverState.value)) resolvedClientFlow.value else null
+
+    /**
+     * Suspends until startup cutover leaves [CutoverMigrationState.Pending]/[CutoverMigrationState.Running]
+     * and returns the resolved underlying client when cutover allows startup, or `null` (fail-closed)
+     * when cutover ends in [CutoverMigrationState.Incomplete] or [CutoverMigrationState.Failed].
+     */
+    internal suspend fun awaitResolvedClient(): GoatCoreClient? {
+        val settled = cutoverState.first {
+            it !is CutoverMigrationState.Pending && it !is CutoverMigrationState.Running
+        }
+        return if (isCutoverAllowed(settled)) resolver() else null
+    }
 
     /**
      * Forwards [GoatCoreClient.supportsNewTaskCatalog] from the already-resolved underlying client

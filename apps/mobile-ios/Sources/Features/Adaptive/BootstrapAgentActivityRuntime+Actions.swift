@@ -95,11 +95,15 @@ public final class LiveActivityActionCenter: @unchecked Sendable {
 
 #if canImport(SwiftUI)
 extension LiveActivityActionCenter {
-    /// The same order as an answer from a notification: wait for the move of old data, act, then let go of the files that the
-    /// system does not allow a sleeping app to hold.
+    /// The same order as an answer from a notification: wait for the move of old data, initialize the live
+    /// client if cold-launched in the background, act, then let go of the files that the system does not
+    /// allow a sleeping app to hold.
     func install(bootstrap: GoatAppBootstrap) {
         install { [weak bootstrap] action in
             guard let bootstrap, await bootstrap.awaitCutoverMigration(waitForUnlock: false).allowsClientStartup else { return }
+            await Task.detached(priority: .userInitiated) {
+                _ = bootstrap.resolveLiveClientPostCutover()
+            }.value
             await SettingsPreferences.app.waitUntilHydrated()
             await bootstrap.agentActivityRuntime.perform(action)
             #if canImport(UIKit)

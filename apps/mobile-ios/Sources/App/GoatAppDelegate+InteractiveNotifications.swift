@@ -554,28 +554,41 @@ public enum InteractiveNotificationActionCoordinator {
 
     /// Sendable-safe overload executing an interactive notification action from a pre-extracted
     /// `InteractiveNotificationPayload` (avoids capturing non-Sendable `[AnyHashable: Any]` across `Task`).
+    /// When `delivery` and `ledger` are supplied, single-use receipts are validated (non-consuming)
+    /// before dialing a cold/quiesced host, and atomically consumed only after connection + live verification.
     public static func handleAction(
         actionIdentifier: String,
         userText: String?,
         payload: InteractiveNotificationPayload,
         client: any GoatCoreClientProtocol,
         provenance: NotificationApprovalProvenance = .unverified,
+        delivery: NotificationDeliveryContext? = nil,
+        ledger: ApprovalAlertReceiptLedger? = nil,
         timeoutSeconds: TimeInterval = defaultTimeoutSeconds
     ) async -> InteractiveNotificationActionOutcome {
         guard isInteractiveAction(actionIdentifier) else { return .ignored }
+        let rawPayload = payload
         var payload = payload
         let liveClient = await LiveGoatCoreClient.resolveLiveClient(from: client)
         if let live = liveClient {
             payload = payload.resolvingPushMachine(live.pairedEnvironmentID(forPushMachine:))
         }
         let clampedTimeout = max(0.05, timeoutSeconds)
+        let dialBudgetSeconds = min(max(0.05, clampedTimeout * 0.65), 7.0)
 
         if actionIdentifier == approveActionIdentifier || actionIdentifier == denyActionIdentifier {
             guard let requestID = payload.requestID else {
                 return .rejected("Missing requestId for approval action.")
             }
             let isApprove = (actionIdentifier == approveActionIdentifier)
-            guard case .verified(let receipt) = provenance else {
+            // Step 1: Validate receipt BEFORE any network dial so forged/expired alerts never trigger a dial,
+            // and never consume the single-use receipt before the host is reachable and verified.
+            let validatedProvenance: NotificationApprovalProvenance = if let delivery {
+                NotificationActionSecurityGuard.validateDeliveryReceipt(delivery: delivery, payload: rawPayload, ledger: ledger)
+            } else {
+                provenance
+            }
+            guard case .verified(let receipt) = validatedProvenance else {
                 return .rejected("Unverified approval notification; open GOAT to review.")
             }
             guard receipt.requestID == requestID,
@@ -585,6 +598,12 @@ public enum InteractiveNotificationActionCoordinator {
             let action: InboxDecisionAction = isApprove ? .approve : .deny
             return await runWithTimeout(seconds: clampedTimeout) { [payload] in
                 do {
+                    if let live = liveClient, let envID = payload.environmentID, !envID.isEmpty {
+                        let connected = await live.ensureConnectedForExplicitTarget(envID, timeout: .seconds(dialBudgetSeconds))
+                        guard connected else {
+                            return .failed(GoatCoreError.environmentOffline(environmentID: envID).localizedDescription)
+                        }
+                    }
                     let decisionID = await InboxAnswerRef.decisionID(
                         environmentID: payload.environmentID, threadID: payload.threadID, requestID: requestID, for: client
                     )
@@ -598,6 +617,16 @@ public enum InteractiveNotificationActionCoordinator {
                         ) {
                             return .rejected(refusal)
                         }
+                    }
+                    // Step 2: Atomically consume the single-use receipt immediately before sending the decision.
+                    if let delivery {
+                        guard case .verified = NotificationActionSecurityGuard.claimDeliveryReceipt(
+                            delivery: delivery, payload: rawPayload, ledger: ledger
+                        ) else {
+                            return .rejected("Approval notification receipt expired or already consumed.")
+                        }
+                    }
+                    if isApprove, let live = liveClient {
                         try await live.resolveDecision(decisionID: decisionID, action: .approve, queuesOffline: false)
                         return .accepted
                     }
@@ -620,6 +649,9 @@ public enum InteractiveNotificationActionCoordinator {
             return .rejected("The reply contains a key. Open the thread to send it.")
         }
         return await runWithTimeout(seconds: clampedTimeout) { [payload] in
+            if let live = liveClient, let envID = payload.environmentID, !envID.isEmpty {
+                _ = await live.ensureConnectedForExplicitTarget(envID, timeout: .seconds(dialBudgetSeconds))
+            }
             // Nor can it ask about the AI provider that would get the words.
             guard await agreedToAIProvider(of: payload, client: client) else {
                 consentRefusals.insert(recoveryID(payload))
