@@ -1,5 +1,5 @@
-//! How Aside's one registered goat2 MCP server acts as the Aside thread that calls: whole host, real HTTP /mcp, a client
-//! token as Aside has it. Each call names its turn with the id GOAT gave that turn.
+//! How Aside's one registered goat2 MCP server acts as the Aside thread that calls (on by default): whole host, real
+//! HTTP /mcp, a client token as Aside has it. Each call names its turn with the id GOAT gave that turn.
 
 // Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
 use goat2_host_testkit as _;
@@ -30,18 +30,21 @@ fn grant_of(surface: &McpSurface, client: &ClientTokenGrant, goat_turn: &str) ->
 }
 
 #[tokio::test]
-async fn off_by_default_aside_gets_no_id_and_stays_outside() {
+async fn on_by_default_and_turning_off_persists_false_until_re_enabled() {
     let rig = Rig::new().await;
     let (token, _) = rig.token(ClientTokenMode::FullAccess, None);
-    let first = rig.start("aside", "off").await;
-    assert_eq!(rig.aside.goat_turn(&first), None);
-    rig.is_outside(&token, "never turned on").await;
-    rig.share(Some("false")).await;
-    let second = rig.start("aside", "saved-off").await;
-    assert_eq!(rig.aside.goat_turn(&second), None);
-    rig.is_outside(&token, "saved as false").await;
+    let saved_value = || {
+        rig.host
+            .provider_registry()
+            .instance("aside")
+            .unwrap()
+            .config
+            .get("shareActiveThreadMcp")
+            .cloned()
+    };
+    assert_eq!(saved_value(), None, "key starts unset");
 
-    // What Settings shows.
+    // What Settings shows before the key is ever saved.
     let _list = rig.host.watch_providers();
     let shown = |on: bool| {
         let entry = rig
@@ -53,16 +56,142 @@ async fn off_by_default_aside_gets_no_id_and_stays_outside() {
             (entry.share_active_thread_mcp, named) == (on, on)
         })
     };
+    eventually("unset is shown as on", || shown(true)).await;
+
+    // Default-on issues a goatTurn id and lets calls carrying that goatTurn act as the thread.
+    let worker = rig.worker("default-on").await;
+    let id = rig.goat_turn(&worker);
+    let ok = rig
+        .call_in(&token, &id, "thread.report_result", report("default-on"))
+        .await;
+    assert_eq!(ok["status"], "ok", "{ok}");
+    assert_eq!(rig.reported(&worker).as_deref(), Some("default-on"));
+
+    // Turning off via Settings persists "false", stops sharing immediately, and new turns get no goatTurn.
+    rig.share(Some("false")).await;
+    assert_eq!(saved_value().as_deref(), Some("false"));
     eventually("false is shown as off", || shown(false)).await;
+    rig.is_outside_with(&token, Some(&id), &[], "saved as false")
+        .await;
+    let second = rig.start("aside", "saved-off").await;
+    assert_eq!(rig.aside.goat_turn(&second), None);
+    rig.is_outside(&token, "saved as false without goatTurn")
+        .await;
+
+    // Turning back on via Settings persists "true" and re-enables sharing for calls carrying goatTurn.
     rig.share(Some("true")).await;
-    eventually("on is shown", || shown(true)).await;
+    assert_eq!(saved_value().as_deref(), Some("true"));
+    eventually("true is shown as on", || shown(true)).await;
+    let ok = rig
+        .call_in(&token, &id, "thread.report_result", report("re-enabled"))
+        .await;
+    assert_eq!(ok["status"], "ok", "{ok}");
+    assert_eq!(rig.reported(&worker).as_deref(), Some("re-enabled"));
+    rig.finish(&second).await;
+    rig.finish(&worker).await;
+}
+
+#[tokio::test]
+async fn default_on_without_goat_turn_stays_outside_client() {
+    let rig = Rig::new().await;
+    let (token, _) = rig.token(ClientTokenMode::FullAccess, None);
+    assert_eq!(
+        rig.host
+            .provider_registry()
+            .instance("aside")
+            .unwrap()
+            .config
+            .get("shareActiveThreadMcp"),
+        None,
+        "key starts unset (default-on)"
+    );
+
+    let worker = rig.worker("default-on-no-id").await;
+    let id = rig.goat_turn(&worker);
+    // Even with shareActiveThreadMcp ON by default, omitting goatTurn never gets thread permissions.
+    rig.is_outside(&token, "default-on call omitting goatTurn")
+        .await;
+    assert_eq!(rig.reported(&worker), None);
+
+    // Passing the running turn's goatTurn acts as that thread.
+    let ok = rig
+        .call_in(
+            &token,
+            &id,
+            "thread.report_result",
+            report("with-goat-turn"),
+        )
+        .await;
+    assert_eq!(ok["status"], "ok", "{ok}");
+    assert_eq!(rig.reported(&worker).as_deref(), Some("with-goat-turn"));
+    rig.finish(&worker).await;
+}
+
+#[tokio::test]
+async fn legacy_null_toggle_off_persists_false_and_stops_sharing() {
+    let rig = Rig::new().await;
+    let (token, _) = rig.token(ClientTokenMode::FullAccess, None);
+    let saved_value = || {
+        rig.host
+            .provider_registry()
+            .instance("aside")
+            .unwrap()
+            .config
+            .get("shareActiveThreadMcp")
+            .cloned()
+    };
+    let _list = rig.host.watch_providers();
+    let shown = |on: bool| {
+        let entry = rig
+            .host
+            .current_providers()
+            .and_then(|list| list.into_iter().find(|e| e.driver == "aside"));
+        entry.is_some_and(|entry| {
+            let named = entry.config.iter().any(|key| key == "shareActiveThreadMcp");
+            (entry.share_active_thread_mcp, named) == (on, on)
+        })
+    };
+
+    let worker = rig.worker("legacy-null").await;
+    let id = rig.goat_turn(&worker);
+    let ok = rig
+        .call_in(&token, &id, "thread.report_result", report("before-null"))
+        .await;
+    assert_eq!(ok["status"], "ok", "{ok}");
+    assert_eq!(rig.reported(&worker).as_deref(), Some("before-null"));
+
+    // Older Web/Home clients (e.g. v0.1.2-nightly.20261229.1) send null when toggling off.
+    rig.share(None).await;
+    assert_eq!(saved_value().as_deref(), Some("false"));
+    eventually("legacy null is shown as off", || shown(false)).await;
+    rig.is_outside_with(&token, Some(&id), &[], "legacy null toggle-off")
+        .await;
+    let while_off = rig.start("aside", "after-legacy-null").await;
+    assert_eq!(rig.aside.goat_turn(&while_off), None);
+
+    // Turning back on with "true" re-enables sharing.
+    rig.share(Some("true")).await;
+    assert_eq!(saved_value().as_deref(), Some("true"));
+    eventually("re-enabled after legacy null", || shown(true)).await;
+    let ok = rig
+        .call_in(
+            &token,
+            &id,
+            "thread.report_result",
+            report("after-re-enable"),
+        )
+        .await;
+    assert_eq!(ok["status"], "ok", "{ok}");
+    assert_eq!(rig.reported(&worker).as_deref(), Some("after-re-enable"));
+    rig.finish(&while_off).await;
+    rig.finish(&worker).await;
 }
 
 #[tokio::test]
 async fn a_call_that_names_its_turn_is_the_thread_until_the_turn_ends() {
     let rig = Rig::new().await;
     let (token, _) = rig.token(ClientTokenMode::FullAccess, None);
-    rig.share(Some("true")).await;
+    rig.is_outside(&token, "no turn runs").await;
     let thread = rig.start("aside", "on").await;
     let id = rig.goat_turn(&thread);
     let listed = rig.call_in(&token, &id, "provider.list", json!({})).await;
@@ -209,7 +338,7 @@ async fn a_kept_grant_ends_with_the_turn_the_token_and_the_setting() {
     let thread = rig.start("aside", "kept").await;
     let kept = grant_of(&surface, &client, &rig.goat_turn(&thread));
     assert_eq!(reason(&kept).await.unwrap().thread_id, thread);
-    rig.share(None).await;
+    rig.share(Some("false")).await;
     assert_eq!(
         reason(&kept).await.unwrap_err(),
         "thread_credential_required"
@@ -240,22 +369,57 @@ async fn only_a_person_turns_it_on() {
         "{refused}"
     );
 
-    // An agent in full access is asked about too.
+    let saved = || {
+        rig.host
+            .provider_registry()
+            .instance("aside")
+            .unwrap()
+            .config
+            .get("shareActiveThreadMcp")
+            .cloned()
+    };
+    assert_eq!(saved(), None);
+
+    // An agent in full access can turn it off; that persists "false" and stays off (does not revert to default-on).
     let thread = rig.start("codex", "agent").await;
     let agent = agent_token(&rig.codex, &thread);
-    let asked = rig.call(&agent, "provider.update", set(true, "b")).await;
-    assert_eq!(asked["status"], "needs_human", "{asked}");
-    let shares = || {
-        let account = rig.host.provider_registry().instance("aside").unwrap();
-        account.config.contains_key("shareActiveThreadMcp")
-    };
-    assert!(!shares());
-
-    rig.share(Some("true")).await;
-    assert!(shares());
     let off = rig.call(&agent, "provider.update", set(false, "c")).await;
     assert_eq!(off["value"]["shareActiveThreadMcp"], false, "{off}");
-    assert!(!shares());
+    assert_eq!(saved().as_deref(), Some("false"));
+
+    // Confirm sharing actually stopped and stays off during an active Aside turn (no goatTurn issued).
+    let aside_off = rig.start("aside", "after-off").await;
+    assert_eq!(rig.aside.goat_turn(&aside_off), None);
+    rig.is_outside(&token, "turned off via provider.update")
+        .await;
+
+    // Turning it back on through provider.update still asks a person, in full access too, and leaves "false" intact.
+    let asked = rig.call(&agent, "provider.update", set(true, "b")).await;
+    assert_eq!(asked["status"], "needs_human", "{asked}");
+    assert_eq!(saved().as_deref(), Some("false"));
+    rig.is_outside(&token, "still off while awaiting approval")
+        .await;
+    rig.finish(&aside_off).await;
+
+    // Turning it back on via Settings persists "true" and re-enables goatTurn sharing for new turns.
+    rig.share(Some("true")).await;
+    assert_eq!(saved().as_deref(), Some("true"));
+    let aside_on = rig.start("aside", "after-on").await;
+    let id = rig.goat_turn(&aside_on);
+    let listed = rig
+        .call_in(
+            &token,
+            &id,
+            "task.create",
+            json!({
+                "task": "after-re-enable",
+                "target": { "providerInstanceId": "codex", "model": "test-model" },
+                "clientRequestId": "re-enabled-child",
+            }),
+        )
+        .await;
+    assert_eq!(listed["status"], "ok", "{listed}");
+    rig.finish(&aside_on).await;
 }
 
 #[tokio::test]

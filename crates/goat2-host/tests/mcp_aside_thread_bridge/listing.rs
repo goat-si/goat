@@ -53,7 +53,14 @@ async fn only_aside_with_a_full_token_and_the_setting_gets_the_longer_list() {
     let rig = Rig::new().await;
     let (token, _) = rig.token(ClientTokenMode::FullAccess, None);
     let aside = rig.connect(&token, "aside-browser").await.expect("an id");
-    assert_eq!(names(&rig.tools(&token, Some(&aside)).await), OUTSIDE);
+    // Default-on: an enabled Aside account gets the longer list before the key is ever saved.
+    assert_eq!(names(&rig.tools(&token, Some(&aside)).await), ALL);
+    // Turning it off shrinks the list back to outside-client tools only.
+    rig.share(Some("false")).await;
+    let off = rig.tools(&token, Some(&aside)).await;
+    assert_eq!(names(&off), OUTSIDE);
+    assert_eq!(with_argument(&off), 0);
+    // Turning it back on restores the longer list.
     rig.share(Some("true")).await;
     assert_eq!(names(&rig.tools(&token, Some(&aside)).await), ALL);
     assert_eq!(rig.connect(&token, "claude-ai").await, None);

@@ -322,7 +322,7 @@ describe("AsideDetailsFields", () => {
     );
   });
 
-  it("shares the active thread only when the host says so, and turns it on and off", async () => {
+  it("shares the active thread when the host says so, and persists 'false' when turned off and 'true' when turned on", async () => {
     const call = vi.fn().mockResolvedValue(undefined);
     const details = (entry: ServerProviderEntry, open: boolean) => (
       <ProvidersProvider port={makePort(call)}>
@@ -338,7 +338,7 @@ describe("AsideDetailsFields", () => {
     render(details(asideEntry({ config: ["shareActiveThreadMcp"], shareActiveThreadMcp: true }), true));
     expect(toggle().getAttribute("aria-checked")).toBe("true");
     await act(async () => toggle().click());
-    expect(call).toHaveBeenLastCalledWith("goat2.setProviderInstance", expect.objectContaining({ instanceId: "aside", config: { shareActiveThreadMcp: null } }));
+    expect(call).toHaveBeenLastCalledWith("goat2.setProviderInstance", expect.objectContaining({ instanceId: "aside", config: { shareActiveThreadMcp: "false" } }));
 
     // The closed row names it only while it is on.
     render(details(asideEntry({ shareActiveThreadMcp: true }), false));
