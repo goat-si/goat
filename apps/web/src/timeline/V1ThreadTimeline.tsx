@@ -9,7 +9,6 @@ import { cardsSubscribeOf } from "../lib/cardsSubscribe.ts";
 import { linkedCloudCard } from "../cloud-agents/cloudRunCard.ts";
 import { useCloudThreadLink } from "../cloud-agents/cloudThreadLinks.ts";
 import { memo, use, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import { cacheLast } from "../lib/cacheLast.ts";
 import { useRenderPhase } from "../lib/renderPhase.ts";import { createPortal } from "react-dom";
 import type { LegendListRef } from "@legendapp/list/react";
 import { RunId, ThreadId, type AssistantCitation, type MessageId } from "@goat2/contracts";
@@ -390,79 +389,46 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
       latestEscStopAttachmentId = attachmentId;
     }
   }
-  const stableResumeComputerUse = useStableCallback(handleResumeComputerUse);
-  const canResumeEscStopGlobal = onResumeComputerUse !== undefined || (client !== null && connected && computerUseStopped);
-  const [cachedOutboxById] = useState(() =>
-    cacheLast((entries: ReadonlyArray<PendingTimelineMessage> | undefined) => {
-      const map = new Map<string, PendingOutboxMeta>();
-      if (entries) {
-        for (const entry of entries) {
-          if (entry.outbox) map.set(resolvePendingMessageId(entry), entry.outbox);
-        }
-      }
-      return map;
-    }),
-  );
-  const [cachedOutboxRowsFilter] = useState(() =>
-    cacheLast((base: ((rows: MessagesTimelineRow[]) => MessagesTimelineRow[]) | undefined, map: ReadonlyMap<string, PendingOutboxMeta>) =>
-      map.size > 0
-        ? (rows: MessagesTimelineRow[]) => insertOutboxStatusRows(base ? base(rows) : rows, map)
-        : base,
-    ),
-  );
-  const [cachedRenderHtmlRow] = useState(() =>
-    cacheLast(
-      (
-        cuaById: ReadonlyMap<string, ComputerUseHistoryEntry>,
-        outbox: ReadonlyMap<string, PendingOutboxMeta>,
-        captions: ReadonlyMap<string, ReactNode> | undefined,
-        latestEscId: string | null,
-        botDisplayName: string | null,
-        cuaLocale: CuaLocale | undefined,
-        canResume: boolean,
-        resuming: boolean,
-        onResume: () => void,
-      ) =>
-        cuaById.size > 0 || outbox.size > 0 || (captions?.size ?? 0) > 0
-          ? (row: Extract<MessagesTimelineRow, { kind: "html-render" }>) => {
-              const caption = replyCaptionFor(row.htmlRender.attachmentId, captions);
-              if (caption !== undefined) return caption;
-              if (row.htmlRender.attachmentId.startsWith(OUTBOX_STATUS_PREFIX)) {
-                const outboxId = row.htmlRender.attachmentId.slice(OUTBOX_STATUS_PREFIX.length);
-                const meta = outbox.get(outboxId);
-                return meta ? <OutboxBubbleStatus id={outboxId} meta={meta} locale={cuaLocale} /> : null;
-              }
-              const cuaEntry = cuaById.get(row.htmlRender.attachmentId);
-              if (cuaEntry) {
-                const canResumeEscStop =
-                  cuaEntry.kind === "esc_stop" &&
-                  row.htmlRender.attachmentId === latestEscId &&
-                  canResume;
-                return renderComputerUseHistoryEntry(cuaEntry, {
-                  botName: botDisplayName,
-                  ...(cuaLocale !== undefined ? { locale: cuaLocale } : {}),
-                  ...(canResumeEscStop ? { onResume, resuming } : {}),
-                });
-              }
-              return <DefaultHtmlRenderRow row={row} />;
-            }
-          : undefined,
-    ),
-  );
-  const outboxById = cachedOutboxById(pending);
-  const surfaceRowsFilter = withReplyCaptionRows(cachedOutboxRowsFilter(rowsFilter, outboxById), replyCaptions);
+  const outboxById = new Map<string, PendingOutboxMeta>();
+  if (pending) {
+    for (const entry of pending) {
+      if (entry.outbox) outboxById.set(resolvePendingMessageId(entry), entry.outbox);
+    }
+  }
+  const surfaceRowsFilter = withReplyCaptionRows(
+    outboxById.size > 0
+      ? (rows: MessagesTimelineRow[]) => insertOutboxStatusRows(rowsFilter ? rowsFilter(rows) : rows, outboxById)
+      : rowsFilter, replyCaptions);
   const effectiveRowsFilter = variant === "bot" ? botChatRhythmFilter(surfaceRowsFilter, botGroupBreakIds) : surfaceRowsFilter; // bot chat gaps and groups (botChatRhythm.ts)
-  const renderCuaOrHtmlRow = cachedRenderHtmlRow(
-    projectedLines.computerUseHistoryByAttachmentId,
-    outboxById,
-    replyCaptions,
-    latestEscStopAttachmentId,
-    botName ?? null,
-    locale,
-    canResumeEscStopGlobal,
-    resumingComputerUse,
-    stableResumeComputerUse,
-  );
+  // A new renderer per render, as before (React Compiler flags the refs its resume handler reaches).
+  const renderCuaOrHtmlRow = useRenderPhase(() =>
+    projectedLines.computerUseHistoryByAttachmentId.size > 0 || outboxById.size > 0 || (replyCaptions?.size ?? 0) > 0
+      ? (row: Extract<MessagesTimelineRow, { kind: "html-render" }>) => {
+          const caption = replyCaptionFor(row.htmlRender.attachmentId, replyCaptions); if (caption !== undefined) return caption;
+          if (row.htmlRender.attachmentId.startsWith(OUTBOX_STATUS_PREFIX)) {
+            const outboxId = row.htmlRender.attachmentId.slice(OUTBOX_STATUS_PREFIX.length);
+            const meta = outboxById.get(outboxId);
+            return meta ? <OutboxBubbleStatus id={outboxId} meta={meta} locale={locale} /> : null;
+          }
+          const cuaEntry = projectedLines.computerUseHistoryByAttachmentId.get(
+            row.htmlRender.attachmentId,
+          );
+          if (cuaEntry) {
+            const canResumeEscStop =
+              cuaEntry.kind === "esc_stop" &&
+              row.htmlRender.attachmentId === latestEscStopAttachmentId &&
+              (onResumeComputerUse !== undefined || (client !== null && connected && computerUseStopped));
+            return renderComputerUseHistoryEntry(cuaEntry, {
+              botName: botName ?? null,
+              ...(locale !== undefined ? { locale } : {}),
+              ...(canResumeEscStop
+                ? { onResume: handleResumeComputerUse, resuming: resumingComputerUse }
+                : {}),
+            });
+          }
+          return <DefaultHtmlRenderRow row={row} />;
+        }
+      : undefined);
   const childProjected = projection.live(projectedLines, threadId, streaming, streamKinds, running);
   const [historyProjection] = useState(createForkHistoryProjection);
   const { childProjection, composed, projected, historyScreenCellImages, historyToolDecorations } = useRenderPhase(() => {

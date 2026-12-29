@@ -3,85 +3,53 @@
 // and persisted excerpts. Preserves fenced code blocks (``` / ~~~), inline code spans (`...`),
 // backslash-escaped `\<...`, ordinary `<` comparisons/HTML/autolinks, and unclosed/malformed tags.
 
-const CITATION_TAG_NAMES = ["citation", "cite", "antml:citation", "antml:cite"] as const;
+const CITATION_TAG_NAMES = new Set(["citation", "cite", "antml:citation", "antml:cite"]);
 const MAX_TAG_LENGTH = 4096;
 
-function isInlineSpace(code: number): boolean {
-  return code === 0x20 || code === 0x09;
-}
+const isInlineSpace = (c: number) => c === 0x20 || c === 0x09;
+const isTagNameChar = (c: number) =>
+  (c >= 0x41 && c <= 0x5a) || (c >= 0x61 && c <= 0x7a) || (c >= 0x30 && c <= 0x39) || c === 0x3a || c === 0x2d || c === 0x5f;
 
-function isTagNameChar(code: number): boolean {
-  return (
-    (code >= 0x41 && code <= 0x5a) ||
-    (code >= 0x61 && code <= 0x7a) ||
-    (code >= 0x30 && code <= 0x39) ||
-    code === 0x3a || // ':'
-    code === 0x2d || // '-'
-    code === 0x5f // '_'
-  );
-}
-
-function isCitationTagName(raw: string): boolean {
-  const lower = raw.toLowerCase();
-  for (const name of CITATION_TAG_NAMES) {
-    if (lower === name) return true;
-  }
-  return false;
-}
-
-/**
- * If `text` at `at` starts with a complete single-line opening, closing, or self-closing citation
- * XML tag, returns the exclusive end index after `>`. Otherwise returns `-1`.
- */
 function matchCitationTagEnd(text: string, at: number): number {
   const len = text.length;
-  if (at >= len || text.charCodeAt(at) !== 0x3c /* '<' */) return -1;
+  if (at >= len || text.charCodeAt(at) !== 0x3c) return -1;
   const limit = Math.min(len, at + MAX_TAG_LENGTH);
   let i = at + 1;
   if (i >= limit) return -1;
 
-  const closing = text.charCodeAt(i) === 0x2f; /* '/' */
+  const closing = text.charCodeAt(i) === 0x2f;
   if (closing) i += 1;
 
   const nameStart = i;
   while (i < limit && isTagNameChar(text.charCodeAt(i))) i += 1;
-  if (i === nameStart) return -1;
-  if (!isCitationTagName(text.slice(nameStart, i))) return -1;
+  if (i === nameStart || !CITATION_TAG_NAMES.has(text.slice(nameStart, i).toLowerCase())) return -1;
 
   if (closing) {
     while (i < limit && isInlineSpace(text.charCodeAt(i))) i += 1;
-    return i < limit && text.charCodeAt(i) === 0x3e /* '>' */ ? i + 1 : -1;
+    return i < limit && text.charCodeAt(i) === 0x3e ? i + 1 : -1;
   }
 
   if (i >= limit) return -1;
   const boundary = text.charCodeAt(i);
-  if (boundary === 0x3e /* '>' */) return i + 1;
-  if (boundary === 0x2f /* '/' */) {
-    return i + 1 < limit && text.charCodeAt(i + 1) === 0x3e ? i + 2 : -1;
-  }
+  if (boundary === 0x3e) return i + 1;
+  if (boundary === 0x2f) return i + 1 < limit && text.charCodeAt(i + 1) === 0x3e ? i + 2 : -1;
   if (!isInlineSpace(boundary)) return -1;
 
   let quote = 0;
-  while (i < limit) {
+  for (; i < limit; i += 1) {
     const ch = text.charCodeAt(i);
-    if (ch === 0x0a /* '\n' */ || ch === 0x0d /* '\r' */) return -1;
+    if (ch === 0x0a || ch === 0x0d) return -1;
     if (quote !== 0) {
       if (ch === quote) quote = 0;
-      i += 1;
-      continue;
-    }
-    if (ch === 0x22 /* '"' */ || ch === 0x27 /* '\'' */) {
+    } else if (ch === 0x22 || ch === 0x27) {
       quote = ch;
-      i += 1;
-      continue;
-    }
-    if (ch === 0x3c /* '<' */) return -1;
-    if (ch === 0x3e /* '>' */) return i + 1;
-    if (ch === 0x2f /* '/' */) {
-      if (i + 1 < limit && text.charCodeAt(i + 1) === 0x3e) return i + 2;
+    } else if (ch === 0x3c) {
       return -1;
+    } else if (ch === 0x3e) {
+      return i + 1;
+    } else if (ch === 0x2f) {
+      return i + 1 < limit && text.charCodeAt(i + 1) === 0x3e ? i + 2 : -1;
     }
-    i += 1;
   }
   return -1;
 }

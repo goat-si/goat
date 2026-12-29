@@ -293,7 +293,7 @@ function SectionRow({ id, thread, card, keyOf, actions, active, compact }: Secti
       <span className="flex min-w-0 items-center gap-1.5 text-sm font-medium">
         {provider ? <ProviderInstanceIcon driverKind={provider.driverKind} displayName={provider.displayName}
           accentColor={provider.accentColor} acpRegistryAgentId={provider.acpRegistryAgentId}
-          acpRegistryIconUrl={provider.acpRegistryIconUrl} iconClassName="size-3.5 shrink-0 opacity-60" /> : null}
+          acpRegistryIconUrl={provider.acpRegistryIconUrl} iconClassName="size-3.5 shrink-0 opacity-60" tooltip={false} /> : null}
         <span dir="auto" className={"min-w-0 flex-1 truncate " + (card.status === "running" ? "font-normal text-sidebar-muted-foreground" : "font-semibold")}>{thread.title}</span>
         <TopSectionRowStatus thread={thread} card={card} threadKey={key} childAttention={actions?.childAttention?.(key)} />
       </span>

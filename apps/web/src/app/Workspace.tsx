@@ -68,7 +68,7 @@ import { routineBotOptions, routinesModeChoice } from "../settings/routines/botO
 import { RouteSidebarPlaceholder, RouteSuspenseFallback } from "../components/RouteSuspenseFallback.tsx";
 import { hasChunkReloadGuard, LazyRouteBoundary, LazyRouteLoaded, workspaceRecoveryRoute } from "../components/LazyRouteBoundary.tsx";
 import { RootErrorBoundary } from "../components/RootErrorBoundary.tsx";
-import { DevImportOfferBanner } from "../onboarding/DevImportOfferBanner.tsx";
+import { DevImportOfferBanner } from "../onboarding/deferredDevImportOfferBanner.tsx";
 import { FirstRunIdentityGate } from "../onboarding/FirstRunIdentityGate.tsx";
 import { DeferredCloudAuthGate } from "../auth/deferredCloudAuthGate.tsx";
 import { shouldShowCloudAuthGate } from "../auth/shouldShowCloudAuthGate.ts";

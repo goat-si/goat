@@ -268,6 +268,7 @@ export function SidebarThreadTooltip({
               badgeContent="none"
               badgeClassName="h-2 min-w-2 px-0"
               iconClassName="size-3 shrink-0 grayscale opacity-60"
+              tooltip={false}
             />
             <div className="min-w-0 truncate text-foreground/75">
               {showInstanceBadge && providerEntry
@@ -1502,6 +1503,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       badgeClassName="h-2 min-w-2 px-0"
       iconClassName="size-3.5 shrink-0 opacity-60"
       cloudBadge={!providerEntry.plainMark}
+      tooltip={false}
     />
   ) : null;
   const projectLabel =

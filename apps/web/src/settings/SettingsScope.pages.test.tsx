@@ -107,12 +107,8 @@ class MultiMachineSettingsTransport implements Transport {
       );
       return;
     }
-    if (frame.type === "subscribe_fleet") {
-      this.scheduleReply(() =>
-        this.emit({ type: "fleet", subId: frame.subId, snapshot: TWO_MACHINE_FLEET }),
-      );
-      return;
-    }
+    if (frame.type === "subscribe_fleet_summary") { this.scheduleReply(() => this.emit({ type: "error", subId: frame.subId, code: "unknown_frame", message: "unknown" } as unknown as HostFrame)); return; }
+    if (frame.type === "subscribe_fleet") { this.scheduleReply(() => this.emit({ type: "fleet", subId: frame.subId, snapshot: TWO_MACHINE_FLEET })); return; }
     if (frame.type === "subscribe_settings") {
       if (frame.machine?.nodeId === MAC_B.nodeId) {
         this.remoteSubId = frame.subId;

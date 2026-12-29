@@ -89,7 +89,12 @@ it("never names a missing remote launcher after the same-id local thread", () =>
     const client = new HostClient(transport, { outbox: memoryStorage(), cache: { load: () => ({ cards: Object.fromEntries(cards.map(c => [threadKey(c.id, c.machine), c])), bots: {} }), save() {} }, demo: null });
     if (localNodeId !== null) {
       const snapshot = { localNodeId, machines: [{ status: { machine: { nodeId: localNodeId, name: "This Mac" }, state: "online" } }] };
-      (client as unknown as { publishFleet(feed: unknown): void }).publishFleet({ snapshot, unavailable: null });
+      const feed = { snapshot, unavailable: null };
+      (client as unknown as { publishFleet(feed: unknown): void }).publishFleet(feed);
+      (client as unknown as { watchFleetSummary: (cb: (f: unknown) => void) => () => void }).watchFleetSummary = (cb) => {
+        cb(feed);
+        return () => {};
+      };
     }
     const ref = scopeThreadRef(EnvironmentId.make("peer"), ThreadId.make("child"));
     let regular: ReturnType<typeof useThreadShell> = null as ReturnType<typeof useThreadShell>;

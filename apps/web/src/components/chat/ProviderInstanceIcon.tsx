@@ -200,6 +200,8 @@ export const ProviderInstanceIcon = memo(function ProviderInstanceIcon(props: {
   cloudBadge?: boolean;
   /** A tab stop for the tooltip; only where the icon is not inside a button or link. */
   focusable?: boolean;
+  /** Set false inside rows that already own a parent tooltip (e.g. SidebarThreadRow) to avoid extra TooltipPopup mounts. */
+  tooltip?: boolean;
 }) {
   const canonicalDriverKind = canonicalProviderDriverKind(props.driverKind);
   const Icon = PROVIDER_ICON_BY_PROVIDER[canonicalDriverKind] ?? null;
@@ -224,74 +226,76 @@ export const ProviderInstanceIcon = memo(function ProviderInstanceIcon(props: {
     iconUrl: props.acpRegistryIconUrl,
   });
 
+  const badge = (
+    <span
+      role="img"
+      aria-label={label}
+      tabIndex={props.focusable ? 0 : undefined}
+      className={cn(
+        "relative isolate z-30 inline-flex shrink-0 items-center justify-center overflow-visible rounded-sm outline-hidden focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+        props.className,
+      )}
+      style={accentStyle}
+      data-provider-accent-color={accentColor}
+      data-provider-cloud={isCloud ? "" : undefined}
+    >
+      {isAcpRegistry ? (
+        <AcpRegistryAgentIcon
+          className={cn("size-5 rounded-none bg-transparent", iconClassName)}
+          fallbackClassName="size-full"
+          icon={acpRegistryIconUrl}
+        />
+      ) : packageIcon ? (
+        <ProviderPackageIcon
+          icon={packageIcon}
+          className={cn("size-5 shrink-0", iconClassName)}
+          aria-hidden
+        />
+      ) : hasProviderGlyph ? (
+        <span className={cn("inline-flex size-5 shrink-0 items-center justify-center", iconClassName)}>
+          <ProviderGlyph driver={canonicalDriverKind} size={glyphSize} />
+        </span>
+      ) : Icon ? (
+        <Icon className={cn("size-5 shrink-0", iconClassName)} aria-hidden />
+      ) : (
+        <CpuIcon
+          className={cn("size-4 shrink-0 text-muted-foreground", iconClassName)}
+          aria-hidden
+        />
+      )}
+      {props.statusDotClassName ? (
+        <span
+          className={cn(
+            "pointer-events-none absolute -left-0.5 -top-0.5 z-10 size-2 rounded-full",
+            props.statusDotClassName,
+          )}
+          style={{ boxShadow: `0 0 0 2px ${indicatorBackground}` }}
+          aria-hidden
+        />
+      ) : null}
+      {props.showBadge && accentColor ? (
+        <span
+          data-provider-accent-dot=""
+          className={cn(
+            "pointer-events-none absolute right-0 bottom-0 z-10 size-2 rounded-full border bg-(--provider-accent) shadow-sm",
+            props.size === "compact" && "right-[-0.125rem] bottom-[-0.125rem] size-1.5",
+            // The cloud badge owns the bottom corner.
+            isCloud && "top-[-0.125rem] bottom-auto",
+            props.badgeClassName,
+          )}
+          style={{ borderColor: indicatorBackground }}
+          aria-hidden
+        />
+      ) : null}
+      {isCloud && props.cloudBadge !== false ? <CloudBadge surface={indicatorBackground} /> : null}
+    </span>
+  );
+
+  if (props.tooltip === false) return badge;
+
   return (
     <Tooltip>
-      <TooltipTrigger
-        render={
-          <span
-            role="img"
-            aria-label={label}
-            tabIndex={props.focusable ? 0 : undefined}
-            className={cn(
-              "relative isolate z-30 inline-flex shrink-0 items-center justify-center overflow-visible rounded-sm outline-hidden focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
-              props.className,
-            )}
-            style={accentStyle}
-            data-provider-accent-color={accentColor}
-            data-provider-cloud={isCloud ? "" : undefined}
-          />
-        }
-      >
-        {isAcpRegistry ? (
-          <AcpRegistryAgentIcon
-            className={cn("size-5 rounded-none bg-transparent", iconClassName)}
-            fallbackClassName="size-full"
-            icon={acpRegistryIconUrl}
-          />
-        ) : packageIcon ? (
-          <ProviderPackageIcon
-            icon={packageIcon}
-            className={cn("size-5 shrink-0", iconClassName)}
-            aria-hidden
-          />
-        ) : hasProviderGlyph ? (
-          <span className={cn("inline-flex size-5 shrink-0 items-center justify-center", iconClassName)}>
-            <ProviderGlyph driver={canonicalDriverKind} size={glyphSize} />
-          </span>
-        ) : Icon ? (
-          <Icon className={cn("size-5 shrink-0", iconClassName)} aria-hidden />
-        ) : (
-          <CpuIcon
-            className={cn("size-4 shrink-0 text-muted-foreground", iconClassName)}
-            aria-hidden
-          />
-        )}
-        {props.statusDotClassName ? (
-          <span
-            className={cn(
-              "pointer-events-none absolute -left-0.5 -top-0.5 z-10 size-2 rounded-full",
-              props.statusDotClassName,
-            )}
-            style={{ boxShadow: `0 0 0 2px ${indicatorBackground}` }}
-            aria-hidden
-          />
-        ) : null}
-        {props.showBadge && accentColor ? (
-          <span
-            data-provider-accent-dot=""
-            className={cn(
-              "pointer-events-none absolute right-0 bottom-0 z-10 size-2 rounded-full border bg-(--provider-accent) shadow-sm",
-              props.size === "compact" && "right-[-0.125rem] bottom-[-0.125rem] size-1.5",
-              // The cloud badge owns the bottom corner.
-              isCloud && "top-[-0.125rem] bottom-auto",
-              props.badgeClassName,
-            )}
-            style={{ borderColor: indicatorBackground }}
-            aria-hidden
-          />
-        ) : null}
-        {isCloud && props.cloudBadge !== false ? <CloudBadge surface={indicatorBackground} /> : null}
-      </TooltipTrigger>
+      <TooltipTrigger render={badge} />
       <TooltipPopup>{label}</TooltipPopup>
     </Tooltip>
   );

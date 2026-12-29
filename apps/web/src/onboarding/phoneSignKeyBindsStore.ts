@@ -4,13 +4,17 @@
 // host without WS push (or in standalone test subscriptions without a HostClient). Zero useEffect hooks.
 import { visibleInterval } from "../lib/visibleInterval.ts";
 import { resolveHostHttpConfig, type FleetHostHttpConfig } from "../fleet/fleetControlClient.ts";
-import type { HostClient } from "../host/client.ts";
 import {
   answerPendingPhoneSignKeyBind,
   fetchPendingPhoneSignKeyBinds,
   type FetchLike,
   type PendingPhoneSignKeyBind,
 } from "../auth/cloudAccountApi.ts";
+import {
+  createClientPhoneStoreFactory,
+  sameJsonList,
+  type ClientPhoneStore,
+} from "./phoneHostStatusStore.ts";
 
 const EMPTY: ReadonlyArray<PendingPhoneSignKeyBind> = [];
 const FALLBACK_POLL_INTERVAL_MS = 3000;
@@ -31,17 +35,8 @@ function activeFetch(): FetchLike {
   return testFetchOverride ?? globalThis.fetch;
 }
 
-function sameBinds(
-  a: ReadonlyArray<PendingPhoneSignKeyBind>,
-  b: ReadonlyArray<PendingPhoneSignKeyBind>,
-): boolean {
-  if (a === b) return true;
-  if (a.length !== b.length) return false;
-  return JSON.stringify(a) === JSON.stringify(b);
-}
-
 function emitStandalone(next: ReadonlyArray<PendingPhoneSignKeyBind>): void {
-  if (sameBinds(next, requests)) return;
+  if (sameJsonList(next, requests)) return;
   requests = next.length === 0 ? EMPTY : next;
   for (const listener of listeners) listener();
 }
@@ -67,119 +62,20 @@ export function formatSignPubFingerprint(signPub: string): string {
   return `${trimmed.slice(0, 8)}…${trimmed.slice(-8)}`;
 }
 
-export interface ClientPhoneSignKeyBindsStore {
-  readonly subscribe: (listener: () => void) => () => void;
-  readonly getSnapshot: () => ReadonlyArray<PendingPhoneSignKeyBind>;
-  readonly answer: (
-    bindId: string,
-    accept: boolean,
-  ) => Promise<{ readonly ok: true; readonly state: string } | { readonly ok: false; readonly message: string }>;
-}
+export type ClientPhoneSignKeyBindsStore = ClientPhoneStore<PendingPhoneSignKeyBind>;
 
-const NOOP_CLIENT_STORE: ClientPhoneSignKeyBindsStore = {
-  subscribe: () => () => {},
-  getSnapshot: () => EMPTY,
-  answer: (bindId, accept) => phoneSignKeyBindsStore.answer(bindId, accept),
-};
-
-const clientStores = new WeakMap<HostClient, ClientPhoneSignKeyBindsStore>();
-
-/**
- * Per-HostClient store driven by `host_status` WS push (`phoneSignKeyBindsPush` + `phoneSignKeyBinds`).
- * Eliminates permanent 3s blind HTTP polling on current hosts while preserving a safe fallback for older hosts.
- */
-export function phoneSignKeyBindsStoreFor(client: HostClient | null): ClientPhoneSignKeyBindsStore {
-  if (client === null) return NOOP_CLIENT_STORE;
-  const cached = clientStores.get(client);
-  if (cached !== undefined) return cached;
-
-  let current: ReadonlyArray<PendingPhoneSignKeyBind> = EMPTY;
-  const storeListeners = new Set<() => void>();
-  let stopStatus: (() => void) | null = null;
-  let stopFallback: (() => void) | null = null;
-  let fallbackInFlight = false;
-
-  const publish = (next: ReadonlyArray<PendingPhoneSignKeyBind>): void => {
-    if (sameBinds(next, current)) return;
-    current = next.length === 0 ? EMPTY : next;
-    for (const listener of [...storeListeners]) listener();
-  };
-
-  const stopHttpFallback = (): void => {
-    stopFallback?.();
-    stopFallback = null;
-  };
-
-  const pollFallbackOnce = async (): Promise<void> => {
-    if (fallbackInFlight || storeListeners.size === 0) return;
-    const config = activeConfig();
-    if (!config) return;
-    fallbackInFlight = true;
-    try {
-      const next = await fetchPendingPhoneSignKeyBinds(config, activeFetch());
-      publish(next);
-    } catch {
-      // Ignore transient local host restarts cleanly.
-    } finally {
-      fallbackInFlight = false;
-    }
-  };
-
-  const startHttpFallback = (): void => {
-    if (stopFallback !== null || activeConfig() === null) return;
-    const poll = () => void pollFallbackOnce();
-    if (typeof document === "undefined" || document.visibilityState !== "hidden") poll();
-    stopFallback = visibleInterval(poll, FALLBACK_POLL_INTERVAL_MS);
-  };
-
-  const store: ClientPhoneSignKeyBindsStore = {
-    subscribe(listener: () => void): () => void {
-      storeListeners.add(listener);
-      if (storeListeners.size === 1 && stopStatus === null) {
-        if (typeof client.watchHostStatus === "function") {
-          stopStatus = client.watchHostStatus((status) => {
-            if (status === null) {
-              stopHttpFallback();
-              return;
-            }
-            const pushed =
-              status.phoneSignKeyBindsPush === true || Array.isArray(status.phoneSignKeyBinds);
-            if (pushed) {
-              stopHttpFallback();
-              publish(status.phoneSignKeyBinds ?? EMPTY);
-            } else {
-              startHttpFallback();
-            }
-          });
-        } else {
-          startHttpFallback();
-        }
-      }
-      return () => {
-        storeListeners.delete(listener);
-        if (storeListeners.size === 0) {
-          stopStatus?.();
-          stopStatus = null;
-          stopHttpFallback();
-        }
-      };
-    },
-    getSnapshot(): ReadonlyArray<PendingPhoneSignKeyBind> {
-      return current;
-    },
-    async answer(bindId: string, accept: boolean) {
-      const config = activeConfig();
-      if (!config) return { ok: false, message: "Local host unavailable." };
-      const result = await answerPendingPhoneSignKeyBind(config, bindId, accept, activeFetch());
-      if (result.ok) {
-        publish(current.filter((entry) => entry.bindId !== bindId));
-      }
-      return result;
-    },
-  };
-  clientStores.set(client, store);
-  return store;
-}
+export const phoneSignKeyBindsStoreFor = createClientPhoneStoreFactory<PendingPhoneSignKeyBind>({
+  empty: EMPTY,
+  pollMs: FALLBACK_POLL_INTERVAL_MS,
+  getConfig: activeConfig,
+  getFetch: () => activeFetch(),
+  pushKey: "phoneSignKeyBindsPush",
+  listKey: "phoneSignKeyBinds",
+  fetchFallback: (c, f) => fetchPendingPhoneSignKeyBinds(c, f ?? globalThis.fetch),
+  answerRemote: (c, id, accept, f) => answerPendingPhoneSignKeyBind(c, id, accept, f ?? globalThis.fetch),
+  answerNoop: (bindId, accept) => phoneSignKeyBindsStore.answer(bindId, accept),
+  idOf: (e) => e.bindId,
+});
 
 export const phoneSignKeyBindsStore = {
   subscribe(listener: () => void): () => void {

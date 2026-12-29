@@ -357,6 +357,12 @@ describe("turn thread cards for a thread on another machine", () => {
       ],
       STUDIO.nodeId,
     );
+    const summarySub = sent.find((frame): frame is Extract<ClientFrame, { type: "subscribe_fleet_summary" }> => frame.type === "subscribe_fleet_summary");
+    if (summarySub) {
+      await act(async () => {
+        emit({ type: "error", subId: summarySub.subId, code: "unknown_frame", message: "unknown variant `subscribe_fleet_summary`" } as unknown as HostFrame);
+      });
+    }
     const fleetSub = sent.find((frame): frame is Extract<ClientFrame, { type: "subscribe_fleet" }> => frame.type === "subscribe_fleet");
     expect(fleetSub).toBeDefined();
     await act(async () => {

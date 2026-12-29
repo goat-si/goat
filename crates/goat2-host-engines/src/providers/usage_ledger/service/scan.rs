@@ -129,7 +129,7 @@ impl Inner {
 impl UsageLedgerService {
     /// Reads the persisted wire snapshot from SQLite `meta` (< 1ms, no cursor/file scan) and
     /// publishes it to `tx` if the service has not scanned yet. Returns `Some(wire)` when hydrated.
-    async fn hydrate_persisted_if_cold(&self) -> Option<WireSnapshot> {
+    pub(super) async fn hydrate_persisted_if_cold(&self) -> Option<WireSnapshot> {
         if self.has_scanned() {
             return Some(self.snapshot());
         }

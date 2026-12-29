@@ -81,6 +81,10 @@ function makeHost(world: World) {
         emit(status(world.remoteRoutines !== false));
         return;
       }
+      if (frame.type === "subscribe_fleet_summary") {
+        emit({ type: "error", subId: (frame as { subId: string }).subId, code: "unknown_frame", message: "unknown variant `subscribe_fleet_summary`" } as unknown as HostFrame);
+        return;
+      }
       if (frame.type === "subscribe_fleet") {
         subs.fleet = (frame as { subId: string }).subId;
         return setB(B, world.bState ?? "online");

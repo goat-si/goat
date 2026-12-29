@@ -110,58 +110,42 @@ function sameJsonValue(a: unknown, b: unknown): boolean {
   return JSON.stringify(a) === JSON.stringify(b);
 }
 
+function sameFleetMachines(a: FleetSnapshot | null, b: FleetSnapshot | null, includeSample: boolean): boolean {
+  if (a === b) return true;
+  if (a === null || b === null || a.machines.length !== b.machines.length) return false;
+  for (let i = 0; i < a.machines.length; i += 1) {
+    const left = a.machines[i];
+    const right = b.machines[i];
+    if (
+      !left ||
+      !right ||
+      left.status.machine.nodeId !== right.status.machine.nodeId ||
+      left.status.machine.name !== right.status.machine.name ||
+      left.status.state !== right.status.state ||
+      left.status.enabled !== right.status.enabled ||
+      left.status.path !== right.status.path ||
+      !sameJsonValue(left.status.directRoute ?? null, right.status.directRoute ?? null) ||
+      left.cached !== right.cached ||
+      (includeSample && (left.status.lastSeenAt !== right.status.lastSeenAt || !sameJsonValue(left.sample ?? null, right.sample ?? null)))
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 /**
  * Structural equality for the fleet fields `hostLoad` exposes (`strainedMachines`, `machineSample`, `findLocalFleetMachine`).
  * Returns true when two `FleetSnapshot` objects carry identical load/sample/machine state so unchanged fleet frames
  * preserve snapshot identity and cause zero React re-renders.
  */
 export function sameFleetLoadSnapshot(a: FleetSnapshot | null, b: FleetSnapshot | null): boolean {
-  if (a === b) return true;
-  if (a === null || b === null) return false;
-  if (a.machines.length !== b.machines.length) return false;
-  for (let i = 0; i < a.machines.length; i += 1) {
-    const left = a.machines[i];
-    const right = b.machines[i];
-    if (!left || !right) return false;
-    if (
-      left.status.machine.nodeId !== right.status.machine.nodeId ||
-      left.status.machine.name !== right.status.machine.name ||
-      left.status.state !== right.status.state ||
-      left.status.enabled !== right.status.enabled ||
-      left.status.path !== right.status.path ||
-      !sameJsonValue(left.status.directRoute ?? null, right.status.directRoute ?? null) ||
-      left.status.lastSeenAt !== right.status.lastSeenAt ||
-      left.cached !== right.cached
-    ) {
-      return false;
-    }
-    if (!sameJsonValue(left.sample ?? null, right.sample ?? null)) return false;
-  }
-  return true;
+  return sameFleetMachines(a, b, true);
 }
 
 /** Structural equality for compact fleet summary snapshots (local/remote machine identity & online state). */
 function sameFleetSummarySnapshot(a: FleetSnapshot | null, b: FleetSnapshot | null): boolean {
-  if (a === b) return true;
-  if (a === null || b === null) return false;
-  if (a.machines.length !== b.machines.length) return false;
-  for (let i = 0; i < a.machines.length; i += 1) {
-    const left = a.machines[i];
-    const right = b.machines[i];
-    if (!left || !right) return false;
-    if (
-      left.status.machine.nodeId !== right.status.machine.nodeId ||
-      left.status.machine.name !== right.status.machine.name ||
-      left.status.state !== right.status.state ||
-      left.status.enabled !== right.status.enabled ||
-      left.status.path !== right.status.path ||
-      !sameJsonValue(left.status.directRoute ?? null, right.status.directRoute ?? null) ||
-      left.cached !== right.cached
-    ) {
-      return false;
-    }
-  }
-  return true;
+  return sameFleetMachines(a, b, false);
 }
 
 /**
@@ -284,17 +268,18 @@ function makeFleetSubscribe(
   return subscribe;
 }
 
-/**
- * The fleet snapshot sent on the current connection and whether that connection is open, watched while the caller is
- * mounted. After a reconnect the snapshot is null until the host sends a new one.
- */
-export function useFleetLoad(enabled = true): { readonly snapshot: FleetSnapshot | null; readonly connected: boolean } {
+function useFleetLoadMode(mode: "full" | "summary", enabled: boolean): { readonly snapshot: FleetSnapshot | null; readonly connected: boolean } {
   const client = useOptionalHostClient();
-  // enabled=false holds no fleet watch (a bot chat with no remote machine reads none).
-  const watchable = enabled && client !== null && typeof client.watchFleet === "function";
+  const watchable =
+    enabled &&
+    client !== null &&
+    (mode === "full"
+      ? typeof client.watchFleet === "function"
+      : typeof client.watchFleetSummary === "function" || typeof client.watchFleet === "function");
+  const states = mode === "full" ? fleetStates : fleetSummaryStates;
   const snapshot = useSyncExternalStore(
-    watchable ? makeFleetSubscribe("full", client) : noSubscribe,
-    () => (watchable ? currentFleetOf(fleetStates, client) : null),
+    watchable ? makeFleetSubscribe(mode, client) : noSubscribe,
+    () => (watchable ? currentFleetOf(states, client) : null),
     () => null,
   );
   const connSubscribe = client ? (client.subscribeConnection ?? client.subscribe ?? noSubscribe) : noSubscribe;
@@ -307,26 +292,18 @@ export function useFleetLoad(enabled = true): { readonly snapshot: FleetSnapshot
 }
 
 /**
+ * The fleet snapshot sent on the current connection and whether that connection is open, watched while the caller is
+ * mounted. After a reconnect the snapshot is null until the host sends a new one.
+ */
+export function useFleetLoad(enabled = true): { readonly snapshot: FleetSnapshot | null; readonly connected: boolean } {
+  return useFleetLoadMode("full", enabled);
+}
+
+/**
  * Compact fleet summary on the current connection (`subscribe_fleet_summary`, falling back to `subscribe_fleet` on
  * older hosts or test stubs). Identical reconnect-stale guarantees as `useFleetLoad` without subscribing to full
  * per-machine telemetry snapshots.
  */
 export function useFleetSummaryLoad(enabled = true): { readonly snapshot: FleetSnapshot | null; readonly connected: boolean } {
-  const client = useOptionalHostClient();
-  const watchable =
-    enabled &&
-    client !== null &&
-    (typeof client.watchFleetSummary === "function" || typeof client.watchFleet === "function");
-  const snapshot = useSyncExternalStore(
-    watchable ? makeFleetSubscribe("summary", client) : noSubscribe,
-    () => (watchable ? currentFleetOf(fleetSummaryStates, client) : null),
-    () => null,
-  );
-  const connSubscribe = client ? (client.subscribeConnection ?? client.subscribe ?? noSubscribe) : noSubscribe;
-  const connected = useSyncExternalStore(
-    connSubscribe,
-    () => (client && typeof client.getSnapshot === "function" ? client.getSnapshot().connection === "open" : false),
-    () => false,
-  );
-  return { snapshot, connected };
+  return useFleetLoadMode("summary", enabled);
 }

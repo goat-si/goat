@@ -311,7 +311,7 @@ describe("ComputerUseSettingsMain readiness, offline, and scope coverage", () =>
       cb(true);
       return () => {};
     });
-    vi.spyOn(client, "watchFleet").mockImplementation((cb) => {
+    const fleetMock = (cb: (feed: never) => void) => {
       cb({
         snapshot: {
           generatedAt: "2026-12-06T00:00:00Z",
@@ -340,9 +340,11 @@ describe("ComputerUseSettingsMain readiness, offline, and scope coverage", () =>
           relay: null,
         } as never,
         unavailable: null,
-      });
+      } as never);
       return () => {};
-    });
+    };
+    vi.spyOn(client, "watchFleet").mockImplementation(fleetMock as never);
+    vi.spyOn(client, "watchFleetSummary").mockImplementation(fleetMock as never);
 
     const { container } = await renderWithHost(
       client,

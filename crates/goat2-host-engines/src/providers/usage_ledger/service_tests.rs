@@ -759,7 +759,7 @@ async fn prescan_pricing_invalidation_after_hydration_still_repersists_wire_snap
     let mut overrides = std::collections::BTreeMap::new();
     overrides.insert(
         "unused-model-override".to_owned(),
-        super::ModelPriceOverride {
+        super::super::ModelPriceOverride {
             input_per_million: 1.0,
             output_per_million: 2.0,
             cache_read_per_million: None,

@@ -77,73 +77,72 @@ export class FleetSummaryFeedController {
     this.publish({ snapshot: null, unavailable: reason });
   }
 
+  private fallbackAndResubscribe(): true {
+    this.fallbackToFull = true;
+    this.subId = null;
+    if (this.open && this.watchers.size > 0) this.subscribe();
+    return true;
+  }
+
   /** True when the frame belonged to this feed's subscription. */
   onFrame(frame: HostFrame): boolean {
     if (this.subId === null) return false;
+    const isUnsupported = frame.type === "error" && (frame.code === "bad_frame" || frame.code === "unknown_frame");
 
     // Older hosts before `subscribe_fleet_summary` reply with an unscoped bad_frame/unknown_frame naming it.
     if (
-      frame.type === "error" &&
+      isUnsupported &&
+      !this.fallbackToFull &&
       frame.subId === undefined &&
       frame.reqId === undefined &&
-      (frame.code === "bad_frame" || frame.code === "unknown_frame") &&
       typeof frame.message === "string" &&
-      /(?:^|[^a-z0-9_])subscribe_fleet_summary(?:$|[^a-z0-9_])/i.test(frame.message) &&
-      !this.fallbackToFull
+      /(?:^|[^a-z0-9_])subscribe_fleet_summary(?:$|[^a-z0-9_])/i.test(frame.message)
     ) {
-      this.fallbackToFull = true;
-      this.subId = null;
-      if (this.open && this.watchers.size > 0) this.subscribe();
-      return true;
+      return this.fallbackAndResubscribe();
     }
 
     if (!("subId" in frame) || frame.subId !== this.subId) return false;
 
     if (frame.type === "error") {
-      if (!this.fallbackToFull && (frame.code === "bad_frame" || frame.code === "unknown_frame")) {
-        this.fallbackToFull = true;
-        this.subId = null;
-        if (this.open && this.watchers.size > 0) this.subscribe();
-        return true;
-      }
+      if (!this.fallbackToFull && isUnsupported) return this.fallbackAndResubscribe();
       this.subId = null;
-      if (ACCESS_DENIED_CODES.has(frame.code)) {
+      const denied = ACCESS_DENIED_CODES.has(frame.code);
+      if (denied) {
         this.lastSeq = 0;
         this.state = createFleetSummaryState();
-        this.publish({ snapshot: null, unavailable: frame.message || frame.code });
-      } else {
-        this.publish({ snapshot: this.last?.snapshot ?? null, unavailable: frame.message || frame.code });
       }
+      this.publish({ snapshot: denied ? null : (this.last?.snapshot ?? null), unavailable: frame.message || frame.code });
       return true;
     }
 
     if (frame.type === "fleet_summary" || frame.type === "fleet_delta") {
-      if (frame.type === "fleet_delta") {
-        if (this.lastSeq === 0 || frame.seq !== this.lastSeq + 1) {
-          // Sequence gap or delta before initial summary: resubscribe cleanly.
-          this.unsubscribe();
-          this.state = createFleetSummaryState();
-          this.lastSeq = 0;
-          if (this.open && this.watchers.size > 0) this.subscribe();
-          return true;
-        }
+      if (frame.type === "fleet_delta" && (this.lastSeq === 0 || frame.seq !== this.lastSeq + 1)) {
+        // Sequence gap or delta before initial summary: resubscribe cleanly.
+        this.unsubscribe();
+        this.state = createFleetSummaryState();
+        if (this.open && this.watchers.size > 0) this.subscribe();
+        return true;
       }
       const transition = applyFleetSummaryFrame(this.state, frame);
       if (transition === null) return true;
       this.lastSeq = frame.seq;
       const ordered = orderFleetMachines(this.counters, transition.machines, this.now());
-      const snapshot: FleetSnapshot = {
-        machines: [...ordered],
-        ...(transition.homeNodeId !== null ? { home: { nodeId: transition.homeNodeId, voterCount: 0 } } : {}),
-      };
-      this.publish({ snapshot, unavailable: null });
+      this.publish({
+        snapshot: {
+          machines: [...ordered],
+          ...(transition.homeNodeId !== null ? { home: { nodeId: transition.homeNodeId, voterCount: 0 } } : {}),
+        },
+        unavailable: null,
+      });
       return true;
     }
 
     if (frame.type === "fleet" && this.fallbackToFull) {
       const machines = orderFleetMachines(this.counters, frame.snapshot.machines, this.now());
-      const snapshot = machines === frame.snapshot.machines ? frame.snapshot : { ...frame.snapshot, machines: [...machines] };
-      this.publish({ snapshot, unavailable: null });
+      this.publish({
+        snapshot: machines === frame.snapshot.machines ? frame.snapshot : { ...frame.snapshot, machines: [...machines] },
+        unavailable: null,
+      });
       return true;
     }
 
