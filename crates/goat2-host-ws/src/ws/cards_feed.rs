@@ -304,34 +304,15 @@ pub(super) fn bot_update(
         CardUpdate::BotChanged(bot) if host.bot_event_visible(&bot.bot_id) => {
             client.flush_held(tx, sub_id);
             client.bots.insert(bot.bot_id.clone());
-            send(
-                tx,
-                HostFrame::BotChanged {
-                    sub_id: sub_id.to_owned(),
-                    bot: Box::new((*bot).clone()),
-                },
-            );
+            send_bot_changed(&FANOUT, tx, sub_id, &bot);
         }
         CardUpdate::BotWorkChanged { bot_id, rows } if host.bot_event_visible(&bot_id) => {
             client.flush_held(tx, sub_id);
-            send(
-                tx,
-                HostFrame::BotWorkChanged {
-                    sub_id: sub_id.to_owned(),
-                    bot_id: bot_id.clone(),
-                    rows: (*rows).clone(),
-                },
-            );
+            send_bot_work_changed(&FANOUT, tx, sub_id, &bot_id, &rows);
         }
         CardUpdate::ProactiveChanged { status } => {
             client.flush_held(tx, sub_id);
-            send(
-                tx,
-                HostFrame::ProactiveChanged {
-                    sub_id: sub_id.to_owned(),
-                    status: Box::new((*status).clone()),
-                },
-            );
+            send_proactive_changed(&FANOUT, tx, sub_id, &status);
         }
         CardUpdate::BotRemoved { bot_id } if client.bots.contains(&bot_id) => {
             client.flush_held(tx, sub_id);

@@ -82,7 +82,8 @@ impl CardsClient {
         }
     }
 
-    /// A live remote change: a card as [CardsClient::card_frame]; a removal after what is held.
+    /// A live remote change: a card as [CardsClient::card_frame] without cloning unless held; a
+    /// removal after what is held.
     pub(super) fn remote_change(
         &mut self,
         tx: &Tx,
@@ -91,7 +92,21 @@ impl CardsClient {
         change: &CardChange,
     ) {
         match change {
-            CardChange::Changed(card) => self.card_frame(tx, sub_id, (**card).clone(), card),
+            CardChange::Changed(card) => {
+                let window = self.policy.as_ref().and_then(|p| p.window());
+                if window.is_none() && self.held.is_empty() {
+                    send_card_ref(&FANOUT, tx, sub_id, card);
+                    return;
+                }
+                let key = push::key_of(card);
+                match window.filter(|_| self.policy.as_ref().is_some_and(|p| p.holds(&key))) {
+                    Some(window) => self.held.hold((**card).clone(), window),
+                    None => {
+                        self.held.forget(&key);
+                        send_card_ref(&FANOUT, tx, sub_id, card);
+                    }
+                }
+            }
             CardChange::Removed { thread_id, .. } => {
                 let key = (Some(machine.node_id.clone()), thread_id.clone());
                 self.held.forget(&key);

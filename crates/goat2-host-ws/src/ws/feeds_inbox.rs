@@ -2,6 +2,16 @@
 
 use super::*;
 
+static SETTINGS_WIRE: std::sync::LazyLock<
+    LatestShared<(
+        goat2_contracts::HostSettings,
+        Option<goat2_contracts::HostSettingsReadIssue>,
+    )>,
+> = std::sync::LazyLock::new(LatestShared::default);
+
+static USAGE_WIRE: std::sync::LazyLock<LatestShared<goat2_contracts::UsageLedgerSnapshot>> =
+    std::sync::LazyLock::new(LatestShared::default);
+
 /// subscribe_settings: the whole settings at once and after every change (docs/structure/71 I-2).
 /// `read_issue`: what of this host's settings file was not read (#5720); fixed until the host starts again.
 pub(super) async fn settings_feed(
@@ -13,16 +23,33 @@ pub(super) async fn settings_feed(
     loop {
         let mut settings = rx.borrow_and_update().clone();
         settings.pull_request_watch_policy_supported = true;
-        send(
-            &tx,
-            HostFrame::Settings {
-                sub_id: sub_id.clone(),
-                machine: None,
-                settings,
-                external_mcp_injection_enabled: Some(true),
-                settings_read_issue: read_issue.clone(),
+        let key = (settings, read_issue.clone());
+        let shared = SETTINGS_WIRE.get_or_build(
+            &key,
+            || key.clone(),
+            || {
+                SharedFrame::new(&HostFrame::Settings {
+                    sub_id: String::new(),
+                    machine: None,
+                    settings: key.0.clone(),
+                    external_mcp_injection_enabled: Some(true),
+                    settings_read_issue: key.1.clone(),
+                })
             },
         );
+        match shared {
+            Some(frame) => send_shared(&tx, &sub_id, &frame),
+            None => send(
+                &tx,
+                HostFrame::Settings {
+                    sub_id: sub_id.clone(),
+                    machine: None,
+                    settings: key.0,
+                    external_mcp_injection_enabled: Some(true),
+                    settings_read_issue: key.1,
+                },
+            ),
+        }
         if rx.changed().await.is_err() {
             return;
         }
@@ -37,14 +64,32 @@ pub(super) async fn usage_feed(
     policy: Arc<push::PushPolicy>,
 ) {
     loop {
-        let snapshot = rx.borrow_and_update().clone();
-        send(
-            &tx,
-            HostFrame::Usage {
-                sub_id: sub_id.clone(),
-                snapshot: Box::new(snapshot),
-            },
-        );
+        let shared = {
+            let borrowed = rx.borrow_and_update();
+            USAGE_WIRE.get_or_build(
+                &*borrowed,
+                || borrowed.clone(),
+                || {
+                    SharedFrame::new(&HostFrame::Usage {
+                        sub_id: String::new(),
+                        snapshot: Box::new(borrowed.clone()),
+                    })
+                },
+            )
+        };
+        match shared {
+            Some(frame) => send_shared(&tx, &sub_id, &frame),
+            None => {
+                let snapshot = rx.borrow().clone();
+                send(
+                    &tx,
+                    HostFrame::Usage {
+                        sub_id: sub_id.clone(),
+                        snapshot: Box::new(snapshot),
+                    },
+                );
+            }
+        }
         policy.pace().await;
         if rx.changed().await.is_err() {
             return;

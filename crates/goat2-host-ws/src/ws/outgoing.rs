@@ -44,7 +44,7 @@ pub(super) enum Body {
     /// the text serialized once with an empty `subId`, shared by every subscription's queue, and
     /// this subscription's id, put in at `at` when the socket writer sends it.
     Shared {
-        text: Arc<String>,
+        text: Arc<str>,
         /// Byte offset in `text` of the closing quote of the empty `subId`.
         at: usize,
         /// The subscription's id, escaped as the inside of a JSON string.
