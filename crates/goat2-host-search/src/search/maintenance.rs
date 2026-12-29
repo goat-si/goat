@@ -181,17 +181,19 @@ impl SearchIndex {
         let mut conn = lock(&self.write);
         let tx = conn.transaction()?;
         let rowids: Vec<i64> = tx
-            .prepare(
-                "SELECT rowid FROM messages WHERE rowid > ?1 AND cjk_bigrams <> ''
+            .prepare_cached(
+                "SELECT rowid FROM messages
+                 WHERE rowid > ?1 AND cjk_bigrams IS NOT NULL AND cjk_bigrams <> ''
                  ORDER BY rowid LIMIT ?2",
             )?
             .query_map(params![cursor, batch as i64], |r| r.get(0))?
             .collect::<rusqlite::Result<_>>()?;
-        for rowid in &rowids {
-            tx.execute(
-                "UPDATE messages SET cjk_bigrams = '' WHERE rowid = ?1",
-                [rowid],
-            )?;
+        if !rowids.is_empty() {
+            let mut update =
+                tx.prepare_cached("UPDATE messages SET cjk_bigrams = '' WHERE rowid = ?1")?;
+            for rowid in &rowids {
+                update.execute([rowid])?;
+            }
         }
         tx.commit()?;
         Ok(rowids.last().copied())

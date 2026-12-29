@@ -243,7 +243,7 @@ pub(super) fn visit_deduped_cancellable(
             ""
         };
         let cols = qualified_event_columns("e");
-        let mut stmt = conn.prepare(&format!(
+        let mut stmt = conn.prepare_cached(&format!(
             "SELECT s.rank, e.seq, {cols} FROM events e JOIN temp.usage_scope s ON s.id = e.cursor_id \
              WHERE e.dedup_key IS NOT NULL{kept_filter} ORDER BY e.dedup_key, e.provider"
         ))?;
@@ -303,7 +303,7 @@ pub(super) fn visit_deduped_cancellable(
     }
 
     // Pass 2: merged groups and unkeyed rows, in position order.
-    let mut merged_stmt = conn.prepare(&format!(
+    let mut merged_stmt = conn.prepare_cached(&format!(
         "SELECT pos, {EVENT_COLUMNS} FROM temp.usage_dedup ORDER BY pos"
     ))?;
     let mut merged_rows = merged_stmt.query([])?;

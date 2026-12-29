@@ -43,20 +43,13 @@ pub(super) fn rowid_base(at: &str) -> i64 {
 /// thread it writes is older than the ones written before it.
 pub(super) fn alloc_rowid(conn: &Connection, at: &str) -> SearchResult<i64> {
     let base = rowid_base(at);
-    let taken: Option<i64> = conn.query_row(
-        "SELECT max(rowid) FROM messages WHERE rowid >= ?1 AND rowid < ?1 + ?2",
-        [base, ROWID_SLOTS],
-        |r| r.get(0),
-    )?;
+    let taken: Option<i64> = conn
+        .prepare_cached("SELECT max(rowid) FROM messages WHERE rowid >= ?1 AND rowid < ?1 + ?2")?
+        .query_row([base, ROWID_SLOTS], |r| r.get(0))?;
     let mut rowid = taken.map_or(base + ROWID_SLOTS / 2, |t| t + 1);
     // Only a microsecond with 2^9 appended messages would spill into the next one.
-    while conn
-        .query_row("SELECT 1 FROM messages WHERE rowid = ?1", [rowid], |_| {
-            Ok(())
-        })
-        .optional()?
-        .is_some()
-    {
+    let mut exists = conn.prepare_cached("SELECT 1 FROM messages WHERE rowid = ?1")?;
+    while exists.exists([rowid])? {
         rowid += 1;
     }
     Ok(rowid)
@@ -71,11 +64,9 @@ pub(super) fn alloc_rowids_below(
     base: i64,
     count: i64,
 ) -> SearchResult<Option<i64>> {
-    let lowest: Option<i64> = conn.query_row(
-        "SELECT min(rowid) FROM messages WHERE rowid >= ?1 AND rowid < ?1 + ?2",
-        [base, ROWID_SLOTS],
-        |r| r.get(0),
-    )?;
+    let lowest: Option<i64> = conn
+        .prepare_cached("SELECT min(rowid) FROM messages WHERE rowid >= ?1 AND rowid < ?1 + ?2")?
+        .query_row([base, ROWID_SLOTS], |r| r.get(0))?;
     let start = lowest.unwrap_or(base + ROWID_SLOTS / 2) - count;
     Ok((start >= base).then_some(start))
 }
@@ -240,49 +231,47 @@ fn apply_ops(tx: &Transaction<'_>, thread: &str, at: &str, ops: &[Op]) -> Search
         match op {
             Op::Accept { id, text, attached } => {
                 let exists = tx
-                    .query_row(
+                    .prepare_cached(
                         "SELECT 1 FROM messages WHERE thread_id = ?1 AND message_id = ?2
                            AND run_id = ''",
-                        params![thread, id],
-                        |_| Ok(()),
-                    )
-                    .optional()?
-                    .is_some();
+                    )?
+                    .exists(params![thread, id])?;
                 if exists {
                     continue;
                 }
                 let rowid = alloc_rowid(tx, at)?;
-                tx.execute(
+                tx.prepare_cached(
                     "INSERT INTO messages
                        (rowid, thread_id, message_id, role, created_at, text, indexed)
                      VALUES (?1, ?2, ?3, 'user', ?4, ?5, 0)",
-                    params![rowid, thread, id, at, text],
-                )?;
+                )?
+                .execute(params![rowid, thread, id, at, text])?;
                 enqueue(tx, thread, id, "", "user", at, attached, false)?;
             }
             Op::Edit { id, text } => {
-                tx.execute(
+                tx.prepare_cached(
                     "UPDATE messages SET text = ?3 WHERE thread_id = ?1 AND message_id = ?2
                        AND run_id = '' AND indexed = 0",
-                    params![thread, id, text],
-                )?;
+                )?
+                .execute(params![thread, id, text])?;
             }
             Op::Cancel { id } => {
-                tx.execute(
+                tx.prepare_cached(
                     "DELETE FROM messages WHERE thread_id = ?1 AND message_id = ?2
                        AND run_id = '' AND indexed = 0",
-                    params![thread, id],
-                )?;
+                )?
+                .execute(params![thread, id])?;
                 documents::queue::cancel(tx, thread, id)?;
             }
             Op::Deliver { id, text } => {
                 let row: Option<(i64, String, bool, String)> = tx
-                    .query_row(
+                    .prepare_cached(
                         "SELECT rowid, text, indexed, created_at FROM messages WHERE thread_id = ?1
                            AND message_id = ?2 AND run_id = ''",
-                        params![thread, id],
-                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-                    )
+                    )?
+                    .query_row(params![thread, id], |r| {
+                        Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+                    })
                     .optional()?;
                 documents::queue::deliver(tx, thread, id)?;
                 let named = match &row {
@@ -297,17 +286,18 @@ fn apply_ops(tx: &Transaction<'_>, thread: &str, at: &str, ops: &[Op]) -> Search
                     Some((_, _, true, _)) => {}
                     Some((rowid, pending, false, _)) => {
                         if is_message_text(&pending) {
-                            tx.execute(
+                            tx.prepare_cached(
                                 "INSERT INTO message_search (rowid, text) VALUES (?1, ?2)",
-                                params![rowid, pending],
-                            )?;
+                            )?
+                            .execute(params![rowid, pending])?;
                             let bigrams = index_pairs(tx, rowid, &pending)?;
-                            tx.execute(
+                            tx.prepare_cached(
                                 "UPDATE messages SET indexed = 1, cjk_bigrams = ?2 WHERE rowid = ?1",
-                                params![rowid, bigrams],
-                            )?;
+                            )?
+                            .execute(params![rowid, bigrams])?;
                         } else {
-                            tx.execute("DELETE FROM messages WHERE rowid = ?1", [rowid])?;
+                            tx.prepare_cached("DELETE FROM messages WHERE rowid = ?1")?
+                                .execute([rowid])?;
                         }
                     }
                     // Accepted in lines this index lacks (a thread the backfill has not reached):
@@ -316,16 +306,16 @@ fn apply_ops(tx: &Transaction<'_>, thread: &str, at: &str, ops: &[Op]) -> Search
                         if let Some(text) = text.as_deref().filter(|t| is_message_text(t)) {
                             let rowid = alloc_rowid(tx, at)?;
                             let bigrams = index_pairs(tx, rowid, text)?;
-                            tx.execute(
+                            tx.prepare_cached(
                                 "INSERT INTO messages
                                    (rowid, thread_id, message_id, role, created_at, text, indexed, cjk_bigrams)
                                  VALUES (?1, ?2, ?3, 'user', ?4, ?5, 1, ?6)",
-                                params![rowid, thread, id, at, text, bigrams],
-                            )?;
-                            tx.execute(
+                            )?
+                            .execute(params![rowid, thread, id, at, text, bigrams])?;
+                            tx.prepare_cached(
                                 "INSERT INTO message_search (rowid, text) VALUES (?1, ?2)",
-                                params![rowid, text],
-                            )?;
+                            )?
+                            .execute(params![rowid, text])?;
                         }
                     }
                 }
@@ -350,16 +340,14 @@ fn apply_ops(tx: &Transaction<'_>, thread: &str, at: &str, ops: &[Op]) -> Search
                 }
                 let rowid = alloc_rowid(tx, at)?;
                 let bigrams = index_pairs(tx, rowid, text)?;
-                tx.execute(
+                tx.prepare_cached(
                     "INSERT INTO messages
                        (rowid, thread_id, message_id, role, created_at, text, indexed, run_id, cjk_bigrams)
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, ?7, ?8)",
-                    params![rowid, thread, id, role, at, text, run, bigrams],
-                )?;
-                tx.execute(
-                    "INSERT INTO message_search (rowid, text) VALUES (?1, ?2)",
-                    params![rowid, text],
-                )?;
+                )?
+                .execute(params![rowid, thread, id, role, at, text, run, bigrams])?;
+                tx.prepare_cached("INSERT INTO message_search (rowid, text) VALUES (?1, ?2)")?
+                    .execute(params![rowid, text])?;
             }
         }
     }
@@ -373,31 +361,34 @@ pub(super) fn is_message_text(text: &str) -> bool {
 
 fn delete_message(conn: &Connection, thread: &str, id: &str, run: &str) -> SearchResult<()> {
     let old: Option<(i64, bool)> = conn
-        .query_row(
+        .prepare_cached(
             "SELECT rowid, indexed FROM messages WHERE thread_id = ?1 AND message_id = ?2
                AND run_id = ?3",
-            params![thread, id, run],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
+        )?
+        .query_row(params![thread, id, run], |r| Ok((r.get(0)?, r.get(1)?)))
         .optional()?;
     if let Some((rowid, indexed)) = old {
         if indexed {
-            conn.execute("DELETE FROM message_search WHERE rowid = ?1", [rowid])?;
+            conn.prepare_cached("DELETE FROM message_search WHERE rowid = ?1")?
+                .execute([rowid])?;
         }
-        conn.execute("DELETE FROM messages WHERE rowid = ?1", [rowid])?;
+        conn.prepare_cached("DELETE FROM messages WHERE rowid = ?1")?
+            .execute([rowid])?;
     }
     Ok(())
 }
 
 pub(super) fn delete_thread_rows(conn: &Connection, id: &str) -> SearchResult<()> {
-    conn.execute(
+    conn.prepare_cached(
         "DELETE FROM message_search WHERE rowid IN
            (SELECT rowid FROM messages WHERE thread_id = ?1 AND indexed = 1)",
-        [id],
-    )?;
-    conn.execute("DELETE FROM messages WHERE thread_id = ?1", [id])?;
+    )?
+    .execute([id])?;
+    conn.prepare_cached("DELETE FROM messages WHERE thread_id = ?1")?
+        .execute([id])?;
     documents::queue::remove_of_thread(conn, id)?;
-    conn.execute("DELETE FROM threads WHERE thread_id = ?1", [id])?;
+    conn.prepare_cached("DELETE FROM threads WHERE thread_id = ?1")?
+        .execute([id])?;
     Ok(())
 }
 

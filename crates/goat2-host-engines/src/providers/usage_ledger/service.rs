@@ -84,6 +84,10 @@ struct Inner {
     publish_lock: Mutex<()>,
     has_scanned: AtomicBool,
     persisted_hydrated: AtomicBool,
+    /// True whenever the SQLite `cached_wire_snapshot` row may be missing, invalidated (e.g.
+    /// pricing change before first scan), or failed a prior save attempt so the next scan
+    /// re-persists it even if in-memory snapshot totals are unchanged.
+    wire_cache_dirty: AtomicBool,
     last_scan_at: Mutex<Option<Instant>>,
     in_flight: Mutex<ScanSlot>,
     /// Number of scans that have finished; bumped once per started scan after it publishes.
@@ -187,6 +191,7 @@ impl UsageLedgerService {
                 publish_lock: Mutex::new(()),
                 has_scanned: AtomicBool::new(false),
                 persisted_hydrated: AtomicBool::new(false),
+                wire_cache_dirty: AtomicBool::new(true),
                 last_scan_at: Mutex::new(None),
                 in_flight: Mutex::new(ScanSlot::default()),
                 scan_done_tx,

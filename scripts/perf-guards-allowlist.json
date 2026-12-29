@@ -3,11 +3,6 @@
   "guards": {
     "sqlite-wal-missing-pragmas": [
       {
-        "file": "crates/goat2-host-memory/src/memory/bot_notes/index.rs",
-        "site": "crates/goat2-host-memory/src/memory/bot_notes/index.rs#wal:open_and_init_db:journal_size_limit",
-        "reason": "Pre-existing baseline (SQLite WAL open in fn open_and_init_db missing PRAGMA journal_size_limit write)"
-      },
-      {
         "file": "crates/goat2-host-mesh/src/offline_trust/store.rs",
         "site": "crates/goat2-host-mesh/src/offline_trust/store.rs#wal:open_connection:auto_vacuum",
         "reason": "Pre-existing baseline (SQLite WAL open in fn open_connection missing PRAGMA auto_vacuum write)"
@@ -41,16 +36,6 @@
         "file": "crates/goat2-host-store/src/artifacts/sqlite.rs",
         "site": "crates/goat2-host-store/src/artifacts/sqlite.rs#wal:configure:auto_vacuum",
         "reason": "Pre-existing baseline (SQLite WAL open in fn configure missing PRAGMA auto_vacuum write)"
-      },
-      {
-        "file": "crates/goat2-memory/src/index.rs",
-        "site": "crates/goat2-memory/src/index.rs#wal:open_and_init:journal_size_limit",
-        "reason": "Pre-existing baseline (SQLite WAL open in fn open_and_init missing PRAGMA journal_size_limit write)"
-      },
-      {
-        "file": "crates/goat2-memory/src/sync_db/state.rs",
-        "site": "crates/goat2-memory/src/sync_db/state.rs#wal:open:journal_size_limit",
-        "reason": "Pre-existing baseline (SQLite WAL open in fn open missing PRAGMA journal_size_limit write)"
       },
       {
         "file": "crates/goat2-thread-store/src/limit_auto_resume.rs",

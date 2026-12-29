@@ -65,6 +65,15 @@ CREATE VIRTUAL TABLE IF NOT EXISTS pair_search USING fts5(
 CREATE INDEX IF NOT EXISTS messages_thread_time ON messages (thread_id, rowid);
 ";
 
+/// Partial index over legacy non-empty `cjk_bigrams` rows. Empty on clean databases (zero write
+/// cost) so startup `clear_pair_text` proves no legacy duplicate pair terms remain in one B-tree
+/// probe instead of scanning the entire `messages` table. Kept separate from `SCHEMA` so legacy
+/// databases run `ensure_cjk_bigrams_column` before creating an index referencing `cjk_bigrams`.
+pub(super) const LEGACY_PAIR_TEXT_INDEX_SQL: &str = "
+CREATE INDEX IF NOT EXISTS messages_legacy_pair_text ON messages (rowid)
+  WHERE cjk_bigrams IS NOT NULL AND cjk_bigrams <> '';
+";
+
 /// Triggers that take a row's pair terms out of `pair_search` when the message goes or is no longer
 /// indexed. Terms go in through [index_pairs] only: `pair_search` holds the one copy, and
 /// `messages.cjk_bigrams` is an empty marker for "has pairs". The insert triggers of earlier builds
@@ -120,15 +129,14 @@ pub(super) fn index_pairs(
     if terms.is_empty() {
         return Ok(None);
     }
-    conn.execute(
-        "INSERT INTO pair_search(rowid, terms) VALUES (?1, ?2)",
-        params![rowid, terms],
-    )?;
+    conn.prepare_cached("INSERT INTO pair_search(rowid, terms) VALUES (?1, ?2)")?
+        .execute(params![rowid, terms])?;
     Ok(Some(""))
 }
 
 pub(super) fn unindex_pairs(conn: &Connection, rowid: i64) -> rusqlite::Result<()> {
-    conn.execute("DELETE FROM pair_search WHERE rowid = ?1", [rowid])?;
+    conn.prepare_cached("DELETE FROM pair_search WHERE rowid = ?1")?
+        .execute([rowid])?;
     Ok(())
 }
 
@@ -176,18 +184,17 @@ pub(super) struct Row {
 
 pub(super) fn read_row(conn: &Connection, id: &str) -> SearchResult<Option<Row>> {
     Ok(conn
-        .query_row(
+        .prepare_cached(
             "SELECT epoch, indexed_seq, missing_to, meta_seq FROM threads WHERE thread_id = ?1",
-            [id],
-            |r| {
-                Ok(Row {
-                    epoch: r.get(0)?,
-                    indexed_seq: r.get::<_, i64>(1)? as u64,
-                    missing_to: r.get::<_, i64>(2)? as u64,
-                    meta_seq: r.get::<_, i64>(3)? as u64,
-                })
-            },
-        )
+        )?
+        .query_row([id], |r| {
+            Ok(Row {
+                epoch: r.get(0)?,
+                indexed_seq: r.get::<_, i64>(1)? as u64,
+                missing_to: r.get::<_, i64>(2)? as u64,
+                meta_seq: r.get::<_, i64>(3)? as u64,
+            })
+        })
         .optional()?)
 }
 
@@ -202,14 +209,14 @@ pub(super) fn write_row(
     let id = card.id.as_str();
     documents::queue::set_epoch(conn, id, card.epoch.as_str())?;
     if old_meta_seq.is_some_and(|seq| seq > card.applied_seq) {
-        conn.execute(
+        conn.prepare_cached(
             "UPDATE threads SET indexed_seq = max(indexed_seq, ?2), missing_to = ?3
              WHERE thread_id = ?1",
-            params![id, indexed_seq as i64, missing_to as i64],
-        )?;
+        )?
+        .execute(params![id, indexed_seq as i64, missing_to as i64])?;
         return Ok(());
     }
-    conn.execute(
+    conn.prepare_cached(
         "INSERT INTO threads (thread_id, epoch, indexed_seq, missing_to, meta_seq, title,
            project_id, status, updated_at, updated_ms, archived, card_seq, updated_us, kind, side_chat)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
@@ -220,23 +227,23 @@ pub(super) fn write_row(
            updated_at = excluded.updated_at, updated_ms = excluded.updated_ms,
            updated_us = excluded.updated_us,
            archived = excluded.archived, card_seq = excluded.card_seq, kind = excluded.kind, side_chat = excluded.side_chat",
-        params![
-            id,
-            card.epoch.as_str(),
-            indexed_seq as i64,
-            missing_to as i64,
-            card.applied_seq as i64,
-            card.title,
-            card.project_id.as_ref().map(|p| p.as_str()),
-            status_text(&card.status),
-            card.updated_at,
-            parse_ms(&card.updated_at).unwrap_or(0),
-            card.archived_at.is_some(),
-            card.card_seq as i64,
-            parse_us(&card.updated_at).unwrap_or(0),
-            kind_text(&card.kind),
-            card.side_chat_of.is_some(),
-        ],
-    )?;
+    )?
+    .execute(params![
+        id,
+        card.epoch.as_str(),
+        indexed_seq as i64,
+        missing_to as i64,
+        card.applied_seq as i64,
+        card.title,
+        card.project_id.as_ref().map(|p| p.as_str()),
+        status_text(&card.status),
+        card.updated_at,
+        parse_ms(&card.updated_at).unwrap_or(0),
+        card.archived_at.is_some(),
+        card.card_seq as i64,
+        parse_us(&card.updated_at).unwrap_or(0),
+        kind_text(&card.kind),
+        card.side_chat_of.is_some(),
+    ])?;
     Ok(())
 }

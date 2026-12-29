@@ -526,24 +526,13 @@ impl MemoryService {
                 .start_idle_reaper(BEKKO_IDLE_REAPER_INTERVAL),
         );
 
-        // Bridge Bekko model status updates (download progress %, ReadyWarm, ReadyUnloaded,
-        // Error) into the debounced MemoryStatusSnapshot feed.
-        let weak_sem = Arc::downgrade(self);
-        let mut sem_rx = self.model_manager.watch_status();
-        tokio::spawn(async move {
-            while sem_rx.changed().await.is_ok() {
-                let Some(svc) = weak_sem.upgrade() else {
-                    return;
-                };
-                svc.mark_status_dirty();
-            }
-        });
-
-        // Startup prewarm / non-blocking auto-download for local semantic search.
+        // Startup lazy vector sync / non-blocking auto-download for local semantic search.
+        // Only spawns `--memory-embed-worker` if missing or stale chunks actually require
+        // embedding; an up-to-date idle host stays at 0 MiB worker RSS.
         if self.is_enabled() && self.is_semantic_enabled() {
             if self.model_manager.is_installed_on_disk() {
                 if !self.is_memory_pressure_active() {
-                    self.spawn_prewarm_and_sync_vectors();
+                    self.spawn_startup_vector_sync();
                 }
             } else if self.auto_download_on_startup.load(Ordering::SeqCst) {
                 let _ = self.spawn_background_download(false);

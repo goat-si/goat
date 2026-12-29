@@ -23,6 +23,8 @@ use crate::providers::usage_ledger::ledger_db_import::{
 use crate::providers::usage_ledger::ledger_db_rollup::{PRUNE_BATCH_EVENTS, PRUNE_COOLDOWN_SECS};
 use crate::providers::usage_ledger::ledger_db_rollup::{SCHEMA_V2, ensure_frozen_rollup_table};
 
+const SQLITE_WAL_AUTOCHECKPOINT_PAGES: u32 = 1000;
+
 /// Creates `path` with `0600` on Unix when missing; `create_new` only creates, never opens.
 fn open_private(path: &Path, create_new: bool) -> std::io::Result<File> {
     let mut options = OpenOptions::new();
@@ -150,6 +152,8 @@ fn open_checked(db_path: &Path) -> Result<Opened, OpenFailure> {
         )));
     }
     conn.execute_batch("PRAGMA temp_store = FILE;")
+        .map_err(classify)?;
+    conn.pragma_update(None, "wal_autocheckpoint", SQLITE_WAL_AUTOCHECKPOINT_PAGES)
         .map_err(classify)?;
     conn.pragma_update(
         None,
@@ -280,6 +284,8 @@ impl LedgerDb {
             integrity_checked = opened.checked,
             "usage ledger database opened"
         );
+        let needs_legacy_auto_vacuum_check =
+            !sqlite_space::read_free_space(&opened.conn).is_ok_and(|s| s.incremental);
         let mut db = Self {
             conn: opened.conn,
             lock,
@@ -290,6 +296,7 @@ impl LedgerDb {
             legacy_checkpoint_export: legacy_export_enabled_from_env(),
             store_needs_reload: false,
             poisoned: false,
+            needs_legacy_auto_vacuum_check,
             #[cfg(test)]
             checked_on_open: opened.checked,
             #[cfg(test)]
@@ -405,6 +412,8 @@ impl LedgerDb {
             Ok(fresh) => fresh,
             Err(_) => {
                 let opened = open_checked(&self.db_path).map_err(|e| e.to_string())?;
+                self.needs_legacy_auto_vacuum_check =
+                    !sqlite_space::read_free_space(&opened.conn).is_ok_and(|s| s.incremental);
                 self.conn = opened.conn;
                 self.load_store().map_err(|e| e.to_string())?
             }

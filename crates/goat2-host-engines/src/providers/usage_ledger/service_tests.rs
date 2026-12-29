@@ -731,3 +731,54 @@ async fn shutdown_and_wait_cancels_scan_and_releases_ledger_cleanly() {
     assert_eq!(reopened.events().len(), 3);
     assert_eq!(reopened.snapshot().all.totals.total_tokens, 1150);
 }
+
+#[tokio::test]
+async fn prescan_pricing_invalidation_after_hydration_still_repersists_wire_snapshot() {
+    let home = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let now_ts = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
+    write_codex_session(home.path(), "sess-a", &now_ts, 400, 100);
+
+    let cfg = UsageLedgerConfig::new(home.path(), Some(data.path().to_path_buf()));
+
+    // First run populates SQLite and persists the wire snapshot.
+    let svc1 = UsageLedgerService::with_refresh_interval(cfg.clone(), Duration::from_secs(60));
+    let initial = svc1.query(true).await;
+    assert_eq!(initial.all.totals.total_tokens, 500);
+    svc1.shutdown_and_wait().await;
+    assert!(UsageLedger::read_cached_wire_snapshot_fast(&cfg).is_some());
+
+    // Cold service hydrates from SQLite, then applies a pricing override for an unused model
+    // BEFORE its first scan (which invalidates `cached_wire_snapshot` in SQLite while leaving
+    // totals unchanged). The subsequent first scan must still re-persist `cached_wire_snapshot`.
+    let svc2 = UsageLedgerService::with_refresh_interval(cfg.clone(), Duration::from_secs(60));
+    let hydrated = svc2.hydrate_persisted_if_cold().await;
+    assert!(hydrated.is_some());
+    assert!(!svc2.has_scanned());
+
+    let mut overrides = std::collections::BTreeMap::new();
+    overrides.insert(
+        "unused-model-override".to_owned(),
+        super::ModelPriceOverride {
+            input_per_million: 1.0,
+            output_per_million: 2.0,
+            cache_read_per_million: None,
+            cache_write_per_million: None,
+            cache_write_1h_per_million: None,
+            reasoning_per_million: None,
+        },
+    );
+    svc2.set_pricing_overrides(overrides).unwrap();
+    assert!(
+        UsageLedger::read_cached_wire_snapshot_fast(&cfg).is_none(),
+        "pre-scan pricing override invalidated persisted wire snapshot"
+    );
+
+    let after_scan = svc2.query(true).await;
+    assert_eq!(after_scan.all.totals.total_tokens, 500);
+    assert!(
+        UsageLedger::read_cached_wire_snapshot_fast(&cfg).is_some(),
+        "first scan after pre-scan invalidation must re-persist wire snapshot even when totals match"
+    );
+    svc2.shutdown_and_wait().await;
+}

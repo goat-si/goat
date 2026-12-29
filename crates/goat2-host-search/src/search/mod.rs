@@ -76,7 +76,7 @@ use indexing::{
 };
 #[cfg(test)]
 use schema::unindex_pairs;
-use schema::{DROP_PAIR_TRIGGER_SQL, SCHEMA, SCHEMA_VERSION};
+use schema::{DROP_PAIR_TRIGGER_SQL, LEGACY_PAIR_TEXT_INDEX_SQL, SCHEMA, SCHEMA_VERSION};
 pub use schema::{FILE_NAME, parse_ms, parse_us};
 use schema::{
     PAIR_TRIGGER_SCHEMA, ensure_cjk_bigrams_column, index_pairs, kind_from, kind_text, read_row,
@@ -148,6 +148,10 @@ pub struct SearchIndex {
     /// Index writes [SearchingStore] handed to its indexer, and how many it finished: a search
     /// waits (bounded) for the writes made before it.
     handoff: Handoff,
+    /// Optional weak wakeup hook into `SearchingStore`'s event-driven indexer thread so external
+    /// `schedule_merges()` callers (backfill, documents) wake a parked indexer without keeping it
+    /// alive past `SearchingStore::drop`.
+    indexer_wake: Mutex<Option<std::sync::Weak<wrapper::IndexerQueue>>>,
     /// The documents messages carry and the thread that reads them.
     documents: documents::queue::Documents,
 }
@@ -325,6 +329,7 @@ impl SearchIndex {
                 )?;
             }
         }
+        write.execute_batch(LEGACY_PAIR_TEXT_INDEX_SQL)?;
         write.execute_batch("COMMIT")?;
         let pairs_complete: bool = write.query_row(
             "SELECT coalesce((SELECT value = '1' FROM meta WHERE key = 'pairs_complete'), 0)",
@@ -387,9 +392,23 @@ impl SearchIndex {
             merge_pending: std::array::from_fn(|_| AtomicBool::new(existing)),
             needs_auto_vacuum_migration: AtomicBool::new(needs_auto_vacuum_migration),
             handoff: Handoff::default(),
+            indexer_wake: Mutex::new(None),
             documents: documents::queue::Documents::default(),
             peer_search: std::sync::OnceLock::new(),
         })
+    }
+
+    fn set_indexer_wake(&self, wake: std::sync::Weak<wrapper::IndexerQueue>) {
+        *lock(&self.indexer_wake) = Some(wake);
+    }
+
+    fn wake_indexer(&self) {
+        let queue = lock(&self.indexer_wake)
+            .as_ref()
+            .and_then(std::sync::Weak::upgrade);
+        if let Some(queue) = queue {
+            queue.wake_for_merge();
+        }
     }
 
     /// Attaches a peer search client for multi-machine fan-out (set once).

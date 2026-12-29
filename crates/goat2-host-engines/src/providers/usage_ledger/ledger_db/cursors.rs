@@ -107,7 +107,10 @@ pub(in crate::providers::usage_ledger) fn load_events(
 
 /// Reads one cursor's `(seq, UsageEvent)` pairs in recorded order so partial prefix pruning
 /// never causes `seq` collisions on subsequent appends or tail rewrites.
-fn load_events_with_seq(conn: &Connection, id: i64) -> rusqlite::Result<Vec<(i64, UsageEvent)>> {
+pub(super) fn load_events_with_seq(
+    conn: &Connection,
+    id: i64,
+) -> rusqlite::Result<Vec<(i64, UsageEvent)>> {
     let mut stmt = conn.prepare_cached(&format!(
         "SELECT seq, {EVENT_COLUMNS} FROM events WHERE cursor_id = ?1 ORDER BY seq"
     ))?;
@@ -197,56 +200,100 @@ pub(super) fn write_cursor_with_rollup(
     };
     let with_events = with_events || !had_existing_id;
     if with_events {
-        let old_pairs = if had_existing_id {
-            load_events_with_seq(conn, id)?
+        let append_only_fast_path = had_existing_id
+            && cursor.slot.loaded
+            && !cursor.slot.prefix_dirty
+            && cursor.events.len() >= cursor.slot.loaded_len;
+        if append_only_fast_path {
+            let prefix = cursor.slot.loaded_len;
+            if prefix < cursor.events.len() {
+                let start_seq = match cursor.slot.loaded_last_seq {
+                    None => 0usize,
+                    Some(last) => usize::try_from(last)
+                        .map_err(|_| {
+                            rusqlite::Error::ToSqlConversionFailure(
+                                "invalid stored event seq".into(),
+                            )
+                        })?
+                        .saturating_add(1),
+                };
+                insert_events_from(conn, id, start_seq, &cursor.events[prefix..])?;
+                if let Some(catalog) = rollup_catalog {
+                    let rank_keys = if rank_changed {
+                        cursor_dedup_keys(conn, id)?
+                    } else {
+                        Vec::new()
+                    };
+                    apply_cursor_delta(conn, &[], &cursor.events[prefix..], &rank_keys, catalog)?;
+                }
+                wrote = true;
+            } else if rank_changed && let Some(catalog) = rollup_catalog {
+                let rank_keys = cursor_dedup_keys(conn, id)?;
+                apply_cursor_delta(conn, &[], &[], &rank_keys, catalog)?;
+            }
         } else {
-            Vec::new()
-        };
-        let prefix = old_pairs
-            .iter()
-            .zip(cursor.events.iter())
-            .take_while(|((_, a), b)| a == *b)
-            .count();
-        if had_existing_id && prefix < old_pairs.len() {
-            let delete_from_seq = old_pairs[prefix].0;
-            conn.prepare_cached("DELETE FROM events WHERE cursor_id = ?1 AND seq >= ?2")?
-                .execute(params![id, delete_from_seq])?;
-        }
-        if prefix < cursor.events.len() {
-            let start_seq = if prefix == 0 {
-                0usize
-            } else {
-                usize::try_from(old_pairs[prefix - 1].0)
-                    .map_err(|_| {
-                        rusqlite::Error::ToSqlConversionFailure("invalid stored event seq".into())
-                    })?
-                    .saturating_add(1)
-            };
-            insert_events_from(conn, id, start_seq, &cursor.events[prefix..])?;
-        }
-        if let Some(catalog) = rollup_catalog {
-            let rank_keys = if rank_changed {
-                cursor_dedup_keys(conn, id)?
+            let old_pairs = if had_existing_id {
+                load_events_with_seq(conn, id)?
             } else {
                 Vec::new()
             };
-            let removed: Vec<UsageEvent> = old_pairs
-                .into_iter()
-                .skip(prefix)
-                .map(|(_, ev)| ev)
-                .collect();
-            apply_cursor_delta(
-                conn,
-                &removed,
-                &cursor.events[prefix..],
-                &rank_keys,
-                catalog,
-            )?;
+            let prefix = old_pairs
+                .iter()
+                .zip(cursor.events.iter())
+                .take_while(|((_, a), b)| a == *b)
+                .count();
+            let deleted_tail = had_existing_id && prefix < old_pairs.len();
+            if deleted_tail {
+                let delete_from_seq = old_pairs[prefix].0;
+                conn.prepare_cached("DELETE FROM events WHERE cursor_id = ?1 AND seq >= ?2")?
+                    .execute(params![id, delete_from_seq])?;
+            }
+            let inserted_tail = prefix < cursor.events.len();
+            if inserted_tail {
+                let start_seq = if prefix == 0 {
+                    0usize
+                } else {
+                    usize::try_from(old_pairs[prefix - 1].0)
+                        .map_err(|_| {
+                            rusqlite::Error::ToSqlConversionFailure(
+                                "invalid stored event seq".into(),
+                            )
+                        })?
+                        .saturating_add(1)
+                };
+                insert_events_from(conn, id, start_seq, &cursor.events[prefix..])?;
+            }
+            if let Some(catalog) = rollup_catalog
+                && (deleted_tail || inserted_tail || rank_changed)
+            {
+                let rank_keys = if rank_changed {
+                    cursor_dedup_keys(conn, id)?
+                } else {
+                    Vec::new()
+                };
+                let removed: Vec<UsageEvent> = old_pairs
+                    .into_iter()
+                    .skip(prefix)
+                    .map(|(_, ev)| ev)
+                    .collect();
+                apply_cursor_delta(
+                    conn,
+                    &removed,
+                    &cursor.events[prefix..],
+                    &rank_keys,
+                    catalog,
+                )?;
+            }
+            if !had_existing_id || deleted_tail || inserted_tail {
+                wrote = true;
+            }
         }
         cursor.slot.stored_events = cursor.events.len() as u64;
         cursor.events = Vec::new();
         cursor.slot.loaded = false;
-        wrote = true;
+        cursor.slot.loaded_len = 0;
+        cursor.slot.loaded_last_seq = None;
+        cursor.slot.prefix_dirty = false;
     } else if rank_changed && let Some(catalog) = rollup_catalog {
         let rank_keys = cursor_dedup_keys(conn, id)?;
         apply_cursor_delta(conn, &[], &[], &rank_keys, catalog)?;
@@ -284,9 +331,11 @@ impl LedgerDb {
         };
         let mut known = HashSet::new();
         {
-            let mut stmt = self.conn.prepare(
+            // `EXISTS` stops at the first matching `(cursor_id, seq)` key in the `WITHOUT ROWID`
+            // B-tree instead of scanning every event page of a 100+ MB table on every reopen.
+            let mut stmt = self.conn.prepare_cached(
                 "SELECT c.id, c.active, c.file_key, c.archived_ord, c.state, \
-                 (SELECT COUNT(*) FROM events e WHERE e.cursor_id = c.id) \
+                 EXISTS (SELECT 1 FROM events e WHERE e.cursor_id = c.id) \
                  FROM cursors c WHERE c.active >= 0 \
                  ORDER BY c.active DESC, c.file_key, c.archived_ord, c.id",
             )?;
@@ -297,7 +346,7 @@ impl LedgerDb {
                 let key: Option<String> = row.get(2)?;
                 let ord: Option<i64> = row.get(3)?;
                 let state: String = row.get(4)?;
-                let count: i64 = row.get(5)?;
+                let has_events: bool = row.get(5)?;
                 let mut cursor: FileCursor = serde_json::from_str(&state).map_err(|err| {
                     rusqlite::Error::FromSqlConversionFailure(
                         4,
@@ -307,7 +356,7 @@ impl LedgerDb {
                 })?;
                 cursor.events = Vec::new();
                 cursor.slot.id = Some(id);
-                cursor.slot.stored_events = u64::try_from(count).unwrap_or(0);
+                cursor.slot.stored_events = u64::from(has_events);
                 known.insert(id);
                 match (active, key) {
                     (1, Some(key)) => {

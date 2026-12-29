@@ -507,12 +507,13 @@ impl SearchIndex {
                     .max(head);
                 continue;
             }
-            tx.execute(
+            tx.prepare_cached(
                 "DELETE FROM message_search WHERE rowid IN
                    (SELECT rowid FROM messages WHERE thread_id = ?1 AND indexed = 1)",
-                [id.as_str()],
-            )?;
-            tx.execute("DELETE FROM messages WHERE thread_id = ?1", [id.as_str()])?;
+            )?
+            .execute([id.as_str()])?;
+            tx.prepare_cached("DELETE FROM messages WHERE thread_id = ?1")?
+                .execute([id.as_str()])?;
             remove_of_thread(&tx, id.as_str())?;
             enqueue_all(&tx, id.as_str(), &carried)?;
             // One block per microsecond below the threads written before (newer ones).
@@ -537,26 +538,24 @@ impl SearchIndex {
                 } else {
                     None
                 };
-                tx.execute(
+                tx.prepare_cached(
                     "INSERT INTO messages (rowid, thread_id, message_id, role, created_at, text,
                        indexed, run_id, cjk_bigrams) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-                    params![
-                        rowid,
-                        id.as_str(),
-                        m.id,
-                        m.role,
-                        m.at,
-                        m.text,
-                        m.indexed,
-                        m.run,
-                        bigrams,
-                    ],
-                )?;
+                )?
+                .execute(params![
+                    rowid,
+                    id.as_str(),
+                    m.id,
+                    m.role,
+                    m.at,
+                    m.text,
+                    m.indexed,
+                    m.run,
+                    bigrams,
+                ])?;
                 if m.indexed {
-                    tx.execute(
-                        "INSERT INTO message_search (rowid, text) VALUES (?1, ?2)",
-                        params![rowid, m.text],
-                    )?;
+                    tx.prepare_cached("INSERT INTO message_search (rowid, text) VALUES (?1, ?2)")?
+                        .execute(params![rowid, m.text])?;
                 }
             }
             let indexed_seq = row.as_ref().map_or(read_to, |r| r.indexed_seq.max(read_to));

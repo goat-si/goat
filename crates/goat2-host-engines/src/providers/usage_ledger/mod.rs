@@ -354,12 +354,18 @@ impl UsageLedger {
     }
 
     /// Persists the wire snapshot into SQLite `meta` for 0ms first paint on restart.
-    pub(crate) fn save_cached_wire_snapshot(&self, wire: &goat2_contracts::UsageLedgerSnapshot) {
+    /// Returns `true` when the persisted snapshot is up to date (written cleanly or no DB backend).
+    pub(crate) fn save_cached_wire_snapshot(
+        &self,
+        wire: &goat2_contracts::UsageLedgerSnapshot,
+    ) -> bool {
         if let Backend::Database(db) = &self.backend
             && let Err(err) = db.save_cached_wire_snapshot(wire, &self.pricing)
         {
             tracing::debug!(error = %err, "usage ledger cached wire snapshot save skipped");
+            return false;
         }
+        true
     }
 
     /// Fast read-only probe for a persisted wire snapshot on cold startup without loading cursors.

@@ -163,6 +163,7 @@ impl UsageLedgerService {
         if !self.has_scanned() && !self.inner.persisted_hydrated.load(Ordering::Acquire) {
             self.inner.publish_if_changed_locked(cached.clone());
             self.inner.persisted_hydrated.store(true, Ordering::Release);
+            self.inner.wire_cache_dirty.store(false, Ordering::Release);
             Some(cached)
         } else {
             Some(self.snapshot())
@@ -314,16 +315,20 @@ impl UsageLedgerService {
                     || inner.persisted_hydrated.load(Ordering::Acquire)
                 {
                     let wire = to_wire_snapshot(&ledger.snapshot_local());
-                    ledger.save_cached_wire_snapshot(&wire);
+                    let saved = ledger.save_cached_wire_snapshot(&wire);
+                    inner.wire_cache_dirty.store(!saved, Ordering::Release);
                     let _pub_guard = inner.publish_lock.lock().unwrap_or_else(|e| e.into_inner());
                     inner.persisted_hydrated.store(true, Ordering::Release);
                     inner.tx.send_replace(wire);
+                } else {
+                    inner.wire_cache_dirty.store(true, Ordering::Release);
                 }
             });
         } else {
             let mut guard = inner.ledger.lock().unwrap_or_else(|e| e.into_inner());
             let ledger = guard.get_or_insert_with(|| UsageLedger::open(inner.config.clone()));
             ledger.record_event(event);
+            inner.wire_cache_dirty.store(true, Ordering::Release);
             inner.touch_ledger();
         }
     }
@@ -578,7 +583,19 @@ impl UsageLedgerService {
             }
             let snap = ledger.snapshot_local();
             let wire = to_wire_snapshot(&snap);
-            ledger.save_cached_wire_snapshot(&wire);
+            // Persist the cached wire snapshot BEFORE marking `has_scanned` / publishing to `tx`
+            // so callers observing `has_scanned() == true` always see the persisted row, while
+            // skipping redundant SQLite writes on unchanged periodic refreshes.
+            let should_persist_cache = {
+                let _pub_guard = inner.publish_lock.lock().unwrap_or_else(|e| e.into_inner());
+                let dirty_cache = inner.wire_cache_dirty.load(Ordering::Acquire);
+                let first_persist = !inner.persisted_hydrated.load(Ordering::Acquire);
+                dirty_cache || first_persist || !snapshots_data_equal(&inner.tx.borrow(), &wire)
+            };
+            if should_persist_cache {
+                let saved = ledger.save_cached_wire_snapshot(&wire);
+                inner.wire_cache_dirty.store(!saved, Ordering::Release);
+            }
             *inner.last_scan_at.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
             // Release single-flight slot BEFORE publishing to `tx` so a subscriber that wakes on
             // `tx` and immediately calls `query(true)` starts a fresh scan instead of coalescing

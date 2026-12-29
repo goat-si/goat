@@ -115,6 +115,42 @@ impl MemoryService {
         status
     }
 
+    /// Startup lazy vector sync: checks whether `.index/bekko-vectors` already covers all
+    /// chunks BEFORE spawning `--memory-embed-worker`. If everything is up-to-date, zero worker
+    /// process is spawned and idle RAM stays at 0 MiB; if chunks are missing, `build_pass` lazily
+    /// prewarms the worker, embeds the delta, and lets the idle reaper unload it afterwards.
+    pub(super) fn spawn_startup_vector_sync(&self) {
+        if self.is_memory_pressure_active() {
+            return;
+        }
+        let Ok(rt) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        if self
+            .prewarm_in_flight
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return;
+        }
+        let flag_guard = AtomicFlagResetGuard(Arc::clone(&self.prewarm_in_flight));
+        let mm = Arc::clone(&self.model_manager);
+        let store = Arc::clone(&self.store);
+        let status_dirty = Arc::clone(&self.status_dirty);
+        let rebuild_cancel = Arc::clone(&self.rebuild_cancel);
+        rt.spawn(async move {
+            let _guard = flag_guard;
+            if !mm.is_enabled()
+                || mm.is_memory_pressure_active()
+                || rebuild_cancel.load(Ordering::Relaxed)
+            {
+                return;
+            }
+            sync_vectors_in_background(store, mm, rebuild_cancel, "startup").await;
+            status_dirty.notify_one();
+        });
+    }
+
     pub(super) fn spawn_prewarm_and_sync_vectors(&self) {
         if self.is_memory_pressure_active() {
             return;
@@ -255,6 +291,7 @@ impl MemoryService {
         let budget = self.search_budget(req.time_budget_ms);
         let queries = vec![req.query.clone()];
         let (vectors, waited) = self.embed_queries_off_lock(mm, queries, budget).await?;
+        let embedded = vectors.is_some();
         let out = self
             .run_blocking(move |s| {
                 let embedder = vectors
@@ -263,8 +300,13 @@ impl MemoryService {
                 s.search_v2(shrink_budget(req, budget, waited), embedder)
             })
             .await;
-        // A search that found the embedding worker gone left the model ReadyUnloaded: rewarm now.
-        self.maybe_schedule_background_prewarm();
+        // Rewarm after a search only when embedding did NOT run (e.g., the worker had crashed or
+        // exited before answering). When `embedded` is true and the worker unloaded itself via a
+        // clean RSS/age recycle (`recycling: true`), do NOT immediately respawn it until the next
+        // search or turn actually needs it.
+        if !embedded {
+            self.maybe_schedule_background_prewarm();
+        }
         out
     }
 
@@ -283,6 +325,7 @@ impl MemoryService {
             .unwrap_or_default();
         let queries = reqs.iter().map(|r| r.query.clone()).collect();
         let (vectors, waited) = self.embed_queries_off_lock(mm, queries, budget).await?;
+        let embedded = vectors.is_some();
         let default_ms = self.search_time_budget_ms;
         let out = self
             .run_blocking(move |s| {
@@ -299,7 +342,9 @@ impl MemoryService {
                 s.search_v2_batch(reqs, embedder)
             })
             .await;
-        self.maybe_schedule_background_prewarm();
+        if !embedded {
+            self.maybe_schedule_background_prewarm();
+        }
         out
     }
 

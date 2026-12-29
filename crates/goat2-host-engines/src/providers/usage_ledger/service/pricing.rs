@@ -34,10 +34,12 @@ impl UsageLedgerService {
         let ledger = guard.get_or_insert_with(|| UsageLedger::open(self.inner.config.clone()));
         self.inner.touch_ledger();
         let outcome = update(ledger)?;
+        self.inner.wire_cache_dirty.store(true, Ordering::Release);
         if self.has_scanned() && !self.inner.is_shutting_down() {
             let snap = ledger.try_snapshot_local_with_cancel(&self.inner.shutting_down)?;
             let wire = to_wire_snapshot(&snap);
-            ledger.save_cached_wire_snapshot(&wire);
+            let saved = ledger.save_cached_wire_snapshot(&wire);
+            self.inner.wire_cache_dirty.store(!saved, Ordering::Release);
             let _pub_guard = self
                 .inner
                 .publish_lock
