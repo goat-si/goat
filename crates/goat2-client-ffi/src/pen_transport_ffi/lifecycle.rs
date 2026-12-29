@@ -270,6 +270,7 @@ pub(super) async fn run_socket_lifecycle(
     }
 
     slot.inbound.opened(outer_link.stats());
+    slot.inbound.follow_work(&dial_opts.ws_path);
     let (duplex, mut outer_close_rx) = splice_pen_stream(outer_link, session);
     let upgrade_timeout = dial_opts
         .timeout
@@ -577,6 +578,7 @@ pub(super) async fn run_active_ws_session<S>(
                         observe_socket_text_grant(&mut neg, &mut term, &text);
                     }
                     slot_r.inbound.observe_pong(&text);
+                    slot_r.inbound.observe_answer(&text);
                     match deliver_text_frame_callback(&inner_r, &slot_r, text).await {
                         FrameDelivery::Delivered => {}
                         FrameDelivery::Closed => return None,
@@ -630,6 +632,7 @@ pub(super) async fn run_active_ws_session<S>(
                     match outcome {
                         InboundBinaryOutcome::DecodedText(text) => {
                             slot_r.inbound.observe_pong(&text);
+                            slot_r.inbound.observe_answer(&text);
                             match deliver_text_frame_callback(&inner_r, &slot_r, text).await {
                                 FrameDelivery::Delivered => {}
                                 FrameDelivery::Closed => return None,

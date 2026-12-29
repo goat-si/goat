@@ -474,7 +474,10 @@ class CutoverGatedGoatCoreClient private constructor(
                 if (!isCutoverAllowed(cutoverState.value)) null
                 else resolvedFlow.value ?: mutex.withLock {
                     if (!isCutoverAllowed(cutoverState.value)) null
-                    else resolvedFlow.value ?: withContext(ioDispatcher) { underlyingProvider() }.also { resolvedFlow.value = it }
+                    else resolvedFlow.value ?: withContext(ioDispatcher) { underlyingProvider() }.also {
+                        resolvedFlow.value = it
+                        si.goat.mobile.features.settings.AttachedLiveSettings.notifyResolved()
+                    }
                 }
             }
         }

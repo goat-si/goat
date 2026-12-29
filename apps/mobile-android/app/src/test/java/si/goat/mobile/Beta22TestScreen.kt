@@ -53,6 +53,9 @@ internal class Beta22TestScreen(content: @Composable () -> Unit) {
         )
     }
 
+    /** Whether something here asks for the next frame. After [settle] only an animation does. */
+    val isAnimating: Boolean get() = frameClock.hasAwaiters
+
     fun settle() = repeat(8) {
         Snapshot.sendApplyNotifications()
         frameNanos += 16_000_000L
@@ -126,6 +129,9 @@ internal class Beta22TestScreen(content: @Composable () -> Unit) {
     /** Where a finger hits the control that shows [label], in pixels of the window. */
     fun touchAreaOf(label: String) =
         generateSequence(find(label)!!) { it.parent }.first { it.config.getOrNull(SemanticsActions.OnClick) != null }.touchBoundsInRoot
+
+    /** Of the only progress indicator here. */
+    fun spinnerSize() = nodes().single { it.config.getOrNull(SemanticsProperties.ProgressBarRangeInfo) != null }.size
 
     fun count(label: String) = nodes().count { it.shows(label) }
 

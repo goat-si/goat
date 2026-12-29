@@ -431,18 +431,35 @@ fn only_the_person_changes_which_hooks_run() {
     });
 }
 
+fn collect_provider_sources(root: &Path, dir: &Path, out: &mut Vec<(String, PathBuf)>) {
+    for entry in std::fs::read_dir(dir).unwrap().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            collect_provider_sources(root, &path, out);
+            continue;
+        }
+        let name = path.file_name().unwrap().to_string_lossy();
+        if !name.ends_with(".rs") || name.ends_with("_tests.rs") || name == "tests.rs" {
+            continue;
+        }
+        let rel = path
+            .strip_prefix(root)
+            .unwrap()
+            .to_string_lossy()
+            .replace('\\', "/");
+        out.push((rel, path));
+    }
+}
+
 /// Every function that saves the accounts is known here. One that is new has to ask [Before::admit], or say below why its
 /// change cannot lead an account to other files.
 #[test]
 fn every_function_that_saves_the_accounts_is_known() {
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/providers");
+    let mut files = Vec::new();
+    collect_provider_sources(&folder, &folder, &mut files);
     let mut found = Vec::new();
-    for entry in std::fs::read_dir(folder).unwrap().flatten() {
-        let path = entry.path();
-        let name = path.file_name().unwrap().to_string_lossy().into_owned();
-        if !name.ends_with(".rs") || name.ends_with("_tests.rs") {
-            continue;
-        }
+    for (name, path) in files {
         let text = std::fs::read_to_string(&path).unwrap();
         let text = text
             .split("\n#[cfg(test)]\nmod ")
@@ -473,7 +490,7 @@ fn every_function_that_saves_the_accounts_is_known() {
         found,
         [
             // store_sign_in_environment asks check_sign_in_values. forget_sign_in_environment only takes values away.
-            "auth.rs: commit_secrets_and_instances_wal",
+            "auth/environment.rs: commit_secrets_and_instances_wal",
             "instances.rs: delete_instance",
             "instances.rs: import_if_absent",
             // On or off, and the code mode.

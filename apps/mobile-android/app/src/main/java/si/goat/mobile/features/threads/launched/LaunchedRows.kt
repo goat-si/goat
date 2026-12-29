@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.DoneAll
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -48,6 +47,7 @@ import kotlin.math.roundToInt
 import si.goat.mobile.R
 import si.goat.mobile.core.ffi.RustExternalJob
 import si.goat.mobile.core.ffi.RustGroupSummaryPart
+import si.goat.mobile.designsystem.components.GoatSpinner
 import si.goat.mobile.designsystem.l10n.firstLocale
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
@@ -218,7 +218,7 @@ internal fun SheetFooter(
     ) {
         if (isLoading) {
             Box(Modifier.fillMaxWidth().semantics { contentDescription = loadingText }, contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(Modifier.size(18.dp), color = GoatTheme.colors.foregroundMuted, strokeWidth = 2.dp)
+                GoatSpinner(Modifier.size(18.dp), color = GoatTheme.colors.foregroundMuted, strokeWidth = 2.dp)
             }
         } else {
             Text(stringResource(failed), Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = GoatTheme.colors.foregroundMuted)

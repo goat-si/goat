@@ -1,6 +1,7 @@
 //! Host usage, peer access and memory sync.
 
 use super::memory_backoff::{Now, Turn};
+use super::peer_rpc::{OneShotRpcSpec, PeerCloseError};
 use super::*;
 
 /// The refusal of a peer whose Memory Sync is off. The app matches this text.
@@ -203,118 +204,48 @@ impl PenLinks {
         device_id: &str,
         refresh: bool,
     ) -> Result<PeerHostUsage, PeerStatusError> {
-        if self.stopped.load(Ordering::SeqCst) {
-            return Err(PeerStatusError::NotFound);
-        }
-        let (target, member_gen, offline) = {
-            let held = self.members.lock().unwrap_or_else(|p| p.into_inner());
-            let Some(m) = held.get(pen_node_id) else {
-                return Err(PeerStatusError::NotFound);
-            };
-            (
-                ServiceTarget {
-                    node_id: m.info.node_id.clone(),
-                    noise_pub: m.info.noise_pub.clone(),
-                },
-                m.member_gen,
-                !m.info.online && !m.connected,
-            )
-        };
-        if self.bindings.node_of(device_id).as_deref() != Some(pen_node_id)
-            || self.machine_enabled(device_id) != Some(true)
-            || self.alerts.claimed(pen_node_id).is_some()
-        {
-            return Err(PeerStatusError::NotFound);
-        }
+        let resolved = self.resolve_rpc_member(pen_node_id, device_id)?;
         // Pen reports the machine offline and no link to it is up: a dial could only wait out the
         // read timeout, holding a fleet slot meanwhile.
-        if offline {
+        if resolved.offline {
             return Err(PeerStatusError::Unreachable(
                 "the remote could not be reached: the machine is offline".into(),
             ));
         }
-        let deadline = tokio::time::Instant::now() + PEER_USAGE_READ_TIMEOUT;
         let run = async {
-            let _slot = self
-                .links
-                .gate()
-                .admit(self.dial_rank_for_node(pen_node_id))
-                .await;
-            if !self.is_valid_rpc_incarnation(pen_node_id, device_id, member_gen) {
-                return Err(PeerStatusError::NotFound);
-            }
-            let mut socket = dial_path(&self.transport, &target, peer_usage_path(refresh))
-                .await
-                .map_err(|e| PeerStatusError::Unreachable(e.to_string()))?;
-            let check = HelloCheck {
-                expect_device: Some(device_id.to_owned()),
-            };
-            let hello = match read_hello(&mut socket, &check).await {
-                Ok(hello) => hello,
-                Err(HelloError::Identity) => {
-                    self.on_rpc_identity_refused(
-                        pen_node_id,
-                        device_id,
-                        member_gen,
-                        "usage peer hello refused: device id mismatch",
-                    );
-                    return Err(PeerStatusError::IdentityMismatch);
-                }
-                Err(HelloError::Version) => {
-                    self.on_rpc_version_mismatch(pen_node_id, device_id, member_gen);
-                    return Err(PeerStatusError::VersionMismatch);
-                }
-                Err(e) => return Err(PeerStatusError::Unreachable(e.to_string())),
-            };
-            if !hello.hello.capabilities.iter().any(|c| c == "usage") {
-                return Err(PeerStatusError::Unsupported(
-                    "remote host does not advertise usage capability".into(),
-                ));
-            }
-            let payload_text = loop {
-                match socket.next().await {
-                    Some(Ok(Message::Text(text))) => break text,
-                    Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
-                    Some(Ok(Message::Close(_))) | None => {
-                        return Err(PeerStatusError::Unreachable(
-                            "remote host closed before returning usage snapshot".into(),
-                        ));
-                    }
-                    Some(Ok(_)) => continue,
-                    Some(Err(e)) => {
-                        return Err(PeerStatusError::Unreachable(e.to_string()));
-                    }
-                }
-            };
-            let usage: PeerHostUsage = serde_json::from_str(&payload_text).map_err(|_| {
-                PeerStatusError::Unsupported(
-                    "remote host returned an unreadable usage payload".into(),
-                )
-            })?;
-            if usage.machine.node_id != device_id {
-                self.on_rpc_identity_refused(
+            let slot = self
+                .admit_rpc_slot(pen_node_id, device_id, resolved.member_gen, None)
+                .await?;
+            let (_, usage, _) = self
+                .fetch_one_shot_peer_json_admitted::<PeerHostUsage>(
                     pen_node_id,
                     device_id,
-                    member_gen,
-                    "usage payload machine id did not match bound device id",
-                );
-                return Err(PeerStatusError::IdentityMismatch);
-            }
-            if !self.is_valid_rpc_incarnation(pen_node_id, device_id, member_gen) {
-                return Err(PeerStatusError::NotFound);
-            }
+                    resolved.member_gen,
+                    &resolved.target,
+                    OneShotRpcSpec {
+                        path: peer_usage_path(refresh),
+                        rpc_name: "usage",
+                        required_capability: Some("usage"),
+                        close_error: PeerCloseError::Unreachable(
+                            "remote host closed before returning usage snapshot",
+                        ),
+                        unreadable_msg: "remote host returned an unreadable usage payload",
+                    },
+                    |u| &u.machine.node_id,
+                    &slot,
+                )
+                .await?;
             Ok(usage)
         };
-        tokio::time::timeout_at(
-            deadline,
-            self.guard_peer_rpc(pen_node_id, device_id, member_gen, run),
+        self.run_guarded_peer_rpc_timeout(
+            pen_node_id,
+            device_id,
+            resolved.member_gen,
+            PEER_USAGE_READ_TIMEOUT,
+            "remote host usage request timed out",
+            run,
         )
         .await
-        .unwrap_or_else(|_| {
-            Err(PeerStatusError::Unreachable(
-                "remote host usage request timed out".into(),
-            ))
-        })
     }
 
     /// Attaches the live [`crate::ws::peer::PeerAccess`] table so outbound `/mesh/memory`
@@ -406,29 +337,7 @@ impl PenLinks {
                 "peer is no longer enabled or bound".to_owned(),
             )
         };
-        if !self.is_valid_rpc_incarnation(pen_node_id, device_id, member_gen) {
-            return refused();
-        }
-        if offline {
-            backoff().seen_offline(pen_node_id);
-            let _ = memory
-                .set_peer_state(
-                    device_id.to_owned(),
-                    Some(pen_node_id.to_owned()),
-                    Some(peer_name.to_owned()),
-                    goat2_contracts::MemorySyncPeerState::Idle,
-                    Some("peer is offline".to_owned()),
-                )
-                .await;
-            tracing::debug!(
-                target: "goat2_host_mesh::pen_links",
-                node = %pen_node_id,
-                device = %device_id,
-                "skipping outbound memory sync dial: peer is offline"
-            );
-            return crate::memory::links::PeerSyncOutcome::Failed("peer is offline".to_owned());
-        }
-        let show_row = |(state, reason): super::memory_backoff::Shown| {
+        let set_peer_state = |state, reason: String| {
             memory.set_peer_state(
                 device_id.to_owned(),
                 Some(pen_node_id.to_owned()),
@@ -437,6 +346,26 @@ impl PenLinks {
                 Some(reason),
             )
         };
+        if !self.is_valid_rpc_incarnation(pen_node_id, device_id, member_gen) {
+            return refused();
+        }
+        if offline {
+            backoff().seen_offline(pen_node_id);
+            let _ = set_peer_state(
+                goat2_contracts::MemorySyncPeerState::Idle,
+                "peer is offline".to_owned(),
+            )
+            .await;
+            tracing::debug!(
+                target: "goat2_host_mesh::pen_links",
+                node = %pen_node_id,
+                device = %device_id,
+                "skipping outbound memory sync dial: peer is offline"
+            );
+            return crate::memory::links::PeerSyncOutcome::Failed("peer is offline".to_owned());
+        }
+        let show_row =
+            |(state, reason): super::memory_backoff::Shown| set_peer_state(state, reason);
         let turn = backoff().turn(pen_node_id, incarnation, Now::read());
         if let Turn::Wait(left, row) = turn {
             if let Some(row) = row {
@@ -455,14 +384,12 @@ impl PenLinks {
             ));
         }
         let run = async {
-            let _slot = self
-                .links
-                .gate()
-                .admit(self.dial_rank_for_node(pen_node_id))
-                .await;
-            if !self.is_valid_rpc_incarnation(pen_node_id, device_id, member_gen) {
+            let Ok(_slot) = self
+                .admit_rpc_slot(pen_node_id, device_id, member_gen, None)
+                .await
+            else {
                 return refused();
-            }
+            };
             let socket = match super::card_source::dial_memory_path(
                 &self.transport,
                 &target,
@@ -477,41 +404,23 @@ impl PenLinks {
                 }
                 Err(super::card_source::MemorySyncDialError::RemoteDisabled) => {
                     let msg = REMOTE_SYNC_DISABLED.to_owned();
-                    let _ = memory
-                        .set_peer_state(
-                            device_id.to_owned(),
-                            Some(pen_node_id.to_owned()),
-                            Some(peer_name.to_owned()),
-                            goat2_contracts::MemorySyncPeerState::Disabled,
-                            Some(msg.clone()),
-                        )
-                        .await;
+                    let _ =
+                        set_peer_state(goat2_contracts::MemorySyncPeerState::Disabled, msg.clone())
+                            .await;
                     return crate::memory::links::PeerSyncOutcome::Refused(msg);
                 }
                 Err(super::card_source::MemorySyncDialError::Forbidden) => {
                     let msg = "Remote machine refused Memory Sync (HTTP 403 — check Memory Sync setting or device authorization)".to_owned();
-                    let _ = memory
-                        .set_peer_state(
-                            device_id.to_owned(),
-                            Some(pen_node_id.to_owned()),
-                            Some(peer_name.to_owned()),
-                            goat2_contracts::MemorySyncPeerState::Error,
-                            Some(msg.clone()),
-                        )
-                        .await;
+                    let _ =
+                        set_peer_state(goat2_contracts::MemorySyncPeerState::Error, msg.clone())
+                            .await;
                     return crate::memory::links::PeerSyncOutcome::Refused(msg);
                 }
                 Err(super::card_source::MemorySyncDialError::Transport(err)) => {
                     let msg = format!("memory sync dial failed: {err}");
-                    let _ = memory
-                        .set_peer_state(
-                            device_id.to_owned(),
-                            Some(pen_node_id.to_owned()),
-                            Some(peer_name.to_owned()),
-                            goat2_contracts::MemorySyncPeerState::Error,
-                            Some(msg.clone()),
-                        )
-                        .await;
+                    let _ =
+                        set_peer_state(goat2_contracts::MemorySyncPeerState::Error, msg.clone())
+                            .await;
                     return crate::memory::links::PeerSyncOutcome::Failed(msg);
                 }
             };
@@ -539,29 +448,13 @@ impl PenLinks {
                 }
                 _ = &mut deadline => {
                     let msg = "memory sync peer round timed out".to_owned();
-                    let _ = memory
-                        .set_peer_state(
-                            device_id.to_owned(),
-                            Some(pen_node_id.to_owned()),
-                            Some(peer_name.to_owned()),
-                            goat2_contracts::MemorySyncPeerState::Error,
-                            Some(msg.clone()),
-                        )
-                        .await;
+                    let _ = set_peer_state(goat2_contracts::MemorySyncPeerState::Error, msg.clone()).await;
                     break crate::memory::links::PeerSyncOutcome::Failed(msg);
                 }
                 changed = state_rx.changed() => {
                     if changed.is_err() || !self.is_valid_rpc_incarnation(pen_node_id, device_id, member_gen) {
                         let msg = "memory sync aborted: peer state or authorization changed".to_owned();
-                        let _ = memory
-                            .set_peer_state(
-                                device_id.to_owned(),
-                                Some(pen_node_id.to_owned()),
-                                Some(peer_name.to_owned()),
-                                goat2_contracts::MemorySyncPeerState::Idle,
-                                Some(msg),
-                            )
-                            .await;
+                        let _ = set_peer_state(goat2_contracts::MemorySyncPeerState::Idle, msg).await;
                         break refused();
                     }
                 }
@@ -605,15 +498,8 @@ impl PenLinks {
             | crate::memory::links::PeerSyncOutcome::Refused(_) => {}
             crate::memory::links::PeerSyncOutcome::Unsupported => {
                 let msg = UNSUPPORTED.to_owned();
-                let _ = memory
-                    .set_peer_state(
-                        device_id.to_owned(),
-                        Some(pen_node_id.to_owned()),
-                        Some(peer_name.to_owned()),
-                        goat2_contracts::MemorySyncPeerState::Error,
-                        Some(msg.clone()),
-                    )
-                    .await;
+                let _ =
+                    set_peer_state(goat2_contracts::MemorySyncPeerState::Error, msg.clone()).await;
                 if warn {
                     tracing::warn!(target: "goat2_host_mesh::pen_links", node = %pen_node_id, device = %device_id, failures, "{msg}");
                 } else {

@@ -14,7 +14,7 @@ use crate::thread_session_ffi::{
     FfiActivityItemKind, FfiActivityTab, FfiClientSurface,
 };
 
-fn test_handle(dir: &tempfile::TempDir) -> Arc<NativeClientHandle> {
+pub(super) fn test_handle(dir: &tempfile::TempDir) -> Arc<NativeClientHandle> {
     let conv = dir.path().join("conversations.sqlite");
     let mut cfg: FfiNativeClientConfig =
         default_native_client_config(conv.to_string_lossy().into_owned());

@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use base64::Engine as _;
-use futures_util::{SinkExt, StreamExt};
+use futures_util::StreamExt;
 use goat2_contracts::{
     LiveAccessSurface, REMOTE_APP_CAPABILITY, REMOTE_APP_MAX_TIMEOUT_MS, RemoteAppCommand,
     RemoteAppEffect, RemoteAppImage, RemoteAppOutcome, RemoteAppRefusal, RemoteAppReply, RunId,
@@ -29,7 +29,10 @@ use tokio_tungstenite::tungstenite::Message;
 use crate::mcp::remote_dispatch::{PeerRpcBody, PeerRpcRequest, PeerRpcResponse};
 use crate::screen::app_port::{AppBinding, AppCallCtx, AppLimits, AppMethod, AppReadiness, Effect};
 use crate::screen::remote_app::{RemoteAppSendError, RemoteAppTransport};
-use crate::ws::peer::{PEER_RPC_PATH, Peer};
+use crate::ws::peer::{
+    PEER_RPC_PATH, Peer, close_peer_socket_bounded, write_peer_frame_bounded,
+    write_peer_pong_bounded,
+};
 
 use super::WsHost;
 
@@ -268,30 +271,31 @@ impl RemoteAppTransport for PenRemoteAppTransport {
             )
             .await
             .map_err(|_| RemoteAppSendError::Unreachable)?;
-            if !hello
+            let supported = hello
                 .hello
                 .capabilities
                 .iter()
-                .any(|c| c == REMOTE_APP_CAPABILITY)
-            {
-                return Err(RemoteAppSendError::Outdated);
-            }
-            Ok(socket)
+                .any(|c| c == REMOTE_APP_CAPABILITY);
+            Ok((socket, supported))
         })
         .await;
-        let mut socket = match opened {
-            Ok(Ok(socket)) => socket,
+        let (mut socket, supported) = match opened {
+            Ok(Ok(pair)) => pair,
             Ok(Err(error)) => return Err(error),
             Err(_) => return Err(RemoteAppSendError::Unreachable),
         };
+        if !supported {
+            close_peer_socket_bounded(&mut socket).await;
+            return Err(RemoteAppSendError::Outdated);
+        }
         let req_id = format!("remote_app_{}", uuid::Uuid::new_v4().simple());
         let request = PeerRpcRequest::new(req_id.clone(), PeerRpcBody::RemoteApp { command });
         let encoded =
             serde_json::to_string(&request).map_err(|_| RemoteAppSendError::Unreachable)?;
         // A send that fails may still have left: from here on a missing answer is Lost.
-        match tokio::time::timeout_at(deadline, socket.send(Message::Text(encoded.into()))).await {
-            Ok(Ok(())) => {}
-            _ => return Err(RemoteAppSendError::Lost),
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if !write_peer_frame_bounded(&mut socket, Message::Text(encoded.into()), remaining).await {
+            return Err(RemoteAppSendError::Lost);
         }
         let answer = tokio::time::timeout_at(deadline, async {
             while let Some(Ok(message)) = socket.next().await {
@@ -306,8 +310,7 @@ impl RemoteAppTransport for PenRemoteAppTransport {
                         if let Ok(goat2_contracts::HostFrame::Ping { at }) =
                             serde_json::from_str::<goat2_contracts::HostFrame>(&text)
                         {
-                            let pong = serde_json::json!({"type": "pong", "at": at}).to_string();
-                            let _ = socket.send(Message::Text(pong.into())).await;
+                            let _ = write_peer_pong_bounded(&mut socket, &at).await;
                         }
                     }
                     Message::Close(_) => return None,
@@ -317,7 +320,7 @@ impl RemoteAppTransport for PenRemoteAppTransport {
             None
         })
         .await;
-        let _ = tokio::time::timeout(Duration::from_millis(500), socket.close(None)).await;
+        close_peer_socket_bounded(&mut socket).await;
         let resp = match answer {
             Ok(Some(resp)) => resp,
             _ => return Err(RemoteAppSendError::Lost),

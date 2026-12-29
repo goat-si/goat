@@ -16,11 +16,30 @@ use rusqlite::{Connection, Row, params};
 use super::scanner::{NEVER_CANCELLED, is_cancelled};
 use super::types::{TokenCounts, UsageEvent, UsageProvider};
 
-fn cancelled_sql_error() -> rusqlite::Error {
+pub(super) fn cancelled_sql_error() -> rusqlite::Error {
     rusqlite::Error::SqliteFailure(
         rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_INTERRUPT),
         Some("usage ledger scan cancelled".to_owned()),
     )
+}
+
+/// Bit-preserving conversion from `u64` to SQLite `INTEGER` (`i64`).
+pub(super) fn to_i64(v: u64) -> i64 {
+    i64::from_ne_bytes(v.to_ne_bytes())
+}
+
+/// Bit-preserving conversion from SQLite `INTEGER` (`i64`) back to `u64`.
+pub(super) fn to_u64(v: i64) -> u64 {
+    u64::from_ne_bytes(v.to_ne_bytes())
+}
+
+/// Formats [`EVENT_COLUMNS`] qualified with a table alias (e.g. `"e"` -> `"e.provider, e.model, ..."`).
+pub(super) fn qualified_event_columns(alias: &str) -> String {
+    EVENT_COLUMNS
+        .split(',')
+        .map(|c| format!("{alias}.{}", c.trim()))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// Event columns in storage order (after `cursor_id, seq`).
@@ -38,22 +57,6 @@ pub(super) enum Grouping {
     KeyOnly,
 }
 
-fn provider_from_str(raw: &str) -> Option<UsageProvider> {
-    Some(match raw {
-        "codex" => UsageProvider::Codex,
-        "claude" => UsageProvider::Claude,
-        "gemini" => UsageProvider::Gemini,
-        "antigravity" => UsageProvider::Antigravity,
-        "opencode" => UsageProvider::OpenCode,
-        "cursor" => UsageProvider::Cursor,
-        "grok" => UsageProvider::Grok,
-        "pi" => UsageProvider::Pi,
-        "omo" => UsageProvider::Omo,
-        "other" => UsageProvider::Other,
-        _ => return None,
-    })
-}
-
 fn bad_value(col: usize, what: &str) -> rusqlite::Error {
     rusqlite::Error::FromSqlConversionFailure(
         col,
@@ -62,14 +65,11 @@ fn bad_value(col: usize, what: &str) -> rusqlite::Error {
     )
 }
 
-fn to_u64(v: i64) -> u64 {
-    u64::from_ne_bytes(v.to_ne_bytes())
-}
-
 /// Decodes the [`EVENT_COLUMNS`] starting at column `at`.
 pub(super) fn read_event(row: &Row<'_>, at: usize) -> rusqlite::Result<UsageEvent> {
     let provider: String = row.get(at)?;
-    let provider = provider_from_str(&provider).ok_or_else(|| bad_value(at, "provider"))?;
+    let provider =
+        UsageProvider::from_stored(&provider).ok_or_else(|| bad_value(at, "provider"))?;
     let secs: Option<i64> = row.get(at + 4)?;
     let nanos: Option<i64> = row.get(at + 5)?;
     let timestamp = match secs {
@@ -117,7 +117,6 @@ fn position(rank: usize, seq: i64) -> rusqlite::Result<i64> {
 
 fn insert_merged(conn: &Connection, pos: i64, ev: &UsageEvent) -> rusqlite::Result<()> {
     let t = &ev.tokens;
-    let as_i64 = |v: u64| i64::from_ne_bytes(v.to_ne_bytes());
     conn.prepare_cached(&format!(
         "INSERT INTO temp.usage_dedup (pos, {EVENT_COLUMNS}) \
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)"
@@ -131,13 +130,13 @@ fn insert_merged(conn: &Connection, pos: i64, ev: &UsageEvent) -> rusqlite::Resu
         ev.timestamp.map(|ts| ts.timestamp()),
         ev.timestamp
             .map(|ts| i64::from(ts.timestamp_subsec_nanos())),
-        as_i64(t.input_tokens),
-        as_i64(t.cache_read_tokens),
-        as_i64(t.cache_write_tokens),
-        t.cache_write_5m_tokens.map(as_i64),
-        t.cache_write_1h_tokens.map(as_i64),
-        as_i64(t.output_tokens),
-        as_i64(t.reasoning_tokens),
+        to_i64(t.input_tokens),
+        to_i64(t.cache_read_tokens),
+        to_i64(t.cache_write_tokens),
+        t.cache_write_5m_tokens.map(to_i64),
+        t.cache_write_1h_tokens.map(to_i64),
+        to_i64(t.output_tokens),
+        to_i64(t.reasoning_tokens),
         ev.reported_cost_usd,
         ev.credential_header_id,
     ])?;
@@ -243,11 +242,7 @@ pub(super) fn visit_deduped_cancellable(
         } else {
             ""
         };
-        let cols: String = EVENT_COLUMNS
-            .split(',')
-            .map(|c| format!("e.{}", c.trim()))
-            .collect::<Vec<_>>()
-            .join(", ");
+        let cols = qualified_event_columns("e");
         let mut stmt = conn.prepare(&format!(
             "SELECT s.rank, e.seq, {cols} FROM events e JOIN temp.usage_scope s ON s.id = e.cursor_id \
              WHERE e.dedup_key IS NOT NULL{kept_filter} ORDER BY e.dedup_key, e.provider"

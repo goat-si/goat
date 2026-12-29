@@ -176,6 +176,7 @@ internal class LiveSettingsSuiteService(
     @Volatile internal var cacheSizes = SettingsCacheSizes()
     internal val partialSnapshots = MutableSharedFlow<SettingsPartialSnapshot>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
     override val partials: SharedFlow<SettingsPartialSnapshot> get() = partialSnapshots
+    override val workspaceChanges: kotlinx.coroutines.flow.StateFlow<si.goat.mobile.core.models.WorkspaceSnapshot> get() = runtime.workspaceFlow
 
     internal fun preferencesStoreSnapshot(): RustClientPreferences = preferencesStore.snapshot()
     internal fun settingsStoreRevision(envId: String): Long = settingsStore.revision(envId)
@@ -212,6 +213,7 @@ internal class LiveSettingsSuiteService(
         return runtime.activeEnvironmentId
             ?: runtime.workspaceFlow.value.hosts.firstOrNull { it.isOnline || runtime.isConnected(it.id) }?.id
             ?: runtime.workspaceFlow.value.hosts.firstOrNull()?.id
+            ?: runtime.pairedHostIds().firstOrNull()
     }
 
     internal suspend fun performScopedRpc(targetEnvId: String?, method: String, params: JSONObject): CoreValueResult<String> {

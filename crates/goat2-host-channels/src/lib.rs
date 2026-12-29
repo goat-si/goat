@@ -15,6 +15,7 @@ pub mod email_trigger;
 mod fenced_upload;
 mod link_revocation;
 mod live_progress;
+mod outbox_fence;
 pub mod provenance;
 pub mod sidecar;
 pub mod sidecar_bridge;

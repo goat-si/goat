@@ -6,7 +6,8 @@ use super::{DIRECT_LABEL, DirectServer};
 use crate::clock::{Cancel, timeout};
 use crate::conn::{BoxConn, Conn, Inbox, Link, LinkError, close_code};
 use crate::limits::{
-    DIRECT_CLOSE_WAIT, DIRECT_FIRST_MESSAGE, DIRECT_FIRST_MESSAGE_TIMEOUT, DIRECT_IDLE_TIMEOUT,
+    DIRECT_CLOSE_WAIT, DIRECT_FIRST_MESSAGE, DIRECT_FIRST_MESSAGE_TIMEOUT,
+    DIRECT_IDLE_PING_INTERVAL, DIRECT_IDLE_PONG_TIMEOUT, DIRECT_IDLE_TIMEOUT,
     DIRECT_LIVENESS_STALL_THRESHOLD, DIRECT_MAX_SESSIONS, DIRECT_PENDING_TIMEOUT,
     DIRECT_WRITE_TIMEOUT,
 };
@@ -15,10 +16,10 @@ use crate::ws::{NetEnv, ReadEnd, Ws, WsWriter, read_message_pongs};
 use bytes::Bytes;
 use futures_util::StreamExt;
 use futures_util::future::BoxFuture;
-use goat2_pen_proto::wire::parse_ack;
+use goat2_pen_proto::wire::{DIRECT_LINK_ACTIVE, DIRECT_LINK_IDLE, parse_ack};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use tokio::sync::{Notify, oneshot};
 use tokio_tungstenite::tungstenite::Message;
 
@@ -28,6 +29,7 @@ pub(super) async fn upgraded(
     ws: Ws,
     key: String,
     abort_rst: Arc<AtomicBool>,
+    adaptive: bool,
 ) {
     let (sink, read) = ws.split();
     let life = server.opts.life.child();
@@ -49,6 +51,9 @@ pub(super) async fn upgraded(
         last_heard: Mutex::new(server.env.clock.now()),
         ping_wait: Mutex::new(None),
         ping_seq: AtomicU64::new(0),
+        adaptive,
+        idle: AtomicBool::new(false),
+        idle_changed: Notify::new(),
         close_once: AtomicBool::new(false),
         auth_once: AtomicBool::new(false),
     });
@@ -98,6 +103,11 @@ struct DirectConn {
     /// The outstanding keepalive ping: its payload and who waits for the matching pong.
     ping_wait: Mutex<Option<(Vec<u8>, oneshot::Sender<()>)>>,
     ping_seq: AtomicU64,
+    /// The client asked for adaptive pings in its upgrade.
+    adaptive: bool,
+    /// The client says that nothing runs on this session.
+    idle: AtomicBool,
+    idle_changed: Notify,
     close_once: AtomicBool,
     auth_once: AtomicBool,
 }
@@ -257,6 +267,13 @@ impl DirectConn {
                         }
                         continue;
                     }
+                    if self.adaptive && matches!(t.as_str(), DIRECT_LINK_ACTIVE | DIRECT_LINK_IDLE)
+                    {
+                        self.idle
+                            .store(t.as_str() == DIRECT_LINK_IDLE, Ordering::SeqCst);
+                        self.idle_changed.notify_one();
+                        continue;
+                    }
                     if parse_ack(t.as_str()).is_some() {
                         // The client's acks pace a relay's window; here TCP does that.
                         continue;
@@ -327,7 +344,37 @@ impl DirectConn {
         }
     }
 
-    /// Drives [`LivenessClock`] on an answered direct session: sends one WebSocket ping every interval,
+    /// Waits for the next ping: every after the last round, or once an idle phone was silent for
+    /// [DIRECT_IDLE_PING_INTERVAL]. A session that turns active again gets one as soon as every allows. Returns how
+    /// long its pong may take, or None when the session ends.
+    async fn next_ping(&self, every: Duration, wait: Duration) -> Option<Duration> {
+        let from = self.env.clock.now();
+        loop {
+            let idle = self.idle.load(Ordering::SeqCst);
+            let due = if idle {
+                let heard = *self
+                    .last_heard
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                from.max(heard) + DIRECT_IDLE_PING_INTERVAL
+            } else {
+                from + every
+            };
+            let left = due.saturating_duration_since(self.env.clock.now());
+            if left.is_zero() {
+                return Some(if idle { DIRECT_IDLE_PONG_TIMEOUT } else { wait });
+            }
+            let sleep = self.env.clock.sleep(left);
+            tokio::select! {
+                () = sleep => {}
+                () = self.idle_changed.notified() => {}
+                () = self.timers.cancelled() => return None,
+                () = self.life.cancelled() => return None,
+            }
+        }
+    }
+
+    /// Drives [`LivenessClock`] on an answered direct session: sends one WebSocket ping at each [`Self::next_ping`],
     /// anchors on the first unanswered probe before sending (so a full send buffer cannot stall detection),
     /// ticks while ignoring local stalls >= 1 s, and aborts a confirmed dead link with TCP RST (4408).
     async fn pinger(self: Arc<Self>) {
@@ -338,18 +385,12 @@ impl DirectConn {
         }
 
         let Some(s) = self.s.upgrade() else { return };
-        let (every, wait) = s.keepalive();
+        let (every, active_wait) = s.keepalive();
         drop(s);
-        let tick = tick_interval(wait);
-        let mut lc = LivenessClock::new(wait, DIRECT_LIVENESS_STALL_THRESHOLD);
 
-        loop {
-            let sleep = self.env.clock.sleep(every);
-            tokio::select! {
-                () = sleep => {}
-                () = self.timers.cancelled() => return,
-                () = self.life.cancelled() => return,
-            }
+        while let Some(wait) = self.next_ping(every, active_wait).await {
+            let tick = tick_interval(wait);
+            let mut lc = LivenessClock::new(wait, DIRECT_LIVENESS_STALL_THRESHOLD);
             // Anchor on the first unanswered probe BEFORE writing so a stalled send buffer is bounded too.
             lc.on_probe_sent(self.env.clock.now(), self.env.clock.wall());
             let seq = self.ping_seq.fetch_add(1, Ordering::SeqCst);
