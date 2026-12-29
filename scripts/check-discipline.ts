@@ -27,6 +27,8 @@ const TS_JSDOC_TYPE = /^\s*\*\s*@(?:param|returns?|type)\s+\{[^}]+\}/;
 const STATIC_MARKUP_OR_CSS = /\brenderTo(?:StaticMarkup|String)\s*\(|\btoHave(?:Class|Style)\s*\(|(?:\bclassName\b|\bclassList\b|\bgetAttribute\s*\(\s*["'`]class["'`]\s*\))[^\n]*(?:\.(?:toContain|toMatch|toBe|toEqual|includes|contains)\s*\(|assert)|(?:expect|assert)[^\n]*(?:toContain|toMatch|includes)\s*\(\s*["'`][^"'`]*\b(?:class=|flex-(?:row|col|wrap|1)|grid-cols-\d|px-\d|py-\d|mx-\d|my-\d|gap-\d|rounded-(?:sm|md|lg|xl|full)|bg-(?:zinc|slate|gray|neutral|stone|red|blue|green|amber|white|black|transparent|background|card|muted|accent|primary|secondary)|text-(?:xs|sm|base|lg|xl|2xl|muted|foreground|primary)|border-(?:border|zinc|slate|gray|transparent)|font-(?:medium|semibold|bold)|tracking-|leading-|w-\[|h-\[|min-w-|max-w-|space-[xy]-|items-(?:center|start|end)|justify-(?:between|center|start|end))/;
 const SELF_ASSERTION = /\bexpect\(\s*([A-Za-z_$][\w$]*|\d+|true|false|null|undefined)\s*\)\.(?:toBe|toEqual|toStrictEqual)\(\s*\1\s*\)|\bassert\.(?:equal|strictEqual|deepEqual)\(\s*([A-Za-z_$][\w$]*|\d+|true|false|null|undefined)\s*,\s*\2\s*\)|\bassert_eq!\(\s*([A-Za-z_]\w*|\d+|true|false)\s*,\s*\3\s*\)/;
 const TEST_DECL = /^\s*(?:(?:test|it)(?:\.(?:concurrent|sequential|each|for))?\s*\(|#\[(?:[\w:]+::)?test\b|func\s+test[A-Z_]|@Test\b|func\s+Test[A-Z_])/;
+const TEST_SUITE_NAME = /(?:[._-](?:test|tests|spec)\.[cm]?[jt]sx?|_tests?\.rs|_test\.go|Tests?\.swift|Tests?\.(?:kt|java))$/i;
+const isNewTestSuite = (path, added) => TEST_SUITE_NAME.test(path) || added.some(a => TEST_DECL.test(a.text));
 const REGEX_PRECEDING_WORD = /(?:^|[^\w$])(?:return|typeof|in|of|throw|case|yield|await|void|delete|new)$/;
 const RUST_CHAR = /^(?:b)?'(?:\\(?:x[\da-fA-F]{2}|u\{[\da-fA-F_]+\}|.)|[^'\\\n])'/;
 
@@ -252,7 +254,10 @@ export function inspectDiffBudget({ files, addedLines, deletedLines = [], baseDi
     if (authored && !removed) {
       checkFile(path, test === wasTest ? before : '', after, fresh, report);
       checkComments(path, added, report);
-      if (fresh && test) { newTests++; checkSibling(f, files, baseDirFiles, report); }
+      if (fresh && test && isNewTestSuite(path, added)) {
+        newTests++;
+        checkSibling(f, files, baseDirFiles, report);
+      }
     }
     if (!PROD_CODE.test(path)) continue;
     const tests = test ? f.added : added.filter(a => inline.has(a.line)).length;
@@ -269,7 +274,7 @@ export function inspectDiffBudget({ files, addedLines, deletedLines = [], baseDi
     areas.set(key, area);
   }
   const excess = [...areas.values()].filter(a => a.test > a.prod);
-  if (excess.reduce((n, a) => n + a.test, 0) > 100) {
+  if (netTest > 0 && excess.reduce((n, a) => n + a.test, 0) > 100) {
     for (const a of excess) findings.push({path: a.path, line: 1, id: 'test-bloat-ratio', detail: `added ${a.test} test vs ${a.prod} related production lines`});
   }
   if (netProd > 500 && !validTrain(manifest)) findings.push({path: '(diff)', line: 1, id: 'pr-oversized-diff', detail: `net +${netProd} production lines (cap 500)`});
@@ -278,7 +283,7 @@ export function inspectDiffBudget({ files, addedLines, deletedLines = [], baseDi
 }
 
 export function addedLines(range, cwd = process.cwd()) {
-  const diff = execFileSync('git', ['-c', 'core.quotepath=false', '-c', 'diff.renameLimit=0', 'diff', '--find-renames', '--no-ext-diff', '-U0', ...range, '--'], { cwd, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, windowsHide: true });
+  const diff = execFileSync('git', ['-c', 'core.quotepath=false', '-c', 'diff.renameLimit=0', 'diff', '--find-renames', '--no-ext-diff', '-U3', ...range, '--'], { cwd, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, windowsHide: true });
   return parseDiff(diff);
 }
 
@@ -298,7 +303,7 @@ export function parseDiff(diff, removed = false) {
 }
 
 function diffFileStats(range, cwd = process.cwd()) {
-  const runDiff = (flag) => execFileSync('git', ['-c', 'core.quotepath=false', '-c', 'diff.renameLimit=0', 'diff', '--find-renames', flag, '-z', ...range, '--'], { cwd, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, windowsHide: true }).split('\0');
+  const runDiff = (flag) => execFileSync('git', ['-c', 'core.quotepath=false', '-c', 'diff.renameLimit=0', 'diff', '--find-renames', flag, '-z', ...range, '--'], { cwd, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, windowsHide: true }).split('\0');
   const statuses = new Map(), oldPaths = new Map(), st = runDiff('--name-status');
   for (let i = 0; i < st.length; i++) {
     const code = st[i]; if (!code) continue;
@@ -317,7 +322,7 @@ function diffFileStats(range, cwd = process.cwd()) {
 }
 
 function git(...args) {
-  return execFileSync('git', args, {encoding: 'utf8', maxBuffer: 128 * 1024 * 1024, windowsHide: true});
+  return execFileSync('git', args, {encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, windowsHide: true});
 }
 
 function trainManifest(base, head) {
@@ -339,7 +344,7 @@ function main() {
   const base = arg || process.env.DISCIPLINE_BASE ||
     (process.env.GITHUB_EVENT_NAME === 'pull_request' ? 'HEAD^1' : git('merge-base', 'origin/goat2', head).trim());
   const range = [base, head];
-  const raw = git('-c', 'core.quotepath=false', '-c', 'diff.renameLimit=0', 'diff', '--find-renames', '--no-ext-diff', '--no-textconv', '-U0', ...range, '--');
+  const raw = git('-c', 'core.quotepath=false', '-c', 'diff.renameLimit=0', 'diff', '--find-renames', '--no-ext-diff', '--no-textconv', '-U3', ...range, '--');
   const directories = new Map();
   for (const path of git('ls-tree', '-rz', '--name-only', base).split('\0').filter(isAuthoredTestFile)) {
     const dir = dirname(path);
