@@ -10,13 +10,20 @@ use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use goat2_contracts::{ClientFrame, ModelSelection, ThreadId, ThreadKind};
+use goat2_contracts::ThreadId;
 use goat2_host::api::WsHost;
-use goat2_host::config::{EngineChoice, HostConfig, HostOwner};
+use goat2_host::config::{HostConfig, HostOwner};
 use goat2_host::engine::fake::{FakeEngine, FakeScript};
 use goat2_host::server::{HostJson, read_host_json, request_stop, status, write_host_json};
 use goat2_host_testkit::private_tempdir;
 use serde_json::Value;
+
+#[path = "support/fake_config.rs"]
+mod fake_config;
+#[path = "support/start_thread.rs"]
+mod start_thread;
+use fake_config::fake_config;
+use start_thread::start_thread;
 
 /// The binary with a scratch home: no service of this machine and no host identity reaches it.
 fn command(program: &str, home: &Path) -> Command {
@@ -83,18 +90,10 @@ impl Drop for Served<'_> {
 
 fn cfg(dir: &Path, owner: HostOwner) -> HostConfig {
     HostConfig {
-        data_dir: dir.to_path_buf(),
-        port: 0,
-        ui_token: None,
-        engine: EngineChoice::Fake,
-        codex_bin: None,
-        claude_bin: None,
-        grok_bin: None,
-        fx_bin: None,
-        antigravity_bin: None,
-        exit_on_stdin_close: false,
         owner_id: (owner == HostOwner::App).then(|| "install-a".to_owned()),
         owner,
+        ui_token: None,
+        ..fake_config(dir)
     }
 }
 
@@ -107,31 +106,10 @@ fn holding_engine() -> FakeEngine {
 
 async fn start_work(host: &goat2_host::core::Host, fake: &FakeEngine) -> ThreadId {
     let thread = host
-        .command(ClientFrame::StartThread {
-            additional_workspace_roots: None,
-            context_records: None,
-            interaction_mode: None,
-            attachments: None,
-            machine: None,
-            req_id: "r1".into(),
-            client_request_id: "c1".into(),
-            kind: ThreadKind::User,
-            title: Some("busy".into()),
-            bot_id: None,
-            parent: None,
-            side_chat_of: None,
-            model_selection: Some(ModelSelection {
-                instance_id: "codex".into(),
-                model: "test-model".into(),
-                options: None,
-            }),
-            runtime_mode: None,
-            cwd: Some("/tmp".into()),
-            text: Some("go".into()),
-            mode: None,
-            workspace_strategy: None,
-            project_id: None,
-        })
+        .command(start_thread(
+            "c1",
+            serde_json::json!({"title": "busy", "text": "go"}),
+        ))
         .await
         .unwrap()
         .thread_id

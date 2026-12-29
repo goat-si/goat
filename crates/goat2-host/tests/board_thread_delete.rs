@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use goat2_contracts::{
     BoardEventKind, BoardId, BoardPostInput, BoardTrustPartition, BoardWaitInput, BoardWaitResult,
-    ClientFrame, InputAccepted, LogEvent, ModelSelection, ThreadId, ThreadKind,
+    InputAccepted, LogEvent, ThreadId,
 };
 use goat2_host::api::WsHost;
 use goat2_host::core::{Host, HostOptions};
@@ -22,6 +22,9 @@ use goat2_host::store::LaneAStore;
 use goat2_host_ports::board::{
     AuthenticatedPrincipal, BoardEffectiveWakePolicy as Wake, BoardService, BoardStore,
 };
+
+#[path = "support/start_thread.rs"]
+mod start_thread;
 
 const WAIT: Duration = Duration::from_secs(30);
 
@@ -81,31 +84,7 @@ async fn eventually(what: &str, f: impl Fn() -> bool) {
 
 async fn start_thread(host: &Host, key: &str) -> ThreadId {
     let value = host
-        .command(ClientFrame::StartThread {
-            additional_workspace_roots: None,
-            context_records: None,
-            interaction_mode: None,
-            attachments: None,
-            machine: None,
-            req_id: format!("r-{key}"),
-            client_request_id: key.into(),
-            kind: ThreadKind::User,
-            title: Some(key.into()),
-            bot_id: None,
-            parent: None,
-            side_chat_of: None,
-            model_selection: Some(ModelSelection {
-                instance_id: "codex".into(),
-                model: "test-model".into(),
-                options: None,
-            }),
-            runtime_mode: None,
-            cwd: Some("/tmp".into()),
-            text: None,
-            mode: None,
-            workspace_strategy: None,
-            project_id: None,
-        })
+        .command(start_thread::start_thread(key, serde_json::json!({})))
         .await
         .unwrap();
     value.thread_id.unwrap()

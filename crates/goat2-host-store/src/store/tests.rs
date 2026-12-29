@@ -1,8 +1,106 @@
 use super::*;
-use goat2_contracts::{
-    EngineConfig, FollowUpMode, InputAccepted, InputMode, InputSource, ModelSelection, RuntimeMode,
-    ThreadKind,
-};
+use goat2_contracts::{InputAccepted, InputMode, InputSource};
+
+/// The ThreadStore methods that a wrapper store passes on unchanged to its field.
+macro_rules! delegate_thread_store {
+    ($field:tt) => {
+        fn index_epoch(&self) -> Epoch {
+            self.$field.index_epoch()
+        }
+        fn create(&self, id: &ThreadId, created: ThreadCreated) -> StoreResult<Appended> {
+            self.$field.create(id, created)
+        }
+        fn append(&self, id: &ThreadId, events: Vec<LogEvent>) -> StoreResult<Appended> {
+            self.$field.append(id, events)
+        }
+        fn card(&self, id: &ThreadId) -> Option<ThreadCard> {
+            self.$field.card(id)
+        }
+        fn fold(&self, id: &ThreadId) -> Option<Fold> {
+            self.$field.fold(id)
+        }
+        fn cards(&self) -> Vec<ThreadCard> {
+            self.$field.cards()
+        }
+        fn cards_after(&self, after: Option<&CardCursor>) -> CardsAfter {
+            self.$field.cards_after(after)
+        }
+        fn subscribe_cards(
+            &self,
+            after: Option<&CardCursor>,
+        ) -> (CardsAfter, std::sync::mpsc::Receiver<StoreCardUpdate>) {
+            self.$field.subscribe_cards(after)
+        }
+        fn delete(&self, id: &ThreadId) -> StoreResult<()> {
+            self.$field.delete(id)
+        }
+        fn thread_epoch(&self, id: &ThreadId) -> Option<Epoch> {
+            self.$field.thread_epoch(id)
+        }
+        fn last_seq(&self, id: &ThreadId) -> Option<u64> {
+            self.$field.last_seq(id)
+        }
+        fn read_after(&self, id: &ThreadId, after: u64) -> StoreResult<Vec<LogLine>> {
+            self.$field.read_after(id, after)
+        }
+        fn read_page(
+            &self,
+            id: &ThreadId,
+            before: u64,
+            limit: usize,
+        ) -> StoreResult<(Vec<LogLine>, bool)> {
+            self.$field.read_page(id, before, limit)
+        }
+        fn read_blob(&self, id: &ThreadId, blob: &BlobRef) -> StoreResult<Vec<u8>> {
+            self.$field.read_blob(id, blob)
+        }
+        fn latest_checkpoint_seq(&self, id: &ThreadId) -> StoreResult<Option<u64>> {
+            self.$field.latest_checkpoint_seq(id)
+        }
+        fn latest_run_started(&self, id: &ThreadId) -> StoreResult<Option<RunId>> {
+            self.$field.latest_run_started(id)
+        }
+        fn flush(&self) -> StoreResult<()> {
+            self.$field.flush()
+        }
+    };
+}
+pub(super) use delegate_thread_store;
+
+pub(super) fn created() -> ThreadCreated {
+    serde_json::from_value(serde_json::json!({
+        "kind": "user", "title": "t", "followUpMode": "steer",
+        "engine": {
+            "providerInstanceId": "codex",
+            "modelSelection": {"instanceId": "codex", "model": "m"},
+            "runtimeMode": "full-access", "cwd": "/tmp"
+        }
+    }))
+    .unwrap()
+}
+
+/// A person's queued message.
+pub(super) fn input(id: &str, text: &str) -> LogEvent {
+    LogEvent::InputAccepted(InputAccepted {
+        context_records: Vec::new(),
+        created_by: None,
+        sender_thread_id: None,
+        creation_source: None,
+        input_id: id.into(),
+        from: InputSource::User,
+        kind: None,
+        source: None,
+        request_hash: None,
+        mode: InputMode::Followup,
+        text: text.into(),
+        attachments: vec![],
+        client_request_id: format!("k_{id}"),
+        starts_run: false,
+        model_override: None,
+        quoted_message: None,
+        trigger: None,
+    })
+}
 
 #[test]
 fn concurrent_appends_keep_the_cached_fold_in_seq_order() {
@@ -10,69 +108,14 @@ fn concurrent_appends_keep_the_cached_fold_in_seq_order() {
     let (store, _) = LaneAStore::open(dir.path()).unwrap();
     let store = Arc::new(store);
     let id = ThreadId::new("t");
-    store
-        .create(
-            &id,
-            ThreadCreated {
-                capability_ceiling: None,
-                kind: ThreadKind::User,
-                title: "t".into(),
-                project_id: None,
-                bot_id: None,
-                side_chat_of: None,
-                forked_from: None,
-                engine_ref: None,
-                workspace: None,
-                client_request_id: None,
-                request_hash: None,
-                parent: None,
-                launched_by: None,
-                engine: EngineConfig {
-                    additional_workspace_roots: None,
-                    interaction_mode: None,
-                    provider_instance_id: "codex".into(),
-                    model_selection: ModelSelection {
-                        instance_id: "codex".into(),
-                        model: "m".into(),
-                        options: None,
-                    },
-                    runtime_mode: RuntimeMode::FullAccess,
-                    cwd: "/tmp".into(),
-                },
-                follow_up_mode: FollowUpMode::Steer,
-                bot_work_kind: None,
-                google_workspace_connectors: None,
-            },
-        )
-        .unwrap();
+    store.create(&id, created()).unwrap();
     let workers: Vec<_> = (0..8)
         .map(|w| {
             let (store, id) = (store.clone(), id.clone());
             std::thread::spawn(move || {
                 for i in 0..25 {
                     store
-                        .append(
-                            &id,
-                            vec![LogEvent::InputAccepted(InputAccepted {
-                                context_records: Vec::new(),
-                                created_by: None,
-                                sender_thread_id: None,
-                                creation_source: None,
-                                input_id: format!("in_{w}_{i}").into(),
-                                from: InputSource::User,
-                                kind: None,
-                                source: None,
-                                request_hash: None,
-                                mode: InputMode::Followup,
-                                text: "x".into(),
-                                attachments: vec![],
-                                client_request_id: format!("k_{w}_{i}"),
-                                starts_run: false,
-                                model_override: None,
-                                quoted_message: None,
-                                trigger: None,
-                            })],
-                        )
+                        .append(&id, vec![input(&format!("in_{w}_{i}"), "x")])
                         .unwrap();
                 }
             })
@@ -155,53 +198,7 @@ struct CountingStore {
 }
 
 impl ThreadStore for CountingStore {
-    fn index_epoch(&self) -> Epoch {
-        self.inner.index_epoch()
-    }
-    fn create(&self, id: &ThreadId, created: ThreadCreated) -> StoreResult<Appended> {
-        self.inner.create(id, created)
-    }
-    fn append(&self, id: &ThreadId, events: Vec<LogEvent>) -> StoreResult<Appended> {
-        self.inner.append(id, events)
-    }
-    fn card(&self, id: &ThreadId) -> Option<ThreadCard> {
-        self.inner.card(id)
-    }
-    fn fold(&self, id: &ThreadId) -> Option<Fold> {
-        self.inner.fold(id)
-    }
-    fn cards(&self) -> Vec<ThreadCard> {
-        self.inner.cards()
-    }
-    fn cards_after(&self, after: Option<&CardCursor>) -> CardsAfter {
-        self.inner.cards_after(after)
-    }
-    fn subscribe_cards(
-        &self,
-        after: Option<&CardCursor>,
-    ) -> (CardsAfter, std::sync::mpsc::Receiver<StoreCardUpdate>) {
-        self.inner.subscribe_cards(after)
-    }
-    fn delete(&self, id: &ThreadId) -> StoreResult<()> {
-        self.inner.delete(id)
-    }
-    fn thread_epoch(&self, id: &ThreadId) -> Option<Epoch> {
-        self.inner.thread_epoch(id)
-    }
-    fn last_seq(&self, id: &ThreadId) -> Option<u64> {
-        self.inner.last_seq(id)
-    }
-    fn read_after(&self, id: &ThreadId, after: u64) -> StoreResult<Vec<LogLine>> {
-        self.inner.read_after(id, after)
-    }
-    fn read_page(
-        &self,
-        id: &ThreadId,
-        before: u64,
-        limit: usize,
-    ) -> StoreResult<(Vec<LogLine>, bool)> {
-        self.inner.read_page(id, before, limit)
-    }
+    delegate_thread_store!(inner);
     fn read_page_cursor(
         &self,
         id: &ThreadId,
@@ -220,18 +217,6 @@ impl ThreadStore for CountingStore {
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         self.inner.read_page_sized(id, before, limit)
     }
-    fn read_blob(&self, id: &ThreadId, blob: &BlobRef) -> StoreResult<Vec<u8>> {
-        self.inner.read_blob(id, blob)
-    }
-    fn latest_checkpoint_seq(&self, id: &ThreadId) -> StoreResult<Option<u64>> {
-        self.inner.latest_checkpoint_seq(id)
-    }
-    fn latest_run_started(&self, id: &ThreadId) -> StoreResult<Option<RunId>> {
-        self.inner.latest_run_started(id)
-    }
-    fn flush(&self) -> StoreResult<()> {
-        self.inner.flush()
-    }
 }
 
 #[test]
@@ -244,65 +229,13 @@ fn read_after_and_read_after_bounded_preserve_order_and_stop_early() {
         page_sized_calls: std::sync::atomic::AtomicUsize::new(0),
     };
     let id = ThreadId::new("big");
-    store
-        .create(
-            &id,
-            ThreadCreated {
-                capability_ceiling: None,
-                kind: ThreadKind::User,
-                title: "big".into(),
-                project_id: None,
-                bot_id: None,
-                side_chat_of: None,
-                forked_from: None,
-                engine_ref: None,
-                workspace: None,
-                client_request_id: None,
-                request_hash: None,
-                parent: None,
-                launched_by: None,
-                engine: EngineConfig {
-                    additional_workspace_roots: None,
-                    interaction_mode: None,
-                    provider_instance_id: "codex".into(),
-                    model_selection: ModelSelection {
-                        instance_id: "codex".into(),
-                        model: "m".into(),
-                        options: None,
-                    },
-                    runtime_mode: RuntimeMode::FullAccess,
-                    cwd: "/tmp".into(),
-                },
-                follow_up_mode: FollowUpMode::Steer,
-                bot_work_kind: None,
-                google_workspace_connectors: None,
-            },
-        )
-        .unwrap();
+    store.create(&id, created()).unwrap();
     // Append 1,200 lines (> 2 pages of 512) to test multi-page O(N) read_after and early stop.
     for batch in 0..12 {
         let events: Vec<LogEvent> = (0..100)
             .map(|k| {
                 let n = batch * 100 + k;
-                LogEvent::InputAccepted(InputAccepted {
-                    context_records: Vec::new(),
-                    created_by: None,
-                    sender_thread_id: None,
-                    creation_source: None,
-                    input_id: format!("in_{n}").into(),
-                    from: InputSource::User,
-                    kind: None,
-                    source: None,
-                    request_hash: None,
-                    mode: InputMode::Followup,
-                    text: format!("msg {n}: {}", "a".repeat(200)),
-                    attachments: vec![],
-                    client_request_id: format!("cr_{n}"),
-                    starts_run: false,
-                    model_override: None,
-                    quoted_message: None,
-                    trigger: None,
-                })
+                input(&format!("in_{n}"), &format!("msg {n}: {}", "a".repeat(200)))
             })
             .collect();
         store.append(&id, events).unwrap();
@@ -379,41 +312,7 @@ fn a_writer_that_panicked_under_the_thread_write_lock_does_not_block_later_write
     assert!(kept.is_poisoned());
     assert!(store.write_lock(&id).is_poisoned());
     // Before the fix this panicked with "write: PoisonError".
-    store
-        .create(
-            &id,
-            ThreadCreated {
-                capability_ceiling: None,
-                kind: ThreadKind::User,
-                title: "t".into(),
-                project_id: None,
-                bot_id: None,
-                side_chat_of: None,
-                forked_from: None,
-                engine_ref: None,
-                workspace: None,
-                client_request_id: None,
-                request_hash: None,
-                parent: None,
-                launched_by: None,
-                engine: EngineConfig {
-                    additional_workspace_roots: None,
-                    interaction_mode: None,
-                    provider_instance_id: "codex".into(),
-                    model_selection: ModelSelection {
-                        instance_id: "codex".into(),
-                        model: "m".into(),
-                        options: None,
-                    },
-                    runtime_mode: RuntimeMode::FullAccess,
-                    cwd: "/tmp".into(),
-                },
-                follow_up_mode: FollowUpMode::Steer,
-                bot_work_kind: None,
-                google_workspace_connectors: None,
-            },
-        )
-        .unwrap();
+    store.create(&id, created()).unwrap();
     assert!(store.card(&id).is_some());
 }
 
@@ -424,42 +323,12 @@ fn write_lock_entries_go_with_their_last_writer() {
     let dir = tempfile::tempdir().unwrap();
     let (store, _) = LaneAStore::open_unsynced(dir.path()).unwrap();
     let store = Arc::new(store);
-    let created = || -> ThreadCreated {
-        serde_json::from_value(serde_json::json!({
-            "kind": "user", "title": "t", "followUpMode": "steer",
-            "engine": {
-                "providerInstanceId": "codex",
-                "modelSelection": {"instanceId": "codex", "model": "m"},
-                "runtimeMode": "full-access", "cwd": "/tmp"
-            }
-        }))
-        .unwrap()
-    };
-    let input = |id: String| {
-        LogEvent::InputAccepted(InputAccepted {
-            context_records: Vec::new(),
-            created_by: None,
-            sender_thread_id: None,
-            creation_source: None,
-            input_id: id.clone().into(),
-            from: InputSource::User,
-            kind: None,
-            source: None,
-            request_hash: None,
-            mode: InputMode::Followup,
-            text: "x".into(),
-            attachments: vec![],
-            client_request_id: format!("k_{id}"),
-            starts_run: false,
-            model_override: None,
-            quoted_message: None,
-            trigger: None,
-        })
-    };
     for n in 0..40 {
         let id = ThreadId::new(format!("t{n}"));
         store.create(&id, created()).unwrap();
-        store.append(&id, vec![input(format!("i{n}"))]).unwrap();
+        store
+            .append(&id, vec![input(&format!("i{n}"), "x")])
+            .unwrap();
         if n % 2 == 0 {
             store.delete(&id).unwrap();
         }
@@ -478,7 +347,7 @@ fn write_lock_entries_go_with_their_last_writer() {
             std::thread::spawn(move || {
                 for i in 0..20 {
                     store
-                        .append(&id, vec![input(format!("s_{w}_{i}"))])
+                        .append(&id, vec![input(&format!("s_{w}_{i}"), "x")])
                         .unwrap();
                 }
             })
@@ -505,43 +374,13 @@ fn write_lock_entries_go_with_their_last_writer() {
 fn lane_a_card_status_counts_equal_a_walk_over_its_cards() {
     let dir = tempfile::tempdir().unwrap();
     let (store, _) = LaneAStore::open_unsynced(dir.path()).unwrap();
-    let created: ThreadCreated = serde_json::from_value(serde_json::json!({
-        "kind": "user", "title": "t", "followUpMode": "steer",
-        "engine": {
-            "providerInstanceId": "codex",
-            "modelSelection": {"instanceId": "codex", "model": "m"},
-            "runtimeMode": "full-access", "cwd": "/tmp"
-        }
-    }))
-    .unwrap();
     for n in 0..3 {
         store
-            .create(&ThreadId::new(format!("t{n}")), created.clone())
+            .create(&ThreadId::new(format!("t{n}")), created())
             .unwrap();
     }
     store
-        .append(
-            &ThreadId::new("t1"),
-            vec![LogEvent::InputAccepted(InputAccepted {
-                context_records: Vec::new(),
-                created_by: None,
-                sender_thread_id: None,
-                creation_source: None,
-                input_id: "q".into(),
-                from: InputSource::User,
-                kind: None,
-                source: None,
-                request_hash: None,
-                mode: InputMode::Followup,
-                text: "x".into(),
-                attachments: vec![],
-                client_request_id: "k_q".into(),
-                starts_run: false,
-                model_override: None,
-                quoted_message: None,
-                trigger: None,
-            })],
-        )
+        .append(&ThreadId::new("t1"), vec![input("q", "x")])
         .unwrap();
     let kept = ThreadStore::card_status_counts(&store);
     assert_eq!(kept, CardStatusCounts::of_cards(&store.cards()));

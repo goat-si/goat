@@ -7,22 +7,16 @@ use goat2_host_testkit as _;
 
 use goat2_contracts::{ClientFrame, InputMode};
 use goat2_host::api::WsHost;
-use goat2_host::config::{EngineChoice, HostConfig};
+use goat2_host::config::HostConfig;
+
+#[path = "support/fake_config.rs"]
+mod fake_config;
+use fake_config::fake_config;
 
 fn cfg(dir: &std::path::Path) -> HostConfig {
     HostConfig {
-        data_dir: dir.to_path_buf(),
-        port: 0,
         ui_token: None,
-        engine: EngineChoice::Fake,
-        codex_bin: None,
-        claude_bin: None,
-        grok_bin: None,
-        fx_bin: None,
-        antigravity_bin: None,
-        exit_on_stdin_close: false,
-        owner: Default::default(),
-        owner_id: None,
+        ..fake_config(dir)
     }
 }
 
@@ -90,7 +84,6 @@ async fn windows_host_reopens_databases_in_long_data_dirs() {
 #[tokio::test]
 async fn windows_service_keeps_its_registered_long_junction_path() {
     use goat2_engine_api::process::scrub_host_runtime_env;
-    use goat2_engine_api::spawn_guard::NoConsoleWindow;
     use goat2_host::config::HostOwner;
     use goat2_host_service::host_process::service_host;
     use std::os::windows::ffi::OsStrExt;

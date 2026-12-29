@@ -14,7 +14,7 @@ use goat2_host::service::fleet_updater::{
     RuntimeProbeSnapshot, ServerProbeSnapshot,
 };
 
-fn local_target() -> FleetTarget {
+pub(super) fn local_target() -> FleetTarget {
     FleetTarget {
         id: "local".into(),
         host: "local".into(),
@@ -26,7 +26,7 @@ fn local_target() -> FleetTarget {
 }
 
 /// peer-a's fleet: itself (up to date) and peer-b, which SSH never reaches.
-struct Asker;
+pub(super) struct Asker;
 
 #[async_trait]
 impl FleetBackend for Asker {
@@ -170,7 +170,7 @@ fn asker() -> Arc<FleetUpdater> {
     ))
 }
 
-async fn check(host: &Host, key: &str) -> FleetUpdateCheckResult {
+pub(super) async fn check(host: &Host, key: &str) -> FleetUpdateCheckResult {
     *host
         .command(ClientFrame::FleetUpdateCheck {
             req_id: key.into(),

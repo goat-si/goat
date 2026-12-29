@@ -6,7 +6,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
-use goat2_host::config::{EngineChoice, HostConfig};
 use goat2_host::engine::fake::{FakeEngine, FakeScript};
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::Message;
@@ -14,6 +13,10 @@ use tokio_tungstenite::tungstenite::Message;
 // Reuse the terminal tests' core protocol fixture with a real host and WebSocket router.
 #[cfg(unix)]
 use goat2_host::terminal::frame;
+
+#[path = "support/fake_config.rs"]
+mod fake_config;
+use fake_config::fake_config;
 // The shared core fixture also understands TUI handoffs, whose wire payload is crate-private.
 #[cfg(unix)]
 mod tui {
@@ -418,23 +421,6 @@ fn git(cwd: &Path, args: &[&str]) -> String {
         String::from_utf8_lossy(&out.stderr)
     );
     String::from_utf8_lossy(&out.stdout).into_owned()
-}
-
-fn fake_config(data: &Path) -> HostConfig {
-    HostConfig {
-        data_dir: data.to_path_buf(),
-        port: 0,
-        ui_token: Some("ui-secret".into()),
-        engine: EngineChoice::Fake,
-        codex_bin: None,
-        claude_bin: None,
-        grok_bin: None,
-        fx_bin: None,
-        antigravity_bin: None,
-        exit_on_stdin_close: false,
-        owner: Default::default(),
-        owner_id: None,
-    }
 }
 
 #[path = "checkpoint_commits/reads.rs"]

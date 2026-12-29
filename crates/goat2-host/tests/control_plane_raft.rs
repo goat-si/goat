@@ -9,7 +9,7 @@ use std::io;
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
-use goat2_host::config::{EngineChoice, HostConfig};
+use goat2_host::config::HostConfig;
 use goat2_host::control_plane::{
     BoxedRaftStream, Command, ControlPlaneConfig, ControlPlaneError, ControlPlaneHandle,
     ControlPlaneState, ControlTimings, NodeId, PeerEndpoint, RaftDialFuture, RaftDialer,
@@ -17,6 +17,10 @@ use goat2_host::control_plane::{
 };
 use goat2_host::ws::peer::{PeerAccess, PeerCapability};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+#[path = "support/fake_config.rs"]
+mod fake_config;
+use fake_config::fake_config;
 
 /// Encodes one length-prefixed JSON `goat2-raft` wire frame carrying a `PreVote` RPC whose
 /// claimed candidate is `sender_node_id`.
@@ -519,18 +523,8 @@ async fn sender_spoofing_and_member_revocation_close_raft_stream() {
 async fn fake_host_does_not_implicitly_start_a_control_plane() {
     let dir = tempfile::tempdir().unwrap();
     let cfg = HostConfig {
-        data_dir: dir.path().to_path_buf(),
-        port: 0,
         ui_token: Some("test-ui-token".into()),
-        engine: EngineChoice::Fake,
-        codex_bin: None,
-        claude_bin: None,
-        grok_bin: None,
-        fx_bin: None,
-        antigravity_bin: None,
-        exit_on_stdin_close: false,
-        owner: Default::default(),
-        owner_id: None,
+        ..fake_config(dir.path())
     };
 
     let running = goat2_host::server::start(cfg).await.unwrap();
@@ -565,18 +559,8 @@ async fn corrupt_control_plane_degrades_to_failed_without_blocking_host_startup(
     std::fs::write(control_dir.join("cluster.json"), b"{not valid json").unwrap();
 
     let cfg = HostConfig {
-        data_dir: dir.path().to_path_buf(),
-        port: 0,
         ui_token: Some("test-ui-token".into()),
-        engine: EngineChoice::Fake,
-        codex_bin: None,
-        claude_bin: None,
-        grok_bin: None,
-        fx_bin: None,
-        antigravity_bin: None,
-        exit_on_stdin_close: false,
-        owner: Default::default(),
-        owner_id: None,
+        ..fake_config(dir.path())
     };
 
     let running = goat2_host::server::start(cfg)

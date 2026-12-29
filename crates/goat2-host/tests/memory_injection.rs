@@ -12,13 +12,17 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use goat2_contracts::limits::MEMORY_RULES_L1_MAX_CHARS;
-use goat2_contracts::{ClientFrame, ModelSelection, ThreadId, ThreadKind};
+use goat2_contracts::{ClientFrame, ThreadId};
 use goat2_host::api::WsHost;
 use goat2_host::core::{Host, HostOptions};
 use goat2_host::engine::fake::{FakeEngine, FakeScript};
 use goat2_host::stall::StallRecorder;
 use goat2_host::store::LaneAStore;
 use serde_json::json;
+
+#[path = "support/start_thread.rs"]
+mod start_thread;
+use start_thread::start_thread;
 
 async fn setup_host() -> (Host, FakeEngine, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
@@ -42,31 +46,13 @@ async fn setup_host() -> (Host, FakeEngine, tempfile::TempDir) {
 
 async fn start_user_thread(host: &Host, req_id: &str) -> ThreadId {
     let resp = host
-        .command(ClientFrame::StartThread {
-            additional_workspace_roots: None,
-            context_records: None,
-            interaction_mode: None,
-            attachments: None,
-            machine: None,
-            req_id: req_id.into(),
-            client_request_id: format!("start-{req_id}"),
-            kind: ThreadKind::User,
-            title: Some(format!("inj-{req_id}")),
-            bot_id: None,
-            parent: None,
-            side_chat_of: None,
-            model_selection: Some(ModelSelection {
-                instance_id: "codex".into(),
-                model: "gpt-6.1-terra".into(),
-                options: None,
+        .command(start_thread(
+            &format!("start-{req_id}"),
+            json!({
+                "title": format!("inj-{req_id}"),
+                "modelSelection": {"instanceId": "codex", "model": "gpt-6.1-terra"}, "text": "hello"
             }),
-            runtime_mode: None,
-            cwd: Some("/tmp".into()),
-            text: Some("hello".into()),
-            mode: None,
-            workspace_strategy: None,
-            project_id: None,
-        })
+        ))
         .await
         .unwrap();
     resp.thread_id.expect("threadId")

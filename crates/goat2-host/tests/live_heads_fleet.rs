@@ -10,8 +10,8 @@ use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use goat2_contracts::{
-    EngineConfig, FollowUpMode, LogEvent, MachineRef, MachineState, ModelSelection, RunStarted,
-    RuntimeMode, ThreadCreated, ThreadId, ThreadKind,
+    EngineConfig, LogEvent, MachineRef, MachineState, ModelSelection, RunStarted, RuntimeMode,
+    ThreadCreated, ThreadId,
 };
 use goat2_host::core::{Host, HostOptions};
 use goat2_host::engine::fake::{FakeEngine, FakeScript};
@@ -30,6 +30,10 @@ use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
+
+#[path = "support/thread_created.rs"]
+mod thread_created;
+use thread_created::thread_created;
 
 const HUB_PEN_NODE: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaa";
 const WORKER_PEN_NODE: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbb";
@@ -102,20 +106,6 @@ fn running_thread(host: &Host, id: &str, title: &str) {
         .create(
             &thread,
             ThreadCreated {
-                capability_ceiling: None,
-                title: title.into(),
-                kind: ThreadKind::User,
-                bot_id: None,
-                parent: None,
-                launched_by: None,
-                side_chat_of: None,
-                forked_from: None,
-                engine_ref: None,
-                project_id: None,
-                workspace: None,
-                client_request_id: None,
-                request_hash: None,
-                follow_up_mode: FollowUpMode::Steer,
                 engine: EngineConfig {
                     additional_workspace_roots: None,
                     interaction_mode: None,
@@ -128,8 +118,7 @@ fn running_thread(host: &Host, id: &str, title: &str) {
                     runtime_mode: RuntimeMode::FullAccess,
                     cwd: "/tmp".into(),
                 },
-                bot_work_kind: None,
-                google_workspace_connectors: None,
+                ..thread_created(title)
             },
         )
         .unwrap();

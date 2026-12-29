@@ -5,13 +5,17 @@ use goat2_host_testkit as _;
 
 use std::sync::Arc;
 
-use goat2_contracts::{ClientFrame, HostFrame, ModelSelection, ThreadKind};
+use goat2_contracts::{ClientFrame, HostFrame};
 use goat2_host::api::WsHost;
 use goat2_host::core::{Host, HostOptions};
 use goat2_host::engine::fake::{FakeEngine, FakeScript};
 use goat2_host::search::SearchIndex;
 use goat2_host::stall::StallRecorder;
 use goat2_host::store::LaneAStore;
+
+#[path = "support/start_thread.rs"]
+mod start_thread;
+use start_thread::start_thread;
 
 async fn host() -> (Host, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
@@ -24,31 +28,10 @@ async fn host() -> (Host, tempfile::TempDir) {
     )
     .unwrap();
     host.start(&[]).await.unwrap();
-    host.command(ClientFrame::StartThread {
-        additional_workspace_roots: None,
-        context_records: None,
-        interaction_mode: None,
-        attachments: None,
-        machine: None,
-        req_id: "start".into(),
-        client_request_id: "start".into(),
-        kind: ThreadKind::User,
-        title: Some("kittiwake colony".into()),
-        bot_id: None,
-        parent: None,
-        side_chat_of: None,
-        model_selection: Some(ModelSelection {
-            instance_id: "codex".into(),
-            model: "test-model".into(),
-            options: None,
-        }),
-        runtime_mode: None,
-        cwd: Some("/tmp".into()),
-        text: None,
-        mode: None,
-        workspace_strategy: None,
-        project_id: None,
-    })
+    host.command(start_thread(
+        "start",
+        serde_json::json!({"title": "kittiwake colony"}),
+    ))
     .await
     .unwrap();
     let index = SearchIndex::open(dir.path()).unwrap();
@@ -75,31 +58,10 @@ async fn a_search_key_is_reserved_with_its_arguments_and_an_identical_repeat_sea
     let first = search(&host, "r1", "k", "kittiwake").await;
     assert_eq!(first["value"]["searchThreads"]["total"], 1, "{first}");
     // The same key and arguments: searched again, never replayed (a thread made since is found).
-    host.command(ClientFrame::StartThread {
-        additional_workspace_roots: None,
-        context_records: None,
-        interaction_mode: None,
-        attachments: None,
-        machine: None,
-        req_id: "start2".into(),
-        client_request_id: "start2".into(),
-        kind: ThreadKind::User,
-        title: Some("second kittiwake".into()),
-        bot_id: None,
-        parent: None,
-        side_chat_of: None,
-        model_selection: Some(ModelSelection {
-            instance_id: "codex".into(),
-            model: "test-model".into(),
-            options: None,
-        }),
-        runtime_mode: None,
-        cwd: Some("/tmp".into()),
-        text: None,
-        mode: None,
-        workspace_strategy: None,
-        project_id: None,
-    })
+    host.command(start_thread(
+        "start2",
+        serde_json::json!({"title": "second kittiwake"}),
+    ))
     .await
     .unwrap();
     // This test's store is not wrapped for live indexing: refill the index from the folders.

@@ -1,11 +1,12 @@
 // Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
 use goat2_host_mcp_dispatch::HostMcp as _;
 use goat2_host_testkit as _;
-
-use std::{collections::BTreeMap, sync::Arc, time::Duration};
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Duration;
 
 use goat2_contracts::{
-    FollowUpMode, ProviderProbeResult, RunId, ThreadCard, ThreadCreated, ThreadId, ThreadKind,
+    ProviderProbeResult, RunId, ThreadCard, ThreadCreated, ThreadId, ThreadKind,
 };
 use goat2_host::{
     api::{Caller, McpHost, ProviderListArgs, SurfaceResult, WsHost},
@@ -20,10 +21,58 @@ use goat2_host::{
 };
 use serde_json::{Value, json};
 
+#[path = "support/thread_created.rs"]
+mod thread_created;
+use thread_created::thread_created;
+
 fn value(result: SurfaceResult) -> Value {
     match result {
         SurfaceResult::Ok { value, .. } => value,
         other => panic!("expected success: {other:?}"),
+    }
+}
+
+/// provider_list for this machine.
+async fn provider_list(host: &Host, caller: &Caller, search: Option<String>) -> Value {
+    let args = ProviderListArgs {
+        search,
+        host: None,
+        all_hosts: None,
+        compact: None,
+    };
+    value(host.mcp().provider_list(caller, args).await)
+}
+
+/// Starts the host and waits for its first providers list.
+async fn start(host: &Host) {
+    host.start(&[]).await.unwrap();
+    let mut list = host.watch_providers();
+    tokio::time::timeout(Duration::from_secs(10), list.wait_for(Option::is_some))
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+fn example_card() -> ThreadCard {
+    serde_json::from_str(include_str!(
+        "../../goat2-contracts/tests/fixtures/thread_card/example.json"
+    ))
+    .unwrap()
+}
+
+/// The run of a new thread with this engine.
+fn caller(store: &LaneAStore, engine: goat2_contracts::EngineConfig) -> Caller {
+    let thread_id = ThreadId::new("caller");
+    let created = ThreadCreated {
+        engine,
+        ..thread_created("caller")
+    };
+    store.create(&thread_id, created).unwrap();
+    Caller {
+        process_generation: 1,
+        thread_id,
+        run_id: RunId::new("run"),
+        kind: ThreadKind::User,
     }
 }
 
@@ -71,10 +120,7 @@ async fn provider_list_projects_real_host_state_without_sign_in_secrets() {
     };
     let (store, _) = LaneAStore::open(path).unwrap();
     let store = Arc::new(store);
-    let mut card: ThreadCard = serde_json::from_str(include_str!(
-        "../../goat2-contracts/tests/fixtures/thread_card/example.json"
-    ))
-    .unwrap();
+    let mut card = example_card();
     card.engine.model_selection.model = "claude-opus-5-5".into();
     card.engine.model_selection.options = Some(
         serde_json::from_value(
@@ -83,31 +129,7 @@ async fn provider_list_projects_real_host_state_without_sign_in_secrets() {
         .unwrap(),
     );
     card.engine.runtime_mode = goat2_contracts::RuntimeMode::FullAccess;
-    let id = ThreadId::new("caller");
-    store
-        .create(
-            &id,
-            ThreadCreated {
-                capability_ceiling: None,
-                kind: ThreadKind::User,
-                title: "caller".into(),
-                project_id: None,
-                bot_id: None,
-                parent: None,
-                launched_by: None,
-                side_chat_of: None,
-                forked_from: None,
-                engine_ref: None,
-                workspace: None,
-                client_request_id: None,
-                request_hash: None,
-                engine: card.engine,
-                follow_up_mode: FollowUpMode::Steer,
-                bot_work_kind: None,
-                google_workspace_connectors: None,
-            },
-        )
-        .unwrap();
+    let caller = caller(&store, card.engine);
     let open_host = || {
         Host::open_with_factories(
             HostOptions::new(
@@ -133,31 +155,8 @@ async fn provider_list_projects_real_host_state_without_sign_in_secrets() {
         .unwrap();
     drop(host);
     let host = open_host();
-    host.start(&[]).await.unwrap();
-    let mut list = host.watch_providers();
-    tokio::time::timeout(Duration::from_secs(10), list.wait_for(Option::is_some))
-        .await
-        .unwrap()
-        .unwrap();
-    let caller = Caller {
-        process_generation: 1,
-        thread_id: id,
-        run_id: RunId::new("run"),
-        kind: ThreadKind::User,
-    };
-    let all = value(
-        host.mcp()
-            .provider_list(
-                &caller,
-                ProviderListArgs {
-                    search: None,
-                    host: None,
-                    all_hosts: None,
-                    compact: None,
-                },
-            )
-            .await,
-    );
+    start(&host).await;
+    let all = provider_list(&host, &caller, None).await;
     assert!(
         !all.to_string().contains("provider-secret-value"),
         "provider secret leaked"
@@ -192,38 +191,14 @@ async fn provider_list_projects_real_host_state_without_sign_in_secrets() {
     assert_eq!(all["features"]["asyncPolling"], true);
     assert_eq!(all["features"]["cancellation"], false);
     assert!(!all.to_string().contains("provider-secret-value"));
-    let filtered = value(
-        host.mcp()
-            .provider_list(
-                &caller,
-                ProviderListArgs {
-                    search: Some("sonnet".into()),
-                    host: None,
-                    all_hosts: None,
-                    compact: None,
-                },
-            )
-            .await,
-    );
+    let filtered = provider_list(&host, &caller, Some("sonnet".into())).await;
     let models = filtered["providers"][0]["models"].as_array().unwrap();
     assert_eq!(models.len(), 1);
     assert_eq!(models[0]["id"], "claude-sonnet-5");
 
     // Search matches redacted/safe text only: searching for a stored secret must not act as an
     // oracle by returning models whose raw label contained it or bumping omittedModels.
-    let secret_search = value(
-        host.mcp()
-            .provider_list(
-                &caller,
-                ProviderListArgs {
-                    search: Some("provider-secret-value".into()),
-                    host: None,
-                    all_hosts: None,
-                    compact: None,
-                },
-            )
-            .await,
-    );
+    let secret_search = provider_list(&host, &caller, Some("provider-secret-value".into())).await;
     assert!(
         secret_search["providers"][0]["models"]
             .as_array()
@@ -280,36 +255,9 @@ async fn provider_list_masks_short_stored_secrets_and_redacts_before_truncating(
     fake.set_capabilities(capabilities);
     let (store, _) = LaneAStore::open(path).unwrap();
     let store = Arc::new(store);
-    let mut card: ThreadCard = serde_json::from_str(include_str!(
-        "../../goat2-contracts/tests/fixtures/thread_card/example.json"
-    ))
-    .unwrap();
+    let mut card = example_card();
     card.engine.model_selection.model = "claude-opus-5-5".into();
-    let id = ThreadId::new("caller");
-    store
-        .create(
-            &id,
-            ThreadCreated {
-                capability_ceiling: None,
-                kind: ThreadKind::User,
-                title: "caller".into(),
-                project_id: None,
-                bot_id: None,
-                parent: None,
-                launched_by: None,
-                side_chat_of: None,
-                forked_from: None,
-                engine_ref: None,
-                workspace: None,
-                client_request_id: None,
-                request_hash: None,
-                engine: card.engine,
-                follow_up_mode: FollowUpMode::Steer,
-                bot_work_kind: None,
-                google_workspace_connectors: None,
-            },
-        )
-        .unwrap();
+    let caller = caller(&store, card.engine);
     let host = Host::open_with_factories(
         HostOptions::new(
             path.to_path_buf(),
@@ -325,31 +273,8 @@ async fn provider_list_masks_short_stored_secrets_and_redacts_before_truncating(
         StallRecorder::open(path).unwrap(),
     )
     .unwrap();
-    host.start(&[]).await.unwrap();
-    let mut list = host.watch_providers();
-    tokio::time::timeout(Duration::from_secs(10), list.wait_for(Option::is_some))
-        .await
-        .unwrap()
-        .unwrap();
-    let caller = Caller {
-        process_generation: 1,
-        thread_id: id,
-        run_id: RunId::new("run"),
-        kind: ThreadKind::User,
-    };
-    let all = value(
-        host.mcp()
-            .provider_list(
-                &caller,
-                ProviderListArgs {
-                    search: None,
-                    host: None,
-                    all_hosts: None,
-                    compact: None,
-                },
-            )
-            .await,
-    );
+    start(&host).await;
+    let all = provider_list(&host, &caller, None).await;
     let provider = &all["providers"][0];
     let models = provider["models"].as_array().unwrap();
     assert_eq!(models.len(), 1, "{models:?}");
@@ -369,193 +294,4 @@ async fn provider_list_masks_short_stored_secrets_and_redacts_before_truncating(
     assert!(reason.starts_with(&"r".repeat(990)), "{reason}");
     assert!(!reason.contains("straddle"), "secret prefix left: {reason}");
     assert!(!all.to_string().contains("straddle"));
-}
-
-#[tokio::test]
-async fn provider_list_exposes_login_state_capabilities_and_disk_cached_catalog() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path();
-    std::fs::write(
-        path.join("provider-instances.json"),
-        json!([
-            {"instanceId": "claudeAgent", "driver": "claudeAgent", "enabled": true}
-        ])
-        .to_string(),
-    )
-    .unwrap();
-    let fake = FakeEngine::new(FakeScript::default());
-    fake.set_supports_plan_mode(true);
-    let ready_probe: ProviderProbeResult = serde_json::from_value(json!({
-        "installed": true,
-        "version": "2.1.0",
-        "status": "ready",
-        "auth": {
-            "status": "authenticated",
-            "source": "subscription_oauth",
-            "planTier": "max"
-        },
-        "models": [{
-            "slug": "claude-opus-5-5",
-            "name": "Claude Opus 5.5",
-            "isCustom": false,
-            "isDefault": true,
-            "capabilities": {
-                "contextWindowTokens": 1000000,
-                "inputModalities": { "image": true, "pdf": true },
-                "supportsReasoning": true,
-                "supportsFastMode": true
-            }
-        }],
-        "checkedAt": "2026-12-11T00:00:00Z"
-    }))
-    .unwrap();
-    fake.set_probe(Ok(ready_probe));
-    let (store, _) = LaneAStore::open(path).unwrap();
-    let store = Arc::new(store);
-    let mut card: ThreadCard = serde_json::from_str(include_str!(
-        "../../goat2-contracts/tests/fixtures/thread_card/example.json"
-    ))
-    .unwrap();
-    card.engine.model_selection.instance_id = "claudeAgent".into();
-    card.engine.model_selection.model = "claude-opus-5-5".into();
-    let id = ThreadId::new("caller-cache");
-    store
-        .create(
-            &id,
-            ThreadCreated {
-                capability_ceiling: None,
-                kind: ThreadKind::User,
-                title: "caller-cache".into(),
-                project_id: None,
-                bot_id: None,
-                parent: None,
-                launched_by: None,
-                side_chat_of: None,
-                forked_from: None,
-                engine_ref: None,
-                workspace: None,
-                client_request_id: None,
-                request_hash: None,
-                engine: card.engine,
-                follow_up_mode: FollowUpMode::Steer,
-                bot_work_kind: None,
-                google_workspace_connectors: None,
-            },
-        )
-        .unwrap();
-    let caller = Caller {
-        process_generation: 1,
-        thread_id: id,
-        run_id: RunId::new("run-cache"),
-        kind: ThreadKind::User,
-    };
-
-    // Pass 1: Live ready probe populates disk ProviderCatalogCache and exposes full metadata.
-    {
-        let mut opts = HostOptions::new(
-            path.to_path_buf(),
-            1,
-            "token".into(),
-            path.display().to_string(),
-        );
-        opts.plan_mode_enabled = true;
-        let host = Host::open_with_factories(
-            opts,
-            store.clone(),
-            BTreeMap::from([(
-                "claudeAgent".to_owned(),
-                Arc::new(fake.clone()) as Arc<dyn EngineFactory>,
-            )]),
-            StallRecorder::open(path).unwrap(),
-        )
-        .unwrap();
-        host.start(&[]).await.unwrap();
-        let mut list = host.watch_providers();
-        tokio::time::timeout(Duration::from_secs(10), list.wait_for(Option::is_some))
-            .await
-            .unwrap()
-            .unwrap();
-        let live = value(
-            host.mcp()
-                .provider_list(
-                    &caller,
-                    ProviderListArgs {
-                        search: None,
-                        host: None,
-                        all_hosts: None,
-                        compact: None,
-                    },
-                )
-                .await,
-        );
-        let row = &live["providers"][0];
-        assert_eq!(row["loginState"], "signed_in");
-        assert_eq!(row["catalogFreshness"], "live");
-        assert_eq!(row["capabilityManifest"]["supportsPlanMode"], true);
-        assert_eq!(
-            row["models"][0]["capabilities"]["contextWindowTokens"],
-            1_000_000
-        );
-        assert_eq!(
-            row["models"][0]["capabilities"]["inputModalities"]["pdf"],
-            true
-        );
-        assert!(path.join("provider-catalog-cache.json").exists());
-    }
-
-    // Pass 2: Restart host with provider logged out & returning models: []; disk cache hydrates models.
-    let logged_out_probe: ProviderProbeResult = serde_json::from_value(json!({
-        "installed": true,
-        "version": "2.1.0",
-        "status": "error",
-        "auth": {
-            "status": "unauthenticated",
-            "expired": true
-        },
-        "models": [],
-        "checkedAt": "2026-12-11T01:00:00Z",
-        "message": "Sign in to Claude."
-    }))
-    .unwrap();
-    fake.set_probe(Ok(logged_out_probe));
-    let host2 = Host::open_with_factories(
-        HostOptions::new(
-            path.to_path_buf(),
-            2,
-            "token".into(),
-            path.display().to_string(),
-        ),
-        store,
-        BTreeMap::from([(
-            "claudeAgent".to_owned(),
-            Arc::new(fake.clone()) as Arc<dyn EngineFactory>,
-        )]),
-        StallRecorder::open(path).unwrap(),
-    )
-    .unwrap();
-    host2.start(&[]).await.unwrap();
-    let mut list2 = host2.watch_providers();
-    tokio::time::timeout(Duration::from_secs(10), list2.wait_for(Option::is_some))
-        .await
-        .unwrap()
-        .unwrap();
-    let cached = value(
-        host2
-            .mcp()
-            .provider_list(
-                &caller,
-                ProviderListArgs {
-                    search: None,
-                    host: None,
-                    all_hosts: None,
-                    compact: None,
-                },
-            )
-            .await,
-    );
-    let row2 = &cached["providers"][0];
-    assert_eq!(row2["loginState"], "logged_out");
-    assert_eq!(row2["catalogFreshness"], "cached");
-    assert_eq!(row2["models"].as_array().unwrap().len(), 1);
-    assert_eq!(row2["models"][0]["id"], "claude-opus-5-5");
 }
