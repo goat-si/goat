@@ -76,10 +76,32 @@ Base: `origin/goat2` at `4667088624a` (includes `#7770` Stage 2 `ci:train`).
 
 *(Counts above include `Detect changed areas`, `Repo Hygiene`, `PR Fast Gate` (~3 s) alongside the active check jobs.)*
 
+## Active Branches/SHAs
+
+| Branch | Scope | Base -> Tip SHA (date) |
+| --- | --- | --- |
+| `perf/faster-stage1-fast-ci` | `.github/workflows/ci.yml`, `scripts/check-ratchets.ts`, `scripts/lib/ratchet-source.ts`, `scripts/lib/ratchets.ts`, `scripts/ci-select-rust-crates.py`, `scripts/ci-fast-check.sh`, CI contract tests | `4667088624a` -> `6384b9702f8` + devlog stamp (2026-12-29) |
+
 ## Verification Proofs
 
-- Pending final run & independent C-Gate audit (will be stamped before packaging).
+- Independent C-Gate review (`thr_83b9d9355bf5eb393676bb08de51669a`, Gemini Neon high):
+  - Round 1 (`8b0cec686d6`): `REQUEST_CHANGES` (`0 P0`, `1 P1` SIGPIPE on `git diff | grep -Eq` under `pipefail` for >64 KiB diffs, `3 P2`, `1 P3`); also differentially verified `maskRustUncached` across 24 synthetic adversarial cases + all 9,297 `.rs` files in the repo (**0 diffs**).
+  - Round 2 (`6384b9702f8`): **`APPROVE` (`0 P0`, `0 P1`, `0 P2/P3`)** after fixing all 5 items with regression tests.
+- `ruby -ryaml -e 'YAML.safe_load_file(".github/workflows/ci.yml")'` -> PASS (`YAML valid`).
+- `actionlint -shellcheck="$(command -v shellcheck)" .github/workflows/ci.yml` -> PASS (0 errors/warnings).
+- `python3 scripts/check-workflow-pins.py` -> PASS (27 files, every `uses:` ref pinned).
+- `python3 scripts/ci-select-rust-crates.test.py` -> PASS (40/40).
+- `python3 scripts/ci-fast-check.test.py` -> PASS (20/20).
+- `python3 scripts/ci-rust-tests.test.py` -> PASS (9/9).
+- `python3 scripts/ci-select-web-tests.test.py` -> PASS (12/12).
+- `node --test scripts/ci-train-routing.test.ts scripts/ci-wire-budget-gate.test.ts scripts/goat2-release.test.ts scripts/ci-windows-tests.test.ts scripts/check-discipline.test.ts scripts/check-workflow-pins.test.mjs .github/scripts/windows-release-cache.test.cjs .github/scripts/fast-check-cache.test.cjs` -> PASS (86/86).
+- `node --test --test-name-pattern='all workflows|ci\.yml|setup-cargo-xwin|windows-sdk-cache|wire-budget|native|jobs that can run|pr-cache-cleanup|hardcodes|lidge slot' scripts/check-ci-cache-policy.test.ts` -> PASS (14/14).
+- `pnpm check:ratchets` -> PASS (**36.04 s** locally vs **116.73 s** before fix, **3.24x** faster; per-file scan loop **82.3 s -> 15.33 s**, **5.4x** faster; zero ratchet count drift).
+- `pnpm check:parity` -> PASS (`0 finding(s)`).
+- `node scripts/check-discipline.ts origin/goat2 HEAD` -> PASS (`0 finding(s)`).
+- `git diff --stat origin/goat2 -- crates/goat2-host-core/src` -> empty (`+0L`).
 
 ## Open Gaps
 
 - `NOT RUN:` Live GitHub Actions PR run on `ubuntu-latest` (branch is delivered as a git bundle per coordinator contract; workflow scripts and routing harnesses verified locally via `actionlint -shellcheck`, Ruby YAML parser, pin checker, Python/Node contract suites, `pnpm check:ratchets`, `pnpm check:parity`, and `check-discipline`).
+- `NOT RUN:` Linux-only `find -perm /111` test in `scripts/check-ci-cache-policy.test.ts:105` (macOS BSD `find` lacks GNU `-perm /111`; `ci-lidge-target-cache.sh` was not modified).
