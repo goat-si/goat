@@ -1,11 +1,11 @@
-# Mobile battery drain: iOS measurement and diagnosis (phase 1)
+# Mobile battery drain on iOS: diagnosis (phase 1) and fixes (phase 2)
 
 ## Goal
 Find out whether the iOS app drains the battery, where, and how much, before any code changes. The Android half of the same
 request is measured by another lane. Any later fix must keep notifications, live updates, reconnects, background behaviour and
 multi-machine sync as they are.
 
-## Baseline & Audit Evidence
+## Baseline & Audit Evidence (phase 1)
 Commit `8d6554eaa59b62c1da1026d3e63ea880f4d02933`, 2026-12-29. App: `GOAT2DevCutover`, Release configuration, 1.0.0 (33), core built
 from the same commit. Device: the shared GOAT Dev iPhone simulator, iOS 27.3, driven with Phone Use. Hosts: seeded scratch hosts from
 `scripts/mobile-paired-e2e.ts`, debug build of the same commit.
@@ -72,20 +72,75 @@ How to read it:
   the number of unreachable machines.
 - Several machines: one connection with three machines paired. Selecting another machine moved it.
 
+## Phase 2: fixes and what they changed
+
+Base of the fixes: `9233d007b7` (phase 1 merged with `goat2` at `75a4448896` or later). Before and after are Release builds, on the same erased
+simulator (iOS 27.3), paired with the same scratch host, one after the other on 2026-12-29 from 06:50 to 07:35. Load was 3 to 15.
+One run each. The build after the fixes is `a1f7c314ee`. `9e282c398e` then only moved a class to its own file and changed tests.
+
+| State | Windows | Before | After |
+|---|---|---|---|
+| Bots tab, idle for over a minute: app CPU | 3 and 6 x 60 s | 12.5 to 13.1 ms/s | 0.4 to 1.0 ms/s |
+| same: compositor CPU | | 47 to 48 ms/s | 0.1 to 0.3 ms/s |
+| same: energy estimate | | 2.0 to 2.6 mJ/s | 0.1 to 0.2 mJ/s |
+| Streaming, minutes 1 to 5: app CPU | 5 x 60 s | 34, 41, 49, 56, 64 ms/s | 25, 26, 28, 28, 27 ms/s |
+| same: energy estimate | | 33, 65, 99, 133, 165 mJ/s | 15, 17, 18, 20, 21 mJ/s |
+| same: memory | | 137 to 297 MB | 103 to 110 MB |
+| Host frozen, one row says Working: compositor CPU | 2 x 60 s | 30 to 32 ms/s | 0.1 to 0.2 ms/s |
+| App in background during a reply, first minute | 1 x 60 s | 9.1 ms/s, 17 mJ/s, 33 s of traffic | 9.6 ms/s, 16 mJ/s, 33 s of traffic |
+| same, second minute | 1 x 60 s | 1.4 ms/s, no traffic | 1.5 ms/s, no traffic |
+
+Seen in the fixed app: a touch on an empty part of the Bots tab brought the face back to full motion, and it rested again after about a
+minute. After three minutes in the background the reply was caught up and still growing within seconds. A host that was frozen for three
+minutes was back online by the first check, about 30 s after it went on, and the spinner turned again. Flicks up through a growing reply showed
+no blank part.
+
+1. **Streaming (cause 1, whose explanation above was wrong).** Removing `setNeedsDisplay()` changed nothing: a test still found all 60
+   paragraphs drawn for one piece. `_UITextLayoutCanvasView` marks every paragraph in the viewport on each viewport layout, and the
+   viewport of a text view that does not scroll is the whole text. `ThreadMarkdownLiveViewport` narrows it while a reply grows to what is on
+   the screen and half a screen on both sides, with `UITextView.viewportBounds(for:)`, public from iOS 27. One piece now draws 23 paragraphs of
+   60 and 23 of 240. A scroll that leaves the drawn part draws the next one at once, and the whole text is drawn when no piece came for a
+   second and at the end. **iOS 18 to 26 have no such call and draw as before.**
+2. **Host ping (cause 2).** Not part of this change. The Android lane owns it.
+3. **Idle face (cause 3).** It rests after 60 s, in the still picture, so nothing jumps. The clock of the iOS view does this.
+   `SLEEP_AFTER_MS` in `crates/goat2-bot-face/src/state.rs` stays at two hours, because it also turns on the visible sleeping face on iOS, Android, web
+   and desktop. Those three look and move as before and do not rest after 60 s.
+4. **Diagnostics text (cause 4).** Written when somebody reads it.
+5. **Spinner (cause 5).** It stands still while the machine is offline or connecting. The word Working stays.
+6. **Parsing (cause 6).** A cheap look refuses ordinary paragraphs before the image, template and video searches. The reply is still parsed as a
+   whole. The share of this fix in the numbers above was not measured on its own.
+7. **Blank-feed rescue (cause 7).** It waits for the foreground.
+
 ## Decisions
 - Measure the Release build. Debug Swift would inflate the CPU numbers.
-- No production code changes in this phase (owner).
+- No production code changes in phase 1 (owner).
+- The 60 s rest lives in the iOS view and the shared sleep time stays, so no other platform changes its look.
+- Before iOS 27 the text view redraws exactly as it did, because nothing was tested there.
 
 ## Active Branches/SHAs
 | Branch | Owner | Scope | Tip |
 |---|---|---|---|
-| `investigate/mobile-battery-drain-ios` | iOS battery lane | this entry only | based on `8d6554eaa5` |
+| `investigate/mobile-battery-drain-ios` | iOS battery lane | this entry and the iOS fixes | see the PR |
 
 ## Verification Proofs
 - `native/goat-pen-rs/scripts/build-goat-pen-rs.sh ios` -> exit 0. Release `xcodebuild` of `GOAT2DevCutover` -> BUILD SUCCEEDED. Both on `8d6554eaa5`.
 - The sampler read 999 ms/s for a busy loop and 0 for a sleeping process.
 - NOT RUN: a physical iPhone, so no mAh, radio or display power. NOT RUN: two machine connections at once. NOT RUN: any fix, unit
   test or independent review.
+
+Phase 2, on `9e282c398e` (later commits change documents only):
+
+- Full `GoatMobileiOSTests` on the simulator: 7930 run, 118 skipped, 49 tests fail. All 49 fail on the unmodified base too: 48 in a run
+  of the failing tests, `testMachinePurgeEmptiesTheURLCaches` when its class runs. An earlier full run also failed `testEveryScrollToTheTopGoesFurtherUntilTheFirstMessage` once. It passed in five
+  later runs.
+- `BatteryIdleWorkTests.swift`: 13 new tests pass.
+- `check-native-mobile-ratchets --ios`, `check-discipline`, `check-ratchets`, `check-surface-parity`, `check-regex-linear` -> exit 0.
+- `swift build --build-tests -Xswiftc -warnings-as-errors` -> exit 0. The 20 changed Swift files compile for the simulator without a warning.
+- `swift test --skip-build --skip Build26NewTaskListInboxTests` (macOS) -> 7664 run, 106 skipped, 0 failures. The class left out clicks in a Mac window and
+  waited for ever for a mouse event in this session. NOT RUN: that class on macOS, and CI's `GoatMobileiOS` simulator build with warnings as errors,
+  because the header folders of the locally built Rust core and of GhosttyKit collide here.
+- Independent Opus review of `1b34dc2463`: no P0 or P1, two P2, six P3. Both P2 are fixed in `a1f7c314ee`. The later commits were not reviewed again.
+- NOT RUN: a physical iPhone, iOS 18 to 26, iPad, VoiceOver, several machines at once after the fixes.
 
 ## Open Gaps
 - Confirm 1 and 2 on a physical iPhone with Instruments.
