@@ -1,11 +1,11 @@
 // Local host routes for recovering an account on a new computer (issue #7089): denied computers, replacing a computer in
 // one step and resetting the account's fleet. Every refusal is an AccountHttpError with the host's status and code. An
 // older host answers 404 (isRouteMissing), and each caller then hides what it cannot offer.
-import { authHeaders } from "../host/authHeaders.ts";
 import type { FleetHostHttpConfig } from "../fleet/fleetControlClient.ts";
 import { asNonEmptyString as asString, asRecord } from "~/lib/records.ts";
 import {
   AccountHttpError,
+  accountRequest,
   parseLoginStart,
   readErrorDetails,
   type FetchLike,
@@ -85,14 +85,7 @@ async function call(
   body?: unknown,
   signal?: AbortSignal,
 ): Promise<unknown> {
-  const post = body !== undefined;
-  const res = await fetchImpl(config.baseUrl + path, {
-    method: post ? "POST" : "GET",
-    cache: "no-store",
-    headers: authHeaders(config.token, post),
-    ...(post ? { body: JSON.stringify(body) } : {}),
-    ...(signal ? { signal } : {}),
-  });
+  const res = await accountRequest(config, path, fetchImpl, body, signal);
   if (!res.ok) {
     const details = await readErrorDetails(res, webT("appError.requestFailedStatus", { status: res.status }));
     throw new AccountHttpError(details.message, res.status, details.code);
