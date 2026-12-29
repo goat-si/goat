@@ -13,6 +13,8 @@ import android.os.Build
 import androidx.annotation.RequiresApi
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileInputStream
 import java.io.InputStream
 import java.nio.ByteBuffer
 import java.util.Locale
@@ -62,6 +64,11 @@ internal object ComposerImageConversion {
     fun toJpeg(bytes: ByteArray): ByteArray? = encode(
         modern = { decodeUpright(ImageDecoder.createSource(ByteBuffer.wrap(bytes))) },
         open = { ByteArrayInputStream(bytes) },
+    )
+
+    fun toJpeg(file: File): ByteArray? = encode(
+        modern = { decodeUpright(ImageDecoder.createSource(file)) },
+        open = { FileInputStream(file) },
     )
 
     /** [candidate] as a JPEG file of this app when it is HEIC, or, with [resize], when it is over the image limit. */

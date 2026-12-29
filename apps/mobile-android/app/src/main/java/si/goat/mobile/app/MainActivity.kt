@@ -364,13 +364,17 @@ class MainActivity : FragmentActivity() {
             val activeThreadRef = ((shell.navigation.stack.lastOrNull()?.route as? GoatRoute.Thread)
                 ?.target as? GoatThreadTarget.Existing)
                 ?.ref
-            ShareIntentIntake.routeShareIntent(
-                context = this,
-                intent = intent,
-                activeThreadRef = activeThreadRef,
-                threadKeyResolver = { envId, tid -> activeCoreClient.threadKey(envId, tid) },
-                draftStore = workspace.draftStore(activeCoreClient),
-            )
+            val client = activeCoreClient
+            val draftStore = workspace.draftStore(client)
+            lifecycleScope.launch {
+                ShareIntentIntake.routeShareIntentAsync(
+                    context = this@MainActivity,
+                    intent = intent,
+                    activeThreadRef = activeThreadRef,
+                    threadKeyResolver = { envId, tid -> client.threadKey(envId, tid) },
+                    draftStore = draftStore,
+                )
+            }
             return
         }
         // Any app can start this activity, also with extras of a class this app does not have. Those cannot be read at all.

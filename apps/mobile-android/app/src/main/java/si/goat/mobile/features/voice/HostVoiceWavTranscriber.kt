@@ -344,6 +344,15 @@ internal class HostVoiceWavTranscriber(
 ) : VoiceTranscriber {
     private val recordedWavsByUri = ConcurrentHashMap<String, ByteArray>()
 
+    override val preparesInParallel: Boolean = true
+
+    override fun checkPreconditions(locale: String) {
+        liveRpc()
+        if (environmentIdProvider() == null) {
+            throw VoiceTranscriptionException("unavailable", "Connect to a host for voice transcription.")
+        }
+    }
+
     private fun liveRpc(): LiveViewHostRpc =
         coreClient as? LiveViewHostRpc
             ?: throw VoiceTranscriptionException("unavailable", "Live voice host is unavailable.")

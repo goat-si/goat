@@ -1,11 +1,12 @@
 import SwiftUI
 
 /// RN `apps/mobile/src/features/workspace/InboxTabScreen.tsx`.
-/// Header clock opens the decision inbox when that route exists. There is no pull to refresh.
+/// Header clock opens the decision inbox when that route exists. Supports platform-native pull-to-refresh.
 public struct InboxTabView: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.locale) private var locale
     @Environment(\.workspaceTabActive) private var isTabActive
+    @Environment(\.goatHaptics) private var haptics
     @Bindable public var workspace: WorkspaceViewModel
     @State private var viewModel: InboxViewModel
     @State private var firstAnswer = InboxFirstAnswerModel()
@@ -82,7 +83,13 @@ public struct InboxTabView: View {
             }
 
             if items.isEmpty && !loading {
-                InboxEmptyState()
+                ScrollView {
+                    InboxEmptyState()
+                        .containerRelativeFrame(.vertical)
+                }
+                .refreshable {
+                    await pullRefresh()
+                }
             } else {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 14) {
@@ -188,6 +195,9 @@ public struct InboxTabView: View {
                     }
                     .padding(.top, 6)
                     .padding(.bottom, 24)
+                }
+                .refreshable {
+                    await pullRefresh()
                 }
                 #if os(iOS)
                 .scrollDismissesKeyboard(.immediately)
@@ -377,6 +387,12 @@ public struct InboxTabView: View {
                 }
             }
         }
+    }
+
+    private func pullRefresh() async {
+        haptics?.trigger(.selectionTick)
+        await workspace.recoverConnections()
+        await workspace.refresh()
     }
 
     private func openThread(_ item: InboxDecisionItem) {

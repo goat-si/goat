@@ -122,6 +122,23 @@ final class GoatBotOutboxFileBackend: GoatBotOutboxBackend, @unchecked Sendable 
         try lock.withLock { GoatBotOutboxView(entries: try load(environmentID)) }
     }
 
+    /// Atomically returns a transiently dropped `.sending` head entry back to `.waiting` in place,
+    /// preserving exact FIFO order without discarding or mutating any queued messages behind it.
+    func requeueInPlace(clientKey: String, environmentID: String) throws -> Bool {
+        try lock.withLock {
+            var entries = try load(environmentID)
+            guard let index = entries.firstIndex(where: { $0.record.clientKey == clientKey && $0.state == .sending }) else {
+                return false
+            }
+            entries[index].state = .waiting
+            entries[index].failure = nil
+            entries[index].record.status = .waiting
+            try store(entries, environmentID)
+            entriesByEnvironment[environmentID] = entries
+            return true
+        }
+    }
+
     func apply(_ event: GoatBotOutboxEvent, environmentID: String) throws -> GoatBotOutboxView {
         try lock.withLock {
             let before = try load(environmentID)

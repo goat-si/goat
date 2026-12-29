@@ -224,7 +224,8 @@ class Beta9CoreFramesHttpFixesTest {
             ioDispatcher = UnconfinedTestDispatcher(testScheduler),
             penHttpExecute = { req, body ->
                 uploadedHttpPaths.add(req.optString("path"))
-                if (body != null) uploadedPayloads.add(body)
+                val payload = body ?: req.optString("sourcePath").takeIf { it.isNotBlank() }?.let { java.io.File(it).readBytes() }
+                if (payload != null) uploadedPayloads.add(payload)
                 JSONObject().put("status", 200).put(
                     "body",
                     JSONObject()

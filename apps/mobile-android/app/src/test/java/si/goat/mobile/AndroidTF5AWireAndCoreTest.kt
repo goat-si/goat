@@ -1306,7 +1306,10 @@ class AndroidTF5AWireAndCoreTest {
             bridge = bridge,
             secretStore = store,
             ioDispatcher = dispatcher,
-            penHttpExecute = { _, body ->
+            penHttpExecute = { req, body ->
+                val uploadedSize = body?.size?.toLong()
+                    ?: req.optString("sourcePath").takeIf { it.isNotBlank() }?.let { java.io.File(it).length() }
+                    ?: 0L
                 JSONObject()
                     .put("status", 200)
                     .put(
@@ -1316,8 +1319,8 @@ class AndroidTF5AWireAndCoreTest {
                             .put("type", "image")
                             .put("name", "photo.png")
                             .put("mimeType", "image/png")
-                            .put("sizeBytes", body?.size ?: 0)
-                            .put("blob", JSONObject().put("path", "/blobs/att-photo-remote-1").put("sizeBytes", body?.size ?: 0))
+                            .put("sizeBytes", uploadedSize)
+                            .put("blob", JSONObject().put("path", "/blobs/att-photo-remote-1").put("sizeBytes", uploadedSize))
                             .toString(),
                     )
             },

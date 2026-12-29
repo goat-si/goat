@@ -235,7 +235,7 @@ final class InboxTabParityTests: XCTestCase {
         for name in banned {
             XCTAssertFalse(source.contains(name), name)
         }
-        XCTAssertFalse(source.contains(".refreshable"))
+        XCTAssertTrue(source.contains(".refreshable"))
         XCTAssertFalse(source.contains("Decision History"))
         XCTAssertFalse(source.contains("All caught up"))
         XCTAssertFalse(lowered.contains("faceid"))
