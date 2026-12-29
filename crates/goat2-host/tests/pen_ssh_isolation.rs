@@ -12,6 +12,14 @@ use goat2_host_testkit::{private_tempdir, test_self_exe};
 
 const LIVE: &str = "goat2-pen-cc-06 ssh-ed25519 AAAA\n";
 
+/// Copies in a child process, so no fork of a sibling test inherits a writable handle to the executable (Linux then
+/// refuses to start it, ETXTBSY).
+fn copy_executable(from: &Path, to: &Path) {
+    let copied = Command::new("cp").arg(from).arg(to).status().unwrap();
+    assert!(copied.success());
+    std::fs::set_permissions(to, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
 /// A home whose ssh files another node owns, and a folder with goat2-host beside a fake Pen of each channel.
 struct Machine {
     root: tempfile::TempDir,
@@ -35,9 +43,9 @@ impl Machine {
                 "GOAT2_DEV_PEN_SSH_DIR"
             };
             let proof = root.path().join("started");
-            let fake = bin.join(format!("{name}-rust"));
+            let source = root.path().join(format!("{name}.src"));
             std::fs::write(
-                &fake,
+                &source,
                 format!(
                     "#!/bin/sh\n[ \"$1\" = up ] || exit 0\n\
                      dir=\"${{{var}:-$HOME/.ssh/{name}}}\"\n\
@@ -48,13 +56,13 @@ impl Machine {
                 ),
             )
             .unwrap();
-            std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+            copy_executable(&source, &bin.join(format!("{name}-rust")));
         }
         // the host runs the Pen beside its own executable, and a built one may lie in the target folder
         let (built, host) = (env!("CARGO_BIN_EXE_goat2-host"), bin.join("goat2-host"));
-        std::fs::hard_link(built, &host)
-            .or_else(|_| std::fs::copy(built, &host).map(|_| ()))
-            .unwrap();
+        if std::fs::hard_link(built, &host).is_err() {
+            copy_executable(Path::new(built), &host);
+        }
         Self { root, home, bin }
     }
 

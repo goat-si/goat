@@ -245,6 +245,23 @@ async fn settled(t: &T, id: &ThreadId) {
     .await;
 }
 
+/// Makes the idle bot session look as if its last run ended longer ago than the engine idle stop. The card turns idle
+/// before the actor's end-of-run hook stamps the idle clock, and that stamp would replace this one. So the actor first
+/// answers a message it refuses without any effect: it takes the next message only after the run's end is done.
+async fn make_cold(t: &T, id: &ThreadId) {
+    settled(t, id).await;
+    let unknown = goat2_contracts::InputId::new("in_unknown");
+    let refused = t.host.start_queued_input(id, &unknown).await.unwrap_err();
+    assert_eq!(refused.code.as_str(), "thread_running");
+    goat2_host::bot::brief::note_activity(
+        &t.host,
+        id,
+        chrono::Utc::now()
+            - chrono::Duration::from_std(goat2_host::bot::brief::NOTES_IDLE_ABSORB).unwrap()
+            - chrono::Duration::seconds(1),
+    );
+}
+
 fn running(t: &T, id: &ThreadId) -> bool {
     t.fake.active_turn(id).is_some()
 }
@@ -1436,13 +1453,7 @@ async fn notes_are_in_the_brief_and_a_changed_note_waits_for_the_idle_boundary()
     settled(&t, &id).await;
     // Idle as long as the engine idle stop (its cache is cold): the next message starts a
     // fresh, briefed session that carries the new note.
-    goat2_host::bot::brief::note_activity(
-        &t.host,
-        &id,
-        chrono::Utc::now()
-            - chrono::Duration::from_std(goat2_host::bot::brief::NOTES_IDLE_ABSORB).unwrap()
-            - chrono::Duration::seconds(1),
-    );
+    make_cold(&t, &id).await;
     say(&t, &id, "n-4", "and now?").await;
     eventually("fourth turn", || t.fake.turn_texts(&id).len() == 4).await;
     let s = starts(&t, &id);
@@ -1555,11 +1566,6 @@ async fn a_bot_session_over_its_context_budget_rotates_once_and_a_stale_gauge_ne
 async fn a_cold_bot_session_drops_a_large_context_and_keeps_a_warm_or_small_one() {
     let t = setup_quiet().await;
     let (_, id) = bot(&t);
-    let cold = || {
-        chrono::Utc::now()
-            - chrono::Duration::from_std(goat2_host::bot::brief::NOTES_IDLE_ABSORB).unwrap()
-            - chrono::Duration::seconds(1)
-    };
     say(&t, &id, "cc-1", "hi").await;
     eventually("first turn", || t.fake.turn_texts(&id).len() == 1).await;
     finish_with_usage(&t, &id, Some(60_000), "Hello.").await;
@@ -1571,14 +1577,14 @@ async fn a_cold_bot_session_drops_a_large_context_and_keeps_a_warm_or_small_one(
         "a warm cache is never thrown away"
     );
     finish_with_usage(&t, &id, Some(60_000), "Here.").await;
-    goat2_host::bot::brief::note_activity(&t.host, &id, cold());
+    make_cold(&t, &id).await;
     say(&t, &id, "cc-3", "back again").await;
     eventually("third turn", || t.fake.turn_texts(&id).len() == 3).await;
     let s = starts(&t, &id);
     assert_eq!(s.len(), 2, "{s:?}");
     assert_eq!(s[1], None, "idle_cold_context starts fresh, without resume");
     finish_with_usage(&t, &id, Some(20_000), "Welcome back.").await;
-    goat2_host::bot::brief::note_activity(&t.host, &id, cold());
+    make_cold(&t, &id).await;
     say(&t, &id, "cc-4", "and again").await;
     eventually("fourth turn", || t.fake.turn_texts(&id).len() == 4).await;
     assert_eq!(
@@ -2542,13 +2548,7 @@ async fn the_tail_reaches_past_other_events_and_the_journal_lists_running_work()
     let path = notes::notes_path(t.dir.path(), b.bot_id.as_str());
     notes::append(&path, "Jun likes tea", "2026-11-30", None, None).unwrap();
     // A changed note is taken in at the idle boundary: the next message starts a briefed session.
-    goat2_host::bot::brief::note_activity(
-        &t.host,
-        &id,
-        chrono::Utc::now()
-            - chrono::Duration::from_std(goat2_host::bot::brief::NOTES_IDLE_ABSORB).unwrap()
-            - chrono::Duration::seconds(1),
-    );
+    make_cold(&t, &id).await;
     say(&t, &id, "tl-2", "hello again").await;
     eventually("second turn", || t.fake.turn_texts(&id).len() == 2).await;
     let brief = &t.fake.turn_texts(&id)[1];

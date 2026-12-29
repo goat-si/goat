@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use goat2_mesh::pen::{PenNode, Snapshot};
-use tokio::sync::broadcast::error::RecvError;
+use tokio::sync::broadcast::{Receiver, error::RecvError};
 
 use crate::control_plane::ControlPlaneHandle;
 use crate::memory::MemoryService;
@@ -175,15 +175,24 @@ impl SyncRound {
     }
 }
 
-/// Runs the debounced + periodic Pen memory sync loop until the memory trigger channel closes.
-pub async fn run_memory_sync_trigger_loop(
+/// Runs the debounced + periodic Pen memory sync loop until the memory trigger channel closes. It answers every
+/// trigger sent after this call, also one sent before the returned future is first polled.
+pub fn run_memory_sync_trigger_loop(
+    memory: Arc<MemoryService>,
+    pen_links: Arc<Mutex<Option<Arc<PenLinks>>>>,
+) -> impl Future<Output = ()> + Send + 'static {
+    let triggers = memory.subscribe_sync_triggers();
+    answer_sync_triggers(triggers, memory, pen_links)
+}
+
+async fn answer_sync_triggers(
+    mut rx: Receiver<SyncTrigger>,
     memory: Arc<MemoryService>,
     pen_links: Arc<Mutex<Option<Arc<PenLinks>>>>,
 ) {
     const LOCAL_WRITE_DEBOUNCE: Duration = Duration::from_millis(250);
     const PERIODIC_RECONCILE_INTERVAL: Duration = Duration::from_secs(300);
 
-    let mut rx = memory.subscribe_sync_triggers();
     let mut periodic = tokio::time::interval_at(
         tokio::time::Instant::now() + PERIODIC_RECONCILE_INTERVAL,
         PERIODIC_RECONCILE_INTERVAL,

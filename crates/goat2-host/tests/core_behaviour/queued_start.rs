@@ -212,6 +212,8 @@ async fn a_pick_cancelled_while_it_waits_starts_nothing_and_the_thread_is_stoppe
         vec![a.to_string()],
         "the cancelled pick never ran"
     );
+    // The host takes an input out of the queue once the engine accepted its turn, after the fake recorded that turn.
+    eventually("a delivered", || !queued(&t, &id).contains(&a)).await;
     assert_eq!(queued(&t, &id), [c]);
 }
 

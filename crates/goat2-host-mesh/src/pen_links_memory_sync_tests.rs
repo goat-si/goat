@@ -663,6 +663,16 @@ async fn a_failed_hourly_try_is_repeated_soon_and_the_machine_still_shows_its_sy
     assert_eq!(me.shown(A).await, parked);
 }
 
+/// The request comes right after the loop was spawned, before the runtime polled it for the first time.
+#[tokio::test(start_paused = true)]
+async fn a_request_made_before_the_loop_first_ran_is_answered() {
+    let net = Arc::new(Net::default());
+    let me = Host::start(&net, ME, &[A], true);
+    notify_memory_mesh_ready(Some(me.memory.clone()));
+    run_for(SOON).await;
+    assert_eq!(me.dials(A), 1);
+}
+
 /// Pen comes back before GOAT does, so the one early dial fails. GOAT then starts and opens a session to us.
 #[tokio::test(start_paused = true)]
 async fn an_inbound_session_ends_an_ordinary_wait() {
