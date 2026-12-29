@@ -1,8 +1,9 @@
 //! Synchronous socket batching. Callers supply monotonic milliseconds and
 //! schedule a single wakeup at the earliest pending deadline.
 //!
-//! The default config delivers the first frame of a quiet socket at once and folds a burst into one
-//! batch per 48 ms; with an active scope set, other threads and sockets wait 250 ms.
+//! The default config delivers the first frame of a quiet socket at once and folds an active burst
+//! into one batch per 16 ms (~60 Hz) so it never stacks a second 48 ms wait ahead of the session
+//! delta coalescer; with an active scope set, other threads and sockets still wait 250 ms.
 
 use goat2_client_core::{CoalescedBatch, CoalescedFrameBatcher};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -22,7 +23,7 @@ pub fn default_frame_batcher_config() -> FfiBatcherConfig {
     FfiBatcherConfig {
         max_frames: 64,
         max_bytes: 256 * 1024,
-        window_ms: 48,
+        window_ms: CoalescedFrameBatcher::DEFAULT_ACTIVE_WINDOW_MS,
         idle_fast_path: true,
         offscreen_window_ms: 250,
     }

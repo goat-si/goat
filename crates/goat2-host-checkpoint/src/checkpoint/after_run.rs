@@ -231,7 +231,7 @@ impl CheckpointService {
             return None;
         }
         // Reconcile refs before capture so a stale index cannot reuse an older turn number.
-        let merged = self.index(thread, cwd).await;
+        let (merged, reverts, _) = self.index_with_reverts(thread, cwd).await;
         let highest_other = merged
             .turns
             .iter()
@@ -344,11 +344,15 @@ impl CheckpointService {
                 return None;
             }
             self.count_baseline_timeout(cwd, false);
-            self.last_restored
+            let had_restored = self
+                .last_restored
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .remove(thread);
-            restore::delete_undo_ref(cwd, &restored_ref(thread.as_str())).await;
+                .remove(thread)
+                .is_some();
+            if had_restored || reverts.restored {
+                restore::delete_undo_ref(cwd, &restored_ref(thread.as_str())).await;
+            }
         }
         let commit = sealed.as_ref().map(|s| s.commit.clone());
         self.update_index(thread, |index| {

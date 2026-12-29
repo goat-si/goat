@@ -255,7 +255,7 @@ pub(super) enum NameMatch {
 }
 
 impl ScannedSkill {
-    fn matches(&self, token: &str) -> Option<NameMatch> {
+    pub(super) fn matches(&self, token: &str) -> Option<NameMatch> {
         let listed = self.declared_name().unwrap_or(&self.folder);
         if listed.eq_ignore_ascii_case(token) {
             Some(NameMatch::Listed)
@@ -264,41 +264,4 @@ impl ScannedSkill {
             folder.then_some(NameMatch::Folder)
         }
     }
-}
-
-/// Prefer the first listed name over any folder match in this root.
-pub(super) fn find_skill(
-    key: &RootKey,
-    token: &str,
-    max_bytes: usize,
-) -> Option<(NameMatch, ScannedSkill)> {
-    if !key.is_skill_name(token) {
-        return None;
-    }
-    key.real()?;
-    let direct = || {
-        let named = !key.layout.single && is_valid_skill_folder_name(token);
-        named.then(|| read_skill(key, token.to_owned(), key.path.join(token), max_bytes))?
-    };
-    if key.goat {
-        return direct().map(|skill| (NameMatch::Listed, skill));
-    }
-    let mut by_folder = None;
-    for (folder, dir) in walk(key).skills {
-        let skill = read_skill(key, folder, dir, max_bytes);
-        match skill.and_then(|skill| Some((skill.matches(token)?, skill))) {
-            Some(found) if found.0 == NameMatch::Listed => return Some(found),
-            found => by_folder = by_folder.or(found),
-        }
-    }
-    // A folder with more entries than a walk reads.
-    by_folder.or_else(|| {
-        let mut skill = direct()?;
-        // Where the file system ignores case, the folder keeps the name it has.
-        let name = Path::new(&skill.realpath).parent()?.file_name()?.to_str()?;
-        if name.eq_ignore_ascii_case(token) {
-            name.clone_into(&mut skill.folder);
-        }
-        Some((skill.matches(token)?, skill))
-    })
 }

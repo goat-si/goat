@@ -106,17 +106,10 @@ impl CheckpointService {
             return;
         }
         self.update_reverts(thread, reverts::Reverts::run_started);
-        // Rescue the pre-revert tree for 30 days before expiring Undo.
         self.last_restored
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(thread);
-        if !cwd.trim().is_empty() {
-            let path = Path::new(cwd);
-            restore::archive_and_delete_undo_ref(path, &undo_ref(thread.as_str())).await;
-            restore::delete_undo_ref(path, &restored_ref(thread.as_str())).await;
-            restore::delete_undo_ref(path, &redo_ref(thread.as_str())).await;
-        }
         let start = self.settle_and_baseline(thread, cwd, &previous).await;
         // Reserve now so even an interrupted run owns its turn and cannot show an older one.
         if self
@@ -179,6 +172,21 @@ impl CheckpointService {
             });
             self.finish_seal(thread, &run_id);
             self.count_baseline_timeout(&cwd, true);
+            if !cwd.as_os_str().is_empty()
+                && !self
+                    .not_repositories
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .contains(&cwd)
+            {
+                restore::cleanup_thread_revert_refs(
+                    &cwd,
+                    &undo_ref(thread.as_str()),
+                    &restored_ref(thread.as_str()),
+                    &redo_ref(thread.as_str()),
+                )
+                .await;
+            }
             return None;
         }
         let timeouts = *self
@@ -197,6 +205,21 @@ impl CheckpointService {
         {
             Err(_) => {
                 tracing::warn!(target: "goat2_host_checkpoint::checkpoint", thread = %thread.as_str(), "checkpoint baseline timed out; starting without a baseline");
+                if !cwd.as_os_str().is_empty()
+                    && !self
+                        .not_repositories
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .contains(&cwd)
+                {
+                    restore::cleanup_thread_revert_refs(
+                        &cwd,
+                        &undo_ref(thread.as_str()),
+                        &restored_ref(thread.as_str()),
+                        &redo_ref(thread.as_str()),
+                    )
+                    .await;
+                }
                 (Some(true), None)
             }
             Ok(done) => done,
@@ -245,9 +268,6 @@ impl CheckpointService {
         let _thread_guard = thread_lock.lock().await;
         let lock = self.lock_for(cwd).await;
         let _guard = lock.lock().await;
-        restore::archive_and_delete_undo_ref(cwd, &undo_ref(thread.as_str())).await;
-        restore::delete_undo_ref(cwd, &restored_ref(thread.as_str())).await;
-        restore::delete_undo_ref(cwd, &redo_ref(thread.as_str())).await;
         self.live_snapshots
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -256,8 +276,21 @@ impl CheckpointService {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(thread);
-        // Merge refs under the thread lock before allocating numbers from a possibly stale index.
-        let index = self.index(thread, cwd).await;
+        // Merge refs and any undo/restored/redo refs in a single `for-each-ref` call.
+        let (index, reverts, ref_turns) = self.index_with_reverts(thread, cwd).await;
+        if !reverts.is_empty() {
+            let u = undo_ref(thread.as_str());
+            let r = restored_ref(thread.as_str());
+            let d = redo_ref(thread.as_str());
+            restore::cleanup_present_revert_refs(
+                cwd,
+                &u,
+                reverts.undo.as_deref(),
+                reverts.restored.then_some(r.as_str()),
+                reverts.redo.then_some(d.as_str()),
+            )
+            .await;
+        }
         self.persist_merged(thread, &index);
         let reusable = match previous {
             // Match the run trailer even after index loss. Otherwise capture a fresh baseline.
@@ -274,10 +307,7 @@ impl CheckpointService {
             PreviousRun::Unreadable => None,
         };
         if let Some(turn) = reusable
-            && matches!(
-                capture::resolve_commit(cwd, &checkpoint_ref(thread.as_str(), turn)).await,
-                Ok(Some(_))
-            )
+            && ref_turns.contains(&turn)
         {
             return (None, Some(turn));
         }
@@ -344,5 +374,63 @@ impl CheckpointService {
             })
         });
         (Some(timed_out), start)
+    }
+}
+
+#[cfg(test)]
+mod before_run_perf_tests {
+    use super::*;
+    use crate::checkpoint::tests::{Fixture, write};
+
+    #[tokio::test]
+    async fn before_run_eliminates_duplicate_and_unnecessary_undo_git_spawns() {
+        let fx = Fixture::new();
+
+        let before_t0 = git_probe::started(&fx.repo).len();
+        fx.svc
+            .before_run(&fx.thread, fx.cwd(), &RunId::new("run-1"))
+            .await;
+        let t0_spawns = &git_probe::started(&fx.repo)[before_t0..];
+        assert!(
+            !t0_spawns.iter().any(|s| s.contains("update-ref -d")),
+            "clean Turn 0 must not spawn unconditional undo/restored/redo deletes: {t0_spawns:?}"
+        );
+        assert!(
+            t0_spawns.len() <= 10,
+            "clean Turn 0 spawned too many git processes ({}): {t0_spawns:?}",
+            t0_spawns.len()
+        );
+        write(&fx.repo, "a.txt", "turn1\n");
+        fx.svc.after_run(&fx.thread, fx.cwd(), &RunId::new("run-1"));
+        fx.settle().await;
+
+        let before_t2 = git_probe::started(&fx.repo).len();
+        fx.svc
+            .before_run(&fx.thread, fx.cwd(), &RunId::new("run-2"))
+            .await;
+        let t2_spawns = &git_probe::started(&fx.repo)[before_t2..];
+        assert!(
+            !t2_spawns.iter().any(|s| s.contains("update-ref -d")),
+            "Turn 2 without revert must not spawn undo/restored/redo deletes: {t2_spawns:?}"
+        );
+        assert!(
+            t2_spawns.len() <= 2,
+            "Turn 2 with reusable checkpoint must use at most 2 git spawns (got {}): {t2_spawns:?}",
+            t2_spawns.len()
+        );
+
+        write(&fx.repo, "a.txt", "turn2\n");
+        fx.svc.after_run(&fx.thread, fx.cwd(), &RunId::new("run-2"));
+        fx.settle().await;
+        let restored = fx
+            .svc
+            .restore_checkpoint(&fx.thread, fx.cwd(), 0)
+            .await
+            .expect("restore turn 0");
+        assert!(restored.undo_available);
+        assert_eq!(
+            std::fs::read_to_string(fx.repo.join("a.txt")).unwrap(),
+            "one\ntwo\nthree\n"
+        );
     }
 }

@@ -279,3 +279,95 @@ fi"#,
         "consumed\n"
     );
 }
+
+#[tokio::test]
+async fn startup_path_caches_preflight_winner_and_invalidates_on_binary_change() {
+    let dir = tempfile::tempdir().unwrap();
+    let bad_log = dir.path().join("bad-runs");
+    let good_log = dir.path().join("good-runs");
+    let bad_script = format!("#!/bin/sh\necho bad >> '{}'\nexit 1\n", bad_log.display());
+    let good_script = AGENT.replace(
+        "echo started >> started",
+        &format!(
+            "echo good >> '{}'\nif [ \"$XAI_API_KEY\" = fixture-value ]; then echo cred >> '{}'; fi",
+            good_log.display(),
+            dir.path().join("cred-runs").display(),
+        ),
+    );
+    let mut spec = fixture(dir.path(), "fx", &bad_script);
+    write_script(&dir.path().join("good/fx"), &good_script);
+    spec.instance
+        .as_mut()
+        .unwrap()
+        .launch
+        .as_mut()
+        .unwrap()
+        .env
+        .insert("XAI_API_KEY".into(), "fixture-value".into());
+
+    let factory = AcpEngineFactory::new(Arc::new(crate::agents::fx::Fx::default()));
+
+    // First start: cold cache -> preflight probes bad (1), then good (1), then live good (1).
+    let first = factory.start_acp(spec.clone()).await.unwrap();
+    first.session.shutdown().await;
+    let bad_after_1 = std::fs::read_to_string(&bad_log).unwrap().lines().count();
+    let good_after_1 = std::fs::read_to_string(&good_log).unwrap().lines().count();
+    assert_eq!(bad_after_1, 1);
+    assert_eq!(good_after_1, 2);
+
+    // Second start with identical candidates & env: must reuse cached preflight winner (0 bad spawns,
+    // only 1 good spawn for the live session — no double spawn!).
+    let second = factory.start_acp(spec.clone()).await.unwrap();
+    second.session.shutdown().await;
+    let bad_after_2 = std::fs::read_to_string(&bad_log).unwrap().lines().count();
+    let good_after_2 = std::fs::read_to_string(&good_log).unwrap().lines().count();
+    assert_eq!(
+        bad_after_2, bad_after_1,
+        "cached preflight winner must not re-spawn failed alternative"
+    );
+    assert_eq!(
+        good_after_2,
+        good_after_1 + 1,
+        "cached preflight winner must not double-spawn good binary"
+    );
+
+    // Modifying the winning binary on disk must invalidate the cache and re-probe safely.
+    write_script(
+        &dir.path().join("good/fx"),
+        &format!("{good_script}\n# mutated-v2\n"),
+    );
+    let third = factory.start_acp(spec.clone()).await.unwrap();
+    third.session.shutdown().await;
+    let bad_after_3 = std::fs::read_to_string(&bad_log).unwrap().lines().count();
+    let good_after_3 = std::fs::read_to_string(&good_log).unwrap().lines().count();
+    assert_eq!(
+        bad_after_3,
+        bad_after_2 + 1,
+        "binary mutation must invalidate cache and re-run preflight"
+    );
+    assert_eq!(
+        good_after_3,
+        good_after_2 + 2,
+        "invalidated cache must preflight then launch live session"
+    );
+
+    // Changing cwd must not reuse the cached preflight winner from another cwd.
+    let other_cwd = dir.path().join("other-cwd");
+    std::fs::create_dir_all(&other_cwd).unwrap();
+    let mut other_spec = spec;
+    other_spec.engine.cwd = other_cwd.to_string_lossy().into_owned();
+    let fourth = factory.start_acp(other_spec).await.unwrap();
+    fourth.session.shutdown().await;
+    let bad_after_4 = std::fs::read_to_string(&bad_log).unwrap().lines().count();
+    let good_after_4 = std::fs::read_to_string(&good_log).unwrap().lines().count();
+    assert_eq!(
+        bad_after_4,
+        bad_after_3 + 1,
+        "different cwd must miss preflight cache and re-probe"
+    );
+    assert_eq!(
+        good_after_4,
+        good_after_3 + 2,
+        "different cwd must run preflight then live launch"
+    );
+}

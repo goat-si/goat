@@ -174,8 +174,10 @@ pub async fn has_rescue_ref_for_commit(cwd: &Path, commit: &str) -> bool {
 
 /// Rescue the target for 30 days before expiring active Undo.
 pub async fn archive_and_delete_undo_ref(cwd: &Path, undo_ref_name: &str) {
-    if let Ok(Some(commit)) = capture::resolve_commit(cwd, undo_ref_name).await
-        && !has_rescue_ref_for_commit(cwd, &commit).await
+    let Ok(Some(commit)) = capture::resolve_commit(cwd, undo_ref_name).await else {
+        return;
+    };
+    if !has_rescue_ref_for_commit(cwd, &commit).await
         && let Err(err) = write_rescue_ref(cwd, &commit, now_unix_ms()).await
     {
         tracing::warn!(
@@ -186,6 +188,107 @@ pub async fn archive_and_delete_undo_ref(cwd: &Path, undo_ref_name: &str) {
         );
     }
     delete_undo_ref(cwd, undo_ref_name).await;
+}
+
+/// Archive an already-discovered undo commit (if not already rescued) and delete only the
+/// revert-related refs known to exist, batched into a single `git update-ref --stdin` spawn.
+pub async fn cleanup_present_revert_refs(
+    cwd: &Path,
+    undo_ref_name: &str,
+    undo_commit: Option<&str>,
+    restored_ref_name: Option<&str>,
+    redo_ref_name: Option<&str>,
+) {
+    let mut to_delete: Vec<&str> = Vec::with_capacity(3);
+    if let Some(commit) = undo_commit {
+        if !has_rescue_ref_for_commit(cwd, commit).await
+            && let Err(err) = write_rescue_ref(cwd, commit, now_unix_ms()).await
+        {
+            tracing::warn!(
+                cwd = %cwd.display(),
+                undo_ref = undo_ref_name,
+                error = %err,
+                "failed to preserve undo snapshot into revert-rescue ref before deleting undo ref"
+            );
+        }
+        to_delete.push(undo_ref_name);
+    }
+    if let Some(name) = restored_ref_name {
+        to_delete.push(name);
+    }
+    if let Some(name) = redo_ref_name {
+        to_delete.push(name);
+    }
+    if to_delete.is_empty() {
+        return;
+    }
+    if to_delete.len() == 1 {
+        delete_undo_ref(cwd, to_delete[0]).await;
+        return;
+    }
+    let mut script = String::new();
+    for name in to_delete {
+        script.push_str("delete ");
+        script.push_str(name);
+        script.push('\n');
+    }
+    let _ = Git::new(cwd, ["update-ref", "--no-deref", "--stdin"])
+        .stdin(script)
+        .allow_nonzero()
+        .run()
+        .await;
+}
+
+/// Probe the thread's undo/restored/redo refs in a single `for-each-ref` call and archive/delete
+/// only those that exist (fallback when `before_run` timed out before its normal `for-each-ref`).
+pub async fn cleanup_thread_revert_refs(
+    cwd: &Path,
+    undo_ref_name: &str,
+    restored_ref_name: &str,
+    redo_ref_name: &str,
+) {
+    let Ok(out) = Git::new(
+        cwd,
+        [
+            "for-each-ref",
+            "--format=%(refname)%00%(objectname)",
+            undo_ref_name,
+            restored_ref_name,
+            redo_ref_name,
+        ],
+    )
+    .allow_nonzero()
+    .run()
+    .await
+    else {
+        return;
+    };
+    if out.code != 0 || out.stdout.is_empty() {
+        return;
+    }
+    let mut undo_commit = None;
+    let mut has_restored = false;
+    let mut has_redo = false;
+    for line in out.text().lines() {
+        let Some((name, oid)) = line.split_once('\0') else {
+            continue;
+        };
+        if name == undo_ref_name && !oid.is_empty() {
+            undo_commit = Some(oid.to_owned());
+        } else if name == restored_ref_name {
+            has_restored = true;
+        } else if name == redo_ref_name {
+            has_redo = true;
+        }
+    }
+    cleanup_present_revert_refs(
+        cwd,
+        undo_ref_name,
+        undo_commit.as_deref(),
+        has_restored.then_some(restored_ref_name),
+        has_redo.then_some(redo_ref_name),
+    )
+    .await;
 }
 
 /// Prune only parseable rescue refs older than 30 days, returning the deletion count.

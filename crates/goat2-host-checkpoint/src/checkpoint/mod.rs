@@ -7,6 +7,7 @@ pub mod authored;
 mod before_run;
 mod branch_base;
 pub mod capture;
+mod capture_probe;
 mod commit_cache;
 mod commit_diff;
 pub mod diff;
@@ -636,27 +637,49 @@ fn capture_to_git(e: CaptureError) -> GitError {
     }
 }
 
-/// The index from the thread's refs: turn numbers, commits and the run trailer.
-async fn rebuild_index(thread: &ThreadId, cwd: &Path) -> ThreadIndex {
-    let prefix = format!("{}/turn/", thread_refs_prefix(thread.as_str()));
+/// Revert-related refs present under a thread's checkpoint ref prefix.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct ThreadRevertRefs {
+    pub(super) undo: Option<String>,
+    pub(super) restored: bool,
+    pub(super) redo: bool,
+}
+
+impl ThreadRevertRefs {
+    pub(super) fn is_empty(&self) -> bool {
+        self.undo.is_none() && !self.restored && !self.redo
+    }
+}
+
+/// The index and any revert-related refs from the thread's checkpoint ref prefix in one git call.
+async fn rebuild_index_and_reverts(
+    thread: &ThreadId,
+    cwd: &Path,
+) -> (ThreadIndex, ThreadRevertRefs) {
+    let base = thread_refs_prefix(thread.as_str());
+    let turn_prefix = format!("{base}/turn/");
+    let undo_name = format!("{base}/undo");
+    let restored_name = format!("{base}/restored");
+    let redo_name = format!("{base}/redo");
     let mut index = ThreadIndex {
         v: INDEX_VERSION,
         turns: Vec::new(),
     };
+    let mut reverts = ThreadRevertRefs::default();
     let Ok(out) = Git::new(
         cwd,
         [
             "for-each-ref".to_owned(),
             "--format=%(refname)%00%(objectname)%00%(committerdate:iso-strict)%00%(contents)%00%00"
                 .to_owned(),
-            prefix.clone(),
+            base,
         ],
     )
     .max_output(CHECKPOINT_DIFF_MAX_OUTPUT_BYTES, git::Overflow::Truncate)
     .run()
     .await
     else {
-        return index;
+        return (index, reverts);
     };
     let text = out.text();
     for record in text.split("\0\0") {
@@ -667,8 +690,22 @@ async fn rebuild_index(thread: &ThreadId, cwd: &Path) -> ThreadIndex {
         else {
             continue;
         };
+        if name == undo_name {
+            if !commit.is_empty() {
+                reverts.undo = Some(commit.to_owned());
+            }
+            continue;
+        }
+        if name == restored_name {
+            reverts.restored = true;
+            continue;
+        }
+        if name == redo_name {
+            reverts.redo = true;
+            continue;
+        }
         let Some(turn) = name
-            .strip_prefix(&prefix)
+            .strip_prefix(&turn_prefix)
             .and_then(|n| n.parse::<u32>().ok())
         else {
             continue;
@@ -699,5 +736,11 @@ async fn rebuild_index(thread: &ThreadId, cwd: &Path) -> ThreadIndex {
             error_reason: None,
         });
     }
-    index
+    (index, reverts)
+}
+
+/// The index from the thread's refs: turn numbers, commits and the run trailer.
+#[cfg(test)]
+async fn rebuild_index(thread: &ThreadId, cwd: &Path) -> ThreadIndex {
+    rebuild_index_and_reverts(thread, cwd).await.0
 }

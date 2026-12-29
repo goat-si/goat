@@ -2,20 +2,24 @@
 
 use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-use goat2_contracts::{GOAT_SKILL_NAME_PREFIX, GOAT_SKILL_SCOPE, SkillSource};
+use goat2_contracts::{
+    GOAT_SKILL_NAME_PREFIX, GOAT_SKILL_SCOPE, SkillSource, is_valid_skill_folder_name,
+};
 use goat2_engine_api::SkillScope;
 
 use super::budget::{BUILTIN_SKILL_TURN_BUDGET_CHARS, MAX_BUILTIN_SKILLS_PER_TURN};
 use super::disk::{
-    find_plugin_skill_in_roots, find_skill_in_ordered_roots, is_disk_skill_disabled,
-    read_skill_file_nofollow, sanitize_skill_body, skill_file,
+    FoundDiskSkill, is_disk_skill_disabled, read_skill_file_nofollow, sanitize_skill_body,
+    skill_file,
 };
 use super::prompt_paths::read_in_full_paths_notice;
 use super::safe_fs::is_external_skill_name;
+use super::scan::{NameMatch, RootKey, ScannedSkill, read_skill};
 use super::{
-    DiscoveredSkillRoot, GlobalSkills, MAX_FILE, MAX_SKILL, MAX_SKILLS_PER_TURN, MAX_TOTAL,
-    TurnSkillContext, builtin, directory_name, escape_xml_attr, joined_utf16_len,
+    DiscoveredSkillRoot, GlobalSkills, MAX_FILE, MAX_HEAD_SCAN, MAX_SKILL, MAX_SKILLS_PER_TURN,
+    MAX_TOTAL, TurnSkillContext, builtin, directory_name, escape_xml_attr, joined_utf16_len,
     mentioned_skill_names, plugins, read_in_full_notice, slice_utf16,
 };
 
@@ -103,6 +107,9 @@ impl GlobalSkills {
         listed: impl Fn(&str) -> bool,
         personal_skills: bool,
     ) -> String {
+        if names.is_empty() {
+            return String::new();
+        }
         let disabled_global: HashSet<&str> = ctx
             .disabled_global_skills
             .iter()
@@ -180,6 +187,9 @@ impl GlobalSkills {
         let mut seen: HashSet<String> = HashSet::new();
         let mut resolved: Vec<ResolvedSource> = Vec::new();
         let mut builtin_slots = 0usize;
+        // Lazily read the shared mtime-validated catalog once per turn only when a disk lookup is
+        // actually needed, avoiding repeated full filesystem walks on every turn.
+        let mut scanned_roots: Option<Vec<Arc<Vec<ScannedSkill>>>> = None;
 
         for raw in names {
             if resolved.len() >= MAX_SKILLS_PER_TURN {
@@ -232,7 +242,12 @@ impl GlobalSkills {
                 if prefix != GOAT_SKILL_SCOPE
                     && plugins::is_valid_plugin_component(prefix)
                     && is_external_skill_name(token)
-                    && let Some(found) = find_plugin_skill_in_roots(prefix, token, ordered_roots)
+                    && let Some(found) = find_plugin_skill_cached(
+                        prefix,
+                        token,
+                        ordered_roots,
+                        scanned_roots.get_or_insert_with(|| self.catalog.skills_of(ordered_roots)),
+                    )
                 {
                     let is_disabled =
                         is_disk_skill_disabled(
@@ -256,7 +271,12 @@ impl GlobalSkills {
             }
 
             if is_external_skill_name(raw)
-                && let Some(found) = find_skill_in_ordered_roots(raw, ordered_roots, &self.root)
+                && let Some(found) = find_skill_cached(
+                    raw,
+                    ordered_roots,
+                    scanned_roots.get_or_insert_with(|| self.catalog.skills_of(ordered_roots)),
+                    &self.root,
+                )
             {
                 let is_disabled = is_disk_skill_disabled(
                     &disabled_global,
@@ -493,5 +513,181 @@ fn bounded_skill_block(open_tag: &str, raw_body: &str) -> BoundedSkillBlock {
             };
         }
         body_budget = body_budget.saturating_sub(safe_units - MAX_SKILL);
+    }
+}
+
+fn to_found_disk_skill(root: &DiscoveredSkillRoot, skill: &ScannedSkill) -> FoundDiskSkill {
+    let slug = if root.source == SkillSource::Goat {
+        format!("{GOAT_SKILL_NAME_PREFIX}{}", skill.folder)
+    } else {
+        skill.declared_name().unwrap_or(&skill.folder).to_owned()
+    };
+    FoundDiskSkill {
+        slug: Some(slug),
+        dir: skill.dir.clone(),
+        folder: skill.folder.clone(),
+        plugin_name: root.plugin_name.clone(),
+        confinement_boundary: root.confinement_root.clone(),
+        source: root.source,
+    }
+}
+
+fn direct_skill_in_root(
+    root: &DiscoveredSkillRoot,
+    token: &str,
+) -> Option<(NameMatch, FoundDiskSkill)> {
+    let key = RootKey::of(root);
+    let named = !key.layout.single && is_valid_skill_folder_name(token);
+    if !named {
+        return None;
+    }
+    key.real()?;
+    let mut skill = read_skill(&key, token.to_owned(), key.path.join(token), MAX_HEAD_SCAN)?;
+    if root.source == SkillSource::Goat {
+        return Some((NameMatch::Listed, to_found_disk_skill(root, &skill)));
+    }
+    if let Some(name) = Path::new(&skill.realpath)
+        .parent()
+        .and_then(Path::file_name)
+        .and_then(std::ffi::OsStr::to_str)
+        && name.eq_ignore_ascii_case(token)
+    {
+        name.clone_into(&mut skill.folder);
+    }
+    let matched = skill.matches(token)?;
+    Some((matched, to_found_disk_skill(root, &skill)))
+}
+
+fn find_in_cached_roots<'a>(
+    token: &str,
+    entries: impl IntoIterator<Item = (&'a DiscoveredSkillRoot, Option<&'a [ScannedSkill]>)>,
+) -> Option<FoundDiskSkill> {
+    let mut by_folder = None;
+    for (root, scanned) in entries {
+        if root.source == SkillSource::Goat {
+            if let Some((_, found)) = direct_skill_in_root(root, token) {
+                return by_folder.or(Some(found));
+            }
+            continue;
+        }
+        let mut root_folder_hit = None;
+        if let Some(skills) = scanned {
+            for skill in skills {
+                match skill.matches(token) {
+                    Some(NameMatch::Listed) => return Some(to_found_disk_skill(root, skill)),
+                    Some(NameMatch::Folder) => {
+                        root_folder_hit =
+                            root_folder_hit.or_else(|| Some(to_found_disk_skill(root, skill)));
+                    }
+                    None => {}
+                }
+            }
+        }
+        if let Some(hit) = root_folder_hit {
+            by_folder = by_folder.or(Some(hit));
+        } else if let Some((matched, hit)) = direct_skill_in_root(root, token) {
+            if matched == NameMatch::Listed {
+                return Some(hit);
+            }
+            by_folder = by_folder.or(Some(hit));
+        }
+    }
+    by_folder
+}
+
+fn find_plugin_skill_cached(
+    plugin: &str,
+    token: &str,
+    roots: &[DiscoveredSkillRoot],
+    scanned: &[Arc<Vec<ScannedSkill>>],
+) -> Option<FoundDiskSkill> {
+    let iter = roots
+        .iter()
+        .zip(scanned.iter())
+        .filter(|(root, _)| root.plugin_name.as_deref() == Some(plugin))
+        .map(|(root, skills)| (root, Some(skills.as_slice())));
+    find_in_cached_roots(token, iter)
+}
+
+fn find_skill_cached(
+    token: &str,
+    roots: &[DiscoveredSkillRoot],
+    scanned: &[Arc<Vec<ScannedSkill>>],
+    host_root: &Path,
+) -> Option<FoundDiskSkill> {
+    let goat = DiscoveredSkillRoot::new(host_root.to_path_buf(), SkillSource::Goat);
+    let iter = roots
+        .iter()
+        .zip(scanned.iter())
+        .map(|(root, skills)| (root, Some(skills.as_slice())))
+        .chain(std::iter::once((&goat, None)));
+    find_in_cached_roots(token, iter)
+}
+
+#[cfg(all(test, unix))]
+mod turn_cache_tests {
+    use super::*;
+    use std::fs;
+    use std::sync::atomic::Ordering;
+
+    #[test]
+    fn turn_skill_resolution_reuses_catalog_without_rescanning_unchanged_roots() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        let ws = dir.path().join("ws");
+        fs::create_dir_all(ws.join(".claude/skills/alpha")).unwrap();
+        fs::create_dir_all(ws.join(".claude/skills/beta")).unwrap();
+        fs::write(
+            ws.join(".claude/skills/alpha/SKILL.md"),
+            "---\nname: alpha\ndescription: first\n---\nalpha-body-v1",
+        )
+        .unwrap();
+        fs::write(
+            ws.join(".claude/skills/beta/SKILL.md"),
+            "---\nname: beta\ndescription: second\n---\nbeta-body",
+        )
+        .unwrap();
+
+        // Wait for kernel ctimes to settle so catalog Print may cache the root.
+        // discipline-allow: test-fixed-sleep kernel ctime cannot be backdated in userspace
+        std::thread::sleep(std::time::Duration::from_millis(2100));
+
+        let skills = GlobalSkills::for_data_dir(&data);
+        let roots =
+            super::super::discover_skill_roots_for_driver(&data, Some(&ws), None, None, true);
+        let ctx = TurnSkillContext {
+            discovered_roots: &roots,
+            workspace_boundary: Some(&ws),
+            ..TurnSkillContext::default()
+        };
+
+        // First turn populates catalog.
+        let first = skills.turn_skill_prefix_excluding("run $alpha now", &ctx, |_| true, &[]);
+        assert!(first.contains("alpha-body-v1"), "{first}");
+        let scans_after_first = skills.catalog.kept.scans.load(Ordering::SeqCst);
+        assert!(
+            scans_after_first >= 1,
+            "turn resolution must populate the shared catalog (got {scans_after_first} scans)"
+        );
+
+        // Repeated turns against settled roots must reuse cached catalog metadata (0 rescans).
+        for _ in 0..5 {
+            let again = skills.turn_skill_prefix_excluding("run $alpha now", &ctx, |_| true, &[]);
+            assert!(again.contains("alpha-body-v1"), "{again}");
+        }
+        assert_eq!(
+            skills.catalog.kept.scans.load(Ordering::SeqCst),
+            scans_after_first,
+            "unchanged roots must not be re-walked on every turn"
+        );
+
+        // Editing SKILL.md must be picked up immediately on the next turn.
+        fs::write(
+            ws.join(".claude/skills/alpha/SKILL.md"),
+            "---\nname: alpha\ndescription: first\n---\nalpha-body-v2",
+        )
+        .unwrap();
+        let updated = skills.turn_skill_prefix_excluding("run $alpha now", &ctx, |_| true, &[]);
+        assert!(updated.contains("alpha-body-v2"), "{updated}");
     }
 }

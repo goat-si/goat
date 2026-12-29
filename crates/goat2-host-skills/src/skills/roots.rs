@@ -12,6 +12,9 @@ use super::safe_fs::real_within;
 use super::scan::{SkillLayout, SkillRules};
 use super::{read_entries_lenient, workspace};
 
+#[path = "roots_cache.rs"]
+mod roots_cache;
+
 /// Named (on-demand) built-in skills surfaced in unified listings when `include_built_in` is true.
 pub(super) const NAMED_BUILT_IN_SKILL_META: &[(BuiltInSkillName, &str, &str)] = &[
     (
@@ -149,6 +152,19 @@ pub(super) fn discover_skill_roots_for_driver_with_host_root(
     existing_only: bool,
 ) -> Vec<DiscoveredSkillRoot> {
     let home_dir = home_dir.filter(|home| !home.as_os_str().is_empty());
+    let key = roots_cache::RootsCacheKey::new(
+        host_skills_dir,
+        cwd,
+        home_dir,
+        active_source,
+        existing_only,
+    );
+    if let Some(cached) = roots_cache::lookup(&key) {
+        return cached;
+    }
+
+    #[cfg(test)]
+    ROOT_DISCOVERY_SCANS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let levels = effective_workspace_cwd(cwd, home_dir)
         .map(|ws| workspace::levels(ws, home_dir))
         .unwrap_or_default();
@@ -185,7 +201,7 @@ pub(super) fn discover_skill_roots_for_driver_with_host_root(
     }
     let homes = workspace::homes(home_dir);
     let mut seen = HashSet::new();
-    roots
+    let discovered: Vec<DiscoveredSkillRoot> = roots
         .into_iter()
         .filter(|r| !goat2_host_kit::workspace_policy::for_path(&r.path).untrusted_project)
         .filter(|r| {
@@ -205,7 +221,11 @@ pub(super) fn discover_skill_roots_for_driver_with_host_root(
             r.confinement_root.as_deref().is_none_or(inside)
         })
         .filter(|r| seen.insert((r.path.clone(), r.rules.clone())))
-        .collect()
+        .collect();
+
+    roots_cache::store(key, host_skills_dir, cwd, home_dir, &levels, &discovered);
+
+    discovered
 }
 
 /// Use the same root precedence for listings and turn resolution.
@@ -278,5 +298,182 @@ fn untrusted_relative_installs_use_global_config_only() {
     assert_eq!(
         found[0].path,
         fs::canonicalize(config.join("plugin/skills")).unwrap()
+    );
+}
+
+#[cfg(test)]
+static ROOT_DISCOVERY_SCANS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+#[cfg(all(test, unix))]
+fn root_discovery_scans_for_test() -> u64 {
+    ROOT_DISCOVERY_SCANS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+#[cfg(unix)]
+#[test]
+fn discover_skill_roots_caches_unchanged_roots_and_invalidates_on_change() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let ws = dir.path().join("ws");
+    let home = dir.path().join("home");
+    fs::create_dir_all(data.join("skills/host-skill")).unwrap();
+    fs::create_dir_all(ws.join(".claude/skills/ws-skill")).unwrap();
+    fs::create_dir_all(home.join(".agents/skills/shared-skill")).unwrap();
+    fs::write(
+        data.join("skills/host-skill/SKILL.md"),
+        "---\nname: host-skill\n---\n",
+    )
+    .unwrap();
+    fs::write(
+        ws.join(".claude/skills/ws-skill/SKILL.md"),
+        "---\nname: ws-skill\n---\n",
+    )
+    .unwrap();
+    fs::write(
+        home.join(".agents/skills/shared-skill/SKILL.md"),
+        "---\nname: shared-skill\n---\n",
+    )
+    .unwrap();
+
+    // Wait for kernel ctimes to settle so the root cache may serve subsequent hits.
+    // discipline-allow: test-fixed-sleep kernel ctime cannot be backdated in userspace
+    std::thread::sleep(std::time::Duration::from_millis(2100));
+
+    let first = discover_skill_roots_for_driver(&data, Some(&ws), Some(&home), None, true);
+    let before = root_discovery_scans_for_test();
+    for _ in 0..5 {
+        let again = discover_skill_roots_for_driver(&data, Some(&ws), Some(&home), None, true);
+        assert_eq!(again, first);
+    }
+    assert_eq!(
+        root_discovery_scans_for_test() - before,
+        0,
+        "unchanged roots must be served from cache without full filesystem re-walks"
+    );
+
+    // Adding a brand-new skill root directory must immediately invalidate and appear.
+    fs::create_dir_all(ws.join(".codex/skills")).unwrap();
+    let updated = discover_skill_roots_for_driver(&data, Some(&ws), Some(&home), None, true);
+    assert!(
+        updated.iter().any(|r| r.path == ws.join(".codex/skills")),
+        "newly added workspace skill root must invalidate root cache immediately: {updated:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn discover_skill_roots_invalidates_on_plugin_config_and_manifest_edits() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let ws = dir.path().join("ws");
+    let home = dir.path().join("home");
+    let plugin_dir = dir.path().join("ext-plugin");
+    fs::create_dir_all(data.join("skills")).unwrap();
+    fs::create_dir_all(&ws).unwrap();
+    fs::create_dir_all(plugin_dir.join("skills/p-skill")).unwrap();
+    fs::write(
+        plugin_dir.join("skills/p-skill/SKILL.md"),
+        "---\nname: p-skill\n---\n",
+    )
+    .unwrap();
+    fs::write(
+        plugin_dir.join("plugin.json"),
+        r#"{"name":"ext-plugin","disabled":false}"#,
+    )
+    .unwrap();
+    let claude_plugins = home.join(".claude/plugins");
+    fs::create_dir_all(&claude_plugins).unwrap();
+    fs::write(
+        claude_plugins.join("installed_plugins.json"),
+        serde_json::json!({
+            "plugins": {
+                "ext-plugin@market": [{"scope": "user", "installPath": plugin_dir}]
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    fs::write(
+        home.join(".claude/settings.json"),
+        r#"{"enabledPlugins":{"ext-plugin@market":true}}"#,
+    )
+    .unwrap();
+
+    // Settle timestamps so root discovery caches the populated plugin root.
+    // discipline-allow: test-fixed-sleep kernel ctime cannot be backdated in userspace
+    std::thread::sleep(std::time::Duration::from_millis(2100));
+
+    let initial = discover_skill_roots_for_driver(&data, Some(&ws), Some(&home), None, true);
+    assert!(
+        initial
+            .iter()
+            .any(|r| r.plugin_name.as_deref() == Some("ext-plugin")),
+        "expected ext-plugin root initially: {initial:?}"
+    );
+    let scans_before = root_discovery_scans_for_test();
+    let cached = discover_skill_roots_for_driver(&data, Some(&ws), Some(&home), None, true);
+    assert_eq!(cached, initial);
+    assert_eq!(root_discovery_scans_for_test(), scans_before);
+
+    // 1. Editing the plugin's own plugin.json ("disabled": true) must invalidate immediately.
+    fs::write(
+        plugin_dir.join("plugin.json"),
+        r#"{"name":"ext-plugin","disabled":true}"#,
+    )
+    .unwrap();
+    let after_disable = discover_skill_roots_for_driver(&data, Some(&ws), Some(&home), None, true);
+    assert!(
+        !after_disable
+            .iter()
+            .any(|r| r.plugin_name.as_deref() == Some("ext-plugin")),
+        "disabling plugin in plugin.json must invalidate root cache: {after_disable:?}"
+    );
+
+    // Re-enable in plugin.json, settle, verify cached hit, then disable via claude/settings.json.
+    fs::write(
+        plugin_dir.join("plugin.json"),
+        r#"{"name":"ext-plugin","disabled":false}"#,
+    )
+    .unwrap();
+    // discipline-allow: test-fixed-sleep kernel ctime cannot be backdated in userspace
+    std::thread::sleep(std::time::Duration::from_millis(2100));
+    let reenabled = discover_skill_roots_for_driver(&data, Some(&ws), Some(&home), None, true);
+    assert!(
+        reenabled
+            .iter()
+            .any(|r| r.plugin_name.as_deref() == Some("ext-plugin"))
+    );
+    fs::write(
+        home.join(".claude/settings.json"),
+        r#"{"enabledPlugins":{"ext-plugin@market":false}}"#,
+    )
+    .unwrap();
+    let after_settings = discover_skill_roots_for_driver(&data, Some(&ws), Some(&home), None, true);
+    assert!(
+        !after_settings
+            .iter()
+            .any(|r| r.plugin_name.as_deref() == Some("ext-plugin")),
+        "disabling plugin in claude/settings.json must invalidate root cache: {after_settings:?}"
+    );
+
+    // 2. Creating a previously absent .grok/config.toml & .grok/plugins tree must invalidate.
+    let grok_plugin = home.join(".grok/plugins/gplug");
+    fs::create_dir_all(grok_plugin.join("skills/g-skill")).unwrap();
+    fs::write(
+        grok_plugin.join("skills/g-skill/SKILL.md"),
+        "---\nname: g-skill\n---\n",
+    )
+    .unwrap();
+    fs::write(
+        home.join(".grok/config.toml"),
+        "[plugins]\nenabled = [\"gplug\"]\n",
+    )
+    .unwrap();
+    let after_grok = discover_skill_roots_for_driver(&data, Some(&ws), Some(&home), None, true);
+    assert!(
+        after_grok
+            .iter()
+            .any(|r| r.plugin_name.as_deref() == Some("gplug")),
+        "creating previously absent grok plugin & config.toml must invalidate cache: {after_grok:?}"
     );
 }

@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use super::capture_probe::{git_common_and_index, is_clean_worktree_under, resolve_head_and_tree};
 use super::git::{Git, GitError, GitOutput, Overflow};
 use super::index_files::IndexFiles;
 use super::turn_start::{self, TurnStartInput};
@@ -161,16 +162,6 @@ pub async fn is_work_tree(cwd: &Path) -> bool {
     )
 }
 
-async fn git_common_dir(cwd: &Path) -> Result<PathBuf, GitError> {
-    let out = Git::new(
-        cwd,
-        ["rev-parse", "--path-format=absolute", "--git-common-dir"],
-    )
-    .run()
-    .await?;
-    Ok(PathBuf::from(out.line()))
-}
-
 /// The last blocking step removes the private index and any leftover lock.
 struct TempIndex(PathBuf);
 
@@ -216,18 +207,8 @@ pub async fn review_snapshots(
         .await?
         .line(),
     );
-    let real = PathBuf::from(
-        Git::new(
-            &root,
-            ["rev-parse", "--path-format=absolute", "--git-path", "index"],
-        )
-        .run()
-        .await?
-        .line(),
-    );
-    let temp = git_common_dir(&root)
-        .await?
-        .join(format!("goat-review-index-{}", uuid::Uuid::new_v4()));
+    let (common, real) = git_common_and_index(&root).await?;
+    let temp = common.join(format!("goat-review-index-{}", uuid::Uuid::new_v4()));
     let cleanup = Arc::new(TempIndex(temp.clone()));
     let env: Vec<(OsString, OsString)> = [
         ("GIT_INDEX_FILE", temp.as_os_str()),
@@ -425,6 +406,7 @@ pub async fn review_snapshots(
 /// Reuse the real index's stat data to avoid rehashing clean files when possible.
 async fn reuse_index(
     cwd: &Path,
+    index_path: &Path,
     temp: &Arc<TempIndex>,
     head: &str,
     index_cfg: &[String],
@@ -432,15 +414,7 @@ async fn reuse_index(
     files: &IndexFiles,
 ) -> bool {
     let attempt = async {
-        let index_path = PathBuf::from(
-            Git::new(
-                cwd,
-                ["rev-parse", "--path-format=absolute", "--git-path", "index"],
-            )
-            .run()
-            .await?
-            .line(),
-        );
+        let index_path = index_path.to_path_buf();
         let meta_path = index_path.clone();
         let own = files.clone();
         let modified = blocking_io(temp, move || own.metadata(&meta_path))
@@ -523,79 +497,85 @@ async fn stage_folder_into_temp_index(
             .max_output(WORKSPACE_FILES_MAX_OUTPUT_BYTES, Overflow::Truncate)
             .run()
             .await;
-        let deletions = Git::new(cwd, ["ls-files", "--deleted", "-z"])
-            .max_output(WORKSPACE_FILES_MAX_OUTPUT_BYTES, Overflow::Truncate)
-            .run()
-            .await;
-        if let (Ok(changes), Ok(deletions)) = (changes, deletions)
+        if let Ok(changes) = changes
             && !changes.truncated
-            && !deletions.truncated
+            && !changes.stdout.is_empty()
         {
-            // Git's deletion scan retains dangling symlinks, unlike a filesystem stat.
-            let deleted: HashSet<String> = deletions.nul_records().into_iter().collect();
             let records = changes.nul_records();
-            let present: Vec<&str> = records
-                .chunks_exact(2)
-                .filter(|record| record[0] == "A" && !deleted.contains(&record[1]))
-                .map(|record| record[1].as_str())
-                .collect();
-            if !present.is_empty() {
-                let added_names: HashSet<String> = present
-                    .iter()
-                    .map(|path| path.to_ascii_lowercase())
-                    .collect();
-                let mut remove: Vec<String> = records
-                    .chunks_exact(2)
-                    .filter(|record| {
-                        record[0] == "D" && added_names.contains(&record[1].to_ascii_lowercase())
-                    })
-                    .map(|record| record[1].clone())
-                    .collect();
-                // With core.ignoreCase, add aliases the destination to the source from HEAD.
-                if !remove.is_empty()
-                    && Git::new(cwd, ["config", "--bool", "--get", "core.ignoreCase"])
-                        .allow_nonzero()
-                        .run()
-                        .await?
-                        .line()
-                        == "true"
-                {
-                    // Remove missing siblings first so the index forgets the old directory casing.
-                    let missing = Git::new(
-                        cwd,
-                        cat(&[index_cfg], &["ls-files", "--deleted", "-z", "--", "."]),
-                    )
-                    .envs(env)
+            let has_added = records.chunks_exact(2).any(|record| record[0] == "A");
+            if has_added
+                && let Ok(deletions) = Git::new(cwd, ["ls-files", "--deleted", "-z"])
                     .max_output(WORKSPACE_FILES_MAX_OUTPUT_BYTES, Overflow::Truncate)
                     .run()
-                    .await?;
-                    if !missing.truncated {
-                        remove.extend(missing.nul_records());
-                        remove.sort_unstable();
-                        remove.dedup();
+                    .await
+                && !deletions.truncated
+            {
+                // Git's deletion scan retains dangling symlinks, unlike a filesystem stat.
+                let deleted: HashSet<String> = deletions.nul_records().into_iter().collect();
+                let present: Vec<&str> = records
+                    .chunks_exact(2)
+                    .filter(|record| record[0] == "A" && !deleted.contains(&record[1]))
+                    .map(|record| record[1].as_str())
+                    .collect();
+                if !present.is_empty() {
+                    let added_names: HashSet<String> = present
+                        .iter()
+                        .map(|path| path.to_ascii_lowercase())
+                        .collect();
+                    let mut remove: Vec<String> = records
+                        .chunks_exact(2)
+                        .filter(|record| {
+                            record[0] == "D"
+                                && added_names.contains(&record[1].to_ascii_lowercase())
+                        })
+                        .map(|record| record[1].clone())
+                        .collect();
+                    // With core.ignoreCase, add aliases the destination to the source from HEAD.
+                    if !remove.is_empty()
+                        && Git::new(cwd, ["config", "--bool", "--get", "core.ignoreCase"])
+                            .allow_nonzero()
+                            .run()
+                            .await?
+                            .line()
+                            == "true"
+                    {
+                        // Remove missing siblings first so the index forgets the old directory casing.
+                        let missing = Git::new(
+                            cwd,
+                            cat(&[index_cfg], &["ls-files", "--deleted", "-z", "--", "."]),
+                        )
+                        .envs(env)
+                        .max_output(WORKSPACE_FILES_MAX_OUTPUT_BYTES, Overflow::Truncate)
+                        .run()
+                        .await?;
+                        if !missing.truncated {
+                            remove.extend(missing.nul_records());
+                            remove.sort_unstable();
+                            remove.dedup();
+                        }
+                        Git::new(
+                            cwd,
+                            cat(
+                                &[index_cfg],
+                                &["update-index", "--force-remove", "-z", "--stdin"],
+                            ),
+                        )
+                        .stdin(format!("{}\0", remove.join("\0")))
+                        .envs(env)
+                        .run()
+                        .await?;
                     }
-                    Git::new(
-                        cwd,
-                        cat(
-                            &[index_cfg],
-                            &["update-index", "--force-remove", "-z", "--stdin"],
-                        ),
-                    )
-                    .stdin(format!("{}\0", remove.join("\0")))
-                    .envs(env)
-                    .run()
-                    .await?;
+                    let mut args = vec!["--literal-pathspecs".to_owned()];
+                    args.extend(cat(
+                        &[index_cfg, extra_cfg, stage_cfg],
+                        &["add", "-f", "--pathspec-from-file=-", "--pathspec-file-nul"],
+                    ));
+                    Git::new(cwd, args)
+                        .stdin(format!("{}\0", present.join("\0")))
+                        .envs(env)
+                        .run()
+                        .await?;
                 }
-                let mut args = vec!["--literal-pathspecs".to_owned()];
-                args.extend(cat(
-                    &[index_cfg, extra_cfg, stage_cfg],
-                    &["add", "-f", "--pathspec-from-file=-", "--pathspec-file-nul"],
-                ));
-                Git::new(cwd, args)
-                    .stdin(format!("{}\0", present.join("\0")))
-                    .envs(env)
-                    .run()
-                    .await?;
             }
         }
     }
@@ -685,7 +665,7 @@ pub async fn diff_working_tree_paths(
 
     let index_cfg = index_config();
     let stage_cfg = strings(&["-c", "core.safecrlf=false"]);
-    let common = git_common_dir(cwd).await?;
+    let (common, index_path) = git_common_and_index(cwd).await?;
     let temp = common.join(format!("goat-safety-index-{}", uuid::Uuid::new_v4()));
     let cleanup = Arc::new(TempIndex(temp.clone()));
     let env: Vec<(OsString, OsString)> = vec![(
@@ -695,7 +675,7 @@ pub async fn diff_working_tree_paths(
 
     let head = resolve_head(cwd).await?;
     if let Some(head) = &head
-        && !reuse_index(cwd, &cleanup, head, &index_cfg, &env, &files).await
+        && !reuse_index(cwd, &index_path, &cleanup, head, &index_cfg, &env, &files).await
     {
         let _ = std::fs::remove_file(&temp);
         Git::new(cwd, cat(&[&index_cfg], &["read-tree", head]))
@@ -737,7 +717,26 @@ pub async fn capture(input: CaptureInput<'_>) -> Result<Captured, CaptureError> 
     let index_cfg = index_config();
     let durable = durable_write();
     let stage_cfg = strings(&["-c", "core.safecrlf=false"]);
-    let common = git_common_dir(cwd).await?;
+    // Run independent read-only probes concurrently to avoid sequential process-spawn latency.
+    let (common_res, head_res, moves, sparse_res) = tokio::join!(
+        git_common_and_index(cwd),
+        resolve_head_and_tree(cwd),
+        turn_start::read_head_moves(cwd),
+        Git::new(cwd, ["config", "--bool", "core.sparseCheckout"])
+            .allow_nonzero()
+            .run(),
+    );
+    let sparse = sparse_res?;
+    if sparse.line() == "true" {
+        return Err(CaptureError::Unsupported(
+            "Checkpoints are not taken in sparse checkouts yet.".into(),
+        ));
+    }
+    let (common, index_path) = common_res?;
+    let head_pair = head_res?;
+    let head = head_pair.as_ref().map(|(commit, _)| commit.clone());
+    let moves = if head.is_some() { moves } else { Vec::new() };
+    let mark = turn_start::head_mark_for(&moves, head.as_deref());
     let temp = common.join(format!("goat-checkpoint-index-{}", uuid::Uuid::new_v4()));
     let cleanup = Arc::new(TempIndex(temp.clone()));
     let env: Vec<(OsString, OsString)> = [
@@ -751,42 +750,38 @@ pub async fn capture(input: CaptureInput<'_>) -> Result<Captured, CaptureError> 
     .map(|(k, v)| (OsString::from(k), v.to_os_string()))
     .collect();
 
-    let head = resolve_head(cwd).await?;
-    // Read pinned to the same HEAD, so a switch landing while files are staged is the next one's.
-    let moves = match &head {
-        Some(_) => turn_start::read_head_moves(cwd).await,
-        None => Vec::new(),
-    };
-    let mark = turn_start::head_mark_for(&moves, head.as_deref());
-
-    let sparse = Git::new(cwd, ["config", "--bool", "core.sparseCheckout"])
-        .allow_nonzero()
-        .run()
-        .await?;
-    if sparse.line() == "true" {
-        return Err(CaptureError::Unsupported(
-            "Checkpoints are not taken in sparse checkouts yet.".into(),
-        ));
-    }
-
-    if let Some(head) = &head
-        && !reuse_index(cwd, &cleanup, head, &index_cfg, &env, &files).await
+    // Fast path for Turn-0 / baseline captures on a clean worktree: reuse HEAD^{tree} directly
+    // without copying `.git/index` or running read-tree / add -A / write-tree.
+    let clean_tree = if input.run_id.is_none()
+        && input.previous_checkpoint_ref.is_none()
+        && let Some((_, head_tree)) = &head_pair
+        && is_clean_worktree_under(cwd, &index_cfg).await
     {
-        let _ = std::fs::remove_file(&temp);
-        Git::new(cwd, cat(&[&index_cfg], &["read-tree", head]))
+        Some(head_tree.clone())
+    } else {
+        None
+    };
+
+    let tree = if let Some(tree) = clean_tree {
+        tree
+    } else {
+        if let Some(head) = &head
+            && !reuse_index(cwd, &index_path, &cleanup, head, &index_cfg, &env, &files).await
+        {
+            let _ = std::fs::remove_file(&temp);
+            Git::new(cwd, cat(&[&index_cfg], &["read-tree", head]))
+                .envs(&env)
+                .run()
+                .await?;
+        }
+        stage_folder_into_temp_index(cwd, head.as_deref(), &index_cfg, &durable, &stage_cfg, &env)
+            .await?;
+        Git::new(cwd, cat(&[&index_cfg, &durable], &["write-tree"]))
             .envs(&env)
             .run()
-            .await?;
-    }
-
-    stage_folder_into_temp_index(cwd, head.as_deref(), &index_cfg, &durable, &stage_cfg, &env)
-        .await?;
-
-    let tree = Git::new(cwd, cat(&[&index_cfg, &durable], &["write-tree"]))
-        .envs(&env)
-        .run()
-        .await?
-        .line();
+            .await?
+            .line()
+    };
     if tree.is_empty() {
         return Err(CaptureError::Git(GitError::Exit {
             command: "write-tree".into(),

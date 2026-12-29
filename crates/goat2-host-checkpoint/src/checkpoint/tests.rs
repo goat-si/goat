@@ -10,7 +10,7 @@ use super::*;
 #[path = "shared_lists_tests.rs"]
 mod shared_lists;
 
-fn git(cwd: &Path, args: &[&str]) -> String {
+pub(super) fn git(cwd: &Path, args: &[&str]) -> String {
     let out = goat2_host_testkit::git()
         .args([
             "-c",
@@ -34,22 +34,22 @@ fn git(cwd: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
-fn write(cwd: &Path, path: &str, text: &str) {
+pub(super) fn write(cwd: &Path, path: &str, text: &str) {
     let path = cwd.join(path);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(path, text).unwrap();
 }
 
-struct Fixture {
+pub(super) struct Fixture {
     _dir: tempfile::TempDir,
     data: PathBuf,
-    repo: PathBuf,
-    thread: ThreadId,
-    svc: Arc<CheckpointService>,
+    pub(super) repo: PathBuf,
+    pub(super) thread: ThreadId,
+    pub(super) svc: Arc<CheckpointService>,
 }
 
 impl Fixture {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let data = dir.path().join("data");
         let repo = dir.path().join("repo");
@@ -73,12 +73,12 @@ impl Fixture {
         }
     }
 
-    fn cwd(&self) -> &str {
+    pub(super) fn cwd(&self) -> &str {
         self.repo.to_str().unwrap()
     }
 
     /// Waits for a turn-end capture that after_run queued.
-    async fn settle(&self) {
+    pub(super) async fn settle(&self) {
         self.svc.settled(&self.thread).await;
     }
 

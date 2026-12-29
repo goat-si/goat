@@ -206,11 +206,28 @@ impl CheckpointService {
     /// Refs determine commits. Match by run and preserve another run's reservation even
     /// when it shares the same number.
     pub(super) async fn index(&self, thread: &ThreadId, cwd: &Path) -> ThreadIndex {
+        self.index_with_reverts(thread, cwd).await.0
+    }
+
+    /// [Self::index], also returning the revert-related refs and the turn numbers confirmed present
+    /// in git refs from the same single `for-each-ref` call.
+    pub(super) async fn index_with_reverts(
+        &self,
+        thread: &ThreadId,
+        cwd: &Path,
+    ) -> (
+        ThreadIndex,
+        ThreadRevertRefs,
+        std::collections::HashSet<u32>,
+    ) {
         let mut index = self.read_index_file(thread).unwrap_or(ThreadIndex {
             v: INDEX_VERSION,
             turns: Vec::new(),
         });
-        for from_ref in rebuild_index(thread, cwd).await.turns {
+        let (rebuilt, reverts) = rebuild_index_and_reverts(thread, cwd).await;
+        let mut ref_turns = std::collections::HashSet::with_capacity(rebuilt.turns.len());
+        for from_ref in rebuilt.turns {
+            ref_turns.insert(from_ref.turn);
             let own = from_ref.run_id.as_ref().and_then(|run| {
                 index
                     .turns
@@ -248,7 +265,7 @@ impl CheckpointService {
             }
         }
         index.turns.sort_by_key(|t| t.turn);
-        index
+        (index, reverts, ref_turns)
     }
 
     /// The run whose seal is alive in this host and not finished, if any.

@@ -43,7 +43,8 @@ impl ActivityEngineState {
     fn new() -> Self {
         Self {
             inbox: ActivityInboxStore::new(),
-            coalescer: ThreadSessionCoalescer::new(),
+            coalescer: ThreadSessionCoalescer::new()
+                .with_streaming_window_ms(ThreadSessionCoalescer::STREAMING_FOREGROUND_WINDOW_MS),
             backfill: ThreadReplayBackfillStore::new(),
             wake_armed: true,
         }
