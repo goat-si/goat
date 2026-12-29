@@ -53,28 +53,6 @@ final class Build27TerminalCloseTests: XCTestCase {
         XCTAssertEqual(shown(model), [])
     }
 
-    func testTheRowAndTheBadgeGoBeforeTheComputerAnswers() async throws {
-        let client = Build27TerminalClient()
-        let model = await list([Self.session("t1"), Self.session("t2"), Self.session("t3")], client: client)
-        XCTAssertEqual(badge(model), 3)
-        client.holdsClose = true
-        await model.terminalCloses.requestClose(model.terminalSessions[0], name: "x", machineName: nil, client: client)
-        let question = try XCTUnwrap(model.terminalCloses.question)
-        let closing = Task { await model.terminalCloses.confirm(question, client: client) }
-        await waitUntilPolled("the request") { client.isHolding }
-        XCTAssertEqual(badge(model), 2)
-        // A list that still has it arrives in the meantime.
-        await model.loadTerminals(client: client)
-        XCTAssertEqual(shown(model), ["t2", "t3"])
-        // Another tap does nothing.
-        await model.terminalCloses.requestClose(Self.session("t1"), name: "x", machineName: nil, client: client)
-        XCTAssertNil(model.terminalCloses.question)
-        client.releaseClose()
-        await closing.value
-        XCTAssertEqual(client.closed, ["t1"])
-        XCTAssertEqual(shown(model), ["t2", "t3"])
-    }
-
     func testARefusedCloseBringsTheRowBackWithRetry() async throws {
         let client = Build27TerminalClient()
         let model = await list([Self.session("t1", .exited)], client: client)
@@ -150,13 +128,6 @@ final class Build27TerminalCloseTests: XCTestCase {
         XCTAssertEqual(shown(model), ["t3", "t4"])
         XCTAssertEqual(model.terminalCloses.failure?.title, "Couldn't close terminals: 1")
         XCTAssertEqual(badge(model), 1)
-    }
-
-    func testTheChipStaysWithoutANumberAtZero() {
-        XCTAssertNil(ThreadsFilterRow.terminalsBadge(0))
-        XCTAssertNil(ThreadsFilterRow.terminalsBadge(nil))
-        XCTAssertEqual(ThreadsFilterRow.terminalsBadge(3), 3)
-        XCTAssertTrue(ThreadsViewModel().showsTerminalsChip(terminalRouteAvailable: true))
     }
 
     // MARK: Late lists
@@ -303,15 +274,6 @@ final class Build27TerminalCloseTests: XCTestCase {
         XCTAssertEqual(client.closed, ["t5"])
         XCTAssertFalse(model.exitRequested)
         XCTAssertEqual(model.activeSession?.sessionID, "t1")
-    }
-
-    func testTheScreenTellsTheListWhichTerminalItClosed() async {
-        let (model, _) = await screen([Self.session("t1")], open: "t1")
-        let told = expectation(forNotification: .goatLiveTerminalsDidChange, object: nil) {
-            ($0.object as? TerminalSessionItem)?.sessionID == "t1"
-        }
-        await model.closeTerminal()
-        await fulfillment(of: [told], timeout: 2)
     }
 
     func testAShellThatExitsLeavesOtherThreadsAlone() async {

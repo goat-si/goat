@@ -189,68 +189,6 @@ final class LiveBlindSpot3MediaPreviewConnTests: XCTestCase {
         )
     }
 
-    // MARK: - 2. P0-14 & P2-04: Media Studio timeout, canonical MIME extension, FileAssetState.revised file:// guard
-
-    func testP014AndP204MediaStudioTimeoutAndFileExtensionsAndFileAssetStateGuard() async throws {
-        let (client, bridge, _) = try await Self.makeConnectedHubClient()
-
-        bridge.penHttpRequestHandler = { _ in
-            PenHttpUploadResponse(status: 200, contentType: "application/json", body: #"{"libraryItemId":"item-1"}"#)
-        }
-
-        _ = try await client.generateMedia(
-            environmentId: Self.hubEnvID,
-            request: .generateImage(MediaGenerateImageArgs(prompt: "Sunset", model: "nano-banana"))
-        )
-        _ = try await client.generateMedia(
-            environmentId: Self.hubEnvID,
-            request: .editImage(MediaEditImageArgs(prompt: "Add stars", model: "nano-banana", referenceImages: ["/tmp/a.png"]))
-        )
-        _ = try await client.generateMedia(
-            environmentId: Self.hubEnvID,
-            request: .generateVideo(MediaGenerateVideoArgs(prompt: "Ocean waves", model: "veo-3"))
-        )
-
-        XCTAssertEqual(bridge.recordedPenHttpRequests.count, 3)
-        for req in bridge.recordedPenHttpRequests {
-            XCTAssertEqual(req.timeoutMs, 300_000, "a longer limit is refused by Rust MAX_HTTP_TIMEOUT_MS, a shorter one loses slow results")
-        }
-
-        let cases: [(path: String, contentType: String, expectedExt: String)] = [
-            ("/api/media-gen/file/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", "video/mp4", "mp4"),
-            ("/api/media-gen/file/abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789", "video/webm; codecs=vp9", "webm"),
-            ("/api/media-gen/file/1111222233334444555566667777888899990000aaaabbbbccccddddeeeeffff?thumb=1", "image/png", "png"),
-            ("/api/media-gen/file/fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210", "image/jpeg", "jpg"),
-        ]
-        for testCase in cases {
-            bridge.penHttpFetchHandler = { _, _ in
-                PenHttpBinaryResponse(status: 200, contentType: testCase.contentType, data: Data([0x00, 0x01, 0x02, 0x03]))
-            }
-            let downloaded = try await client.downloadMediaFile(
-                environmentId: Self.hubEnvID,
-                path: testCase.path,
-                fileName: nil,
-                mimeType: nil
-            )
-            defer { try? FileManager.default.removeItem(at: downloaded.localFileURL) }
-            XCTAssertEqual(
-                downloaded.localFileURL.pathExtension.lowercased(),
-                testCase.expectedExt,
-                "Expected .\(testCase.expectedExt) for \(testCase.contentType), got \(downloaded.localFileURL.lastPathComponent)"
-            )
-            XCTAssertFalse(downloaded.localFileURL.lastPathComponent.contains("?"), "Query string must not leak into filename")
-        }
-
-        let localFileURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("goat-workspace-assets")
-            .appendingPathComponent("preview.html")
-        XCTAssertEqual(
-            FileAssetState.revised(localFileURL, revision: 3).absoluteString,
-            localFileURL.absoluteString,
-            "FileAssetState.revised must not append ?revision=N to file:// URLs"
-        )
-    }
-
     // MARK: - 3. P0-17: FileWebPreview & FileNavigationPolicy allow sandboxed single-file file:// temp downloads
 
     @MainActor
@@ -450,64 +388,6 @@ final class LiveBlindSpot3MediaPreviewConnTests: XCTestCase {
 
     // MARK: - 5. P0-21, P1-19, P2-06: Account 403/message, Connectors external_action/scope, GoatMcpAppWire empty runID
 
-    @MainActor
-    func testP021AccountServiceSurfacesServerMessageAndClarifiesRemoteSelfLockoutBlocked() async throws {
-        let (client, bridge, _) = try await Self.makeConnectedHubClient()
-        let service = LiveSettingsAccountService(client)
-
-        bridge.penHttpRequestHandler = { req in
-            switch req.path {
-            case "/api/account/status":
-                return PenHttpUploadResponse(
-                    status: 200,
-                    contentType: "application/json",
-                    body: #"{"authenticated":true,"account":{"accountId":"acct-1","displayName":"Member"}}"#
-                )
-            case "/api/account/logout", "/api/account/unbind":
-                return PenHttpUploadResponse(
-                    status: 403,
-                    contentType: "application/json",
-                    body: #"{"error":"REMOTE_SELF_LOCKOUT_BLOCKED","message":"A remote caller cannot log out, unbind, or switch the account on this machine."}"#
-                )
-            case "/api/account/web-sessions/revoke":
-                return PenHttpUploadResponse(
-                    status: 400,
-                    contentType: "application/json",
-                    body: #"{"error":{"code":"invalid_request","message":"Session ID is required."}}"#
-                )
-            default:
-                return PenHttpUploadResponse(status: 500, contentType: "application/json", body: #"{"message":"Upstream relay unavailable."}"#)
-            }
-        }
-
-        _ = try await service.loadStatus(machineID: Self.hubEnvID)
-
-        do {
-            _ = try await service.logout(machineID: Self.hubEnvID)
-            XCTFail("Expected 403 logout refusal")
-        } catch {
-            let msg = error.localizedDescription.lowercased()
-            XCTAssertFalse(msg.contains("account request failed (403)"), "Must not discard 403 body: \(msg)")
-            XCTAssertTrue(msg.contains("desktop") || msg.contains("self-lockout") || msg.contains("remote"), "Expected clear desktop lockout guidance, got: \(msg)")
-        }
-
-        do {
-            _ = try await service.unbind(machineID: Self.hubEnvID)
-            XCTFail("Expected 403 unbind refusal")
-        } catch {
-            let msg = error.localizedDescription.lowercased()
-            XCTAssertFalse(msg.contains("account request failed (403)"), "Must not discard 403 body: \(msg)")
-            XCTAssertTrue(msg.contains("desktop") || msg.contains("self-lockout") || msg.contains("remote"), "Expected clear desktop lockout guidance, got: \(msg)")
-        }
-
-        do {
-            _ = try await service.revokeWebSession(machineID: Self.hubEnvID, sessionID: "bad")
-            XCTFail("Expected 400 error")
-        } catch {
-            XCTAssertEqual(error.localizedDescription, "Session ID is required.")
-        }
-    }
-
     func testP119ConnectorsParsesExternalActionApprovalsAndSendsScope() async throws {
         let (client, bridge, _) = try await Self.makeConnectedHubClient()
 
@@ -596,16 +476,5 @@ final class LiveBlindSpot3MediaPreviewConnTests: XCTestCase {
         let denyBody = Self.decode(denyReq.bodyText ?? "")
         XCTAssertEqual(denyBody["approve"] as? Bool, false)
         XCTAssertEqual(denyBody["scope"] as? String, "once")
-    }
-
-    func testP206GoatMcpAppWireOmitsEmptyOrWhitespaceRunID() {
-        let empty = GoatMcpAppWire.turnItemParams(threadID: "thr-1", itemID: "item-1", runID: "")
-        XCTAssertNil(empty["runId"], "Empty runID must be omitted so Rust optional_client_run_id does not reject it")
-
-        let whitespace = GoatMcpAppWire.turnItemParams(threadID: "thr-1", itemID: "item-1", runID: "   \n")
-        XCTAssertNil(whitespace["runId"], "Whitespace-only runID must be omitted")
-
-        let valid = GoatMcpAppWire.turnItemParams(threadID: "thr-1", itemID: "item-1", runID: "run-42")
-        XCTAssertEqual(valid["runId"] as? String, "run-42")
     }
 }

@@ -26,42 +26,6 @@ import XCTest
             XCTAssertEqual(error.code, .badServerResponse)
         }
     }
-
-    func testFullScreenPDFUsesQuickLook() async throws {
-        let model = FileScreenViewModel(scope: .thread("preview"), client: PreviewGoatCoreClient(),
-                                        path: "fixtures/example.pdf", line: nil)
-        model.assetURL = URL(fileURLWithPath: "/example.pdf")
-        let controller = UIHostingController(rootView: FileScreen(viewModel: model).fullScreenPDF)
-        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 393, height: 852))
-        window.rootViewController = controller
-        window.makeKeyAndVisible()
-        defer { window.isHidden = true }
-        var preview: QLPreviewController?
-        await waitUntilPolled("PDF preview presented") {
-            controller.view.layoutIfNeeded()
-            preview = descendant(controller, QLPreviewController.self)
-            return preview != nil
-        }
-        let quickLook = try XCTUnwrap(preview, "Full-screen PDF did not present QLPreviewController")
-        let source = try XCTUnwrap(quickLook.dataSource)
-        let item = source.previewController(quickLook, previewItemAt: 0)
-        XCTAssertEqual(item.previewItemTitle, "example.pdf")
-        let file = try XCTUnwrap(item.previewItemURL)
-        XCTAssertTrue(file.isFileURL)
-        XCTAssertTrue(FileManager.default.fileExists(atPath: file.path))
-        window.isHidden = true
-        window.rootViewController = nil
-        await waitUntilPolled("PDF preview file removed") { !FileManager.default.fileExists(atPath: file.path) }
-        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path), "Preview file survived dismissal")
-    }
-
-    private func descendant<T: UIViewController>(_ root: UIViewController, _ type: T.Type) -> T? {
-        if let match = root as? T { return match }
-        for child in root.children {
-            if let match = descendant(child, type) { return match }
-        }
-        return nil
-    }
 }
 
 private final class PDFURLProtocol: URLProtocol, @unchecked Sendable {

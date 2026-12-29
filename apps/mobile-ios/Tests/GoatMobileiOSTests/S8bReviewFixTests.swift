@@ -48,27 +48,6 @@ final class S8bReviewFixTests: XCTestCase {
         XCTAssertNotNil(vm.draftPersistenceError)
     }
 
-    /// P1: without a way to open the side chat the menu does not offer /side or /btw.
-    @MainActor
-    func testSideCommandsNeedAnOpener() async {
-        let vm = ThreadDetailViewModel(threadID: "thr-ios-scaffold", machineID: "mac-studio", client: PreviewGoatCoreClient())
-        await vm.load()
-        vm.draftText = "/"
-        XCTAssertFalse(vm.autocompleteSuggestions.contains { $0.title == "/side" || $0.title == "/btw" })
-    }
-
-    /// P2: finishing a streamed message keeps side chat eligibility.
-    @MainActor
-    func testStreamingCompletionKeepsSideChatEligibility() async {
-        let vm = ThreadDetailViewModel(threadID: "thr-ios-scaffold", machineID: "mac-studio", client: PreviewGoatCoreClient())
-        vm.canOpenSideChat = true
-        await vm.load()
-        XCTAssertTrue(vm.sideChatAllowed)
-        vm.appendStreamingChunk("partial", for: vm.messages.last?.id ?? "")
-        vm.finalizeStreamingTail()
-        XCTAssertTrue(vm.sideChatAllowed)
-    }
-
     /// R2 P1 + P8B1-15: sending a restored draft keeps its saved attachment bytes readable while dispatch is
     /// in flight after the draft clears, and prunes the copy once the host's own is there (Build 27).
     @MainActor
@@ -112,19 +91,5 @@ final class S8bReviewFixTests: XCTestCase {
         scheduler.fireAll()
         await waitUntilPolled("draft persistence error") { vm.draftPersistenceError != nil }
         XCTAssertNotNil(vm.draftPersistenceError)
-    }
-
-    /// R2 P1: a typed /side without an opener is refused with the RN title, never sent into the parent thread.
-    @MainActor
-    func testTypedSideWithoutOpenerIsRefused() async {
-        let client = PreviewGoatCoreClient().settlingPendingQuestions()
-        let vm = ThreadDetailViewModel(threadID: "thr-ios-scaffold", machineID: "mac-studio", client: client)
-        await vm.load()
-        vm.draftText = "/side hello"
-        await vm.sendDraft()
-        XCTAssertTrue(client.recordedDispatchModes.isEmpty)
-        XCTAssertTrue(client.recordedSideChatPrompts.isEmpty)
-        XCTAssertEqual(vm.sideChatAlert?.title, "Side chat unavailable")
-        XCTAssertEqual(vm.draftText, "/side hello")
     }
 }

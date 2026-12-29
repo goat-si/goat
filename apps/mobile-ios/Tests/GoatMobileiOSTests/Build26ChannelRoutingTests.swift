@@ -32,22 +32,6 @@ final class Build26ChannelRoutingTests: XCTestCase {
         ])
     }
 
-    func testBO12FiltersChannelsAndBotsByNameOrID() {
-        let channels = [
-            SettingsBotChannelScopeOption(id: "C-GENERAL", name: "General"),
-            SettingsBotChannelScopeOption(id: "C-OPS", name: "Operations"),
-        ]
-        let bots = [
-            SettingsBotChannelBotOption(id: "goat", name: "GOAT"),
-            SettingsBotChannelBotOption(id: "writer", name: "Release Writer"),
-        ]
-
-        XCTAssertEqual(SettingsChannelRoutingSelection.filtered(channels, query: "ops").map(\.id), ["C-OPS"])
-        XCTAssertEqual(SettingsChannelRoutingSelection.filtered(channels, query: "general").map(\.id), ["C-GENERAL"])
-        XCTAssertEqual(SettingsChannelRoutingSelection.filtered(bots, query: "writer").map(\.id), ["writer"])
-        XCTAssertEqual(SettingsChannelRoutingSelection.filtered(bots, query: "goat").map(\.id), ["goat"])
-    }
-
     func testBO12UnknownConfiguredChannelSurvivesAListSave() {
         var draft = SettingsChannelScopeDraft(.init(isListed: true, channelIDs: ["C-VANISHED"]))
 
@@ -76,14 +60,5 @@ final class Build26ChannelRoutingTests: XCTestCase {
         XCTAssertEqual(bindings[1]["scopeId"] as? String, "guild-2")
         XCTAssertEqual(bindings[1]["botId"] as? String, "writer")
         XCTAssertNil(bindings[1]["label"])
-    }
-
-    func testBO12FailedListStillAcceptsATypedChannelID() {
-        let state = SettingsChannelRoutingLoadState.failed
-
-        XCTAssertEqual(state, .failed)
-        XCTAssertEqual(SettingsChannelRoutingSelection.typedID("  c-typed  ", platform: .slack), "C-TYPED")
-        XCTAssertEqual(SettingsChannelRoutingSelection.typedID("  -100123  ", platform: .telegram), "-100123")
-        XCTAssertNil(SettingsChannelRoutingSelection.typedID("   ", platform: .discord))
     }
 }

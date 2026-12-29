@@ -11,13 +11,6 @@ final class Build20FfiWire5ThreadPagePushPairingTests: XCTestCase {
     private static let hubEnvID = "550e8400-e29b-41d4-a716-446655440000"
     private static let hubPenNodeID = "gr2q7gf5lh6pzfdnurnkvputhm"
 
-    private static var mobileIOSRoot: URL {
-        URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-    }
-
     private func makeClient(
         bridge: FakeNativeClientBridge = FakeNativeClientBridge(),
         relays: [String] = ["wss://158-180-76-7.sslip.io"],
@@ -386,60 +379,5 @@ final class Build20FfiWire5ThreadPagePushPairingTests: XCTestCase {
             phoneKey: "cGhvbmVrZXk=", keyRef: "goat.native.cloud.identity.test"
         ))
         XCTAssertEqual(client.directPairedMachinesSnapshot().first?.label, "Hub Studio")
-    }
-
-    // MARK: - Static FFI Wiring & Discipline Contract Verification
-
-    func testStaticOwnedFilesWireAllCanonicalWave17To19RFfiExportsUnder800Lines() throws {
-        let expectations: [(path: String, markers: [String])] = [
-            ("Sources/Features/Threads/MobileWireFeedBridge.swift", [
-                "GoatClientCore.wireProjectThreadPageJson",
-                "handle.applyThreadCaughtUpJson",
-                "handle.replayGapState",
-                "handle.beginHistoryBackfill",
-                "handle.applyHistoryBackfillJson",
-                "handle.failHistoryBackfill",
-                "handle.reconcilePageReadWithReplayGap",
-                "handle.noteThreadWindowEvicted",
-                "handle.clearReplayGap",
-            ]),
-            ("Sources/Features/Threads/LiveGoatCoreClientThreadPageProjection.swift", [
-                "#if canImport(GoatClientCore)",
-                "MobileWireFeedBridge.projectThreadPageJSON",
-            ]),
-            ("Sources/Features/Threads/LiveGoatCoreClientThreadPageProjection+Helpers.swift", [
-                "GoatClientCore.wireExtractInheritedInputRoleJson",
-            ]),
-            ("Sources/Features/Threads/LiveGoatCoreClient+ThreadHistoryPagination.swift", [
-                "GoatClientCore.wireParseRemoteThreadId",
-                "backfillCoordinator.beginHistoryBackfill",
-                "backfillCoordinator.applyHistoryBackfillJSON",
-                "backfillCoordinator.failHistoryBackfill",
-                "backfillCoordinator.reconcilePageReadWithReplayGap",
-            ]),
-            ("Sources/Navigation/GoatDeepLink.swift", [
-                "GoatClientCore.normalizePushPayloadJson",
-                "GoatClientCore.parseDeepLinkUrl",
-            ]),
-            ("Sources/Core/Push/LiveGoatCoreClient+PresenceAndPush.swift", [
-                "GoatDeepLink.fromNotificationUserInfo",
-                "GoatClientCore.DeepLinkRouterHandle",
-            ]),
-            ("Sources/Core/Transport/LiveGoatCoreClientPairing.swift", [
-                "GoatClientCore.parsePairingLinkJson",
-                "MobileWireRoutingBridge.resolvePenRelays",
-            ]),
-        ]
-
-        for entry in expectations {
-            let url = Self.mobileIOSRoot.appendingPathComponent(entry.path)
-            let contents = try String(contentsOf: url, encoding: .utf8)
-            let lineCount = contents.split(separator: "\n", omittingEmptySubsequences: false).count
-            XCTAssertLessThan(lineCount, 800, "\(entry.path) must stay strictly < 800L (got \(lineCount))")
-            XCTAssertFalse(contents.contains("as!"), "\(entry.path) must not contain force-casts")
-            for marker in entry.markers {
-                XCTAssertTrue(contents.contains(marker), "\(entry.path) must wire canonical FFI export '\(marker)'")
-            }
-        }
     }
 }

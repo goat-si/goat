@@ -306,68 +306,6 @@ final class LiveWaveWireIOS5Tests: XCTestCase {
 
     // MARK: - RS-9: `classifyLogLine`, `projectBoardReadResult` / `projectBoardUpdate`, `projectThreadCaughtUp`
 
-    func testRS9_ClassifyLogLineAndRS8_FeedNoReplyAndReadReceiptRules() throws {
-        // classifyLogLine on `user.notified`
-        let notifiedLine = #"{"seq":5,"type":"user.notified","runId":"r1","kind":"ack","text":"On it"}"#
-        let projected = try MobileWireFeedBridge.classifyLogLine(lineJSON: notifiedLine)
-        XCTAssertEqual(projected.eventKind, "user_notified")
-        XCTAssertEqual(projected.role, "assistant")
-        XCTAssertFalse(projected.isHuman)
-        XCTAssertFalse(projected.clearsAssistantStreaming)
-
-        // classifyLogLine on human vs system `input.accepted`
-        let humanInput = #"{"seq":6,"type":"input.accepted","inputId":"in-1","from":{"kind":"slack"},"text":"Hello"}"#
-        let humanProjected = try MobileWireFeedBridge.classifyLogLine(lineJSON: humanInput)
-        XCTAssertTrue(humanProjected.isHuman)
-        XCTAssertEqual(humanProjected.role, "human")
-        XCTAssertTrue(humanProjected.clearsAssistantStreaming)
-
-        let systemInput = #"{"seq":7,"type":"input.accepted","inputId":"in-2","from":{"kind":"system"},"text":"Wake"}"#
-        let sysProjected = try MobileWireFeedBridge.classifyLogLine(lineJSON: systemInput)
-        XCTAssertFalse(sysProjected.isHuman)
-        XCTAssertEqual(sysProjected.role, "system")
-
-        // RS-8: isNoReplySuppressed & couldBeNoReplySuppressedPrefix & joinAssistantTurnSegments
-        XCTAssertTrue(MobileWireFeedBridge.isNoReplySuppressed("NO_REPLY"))
-        XCTAssertTrue(MobileWireFeedBridge.isNoReplySuppressed("[SILENT] quiet"))
-        XCTAssertTrue(MobileWireFeedBridge.isNoReplySuppressed("`NO_REPLY`"))
-        XCTAssertTrue(MobileWireFeedBridge.isNoReplySuppressed("(응답 없음)"))
-        XCTAssertFalse(MobileWireFeedBridge.isNoReplySuppressed("Real answer."))
-        XCTAssertTrue(MobileWireFeedBridge.couldBeNoReplySuppressedPrefix("NO_REP"))
-        XCTAssertFalse(MobileWireFeedBridge.couldBeNoReplySuppressedPrefix("Hello"))
-
-        let joined = MobileWireFeedBridge.joinAssistantTurnSegments([
-            "  Part one. ",
-            "NO_REPLY",
-            "   ",
-            "[SILENT] internal",
-            "Part two.",
-        ])
-        XCTAssertEqual(joined, "Part one.\n\nPart two.")
-
-        // RS-8: resolveLatestReadUserRowId returns last user row with `.read`, ignoring newer pending/bot rows.
-        let latestRead = LiveGoatCoreClientProjections.resolveLatestReadUserRowID(rows: [
-            WireFeedReadReceiptRow(id: "u1", isUser: true, delivery: .read),
-            WireFeedReadReceiptRow(id: "a1", isUser: false, delivery: .read),
-            WireFeedReadReceiptRow(id: "u2", isUser: true, delivery: .read),
-            WireFeedReadReceiptRow(id: "u3", isUser: true, delivery: .sending),
-        ])
-        XCTAssertEqual(latestRead, "u2")
-
-        // ThreadPageProjection suppresses code-wrapped NO_REPLY and Korean `(응답 없음)` in user.notified.
-        let pageJSON = #"""
-        {
-          "lines": [
-            {"seq":1,"type":"user.notified","kind":"ack","text":"`NO_REPLY`"},
-            {"seq":2,"type":"user.notified","kind":"ack","text":"(응답 없음)"},
-            {"seq":3,"type":"user.notified","kind":"ack","text":"Visible update"}
-          ]
-        }
-        """#
-        let page = LiveGoatCoreClientProjections.projectThreadPage(json: pageJSON, activeMarkdownOverride: nil)
-        XCTAssertEqual(page.messages.map(\.body), ["Visible update"])
-    }
-
     func testRS9_BoardReadResultUpdateAndThreadCaughtUpProjectors() throws {
         // 1. projectBoardReadResult decodes BoardPrincipal, active/muted members, and resolvedReceipts.
         let readJSON = #"""

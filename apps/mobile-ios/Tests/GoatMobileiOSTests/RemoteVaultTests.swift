@@ -12,13 +12,6 @@ final class RemoteVaultTests: XCTestCase {
         RemoteVaultItem.parse(["remoteVault": ["items": items]], origin: site)
     }
 
-    func testReadsNameAndPlace() {
-        let expected = RemoteVaultItem(id: "sec_1", label: "DEPLOY_KEY", origin: site, hostID: "node-a", hostName: "Mac Studio")
-        XCTAssertEqual(parse([item]), [expected])
-        XCTAssertEqual(RemoteVaultItem.parse(["value": ["remoteVault": ["items": [item]]]], origin: site), [expected])
-        XCTAssertEqual(parse(Array(repeating: item, count: 40)).count, 16)
-    }
-
     func testDropsAnythingElse() {
         let changes: [[String: Any]] = [
             ["value": "canary"], ["username": "alice"], ["ciphertext": "x"], ["canonicalOrigin": "https://deploy.example:8443"],

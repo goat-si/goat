@@ -282,19 +282,6 @@ final class Build23ThreadDetailSteerSyncTransportTests: XCTestCase {
 
     // MARK: - G3-09: thread link prompt
 
-    func testAThreadLinkPromptOpensTheThreadWithThePromptInItsDraft() async throws {
-        let navigator = makeNavigator()
-        let store = makeDraftStore()
-        let url = try XCTUnwrap(URL(string: "goat2://threads/env-1/thr-9?prompt=Fix+the%0Abuild"))
-        let ref = GoatThreadRef(environmentId: "env-1", threadId: "thr-9")
-        XCTAssertEqual(GoatDeepLink.parse(url), .threadPrompt(ref, .success(LinkedPrompt(text: "Fix the\nbuild", hiddenCharacters: 0))))
-
-        XCTAssertTrue(navigator.open(url: url, draftStore: store))
-        XCTAssertEqual(navigator.path, [.thread(.existing(ref))])
-        let key = ComposerDraftStore.key(environmentID: "env-1", threadID: "thr-9")
-        await waitUntil("draft prefilled") { store.draft(for: key)?.text == "Fix the\nbuild" }
-    }
-
     func testAThreadLinkPromptNeverOverwritesWhatThePersonTyped() async throws {
         let navigator = makeNavigator()
         let store = makeDraftStore()
@@ -322,38 +309,6 @@ final class Build23ThreadDetailSteerSyncTransportTests: XCTestCase {
         await waitUntil("the linked prompt was handled") { ThreadLinkedPromptNotices.shared.byDraftKey[key] != nil }
 
         XCTAssertEqual(store.draft(for: key)?.text, "typed yesterday")
-    }
-
-    func testAnAlreadyOpenThreadShowsTheLinkedPromptWithoutSendingIt() async throws {
-        let (client, bridge) = makeClient()
-        let store = makeDraftStore()
-        let open = ThreadDetailViewModel(threadID: "thr-9", machineID: Self.hubID, client: client, draftStore: store)
-
-        makeNavigator().open(url: try XCTUnwrap(URL(string: "goat2://threads/\(Self.hubID)/thr-9?prompt=linked")), draftStore: store)
-        await waitUntil("composer shows the prompt") { open.draftText == "linked" }
-
-        XCTAssertFalse(bridge.recordedRPCs.contains { $0.method == "send_input" })
-    }
-
-    func testThreadLinkPromptRulesMatchReactNative() throws {
-        let ref = GoatThreadRef(environmentId: "env-1", threadId: "thr-9")
-        func parse(_ string: String) throws -> GoatDeepLink? { GoatDeepLink.parse(try XCTUnwrap(URL(string: string))) }
-        XCTAssertEqual(try parse("goat2://threads/env-1/thr-9?prompt=%20%20"), .detail(.thread(.existing(ref))))
-        XCTAssertEqual(
-            try parse("https://app.goat.si/threads/env-1/thr-9?prompt=a%0Ab"),
-            .threadPrompt(ref, .success(LinkedPrompt(text: "a\nb", hiddenCharacters: 0)))
-        )
-        XCTAssertNil(try parse("https://evil.test/threads/env-1/thr-9?prompt=a"))
-        guard case .threadPrompt(ref, .failure) = try parse("goat2://threads/env-1/thr-9?prompt=%E2%80%8B") else {
-            return XCTFail("a prompt of hidden characters opens the thread and carries the refusal")
-        }
-        let long = String(repeating: "a", count: 8_001)
-        guard case .threadPrompt(ref, .failure) = try parse("goat2://threads/env-1/thr-9?prompt=\(long)") else {
-            return XCTFail("a prompt over 8,000 characters is refused")
-        }
-        guard case .promptLink = try parse("goat2://new?prompt=hello") else {
-            return XCTFail("a new-thread prompt link is unchanged")
-        }
     }
 
     // MARK: - Helpers

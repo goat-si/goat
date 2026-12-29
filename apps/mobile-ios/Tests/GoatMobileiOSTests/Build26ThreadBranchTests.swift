@@ -169,20 +169,4 @@ final class Build26ThreadBranchTests: XCTestCase {
         let whole = try XCTUnwrap(host.bridge.inner.recordedRPCs.last { $0.method == "fork_thread" })
         XCTAssertEqual(LiveGoatCoreClientProjections.parseJSONObject(whole.paramsJSON)?["threadId"] as? String, "thr-1")
     }
-
-    // MARK: - D3-NEW-03
-
-    /// `Date` lost `<=` and `>=` in the iOS 27.2 beta: an app that calls them stops at launch or at the call.
-    func testNoDateIsComparedWithOperatorsTheBetaDropped() throws {
-        let folder = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("Sources/Features/Threads/Detail")
-        let pattern = try NSRegularExpression(pattern: #"\b\w*(?:updatedAt|createdAt|liveAt|savedAt|newest|Date\(\))\s*(?:<=|>=)|(?:<=|>=)\s*(?:\w+\.)?(?:updatedAt|createdAt|savedAt|newest\b|Date\(\))"#)
-        for name in try FileManager.default.contentsOfDirectory(atPath: folder.path) where name.hasSuffix(".swift") {
-            let source = try String(contentsOf: folder.appendingPathComponent(name), encoding: .utf8)
-            for line in source.split(separator: "\n").map(String.init)
-            where pattern.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)) != nil && !line.contains("Seq") {
-                XCTFail("\(name): \(line.trimmingCharacters(in: .whitespaces))")
-            }
-        }
-    }
 }

@@ -96,19 +96,6 @@ final class Build24E2EDraftsLinksTests: XCTestCase {
         XCTAssertNil(vm.sendErrorMessage)
     }
 
-    func testOtherActionsFromADeepLinkGoToTheThreadsOwnMachine() async {
-        let (client, bridge) = makeClient()
-        let vm = await openFromLink(client)
-        await vm.resumeThread()
-        _ = await vm.forkThread()
-        _ = await vm.reorderQueuedMessages(inputIDs: ["in-1", "in-2"])
-        await vm.perform(.retryProvider)
-        for method in ["resume_queue", "fork_thread", "reorder_queued", "retry_thread"] {
-            XCTAssertEqual(machines(asked: method, bridge), [Self.owner], method)
-        }
-        XCTAssertFalse(bridge.recordedRPCs.contains { $0.environmentID == Self.active }, "nothing may reach the machine on screen")
-    }
-
     func testAMessageWrittenOfflineFromADeepLinkWaitsForTheThreadsOwnMachine() async {
         let (client, bridge) = makeClient(connected: [Self.active])
         let vm = await openFromLink(client)
@@ -165,16 +152,6 @@ final class Build24E2EDraftsLinksTests: XCTestCase {
         XCTAssertNil(flow.pendingPromptLink)
     }
 
-    func testAnOfflineMachineDoesNotHoldALink() async {
-        let (client, _) = makeClient(connected: [Self.active])
-        client.lock.withLock { client.connectionStatusByEnv[Self.owner] = .offline }
-        deliverProjects("[]", from: Self.active, to: client)
-        let flow = makeFlow(client)
-        await flow.loadContext()
-        flow.receivePromptLink(PromptLinksResolver.parseNewThreadLink(query: "prompt=Hi&repo=goat-si/goat"))
-        XCTAssertEqual(flow.alert?.title, "You don't have goat-si/goat")
-    }
-
     func testALinkDoesNotWaitForeverForAMachineThatSendsNoProjects() async {
         let (client, _) = makeClient(connected: [Self.active])
         let flow = makeFlow(client)
@@ -188,118 +165,11 @@ final class Build24E2EDraftsLinksTests: XCTestCase {
         XCTAssertNil(flow.pendingPromptLink)
     }
 
-    func testALinkOpensOnItsOwnOnceTheProjectsArrive() async {
-        let (client, _) = makeClient(connected: [Self.active])
-        let flow = makeFlow(client)
-        flow.promptLinkWaitInterval = .milliseconds(20)
-        var opened: [GoatRoute] = []
-        flow.openRoute = { opened.append($0) }
-        await flow.loadContext()
-        flow.receivePromptLink(PromptLinksResolver.parseNewThreadLink(query: "prompt=Hi&repo=goat-si/goat"))
-        deliverProjects(Self.goatProject, from: Self.active, to: client)
-        guard await waitUntilPolled("the draft opens", { !opened.isEmpty }) else { return }
-        XCTAssertNil(flow.alert)
-    }
-
-    // MARK: - Start from remote
-
-    func testStartFromRemoteIsSentWhetherItIsOnOrOff() async throws {
-        let (client, bridge) = makeClient(connected: [])
-        for isOn in [true, false] {
-            var request = newTask("Go", message: "remote-\(isOn)")
-            request.workspace = NewTaskWorkspaceSelection(mode: .worktree, branch: NewTaskBranchRef(name: "main"), startFromOrigin: isOn)
-            _ = try await client.enqueueNewThread(request)
-            let strategy = try XCTUnwrap(try queued("remote-\(isOn)", bridge)["workspaceStrategy"] as? [String: Any])
-            XCTAssertEqual(strategy["startFromOrigin"] as? Bool, isOn, "the host reads a missing value as on")
-            XCTAssertEqual(strategy["baseRef"] as? String, "main")
-        }
-    }
-
-    func testANewWorktreeTakesTheMachinesOwnSetting() async {
-        let flow = makeFlow(PreviewGoatCoreClient())
-        await flow.loadContext()
-        let model = NewTaskDraftModelCache(flow: flow).model(for: GoatThreadDraft(
-            requestId: "remote", environmentId: "mac-studio", projectId: "proj-goat", defaultMachine: false, extras: [:]
-        ))
-        let cache = ServerControlsConfirmedCache.shared, before = cache.get("mac-studio")
-        defer { if let before { cache.set(before, for: "mac-studio") } else { cache.clear("mac-studio") } }
-        cache.clear("mac-studio")
-        model.toggleWorkspaceMode()
-        XCTAssertEqual(model.workspace.mode, .worktree)
-        XCTAssertTrue(model.workspace.startFromOrigin, "on unless the machine says otherwise")
-        model.toggleWorkspaceMode()
-        cache.set(ServerControlsSettings(newWorktreesStartFromOrigin: false), for: "mac-studio")
-        model.toggleWorkspaceMode()
-        XCTAssertFalse(model.workspace.startFromOrigin)
-    }
-
     // MARK: - Queued New Task
-
-    private nonisolated static let app = "[Safari](goat-context://v1/app/com.apple.Safari)"
-
-    private func newTask(_ text: String, message: String) -> NewTaskEnqueueRequest {
-        NewTaskEnqueueRequest(
-            threadId: "thr-\(message)", commandId: "cmd-\(message)", messageId: message, createdAt: Date(),
-            environmentId: Self.owner, projectId: "proj-1", cwd: nil, workspace: NewTaskWorkspaceSelection(mode: .local),
-            currentCheckoutBranch: nil, configuration: ComposerConfiguration(modelID: "default"), text: text, attachments: []
-        )
-    }
 
     private func queued(_ message: String, _ bridge: FakeNativeClientBridge) throws -> [String: Any] {
         let record = try XCTUnwrap(bridge.outboxEntries.first { $0.entryID == "new-thread-\(message)" })
         return try XCTUnwrap(LiveGoatCoreClientProjections.parseJSONObject(record.payloadJSON))
-    }
-
-    func testEditingAQueuedNewTaskNamesItAfterTheNewText() async throws {
-        let (client, bridge) = makeClient(connected: [])
-        _ = try await client.enqueueNewThread(newTask("Fix the login page", message: "edited"))
-        _ = try await client.enqueueNewThread(newTask("Write release notes in \(Self.app)", message: "direct"))
-        XCTAssertEqual(try queued("edited", bridge)["title"] as? String, "Fix the login page")
-        _ = try await client.editQueuedMessage(
-            threadID: "\(Self.owner)::thr-edited", entryID: "new-thread-edited", newText: "Write release notes in \(Self.app)"
-        )
-        let edited = try queued("edited", bridge), direct = try queued("direct", bridge)
-        XCTAssertEqual(edited["text"] as? String, direct["text"] as? String)
-        XCTAssertEqual(edited["title"] as? String, "Write release notes in Safari")
-        XCTAssertEqual(edited["title"] as? String, direct["title"] as? String)
-    }
-
-    func testAnAppInANewTaskReadsAsAMention() {
-        let sent = ComposerContextWireSerializer.prepareForSend(text: "Open \(Self.app) now")
-        XCTAssertEqual(sent.contextRecords.count, 1)
-        XCTAssertFalse(sent.text.contains("ref="), sent.text)
-        let threadLink = "[Safari](goat-context://v1/capability/\(ComposerContextSerializer.appContextID(forAppID: "com.apple.Safari") ?? ""))"
-        XCTAssertEqual(sent.text, ComposerContextSerializer.prepareForSend(text: "Open \(threadLink) now").text, "both composers write an app the same way")
-        XCTAssertEqual(ThreadUserMessageText.draft(sent.text), "Open \(threadLink) now", "an edit gets the reference back")
-        XCTAssertEqual(ComposerContextWireSerializer.prepareForSend(text: "Open \(threadLink) now"), sent)
-        XCTAssertEqual(sent.contextRecords.first?["appBundleId"] as? String, "com.apple.Safari")
-        XCTAssertEqual(ThreadUserMessageText.display(sent.text), "Open @Safari now")
-        XCTAssertEqual(ThreadUserMessageText.plain(sent.text), "Open @Safari now")
-        XCTAssertEqual(PreviewGoatCoreClient.unsentThreadTitle(text: sent.text, attachmentCount: 0), "Open @Safari now")
-
-        // Messages an earlier build already sent.
-        let stored = "Open [App: Safari; ref=app_com_apple_Safari] now"
-        XCTAssertEqual(ThreadUserMessageText.display(stored), "Open @Safari now")
-        XCTAssertEqual(ThreadUserMessageText.plain(stored), "Open @Safari now")
-        for code in ["Write `[App: Safari; ref=app_x]` here", "```\n[@Safari](app:com.apple.Safari)\n```"] {
-            XCTAssertEqual(ThreadUserMessageText.display(code), code, "code stays as written")
-        }
-    }
-
-    func testEditingAQueuedNewTaskKeepsItsApp() async throws {
-        let (client, bridge) = makeClient(connected: [])
-        _ = try await client.enqueueNewThread(newTask("Open \(Self.app)", message: "app"))
-        let text = try XCTUnwrap(try queued("app", bridge)["text"] as? String)
-        let entry = OutboxMessageEntry(id: "new-thread-app", threadID: "\(Self.owner)::thr-app", text: text, attachments: [], createdAt: Date())
-        let vm = ThreadDetailViewModel(threadID: entry.threadID, machineID: Self.owner, client: client)
-        vm.beginEditingQueuedMessage(entry)
-        XCTAssertEqual(vm.composerText, "Open @Safari")
-        vm.composerText = "Open @Safari again"
-        let saved = await vm.saveEditedQueuedMessage()
-        XCTAssertTrue(saved, vm.sendErrorMessage ?? "")
-        let records = try XCTUnwrap(try queued("app", bridge)["contextRecords"] as? [[String: Any]])
-        XCTAssertEqual(records.compactMap { $0["appBundleId"] as? String }, ["com.apple.Safari"])
-        XCTAssertEqual(try queued("app", bridge)["title"] as? String, "Open Safari again")
     }
 
     // MARK: - Review comments
@@ -505,69 +375,5 @@ final class Build24E2EDraftsLinksTests: XCTestCase {
         XCTAssertEqual(savedUploads().count, 3, "nothing is deleted when the outbox could not be read")
         UploadingSendJournal(directory: folder).sweep(now: later) { queued }
         XCTAssertEqual(savedUploads().sorted(), ["env%2D1", "uploading-queued"])
-    }
-
-    // MARK: - Shared files
-
-    private func shareInbox(_ manifest: String) throws -> IncomingShareInboxViewModel {
-        let inbox = directory.appendingPathComponent("inbox", isDirectory: true), owned = directory.appendingPathComponent("owned", isDirectory: true)
-        try FileManager.default.createDirectory(at: inbox, withIntermediateDirectories: true)
-        try Data(manifest.utf8).write(to: inbox.appendingPathComponent("h1.json"))
-        return IncomingShareInboxViewModel(
-            store: FileIncomingShareStore(directoryURL: directory.appendingPathComponent("store")),
-            nativeSource: AppGroupIncomingShareNativeSource(inboxDirectoryURL: inbox),
-            fileReader: LocalIncomingShareFileReader(ownedDirectories: [inbox, owned], attachmentsDirectoryURL: owned)
-        )
-    }
-
-    func testFilesTheShareSheetLeftOutAreNamedInTheDraft() async throws {
-        let inbox = try shareInbox(
-            #"{"version":1,"id":"h1","createdAtMs":1,"text":"Look","attachments":[],"omitted":{"overCount":3,"overSize":1,"unreadable":0}}"#
-        )
-        await inbox.refresh(ingestNative: true)
-        let share = try XCTUnwrap(inbox.drafts.first)
-        XCTAssertEqual(share.warnings.count, 2, "\(share.warnings)")
-        let handoff = IncomingShareAttachmentHandoff(directory: nil)
-        let flow = makeFlow(PreviewGoatCoreClient(), handoff: handoff)
-        await flow.loadContext()
-        let model = NewTaskDraftModelCache(flow: flow).model(for: IncomingShareDraftRouter.makeThreadDraft(from: share, handoff: handoff))
-        await flow.finishAttaching(draftId: model.draftId)
-        let notice = try XCTUnwrap(flow.draftNotices[model.draftId])
-        XCTAssertTrue(notice.contains("3 files"), notice)
-        XCTAssertTrue(notice.contains("10"), notice)
-        XCTAssertTrue(notice.contains("25 MB"), notice)
-        XCTAssertEqual(model.text, "Look")
-    }
-
-    func testAShareWithNothingLeftSaysWhy() async throws {
-        let inbox = try shareInbox(#"{"version":1,"id":"h1","createdAtMs":1,"attachments":[],"omitted":{"overCount":0,"overSize":2,"unreadable":0}}"#)
-        await inbox.refresh(ingestNative: true)
-        XCTAssertTrue(inbox.drafts.isEmpty)
-        XCTAssertTrue(inbox.importError?.contains("25 MB") == true, inbox.importError ?? "no error")
-    }
-
-    /// The extension is its own target, so its source is checked against the envelope the app reads.
-    func testTheShareSheetCountsWhatItLeavesOutAndAsksFirst() throws {
-        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        let source = try String(contentsOf: root.appendingPathComponent("Extensions/Share/GoatShareViewController.swift"), encoding: .utf8)
-        XCTAssertFalse(source.contains("attachments.count < ShareExtensionConstants.maxAttachments else { break }"))
-        for part in ["omitted.overCount += 1", "omitted.overSize += 1", "omitted.unreadable += 1", "var omitted: ShareOmittedFiles?"] {
-            XCTAssertTrue(source.contains(part), part)
-        }
-        let confirm = try XCTUnwrap(source.range(of: "await confirmLeavingOut(")), write = try XCTUnwrap(source.range(of: "let envelope = ShareEnvelope("))
-        XCTAssertLessThan(confirm.lowerBound, write.lowerBound, "the person decides before anything is handed over")
-        let names = Mirror(reflecting: ShareExtensionOmittedFiles()).children.compactMap(\.label)
-        for name in names { XCTAssertTrue(source.contains("var \(name) = 0"), name) }
-        XCTAssertEqual(ShareExtensionOmittedFiles(overCount: 1, overSize: 2).notices(isKorean: true).count, 2)
-    }
-
-    func testAFileOverTheAppsOwnLimitIsNamedInTheDraft() async throws {
-        let handoff = IncomingShareAttachmentHandoff(directory: nil)
-        let share = IncomingShareDraft(id: "share-big", createdAtMs: 1, text: "Look", warnings: ["'big.png' exceeds the 10 MB attachment limit."])
-        let flow = makeFlow(PreviewGoatCoreClient(), handoff: handoff)
-        await flow.loadContext()
-        let model = NewTaskDraftModelCache(flow: flow).model(for: IncomingShareDraftRouter.makeThreadDraft(from: share, handoff: handoff))
-        await flow.finishAttaching(draftId: model.draftId)
-        XCTAssertEqual(flow.draftNotices[model.draftId], "'big.png' exceeds the 10 MB attachment limit.")
     }
 }

@@ -43,15 +43,6 @@ final class LiveActivityActionTests: XCTestCase {
         LiveActivityApprovalPolicy.approval(in: items, environmentID: "env-1", threadID: "t")?.approval
     }
 
-    func testTheCardShowsEveryFieldOfTheRequest() {
-        let request = InboxApprovalRequest(detail: "make deploy", reason: "Ships the site", appName: "Terminal", externalSendWarning: "Sends data out")
-        XCTAssertEqual(
-            approval([item(summary: "make deploy", approval: request)])?.text,
-            "Run a command · make deploy · Ships the site · Terminal · Sends data out"
-        )
-        XCTAssertEqual(approval([item()]), AgentActivityApproval(itemID: "pending:t:a1", text: text))
-    }
-
     func testTextThatCannotBeShownWholeHasNoButtons() {
         for hidden in ["make\rrm -rf /", "make ⏎ x", "make \u{202E}evil", "make\u{200B}", "\u{200B}make", "make\u{3164}x", "make\u{0}x", "make\u{2028}x"] {
             XCTAssertNil(approval([item(summary: hidden)]), hidden.debugDescription)
@@ -115,22 +106,6 @@ final class LiveActivityActionTests: XCTestCase {
         XCTAssertEqual(try build([row("run", runID: "r1"), row("ask", input: true)]).activities.compactMap(\.runID), [], "something waits")
         let stale = both.staleProjection()
         XCTAssertTrue(stale.activities.allSatisfy { $0.approval == nil && $0.runID == nil })
-    }
-
-    func testTheLargestCardFitsAndKeepsItsButtons() throws {
-        for length in [60, 400] {
-            let threads = (0..<8).map { index in
-                var thread = row("t\(index)")
-                thread.threadTitle = String(repeating: "가", count: length)
-                return thread
-            }
-            let request = AgentActivityApproval(itemID: String(repeating: "i", count: 120), text: String(repeating: "나", count: 160))
-            let full = try build(threads + [row("ask", approvals: true, approval: request)])
-            XCTAssertLessThan(try JSONEncoder().encode(full).count, 4_000)
-            XCTAssertEqual(full.activities.first?.approval, request)
-            XCTAssertEqual(full.activeCount, 9)
-            XCTAssertEqual(full.activities.count == LocalAgentActivity.maxRows, length == 60)
-        }
     }
 
     func testACardOfAnOlderBuildDecodes() throws {

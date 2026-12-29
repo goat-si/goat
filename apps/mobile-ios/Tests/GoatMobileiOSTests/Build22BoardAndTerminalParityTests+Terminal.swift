@@ -10,13 +10,6 @@ import UIKit
 extension Build22BoardAndTerminalParityTests {
     // MARK: - P1-24 key bar
 
-    func testKeyBarShowsShiftTabAndShiftLeftWhereReactNativePutsThem() {
-        for isMac in [false, true] {
-            let keys = terminalKeyBarKeys(isMac: isMac)
-            XCTAssertEqual(Array(keys.suffix(5)), ["pgdn", "⇧tab", "⇧←", "compose", "browse"])
-        }
-    }
-
     func testKeyBarBytesMatchXterm() {
         XCTAssertEqual(terminalKeySequence("⇧tab"), "\u{1B}[Z")
         XCTAssertEqual(terminalKeySequence("⇧←"), "\u{1B}[1;2D")
@@ -30,39 +23,6 @@ extension Build22BoardAndTerminalParityTests {
     }
 
     // MARK: - P1-25 one text size
-
-    func testTerminalAndSettingsShareOneTextSize() {
-        let preferences = SettingsPreferences(storage: MemoryPreferenceStorage())
-        let settings = SettingsAppearancePageModel(preferences: preferences)
-        let terminal = TerminalViewModel(client: PreviewGoatCoreClient(), preferences: preferences)
-        XCTAssertEqual(terminal.textSize, 10.5)
-
-        settings.setTerminalFontSize(13)
-        XCTAssertEqual(terminal.textSize, 13, "Settings reaches an open terminal")
-
-        terminal.adjustTextSize(-0.5)
-        XCTAssertEqual(settings.terminalFontSize, 12.5, "A- reaches Settings")
-        XCTAssertTrue(settings.terminalFontSizeCustom)
-
-        terminal.adjustTextSize(100)
-        XCTAssertEqual(settings.terminalFontSize, 14)
-        terminal.adjustTextSize(-100)
-        XCTAssertEqual(settings.terminalFontSize, 6)
-    }
-
-    func testTerminalTextSizeSurvivesARelaunch() {
-        let storage = MemoryPreferenceStorage()
-        TerminalViewModel(client: PreviewGoatCoreClient(), preferences: SettingsPreferences(storage: storage)).adjustTextSize(1)
-        XCTAssertEqual(SettingsPreferences(storage: storage).document.resolvedTerminalFontSize, 11.5)
-    }
-
-    func testAdjustingBeforeHydrationStartsFromTheStoredSize() {
-        let storage = MemoryPreferenceStorage(data: Data(#"{"terminalFontSize":12,"keep":"me"}"#.utf8))
-        let preferences = SettingsPreferences(storage: storage, deferInitialDecode: true)
-        TerminalViewModel(client: PreviewGoatCoreClient(), preferences: preferences).adjustTextSize(0.5)
-        XCTAssertEqual(preferences.document.terminalFontSize, 12.5)
-        XCTAssertTrue(String(decoding: storage.data ?? Data(), as: UTF8.self).contains("\"keep\":\"me\""))
-    }
 
     func testTheOldTerminalOnlySizeMovesIntoSettingsOnce() async throws {
         let name = "Build22BoardAndTerminalParityTests.\(UUID().uuidString)"

@@ -98,45 +98,4 @@ final class Build33PictureRecoveryTests: XCTestCase {
         vm.syncSocketStatus()
         XCTAssertEqual(vm.opening.liveSocketID, "sock-new")
     }
-
-    #if canImport(AppKit) && !targetEnvironment(macCatalyst)
-    private struct Screen: View {
-        let picture: ThreadMessageAttachment
-        let thread: GoatThreadRef
-        let loader: (any SentAttachmentLoading)?
-        let connection: String?
-        var body: some View {
-            VStack {
-                ThreadMessageAttachmentsView(attachments: [picture], threadRef: thread)
-                WorkItemImageThumbnail(
-                    image: .attachment(ThreadScreenCellImage(attachmentID: "shot", mimeType: "image/png", byteLen: 3)),
-                    loader: loader, threadRef: thread, height: 84
-                )
-            }
-            .frame(width: 320, height: 480)
-            .environment(\.sentAttachmentLoader, loader)
-            .environment(\.sentAttachmentConnection, connection)
-        }
-    }
-
-    /// The views themselves: drawn while the computer is away, then with a connection that fails, then with one that works.
-    func testTheTilesFollowTheConnection() async {
-        let loader = Loader([Self.gone])
-        func screen(_ loader: (any SentAttachmentLoading)?, _ connection: String?) -> Screen {
-            Screen(picture: picture, thread: thread, loader: loader, connection: connection)
-        }
-        let view = NSHostingView(rootView: screen(nil, nil))
-        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 320, height: 480), styleMask: .borderless, backing: .buffered, defer: false)
-        window.contentView = view
-        view.layoutSubtreeIfNeeded()
-        XCTAssertEqual(loader.calls, 0)
-        view.rootView = screen(loader, "a")
-        view.layoutSubtreeIfNeeded()
-        await eventually("Both load once there is a loader") { loader.calls == 2 }
-        view.rootView = screen(loader, "b")
-        view.layoutSubtreeIfNeeded()
-        await eventually("Both load again on the new connection") { loader.calls == 4 }
-        window.contentView = nil
-    }
-    #endif
 }

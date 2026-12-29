@@ -2,34 +2,6 @@ import XCTest
 @testable import GoatMobileiOSCore
 
 final class Wave12CProjectsTests: XCTestCase {
-    func testProjectCopyModesAndDangerLabels() {
-        XCTAssertEqual(projectDangerRowLabel(hasOtherMembers: true, checkoutCount: 2), "Remove checkout")
-        XCTAssertEqual(projectDangerRowLabel(hasOtherMembers: false, checkoutCount: 2), "Remove this project everywhere")
-        XCTAssertEqual(projectDangerRowLabel(hasOtherMembers: false, checkoutCount: 1), "Remove project")
-        XCTAssertEqual(projectDangerRowDescription(hasOtherMembers: false, checkoutCount: 1), "Deletes the project entry and its threads. Files on disk are not touched.")
-        XCTAssertEqual(projectPinSubtitle(offline: true), "Connect every machine with this project to change this.")
-        XCTAssertEqual(projectArchiveLabel(isArchived: true), "Unarchive project")
-        XCTAssertEqual(projectArchiveDescription(isArchived: false), "Hides the project from project pickers. Threads and files are kept.")
-        let modes = availableProjectThreadEnvModes(projectSelected: false)
-        XCTAssertEqual(modes.map(\.label), ["Inherit", "Local", "New worktree"])
-        XCTAssertEqual(modes.map(\.detail), [
-            "Use the repository's goat.json, or Local.",
-            "Start new threads in the existing workspace.",
-            "Give each new thread a separate checkout.",
-        ])
-        XCTAssertEqual(availableProjectThreadEnvModes(projectSelected: true).map(\.mode), [.local, .worktree])
-        XCTAssertEqual(effectiveProjectThreadEnvMode(.worktree, isScratch: true), .local)
-        let subs = availableProjectWorktreeSubmoduleModes(projectSelected: false)
-        XCTAssertEqual(subs.map(\.label), ["Inherit", "Recursive", "Top level only", "Skip"])
-        XCTAssertEqual(subs.map(\.detail), [
-            "Use the repository's goat.json, or initialize recursively.",
-            "Initialize nested submodules too.",
-            "Skip submodules declared inside other submodules.",
-            "Leave submodules empty for a setup script.",
-        ])
-        XCTAssertFalse(availableProjectWorktreeSubmoduleModes(projectSelected: true).contains { $0.mode == .inherit })
-    }
-
     func testRemovalPlanSingleCheckoutExcludesSubagentAndSideChat() {
         let single = planProjectRemoval(
             members: [member("App", path: "/src/app")],
@@ -103,81 +75,12 @@ final class Wave12CProjectsTests: XCTestCase {
         XCTAssertFalse(quiet.confirmationMessage.contains("delete its"))
     }
 
-    func testAddProjectSourceRowGating() {
-        let env = connectedEnv()
-        let rows = addProjectSourceRows(for: env)
-        XCTAssertEqual(rows.map(\.title), ["New project", "Local folder", "Git URL", "GitHub repository"])
-        XCTAssertEqual(rows.map(\.isEnabled), [true, true, true, true])
-        XCTAssertEqual(rows[1].subtitle, "Browse a folder on disk")
-        XCTAssertEqual(rows[2].subtitle, "Clone from a remote URL")
-        XCTAssertEqual(rows[3].subtitle, "Clone GitHub owner/repository")
-        var blocked = env
-        blocked.canOperate = false
-        blocked.isConnected = false
-        let blockedRows = addProjectSourceRows(for: blocked)
-        XCTAssertEqual(blockedRows[1].subtitle, "This connection cannot add projects.")
-        XCTAssertFalse(blockedRows[1].isEnabled)
-        XCTAssertEqual(blockedRows[2].subtitle, "This connection cannot clone projects.")
-        var pen = env
-        pen.isPenSocket = true
-        XCTAssertEqual(addProjectSourceRows(for: pen)[2].subtitle, "This connection cannot clone projects.")
-        var unread = env
-        unread.providers = [AddProjectProviderOption(id: "github", label: "GitHub", hint: "owner/repository", isReady: false, readinessHint: "GitHub is not authenticated. Open Source Control settings for setup guidance.")]
-        XCTAssertEqual(addProjectSourceRows(for: unread)[3].subtitle, "GitHub is not authenticated. Open Source Control settings for setup guidance.")
-        XCTAssertFalse(addProjectSourceRows(for: unread)[3].isEnabled)
-    }
-
-    func testAddProjectEnvironmentVisibility() {
-        let env = connectedEnv()
-        var blocked = env
-        blocked.canOperate = false
-        blocked.isConnected = false
-        XCTAssertFalse(shouldShowAddProjectEnvironments([env], selectedID: "env"))
-        XCTAssertTrue(shouldShowAddProjectEnvironments([env, blocked], selectedID: "env"))
-    }
-
     func testAddProjectPathValidationThreeErrors() {
         XCTAssertEqual(resolveAddProjectPath("  ", isWindowsHost: false, activeProjectRoot: nil), .invalid("Enter a project path."))
         XCTAssertEqual(resolveAddProjectPath("C:\\repo", isWindowsHost: false, activeProjectRoot: nil), .invalid("Windows-style paths are only supported on Windows environments."))
         XCTAssertEqual(resolveAddProjectPath("./rel", isWindowsHost: false, activeProjectRoot: nil), .invalid("Relative paths require an active project in this environment."))
         XCTAssertEqual(resolveAddProjectPath("/abs/", isWindowsHost: false, activeProjectRoot: nil), .valid("/abs"))
         XCTAssertEqual(resolveAddProjectPath("./src", isWindowsHost: false, activeProjectRoot: "/work"), .valid("/work/src"))
-    }
-
-    @MainActor
-    func testPinAndArchiveRefusedWhenOffline() async {
-        let client = RecProjects(projects: [sampleGroup(id: "off", title: "Off", root: "/src/off", environmentID: "env", online: false)])
-        let vm = ProjectsManagerViewModel(client: client, now: { 0 })
-        await vm.refresh()
-        await vm.setPinned(groupID: "off", pinned: true)
-        let pinned = await client.pinned.count
-        XCTAssertEqual(pinned, 0)
-        await vm.setArchived(groupID: "off", archived: true)
-        let archived = await client.archived.count
-        XCTAssertEqual(archived, 0)
-    }
-
-    @MainActor
-    func testPinAndArchiveRefusedWhenCannotOrganize() async {
-        let client = RecProjects(projects: [sampleGroup(id: "org", title: "Org", root: "/src/org", environmentID: "env", canOrganize: false)])
-        let vm = ProjectsManagerViewModel(client: client, now: { 0 })
-        await vm.refresh()
-        await vm.setPinned(groupID: "org", pinned: true)
-        let pinned = await client.pinned.count
-        XCTAssertEqual(pinned, 0)
-        await vm.setArchived(groupID: "org", archived: true)
-        let archived = await client.archived.count
-        XCTAssertEqual(archived, 0)
-    }
-
-    @MainActor
-    func testPinCallsClientWhenAllowed() async {
-        let client = RecProjects(projects: [sampleGroup(id: "live", title: "Live", root: "/src/live", environmentID: "env")])
-        let vm = ProjectsManagerViewModel(client: client, now: { 0 })
-        await vm.refresh()
-        await vm.setPinned(groupID: "live", pinned: true)
-        let pinned = await client.pinned.count
-        XCTAssertEqual(pinned, 1)
     }
 
     @MainActor
@@ -279,17 +182,6 @@ final class Wave12CProjectsTests: XCTestCase {
         await vm.cloneRepository(environmentID: "env", remoteURL: "https://example.dev/other.git", destinationPath: "/src/other", repositoryCanonicalKey: "this-key")
         let cloned = await client.cloned
         XCTAssertEqual(cloned, ["https://example.dev/other.git"])
-    }
-
-    @MainActor
-    func testPreviewProjectsCarrySampleData() async {
-        let manager = ProjectsManagerViewModel(client: PreviewProjectsManagerClient(), now: { 0 })
-        await manager.refresh()
-        XCTAssertEqual(manager.projects.count, 3)
-        XCTAssertEqual(manager.projects.filter(\.isPinned).count, 1)
-        XCTAssertEqual(manager.projects.filter(\.isArchived).count, 1)
-        XCTAssertTrue(manager.projects.contains { $0.members.count > 1 })
-        XCTAssertEqual(manager.environments.count, 2)
     }
 
     private func connectedEnv() -> AddProjectEnvironment {

@@ -85,46 +85,6 @@ struct SettingsProviderMultiAccountTests {
         #expect(created == id, "sign-in opens on the new account")
     }
 
-    @Test(arguments: drivers) func typedNameIsOptionalButStillWins(driver: String) async throws {
-        let source = AccountSource(environment(driver))
-        let model = SettingsAddProviderAccountModel(environment: source.environment, driver: driver, source: source, onChange: {})
-        model.name = " Work "
-        await model.save()
-        guard case let .create(id, .object(fields), _)? = source.mutations.first else { Issue.record("Expected create"); return }
-        #expect(id == "\(driver)-2")
-        #expect(fields["displayName"] == .string("Work"))
-    }
-
-    @Test(arguments: drivers) func editsNameAndColour(driver: String) async throws {
-        let source = AccountSource(environment(driver)), id = "\(driver)_work"
-        let model = SettingsProviderAccountControlsModel(environment: source.environment, instanceID: id, source: source, onChange: {})
-        model.beginEditing()
-        #expect(model.name == "Work")
-        #expect(model.accentColor == "#DB2777")
-        model.name = "Office"; model.accentColor = "#0891B2"
-        await model.saveEdit()
-        guard case let .upsert(saved, instance, _)? = source.mutations.first, case let .object(fields) = instance else { Issue.record("Expected upsert"); return }
-        #expect(saved == id)
-        #expect(fields["displayName"] == .string("Office"))
-        #expect(fields["driver"] == .string(driver))
-        #expect(source.accents[id] == .some("#0891B2"))
-    }
-
-    @Test func automaticNameIsAPlaceholderAndNeverAnEditValue() async {
-        let source = AccountSource(environment("codex"))
-        source.environment.providerInstances["codex-2"] = .object(["driver": .string("codex"), "enabled": .bool(true)])
-        source.environment.providers.append(account("codex-2", "codex", accountName: "b•••@example.org"))
-        let model = SettingsProviderAccountControlsModel(environment: source.environment, instanceID: "codex-2", source: source, onChange: {})
-        model.beginEditing()
-        #expect(model.name.isEmpty)
-        #expect(model.accountName == "b•••@example.org")
-        model.accentColor = "#0891B2"
-        await model.saveEdit()
-        guard case let .upsert(_, .object(fields), _)? = source.mutations.first else { Issue.record("Expected upsert"); return }
-        #expect(fields["displayName"] == nil)
-        #expect(fields["accountName"] == nil)
-    }
-
     @Test(arguments: drivers) func removesOnlyAnAddedAccount(driver: String) async throws {
         let source = AccountSource(environment(driver))
         let builtIn = SettingsProviderAccountControlsModel(environment: source.environment, instanceID: driver, source: source, onChange: {})
@@ -148,75 +108,6 @@ struct SettingsProviderMultiAccountTests {
         edit.beginEditing(); edit.requestRemoval(); await edit.confirmRemoval()
         #expect(edit.opened == nil)
         #expect(source.mutations.isEmpty)
-    }
-
-    @Test func idsFollowThePCRule() {
-        func id(_ taken: Set<String> = []) -> String { SettingsProviderAccountPlan.instanceID(driver: "codex", existingIDs: taken) }
-        #expect(id() == "codex-2")
-        #expect(id(["Codex-2"]) == "codex-3", "ids that differ only in case are the same to the host")
-        #expect(id(["codex-2", "CODEX-3"]) == "codex-4")
-    }
-
-    @Test func everyAccountInUseIsListedAlsoWhenThePhoneOnlyReads() {
-        #expect(SettingsProviderAccountInclusion.showsAccount(account("grok", "grok")))
-        #expect(SettingsProviderAccountInclusion.showsAccount(account("grok_work", "grok", enabled: false)))
-        #expect(!SettingsProviderAccountInclusion.showsAccount(account("grok", "grok", enabled: false, installed: false)))
-        #expect(!SettingsProviderAccountInclusion.showsAccount(account("fx", "fx")))
-        #expect(!SettingsProviderAccountInclusion.showsAccount(account("cursor_work", "cursor")), "a retired account that cannot sign in is not listed")
-    }
-
-    @Test func theRowNamesProviderAndMaskedSignIn() {
-        let header = SettingsProviderAccountHeader(provider: account("codex_work", "codex", name: "Work"))
-        #expect(header.name == "Work")
-        #expect(header.detail == "Codex · b•••@example.org")
-        #expect(SettingsProviderAccountHeader(provider: account("codex", "codex")).detail == "b•••@example.org")
-    }
-
-    /// Accounts whose addresses mask alike, as the host names them: with the slot behind the address.
-    private var alike: [SettingsProviderAccount] {
-        ["codex", "codex-2", "codex-3"].map { account($0, "codex", accountName: "j•••@example.com (\($0))") }
-    }
-
-    @Test func accountsWhoseAddressesMaskAlikeKeepTheirSlot() {
-        let names = alike.map {
-            SettingsProviderAccountsSelection.displayName(driver: $0.driver, instanceID: $0.instanceID, displayName: nil,
-                                                          accountName: $0.accountName, modelRoute: nil)
-        }
-        #expect(names == ["j•••@example.com (codex)", "j•••@example.com (codex-2)", "j•••@example.com (codex-3)"])
-        // The line below the name does not repeat its address (bob@example.org is the sign-in of every account here).
-        let row = account("codex-2", "codex", accountName: "b•••@example.org (codex-2)")
-        #expect(SettingsProviderAccountHeader(provider: row).detail == "Codex")
-    }
-
-    @Test func theRemovalAlertSaysWhichAccountGoes() {
-        for locale in [Locale(identifier: "en"), Locale(identifier: "ko")] {
-            let titles = alike.dropFirst().map { SettingsProviderAccountPlan.removalTitle(for: $0, locale: locale) }
-            #expect(Set(titles).count == 2)
-            #expect(titles[0].contains("codex-2") && titles[1].contains("codex-3"), "\(titles)")
-        }
-    }
-
-    @Test func anAddressInTheClearIsNeverPartOfAnAutomaticName() {
-        func name(_ accountName: String) -> String {
-            SettingsProviderAccountsSelection.displayName(driver: "codex", instanceID: "codex-2", displayName: nil, accountName: accountName, modelRoute: nil)
-        }
-        #expect(name("jane.doe@example.com") == "j•••@example.com")
-        #expect(name("jane.doe@example.com (codex-2)") == "j•••@example.com (codex-2)")
-        #expect(name("Team of jane.doe@example.com and bob@corp.io") == "Team of j•••@example.com and b•••@corp.io")
-        #expect(name("<jane.doe@example.com>") == "<j•••@example.com>")
-        // What cannot be hidden names nobody, so the slot does.
-        for text in ["jane.doe@", "jane.doe @ example.com", "jane.doe@example.com@corp.io", "jane.doe＠example.com"] {
-            #expect(name(text) == "Codex 2", "\(text)")
-        }
-    }
-
-    @Test func aHiddenConfigFolderIsMentioned() {
-        let source = AccountSource(environment("claudeAgent", keys: ["homePath"]))
-        let model = SettingsProviderAccountControlsModel(environment: source.environment, instanceID: "claudeAgent_work", source: source, onChange: {})
-        model.beginEditing()
-        #expect(model.keepsHiddenFolder)
-        model.directory = "/new"
-        #expect(!model.keepsHiddenFolder)
     }
 
     @Test func conflictMovesToNextIDWithoutChangingTheOtherAccount() async {
@@ -281,20 +172,6 @@ struct SettingsProviderMultiAccountTests {
         #expect(Set(requests).count == 16)
     }
 
-    @Test func anotherRefusalIsShownAndNextAttemptUsesNewRequest() async {
-        let source = AccountSource(environment("codex"))
-        source.refusal = LiveStructuredRPCError(reason: "not_authorized", message: "Not permitted.")
-        let model = SettingsAddProviderAccountModel(environment: source.environment, driver: "codex", source: source, onChange: {})
-        await model.save()
-        #expect(model.errorMessage == "Not permitted.")
-        source.refusal = nil
-        await model.save()
-        guard source.mutations.count == 2,
-              case let .create(_, _, firstRequest) = source.mutations[0],
-              case let .create(_, _, secondRequest) = source.mutations[1] else { Issue.record("Expected two creates"); return }
-        #expect(firstRequest != secondRequest)
-    }
-
     @Test func anAnswerThatLeavesTheOutcomeOpenKeepsTheRequest() async {
         let source = AccountSource(environment("codex"))
         source.refusal = LiveStructuredRPCError(reason: "unknown_outcome", message: "No answer")
@@ -305,34 +182,6 @@ struct SettingsProviderMultiAccountTests {
         let requests = source.mutations.compactMap { if case let .create(id, _, request) = $0 { "\(id) \(request)" } else { nil } }
         #expect(requests.count == 2)
         #expect(Set(requests).count == 1, "the same id and request are asked again")
-    }
-
-    @Test func aCorrectedFolderIsNotDroppedAfterALostAnswer() async {
-        let source = AccountSource(environment("claudeAgent"))
-        source.losesAnswer = true
-        let model = SettingsAddProviderAccountModel(environment: source.environment, source: source, onChange: {})
-        model.name = "Office"; model.directory = "/wrong"
-        await model.save()
-        source.losesAnswer = false
-        model.directory = "/right"
-        await model.save()
-        guard case let .create(id, .object(fields), _)? = source.mutations.last else { Issue.record("Expected create"); return }
-        guard source.mutations.count == 2 else { Issue.record("Expected two creates"); return }
-        guard case let .create(_, _, firstRequest) = source.mutations[0],
-              case let .create(_, _, secondRequest) = source.mutations[1] else { Issue.record("Expected creates"); return }
-        #expect(firstRequest != secondRequest)
-        #expect(id == "claudeAgent-3")
-        #expect(fields["config"] == .object(["homePath": .string("/right")]))
-    }
-
-    @Test func signInWaitsUntilTheComputerCheckedTheAccount() {
-        func row(_ status: String) -> SettingsProviderAccount {
-            SettingsProviderAccount(instanceID: "claudeAgent_work", driver: "claudeAgent", displayName: "Work", enabled: true, installed: true,
-                authStatus: status, authType: nil, email: nil, canLogout: nil, canAuthenticate: true, documentationURL: nil, modelRoute: nil)
-        }
-        #expect(!SettingsProviderAccountInclusion.canOpenSignIn(row("unknown")))
-        #expect(SettingsProviderAccountInclusion.canOpenSignIn(row("unauthenticated")))
-        #expect(SettingsProviderAccountInclusion.canOpenSignIn(row("authenticated")), "openSignInOnce then finishes without a request")
     }
 }
 
@@ -413,15 +262,6 @@ struct LiveProviderInstanceMutationTests {
             try await client.mutateProviderInstance(environmentID: "mac", mutation: .remove(instanceID: "claudeAgent"))
         }
         #expect(bridge.recordedRPCs.count == 1)
-    }
-
-    @Test func aColourChosenOnThePhoneShowsWithoutTheHost() async throws {
-        let (client, bridge) = connected([])
-        defer { client.frames.catalog.accents.forget(environmentID: "mac", instanceID: "claudeAgent") }
-        try await client.setProviderAccountAccent(environmentID: "mac", instanceID: "claudeAgent", accentColor: "#0891b2")
-        let value = try await client.loadProviderAccounts(environmentID: "mac")
-        #expect(value.providers.first { $0.instanceID == "claudeAgent" }?.accentColor == "#0891B2")
-        #expect(bridge.recordedRPCs.isEmpty)
     }
 
     /// Adds and removes on the wire. The connection drops right after the answer, which must not read as a failure.

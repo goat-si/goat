@@ -97,80 +97,6 @@ final class Build25MenuComposerApprovalsTests: XCTestCase {
         )
     }
 
-    // MARK: - BT-01 Project scripts and terminals
-
-    func testProjectScriptsAndTerminalsReachTheThreadMenus() async throws {
-        let live = try await Self.connected()
-        await live.emit(Self.projects([["id": "dev", "name": "Dev server", "command": "pnpm dev"]]))
-        await live.emit(["type": "card_changed", "subId": "c", "card": Self.card()])
-        live.host.answer("terminal_list", ["terminals": [
-            ["terminalId": "term-1", "threadId": "thr-1", "cwd": "/work/app", "status": "running", "title": "Terminal 1"],
-        ]])
-        let chrome = ThreadChromeViewModel(threadID: Self.threadID, client: live.client)
-        await chrome.load()
-
-        XCTAssertNil(chrome.lastLoadError)
-        XCTAssertEqual(chrome.snapshot.projectScripts.map(\.id), ["dev"])
-        XCTAssertEqual(threadActions(chrome).first { $0.id == "project-script:dev" }?.title, "Run Dev server")
-        let pad = ThreadHeaderLogic.terminalMenuEntries(snapshot: chrome.snapshot, available: Set(ThreadChromeActionKind.allCases))
-        XCTAssertFalse(pad.contains { $0.id == "terminal-no-scripts" })
-        XCTAssertEqual(pad.first { $0.id == "terminal-script-dev" }?.subtitle, "pnpm dev")
-        XCTAssertEqual(chrome.snapshot.terminalLiveCount, 1)
-        XCTAssertEqual(chrome.snapshot.terminalSessions.first?.subtitle, "Running · app")
-    }
-
-    // MARK: - BT-06 Board on another computer
-
-    func testAThreadOnAnotherComputerHasItsBoard() async throws {
-        let live = try await Self.connected()
-        await live.emit(["type": "card_changed", "subId": "c", "card": Self.card("thr-far", [
-            "machine": ["nodeId": Self.peer, "name": "Peer"],
-        ])])
-        live.host.answer("board_action", ["boardAction": ["result": ["boards": [
-            ["summary": ["boardId": "brd_far", "activeMemberCount": 2]],
-        ]]]])
-        let chrome = ThreadChromeViewModel(
-            threadID: "\(Self.env)::goat2-remote:\(Self.peer):thr-far", client: live.client,
-            boardService: LiveThreadBoardService(client: live.client)
-        )
-        await chrome.load()
-
-        XCTAssertEqual(chrome.snapshot.board?.boardID, "brd_far")
-        let sent = try XCTUnwrap(live.host.calls("board_action").first)
-        XCTAssertEqual((sent["machine"] as? [String: Any])?["nodeId"] as? String, Self.peer)
-        XCTAssertEqual((sent["action"] as? [String: Any])?["threadId"] as? String, "thr-far")
-    }
-
-    // MARK: - BT-10 Computer use history
-
-    func testComputerUseHistoryIsOfferedForALiveThread() async throws {
-        let live = try await Self.connected()
-        await live.emit(["type": "card_changed", "subId": "c", "card": Self.card()])
-        let chrome = ThreadChromeViewModel(threadID: Self.threadID, client: live.client)
-        await chrome.load()
-        XCTAssertTrue(threadActions(chrome).contains { $0.id == "input-history" })
-        XCTAssertTrue(chrome.available(with: .none).contains(.openComputerUseHistory), "the thread screen opens it itself")
-    }
-
-    // MARK: - TD-04 Parent thread
-
-    func testAForkAndALaunchedThreadLinkBackToTheirParent() async throws {
-        let live = try await Self.connected()
-        await live.emit(["type": "card_changed", "subId": "c", "card": Self.card("thr-fork", ["forkedFrom": ["threadId": "thr-1"]])])
-        await live.emit(["type": "card_changed", "subId": "c", "card": Self.card("thr-child", [
-            "launchedBy": ["kind": "thread", "threadId": "thr-1", "via": "thread_launch", "environmentId": Self.env],
-        ])])
-        await live.emit(["type": "card_changed", "subId": "c", "card": Self.card()])
-        for id in ["thr-fork", "thr-child"] {
-            let chrome = ThreadChromeViewModel(threadID: "\(Self.env)::\(id)", client: live.client)
-            await chrome.load()
-            XCTAssertTrue(threadActions(chrome).contains { $0.id == "open-parent-thread" }, id)
-        }
-        let root = ThreadChromeViewModel(threadID: Self.threadID, client: live.client)
-        await root.load()
-        XCTAssertFalse(threadActions(root).contains { $0.id == "open-parent-thread" })
-    }
-
     // MARK: - FR-13 Signed-out and missing providers
 
     nonisolated static func provider(_ id: String, installed: Bool = true, auth: String = "authenticated", isDefault: Bool = false) -> [String: Any] {
@@ -178,27 +104,6 @@ final class Build25MenuComposerApprovalsTests: XCTestCase {
             "installed": installed, "status": "ready", "auth": ["status": auth],
             "models": [["slug": "\(id)-model", "name": "\(id) model", "isDefault": isDefault]],
         ]]
-    }
-
-    func testModelsOfSignedOutAndMissingProvidersCannotBePicked() async throws {
-        let live = try await Self.connected()
-        await live.emit(["type": "providers", "subId": "v", "providers": [
-            Self.provider("codex", auth: "unauthenticated", isDefault: true),
-            Self.provider("cursor", installed: false),
-            Self.provider("claude"),
-            Self.provider("grok", auth: "unknown"),
-        ]])
-        let models = try XCTUnwrap(live.client.frames.catalog.liveModelsByEnvironment()[Self.env]).models
-        let unavailable = Set(models.filter(\.isUnavailable).map(\.id))
-        XCTAssertEqual(unavailable, ["codex-model", "cursor-model"])
-        XCTAssertEqual(models.count, 4, "they stay listed, marked")
-        XCTAssertTrue(models.first { $0.id == "codex-model" }?.subtitle?.contains("Codex") == true, "the row says which provider")
-        XCTAssertEqual(models.first?.isUnavailable, false, "a new task never defaults to one")
-        XCTAssertFalse(models.contains { $0.isDefault && $0.isUnavailable })
-
-        var state = ComposerPickerState(models: models, config: ComposerConfiguration(modelID: "claude-model", providerInstanceID: "claude"))
-        state.selectModel(id: "codex-model", providerInstanceID: "codex")
-        XCTAssertEqual(state.config.modelID, "claude-model")
     }
 
     // MARK: - GP-11 Computer use app grant

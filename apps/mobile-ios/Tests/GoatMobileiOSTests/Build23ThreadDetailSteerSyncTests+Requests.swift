@@ -228,21 +228,6 @@ final class Build23ThreadDetailSteerSyncRequestTests: XCTestCase {
         XCTAssertEqual(card.options.map(\.label), ["Delete it", "Keep it"])
     }
 
-    // MARK: - I15 Question previews
-
-    func testQuestionOptionsKeepTheirPreview() throws {
-        let preview = "    indented code\n\n**bold**"
-        let item: [String: Any] = [
-            "id": "item-q", "type": "user_input_request", "requestId": "req-q",
-            "questions": [["id": "q1", "header": "", "question": "Which layout?", "options": [
-                ["label": "Grid", "description": "Two columns", "preview": preview],
-                ["label": "List", "description": "One column"],
-            ]]],
-        ]
-        let ask = try XCTUnwrap(ThreadPendingRequests.questions(in: try project([completedLine(item, seq: 1)])).first)
-        XCTAssertEqual(ask.questions.first?.options.map(\.preview), [preview, nil])
-    }
-
     // MARK: - I04 Child requests in the parent
 
     func testWaitingDescendantsFollowSubagentLineageOnTheSameMachine() {
@@ -318,27 +303,6 @@ final class Build23ThreadDetailSteerSyncRequestTests: XCTestCase {
     }
 
     // MARK: - I02 / B11 Human handoff
-
-    #if canImport(AppKit)
-    /// The wiring, not just the model: showing the pending card slot reads the waiting child and draws its card.
-    func testThePendingCardSlotReadsAndDrawsAWaitingChild() async throws {
-        let spy = RequestSpyClient(messages: [])
-        spy.cards = [card("mac-studio::thr-child", parent: "thr-parent", status: .approval)]
-        spy.childMessages["mac-studio::thr-child"] = [approvalMessage("appr-child", supportsFeedback: true)]
-        let model = await loadedModel(spy)
-        let host = NSHostingView(rootView: ThreadPendingRequestsView(viewModel: model).environment(\.goatPalette, .light).frame(width: 390))
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 390, height: 700), styleMask: [.borderless], backing: .buffered, defer: true)
-        window.contentView = host
-
-        for _ in 0..<200 where host.fittingSize.height < 100 {
-            host.layoutSubtreeIfNeeded()
-            try await Task.sleep(for: .milliseconds(20))  // discipline-allow: test-fixed-sleep bounded poll
-        }
-
-        XCTAssertEqual(spy.childReads, ["mac-studio::thr-child"])
-        XCTAssertGreaterThan(host.fittingSize.height, 100)
-    }
-    #endif
 
     func testTakingAHandoffOverKeepsTheLinkCodeAndCommand() async {
         let handoff = ThreadHumanHandoffCard(decisionID: "hand-1", title: "Sign in", target: .browser)

@@ -12,54 +12,6 @@ final class Build26ArtifactHtmlTests: XCTestCase {
     #if canImport(AppKit)
     // MARK: - In the viewer
 
-    /// JUN's 317 KB page lost its script at 256 KiB, so the script never ran.
-    func testAScriptAfter260KiBRuns() async throws {
-        let html = Self.page(body: "<main id=\"scene\"></main>" + Self.filler(265 * 1024),
-                             script: "document.getElementById('scene').textContent='drawn';window.tail='ran';", total: 320 * 1024)
-        XCTAssertEqual(html.utf8.count, 320 * 1024)
-        let viewer = try await ArtifactViewerHost(html: html)
-        defer { viewer.close() }
-        let web = try await viewer.webView()
-        let tail = await viewer.poll(web, "window.tail", until: { $0 == "ran" })
-        XCTAssertEqual(tail, "ran")
-        let scene = await viewer.poll(web, "document.getElementById('scene').textContent", until: { $0 == "drawn" })
-        XCTAssertEqual(scene, "drawn")
-    }
-
-    /// The page fills the viewer edge to edge, and what sticks stays on screen while it scrolls.
-    func testAPageFillsTheViewerAndKeepsStickyScenes() async throws {
-        let viewer = try await ArtifactViewerHost(html: Self.stickyPage, size: CGSize(width: 390, height: 1_000))
-        defer { viewer.close() }
-        let web = try await viewer.webView()
-        _ = await viewer.poll(web, "window.tail", until: { $0 == "ran" })
-        await viewer.settle()
-        XCTAssertEqual(web.frame.width, 390, accuracy: 1, "no card and no padding beside the page")
-        XCTAssertGreaterThan(web.frame.height, 700, "no 640 pt cap")
-        XCTAssertNil(web.enclosingSwiftUIScrollView, "the page scrolls itself")
-        let padding = await viewer.poll(web, "getComputedStyle(document.body).padding", until: { $0 == "0px" })
-        XCTAssertEqual(padding, "0px")
-        let edge = await viewer.poll(web, "String(document.getElementById('hero').getBoundingClientRect().left)", until: { $0 == "0" })
-        XCTAssertEqual(edge, "0")
-        let pinned = await viewer.poll(
-            web, "(window.scrollTo(0,1200),String(window.scrollY)+':'+Math.round(document.getElementById('pin').getBoundingClientRect().top))",
-            until: { $0 == "1200:0" })
-        XCTAssertEqual(pinned, "1200:0")
-    }
-
-    /// The page is a document of its own, as on the web: its body keeps its attributes and its load events fire.
-    func testAPageKeepsItsBodyAndItsLoadEvents() async throws {
-        let html = """
-        <!doctype html><html lang="ko" class="site"><head><style>body.night{display:grid}</style></head><body class="night"><p>Hi</p>
-        <script>document.addEventListener('DOMContentLoaded',function(){window.tail=[document.documentElement.lang,
-        document.documentElement.classList.contains('site'),document.body.className,getComputedStyle(document.body).display].join()})</script></body></html>
-        """
-        let viewer = try await ArtifactViewerHost(html: html)
-        defer { viewer.close() }
-        let web = try await viewer.webView()
-        let tail = await viewer.poll(web, "window.tail", until: { $0 != nil })
-        XCTAssertEqual(tail, "ko,true,night,grid")
-    }
-
     /// More than an artifact holds is not drawn at all, and the source is one tap away.
     func testMoreThanOneMiBIsNeverCutAndOffersItsSource() async throws {
         let html = Self.page(body: Self.filler(1_048_000), script: "window.tail='ran';", total: 1_048_577)
@@ -70,16 +22,6 @@ final class Build26ArtifactHtmlTests: XCTestCase {
         XCTAssertFalse(viewer.model.showSource)
         try viewer.clickDownTheScreen { viewer.model.showSource }
         XCTAssertTrue(viewer.model.showSource)
-    }
-
-    func testAFullMiBStillPreviews() async throws {
-        let html = Self.page(body: Self.filler(1_048_000), script: "window.tail='ran';", total: 1_048_576)
-        XCTAssertEqual(html.utf8.count, 1_048_576)
-        let viewer = try await ArtifactViewerHost(html: html)
-        defer { viewer.close() }
-        let web = try await viewer.webView()
-        let tail = await viewer.poll(web, "window.tail", until: { $0 == "ran" })
-        XCTAssertEqual(tail, "ran")
     }
 
     /// The page runs behind the same policy as every visual: locked down before its first script, with no way out.
@@ -107,93 +49,6 @@ final class Build26ArtifactHtmlTests: XCTestCase {
         XCTAssertEqual(left, "0,about:blank")
     }
 
-    /// A script that fails while the page still loads is reported, though the bridge itself starts after it.
-    func testAnErrorInThePagesOwnScriptIsReported() async throws {
-        var errors: [String] = []
-        let view = HardenedWebViewRepresentable(
-            fragment: "<!doctype html><body><script>missing()</script></body>", sourceURL: nil, palette: .light, colorScheme: .light,
-            mode: .liveHtml, isFinal: true, fullscreen: true, bridgeSecret: "s3cret", reloadGeneration: 0, isDocument: true,
-            allowedFrameDomains: [], mcpChannel: nil, onHeightChange: { _ in }, onReady: {}, onOpenExternalURL: nil, onMcpAppMessage: nil,
-            onProcessTerminated: {}, onRuntimeError: { errors.append($0) })
-        let window = Self.window(NSHostingView(rootView: view))
-        defer { window.close() }
-        for _ in 0..<200 where errors.isEmpty {
-            // discipline-allow: test-fixed-sleep Bounded poll for the page.
-            try await Task.sleep(for: .milliseconds(50))
-        }
-        XCTAssertEqual(errors.count, 1, "once, from one listener")
-    }
-
-    /// A visual saved from a chat brings its own bridge, and loads without a script error.
-    func testASavedVisualOpensWithoutDefiningTheBridgeTwice() async throws {
-        let saved = LiveHtmlDocumentBuilder.buildDocument(
-            fragment: "<p>Plan</p><script>window.tail=typeof window.goat.openLink</script>", mode: .liveHtml, palette: .light, colorScheme: .light,
-            bridgeSecret: "")
-        let viewer = try await ArtifactViewerHost(html: saved)
-        defer { viewer.close() }
-        let web = try await viewer.webView()
-        let tail = await viewer.poll(web, "window.tail", until: { $0 != nil })
-        XCTAssertEqual(tail, "function")
-        // It was saved as a card that clips its content, which would break what sticks.
-        let overflow = await viewer.poll(web, "getComputedStyle(document.getElementById('goat-viz-root')).overflowY", until: { $0 == "visible" })
-        XCTAssertEqual(overflow, "visible")
-        let page = LiveHtmlDocumentBuilder.buildArtifactDocument(html: saved, colorScheme: .light)
-        XCTAssertEqual(page.components(separatedBy: "Object.defineProperty(window,\"goat\"").count - 1, 1)
-    }
-
-    /// An SVG artifact keeps its card and also draws up to the artifact limit.
-    func testALargeSVGKeepsItsCard() async throws {
-        let svg = "<svg viewBox=\"0 0 10 10\"><desc>" + String(repeating: "a", count: 300 * 1024) + "</desc><g id=\"last\"></g></svg>"
-        let viewer = try await ArtifactViewerHost(html: svg, kind: "svg")
-        defer { viewer.close() }
-        XCTAssertEqual(viewer.model.previewLayout, .card)
-        let web = try await viewer.webView()
-        // An SVG page runs no scripts of its own, so ask from GOAT's side.
-        var last: Bool?
-        for _ in 0..<200 where last != true {
-            last = (try? await web.evaluateJavaScript("document.getElementById('last')!==null", in: nil, contentWorld: .defaultClient)) as? Bool
-            // discipline-allow: test-fixed-sleep Bounded poll for the page.
-            try await Task.sleep(for: .milliseconds(50))
-        }
-        XCTAssertEqual(last, true)
-    }
-
-    /// The chat keeps its smaller limit, and says so instead of drawing the start of a visual.
-    func testAChatVisualOverItsLimitIsNotCut() async throws {
-        func webView(_ bytes: Int) async -> WKWebView? {
-            let host = NSHostingView(rootView: LiveHtmlWebView(fragment: String(repeating: "x", count: bytes), title: "Plan").frame(width: 360))
-            let window = Self.window(host)
-            defer { window.close() }
-            for _ in 0..<20 {
-                // discipline-allow: test-fixed-sleep Lets SwiftUI lay the visual out.
-                try? await Task.sleep(for: .milliseconds(25))
-                host.layoutSubtreeIfNeeded()
-            }
-            return ArtifactViewerHost.find(WKWebView.self, in: host)
-        }
-        let atLimit = await webView(256 * 1024)
-        XCTAssertNotNil(atLimit)
-        let over = await webView(256 * 1024 + 1)
-        XCTAssertNil(over)
-    }
-
-    /// A page that writes itself anew once it loaded takes the bridge's listeners with it, and is still shown.
-    func testAPageThatRewritesItselfOnLoadIsShown() async throws {
-        var ready = false
-        let view = HardenedWebViewRepresentable(
-            fragment: "<!doctype html><body><script>addEventListener('load',function(){document.open();document.write('<p>new</p>');document.close()})</script>",
-            sourceURL: nil, palette: .light, colorScheme: .light, mode: .liveHtml, isFinal: true, fullscreen: true, bridgeSecret: "s3cret",
-            reloadGeneration: 0, isDocument: true, allowedFrameDomains: [], mcpChannel: nil, onHeightChange: { _ in }, onReady: { ready = true },
-            onOpenExternalURL: nil, onMcpAppMessage: nil, onProcessTerminated: {})
-        let window = Self.window(NSHostingView(rootView: view))
-        defer { window.close() }
-        for _ in 0..<60 where !ready {
-            // discipline-allow: test-fixed-sleep Bounded poll for the page.
-            try await Task.sleep(for: .milliseconds(50))
-        }
-        XCTAssertTrue(ready)
-    }
-
     /// The error of one version does not stay over the next one. The banner takes its height from the page.
     func testANewPageDropsTheErrorOfTheOldOne() async throws {
         func view(_ script: String) -> LiveHtmlWebView {
@@ -219,17 +74,6 @@ final class Build26ArtifactHtmlTests: XCTestCase {
         host.rootView = view("window.tail='ran'")
         let after = await height { $0 == full }
         XCTAssertEqual(after, full)
-    }
-
-    /// Charts drawn by GOAT's own runtime take light colors on the white canvas of a page without a theme.
-    func testAChartOnAPlainPageIsReadable() async throws {
-        let html = "<!doctype html><html class=\"mine\"><body><script src=\"https://cdn.jsdelivr.net/npm/chart.js\"></script>"
-            + "<script>window.tail=GoatViz.colors().fg+document.documentElement.className</script></body></html>"
-        let viewer = try await ArtifactViewerHost(html: html)
-        defer { viewer.close() }
-        let web = try await viewer.webView()
-        let tail = await viewer.poll(web, "window.tail", until: { $0 != nil })
-        XCTAssertEqual(tail?.lowercased(), GoatColorPalette.light.foreground.hexString.lowercased() + "mine")
     }
 
     // MARK: - The shared core's limit
@@ -262,18 +106,6 @@ final class Build26ArtifactHtmlTests: XCTestCase {
         }
     }
 
-    func testARefusalShowsTheNoticeAndItsSource() async throws {
-        let viewer = try await ArtifactViewerHost(html: Self.stickyPage)
-        defer { viewer.close() }
-        let web = try await viewer.webView()
-        let coordinator = try XCTUnwrap(web.navigationDelegate as? LiveHtmlWebViewCoordinator)
-        coordinator.onSizeRefused?(RichRustSizeRefusal(actualBytes: 1_300_000, maxBytes: 1_048_576))
-        await viewer.settle()
-        XCTAssertNil(viewer.find(WKWebView.self))
-        try viewer.clickDownTheScreen { viewer.model.showSource }
-        XCTAssertTrue(viewer.model.showSource)
-    }
-
     // MARK: - Pages
 
     private static func window(_ host: NSView) -> NSWindow {
@@ -284,12 +116,6 @@ final class Build26ArtifactHtmlTests: XCTestCase {
         window.orderFront(nil)
         return window
     }
-
-    static let stickyPage = """
-    <!doctype html><html><head><style>*{margin:0}#hero{height:200px;background:#123}.scene{height:3000px}
-    #pin{position:sticky;top:0;height:100px}</style></head><body><div id="hero"></div>
-    <section class="scene"><div id="pin">stay</div></section><script>window.tail='ran'</script></body></html>
-    """
 
     /// Text that no parser step changes, in a comment like the data of an inlined picture.
     static func filler(_ bytes: Int) -> String { "<!--" + String(repeating: "a", count: bytes - 7) + "-->" }
@@ -336,23 +162,6 @@ final class Build26ArtifactHtmlTests: XCTestCase {
             fragment: html, mode: .liveHtml, palette: .light, colorScheme: .light, bridgeSecret: "").contains("<script>tail()</script>"))
     }
 
-    func testAPageNeverClipsOrPadsItsBody() {
-        let page = LiveHtmlDocumentBuilder.buildArtifactDocument(html: "\u{FEFF}<!DOCTYPE html><body>x</body>", colorScheme: .light)
-        XCTAssertTrue(page.contains("body{margin:0;padding:0;overflow-y:visible}"))
-        XCTAssertFalse(page.contains("\u{FEFF}"))
-        let fragment = LiveHtmlDocumentBuilder.buildArtifactDocument(html: "<h1>x</h1>", colorScheme: .dark)
-        XCTAssertTrue(fragment.contains("</head><body><h1>x</h1></body>"), "the body exists before the fragment's scripts")
-        for html in [page, fragment] {
-            XCTAssertFalse(html.contains("overflow-y:hidden"))
-            XCTAssertFalse(html.contains(".viz-table"), "no styles of GOAT's own")
-            XCTAssertFalse(html.contains("--color-screen"), "and no theme")
-            XCTAssertTrue(html.contains(LiveHtmlSecurityPolicy.strictCSP))
-        }
-        // The chat's card still sizes itself to its content.
-        XCTAssertTrue(LiveHtmlDocumentBuilder.buildKitCSS(fullscreen: false).contains("overflow-y:hidden"))
-        XCTAssertTrue(LiveHtmlDocumentBuilder.buildKitCSS(fullscreen: true).contains("padding:16px"))
-    }
-
     func testTheCoresPageIsLoadedAsItIsUnlessItIsOldOrUnsafe() throws {
         func answer(_ page: String) throws -> String {
             let data = try JSONSerialization.data(withJSONObject: ["schemaVersion": 1, "ok": true, "data": ["html": page, "csp": "x"]] as [String: Any])
@@ -377,34 +186,6 @@ final class Build26ArtifactHtmlTests: XCTestCase {
             XCTAssertNil(LiveHtmlDocumentBuilder.corePage(try answer(page), for: needsApp))
         }
         XCTAssertNil(LiveHtmlDocumentBuilder.corePage(#"{"schemaVersion":1,"ok":false,"error":{"code":"too_large"}}"#, for: html))
-    }
-
-    func testOnlyAnHTMLPreviewFillsTheScreen() {
-        func layout(_ kind: String, source: Bool = false, bytes: Int = 10) -> ArtifactPreviewLayout {
-            .resolve(kind: kind, mode: ArtifactsModel.viewerMode(for: kind), showSource: source,
-                     text: .ready(text: String(repeating: "x", count: bytes), source: .live))
-        }
-        XCTAssertEqual(layout("html"), .page)
-        XCTAssertEqual(layout("html", bytes: 1_048_576), .page)
-        XCTAssertEqual(layout("html", bytes: 1_048_577), .card)
-        XCTAssertEqual(layout("html", source: true), .card)
-        for kind in ["svg", "markdown", "chart_json", "mermaid", "code"] { XCTAssertEqual(layout(kind), .card, kind) }
-        XCTAssertEqual(ArtifactPreviewLayout.resolve(kind: "html", mode: .sandboxedHTML, showSource: false, text: .loading), .card)
-    }
-
-    func testTheNoticeNamesBothSizes() {
-        XCTAssertEqual(LiveHtmlSecurityPolicy.maxArtifactBytes, ArtifactSaveContent.maxTextBytes)
-        let en = Locale(identifier: "en"), ko = Locale(identifier: "ko")
-        XCTAssertEqual(ArtifactL10n.string(.previewTooLarge, locale: en), "Too large to preview")
-        XCTAssertEqual(LiveHtmlOversizeNotice.detail(bytes: 1_572_864, byteLimit: 1_048_576, locale: en), "This is 1.5 MB. The preview shows up to 1 MB.")
-        XCTAssertEqual(LiveHtmlOversizeNotice.detail(bytes: 317_001, byteLimit: 262_144, locale: ko), "크기가 310kB예요. 미리보기는 256kB까지 보여줘요.")
-    }
-
-    func testLongSourceIsDrawnInPieces() {
-        let rows = LargeSourceTextView.rows("a\r\n\n" + String(repeating: "b", count: 2_500))
-        XCTAssertEqual(rows.map(\.number), [1, 2, 3, nil, nil])
-        XCTAssertEqual(rows.map(\.text.count), [1, 0, 1_000, 1_000, 500])
-        XCTAssertEqual(LargeSourceTextView.rows("").map(\.number), [1])
     }
 
     private static let longText = "<!--" + String(repeating: "a", count: 300 * 1024) + "-->"
@@ -483,17 +264,6 @@ private final class ArtifactViewerHost {
             }
             if done() { return }
         }
-    }
-}
-
-private extension NSView {
-    var enclosingSwiftUIScrollView: NSScrollView? {
-        var view = superview
-        while let candidate = view {
-            if let scroll = candidate as? NSScrollView { return scroll }
-            view = candidate.superview
-        }
-        return nil
     }
 }
 

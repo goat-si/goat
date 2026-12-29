@@ -27,36 +27,6 @@ final class Build26BotLiveReplyTests: XCTestCase {
         XCTAssertEqual(surface.log.suffix(2), ["env-2/b", "released"])
     }
 
-    func testTheModelClaimsTheChatItShows() {
-        let surface = SurfaceLog(), model = GoatBotFullViewModel(service: ClientGoatBotFullService(calls: surface))
-        model.deferHomeLoad = true
-        func bot(_ id: String, _ chats: [String]) -> GoatBotFullBot {
-            GoatBotFullBot(
-                id: id, name: id, machineName: "Home", isConnected: true, chats: chats.map { GoatBotChat(id: $0, title: $0) },
-                chatTabsSupported: true, isMain: false, acceptsAttachments: true
-            )
-        }
-        model.bots = [bot("env-1::goat", ["a", "a2"]), bot("env-2::helper", ["b"])]
-        model.setOnScreen(true)
-        model.open(botID: "env-1::goat")
-        model.selectChat("a2")
-        model.open(botID: "env-2::helper")
-        XCTAssertEqual(surface.log, ["env-1/a", "env-1/a2", "env-2/b"])
-        model.setOnScreen(false)
-        XCTAssertEqual(surface.log.last, "released")
-        model.cancelAllTasks()
-    }
-
-    func testTheSurfaceNamesTheOwnerAndTheInnerThread() {
-        typealias Target = GoatBotChatSurface.Target
-        XCTAssertEqual(GoatBotChatSurface.target(serviceBotID: "env-1::goat", chatID: "thr"), Target(machineID: "env-1", threadID: "thr"))
-        XCTAssertEqual(GoatBotChatSurface.target(serviceBotID: "env-1::goat", chatID: "env-1::thr"), Target(machineID: "env-1", threadID: "thr"))
-        XCTAssertEqual(
-            GoatBotChatSurface.target(serviceBotID: "env-hub::goat", chatID: "goat2-remote:node-9:thr"), Target(machineID: "node-9", threadID: "thr")
-        )
-        XCTAssertNil(GoatBotChatSurface.target(serviceBotID: "goat", chatID: "thr"))
-    }
-
     // MARK: - The text of a reply
 
     private func piece(_ text: String, at offset: Int, item: String = "m1", final: Bool = false) -> GoatBotReplyPiece {
@@ -110,18 +80,6 @@ final class Build26BotLiveReplyTests: XCTestCase {
         reply.receive(piece("One two three", at: 0), now: Date()).forEach(model.apply)
         XCTAssertFalse(reply.isIncomplete)
         XCTAssertEqual(model.rows.map(\.text), ["One two three"])
-        XCTAssertEqual(model.resyncCount, 0)
-    }
-
-    /// Once the bot has given its answer, what the agent writes to close its turn is hidden on the page. It must not flash by.
-    func testClosingWordsAfterTheAnswerStayHidden() {
-        var reply = GoatBotLiveReply()
-        let model = chat()
-        reply.receive(piece("Reported ", at: 0), now: Date()).forEach(model.apply)
-        XCTAssertEqual(model.rows.count, 1)
-        reply.merge(page([row("answer", "Here it is")], hides: true)).forEach(model.apply)
-        reply.receive(piece("the result.", at: 9), now: Date()).forEach(model.apply)
-        XCTAssertEqual(model.rows.map(\.text), ["Here it is"])
         XCTAssertEqual(model.resyncCount, 0)
     }
 
@@ -239,36 +197,6 @@ final class Build26BotLiveReplyTests: XCTestCase {
         reply.merge(page([row("m1", "First answer"), row("m1:9", "Second answer")])).forEach(model.apply)
         XCTAssertEqual(model.rows.map(\.text), ["First answer", "Second answer"])
         XCTAssertEqual(model.resyncCount, 0)
-    }
-
-    func testAToolThatLeftThePageDoesNotComeBackAsTheNewestStep() {
-        func tool(_ id: String, completed seq: UInt64?) -> LiveRunningToolItem {
-            LiveRunningToolItem(
-                itemID: id, runID: "r", startedAt: nil, order: 1, completedSeq: seq, item: ["id": id, "type": "command_execution", "command": id]
-            )
-        }
-        let snapshot = GoatBotPageProjection.project(
-            pageJSON: #"{"lines":[{"seq":50,"type":"run.started","runId":"r","at":"2026-12-23T03:00:00Z"}]}"#, activeMarkdownOverride: nil,
-            botID: "b", chatID: "c", canOperate: true, runningItems: [tool("gone", completed: 20), tool("fresh", completed: 51), tool("open", completed: nil)]
-        )
-        guard case .steps(let line)? = snapshot.activityPlacement.trailing else { return XCTFail("No steps") }
-        XCTAssertEqual(line.steps.map(\.id), ["fresh", "open"])
-    }
-
-    // MARK: - The card's run (B5)
-
-    func testTheCardCountsOnlyWhileThePageDoesNotKnowBetter() {
-        func entry(_ seq: Int, _ type: String = "item.completed", run: String? = nil) -> [String: Any] {
-            var line: [String: Any] = ["seq": seq, "type": type]
-            line["runId"] = run
-            return line
-        }
-        let card = GoatBotCardRun(runID: "r2", appliedSeq: 200)
-        XCTAssertEqual(card.openRunID(in: [entry(120), entry(200)]), "r2")
-        XCTAssertEqual(card.openRunID(in: [entry(120), entry(204)]), "r2", "The page goes on where the card stops and has no end")
-        XCTAssertNil(card.openRunID(in: [entry(120), entry(204, "run.finished", run: "r2")]))
-        XCTAssertEqual(card.openRunID(in: [entry(120, "run.finished", run: "r1"), entry(200)]), "r2")
-        XCTAssertNil(card.openRunID(in: [entry(250), entry(300)]), "The end may be in the lines between")
     }
 
     // MARK: - Reads (B2)

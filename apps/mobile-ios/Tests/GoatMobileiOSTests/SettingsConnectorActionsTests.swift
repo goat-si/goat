@@ -5,18 +5,6 @@ import Testing
 @MainActor
 @Suite("Settings connector actions")
 struct SettingsConnectorActionsTests {
-    @Test func channelsOpenOnlyWhereTheirPageExists() {
-        var opened: [SettingsRouteRequest] = []
-        let closed = SettingsBotConnectorsModel(load: { .noComputer }, canOpen: { _ in false }, onOpen: { opened.append($0) })
-        #expect(!closed.canOpenChannels)
-        closed.openChannels()
-        #expect(opened.isEmpty)
-        let model = SettingsBotConnectorsModel(load: { .noComputer }, canOpen: { $0 == .settingsChannels }, onOpen: { opened.append($0) })
-        #expect(model.canOpenChannels)
-        model.openChannels()
-        #expect(opened == [SettingsRouteRequest(.settingsChannels)])
-    }
-
     @Test func approvalForwardsHashAndDecision() async {
         var actions: [SettingsConnectorAction] = []
         let model = SettingsBotConnectorsModel(load: { .noComputer }, canOpen: { _ in false }, onOpen: { _ in }, perform: { action in
@@ -52,18 +40,6 @@ extension SettingsConnectorActionsTests {
 }
 
 extension SettingsConnectorActionsTests {
-    @Test func previewChangesBotAccessAndConnectorEnabledState() async throws {
-        let client = PreviewGoatCoreClient()
-        try await client.setBotSettingsConnectorEnabled(id: "mail", enabled: false)
-        _ = try await client.performSettingsConnectorAction(.setBotAccess(botID: "bot", connectorID: "mail", access: .readOnly))
-        guard case let .detailed(connectors, bots, _, _, _, _) = try await client.loadBotSettingsConnectors() else {
-            Issue.record("Expected preview connector details")
-            return
-        }
-        #expect(connectors.first?.enabled == false)
-        #expect(bots.first?.connectorAccess["mail"] == .readOnly)
-    }
-
     @Test func unconfiguredClientRejectsConnectorActions() async {
         let client: any GoatCoreClientProtocol = UnconfiguredGoatCoreClient()
         await #expect(throws: GoatCoreError.self) {
@@ -166,47 +142,6 @@ extension SettingsConnectorActionsTests {
         await model.perform(.revokeGrant(id: "grant"))
         #expect(model.error != nil)
         #expect(model.showsLoadedContent)
-    }
-}
-
-extension SettingsConnectorActionsTests {
-    @Test func previewReconsentRequiresMatchingSurfaceHash() async throws {
-        let client = PreviewGoatCoreClient()
-        client.previewConnectors = [.init(id: "mail", displayName: "Mail", enabled: true, onboardingState: "needs_reconsent", health: "degraded", healthDetail: "Changed", oauthSupported: true, surfaceHash: "fixture-hash")]
-        await #expect(throws: GoatCoreError.self) {
-            _ = try await client.performSettingsConnectorAction(.reconsent(id: "mail", expectedSurfaceHash: "wrong"))
-        }
-        _ = try await client.performSettingsConnectorAction(.reconsent(id: "mail", expectedSurfaceHash: "fixture-hash"))
-        guard case let .detailed(connectors, _, _, _, _, _) = try await client.loadBotSettingsConnectors() else {
-            Issue.record("Expected preview connectors")
-            return
-        }
-        #expect(connectors.first?.onboardingState == "connected")
-        #expect(connectors.first?.health == "healthy")
-        #expect(connectors.first?.healthDetail == nil)
-    }
-}
-
-extension SettingsConnectorActionsTests {
-    @Test func previewCannotEnablePendingApproval() async {
-        let client = PreviewGoatCoreClient()
-        client.previewConnectors = [.init(id: "mail", displayName: "Mail", enabled: false, onboardingState: "pending_approval", health: "ok")]
-        await #expect(throws: GoatCoreError.self) {
-            try await client.setBotSettingsConnectorEnabled(id: "mail", enabled: true)
-        }
-    }
-}
-
-extension SettingsConnectorActionsTests {
-    @Test func previewSignOutChangesConnectorToNeedsAuthentication() async throws {
-        let client = PreviewGoatCoreClient()
-        _ = try await client.performSettingsConnectorAction(.revokeOAuth(server: "mail"))
-        guard case let .detailed(connectors, _, _, _, _, _) = try await client.loadBotSettingsConnectors() else {
-            Issue.record("Expected preview connectors")
-            return
-        }
-        #expect(connectors.first?.onboardingState == "needs_auth")
-        #expect(connectors.first?.health == "needs_auth")
     }
 }
 

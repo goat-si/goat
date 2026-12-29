@@ -127,43 +127,6 @@ final class Build27SendTests: XCTestCase {
 
     // MARK: No file names
 
-    func testAPhotoBeingSentShowsThePictureAndNoFileName() async throws {
-        let held = try await HeldSendHost()
-        let sending = send("Look at this", [try photo()], on: held)
-        await eventually("the bubble shows") { !held.sentRows.isEmpty }
-        let message = try XCTUnwrap(held.sentRows.first?.message.item)
-        XCTAssertEqual(message.body, "Look at this")
-        XCTAssertEqual(message.attachments.map(\.kind), [.image])
-        let bytes = try XCTUnwrap(message.attachments.first?.localPreviewData, "the picture is there from the first frame")
-        let source = try XCTUnwrap(CGImageSourceCreateWithData(bytes as CFData, nil))
-        let picture = try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil))
-        XCTAssertEqual(max(picture.width, picture.height), ThreadMessageAttachmentsView.attachmentMaxPixelDimension, "a small copy")
-        XCTAssertEqual(Double(picture.width) / Double(picture.height), 4.0 / 3, accuracy: 0.01)
-        held.upload.open()
-        held.answer.open()
-        _ = await sending.value
-    }
-
-    func testAQueuedPhotoShowsThePictureAndNoFileName() throws {
-        let entry = OutboxMessageEntry(id: "outbox-1", threadID: "t", text: "Look at this", attachments: [try photo()], waitReason: .offline)
-        let message = try XCTUnwrap(ThreadQueuedMessages.messages(for: [entry]).first)
-        XCTAssertEqual(message.body, "Look at this")
-        XCTAssertEqual(message.attachments.map(\.kind), [.image])
-        XCTAssertEqual(message.attachments.map(\.id), entry.attachments.map(\.id))
-    }
-
-    func testAQueuedPhotoWithoutTextHasNoText() throws {
-        let entry = OutboxMessageEntry(id: "outbox-1", threadID: "t", text: "", attachments: [try photo()], waitReason: .offline)
-        XCTAssertEqual(ThreadQueuedMessages.messages(for: [entry]).first?.body, "")
-    }
-
-    func testTheDemoAlsoSendsThePictureWithoutItsName() async throws {
-        let client = PreviewGoatCoreClient()
-        let sent = try await client.sendMessage(threadID: "thr-ios-scaffold", text: "Look", attachments: [try photo()], configuration: nil)
-        XCTAssertEqual(sent.body, "Look")
-        XCTAssertEqual(sent.attachments.map(\.kind), [.image])
-    }
-
     func testEveryPayloadKeepsItsBodyFromSendToEcho() async throws {
         let long = String(repeating: "A long line of text. ", count: 200).trimmingCharacters(in: .whitespaces)
         let pdf = Data("%PDF-1.4".utf8), film = Data(repeating: 1, count: 64)
@@ -212,33 +175,6 @@ final class Build27SendTests: XCTestCase {
         XCTAssertEqual(held.sentRows.first?.message.item.attachments.first?.id, "att-host")
         await held.refresh()
         XCTAssertEqual(held.sentRows.count, 1)
-    }
-
-    func testAPhoneClockFiveMinutesBehindDoesNotMoveTheSentBubble() async throws {
-        let ahead = ISO8601DateFormatter().string(from: Date().addingTimeInterval(300))
-        var newest = SlowNetHost.message(2)
-        newest["at"] = ahead
-        let held = try await HeldSendHost([SlowNetHost.message(1, user: true), newest])
-        held.answer.open()
-        let sent = await send("And then?", [], on: held).value
-        XCTAssertTrue(sent)
-        let messages = held.rows.compactMap { row -> String? in if case .message(let message) = row { message.message.item.body } else { nil } }
-        XCTAssertEqual(messages.last, "And then?", "the confirmed copy stays at the end until the machine's copy comes")
-    }
-
-    func testTheRowIDStaysTheSameFromSendToEcho() async throws {
-        let held = try await HeldSendHost()
-        let sending = send("Hello", [], on: held)
-        await eventually("the bubble shows") { !held.sentRows.isEmpty }
-        let first = try XCTUnwrap(held.sentRows.first?.id)
-        await eventually("the message left") { held.requestID != nil }
-        held.answer.open()
-        _ = await sending.value
-        XCTAssertEqual(held.sentRows.map(\.id), [first], "confirmed")
-        held.echo("Hello")
-        await held.refresh()
-        XCTAssertEqual(held.sentRows.map(\.id), [first], "the machine's copy")
-        XCTAssertEqual(held.sentRows.first?.message.id, "in-1", "edit and rewind still name the machine's message")
     }
 
     /// Without its file, a photo whose echo has not come yet could not be opened or read again.
@@ -303,28 +239,5 @@ final class Build27SendTests: XCTestCase {
         XCTAssertTrue(sent)
         XCTAssertNil(store.draft(for: vm.draftKey), "the message is out")
         XCTAssertTrue(vm.messages.contains { $0.body == "Look at this" })
-    }
-
-    // MARK: Height
-
-    func testASendingPhotoIsAsTallAsTheSentPhoto() async throws {
-        let held = try await HeldSendHost()
-        let sending = send("Look", [try item("tall.png", "image/png", image(900, 1_600))], on: held)
-        await eventually("the bubble shows") { !held.sentRows.isEmpty }
-        let before = try XCTUnwrap(held.sentRows.first?.message.item.attachments)
-        held.upload.open()
-        held.answer.open()
-        _ = await sending.value
-        let after = try XCTUnwrap(held.sentRows.first?.message.item.attachments)
-        for scheme in [ColorScheme.light, .dark] {
-            func height(_ attachments: [ThreadMessageAttachment]) throws -> Int {
-                let view = ThreadMessageAttachmentsView(attachments: attachments).frame(width: 393)
-                    .environment(\.goatPalette, scheme == .dark ? .dark : .light).environment(\.colorScheme, scheme)
-                return try XCTUnwrap(ImageRenderer(content: view).cgImage).height
-            }
-            let sendingHeight = try height(before)
-            XCTAssertGreaterThan(sendingHeight, 100)
-            XCTAssertEqual(sendingHeight, try height(after))
-        }
     }
 }

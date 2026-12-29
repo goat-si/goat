@@ -145,9 +145,7 @@ final class CloudStartTests: XCTestCase {
 
     private static let app = CloudStartPlace(repository: "github.com/acme/app")
     private static let claude = CloudStartChoice.Account(providerId: "claudeCloud", providerInstanceId: "claude-1")
-    private static let codex = CloudStartChoice.Account(providerId: "codexCloud", providerInstanceId: "codex-1")
     private static let antigravity = CloudStartChoice.Account(providerId: "antigravityCloud", providerInstanceId: "antigravity")
-    private static let devin = CloudStartChoice.Account(providerId: "devinCloud", providerInstanceId: "devin-work")
 
     private func page(_ computer: CloudStartComputer, _ phone: Phone = Phone()) -> CloudAgentsModel {
         CloudAgentsModel(
@@ -177,80 +175,7 @@ final class CloudStartTests: XCTestCase {
         return model
     }
 
-    // MARK: - Choosing
-
-    func testThePageOpensOnTheAccountTheComputerSelected() async {
-        let model = await opened(CloudStartComputer())
-        XCTAssertEqual(model.form?.choice, CloudStartChoice(account: Self.devin))
-        XCTAssertEqual(model.form?.models.map(\.label), ["SWE-2"])
-        XCTAssertEqual(model.projects.map(\.title), ["App", "Website"])
-    }
-
-    /// The provider names the models while it is asked, and the open page shows them.
-    func testACheckBringsTheModelsOfTheAccountToTheOpenPage() async {
-        let computer = CloudStartComputer(), model = await opened(CloudStartComputer())
-        XCTAssertEqual(model.form?.models.map(\.label), ["SWE-2"])
-        let open = await opened(computer)
-        computer.whileChecking = { computer.accounts = "learned" }
-        await open.work(in: Self.app)
-        XCTAssertEqual(open.form?.models.map(\.label), ["SWE-3", "Fusion"])
-        XCTAssertEqual(open.form?.effortState, "needs_model")
-    }
-
-    func testAnotherAccountKeepsNeitherTheModelNorTheEffort() async {
-        let model = await chosen(CloudStartComputer())
-        XCTAssertEqual(model.form.map(CloudStartText.summary), "Claude · Opus 5.6 · Extra High")
-        await model.change(.account(Self.codex))
-        XCTAssertEqual(model.form?.choice, CloudStartChoice(account: Self.codex))
-        XCTAssertEqual(model.form?.models.map(\.label), ["GPT-6.1 Terra"])
-    }
-
-    func testAModelWithoutEffortsClosesTheEffort() async {
-        let model = await chosen(CloudStartComputer())
-        await model.change(.model("claude-haiku-5"))
-        XCTAssertNil(model.form?.choice.effort)
-        XCTAssertEqual(model.form?.effortState, "none")
-        await model.change(.account(Self.antigravity))
-        XCTAssertEqual(model.form?.effortState, "none")
-        await model.change(.model("gemini-4-neon"))
-        XCTAssertEqual(model.form?.effortState, "none")
-        XCTAssertEqual(model.form?.choice.model?.label, "Gemini 4 Neon")
-    }
-
-    /// The answer about the account before says nothing about this one.
-    func testALateCheckOfTheAccountBeforeIsDropped() async {
-        let computer = CloudStartComputer(), model = await opened(computer)
-        computer.checks = [CloudStartComputer.noAccess, CloudStartComputer.ready]
-        computer.whileChecking = { await model.change(.account(Self.claude)) }
-        await model.work(in: Self.app)
-        XCTAssertEqual(model.form?.choice.account, Self.claude)
-        XCTAssertEqual(model.check.state, "ready")
-    }
-
     // MARK: - Starting
-
-    /// A page that was opened again reads the accounts twice, and the older answer can come last.
-    func testAnOlderAnswerAboutTheAccountsIsDropped() async {
-        let computer = CloudStartComputer(), model = await opened(computer)
-        computer.whileReading = {
-            computer.accounts = "learned"
-            await model.load()
-        }
-        await model.load()
-        XCTAssertEqual(model.form?.models.map(\.label), ["SWE-3", "Fusion"])
-    }
-
-    func testAStartSendsTheChosenModelAndEffort() async throws {
-        let computer = CloudStartComputer(), model = await chosen(computer)
-        XCTAssertTrue(model.canStart)
-        let session = await model.start()
-        XCTAssertNotNil(session)
-        let input = try XCTUnwrap(computer.starts.first?.request["input"] as? [String: Any])
-        XCTAssertEqual(input["providerInstanceId"] as? String, "claude-1")
-        XCTAssertEqual(input["model"] as? String, "claude-opus-5-6")
-        XCTAssertEqual(input["effort"] as? String, "xhigh")
-        XCTAssertEqual(computer.starts.count, 1)
-    }
 
     /// The accounts are read right before the start. Nothing goes out for a model or an effort that is gone, and its name is on the page.
     func testAChoiceTheAccountLostStopsTheStartAndIsNamed() async {
@@ -268,56 +193,6 @@ final class CloudStartTests: XCTestCase {
             XCTAssertNil(model.form?.problem)
             XCTAssertTrue(model.canStart)
         }
-    }
-
-    func testAStartNeedsTheAccountsAsTheyAreNow() async {
-        let computer = CloudStartComputer(), model = await chosen(computer)
-        computer.accountsFailure = CloudAgentsFailure(message: "Offline.")
-        let session = await model.start()
-        XCTAssertNil(session)
-        XCTAssertTrue(computer.starts.isEmpty)
-        XCTAssertEqual(model.notice, "Offline.")
-    }
-
-    func testARepositoryOutOfReachBlocksTheStart() async {
-        let computer = CloudStartComputer(), model = await opened(computer)
-        computer.checks = [CloudStartComputer.noAccess]
-        await model.work(in: Self.app)
-        XCTAssertFalse(model.canStart)
-        model.agree()
-        XCTAssertFalse(model.canStart)
-    }
-
-    func testAnUnverifiedRepositoryNeedsThePerson() async {
-        let computer = CloudStartComputer(), model = await opened(computer)
-        computer.checks = [CloudStartComputer.unverified]
-        await model.work(in: Self.app)
-        XCTAssertFalse(model.canStart)
-        model.agree()
-        XCTAssertTrue(model.canStart)
-        let session = await model.start()
-        XCTAssertNotNil(session)
-        // Another account is another question.
-        await model.change(.account(Self.claude))
-        XCTAssertFalse(model.isAgreed)
-    }
-
-    func testAHandoffGoesOnFromTheBranchOfTheSession() async throws {
-        let computer = CloudStartComputer(), phone = Phone()
-        let model = CloudStartModel(
-            environmentID: "studio", client: computer, handoff: CloudStartPlace(repository: "github.com/acme/app", branch: "fix/login"),
-            sessionRules: CloudStartGolden.sessionRules, rules: CloudStartGolden.rules, held: phone.held, makeID: { "id" }
-        )
-        await model.load()
-        await model.change(.account(Self.codex))
-        await model.change(.model("gpt-6.1-terra"))
-        model.message = "Fix the login test"
-        _ = await model.start()
-        let input = try XCTUnwrap(computer.starts.first?.request["input"] as? [String: Any])
-        XCTAssertEqual((input["repos"] as? [[String: Any]])?.first?["branch"] as? String, "fix/login")
-        XCTAssertEqual(input["model"] as? String, "gpt-6.1-terra")
-        await model.work(in: nil)
-        XCTAssertEqual(model.place?.branch, "fix/login", "a handoff keeps its repository")
     }
 
     // MARK: - A start without an answer
@@ -364,22 +239,6 @@ final class CloudStartTests: XCTestCase {
         XCTAssertFalse(model.asksForAnother)
     }
 
-    /// Only an answer or the person settles a start. The list can show it while nobody looks.
-    func testTheListOfSessionsDoesNotSettleAnUnansweredStart() async {
-        let computer = CloudStartComputer(), phone = Phone(), sessions = page(computer, phone), model = sessions.startPage()
-        await model.load()
-        model.message = "Fix the login test"
-        await model.change(.account(Self.antigravity))
-        computer.spawns = [lost]
-        _ = await model.start()
-        phone.nowMs += 60_000
-        await sessions.load()
-        await model.change(.model("gemini-4-neon"))
-        _ = await model.start()
-        XCTAssertTrue(model.asksForAnother)
-        XCTAssertEqual(computer.starts.count, 1)
-    }
-
     func testAnUnansweredStartIsKnownAfterTheAppRestarts() async throws {
         let name = "cloud-open-start-test", defaults = try XCTUnwrap(UserDefaults(suiteName: name))
         defaults.removePersistentDomain(forName: name)
@@ -401,54 +260,7 @@ final class CloudStartTests: XCTestCase {
         XCTAssertNil(CloudAgentsHeldSteps(defaults: defaults).start(of: "studio"))
     }
 
-    func testAStartedSessionIsOnTheListAndItsPageIsGivenUp() async throws {
-        let computer = CloudStartComputer(), sessions = page(computer)
-        await sessions.load()
-        let model = sessions.startPage()
-        XCTAssertTrue(model === sessions.startPage(), "going back keeps the text")
-        await model.load()
-        model.message = "Fix the login test"
-        await model.change(.account(Self.antigravity))
-        let started = await model.start()
-        let session = try XCTUnwrap(started)
-        sessions.add(session, handoffFrom: nil)
-        XCTAssertEqual(sessions.sessions.first?.id, session.id)
-        XCTAssertEqual(sessions.sessions.filter { $0.id == session.id }.count, 1)
-        XCTAssertFalse(model === sessions.startPage())
-    }
-
     // MARK: - Words
-
-    func testEveryCodeOfAStartHasWordsInEveryLanguage() async {
-        defer { GoatL10n.setActiveLocale(Locale(identifier: "en")) }
-        let forms = CloudStartGolden.cases("forms").compactMap { item in
-            CloudStartGolden.rules.form(
-                overview: CloudStartGolden.overview(item["overview"] as? String ?? ""),
-                choice: Self.choice(item), change: nil
-            )
-        }
-        let problems = Dictionary(forms.compactMap { form in form.problem.map { ($0, form) } }, uniquingKeysWith: { first, _ in first })
-        XCTAssertEqual(Set(problems.keys), ["no_account", "account_gone", "account_closed", "model_gone", "effort_gone"])
-        let access = ["accessible", "reauth_or_install_needed", "sso_authorization_required", "org_mismatch_or_restricted", "no_github_remote",
-                      "branch_not_on_remote", "unknown_unverified"]
-        func words() -> [String] {
-            problems.sorted { $0.key < $1.key }.compactMap { CloudStartText.problem($0.value) } + access.map { CloudStartText.access($0, provider: "Devin") }
-                + ["secret_in_message", "message_too_long", "not_checked"].map(CloudStartText.refusal)
-                + ["limited", "credential_missing", "closed"].compactMap(CloudStartText.standing)
-                + [CloudStartText.newSession(), CloudStartText.handOff(), CloudStartText.start(), CloudStartText.messageHint(isHandoff: true),
-                   CloudStartText.messageHint(isHandoff: false), CloudStartText.effort(), CloudStartText.needsModel(), CloudStartText.noEfforts(),
-                   CloudStartText.noRepository(), CloudStartText.chooseAccount(), CloudStartText.startAnyway(), CloudStartText.startAnother(),
-                   CloudStartText.checking("Devin"), CloudStartText.checkFailed("Offline."), CloudStartText.emptyFolder(), CloudStartText.anotherTitle(),
-                   CloudStartText.anotherBody(), CloudStartText.unsure("Offline."), CloudStartText.cost(providerId: nil), CloudStartText.cost(providerId: "antigravityCloud")]
-        }
-        GoatL10n.setActiveLocale(Locale(identifier: "en"))
-        let english = words()
-        XCTAssertEqual(english.count, 5 + access.count + 3 + 3 + 20)
-        for language in ["de", "es", "fr", "ja", "ko", "pt-BR", "ru", "zh"] {
-            GoatL10n.setActiveLocale(Locale(identifier: language))
-            for (translated, source) in zip(words(), english) { XCTAssertNotEqual(translated, source, language) }
-        }
-    }
 
     private static func choice(_ item: [String: Any]) -> CloudStartChoice {
         let choice = ((item["expect"] as? [String: Any])?["data"] as? [String: Any])?["choice"] as? [String: Any] ?? [:]

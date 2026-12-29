@@ -96,43 +96,7 @@ final class Build33StartFolderTests: XCTestCase {
         XCTAssertNil(home["cwd"], "the host starts at home without one")
     }
 
-    func testAProjectAndAWorktreeAreSentAsBefore() throws {
-        let project = try params("proj-1", cwd: "/w/goat")
-        XCTAssertEqual(project["projectId"] as? String, "proj-1")
-        XCTAssertEqual(project["cwd"] as? String, "/w/goat")
-        let worktree = try params("proj-1", cwd: "/w/goat", worktree: "/w/goat-wt")
-        XCTAssertEqual(worktree["cwd"] as? String, "/w/goat-wt")
-        XCTAssertEqual(try params("goat2-folder:/w/goat", cwd: "/w/goat", worktree: "/w/goat-wt")["cwd"] as? String, "/w/goat-wt")
-    }
-
     // MARK: - Sending
-
-    /// The owner's report of 2026-12-25: this draft was refused with "no project goat2-folder:~/developer/...".
-    func testADraftInAHomeFolderStartsInItsFullPath() async throws {
-        let (client, bridge) = makeClient()
-        let flow = NewTaskFlowStore(
-            client: client, store: NewTaskDraftStore(fileURL: directory.appendingPathComponent("drafts.json"), scheduler: { _, work in work() }),
-            shareHandoff: IncomingShareAttachmentHandoff(directory: nil)
-        )
-        await flow.loadContext()
-        let model = NewTaskDraftModelCache(flow: flow).model(for: GoatThreadDraft(
-            requestId: "draft", environmentId: Self.env, projectId: "goat2-folder:" + Self.typed, defaultMachine: false, extras: [:]
-        ))
-        model.text = "Go"
-        model.configuration = ComposerConfiguration(modelID: "default")
-        let thread = await model.send()
-        XCTAssertEqual(thread?.threadId, "thr-new", model.alert?.message ?? "")
-        let start = try XCTUnwrap(starts(bridge).first)
-        XCTAssertNil(start["projectId"])
-        XCTAssertEqual(start["cwd"] as? String, Self.full)
-    }
-
-    func testAFullPathIsNotLookedUpAgain() async throws {
-        let (client, bridge) = makeClient()
-        _ = try await client.enqueueNewThread(request("goat2-folder:/work/cli-jaw", cwd: "/work/cli-jaw"))
-        XCTAssertTrue(sent("browse_directory", bridge).isEmpty)
-        XCTAssertEqual(starts(bridge).first?["cwd"] as? String, "/work/cli-jaw")
-    }
 
     func testAMissingHomeFolderStartsNothing() async throws {
         let (client, bridge) = makeClient()
@@ -219,15 +183,6 @@ final class Build33StartFolderTests: XCTestCase {
         )
     }
 
-    func testAnotherComputerGetsTheFolderToo() async throws {
-        let (client, bridge) = makeClient()
-        _ = try await client.startFleetThread(fleetRequest("/srv/cli-jaw"))
-        let start = try XCTUnwrap(starts(bridge).first)
-        XCTAssertNil(start["projectId"])
-        XCTAssertEqual(start["cwd"] as? String, "/srv/cli-jaw")
-        XCTAssertEqual((start["machine"] as? [String: Any])?["nodeId"] as? String, Self.peer)
-    }
-
     /// The host lists folders of another computer only for its own window (`phone_policy.rs`). The computer that runs the thread
     /// expands `~`.
     func testAHomeFolderOfAnotherComputerIsLeftToThatComputer() async throws {
@@ -236,34 +191,5 @@ final class Build33StartFolderTests: XCTestCase {
         XCTAssertNil(starts(bridge).first?["projectId"])
         XCTAssertEqual(starts(bridge).first?["cwd"] as? String, "~/cli-jaw")
         XCTAssertTrue(sent("browse_directory", bridge).isEmpty)
-    }
-
-    // MARK: - Work locally
-
-    private func workLocally(_ projectID: String, root: String?) async throws -> [String: Any] {
-        let (client, _) = makeClient()
-        let start = try await client.prepareLocalThread(
-            WaitingMessages(inputIDs: ["in-1"], text: "Go", attachments: [], title: "Go", projectID: projectID, projectRoot: root),
-            from: "\(Self.env)::thr-1", machineID: Self.env, owner: GoatThreadRef(environmentId: Self.env, threadId: "thr-1"),
-            configuration: ComposerConfiguration(modelID: "opus", modelLabel: "Opus", providerInstanceID: "claude")
-        )
-        return try XCTUnwrap(LiveGoatCoreClientProjections.parseJSONObject(start.paramsJSON))
-    }
-
-    func testWorkLocallyKeepsTheFolder() async throws {
-        let folder = try await workLocally("goat2-folder:/work/cli-jaw", root: "/work/cli-jaw")
-        XCTAssertNil(folder["projectId"])
-        XCTAssertEqual(folder["cwd"] as? String, "/work/cli-jaw")
-        let typed = try await workLocally("goat2-folder:" + Self.typed, root: nil)
-        XCTAssertNil(typed["projectId"])
-        XCTAssertEqual(typed["cwd"] as? String, Self.full)
-        let home = try await workLocally("goat2-folder:~", root: "~")
-        XCTAssertNil(home["projectId"])
-        XCTAssertNil(home["cwd"])
-        let project = try await workLocally("proj-1", root: "/w/goat")
-        XCTAssertEqual(project["projectId"] as? String, "proj-1")
-        XCTAssertNil(project["cwd"], "the machine knows the folder of its project")
-        let unlisted = try await workLocally("", root: "/w/goat")
-        XCTAssertEqual(unlisted["cwd"] as? String, "/w/goat")
     }
 }

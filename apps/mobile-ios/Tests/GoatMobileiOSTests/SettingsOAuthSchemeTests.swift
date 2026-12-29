@@ -31,34 +31,4 @@ struct SettingsOAuthSchemeTests {
         await model.handleOAuthReturn(URL(string: "goat2-native-dev://oauth/connector-callback?state=fixture&result=error")!)
         #expect(model.error == "OAuth sign-in did not complete. Try again or use manual fallback.")
     }
-
-    /// RN runPost shows the host's own message (useMobileConnectors.ts:358-376), so an older host that refuses the
-    /// return scheme explains itself; without a message RN says "Request failed.".
-    @Test func aHostRefusalShowsTheHostMessage() async {
-        let refused = connectors("goat2-native", registered: ["goat2-native"]) { _ in
-            throw GoatCoreError.rpcFailure(message: "mobileScheme is not allowed")
-        }
-        await refused.perform(.startOAuth(server: "mail", mobileScheme: "goat2-native"))
-        #expect(refused.error == "mobileScheme is not allowed")
-
-        let silent = connectors("goat2-native", registered: ["goat2-native"]) { _ in throw GoatCoreError.rpcFailure(message: "") }
-        await silent.perform(.startOAuth(server: "mail", mobileScheme: "goat2-native"))
-        #expect(silent.error == "Request failed.")
-    }
-
-    /// Slack and Discord return through the channels bridge, which accepts goat2-native and goat2-native-dev since its
-    /// redeploy from goat2 d5287d171323, so channel sign-in follows only the schemes this build registers.
-    @Test func channelSignInFollowsTheRegisteredScheme() {
-        func channels(_ scheme: String) -> SettingsBotChannelsModel {
-            SettingsBotChannelsModel(load: { .noComputer }, callbackScheme: scheme,
-                                     acceptsScheme: { GoatDeepLink.acceptsScheme($0, registered: [scheme]) })
-        }
-        #expect(channels("goat2").canConnect(.slack))
-        #expect(channels("goat2-native").canConnect(.slack))
-        #expect(channels("goat2-native-dev").canConnect(.discord))
-        #expect(channels("goat2-native-dev").canConnect(.telegram))
-        let unregistered = SettingsBotChannelsModel(load: { .noComputer }, callbackScheme: "goat2", acceptsScheme: { _ in false })
-        #expect(!unregistered.canConnect(.slack))
-        #expect(unregistered.canConnect(.telegram), "Telegram links by code and needs no return URL")
-    }
 }

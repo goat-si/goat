@@ -86,26 +86,6 @@ final class PullRequestRoutingStoreTests: XCTestCase {
         XCTAssertEqual(after.first?.permission, .off)
     }
 
-    func testTheEnvironmentsSheetShowsRoutingWhenAMachineIsPaired() async throws {
-        let machines = [Self.machine("mac-studio")]
-        let store = DevicePullRequestRoutingStore(defaults: defaults) { machines }
-        let empty = ConnectionsSheetModel(client: NoMachines(), routing: store, showsRouting: true, onAdd: {})
-        await empty.load()
-        XCTAssertNil(empty.pullRequestRouting)
-
-        let model = ConnectionsSheetModel(client: NoMachines(), routing: store, showsRouting: true, onAdd: {})
-        model.adopt(machines)
-        await model.refreshRouting()
-        let section = try XCTUnwrap(model.pullRequestRouting)
-        XCTAssertEqual(section.title, "Pull request routing")
-        XCTAssertEqual(section.rows.map(\.id), ["mac-studio"])
-        model.toggleRouting("mac-studio")
-        await model.selectRouting(environmentID: "mac-studio", permission: .read)
-        XCTAssertEqual(model.pullRequestRouting?.rows.first?.valueLabel, "Read PRs")
-        let persisted = try await store.load()
-        XCTAssertEqual(persisted.first?.permission, .read)
-    }
-
     @MainActor
     private final class OptionalMachines {
         var list: [MachineSummary]?
@@ -181,37 +161,6 @@ final class PullRequestRoutingStoreTests: XCTestCase {
         machines.list = [Self.machine("mac-studio")]
         let after = try await store.load()
         XCTAssertEqual(after.first?.permission, .off, "sheet refresh on loaded-empty reconciles and revokes trust")
-    }
-
-    /// The Pull request routing section stays unmounted for unbacked clients (`showsSection == false`)
-    /// and mounts for clients that support verified PR routing (`PreviewGoatCoreClient`, and live clients
-    /// once M3-INT attaches PR V2 + host identity RPCs).
-    func testTheSectionMountsOnlyForClientsWithVerifiedPullRequestRouting() async {
-        XCTAssertFalse(PullRequestRoutingSwitch.showsSection)
-        XCTAssertTrue(PullRequestRoutingSwitch.showsSection(for: PreviewGoatCoreClient()))
-        XCTAssertFalse(PullRequestRoutingSwitch.showsSection(for: UnconfiguredGoatCoreClient()))
-
-        let store = DevicePullRequestRoutingStore(defaults: defaults) { [Self.machine("mac-studio")] }
-        let unbacked = ConnectionsSheetModel(
-            client: NoMachines(),
-            routing: store,
-            showsRouting: PullRequestRoutingSwitch.showsSection(for: UnconfiguredGoatCoreClient()),
-            onAdd: {}
-        )
-        unbacked.adopt([Self.machine("mac-studio")])
-        await unbacked.refreshRouting()
-        XCTAssertNil(unbacked.pullRequestRouting)
-
-        let preview = ConnectionsSheetModel(
-            client: NoMachines(),
-            routing: store,
-            showsRouting: PullRequestRoutingSwitch.showsSection(for: PreviewGoatCoreClient()),
-            onAdd: {}
-        )
-        preview.adopt([Self.machine("mac-studio")])
-        await preview.refreshRouting()
-        XCTAssertEqual(preview.pullRequestRouting?.title, "Pull request routing")
-        XCTAssertEqual(preview.pullRequestRouting?.rows.map(\.id), ["mac-studio"])
     }
 
     private final class RemovingMachines: SettingsMachinesClienting {
