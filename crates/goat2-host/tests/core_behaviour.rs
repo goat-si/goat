@@ -991,6 +991,20 @@ fn turns(t: &T, id: &ThreadId) -> Vec<Vec<String>> {
 
 fn running(t: &T, id: &ThreadId) -> bool {
     t.fake.active_turn(id).is_some()
+        && t.host
+            .store()
+            .fold(id)
+            .is_some_and(|f| f.active_run_reached_engine)
+}
+
+async fn wait_queued(t: &T, id: &ThreadId, why: &str, text: &str) {
+    eventually(why, || {
+        matches!(
+            t.host.store().fold(id).unwrap().queued_inputs.as_slice(),
+            [q] if q.text == text
+        )
+    })
+    .await;
 }
 
 /// The MCP caller for a thread's current process and run.
@@ -6997,16 +7011,9 @@ async fn an_engine_continuation_runs_through_the_queue_and_a_later_offer_replace
         trigger: None,
     };
     t.fake.emit(&id, offer("c1", "background work 1 finished"));
-    eventually("c1 queued", || {
-        t.host.store().fold(&id).unwrap().queued_inputs.len() == 1
-    })
-    .await;
+    wait_queued(&t, &id, "c1 queued", "background work 1 finished").await;
     t.fake.emit(&id, offer("c2", "background work 2 finished"));
-    eventually("c2 replaced c1", || {
-        let q = t.host.store().fold(&id).unwrap().queued_inputs;
-        q.len() == 1 && q[0].text == "background work 2 finished"
-    })
-    .await;
+    wait_queued(&t, &id, "c2 replaced c1", "background work 2 finished").await;
     let queued = t.host.store().fold(&id).unwrap().queued_inputs.remove(0);
     assert_eq!(queued.source, InputSource::System);
     assert!(events(&t, &id).iter().any(|e| matches!(
@@ -7031,10 +7038,7 @@ async fn an_engine_continuation_runs_through_the_queue_and_a_later_offer_replace
     // A withdrawn offer never runs.
     eventually("continuation running", || running(&t, &id)).await;
     t.fake.emit(&id, offer("c3", "background work 3 finished"));
-    eventually("c3 queued", || {
-        t.host.store().fold(&id).unwrap().queued_inputs.len() == 1
-    })
-    .await;
+    wait_queued(&t, &id, "c3 queued", "background work 3 finished").await;
     t.fake.emit(
         &id,
         goat2_host::engine::EngineEvent::ContinuationWithdrawn { key: "c3".into() },
@@ -7102,7 +7106,8 @@ async fn a_continuation_and_a_runless_request_do_not_outlive_their_session() {
             );
             eventually("both recorded", || {
                 let f = t.host.store().fold(&id).unwrap();
-                f.queued_inputs.len() == 1 && f.open_requests.iter().any(|r| r.run_id.is_none())
+                matches!(f.queued_inputs.as_slice(), [q] if q.text == "background work finished")
+                    && f.open_requests.iter().any(|r| r.run_id.is_none())
             })
             .await;
             id
@@ -7882,10 +7887,7 @@ async fn inputs_behind_a_continuation_with_no_answer_still_run() {
             trigger: None,
         },
     );
-    eventually("continuation queued", || {
-        t.host.store().fold(&id).unwrap().queued_inputs.len() == 1
-    })
-    .await;
+    wait_queued(&t, &id, "continuation queued", "background work finished").await;
     send(&t, &id, "stall-next", "after it", InputMode::Followup).await;
     let turns = |t: &T| {
         t.fake
@@ -7915,10 +7917,7 @@ async fn a_queued_continuation_cannot_be_steered_or_edited_and_a_cancel_drops_it
             trigger: None,
         },
     );
-    eventually("continuation queued", || {
-        t.host.store().fold(&id).unwrap().queued_inputs.len() == 1
-    })
-    .await;
+    wait_queued(&t, &id, "continuation queued", "background work finished").await;
     let input_id = t.host.store().fold(&id).unwrap().queued_inputs[0]
         .input_id
         .clone();
