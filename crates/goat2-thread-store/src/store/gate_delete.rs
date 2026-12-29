@@ -178,7 +178,9 @@ impl Store {
             b[0].wait();
             b[1].wait();
         }
-        lock(&self.shared).index.mark(id.as_str(), true, false)?;
+        lock(&self.shared)
+            .index
+            .mark_durable(id.as_str(), true, false)?;
         slot.durable_dirty = true;
         // Closed before the folder moves (Windows cannot move a folder with an open file in it).
         #[cfg(windows)]

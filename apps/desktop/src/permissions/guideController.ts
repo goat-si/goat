@@ -1,5 +1,3 @@
-// Resolves trusted macOS permission guide targets and coordinates guide lifecycle across host
-// and local requests.
 import { lstatSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";

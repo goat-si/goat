@@ -1,14 +1,4 @@
-// Bench mode (Part 14 P14-0): whether this launch of the desktop app writes ademark marks, and where. Electron-free so
-// scripts/bench/ademark/fake-app.ts runs the same rules.
-//
-// Bench mode is a measuring aid on the signed release app, so it asks for more than one variable (A-gate review):
-//   - GOAT2_BENCH=1 and GOAT2_BENCH_MARKS, an absolute path to a sink the harness already serves: a FIFO on macOS and
-//     Linux (checked and opened by benchSink.ts, never created, truncated or followed through a symlink), a
-//     \\.\pipe\ name on Windows;
-//   - GOAT2_DATA_DIR set to a folder that is none of the channels' own data folders (Dev, Nightly, Stable, under HOME
-//     and under the account's home), so the input driver can only ever type into a scratch data dir, never the
-//     person's own threads (desktopBench.ts also refuses a folder whose host.json names a running host).
-// Anything missing or malformed refuses bench mode with a reason main logs; no variable set at all is plain null.
+// The driver sends real keystrokes. Require a scratch profile and a harness sink even in signed builds.
 import { posix, win32 } from "node:path";
 
 export const BENCH_SCENARIOS = ["startup", "first-word", "typing", "soak"] as const;
@@ -16,7 +6,6 @@ export type BenchScenario = (typeof BENCH_SCENARIOS)[number];
 
 /** The idle window before A5b/A6 are read (Part 14: 60 s after going idle). */
 export const BENCH_DEFAULT_IDLE_MS = 60_000;
-/** The soak's memory sampling interval when the harness gives none. */
 export const BENCH_DEFAULT_SAMPLE_MS = 60_000;
 
 export interface BenchConfig {
@@ -41,10 +30,7 @@ function intIn(raw: string | undefined, fallback: number, min: number, max: numb
   return n >= min && n <= max ? n : name + " must be between " + min + " and " + max;
 }
 
-/**
- * null: bench mode was not asked for (no bench variable set): the app does nothing for it. Otherwise the config, or
- * why bench mode is refused.
- */
+// A null result means no benchmark was requested. Invalid requests carry a refusal reason.
 export function benchConfigFromEnv(
   env: Readonly<Record<string, string | undefined>>,
   context: { readonly defaultDataDirs: readonly string[]; readonly platform: NodeJS.Platform },

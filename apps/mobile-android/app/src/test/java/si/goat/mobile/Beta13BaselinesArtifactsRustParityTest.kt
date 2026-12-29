@@ -860,29 +860,4 @@ class Beta13BaselinesArtifactsRustParityTest {
 
     // ---- Source Contract & Zero Reflection Ratchet Check ----
 
-    @Test
-    fun waveB3_directUniFfiAdapterExistsInDirectAndStubWithZeroReflection() {
-        val srcDir = locateAppSrcDir()
-        val directFile = File(srcDir, "uniffiDirect/java/si/goat/mobile/core/ffi/DirectFleetBoardUsageUniFfi.kt")
-        val stubFile = File(srcDir, "uniffiStub/java/si/goat/mobile/core/ffi/DirectFleetBoardUsageUniFfi.kt")
-        assertTrue("DirectFleetBoardUsageUniFfi.kt must exist in uniffiDirect", directFile.isFile)
-        assertTrue("DirectFleetBoardUsageUniFfi.kt must exist in uniffiStub", stubFile.isFile)
-
-        val directSrc = directFile.readText()
-        assertTrue(directSrc.contains("FleetProjectorHandle"))
-        assertTrue(directSrc.contains("BoardProjectorHandle"))
-        assertTrue(directSrc.contains("usageProjectLedgerJson"))
-        assertTrue(directSrc.contains("usageAggregateFleetJson"))
-        assertTrue(directSrc.contains("CacheShellHandle"))
-        assertTrue(directSrc.contains("ConversationCache"))
-        assertFalse(directSrc.contains("java.lang.reflect"))
-        assertFalse(directSrc.contains("Class.forName"))
-
-        // Verify LiveGoatRichContentArtifacts no longer references SecureSecretStore in code.
-        val artifactsFile = File(srcDir, "main/java/si/goat/mobile/core/media/LiveGoatRichContentArtifacts.kt")
-        assertFalse(
-            "LiveGoatRichContentArtifacts must not import SecureSecretStore",
-            artifactsFile.readText().contains("import si.goat.mobile.core.storage.SecureSecretStore"),
-        )
-    }
 }

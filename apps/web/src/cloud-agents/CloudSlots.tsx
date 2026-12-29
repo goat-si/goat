@@ -22,7 +22,6 @@ export const CloudPageButtonSlot = deferredSurface<OpenSession>(() => import("./
 /** An open session in the main pane. A person asked for it, so a chunk that does not load says so. */
 export const CloudThreadSlot = deferredSurface<OpenSession & { readonly onStartNew: () => void }>(() => import("./CloudThreadView.tsx").then((m) => m.CloudThreadView), { failed: ({ retry }) => <DeferredLoadFailedNotice retry={retry} /> });
 
-/** The composer's second row: where the draft runs. */
 export function CloudControlSlot() {
   const client = useOptionalHostClient();
   return useCloudAgentsFlag(client) && client ? <Control client={client} /> : null;

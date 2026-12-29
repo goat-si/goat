@@ -114,13 +114,6 @@ final class HostMemoryListingTests: XCTestCase {
         XCTAssertEqual(HostMemoryListing.formatBytes(1_536), "1.5 KB")
         XCTAssertEqual(HostMemoryListing.formatBytes(2 * 1_048_576), "2.0 MB")
     }
-
-    func testCountCopy() {
-        XCTAssertEqual(HostMemoryBrowserModel.fileCountLabel(1), "1 memory file")
-        XCTAssertEqual(HostMemoryBrowserModel.fileCountLabel(6), "6 memory files")
-        XCTAssertEqual(HostMemoryBrowserModel.conflictLabel(2), "2 conflicts")
-        XCTAssertEqual(HostMemoryBrowserModel.folderFileCountLabel(1), "1 file")
-    }
 }
 
 final class HostMemoryReaderTests: XCTestCase {

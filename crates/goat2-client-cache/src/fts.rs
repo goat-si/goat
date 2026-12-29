@@ -1,6 +1,4 @@
-//! FTS5 full-text search index over `shell_cards` (`M1-C`).
-//!
-//! Disjoint lane ownership: `M1-C` owns `crates/goat2-client-cache/src/fts.rs` and `fts/**`.
+//! FTS5 search over shell cards.
 
 pub mod escape;
 pub mod ops;
@@ -13,18 +11,13 @@ use serde::{Deserialize, Serialize};
 pub use escape::build_safe_fts_query;
 pub use ops::{rebuild_fts_index, search_shell_cards, verify_fts_integrity};
 
-/// Default top-K hit count for FTS5 local search.
 pub const DEFAULT_FTS_LIMIT: u32 = 50;
-/// Hard ceiling for FTS5 results per search call.
 pub const MAX_FTS_LIMIT: u32 = 200;
 /// Hard ceiling on raw user query UTF-8 bytes considered during tokenization.
 pub const MAX_FTS_QUERY_BYTES: usize = 1_024;
-/// Maximum number of search tokens included in one FTS5 `MATCH` expression.
 pub const MAX_FTS_QUERY_TOKENS: usize = 16;
 
-/// Ranked match returned by FTS5 search over `shell_cards_fts`.
-///
-/// Field layout is frozen by `M1-0` (`sibling_store_seam.rs`).
+/// Ranked match with fixed field layout (`sibling_store_seam.rs`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FtsHit {
@@ -36,7 +29,6 @@ pub struct FtsHit {
     pub sort_ts_ms: i64,
 }
 
-/// Filter and bound parameters for FTS5 local search over `shell_cards`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FtsSearchQuery {
@@ -79,9 +71,7 @@ pub fn fts_schema_sql() -> &'static str {
     END;"
 }
 
-/// Migration DDL upgrading an existing v1 `shell-store.sqlite` database's broad
-/// `AFTER UPDATE ON shell_cards` trigger to the v2 column-scoped + `WHEN`-guarded trigger
-/// without touching persisted `shell_cards` rows or the `shell_cards_fts` index.
+/// Narrow the v1 update trigger to changed indexed fields without rebuilding the index.
 pub fn fts_migrate_v1_to_v2_sql() -> &'static str {
     "DROP TRIGGER IF EXISTS shell_cards_au;
     CREATE TRIGGER shell_cards_au

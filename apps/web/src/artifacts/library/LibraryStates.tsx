@@ -1,4 +1,3 @@
-// What the Artifacts page says when there is nothing to list, when a machine is missing, and after an archive.
 import { useRef, useState, type ReactNode } from "react";
 import { InfoIcon, TriangleAlertIcon } from "../../components/solar";
 import { EmptyState } from "../../components/ui/empty.tsx";
@@ -16,7 +15,6 @@ function useMachineName(): (machine: MachineRef | null) => string {
   return (machine) => (machine === null ? t("artifacts.list.thisMachine") : machine.name || machine.nodeId);
 }
 
-/** gaps: why something may be missing all the same. */
 export function LibraryEmpty({ state, gaps }: { readonly state: LibraryState; readonly gaps: ReactNode }) {
   const t = useWebT();
   const filtered = state.query !== "" || state.kind !== "" || state.purpose !== "" || state.project !== null || state.machine !== "";
@@ -51,13 +49,11 @@ export function hasLibraryGaps({ trouble, limited, unsearched, indexing }: Gaps)
 
 interface LibraryGapsProps {
   readonly gaps: Gaps;
-  /** The machines that did not answer are being asked again. */
   readonly retrying?: boolean;
   readonly onRetry: () => void;
   readonly onSearchAgain: () => void;
 }
 
-/** Each reason with the machines it is about and what helps. */
 export function LibraryGaps({ gaps, retrying = false, onRetry, onSearchAgain }: LibraryGapsProps) {
   const t = useWebT();
   const name = useMachineName();
@@ -130,7 +126,6 @@ export function LibraryNotices({ library }: { readonly library: ArtifactLibrary 
   );
 }
 
-/** A bar over the list's lower edge: the selection's actions, or what was just done and how to undo it. */
 export function LibraryBar({ label, children }: { readonly label: string; readonly children: ReactNode }) {
   return <div className="library-bar" role="group" aria-label={label}>{children}</div>;
 }

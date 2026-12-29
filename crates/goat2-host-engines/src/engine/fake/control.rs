@@ -775,6 +775,11 @@ impl FakeEngine {
             .unwrap_or_default()
     }
 
+    /// The turn id an agent of this thread was last told to name in its GOAT calls.
+    pub fn goat_turn(&self, thread_id: &ThreadId) -> Option<String> {
+        self.lock_shared().goat_turns.get(thread_id).cloned()
+    }
+
     /// The turn currently running in a thread's fake process.
     pub fn active_turn(&self, thread_id: &ThreadId) -> Option<String> {
         self.lock_shared().active_turn.get(thread_id).cloned()

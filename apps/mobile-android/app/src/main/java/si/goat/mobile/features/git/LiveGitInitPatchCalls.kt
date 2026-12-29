@@ -1,5 +1,6 @@
 package si.goat.mobile.features.git
 
+import si.goat.mobile.core.rpc.freshCid
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -20,7 +21,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import java.net.URLDecoder
 import java.util.Locale
-import java.util.UUID
 import org.json.JSONObject
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.models.HostScopedThreadId
@@ -150,8 +150,6 @@ internal class LiveGitInitPatchCalls(
         val transportEnvId: String,
         val machineRef: JSONObject?,
     )
-
-    private fun freshCid(): String = "crq-${UUID.randomUUID()}"
 
     private fun isAbsolutePath(path: String?): Boolean {
         val p = path?.trim().orEmpty()

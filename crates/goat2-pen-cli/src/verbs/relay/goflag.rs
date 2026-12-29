@@ -1,6 +1,4 @@
-//! Go's `flag` package as `relay serve` and `relay check` use it: `flag.NewFlagSet(name, ContinueOnError)` writing to the verb's
-//! stderr, with string, bool, int (`strconv.ParseInt(s, 0, 64)`), float64 (`strconv.ParseFloat`), duration
-//! (`time.ParseDuration`) and repeatable flags, `Parse` stopping at the first positional argument, and `PrintDefaults` for the usage.
+//! Go-compatible relay flags. Parsing stops at the first positional argument.
 
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -11,7 +9,6 @@ enum Kind {
     Bool(bool),
     Int(i64),
     Float(f64),
-    /// The default as Go prints it.
     Duration(&'static str),
     Str(String),
     Multi,
@@ -33,7 +30,6 @@ enum Val {
     Multi(Vec<String>),
 }
 
-/// What `Parse` ended with.
 pub(super) enum Parse {
     /// The arguments after the flags.
     Ok(Vec<String>),
@@ -84,7 +80,6 @@ fn underscore_ok(s: &str) -> bool {
     saw != b'_'
 }
 
-/// The two errors Go's flag package reports for numbers (`numError`).
 #[derive(Debug, PartialEq, Eq)]
 enum NumErr {
     Syntax,
@@ -174,8 +169,7 @@ fn parse_float(s: &str) -> Result<f64, NumErr> {
     Ok(v)
 }
 
-/// `time.ParseDuration` in nanoseconds: a sign, then numbers with an optional fraction and a unit each; None when it is
-/// malformed or out of range.
+/// Parse signed Go durations in nanoseconds, rejecting malformed input and overflow.
 pub(super) fn parse_duration(s: &str) -> Option<i64> {
     const LIMIT: u64 = 1 << 63;
     let (neg, mut s) = match s.as_bytes().first() {
@@ -244,7 +238,6 @@ pub(super) fn parse_duration(s: &str) -> Option<i64> {
     }
 }
 
-/// `strconv.ParseBool`.
 fn parse_bool(s: &str) -> Option<bool> {
     match s {
         "1" | "t" | "T" | "TRUE" | "true" | "True" => Some(true),
@@ -288,7 +281,6 @@ impl FlagSet {
         self.def(name, Kind::Float(default), Val::Float(default), usage);
     }
 
-    /// A duration flag; `default` is written as Go's `Duration.String` prints it.
     pub(super) fn duration(
         &mut self,
         name: &'static str,
@@ -354,7 +346,6 @@ impl FlagSet {
         }
     }
 
-    /// The default usage: `Usage of <name>:` and `PrintDefaults`.
     pub(super) fn usage(&self) -> String {
         let mut out = format!("Usage of {}:\n", self.name);
         for (name, d) in &self.defs {
@@ -400,7 +391,6 @@ impl FlagSet {
         Parse::Err(msg)
     }
 
-    /// `(*FlagSet).Parse`: flags up to the first argument that is not one, or `--` (consumed).
     pub(super) fn parse(&mut self, args: &[String], err: &mut dyn Write) -> Parse {
         let mut i = 0;
         while i < args.len() {

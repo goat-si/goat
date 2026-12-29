@@ -377,10 +377,7 @@ export function serializeRedactedDiagnosticSnapshot(
   return JSON.stringify(buildRedactedDiagnosticSnapshot(data, nowIso), null, 2);
 }
 
-// ---------------------------------------------------------------------------------------------
-// Diagnostic bundle (.zip) download: the host builds and redacts the bundle
-// (`POST /diagnostics/problem-report.zip`, goat2-host-diagnostics problem_report_zip); the client
-// sends only this fixed request and saves the bytes it gets back.
+// The host builds and redacts the ZIP. The client only requests and saves it.
 
 /** The fixed request Settings › Developer sends: host diagnostics only, no thread data. */
 export const DIAGNOSTIC_BUNDLE_REQUEST = {

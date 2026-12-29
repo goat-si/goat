@@ -1,12 +1,10 @@
-//! Host-level forge coordinator: wires `ForgeService`, the native `RouterForgeBackend`, `CredentialStore`,
-//! thread-to-PR links, per-repo Git action serialization, and PR surface polling leases.
+//! Coordinate native forge calls, credentials, thread links, per-repo Git writes and visible PR
+//! polling.
 //!
-//! Behaviour references (GOAT v1 @ 916b5ccc1b2):
-//! - `apps/server/src/pullRequest/PullRequestService.ts:159-173` (cache & poll cadence: detail
-//!   60s, merged 10m, checks 15s; zero requests when no PR surface is open)
-//! - `apps/server/src/git/linkCreatedPullRequest.ts` & `refreshPushedPullRequests.ts` (link
-//!   created PR to thread, invalidate & refresh linked PR immediately after push)
-//! - `apps/server/src/git/GitManager.ts:2213-2347,2955-3150` (stacked commit/push/create-PR).
+//! GOAT v1 @ 916b5ccc1b2, `apps/server/src/pullRequest/PullRequestService.ts:159-173` (detail
+//! 60s, merged 10m, checks 15s, idle when hidden),
+//! `apps/server/src/git/linkCreatedPullRequest.ts` and `refreshPushedPullRequests.ts` (link on
+//! creation, refresh after push), `GitManager.ts:2213-2347,2955-3150` (stacked actions).
 
 use std::collections::HashMap;
 use std::num::NonZeroU32;
@@ -78,8 +76,7 @@ pub use spend_host::ForgeSpend;
 #[path = "publish_fence.rs"]
 mod publish_fence;
 
-/// Default polling intervals for open `subscribe_pull_request` surfaces (v1
-/// `PullRequestService.ts:159-173`).
+/// Open PR polling interval (v1 `PullRequestService.ts:159-173`).
 pub const DEFAULT_OPEN_POLL: Duration = Duration::from_secs(60);
 pub const DEFAULT_CHECKS_PENDING_POLL: Duration = Duration::from_secs(15);
 pub const DEFAULT_MERGED_POLL: Duration = Duration::from_secs(10 * 60);
@@ -127,8 +124,7 @@ pub struct ForgeHost {
     thread_prs: Mutex<HashMap<ThreadId, Vec<LinkedPullRequest>>>,
     thread_prs_save_lock: Mutex<()>,
     discovery_cache: Arc<Mutex<DiscoveryCacheState>>,
-    /// The PR sync sweep's last HEAD/upstream answer per folder and the fingerprint it was read under
-    /// (revision_probe.rs).
+    /// Last HEAD and upstream per folder with their revision fingerprint.
     revision_cache: Mutex<revision_probe::RevisionCache>,
     discovery_invalidated: broadcast::Sender<PathBuf>,
     pr_invalidated: broadcast::Sender<PullRequestRef>,
@@ -140,11 +136,8 @@ pub struct ForgeHost {
     watch_fingerprints: Mutex<pr_writes::FingerprintCache>,
 }
 
-/// Whether `cwd` names a folder on this host: an absolute path in this OS's own form that is an
-/// existing directory here. A thread started on another machine can carry a folder that is none
-/// of that: empty, relative, another OS's form (a drive path read on Unix, a rooted Unix path read
-/// on Windows), or an absolute path of this OS that only exists over there. The disk check is
-/// bounded ([goat2_engine_api::fs_gate]); a folder that does not answer is not used.
+/// Require an existing absolute directory in this OS's path syntax. Remote threads can carry
+/// foreign paths. Reject timeouts from [goat2_engine_api::fs_gate].
 pub async fn is_local_folder(cwd: &Path) -> bool {
     if !cwd.is_absolute() {
         return false;
@@ -156,12 +149,9 @@ pub async fn is_local_folder(cwd: &Path) -> bool {
 }
 
 impl ForgeHost {
-    /// Open the host forge coordinator. Performs zero network I/O and spawns no process.
-    ///
-    /// When `config` is `None` (production default), every provider runs natively and
-    /// `GOAT2_FORGE_NATIVE` is read once. When `config` is `Some(cfg)`, only `cfg.service` serves
-    /// forge calls and no ambient variable is consulted, so an isolated test host never inherits
-    /// the running app's forge configuration.
+    /// Open without network or child processes. Production reads `GOAT2_FORGE_NATIVE` once for
+    /// all native providers. Explicit config uses only `cfg.service` and ignores ambient provider
+    /// selection.
     pub fn open(
         data_dir: PathBuf,
         config: Option<ForgeHostConfig>,

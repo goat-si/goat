@@ -1,8 +1,4 @@
 import { webT } from "../../i18n/index.ts";
-// Seam: replaces v1 apps/web/src/components/chat/ComposerVoiceButton.tsx with an honest,
-// accessible GOAT 2 microphone button wired to GET /api/speech/status & POST /api/speech/transcribe.
-// When the host has a speech engine but no model yet (status `catalog`), the button opens the voice model dialog, and a
-// right-click always does (GOAT 1's mic context menu "Manage voice models", ComposerVoiceButton.tsx:129-143 @ 916b5ccc1b2).
 import { useId, useState, useSyncExternalStore } from "react";
 import type { EnvironmentId } from "@goat2/contracts";
 import { subscribeDesktopHostEndpoint } from "../../host/desktopHostEndpoint.ts";
@@ -24,7 +20,6 @@ export interface ComposerSpeechCapability {
   readonly reason?: string;
   /** The host manages local speech models (GET /api/speech/catalog). */
   readonly catalog?: boolean;
-  /** The host has its speech engine (the bundled speech helper). */
   readonly helperAvailable?: boolean;
   /** The host is downloading or checking a model; the status is read again until it is done. */
   readonly downloading?: boolean;
@@ -228,8 +223,7 @@ export function resetComposerSpeechCapabilityForTest(): void {
   notifyProbeListeners();
 }
 
-// The desktop window loads before the local host is ready and is not reloaded for it (P4-A): a probe made without
-// the host answered "unavailable", so ask again whenever the host's endpoint changes (ready, new server start).
+// Desktop can load before the host. Probe again when the endpoint appears or changes.
 let stopEndpointWatch: (() => void) | null = null;
 function watchHostEndpoint(): void {
   if (stopEndpointWatch !== null) return;

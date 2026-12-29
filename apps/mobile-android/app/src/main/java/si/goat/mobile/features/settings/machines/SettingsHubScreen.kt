@@ -92,16 +92,27 @@ fun SettingsHubScreen(viewModel: SettingsSuiteViewModel, actions: SettingsAction
     }
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner, viewModel) {
-        viewModel.setScreenVisible(true)
+        var countedVisible = false
+        fun setVisible(visible: Boolean) {
+            if (countedVisible == visible) return
+            countedVisible = visible
+            viewModel.setScreenVisible(visible)
+        }
+        if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+            setVisible(true)
+        }
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                viewModel.refreshIfLoaded(reloadRemote = false)
+            when (event) {
+                Lifecycle.Event.ON_START -> setVisible(true)
+                Lifecycle.Event.ON_RESUME -> viewModel.refreshIfLoaded(reloadRemote = false)
+                Lifecycle.Event.ON_STOP -> setVisible(false)
+                else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
-            viewModel.setScreenVisible(false)
+            setVisible(false)
         }
     }
     val shown = state.visibleSnapshot

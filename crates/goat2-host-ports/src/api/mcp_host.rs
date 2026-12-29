@@ -76,9 +76,18 @@ pub trait McpHost: Send + Sync + 'static {
     }
     /// Resolve a bearer token. `None` = unknown or revoked token (HTTP 401).
     fn grant(&self, token: &str) -> Option<McpGrant>;
-    /// The grant of the one running Aside thread for a local request that signed in as `client`, when the person turned
-    /// that on ([crate::mcp::aside_turns]). None: the request stays an outside client's.
-    fn aside_turn_grant(&self, _client: &ClientTokenGrant) -> Option<McpGrant> {
+    /// What a local call may act as that signed in as `client` and named the turn `goat_turn`
+    /// ([crate::mcp::aside_turns]).
+    fn aside_turn_grant(&self, _client: &ClientTokenGrant, _goat_turn: &str) -> AsideTurnMatch {
+        AsideTurnMatch::NotRunning
+    }
+    /// Whether an Aside turn runs that `client` could act as, had it named it.
+    fn aside_turn_open_to(&self, _client: &ClientTokenGrant) -> bool {
+        false
+    }
+    /// What `tools/list` shows an Aside that signed in as `client`. It never depends on a running turn, as Aside keeps
+    /// one list for all its conversations. None: the list of every outside client.
+    fn aside_tool_list(&self, _client: &ClientTokenGrant) -> Option<AsideToolList> {
         None
     }
     /// Where keyed call outcomes are kept across restarts (`<dataDir>/mcp-keys/mcp-keys.sqlite`); None

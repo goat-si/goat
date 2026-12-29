@@ -5,20 +5,11 @@ mod auto_view;
 pub use auto_view::{VOTER_STANDBY_KEY, encode_voter_standby_machines, voter_standby_machines};
 
 impl ControlNode {
-    /// "Make this machine the new Home" (PRD home.md, person-confirmed, only when the old record
-    /// cannot recover): starts `node.lineage` (`old lineage.next(unique id)`) as a record of this
-    /// one voter, from `old` (the old state machine's state, applied up to log index
-    /// `old_applied`), in its own empty control folder (`log` and `state` opened there).
-    ///
-    /// Crash-safe in order: the seeded state is made durable first (a snapshot file), then the
-    /// record is initialized, then Home is set; calling it again on the same folder after a crash
-    /// finishes the job. The host publishes the new lineage by writing `cluster.json` (lineage and
-    /// folder) only after this returns, so a crash before that leaves the old record in charge and
-    /// the half-made folder is discarded or retried. Old members refuse the new lineage and learn
-    /// they are superseded; others join back with [`Self::add_learner`] and [`Self::set_voters`].
-    /// The host serves peers on the new lineage only after `cluster.json` is written: an old
-    /// member that reached a half-made record would mark itself superseded by a lineage that a
-    /// crash then discards.
+    /// With user confirmation, start a single-voter Home when the old record cannot recover.
+    /// Start in an empty folder with a unique successor lineage and `old` applied through
+    /// `old_applied`. Retrying the same folder resumes after a crash.
+    /// Publish `cluster.json` only after this returns, then serve peers. Earlier exposure
+    /// could cause old members to accept a superseding lineage that a crash discards.
     #[allow(clippy::too_many_arguments)] // reason: inputs define the public recovery operation
     pub async fn start_new_home<T: ControlTransport, L: RaftLogStorage<TypeConfig>>(
         node: NodeConfig,
@@ -96,15 +87,9 @@ impl ControlNode {
         Ok(me)
     }
 
-    /// A new lineage's carried state exists only in its state machine: a member joining on an
-    /// empty folder would replay the log from index 1 onto a blank state (lineage 1, none of the
-    /// carried leases, placements or receipts) and compute other tokens than the leader. So
-    /// before anyone joins, the state goes into a snapshot and the log behind it is purged:
-    /// openraft then has to send the snapshot, and with it the lineage and carried state.
-    ///
-    /// `applied_at_least`: the log index the seal must cover (SetHome's from `start_new_home`).
-    /// openraft's metrics can lag an entry that was already applied and answered, most on a busy
-    /// machine, so this waits for them instead of reading them once.
+    /// Purge through the snapshot before admitting peers. Log replay alone would lose
+    /// the carried state and produce different tokens. Wait for lagging openraft metrics
+    /// to cover `applied_at_least` (the SetHome index during recovery).
     async fn seal_seed(&self, applied_at_least: u64) -> Result<(), ProposeError> {
         if self.lineage.n <= 1 {
             return Ok(());
@@ -161,9 +146,8 @@ impl ControlNode {
     pub async fn add_learner(&self, id: NodeId, machine: &str) -> Result<(), ProposeError> {
         self.writable()?;
         self.seal_seed(0).await?;
-        // A record formed by this machine alone: admitting the first other machine makes it the
-        // Pool's founder (kept if already recorded). Records formed by several voters have none,
-        // and so do records whose machine runs with the Pool off.
+        // A single-machine record with Pool enabled records its founder on first admission.
+        // Preserve any existing founder. Multi-voter origins have none.
         if self.pool_enabled() {
             self.mark_founder_if_alone().await?;
         }
@@ -252,9 +236,7 @@ impl ControlNode {
         Ok(true)
     }
 
-    /// Makes exactly these nodes the voters (each must already be a learner or voter); others
-    /// stay as learners. Refuses an even count (PRD home.md: 1, 3 or 5 voters, never 2); which
-    /// machines vote is the host's choice (always-on, direct paths first).
+    /// Choose an odd number of existing members as voters. All other members remain learners.
     pub async fn set_voters(
         &self,
         voters: std::collections::BTreeSet<NodeId>,
@@ -268,10 +250,8 @@ impl ControlNode {
         if voters.len().is_multiple_of(2) {
             return Err(ProposeError::VoterCount(voters.len()));
         }
-        // Once the record holds Pool state, a voter that cannot apply Pool entries would read a
-        // different record (and, as leader, accept a second main): it may not vote. Checked under
-        // the format gate, after every entry an earlier leader committed is applied here, so a
-        // Pool entry cannot land between the check and the change.
+        // A voter that skips Pool entries could elect a second main. Check support under
+        // the format gate after applying all prior commits so no Pool write can race admission.
         let _gate = self.format_gate.lock().await;
         if self.raft.metrics().borrow_watched().state == ServerState::Leader {
             self.raft
@@ -422,11 +402,9 @@ impl ControlNode {
         }
     }
 
-    /// A newer-format entry is written only while every voter has recorded that format: a voter
-    /// that skipped it would hold another record. While the voters change, only an automatic
-    /// record's `during_change` entries are written, and only if the voters of both sets recorded
-    /// it. The change stays open until every new voter answered, and an owner that cannot renew its
-    /// lease until then has to refuse every message to its bots.
+    /// New formats require support from every voter. During membership changes only
+    /// `during_change` entries supported by both sets may proceed. Owners unable to
+    /// renew while waiting for all new voters must refuse bot messages.
     pub(super) async fn format_ready(
         &self,
         version: u16,

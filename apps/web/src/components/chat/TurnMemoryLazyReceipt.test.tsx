@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act } from "react";
+import { act, Profiler } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { HostClient } from "../../host/client.ts";
@@ -203,5 +203,89 @@ describe("lazy turn memory receipts", () => {
     expect(h.container.textContent).toContain("Recalled 1 memory");
     act(() => h.container.querySelector<HTMLElement>('[data-turn-memory="recalled"] [role=button]')?.click());
     expect(h.container.textContent).toContain("Visible retry memory");
+  });
+
+  it("does not re-render historical UserMessageTurnMemory rows when later turns append log lines", () => {
+    const lineFor = (runId: string, id: string, toolName: string) => ({
+      type: "item.completed",
+      runId,
+      item: {
+        id,
+        runId,
+        type: "dynamic_tool",
+        toolName,
+        input: { query: "q", path: "/mem.md" },
+      },
+    });
+    const initialLines = [lineFor("run-1", "mem-1", "memory_search")];
+    let snapshot = {
+      connection: "open",
+      fromCache: false,
+      outbox: [],
+      state: { threads: { t1: { lines: initialLines } }, cards: {}, bots: {} },
+    } as unknown as HostSnapshot;
+    const listeners = new Set<() => void>();
+    const client = {
+      command: vi.fn(),
+      setDocumentHidden: () => {},
+      subscribe: (fn: () => void) => {
+        listeners.add(fn);
+        return () => listeners.delete(fn);
+      },
+      getSnapshot: () => snapshot,
+    } as unknown as HostClient;
+
+    let run1Renders = 0;
+    let run2Renders = 0;
+    const row1 = row("run-1");
+    const row2 = row("run-2");
+    const steerRow = {
+      ...row("run-3"),
+      message: { ...row("run-3").message, inputIntent: "steer" },
+    } as unknown as ReturnType<typeof row>;
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root: Root = createRoot(container);
+    cleanups.push(() => {
+      act(() => root.unmount());
+      container.remove();
+    });
+
+    act(() => {
+      root.render(
+        <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
+          <TimelineThreadContext.Provider value={"t1" as never}>
+            <Profiler id="r1" onRender={() => { run1Renders += 1; }}>
+              <UserMessageTurnMemory row={row1} />
+            </Profiler>
+            <Profiler id="r2" onRender={() => { run2Renders += 1; }}>
+              <UserMessageTurnMemory row={row2} />
+            </Profiler>
+            <UserMessageTurnMemory row={steerRow} />
+          </TimelineThreadContext.Provider>
+        </HostProvider>,
+      );
+    });
+    expect(run1Renders).toBe(1);
+    expect(run2Renders).toBe(1);
+    // Steer row must not register a client.subscribe listener.
+    expect(listeners.size).toBe(2);
+
+    // Append unrelated tool + memory tool lines to run-2: run-1 must NOT re-render!
+    const nextLines = [
+      ...initialLines,
+      lineFor("run-2", "other-1", "read_file"),
+      lineFor("run-2", "mem-2", "memory_search"),
+    ];
+    snapshot = {
+      ...snapshot,
+      state: { ...snapshot.state, threads: { t1: { lines: nextLines } } },
+    } as unknown as HostSnapshot;
+    act(() => {
+      for (const listener of listeners) listener();
+    });
+
+    expect(run1Renders).toBe(1);
+    expect(run2Renders).toBe(2);
   });
 });

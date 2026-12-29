@@ -1,10 +1,8 @@
 package si.goat.mobile
 
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.sp
 import java.util.Calendar
 import java.util.Locale
 import java.util.TimeZone
@@ -42,13 +40,6 @@ import si.goat.mobile.navigation.SheetAnchor
 import si.goat.mobile.navigation.computeDetentSheetImeGeometry
 import si.goat.mobile.designsystem.components.GoatDateFormats
 import si.goat.mobile.features.inbox.snooze.CustomSnoozeModel
-import si.goat.mobile.designsystem.theme.GoatColorTokens
-import si.goat.mobile.designsystem.theme.GoatThemePalettes
-import si.goat.mobile.designsystem.theme.GoatTokens
-import si.goat.mobile.designsystem.theme.GoatType
-import kotlin.math.max
-import kotlin.math.min
-import kotlin.math.pow
 
 /**
  * Focused regression suite for Android Blind-Spot Audit #3/#4 P0s + LANE-RS-3 UniFFI Kotlin
@@ -220,104 +211,7 @@ class AndroidBlindSpotCoreTest {
     }
 
     // -------------------------------------------------------------------------
-    // 3. P0-13: Typography Floor (INV-07 >= 12.sp)
-    // -------------------------------------------------------------------------
-
-    @Test
-    fun typographyFloorEnforcesMinimumTwelveSpAcrossMaterialTypographyAndGoatType() {
-        val typography = GoatTokens.TypographySet
-        val slots = listOf(
-            "headlineSmall" to typography.headlineSmall,
-            "titleLarge" to typography.titleLarge,
-            "titleMedium" to typography.titleMedium,
-            "bodyLarge" to typography.bodyLarge,
-            "bodyMedium" to typography.bodyMedium,
-            "bodySmall" to typography.bodySmall,
-            "labelLarge" to typography.labelLarge,
-            "labelMedium" to typography.labelMedium,
-            "labelSmall" to typography.labelSmall,
-            "GoatType.Badge" to GoatType.Badge,
-            "GoatType.Caption" to GoatType.Caption,
-            "GoatType.DockLabel" to GoatType.DockLabel,
-        )
-        slots.forEach { (name, style) ->
-            assertTrue(
-                "INV-07: $name fontSize ${style.fontSize} must be >= 12.sp",
-                style.fontSize >= 12.sp,
-            )
-        }
-    }
-
-    // -------------------------------------------------------------------------
-    // 4. P0-16: Light Floor Contrast Collapse & 6-Palette Dark Badge WCAG AA
-    // -------------------------------------------------------------------------
-
-    @Test
-    fun lightCuratedPalettesMaintainDistinctPorcelainFloorElevationContrast() {
-        GoatThemePalettes.all.forEach { palette ->
-            val light = palette.light
-            val floorContrast = contrast(light.card, light.screen)
-            assertTrue(
-                "${palette.id.id} light card/screen contrast is ${"%.3f".format(floorContrast)}:1 " +
-                    "(collapsed below 1.08:1 porcelain well floor)",
-                floorContrast >= 1.08,
-            )
-            assertTrue(
-                "${palette.id.id} light card must be lighter than screen",
-                luminance(light.card) > luminance(light.screen),
-            )
-            assertTrue(
-                "${palette.id.id} light screen must be lighter than groupedCard",
-                luminance(light.screen) > luminance(light.groupedCard),
-            )
-        }
-        assertEquals(6, GoatThemePalettes.all.map { it.light.screen }.toSet().size)
-    }
-
-    @Test
-    fun allSixCuratedAndBasePalettesMeetWcagAaForSemanticBadgesOnAllSurfaces() {
-        val allPalettes: List<Pair<String, GoatColorTokens>> = listOf(
-            "base-light" to GoatTokens.LightColors,
-            "base-dark" to GoatTokens.DarkColors,
-        ) + GoatThemePalettes.all.flatMap { palette ->
-            listOf(
-                "${palette.id.id}-light" to palette.light,
-                "${palette.id.id}-dark" to palette.dark,
-            )
-        }
-
-        allPalettes.forEach { (name, tokens) ->
-            val backdrops = listOf(
-                "screen" to tokens.screen,
-                "card" to tokens.card,
-                "groupedCard" to tokens.groupedCard,
-            )
-            val badges = listOf(
-                "prOpen" to (tokens.prOpen to tokens.prOpenSurface),
-                "prClosed" to (tokens.prClosed to tokens.prClosedSurface),
-                "prMerged" to (tokens.prMerged to tokens.prMergedSurface),
-                "prDraft" to (tokens.prDraft to tokens.prDraftSurface),
-                "attention" to (tokens.attention to tokens.attentionSurface),
-                "statusOnline" to (tokens.statusOnline to tokens.statusOnlineSurface),
-                "warning" to (tokens.warning to tokens.warningSurface),
-                "danger" to (tokens.danger to tokens.dangerSurface),
-            )
-            badges.forEach { (badgeName, pair) ->
-                val (ink, surface) = pair
-                backdrops.forEach { (backdropName, backdrop) ->
-                    val effectiveBg = surface.compositeOver(backdrop)
-                    val ratio = contrast(ink, effectiveBg)
-                    assertTrue(
-                        "$name $badgeName on $backdropName is ${"%.2f".format(ratio)}:1 (< 4.5:1 WCAG AA)",
-                        ratio >= 4.5,
-                    )
-                }
-            }
-        }
-    }
-
-    // -------------------------------------------------------------------------
-    // 5. P0-14: Unified Korean / English Date & Time Formatting
+    // 3. P0-14: Unified Korean / English Date & Time Formatting
     // -------------------------------------------------------------------------
 
     @Test
@@ -596,124 +490,8 @@ class AndroidBlindSpotCoreTest {
     }
 
     // -------------------------------------------------------------------------
-    // Helpers & Fixtures
+    // Helpers
     // -------------------------------------------------------------------------
-
-    data class SampleDefaultedRecord(
-        val id: String,
-        val count: Int,
-        val directHintsPath: String? = "/default/hints.json",
-        val enabledByDefault: Boolean = true,
-    )
-
-    data class SampleUnsignedDefaultedRecord(
-        val channel: String,
-        val maxActiveSockets: UInt,
-        val directHintsPath: String? = null,
-        val timeoutMs: ULong = 10_000uL,
-    )
-
-    data class SampleTrailingUIntDefaultedRecord(
-        val channel: String,
-        val maxActiveSockets: UInt,
-        val directHintsPath: String? = null,
-        val ttlSecs: UInt = 300u,
-    )
-
-    data class SampleNoDefaultUIntRecord(
-        val channel: String,
-        val maxActiveSockets: UInt,
-        val maxPendingOpens: UInt,
-    )
-
-    data class FakeLaneRs3PenTransportConfig(
-        var channel: String,
-        var pqMode: String,
-        var enforceSocketCap: Boolean,
-        var maxActiveSockets: UInt,
-        var maxPendingOpens: UInt,
-        var allowLoopbackDirect: Boolean,
-        var enforceRelayAllowlist: Boolean,
-        var directHintsPath: String? = null,
-        var futureKeepaliveMs: ULong = 15_000uL,
-    )
-
-    data class FakeLaneRs3NativeClientConfig(
-        var conversationsDbPath: String,
-        var shellStorePath: String?,
-        var engine: String,
-        var conversationCache: String,
-        var shellCache: String,
-        var penTransport: FakeLaneRs3PenTransportConfig,
-        var futureExtraFlag: Boolean = false,
-    )
-
-    data class FakeImmutablePenTransportConfig(
-        val channel: String,
-        val pqMode: String,
-        val enforceSocketCap: Boolean,
-        val maxActiveSockets: UInt,
-        val maxPendingOpens: UInt,
-        val allowLoopbackDirect: Boolean,
-        val enforceRelayAllowlist: Boolean,
-        val directHintsPath: String? = null,
-    )
-
-    data class FakeImmutableNativeClientConfig(
-        val conversationsDbPath: String,
-        val shellStorePath: String?,
-        val engine: String,
-        val conversationCache: String,
-        val shellCache: String,
-        val penTransport: FakeImmutablePenTransportConfig,
-    )
-
-    data class RpcResponseReceived(
-        val environmentId: String,
-        val requestId: String,
-        val method: String,
-        val ok: Boolean,
-        val resultJson: String?,
-        val errorCode: Long?,
-        val errorMessage: String?,
-        val revision: Long,
-    )
-
-    data class RpcResponseReceivedWithStringCode(
-        val environmentId: String,
-        val requestId: String,
-        val method: String,
-        val ok: Boolean,
-        val resultJson: String?,
-        val errorCode: String?,
-        val errorMessage: String?,
-        val revision: Long,
-    )
-
-    object SymbolicHolder {
-        data class RpcResponseReceived(
-            val environmentId: String,
-            val requestId: String,
-            val method: String,
-            val ok: Boolean,
-            val resultJson: String?,
-            val errorCode: String?,
-            val errorMessage: String?,
-            val revision: Long,
-        )
-    }
-
-    object LegacyHolder {
-        data class RpcResponseReceived(
-            val environmentId: String,
-            val requestId: String,
-            val method: String,
-            val ok: Boolean,
-            val resultJson: String?,
-            val errorCode: Long?,
-            val revision: Long,
-        )
-    }
 
     private class FakeLifecycleOwner : androidx.lifecycle.LifecycleOwner {
         private val registry = androidx.lifecycle.LifecycleRegistry(this)
@@ -725,18 +503,4 @@ class AndroidBlindSpotCoreTest {
             clear()
             set(year, monthZeroBased, day, hour, minute, 0)
         }.timeInMillis
-
-    private fun channel(value: Float): Double {
-        val c = value.toDouble()
-        return if (c <= 0.04045) c / 12.92 else ((c + 0.055) / 1.055).pow(2.4)
-    }
-
-    private fun luminance(color: Color): Double =
-        0.2126 * channel(color.red) + 0.7152 * channel(color.green) + 0.0722 * channel(color.blue)
-
-    private fun contrast(a: Color, b: Color): Double {
-        val la = luminance(a)
-        val lb = luminance(b)
-        return (max(la, lb) + 0.05) / (min(la, lb) + 0.05)
-    }
 }

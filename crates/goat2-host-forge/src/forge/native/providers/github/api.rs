@@ -1,7 +1,5 @@
-//! GitHub API origins, credential pinning and identity checks shared by every GitHub operation.
-//!
-//! Ports `bind`/`verifyUrl` (`apps/forge-helper/src/drivers/github.ts`) and `gitHubApiUrls`
-//! (`packages/v1/source-control-github/src/server/GitHubRequestPolicy.ts`).
+//! Credential pinning and URL verification from `apps/forge-helper/src/drivers/github.ts` with
+//! `gitHubApiUrls` from `packages/v1/source-control-github/src/server/GitHubRequestPolicy.ts`.
 
 use sha2::{Digest, Sha256};
 
@@ -9,7 +7,6 @@ use crate::forge::ForgeError;
 use crate::forge::credentials::CredentialIdentity;
 use crate::secrets::SecretValue;
 
-/// Where one GitHub host serves its REST and GraphQL APIs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ApiUrls {
     /// `scheme://authority` the HTTP client is bound to.
@@ -141,8 +138,8 @@ pub(crate) fn bind(
     })
 }
 
-/// `verifyUrl`: GitHub names a pull request by its canonical https URL. Refuse (Transport) an
-/// answer for any other host, repository or number.
+/// `verifyUrl` requires the canonical HTTPS PR URL for this host, repo and number or returns
+/// `Transport`.
 pub(crate) fn verify_pr_url(
     host: &str,
     repository: &str,

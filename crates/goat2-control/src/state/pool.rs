@@ -1,23 +1,8 @@
-//! The Pool bot registry (W2-Pool-1, S1c-1): which machine's bot is the Pool's one main bot,
-//! and the member bots every machine imported, with the display name the Pool gave each one.
-//!
-//! Main: [`Command::PoolMainClaim`] is a compare-and-set on an empty slot. The first committed
-//! claim wins; every later claim (another machine racing it, or the winner retrying after a crash)
-//! gets the winner back, so at most one main ever exists in a record.
-//!
-//! Members: [`Command::PoolMemberImport`] is keyed by (machine, bot id), so a retry gets the entry
-//! it made the first time and never a second one. A name another member already shows becomes
-//! `<name> (<machine>)`, then `<name> (<machine> 2)` and so on; a name that already ends in the
-//! machine suffix is not suffixed again. Names compare ASCII case-insensitively: Unicode case tables
-//! differ between Rust releases, and every voter must pick the same name.
-//!
-//! These commands are entry format 2 ([`POOL_ENTRY_VERSION`]): a build that reads only format 1
-//! answers them `Unsupported` and changes nothing, so such a voter would hold another record. The
-//! record therefore keeps which entry format each node applies (`entry_format_key`, written with
-//! format-1 `DesiredSet`), and a node writes a Pool entry only while every voter (and the leader it
-//! forwards to) has recorded format 2 and no voter change is under way; once the Pool is used, a
-//! node that has not recorded it cannot become a voter (`ControlNode::set_voters`). Going back to an
-//! older build after that is not supported.
+//! The first committed [`Command::PoolMainClaim`] wins. Retries return the same main.
+//! [`Command::PoolMemberImport`] deduplicates by machine and bot ID. Compare names
+//! with ASCII case folding so voters using different Unicode tables agree.
+//! Pool writes require format 2 on all voters and the forwarding leader, with stable
+//! membership. Once used, the Pool precludes older voters and downgrades.
 
 use std::collections::BTreeMap;
 
@@ -39,12 +24,10 @@ pub struct PoolBots {
     /// Imported member bots by [`pool_member_key`].
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub members: BTreeMap<String, PoolMember>,
-    /// The primary computer: the machine that holds the brain while it is awake; None = Auto
-    /// (whoever holds the brain keeps it). See [`super::pool_brain`].
+    /// Preferred brain holder. Auto (`None`) defaults to the main bot's machine.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub primary_machine: Option<MachineId>,
-    /// The brain lease: which machine's main bot may answer now ([`super::pool_brain`]). Kept
-    /// after it expires, so the next grant's `lease_seq` follows it.
+    /// Retain expired leases so each new grant advances `lease_seq`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub brain_lease: Option<super::PoolBrainLease>,
 }

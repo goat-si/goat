@@ -55,22 +55,10 @@ pub(super) fn stored(
 
 #[tokio::test]
 async fn files_reach_a_thread_on_another_machine_with_the_bytes_the_sender_hashed() {
-    let peer_a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
-    let peer_b = make_peer("peer-b", &["peer-a", "peer-b"], manual_script()).await;
-    let dialer_a = LoopbackMeshDialer::new("peer-a", "peer-a");
-    dialer_a.register("peer-b", "peer-b", peer_b.streams.clone());
-    peer_a.host.set_peer_dialer(dialer_a);
-    let dialer_b = LoopbackMeshDialer::new("peer-b", "peer-b");
-    dialer_b.register("peer-a", "peer-a", peer_a.streams.clone());
-    peer_b.host.set_peer_dialer(dialer_b);
-    let (coord, caller) = create_active_thread(
-        &peer_a.host,
-        &peer_a.fake,
-        "coord-files",
-        "Coordinator",
-        RuntimeMode::FullAccess,
-    )
-    .await;
+    let (peer_a, peer_b) = super::linked_pair().await;
+    let (coord, caller) = peer_a
+        .active_thread("coord-files", "Coordinator", RuntimeMode::FullAccess)
+        .await;
     let log = artifact(peer_a._dir.path(), &coord, "build.log", LOG);
     let shot = artifact(peer_a._dir.path(), &coord, "shot.png", PNG);
 
@@ -231,14 +219,9 @@ async fn an_older_peer_is_refused_before_anything_is_sent() {
     let a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
     a.host
         .set_peer_dialer(Arc::new(OlderPeer(frames.clone(), closed.clone())));
-    let (coord, caller) = create_active_thread(
-        &a.host,
-        &a.fake,
-        "coord-older",
-        "Coordinator",
-        RuntimeMode::FullAccess,
-    )
-    .await;
+    let (coord, caller) = a
+        .active_thread("coord-older", "Coordinator", RuntimeMode::FullAccess)
+        .await;
     let log = artifact(a._dir.path(), &coord, "build.log", LOG);
     let send: ThreadSendArgs = serde_json::from_value(json!({
         "threadId": "thr_remote",
@@ -272,14 +255,8 @@ async fn an_older_peer_is_refused_before_anything_is_sent() {
 
 /// Peers wired to each other over loopback Pen 2 (each host's dialer reaches the other).
 pub(super) async fn linked_pair() -> (PeerNodeHarness, PeerNodeHarness, Arc<LoopbackMeshDialer>) {
-    let peer_a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
-    let peer_b = make_peer("peer-b", &["peer-a", "peer-b"], manual_script()).await;
-    let dialer_a = LoopbackMeshDialer::new("peer-a", "peer-a");
-    dialer_a.register("peer-b", "peer-b", peer_b.streams.clone());
-    peer_a.host.set_peer_dialer(dialer_a);
-    let dialer_b = LoopbackMeshDialer::new("peer-b", "peer-b");
-    dialer_b.register("peer-a", "peer-a", peer_a.streams.clone());
-    peer_b.host.set_peer_dialer(dialer_b.clone());
+    let (peer_a, peer_b) = unlinked_pair(manual_script()).await;
+    let (_, dialer_b) = connect_named(&peer_a, &peer_b, "peer-a", "peer-b");
     (peer_a, peer_b, dialer_b)
 }
 
@@ -311,14 +288,9 @@ async fn a_report_carries_a_screenshot_to_its_origin_on_another_machine_and_on_t
             .contains(&goat2_host::ws::peer::MESH_CAP_REMOTE_REPORT_ATTACHMENTS)
     );
     let (peer_a, peer_b, _dialer_b) = linked_pair().await;
-    let (coord, caller) = create_active_thread(
-        &peer_a.host,
-        &peer_a.fake,
-        "coord-report-files",
-        "Coordinator",
-        RuntimeMode::FullAccess,
-    )
-    .await;
+    let (coord, caller) = peer_a
+        .active_thread("coord-report-files", "Coordinator", RuntimeMode::FullAccess)
+        .await;
     let launch: ThreadLaunchArgs = serde_json::from_value(json!({
         "title": "Worker",
         "host": "peer-b",
@@ -330,7 +302,7 @@ async fn a_report_carries_a_screenshot_to_its_origin_on_another_machine_and_on_t
     .unwrap();
     let launched = unwrap_ok(peer_a.host.mcp().thread_launch(&caller, launch).await);
     let worker = ThreadId::new(launched["threadId"].as_str().unwrap());
-    let worker_caller = wait_for_active_caller(&peer_b.host, &peer_b.fake, &worker).await;
+    let worker_caller = peer_b.active_caller(&worker).await;
 
     // A3 remote: the worker's screenshot arrives with its report in the coordinator's thread.
     let shot = artifact(peer_b._dir.path(), &worker, "shot.png", PNG);
@@ -403,7 +375,7 @@ async fn a_report_carries_a_screenshot_to_its_origin_on_another_machine_and_on_t
     .unwrap();
     let launched = unwrap_ok(peer_a.host.mcp().thread_launch(&caller, local).await);
     let child = ThreadId::new(launched["threadId"].as_str().unwrap());
-    let child_caller = wait_for_active_caller(&peer_a.host, &peer_a.fake, &child).await;
+    let child_caller = peer_a.active_caller(&child).await;
     let child_log = artifact(peer_a._dir.path(), &child, "build.log", LOG);
     let sent = unwrap_ok(
         peer_a
@@ -481,14 +453,9 @@ async fn an_origin_without_report_files_is_refused_before_the_sequence_moves() {
         }
     }
     let (peer_a, peer_b, dialer_b) = linked_pair().await;
-    let (_coord, caller) = create_active_thread(
-        &peer_a.host,
-        &peer_a.fake,
-        "coord-old-origin",
-        "Coordinator",
-        RuntimeMode::FullAccess,
-    )
-    .await;
+    let (_coord, caller) = peer_a
+        .active_thread("coord-old-origin", "Coordinator", RuntimeMode::FullAccess)
+        .await;
     let launch: ThreadLaunchArgs = serde_json::from_value(json!({
         "title": "Worker",
         "host": "peer-b",
@@ -500,7 +467,7 @@ async fn an_origin_without_report_files_is_refused_before_the_sequence_moves() {
     .unwrap();
     let launched = unwrap_ok(peer_a.host.mcp().thread_launch(&caller, launch).await);
     let worker = ThreadId::new(launched["threadId"].as_str().unwrap());
-    let worker_caller = wait_for_active_caller(&peer_b.host, &peer_b.fake, &worker).await;
+    let worker_caller = peer_b.active_caller(&worker).await;
     let shot = artifact(peer_b._dir.path(), &worker, "shot.png", PNG);
 
     let frames = Arc::new(std::sync::atomic::AtomicUsize::new(0));

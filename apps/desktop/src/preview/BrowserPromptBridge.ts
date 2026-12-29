@@ -1,6 +1,3 @@
-// Renderer-bound bridge for person-owned `window.prompt()` JS dialogs (B-P0-2).
-// Routes prompt requests to a listening renderer dialog UI over IPC and always fails closed
-// (`{ accepted: false }`) when cancelled, timed out, torn down, or when no renderer listener is active.
 import { randomUUID } from "node:crypto";
 import type {
   DesktopPreviewPromptRequest,

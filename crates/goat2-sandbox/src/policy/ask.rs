@@ -1,10 +1,6 @@
-//! `filesystem_ask`: paths outside the granted roots that a person may approve for one run.
-//!
-//! A rule grants nothing by itself. [crate::evaluate_filesystem_access] answers "ask" for a request that
-//! matches one, and only a grant made from a person's approval adds the requested path to the policy
-//! ([SandboxPolicy::with_filesystem_grant]). The rule stays in the policy next to the granted path, so
-//! the launcher can tell an approved path from a configured one and refuse it when it now resolves
-//! somewhere else ([verify_approved_paths]).
+//! [crate::evaluate_filesystem_access] treats a match as a prompt only. After human approval
+//! [SandboxPolicy::with_filesystem_grant] adds the path for one run. Retain the rule so
+//! [verify_approved_paths] can reject changed resolution at launch.
 
 use std::path::{Path, PathBuf};
 
@@ -52,8 +48,7 @@ pub struct FilesystemAskRule {
     /// Absolute path, never a root.
     pub path: PathBuf,
     pub access: FilesystemAskAccess,
-    /// Whether the rule covers what is inside the folder. A folder can only be granted this way,
-    /// because the operating systems apply a folder grant to everything in it.
+    /// Directory grants must be recursive because the OS grants the whole tree.
     #[serde(default)]
     pub recursive: bool,
 }
@@ -158,8 +153,7 @@ pub(crate) fn is_approved_path(policy: &SandboxPolicy, path: &Path) -> bool {
             || policy.write_paths.iter().any(|p| p == path))
 }
 
-/// Refuse an approved path that no longer resolves to itself: something on the way to it was replaced
-/// by a link after the person approved it.
+/// Reject approved paths redirected by links after approval.
 pub(crate) fn verify_approved_paths(policy: &SandboxPolicy) -> Result<(), SandboxError> {
     for rule in &policy.filesystem_ask {
         let real = real_root(&rule.path)?;

@@ -9,37 +9,65 @@ import XCTest
 @MainActor
 final class Build18NestedSubthreadsTests: XCTestCase {
 
+    private func nestedThread(
+        _ id: String,
+        title: String,
+        machine: (id: String, name: String) = ("env-a", "Studio"),
+        runState: ThreadRunState = .idle,
+        unreadCount: Int = 0,
+        status: ThreadListStatus? = nil,
+        updatedAt: Date? = nil,
+        launchedBy: String? = nil,
+        launchedByVia: String? = nil,
+        launchedByEnvironmentID: String? = nil,
+        lineageParentThreadID: String? = nil,
+        lineageRelationship: String? = nil,
+        parentThreadID: String? = nil,
+        launchOrigin: ThreadLaunchOrigin? = nil,
+        childCounts: ThreadChildCounts = .zero
+    ) -> ThreadSummary {
+        ThreadSummary(
+            id: id,
+            title: title,
+            projectName: "goat",
+            machineName: machine.name,
+            previewText: "",
+            runState: runState,
+            unreadCount: unreadCount,
+            isPinned: false,
+            machineID: machine.id,
+            status: status,
+            updatedAt: updatedAt,
+            launchedBy: launchedBy,
+            launchedByVia: launchedByVia,
+            launchedByEnvironmentID: launchedByEnvironmentID,
+            lineageParentThreadID: lineageParentThreadID,
+            lineageRelationship: lineageRelationship,
+            parentThreadID: parentThreadID,
+            launchOrigin: launchOrigin,
+            childCounts: childCounts
+        )
+    }
+
     // MARK: - 1. Screenshot AA3A5473 Reproduction: Depth 0 -> 1 -> 2 -> 3 (Local `task.create` + Remote Peer)
 
     func testScreenshotAA3A5473_Depth1RemoteChildWithActiveLocalTaskCreateGrandchildRendersDepth2And3() async throws {
         let base = Date(timeIntervalSince1970: 1_800_000_000)
 
         // Depth 0: coordinator on hub
-        let coordinator = ThreadSummary(
-            id: "env-hub::thr_coord",
+        let coordinator = nestedThread(
+            "env-hub::thr_coord",
             title: "Build 18 Coordinator",
-            projectName: "goat",
-            machineName: "Mac Studio",
-            previewText: "",
-            runState: .idle,
-            unreadCount: 0,
-            isPinned: false,
-            machineID: "env-hub",
+            machine: ("env-hub", "Mac Studio"),
             status: .ready,
             updatedAt: base
         )
 
         // Depth 1: remote lane launched on macbookpro2 with 1 running local child (`childCounts.running == 1`)
-        let depth1Lane = ThreadSummary(
-            id: "macbookpro2::thr_lane_sidechat",
+        let depth1Lane = nestedThread(
+            "macbookpro2::thr_lane_sidechat",
             title: "[iOS-Build18-ThreadActions-SideChat]",
-            projectName: "goat",
-            machineName: "macbookpro2",
-            previewText: "",
-            runState: .idle,
-            unreadCount: 0,
-            isPinned: false,
-            machineID: "macbookpro2",
+            machine: ("macbookpro2", "macbookpro2"),
             status: .ready,
             updatedAt: base.addingTimeInterval(10),
             launchedBy: "launch",
@@ -57,16 +85,11 @@ final class Build18NestedSubthreadsTests: XCTestCase {
         )
 
         // Depth 2: launched subthread grandchild on macbookpro2 (`thread.launch`)
-        let depth2Grandchild = ThreadSummary(
-            id: "macbookpro2::thr_cgate_r1",
+        let depth2Grandchild = nestedThread(
+            "macbookpro2::thr_cgate_r1",
             title: "Independent Neon C-Gate R1",
-            projectName: "goat",
-            machineName: "macbookpro2",
-            previewText: "",
+            machine: ("macbookpro2", "macbookpro2"),
             runState: .running,
-            unreadCount: 0,
-            isPinned: false,
-            machineID: "macbookpro2",
             status: .working,
             updatedAt: base.addingTimeInterval(20),
             launchedBy: "launch",
@@ -78,16 +101,11 @@ final class Build18NestedSubthreadsTests: XCTestCase {
         )
 
         // Depth 3: launched subthread great-grandchild under depth 2 (`thread.launch`)
-        let depth3GreatGrandchild = ThreadSummary(
-            id: "macbookpro2::thr_cgate_probe",
+        let depth3GreatGrandchild = nestedThread(
+            "macbookpro2::thr_cgate_probe",
             title: "Diff Probe Subtask",
-            projectName: "goat",
-            machineName: "macbookpro2",
-            previewText: "",
+            machine: ("macbookpro2", "macbookpro2"),
             runState: .running,
-            unreadCount: 0,
-            isPinned: false,
-            machineID: "macbookpro2",
             status: .working,
             updatedAt: base.addingTimeInterval(30),
             launchedBy: "launch",
@@ -112,29 +130,12 @@ final class Build18NestedSubthreadsTests: XCTestCase {
 
     func testColdStartScopedLineageParentIDAndOmittedEnvIDResolveDepth2AndDepth3() throws {
         let base = Date(timeIntervalSince1970: 1_800_000_000)
-        let root = ThreadSummary(
-            id: "env-a::thr_r0",
-            title: "Root 0",
-            projectName: "goat",
-            machineName: "Studio",
-            previewText: "",
-            runState: .idle,
-            unreadCount: 0,
-            isPinned: false,
-            machineID: "env-a",
-            updatedAt: base
-        )
+        let root = nestedThread("env-a::thr_r0", title: "Root 0", updatedAt: base)
         // Cold-start SQLite card shape: `launchOrigin == nil`, scoped `lineageParentThreadID`
-        let child1 = ThreadSummary(
-            id: "macbookpro2::thr_r1",
+        let child1 = nestedThread(
+            "macbookpro2::thr_r1",
             title: "Child 1",
-            projectName: "goat",
-            machineName: "macbookpro2",
-            previewText: "",
-            runState: .idle,
-            unreadCount: 0,
-            isPinned: false,
-            machineID: "macbookpro2",
+            machine: ("macbookpro2", "macbookpro2"),
             updatedAt: base.addingTimeInterval(5),
             launchedBy: "launch",
             launchedByVia: "thread_launch",
@@ -143,16 +144,11 @@ final class Build18NestedSubthreadsTests: XCTestCase {
             lineageRelationship: "launch"
         )
         // Depth 2 on third peer with scoped `lineageParentThreadID` and omitted `launchedByEnvironmentID`
-        let child2 = ThreadSummary(
-            id: "cloud-cc::thr_r2",
+        let child2 = nestedThread(
+            "cloud-cc::thr_r2",
             title: "Grandchild 2",
-            projectName: "goat",
-            machineName: "cloud-cc",
-            previewText: "",
+            machine: ("cloud-cc", "cloud-cc"),
             runState: .running,
-            unreadCount: 0,
-            isPinned: false,
-            machineID: "cloud-cc",
             status: .working,
             updatedAt: base.addingTimeInterval(10),
             launchedBy: "launch",
@@ -162,16 +158,10 @@ final class Build18NestedSubthreadsTests: XCTestCase {
             lineageRelationship: "launch"
         )
         // Depth 3 via `launchOrigin` carrying scoped `threadID` and nil `environmentID`
-        let child3 = ThreadSummary(
-            id: "macmini::thr_r3",
+        let child3 = nestedThread(
+            "macmini::thr_r3",
             title: "Great-Grandchild 3",
-            projectName: "goat",
-            machineName: "macmini",
-            previewText: "",
-            runState: .idle,
-            unreadCount: 0,
-            isPinned: false,
-            machineID: "macmini",
+            machine: ("macmini", "macmini"),
             updatedAt: base.addingTimeInterval(15),
             launchOrigin: ThreadLaunchOrigin(
                 kind: "launch",
@@ -189,58 +179,33 @@ final class Build18NestedSubthreadsTests: XCTestCase {
 
     func testDeepActiveGrandchildUnderOlderIdleDepth1SurvivesCollapsedCapAndLiftsDepth0() async throws {
         let base = Date(timeIntervalSince1970: 1_800_000_000)
-        let root = ThreadSummary(
-            id: "env-a::thr_root_cap",
+        let root = nestedThread(
+            "env-a::thr_root_cap",
             title: "Coordinator With Many Children",
-            projectName: "goat",
-            machineName: "Studio",
-            previewText: "",
-            runState: .idle,
-            unreadCount: 0,
-            isPinned: false,
-            machineID: "env-a",
             updatedAt: base
         )
         // 12 newer idle depth-1 siblings that would push `olderDepth1` past the 8-row collapsed cap
         let newerIdleChildren = (0..<12).map { idx in
-            ThreadSummary(
-                id: "env-a::thr_idle_\(idx)",
+            nestedThread(
+                "env-a::thr_idle_\(idx)",
                 title: "Idle Lane \(idx)",
-                projectName: "goat",
-                machineName: "Studio",
-                previewText: "",
-                runState: .idle,
-                unreadCount: 0,
-                isPinned: false,
-                machineID: "env-a",
                 updatedAt: base.addingTimeInterval(Double(100 + idx)),
                 launchOrigin: ThreadLaunchOrigin(kind: "launch", threadID: "thr_root_cap", via: "thread_launch")
             )
         }
         // Older idle depth-1 child that owns a RUNNING depth-2 grandchild
-        let olderDepth1 = ThreadSummary(
-            id: "macbookpro2::thr_older_d1",
+        let olderDepth1 = nestedThread(
+            "macbookpro2::thr_older_d1",
             title: "Older Idle Lane",
-            projectName: "goat",
-            machineName: "macbookpro2",
-            previewText: "",
-            runState: .idle,
-            unreadCount: 0,
-            isPinned: false,
-            machineID: "macbookpro2",
+            machine: ("macbookpro2", "macbookpro2"),
             updatedAt: base.addingTimeInterval(1),
             launchOrigin: ThreadLaunchOrigin(kind: "launch", threadID: "thr_root_cap", environmentID: "env-a", via: "thread_launch")
         )
-        let runningDepth2 = ThreadSummary(
-            id: "macbookpro2::thr_running_d2",
+        let runningDepth2 = nestedThread(
+            "macbookpro2::thr_running_d2",
             title: "Running Grandchild",
-            projectName: "goat",
-            machineName: "macbookpro2",
-            previewText: "",
+            machine: ("macbookpro2", "macbookpro2"),
             runState: .running,
-            unreadCount: 0,
-            isPinned: false,
-            machineID: "macbookpro2",
             status: .working,
             updatedAt: base.addingTimeInterval(200),
             launchOrigin: ThreadLaunchOrigin(kind: "launch", threadID: "thr_older_d1", via: "thread_launch")
@@ -264,43 +229,20 @@ final class Build18NestedSubthreadsTests: XCTestCase {
 
     func testHiddenIdleSubagentLaunchingThreadFoldsGrandchildUnderVisibleOwner() {
         let base = Date(timeIntervalSince1970: 1_800_000_000)
-        let root = ThreadSummary(
-            id: "env-a::thr_owner",
-            title: "Owner Thread",
-            projectName: "goat",
-            machineName: "Studio",
-            previewText: "",
-            runState: .idle,
-            unreadCount: 0,
-            isPinned: false,
-            machineID: "env-a",
-            updatedAt: base
-        )
-        let hiddenIdleSub = ThreadSummary(
-            id: "env-a::thr_hidden_sub",
+        let root = nestedThread("env-a::thr_owner", title: "Owner Thread", updatedAt: base)
+        let hiddenIdleSub = nestedThread(
+            "env-a::thr_hidden_sub",
             title: "Hidden Idle Subagent",
-            projectName: "goat",
-            machineName: "Studio",
-            previewText: "",
-            runState: .idle,
-            unreadCount: 0,
-            isPinned: false,
-            machineID: "env-a",
             updatedAt: base.addingTimeInterval(5),
             lineageParentThreadID: "thr_owner",
             lineageRelationship: "subagent",
             parentThreadID: "thr_owner"
         )
-        let launchedBySub = ThreadSummary(
-            id: "env-b::thr_launched_by_sub",
+        let launchedBySub = nestedThread(
+            "env-b::thr_launched_by_sub",
             title: "Launched By Subagent",
-            projectName: "goat",
-            machineName: "macbookpro2",
-            previewText: "",
+            machine: ("env-b", "macbookpro2"),
             runState: .running,
-            unreadCount: 0,
-            isPinned: false,
-            machineID: "env-b",
             status: .working,
             updatedAt: base.addingTimeInterval(10),
             launchOrigin: ThreadLaunchOrigin(
@@ -323,28 +265,11 @@ final class Build18NestedSubthreadsTests: XCTestCase {
 
     func testOrphanedActiveLocalSubagentNeverLeaksIntoTopLevelRoots() {
         let base = Date(timeIntervalSince1970: 1_800_000_000)
-        let unrelated = ThreadSummary(
-            id: "env-a::thr_unrelated",
-            title: "Unrelated Root",
-            projectName: "goat",
-            machineName: "Studio",
-            previewText: "",
-            runState: .idle,
-            unreadCount: 0,
-            isPinned: false,
-            machineID: "env-a",
-            updatedAt: base
-        )
-        let orphanedSub = ThreadSummary(
-            id: "env-a::thr_orphan_sub",
+        let unrelated = nestedThread("env-a::thr_unrelated", title: "Unrelated Root", updatedAt: base)
+        let orphanedSub = nestedThread(
+            "env-a::thr_orphan_sub",
             title: "Orphan Active Subagent",
-            projectName: "goat",
-            machineName: "Studio",
-            previewText: "",
             runState: .running,
-            unreadCount: 0,
-            isPinned: false,
-            machineID: "env-a",
             status: .working,
             updatedAt: base.addingTimeInterval(5),
             lineageParentThreadID: "thr_missing_parent",
@@ -366,28 +291,10 @@ final class Build18NestedSubthreadsTests: XCTestCase {
     func testCGateR1_P1_4_And_P2_1_LifecycleActiveSubagentAndRemoteDelegateTaskAttentionOnlyAndUnreadDepth2() async throws {
         let base = Date(timeIntervalSince1970: 1_800_000_000)
         // P1-4: Local subagent whose summary status is `.ready` but `lifecycle.isWorking == true`
-        let parent = ThreadSummary(
-            id: "env-a::thr_life_p",
-            title: "Lifecycle Parent",
-            projectName: "goat",
-            machineName: "Studio",
-            previewText: "",
-            runState: .idle,
-            unreadCount: 0,
-            isPinned: false,
-            machineID: "env-a",
-            updatedAt: base
-        )
-        let lifeSub = ThreadSummary(
-            id: "env-a::thr_life_sub",
+        let parent = nestedThread("env-a::thr_life_p", title: "Lifecycle Parent", updatedAt: base)
+        let lifeSub = nestedThread(
+            "env-a::thr_life_sub",
             title: "Lifecycle-Only Working Sub",
-            projectName: "goat",
-            machineName: "Studio",
-            previewText: "",
-            runState: .idle,
-            unreadCount: 0,
-            isPinned: false,
-            machineID: "env-a",
             status: .ready,
             updatedAt: base.addingTimeInterval(5),
             lineageParentThreadID: "thr_life_p",
@@ -410,19 +317,18 @@ final class Build18NestedSubthreadsTests: XCTestCase {
         XCTAssertFalse(listedLife.contains { $0.id == lifeSub.id }, "Local subagent must remain excluded from Threads List even when lifecycle is active")
 
         // P2-1a: Working remote `delegate_task` grandchild under idle depth-1 must survive cap WITHOUT lifting depth-0 into Priority!
-        let d0 = ThreadSummary(
-            id: "env-a::thr_p21_d0", title: "D0", projectName: "goat", machineName: "Studio",
-            previewText: "", runState: .idle, unreadCount: 0, isPinned: false, machineID: "env-a", updatedAt: base
-        )
-        let d1 = ThreadSummary(
-            id: "env-b::thr_p21_d1", title: "D1", projectName: "goat", machineName: "Peer B",
-            previewText: "", runState: .idle, unreadCount: 0, isPinned: false, machineID: "env-b",
+        let d0 = nestedThread("env-a::thr_p21_d0", title: "D0", updatedAt: base)
+        let d1 = nestedThread(
+            "env-b::thr_p21_d1", title: "D1",
+            machine: ("env-b", "Peer B"),
             updatedAt: base.addingTimeInterval(1),
             launchOrigin: ThreadLaunchOrigin(kind: "launch", threadID: "thr_p21_d0", environmentID: "env-a", via: "thread_launch")
         )
-        let remoteWorkingD2 = ThreadSummary(
-            id: "env-c::thr_p21_d2", title: "Remote Delegate D2", projectName: "goat", machineName: "Peer C",
-            previewText: "", runState: .running, unreadCount: 0, isPinned: false, machineID: "env-c", status: .working,
+        let remoteWorkingD2 = nestedThread(
+            "env-c::thr_p21_d2", title: "Remote Delegate D2",
+            machine: ("env-c", "Peer C"),
+            runState: .running,
+            status: .working,
             updatedAt: base.addingTimeInterval(2),
             launchOrigin: ThreadLaunchOrigin(kind: "launch", threadID: "thr_p21_d1", environmentID: "env-b", via: "delegate_task")
         )
@@ -435,27 +341,24 @@ final class Build18NestedSubthreadsTests: XCTestCase {
         XCTAssertTrue(layout2.priorityThreadIDs.isEmpty, "Working remote delegate_task grandchild must NOT lift D0 into Priority")
 
         // P2-1b: Unread finished depth-2 grandchild under older idle depth-1 survives collapsed 8-cap and lifts D0!
-        let u0 = ThreadSummary(
-            id: "env-a::thr_u0", title: "U0", projectName: "goat", machineName: "Studio",
-            previewText: "", runState: .idle, unreadCount: 0, isPinned: false, machineID: "env-a", updatedAt: base
-        )
+        let u0 = nestedThread("env-a::thr_u0", title: "U0", updatedAt: base)
         let idleSibs = (0..<10).map { idx in
-            ThreadSummary(
-                id: "env-a::thr_usib_\(idx)", title: "Sib \(idx)", projectName: "goat", machineName: "Studio",
-                previewText: "", runState: .idle, unreadCount: 0, isPinned: false, machineID: "env-a",
+            nestedThread(
+                "env-a::thr_usib_\(idx)", title: "Sib \(idx)",
                 updatedAt: base.addingTimeInterval(Double(100 + idx)),
                 launchOrigin: ThreadLaunchOrigin(kind: "launch", threadID: "thr_u0", via: "thread_launch")
             )
         }
-        let u1 = ThreadSummary(
-            id: "env-b::thr_u1", title: "Older U1", projectName: "goat", machineName: "Peer B",
-            previewText: "", runState: .idle, unreadCount: 0, isPinned: false, machineID: "env-b",
+        let u1 = nestedThread(
+            "env-b::thr_u1", title: "Older U1",
+            machine: ("env-b", "Peer B"),
             updatedAt: base.addingTimeInterval(1),
             launchOrigin: ThreadLaunchOrigin(kind: "launch", threadID: "thr_u0", environmentID: "env-a", via: "thread_launch")
         )
-        let unreadD2 = ThreadSummary(
-            id: "env-b::thr_u2", title: "Unread D2", projectName: "goat", machineName: "Peer B",
-            previewText: "", runState: .idle, unreadCount: 1, isPinned: false, machineID: "env-b",
+        let unreadD2 = nestedThread(
+            "env-b::thr_u2", title: "Unread D2",
+            machine: ("env-b", "Peer B"),
+            unreadCount: 1,
             updatedAt: base.addingTimeInterval(2),
             launchOrigin: ThreadLaunchOrigin(kind: "launch", threadID: "thr_u1", via: "thread_launch")
         )
@@ -469,14 +372,12 @@ final class Build18NestedSubthreadsTests: XCTestCase {
         XCTAssertEqual(layout3.priorityThreadIDs, [u0.id], "Unread depth-2 grandchild must lift U0 into Priority")
 
         // P2-2: `matchesParent` must reject promoted threads and local delegate_task without parentThreadID.
-        let promoted = ThreadSummary(
-            id: "env-a::thr_promo", title: "Promoted", projectName: "goat", machineName: "Studio",
-            previewText: "", runState: .idle, unreadCount: 0, isPinned: false, machineID: "env-a",
+        let promoted = nestedThread(
+            "env-a::thr_promo", title: "Promoted",
             launchOrigin: ThreadLaunchOrigin(kind: "promotion", threadID: "thr_u0", via: "thread_launch")
         )
-        let localDelegateNoParent = ThreadSummary(
-            id: "env-a::thr_local_del", title: "Local Del", projectName: "goat", machineName: "Studio",
-            previewText: "", runState: .idle, unreadCount: 0, isPinned: false, machineID: "env-a",
+        let localDelegateNoParent = nestedThread(
+            "env-a::thr_local_del", title: "Local Del",
             launchOrigin: ThreadLaunchOrigin(kind: "launch", threadID: "thr_u0", environmentID: nil, via: "delegate_task")
         )
         let parents = ThreadsViewModel.LiveThreadsLookupIndex(threads: [u0, promoted, localDelegateNoParent]).parentByChildID

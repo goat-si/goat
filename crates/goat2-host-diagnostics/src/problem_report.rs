@@ -1,11 +1,6 @@
-//! Privacy-first, host-assembled Problem Report bundle and multi-pass redactor.
-//!
-//! Builds a copyable/downloadable diagnostics + optional thread outline + optional redacted
-//! transcript bundle strictly on the host (never trusting client-supplied transcripts or
-//! diagnostics blobs). Performs two-pass scrubbing across both JSON string values and object
-//! keys using exact host private literals, `goat2-secret-redaction` diagnostic rules, and
-//! linear-time (ReDoS-free) scanners for OS home paths, emails, and `http(s)` URL query/fragment
-//! parameters. Device, network, chat and person ids become numbered markers ("[DEVICE_1]").
+//! The host supplies diagnostics, optional outlines and transcripts. Scrub JSON keys and
+//! values twice using private literals, `goat2-secret-redaction` and linear scans for home
+//! paths, emails and HTTP(S) parameters. Number device, network, chat and person IDs.
 
 use std::collections::BTreeMap;
 
@@ -57,8 +52,7 @@ fn default_true() -> bool {
     true
 }
 
-/// Strict HTTP request payload for `POST /diagnostics/problem-report`.
-/// Rejects unknown fields (including any client-supplied transcript or diagnostics blob).
+/// `POST /diagnostics/problem-report` rejects unknown fields, including client transcripts.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ProblemReportRequest {
@@ -130,7 +124,7 @@ pub struct ThreadOutline {
     pub assistant_message_count: usize,
     pub tool_outcomes: Vec<ToolOutcomeSummary>,
     pub recent_stop_reasons: Vec<String>,
-    /// Classes of abnormal exits named by [recent_stop_reasons].
+    /// Abnormal exits identified in [`Self::recent_stop_reasons`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub crash_classes: Vec<crate::crash_class::CrashClass>,
 }
@@ -238,9 +232,8 @@ fn truncate_bytes_char_boundary(text: &str, max_bytes: usize) -> (String, bool) 
     (text[..cut].to_owned(), true)
 }
 
-/// Extracts a privacy-safe structural [ThreadOutline] (zero prose) and bounded raw transcript
-/// turns (capped at [MAX_RAW_TRANSCRIPT_BYTES] before any regex runs) from a single bounded page
-/// of thread log lines.
+/// Extract a prose-free [ThreadOutline] and raw turns from one bounded log page.
+/// Limit turns to [MAX_RAW_TRANSCRIPT_BYTES] before running any regex.
 pub fn extract_thread_report_data(
     thread_kind: &str,
     lines: &[LogLine],

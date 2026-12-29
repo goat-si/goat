@@ -1,5 +1,4 @@
-//! Multi-window, split-screen, Recents preview, and SystemUI notification shade leak guards
-//! complementing the primary foreground bundle denylist.
+//! Check secondary surfaces that the foreground denylist cannot see.
 
 use serde_json::Value;
 
@@ -24,16 +23,13 @@ const LAUNCHER_OR_SWITCHER_PREFIXES: &[&str] = &[
     "com.apple.springboard",
 ];
 
-/// A system surface that iOS draws from a process of its own, often over the app that asked for it.
-/// That app then stays the foreground app, and only the list of all apps on screen names the host.
+/// iOS may name an overlay's host only in the visible app list.
 struct SystemSurface {
     /// The processes that draw it, in lowercase. Each one is on the immutable protected floor.
     hosts: &'static [&'static str],
-    /// What the refusal tells the agent and the person.
     reason: &'static str,
 }
 
-/// Every iOS system surface on the protected floor.
 const SYSTEM_SURFACES: &[SystemSurface] = &[
     SystemSurface {
         hosts: &["com.apple.ios.storekituiservice"],
@@ -63,8 +59,7 @@ const SYSTEM_SURFACES: &[SystemSurface] = &[
     },
 ];
 
-/// The system surface drawn over the foreground app. One that is itself the foreground app is left
-/// to the app policy, which refuses it under the same code.
+/// Foreground system apps fall under the app policy with the same refusal code.
 fn system_surface_over_app(
     obj: &serde_json::Map<String, Value>,
     fg: Option<&str>,
@@ -93,10 +88,8 @@ const DISPLAY_STATE_KEYS: &[&str] = &[
     "backlight_state",
 ];
 
-/// Whether the frame says that the display shows no interactive screen: it is off, dimmed or on its
-/// always-on clock. The accessibility tree can still list the app that was open before, so this
-/// overrides it. A missing, empty or unknown state says nothing. Any other value that does not clearly mean
-/// an interactive screen counts as none, and of several layers the darkest one decides.
+/// A noninteractive display overrides stale accessibility data. Ignore missing, empty or unknown
+/// states. Otherwise the least interactive layer wins.
 fn display_not_interactive(obj: &serde_json::Map<String, Value>) -> bool {
     let signals = ["lockStateSignals", "lock_state_signals"]
         .iter()
@@ -161,8 +154,7 @@ fn has_positive_visible_area(entry: &Value) -> bool {
     let Some(obj) = entry.as_object() else {
         return true;
     };
-    // A zero area cannot hide a positive box or another positive area alias.
-    // Missing geometry still means potentially visible.
+    // Missing geometry or any positive alias outweighs a zero area.
     let mut known = false;
     for area in AREA_KEYS.iter().filter_map(|key| obj.get(*key)?.as_f64()) {
         if area > 0.0 {
@@ -194,8 +186,7 @@ const IDENTITY_KEYS: [&str; 7] = [
     "app_id",
 ];
 
-/// True when any app the entry names is denied: a node hosted by SystemUI can carry both the
-/// host's package and the app it stands for.
+/// Check both the SystemUI host package and the represented app.
 fn names_denied_app(guard: &DenylistPolicyGuard, entry: &Value) -> bool {
     if let Some(s) = entry.as_str() {
         return guard.is_denied(s);
@@ -255,8 +246,7 @@ fn explicitly_clear(obj: &serde_json::Map<String, Value>, keys: &[&str]) -> bool
     keys.iter().any(|key| obj.contains_key(*key)) && none_raised(obj, keys)
 }
 
-/// A heads-up banner drops from the same top band as the status icons, so an entry or screen that
-/// mentions one, or an entry with a banner, shade or lock-screen parent, is never plain chrome.
+/// Exclude banners, shades and lock-screen descendants even inside the status band.
 fn mentions_heads_up_or_shade_parent(obj: &serde_json::Map<String, Value>) -> bool {
     let squash = |s: &str| {
         s.chars()
@@ -289,9 +279,8 @@ fn mentions_heads_up_or_shade_parent(obj: &serde_json::Map<String, Value>) -> bo
     })
 }
 
-/// The pixel height of the 48dp status-bar band, when the screen allows the status-icon exemption
-/// at all: an Android screen of known density that explicitly reports no lock screen and no open
-/// notification shade. Missing or malformed metadata yields `None`, so nothing is exempt.
+/// Exempt only the 48dp Android band with known density and explicit unlocked, shade-closed
+/// evidence. Malformed metadata exempts nothing.
 fn status_icon_band(obj: &serde_json::Map<String, Value>, protected_context: bool) -> Option<f64> {
     // Android's own scale tops out at 4.0 (640 dpi). A larger number is a dpi value, not a scale.
     const MAX_DENSITY: f64 = 8.0;
@@ -311,9 +300,8 @@ fn status_icon_band(obj: &serde_json::Map<String, Value>, protected_context: boo
     (density > 0.0 && density <= MAX_DENSITY).then_some(48.0 * density)
 }
 
-// A denied app can own a status glyph without exposing its window. Size alone would also exempt
-// small previews, and an image role alone says nothing. Require SystemUI as the drawing package,
-// a chrome role, no text, and a complete box inside the band of [status_icon_band].
+// Small previews resemble icons. Require SystemUI, a chrome role, no text and a complete box within
+// the status band.
 fn is_status_icon(entry: &Value, band: Option<f64>) -> bool {
     let (Some(obj), Some(band)) = (entry.as_object(), band) else {
         return false;
@@ -516,7 +504,6 @@ const SURFACE_ARRAY_KEYS: &[&str] = &[
 
 const SURFACE_STRING_KEYS: &[&str] = &["surface", "systemSurface", "system_surface"];
 
-/// The surface field called `name`.
 pub(super) fn known_surface_field(name: &str) -> Option<&'static str> {
     [SURFACE_BOOL_KEYS, SURFACE_ARRAY_KEYS, SURFACE_STRING_KEYS]
         .iter()
@@ -525,7 +512,6 @@ pub(super) fn known_surface_field(name: &str) -> Option<&'static str> {
         .find(|key| *key == name)
 }
 
-/// The first surface field whose value has the wrong type.
 pub(super) fn malformed_surface_field(
     obj: &serde_json::Map<String, Value>,
 ) -> Option<&'static str> {
@@ -539,7 +525,6 @@ pub(super) fn malformed_surface_field(
         .or_else(|| wrong(SURFACE_STRING_KEYS, Value::is_string))
 }
 
-/// Both spellings of the attestation are there and disagree.
 pub(super) fn conflicting_attestation(obj: &serde_json::Map<String, Value>) -> bool {
     matches!(
         (obj.get("surfaceAttested"), obj.get("surface_attested")),
@@ -557,11 +542,8 @@ fn has_explicit_false_surface_attestation(obj: &serde_json::Map<String, Value>) 
         .any(|k| matches!(obj.get(*k), Some(Value::Bool(false))))
 }
 
-/// Returns `true` when an observation or foreground-probe payload explicitly carries typed
-/// multi-surface attestation (`surfaceAttested: true`, or typed `visibleWindows`/`windows` array,
-/// `recentsActive`/`recentsVisible` bool, `notificationShadeOpen` bool, and
-/// `secureOverlayDetected`/`secureOverlay` bool), failing closed on `null`, wrong JSON types,
-/// or conflicting/explicit `false` attestation keys.
+/// Require `surfaceAttested: true` or typed windows, Recents, shade and secure-overlay fields.
+/// Nulls, wrong types, conflicting aliases and explicit false attestation fail closed.
 pub fn detail_has_attested_surface_metadata(detail: &Value) -> bool {
     let Some(obj) = detail.as_object() else {
         return false;
@@ -603,13 +585,9 @@ pub fn detail_has_attested_surface_metadata(detail: &Value) -> bool {
     has_windows && has_recents && has_shade && has_overlay
 }
 
-/// Inspects an observation `detail` object for secondary sensitive-surface leaks:
-/// - explicitly-negative (`surfaceAttested: false`) or malformed (`null` / wrong JSON type)
-///   surface metadata fields fail closed with `surface_metadata_invalid`
-/// - a display that shows no interactive screen, whatever else the frame says (`device_locked`)
-/// - a system purchase, payment, authentication or password surface over the app in front
-/// - split-screen / multi-window / PiP / Recents preview cards showing a sensitive or secure app
-/// - SystemUI notification shade / secure overlay exposing sensitive app metadata or OTP/2FA text
+/// Reject malformed or negative attestation (`surface_metadata_invalid`), noninteractive displays
+/// (`device_locked`), protected system sheets, sensitive or secure windows and previews, overlays
+/// and notification leaks including OTP text.
 pub fn detect_sensitive_surface_leak(
     guard: &DenylistPolicyGuard,
     detail: &Value,
@@ -618,12 +596,8 @@ pub fn detect_sensitive_surface_leak(
         .map(|leak| name_unreadable_cause(guard, detail, leak))
 }
 
-/// Same fail-closed checks as [`detect_sensitive_surface_leak`] (including malformed surface
-/// fields, conflicting `surfaceAttested` / `surface_attested` aliases, secure overlays, Recents
-/// previews, split-screen sensitive windows, and notification shade leaks), omitting only the
-/// plain `surfaceAttested: false` rejection so wait/observe retry paths and lightweight
-/// `probe_foreground` calls (before falling back to full attested `observe_background`) can
-/// distinguish an unattested probe or mid-transition scan from a real leak or malformed payload.
+/// For probes and retries, apply [`detect_sensitive_surface_leak`] except for plain
+/// `surfaceAttested: false`. Still reject conflicts, malformed fields and leaks.
 pub(crate) fn detect_sensitive_surface_leak_excluding_unattested(
     guard: &DenylistPolicyGuard,
     detail: &Value,
@@ -632,8 +606,7 @@ pub(crate) fn detect_sensitive_surface_leak_excluding_unattested(
         .map(|leak| name_unreadable_cause(guard, detail, leak))
 }
 
-/// Names why the surface could not be attested when the same frame says so: no Developer Disk
-/// Image, else a locked phone. The frame stays refused, and a leak in it keeps its refusal.
+/// Explain missing attestation by missing Developer Disk Image or lock. Leaks take priority.
 fn name_unreadable_cause(
     guard: &DenylistPolicyGuard,
     detail: &Value,
@@ -695,7 +668,6 @@ fn detect_sensitive_surface_leak_inner(
         });
     }
 
-    // 1. Explicit secure overlay flag.
     if bool_field(
         obj,
         &[
@@ -713,7 +685,6 @@ fn detect_sensitive_surface_leak_inner(
         });
     }
 
-    // 2. Recents / App Switcher preview cards.
     let in_overview = is_recents_or_switcher_context(obj) || is_launcher_bundle(fg);
     for key in ["recentApps", "recent_apps", "recents", "cards"] {
         if let Some(items) = obj.get(key).and_then(Value::as_array) {
@@ -734,7 +705,6 @@ fn detect_sensitive_surface_leak_inner(
 
     let locked_or_shaded = is_lockscreen_or_shade_context(obj) || is_system_ui_bundle(fg);
     let icon_band = status_icon_band(obj, in_overview || locked_or_shaded);
-    // 3. Multi-window / split-screen / PiP visible windows.
     for key in [
         "visibleWindows",
         "visible_windows",
@@ -771,7 +741,6 @@ fn detect_sensitive_surface_leak_inner(
         }
     }
 
-    // 4. SystemUI notification shade / notification center leak guard.
     for key in [
         "notifications",
         "activeNotifications",
@@ -814,8 +783,7 @@ fn detect_sensitive_surface_leak_inner(
         }
     }
 
-    // A lock screen can legitimately contain a passcode prompt. Only interpret AX
-    // text as notification content in a shade, but check denied bundles everywhere.
+    // Check denied apps everywhere, but read AX text as notifications only in a shade.
     let shade_open = notification_shade_open(obj) || is_system_ui_bundle(fg);
     if let Some(elements) = obj.get("elements").and_then(Value::as_array) {
         for el in elements {

@@ -1,14 +1,5 @@
-//! Modular BYOK Speaking (Text-to-Speech) adapters & voice listing for all 4 providers:
-//! - ElevenLabs Streaming TTS (`POST https://api.elevenlabs.io/v1/text-to-speech/{voice_id}/stream`, `xi-api-key`) + live `GET /v1/voices`
-//! - OpenAI TTS (`POST https://api.openai.com/v1/audio/speech`, `Authorization: Bearer`)
-//! - Gemini TTS (`POST https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent`, `x-goog-api-key`)
-//! - Grok (xAI) TTS (`POST https://api.x.ai/v1/tts`, `Authorization: Bearer`)
-//!
-//! All requests pin official HTTPS origins (`https_only`, `redirect::Policy::none`), use
-//! `HeaderValue::set_sensitive(true)`, cap synthesized output size, and never echo upstream errors.
-//!
-//! A reply is synthesized sentence by sentence, a few ahead of the one being delivered. The work belongs
-//! to one generation (the turn it answers): when the turn moves on, every request still open is dropped.
+//! BYOK synthesis and voice listing use fixed HTTPS origins, no redirects, sensitive auth
+//! headers, bounded audio and redacted errors. A turn change cancels outstanding requests.
 
 use std::ops::Range;
 use std::path::Path;
@@ -213,7 +204,6 @@ const SENTENCES_AHEAD: usize = 3;
 /// Shorter pieces join the next one. A request per "Yes." costs more time than it saves.
 const MIN_SENTENCE_CHARS: usize = 24;
 
-/// The audio of one sentence, tagged with the turn it was made for.
 pub(crate) struct SpokenSentence {
     pub generation: u64,
     pub audio: Result<SynthesizedAudio, ModularTtsError>,
@@ -244,7 +234,6 @@ pub(crate) fn sentence_ranges(text: &str) -> Vec<Range<usize>> {
         if long {
             ranges.push(from..to);
         } else if let Some(last) = ranges.last_mut() {
-            // Only the last piece can still be short.
             last.end = to;
         } else {
             ranges.push(from..to);
@@ -261,7 +250,6 @@ pub(crate) fn sentence_ranges(text: &str) -> Vec<Range<usize>> {
         chars += 1;
         ended = match c {
             '.' | '!' | '?' | '\u{2026}' => true,
-            // Closing marks stay with the sentence they end.
             '"' | '\'' | ')' | ']' | '\u{201d}' | '\u{2019}' => ended,
             _ => false,
         };
@@ -275,8 +263,8 @@ pub(crate) fn sentence_ranges(text: &str) -> Vec<Range<usize>> {
     ranges
 }
 
-/// Synthesizes the sentences in order, a few ahead. The channel closes early when the turn moves on, the
-/// call ends, the receiver is dropped or a sentence fails. Dropping the stream drops its open requests.
+/// Deliver sentences in order with lookahead. Stop on turn change, call end, receiver drop or error.
+/// Dropping the stream cancels outstanding requests.
 pub(crate) fn prefetch_sentences<F, Fut>(
     generation: u64,
     turns: Option<watch::Receiver<u64>>,
@@ -321,7 +309,6 @@ where
     rx
 }
 
-/// Joins WAV pieces of this module into one file.
 pub(crate) fn join_wav(pieces: &[Vec<u8>]) -> Result<Vec<u8>, ModularTtsError> {
     let mut pcm = Vec::new();
     for piece in pieces {
@@ -330,7 +317,6 @@ pub(crate) fn join_wav(pieces: &[Vec<u8>]) -> Result<Vec<u8>, ModularTtsError> {
     encode_pcm16_wav(&pcm, GEMINI_TTS_RATE_HZ).map_err(|_| ModularTtsError::InvalidResponse)
 }
 
-/// One provider with the person's key, voice and model, ready for a series of sentences.
 pub(crate) struct Synthesizer {
     key: ValidatedByokApiKey,
     client: reqwest::Client,
@@ -459,8 +445,7 @@ struct ElevenLabsVoiceItem {
     category: Option<String>,
 }
 
-/// Lists available voices for a provider. For ElevenLabs with a configured key, queries the
-/// user's account voices via `GET /v1/voices` and falls back to curated voices on network failure.
+/// Prefer ElevenLabs account voices when keyed. Use curated voices if the request fails.
 pub async fn list_provider_voices(
     provider: LiveVoiceByokProvider,
     data_dir: &Path,

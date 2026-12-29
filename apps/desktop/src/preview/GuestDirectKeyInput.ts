@@ -1,10 +1,5 @@
-// Direct widget keyboard & text input for unfocused embedded <webview> guests (BD-207; GOAT 1 GuestInput.ts:96-115,420-454):
-// Root CDP Input.dispatchKeyEvent / Input.insertText follow window focus and are dropped on an
-// unfocused <webview>. Routing main/same-origin frame keys through webContents.sendInputEvent with
-// skipIfUnhandled: true (and rawKeyDown -> char("\r") -> keyUp for Enter) submits forms cleanly
-// without stealing OS focus from the user's active thread. Measured on Electron 45.7.0: input sent to the root CDP
-// target of an unfocused guest lands in the field focused in the embedding window, webContents.insertText crashes the
-// guest while an out-of-process iframe has its focus, and that iframe's own CDP target takes text, keys and IME.
+// In Electron 45, root CDP input to an unfocused guest can land in the embedding window.
+// Use the focused out-of-process iframe's CDP target because webContents.insertText can crash the guest.
 import { GuestInputRefusedError } from "./automation/AutomationHeldInput.ts";
 
 export type GuestKeyboardEvent = Electron.KeyboardInputEvent & { readonly skipIfUnhandled: true };
@@ -59,7 +54,6 @@ const SAFE_EDIT_COMMANDS: ReadonlySet<string> = new Set<GuestEditCommand>([
   "deleteBackward",
 ]);
 
-/** The focused <iframe> whose document scripts cannot read, looking through open shadow roots; null when there is none. */
 const FOCUSED_OPAQUE_FRAME = `(() => {
   let doc = document;
   for (;;) {
@@ -71,7 +65,6 @@ const FOCUSED_OPAQUE_FRAME = `(() => {
   }
 })()`;
 
-/** Checks whether the guest's focused document is in the main/same-origin frame tree. */
 const SAME_ORIGIN_FOCUS_PROBE = `${FOCUSED_OPAQUE_FRAME} === null`;
 
 const FOCUS_PROBE_WORLD_NAME = "goat2-focus-probe";
@@ -118,7 +111,6 @@ function charEvents(text: string, modifiers: ElectronModifier[]): GuestKeyboardE
   }));
 }
 
-/** Converts CDP Input.dispatchKeyEvent params to Electron widget sendInputEvent items + safe edit commands. */
 export function planGuestKeyboardEvents(params: Record<string, unknown>): GuestKeyPlan | null {
   const rawCommands = params["commands"] ?? [];
   if (!Array.isArray(rawCommands)) return null;
@@ -179,13 +171,9 @@ export function isUnfocusedWebviewGuest(wc: Pick<Electron.WebContents, "getType"
 
 type CdpSend = (method: string, params: Record<string, unknown>) => Promise<unknown>;
 
-/** Sends to the CDP target of an out-of-process child frame; rejects for a frame the tab may not reach. */
 export type GuestFrameSend = (method: string, params: Record<string, unknown>, frameId: string) => Promise<unknown>;
 
-/**
- * The CDP target of the out-of-process iframe that has the guest's focus, or null when the focus is in the guest's
- * own process (an in-process frame of another origin still shares the guest's widget, so direct input reaches it).
- */
+// Even a cross-origin frame shares the guest's widget if it runs in the same process.
 async function focusedFrameTarget(sendCdp: CdpSend, sendToFrame: GuestFrameSend): Promise<CdpSend | null> {
   let target: CdpSend | null = null;
   let send = sendCdp;
@@ -220,12 +208,7 @@ async function focusedFrameTarget(sendCdp: CdpSend, sendToFrame: GuestFrameSend)
 
 const DIRECT_INPUT_METHODS: ReadonlySet<string> = new Set(["Input.dispatchKeyEvent", "Input.insertText", "Input.imeSetComposition"]);
 
-/**
- * Routes key, text and IME input to the document that has the focus inside an unfocused `<webview>` guest: through the
- * guest's widget, or through the CDP target of a focused out-of-process iframe (`sendToFrame`).
- * Returns `true` when delivered, or `false` when the guest is focused and the caller should use CDP. Input that cannot
- * reach the page throws GuestInputRefusedError, because CDP would hand it to the embedding window instead.
- */
+// Throw when a focus probe cannot reach the target frame. Returning false lets the caller try root CDP.
 export async function dispatchGuestDirectInput(
   wc: DirectKeyWebContents,
   sendCdp: (method: string, params: Record<string, unknown>) => Promise<unknown>,
@@ -238,7 +221,6 @@ export async function dispatchGuestDirectInput(
   if (!isUnfocusedWebviewGuest(wc)) return false;
   if (!DIRECT_INPUT_METHODS.has(method)) return false;
 
-  // Widget input never reaches an out-of-process iframe: its own CDP target takes the input.
   let sameOriginFocus = true;
   try {
     const probe = (await sendCdp("Runtime.evaluate", {
@@ -247,7 +229,6 @@ export async function dispatchGuestDirectInput(
     })) as { readonly result?: { readonly value?: unknown } } | null;
     sameOriginFocus = probe?.result?.value !== false;
   } catch {
-    // If probe fails on a closing or minimal guest, only proceed if guest is still alive.
     if (wc.isDestroyed()) return false;
   }
   if (!sameOriginFocus) {
@@ -335,10 +316,7 @@ function buildDeepElementHitSnippet(x: number, y: number): string {
   `;
 }
 
-/**
- * Fallback scroll for hidden/uncomposited `<webview>` guests when CDP `mouseWheel` stalls or moves 0px (BD-215).
- * Targets the nearest scrollable container under `(x, y)` (piercing open ShadowRoots & same-origin iframes) before `window.scrollBy`.
- */
+// Hidden guests can ignore CDP wheel events, so scroll the nearest container directly.
 export async function scrollAtPointViaCdp(
   sendCdp: (method: string, params: Record<string, unknown>) => Promise<unknown>,
   input: { readonly x: number; readonly y: number; readonly deltaX: number; readonly deltaY: number },
@@ -385,12 +363,7 @@ export async function scrollAtPointViaCdp(
 const SCROLL_PROBE_WORLD_NAME = "goat2-scroll-probe";
 const SCROLL_PROBE_TIMEOUT_MS = 200;
 
-/**
- * Scroll offsets of the nearest scrollable container under `(x, y)` (the one `scrollAtPointViaCdp` would scroll,
- * piercing open ShadowRoots and same-origin iframes), or `{ left: 0, top: 0 }` when only the window scrolls there.
- * Lets a wheel scroll be judged by what actually moved, including inner containers such as Shadow DOM panels and
- * virtualized tables. Only two finite numbers come back.
- */
+// Measure the same inner container as scrollAtPointViaCdp. The window may stay still.
 export async function scrollOffsetsAtPointViaCdp(
   sendCdp: (method: string, params: Record<string, unknown>) => Promise<unknown>,
   input: { readonly x: number; readonly y: number },

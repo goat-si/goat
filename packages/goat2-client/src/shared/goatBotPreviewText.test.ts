@@ -35,6 +35,18 @@ describe("bounded card previews", () => {
     ["a ![](plot.png) [arr[0]](https://docs/a_(b))", "a arr[0]"],
     ["**streaming `partial", "streaming partial"],
     ["[ordinary] text and (parentheses)", "[ordinary] text and (parentheses)"],
+    [
+      '이름은 카본인데 <citation refs="VKVvM9weAuqsagapmm6N9">소재는 아라미드이고, AR 필름 2장이 같이 들어 있어</citation>.',
+      "이름은 카본인데 소재는 아라미드이고, AR 필름 2장이 같이 들어 있어.",
+    ],
+    [
+      '필름 가운데에 선이 보여도 바로 떼지 마. <citation refs="z59M_JCArcmBhJuGgJBsV">시간이 지나면 보통 옅어진다</citation>고 삼성이 안내하고 있어.',
+      "필름 가운데에 선이 보여도 바로 떼지 마. 시간이 지나면 보통 옅어진다고 삼성이 안내하고 있어.",
+    ],
+    [
+      'Keep `<citation refs="a">code</citation>` and unwrap <antml:cite index="1-2">prose</antml:cite> <citation refs="self"/>',
+      'Keep <citation refs="a">code</citation> and unwrap prose',
+    ],
     ["x".repeat(511) + "🚀more", "x".repeat(511)],
   ])("formats %s", (input, expected) => {
     expect(goatBotPreviewText(input)).toBe(expected);

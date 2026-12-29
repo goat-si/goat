@@ -1,15 +1,5 @@
-//! Official `codex` CLI BYOS image adapter.
-//!
-//! Coexistence invariant: even when local OpenCodex routing is configured in `~/.codex/config.toml`,
-//! if `codex login status` reports a logged-in session, this adapter stays enabled and runs `codex`
-//! along its configured route untouched.
-//!
-//! Security boundary:
-//! - Runs `codex exec --skip-git-repo-check --ephemeral --json -s read-only -C <tempdir> -- <prompt>`
-//!   so Codex's OS-backed read-only sandbox blocks shell writes outside the sandbox.
-//! - Parses `thread.started` JSONL events, validates `thread_id` as a safe single segment, and
-//!   reads the generated image via `byos::find_and_read_generated_image` (anchored `openat` +
-//!   `O_DIRECTORY | O_NOFOLLOW` + `fstat`).
+//! Keep the signed-in CLI's configured route, including OpenCodex. Run ephemeral
+//! read-only sessions and admit only single-segment thread IDs for confined image reads.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -39,10 +29,8 @@ pub const CODEX_CLI_MAX_REFS: u8 = 4;
 const CODEX_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 const CODEX_EXEC_TIMEOUT: Duration = Duration::from_secs(180);
 
-/// Target sizes Codex is asked for, one row per aspect ratio: (ratio, width, height).
-/// Sides are multiples of 16, so 4:3 / 3:4 and 16:9 / 9:16 are close to the ratio, not exact.
-/// The capability rows and the prompt both read this table. The result may miss the target
-/// (`output_sizes_approximate`), and the stored width and height always come from the file.
+/// Prompt and capability targets use multiples of 16, so ratios are approximate.
+/// Always store dimensions from the generated file.
 const CODEX_OUTPUT_SIZES: &[(&str, u32, u32)] = &[
     ("1:1", 1024, 1024),
     ("3:2", 1536, 1024),
@@ -286,11 +274,8 @@ fn build_codex_prompt(req: &ValidatedImageRequest, staged_refs: &[PathBuf]) -> S
     lines.join("\n")
 }
 
-/// Size instruction for one chosen ratio: orientation first, then the ratio name as given, then
-/// the target width and height, then the orientations the image must not have.
 fn codex_size_instruction(ratio: &str) -> String {
     let Some((width, height)) = codex_target_size(ratio) else {
-        // Validation only admits ratios from the table, so this is a defensive fallback.
         return format!("Make the image with aspect ratio {ratio}.");
     };
     let (orientation, ruled_out) = if width == height {

@@ -1,6 +1,4 @@
-// The page's side of View > Zoom In, Zoom Out and Actual Size (window/appWindowLifecycle.ts requestAppZoom): the page may
-// take the zoom for its right panel's Browser or Artifact tab (apps/web/src/ui-state/panelZoom.ts); anything else, a
-// page without a listener or one whose listener throws included, zooms the window as before.
+// Browser and Artifact tabs can consume a zoom request before it reaches the window.
 import type { MainWindowZoomDirection } from "./DesktopApplicationMenu.ts";
 
 type IpcRendererLike = Pick<Electron.IpcRenderer, "on" | "send">;

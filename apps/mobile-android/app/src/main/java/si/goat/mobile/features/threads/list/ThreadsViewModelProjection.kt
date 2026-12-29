@@ -235,6 +235,22 @@ internal fun computeThreadsHeavyProjection(
         workspace.copy(threads = reconciledThreads)
     }
     val hostLabelsById = effectiveWorkspace.hosts.associate { it.id to it.name }
+    val onlineHostIds = buildSet {
+        for (host in effectiveWorkspace.hosts) {
+            if (host.isOnline) {
+                add(host.id)
+                addAll(host.nodeIds)
+            }
+        }
+    }
+    val offlineHostIds = buildSet {
+        for (host in effectiveWorkspace.hosts) {
+            if (!host.isOnline) {
+                if (host.id !in onlineHostIds) add(host.id)
+                for (nodeId in host.nodeIds) if (nodeId !in onlineHostIds) add(nodeId)
+            }
+        }
+    }
     val selectedMachineId = filters.selectedMachineId
     val grouping = projectOptionsCache.groupingFor(filters.groupingMode, seamInputs.projects)
     val projectKey = filters.projectKey?.takeIf(grouping::fits)
@@ -268,6 +284,9 @@ internal fun computeThreadsHeavyProjection(
             selectedProjectKey = effectiveProjectKey,
             hostLabelsById = hostLabelsById,
             hostCount = effectiveWorkspace.hosts.size,
+            onlineHostIds = onlineHostIds,
+            offlineHostIds = offlineHostIds,
+            hasHostCatalog = true,
             searchQuery = localState.debouncedSearchQuery,
             messageMatchesByThreadId = localState.searchMatchesByThreadId,
             nowEpochMs = nowEpochMs,

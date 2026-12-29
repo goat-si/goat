@@ -22,10 +22,8 @@ const MIN_FENCE_LANDLOCK_ABI: i64 = 4;
 /// The first with a scope for abstract Unix sockets (Linux 6.12).
 const ABSTRACT_SOCKET_LANDLOCK_ABI: i64 = 6;
 
-/// Put this process and everything it starts behind the fence of `policy`. `program` is what the launcher
-/// will start. A refusal can leave some layers in place, so the caller must then exit.
-///
-/// The process must have one thread, and no open descriptor may lead into a data folder.
+/// Fence this process and descendants before starting `program`. Require one thread and no open
+/// descriptors into data folders. Exit on refusal because some layers may already apply.
 pub fn enter_vault_fence(
     policy: &VaultFencePolicy,
     program: Option<&OsStr>,
@@ -126,8 +124,7 @@ fn namespace_refusal(err: &io::Error) -> FenceUnavailable {
     namespace_refusal_for(err, turned_off)
 }
 
-/// Whether the machine refuses namespaces, or only this one now. A program can use up the user's namespaces or
-/// processes, and that must not let the next agent start without the fence.
+/// Resource exhaustion can be temporary. Never treat it as lack of namespace support.
 pub(super) fn namespace_refusal_for(err: &io::Error, turned_off: bool) -> FenceUnavailable {
     match err.raw_os_error() {
         Some(libc::EPERM | libc::EACCES | libc::EINVAL | libc::ENOSYS) => {
@@ -139,8 +136,7 @@ pub(super) fn namespace_refusal_for(err: &io::Error, turned_off: bool) -> FenceU
 }
 
 fn mount(plan: &FencePlan) -> Result<(), SandboxError> {
-    // Copies of the visible folders, taken in the new namespace (the kernel copies only its own mounts) and
-    // before anything is covered.
+    // Clone visible mounts inside the new namespace before covering their parents.
     let mut originals: BTreeMap<&Path, OwnedFd> = BTreeMap::new();
     for step in &plan.mounts {
         if let FenceMount::Show {
@@ -188,8 +184,7 @@ fn mount(plan: &FencePlan) -> Result<(), SandboxError> {
                 covers.push(path);
             }
             FenceMount::Hide { path, kind } => {
-                // Reads as empty, and connecting to it is refused. Over a link this takes the place of the
-                // link, so nothing follows it any more.
+                // Cover links so reads see EOF and connections fail without following them.
                 let empty = Path::new("/dev/null");
                 let copy = protect_ns::copy_mount(&protect_ns::open_entry(empty, false)?, empty)?;
                 let target = open_planned(plan, path, *kind == HiddenKind::Link)?;
@@ -216,8 +211,7 @@ fn cover_folder(plan: &FencePlan, path: &Path) -> Result<(), SandboxError> {
     protect_ns::attach_mount(&cover, &open_planned(plan, path, false)?, path)
 }
 
-/// Open what is about to be hidden, and make sure it is still what the plan found there. Otherwise the
-/// original would stay visible under the name it was moved to.
+/// Recheck identity before masking. A renamed original could remain visible elsewhere.
 fn open_planned(plan: &FencePlan, path: &Path, is_link: bool) -> Result<OwnedFd, SandboxError> {
     let entry = protect_ns::open_entry(path, is_link)?;
     // SAFETY: an all-zero `stat` is valid and the kernel fills it in.
@@ -281,8 +275,7 @@ fn new_tmpfs() -> io::Result<OwnedFd> {
     })
 }
 
-/// Look at every hidden path the way the program will. Finding the original file again means a mount did not
-/// do what the plan says, or that something changed since.
+/// Reopen hidden paths as the child would and reject any still reaching the original.
 fn verify(plan: &FencePlan) -> Result<(), FenceRefusal> {
     for hidden in &plan.hidden {
         match hidden.path.symlink_metadata() {

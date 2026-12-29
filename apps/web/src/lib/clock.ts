@@ -1,8 +1,5 @@
-// Seam (perf.md #7): replaces @goat2/client-runtime/clock (packages/client-runtime/src/clock.ts, lifted verbatim
-// @916b5ccc1b2) for the lifted web files, which import this file by path. Re-exports server-clock and deadline helpers
-// unchanged, and pauses periodic UI tick clocks (secondTick, minuteTick) while document.visibilityState === "hidden",
-// resuming immediately on visibilitychange so hidden windows burn 0 timer CPU.
-// Listed in docs/PROVENANCE.md (v1 bridge table).
+// Pause periodic UI ticks in hidden windows to avoid timer work and resume immediately on visibilitychange.
+// Server time and deadlines still use the shared clock.
 import type { ClockStore } from "@goat2/client/clock";
 
 export {

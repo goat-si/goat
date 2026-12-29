@@ -835,6 +835,140 @@ pub async fn saved_by(git: &Git, facts: &WorktreeFacts) -> Option<String> {
         .map(|other| format!("its commits are on branch {other}"))
 }
 
+const MAX_FOR_EACH_REF_CONTAINS_BATCH: usize = 64;
+const MAX_MERGE_BASE_INDEPENDENT_ARGS: usize = 256;
+
+/// Reads all local branch tips (`refs/heads`) in one git call: commit SHA -> branch names.
+pub(crate) async fn read_local_branch_tips(
+    git: &Git,
+    repository: &Path,
+) -> Option<HashMap<String, Vec<String>>> {
+    let out = read(
+        git,
+        repository,
+        &[
+            "for-each-ref",
+            "--format=%(objectname) %(refname:short)",
+            "refs/heads",
+        ],
+    )
+    .await?;
+    let mut tips: HashMap<String, Vec<String>> = HashMap::new();
+    for line in out.lines() {
+        if let Some((sha, name)) = line.split_once(' ') {
+            tips.entry(sha.to_string())
+                .or_default()
+                .push(name.to_string());
+        }
+    }
+    Some(tips)
+}
+
+/// Checks a batch of worktree HEAD commits in one repository and returns the subset mathematically
+/// proven NOT to be a strict ancestor of any local branch (`refs/heads`). Callers must still check
+/// exact branch-tip matches (`tips.get(head)`) first; for any remaining head present in the
+/// returned set, no other local branch contains it, avoiding per-worktree
+/// `git for-each-ref --contains <head>` spawns.
+pub(crate) async fn find_independent_uncontained_heads(
+    git: &Git,
+    repository: &Path,
+    heads: &[String],
+) -> HashSet<String> {
+    let mut unique_heads: Vec<&str> = Vec::with_capacity(heads.len());
+    let mut seen: HashSet<&str> = HashSet::with_capacity(heads.len());
+    for head in heads {
+        let trimmed = head.trim();
+        if !trimmed.is_empty() && seen.insert(trimmed) {
+            unique_heads.push(trimmed);
+        }
+    }
+    // For 0 or 1 head, a single direct `for-each-ref --contains` call is already optimal.
+    if unique_heads.len() < 2 {
+        return HashSet::new();
+    }
+
+    let mut uncontained = HashSet::new();
+    for chunk in unique_heads.chunks(MAX_FOR_EACH_REF_CONTAINS_BATCH) {
+        let mut args: Vec<&str> = Vec::with_capacity(chunk.len() * 2 + 3);
+        args.push("for-each-ref");
+        for head in chunk {
+            args.push("--contains");
+            args.push(head);
+        }
+        args.push("--format=%(objectname)");
+        args.push("refs/heads");
+
+        let Some(containing_out) = read(git, repository, &args).await else {
+            continue;
+        };
+        let containing_tips: HashSet<&str> = containing_out
+            .lines()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .collect();
+        if containing_tips.is_empty() {
+            for head in chunk {
+                uncontained.insert((*head).to_string());
+            }
+            continue;
+        }
+
+        let mut candidates: Vec<&str> = Vec::with_capacity(containing_tips.len() + chunk.len());
+        let mut cand_seen: HashSet<&str> =
+            HashSet::with_capacity(containing_tips.len() + chunk.len());
+        for sha in containing_tips.iter().copied().chain(chunk.iter().copied()) {
+            if cand_seen.insert(sha) {
+                candidates.push(sha);
+            }
+        }
+        if candidates.len() > MAX_MERGE_BASE_INDEPENDENT_ARGS {
+            continue;
+        }
+        if candidates.len() == 1 {
+            // Only one unique SHA across all containing tips and heads: no strict descendant exists.
+            for head in chunk {
+                uncontained.insert((*head).to_string());
+            }
+            continue;
+        }
+
+        let mut mb_args: Vec<&str> = Vec::with_capacity(candidates.len() + 2);
+        mb_args.push("merge-base");
+        mb_args.push("--independent");
+        mb_args.extend(candidates.iter().copied());
+        let Some(ind_out) = read(git, repository, &mb_args).await else {
+            continue;
+        };
+        let independent: HashSet<&str> = ind_out
+            .lines()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .collect();
+        for head in chunk {
+            if independent.contains(head) {
+                uncontained.insert((*head).to_string());
+            }
+        }
+    }
+
+    uncontained
+}
+
+fn tip_saved_by(
+    tips: &HashMap<String, Vec<String>>,
+    head: &str,
+    own_branch: Option<&str>,
+) -> Option<String> {
+    tips.get(head)
+        .and_then(|names| {
+            names
+                .iter()
+                .filter(|n| Some(n.as_str()) != own_branch)
+                .min()
+        })
+        .map(|other| format!("its commits are on branch {other}"))
+}
+
 /// `hardBlocker`: refusals no flag overrides.
 pub fn hard_blocker(facts: &WorktreeFacts) -> Option<String> {
     if facts.entry.main {
@@ -898,6 +1032,59 @@ pub async fn cleanup_preview(
     repo: Option<&Path>,
 ) -> Result<CleanupPreview, InventoryError> {
     let facts = scan(git, ctx, repo).await?;
+
+    // First pass: collect repositories with >=2 clean, sweep-eligible worktrees needing
+    // branch-containment resolution so `for-each-ref` checks are batched while the second pass
+    // emits `kept`/`removed` in exact `facts` order.
+    let mut worktrees_by_repo: HashMap<PathBuf, (usize, Vec<String>)> = HashMap::new();
+    for fact in facts.iter().filter(|f| !f.entry.main) {
+        if sweep_blocker(fact).is_some() {
+            continue;
+        }
+        if !fact.entry.missing && fact.entry.dirty_count != Some(0) {
+            continue;
+        }
+        if fact.entry.ahead_count != Some(0)
+            && let Some(head) = &fact.head
+        {
+            let (count, heads) = worktrees_by_repo
+                .entry(fact.entry.repository.clone())
+                .or_default();
+            *count += 1;
+            if !heads.contains(head) {
+                heads.push(head.clone());
+            }
+        }
+    }
+
+    struct RepoBatch {
+        tips: Option<HashMap<String, Vec<String>>>,
+        uncontained: HashSet<String>,
+    }
+
+    let mut repo_batch: HashMap<PathBuf, RepoBatch> = HashMap::new();
+    for (repository, (count, heads)) in worktrees_by_repo {
+        if count < 2 {
+            continue;
+        }
+        let repo_git = super::managed_repo::git_for_verified_repos_root(
+            git,
+            ctx.managed_repos_root.as_deref(),
+            &repository,
+        );
+        let tips = read_local_branch_tips(&repo_git, &repository).await;
+        let uncontained = if let Some(tip_map) = &tips {
+            let unresolved: Vec<String> = heads
+                .into_iter()
+                .filter(|h| tip_map.get(h).is_none_or(|names| names.len() < 2))
+                .collect();
+            find_independent_uncontained_heads(&repo_git, &repository, &unresolved).await
+        } else {
+            HashSet::new()
+        };
+        repo_batch.insert(repository, RepoBatch { tips, uncontained });
+    }
+
     let mut removed = Vec::new();
     let mut kept = Vec::new();
     for fact in facts.iter().filter(|f| !f.entry.main) {
@@ -910,14 +1097,61 @@ pub async fn cleanup_preview(
             kept.push(entry(blocker));
             continue;
         }
-        let repo_git = super::managed_repo::git_for_verified_repos_root(
-            git,
-            ctx.managed_repos_root.as_deref(),
-            &fact.entry.repository,
-        );
-        match unsaved_work(&repo_git, fact).await {
-            Err(blocker) => kept.push(entry(blocker)),
-            Ok(saved) => removed.push(entry(if fact.entry.missing {
+        if !fact.entry.missing {
+            match fact.entry.dirty_count {
+                None => {
+                    kept.push(entry("its status could not be read".into()));
+                    continue;
+                }
+                Some(n) if n > 0 => {
+                    kept.push(entry(format!(
+                        "it has {} with uncommitted changes",
+                        files(n)
+                    )));
+                    continue;
+                }
+                _ => {}
+            }
+        }
+        let saved = if fact.entry.ahead_count == Some(0) {
+            Some("every commit is on a remote".into())
+        } else if let Some(head) = fact.head.as_deref()
+            && let Some(batch) = repo_batch.get(&fact.entry.repository)
+        {
+            if let Some(saved) = batch
+                .tips
+                .as_ref()
+                .and_then(|t| tip_saved_by(t, head, fact.entry.branch.as_deref()))
+            {
+                Some(saved)
+            } else if batch.uncontained.contains(head) {
+                None
+            } else {
+                let repo_git = super::managed_repo::git_for_verified_repos_root(
+                    git,
+                    ctx.managed_repos_root.as_deref(),
+                    &fact.entry.repository,
+                );
+                saved_by(&repo_git, fact).await
+            }
+        } else {
+            let repo_git = super::managed_repo::git_for_verified_repos_root(
+                git,
+                ctx.managed_repos_root.as_deref(),
+                &fact.entry.repository,
+            );
+            saved_by(&repo_git, fact).await
+        };
+
+        match saved {
+            None => kept.push(entry(match fact.entry.ahead_count {
+                None => "its commits could not be compared with the remotes".into(),
+                Some(n) => format!(
+                    "it has {} on no remote and no branch holds them",
+                    commits(n)
+                ),
+            })),
+            Some(saved) => removed.push(entry(if fact.entry.missing {
                 "its folder is already gone".to_string()
             } else {
                 saved

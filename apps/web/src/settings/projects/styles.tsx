@@ -117,10 +117,7 @@ function toneDotColor(tone: PillTone): string {
 /** The words of a failure (DESIGN.md §2.3). */
 export const DANGER_TEXT = "var(--goat2-danger-text, var(--goat2-danger, #B42318))";
 
-/**
- * A state as quiet text, with a dot when the state has a colour to show (DESIGN.md §2.3: no pill for a state). A failure
- * also colours its words. data-* and aria attributes go to the outer element.
- */
+/** Use text and an optional dot for status (DESIGN.md §2.3). Forward data and ARIA attributes to the wrapper. */
 export function StatusPill({
   label,
   tone = "muted",

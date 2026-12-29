@@ -1,7 +1,4 @@
-// Pure linear-time sensitive-pattern scanner for non-destructive CSS.highlights Privacy Masking.
-// Covers 4 categories: (1) tokens/keys via @goat2/secret-redaction/text, (2) emails,
-// (3) home directory paths, and (4) IPv4 / private hostnames / SSH user@host targets.
-// Every regex below uses disjoint character classes and bounded repetitions (linear time, zero backtracking).
+// Keep scanning linear with disjoint character classes and bounded repetitions.
 import { findSecretSpans } from "@goat2/secret-redaction/text";
 
 export interface PrivacyMaskSpan {
@@ -110,9 +107,7 @@ function mergeSpans(spans: PrivacyMaskSpan[]): ReadonlyArray<PrivacyMaskSpan> {
   return merged;
 }
 
-/**
- * Returns sorted, non-overlapping sensitive ranges in `text` for non-destructive CSS Custom Highlight masking.
- */
+/** Return sorted, non-overlapping ranges for CSS Custom Highlights. */
 export function findPrivacyMaskSpans(text: string): ReadonlyArray<PrivacyMaskSpan> {
   if (text.length < 4) return [];
   const spans: PrivacyMaskSpan[] = [];

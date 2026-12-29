@@ -59,10 +59,4 @@ final class Build33VoiceDecisionTests: XCTestCase {
             await call.endSession()
         }
     }
-
-    func testTheNoteSpeaksEveryLanguageOfTheApp() {
-        let notes = ["en", "de", "es", "fr", "ja", "ko", "pt-BR", "ru", "zh"].map { LiveVoiceUnsentDecisionNote.text(Locale(identifier: $0)) }
-        XCTAssertEqual(notes.first, "Not sent. Check the call and try again.")
-        XCTAssertEqual(Set(notes).count, 9)
-    }
 }

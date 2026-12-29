@@ -9,7 +9,7 @@ use goat2_thread_store::sqlite_space;
 use rusqlite::{Connection, ErrorCode};
 
 use super::cursors::{
-    Placement, delete_cursor, fill_id_table, load_events, write_cursor_with_rollup,
+    Placement, delete_cursor, fill_id_table, load_events_with_seq, write_cursor_with_rollup,
 };
 use super::{
     DbScanError, LedgerDb, META_CHECKPOINT, META_GENERATION, meta_get, meta_set, now_secs,
@@ -34,8 +34,8 @@ use crate::providers::usage_ledger::types::{ScanStats, UsageEvent, UsageLedgerCo
 /// failed for a reason other than a busy lock (a full disk, say), so later scans do not repeat it.
 const META_AUTO_VACUUM_CONVERSION: &str = "auto_vacuum_conversion";
 
-/// Bounded incremental vacuum steps after a bulk retention prune (16 * 256 = up to 4096 pages = 16 MiB).
-const POST_PRUNE_RECLAIM_STEPS: usize = 16;
+/// Bounded incremental vacuum steps after a bulk retention prune (64 * 256 = up to 16384 pages = 64 MiB).
+const POST_PRUNE_RECLAIM_STEPS: usize = 64;
 
 /// Files above this size keep `auto_vacuum = NONE`: the conversion rewrites the whole file through
 /// the WAL while it holds the write lock.
@@ -79,8 +79,8 @@ impl LedgerDb {
         }
         let result = self.scan_in_txn(store, config, pricing, full_sweep, cancel);
         match result {
-            Ok((stats, dirty, pruned_any)) => {
-                if !is_cancelled(cancel) {
+            Ok((stats, dirty, pruned_any, db_mutated)) => {
+                if (db_mutated || self.needs_legacy_auto_vacuum_check) && !is_cancelled(cancel) {
                     self.after_scan_hygiene(pruned_any, cancel);
                 }
                 Ok((stats, dirty))
@@ -113,12 +113,15 @@ impl LedgerDb {
     /// shared budget go back to the file system (a bounded batch) and the WAL is truncated when no
     /// other connection holds it. Scans delete and rewrite event rows and rebuild rollups, so without
     /// this the file and its WAL stay at their high-water mark. Failures only skip the work.
-    fn after_scan_hygiene(&self, reclaimed_bulk: bool, cancel: &AtomicBool) {
+    fn after_scan_hygiene(&mut self, reclaimed_bulk: bool, cancel: &AtomicBool) {
         if !self.conn.is_autocommit() {
             return;
         }
-        if let Err(err) = self.convert_legacy_auto_vacuum() {
-            tracing::debug!(%err, "usage ledger auto_vacuum conversion skipped");
+        match self.convert_legacy_auto_vacuum() {
+            Ok(()) => self.needs_legacy_auto_vacuum_check = false,
+            Err(err) => {
+                tracing::debug!(%err, "usage ledger auto_vacuum conversion skipped");
+            }
         }
         if reclaimed_bulk {
             for _ in 0..POST_PRUNE_RECLAIM_STEPS {
@@ -184,7 +187,7 @@ impl LedgerDb {
         pricing: Option<&PricingCatalog>,
         full_sweep: bool,
         cancel: &AtomicBool,
-    ) -> Result<(ScanStats, bool, bool), DbScanError> {
+    ) -> Result<(ScanStats, bool, bool, bool), DbScanError> {
         if is_cancelled(cancel) {
             return Err(DbScanError::Cancelled);
         }
@@ -225,6 +228,7 @@ impl LedgerDb {
         let mut hooks = DbHooks {
             conn: &self.conn,
             rollup_pricing,
+            wrote: false,
             error: None,
         };
         let (stats, dirty) = match scan_all_with_hooks_dir_cache_and_cancel(
@@ -241,13 +245,15 @@ impl LedgerDb {
         if is_cancelled(cancel) {
             return Err(DbScanError::Cancelled);
         }
+        let hooks_wrote = hooks.wrote;
         if let Some(err) = hooks.error {
             return Err(DbScanError::Failed(err));
         }
-        let archive_changed = self.finalize(store, rollup_pricing, cancel)?;
+        let (archive_changed, finalize_wrote) = self.finalize(store, rollup_pricing, cancel)?;
         if is_cancelled(cancel) {
             return Err(DbScanError::Cancelled);
         }
+        let mut rebuilt_rollups = false;
         if let Some(cat) = pricing
             && !incremental_rollup
         {
@@ -260,11 +266,13 @@ impl LedgerDb {
                     DbScanError::Failed(format!("rollup rebuild: {e}"))
                 }
             })?;
+            rebuilt_rollups = true;
         }
         if is_cancelled(cancel) {
             return Err(DbScanError::Cancelled);
         }
-        if next_dir_mtimes != known_dir_mtimes {
+        let dir_mtimes_changed = next_dir_mtimes != known_dir_mtimes;
+        if dir_mtimes_changed {
             save_dir_mtimes(&self.conn, &next_dir_mtimes)
                 .map_err(|e| DbScanError::Failed(format!("save dir mtimes: {e}")))?;
         }
@@ -312,7 +320,8 @@ impl LedgerDb {
                 );
             }
         }
-        if archive_changed && self.legacy_checkpoint_export {
+        let exported_checkpoint = archive_changed && self.legacy_checkpoint_export;
+        if exported_checkpoint {
             // Opt-in legacy rollback checkpoint (GOAT2_USAGE_LEDGER_LEGACY_EXPORT=1): written
             // before COMMIT and recorded in the same transaction.
             let fingerprint =
@@ -326,29 +335,43 @@ impl LedgerDb {
             meta_set(&self.conn, META_CHECKPOINT, &fingerprint)
                 .map_err(|e| DbScanError::Failed(e.to_string()))?;
         }
-        if !(archive_changed && self.legacy_checkpoint_export) && is_cancelled(cancel) {
+        if !exported_checkpoint && is_cancelled(cancel) {
             return Err(DbScanError::Cancelled);
         }
-        let generation = self.generation + 1;
-        meta_set(&self.conn, META_GENERATION, &generation.to_string())
-            .map_err(|e| DbScanError::Failed(e.to_string()))?;
-        self.conn
-            .execute_batch("COMMIT")
-            .map_err(|e| DbScanError::Failed(format!("commit: {e}")))?;
-        self.generation = generation;
-        Ok((stats, dirty, pruned_any))
+        let db_mutated = hooks_wrote
+            || finalize_wrote
+            || rebuilt_rollups
+            || dir_mtimes_changed
+            || pruned_any
+            || exported_checkpoint;
+        if db_mutated {
+            let generation = self.generation + 1;
+            meta_set(&self.conn, META_GENERATION, &generation.to_string())
+                .map_err(|e| DbScanError::Failed(e.to_string()))?;
+            self.conn
+                .execute_batch("COMMIT")
+                .map_err(|e| DbScanError::Failed(format!("commit: {e}")))?;
+            self.generation = generation;
+        } else {
+            // Nothing changed: end the transaction without dirtying pages or appending WAL frames.
+            self.conn
+                .execute_batch("COMMIT")
+                .map_err(|e| DbScanError::Failed(format!("commit: {e}")))?;
+        }
+        Ok((stats, dirty, pruned_any, db_mutated))
     }
 
     /// Writes every cursor's final placement and state, deletes cursors that left the store, and
-    /// reports whether archived history changed.
+    /// reports `(archive_changed, any_wrote)`.
     fn finalize(
         &mut self,
         store: &mut CursorStore,
         rollup_pricing: Option<&PricingCatalog>,
         cancel: &AtomicBool,
-    ) -> Result<bool, DbScanError> {
+    ) -> Result<(bool, bool), DbScanError> {
         let mut present = HashSet::with_capacity(store.files.len() + store.archived_files.len());
         let mut archive_changed = false;
+        let mut any_wrote = false;
         let conn = &self.conn;
         let mut write =
             |placement: Placement<'_>, cursor: &mut FileCursor| -> rusqlite::Result<()> {
@@ -359,10 +382,11 @@ impl LedgerDb {
                 }
                 let was_archived = cursor.slot.id.is_some() && cursor.slot.stored_archived;
                 let with_events = cursor.slot.loaded;
-                if write_cursor_with_rollup(conn, placement, cursor, with_events, rollup_pricing)?
-                    && (was_archived || placement.is_archived())
-                {
-                    archive_changed = true;
+                if write_cursor_with_rollup(conn, placement, cursor, with_events, rollup_pricing)? {
+                    any_wrote = true;
+                    if was_archived || placement.is_archived() {
+                        archive_changed = true;
+                    }
                 }
                 if let Some(id) = cursor.slot.id {
                     present.insert(id);
@@ -391,9 +415,10 @@ impl LedgerDb {
             delete_cursor(conn, id, rollup_pricing)
                 .map_err(|e| DbScanError::Failed(format!("write: {e}")))?;
             archive_changed = true;
+            any_wrote = true;
         }
         self.known_ids = present;
-        Ok(archive_changed)
+        Ok((archive_changed, any_wrote))
     }
 }
 
@@ -402,6 +427,7 @@ impl LedgerDb {
 struct DbHooks<'c, 'p> {
     conn: &'c Connection,
     rollup_pricing: Option<&'p PricingCatalog>,
+    wrote: bool,
     error: Option<String>,
 }
 
@@ -419,10 +445,19 @@ impl ScanHooks for DbHooks<'_, '_> {
             return;
         }
         if let Some(id) = cursor.slot.id {
-            match load_events(self.conn, id) {
-                Ok(events) => cursor.events = events,
+            match load_events_with_seq(self.conn, id) {
+                Ok(pairs) => {
+                    cursor.slot.loaded_len = pairs.len();
+                    cursor.slot.loaded_last_seq = pairs.last().map(|(seq, _)| *seq);
+                    cursor.slot.prefix_dirty = false;
+                    cursor.events = pairs.into_iter().map(|(_, ev)| ev).collect();
+                }
                 Err(err) => return self.fail(format!("load events: {err}")),
             }
+        } else {
+            cursor.slot.loaded_len = 0;
+            cursor.slot.loaded_last_seq = None;
+            cursor.slot.prefix_dirty = false;
         }
         cursor.slot.loaded = true;
     }
@@ -431,14 +466,16 @@ impl ScanHooks for DbHooks<'_, '_> {
         if self.error.is_some() || !(cursor.slot.loaded || cursor.slot.id.is_none()) {
             return;
         }
-        if let Err(err) = write_cursor_with_rollup(
+        match write_cursor_with_rollup(
             self.conn,
             Placement::Active(key),
             cursor,
             true,
             self.rollup_pricing,
         ) {
-            self.fail(format!("write {key}: {err}"));
+            Ok(true) => self.wrote = true,
+            Ok(false) => {}
+            Err(err) => self.fail(format!("write {key}: {err}")),
         }
     }
 

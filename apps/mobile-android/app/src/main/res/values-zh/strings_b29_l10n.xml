@@ -1116,5 +1116,12 @@
         <item>已自动批准</item>
         <item>已自动拒绝</item>
         <item>已提交审核</item>
+        <item>此二维码不是有效的 Pen 配对邀请。</item>
+        <item>此二维码属于另一台电脑。</item>
+        <item>配对链接缺少二进制 Pen 二维码数据。请扫描电脑上显示的二维码。</item>
+        <item>直接 HTTP/HTTPS 配对需要来自电脑的 GOAT2 Pen 二维码。</item>
+        <item>等待电脑确认时配对已超时。</item>
+        <item>电脑返回了不完整的配对响应。</item>
+        <item>GOAT 无法从剪贴板读取链接。请重新复制配对链接，或在“高级”中手动粘贴。</item>
     </string-array>
 </resources>

@@ -113,8 +113,7 @@ export function useSidebarRowSubscriptionLease(isActive: boolean): {
     leaseLiveStatus: isActive || isNearViewport || !canObserve,
     rowRef: (row) => {
       if (row === null || isActive || !canObserve) return undefined;
-      // The overscan has to apply to the sidebar's own scroller; a viewport-rooted
-      // margin is still clipped by it.
+      // Viewport overscan would still be clipped by the sidebar scroller.
       return observeIntersection(row, (entry) => setIsNearViewport(entry.isIntersecting), {
         root: row.closest('[data-slot="scroll-area-viewport"]'),
         rootMargin: `${SIDEBAR_ROW_SUBSCRIPTION_OVERSCAN_PX}px 0px`,
@@ -130,10 +129,7 @@ function clearFileDrags() {
   for (const clear of clears) clear(false);
 }
 
-/**
- * A file drag that ends outside every drop target (Escape, or a drop elsewhere)
- * sends no dragleave to the row it last entered, so the window's dragend clears it.
- */
+/** A cancelled or external drop can skip dragleave, so the window clears the row on dragend. */
 export function setFileDragActive(setActive: (active: boolean) => void, active: boolean) {
   setActive(active);
   if (typeof window === "undefined") return;
@@ -177,16 +173,11 @@ export function sidebarMarkerId(marker: SidebarListMarker): string {
   return `${SIDEBAR_MARKER_PREFIX}${marker}`;
 }
 
-/** What dropping in `to` does to a thread lifted from `from`, for the badge
-    on the lifted row. Null while reordering inside one section and for the
-    Priority and snoozed rows, which cannot be drop targets. */
+/** The drag badge omits a verb for reordering within a section and for invalid targets. */
 export type SidebarDropVerb = "pin" | "unpin" | "settle" | "unsettle" | "wake";
 
-/** How a pressed sidebar row may drag. "sort" moves it within the list and
-    drags it out to a composer past the list edge; "context" only drags it
-    out. Handing a thread to a composer reads it and writes nothing, so it
-    never depends on the section, the server's ordering support, or operate
-    permission. Only an inline rename blocks both. */
+/** Both sort and context allow read-only composer drops without ordering support or operate permission.
+ * Only sort allows reordering. Inline rename blocks both modes. */
 export type SidebarThreadDragMode = "sort" | "context" | "none";
 
 export function resolveSidebarThreadDragMode(input: {
@@ -246,10 +237,7 @@ type SidebarChildInput = Pick<
   | "pendingBackgroundTasks"
 >;
 
-/**
- * Live subagent threads with a parent: delegate_task children (and their backing
- * threads) and provider-native subagents, on any environment.
- */
+/** Includes delegate_task children, their backing threads and provider-native subagents. */
 export function isSidebarSubagentChildThread(
   thread: Pick<SidebarThreadSummary, "lineage" | "archivedAt" | "deletedAt">,
 ): boolean {
@@ -299,12 +287,8 @@ export function canStopSidebarDelegatedChild(thread: SidebarChildInput): boolean
 
 export type SidebarChildAttention = "approval" | "input";
 
-/**
- * Subagents never get a sidebar row of their own. Each one belongs to its nearest
- * non-subagent ancestor (the owner row): the owner shows the subagent while it is the
- * open thread, and carries a delegated task's pending approval or question as the
- * owner's status. Provider-native subagents already ask through their parent.
- */
+/** The nearest non-subagent row shows the open child and inherits delegated requests.
+ * Provider-native subagents already ask through their parent. */
 export interface SidebarSubagentIndex {
   readonly ownerKeyByChildKey: ReadonlyMap<string, string>;
   readonly attentionByOwnerKey: ReadonlyMap<string, SidebarChildAttention>;
@@ -331,8 +315,7 @@ export function buildSidebarSubagentIndex(
   >,
   previous?: SidebarSubagentIndex,
 ): SidebarSubagentIndex {
-  // Archived or deleted subagents never own anything, but they still link their own
-  // subagents to an ancestor.
+  // Archived and deleted subagents still link their children to an owner.
   const parentKeyByChildKey = new Map<string, string>();
   const rowKeys = new Set<string>();
   for (const thread of threads) {
@@ -382,10 +365,7 @@ export function buildSidebarSubagentIndex(
   };
 }
 
-/**
- * Folds a subagent's pending request into its owner row, so status pills, Priority and
- * project indicators treat it like the owner's own approval or question.
- */
+/** Status pills, Priority and project indicators count child requests as the owner's. */
 export function withSidebarChildRequest<
   T extends Pick<SidebarThreadSummary, "hasPendingApprovals" | "hasPendingUserInput">,
 >(thread: T, childAttention: SidebarChildAttention | undefined): T {
@@ -535,17 +515,12 @@ export function shouldRecedeSidebarThread(input: {
 
 export { sortActiveThreadsByOrderKey as sortThreadsForSidebar } from "@goat2/client/thread-sort";
 export { isThreadWorking as isSidebarThreadWorking } from "@goat2/client/runtime/state/threadInbox";
-// Pinned-reorder key math and the keyed sort live in @goat2/client/thread-sort.
 export { pinOrderKeyBetween } from "@goat2/client/thread-sort";
 export { sortPinnedThreadsByOrderKey as sortPinnedThreadsForSidebar } from "@goat2/client/thread-sort";
 
 const EMPTY_CONTENT_MATCH_KEYS: ReadonlySet<string> = new Set<string>();
 
-/**
- * Sidebar search results: title, branch, and pull request matches ranked as
- * the command palette ranks them, then threads listed only because their
- * messages match, in `contentMatchKeys` order.
- */
+/** Palette-ranked title, branch and PR hits precede message-only hits in server order. */
 export function searchSidebarThreads<
   T extends ThreadSearchShell & {
     readonly environmentId: EnvironmentId;
@@ -566,7 +541,6 @@ export function searchSidebarThreads<
     }),
   ).map(({ item }) => item);
   const listed = new Set(titleMatches);
-  // In the order the server ranked their messages, as the palette lists them.
   const threadByKey = new Map(
     threads.map((thread) => [
       threadSearchMatchKey({ environmentId: thread.environmentId, threadId: thread.id }),

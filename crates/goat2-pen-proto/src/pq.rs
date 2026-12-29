@@ -1,17 +1,12 @@
-//! PQ policy values (`prefer`, `require`, `off`) and the saved `pq-require` marker rule of D7a as pure functions.
+//! PQ policy precedence for [`up_policy`] (D7a, `pen/main.go:65-70`, `pen/internal/cli/up.go:142-149`).
 //!
-//! Owner: lane P1-A (proto). Ports: `pen/internal/session/pq.go`, `pen/internal/cli/pqflag.go`, the order of
-//! `pen/main.go:65-70` and the marker handling of `pen/internal/cli/up.go:142-149`.
-//!
-//! Go reads the policy in three steps, and [`up_policy`] applies them in the same order:
-//!
-//! 1. `GOAT2_PEN_PQ` (`GOAT2_DEV_PEN_PQ` in a Dev build): empty, `prefer` or `on` is prefer, `require` is require,
-//!    `off` is off, after Unicode trimming and lowercasing; any other value is require plus an error naming it
-//!    (`pq.go:58-72`, printed by `main.go:67-69`).
-//! 2. `--require-pq` anywhere on the command line forces require (`pqflag.go:17-34`).
-//! 3. `up --foreground` / `up --supervise` then apply the saved marker: require when the variable is empty or unset and
-//!    `<home>/pq-require` holds `require` after trimming (`pqflag.go:41-52`). `--require-pq` writes that marker first
-//!    (`up.go:142-146`).
+//! 1. Trim Unicode whitespace and lowercase `GOAT2_PEN_PQ` (`GOAT2_DEV_PEN_PQ` in Dev). Empty, `on`
+//!    and `prefer` select `prefer`. Accept `require` and `off`. Unknown values force `require` and
+//!    report an error (`pen/internal/session/pq.go:58-72`, `main.go:67-69`).
+//! 2. `--require-pq` anywhere forces `require` (`pen/internal/cli/pqflag.go:17-34`) and `up` saves
+//!    the marker first (`up.go:142-146`).
+//! 3. Only an unset or empty variable lets a trimmed `<home>/pq-require` value of `require`
+//!    enforce the policy (`pqflag.go:41-52`).
 
 use crate::noise::PqMode;
 use crate::wire::ChannelTag;
@@ -29,8 +24,7 @@ pub const REQUIRE_PQ_FLAG: &str = "--require-pq";
 pub const REQUIRE_NOTE: &str =
     "goat2-pen: --require-pq: PQ_REQUIRED (classical sessions close 4400)";
 
-/// The environment variable holding the policy: `GOAT2_PEN_PQ`, or `GOAT2_DEV_PEN_PQ` in a Dev build
-/// (`pen/internal/state/names.go:76-85`).
+/// Channel-specific policy variable (`pen/internal/state/names.go:76-85`).
 pub const fn env_name(channel: ChannelTag) -> &'static str {
     match channel {
         ChannelTag::Release => "GOAT2_PEN_PQ",
@@ -47,8 +41,7 @@ pub const fn as_str(mode: PqMode) -> &'static str {
     }
 }
 
-/// A policy read from the environment: the mode, and for an unknown value the value itself, which [`unknown_value_error`]
-/// renders as Go's error text. An unknown value is read as require, so a typo never weakens the policy.
+/// Unknown values force `require` and retain the raw input for [`unknown_value_error`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EnvPolicy {
     pub mode: PqMode,
@@ -77,8 +70,7 @@ pub fn parse_env(value: &[u8]) -> EnvPolicy {
     }
 }
 
-/// The text of `ParsePQMode`'s error, without the `goat2-pen: ` prefix `main.go` adds. `quoted` is the value as Go's
-/// `%q` writes it (`strconv.Quote`).
+/// `ParsePQMode` error without `main.go`'s `goat2-pen: ` prefix. Pass `quoted` as Go `strconv.Quote` output.
 pub fn unknown_value_error(channel: ChannelTag, quoted: &str) -> String {
     format!(
         "{}={quoted} is not off, prefer or require; using require (classical sessions are refused)",
@@ -86,8 +78,7 @@ pub fn unknown_value_error(channel: ChannelTag, quoted: &str) -> String {
     )
 }
 
-/// [`unknown_value_error`] for the raw value, quoted with Go's `strconv.Quote` (what `main.go:67-69` prints after
-/// `goat2-pen: `).
+/// Quote raw bytes for [`unknown_value_error`] as in `main.go:67-69`.
 pub fn unknown_value_message(channel: ChannelTag, value: &[u8]) -> String {
     unknown_value_error(channel, &crate::control::go_quote(value))
 }
@@ -97,8 +88,7 @@ pub fn marker_requires(contents: Option<&[u8]>) -> bool {
     contents.is_some_and(|b| go_trim_space(b) == b"require")
 }
 
-/// The policy a verb runs with, before any marker: the variable (`None` when unset), then `--require-pq`
-/// (`main.go:67-70`).
+/// Apply `--require-pq` after the environment (`None` if unset), before any marker (`main.go:67-70`).
 pub fn process_policy(env: Option<&[u8]>, require_flag: bool) -> EnvPolicy {
     let mut policy = parse_env(env.unwrap_or_default());
     if require_flag {
@@ -116,10 +106,9 @@ pub struct UpPolicy {
     pub save_marker: bool,
 }
 
-/// The policy of `up --foreground` and `up --supervise`: [`process_policy`], then the saved marker unless the variable
-/// is set to a non-empty value (an explicit `off` or `prefer` wins over the marker, `pqflag.go:47-52`). `marker` is the
-/// marker file's contents as read after any save, `None` when absent or unreadable. The Rust daemon runs this before it
-/// takes a lock, writes a file or opens a socket (blueprint D7a).
+/// For `up --foreground` and `up --supervise`, apply [`process_policy`] before the saved marker
+/// (`None` if absent or unreadable). Nonempty variables override the marker (`pqflag.go:47-52`).
+/// Evaluate before locks, writes or sockets (D7a).
 pub fn up_policy(env: Option<&[u8]>, require_flag: bool, marker: Option<&[u8]>) -> UpPolicy {
     let mut mode = process_policy(env, require_flag).mode;
     let save_marker = require_flag;

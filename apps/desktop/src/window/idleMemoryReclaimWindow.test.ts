@@ -320,6 +320,32 @@ describe("idle memory reclaim window wiring", () => {
     assert.equal(reclaim.reclaimerFor(contents), null);
   });
 
+  it("invokes onWindowHidden when a window is hidden or minimized", () => {
+    const clock = fakeClock();
+    let hiddenCalls = 0;
+    const reclaim = createIdleMemoryReclaim<{ readonly sender: unknown; readonly senderFrame: unknown }>({
+      enabled: true,
+      clock,
+      log: () => undefined,
+      trusted: () => true,
+      sendProbe: () => undefined,
+      onWindowHidden: () => {
+        hiddenCalls += 1;
+      },
+    });
+    const { win } = fakeWindow();
+    reclaim.attach(win as never);
+    win.emit("show");
+    win.emit("blur");
+    assert.equal(hiddenCalls, 0);
+    win.emit("hide");
+    assert.equal(hiddenCalls, 1);
+    win.emit("show");
+    win.emit("minimize");
+    assert.equal(hiddenCalls, 2);
+    win.emit("closed");
+  });
+
   it("never reaches guest webviews: the guest preload has no reclaim channel", () => {
     const guest = readFileSync(new URL("../preview/guestPreload.cts", import.meta.url), "utf8");
     assert.doesNotMatch(guest, /renderer-activity|renderer-memory|noteRendererActivity/u);

@@ -1,5 +1,3 @@
-// B6: Deterministic Page.fileChooserOpened interception for non-input file upload triggers,
-// editable target classification, and owner-realm specialized <input> value setting.
 import { deadlineClock } from "./AutomationPort.ts";
 import { probeClickTargetAcrossFrames, readTopFrameId, scrollClearOfStickyInIsolatedWorld, type FrameSendLookup } from "./ClickTargetProbe.ts";
 import { OWNER_REALM_VALUE_SOURCE } from "./OwnerRealmValue.ts";
@@ -8,11 +6,9 @@ export interface FileChooserSession {
   readonly isDestroyed: () => boolean;
   readonly isDevToolsOpened: () => boolean;
   readonly send: (method: string, params?: Record<string, unknown>) => Promise<unknown>;
-  /** Live flattened session of the trigger, undefined for the main target. */
   readonly chooserSessionId?: () => string | undefined;
-  /** Always sends to the top-level WebContents CDP target (for Page.setInterceptFileChooserDialog & viewport mouse events). */
   readonly sendMain?: (method: string, params?: Record<string, unknown>) => Promise<unknown>;
-  /** Never refused, also when the agent just lost the tab: undoes what the helper itself pressed or switched on, nothing else. */
+  /** Unconditional cleanup sender (even after losing tab control) to release mouse buttons and disarm chooser interception. */
   readonly letGo?: { readonly send: (method: string, params?: Record<string, unknown>) => Promise<unknown>; readonly sendMain: (method: string, params?: Record<string, unknown>) => Promise<unknown> };
   readonly onMessage?: (listener: (event: unknown, method: string, params: unknown, sessionId?: string) => void) => void;
   readonly offMessage?: (listener: (event: unknown, method: string, params: unknown, sessionId?: string) => void) => void;
@@ -21,7 +17,6 @@ export interface FileChooserSession {
 
 export type EditableInputKind = "specialized" | "rich_editor" | "native_textarea" | "native_input";
 
-/** occluded: nothing was sent. scrolled_*: the trigger was scrolled into view and could not be clicked there. */
 export type FileUploadStatus =
   | "ok"
   | "field_mismatch"
@@ -47,7 +42,6 @@ const SPECIALIZED_INPUT_TYPES: ReadonlySet<string> = new Set([
   "range",
 ]);
 
-/** <input> types no text can be typed into. */
 const TEXTLESS_INPUT_TYPES: ReadonlySet<string> = new Set(["button", "submit", "reset", "checkbox", "radio", "file", "image", "hidden"]);
 
 function quadCenter(raw: unknown): { readonly x: number; readonly y: number } | null {
@@ -89,10 +83,6 @@ async function withTabChooserLock<T>(tabKey: string, run: () => Promise<T>): Pro
 
 const COVERING_INPUT_WORLD_NAME = "goat2-covering-file-input";
 
-/**
- * The enabled <input type="file"> drawn over the center of the trigger as part of the same control, or null: both sit in
- * one small wrapper that holds no other file input, with no dialog between them. Any other file input covers the trigger.
- */
 async function coveringFileInput(send: FileChooserSession["send"], frameId: string | undefined, triggerNodeId: number): Promise<number | null> {
   const ownFrameId = frameId ?? (await readTopFrameId((method, params) => send(method, params)));
   if (ownFrameId === null) return null;
@@ -135,18 +125,7 @@ async function coveringFileInput(send: FileChooserSession["send"], frameId: stri
   return typeof nodeId === "number" ? nodeId : null;
 }
 
-/**
- * Deterministically triggers a non-`<input type="file">` upload control (button, label, dropzone)
- * by arming `Page.setInterceptFileChooserDialog({ enabled: true })` on the top-level target and, for a
- * trigger in a child frame, on that frame's target too, clicking the trigger's viewport center
- * (wrapped in agent-input suppression) once a hit test shows nothing covers it, verifying the
- * `Page.fileChooserOpened` event belongs to the trigger's frame, validating `mode`, and delivering
- * `files` via `DOM.setFileInputFiles`. Always disarms interception in `finally` and serializes
- * concurrent calls per tab.
- *
- * Effect accounting: any failure AFTER the mouse click begins returns `"unknown_after_effect"` so
- * the caller latches `unknownEffect` and never claims `nothingSent: true`.
- */
+/** Any failure after the trigger click starts returns `"unknown_after_effect"` so callers never claim `nothingSent: true`. */
 export async function uploadViaFileChooserIntercept(
   session: FileChooserSession,
   triggerBackendNodeId: number,
@@ -155,9 +134,7 @@ export async function uploadViaFileChooserIntercept(
     readonly tabId?: string;
     readonly triggerFrameId?: string;
     readonly deadlineAt?: number;
-    /** files is one directory: the opened input must be a webkitdirectory one, and only then. */
     readonly directory?: boolean;
-    /** Reaches the frames between the top document and the trigger for the hit test. */
     readonly sendForFrame?: FrameSendLookup;
   },
 ): Promise<FileUploadStatus> {
@@ -168,11 +145,9 @@ export async function uploadViaFileChooserIntercept(
   const mainSend = session.sendMain ?? session.send;
 
   return await withTabChooserLock(tabKey, async () => {
-    /** Time left for one step: the caller's deadline is on the monotonic deadlineClock. */
     const timeLeft = (limit: number): number => (deadlineAt === undefined ? limit : Math.max(0, Math.min(limit, deadlineAt - deadlineClock())));
     if (timeLeft(FILE_CHOOSER_TIMEOUT_MS) <= 0) return "expired";
 
-    // When targeting the main frame, read its live frameId up front so we reject cross-frame chooser redirection.
     let expectedMainFrameId: string | undefined;
     if (!triggerFrameId) {
       const tree = (await mainSend("Page.getFrameTree", {}).catch(() => null)) as {
@@ -187,15 +162,12 @@ export async function uploadViaFileChooserIntercept(
     const inFrame = triggerFrameId !== undefined ? { frameId: triggerFrameId } : {};
     const probe = async (point: { readonly x: number; readonly y: number }): Promise<string> => {
       const state = await probeClickTargetAcrossFrames(sendFor, { backendNodeId: triggerBackendNodeId, ...inFrame }, point);
-      // A label opens no chooser for a checkbox, so it counts as covering here.
       if (state === "via_label") return "occluded";
       if (state !== "occluded") return state;
-      // Styled upload buttons often sit under a transparent file input. A click there opens the same chooser, so the
-      // input is tested in the button's place: a dialog over both still counts as covering.
+      // Styled upload buttons often sit under a transparent <input type="file"> inside the same control.
       const input = await coveringFileInput(session.send, triggerFrameId, triggerBackendNodeId);
       return input === null ? state : probeClickTargetAcrossFrames(sendFor, { backendNodeId: input, ...inFrame }, point);
     };
-    /** Where a click at the point would land; "unknown" when the page does not answer in time. */
     const hitTest = async (point: { readonly x: number; readonly y: number }): Promise<string> => {
       let probeTimer: ReturnType<typeof setTimeout> | undefined;
       return Promise.race([
@@ -353,16 +325,9 @@ export async function uploadViaFileChooserIntercept(
   });
 }
 
-/** Editors that take real Enter and Tab keys. Some keep a hidden <textarea> or draw their own text surface. */
 const RICH_EDITOR_SELECTOR =
   ".ProseMirror,.monaco-editor,.cm-editor,.ace_editor,[data-lexical-editor],[data-slate-editor],.DraftEditor-root,.ql-editor";
 
-/**
- * Read-only editable target classification (zero mutation, zero ledger reservation).
- * "field_mismatch" for a control that takes no text: a button or checkbox, a disabled or read-only field, plain content.
- * Distinguishes specialized HTML inputs (`date`/`time`/`color`/`range`/etc.), rich editors
- * (`contenteditable` and the editors in RICH_EDITOR_SELECTOR), native `<textarea>`, and native `<input>`.
- */
 export async function classifyEditableInputViaCdp(
   session: FileChooserSession,
   backendNodeId?: number,
@@ -454,13 +419,6 @@ export async function classifyEditableInputViaCdp(
   }
 }
 
-/**
- * Sets specialized non-text HTML `<input>` values (`date`, `time`, `datetime-local`, `month`, `week`,
- * `color`, `range`) via the element's owner-realm `HTMLInputElement.prototype` value setter, resetting
- * React's `_valueTracker` and dispatching composed `input`/`change` events.
- * Returns `"not_specialized"` for ordinary text inputs, `<textarea>`, and `contenteditable` editors,
- * and `"unknown_after_effect"` if the channel fails during the mutation call.
- */
 export async function setSpecializedInputViaCdp(
   session: FileChooserSession,
   backendNodeId: number,

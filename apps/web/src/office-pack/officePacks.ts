@@ -31,5 +31,4 @@ export function officePackFiles(pack: OfficePackId): readonly OfficePackFileSpec
   return lock.packs[pack].files.map(officePackFile);
 }
 
-/** Every content hash this app version uses, across packs. */
 export const officePackHashes: ReadonlySet<string> = new Set([...specs.values()].map((file) => file.sha256));

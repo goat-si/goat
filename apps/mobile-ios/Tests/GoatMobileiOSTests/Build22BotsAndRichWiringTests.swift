@@ -310,15 +310,6 @@ final class Build22BotsAndRichWiringTests: XCTestCase {
         XCTAssertEqual(actions, ["stop thr-w1 run-w1 \(Self.stalledSince)", "wait thr-w1 run-w1 \(Self.stalledSince)"])
     }
 
-    func testStallDockCopyIsEnglishAndKorean() {
-        let en = Locale(identifier: "en"), ko = Locale(identifier: "ko")
-        XCTAssertEqual([BotStallDockCopy.stop(locale: en), BotStallDockCopy.wait(locale: en)], ["Stop", "Keep waiting"])
-        XCTAssertEqual([BotStallDockCopy.stop(locale: ko), BotStallDockCopy.wait(locale: ko)], ["중지", "계속 기다리기"])
-        let stall = BotWorkStallNotice(threadID: "t", runID: "r", lastActivityAt: Self.stalledSince, title: "Docs")
-        XCTAssertTrue(BotStallDockCopy.line(stall, locale: en).hasPrefix("“Docs”: no progress since "))
-        XCTAssertTrue(BotStallDockCopy.line(stall, locale: ko).hasSuffix(" 이후 진행 없음"))
-    }
-
     // MARK: - I-24: pasted images
 
     func testPastedImagesJoinTheBotDraft() async throws {

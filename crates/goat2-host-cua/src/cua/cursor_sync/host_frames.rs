@@ -129,11 +129,8 @@ struct KeyCursorState {
     acked: Option<(u64, u64)>,
 }
 
-/// Per-key monotonic `(epoch, generation)` emitter for cross-OS daemon cursor frames.
-///
-/// Reconnecting to a new driver bumps `epoch` so the fresh daemon always admits subsequent frames
-/// even if a key's generation restarts at 1. Non-finite coordinates and empty keys are rejected
-/// before emission. `FrameOutcome::NotDelivered` never advances the acknowledged generation.
+/// Emit monotonic per-key `(epoch, generation)` frames. Bump the epoch on reconnect so generation
+/// 1 is valid again. Reject empty keys and non-finite coordinates.
 #[derive(Debug, Clone)]
 pub struct HostCursorEmitter {
     epoch: u64,
@@ -210,11 +207,8 @@ impl HostCursorEmitter {
         })
     }
 
-    /// Records the driver's [FrameOutcome] for a previously built frame.
-    ///
-    /// Advances the acknowledged `(epoch, generation)` ONLY on [FrameOutcome::Applied].
-    /// [FrameOutcome::NotDelivered] leaves the acknowledged generation untouched so the caller can
-    /// re-emit or retry without skipping state.
+    /// Only [FrameOutcome::Applied] advances the acknowledged `(epoch, generation)`.
+    /// [FrameOutcome::NotDelivered] leaves state available for retry.
     pub fn record_outcome(&mut self, frame: &HostCursorFrame, outcome: FrameOutcome) {
         if outcome != FrameOutcome::Applied {
             return;

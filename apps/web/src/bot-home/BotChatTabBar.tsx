@@ -1,13 +1,5 @@
-// Bot chat tab bar (#4246): the bot's chats above its conversation. The first tab is the bot's session thread and never
-// closes; New chat opens another chat of the same bot (same identity, memory and tools) on the bot's default model, and
-// each tab then keeps its own model through the composer's model chip. Double-click (or F2) renames a tab; closing keeps
-// its thread so Reopen brings the last closed chat back, and so does a middle click. A 36px bar shared with the Terminals
-// tabs and the pane strip: flat tabs, the active one raised (DESIGN.md KEYCAP-DEPTH-01); pure CSS hover.
-// A single chat whose title the top bar already shows draws no strip (PHIL-02): New chat and Reopen stay in the corner, and
-// the strip is back with a second chat, a title of its own, a thread open beside it, or while that title is edited (F2, or
-// Rename chat in the inspector's settings).
-// The botTab.* keybindings (#6310: Cmd/Ctrl+T, Cmd/Ctrl+W, F2, Ctrl+Tab, ...) reach the mounted bar through
-// ui-state/botTabCommands.ts and act on the active tab without clicking it first.
+// The session tab stays open. Hide the strip when the top bar already identifies the only chat,
+// but keep New chat, Reopen and keyboard commands available.
 import { useRef, useState, type ComponentProps, type KeyboardEvent } from "react";
 import type { BotChatTabRow } from "./botChatTabs.ts";
 import { HintTooltip } from "../HintTooltip.tsx";
@@ -36,7 +28,6 @@ export interface BotChatTabBarProps {
   readonly onClose: (threadId: string) => void;
   readonly onReopen: () => void;
   readonly onRename: (threadId: string, title: string) => void;
-  /** The colour of a tab and the name read with its title. */
   readonly colorOf?: ((threadId: string) => { readonly color: BotTabColor; readonly label: (title: string) => string } | null) | undefined;
   /** With both, a tab has a menu. */
   readonly onColor?: ((threadId: string, color: BotTabColor | null) => void) | undefined;
@@ -53,7 +44,6 @@ function Icon({ d, size = 14 }: { d: string; size?: number }) {
     </svg>
   );
 }
-/** New chat and Reopen: an icon button that names itself and its chord. */
 function barButton(label: string, shortcut: string | null | undefined, d: string, props: ComponentProps<"button"> & Record<`data-${string}`, string>) {
   return (
     <HintTooltip label={withShortcut(label, shortcut)} side="bottom">

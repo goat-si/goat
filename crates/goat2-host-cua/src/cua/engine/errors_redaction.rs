@@ -241,7 +241,6 @@ pub(super) fn not_sent(
     AppError::new(code, message, Effect::NotSent).with_next_step(next_step)
 }
 
-/// G36: the person declined computer use for this run.
 pub(super) fn permission_declined() -> AppError {
     not_sent(
         "computer_use_permission_declined",
@@ -258,9 +257,8 @@ unsafe extern "C" {
     fn IsSecureEventInputEnabled() -> u8;
 }
 
-/// Whether secure input is on anywhere on this Mac: no picture is taken then (in addition to
-/// the driver's own secure_input_active / secure_field refusals), unless D054 partial masking
-/// proves the secure input belongs to the non-excluded bound app with valid `redact_rects`.
+/// macOS secure input blocks capture unless partial masking proves the bound, non-excluded app
+/// owns it and has valid `redact_rects`. Driver secure-field refusals still apply.
 pub fn secure_input_active() -> bool {
     #[cfg(target_os = "macos")]
     {

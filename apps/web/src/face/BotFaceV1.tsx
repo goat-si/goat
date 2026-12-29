@@ -1,5 +1,4 @@
-// Every bot face on web and desktop: the still SVG (GoatBotFace, MemberFace), the needs-you dot, and a seat on the page's
-// stage (faceStage.ts), where the one moving face draws the 3D engine's frames on a canvas over its still picture.
+// faceStage selects one face to animate on a canvas over its still SVG.
 import type { GoatBotFaceInput } from "@goat2/client/runtime/goatBot/face";
 import type { GoatBotFaceState } from "@goat2/client/bot-face-head";
 import { goatBotRowReadingUntil } from "@goat2/client/runtime/goatBot/face";
@@ -33,10 +32,7 @@ function cropBorderRadius(crop: string | null | undefined): string {
 
 export type BotFacePlace = keyof typeof FACE_MOTION_RANK;
 
-/**
- * A bot's face held still: the same art with no motion, observer or timer, for cards, menu rows and chips where many
- * faces can be on screen beside the page's one moving face. The name next to it says who it is, so it is decorative.
- */
+/** Decorative faces in lists and menus need no motion, observers or timers. */
 export const StillBotFace = memo(function StillBotFace(props: {
   readonly face: { readonly shape: string; readonly color: string; readonly imageUrl?: string | null | undefined; readonly imageCrop?: string | null | undefined };
   readonly main: boolean;
@@ -202,11 +198,9 @@ export const BotFaceDrawing = memo(function BotFaceDrawing(props: FaceLook & { r
   );
 });
 
-// GOAT 2 bot faces from v1's face engine (lane F; owner FACE FINAL): the bot's session card, its workers and what waits on
-// the person become v1's face input (face/faceShell.ts). A queued card is the person's message waiting for the bot, which
-// v1 shows as reading until GOAT_BOT_READING_LIMIT_MS (v1 goatBotRowFaceSignals, face.ts:94-120); the card's time stands in
-// for the message time. v1 ranks working faces by the run's start, which never changes during the run; a card carries no
-// start, and its time moves with every log line, so the face holds the first time it saw while the work goes on.
+// A queued card's timestamp stands in for the message time until GOAT_BOT_READING_LIMIT_MS (v1 face.ts:94-120).
+// Working faces rank by run start. Cards lack a start time and update on every log line,
+// so hold the first timestamp for the duration of the run.
 function useHeldSince(active: boolean, at: number | null): number | null {
   const [held, setHeld] = useState<number | null>(null);
   if (active && held === null && at !== null) setHeld(at);

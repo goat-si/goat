@@ -1,6 +1,5 @@
-// GOAT 2 seam: Fork on a user message (owner v2 spec 2026-12-16) forks the conversation before that message into a new
-// thread whose composer draft is the message's prompt. A message can fork when a visible run comes before it; the first
-// message cannot. Steered messages sit inside a run, so they have no "before" to fork at and offer no Fork.
+// Fork needs a preceding visible run. The first message has none,
+// and steers occur inside a run with no fork point of their own.
 import type { OrchestrationV2ProjectedTurnItem } from "@goat2/contracts";
 import { useStableCallback } from "../lib/useLatest.ts";
 import { collapseCapabilityContextForDraft } from "../composer/composerCapabilityContext.ts";

@@ -16,7 +16,6 @@ import "../i18n/groups/cloudAgents.ts";
 
 const noThread = () => {};
 
-/** What is shown when no word of the conversation is known here. */
 function emptyKey(thread: OpenCloudThread) {
   if (thread.can?.timeline === "external_only") return "cloudAgents.timeline.external" as const;
   return thread.session.lifecycle === "sleeping" && thread.message !== null ? "cloudAgents.timeline.sleeping" as const : "cloudAgents.timeline.none" as const;

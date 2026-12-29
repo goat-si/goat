@@ -39,4 +39,8 @@ extension MobileBotForwarding {
     public func goatBotDeleteRoutine(botID: String, routineID: String) async throws { try await mobileLiveClient(self).goatBotDeleteRoutine(botID: botID, routineID: routineID) }
     public func goatBotUpdateModel(botID: String, chatID: String, configuration: ComposerConfiguration) async throws -> GoatBotModelState { try await mobileLiveClient(self).goatBotUpdateModel(botID: botID, chatID: chatID, configuration: configuration) }
     public func goatBotLoadAvatar(environmentID: String, path: String) async throws -> Data { try await mobileLiveClient(self).goatBotLoadAvatar(environmentID: environmentID, path: path) }
+
+    public func goatBotMarkBriefingRead(botID: String, briefingID: String) async throws {
+        try await mobileLiveClient(self).goatBotMarkBriefingRead(botID: botID, briefingID: briefingID)
+    }
 }

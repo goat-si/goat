@@ -2,7 +2,6 @@
 // Drives the app-root themed ConfirmDialogHost; returns undefined when no host is mounted so callers can fall back.
 import type { ConfirmDialogOptions, ConfirmDialogVariant } from "@goat2/contracts";
 
-/** What the dialog asks and how. */
 type ConfirmPrompt = Pick<ConfirmDialogOptions, "initialFocus" | "labels"> & { readonly message: string; readonly variant: ConfirmDialogVariant };
 
 export type ConfirmDialogState = { readonly status: "idle" } | ({ readonly status: "confirming" | "closing" } & ConfirmPrompt);
@@ -40,10 +39,7 @@ export function readConfirmDialogState(): ConfirmDialogState {
   return state;
 }
 
-/**
- * Only themed hosts subscribe, so a subscriber is a mounted host. When the last
- * one leaves, pending confirmations resolve as cancelled.
- */
+/** Only mounted themed hosts subscribe, so the last unsubscribe cancels pending confirmations. */
 export function subscribeConfirmDialogHost(listener: () => void): () => void {
   listeners.add(listener);
   return () => {
@@ -70,7 +66,6 @@ export function requestConfirmDialog(
   });
 }
 
-/** Asks through the mounted themed ConfirmDialogHost, falling back to window.confirm when none is mounted. */
 export async function confirmWithDialogFallback(
   message: string,
   options?: ConfirmDialogOptions,

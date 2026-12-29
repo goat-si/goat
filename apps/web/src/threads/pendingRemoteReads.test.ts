@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
-import { publishCardRevision } from "../host/cardRevisions.ts";
+import { publishCardRevision } from "@goat2/client/card-sync";
 import type { ThreadCard } from "../host/wire.ts";
 import { createPendingRemoteReads, pendingRemoteReads, RemoteReadSync } from "./remoteReadSync.ts";
 

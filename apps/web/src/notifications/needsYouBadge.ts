@@ -19,7 +19,6 @@ export interface BadgeSource {
   watchCards(listener: (changes: CardChanges) => void): () => void;
 }
 
-/** Whose agents the badge counts, and when that choice changes (notificationPrefs). */
 export interface BadgeScope {
   readonly get: () => AgentAlertScope;
   readonly subscribe: (listener: () => void) => () => void;

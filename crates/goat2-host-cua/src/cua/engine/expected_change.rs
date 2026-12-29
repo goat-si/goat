@@ -1,9 +1,6 @@
-//! The proof of an input's expected change (desktop/expected_change.rs). A dismissal is proven by
-//! the host's own complete listing of the bound process without the bound window. A
-//! reconfiguration is proven only by the driver's own end-of-edit verdict on that write,
-//! `committed: "committed"` (cua-driver-contract ActionCommit::Committed: the edit session was observed
-//! to end with the written value in place); the host infers no commit from the rest of the window.
-//! Without that proof the input keeps the driver's ambiguous answer.
+//! Prove dismissal by absence from a complete process window list. Reconfiguration requires
+//! `committed: "committed"` on this write (ActionCommit::Committed confirms the edit ended with
+//! the value in place). Otherwise keep the ambiguous driver result.
 
 use super::*;
 use crate::cua::desktop::expected_change::{

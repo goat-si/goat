@@ -1,5 +1,4 @@
-//! Authenticated HTTP speech status, models, catalog and model-action handlers, plus locale
-//! validation, PCM16 extraction and bounded request-body reading.
+//! Authenticated speech status and model management, plus audio and request validation.
 
 use std::sync::Arc;
 
@@ -209,9 +208,7 @@ pub(super) async fn model_action_http(
             "remove" => match service.try_begin_model_removal() {
                 Err(code) => Err(code),
                 Ok(_removal_guard) => {
-                    // Drain any idle or retiring resident workers while the removal gate blocks
-                    // new session admissions, downloads, and warm-pool check-ins so model files
-                    // cannot be held open (critical on Windows).
+                    // Drain workers under the gate so Windows can delete the model files.
                     if let Some(backend) = service.current_backend() {
                         backend.shutdown_idle_workers().await;
                     }
@@ -285,8 +282,7 @@ pub(super) fn validate_locale(locale: Option<String>) -> Result<Option<String>, 
     }
 }
 
-/// Extracts a borrowed PCM16 byte slice and sample rate from either a RIFF/WAVE container or raw
-/// PCM16 bytes without copying the underlying audio buffer.
+/// Borrow WAV or raw PCM16 samples and return their rate without copying.
 pub(super) fn extract_pcm16_audio<'a>(
     raw: &'a [u8],
     requested_sample_rate: Option<u32>,

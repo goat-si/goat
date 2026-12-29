@@ -1,5 +1,4 @@
-//! Live v2 has one recorder per call, including the interval between HTTP and WS.
-//! The recorder never waits on a provider, a port operation or a socket write.
+//! One recorder spans HTTP through WebSocket and never waits on providers, port calls or writes.
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -486,8 +485,7 @@ impl Call {
                 if done { Op::Final } else { Op::Append },
                 text,
             ),
-            // After SDP negotiation a sideband failure can leave media flowing.
-            // Record it even before attachment. Closed or stream loss ends the call.
+            // Record pre-attach failures too. Media can continue until Closed or stream loss.
             Some(N::Error { message, .. }) => {
                 self.degraded |= is_sideband_unavailable(&message);
                 tracing::warn!(
@@ -498,8 +496,7 @@ impl Call {
                 return Ok(());
             }
             Some(N::Turn { turn_id, state, .. }) => return self.turn(&turn_id, state),
-            // The end of a sideband that never connected says nothing about the media. The stream itself
-            // still ends with the provider process, and that ends the call.
+            // A failed sideband connection says nothing about media. Provider stream loss ends the call.
             Some(N::Closed {
                 reason: Some(reason),
                 ..
@@ -740,10 +737,8 @@ impl Call {
         Ok(())
     }
 
-    // Read paths travel verbatim in goal through the same proposal as other
-    // work. Only the port decides if a read is allowed or requires consent.
-    // PR1 only accepts fully assembled data-channel proposals. Provider IDs
-    // never share the client's event-id namespace or authorize a decision.
+    // Only the port authorizes reads. Accept only complete proposals with verbatim paths.
+    // Provider IDs are separate from client event IDs and cannot authorize decisions.
     fn tool(&mut self, call: Id, target: Id, goal: LiveV2Input) -> LiveResult<()> {
         if self.calls.contains(&call) {
             return Ok(());
@@ -783,8 +778,7 @@ impl Call {
         self.actions.abort_all();
         self.pending.clear();
         self.binding.take();
-        // Gemini and Grok function calls carry no scope revision. Never rebind a live
-        // provider stream. A changed target needs a fresh, explicit start.
+        // Gemini and Grok calls lack scope revisions. Changing target requires a fresh stream.
         if matches!(kind, Transport::GeminiPcm | Transport::XaiPcm) {
             return Err(Code::ScopeChanged);
         }
@@ -942,8 +936,7 @@ impl Request {
             Self::Propose(target, _) if work && *target == scope.selected => {
                 Ok(LivePermission::Propose)
             }
-            // Thread exploration uses the same envelope as dispatch. The
-            // bridge admits only explicit projections for read-only scopes.
+            // Exploration shares dispatch framing. Read-only scopes require explicit projections.
             Self::Propose(target, _)
                 if *target == scope.selected
                     && features.observations.contains(&LiveV2Observation::Thread) =>

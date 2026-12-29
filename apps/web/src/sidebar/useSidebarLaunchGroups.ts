@@ -19,7 +19,6 @@ export function useSidebarLaunchGroups({ client, fold, launchSummaryByParentKey,
   readonly launchSummaryByParentKey: SidebarPartitionResult["launchSummaryByParentKey"];
   readonly activeKey: string | null;
   readonly cardByKey: ReadonlyMap<string, Goat2SidebarCard>;
-  /** The threads the host holds back under a launcher (useLaunchRows). */
   readonly held: { readonly remaining: (key: string) => number; readonly loadMore: (key: string) => void };
 }) {
   const jobs = useJobs(client);

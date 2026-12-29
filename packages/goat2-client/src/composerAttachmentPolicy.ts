@@ -1,6 +1,3 @@
-// Pure platform-neutral composer attachment deduplication, local/temp/remote drop path routing,
-// and context budget classification shared across Web, Desktop, and Mobile.
-
 export const COMPOSER_CONTEXT_WARNING_PERCENT = 80;
 export const COMPOSER_CONTEXT_DANGER_PERCENT = 90;
 export const COMPOSER_DEFAULT_MAX_INPUT_CHARS = 120_000;

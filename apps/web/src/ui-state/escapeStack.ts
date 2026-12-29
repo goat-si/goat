@@ -16,7 +16,6 @@
 //
 // Tiers 2 and 3 are found in the DOM: the selectors below are the one list every layer under them checks.
 
-/** Tier 2: a dialog. */
 export const MODAL_SELECTOR = [
   '[role="dialog"]',
   '[role="alertdialog"]',

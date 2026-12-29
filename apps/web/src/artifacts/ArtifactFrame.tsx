@@ -25,7 +25,6 @@ import { hostedHttp, isHostedWeb, type HostedHttp } from "../hosted/hostedHttp.t
 import { webT } from "../i18n/index.ts";
 
 const STORAGE_OPS = new Set(["get", "set", "delete", "keys"]);
-/** How long a replaced frame stays under the new one while that one fades in. */
 export const ARTIFACT_CROSSFADE_MS = 140;
 
 export interface BridgeMessage {
@@ -304,7 +303,6 @@ export interface ArtifactFrameProps {
   readonly artifact: ArtifactRef;
   readonly version: number;
   readonly title: string;
-  /** The artifact declared the storage capability: ask for the bridge. */
   readonly storage: boolean;
   /** The artifact declared the ai capability, and the host serves it: ask for that bridge too. */
   readonly ai?: boolean;

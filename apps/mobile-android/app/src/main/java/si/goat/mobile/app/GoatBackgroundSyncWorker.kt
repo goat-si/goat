@@ -9,6 +9,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.PowerManager
 import androidx.core.content.ContextCompat
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
@@ -138,8 +139,11 @@ class GoatBackgroundSyncWorker : JobService() {
             nowEpochMs: Long = System.currentTimeMillis(),
         ): BackgroundSyncOutcome {
             val appContext = context.applicationContext
+            val powerSaveMode = GoatBackgroundSyncScheduler.isDevicePowerSaveMode(appContext)
             runCatching { PhoneAlertPoster.ensureNotificationChannels(appContext) }
-            runCatching { SubscriptionUsageWidgetProvider.requestUpdate(appContext, nowEpochMs) }
+            if (!powerSaveMode) {
+                runCatching { SubscriptionUsageWidgetProvider.requestUpdate(appContext, nowEpochMs) }
+            }
             // Also reconciles/cancels stale ongoing Live Update notifications even with zero widgets installed.
             runCatching { AgentActivityWidgetProvider.requestUpdate(appContext, nowEpochMs) }
             val app = appContext as? GoatNativeApplication
@@ -161,25 +165,51 @@ object GoatBackgroundSyncScheduler {
     const val JOB_ID_PERIODIC_SYNC: Int = 0x60A7_0014
     const val DEFAULT_PERIODIC_INTERVAL_MS: Long = 15L * 60_000L
     const val DEFAULT_PERIODIC_FLEX_MS: Long = 5L * 60_000L
+    const val POWER_SAVE_PERIODIC_INTERVAL_MS: Long = 30L * 60_000L
+    const val POWER_SAVE_PERIODIC_FLEX_MS: Long = 10L * 60_000L
     const val SYNC_DEADLINE_MS: Long = 15_000L
     const val MAX_SYNC_DEADLINE_MS: Long = 60_000L
     const val MIN_RESCHEDULE_COOLDOWN_MS: Long = 60_000L
+
+    @Volatile
+    internal var powerSaveModeOverrideForTests: ((Context) -> Boolean)? = null
+
+    fun isDevicePowerSaveMode(context: Context): Boolean {
+        val appContext = context.applicationContext ?: context
+        powerSaveModeOverrideForTests?.let { return runCatching { it(appContext) }.getOrDefault(false) }
+        return runCatching {
+            val pm = appContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
+            pm?.isPowerSaveMode == true
+        }.getOrDefault(false)
+    }
 
     fun schedulePeriodicSync(
         context: Context,
         intervalMs: Long = DEFAULT_PERIODIC_INTERVAL_MS,
         flexMs: Long = DEFAULT_PERIODIC_FLEX_MS,
         forceReschedule: Boolean = false,
+        isPowerSaveMode: Boolean = isDevicePowerSaveMode(context),
     ): Boolean {
         val appContext = context.applicationContext
         val scheduler = runCatching {
             appContext.getSystemService(Context.JOB_SCHEDULER_SERVICE) as? JobScheduler
         }.getOrNull() ?: return false
 
+        val requestedInterval = if (isPowerSaveMode && intervalMs == DEFAULT_PERIODIC_INTERVAL_MS) {
+            POWER_SAVE_PERIODIC_INTERVAL_MS
+        } else {
+            intervalMs
+        }
+        val requestedFlex = if (isPowerSaveMode && flexMs == DEFAULT_PERIODIC_FLEX_MS) {
+            POWER_SAVE_PERIODIC_FLEX_MS
+        } else {
+            flexMs
+        }
+
         val minPeriod = JobInfo.getMinPeriodMillis().coerceAtLeast(DEFAULT_PERIODIC_INTERVAL_MS)
-        val clampedInterval = intervalMs.coerceAtLeast(minPeriod)
+        val clampedInterval = requestedInterval.coerceAtLeast(minPeriod)
         val minFlex = JobInfo.getMinFlexMillis().coerceAtLeast(DEFAULT_PERIODIC_FLEX_MS)
-        val clampedFlex = flexMs.coerceIn(minFlex, clampedInterval)
+        val clampedFlex = requestedFlex.coerceIn(minFlex, clampedInterval)
 
         if (!forceReschedule) {
             val existing = runCatching { scheduler.getPendingJob(JOB_ID_PERIODIC_SYNC) }.getOrNull()

@@ -1,12 +1,4 @@
-//! `leave`: revoke this node's own key, push it, stop the daemon and delete the keys. With no daemon, a leave the
-//! daemon finished after this verb stopped waiting (or one that could not delete every file) is finished here, under
-//! the state lock. Only then does the node's service go, as Go's: the task turn first (so a start in flight finishes),
-//! and the systemd unit, launchd job or logon task removed once the node is known to have left.
-//!
-//! goat2-pen-rust removes only a service that starts goat2-pen-rust (Phase 4a-1, os_service): a Go service is left as
-//! it is (its next start finds the left marker and refuses), and the mode in the messages is then `none`.
-//!
-//! Owner: lane P2-B (membership); the service steps are Phase 4a-1's. Ports: `pen/internal/cli/leave.go`.
+//! Revoke this node and delete its keys. Remove only our own service after leave succeeds.
 
 use std::time::Duration;
 
@@ -20,7 +12,6 @@ use super::common::{Flags, fail, open_state};
 use super::os_service::{self as svc, Mode};
 use super::revoke::{CallError, call, print_results};
 
-/// `leaveTimeout` (`opTimeout`, one minute).
 const LEAVE_TIMEOUT: Duration = Duration::from_secs(60);
 
 pub(super) fn run(inv: &Invocation<'_>) -> i32 {
@@ -69,8 +60,7 @@ pub(super) fn run(inv: &Invocation<'_>) -> i32 {
     };
     println!("left the mesh and deleted this node's keys; told:");
     print_results(&res["results"]);
-    // only now that the leave succeeded does the service go; the left marker keeps a restart meanwhile from minting a
-    // new node
+    // The left marker prevents a restart from creating a new node during service removal.
     if let Err(e) = svc::remove_service(&sys, &home, mode) {
         return fail(format!(
             "left the mesh, but removing the {m} service failed: {e}"
@@ -79,13 +69,11 @@ pub(super) fn run(inv: &Invocation<'_>) -> i32 {
     0
 }
 
-/// `leftOrEmpty`: the node left (the marker), or no Pen identity is here at all.
 fn left_or_empty(home: &goat2_pen_store::Home) -> bool {
     home.has(LEFT_MARKER).unwrap_or(false) || matches!(home.load_identity(), Ok(None))
 }
 
-/// The resumed leave: refused while a daemon holds daemon.lock, then decided once under the state lock; the service goes
-/// last.
+/// Resume only after daemon.lock is free. Decide under the state lock and remove the service last.
 fn finish(sys: &svc::System, home: &goat2_pen_store::Home, mode: Mode) -> i32 {
     let m = mode.as_str();
     match home.try_lock_daemon() {

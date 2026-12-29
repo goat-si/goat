@@ -5,6 +5,7 @@ import type { ServerProviderEntry, ThreadCard } from "@goat2/contracts-rs";
 import type { ServerProviderSkill } from "@goat2/contracts";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
 import { findThreadCard } from "../host/threadIdentity.ts";
+import { cardsSubscribeOf } from "../lib/cardsSubscribe.ts";
 import { resolveActiveHarness } from "./skillHarness.ts";
 
 const REGISTRY_DRIVER = "acpRegistry";
@@ -44,7 +45,7 @@ export function useActiveSkillHarness(input: {
   const isRegistry = providerDriver === REGISTRY_DRIVER;
   const live = isRegistry && threadId !== null && !cardsOverride && client !== null && typeof client.subscribe === "function" && typeof client.getSnapshot === "function" ? client : null;
   const liveKey = useSyncExternalStore(
-    live ? live.subscribe : NOOP_SUBSCRIBE,
+    live ? cardsSubscribeOf(live) : NOOP_SUBSCRIBE,
     live && threadId !== null ? () => threadEngineKey(live.getSnapshot()?.state?.cards, threadId) : NO_ENGINE,
     NO_ENGINE,
   );

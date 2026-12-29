@@ -57,10 +57,7 @@ export function editorFindOpen(content: HTMLElement): boolean {
   );
 }
 
-/**
- * Pierre handles find-next on its text only, and only while its find bar is open
- * (Cmd+G on macOS, Ctrl+G elsewhere). There that key stays find-next.
- */
+/** Pierre owns Cmd/Ctrl+G only on its text while its find bar is open. */
 export function keepsEditorFindAgain(
   event: KeyboardEvent,
   where: { readonly inEditor: boolean; readonly findOpen: boolean; readonly isMac: boolean },
@@ -70,11 +67,7 @@ export function keepsEditorFindAgain(
   );
 }
 
-/**
- * The open file's header actions and its keyboard shortcuts. Shortcuts act while focus
- * is anywhere in its view ([data-file-view]); the Files panel inside the view handles
- * its own rows in its own capture listener.
- */
+// Shortcuts apply throughout [data-file-view]. The nested Files panel captures its own row commands.
 export function FileViewMenu(props: {
   children?: ReactNode;
   filePath: string;

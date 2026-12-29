@@ -1,11 +1,5 @@
-//! Modular BYOK Hearing (Speech-to-Text) adapters for all 4 providers:
-//! - ElevenLabs Scribe (`POST https://api.elevenlabs.io/v1/speech-to-text`, `xi-api-key`)
-//! - OpenAI Audio Transcriptions (`POST https://api.openai.com/v1/audio/transcriptions`, `Bearer`)
-//! - Gemini Audio Transcription (`POST https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent`, `x-goog-api-key`)
-//! - Grok (xAI) Audio Transcriptions (`POST https://api.x.ai/v1/audio/transcriptions`, `Bearer`)
-//!
-//! All requests pin official HTTPS origins (`https_only`, `redirect::Policy::none`), mark auth
-//! headers `sensitive`, and redact upstream failure bodies so API keys can never leak.
+//! BYOK transcription pins official HTTPS origins, disables redirects, marks credentials
+//! sensitive and suppresses upstream error bodies.
 
 use std::path::Path;
 use std::time::Duration;
@@ -193,7 +187,6 @@ struct GeminiPart {
     text: Option<String>,
 }
 
-/// Transcribes a mono PCM16 utterance using the configured BYOK provider.
 pub async fn transcribe_pcm16(
     provider: LiveVoiceByokProvider,
     data_dir: &Path,

@@ -1,15 +1,4 @@
-/**
- * Opt-in desktop main-process `GOAT2_MEMTRACE` telemetry.
- *
- * Invariants:
- * - Strict zero overhead when `GOAT2_MEMTRACE` is unset or not `1`/`true`/`on`: no timer, no
- *   `process.memoryUsage()` read, and no file created.
- * - Writes to a distinct file `<dataDir>/memtrace-desktop.ndjson` so it never collides with the
- *   Rust host's `<dataDir>/memtrace.ndjson`.
- * - Symlink/hardlink-safe (`O_NOFOLLOW` where available + `lstat`/`fstat` regular file & `nlink === 1`),
- *   mode `0o600`, 1 MiB rotation, strictly redacted structured labels/details.
- * - Adaptive timer cadence (`5s -> 15s -> 30s -> 60s`) when RSS is quietly below threshold.
- */
+// Use a separate file from the Rust host. Check both the path and the opened file to reject linked targets.
 
 import * as fs from "node:fs";
 import { join } from "node:path";

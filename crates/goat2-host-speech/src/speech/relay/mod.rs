@@ -1,6 +1,4 @@
-//! Authenticated WebSocket PCM16 audio relay (`/ws/speech/{session_id}`) with strict 128 KiB
-//! per-session backpressure accounting, plus authenticated HTTP speech status, models, and
-//! bounded one-shot transcription endpoints.
+//! Authenticated speech HTTP and PCM16 WebSocket relay with 128 KiB backpressure per session.
 
 mod compressed_audio;
 mod http;
@@ -37,43 +35,28 @@ use http::{
 use http_transcribe::transcribe_http;
 use session::upgrade;
 
-/// Minimum allowed PCM16 sample rate in Hz.
 pub const MIN_SAMPLE_RATE_HZ: u32 = 8_000;
-/// Maximum allowed PCM16 sample rate in Hz.
 pub const MAX_SAMPLE_RATE_HZ: u32 = 48_000;
-/// Maximum WebSocket control/audio frame size accepted on the speech socket.
 pub const MAX_WS_FRAME_BYTES: usize = 256 * 1024;
-/// Bounded capacity for outbound server JSON events per WebSocket speech session.
 pub const SPEECH_SERVER_EVENT_CHANNEL_CAPACITY: usize = 64;
-/// Maximum consecutive coalesced (`Backpressure`/`Partial`) drops before disconnecting a stalled
-/// WebSocket reader.
+/// Disconnect after sustained drops of coalescible Backpressure or Partial events.
 const MAX_CONSECUTIVE_OVERFLOW_DROPS: usize = 64;
-/// Bounded write timeout when flushing a WebSocket frame to the client.
 const WS_SEND_TIMEOUT: Duration = Duration::from_secs(15);
-/// Short best-effort timeout when sending terminal `Closed`/close frames during teardown.
 const WS_CLOSE_SEND_TIMEOUT: Duration = Duration::from_secs(2);
-/// Maximum allowed length for a BCP-47 locale tag.
 const MAX_LOCALE_LEN: usize = 64;
-/// Maximum number of concurrent background tasks draining rejected oversized HTTP/1.x bodies.
 const REJECTED_BODY_DRAIN_MAX_CONCURRENT: usize = 64;
-/// Maximum bytes drained from a rejected oversized HTTP/1.x request body before pausing.
 const REJECTED_BODY_DRAIN_MAX_BYTES: usize = 32 * 1024 * 1024;
-/// Idle timeout per chunk while draining a rejected HTTP/1.x request body.
 const REJECTED_BODY_DRAIN_IDLE_TIMEOUT: Duration = Duration::from_millis(75);
-/// Total wall-clock budget for draining and lingering on a rejected HTTP/1.x request body.
 const REJECTED_BODY_DRAIN_TOTAL_TIMEOUT: Duration = Duration::from_millis(500);
-/// Maximum linger duration after hitting `REJECTED_BODY_DRAIN_MAX_BYTES` so TCP flow control lets
-/// the client read the `413` response before the connection closes.
+/// After the drain cap, linger so TCP flow control gives the client time to read the 413.
 const REJECTED_BODY_PAUSE_LINGER: Duration = Duration::from_millis(200);
-/// Upper bound on initial `Vec::with_capacity` reservation when streaming a transcription body.
 const BODY_RESERVE_CAP_BYTES: usize = 64 * 1024;
 
 #[derive(Deserialize)]
 struct AuthQuery {
     token: Option<String>,
     ticket: Option<String>,
-    /// Marks a remote-mic stream (e.g. paired phone) that does not contend for this host's local
-    /// microphone cooperative lock. Local sessions acquire the host lock by default.
+    /// Remote microphones skip the host lock by default. Local capture always acquires it.
     #[serde(default, rename = "remoteAudio")]
     remote_audio: bool,
 }
@@ -164,7 +147,6 @@ pub fn is_valid_session_id(session_id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
-/// Builds the Axum router mounting `/ws/speech/{session_id}` and `/api/speech/*` endpoints.
 pub fn router(service: Arc<SpeechService>) -> Router {
     router_inner(
         service,
@@ -173,8 +155,7 @@ pub fn router(service: Arc<SpeechService>) -> Router {
     )
 }
 
-/// Builds the Axum router mounting `/ws/speech/{session_id}` with single-use WebSocket ticket
-/// authentication backed by `tickets`.
+/// Add single-use tickets for WebSocket upgrades.
 pub fn router_with_tickets(
     service: Arc<SpeechService>,
     tickets: crate::auth::ws_ticket::WsTicketStore,
@@ -186,9 +167,7 @@ pub fn router_with_tickets(
     )
 }
 
-/// Builds the Axum router mounting `/ws/speech/{session_id}` and `/api/speech/*` with single-use
-/// WebSocket ticket authentication backed by `tickets` and CORS origin validation backed by
-/// `http_guard`.
+/// Validate single-use upgrade tickets and CORS origins on speech routes.
 pub fn router_with_tickets_and_guard(
     service: Arc<SpeechService>,
     tickets: crate::auth::ws_ticket::WsTicketStore,
@@ -346,7 +325,6 @@ pub(crate) fn preflight_response(
     response
 }
 
-/// Client JSON control frames sent over `/ws/speech/{session_id}`.
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum ClientControlFrame {
@@ -356,9 +334,7 @@ enum ClientControlFrame {
         locale: Option<String>,
         #[serde(default)]
         vad: Option<crate::speech::VadSessionOptions>,
-        /// Requests host cooperative audio capture locking on remote streams (`?remoteAudio=true`
-        /// or paired-phone proxy sessions). Local host `/ws/speech/{id}` connections always enforce
-        /// the host audio lock and cannot disable it via `acquireAudioLock: false`.
+        /// Remote streams may request the host lock. Local streams cannot opt out.
         #[serde(default, rename = "acquireAudioLock")]
         acquire_audio_lock: Option<bool>,
         #[serde(default, rename = "captureKind")]
@@ -368,7 +344,6 @@ enum ClientControlFrame {
     Cancel,
 }
 
-/// Server JSON event frames emitted over `/ws/speech/{session_id}`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum SpeechServerEvent {
@@ -442,10 +417,8 @@ pub(crate) enum OutEventOutcome {
     Closed,
 }
 
-/// Non-blocking enqueue used from the WebSocket receiver loop (same task as `out_rx`, so awaiting
-/// `.send()` would self-deadlock). Coalesceable events (`Backpressure`/`Partial`) drop gracefully
-/// up to `MAX_CONSECUTIVE_OVERFLOW_DROPS`; non-coalesceable events or sustained overflow fail
-/// closed with `OutEventOutcome::Overflow`.
+/// Awaiting send here would deadlock the receiver on its own queue. Drop only Partial and
+/// Backpressure events, failing closed on sustained overflow or any critical event loss.
 pub(crate) fn try_enqueue_server_event(
     tx: &mpsc::Sender<SpeechServerEvent>,
     event: SpeechServerEvent,
@@ -476,7 +449,6 @@ pub(crate) fn try_enqueue_server_event(
     }
 }
 
-/// Sends a coalesceable `Partial` event from the consumer task without stalling on a slow reader.
 fn try_send_partial_event(tx: &mpsc::Sender<SpeechServerEvent>, event: SpeechServerEvent) -> bool {
     !matches!(
         tx.try_send(event),
@@ -484,8 +456,7 @@ fn try_send_partial_event(tx: &mpsc::Sender<SpeechServerEvent>, event: SpeechSer
     )
 }
 
-/// Sends a critical (`Fallback`, `Final`, `Error`, `Closed`) event from the consumer task while
-/// honoring `cancel_rx` so cancellation/shutdown never hangs on a full bounded channel.
+/// Honor cancellation while waiting for space so critical events cannot hang shutdown.
 async fn send_critical_event(
     tx: &mpsc::Sender<SpeechServerEvent>,
     event: SpeechServerEvent,
@@ -498,8 +469,7 @@ async fn send_critical_event(
     }
 }
 
-/// Awaits until a watch boolean becomes `true`, dropping the non-`Send` `watch::Ref` guard
-/// immediately so callers inside `tokio::select!` stay `Send`.
+/// Drop the non-`Send` watch borrow before awaiting so callers stay `Send`.
 async fn wait_true(rx: &mut watch::Receiver<bool>) {
     let _ = rx.wait_for(|v| *v).await;
 }

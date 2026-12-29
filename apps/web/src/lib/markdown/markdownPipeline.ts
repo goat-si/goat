@@ -152,11 +152,8 @@ function rehypePreserveBareAnchorPlaceholders() {
 
 const COLOR_SCHEME_MEDIA = /^\(\s*prefers-color-scheme\s*:\s*(dark|light)\s*\)$/i;
 
-/**
- * The renderer resolves an `<img>`'s `src` (workspace files, host media) but never a `<source>`'s
- * `srcset`, which would load unresolved whenever its media matched. A color-scheme source moves
- * onto the `<img>` for the renderer to pick by theme; every source is then dropped.
- */
+/** Only img URLs go through the renderer.
+ * Move theme choices there and remove all sources so the browser cannot fetch unresolved srcset URLs. */
 function moveColorSchemeSourcesToImage(picture: MarkdownImageHastNode) {
   if (!picture.children) return;
   const image = picture.children.find((child) => child.tagName === "img");
@@ -323,7 +320,6 @@ export const CHAT_USER_MARKDOWN_REMARK_PLUGINS: PluggableList = [
   remarkEnableLeadingWhitespace,
 ];
 
-// Start tags an HTML parser closes an open `<p>` for.
 const CLOSES_PARAGRAPH = new Set(
   "address article aside blockquote center details dialog dir div dl fieldset figcaption figure footer form h1 h2 h3 h4 h5 h6 header hgroup hr li listing main menu nav ol p plaintext pre search section summary table ul xmp dd dt".split(
     " ",
@@ -405,10 +401,7 @@ function parseHtmlWhenPresent(
   return undefined;
 }
 
-/**
- * rehype-raw reparses the whole tree through an HTML parser, which most trees can skip. While the parser loads, the raw
- * tags are left out and the file is marked, so nobody keeps that result.
- */
+/** Skip the full HTML reparse for trees without raw tags. While the parser loads, omit those tags and prevent caching. */
 function rehypeRawWhenPresent(this: Processor) {
   return (tree: MarkdownImageHastNode, file: { readonly data: Record<string, unknown> }) =>
     parseHtmlWhenPresent(this, tree, file);
@@ -463,11 +456,7 @@ function breakLinesAroundImages(paragraph: Paragraph) {
   });
 }
 
-/**
- * Agents label screenshots with a line like `**Palette**` right above the image. CommonMark
- * joins those lines into one paragraph, which puts the image inline beside its label. An
- * image alone on its source line keeps that line; prose and inline badges still wrap.
- */
+/** CommonMark joins a screenshot to its label, so preserve the line break for images alone on a source line. */
 function remarkBreakAroundImageLines() {
   return (tree: Root) => {
     const visit = (node: Root | RootContent) => {
@@ -538,11 +527,8 @@ function remarkKeepAutolinkSuffixes(): Transformer<Root> {
 // CJK punctuation and symbols, plus Arabic comma, semicolon, question mark, and full stop.
 const SCRIPT_PUNCTUATION = /(?=[　-〿＀-￯،؛؟۔])[\p{P}\p{S}]/u;
 
-/**
- * GFM runs a bare URL on until whitespace, so Chinese, Japanese, and Arabic punctuation joins it, along with
- * the rest of the sentence and any `**` that should have closed around it. A URL that is ASCII up to
- * such a mark ends there. Unicode earlier in the URL means the mark may belong to it, so it stays.
- */
+/** GFM can swallow punctuation and the rest of a sentence into a bare URL.
+ * Split only after an ASCII prefix because Unicode URLs may contain the mark. */
 function scriptPunctuationIndex(link: Link): number {
   const label = link.children.length === 1 ? link.children[0] : undefined;
   if (label?.type !== "text" || !/^https?:\/\//i.test(link.url)) return -1;
@@ -565,7 +551,6 @@ function isBareLink(link: Link, source: string): boolean {
   );
 }
 
-/** Source offsets of the marks that tokenized bare URLs run past. */
 function scriptPunctuationOffsets(node: RootContent, source: string): number[] {
   if (node.type === "link") {
     const index = scriptPunctuationIndex(node);
@@ -583,7 +568,6 @@ const hasReference = (node: RootContent): boolean =>
   node.type === "footnoteReference" ||
   ("children" in node && (node.children as RootContent[]).some(hasReference));
 
-/** How many of the ascending numbers are below `value`. */
 function countBelow(sorted: readonly number[], value: number): number {
   let low = 0;
   let high = sorted.length;
@@ -596,12 +580,8 @@ function countBelow(sorted: readonly number[], value: number): number {
   return low;
 }
 
-/**
- * Parses the block's text again with a tab before each mark. The tab ends the URL as a space would,
- * so emphasis around the URL closes and later URLs and code get their own nodes. The tabs are then
- * dropped and positions mapped back to the source. Returns false and leaves the block alone when its
- * text would parse differently on its own, as a quote's continuation lines do.
- */
+/** Temporary tabs end URLs so emphasis closes and later tokens parse separately.
+ * Restore offsets and skip blocks such as quote continuations that parse differently in isolation. */
 function reparseAtScriptPunctuation(
   processor: Processor,
   block: Paragraph | Heading | TableCell,

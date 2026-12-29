@@ -37,10 +37,7 @@ function asOneAnnouncement(texts: ReadonlyArray<string>) {
     .join(" ");
 }
 
-/**
- * The open thread's polite live regions. Status has its own, so "Needs
- * approval" landing a moment after a message doesn't replace it unheard.
- */
+/** Separate live regions keep a status change from replacing a message before a screen reader speaks it. */
 export const ThreadActivityAnnouncer = memo(function ThreadActivityAnnouncer({
   threadKey,
   status,
@@ -54,7 +51,6 @@ export const ThreadActivityAnnouncer = memo(function ThreadActivityAnnouncer({
 }: ThreadActivitySnapshot & {
   /** Null while the timeline shows another thread during a switch. */
   readonly threadKey: string | null;
-  /** See isDetailBehindShell. */
   readonly detailBehind: boolean;
   readonly level: ScreenReaderAnnouncements;
   /** The thread's entries before any are hidden; unread at the "status" level. */

@@ -1,5 +1,3 @@
-// Host HTTP client + reactive external store for M5 Remote MCP Connect (#363 frozen contract).
-// Talks to local goat2-host endpoints /api/fleet/remote-mcp/{status,settings,grants,revoke,revoke-all}.
 // Never persists minted g2mcp_ tokens to disk, localStorage, or URLs.
 import { useSyncExternalStore } from "react";
 import { resolveHostHttpConfig, type FleetHostHttpConfig } from "./fleetControlClient.ts";
@@ -268,7 +266,6 @@ export function buildFakeRemoteMcpStatus(variant: RemoteMcpFakeVariant = "active
   };
 }
 
-// ---------- Shared External Store (zero component useEffects) ----------
 
 const INITIAL_SNAPSHOT: RemoteMcpStoreSnapshot = {
   phase: "idle",

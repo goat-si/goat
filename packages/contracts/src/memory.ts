@@ -2898,7 +2898,6 @@ export const MemoryHubSourceReadRevokeInput = struct({
   ownerPolicyEpoch: MemoryOwnerPolicyEpoch,
 });
 export type MemoryHubSourceReadRevokeInput = typeof MemoryHubSourceReadRevokeInput.Type;
-// Hub v1 is unreleased before the joint launch; its first release includes kind and epoch.
 export const MemoryHubSourceReadRespondInput = Schema.Union([
   MemoryHubSourceReadNormalRespondInput,
   MemoryHubSourceReadRevokeInput,

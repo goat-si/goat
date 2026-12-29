@@ -1,6 +1,3 @@
-// Electron `will-download` manager for the desktop preview browser (GOAT 2 Wave 2 Lane W2-H: S2-12).
-// Pure TypeScript with injectable filesystem/clock ports so every path-sanitization, collision, progress,
-// cancellation, and history-retention rule is unit-testable under `node:test`.
 import { createHash, randomUUID } from "node:crypto";
 import { rawFsSync } from "../updates/rawFs.ts";
 const { existsSync, lstatSync, mkdirSync, realpathSync, rmSync } = rawFsSync;
@@ -17,7 +14,6 @@ export const DEFAULT_RATE_WINDOW_MS = 60_000;
 export const DEFAULT_PROGRESS_THROTTLE_MS = 250;
 export const MAX_DOWNLOAD_URL_LENGTH = 2_048;
 export const AGENT_DOWNLOADS_DIR_NAME = "agent-downloads";
-/** The largest decoded `data:` URI payload any download may write (Part 4-2 2.9d). */
 export const MAX_DATA_URI_DOWNLOAD_BYTES = 25 * 1024 * 1024;
 const DEFAULT_MAX_AUTO_SAVE_BYTES = 100 * 1024 * 1024;
 const MAX_FILENAME_UTF8_BYTES = 200;
@@ -25,27 +21,21 @@ const MAX_PRESERVED_EXT_UTF8_BYTES = 24;
 const MAX_COLLISION_ATTEMPTS = 1_000;
 const MAX_REFUSED_DOWNLOADS = 64;
 const WINDOWS_RESERVED_BASENAME_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
-/** The `data:` header (media type and parameters) must end with its comma within this many characters. */
 const MAX_DATA_URI_HEADER_CHARS = 512;
 const MIME_TOKEN_RE = /^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+$/;
 const BASE64_PAYLOAD_RE = /^[A-Za-z0-9+/]*={0,2}$/;
-/** Media types a page could use to drop an active document or a program through a `data:` download. */
 const DANGEROUS_DATA_URI_MIME_TYPES: ReadonlySet<string> = new Set([
   "text/html", "application/xhtml+xml", "image/svg+xml", "application/x-msdownload", "application/x-msdos-program",
   "application/x-executable", "application/x-mach-binary", "application/x-elf", "application/x-sh", "application/x-shellscript",
   "application/x-csh", "application/x-bat", "application/x-apple-diskimage", "application/vnd.microsoft.portable-executable",
   "application/java-archive", "application/vnd.android.package-archive", "application/x-msi", "application/x-hta", "application/hta",
 ]);
-/** Program and active web document extensions a `data:` download never gets. */
 const DANGEROUS_DATA_URI_EXTENSIONS: ReadonlySet<string> = new Set([
   ".exe", ".msi", ".dmg", ".pkg", ".app", ".sh", ".bash", ".zsh", ".bat", ".cmd", ".ps1", ".vbs", ".vbe", ".js", ".mjs", ".cjs",
   ".jse", ".scr", ".jar", ".apk", ".hta", ".com", ".pif", ".cpl", ".reg", ".lnk", ".command", ".tool", ".workflow", ".desktop", ".appimage",
   ".html", ".htm", ".xhtml", ".svg", ".svgz", ".mhtml", ".mht",
 ]);
-/**
- * Program extensions an agent/background auto-save never writes: every program entry of the data: list above (the
- * active web documents stay allowed) plus Linux launchers. `.bin` is data and stays allowed.
- */
+// Executables/launchers blocked from agent auto-save (.bin stays allowed as raw data).
 const BLOCKED_AUTO_SAVE_EXTENSIONS: ReadonlySet<string> = new Set([
   ".exe", ".msi", ".dmg", ".pkg", ".app", ".sh", ".bash", ".zsh", ".bat", ".cmd", ".ps1", ".vbs", ".vbe", ".js", ".mjs", ".cjs",
   ".jse", ".scr", ".jar", ".apk", ".hta", ".com", ".pif", ".cpl", ".reg", ".lnk", ".command", ".tool", ".workflow", ".desktop", ".appimage",
@@ -54,10 +44,6 @@ const BLOCKED_AUTO_SAVE_EXTENSIONS: ReadonlySet<string> = new Set([
 const isHexDigit = (code: number): boolean =>
   (code >= 0x30 && code <= 0x39) || (code >= 0x41 && code <= 0x46) || (code >= 0x61 && code <= 0x66);
 
-/**
- * Bytes of a percent-encoded data: payload once decoded, in one pass that stops once it passes limit: each %XX is one
- * byte, every other character its UTF-8 length (a surrogate pair 4, a lone surrogate 3 as U+FFFD).
- */
 const percentDecodedUtf8Bytes = (text: string, start: number, limit: number): number => {
   let bytes = 0;
   for (let i = start; i < text.length && bytes <= limit; ) {
@@ -76,10 +62,7 @@ const percentDecodedUtf8Bytes = (text: string, start: number, limit: number): nu
   return bytes;
 };
 
-/**
- * Deterministic, traversal-safe directory path under `<dataDir>/agent-downloads/` for a thread's
- * isolated agent browser downloads. Mirrors `agent_downloads_bucket` in Rust `upload_guard.rs`.
- */
+// Mirrors `agent_downloads_bucket` in Rust `upload_guard.rs`.
 export const resolveAgentDownloadsDir = (dataDir: string, threadId?: string | null): string => {
   const base = join(dataDir, AGENT_DOWNLOADS_DIR_NAME);
   const trimmed = typeof threadId === "string" ? threadId.trim() : "";
@@ -142,16 +125,10 @@ export interface DownloadSaveContext {
 }
 
 export interface BrowserDownloadManagerDeps {
-  /**
-   * Optional save-target policy. Defaults to `{ mode: "dialog" }` (preserving Electron's native
-   * Save dialog so untrusted pages cannot silently write into `~/Downloads` without consent).
-   */
+  /** Defaults to `{ mode: "dialog" }` so untrusted pages cannot silently write into `~/Downloads`. */
   readonly resolveSaveTarget?: (context: DownloadSaveContext) => DownloadSaveDecision;
-  /** Returns true when the downloading WebContents belongs to an agent/background tab (BD-205 headless auto-save). */
   readonly isAgentOrBackground?: (webContents: DownloadWebContentsLike) => boolean;
-  /** Target directory for headless agent/background downloads (falls back to getDownloadsDir or os.tmpdir()/goat2-downloads). */
   readonly getAgentDownloadsDir?: (webContents: DownloadWebContentsLike) => string;
-  /** Optional containment base root that every auto-save target directory must remain inside after canonicalization. */
   readonly agentDownloadsBaseDir?: string;
   readonly getDownloadsDir?: () => string;
   readonly pathExists?: (filePath: string) => boolean;
@@ -160,7 +137,6 @@ export interface BrowserDownloadManagerDeps {
   readonly realpath?: (filePath: string) => string;
   readonly removeFile?: (filePath: string) => void;
   readonly maxAutoSaveBytes?: number;
-  /** Cap on a `data:` download's decoded size (default MAX_DATA_URI_DOWNLOAD_BYTES). */
   readonly maxDataUriBytes?: number;
   readonly now?: () => number;
   readonly maxCompletedHistory?: number;
@@ -175,7 +151,6 @@ export interface BrowserDownloadManagerDeps {
 export interface BrowserDownloadManager {
   readonly installOnSession: (session: DownloadSessionLike) => void;
   readonly listDownloads: () => ReadonlyArray<DesktopPreviewDownloadRecord>;
-  /** The latest downloads refused before they started (a limit, a policy, a blocked type), as cancelled records. */
   readonly listRefusedDownloads: () => ReadonlyArray<DesktopPreviewDownloadRecord>;
   readonly getDownload: (id: string) => DesktopPreviewDownloadRecord | undefined;
   readonly cancelDownload: (id: string) => boolean;
@@ -183,7 +158,6 @@ export interface BrowserDownloadManager {
   readonly dispose: () => void;
 }
 
-/** Slices `value` to at most `maxBytes` UTF-8 bytes without splitting multi-byte code points or surrogate pairs. */
 const sliceUtf8Bytes = (value: string, maxBytes: number): string => {
   if (maxBytes <= 0 || value.length === 0) return "";
   if (Buffer.byteLength(value, "utf8") <= maxBytes) return value;
@@ -198,11 +172,6 @@ const sliceUtf8Bytes = (value: string, maxBytes: number): string => {
   return value.slice(0, end);
 };
 
-/**
- * Sanitizes a download URL for in-memory retention and IPC forwarding:
- * keeps only the scheme for `data:` / `blob:` URLs (avoiding multi-MB base64 payloads)
- * removes URL userinfo and caps all other URLs at `MAX_DOWNLOAD_URL_LENGTH` characters.
- */
 export const sanitizeDownloadUrl = (raw: string): string => {
   const cleaned = raw.replace(/[\u0000-\u001f\u007f]/g, "").trim();
   const schemeMatch = /^(data|blob):/i.exec(cleaned);
@@ -215,13 +184,6 @@ export const sanitizeDownloadUrl = (raw: string): string => {
   return `${url.slice(0, MAX_DOWNLOAD_URL_LENGTH - 1)}…`;
 };
 
-/**
- * Sanitizes a browser-supplied download filename: strips path components (`/` and `\`), control/NUL/bidi
- * characters, Windows-illegal characters, and leading/trailing dots and spaces; prefixes Windows reserved
- * device names (`CON`, `PRN`, `AUX`, `NUL`, `COM1`-`COM9`, `LPT1`-`LPT9`); prevents `..` traversal;
- * caps length by UTF-8 bytes (safe for 255-byte filesystems with CJK/emoji) while preserving the file
- * extension; falls back to `"download"` if empty.
- */
 export const sanitizeDownloadFilename = (raw: string): string => {
   const withoutTrailingSep = raw.replace(/[\\/]+$/g, "");
   const segments = withoutTrailingSep.split(/[\\/]/);
@@ -260,10 +222,6 @@ export const sanitizeDownloadFilename = (raw: string): string => {
   return cleaned;
 };
 
-/**
- * Picks a non-colliding path inside `dir` for `filename` (`report.pdf` -> `report (1).pdf`, etc.),
- * falling back to a random UUID suffix after a bounded number of collision checks.
- */
 export const resolveUniqueSavePath = (
   dir: string,
   filename: string,
@@ -286,10 +244,8 @@ export const resolveUniqueSavePath = (
   return join(dir, `${stem}-${randomUUID().slice(0, 8)}${suffix}`);
 };
 
-/** The lowercased extension of the name a download would be saved under (after sanitizing: trailing dots, ADS colons). */
 const savedExtension = (rawFilename: string): string => extname(sanitizeDownloadFilename(rawFilename)).toLowerCase();
 
-/** Whether an agent/background auto-save would write a program (`Payload.EXE` included); `.bin` is data. */
 export const isBlockedAutoSaveExecutable = (filename: string): boolean =>
   BLOCKED_AUTO_SAVE_EXTENSIONS.has(savedExtension(filename));
 
@@ -302,12 +258,7 @@ export type DataUriDownloadVerdict =
   | { readonly ok: true; readonly mimeType: string; readonly base64: boolean; readonly decodedBytes: number }
   | { readonly ok: false; readonly reason: "malformed_data_uri" | "dangerous_data_uri" | "data_uri_too_large" };
 
-/**
- * Fail-closed check of a `data:` download (RFC 2397) on its raw URL, before sanitizeDownloadUrl shortens it to "data:".
- * Refuses a header without a comma in its first 512 characters, with control characters or a malformed media type; a
- * base64 payload whose length is not a multiple of 4 or that holds other characters; a decoded size over maxBytes; and
- * an active document or program by its header media type, the browser-reported type or the saved file's extension.
- */
+// Fail-closed RFC 2397 check on the raw data: URL before sanitizeDownloadUrl strips the payload.
 export const validateDataUriDownload = (
   rawUrl: string,
   rawFilename: string,
@@ -343,7 +294,6 @@ export const validateDataUriDownload = (
   return { ok: true, mimeType, base64, decodedBytes };
 };
 
-/** Why a download was refused before it started. */
 type DownloadRefusal =
   | "download_limit" | "policy" | "program_blocked" | "too_large" | "save_folder_unavailable"
   | Extract<DataUriDownloadVerdict, { readonly ok: false }>["reason"];
@@ -586,7 +536,6 @@ export function createBrowserDownloadManager(deps: BrowserDownloadManagerDeps = 
       const filename = sanitizeDownloadFilename(item.getFilename());
       const rawUrl = item.getURL();
       const url = sanitizeDownloadUrl(rawUrl);
-      /** Cancels before anything is written and keeps a record, so whoever waits for this download learns its end. */
       const refuse = (refusedReason: DownloadRefusal, line: string): void => {
         deps.log?.(line);
         refused.push({
@@ -602,7 +551,6 @@ export function createBrowserDownloadManager(deps: BrowserDownloadManagerDeps = 
         return;
       }
 
-      // Part 4-2 2.9d: a data: download is checked on its raw URL, also when Electron already has a save path.
       let dataUriBytes = 0;
       if (url === "data:") {
         const verdict = validateDataUriDownload(rawUrl.replace(/^[\u0000-\u0020]+/, ""), item.getFilename(), item.getMimeType(), maxDataUriBytes);

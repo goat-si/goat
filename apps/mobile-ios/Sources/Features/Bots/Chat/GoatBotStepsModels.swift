@@ -241,12 +241,12 @@ enum GoatBotPageStepsProjection {
     ) -> GoatBotActivityStep? {
         let itemType = ((nested["type"] as? String) ?? "").lowercased()
         guard stepItemTypes.contains(itemType) else { return nil }
-        let toolName = nonEmpty(nested["toolName"]) ?? nonEmpty(nested["name"]) ?? ""
+        let toolName = TextValue.nonEmpty(nested["toolName"]) ?? TextValue.nonEmpty(nested["name"]) ?? ""
         if reportTools.contains(toolName.lowercased()) { return nil }
 
         let statusRaw = ((nested["status"] as? String) ?? "").lowercased()
         let exitCode = (nested["exitCode"] as? Int) ?? (nested["exitCode"] as? NSNumber)?.intValue
-        let hasError = nonEmpty(nested["error"]) != nil || (nested["isError"] as? Bool) == true
+        let hasError = TextValue.nonEmpty(nested["error"]) != nil || (nested["isError"] as? Bool) == true
         let state: GoatBotActivityStepState
         if isStartedOnly || statusRaw == "in_progress" || statusRaw == "inprogress" || statusRaw == "running" {
             state = .running
@@ -269,8 +269,8 @@ enum GoatBotPageStepsProjection {
         let worker = (nested["worker"] as? [String: Any])
             ?? ((nested["ledgerTask"] as? [String: Any])?["worker"] as? [String: Any])
         guard let worker else { return nil }
-        if let host = nonEmpty(worker["host"]) { return host }
-        if let envID = nonEmpty(worker["environmentId"]),
+        if let host = TextValue.nonEmpty(worker["host"]) { return host }
+        if let envID = TextValue.nonEmpty(worker["environmentId"]),
            let botMachineID, !botMachineID.isEmpty, envID != botMachineID {
             return envID
         }
@@ -287,36 +287,36 @@ enum GoatBotPageStepsProjection {
         case "command_execution":
             if let actions = nested["commandActions"] as? [[String: Any]], let first = actions.first {
                 let kind = ((first["type"] as? String) ?? "").lowercased()
-                let path = nonEmpty(first["path"]).map { ($0 as NSString).lastPathComponent }
+                let path = TextValue.nonEmpty(first["path"]).map { ($0 as NSString).lastPathComponent }
                 if kind == "read" {
                     return (path.map { BotL10n.chatStepRead($0, locale) } ?? BotL10n.chatStepReadFile(locale), .fileRead)
                 }
                 if kind == "search" {
-                    let query = nonEmpty(first["query"])
+                    let query = TextValue.nonEmpty(first["query"])
                     return (query.map { BotL10n.chatStepSearchedQuoted($0, locale) } ?? BotL10n.chatStepSearchedFiles(locale), .search)
                 }
             }
-            guard let cmd = nonEmpty(nested["command"]) ?? nonEmpty(nested["input"]) ?? nonEmpty(nested["title"]) else {
+            guard let cmd = TextValue.nonEmpty(nested["command"]) ?? TextValue.nonEmpty(nested["input"]) ?? TextValue.nonEmpty(nested["title"]) else {
                 return (BotL10n.chatStepRanCommand(locale), .command)
             }
             return (BotL10n.chatStepRan(compactLine(cmd), locale), .command)
         case "file_change":
-            let path = (nonEmpty(nested["path"]) ?? nonEmpty(nested["filePath"])).map { ($0 as NSString).lastPathComponent }
+            let path = (TextValue.nonEmpty(nested["path"]) ?? TextValue.nonEmpty(nested["filePath"])).map { ($0 as NSString).lastPathComponent }
             return (path.map { BotL10n.chatStepEdited($0, locale) } ?? BotL10n.chatStepEditedFile(locale), .fileEdit)
         case "file_search":
-            let query = nonEmpty(nested["query"]) ?? nonEmpty(nested["pattern"])
+            let query = TextValue.nonEmpty(nested["query"]) ?? TextValue.nonEmpty(nested["pattern"])
             return (query.map { BotL10n.chatStepSearched($0, locale) } ?? BotL10n.chatStepSearchedFiles(locale), .search)
         case "web_search":
-            let query = nonEmpty(nested["query"]) ?? nonEmpty(nested["title"])
+            let query = TextValue.nonEmpty(nested["query"]) ?? TextValue.nonEmpty(nested["title"])
             let label = query.map { BotL10n.chatStepSearchedWebFor(compactLine($0), locale) }
             return (label ?? BotL10n.chatStepSearchedWeb(locale), .webSearch)
         case "subagent", "thread_created":
-            guard let title = nonEmpty(nested["title"]) ?? nonEmpty(nested["name"]) else {
+            guard let title = TextValue.nonEmpty(nested["title"]) ?? TextValue.nonEmpty(nested["name"]) else {
                 return (BotL10n.chatStepDelegatedSubagent(locale), .subagent)
             }
             return (BotL10n.chatStepDelegated(compactLine(title), locale), .subagent)
         default:
-            let display = nonEmpty(nested["title"]) ?? (toolName.isEmpty ? BotL10n.chatStepRanTool(locale) : toolName)
+            let display = TextValue.nonEmpty(nested["title"]) ?? (toolName.isEmpty ? BotL10n.chatStepRanTool(locale) : toolName)
             return (compactLine(display), .tool)
         }
     }
@@ -326,12 +326,6 @@ enum GoatBotPageStepsProjection {
         let trimmed = firstLine.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.count > 72 else { return trimmed }
         return String(trimmed.prefix(71)) + "…"
-    }
-
-    private static func nonEmpty(_ raw: Any?) -> String? {
-        guard let str = raw as? String else { return nil }
-        let trimmed = str.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? nil : trimmed
     }
 }
 

@@ -9,16 +9,31 @@ public struct ThreadCodeCellApproval: Sendable, Equatable, Hashable {
     }
 
     public let blockedPath: String
+    public let blockedLine: Int?
     public let arguments: String?
     public let completedSteps: [Step]
+
+    /// True when the host truncated long arguments (parity with Android `CodeCellApproval.isArgumentsCut`).
+    public var isArgumentsCut: Bool {
+        let trimmed = arguments?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return trimmed.hasSuffix("… (truncated)") || trimmed.hasSuffix("... (truncated)")
+    }
 
     init?(_ raw: Any?) {
         guard let meta = raw as? [String: Any], let path = Self.text(meta["blockedPath"]) else { return nil }
         blockedPath = path
+        blockedLine = (meta["blockedLine"] as? NSNumber)?.intValue
         arguments = Self.text(meta["blockedArgsSummary"])
         completedSteps = ((meta["completedSteps"] as? [[String: Any]]) ?? []).compactMap { step in
             Self.text(step["path"]).map { Step(path: $0, status: Self.text(step["status"]) ?? "") }
         }
+    }
+
+    public init(blockedPath: String, blockedLine: Int? = nil, arguments: String? = nil, completedSteps: [Step] = []) {
+        self.blockedPath = blockedPath
+        self.blockedLine = blockedLine
+        self.arguments = arguments
+        self.completedSteps = completedSteps
     }
 
     private static func text(_ value: Any?) -> String? {
@@ -35,8 +50,13 @@ struct ThreadCodeCellApprovalView: View {
 
     var body: some View {
         let locale = GoatL10n.effectiveTypographyLocale(environmentLocale: environmentLocale)
+        let blockedHeading: String = if let line = approval.blockedLine {
+            "\(ThreadDetailCopy.approvalBlocked(locale)) (:\(line))"
+        } else {
+            ThreadDetailCopy.approvalBlocked(locale)
+        }
         VStack(alignment: .leading, spacing: 10) {
-            section(ThreadDetailCopy.approvalBlocked(locale)) { code(approval.blockedPath, weight: .semibold) }
+            section(blockedHeading) { code(approval.blockedPath, weight: .semibold) }
             if let arguments = approval.arguments {
                 section(ThreadDetailCopy.approvalArguments(locale)) {
                     ThreadFeedScrollBox(maxHeight: 120) { code(arguments).frame(maxWidth: .infinity, alignment: .leading) }

@@ -1,4 +1,3 @@
-/** A turn item's status (v1 OrchestrationV2TurnItemStatus). */
 export type ProviderErrorItemStatus =
   | "idle"
   | "pending"
@@ -9,7 +8,6 @@ export type ProviderErrorItemStatus =
   | "cancelled"
   | "interrupted";
 
-/** Why a provider call failed (v1 OrchestrationV2ProviderFailureClass). */
 export type ProviderFailureClass =
   | "usage_limit"
   | "provider_error"
@@ -18,7 +16,6 @@ export type ProviderFailureClass =
   | "validation_error"
   | "unknown";
 
-/** The fields of a provider error turn item this presentation reads. */
 export interface ProviderErrorItem {
   readonly type: "error";
   readonly status: ProviderErrorItemStatus;

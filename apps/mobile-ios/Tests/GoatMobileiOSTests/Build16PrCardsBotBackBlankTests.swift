@@ -8,16 +8,8 @@ import XCTest
 /// 2. Native iOS Bot Chat -> Thread -> Back returning to Bot Chat (not Threads tab, zero sheet-vs-push race)
 /// 3. Bot Chat intermittent white/blank viewport during thinking/streaming (row preservation, scroll anchor, eager tail)
 /// 4. (#8) Bot Home sheet RN parity, routine status honesty (never green checkmark + completed on unconfirmed/error) & Korean L10n
-/// 5. (#9) Bot Chat reply bubble/card wrapping + top nav bar bleed fix
 /// 6. (#10) Running background bot work (`MobileBotActiveWorkPill`) visible when `turnRunning == false`
 final class Build16PrCardsBotBackBlankTests: XCTestCase {
-    private static var mobileIOSRoot: URL {
-        URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent() // GoatMobileiOSTests
-            .deletingLastPathComponent() // Tests
-            .deletingLastPathComponent() // mobile-ios
-    }
-
     // MARK: - 1. GitHub PR Watch & Board Wake Classification, Parsing & Envelope Stripping
 
     func testBug1_PrWatchUpdateAndTerminalAndBoardWakeClassifyAsWrappedDelivery() throws {
@@ -286,39 +278,6 @@ final class Build16PrCardsBotBackBlankTests: XCTestCase {
         XCTAssertEqual(GoatBotHomeL10n.recentRunsLabel(locale: ko), "최근 실행")
         XCTAssertEqual(GoatBotHomeL10n.checkInTitle(locale: ko), "정기 체크인")
         XCTAssertEqual(GoatBotHomeL10n.runNow(locale: ko), "지금 실행")
-    }
-
-    // MARK: - 5. (#9) Bot Chat Reply Bubble Wrapping & Top Nav Bar Bleed Fix
-
-    func testBug5_BotChatReplyUsesCardSurfaceAndTopNavBarPreventsBleed() throws {
-        let feedViewsSource = try String(
-            contentsOf: Self.mobileIOSRoot.appendingPathComponent("Sources/Features/Bots/Chat/GoatBotChatFeedViews.swift"),
-            encoding: .utf8
-        )
-        let chatViewSource = try String(
-            contentsOf: Self.mobileIOSRoot.appendingPathComponent("Sources/Features/Bots/Chat/GoatBotChatView.swift"),
-            encoding: .utf8
-        )
-        let routinesViewSource = try String(
-            contentsOf: Self.mobileIOSRoot.appendingPathComponent("Sources/Features/Bots/Chat/GoatBotRoutinesAndApprovalsView.swift"),
-            encoding: .utf8
-        )
-        XCTAssertTrue(
-            feedViewsSource.contains("GoatBotAssistantBubbleCard"),
-            "GoatBotBotReplyView must wrap bot replies in a subtle rounded assistant bubble/card surface"
-        )
-        XCTAssertTrue(
-            chatViewSource.contains("toolbarBackground") && chatViewSource.contains("ThreadFeedTopEdgeFadeOverlay"),
-            "GoatBotChatView must prevent scrolled text from bleeding behind the top navigation bar"
-        )
-        XCTAssertFalse(
-            routinesViewSource.contains("GoatBotMonogram"),
-            "Channels row must use SF Symbol badges instead of raw S/D/T letter boxes"
-        )
-        XCTAssertTrue(
-            routinesViewSource.contains("GoatBotHomeIdentityHeroCard") && routinesViewSource.contains("GoatBotHomeWorkSectionView"),
-            "Bot Home sheet must include Identity/Settings hero and Work section alongside Routines & Channels"
-        )
     }
 
     // MARK: - 6. (#10) Running Background Bot Work Visible When Main Turn Idle

@@ -1,8 +1,5 @@
-// Keeps the desktop app's own updater under the host's automatic-update switch wherever it was
-// changed (the Update dialog, `goat2 settings`, another client): while the switch is off the app's
-// installs stay paused. Turning it on leaves the person's install choice (About) as it is.
-// Kept separate from AutoUpdateParts.tsx so the rail trigger does not pull dialog UI or
-// generalSettingsHost.ts into the first-frame entry bundle.
+// The host can pause desktop installs, but re-enabling updates preserves the user's install choice.
+// Keep dialog and settings imports out of the rail's initial bundle.
 import { useEffect } from "react";
 import { useDesktopUpdates } from "../desktop/desktopUpdates.ts";
 import { useHostSettingsFeed } from "../hostSettingsFeed.ts";

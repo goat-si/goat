@@ -12,9 +12,8 @@ use crate::workspace_protect::{ProtectedKind, ProtectedState, resolve_workspace_
 /// The profile reader takes no string of this many bytes.
 const SBPL_STRING_LIMIT: usize = 1024;
 
-/// Seatbelt regexes matching any of `names` and, for a folder, everything in it, without regard to ASCII case.
-/// macOS file systems usually ignore case, so a missing `.goat2` could otherwise be made as `.GOAT2`. One regex
-/// holds as many names of a path as fit, because a policy can have hundreds of paths.
+/// Match paths and folder descendants ignoring ASCII case to cover new aliases like `.GOAT2`. Pack
+/// multiple names into each regex to fit large policies.
 fn sbpl_caseless_regexes(
     names: &[String],
     kind: ProtectedKind,
@@ -69,8 +68,7 @@ pub(super) fn regex_text(name: &str, ignores_case: bool) -> Result<String, Sandb
     Ok(out)
 }
 
-/// Deny rules for repository control files and agent settings folders in writable roots, present or
-/// not. They must follow every allow rule, since the last matching rule decides.
+/// Deny existing and future repository controls and settings after all allows to win ties.
 pub(super) fn workspace_protection_rules(policy: &SandboxPolicy) -> Result<String, SandboxError> {
     let protection = resolve_workspace_protection(policy)?;
     // The names under which `path` is reachable: itself, below each root as given, and firmlinks.

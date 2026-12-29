@@ -1,5 +1,6 @@
 use crate::diagnostics::redact_text;
 use crate::preferences::NotificationPrivacyMode;
+use crate::text_util::truncate_utf8;
 
 use super::{
     IncomingNotification, LiveActivityInput, NotificationCategory, NotificationError,
@@ -212,15 +213,4 @@ fn validate_opaque_id(field: &str, raw: &str) -> Result<(), NotificationError> {
         });
     }
     Ok(())
-}
-
-fn truncate_utf8(input: &str, max_bytes: usize) -> String {
-    if input.len() <= max_bytes {
-        return input.to_owned();
-    }
-    let mut end = max_bytes;
-    while end > 0 && !input.is_char_boundary(end) {
-        end -= 1;
-    }
-    input[..end].to_owned()
 }

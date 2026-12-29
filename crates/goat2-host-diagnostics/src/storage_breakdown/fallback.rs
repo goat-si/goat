@@ -1,5 +1,4 @@
-//! Non-Unix (Windows) read-only disk breakdown (rejecting symlinks & reparse points)
-//! and fail-closed bounded cleanup.
+//! Read-only non-Unix breakdown. Reject symlinks and reparse points and refuse cleanup.
 
 use std::collections::BTreeSet;
 use std::fs;

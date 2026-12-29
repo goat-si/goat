@@ -157,6 +157,28 @@ it("orders section rows by the sidebar thread sort while the sections keep their
   expect(readTopSections().sections.map(section => section.members)).toEqual([["old", "mid", "new"], ["hot"]]);
 });
 
+it("renders fallback provider icon for remote numbered accounts (antigravity-3) missing from local catalog", () => {
+  const remoteCard = makeCard("remote-ag", {
+    machine: { nodeId: "lidge", name: "lidge" },
+    engine: {
+      providerInstanceId: "antigravity-3",
+      modelSelection: { instanceId: "antigravity-3", model: "gemini-4-neon" },
+      runtimeMode: "full-access",
+      cwd: "/work/alpha",
+    },
+  });
+  const memberKey = threadKey(remoteCard.id, remoteCard.machine);
+  const { host } = setup([remoteCard]);
+  const row = [...host.querySelectorAll<HTMLElement>("[data-top-member]")].find(
+    (el) => el.getAttribute("data-top-member") === memberKey,
+  );
+  expect(row).not.toBeUndefined();
+  const img = row?.querySelector('[role="img"]');
+  expect(img).not.toBeNull();
+  expect(img?.getAttribute("aria-label")).toBe("Antigravity 3");
+  expect(img?.querySelector("svg")).not.toBeNull();
+});
+
 // #7001: one button folds or opens every section, as the Projects row's button does for projects.
 it("collapses every section while any is open and expands them once all are folded", () => {
   const { host, rerender, props } = setup([makeCard("a")]);

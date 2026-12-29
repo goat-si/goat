@@ -3,10 +3,7 @@
 use super::fence::{Purpose, is_refusal, serves_session, session_did_not_open};
 use super::*;
 
-/// GOAT's instructions go into Codex's developer instructions (its system slot) on thread/start
-/// and thread/resume. Codex has a system slot, so a first-message preamble goes there too.
-/// GOAT's instruction text for this session (the host's appended system prompt and first-message
-/// preamble), sent as turn/start additionalContext (crate::context).
+/// Combine the system prompt and preamble for turn/start additionalContext (crate::context).
 pub(super) fn goat_instructions(spec: &SessionSpec) -> Option<String> {
     let parts: Vec<&str> = spec
         .instructions
@@ -65,8 +62,7 @@ pub(super) async fn start_codex_session(
     let hook_trust = super::hook_trust::HookTrust::new(hooks_generations, &config_home);
     let (mut launch, redact) = launch_for(&options, &spec, Purpose::Session)?;
     let compaction_home = crate::compaction::resolved_codex_home(&launch, &config_home);
-    // B-14: a narrowed skill scope starts its own app-server with the other skills off (a warm
-    // one was started without them).
+    // A warm server lacks the startup flags that disable out-of-scope skills.
     let mut warm = warm;
     if !matches!(mode, CodexOpenMode::StrictMcp(_)) && !spec.skills.skill_scope.is_all() {
         let off = super::skill_scope::disallowed_paths(&options, &spec, &launch)
@@ -142,10 +138,8 @@ pub(super) async fn start_launched_codex(
     EngineError,
 > {
     let (strict_mcp_only_tools, bot_api_confined) = mode.parts();
-    // PERF-P1-07: the session's app-server gets its own memory-limited scope.
     launch.memory_limit = goat2_engine_api::agent_memory_limit::MemoryLimit::Own;
-    // The zone this Codex process prints its reset times in: from the launch it really gets
-    // (instance environment included), not the factory's options.
+    // Use the actual launch environment for reset times, including instance overrides.
     let codex_zone = crate::reset_text::codex_time_zone(&launch.env_set);
     let route_env = launch_openai_base_url(&launch);
     let instance_key = spec
@@ -160,7 +154,6 @@ pub(super) async fn start_launched_codex(
     let (_, settings) = crate::launch_control::split(&instance.extra_args, cwd);
     let mut attempts = crate::program_fallback::ProgramAttempts::new(&launch);
     let mut warm = warm;
-    // The same program once more, after its damaged database was repaired.
     let mut again: Option<Launch> = None;
     let mut repaired = false;
     let (child, conn, inbound, (codex_thread_id, opened_active, native_code_mode), program) = loop {
@@ -327,7 +320,6 @@ pub(super) async fn start_launched_codex(
             source: "codex_config_read".into(),
         });
     }
-    // The provider instance the session runs as (its target, else the thread's instance).
     let instance = spec
         .instance
         .as_ref()
@@ -342,7 +334,7 @@ pub(super) async fn start_launched_codex(
             );
     let mut subagents = crate::subagents::Subagents::default();
     subagents.set_default_model(&spec.engine.model_selection.model);
-    // Part 4 P4-D: the driver's own busy state ([Actor::is_quiet]), read by the host's idle reclaim.
+    // Host reclaim reads the driver's [Actor::is_quiet] state.
     let busy = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let ended = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let child: SharedChild = Arc::new(tokio::sync::Mutex::new(Some(child)));
@@ -496,13 +488,8 @@ pub(super) async fn start_launched_codex(
     ))
 }
 
-/// Extracts `/config/mcp_servers` from a Codex `config/read` response (v1
-/// `goatCodexMcpServers.ts:74-81` @ `916b5ccc1b2`).
-///
-/// - `Ok(Some(map))`: user's `config.mcp_servers` object.
-/// - `Ok(None)`: `config` is an object and `mcp_servers` is absent (empty user map).
-/// - `Err(())`: `config` is missing/non-object or `mcp_servers` is not an object (fail-safe:
-///   skip all external MCP servers).
+/// Read the user MCP map (goatCodexMcpServers.ts:74-81). An absent map means empty. Malformed config
+/// disables external servers.
 pub(super) fn extract_codex_user_mcp_servers(
     response: &Value,
 ) -> Result<Option<&Map<String, Value>>, ()> {
@@ -516,13 +503,7 @@ pub(super) fn extract_codex_user_mcp_servers(
     }
 }
 
-/// Extracts Codex's native Code Mode feature flag from a `config/read` response
-/// (`D-2026-12-01-R` §9.5 #4 Layer-1 capability probe).
-///
-/// Checks, in priority order:
-/// - `/config/features/code_mode` (boolean)
-/// - `/config/features/codeMode` (boolean)
-/// - `/features/code_mode` (boolean)
+/// Read the native Code Mode flag, preferring config features over top-level features.
 pub fn extract_codex_native_code_mode(config_read_reply: &Value) -> Option<bool> {
     for pointer in [
         "/config/features/code_mode",
@@ -536,15 +517,8 @@ pub fn extract_codex_native_code_mode(config_read_reply: &Value) -> Option<bool>
     None
 }
 
-/// Filters resolved external MCP servers against Codex's user-configured `config.mcp_servers`
-/// (v1 `goatCodexMcpServers.ts:82-95` @ `916b5ccc1b2`).
-///
-/// - `configured == None`: `config/read` failed or returned an unusable shape; fail-safe skips all.
-/// - `configured == Some(None)`: user has no `mcp_servers`; keep all non-`"goat"` servers.
-/// - `configured == Some(Some(map))`: skip any server whose `provider_name` already exists in `map`
-///   (matched case-insensitively).
-/// - Always skips blank/dotted names, built-in `"goat"` / `"goat-direct"` (case-insensitive), and
-///   duplicate external entries colliding case-insensitively.
+/// Defer to configured server names case-insensitively. Skip blank, dotted, reserved and duplicate
+/// names. An unreadable config disables all external servers (goatCodexMcpServers.ts:82-95).
 pub(super) fn filter_external_mcp_servers(
     servers: &[goat2_engine_api::ResolvedExternalMcpServer],
     configured: Option<Option<&Map<String, Value>>>,
@@ -584,20 +558,12 @@ pub(super) fn filter_external_mcp_servers(
     (kept, skipped)
 }
 
-/// Codex app-server v2 method that registers additional read-only skill root directories
-/// (`schema/codex-0.180.0/v2/SkillsExtraRootsSetParams.json`).
 pub(super) const SKILLS_EXTRA_ROOTS_SET: &str = "skills/extraRoots/set";
 
-/// Bounded wait for `skills/extraRoots/set` during thread open so an older or stalled server can
-/// never block startup indefinitely.
 pub(super) const SKILLS_EXTRA_ROOTS_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Collect deduplicated, existing, absolute skill root directories from `SessionSkills` for
-/// Codex's `skills/extraRoots/set` (`SkillsExtraRootsSetParams.extraRoots: AbsolutePathBuf[]`).
-///
-/// Codex's `readOnly` and `workspaceWrite` sandboxes already allow reading these paths; we
-/// deliberately never add skill directories to `writableRoots` so built-in and global skills stay
-/// read-only.
+/// Pass existing absolute skill directories to `skills/extraRoots/set` once each. Keep them out of
+/// `writableRoots` so shared skills remain read-only.
 pub(super) fn collect_codex_skill_extra_roots(
     skills: &goat2_engine_api::SessionSkills,
 ) -> Vec<String> {

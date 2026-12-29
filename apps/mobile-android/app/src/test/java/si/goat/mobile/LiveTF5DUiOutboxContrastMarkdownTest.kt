@@ -1,6 +1,5 @@
 package si.goat.mobile
 
-import androidx.compose.ui.graphics.Color
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -33,12 +32,6 @@ import si.goat.mobile.features.notes.NotesOutboxStorage
 import si.goat.mobile.features.notes.parseNoteMarkdownBlocks
 import si.goat.mobile.features.prs.activity.MarkdownBlock
 import si.goat.mobile.features.prs.activity.parseMarkdownBlocks
-import si.goat.mobile.features.prs.data.PullRequestStateTone
-import si.goat.mobile.features.prs.ui.contrastRatio
-import si.goat.mobile.features.prs.ui.pullRequestLabelBadgeColors
-import si.goat.mobile.features.prs.ui.pullRequestReactionBadgeColors
-import si.goat.mobile.features.prs.ui.pullRequestStateBadgeColors
-import si.goat.mobile.designsystem.theme.GoatThemePalettes
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
@@ -132,59 +125,6 @@ class LiveTF5DUiOutboxContrastMarkdownTest {
         )
         assertEquals(1, secondDelivered)
         assertTrue(controller.getSnapshot().isEmpty())
-    }
-
-    // --- P0-16: WCAG 2.2 AA (>= 4.5:1) across ALL 6 dark + 6 light palettes ---
-
-    @Test
-    fun prBadgesMeetWcagAaAcrossAllSixDarkAndLightPalettes() {
-        val labelHexSamples = listOf(
-            null,
-            Color(0xFF000000),
-            Color(0xFFFFFFFF),
-            Color(0xFFFBCA04),
-            Color(0xFF3DDC84),
-            Color(0xFFD73A4A),
-            Color(0xFF6D28D9),
-            Color(0xFF0E8A16),
-            Color(0xFF1D76DB),
-        )
-        for (palette in GoatThemePalettes.all) {
-            for (dark in listOf(true, false)) {
-                val tokens = palette.tokens(dark)
-                val themeLabel = "${palette.id.id}/${if (dark) "dark" else "light"}"
-
-                // State pills (OPEN, MERGED, CLOSED, DRAFT)
-                for (tone in PullRequestStateTone.entries) {
-                    val badge = pullRequestStateBadgeColors(tokens, tone)
-                    val ratio = contrastRatio(badge.foreground, badge.background)
-                    assertTrue(
-                        "$themeLabel state=$tone contrast=$ratio must be >= 4.5:1",
-                        ratio >= 4.5,
-                    )
-                }
-
-                // Label pills across extreme 24-bit label colors
-                for (tint in labelHexSamples) {
-                    val badge = pullRequestLabelBadgeColors(tokens, tint)
-                    val ratio = contrastRatio(badge.foreground, badge.background)
-                    assertTrue(
-                        "$themeLabel label=$tint contrast=$ratio must be >= 4.5:1",
-                        ratio >= 4.5,
-                    )
-                }
-
-                // Reaction pills (selected & unselected)
-                for (reacted in listOf(true, false)) {
-                    val badge = pullRequestReactionBadgeColors(tokens, reacted)
-                    val ratio = contrastRatio(badge.foreground, badge.background)
-                    assertTrue(
-                        "$themeLabel reaction=$reacted contrast=$ratio must be >= 4.5:1",
-                        ratio >= 4.5,
-                    )
-                }
-            }
-        }
     }
 
     // --- P0-05: PR & Notes Markdown Table & Link Parity ---

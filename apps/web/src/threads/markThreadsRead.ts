@@ -1,7 +1,5 @@
-// Marks threads read as one update (Mark all read, Clear read, opening and leaving a thread). Every thread's position is
-// taken from one card snapshot and shown with one UI store update: that update writes the whole UI state to localStorage
-// and makes the sidebar run its full list pass, so one update per thread froze the tab at 1,500 unread threads and more.
-// The host's answers are settled together too: one more update, and only when an answer changes something.
+// Batch reads and host corrections separately. Each store write persists the entire UI and rescans
+// the sidebar, freezing the tab at 1,500 unread threads if repeated per thread.
 import { attendRemoteReads } from "./remoteReadSync.ts";
 import { sendReadMarks, type ReadMarkError } from "@goat2/client/read-marks";
 import type { HostClient } from "../host/client.ts";
@@ -30,7 +28,6 @@ export interface ThreadReadPort {
 const isConfirmed = (error: ReadMarkError | null | undefined) =>
   error === null || (error?.code === "unavailable" && HOST_WITHOUT_READ_STATE.has(error.reason));
 
-/** The first-seen answers without `ids`; an empty patch when none of them has one. */
 function withoutFirstSeen(state: UiState, ids: Iterable<string>): Partial<UiState> {
   const spent = [...ids].filter((id) => state.firstSeenAnswers?.[id] !== undefined);
   if (spent.length === 0) return {};
@@ -53,12 +50,8 @@ function withPositions(state: UiState, next: ReadonlyMap<string, ReadPosition | 
   return { readPositions };
 }
 
-/**
- * Marks the threads with these store keys read and returns the keys that could not be marked. A thread of this machine is
- * marked once the host takes it (in one mark_read_many where the host has that, else its own mark_read); a refused one goes back to its last confirmed position (ReadVisits). A thread
- * of another machine reads as read here at once, and useRemoteReadSync sends it to the machine that owns it.
- * attended: a person did it; else the read leaves their phone alone.
- */
+/** Refused local reads revert to the last confirmed position. Remote reads appear immediately and sync later.
+ * Unattended reads leave the person's phone alone. */
 export async function markThreadsRead({ client, visits, readPositions, setUi }: ThreadReadPort, keys: readonly string[], attended = true): Promise<ReadonlySet<string>> {
   const ids = new Set(keys);
   const manuallyUnread = getManualUnreadThreadIds();

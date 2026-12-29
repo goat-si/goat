@@ -54,10 +54,7 @@ export interface LiveVoiceWorkspaceContextSource {
   readonly mode: LiveVoiceMode;
 }
 
-/**
- * The id the model and the screen use for a thread: the key this page stores it by, so a thread another machine holds
- * keeps its machine and can never be taken for a same-id thread of this host (host/threadIdentity.ts threadKey).
- */
+/** Keep the machine in the thread key so the model and UI cannot confuse identical IDs across hosts. */
 export function keyOf(card: ThreadCard): string {
   return threadKey(card.id, card.machine);
 }
@@ -74,12 +71,10 @@ export function mayQuoteChat(card: ThreadCard): boolean {
 
 export const machineOf = (card: ThreadCard): string => (card.machine ? truncateText(card.machine.name || card.machine.nodeId, 48) : "");
 
-/** The title as a voice model may hear it. */
 export function spokenTitle(card: ThreadCard, maxChars: number): string {
   return mayQuoteChat(card) ? `title="${truncateText(card.title || card.id, maxChars)}"` : "title withheld (chat on another machine)";
 }
 
-/** What the voice model hears when another chat finished. */
 export function liveVoiceFinishedNotice(card: ThreadCard): string {
   const name = mayQuoteChat(card) ? `Thread "${redactVoiceContextText(card.title || card.id).slice(0, 64)}"` : `A thread on ${machineOf(card)}`;
   return `${name} finished (${card.status}).`;
@@ -114,10 +109,7 @@ interface SpokenTurn {
   readonly text: string;
 }
 
-/**
- * The messages of a chat open in this page, latest first. An agent's working notes and the raw directives its engine leaked
- * are not for the voice model.
- */
+/** Exclude agent notes and leaked engine directives from the messages sent to the voice model. */
 function* latestTurns(client: HostClient, threadId: string): Generator<SpokenTurn> {
   const { cards, threads } = client.getSnapshot().state;
   const lines = threads[threadId]?.lines ?? [];
@@ -187,10 +179,7 @@ export function buildLiveVoiceInitialItems(
   return items;
 }
 
-/**
- * Builds a compact incremental workspace context update pushed over `/ws/speech/live/{id}`
- * (`append_context`) when a new turn lands on the bound thread or the user navigates threads.
- */
+/** Send compact append_context updates over the session socket on navigation or a new turn in the bound thread. */
 export function buildLiveVoiceContextDelta(
   source: LiveVoiceWorkspaceContextSource,
   reason: "thread_switched" | "turn_updated",
@@ -232,9 +221,6 @@ export interface LiveVoiceToolCard {
   readonly machineName?: string;
 }
 
-// ---------------------------------------------------------------------------
-// Workspace bridge: how a running call reaches the workspace it lives in
-// ---------------------------------------------------------------------------
 
 export interface LiveVoiceContextTarget {
   readonly mode: LiveVoiceMode;
@@ -261,7 +247,6 @@ export function registerLiveVoiceWorkspaceBridge(bridge: LiveVoiceWorkspaceBridg
   };
 }
 
-/** The context source of a call: the workspace bridge when it is mounted, else the shell's lightweight getter. */
 export function resolveLiveVoiceContextSource(input: LiveVoiceContextTarget): LiveVoiceWorkspaceContextSource | null {
   const fromBridge = workspaceBridge?.getContextSource(input) ?? null;
   if (fromBridge) return fromBridge;

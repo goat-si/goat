@@ -1,27 +1,18 @@
-//! Zero-TCC-prompt desktop application & visible window inventory for the composer `@` picker
-//! (PRD `G37` + `D-2026-12-01-Q`).
+//! Prompt-free installed apps and visible windows for the composer `@` picker. Filter GOAT,
+//! CUAService, credential stores and System Settings via [super::approvals::is_excluded] and
+//! [is_excluded_desktop_app].
 //!
-//! Hard invariants:
-//! - Calling [list_desktop_apps] MUST NEVER trigger a macOS Accessibility or Screen Recording
-//!   TCC prompt.
-//! - On macOS, Screen Recording readiness is read strictly via `CGPreflightScreenCaptureAccess()`
-//!   (never `CGRequestScreenCaptureAccess`) and Accessibility via `AXIsProcessTrusted()` (never
-//!   `AXIsProcessTrustedWithOptions` with prompt=true). Visible window titles are queried via
-//!   `CGWindowListCopyWindowInfo` ONLY when `CGPreflightScreenCaptureAccess()` is already `true`.
-//! - Installed apps combine macOS Spotlight (`mdfind` + single batched `mdls -plist -` for
-//!   `kMDItemLastUsedDate_Ranking`, `kMDItemUseCount`, localized `kMDItemDisplayName`, English
-//!   `kMDItemFSName`, `kMDItemCFBundleIdentifier`) with a bounded filesystem fallback scan of
-//!   `/Applications`, `~/Applications`, and `/System/Applications` (depth <= 2), cached for 30 s.
-//! - Running GUI apps (`type="Foreground"`) and frontmost state come from `/usr/bin/lsappinfo list`
-//!   (LaunchServices read-only lookup; never prints process argv or environment).
-//! - Excluded apps (GOAT itself, GOAT's Computer Use helper / CUAService, credential stores,
-//!   System Settings) are strictly filtered out via [super::approvals::is_excluded] and
-//!   [is_excluded_desktop_app].
-//! - Windows (`start_menu`, `win_windows`) lists Start Menu shortcuts to an `.exe` and the
-//!   processes behind visible top-level windows, with titles and the foreground app; Linux
-//!   (`xdg`) lists XDG desktop entries and marks the ones this user's processes run. Their IDs
-//!   are the ones goat-cu's driver launches on that OS (`.exe` path, desktop file id). Neither
-//!   OS has a permission prompt this could raise.
+//! [list_desktop_apps] must never prompt for TCC. Use only `CGPreflightScreenCaptureAccess()` and
+//! `AXIsProcessTrusted()` for readiness. Query titles with `CGWindowListCopyWindowInfo` only after
+//! successful screen capture preflight.
+//!
+//! Cache Spotlight results (`mdfind` and one `mdls -plist -` for ranking, names and bundle ID) and
+//! the depth-two fallback scan of /Applications, ~/Applications and /System/Applications for 30 s.
+//! Read foreground apps and frontmost state via `lsappinfo list` without printing process
+//! arguments or environments.
+//!
+//! Windows merges Start Menu targets with visible window owners by executable. Linux matches XDG
+//! launch paths against this user's processes. Neither requires a permission prompt.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File};
@@ -487,12 +478,6 @@ pub fn merge_desktop_apps(
         })
         .collect();
 
-    // Deterministic day-1 ranking:
-    // 1. Frontmost running app first
-    // 2. Other running apps before installed-only apps
-    // 3. Most recently used (Spotlight lastUsedAt desc)
-    // 4. Highest Spotlight useCount desc
-    // 5. Case-insensitive display name asc, then id asc
     entries.sort_by(|a, b| {
         b.frontmost
             .cmp(&a.frontmost)

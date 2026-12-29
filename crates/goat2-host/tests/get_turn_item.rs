@@ -1,13 +1,16 @@
 //! Command-level coverage for reading completed turn items from the thread log.
 
-// Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
+#[path = "support/send_input.rs"]
+mod send_input;
+use send_input::send_input;
+
 use goat2_host_testkit as _;
 
 use std::sync::Arc;
 
 use goat2_contracts::{
-    ClientFrame, EngineItemLocator, ItemCompleted, LogEvent, ModelSelection, ThreadId, ThreadKind,
-    TurnItem, TurnItemBody, TurnItemStatus,
+    ClientFrame, EngineItemLocator, InputMode, ItemCompleted, LogEvent, ModelSelection, ThreadId,
+    ThreadKind, TurnItem, TurnItemBody, TurnItemStatus,
 };
 use goat2_host::api::WsHost;
 use goat2_host::core::{Host, HostOptions};
@@ -23,6 +26,19 @@ struct Fixture {
 }
 
 impl Fixture {
+    async fn start_turn(&self) {
+        self.host
+            .command(send_input(
+                &self.thread,
+                "go",
+                "go",
+                "go",
+                InputMode::Followup,
+            ))
+            .await
+            .unwrap();
+    }
+
     async fn new() -> Self {
         Self::with_script(FakeScript::default()).await
     }
@@ -254,23 +270,7 @@ async fn kept_output_is_read_from_its_blob_and_not_from_the_engine() {
     assert!(cut.len() <= 256 * 1024);
     assert!(!input.is_null());
     // With a live session whose engine would answer otherwise, the blob still wins.
-    f.host
-        .command(ClientFrame::SendInput {
-            machine: None,
-            context_records: None,
-            req_id: "go".into(),
-            client_request_id: "go".into(),
-            thread_id: f.thread.clone(),
-            text: "go".into(),
-            mode: goat2_contracts::InputMode::Followup,
-            attachments: None,
-            workspace_strategy: None,
-            expected_pool_owner: None,
-            model_override: None,
-            quoted_message: None,
-        })
-        .await
-        .unwrap();
+    f.start_turn().await;
     f.fake.set_read_item(
         "turn-1",
         "native-kept",
@@ -349,23 +349,7 @@ async fn blob_text_is_bounded() {
 async fn omitted_output_is_read_from_the_live_session() {
     let f = Fixture::new().await;
     // A message starts the thread's engine session.
-    f.host
-        .command(ClientFrame::SendInput {
-            machine: None,
-            context_records: None,
-            req_id: "go".into(),
-            client_request_id: "go".into(),
-            thread_id: f.thread.clone(),
-            text: "go".into(),
-            mode: goat2_contracts::InputMode::Followup,
-            attachments: None,
-            workspace_strategy: None,
-            expected_pool_owner: None,
-            model_override: None,
-            quoted_message: None,
-        })
-        .await
-        .unwrap();
+    f.start_turn().await;
     let logged: TurnItemBody = serde_json::from_value(serde_json::json!({
         "type": "command_execution", "input": "echo detail", "outputOmitted": true
     }))
@@ -411,23 +395,7 @@ async fn omitted_output_is_read_from_the_live_session() {
 #[tokio::test]
 async fn the_engines_full_input_replaces_the_logged_target() {
     let f = Fixture::new().await;
-    f.host
-        .command(ClientFrame::SendInput {
-            machine: None,
-            context_records: None,
-            req_id: "go".into(),
-            client_request_id: "go".into(),
-            thread_id: f.thread.clone(),
-            text: "go".into(),
-            mode: goat2_contracts::InputMode::Followup,
-            attachments: None,
-            workspace_strategy: None,
-            expected_pool_owner: None,
-            model_override: None,
-            quoted_message: None,
-        })
-        .await
-        .unwrap();
+    f.start_turn().await;
     let logged: TurnItemBody = serde_json::from_value(serde_json::json!({
         "type": "dynamic_tool", "toolName": "goat.goat_call", "input": {"path": "html.render"}, "outputOmitted": true
     }))
@@ -472,23 +440,7 @@ async fn the_engines_full_input_replaces_the_logged_target() {
 /// Shared setup for the goat_call read cases: a live session and a call logged with its target.
 async fn goat_call_read(engine_body: serde_json::Value) -> TurnItemBody {
     let f = Fixture::new().await;
-    f.host
-        .command(ClientFrame::SendInput {
-            machine: None,
-            context_records: None,
-            req_id: "go".into(),
-            client_request_id: "go".into(),
-            thread_id: f.thread.clone(),
-            text: "go".into(),
-            mode: goat2_contracts::InputMode::Followup,
-            attachments: None,
-            workspace_strategy: None,
-            expected_pool_owner: None,
-            model_override: None,
-            quoted_message: None,
-        })
-        .await
-        .unwrap();
+    f.start_turn().await;
     let logged: TurnItemBody = serde_json::from_value(serde_json::json!({
         "type": "dynamic_tool", "toolName": "goat.goat_call", "input": {"path": "html.render"}, "outputOmitted": true
     }))
@@ -594,23 +546,7 @@ async fn a_run_addressed_read_returns_that_runs_item() {
 async fn a_run_addressed_read_asks_the_engine_with_that_runs_locator() {
     let f = Fixture::new().await;
     // A message starts the thread's engine session.
-    f.host
-        .command(ClientFrame::SendInput {
-            machine: None,
-            context_records: None,
-            req_id: "go".into(),
-            client_request_id: "go".into(),
-            thread_id: f.thread.clone(),
-            text: "go".into(),
-            mode: goat2_contracts::InputMode::Followup,
-            attachments: None,
-            workspace_strategy: None,
-            expected_pool_owner: None,
-            model_override: None,
-            quoted_message: None,
-        })
-        .await
-        .unwrap();
+    f.start_turn().await;
     let omitted = |input: &str| -> TurnItemBody {
         serde_json::from_value(serde_json::json!({
             "type": "command_execution", "input": input, "outputOmitted": true
@@ -688,23 +624,7 @@ async fn a_subagent_item_carries_its_runs_activity_from_the_live_session() {
     // No session yet: the log's item, no activity.
     let before = f.get("turn-1:subagent:task-1").await.unwrap();
     assert!(before.subagent_activity.is_none());
-    f.host
-        .command(ClientFrame::SendInput {
-            machine: None,
-            context_records: None,
-            req_id: "go".into(),
-            client_request_id: "go".into(),
-            thread_id: f.thread.clone(),
-            text: "go".into(),
-            mode: goat2_contracts::InputMode::Followup,
-            attachments: None,
-            workspace_strategy: None,
-            expected_pool_owner: None,
-            model_override: None,
-            quoted_message: None,
-        })
-        .await
-        .unwrap();
+    f.start_turn().await;
     let activity: goat2_contracts::SubagentActivity = serde_json::from_value(serde_json::json!({
         "steps": [{"kind": "input", "text": "find the failing test"},
                   {"kind": "model", "model": "gemini-4-neon-high", "text": "The failing test is a.", "tools": ["run_command"]}],
@@ -766,20 +686,13 @@ async fn a_subagent_item_carries_its_runs_activity_from_the_live_session() {
 impl Fixture {
     async fn start_manual_turn(&self, key: &str) -> (String, goat2_contracts::RunId) {
         self.host
-            .command(ClientFrame::SendInput {
-                machine: None,
-                context_records: None,
-                req_id: format!("send-{key}"),
-                client_request_id: key.into(),
-                thread_id: self.thread.clone(),
-                text: "go".into(),
-                mode: goat2_contracts::InputMode::Followup,
-                attachments: None,
-                workspace_strategy: None,
-                expected_pool_owner: None,
-                model_override: None,
-                quoted_message: None,
-            })
+            .command(send_input(
+                &self.thread,
+                &format!("send-{key}"),
+                key,
+                "go",
+                InputMode::Followup,
+            ))
             .await
             .unwrap();
         let turn_id = {

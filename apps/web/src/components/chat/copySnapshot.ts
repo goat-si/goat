@@ -1,5 +1,3 @@
-// Point-and-Ask SnapShot clipboard copy helper (PRD Part 6): copies image blob when available,
-// falling back cleanly to structured text metadata (app/window/accessibleText) without throwing unavailable.
 import type { ChatImageAttachment } from "../../types.ts";
 import { webT } from "../../i18n/index.ts";
 

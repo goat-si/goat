@@ -110,11 +110,8 @@ pub fn prune_expired_episodic(
     Ok(pruned)
 }
 
-/// Total-order position key matching [`collect_unconsumed_episodic_after`]'s sort order:
-/// `('0' for user | '1' for assistant/other, observed_date, entry_id)`.
-///
-/// Persisting this key lets fair traversal resume strictly after the last attempted position even
-/// when the last attempted entry succeeded and was removed from the unconsumed set.
+/// Order by user priority, observation date and entry ID. Persist the key so traversal resumes
+/// even if the last attempted entry was consumed.
 pub(super) fn entry_sort_key(e: &CollectedEpisodicEntry) -> String {
     format!(
         "{}|{}|{}",
@@ -124,15 +121,9 @@ pub(super) fn entry_sort_key(e: &CollectedEpisodicEntry) -> String {
     )
 }
 
-/// Fair round-robin episodic collector: sorts unconsumed entries (`src:user` first, then
-/// chronological `(observed_date, entry_id)`), and rotates so entries strictly after the durable
-/// watermark (`start_after_sort_key`, or legacy `start_after_id`) are visited first (wrapping
-/// around to the head at the tail). Guarantees zero starvation even when hundreds of older entries
-/// fail repeatedly or when a batch's tail item succeeds and disappears from the unconsumed set.
-/// Returns `(batch, bounded, reached_tail)`:
-/// - `bounded`: more unconsumed entries exist beyond `max_entries`
-/// - `reached_tail`: this batch reached (or wrapped past) the end of the sorted unconsumed set,
-///   indicating a complete sweep of the remaining queue.
+/// Resume strictly after the sort watermark or legacy ID and wrap at the tail so repeated
+/// failures cannot starve later entries. Return `(batch, bounded, reached_tail)`. `bounded`
+/// indicates more entries than the limit and `reached_tail` marks a completed sweep.
 pub(super) fn collect_unconsumed_episodic_after(
     memory_root: &Path,
     consumed_ids: &BTreeSet<String>,

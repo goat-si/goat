@@ -1,5 +1,4 @@
 import { webT } from "../i18n/index";
-// Pure list, filter, sort, grouping, and error-classification logic for the GOAT 2 Pulls screen.
 // Adapted from GOAT 1 `apps/web/src/components/pullRequest/{pullRequestList.logic,pullRequestListOptions}.ts`
 // (T3 Code / goat-si, MIT) to `@goat2/contracts-rs` `PullRequestSummary` / `PullRequestListResult`.
 import type {
@@ -317,7 +316,6 @@ export interface PullRequestGroup {
 
 export type PullRequestInvolvementGroupKey = "authored" | "reviewRequested" | "others";
 
-/** Keys of the PRs the viewer authored and was asked to review, from involvement "authored" / "reviewing" lists. */
 export interface PullRequestInvolvementKeys {
   readonly authored: ReadonlySet<string>;
   readonly reviewing: ReadonlySet<string>;
@@ -606,7 +604,6 @@ export function partitionPullRequestsByInvolvement(
     .map((key) => ({ key, label: "", involvement: key, entries: buckets[key] }));
 }
 
-/** Author logins present in the loaded rows, for the author filter (v1 pullRequestList.logic.ts:142-169). */
 export function extractPullRequestAuthors(entries: ReadonlyArray<ListedPullRequest>): ReadonlyArray<string> {
   const byLower = new Map<string, string>();
   for (const entry of entries) {
@@ -644,7 +641,7 @@ export function classifyListError(error: unknown): {
   };
 }
 
-/** True when a project folder has no git remote / forge repository configured (not a forge failure). */
+/** A missing remote is a workspace configuration issue, separate from a forge failure. */
 export function isNoRepositoryError(error: Pick<ProjectPullRequestError, "code" | "reason">): boolean {
   return (
     error.reason === "no_repository" ||

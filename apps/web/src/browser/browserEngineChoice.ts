@@ -7,7 +7,7 @@
 // malformed choice is dropped and the cell's engine alone is used.
 import { isKnownTurnItem, type BrowserEngine, type EngineAttempt, type EngineChoice } from "@goat2/contracts-rs";
 
-import { extractRuntimeTabId } from "../host/agentCursor.ts";
+import { extractRuntimeTabId } from "@goat2/client";
 import type { LogLine } from "../host/wire.ts";
 import { latestComputerUseItems, screenCellAssociations } from "../timeline/screenCellThumbnails.tsx";
 import { asRecord as record } from "~/lib/records.ts";

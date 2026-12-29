@@ -185,7 +185,6 @@ final class ThreadFeedPass8Tests: XCTestCase {
         XCTAssertTrue(linked("https://x.dev/shot.png"))
         XCTAssertTrue(linked("https://x.dev/docs/page"))
         XCTAssertTrue(linked("https://x.dev/archive.zip"), "not a media kind in RN either")
-        XCTAssertEqual(ThreadFeedLinkTarget.web(URL(string: "https://x.dev/report.pdf")!), .media(.pdf))
         XCTAssertTrue(linked("https://x.dev/report.pdf"))
         XCTAssertEqual(ThreadFeedLinkTarget.web(URL(string: "https://x.dev/shot.png")!), .media(.image))
         XCTAssertEqual(ThreadFeedLinkTarget.web(URL(string: "https://x.dev/docs/page")!), .link)

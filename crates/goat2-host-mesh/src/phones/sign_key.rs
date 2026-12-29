@@ -78,7 +78,19 @@ impl Phones {
             expires_at_ms: now.saturating_add(SIGN_KEY_BIND_TTL_MS),
         };
         binds.insert(entry.bind_id.clone(), entry.clone());
+        drop(binds);
+        self.notify_sign_key_binds_changed();
         Ok(entry)
+    }
+
+    /// Subscribe to changes in pending LocalUiOnly sign-key bind confirmations (`host_status` WS push).
+    pub fn watch_sign_key_binds(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.sign_key_binds_watch.subscribe()
+    }
+
+    pub(super) fn notify_sign_key_binds_changed(&self) {
+        self.sign_key_binds_watch
+            .send_modify(|seq| *seq = seq.saturating_add(1));
     }
 
     /// Lists non-expired pending LocalUiOnly sign-key bind confirmations.
@@ -112,6 +124,7 @@ impl Phones {
             binds.retain(|_, b| b.expires_at_ms > now);
             binds.remove(bind_id).ok_or(SignKeyBindError::NotFound)?
         };
+        self.notify_sign_key_binds_changed();
         if !accept {
             return Ok(pending);
         }

@@ -1,6 +1,3 @@
-// Lifted from GOAT v1 apps/desktop/src/electron/ElectronProtocol.ts (adapted: Effect services
-// removed, legacy T3 schemes, origin migration, Clerk and the dev-server proxy dropped).
-// The renderer is served from <scheme>://app/ out of the packaged apps/web build.
 import { readFile, stat } from "node:fs/promises";
 import { extname, join, relative, resolve, sep } from "node:path";
 import * as Electron from "electron";
@@ -16,7 +13,6 @@ export const LIVE_VISUAL_SHELL_PATH = "/live-visual-shell.html";
 // GOAT 2 (Dev) must share nothing with GOAT v1 ("goat" / "goat-dev"); release GOAT 2 gets "goat2" later.
 const DESKTOP_PRODUCTION_SCHEME = "goat2";
 const DESKTOP_DEVELOPMENT_SCHEME = "goat2-dev";
-// GOAT 2 (Nightly) runs beside the Dev app with its own origin (apps/desktop/src/app/desktopChannel.ts).
 const DESKTOP_NIGHTLY_SCHEME = "goat2-nightly";
 
 export function getDesktopUrlForScheme(scheme: string): string {
@@ -36,7 +32,6 @@ export function makeDesktopContentSecurityPolicy(scheme: string): string {
     `connect-src ${connectSources.join(" ")}`,
     `img-src 'self' ${scheme}: blob: data: http: https:`,
     `media-src 'self' ${scheme}: blob: http: https:`,
-    // GOAT 2: the Paper UI loads Inter / Geist Mono from Google Fonts (apps/web/index.html).
     "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
     `font-src 'self' ${scheme}: data: https://fonts.gstatic.com`,
     "worker-src 'self' blob:",
@@ -75,7 +70,6 @@ export function contentSecurityPolicyForDesktopPath(scheme: string, pathname: st
   return shell !== null ? makeLiveVisualShellContentSecurityPolicy() : makeDesktopContentSecurityPolicy(scheme);
 }
 
-/** The security headers of an app-scheme response: its CSP, plus Permissions-Policy and Referrer-Policy on sandbox shells. */
 export function securityHeadersForDesktopPath(scheme: string, pathname: string): Readonly<Record<string, string>> {
   const policy = contentSecurityPolicyForDesktopPath(scheme, pathname);
   return untrustedSandboxShellPath(pathname) !== null
@@ -117,16 +111,13 @@ export function desktopSchemePrivileges(
   ];
 }
 
-/**
- * Must run synchronously during process bootstrap, before Electron emits `ready`.
- */
+// Electron requires scheme registration before ready.
 export function registerDesktopSchemePrivilegesSync(
   extraSchemes: ReadonlyArray<Electron.CustomScheme> = [],
 ): void {
   Electron.protocol.registerSchemesAsPrivileged(desktopSchemePrivileges(extraSchemes));
 }
 
-// v1 resolves content types with effect/http/Mime; GOAT 2 lists what the vite build emits.
 const CONTENT_TYPES: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
   ".js": "text/javascript; charset=utf-8",
@@ -149,14 +140,8 @@ const CONTENT_TYPES: Record<string, string> = {
   ".txt": "text/plain; charset=utf-8",
 };
 
-/**
- * The packaged renderer is built with `--base=./` (scripts/build-dev-app.sh, goat2-release.yml), so a page at a nested
- * route (`/threads/<id>` from a thread link, `/popout/thread/<id>`) asks for `./assets/...`, `./theme-boot.js` under that
- * route (#5665: the window stayed white). Under those two routes a missing non-HTML file is served from the shortest
- * existing suffix of its path inside the web root (`/threads/assets/x.js` -> `/assets/x.js`). Every module of one page
- * resolves against that page's base, so no module loads under two URLs; HTML is never resolved this way, so a shell page
- * keeps its own path and CSP; any other missing file stays missing.
- */
+// Relative asset URLs inherit the nested route in packaged builds. Only retry static assets
+// under those routes. Resolving HTML by suffix could give a shell the wrong CSP.
 const NESTED_APP_ROUTES = [["threads"], ["popout", "thread"]] as const;
 
 async function nestedRouteAsset(root: string, assetPath: string): Promise<string | null> {
@@ -171,7 +156,6 @@ async function nestedRouteAsset(root: string, assetPath: string): Promise<string
   return null;
 }
 
-/** An answer without a body. */
 const empty = (status: number): Response => new Response(null, { status });
 
 export async function serveDesktopAsset(request: Request, assetDirectory: string): Promise<Response> {
@@ -214,7 +198,6 @@ export async function serveDesktopAsset(request: Request, assetDirectory: string
   });
 }
 
-/** Serves the packaged renderer from `assetDirectory` with v1's content security policy. */
 export function registerDesktopProtocol(scheme: string, assetDirectory: string, isDevChannel: boolean): void {
   Electron.protocol.handle(scheme, async (request) => {
     const { pathname } = new URL(request.url);

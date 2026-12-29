@@ -1,7 +1,7 @@
 //! Lane goat2_p1_delegation_delivery, row P1-01.7: a delegated task whose workspace preparation
 //! fails, and is then retried, on another machine.
 
-use super::delegation_delivery::{connect, make_peer_at, remote_task};
+use super::delegation_delivery::{make_peer_at, remote_task};
 use super::*;
 
 fn git_in(dir: &std::path::Path, args: &[&str]) {
@@ -37,17 +37,10 @@ fn inputs_matching(host: &Host, tid: &ThreadId, pred: impl Fn(&str) -> bool) -> 
 /// failure is delivered once.
 #[tokio::test]
 async fn remote_task_preparation_failure_and_retried_success_both_reach_the_origin() {
-    let peer_a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
-    let peer_b = make_peer("peer-b", &["peer-a", "peer-b"], manual_script()).await;
-    connect(&peer_a, &peer_b);
-    let (coord_id, coord_caller) = create_active_thread(
-        &peer_a.host,
-        &peer_a.fake,
-        "coord-prep-retry",
-        "Origin Coord",
-        RuntimeMode::Auto,
-    )
-    .await;
+    let (peer_a, peer_b) = linked_pair().await;
+    let (coord_id, coord_caller) = peer_a
+        .active_thread("coord-prep-retry", "Origin Coord", RuntimeMode::Auto)
+        .await;
     // A repository with no commit yet: its HEAD cannot be the base of a worktree.
     let repo_dir = tempfile::tempdir().unwrap();
     let repo = repo_dir.path().to_path_buf();
@@ -97,7 +90,7 @@ async fn remote_task_preparation_failure_and_retried_success_both_reach_the_orig
         })
         .await
         .unwrap();
-    wait_for_active_caller(&peer_b.host, &peer_b.fake, &task_tid).await;
+    peer_b.active_caller(&task_tid).await;
     peer_b.fake.finish_turn(&task_tid, "Done after retry");
     wait_for_log_matching(&peer_a.host, &coord_id, "success after retry", |t| {
         t.contains("]: completed (observed by GOAT)") && t.contains("> Done after retry")
@@ -175,14 +168,9 @@ async fn local_preparation_case(restart_during_retry: bool) {
     let dir = tempfile::tempdir().unwrap();
     let (peer, settled) = make_peer_at("peer-a", &["peer-a"], dir.path(), 1).await;
     peer.host.start(&settled).await.unwrap();
-    let (coord_id, coord_caller) = create_active_thread(
-        &peer.host,
-        &peer.fake,
-        "coord-local-prep",
-        "Parent",
-        RuntimeMode::Auto,
-    )
-    .await;
+    let (coord_id, coord_caller) = peer
+        .active_thread("coord-local-prep", "Parent", RuntimeMode::Auto)
+        .await;
     let repo_dir = tempfile::tempdir().unwrap();
     let repo = repo_dir.path().to_path_buf();
     git_in(&repo, &["init", "-q", "-b", "main"]);
@@ -240,7 +228,7 @@ async fn local_preparation_case(restart_during_retry: bool) {
         })
         .await
         .unwrap();
-    wait_for_active_caller(&peer.host, &peer.fake, &child).await;
+    peer.active_caller(&child).await;
     let (peer, expected) = if restart_during_retry {
         peer.host.shutdown().await;
         peer.server.abort();

@@ -1,7 +1,5 @@
-//! A node's room: its uplink, client sessions and v2 tunnels (Go's `room` and the room-guarded half of `sock`,
-//! `relayserver.go:1312-2180`). Every operation runs under the room's lock and never waits: writes go to each socket's
-//! [`OutQueue`], timers re-take the lock when they fire, and the server lock is only ever taken inside a room lock,
-//! never the reverse.
+//! Room operations never wait (`relayserver.go:1312-2180`). Enqueue writes, reacquire the room lock in timers
+//! and take the server lock only inside the room lock when both are needed.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
@@ -68,13 +66,11 @@ impl RoomEnv {
     }
 }
 
-/// What a room asks of its server: server-lock updates (taken inside the room lock, never the reverse) and
-/// post-unlock sibling-room over-cap notifications.
+/// Take server locks inside room locks and notify siblings after unlocking.
 pub trait RoomHost: Send + Sync {
     /// Stops counting `k` as unauthenticated and binds the room's meter and quota accounts under `s.mu`.
     fn on_uplink_authed(&self, k: &Sock, billing: &mut RoomBilling, ent: Option<&Entitlement>);
-    /// Under `s.mu`, checks whether `ent` was revoked concurrently; if not, stores it on the server's socket record
-    /// and rebinds the room's quota bucket, returning the shared entitlement.
+    /// Under `s.mu`, recheck revocation before storing the grant and rebinding quota.
     fn swap_uplink_entitlement(
         &self,
         k: &Sock,
@@ -89,8 +85,7 @@ pub trait RoomHost: Send + Sync {
     fn over_cap_siblings(&self, acct: &Arc<Account>, exclude: RoomId);
 }
 
-/// The uplink window or queue share of a session whose own unacknowledged or queued bytes pass
-/// [`LIGHT_SESSION`], given the other sessions in the room; never below [`LIGHT_SESSION`] (`heavyFairShare`).
+/// Heavy sessions retain at least [`LIGHT_SESSION`] of the uplink window or queue.
 pub fn heavy_fair_share(others: usize) -> usize {
     let others = others.max(1);
     if others >= (SOCKET_WINDOW - LIGHT_SESSION) / LIGHT_SESSION {
@@ -122,7 +117,6 @@ pub struct Member {
     pub(super) jwt_expiry: Option<JoinHandle<()>>,
     pub(super) ent_gen: u64,
     pub(super) renewal: RenewalState,
-    // Uplink / auth.
     pub(super) origin: String,
     pub(super) challenge: Option<[u8; CHALLENGE_LEN]>,
     pub(super) ent: Option<Arc<Entitlement>>,
@@ -133,11 +127,9 @@ pub struct Member {
     pub(super) webhook_in_flight: Option<InFlight>,
     /// The wire bytes of the CLOSE frames reserved on this uplink.
     pub(super) close_wire: u64,
-    // Tunnel.
     pub(super) parent_tunnel: Option<SockId>,
     pub(super) client_sid: u32,
     pub(super) tunnel: Option<Tunnel<SockId>>,
-    // Client.
     pub(super) sid: u32,
     pub(super) order: u64,
     pub(super) pending: bool,
@@ -152,7 +144,6 @@ pub struct Member {
     pub(super) held: Option<SockId>,
     pub(super) up_end: u64,
     pub(super) up_unacked: u64,
-    // Traffic & metering.
     pub(super) tally: Option<Arc<SessionTally>>,
     pub(super) tally_q: Option<Arc<OutQueue>>,
     pub(super) tunnel_tally_q: Option<Arc<OutQueue>>,
@@ -437,8 +428,7 @@ impl Room {
         self.lock().members.insert(id, Member::new(sock, out));
     }
 
-    /// Forgets a socket whose handler has ended, returning its `Member` so the caller can finish a plain client's
-    /// traffic tally after `Core::release`.
+    /// Return the member so plain clients can finish traffic accounting after `Core::release`.
     pub(crate) fn leave(&self, id: SockId) -> Option<Member> {
         let mut st = self.lock();
         let removed = st.members.remove(&id).map(|mut m| {
@@ -636,8 +626,7 @@ impl Room {
         ok
     }
 
-    /// Past the pending cap, the oldest pending session of the source holding the most ends 4429 (`makePendingRoomFor`).
-    /// Returns how many evicted pending streams belonged to `caller_tunnel`.
+    /// Evict the busiest source's oldest pending session with 4429. Count evictions from `caller_tunnel`.
     pub(super) fn make_pending_room_for(
         self: &Arc<Self>,
         st: &mut RoomState,
@@ -873,8 +862,7 @@ impl Room {
         true
     }
 
-    /// Kicks socket `k` with 4403 if still open and its current entitlement still satisfies `matches`
-    /// (`kickEntitlements` re-check under room lock after an in-band renewal).
+    /// Recheck the current entitlement under lock before a 4403 kick because renewal can change it.
     pub(crate) fn kick_entitlement(
         self: &Arc<Self>,
         k: SockId,

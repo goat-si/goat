@@ -1,4 +1,7 @@
+import { stripCitationTags } from "./citationTags.ts";
 import { stripInlineMarks } from "./inlineMarkText.ts";
+
+export { stripCitationTags };
 
 // A preview can start with an entire chat message or end halfway through a Markdown span.
 const PREVIEW_PREFIX = 512;
@@ -26,7 +29,7 @@ export function expandableSummary(markdown: string): string {
 
 function scanPreview(markdown: string, preservePlain: boolean): string {
   const prefix = previewPrefix(markdown);
-  const text = stripInlineMarks(prefix);
+  const text = stripCitationTags(stripInlineMarks(prefix));
   let formatted = text !== prefix;
   if (!text) return "";
   const block = /(?:>[ \t]*|#{1,6}[ \t]+|(?:[-*+]|\d{1,9}[.)])[ \t]+(?:\[[ xX]\][ \t]+)?)/y;

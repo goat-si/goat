@@ -25,10 +25,7 @@ export interface SecretCardOnScreen {
 type Subscribe = (listener: () => void) => () => void;
 const cardSubscribers = new Map<string, Subscribe>();
 
-/**
- * Keeps the draft while the card is subscribed, which is while it is on screen. The same card always gets the same
- * function, so React subscribes again only when something in it changed.
- */
+/** Keep the subscription stable so a render alone cannot release the pending card’s secret draft. */
 function cardSubscriber(card: SecretCardOnScreen): Subscribe {
   const { threadId, requestId, formId, pending, takesPastedKey } = card;
   const requestKey = secretRequestDraftKey(threadId, requestId);

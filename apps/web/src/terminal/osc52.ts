@@ -144,12 +144,8 @@ export interface Osc52Scanner {
   reset(): void;
 }
 
-/**
- * Streaming 7-bit-only OSC 52 parser (`ESC ] 52 ; <Pc> ; <Pd> (BEL | ESC \)`).
- * Never treats bare 8-bit C1 bytes `0x9d`/`0x9c` as OSC controls, preventing collisions with
- * UTF-8 multi-byte continuation bytes (e.g. Korean Hangul `'한'` = `0xed 0x95 0x9c`, `'핝'` = `0xed 0x95 0x9d`).
- * Non-52 OSC sequences drop immediately without buffering; CAN (`0x18`) / SUB (`0x1a`) abort cleanly.
- */
+/** Use 7-bit OSC controls because 0x9d and 0x9c can be UTF-8 continuation bytes in Hangul.
+ * Drop other OSC sequences without buffering and abort on CAN or SUB. */
 export function createOsc52Scanner(): Osc52Scanner {
   let state: State = "ground";
   let target: number[] = [];

@@ -23,7 +23,6 @@ const ACP_DISTRIBUTIONS: ReadonlyArray<readonly [string, { key: WebTranslationKe
 
 const optionLabel = (label: { key: WebTranslationKey } | { text: string }, tr: (key: WebTranslationKey) => string) => ("key" in label ? tr(label.key) : label.text);
 
-/** What a shell takes as a variable name; the Add button and the hint under it share the rule. */
 const ENV_VAR_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 /** Match GOAT v1 `CLAUDE_AUTO_COMPACT_WINDOW_PATTERN` (`100_000..=1_000_000`). */
@@ -58,7 +57,6 @@ export function validateOpenCodeServerUrl(raw: string): string | null {
   }
 }
 
-/** The collapsed "Details" row of a provider and its settings: program, arguments, home folder, variables, version. */
 export function ProviderDetailsSection({ e, open, onToggle }: { e: ServerProviderEntry; open: boolean; onToggle: () => void }) {
   const tr = useWebT();
   const call = useProviderCall();
@@ -389,5 +387,4 @@ export function ProviderDetailsSection({ e, open, onToggle }: { e: ServerProvide
   );
 }
 
-/** The home-folder setting each driver takes (lane E providers module: codex and claudeAgent homePath). */
 const HOME_KEYS: Readonly<Record<string, string>> = { codex: "homePath", claudeAgent: "homePath" };

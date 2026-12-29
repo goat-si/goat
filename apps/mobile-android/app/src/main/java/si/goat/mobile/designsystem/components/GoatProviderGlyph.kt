@@ -958,27 +958,69 @@ enum class GoatProviderKind(val displayName: String) {
 
         private val tokenAliasMap: Map<String, GoatProviderKind> = mapOf(
             "codex" to CODEX,
+            "codexcli" to CODEX,
             "openai" to CODEX,
+            "openaicodex" to CODEX,
             "chatgpt" to CODEX,
             "gpt" to CODEX,
             "claude" to CLAUDE,
+            "claudeagent" to CLAUDE,
+            "claudecloud" to CLAUDE,
+            "claudecode" to CLAUDE,
             "anthropic" to CLAUDE,
             "grok" to GROK,
+            "grokbuild" to GROK,
             "xai" to GROK,
             "antigravity" to ANTIGRAVITY,
             "agy" to ANTIGRAVITY,
             "gemini" to GEMINI,
+            "geminiagent" to GEMINI,
             "google" to GEMINI,
+            "googleai" to GEMINI,
             "opencode" to OPENCODE,
+            "opencodev2" to OPENCODE,
             "pi" to PI,
+            "piacp" to PI,
+            "ohmypi" to PI,
             "muse" to MUSE,
+            "musecode" to MUSE,
             "fx" to FX,
             "acp" to ACP,
+            "acpregistry" to ACP,
             "omo" to OMO,
             "mhc" to MHC,
             "devin" to DEVIN,
+            "devincloud" to DEVIN,
             "aside" to ASIDE,
         )
+
+        private val retiredCompacts: Set<String> = setOf(
+            "cursor", "cursorcloud", "cursoragent", "geminicli", "acpregistrygemini",
+        )
+
+        private fun stripTrailingDigits(value: String): String {
+            var end = value.length
+            while (end > 0 && value[end - 1] in '0'..'9') {
+                end--
+            }
+            return value.substring(0, end)
+        }
+
+        private fun compactLower(raw: String?): String =
+            raw?.filter { it.isLetterOrDigit() }?.lowercase().orEmpty()
+
+        private fun isRetiredCompact(raw: String?, includeAcpGemini: Boolean = false): Boolean {
+            val compact = compactLower(raw)
+            if (compact.isEmpty()) return false
+            val stripped = stripTrailingDigits(compact)
+            if (compact in retiredCompacts || stripped in retiredCompacts) return true
+            return includeAcpGemini && (compact == "gemini" || stripped == "gemini")
+        }
+
+        private fun isRetiredGeminiCliLabel(label: String?): Boolean {
+            val compact = compactLower(label)
+            return compact == "geminicli" || stripTrailingDigits(compact) == "geminicli"
+        }
 
         private val nonAlphaNumeric = Regex("[^a-z0-9]+")
 
@@ -988,7 +1030,7 @@ enum class GoatProviderKind(val displayName: String) {
          * Unknown or empty strings fall back cleanly to [GENERIC].
          */
         fun resolve(raw: String?, modelId: String? = null): GoatProviderKind {
-            if (raw?.filter { it.isLetterOrDigit() }?.lowercase() in setOf("cursor", "cursorcloud", "cursoragent", "geminicli", "acpregistrygemini")) return GENERIC
+            if (isRetiredCompact(raw)) return GENERIC
             val fromProvider = resolveSingle(raw)
             if (fromProvider != GENERIC || modelId.isNullOrBlank()) {
                 return fromProvider
@@ -1002,11 +1044,12 @@ enum class GoatProviderKind(val displayName: String) {
          * its id and name may say which ("Gemini CLI"); its model does not.
          */
         fun resolveInstance(driver: String?, instanceId: String?, label: String? = null, modelId: String? = null): GoatProviderKind {
-            if (driver?.filter { it.isLetterOrDigit() }?.lowercase() in setOf("cursor", "cursorcloud", "cursoragent", "geminicli") ||
-                driver.equals("acpRegistry", ignoreCase = true) && (instanceId?.filter { it.isLetterOrDigit() }?.lowercase() in setOf("gemini", "acpregistrygemini") || label?.filter { it.isLetterOrDigit() }?.equals("geminicli", ignoreCase = true) == true)) return GENERIC
+            val isAcpRegistry = driver.equals("acpRegistry", ignoreCase = true)
+            if (isRetiredCompact(driver) ||
+                (isAcpRegistry && (isRetiredCompact(instanceId, includeAcpGemini = true) || isRetiredGeminiCliLabel(label)))) return GENERIC
             val own = resolveSingle(driver)
             if (own != GENERIC && own != ACP) return own
-            if (instanceId?.filter { it.isLetterOrDigit() }?.lowercase() in setOf("cursor", "cursorcloud", "cursoragent", "geminicli", "acpregistrygemini") || label?.filter { it.isLetterOrDigit() }?.equals("geminicli", ignoreCase = true) == true) return GENERIC
+            if (isRetiredCompact(instanceId) || isRetiredGeminiCliLabel(label)) return GENERIC
             val hints = if (own == ACP) sequenceOf(instanceId, label) else sequenceOf(instanceId, label, modelId)
             return hints.map(::resolveSingle).firstOrNull { it != GENERIC && it != ACP } ?: own
         }
@@ -1017,13 +1060,15 @@ enum class GoatProviderKind(val displayName: String) {
 
             val lowered = trimmed.lowercase()
             val compact = lowered.filter { it.isLetterOrDigit() }
-            if (compact in setOf("geminicli", "acpregistrygemini")) return GENERIC
-            exactAliasMap[compact]?.let { return it }
+            val strippedCompact = stripTrailingDigits(compact)
+            if (compact in retiredCompacts || strippedCompact in retiredCompacts) return GENERIC
+            (exactAliasMap[compact] ?: exactAliasMap[strippedCompact])?.let { return it }
 
             val tokens = lowered.split(nonAlphaNumeric).filter { it.isNotEmpty() }
             var matchedAcp = false
             for (token in tokens) {
-                val matched = tokenAliasMap[token] ?: continue
+                val strippedToken = stripTrailingDigits(token)
+                val matched = tokenAliasMap[token] ?: tokenAliasMap[strippedToken] ?: continue
                 if (matched == ACP) {
                     matchedAcp = true
                 } else {

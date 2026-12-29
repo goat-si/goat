@@ -127,4 +127,6 @@
     <string name="library_rn_b10e0ade06466967" formatted="false">Фильтр артефактов по названию</string>
     <string name="library_rn_e3fcb9e22b8fd16d" formatted="false">Артефакты недоступны для этой машины.</string>
     <string name="library_rn_e64bb3c15cedadda" formatted="false">Подключите машину, чтобы читать страницы, диаграммы и отчёты, сохранённые там вашими агентами.</string>
+
+    <string name="b34_artifact_unavailable">Больше недоступно</string>
 </resources>

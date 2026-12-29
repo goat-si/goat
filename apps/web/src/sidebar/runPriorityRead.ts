@@ -7,12 +7,10 @@ export interface PriorityReadList {
   /** Rows released by reads that have not settled yet, with how many plans released each. */
   readonly releasingKeys: Map<string, number>;
   readonly releasedKeys: Set<string>;
-  /** The Priority ranks of the rows as the list shows them now. */
   readonly ranks: () => ReadonlyMap<string, unknown> | undefined;
   readonly keyOf: (thread: EnvironmentThreadShell) => string;
   readonly storeKeyOf: (thread: EnvironmentThreadShell) => string;
   readonly takePendingCards: () => void;
-  /** Places every row again. */
   readonly redraw: () => void;
   readonly markThreadsRead: (storeKeys: readonly string[]) => Promise<ReadonlySet<string>>;
 }

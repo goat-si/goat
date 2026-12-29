@@ -1,18 +1,12 @@
-//! Login-shell single-script extractor and GNU/POSIX `env` wrapper normalizer.
-//!
-//! Used by [`crate::exec_approval`] to pin exact raw script bytes on login-shell allow-once
-//! approvals while rejecting `env` wrappers or shell flag sequences that could spoof `argv[0]`,
-//! mutate CWD, split arguments, or smuggle trailing positional arguments (`$0`, `$1`, ...).
+//! Extract the exact script bytes for one-time login-shell approvals in [`crate::exec_approval`].
+//! Accept direct shell commands or supported GNU/POSIX `env` wrappers. Reject extra positional arguments.
 
 use std::path::Path;
 
 use crate::permission_ceiling::ExecApprovalError;
 
-/// Skip one or more leading `env` wrappers (`/usr/bin/env`, `env`, `-i`, `-u VAR`, `--`, `-`,
-/// `NAME=VALUE`) using GNU/POSIX `env`'s 3-phase grammar to locate the real invoked shell binary.
-///
-/// Fails closed on GNU `env -S`/`--split-string`, `env -a`/`--argv0` (login-shell `argv[0]`
-/// spoofing), `env -C`/`--chdir` (which would bypass canonical CWD binding), and any unknown flag.
+/// Unwrap nested `env` options, assignments and commands in order. Reject argument splitting,
+/// `argv[0]` overrides, CWD changes and unknown options to preserve approval bindings.
 fn unwrap_env_prefix<'a>(mut argv: &'a [&'a str]) -> Result<&'a [&'a str], ExecApprovalError> {
     loop {
         let Some(first) = argv.first().copied() else {

@@ -1,13 +1,9 @@
 import CoreGraphics
 import Foundation
 import ImageIO
-import SwiftUI
 import UniformTypeIdentifiers
 import XCTest
 @testable import GoatMobileiOSCore
-#if canImport(UIKit)
-import UIKit
-#endif
 
 /// Build 25 lanes I3 and I7: New Task defaults, large photos and connector truth
 /// (GP-14, ST-02, NQ-05, GP-01, GP-02, GP-03, GP-17; NQ-01 stays fixed).
@@ -644,43 +640,5 @@ final class Build25NewTaskConnectorsTests: XCTestCase {
         await model.refresh(preservingSnapshotOnFailure: true)
         XCTAssertEqual(model.selectedComputerID, Self.active)
         XCTAssertNil(model.snapshot, "the removed computer's connectors must not show under another name")
-    }
-
-    // MARK: - Pictures of the changed page
-
-    func testWriteConnectorSnapshots() async throws {
-        #if canImport(UIKit)
-        guard let path = ProcessInfo.processInfo.environment["GOAT_SNAPSHOT_DIR"], !path.isEmpty else {
-            throw XCTSkip("Set GOAT_SNAPSHOT_DIR to write snapshots")
-        }
-        let folder = URL(fileURLWithPath: path, isDirectory: true)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let (client, bridge, _) = makeClient(), held = Self.externalAction
-        bridge.penHttpRequestHandler = { request in
-            let body = request.path == "/api/connectors/bots" ? #"{"bots":[{"botId":"goat","name":"GOAT Bot"}]}"#
-                : #"{"connectors":[{"id":"gmail","displayName":"Gmail","enabled":true,"onboardingState":"connected","health":"healthy"},{"id":"linear","displayName":"Linear","enabled":true,"onboardingState":"connected","health":"refused","healthDetail":"The server refused the token."}],"pendingApprovals":\#(held)}"#
-            return PenHttpUploadResponse(status: 200, contentType: "application/json", body: body)
-        }
-        let model = makeConnectorsModel(client)
-        await model.refresh()
-        for scheme in [ColorScheme.light, .dark] {
-            let palette = GoatColorPalette.resolved(for: scheme)
-            let page = NavigationStack { SettingsBotConnectorsPage(model: model) }
-            let controller = UIHostingController(rootView: page.environment(\.goatPalette, palette).tint(palette.focus.color))
-            controller.overrideUserInterfaceStyle = scheme == .dark ? .dark : .light
-            let size = CGSize(width: 402, height: 1300)
-            let window = UIWindow(frame: CGRect(origin: .zero, size: size))
-            window.rootViewController = controller
-            window.makeKeyAndVisible()
-            controller.view.layoutIfNeeded()
-            // discipline-allow: test-fixed-sleep layout settles before a headless render; no child process or deadline
-            try? await Task.sleep(for: .milliseconds(600))
-            let image = UIGraphicsImageRenderer(size: size).image { controller.view.layer.render(in: $0.cgContext) }
-            try XCTUnwrap(image.pngData()).write(to: folder.appendingPathComponent("connectors-\(scheme == .dark ? "dark" : "light").png"))
-            window.isHidden = true
-        }
-        #else
-        throw XCTSkip("Snapshot rendering needs UIKit")
-        #endif
     }
 }

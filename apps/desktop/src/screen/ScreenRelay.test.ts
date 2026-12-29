@@ -946,3 +946,54 @@ test("query observations validate and preserve the unfiltered diff base", async 
   assert.equal(mixed.kind, "refused");
   if (mixed.kind === "refused") assert.equal(mixed.reason, "params_not_allowed");
 });
+
+test("zombie socket that stops receiving pings/frames is closed, ports disposed, and reconnected", () => {
+  const h = harness();
+  const socket = h.attach();
+  socket.receive({ type: "screen_tab_request", browserPolicy: OPEN_POLICY, id: ID, threadKey: "env:t", budgetMs: 5_000, deadlineAtMs: 6_000, request: { op: "observe", tabRef: REF } });
+  const activeWatchdog = () => h.timers.filter((t) => !t.cancelled && t.ms > 1_000).at(-1);
+  const firstWatchdog = activeWatchdog();
+  assert.ok(firstWatchdog && firstWatchdog.ms === 90_000, "expected 90 s liveness watchdog");
+  // Ping at +50s resets liveness: firing at +90s re-arms for 50s without dropping.
+  h.advance(50_000);
+  socket.receive({ type: "ping", at: "t1" });
+  assert.equal(socket.sent.at(-1)?.["type"], "pong");
+  h.advance(40_000);
+  firstWatchdog.run();
+  assert.equal(h.relay.attached, true);
+  assert.equal(socket.closed, false);
+  const rearmed = activeWatchdog();
+  assert.ok(rearmed && rearmed !== firstWatchdog && rearmed.ms === 50_000);
+  // Silence for the remaining 50s (no onclose): zombie detected -> drop, dispose ports, reconnect.
+  h.advance(50_000);
+  rearmed.run();
+  assert.equal(h.relay.attached, false);
+  assert.equal(socket.closed, true);
+  assert.equal(h.port.disposed(), true);
+  assert.ok(h.logs.some((line) => line.includes("silent")));
+  const reconnect = h.timers.filter((t) => !t.cancelled).at(-1)!;
+  assert.equal(reconnect.ms, 100);
+  reconnect.run();
+  assert.equal(h.sockets.length, 2);
+  h.relay.stop();
+});
+
+test("zombie handshake that never opens is aborted after livenessTimeoutMs and retried", () => {
+  const h = harness();
+  h.relay.update({ wsUrl: "ws://127.0.0.1:3873/ws", token: "ui-token", credential: CREDENTIAL });
+  const stuck = h.sockets[0]!;
+  const watchdog = h.timers.filter((t) => !t.cancelled).at(-1)!;
+  assert.equal(watchdog.ms, 90_000);
+  h.advance(90_000);
+  watchdog.run();
+  assert.equal(stuck.closed, true);
+  const reconnect = h.timers.filter((t) => !t.cancelled).at(-1)!;
+  assert.equal(reconnect.ms, 100);
+  reconnect.run();
+  assert.equal(h.sockets.length, 2);
+  h.relay.stop();
+  const nanTimers: unknown[] = [];
+  const nanRelay = createScreenRelay({ automation: { epoch: EPOCH, portFor: () => fakePort().port }, connect: (url) => new FakeSocket(url), machine: "mac", log: () => {}, livenessTimeoutMs: Number.NaN, setTimer: (_fn, ms) => (nanTimers.push(ms), ms), clearTimer: () => {} });
+  nanRelay.update({ wsUrl: "ws://127.0.0.1:3873/ws", token: "ui-token", credential: CREDENTIAL });
+  assert.equal(nanTimers.length, 0); nanRelay.stop();
+});

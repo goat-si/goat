@@ -387,7 +387,7 @@ export function useThreadSearch(
   const port = usePalettePort();
   const client = useOptionalHostClient();
   const clientConnected = useSyncExternalStore(
-    client ? client.subscribe : NO_HOST_SUBSCRIBE,
+    client ? (typeof client.subscribeConnection === "function" ? client.subscribeConnection : client.subscribe) : NO_HOST_SUBSCRIBE,
     client ? () => client.getSnapshot().connection === "open" : READ_HOST_DISCONNECTED,
     READ_HOST_DISCONNECTED,
   );
@@ -412,9 +412,7 @@ export function useThreadSearch(
   // so 1-2 char Latin queries skip remote RPCs while 2-char Korean/CJK tokens do trigger remote search.
   const hasSearchableToken =
     options?.titlesOnly !== true && messageSearchTokens(trimmed).long.length > 0;
-  // When disconnected, lifted CommandPaletteThreadItems filters `environmentIds` down to `[]`
-  // (only `connection.phase === "connected"`). Treat an offline searchable query with no connected
-  // environments as an active offline zero-host failure (Verdict 97) so the alert + Retry still render.
+  // Offline, the palette filters out every host. A searchable query still needs the error and Retry.
   const offlineFailure =
     !connected &&
     (hasLocalEnv || environmentIds.length === 0) &&

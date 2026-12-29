@@ -1,6 +1,4 @@
-//! The text and bookkeeping of sending watch updates to a thread: the actor's refusal reasons, the
-//! closing note, one input for several updates, and recording what an input delivered. Moved out
-//! of goat2-host-core core/pr_watch/batch.rs (Wave F).
+//! Batch watch updates per thread and track refusals, closing notes and delivery.
 
 use goat2_contracts::ThreadId;
 

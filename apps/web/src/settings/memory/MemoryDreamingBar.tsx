@@ -1,4 +1,3 @@
-// Prominent top-of-Memory-tab Dreaming model & execution bar reusing GOAT's exact ModelChip.
 import type { MachineRef, ModelSelection } from "@goat2/contracts-rs";
 import type { MemoryDreamModelConfig, MemoryStatusDetail } from "../../host/memory.ts";
 import { useWebT } from "../../i18n/index.ts";

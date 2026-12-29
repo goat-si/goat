@@ -1,12 +1,8 @@
-//! `markdownTextLines` (`apps/forge-helper/src/markdown-text-lines.ts`, remark-parse + remark-gfm): the prose
-//! lines a reader sees in GitHub-flavored Markdown, from paragraphs and headings at any depth of block
-//! quotes, lists and footnote definitions. Code, raw HTML, tables and Markdown syntax are left out, so
-//! a line can be tested for what it starts with (the description HOLD of `pr.merge_hold`).
-//!
-//! The CommonMark block phase runs here (classifiers in `markdown_syntax.rs`); `markdown_inline.rs`
-//! turns each paragraph or heading into the text remark's inline nodes carry. A corpus of the helper's
-//! own answers (`tests/fixtures/forge-contract/v1-wire/markdown-lines.json`) checks both. Named character
-//! references are limited to a common subset (an unknown name stays literal text).
+//! Extract `pr.merge_hold` prose as in `apps/forge-helper/src/markdown-text-lines.ts`
+//! (remark/GFM). Keep headings and paragraphs nested in quotes, lists or footnotes. Skip code
+//! blocks, raw HTML, tables and markup. `markdown_syntax.rs` classifies blocks and
+//! `markdown_inline.rs` extracts text, leaving unknown entities literal. See
+//! `tests/fixtures/forge-contract/v1-wire/markdown-lines.json`.
 
 use std::collections::HashSet;
 

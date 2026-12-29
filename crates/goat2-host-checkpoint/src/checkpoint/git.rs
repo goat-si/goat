@@ -1,13 +1,5 @@
-//! Running the `git` program for checkpoints (port of GOAT v1 `apps/server/src/vcs/VcsProcess.ts`
-//! @ 916b5ccc1b2, the parts checkpoints use).
-//!
-//! v1 rules kept: repository selectors the host inherited (`GIT_DIR` and friends) are unset so git
-//! finds the repository from the working folder (:160-176); `LANGUAGE=C` so failures read in English
-//! (:263-266); the server config `safe.bareRepository=explicit`, `maintenance.auto=false`,
-//! `gc.auto=0`, `core.hooksPath=/dev/null` (`NUL` on Windows), and `core.fsmonitor=false` goes in
-//! through `GIT_CONFIG_COUNT` (:145-157); 30 s default timeout, 1,000,000 byte default output cap
-//! with truncate or error behaviour (:65-66, :270-274); at most 8 git processes at once (:67). The
-//! process group is killed when its future is dropped or times out.
+//! Bounded Git subprocesses for checkpoints. Clear inherited repository selectors so Git
+//! uses the working folder and kill the process group on timeout or cancellation.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -23,14 +15,10 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 use tokio::sync::Semaphore;
 
-/// v1 `VcsProcess.ts:65`.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
-/// v1 `VcsProcess.ts:66`.
 pub const DEFAULT_MAX_OUTPUT_BYTES: usize = 1_000_000;
-/// v1 `VcsProcess.ts:67` (`VCS_PROCESS_CONCURRENCY`).
 const GIT_CONCURRENCY: usize = 8;
 
-/// v1 `VcsProcess.ts:159-168` (`REPOSITORY_SELECTORS`).
 const REPOSITORY_SELECTORS: [&str; 7] = [
     "GIT_DIR",
     "GIT_WORK_TREE",
@@ -41,7 +29,6 @@ const REPOSITORY_SELECTORS: [&str; 7] = [
     "GIT_ALTERNATE_OBJECT_DIRECTORIES",
 ];
 
-/// Maximum stderr bytes retained from a git invocation.
 const MAX_STDERR_BYTES: usize = 64 * 1024;
 /// Maximum time to wait for `stderr` EOF after git has exited (guards against leaked grandchild FDs).
 const STDERR_DRAIN_GRACE: Duration = Duration::from_millis(500);
@@ -52,8 +39,7 @@ const HOOKS_DISABLED: &str = "NUL";
 #[cfg(not(windows))]
 const HOOKS_DISABLED: &str = "/dev/null";
 
-/// v1 `VcsProcess.ts:145-149` (`SERVER_GIT_CONFIG`), plus hook/fsmonitor hardening so
-/// repository-controlled `.git/hooks/` and `core.fsmonitor` cannot execute code as `goat2-host`.
+/// Disable hooks and fsmonitor to keep them from running repository code as the host.
 const SERVER_GIT_CONFIG: [(&str, &str); 5] = [
     ("safe.bareRepository", "explicit"),
     ("maintenance.auto", "false"),
@@ -79,8 +65,7 @@ const FULL_FSYNC_ARG: &str = "core.fsyncMethod=fsync";
 const BATCH_FSYNC_ARG: &str = "core.fsyncMethod=batch";
 const WRITEOUT_ONLY_FSYNC_ARG: &str = "core.fsyncMethod=writeout-only";
 
-/// v1 canRetryFullFsync: "fsync error on <path>: operation not supported", or a ref write's bare
-/// "cannot update ref <ref>: couldn't write '<path>.lock'".
+/// Recognize unsupported full fsync and Git's generic ref lock write failure.
 fn can_retry_full_fsync(stderr: &str) -> bool {
     stderr.lines().any(|line| {
         let l = line.trim_end_matches('\r').to_lowercase();
@@ -99,11 +84,9 @@ pub type ChunkFn<'a> = dyn FnMut(&[u8]) -> bool + Send + 'a;
 pub enum Overflow {
     /// Keep the first `max_output` bytes, stop the process, mark the result truncated.
     Truncate,
-    /// Fail the command.
     Error,
 }
 
-/// One git call.
 #[derive(Debug, Clone)]
 pub struct Git {
     cwd: PathBuf,
@@ -120,7 +103,6 @@ pub struct Git {
     private_folders: Vec<PathBuf>,
 }
 
-/// A finished git call.
 #[derive(Debug, Clone, Default)]
 pub struct GitOutput {
     pub code: i32,
@@ -239,7 +221,6 @@ impl Git {
     }
 
     fn command_name(&self) -> String {
-        // The first word that is not a -c option or its value: "diff", "add", ...
         let mut skip = false;
         for arg in &self.args {
             let arg = arg.to_string_lossy();
@@ -259,18 +240,15 @@ impl Git {
         "git".to_owned()
     }
 
-    /// What a plain start and one behind the Vault fence have in common. `private` is the work folder with a private git folder.
     fn configure(&self, cmd: &mut std::process::Command, private: Option<&(PathBuf, PathBuf)>) {
         cmd.args(&self.args).current_dir(&self.cwd);
         for key in REPOSITORY_SELECTORS {
             cmd.env_remove(key);
         }
-        // #5909: a folder that is no repository is checkpointed through its private git folder.
         if let Some((root, git_dir)) = private {
             cmd.env("GIT_DIR", git_dir).env("GIT_WORK_TREE", root);
         }
-        // Without optional locks a read never rewrites the person's index just to refresh it. The
-        // commands that must write an index (add, reset, restore, read-tree, update-index) still do.
+        // Suppress optional index refreshes while allowing explicit writes.
         cmd.env("LANGUAGE", "C")
             .env("GIT_TERMINAL_PROMPT", "0")
             .env("GIT_OPTIONAL_LOCKS", "0");
@@ -297,8 +275,7 @@ impl Git {
         self.run_with(None).await
     }
 
-    /// Stream stdout to `on_chunk` instead of keeping it (v1 `onStdoutChunk`); `on_chunk` returns
-    /// false to stop git early (the result is then marked truncated).
+    /// Returning false from `on_chunk` stops Git and marks the result truncated.
     pub async fn scan(self, on_chunk: &mut ChunkFn<'_>) -> Result<GitOutput, GitError> {
         self.run_with(Some(on_chunk)).await
     }
@@ -326,10 +303,8 @@ impl Git {
             .await
             .map_err(refused)?;
         let is_fenced = found.fence.is_some();
-        // Only now, because the search can wait for an install.
         let _permit = permits().acquire().await.ok();
-        // Windows: git and all it starts share a job, which ends with this call unless git exits
-        // by itself (git on PATH there is a wrapper around the real one).
+        // On Windows, keep the PATH wrapper and its descendants in one job.
         let (mut child, tree) = match found.fence {
             Some(request) => {
                 let fenced = fenced_command(request, &found.path, self.stdin.is_some(), configure);
@@ -367,8 +342,7 @@ impl Git {
         let max_output = self.max_output;
         let stderr_buf = Arc::new(Mutex::new(Vec::<u8>::new()));
         let stderr_buf_writer = Arc::clone(&stderr_buf);
-        // stderr drains on its own task so git never blocks on a full stderr pipe. Bounded after
-        // child exit and aborted on drop so a leaked grandchild FD never wedges semaphore permits.
+        // Drain stderr concurrently and bound the wait for EOF so leaked FDs cannot tie up permits.
         let mut stderr_task = AbortOnDrop(tokio::spawn(async move {
             let mut buf = [0u8; 8 * 1024];
             loop {
@@ -477,8 +451,7 @@ impl Git {
         } else {
             status.code().unwrap_or(-1)
         };
-        // v1 VcsProcess.ts:219-228, 336-355: on macOS network mounts can reject F_FULLFSYNC; retry a
-        // durable write once with writeout-only (Linux writeout-only only starts writeback: no fallback).
+        // macOS network mounts may reject full fsync. Linux writeout-only cannot guarantee durability.
         if cfg!(target_os = "macos")
             && code != 0
             && !scanning

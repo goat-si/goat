@@ -799,3 +799,66 @@ test("a verified engine group is signalled as soon as its own probe answers, not
     rmSync(dataDir, { recursive: true, force: true });
   }
 });
+
+test("setSpawnReady never blocks attaching to a live host, and gates only spawning", async (t) => {
+  const dataDir = mkdtempSync(join(tmpdir(), "goat2-desktop-spawn-gate-"));
+  const freshDir = mkdtempSync(join(tmpdir(), "goat2-desktop-spawn-gate-fresh-"));
+  const owner = await harness(t, "normal", { dataDir }, { GOAT2_DATA_DIR: dataDir });
+  const attacher = await harness(t, "normal", { dataDir }, { GOAT2_DATA_DIR: dataDir });
+  const spawner = await harness(t, "normal", { dataDir: freshDir }, { GOAT2_DATA_DIR: freshDir });
+  try {
+    // Start a live host in dataDir first.
+    owner.supervisor.start();
+    await owner.reached("ready");
+
+    // Attacher has a never-resolving spawn gate: attaching to the live host must succeed immediately.
+    attacher.supervisor.setSpawnReady(new Promise<void>(() => undefined));
+    attacher.supervisor.start();
+    await attacher.reached("ready");
+    assert.equal(attacher.supervisor.state.mode, "attached");
+    assert.equal(attacher.pids("host").length, 0, "attacher must not spawn a second host");
+
+    // Spawner has no running host in freshDir: must wait for the spawn gate before spawning.
+    let releaseSpawn!: () => void;
+    let markSubscribed!: () => void;
+    const subscribed = new Promise<void>((resolve) => { markSubscribed = resolve; });
+    const innerGate = new Promise<void>((resolve) => { releaseSpawn = resolve; });
+    const trackedGate = {
+      then<T1 = void, T2 = never>(
+        onFulfilled?: ((value: void) => T1 | PromiseLike<T1>) | null,
+        onRejected?: ((reason: unknown) => T2 | PromiseLike<T2>) | null,
+      ) {
+        markSubscribed();
+        return innerGate.then(onFulfilled, onRejected);
+      },
+    } as Promise<void>;
+    spawner.supervisor.setSpawnReady(trackedGate);
+    spawner.supervisor.start();
+    await subscribed;
+    assert.equal(spawner.supervisor.state.phase, "starting");
+    assert.equal(spawner.pids("host").length, 0, "spawner must wait on spawnReady before spawning");
+    releaseSpawn();
+    await spawner.reached("ready");
+    assert.equal(spawner.supervisor.state.mode, "owned");
+    assert.equal(spawner.pids("host").length, 1);
+
+    // A rejected spawnReady gate logs and continues spawning instead of stranding "starting".
+    const rejectedDir = mkdtempSync(join(tmpdir(), "goat2-desktop-spawn-gate-rej-"));
+    const rej = await harness(t, "normal", { dataDir: rejectedDir }, { GOAT2_DATA_DIR: rejectedDir });
+    try {
+      rej.supervisor.setSpawnReady(Promise.reject(new Error("gate boom")));
+      rej.supervisor.start();
+      await rej.reached("ready");
+      assert.equal(rej.supervisor.state.mode, "owned");
+    } finally {
+      await rej.supervisor.stop();
+      rmSync(rejectedDir, { recursive: true, force: true });
+    }
+  } finally {
+    await spawner.supervisor.stop();
+    await attacher.supervisor.stop();
+    await owner.supervisor.stop();
+    rmSync(dataDir, { recursive: true, force: true });
+    rmSync(freshDir, { recursive: true, force: true });
+  }
+});

@@ -57,10 +57,8 @@ impl NativeOverlayBridge {
         None
     }
 
-    /// Clears all desktop bindings for a thread (e.g., thread/foreground end). Uses `reason:
-    /// "idle"` so the shared macOS helper does not terminate its `McpNativeSession` for other
-    /// active threads (v1 `ComputerUseOverlay.ts:184-186`). Also queues `host_cursor_forget` for
-    /// every unbound target in the thread.
+    /// Unbind the thread and queue `host_cursor_forget` per target. Use idle so the helper keeps
+    /// other threads' MCP sessions alive (v1 ComputerUseOverlay.ts:184-186).
     pub fn unbind_thread(&mut self, thread_id: &ThreadId) -> Option<Value> {
         let unbound_keys: Vec<String> = self
             .bindings
@@ -228,12 +226,9 @@ impl NativeOverlayBridge {
         std::mem::take(&mut self.pending_cursor_forgets)
     }
 
-    /// Projects the currently active desktop overlay state into a monotonic cross-OS
-    /// [HostCursorFrame] at global screen coordinates `(x, y)` for daemon-backed transports.
-    ///
-    /// Returns `None` if no target is active, if `(x, y)` is non-finite, or if capture/suppression
-    /// is holding the cursor hidden (in which case a `visible: false` frame is emitted only when
-    /// explicitly requested via [Self::build_hidden_host_cursor_frame]).
+    /// Build a monotonic daemon [HostCursorFrame] at finite global coordinates for a visible
+    /// active target. During capture or suppression only [Self::build_hidden_host_cursor_frame]
+    /// may emit a hidden frame.
     pub fn build_active_host_cursor_frame(
         &self,
         emitter: &mut HostCursorEmitter,
@@ -332,10 +327,8 @@ impl NativeOverlayBridge {
         if let Some(turn) = self.turn_active.get(&turn_key)
             && turn.target_id != identity.target_id
         {
-            // Different target within the SAME turn (A -> B -> A): any strictly older generation
-            // (< turn.generation) is always stale even after the newer target ends (e.g. a
-            // replayed same-sequence overlayOnly event for A after B is evicted). Equal generation
-            // cannot overtake a live target.
+            // Even after B ends, reject older A generations from this turn. Equal generations
+            // cannot displace a live target.
             let allowed = identity.generation > turn.generation
                 || (identity.generation == turn.generation && turn.hidden);
             if !allowed {

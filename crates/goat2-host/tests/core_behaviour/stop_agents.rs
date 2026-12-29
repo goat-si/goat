@@ -45,20 +45,7 @@ fn statuses(value: &CommandValue) -> Vec<(StopAgentStatus, Option<RunId>)> {
 }
 
 async fn async_child(t: &T, me: &Caller, task: &str) -> ThreadId {
-    let id = child_id(
-        &t.host
-            .mcp()
-            .thread_start(
-                me,
-                ThreadStartMcpInput {
-                    capabilities: None,
-                    interaction_mode: None,
-                    task: task.into(),
-                    ..thread_start_input("")
-                },
-            )
-            .await,
-    );
+    let id = t.child(me, task).await;
     eventually("child running", || {
         running(t, &id) && active(t, &id).is_some()
     })
@@ -69,9 +56,7 @@ async fn async_child(t: &T, me: &Caller, task: &str) -> ThreadId {
 #[tokio::test]
 async fn stop_agents_interrupts_the_fenced_child_run_and_holds_its_queue() {
     let t = setup(manual()).await;
-    let bot = main_bot(&t);
-    send(&t, &bot, "s-1", "work", InputMode::Followup).await;
-    eventually("bot running", || running(&t, &bot)).await;
+    let bot = t.running_bot("s-1", "work").await;
     let me = caller(&t, &bot).await;
     let child = async_child(&t, &me, "child").await;
     let other = async_child(&t, &me, "other").await;
@@ -153,16 +138,8 @@ async fn stop_agents_interrupts_the_fenced_child_run_and_holds_its_queue() {
     let again = stop_agents(&t, "sa-1", &bot, targets).await.unwrap();
     assert_eq!(statuses(&again)[0], (StopAgentStatus::NotRunning, None));
     assert_eq!(again.deduped, None);
-    t.host
-        .command(ClientFrame::ResumeQueue {
-            machine: None,
-            req_id: "r".into(),
-            client_request_id: "resume-1".into(),
-            thread_id: child.clone(),
-            expected_queue_revision: None,
-        })
-        .await
-        .unwrap();
+    t.command_ok(resume_frame(child.clone(), "r", "resume-1"))
+        .await;
     eventually("queue resumed", || turns(&t, &child).len() == 2).await;
 }
 
@@ -238,9 +215,7 @@ async fn stop_agents_answers_stopping_while_the_run_has_not_ended() {
         o.stop_agents_wait = Duration::from_millis(300)
     })
     .await;
-    let bot = main_bot(&t);
-    send(&t, &bot, "s-1", "work", InputMode::Followup).await;
-    eventually("bot running", || running(&t, &bot)).await;
+    let bot = t.running_bot("s-1", "work").await;
     let me = caller(&t, &bot).await;
     let child = async_child(&t, &me, "child").await;
     let run = active(&t, &child).unwrap();
@@ -281,25 +256,11 @@ async fn an_interrupt_never_stops_wait_mode_children() {
     // The Part 1 queue rule on a bot thread (v1 queues behind a running turn); steering a
     // person's message into a bot turn is covered in bot_runtime.rs.
     t.fake.without_steering();
-    let bot = main_bot(&t);
-    send(&t, &bot, "s-1", "work", InputMode::Followup).await;
-    eventually("bot running", || running(&t, &bot)).await;
+    let bot = t.running_bot("s-1", "work").await;
     let me = caller(&t, &bot).await;
     let host = t.host.clone();
-    let wait_call = tokio::spawn(async move {
-        host.mcp()
-            .thread_start(
-                &me,
-                ThreadStartMcpInput {
-                    capabilities: None,
-                    interaction_mode: None,
-                    task: "wait".into(),
-                    mode: Some(StartMode::Wait),
-                    ..thread_start_input("")
-                },
-            )
-            .await
-    });
+    let wait_call =
+        tokio::spawn(async move { host.mcp().thread_start(&me, wait_task("wait")).await });
     eventually("child exists", || {
         t.host
             .store()
@@ -345,16 +306,8 @@ async fn an_interrupt_never_stops_wait_mode_children() {
     assert!(running(&t, &child), "the wait-mode child keeps running");
     assert!(!shut_down(&t, &child));
     assert_eq!(turns(&t, &bot).len(), 1, "queue held");
-    t.host
-        .command(ClientFrame::ResumeQueue {
-            machine: None,
-            req_id: "r".into(),
-            client_request_id: "resume-1".into(),
-            thread_id: bot.clone(),
-            expected_queue_revision: None,
-        })
-        .await
-        .unwrap();
+    t.command_ok(resume_frame(bot.clone(), "r", "resume-1"))
+        .await;
     eventually("queue resumed", || turns(&t, &bot).len() == 2).await;
 }
 
@@ -366,9 +319,7 @@ async fn identical_concurrent_stop_agents_each_re_read() {
         o.stop_agents_wait = Duration::from_millis(400)
     })
     .await;
-    let bot = main_bot(&t);
-    send(&t, &bot, "s-1", "work", InputMode::Followup).await;
-    eventually("bot running", || running(&t, &bot)).await;
+    let bot = t.running_bot("s-1", "work").await;
     let me = caller(&t, &bot).await;
     let child = async_child(&t, &me, "child").await;
     let run = active(&t, &child).unwrap();
@@ -479,9 +430,7 @@ fn create_child_with_parent(
 async fn stop_agents_on_child_stops_wait_mode_and_async_grandchildren_and_holds_queues() {
     let t = setup_many_runs(8).await;
     t.fake.without_steering();
-    let bot = main_bot(&t);
-    send(&t, &bot, "bot-start", "parent work", InputMode::Followup).await;
-    eventually("bot running", || running(&t, &bot)).await;
+    let bot = t.running_bot("bot-start", "parent work").await;
     let bot_card = t.host.store().card(&bot).unwrap();
     let me_bot = caller(&t, &bot).await;
 
@@ -501,15 +450,7 @@ async fn stop_agents_on_child_stops_wait_mode_and_async_grandchildren_and_holds_
     let me_child_wait = me_child.clone();
     let wait_call = tokio::spawn(async move {
         host.mcp()
-            .thread_start(
-                &me_child_wait,
-                ThreadStartMcpInput {
-                    capabilities: None,
-                    task: "gc-wait".into(),
-                    mode: Some(StartMode::Wait),
-                    ..thread_start_input("")
-                },
-            )
+            .thread_start(&me_child_wait, wait_task("gc-wait"))
             .await
     });
     eventually("wait grandchild created", || {
@@ -591,9 +532,7 @@ async fn stop_agents_on_child_stops_wait_mode_and_async_grandchildren_and_holds_
 async fn stop_agents_mismatched_run_id_leaves_child_and_grandchildren_running() {
     let t = setup_many_runs(8).await;
     t.fake.without_steering();
-    let bot = main_bot(&t);
-    send(&t, &bot, "bot-start", "parent work", InputMode::Followup).await;
-    eventually("bot running", || running(&t, &bot)).await;
+    let bot = t.running_bot("bot-start", "parent work").await;
     let bot_card = t.host.store().card(&bot).unwrap();
 
     let child = create_child_with_parent(&t, "child-fenced", &bot, ThreadKind::User, &bot_card);
@@ -606,15 +545,7 @@ async fn stop_agents_mismatched_run_id_leaves_child_and_grandchildren_running() 
     let me_child_wait = me_child.clone();
     let _wait_call = tokio::spawn(async move {
         host.mcp()
-            .thread_start(
-                &me_child_wait,
-                ThreadStartMcpInput {
-                    capabilities: None,
-                    task: "gc-wait".into(),
-                    mode: Some(StartMode::Wait),
-                    ..thread_start_input("")
-                },
-            )
+            .thread_start(&me_child_wait, wait_task("gc-wait"))
             .await
     });
     eventually("wait grandchild created", || {
@@ -681,9 +612,7 @@ async fn stop_agents_mismatched_run_id_leaves_child_and_grandchildren_running() 
 async fn stop_agents_stops_deep_descendants_and_survives_parent_cycle() {
     let t = setup_many_runs(8).await;
     t.fake.without_steering();
-    let bot = main_bot(&t);
-    send(&t, &bot, "bot-start", "parent work", InputMode::Followup).await;
-    eventually("bot running", || running(&t, &bot)).await;
+    let bot = t.running_bot("bot-start", "parent work").await;
     let bot_card = t.host.store().card(&bot).unwrap();
     let me_bot = caller(&t, &bot).await;
 
@@ -807,9 +736,7 @@ async fn stop_agents_stops_deep_descendants_and_survives_parent_cycle() {
 async fn stop_agents_propagates_hold_atomically_through_nested_wait_descendants() {
     let t = setup_many_runs(8).await;
     t.fake.without_steering();
-    let bot = main_bot(&t);
-    send(&t, &bot, "nw-1", "work", InputMode::Followup).await;
-    eventually("bot running", || running(&t, &bot)).await;
+    let bot = t.running_bot("nw-1", "work").await;
     let bot_card = t.host.store().card(&bot).unwrap();
     let child = create_child_with_parent(&t, "child-nested", &bot, ThreadKind::User, &bot_card);
     send(&t, &child, "nw-child", "child work", InputMode::Followup).await;
@@ -837,14 +764,12 @@ async fn stop_agents_propagates_hold_atomically_through_nested_wait_descendants(
             .thread_start(
                 &child_caller,
                 ThreadStartMcpInput {
-                    capabilities: None,
-                    task: "wait-grandchild".into(),
                     mode: Some(StartMode::Wait),
                     role: Some(goat2_contracts::ThreadStartMcpRole::Review),
                     continue_from: Some(
                         goat2_contracts::ProjectText::parse(wait_gc_id.as_str()).unwrap(),
                     ),
-                    ..thread_start_input("")
+                    ..thread_start_input("wait-grandchild")
                 },
             )
             .await
@@ -860,15 +785,7 @@ async fn stop_agents_propagates_hold_atomically_through_nested_wait_descendants(
     let ggc_wait = tokio::spawn(async move {
         host_ggc
             .mcp()
-            .thread_start(
-                &gc_caller,
-                ThreadStartMcpInput {
-                    capabilities: None,
-                    task: "wait-great-grandchild".into(),
-                    mode: Some(StartMode::Wait),
-                    ..thread_start_input("")
-                },
-            )
+            .thread_start(&gc_caller, wait_task("wait-great-grandchild"))
             .await
     });
     eventually("wait great-grandchild created", || {
@@ -941,9 +858,7 @@ async fn stop_agents_propagates_hold_atomically_through_nested_wait_descendants(
 async fn stop_agents_stops_async_child_and_grandchildren_when_parent_is_idle() {
     let t = setup_many_runs(8).await;
     t.fake.without_steering();
-    let bot = main_bot(&t);
-    send(&t, &bot, "idle-bot-1", "launch work", InputMode::Followup).await;
-    eventually("bot running", || running(&t, &bot)).await;
+    let bot = t.running_bot("idle-bot-1", "launch work").await;
     let bot_card = t.host.store().card(&bot).unwrap();
     let child =
         create_child_with_parent(&t, "idle-parent-child", &bot, ThreadKind::User, &bot_card);

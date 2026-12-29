@@ -84,3 +84,9 @@ extension GoatL10n {
         return en.filling(template)
     }
 }
+
+extension Locale {
+    func sourceText(_ text: GoatL10nSourceText) -> String {
+        GoatL10n.sourceText(text, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: self))
+    }
+}

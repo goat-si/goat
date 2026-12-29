@@ -1,6 +1,3 @@
-// Pure Electron-runtime-free cross-OS window chrome helpers for non-macOS menu bar hiding,
-// live background/overlay symbol contrast sync, Linux Wayland/X11 CSD fallback safety (for popouts),
-// and HiDPI DIP display work-area sanitization. Read-only consumer of DesktopWindowAppearance.ts.
 import type * as Electron from "electron";
 import { getWindowTitleBarOptions, normalizeWindowBackground } from "./DesktopWindowAppearance.ts";
 
@@ -26,10 +23,7 @@ export interface MenuBarWindowLike {
   setMenuBarVisibility?(visible: boolean): void;
 }
 
-/**
- * Enforces autoHideMenuBar + hidden visibility on Windows and Linux so native Win32/GTK menu bars
- * stay Alt-accessible and never appear below custom titlebars (including after menu refreshes or popups).
- */
+// Keep Alt access without a second bar below the custom title after menu refreshes.
 export function applyNonMacMenuBarPolicy(win: MenuBarWindowLike | undefined, platform: NodeJS.Platform): void {
   if (platform === "darwin" || win === undefined || win.isDestroyed()) return;
   win.setAutoHideMenuBar?.(true);
@@ -51,10 +45,7 @@ export interface SurfaceWindowLike {
   setTitleBarOverlay?(options: { readonly symbolColor?: string }): void;
 }
 
-/**
- * Syncs the native window backing color (preventing white/stale flash on resize, reload, or theme switch)
- * and updates non-macOS WCO symbolColor only (omitting color/height to stay disjoint from WinWCO-L).
- */
+// Match the backing to avoid resize flashes and leave overlay height and background alone.
 export function syncWindowSurfaceAppearance(
   win: SurfaceWindowLike | undefined,
   rawColor: unknown,
@@ -89,11 +80,7 @@ function prefersLinuxNativeFrame(env: Readonly<Record<string, string | undefined
   return isLinuxTilingWindowManager(env);
 }
 
-/**
- * Resolves BrowserWindow chrome options for thread popouts, delegating to DesktopWindowAppearance on
- * macOS/Windows and standard Linux desktops while safely falling back to native frames on Linux tiling
- * WMs or explicit GOAT2_LINUX_NATIVE_FRAME=1 opt-outs where CSD/WCO breaks.
- */
+// Linux tiling window managers can break client-side decorations on popouts.
 export function resolvePopoutWindowChromeOptions(input: {
   readonly platform: NodeJS.Platform;
   readonly env: Readonly<Record<string, string | undefined>>;
@@ -136,10 +123,7 @@ function toValidDipRect(rect: Partial<Electron.Rectangle> | undefined): Electron
   };
 }
 
-/**
- * Sanitizes Electron DIP display workAreas (already in DIPs under fractional HiDPI scaling; never divide
- * by scaleFactor), falling back to bounds when Wayland hotplug reports a degenerate zero workArea.
- */
+// Electron already reports DIPs. Wayland can return a zero work area during hotplug.
 export function sanitizeDisplayWorkAreas(displays: readonly DisplayMetricsLike[]): Electron.Rectangle[] {
   const areas: Electron.Rectangle[] = [];
   for (const display of displays) {

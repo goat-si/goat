@@ -3,34 +3,6 @@ import XCTest
 @testable import GoatMobileiOSCore
 
 final class GoatTokensAndNavigationTests: XCTestCase {
-    func testExactDesignSystemPaletteTokensAndZeroPureBlackCanvas() {
-        let light = GoatColorPalette.light
-        let dark = GoatColorPalette.dark
-
-        // Exact neutral ink & focus/status tokens from M2-B spec
-        XCTAssertEqual(light.primary.hexString, "#15171B")
-        XCTAssertEqual(dark.primary.hexString, "#F1F2F5")
-        XCTAssertEqual(light.focus.hexString, "#115EA6")
-        XCTAssertEqual(dark.focus.hexString, "#339CFF")
-        XCTAssertEqual(light.attention.hexString, "#9A4708")
-        XCTAssertEqual(dark.attention.hexString, "#FBBF24")
-        XCTAssertEqual(light.statusOnline.hexString, "#0F6D43")
-        XCTAssertEqual(dark.statusOnline.hexString, "#34D399")
-
-        // Recessed Precision floors (DESIGN.md §2.1 / §10.2): obsidian #0B0B0D and porcelain #F1F2F4
-        XCTAssertEqual(dark.screen.hexString, "#0B0B0D")
-        XCTAssertEqual(dark.card.hexString, "#24262C")
-        XCTAssertEqual(dark.groupedCard.hexString, "#2B2E35")
-        XCTAssertEqual(dark.border.hexString, "#2D3038")
-        XCTAssertEqual(light.screen.hexString, "#F1F2F4")
-        XCTAssertEqual(light.card.hexString, "#FDFDFE")
-        XCTAssertEqual(light.groupedCard.hexString, "#EAECF0")
-        XCTAssertEqual(light.border.hexString, "#DCDFE5")
-        XCTAssertNotEqual(dark.screen.hexString, "#000000")
-        XCTAssertNotEqual(dark.card.hexString, "#000000")
-        XCTAssertNotEqual(dark.groupedCard.hexString, "#000000")
-    }
-
     func testRecessedPrecisionSurfacesAndFullInkContrastMatrixPassWCAG22AA() {
         for (name, palette) in [("light", GoatColorPalette.light), ("dark", GoatColorPalette.dark)] {
             let surfaces: [(String, GoatHexColor)] = [

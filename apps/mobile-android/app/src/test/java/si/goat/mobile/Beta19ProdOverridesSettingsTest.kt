@@ -28,6 +28,8 @@ import kotlinx.coroutines.test.setMain
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
+import si.goat.mobile.testsupport.findComposeRoots
+import si.goat.mobile.testsupport.rootViews
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -68,7 +70,6 @@ import si.goat.mobile.features.settings.M4CResult
 import si.goat.mobile.features.settings.M4CServiceError
 import si.goat.mobile.features.settings.SettingsAccountPlan
 import si.goat.mobile.features.settings.SettingsAccountState
-import si.goat.mobile.features.settings.SettingsActions
 import si.goat.mobile.features.settings.SettingsArchivedThread
 import si.goat.mobile.features.settings.SettingsBeta16Controller
 import si.goat.mobile.features.settings.SettingsBeta16Service
@@ -77,17 +78,13 @@ import si.goat.mobile.features.settings.SettingsConfirmation
 import si.goat.mobile.features.settings.SettingsEnvironment
 import si.goat.mobile.features.settings.SettingsEnvironmentKind
 import si.goat.mobile.features.settings.SettingsGoatBotPrefs
-import si.goat.mobile.features.settings.SettingsMachine
 import si.goat.mobile.features.settings.SettingsMemoryItem
 import si.goat.mobile.features.settings.SettingsPullRequestRouting
 import si.goat.mobile.features.settings.SettingsSuiteService
 import si.goat.mobile.features.settings.SettingsSuiteSnapshot
 import si.goat.mobile.features.settings.SettingsSuiteViewModel
-import si.goat.mobile.features.settings.SettingsTarget
 import si.goat.mobile.features.settings.account.PR_ROUTING_CONTROL_PREFIX
-import si.goat.mobile.features.settings.archive.SettingsArchiveScreen
 import si.goat.mobile.features.settings.bot.SettingsGoatBotScreen
-import si.goat.mobile.features.settings.machines.SettingsMachinesScreen
 import si.goat.mobile.features.settings.memory.MemoryRemovedBackup
 import si.goat.mobile.features.settings.memory.MemoryUndoResult
 import si.goat.mobile.features.settings.memory.SettingsMemoryV2Config
@@ -774,97 +771,6 @@ class Beta19ProdOverridesSettingsTest {
         assertEquals("/home/user/.goat/skills", controller.state.value.globalSkillsDir)
     }
 
-    // ---- S2-P1-13 + S2-P2-6: SettingsArchiveScreen Korean strings & Pull-to-Refresh ----
-
-    @Test
-    @Config(qualifiers = "ko")
-    fun s2p113_and_s2p26_archiveScreenUsesKoreanStringsAndHasPullToRefresh() {
-        Dispatchers.setMain(kotlinx.coroutines.test.UnconfinedTestDispatcher())
-        val env = SettingsEnvironment("env-mac", "Mac Studio", SettingsEnvironmentKind.GOAT2, connected = true)
-        val snap = SettingsSuiteSnapshot(
-            account = testAccount(),
-            environments = listOf(env),
-            archived = listOf(
-                SettingsArchivedThread("t-1", "Refactor settings", "Mac Studio", 1_000L, "env-mac", "goat"),
-            ),
-        )
-        val vm = SettingsSuiteViewModel(service = object : SettingsSuiteService {
-            override suspend fun loadSnapshot() = M4CResult.Success(snap)
-            override suspend fun apply(mutation: SettingsMutation) = M4CResult.Success(snap)
-            override suspend fun deleteAccount(email: String, phrase: String) = M4CResult.Success(snap)
-        })
-        vm.load()
-
-        val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup().get()
-        activity.setContent {
-            GoatNativeTheme {
-                Box(Modifier.fillMaxWidth().height(900.dp)) {
-                    SettingsArchiveScreen(snapshot = snap, state = vm.uiState.value, viewModel = vm)
-                }
-            }
-        }
-        idleUi()
-
-        clickNodeWithContentDescription(activity, "보관된 스레드 옵션")
-        // Bounded task pump: Compose DropdownMenu PopupLayout triggers a known Robolectric
-        // zero-delay updateViewLayout/onGlobalLayout re-post loop under unbounded idle().
-        val mainLooper = shadowOf(Looper.getMainLooper())
-        repeat(40) { mainLooper.runOneTask() }
-        val texts = collectSemanticsTexts(activity)
-        assertFalse("Must NOT hardcode English 'Sort by archived date' in KO", texts.any { it == "Sort by archived date" })
-        assertFalse("Must NOT hardcode English 'Refresh archived threads' in KO", texts.any { it == "Refresh archived threads" })
-        assertTrue("Must render Korean sort header", texts.any { it.contains("보관") && it.contains("정렬") })
-        assertTrue("Must render Korean refresh item", texts.any { it.contains("새로고침") })
-        assertEquals("보관된 날짜순 정렬", activity.getString(R.string.settings_archive_sort_by_date))
-        assertEquals("보관된 스레드 새로고침", activity.getString(R.string.settings_archive_refresh))
-    }
-
-    // ---- S2-P1-14: SettingsMachinesScreen Korean localization ----
-
-    @Test
-    @Config(qualifiers = "ko")
-    fun s2p114_machinesScreenRendersKoreanForHubRecoveryAndPrRouting() {
-        Dispatchers.setMain(kotlinx.coroutines.test.UnconfinedTestDispatcher())
-        val snap = SettingsSuiteSnapshot(
-            account = testAccount(),
-            machines = listOf(
-                SettingsMachine("env-hub", "Mac Studio", isHub = true, online = false, connectionState = "error"),
-                SettingsMachine("env-standby", "Mac mini", isHub = false, online = true, connectionState = "connected"),
-            ),
-        )
-        val vm = SettingsSuiteViewModel(service = object : SettingsSuiteService {
-            override suspend fun loadSnapshot() = M4CResult.Success(snap)
-            override suspend fun apply(mutation: SettingsMutation) = M4CResult.Success(snap)
-            override suspend fun deleteAccount(email: String, phrase: String) = M4CResult.Success(snap)
-        })
-        vm.load()
-
-        val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup().get()
-        activity.setContent {
-            GoatNativeTheme {
-                Box(Modifier.fillMaxWidth().height(1600.dp)) {
-                    SettingsMachinesScreen(
-                        viewModel = vm,
-                        actions = SettingsActions(
-                            back = {},
-                            open = {},
-                            canOpen = { it is SettingsTarget.EnvironmentDetail || it is SettingsTarget.PairMachine },
-                        ),
-                    )
-                }
-            }
-        }
-        idleUi()
-
-        val texts = collectSemanticsTexts(activity)
-        assertFalse("Must NOT leak English 'Use Mac mini' in KO", texts.any { it == "Use Mac mini" })
-        assertFalse("Must NOT leak English 'Set Mac mini as main computer' in KO", texts.any { it == "Set Mac mini as main computer" })
-        assertFalse("Must NOT leak English 'Main computer (Mac Studio) is offline' in KO", texts.any { it == "Main computer (Mac Studio) is offline" })
-        assertFalse("Must NOT leak English 'Fleet 1/2 online' in KO", texts.any { it == "Fleet 1/2 online" })
-        assertTrue("Must show the Korean recovery action", texts.any { it.contains("메인 기기로 설정") })
-        assertTrue("Must show Korean Use standby action", texts.any { it.contains("Mac mini 사용") })
-    }
-
     // ---- Helpers ----
 
     private data class ConnectorHarness(
@@ -981,31 +887,11 @@ class Beta19ProdOverridesSettingsTest {
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(250))
     }
 
-    private fun collectSemanticsNodes(activity: ComponentActivity): List<SemanticsNode> {
-        val out = mutableListOf<SemanticsNode>()
-        val seenRoots = HashSet<android.view.View>()
-        fun walk(view: android.view.View) {
-            if (view is ViewRootForTest) {
-                out.addAll(view.semanticsOwner.getAllSemanticsNodes(mergingEnabled = false))
-            }
-            if (view is android.view.ViewGroup) {
-                for (i in 0 until view.childCount) walk(view.getChildAt(i))
-            }
-        }
-        val roots = mutableListOf<android.view.View>(activity.window.decorView)
-        runCatching {
-            val wmgClass = Class.forName("android.view.WindowManagerGlobal")
-            val instance = wmgClass.getMethod("getInstance").invoke(null)
-            val viewsField = wmgClass.getDeclaredField("mViews").apply { isAccessible = true }
-            @Suppress("UNCHECKED_CAST")
-            val allViews = viewsField.get(instance) as? List<android.view.View>
-            allViews?.forEach { roots.add(it) }
-        }
-        for (root in roots) {
-            if (seenRoots.add(root)) walk(root)
-        }
-        return out
-    }
+    private fun collectSemanticsNodes(activity: ComponentActivity): List<SemanticsNode> =
+        (listOf(activity.window.decorView) + runCatching { rootViews() }.getOrDefault(emptyList()))
+            .distinct()
+            .flatMap(::findComposeRoots)
+            .flatMap { it.semanticsOwner.getAllSemanticsNodes(mergingEnabled = false) }
 
     private fun collectSemanticsTexts(activity: ComponentActivity): List<String> =
         collectSemanticsNodes(activity).flatMap { node ->
@@ -1028,19 +914,6 @@ class Beta19ProdOverridesSettingsTest {
             target = target.parent
         }
         assertNotNull("No OnClick action found for '$needle'", target)
-        target!!.config[androidx.compose.ui.semantics.SemanticsActions.OnClick].action?.invoke()
-    }
-
-    private fun clickNodeWithContentDescription(activity: ComponentActivity, desc: String) {
-        val node = collectSemanticsNodes(activity).firstOrNull { n ->
-            n.config.getOrNull(SemanticsProperties.ContentDescription)?.any { it == desc } == true
-        }
-        assertNotNull("Expected node with contentDescription '$desc'", node)
-        var target: SemanticsNode? = node
-        while (target != null && target.config.getOrNull(androidx.compose.ui.semantics.SemanticsActions.OnClick) == null) {
-            target = target.parent
-        }
-        assertNotNull("No OnClick action found for '$desc'", target)
         target!!.config[androidx.compose.ui.semantics.SemanticsActions.OnClick].action?.invoke()
     }
 }

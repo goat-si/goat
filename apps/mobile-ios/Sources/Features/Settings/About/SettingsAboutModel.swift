@@ -37,18 +37,12 @@ public struct SettingsAboutBuildInfo: Equatable, Sendable {
 
     public static func current(bundle: Bundle = .main) -> SettingsAboutBuildInfo {
         let info = bundle.infoDictionary
-        let version = nonEmpty(info?["CFBundleShortVersionString"]) ?? "0.0.0"
-        let build = nonEmpty(info?["CFBundleVersion"])
+        let version = TextValue.nonEmpty(info?["CFBundleShortVersionString"]) ?? "0.0.0"
+        let build = TextValue.nonEmpty(info?["CFBundleVersion"])
         let identity = GoatAppIdentity.from(infoDictionary: info, bundleIdentifier: bundle.bundleIdentifier)
         return SettingsAboutBuildInfo(
             version: version, build: build, bundleIdentifier: identity.bundleIdentifier, penChannel: identity.penChannel
         )
-    }
-
-    private static func nonEmpty(_ raw: Any?) -> String? {
-        guard let value = raw as? String else { return nil }
-        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? nil : trimmed
     }
 }
 

@@ -1,7 +1,3 @@
-// Pure command builders and subscription lifecycles behind HostClient's watches layer: computer use, keybindings,
-// pull request / VCS status / VCS branch / preview frame subscriptions and live view control. Web
-// (apps/web/src/host/client/watches.ts) plugs its socket and registries in through the ports below; the phone runtime
-// can use the same builders. No DOM, React, Electron or React Native.
 import type {
   ClientFrame,
   GitStatusResult,
@@ -25,7 +21,6 @@ import type { CommandResult, FrameOf } from "./wire.ts";
 
 type BodyOf<T extends ClientFrame["type"]> = Omit<FrameOf<ClientFrame, T>, "reqId" | "clientRequestId">;
 
-/** A thread or machine scope after the platform resolved a thread key (raw id + optional machine). */
 export interface PanelScope {
   readonly threadId?: string;
   readonly machine?: MachineRef;
@@ -34,25 +29,20 @@ export interface WatchError {
   readonly code: string;
   readonly message: string;
 }
-/** A watch the platform keeps across reconnects; subId is the live wire subscription, null while none. */
 export interface SubscriptionWatch {
   subId: string | null;
 }
-/** Every watch of one kind, and the live ones by subId (the frame handler routes pushes through subs). */
 export interface WatchRegistry<W extends SubscriptionWatch> {
   readonly watches: Set<W>;
   readonly subs: Map<string, W>;
 }
-/** The socket side of a watch: whether it is open, fire-and-forget frames and fresh subscription ids. */
 export interface WatchLifecyclePort {
   readonly isOpen: () => boolean;
   readonly send: (frame: ClientFrame) => void;
   readonly nextSubId: (prefix: string) => string;
 }
-/** host_status.remotePanels: whether another machine's Files/terminal/Git panels route through this host. */
 export interface PanelGate {
   readonly remotePanels: boolean;
-  /** null/undefined until host_status answers; false on a host that does not route them. */
   readonly remotePanelsSupported: boolean | null | undefined;
   readonly outdatedError: (machine: MachineRef) => { readonly reason: string; readonly message: string };
 }
@@ -90,21 +80,16 @@ export interface VcsBranchWatch extends SubscriptionWatch, PanelScope {
 }
 export interface PreviewFrameSubscribeInput {
   readonly threadId: ThreadId;
-  /** The thread's machine when the caller knows it (a remote card); otherwise resolved from the thread. */
   readonly machine?: MachineRef | null;
-  /** Live surface to watch ("desktop" default when absent, or "browser"). */
   readonly surface?: PreviewFrameSurface;
-  /** Optional browser tab id when surface === "browser"; absent watches the thread's active tab. */
   readonly tabId?: ScreenRelayTabId;
   readonly bundleId?: string;
   readonly target?: string;
   readonly maxWidth?: number;
   readonly frameIntervalMs?: number;
-  /** Browser frames wider than 960 px; an older host ignores it and keeps that limit. */
   readonly frameCap?: PreviewFrameCap;
 }
 export interface PreviewFrameWatch extends PreviewFrameSubscribeInput, SubscriptionWatch {
-  /** Set for a thread on another machine: subscribed there only while this host relays (remotePreview). */
   readonly remoteMachine: MachineRef | null;
   readonly cb: (event: PreviewFrameEvent) => void;
   readonly onDisconnect?: () => void;
@@ -123,7 +108,6 @@ export interface LiveViewNavigateInput {
   readonly openNewTab?: boolean;
 }
 
-/** live_view_close_tab: the person closed a host-served Browser tab (the live view of the thread's machine). */
 export interface LiveViewCloseTabInput {
   readonly threadId: ThreadId;
   readonly machine?: MachineRef | null;
@@ -136,10 +120,6 @@ const scopeFields = (scope: PanelScope): PanelScope => ({
 });
 const errorField = <E>(onError: E | undefined) => (onError !== undefined ? { onError } : {});
 
-/**
- * Keeps a watch registered for its lifetime: subscribes now while the socket is open (the platform resubscribes every
- * registered watch on reconnect), and the returned release forgets it, unsubscribing a live subscription while open.
- */
 export function attachWatch<W extends SubscriptionWatch>(
   registry: WatchRegistry<W>,
   watch: W,
@@ -157,8 +137,6 @@ export function attachWatch<W extends SubscriptionWatch>(
   };
 }
 
-/** True when a scope may subscribe now. A remote scope on a host without remotePanels waits (nothing sent) and, once
- * the host said it never will, reports the outdated host through onError. */
 export function remotePanelAllows(scope: PanelScope, gate: PanelGate, onError?: (error: WatchError) => void): boolean {
   if (!scope.machine || gate.remotePanels) return true;
   if (gate.remotePanelsSupported === false) {
@@ -168,7 +146,6 @@ export function remotePanelAllows(scope: PanelScope, gate: PanelGate, onError?: 
   return false;
 }
 
-/** Opens one wire subscription for a watch: a fresh subId recorded in registry.subs, then the frame. */
 export function openWatchSubscription<W extends SubscriptionWatch>(
   registry: WatchRegistry<W>,
   watch: W,
@@ -182,7 +159,6 @@ export function openWatchSubscription<W extends SubscriptionWatch>(
   port.send(frame(subId));
 }
 
-/** openWatchSubscription behind the remote panel gate (pull request, VCS status and VCS branch watches). */
 export function subscribePanelWatch<W extends SubscriptionWatch & { readonly onError?: (error: WatchError) => void }>(
   registry: WatchRegistry<W>,
   watch: W,
@@ -245,7 +221,6 @@ const previewOptions = (input: PreviewFrameSubscribeInput) => ({
   ...(input.frameIntervalMs !== undefined ? { frameIntervalMs: input.frameIntervalMs } : {}),
   ...(input.frameCap !== undefined ? { frameCap: input.frameCap } : {}),
 });
-/** A preview frame watch on the resolved thread: a thread on another machine is captured there and relayed. */
 export function createPreviewFrameWatch(
   input: PreviewFrameSubscribeInput,
   target: ThreadTarget,
@@ -271,15 +246,12 @@ export function previewFramesSubscribeFrame(subId: string, watch: PreviewFrameWa
   };
 }
 
-/** stop_computer_use; a blank reason is left out. */
 export function stopComputerUseBody(reason?: string): BodyOf<"stop_computer_use"> {
   return { type: "stop_computer_use", ...(reason !== undefined && reason.trim().length > 0 ? { reason } : {}) };
 }
-/** list_desktop_apps (zero-prompt running + installed apps), optionally scoped to a thread. */
 export function listDesktopAppsBody(threadId?: ThreadId): BodyOf<"list_desktop_apps"> {
   return { type: "list_desktop_apps", ...(threadId !== undefined ? { threadId } : {}) };
 }
-/** keybindings_save with copied rules; ifAbsent only when true (write only while the host has no file yet). */
 export function keybindingsSaveBody(
   rules: ReadonlyArray<KeybindingEntry>,
   options?: { readonly ifAbsent?: boolean },
@@ -287,7 +259,6 @@ export function keybindingsSaveBody(
   return { type: "keybindings_save", rules: rules.map((rule) => ({ ...rule })), ...(options?.ifAbsent === true ? { ifAbsent: true } : {}) };
 }
 
-/** live_view_take_control / live_view_release_control on the resolved thread. */
 export function liveViewControlBody<T extends "live_view_take_control" | "live_view_release_control">(
   type: T,
   target: ThreadTarget,
@@ -301,7 +272,6 @@ export function liveViewControlBody<T extends "live_view_take_control" | "live_v
     ...(input.tabId !== undefined ? { tabId: input.tabId } : {}),
   } as BodyOf<T>;
 }
-/** live_view_navigate: open or navigate a remote/hosted browser tab from a live view. */
 export function liveViewNavigateBody(
   target: ThreadTarget,
   input: LiveViewNavigateInput,
@@ -315,7 +285,6 @@ export function liveViewNavigateBody(
     ...(input.openNewTab !== undefined ? { openNewTab: input.openNewTab } : {}),
   };
 }
-/** live_view_close_tab on the resolved thread: the host closes the real tab and tells every client it closed. */
 export function liveViewCloseTabBody(
   target: ThreadTarget,
   input: LiveViewCloseTabInput,
@@ -327,7 +296,6 @@ export function liveViewCloseTabBody(
     tabId: input.tabId,
   };
 }
-/** live_view_input: one mouse/wheel/key/text/history/reload event (acknowledged by reqId, no clientRequestId). */
 export function liveViewInputFrame(
   reqId: string,
   target: ThreadTarget,
@@ -343,20 +311,16 @@ export function liveViewInputFrame(
     event: input.event,
   };
 }
-/** The authoritative control state a successful take/release answer carries, if any. */
 export function liveViewControlOf(result: CommandResult): LiveViewControlState | null {
   return result.ok ? (result.value?.liveViewControl ?? null) : null;
 }
-/** live_view_remote_guard: read, pause, resume or cut remote viewers' control of this machine's live views. */
 export function liveViewRemoteGuardBody(action: LiveViewRemoteGuardAction): BodyOf<"live_view_remote_guard"> {
   return { type: "live_view_remote_guard", action };
 }
-/** Remote viewers' sessions and the pause flag a successful live_view_remote_guard answer carries, if any. */
 export function liveViewRemoteOf(result: CommandResult): LiveViewRemoteState | null {
   return result.ok ? (result.value?.liveViewRemote ?? null) : null;
 }
 
-/** Errors a live_view_input acknowledgement can end with before the host answers. */
 export const LIVE_VIEW_DISCONNECTED_ERROR = {
   code: "unavailable",
   reason: "disconnected",
@@ -370,7 +334,6 @@ export const LIVE_VIEW_INPUT_TIMEOUT_ERROR = {
   retryable: true,
 } as const;
 
-/** Calls every listener with value; one that throws is reported and the rest still run. */
 export function notifyListeners<T>(
   listeners: Iterable<(value: T) => void>,
   value: T,

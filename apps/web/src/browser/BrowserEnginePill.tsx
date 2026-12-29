@@ -1,12 +1,4 @@
-// GOAT 2: Logo-only browser engine / machine indicator (owner-approved v3 /dev-design).
-//
-// - "toolbar" (address bar): completely hidden (return null / 0px) for the local default ("builtin" and not remote)
-//   so the URL bar stays clean. Renders a focusable 24x24 (size-6) borderless icon button with ZERO inline text when
-//   using an external engine (aside / ego / other non-builtin) or a remote machine (adding only a tiny sky-blue
-//   corner dot). Full engine name, scope ("This Mac" / "Remote"), machine name, and EngineChoice details open on
-//   hover (Tooltip) and click (Popover; tooltip suppressed while popover is open).
-// - "card" (mini-popup top-left hover corner): renders the frosted 24x24 circular logo trigger with the same Tooltip
-//   and Popover (including thread context), showing the sky-blue corner dot only when remote.
+// Keep engine and machine details in the tooltip and popover. Only remote engines get a dot.
 import { useState } from "react";
 import type { BrowserEngine, EngineChoice } from "@goat2/contracts-rs";
 import { asideIcon } from "@goat2/provider-icons";
@@ -66,21 +58,17 @@ export function BrowserEngineIcon({
 }
 
 export interface BrowserEnginePillProps {
-  /** The engine drawing the page (contracts BrowserEngine); GOAT 2's own browser is "builtin". */
   readonly engine: BrowserEngine;
   /** The machine it runs on; null while unknown (the pill then names the engine only). */
   readonly device: string | null;
-  /** True when the browser engine runs on a remote machine rather than this Mac. */
   readonly isRemote?: boolean | undefined;
   /** Optional host EngineChoice metadata (reason, fallback attempts) shown in the click popover. */
   readonly choice?: EngineChoice | null | undefined;
   /** "toolbar" hides local default builtin (0px); "card" renders the frosted 24px hover-corner trigger. */
   readonly variant?: "toolbar" | "card" | undefined;
-  /** Optional thread title shown inside the click popover. */
   readonly thread?: string | undefined;
   /** Backwards-compatible layout prop; toolbar rendering is logo-only. */
   readonly layout?: "full" | "responsive" | undefined;
-  /** Notifies parent when the click popover opens or closes. */
   readonly onOpenChange?: ((open: boolean) => void) | undefined;
   readonly className?: string | undefined;
 }

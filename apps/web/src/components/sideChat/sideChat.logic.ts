@@ -8,10 +8,7 @@ import type { WebTranslationKey } from "../../i18n/index.ts";
 
 export { parseSideChatCommand } from "@goat2/client/unsent-question-answers";
 
-/**
- * The side chat a thread shows: its newest live one. Clearing a side chat deletes it, so
- * older live ones only exist when another client started one at the same time.
- */
+/** Clearing deletes a side chat, so multiple live chats mean clients started them concurrently. The newest wins. */
 export function findSideChatThread(
   shells: ReadonlyArray<EnvironmentThreadShell>,
   parent: ScopedThreadRef,
@@ -51,7 +48,6 @@ export function canOpenSideChat(
 
 export type SideChatParentTone = "active" | "attention" | "idle" | "error";
 
-/** What the side chat's header says the main thread is doing right now. */
 export function sideChatParentStatus(
   parent: Pick<
     EnvironmentThreadShell,
@@ -80,7 +76,6 @@ export function sideChatParentStatus(
   }
 }
 
-/** sideChatParentStatus's labels in the interface language. */
 export const PARENT_STATUS_KEYS: Readonly<Record<string, WebTranslationKey>> = {
   "Needs approval": "sideChat.parentNeedsApproval",
   "Needs input": "sideChat.parentNeedsInput",

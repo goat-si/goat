@@ -69,8 +69,13 @@ non-item event over 64 KB are refused (`PayloadTooLarge`; the host stores large 
 
 ## Write protocol
 
-1. Before any append, the thread's index row is committed with `dirty=1` (synchronous=FULL) unless it
-   already is durably.
+1. Before any append, the thread's index row is committed with `dirty=1` (WAL, `synchronous=NORMAL`
+   on macOS/Linux where `meta.unclean_boot_id` records the OS boot ID durably once at open and
+   clears it on clean shutdown so an OS power loss/reboot automatically rebuilds `cards.sqlite` from
+   canonical `threads/*/goat.jsonl` logs, while same-boot process crashes preserve the WAL intact;
+   falls back to `synchronous=FULL` on platforms without a boot ID). Structural transitions
+   (`create_thread`, `delete_thread`, `purge_connector_data`) continue to use `synchronous=FULL`.
+   Canonical durability is always enforced by the thread journal (`goat.jsonl`).
 2. The batch is written with one `write_all` and made durable before anything is published or
    `append` returns, in a run too. A reader's cursor must never pass a line a power loss could drop:
    startup settlement would reuse those seqs under the same epoch and the reader would resume with no

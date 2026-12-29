@@ -1,10 +1,7 @@
-//! Opt-in Phone Use guards (owner 2026-12-19). The Tier A sensitive-app denylist and the Android
-//! `FLAG_SECURE` privacy curtain stay off until a person turns them on in Settings > Devices
-//! (`blockSensitiveApps`, `phoneSecureScreenCurtain`). Turned on, each is enforced exactly as before.
-//! The immutable Tier-0 floor ([super::IMMUTABLE_PROTECTED_PHONE_BUNDLES]) is denied either way
-//! ([super::DenylistPolicyGuard::gated_by]).
-//! Lock screens, password fields, secret fills, taint and the host curtain (pause, emergency stop,
-//! protected steps) are never relaxed here.
+//! Opt into Tier A (`blockSensitiveApps`) and the Android `FLAG_SECURE` curtain
+//! (`phoneSecureScreenCurtain`) in Settings > Devices. Tier-0
+//! ([super::IMMUTABLE_PROTECTED_PHONE_BUNDLES]), lock, password, secret-fill, taint and host
+//! curtain guards always apply.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
@@ -16,16 +13,13 @@ use super::ProtectedAppsConfig;
 /// The `agent-iphone serve` switch that turns the sidecar's own Tier A sensitive-app denylist off.
 pub const ALLOW_SENSITIVE_APPS_ARG: &str = "--allow-sensitive-apps";
 
-/// The `agent-iphone serve` switch (v0.1.0-alpha.19 and later) that stops the sidecar raising its
-/// privacy curtain for an unlocked Android `FLAG_SECURE` window alone.
+/// Since v0.1.0-alpha.19, permit unlocked Android windows flagged only by `FLAG_SECURE`.
 pub const ALLOW_FLAG_SECURE_ARG: &str = "--allow-flag-secure";
 
-/// `curtainSignals` keys a sidecar started with [ALLOW_FLAG_SECURE_ARG] raises for a
-/// `FLAG_SECURE` window it left uncurtained.
+/// Signals for windows left uncurtained by [ALLOW_FLAG_SECURE_ARG].
 const ALLOWED_BY_HOST_SIGNALS: &[&str] =
     &["flagSecureAllowedByHost", "flag_secure_allowed_by_host"];
 
-/// Top-level keys that name a `FLAG_SECURE` window.
 const FLAG_SECURE_WINDOW_KEYS: &[&str] = &["flagSecureWindow", "flag_secure_window"];
 
 /// Banners that mean an Android window carries `FLAG_SECURE` (or the black frame it causes).
@@ -35,7 +29,6 @@ const FLAG_SECURE_BANNERS: &[&str] = &[
     "dex_window_secure_reflection",
 ];
 
-/// `curtainSignals` keys that mean the same.
 const FLAG_SECURE_SIGNALS: &[&str] = &[
     "flag_secure",
     "flagSecure",
@@ -66,8 +59,7 @@ const COUNT_SIGNALS: &[&str] = &["nullRootRetries"];
 /// `curtainSignals.fired` labels of the `FLAG_SECURE` probes (S1 window flags, S4 black frame).
 const FLAG_SECURE_FIRED: &[&str] = &["S1", "S4"];
 
-/// A person's Phone Use guard choices, shared by the adapter, its sidecar transport and the
-/// supervised sidecar daemon. Both default to off.
+/// Adapter, transport and daemon share both guards, off by default.
 #[derive(Debug, Default)]
 pub struct PhoneGuardToggles {
     block_sensitive_apps: AtomicBool,
@@ -84,7 +76,6 @@ impl PhoneGuardToggles {
         }
     }
 
-    /// The person's own additions to and exclusions from the protected apps.
     pub fn protected_apps(&self) -> Arc<ProtectedAppsConfig> {
         let apps = self
             .protected_apps
@@ -93,8 +84,7 @@ impl PhoneGuardToggles {
         Arc::clone(&apps)
     }
 
-    /// Follows a changed list at once. Exclusions relax this host's guards only: the sidecar keeps
-    /// its own whole list while `blockSensitiveApps` is on ([Self::serve_args]).
+    /// Live exclusions affect only the host. The enabled sidecar keeps its full denylist.
     pub fn set_protected_apps(&self, apps: ProtectedAppsConfig) {
         *self
             .protected_apps
@@ -118,8 +108,7 @@ impl PhoneGuardToggles {
         self.secure_screen_curtain.store(on, Ordering::Release);
     }
 
-    /// Extra `agent-iphone serve` arguments. A running sidecar started with other arguments is
-    /// restarted before its next request, so turning a guard on reaches the sidecar at once.
+    /// Changed `serve` arguments force a restart before the next request.
     pub fn serve_args(&self) -> Vec<&'static str> {
         let mut args = Vec::new();
         if !self.block_sensitive_apps() {
@@ -131,18 +120,14 @@ impl PhoneGuardToggles {
         args
     }
 
-    /// True when the curtain is on but a sidecar reply says the sidecar left a `FLAG_SECURE`
-    /// window uncurtained (it was started with [ALLOW_FLAG_SECURE_ARG] before the person opted in).
-    /// The transport refuses such a reply.
+    /// Reject replies still honoring [ALLOW_FLAG_SECURE_ARG] after the curtain is enabled.
     pub fn reply_skips_curtain(&self, result: Option<&Value>) -> bool {
         self.secure_screen_curtain() && result.is_some_and(raises_allowed_by_host)
     }
 
-    /// Applies the curtain choice to one sidecar RPC result: with the curtain off, a confirmed
-    /// receipt (or bare observation) whose only security finding is Android `FLAG_SECURE` reads
-    /// as an unsecured screen. A `FLAG_SECURE` window is also named at the top level
-    /// (`flagSecureWindow`, `flagSecureAllowedByHost`), even when the sidecar relaxed the reply
-    /// itself. Refused receipts and contradictory top-level fields are left alone.
+    /// With the curtain off, relax only isolated Android `FLAG_SECURE` findings on confirmed or
+    /// bare observations. Expose `flagSecureWindow` and `flagSecureAllowedByHost` even for
+    /// sidecar-relaxed frames. Preserve refusals and contradictory top-level fields.
     pub fn relax_sidecar_result(&self, result: Option<&mut Value>) {
         if self.secure_screen_curtain() {
             return;
@@ -157,8 +142,7 @@ impl PhoneGuardToggles {
     }
 }
 
-/// One receipt: only a confirmed (or verdict-less) one, and its `detail` only while the receipt's
-/// own top-level security fields are clear.
+/// Only process confirmed or verdict-less details with clear top-level fields.
 fn relax_receipt(receipt: &mut Value) {
     if receipt
         .get("verdict")
@@ -177,9 +161,7 @@ fn relax_receipt(receipt: &mut Value) {
     }
 }
 
-/// Names a `FLAG_SECURE` window the host allows at the top level of an Android observation, so a
-/// reader can tell why the picture is missing. These are facts only: the enforcement fields
-/// (`secureScreenDetected`, `privacyCurtainActive`) are never touched here.
+/// Explain missing images without changing `secureScreenDetected` or `privacyCurtainActive`.
 fn promote_flag_secure_facts(detail: &mut Value) {
     let Some(obj) = detail.as_object_mut() else {
         return;
@@ -220,8 +202,7 @@ fn reports_flag_secure(obj: &Map<String, Value>) -> bool {
             .is_some_and(|signals| signals_report_flag_secure(signals, window_denied))
 }
 
-/// `window_denied` is the top level's explicit "no such window": the host's permission alone does not
-/// outweigh it.
+/// Explicit denial of a window overrides host permission.
 fn signals_report_flag_secure(map: &Map<String, Value>, window_denied: bool) -> bool {
     map.iter().any(|(key, value)| match value {
         Value::Bool(true) => {
@@ -242,8 +223,7 @@ fn is_flag_secure_fired(label: &str) -> bool {
         .any(|f| label.eq_ignore_ascii_case(f))
 }
 
-/// True when any object in `value` carries an [ALLOWED_BY_HOST_SIGNALS] key that is not
-/// false or null.
+/// Find any [ALLOWED_BY_HOST_SIGNALS] key whose value is neither false nor null.
 fn raises_allowed_by_host(value: &Value) -> bool {
     match value {
         Value::Object(obj) => obj.iter().any(|(key, v)| {
@@ -275,16 +255,11 @@ fn top_level_blocks(receipt: &Value) -> bool {
             .is_some_and(|b| b.as_array().is_none_or(|items| !items.is_empty()))
 }
 
-/// Rewrites one observation-shaped detail in place when its only security finding is Android
-/// `FLAG_SECURE`: `secureScreenDetected` and `privacyCurtainActive` become false, the
-/// `FLAG_SECURE` banners and signals are dropped, and `flagSecureWindow: true` says why the
-/// picture may be black. A reply the sidecar already relaxed gets the same cleanup, so a leftover
-/// `FLAG_SECURE` banner or signal cannot hold a wait. Returns whether it found such a window.
-///
-/// It changes nothing unless the detail names an Android platform, reports `locked: false`, has
-/// no password field, secure element, masked region or transient curtain, carries positive
-/// `FLAG_SECURE` evidence, and every other banner or raised signal is one of the `FLAG_SECURE`
-/// ones. A value of an unknown shape anywhere in those fields keeps the curtain.
+/// Relax only positive Android `FLAG_SECURE` evidence with `locked: false`, no password, secure
+/// element, mask or transient curtain, and no other banners or raised signals. Unknown shapes keep
+/// the curtain. Clear secure and curtain flags and remove matching signals and banners even on
+/// already relaxed replies so waits can settle. Report the window via `flagSecureWindow` and the
+/// return value.
 pub fn relax_flag_secure(detail: &mut Value) -> bool {
     let Some(obj) = detail.as_object_mut() else {
         return false;
@@ -393,8 +368,7 @@ fn banners_only_flag_secure(banners: Option<&Value>) -> Option<bool> {
     }
 }
 
-/// `Some(evidence)` when every raised `curtainSignals` entry, at any depth, is a `FLAG_SECURE`
-/// one or a summary of them; `None` for any other raised signal or a value of an unknown shape.
+/// Accept only nested `FLAG_SECURE` signals and summaries. Unknown shapes fail.
 fn signals_only_flag_secure(signals: Option<&Value>) -> Option<bool> {
     match signals {
         None | Some(Value::Null) => Some(false),

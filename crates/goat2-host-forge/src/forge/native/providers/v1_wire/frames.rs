@@ -1,6 +1,5 @@
-//! The helper server's frame rules (`apps/forge-helper/src/diff-frame.ts`, `review-hunks.ts`,
-//! `list-cursor.ts` and the `pr.list`/`pr.timeline` branches of `server.ts`). A native answer keeps them so a
-//! page, a diff slice and its private resume cursor look the same as the helper's.
+//! Page, diff cursor and timeline limits from `apps/forge-helper/src/diff-frame.ts`,
+//! `review-hunks.ts`, `list-cursor.ts` and `server.ts`.
 
 use base64::Engine as _;
 use serde_json::{Map, Value, json};

@@ -95,7 +95,6 @@ export function parseThreadLinkHref(href: string): ThreadId | null {
   }
   const codexSession = codexSessionOfHref(href);
   if (codexSession !== null) return ThreadId.make(CODEX_THREAD_LINK_PREFIX + codexSession);
-  // #5665: the link Copy > Thread link writes (this desktop channel's scheme, or this page's origin), as text in a message.
   const appLink = parseThreadAppLinkHref(href);
   if (appLink !== null) {
     return ThreadId.make(

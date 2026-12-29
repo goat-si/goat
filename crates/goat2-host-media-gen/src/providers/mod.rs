@@ -1,11 +1,5 @@
-//! Official BYOK vendor REST adapters (OpenAI, Google GenAI / Vertex AI, xAI).
-//!
-//! Security boundary:
-//! - Production endpoints are strictly hardcoded to official vendor HTTPS origins.
-//! - Custom `base_url` overrides are only set via internal `ProviderEndpoints` (used by offline
-//!   mock HTTP tests), never exposed to MCP or HTTP callers.
-//! - Credentials are read strictly as `SecretPlaintext` and injected only into vendor auth headers
-//!   using a `Policy::none()` HTTP client so redirects can never leak headers.
+//! BYOK requests use fixed vendor HTTPS origins. Endpoint overrides are internal.
+//! Send secrets only in auth headers and disable redirects to prevent credential leaks.
 
 pub mod google;
 pub mod openai;
@@ -18,7 +12,6 @@ use goat2_contracts::SecretPlaintext;
 use crate::download::DownloadPolicy;
 use crate::error::MediaGenError;
 
-/// Official vendor API base URLs (production defaults).
 #[derive(Debug, Clone)]
 pub struct ProviderEndpoints {
     pub openai_base: String,

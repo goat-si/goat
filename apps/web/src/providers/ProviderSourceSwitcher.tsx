@@ -1,5 +1,3 @@
-// Dynamic upstream provider/source switcher for multi-source runtimes (e.g. Aside) in the model picker header:
-// mirrors AccountSwitcher.tsx & accounts.css with Recessed Precision tokens, keyboard navigation, and focus return.
 import "../i18n/groups/providers.ts";
 import type { KeyboardEvent, RefObject } from "react";
 import { useWebT } from "../i18n/index.ts";
@@ -13,7 +11,6 @@ import type { Dot } from "./view.ts";
 import type { ProviderModelSource, ServerProviderEntry, ServerProviderModel } from "./wire.ts";
 import "./accounts.css";
 
-/** Whether a catalog model belongs to a connected provider source (by subProvider or slug prefix). */
 export function modelMatchesProviderSource(model: ServerProviderModel, source: ProviderModelSource): boolean {
   const sourceId = source.id.trim().toLowerCase();
   const sourceLabel = source.label.trim().toLowerCase();
@@ -22,7 +19,6 @@ export function modelMatchesProviderSource(model: ServerProviderModel, source: P
   return sourceId.length > 0 && model.slug.trim().toLowerCase().startsWith(`${sourceId}/`);
 }
 
-/** Find the connected provider source owning `model`, or null if none match. */
 export function sourceForModel(
   entry: ServerProviderEntry,
   model: ServerProviderModel,

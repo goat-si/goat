@@ -106,6 +106,10 @@ public struct SettingsHubView: View {
             guard observesHostChanges else { return }
             await model.load()
         }
+        .onChange(of: scenePhase) { _, phase in
+            guard phase == .active, isTabActive else { return }
+            Task { await model.refreshNotificationPermission() }
+        }
         .onDisappear { model.stopObservingHostChanges() }
     }
 

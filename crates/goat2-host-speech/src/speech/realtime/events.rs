@@ -1,5 +1,4 @@
-//! Single writer for an epoch. Subscription and snapshotting borrow the same
-//! recorder, so no publication can slip between those two operations.
+//! One writer per epoch. Hold the recorder across subscription and snapshot to avoid missed events.
 use std::collections::HashSet;
 
 use goat2_contracts::{
@@ -16,9 +15,8 @@ const TEXT_BYTES: usize = 8192;
 const MAX_KEYS: usize = 4096;
 const MAX_ACTIVE: usize = 16;
 const MAX_FINALS: usize = 64;
-// Account for encoded strings (including escaping). Two segment windows
-// and two card windows leave 24 KiB for envelope, delimiters and 64 short
-// host-generated generation/turn pairs under LIVE_V2_SERVER_MAX_BYTES.
+// Budget escaped strings across two segment and two card windows, reserving 24 KiB for framing
+// and 64 short host-generated generation/turn pairs under LIVE_V2_SERVER_MAX_BYTES.
 const SEGMENT_WINDOW: usize = 64 * 1024;
 const CARD_WINDOW: usize = 52 * 1024;
 const MAX_CARDS: usize = 64;
@@ -299,8 +297,7 @@ impl Recorder {
         }
     }
 
-    // WebRTC VAD alone is not evidence that a completed reply was cut.
-    // An explicit device cut can still address the queued generation.
+    // WebRTC VAD alone cannot cut a completed reply. A device cut can still target queued audio.
     pub(super) fn interrupt_streaming(&mut self) {
         if self.output.phase().1 == goat2_contracts::LiveV2OutputPhase::Playing {
             self.interrupt(None);
@@ -321,8 +318,7 @@ impl Recorder {
             if c.output_generation.as_ref() != Some(&generation) {
                 continue;
             }
-            // The client may still be holding an unfinished word. Without
-            // display acknowledgements only the stable prefix is certain.
+            // Without display acknowledgements only the stable prefix is certain.
             if c.op != LiveV2Op::Final
                 && let Some(text) = &c.text
             {
@@ -389,8 +385,7 @@ impl Recorder {
                 return self.error(LiveV2Code::Limit);
             }
         }
-        // SpeechStart reserves an ordered, keyed slot. An empty replacement
-        // would tombstone it in the client before its transcription arrives.
+        // Preserve the SpeechStart slot. An empty replacement tombstones it before transcription.
         let op = if prior.is_none()
             && role == LiveV2Role::User
             && key.item.is_some()
@@ -405,8 +400,7 @@ impl Recorder {
         };
         let segment = if let Some(i) = index {
             let segment = self.parts[i].segment.clone();
-            // A late final may finish an earlier part, but cannot switch
-            // playout back to that response.
+            // A late final can complete a part but cannot reclaim playout.
             if role == LiveV2Role::Assistant
                 && (op != LiveV2Op::Final || key.flat())
                 && segment.caption.output_generation != self.current_generation()
@@ -443,8 +437,7 @@ impl Recorder {
         if c.op == LiveV2Op::Final && before == full && echo.is_none() {
             return;
         }
-        // WebRTC has no separate turn-complete control. Only finish after
-        // the last open part. Gemini supplies an explicit turn boundary.
+        // WebRTC ends with its last open part. Gemini signals the boundary explicitly.
         let finish_output = key.role == LiveV2Role::Assistant
             && (key.response.is_none() || echo.is_some())
             && matches!(op, LiveV2Op::Final | LiveV2Op::Discard)
@@ -501,8 +494,7 @@ impl Recorder {
             }
             return None;
         }
-        // A VAD reservation belongs to exactly one segment. Providers without
-        // VAD start the turn here. Updates and late finals bypass begin().
+        // Consume VAD once per segment. Without VAD, begin only on the first update.
         if key.role == LiveV2Role::User && !std::mem::take(&mut self.reserved_turn) {
             self.turn = host_id("t", self.seq + 1);
         }
@@ -539,14 +531,12 @@ impl Recorder {
         })
     }
 
-    // Codex can return the entire sealed prefix followed by the current
-    // partial. Require evidence of the suffix to preserve repeated phrases.
+    // Codex may repeat the sealed prefix. Require suffix evidence before removing repetitions.
     fn flat_suffix<'a>(&self, c: &LiveV2Caption, before: &str, text: &'a str) -> &'a str {
         if before.is_empty() || text.starts_with(before) {
             return text;
         }
-        // Each user segment owns its turn even when Codex coalesces
-        // consecutive user finals. Never cross an intervening reply.
+        // Preserve separate turns for coalesced user finals. Never merge across a reply.
         let start = if c.role == LiveV2Role::User {
             self.parts
                 .iter()

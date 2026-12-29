@@ -1,5 +1,7 @@
 // Antigravity meters Gemini apart from the Claude and GPT models it also serves. A screen shows the Gemini quota only, and
-// a single number is the Gemini week (owner, 2026-12-26). Which windows stop a model is a separate question, answered here too.
+// a single number is the Gemini week (owner, 2026-12-26). Aside usually runs external providers rather than its built-in
+// subscription, so its built-in quota windows are never shown or treated as blocking (owner, 2026-12-29). Which windows
+// stop a model is a separate question, answered here too.
 
 interface QuotaWindow {
   readonly id: string;
@@ -7,18 +9,23 @@ interface QuotaWindow {
 }
 
 const ANTIGRAVITY = "antigravity";
+const ASIDE = /^aside(?:[-_:].+)?$/i;
 const GEMINI = /^\s*gemini/i;
 
 const isGemini = (window: QuotaWindow): boolean => GEMINI.test(window.id) || GEMINI.test(window.label ?? "");
+const isAside = (driver: string | undefined): boolean =>
+  driver !== undefined && ASIDE.test(driver.trim());
 
 /** The windows a screen may show for the driver. */
 export function shownQuotaWindows<W extends QuotaWindow>(driver: string | undefined, windows: readonly W[]): readonly W[] {
+  if (isAside(driver)) return [];
   return driver === ANTIGRAVITY ? windows.filter(isGemini) : windows;
 }
 
 /** The windows a single number may come from: for Antigravity the Gemini week, or another Gemini window when no week is
  * reported. */
 export function summaryQuotaWindows<W extends QuotaWindow & { readonly kind: string }>(driver: string, windows: readonly W[]): readonly W[] {
+  if (isAside(driver)) return [];
   if (driver !== ANTIGRAVITY) return windows;
   const shown = shownQuotaWindows(driver, windows);
   const weekly = shown.filter((window) => window.kind === "weekly");
@@ -47,6 +54,7 @@ function limitsModel(window: Pick<QuotaWindow, "id">, model: string | null): boo
 /** The windows that can stop the model on an account. Gemini Argon and Carbon count against the other Gemini windows when
  * the account reports none of their own. */
 export function quotaWindowsForModel<W extends QuotaWindow>(driver: string, windows: readonly W[], model: string | null): readonly W[] {
+  if (isAside(driver)) return [];
   if (driver !== ANTIGRAVITY) return windows;
   const own = windows.filter((window) => limitsModel(window, model));
   return own.length > 0 || modelFamily(model) === "shared" ? own : windows.filter(isGemini);

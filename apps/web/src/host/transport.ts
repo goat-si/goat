@@ -48,16 +48,14 @@ export interface Transport {
   readonly state: ConnectionState;
   /** Optional: the host refused this device. Told before the state turns closed; reconnecting goes on as before. */
   onRefusal?(cb: (reason: AccessRefusal) => void): () => void;
-  /** Optional: reset backoff and reconnect immediately (H-41). */
+  /** Reset backoff and reconnect immediately. */
   reconnectNow?(): void;
   /** Optional: the smoothed round trip to the host (ms), or null before the first sample. */
   getSmoothedRttMs?(): number | null;
   close(): void;
 }
 
-/** Without an address, why the transport waits: the host is on its way, or it is down. */
 export type EndpointWait = "pending" | "down";
-/** An endpoint handed over in place (the desktop preload's goat2Host.onHostEndpointChanged, P4-A). */
 export interface TransportEndpoint {
   readonly wsUrl: string | null;
   readonly token: string | null;
@@ -66,13 +64,37 @@ export interface TransportEndpoint {
 
 /** Reconnect ladder: 500 ms doubling to 8 s, no jitter (one local host per page), back to 500 ms on every open. */
 const WEB_RECONNECT_POLICY: BackoffPolicy = { baseMs: 500, maxMs: 8_000 };
-/** How often the page checks that its own event loop kept running, and how late a tick may be. */
 const HEARTBEAT_MS = 5_000;
 const HEARTBEAT_LATE_MS = 2_000;
-/** Close code of a socket that did not answer the wake probe. */
 const WAKE_PROBE_CLOSE_CODE = 4008;
 /** Without client-ping/1: after a wake, an open socket must show a frame within one ping interval plus the v1 resume budget of 3 s. */
 const WAKE_PROBE_MS = PING_INTERVAL_SECS * 1000 + 3_000;
+
+/** Skip client_ws.zstd/1 on loopback to spare host CPU and synchronous main-thread decompression.
+ * Remote links still benefit from compression. */
+export function isLoopbackWsUrl(url: string | null): boolean {
+  if (!url) return false;
+  let hostname: string;
+  try {
+    hostname = new URL(url).hostname.toLowerCase();
+  } catch {
+    return false;
+  }
+  if (
+    hostname === "localhost" ||
+    hostname.endsWith(".localhost") ||
+    hostname === "[::1]" ||
+    hostname === "::1" ||
+    hostname === "[0:0:0:0:0:0:0:1]"
+  ) {
+    return true;
+  }
+  const parts = hostname.split(".");
+  if (parts.length === 4 && parts[0] === "127") {
+    return parts.every((part) => /^\d{1,3}$/.test(part) && Number(part) <= 255);
+  }
+  return false;
+}
 
 function deriveWsTicketUrl(wsUrl: string): string | null {
   try {
@@ -93,12 +115,8 @@ function deriveWsTicketUrl(wsUrl: string): string | null {
   }
 }
 
-/**
- * Real host: `{wsUrl, token}` from preload `window.goat2Host` or `?host=&token=`. Reconnects with backoff.
- * In the desktop app the page loads before the local host is ready (P4-A): the transport starts without an address
- * (closed, connecting nowhere) and `setEndpoint` binds it in place when the host comes up or starts again with a new
- * token, so the page is never reloaded for the host.
- */
+/** Desktop can load before the host starts. Wait for setEndpoint to supply the address
+ * or rotate the token on restart without reloading the page. */
 export class WebSocketTransport implements Transport {
   state: ConnectionState = "connecting";
   private ws: WebSocket | null = null;
@@ -169,11 +187,8 @@ export class WebSocketTransport implements Transport {
     }
   }
 
-  /**
-   * Points the transport at a new endpoint without a page reload. The same endpoint changes nothing; a new one drops
-   * the current socket (and any ticket in flight) and connects at once; null drops it and waits for the next one,
-   * "connecting" while the host is on its way (waiting "pending") and "closed" when it is down.
-   */
+  /** A changed endpoint cancels the socket and any pending ticket. With no URL, report
+   * "connecting" for a pending host and "closed" for a down host. */
   setEndpoint(url: string | null, token: string | null, waiting: EndpointWait = "pending") {
     const nextToken = token ?? "";
     if (this.closed) return;
@@ -318,7 +333,7 @@ export class WebSocketTransport implements Transport {
     this.transportOfferedForWs = null;
     this.zstdOfferedForWs = null;
     this.terminalBinaryOfferedForWs = null;
-    if (!this.zstdDisabled && !this.zstdLoadSettled) {
+    if (!this.zstdDisabled && !this.zstdLoadSettled && !isLoopbackWsUrl(this.url)) {
       void this.warmZstdCodec(ws);
     }
     ws.onopen = () => {
@@ -439,12 +454,13 @@ export class WebSocketTransport implements Transport {
   private maybeOfferTransportCapabilities(ws: WebSocket) {
     if (this.transportOfferedForWs === ws) return;
     if (this.ws !== ws || ws.readyState !== WebSocket.OPEN) return;
-    if (!this.zstdDisabled && !this.zstdLoadSettled) return;
+    const loopback = isLoopbackWsUrl(this.url);
+    if (!loopback && !this.zstdDisabled && !this.zstdLoadSettled) return;
 
     const offer: string[] = [];
     let offeredZstd = false;
     let offeredTerminalBinary = false;
-    if (!this.zstdDisabled && this.zstdCodec !== null) {
+    if (!loopback && !this.zstdDisabled && this.zstdCodec !== null) {
       const zstdOffer = JSON.parse(this.zstdCodec.offerFrame()) as { offer?: unknown };
       if (Array.isArray(zstdOffer.offer)) {
         for (const token of zstdOffer.offer) {
@@ -497,7 +513,6 @@ export class WebSocketTransport implements Transport {
     return this.rtt.ms;
   }
 
-  /** Resets backoff and immediately reconnects when disconnected or waiting on a timer (H-41). */
   reconnectNow() {
     if (this.closed || this.url === null) return;
     this.suspended = false;
@@ -513,7 +528,6 @@ export class WebSocketTransport implements Transport {
     this.open();
   }
 
-  /** Lets go of the current socket, whatever its state, with everything that belongs to it. */
   private dropSocket(code?: number, reason?: string) {
     this.stopProbe();
     this.stopHeartbeat();
@@ -632,7 +646,6 @@ export class WebSocketTransport implements Transport {
   }
 }
 
-/** No host configured: always closed, sends nothing. */
 export class OfflineTransport implements Transport {
   readonly state: ConnectionState = "closed";
   send() { /* nowhere to send */ }

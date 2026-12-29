@@ -1,12 +1,9 @@
 package si.goat.mobile
 
 import android.os.Looper
-import android.view.View
-import android.view.ViewGroup
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.ui.node.RootForTest
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -96,6 +93,9 @@ import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.GoatThreadTarget
 import si.goat.mobile.navigation.LocalGoatNavigator
+import si.goat.mobile.testsupport.InMemorySecretStore
+import si.goat.mobile.testsupport.findComposeRoots
+import si.goat.mobile.testsupport.rootViews
 
 /**
  * Android Beta .21 Lane A10: PR watch state (P1-21), PR helper prompts (P1-70), offline PR list (P2-40),
@@ -578,7 +578,7 @@ class Beta21PullRequestsParityTest {
     @Test
     fun p2_40_removingAMachineDeletesItsSavedLists() = runTest {
         val bridge = FakeNativeClientBridge()
-        val store = MapSecretStore()
+        val store = InMemorySecretStore()
         store.putString("goat.native.paired-hosts.v1", PairingHostPersistence.encodePersistedHosts(listOf(pairedHost(ENV), pairedHost("env-other"))))
         val client = liveClient(bridge, UnconfinedTestDispatcher(testScheduler), secretStore = store)
         bridge.rpcResponder = { rpc -> true to (if (rpc.method == "pull_request_list") LIST_ANSWER else "{}") }
@@ -613,14 +613,6 @@ class Beta21PullRequestsParityTest {
         environmentId = id, label = id, nodeId = "NODE_$id", remoteNoisePubB64 = "ZmFrZS1ub2lzZS1wdWI=", deviceId = "phone-1",
         relays = emptyList(), direct = emptyList(), routeKind = ConnectionRouteKind.PEN_RELAY,
     )
-
-    private class MapSecretStore : SecureSecretStore {
-        private val values = mutableMapOf<String, String>()
-        override fun getString(key: String): String? = values[key]
-        override fun putString(key: String, value: String): Boolean { values[key] = value; return true }
-        override fun remove(key: String): Boolean { values.remove(key); return true }
-        override fun contains(key: String): Boolean = key in values
-    }
 
     @Test
     fun p2_40_aWriteNeverBringsBackTheSavedRowsOfAConnectedMachine() = runTest {
@@ -716,7 +708,8 @@ class Beta21PullRequestsParityTest {
 
         /** Robolectric does not always run the layout pass that composes new lazy list rows, so ask for it. */
         @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
-        private fun nodes(): List<SemanticsNode> = rootViews().flatMap(::composeRoots)
+        private fun nodes(): List<SemanticsNode> = rootViews().filter { it.isAttachedToWindow }
+            .flatMap(::findComposeRoots)
             .onEach { it.measureAndLayoutForTest() }
             .flatMap { it.semanticsOwner.getAllSemanticsNodes(mergingEnabled = false) }
 
@@ -733,19 +726,6 @@ class Beta21PullRequestsParityTest {
             assertFalse("'$label' is disabled", clickable.config.contains(SemanticsProperties.Disabled))
             clickable.config[SemanticsActions.OnClick].action!!.invoke()
             idle()
-        }
-
-        private fun composeRoots(view: View): List<RootForTest> = buildList {
-            if (view is RootForTest) add(view)
-            if (view is ViewGroup) for (i in 0 until view.childCount) addAll(composeRoots(view.getChildAt(i)))
-        }
-
-        private fun rootViews(): List<View> {
-            val global = Class.forName("android.view.WindowManagerGlobal")
-            val instance = global.getMethod("getInstance").invoke(null)
-            val field = global.getDeclaredField("mViews").apply { isAccessible = true }
-            @Suppress("UNCHECKED_CAST")
-            return (field.get(instance) as List<View>).filter { it.isAttachedToWindow }
         }
     }
 

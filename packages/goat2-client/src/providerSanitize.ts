@@ -112,7 +112,6 @@ function sanitizeOptionalStringList(raw: unknown, field: string, dropped: Droppe
   return cleaned.length > 0 ? cleaned : undefined;
 }
 
-/** Sanitizes each item, keeping the ones that survive. */
 export function sanitizeProviderList<T>(
   raw: ReadonlyArray<unknown>,
   sanitize: (item: unknown, dropped: DroppedProviderFields) => T | null,

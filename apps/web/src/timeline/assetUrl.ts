@@ -134,10 +134,7 @@ export function resolveSafeWorkspaceRelativePath(
   return resolveSharedSafeWorkspaceRelativePath(rawPath, workspaceRoot);
 }
 
-/**
- * True when running on a non-HTTP desktop shell scheme (e.g. `goat2://` or `file://`) whose
- * host HTTP endpoint is not yet available; callers treat this as transient instead of caching failure.
- */
+/** A desktop shell may still be waiting for the host HTTP endpoint. Do not cache that failure. */
 export function isWaitingForDesktopHostHttpBase(): boolean {
   if (isHostedWeb() || hostHttpBase() !== null) return false;
   if (typeof window === "undefined") return false;
@@ -292,7 +289,6 @@ function normalizeNativeAppIconRef(app: Extract<AssetResource, { _tag: "native-a
   }
 }
 
-/** Resolves any supported v1 AssetResource through GOAT 2's host asset RPCs. */
 export async function mintAssetResourceUrl(
   client: HostClient,
   resource: AssetResource,

@@ -3,9 +3,7 @@
 //! own log and answers the reply to the caller's own message. GOAT 1 forwards remote waits the same
 //! way, with a 60 s answer margin (apps/server/src/mcp/HostThreadsMcpService.ts:729-760 @916b5ccc1b2).
 
-use super::delegation_delivery::connect;
 use super::*;
-use goat2_host::api::ThreadWaitArgs;
 
 fn remote_reply_args(
     id: &ThreadId,
@@ -14,14 +12,11 @@ fn remote_reply_args(
     ms: u64,
 ) -> ThreadWaitArgs {
     ThreadWaitArgs {
-        thread_id: id.clone(),
-        timeout_ms: Some(ms),
         host: Some("peer-b".into()),
-        run_id: None,
-        until_delegated_work_settled: None,
         after_seq: after,
         input_id: input.map(goat2_contracts::InputId::new),
         return_reply: Some(true),
+        ..wait_request(id.clone(), ms)
     }
 }
 
@@ -41,29 +36,18 @@ async fn next_turn(fake: &FakeEngine, id: &ThreadId, after: &str) -> String {
 
 #[tokio::test]
 async fn a_remote_send_waits_for_the_reply_to_its_own_message_on_the_other_machine() {
-    let peer_a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
-    let peer_b = make_peer("peer-b", &["peer-a", "peer-b"], manual_script()).await;
+    let (peer_a, peer_b) = unlinked_pair(manual_script()).await;
     // Queue the remote MCP message behind the person's active run as a separate follow-up run
     // (remote MCP sends steer on steerable engines and degrade to Followup without steering).
     peer_b.fake.without_steering();
     connect(&peer_a, &peer_b);
-    let (_coord_id, coord) = create_active_thread(
-        &peer_a.host,
-        &peer_a.fake,
-        "rw-coord",
-        "Coordinator",
-        RuntimeMode::FullAccess,
-    )
-    .await;
+    let (_coord_id, coord) = peer_a
+        .active_thread("rw-coord", "Coordinator", RuntimeMode::FullAccess)
+        .await;
     // A thread on B that a person is using: its own run is in front of the caller's message.
-    let (target, _) = create_active_thread(
-        &peer_b.host,
-        &peer_b.fake,
-        "rw-target",
-        "Target",
-        RuntimeMode::Auto,
-    )
-    .await;
+    let (target, _) = peer_b
+        .active_thread("rw-target", "Target", RuntimeMode::Auto)
+        .await;
     let first_turn = peer_b.fake.active_turn(&target).expect("target running");
 
     // A remote wait without reply arguments waits for the run on that machine (run_wait.rs); here
@@ -93,15 +77,11 @@ async fn a_remote_send_waits_for_the_reply_to_its_own_message_on_the_other_machi
             .thread_send(
                 &me,
                 ThreadSendArgs {
-                    thread_id: to,
-                    host: Some("peer-b".into()),
-                    text: "remote question".into(),
                     mode: Some(InputMode::Followup),
                     client_request_id: Some("rw-remote-1".into()),
                     wait_for_reply: Some(true),
                     wait_timeout_ms: Some(30_000),
-                    reply_to: None,
-                    attachments: None,
+                    ..send_request(to, Some("peer-b"), "remote question")
                 },
             )
             .await

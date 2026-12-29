@@ -46,13 +46,10 @@ export function RetentionControl({
   }, [value]);
   const [draft, setDraft] = useState(value);
   const [savedValue, setSavedValue] = useState(value);
-  // Saving an age can start a cleanup sweep, so turning a rule on only opens a draft. It stays open, says that the rule
-  // is not on yet and offers Save, until the person saves it, switches it off or presses Escape.
-  // While its first save is in flight this holds that submission.
+  // Saving can trigger cleanup. Enabling opens a draft until Save, Escape or switch-off.
+  // Keep the submitted age here during the first save.
   const [enabling, setEnabling] = useState<"draft" | "edited" | { days: number } | null>(null);
-  // Holds an age until Enter or focus leaves the row: one edited before focus moved to the
-  // switch, so switching off never saves it first, or one stepped toward a rule's first age,
-  // so raising it from 8 never saves a shorter age on the way.
+  // Hold until Enter or row blur so switching off or stepping through shorter ages can't trigger cleanup.
   const [held, setHeld] = useState(false);
   // Hides a saved rule's age once it is switched off, so no blur can save it after null.
   const [switchedOff, setSwitchedOff] = useState(false);

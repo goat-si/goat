@@ -8,13 +8,9 @@ use crate::forge::credentials::CredentialSnapshot;
 
 type Slot = Arc<tokio::sync::Mutex<Option<CredentialSnapshot>>>;
 
-/// CLI logins a caller reuses across one sweep (`ForgeHost::harvest_repo_activity_with`,
-/// `ForgeHost::pull_request_watch_sweep_fingerprints_with`). Held in memory only, never written or
-/// logged, and gone when the sweep is dropped: make a new one for every sweep, so a changed or
-/// refreshed login is read then.
-///
-/// Repositories share a login only when the account routes give them the same answer. A failed
-/// read is not kept. Stored credentials and other forges resolve as they do without a sweep.
+/// Reuse successful CLI logins in memory only for matching account routes. Never log or persist
+/// them. Start a fresh sweep to see changed logins. Stored credentials and other forges resolve
+/// normally.
 #[derive(Default)]
 pub struct ForgeCredentialSweep {
     logins: Mutex<HashMap<RouteKey, Slot>>,

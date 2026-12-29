@@ -3,6 +3,7 @@
 // unread jump pill with its divider, driven through the real BotChat and v1 timeline.
 import { act, createElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { typeAndSend, textbox, pressEnter } from "./__tests__/botChatFixtures.tsx";
 
 // The list's own scroll calls, so a test can say nothing moved the chat.
 const legend = vi.hoisted(() => ({
@@ -10,37 +11,7 @@ const legend = vi.hoisted(() => ({
   scrollToIndex: vi.fn(),
   scrollToOffset: vi.fn(),
 }));
-vi.mock("@legendapp/list/react", () => ({
-  LegendList: (props: {
-    readonly data: ReadonlyArray<unknown>;
-    readonly renderItem: (info: { readonly item: unknown; readonly index: number }) => unknown;
-    readonly keyExtractor?: (item: unknown, index: number) => string;
-    readonly ListFooterComponent?: unknown;
-    readonly className?: string;
-    readonly ref?: { current: unknown } | ((value: unknown) => void);
-  }) => {
-    const { createElement: h, Fragment, useLayoutEffect } = require("react");
-    useLayoutEffect(() => {
-      const handle = {
-        scrollToEnd: legend.scrollToEnd,
-        scrollToIndex: legend.scrollToIndex,
-        scrollToOffset: legend.scrollToOffset,
-        getScrollableNode: () => null,
-        getState: () => ({ listen: () => () => {}, scroll: 0, scrollLength: 0, contentLength: 0, isAtEnd: true }),
-      };
-      if (typeof props.ref === "function") props.ref(handle);
-      else if (props.ref) props.ref.current = handle;
-    }, [props.ref]);
-    return h(
-      "div",
-      { className: props.className, "data-mock-legend-list": "" },
-      props.data.map((item, index) =>
-        h(Fragment, { key: props.keyExtractor ? props.keyExtractor(item, index) : String(index) }, props.renderItem({ item, index })),
-      ),
-      typeof props.ListFooterComponent === "function" ? h(props.ListFooterComponent) : (props.ListFooterComponent ?? null),
-    );
-  },
-}));
+vi.mock("@legendapp/list/react", async () => (await import("./__tests__/botChatFixtures.tsx")).legendListMock(legend));
 
 import { BotChat } from "../app/BotChat.tsx";
 import { setWebLocaleForTest } from "../i18n/index.ts";
@@ -91,28 +62,6 @@ function row(host: HTMLElement, messageId: string): HTMLElement {
   const el = host.querySelector<HTMLElement>(`[data-timeline-row-kind="message"][data-message-id="${messageId}"]`);
   if (!el) throw new Error(`no row for ${messageId}`);
   return el;
-}
-
-function textbox(host: HTMLElement): HTMLElement {
-  const el = host.querySelector<HTMLElement>('[data-goat2-composer] [role="textbox"]');
-  if (!el) throw new Error("no composer textbox");
-  return el;
-}
-
-async function typeAndSend(host: HTMLElement, text: string, key: Partial<KeyboardEventInit> = {}) {
-  const box = textbox(host);
-  const paste = new Event("paste", { bubbles: true, cancelable: true }) as ClipboardEvent;
-  Object.defineProperty(paste, "clipboardData", {
-    value: { getData: (type: string) => (type === "text/plain" ? text : ""), files: [], items: [], types: ["text/plain"] },
-  });
-  act(() => {
-    box.dispatchEvent(new KeyboardEvent("keydown", { key: "v", ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true }));
-    box.dispatchEvent(paste);
-  });
-  await act(async () => {
-    box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true, ...key }));
-    await Promise.resolve();
-  });
 }
 
 function sentTexts(transport: BotChatTestTransport): string[] {
@@ -173,10 +122,7 @@ describe("BotChat message actions and reply quote (RM-05)", () => {
     // A composing IME Enter (keyCode 229) still does not send.
     await typeAndSend(host, "다음은", { keyCode: 229 });
     expect(sentTexts(transport)).toEqual([]);
-    await act(async () => {
-      textbox(host).dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
-      await Promise.resolve();
-    });
+    await pressEnter(textbox(host));
     const sent = transport.sent.find((f) => f.type === "send_input");
     expect(sent).toMatchObject({ text: "다음은", quotedMessage: { messageId: "msg-1", authorKind: "bot", excerpt: "Deploy finished on staging. Log\nA · B" } });
     expect(quoteOf(host)).toBeNull();

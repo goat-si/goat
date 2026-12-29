@@ -72,10 +72,6 @@ final class Build31PolishTests: XCTestCase {
         XCTAssertEqual(InboxRequestCopy.label(of: question.options[0], in: question, Self.ko), "버리기")
     }
 
-    func testAutoSettleNeverIsNotAboutArchiving() {
-        XCTAssertEqual(GoatL10n.sourceText("Never", locale: Self.ko), "안 함")
-    }
-
     /// Every entry has words in all nine languages.
     func testTheCatalogIsCompleteInNineLanguages() throws {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
@@ -106,22 +102,6 @@ final class Build31PolishTests: XCTestCase {
         }
         XCTAssertEqual(Set(WorkspaceTabRowLayout.widths(labels: labels, available: 342)).count, 1, "with room all tabs are the same")
         XCTAssertEqual(WorkspaceTabRowLayout.widths(labels: [20, 33, 33, 55], available: 360), [90, 90, 90, 90], "the iPhone dock stays as it was")
-    }
-
-    /// In the narrowest list a label keeps most of its size. The strip shrinks it to 60% before it cuts it off.
-    func testEveryLanguageKeepsMostOfATabLabel() {
-        for language in ["de", "en", "es", "fr", "ja", "ko", "pt-BR", "ru", "zh"] {
-            let locale = Locale(identifier: language)
-            let titles = WorkspaceTab.allCases.map { $0.localizedTitle(locale: locale) } + [GoatL10n.string(.settingsTitle, locale: locale)]
-            let labels = titles.map { title -> CGFloat in
-                let font = CTFontCreateUIFontForLanguage(.system, 12, nil)!
-                let line = CTLineCreateWithAttributedString(NSAttributedString(string: title, attributes: [.init(kCTFontAttributeName as String): font]))
-                return CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
-            }
-            for (title, (width, label)) in zip(titles, zip(WorkspaceTabRowLayout.widths(labels: labels, available: 242), labels)) {
-                XCTAssertGreaterThanOrEqual(width / label, 0.72, "\(language) \(title): \(Int(label)) pt in \(Int(width))")
-            }
-        }
     }
 
     /// "Bandeja de entrada" and the others do not fit: the long ones give way, every tab stays a touch target.

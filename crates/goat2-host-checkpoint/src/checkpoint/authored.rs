@@ -1,5 +1,4 @@
-//! Paths a turn wrote between two checkpoints, leaving out what moving HEAD brought in (port of
-//! GOAT v1 `apps/server/src/vcs/checkpointAuthoredPaths.ts` @ 916b5ccc1b2).
+//! Attribute paths to the turn, excluding changes imported by HEAD moves.
 
 use std::collections::HashSet;
 use std::path::Path;
@@ -8,9 +7,7 @@ use std::sync::OnceLock;
 use super::diff::CHECKPOINT_DIFF_MAX_OUTPUT_BYTES;
 use super::git::{Git, GitError, Overflow};
 
-/// v1 `REF_MOVE_REFLOG_SUBJECT` (`:8-9`), case-insensitive: reflog subjects that only point a ref
-/// at an existing commit. Anything else counts as creating one, so an unknown subject keeps its
-/// commit attributed.
+/// Only known ref moves exclude a commit. Treat unknown reflog subjects as creation.
 pub fn is_ref_move_subject(subject: &str) -> bool {
     let s = subject.to_lowercase();
     if s.is_empty() {
@@ -117,9 +114,8 @@ fn s(v: &[&str]) -> Vec<String> {
     v.iter().map(|x| (*x).to_owned()).collect()
 }
 
-/// Remerge diffs keep merge conflict fixes while excluding clean upstream changes. Older Git gets
-/// dense combined diffs, which miss a conflict resolved to one side's version, so it also keeps
-/// every path more than one parent changed since the merge base (v1 `:123-165`).
+/// Remerge diffs isolate conflict fixes. On older Git, supplement combined diffs with
+/// paths changed on multiple parents to catch resolutions that picked one side.
 async fn list_commit_paths(
     cwd: &Path,
     remerge: bool,
@@ -164,9 +160,7 @@ async fn list_commit_paths(
     Ok(paths)
 }
 
-/// v1 `makeListAuthoredPaths` (`:12-186`). `None` means HEAD is unchanged or unrecorded: every
-/// changed path then belongs to the turn. `turn_start` is the range's resolved start
-/// (`resolve_turn_start`), which the caller also diffs from.
+/// With HEAD unchanged or unknown, `None` attributes every change to the turn.
 pub async fn list_authored_paths(
     cwd: &Path,
     turn_start: &str,
@@ -224,9 +218,8 @@ pub async fn list_authored_paths(
         list_commit_paths(cwd, remerge, &[format!("{end_head}..{start_head}")], None).await?,
     );
 
-    // A commit is an import when a fetch delivered it since the previous checkpoint and no reflog
-    // in any worktree shows this repository creating it. Without readable reflogs every recent
-    // commit stays attributed.
+    // Exclude only fetched commits with no creation in any worktree's reflog.
+    // If reflogs are unreadable, retain all recent commits.
     if !own.is_empty() {
         paths.extend(
             list_commit_paths(

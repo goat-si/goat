@@ -386,6 +386,7 @@ internal fun PullRequestDetailScreen(
                 title = tr(state.headerTitle),
                 subtitle = state.headerSubtitle,
                 onBack = onBack,
+                allowSidebarToggle = true,
                 actions = {
                     inlineActions.forEach { action ->
                         PullRequestCircleButton(
@@ -481,6 +482,7 @@ internal fun PullRequestDetailScreen(
                                         onTaskToggle = onTaskToggle,
                                         onToggleReaction = onToggleReaction,
                                         onOpenUrl = onOpenUrl,
+                                        onOpenCheckLog = forgeControls?.let { holder -> { check -> holder.openCheckLog(check) } },
                                         onForgeAction = onForgeAction,
                                     )
                                 }

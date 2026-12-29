@@ -1,25 +1,6 @@
-//! `/v2/tunnel/<nodeId>`: many logical streams over one WebSocket. SID remapping between the tunnel's client SIDs
-//! and room SIDs (`goat2_pen_proto::wire` v2 tunnel helpers), the OPEN bucket (burst 128, 64/s), the rejected-open
-//! bucket (burst 16, 1/s) past which the tunnel closes 4429, per-stream refusal, stream and tunnel teardown, and the
-//! streams' traffic tallies. Its sockets are rooms' members (P3-A); the ticket and `pen-v2` subprotocol checks of
-//! the upgrade are P3-C's.
-//!
-//! Ports: `pen/internal/relayserver/tunnel.go` and the tunnel branches of `relayserver.go` and `outq.go`
-//! (`offerTunnelFrame`, `offerTunnelFrameWith`, `outq.go:284-298`; the queue itself is P3-A's).
-//!
-//! The files:
-//!
-//! - [`bucket`]: Go's `tokenBucket`, for the OPEN and rejected-open buckets.
-//! - [`frame`]: the client's frames as `onTunnelFrame` decodes them, `sendable` and the uplink's close code, the
-//!   frames toward the tunnel and the uplink, and the DATA frame layout the tunnel's queue builds.
-//! - [`state`]: what a tunnel socket holds beyond any socket ([`Tunnel`]: streams by client SID, both buckets,
-//!   the CLOSE reservations).
-//! - [`ladder`]: the tunnel's paths through the room in Go's order (accept, frames, open, refusal, stream and tunnel
-//!   teardown, forwarding, the client going away), over [`TunnelRoom`], which P3-A's room core implements under the
-//!   room's lock. Each [`TunnelRoom`] method is one step Go takes on room, queue, budget, metering or traffic state.
-//!
-//! Owner: lane P3-B.
-//! Scaffolded by P3-0; the scope and gate are in `docs/design/devlog/2026-12-18-pen-host-rust-migration-phase0.md` ("Phase 3").
+//! `/v2/tunnel/<nodeId>` multiplexes streams over one WebSocket. Map client SIDs to room SIDs under the
+//! [`TunnelRoom`] lock. OPEN allows 64/s with burst 128. Rejections allow 1/s with burst 16 before closing the
+//! tunnel with 4429. See `pen/internal/relayserver/tunnel.go`, `relayserver.go` and `outq.go:284-298`.
 
 pub mod bucket;
 pub mod frame;

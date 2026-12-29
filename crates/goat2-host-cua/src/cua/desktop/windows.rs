@@ -1,7 +1,5 @@
-//! Port of the window-listing half of v1 apps/server/src/screenCode/DesktopWindows.ts @ 916b5ccc1b2:
-//! a pid's windows as list_windows reports them (with sheet and panel hints), a sheet's parent,
-//! a hidden window's status, the app's other windows, and the check that a read describes the
-//! bound window, input window diffs, cell tracking and bind matching. Holder marking lives in host.rs.
+//! Window listing, tracking and binding from v1 apps/server/src/screenCode/DesktopWindows.ts @
+//! 916b5ccc1b2. See host.rs for holder marks.
 
 use serde_json::{Map, Value, json};
 
@@ -36,8 +34,7 @@ pub struct WindowEntry {
     pub on_current_space: Option<Option<bool>>,
     /// The window server layer; menus and menu bar items list above 0.
     pub layer: Option<u64>,
-    /// The driver's stacking order, higher in front; None when it cannot see the stacking (an
-    /// off-screen window, or a driver that does not report it). Array order is not stacking order.
+    /// Higher stacks in front. Missing means unknown, regardless of array order.
     pub z_index: Option<i64>,
     /// Finder's Go to Folder sheet, by its accessibility identifier or title.
     pub goto_sheet: bool,
@@ -45,8 +42,7 @@ pub struct WindowEntry {
     pub sheet: bool,
     /// A dialog, or an untitled window small enough to be a panel such as Go to Folder.
     pub panel_candidate: bool,
-    /// Human-readable display/monitor label reported by the driver (for example
-    /// `"Built-in Display"`, `"Display 1"`, or `"DP-1"`), when available.
+    /// Driver-provided display name, if available.
     pub display_label: Option<String>,
 }
 
@@ -145,8 +141,7 @@ fn sheet_kind(
     }
 }
 
-/// A pid's windows in a list_windows reply (and, with include_sheet_of, another process's sheet of
-/// that window); None when the reply has no window list.
+/// Process windows plus any requested cross-process sheet. None if the list is missing.
 pub fn parse_window_list(
     value: Option<&Value>,
     pid: u64,
@@ -250,19 +245,14 @@ pub fn hidden_window_status(list: Option<&Value>, pid: u64, window_id: u64) -> H
     }
 }
 
-/// `kCGFloatingWindowLevel`: the layer macOS assigns to an app's floating panels, inspectors, and
-/// utility palettes.
+/// macOS `kCGFloatingWindowLevel` for floating panels, inspectors and palettes.
 pub const FLOATING_PANEL_LAYER: u64 = 3;
-/// `kCGModalPanelWindowLevel`: the layer the pinned macOS driver lists an app's alerts, open and
-/// save panels and other app-modal dialogs at. Such a panel holds its app's key focus.
+/// macOS `kCGModalPanelWindowLevel` for alerts and dialogs that hold key focus.
 pub const MODAL_PANEL_LAYER: u64 = 8;
-/// The driver's smallest edge for a floating (layer-3) or modal (layer-8) panel to count as an
-/// app panel; the system keeps invisible few-point helper windows on these layers too.
+/// Ignore tiny system helper windows on floating and modal layers.
 const MIN_MODAL_PANEL_EDGE: f64 = 40.0;
 
-/// Whether a window server layer and size describe one of an app's own windows: a normal window
-/// (layer 0), a floating panel (layer 3), or a modal panel (layer 8). Menus, menu bar items and
-/// other accessory layers are not.
+/// Accept normal windows and sufficiently large floating or modal panels, excluding menus.
 pub fn app_window_layer(layer: Option<u64>, width: Option<f64>, height: Option<f64>) -> bool {
     match layer.unwrap_or(0) {
         0 => true,
@@ -282,14 +272,12 @@ pub fn is_live_app_window(w: &WindowEntry) -> bool {
         && w.height.unwrap_or(2.0) > 1.0
 }
 
-/// Orders windows front to back by the driver's `z_index`; windows without one keep their
-/// order after the stacked ones (array order is not stacking order).
+/// Sort by descending z-index, preserving unstacked windows in original order at the end.
 pub fn sort_front_first(windows: &mut [WindowEntry]) {
     windows.sort_by_key(|w| std::cmp::Reverse(w.z_index));
 }
 
-/// A process's other top-level windows on screen in a listing (modal panels included), front
-/// first, by id and title, at most eight.
+/// Up to eight other visible top-level windows including modal panels, front first.
 pub fn other_windows_of(windows: Option<&[WindowEntry]>, exclude: &[u64]) -> Vec<(u64, String)> {
     let mut shown: Vec<WindowEntry> = windows
         .unwrap_or(&[])
@@ -483,8 +471,7 @@ pub struct CellWindowsOutcome {
     pub windows_opened_unverified: Option<bool>,
 }
 
-/// A sheet trigger shared between the bound window and the cell's tracker (v1 kept one object in
-/// both); Arc + Mutex so the engine's futures stay Send.
+/// Share one trigger between binding and tracker as in v1 while keeping futures Send.
 pub type SharedSheetTrigger = std::sync::Arc<std::sync::Mutex<SheetTrigger>>;
 
 /// v1 DesktopWindows.ts SheetTrigger.

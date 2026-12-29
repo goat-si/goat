@@ -210,8 +210,8 @@ pub trait ScopedForgeBackend: Send + Sync + 'static {
     {
         Err(Box::new(ForgeError::Unavailable))
     }
-    /// `quota.spend` (RL-C1): the admitted credential's GitHub spend as the running helper counted
-    /// it. Never starts a helper; an older helper answers it as an unknown method.
+    /// Read the admitted credential's GitHub spend without starting a helper. Older backends may
+    /// reject the method.
     fn dispatch_quota_spend(
         &self,
         _identity: &CredentialIdentity,

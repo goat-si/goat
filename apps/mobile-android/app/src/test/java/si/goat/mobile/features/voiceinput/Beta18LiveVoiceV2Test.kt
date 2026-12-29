@@ -1,5 +1,6 @@
 package si.goat.mobile.features.voiceinput
 
+import si.goat.mobile.testsupport.InMemorySecretStore
 import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -17,7 +18,6 @@ import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
-import java.io.File
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
@@ -61,7 +61,6 @@ import si.goat.mobile.core.auth.HostConnectionSummary
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.models.WorkspaceSnapshot
 import si.goat.mobile.core.rpc.UnboundGoatCoreClient
-import si.goat.mobile.core.storage.SecureSecretStore
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.liveview.LiveViewHostRpc
@@ -129,16 +128,6 @@ import si.goat.mobile.features.voice.live.shouldShowThreadLiveVoiceTrigger
 @Config(sdk = [34], qualifiers = "w411dp-h891dp-xxhdpi")
 class Beta18LiveVoiceV2Test {
 
-    private class MemorySecretStore : SecureSecretStore {
-        private val map = linkedMapOf<String, String>()
-        override fun getString(key: String): String? = map[key]
-        override fun putString(key: String, value: String): Boolean {
-            map[key] = value
-            return true
-        }
-        override fun remove(key: String): Boolean = map.remove(key) != null
-        override fun contains(key: String): Boolean = map.containsKey(key)
-    }
 
     private class FakeCaptureHardware(
         override val audioSessionId: Int = 77,
@@ -385,16 +374,6 @@ class Beta18LiveVoiceV2Test {
         idle()
     }
 
-    private fun locateMainJavaRoot(): File {
-        val candidates = listOf(
-            File("src/main/java"),
-            File("app/src/main/java"),
-            File("apps/mobile-android/app/src/main/java"),
-        )
-        return candidates.firstOrNull { it.isDirectory }
-            ?: error("Could not locate Android main/java source root from ${File("").absolutePath}")
-    }
-
     private fun pcmToneBytes(amplitude: Short, sampleCount: Int): ByteArray {
         val bytes = ByteArray(sampleCount * 2)
         for (i in 0 until sampleCount) {
@@ -412,15 +391,6 @@ class Beta18LiveVoiceV2Test {
                 baseClient.workspace.value.copy(hosts = listOf(host)),
             )
         }
-    }
-
-    @Test
-    fun p0c9_botVoiceControlsDoesNotHardcodeUnavailableWsOrNoOpAudioBridge() {
-        val source = locateMainJavaRoot()
-            .resolve("si/goat/mobile/features/voice/live/LiveVoiceCallEntry.kt")
-            .readText()
-        assertTrue(source.contains("hostLiveVoiceWireClient(coreClient, environmentId)"))
-        assertTrue(source.contains("AndroidLiveVoiceAudioEngine"))
     }
 
     @Test
@@ -866,7 +836,7 @@ class Beta18LiveVoiceV2Test {
         )
         val holder = LiveVoiceV2StateHolder(
             wireClient = wireClient,
-            byokStore = LiveVoiceV2ByokStore(MemorySecretStore()),
+            byokStore = LiveVoiceV2ByokStore(InMemorySecretStore()),
             audioBridge = engine,
             scope = this,
         )
@@ -944,7 +914,7 @@ class Beta18LiveVoiceV2Test {
                 webSocket = SocketVoiceWsTransport(VoiceWsEndpoint("ws://127.0.0.1:${server.port}")),
             )
             val composeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-            val holder = LiveVoiceV2StateHolder(wireClient, LiveVoiceV2ByokStore(MemorySecretStore()), engine, composeScope)
+            val holder = LiveVoiceV2StateHolder(wireClient, LiveVoiceV2ByokStore(InMemorySecretStore()), engine, composeScope)
             val owner = object : LifecycleOwner {
                 val registry = LifecycleRegistry(this)
                 override val lifecycle: Lifecycle = registry
@@ -984,13 +954,6 @@ class Beta18LiveVoiceV2Test {
         assertFalse(shouldShowThreadLiveVoiceTrigger("", false, true, false, true))
         assertFalse(shouldShowThreadLiveVoiceTrigger("", false, false, true, true))
         assertFalse(shouldShowThreadLiveVoiceTrigger("", false, false, false, false))
-
-        val threadDetail = locateMainJavaRoot()
-            .resolve("si/goat/mobile/features/threads/detail/ThreadComposerSection.kt")
-            .readText()
-        assertTrue(threadDetail.contains("rememberThreadLiveVoiceEntry"))
-        assertTrue(threadDetail.contains("rememberLiveVoiceCallRunning"))
-        assertTrue(threadDetail.contains("sendAllowed = feedSlice.canOperateThread"))
 
         var started = 0
         val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()

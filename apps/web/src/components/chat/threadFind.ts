@@ -33,12 +33,8 @@ export interface ThreadFindAnnouncement {
   readonly provisional: boolean;
 }
 
-/**
- * What the find counter's live region says: the settled outcome of each
- * user search or step, once. Background refreshes during streaming keep the
- * navigation, so they stay silent. A new query passes through "Searching…",
- * so its count is spoken even when it equals the last one.
- */
+// Announce each final count once per navigation so streaming refreshes stay silent.
+// A new query passes through “Searching…” so an identical count is announced again.
 export function nextThreadFindAnnouncement(
   previous: ThreadFindAnnouncement | null,
   next: ThreadFindAnnouncement,

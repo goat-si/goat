@@ -1,6 +1,3 @@
-// Moved from packages/v1 client-runtime goatBot/face.ts and faceHead.ts (Cut 2B): the states a bot's face shows, what
-// each says to assistive technology, and the head art that draws them, shared by the web and the phone.
-
 /** What a bot's face shows. Each is a still drawing; a change fades once at most. */
 export type GoatBotFaceState =
   | "idle"
@@ -70,7 +67,6 @@ export interface GoatBotEyeCentres {
   readonly y: number;
 }
 
-/** GOAT's own eye centres. */
 const GOAT_EYE_CENTRES: GoatBotEyeCentres = { left: 8.9, right: 15.1, y: 12.4 };
 const HALF_WIDTH = 0.9;
 const HALF_HEIGHT = 1.85;

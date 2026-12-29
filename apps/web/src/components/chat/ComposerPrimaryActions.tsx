@@ -89,12 +89,7 @@ const formatPendingPrimaryActionLabel = (input: {
 const messageActionButtonClassName =
   "relative inline-flex h-7 shrink-0 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-(--radius-control) bg-composer-send font-medium text-base text-message-action-foreground shadow-xs shadow-message-action/24 outline-none hover:bg-message-action focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background disabled:pointer-events-none disabled:opacity-64 disabled:shadow-none sm:text-sm pointer-coarse:after:absolute pointer-coarse:after:size-full pointer-coarse:after:min-h-11";
 
-/**
- * Round primary actions (send, stop) stay within the footer's 28px control row, visually no
- * taller than the model and reasoning labels beside them, like Codex. Coarse pointers keep a
- * 44px hit area through a transparent overlay, the same way ComposerControl does, so the
- * visual size stays small on touch screens.
- */
+/** A transparent overlay gives coarse pointers a 44px target without enlarging the 28px footer row. */
 export const composerRoundActionClassName =
   "relative flex size-[26px] shrink-0 items-center justify-center rounded-full pointer-coarse:after:absolute pointer-coarse:after:size-full pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 [&_svg]:pointer-events-none";
 

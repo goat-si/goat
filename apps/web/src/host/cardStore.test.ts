@@ -247,7 +247,7 @@ describe("card revision metadata", () => {
   it("reports direct replacements, but not missed publishes, structural changes or in-place drafts", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
-      const { changedCardKeys } = await import("./cardRevisions.ts");
+      const { changedCardKeys } = await import("@goat2/client/card-sync");
       const { transport, client, subId } = connected();
       reset(transport, subId, [card(1, 1), card(2, 2)]);
       const a = client.getSnapshot().state.cards;

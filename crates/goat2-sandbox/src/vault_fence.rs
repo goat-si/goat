@@ -1,11 +1,6 @@
-//! The Vault fence: what a full-access agent must not reach although it runs without a sandbox.
-//!
-//! Unlike [crate::SandboxPolicy], which denies by default, this policy leaves everything open except GOAT's
-//! data folders, a few sockets, one TCP port and a few syscalls. Each data folder is hidden as a whole and
-//! only listed subfolders are shown again, so a file or folder a later version adds stays hidden.
-//!
-//! This module holds the policy, its checks and the plan all systems share. `linux/vault_fence.rs` and
-//! `macos_vault_fence.rs` enforce the plan.
+//! Full-access agents retain default access except to GOAT data, selected sockets, host ports and
+//! restricted syscalls. Hide whole data directories and expose only listed children so new entries
+//! stay hidden. See [crate::SandboxPolicy] for the default-deny sandbox.
 
 #[cfg(unix)]
 use std::io;
@@ -51,14 +46,11 @@ pub const VAULT_FENCE_POLICY_VERSION: u32 = 5;
 /// Most entries in one list of a policy.
 pub const MAX_VAULT_FENCE_PATHS: usize = 512;
 
-/// Data subfolders an agent works in: managed worktrees, title-only projects, and the bare repositories managed
-/// worktrees commit into.
+/// Writable managed worktrees, title-only projects and their backing repositories.
 pub const FENCE_WRITABLE_DIRS: &[&str] = &["worktrees", "projects", "repos"];
 
-/// Data subfolders an agent only reads: attachments, skill guides, skills, and the shell prefix Claude runs
-/// its commands through. Other processes trust these files, so a fenced agent cannot change them. The host
-/// reads a thread back from its log, so this includes the session's own thread folder. The app saves an agent's browser
-/// downloads by their path, and a link that the agent put there would lead it elsewhere.
+/// Keep trusted inputs read-only, including the session's own thread log. The host saves browser
+/// downloads by path, so agents must also be unable to plant links there.
 pub const FENCE_READ_ONLY_DIRS: &[&str] = &[
     "threads",
     "builtin-skills",
@@ -67,14 +59,11 @@ pub const FENCE_READ_ONLY_DIRS: &[&str] = &[
     "agent-downloads",
 ];
 
-/// Subfolders of a session's own thread folder that its agent writes to. Only the host writes the others
-/// (`blobs`, `uploads`, `checkpoints`, `board`) and the files beside them.
+/// Writable subfolders of the session thread. All other entries are host-only for writes.
 pub const FENCE_THREAD_WRITABLE_DIRS: &[&str] = &["artifacts"];
 
-/// Credentials in a data folder. They are hidden with the folder. They are named as well because a hard link
-/// elsewhere would still show them, and because macOS rules follow paths.
-///
-/// `secret-files` is missing on purpose: a session may be shown its own subfolder of it.
+/// Name credentials explicitly to account for hard links and path-based macOS rules. Exclude
+/// `secret-files` so sessions can see their own subfolder.
 pub const FENCE_SECRET_NAMES: &[&str] = &[
     "secrets",
     "auth",
@@ -98,9 +87,8 @@ pub const FENCE_CONTROL_NAMES: &[&str] = &[
     "statev2.sqlite-shm",
 ];
 
-/// Entries of the runtime folder (`/run/user/<uid>`) that reach the keyring, the session bus, the user's
-/// service manager, GOAT's terminals, container services, or the accessibility service, which can press buttons and
-/// type in other programs.
+/// Runtime entries for keyrings, D-Bus, user services, terminals, containers and Accessibility
+/// input.
 pub const FENCE_RUNTIME_NAMES: &[&str] = &[
     "bus",
     "systemd",
@@ -180,10 +168,8 @@ impl FenceUnavailable {
         Self::LaterServicesReachable,
     ];
 
-    /// Whether this is something the machine, the provider or the chosen access mode cannot do, whatever the files
-    /// look like. Only then may the host start the agent without the fence. Everything else can depend on paths,
-    /// which an earlier agent may have prepared, so the start must fail. [Self::AbstractSocketsReachable] is about
-    /// the machine too, but there the agent starts behind the fence.
+    /// Only limitations independent of agent-controlled paths can allow an unfenced start.
+    /// [Self::AbstractSocketsReachable] still requires the fence.
     pub const fn allows_unfenced_start(self) -> bool {
         match self {
             Self::UserNamespaceBlocked
@@ -371,8 +357,7 @@ pub struct FolderIdentity {
     pub ino: u64,
 }
 
-/// A GOAT data folder and what the host found there when it started. The launcher refuses when that is no
-/// longer true, because it would then cover the wrong folder.
+/// Record data folders at host startup. Reject changes to avoid covering the wrong directory.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FenceDataDir {
@@ -383,7 +368,6 @@ pub struct FenceDataDir {
 }
 
 impl FenceDataDir {
-    /// Look at `path` now.
     #[cfg(unix)]
     pub fn record(path: &Path) -> io::Result<Self> {
         let found = match paths::find(path)? {
@@ -396,8 +380,7 @@ impl FenceDataDir {
         })
     }
 
-    /// The running host's data folder first, then the default ones in the home folder. A host calls this
-    /// once, when it starts and after it made missing default folders, and keeps the answer.
+    /// Record once at startup after creating defaults. Keep the active data folder first.
     #[cfg(unix)]
     pub fn record_all(data_dir: &Path, home: Option<&Path>) -> io::Result<Vec<Self>> {
         let defaults = home.into_iter().flat_map(|home| {
@@ -417,17 +400,14 @@ impl FenceDataDir {
 #[serde(deny_unknown_fields)]
 pub struct VaultFencePolicy {
     pub version: u32,
-    /// GOAT data folders, each hidden as a whole. The first is the running host's own. Another one is skipped
-    /// when it never existed, and only its name is hidden when something else is there.
+    /// Hide the active data folder first. Skip absent defaults but hide any replacements by name.
     pub data_dirs: Vec<FenceDataDir>,
-    /// Folders or files outside the data folders that the agent may read and not change, and that must exist:
-    /// at least the folders of the running host and of the launcher. The launcher refuses a policy that
-    /// leaves its own folder writable.
+    /// Existing external paths to protect, including host and launcher folders. Refuse a writable
+    /// launcher directory.
     pub read_only_paths: Vec<PathBuf>,
     /// The running host's program. Like the launcher's, it must be read-only for the agent under every name it has.
     pub host_program: PathBuf,
-    /// Folders that must exist as real folders of this user and are hidden: those of the terminal socket. One that
-    /// appears later could not be hidden from a running agent.
+    /// Require real user-owned terminal socket folders up front so the fence can hide them.
     pub required_folders: Vec<PathBuf>,
     /// Credentials, in a data folder or elsewhere.
     #[serde(default)]
@@ -438,9 +418,8 @@ pub struct VaultFencePolicy {
     /// The host's own ports. Linux and macOS match the port alone, so each is refused on every address.
     #[serde(default)]
     pub denied_loopback_ports: Vec<u16>,
-    /// Folders inside data folders that the agent may read and write. One that does not exist when the agent
-    /// starts stays hidden for the whole session, also when the host creates it later. A thread folder is
-    /// refused here, because the host reads the thread back from it.
+    /// Expose only writable subfolders present at launch. Reject whole thread directories because
+    /// the host trusts their logs.
     #[serde(default)]
     pub visible_subdirs: Vec<PathBuf>,
     /// The same for folders the agent may only read. A folder in both lists is read-only.
@@ -449,12 +428,10 @@ pub struct VaultFencePolicy {
     /// Sockets, or folders that hold them, outside the data folders.
     #[serde(default)]
     pub hidden_sockets: Vec<PathBuf>,
-    /// How the paths of more hidden folders begin, whether they exist or not. The part after the last slash is the beginning
-    /// of a name. Only macOS can do this.
+    /// macOS-only path prefixes, including future names. The final component is a name prefix.
     #[serde(default)]
     pub hidden_prefixes: Vec<PathBuf>,
-    /// Every folder this session works in, its working folder and additional ones. The launcher refuses when a link
-    /// in or at a data folder would hide one of them, make it read-only, or do so to something in it.
+    /// Reject data folder links that hide or restrict any session work folder or its contents.
     #[serde(default)]
     pub workspaces: Vec<PathBuf>,
     /// Files and folders that start programs later, without the fence, such as `.zshrc`, or that decide what such a program
@@ -468,8 +445,7 @@ pub struct VaultFencePolicy {
 pub struct FenceInputs<'a> {
     /// From [FenceDataDir::record_all] when the host started. The running host's own folder comes first.
     pub data_dirs: &'a [FenceDataDir],
-    /// The folders that hold the running host and the launcher, and whatever else decides which host starts
-    /// next, for example the link or script a service starts.
+    /// Host and launcher directories plus links or scripts that select the next host.
     pub install_paths: &'a [PathBuf],
     /// The running host's program.
     pub host_program: &'a Path,
@@ -485,8 +461,7 @@ pub struct FenceInputs<'a> {
     pub session_bus_address: Option<&'a str>,
     /// The ports the host serves people on.
     pub host_ports: &'a [u16],
-    /// This session's thread folder. Its [FENCE_THREAD_WRITABLE_DIRS] become writable when they exist. The
-    /// rest stays read-only.
+    /// Session thread. Only existing [FENCE_THREAD_WRITABLE_DIRS] are writable.
     pub thread_dir: Option<&'a Path>,
     /// Writable folders in the data folder for this session alone, such as its provider home.
     pub session_dirs: &'a [PathBuf],
@@ -687,8 +662,7 @@ impl VaultFencePolicy {
         Ok(())
     }
 
-    /// Resolve every path and decide what to mount. Both the host and the launcher can call this. The launcher's
-    /// answer counts, because paths can change in between.
+    /// Resolve mounts again at launch. Paths may have changed since host planning.
     #[cfg(unix)]
     pub fn plan(&self) -> Result<FencePlan, FenceRefusal> {
         let homes: Vec<PathBuf> = crate::unix_paths::candidate_home_dirs()
@@ -726,8 +700,7 @@ pub enum FenceMount {
     Hide { path: PathBuf, kind: HiddenKind },
     /// Keep this folder or file as it is and make it read-only.
     Protect { path: PathBuf },
-    /// Keep this folder or link in its place: it leads to a path of another step, so whoever renames or
-    /// replaces it decides what a later session finds there.
+    /// Pin links and directories that could redirect a future session's fence.
     Pin { path: PathBuf, link: bool },
 }
 

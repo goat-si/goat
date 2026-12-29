@@ -33,16 +33,12 @@ struct BuildProgress {
     status: Option<goat2_contracts::MemoryVectorBuildStatus>,
 }
 
-/// Brings `.index/bekko-vectors.{bin,meta.json}` up to date and records the result in the semantic
-/// status. With `only_if_needed` it does nothing when the index matches the files and copies the vectors
-/// of unchanged chunks; without it (the Rebuild action) it embeds every chunk.
+/// Refresh `.index/bekko-vectors.{bin,meta.json}` and semantic status. `only_if_needed` skips
+/// current indexes and reuses unchanged vectors. Explicit rebuild embeds every chunk.
 ///
-/// Neither the store nor the embedder lock is held across the whole build:
-/// 1. Under `store`: snapshot the chunks, the `mutation_epoch` and the reusable vectors.
-/// 2. Embed the missing chunks in small batches, taking the embedder lock per batch. The model is
-///    loaded only when a chunk is missing.
-/// 3. Under `store`: commit only at the same `mutation_epoch`, so a permanent forget or an edit that
-///    landed meanwhile is never undone. Otherwise start over from a new snapshot.
+/// Snapshot chunks, reusable vectors and `mutation_epoch` under the store lock. Load the model
+/// only for missing vectors and lock the embedder per batch. Reacquire the store lock and retry
+/// from a new snapshot if the epoch changed, preserving edits and permanent forgets.
 pub(super) fn rebuild_vectors_unlocked(
     store: &Arc<Mutex<MemoryStore>>,
     mm: &Arc<BekkoModelManager>,
@@ -65,7 +61,7 @@ pub(super) fn rebuild_vectors_unlocked(
     let Some(mut status) = progress.status else {
         return result;
     };
-    // ONNX Runtime freed each run's tensors to glibc, which keeps them (PERF-P0-01).
+    // glibc retains tensor memory freed by ONNX Runtime.
     goat2_host_kit::heap::release_free_heap();
     let duration_ms = started.elapsed().as_millis().min(u128::from(u32::MAX)) as u32;
     status.duration_ms = Some(duration_ms);

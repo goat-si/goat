@@ -3,8 +3,8 @@
 use super::*;
 
 impl CuaAppEngine {
-    /// Finishes and removes a cell's [CellWindowTracker], querying `list_windows` within the
-    /// remaining cell deadline unless `skip_end_read` is set (`DF-205`).
+    /// Remove the cell's [CellWindowTracker] after a deadline-bound final listing unless
+    /// `skip_end_read` suppresses that read.
     pub async fn finish_cell_windows(
         &self,
         thread: &ThreadId,

@@ -408,6 +408,7 @@ public struct GoatAppRootView: View {
                 if phase == .active {
                     (workspaceViewModel.client as? any LiveReconnectLifecycleClient)?.handleSceneDidBecomeActive()
                     refreshIncomingShareInbox()
+                    GoatBotOutbox.shared.pumpOnline(workspace: workspaceViewModel)
                 } else if phase == .background {
                     GoatImageCache.shared.trimMemory()
                 }
@@ -444,10 +445,12 @@ public struct GoatAppRootView: View {
             }
             .onChange(of: workspaceViewModel.bots) { _, _ in
                 reportPresence(for: scenePhase)
+                GoatBotOutbox.shared.pumpOnline(workspace: workspaceViewModel)
             }
             .onChange(of: workspaceViewModel.machines, initial: true) { _, machines in
                 GoatMachineNameDirectory.shared.update(machines)
                 syncMultiHostBadge()
+                GoatBotOutbox.shared.pumpOnline(workspace: workspaceViewModel)
             }
             .onChange(of: workspaceViewModel.inboxItems) { _, _ in
                 syncMultiHostBadge()

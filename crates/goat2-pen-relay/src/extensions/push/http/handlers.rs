@@ -33,22 +33,19 @@ use crate::extensions::push::service::{
 };
 use crate::service::{Body, Peer};
 
-/// `pushFresh`: `ts_ms` is positive and within [`PUSH_SKEW`] of the service clock (Go compares at nanosecond
-/// precision against `time.UnixMilli(ts_ms)`).
+/// Positive `ts_ms` within [`PUSH_SKEW`], compared at nanosecond precision.
 fn fresh(push: &PushService, ts_ms: i64) -> bool {
     let skew = i128::from(PUSH_SKEW.as_secs()) * 1_000_000_000;
     let d = push.now_ns() - i128::from(ts_ms) * 1_000_000;
     ts_ms > 0 && d <= skew && d >= -skew
 }
 
-/// `pushFenced`: without a store, a request signed before the service started is refused as a best effort (with
-/// one, last timestamps, tombstones and dedupe entries are durable). `relay serve` refuses delivery without a store.
+/// Without durable replay state, reject pre-start signatures. `relay serve` requires a store for delivery.
 fn fenced(push: &PushService, ts_ms: i64) -> bool {
     !push.has_store() && ts_ms < push.start_ms()
 }
 
-/// `decodeKey`: a lenient base64url string (Go's `ident.B64`) of at most `2n+4` characters that decodes to exactly
-/// `N` bytes.
+/// Decode up to `2n+4` lenient base64url characters to exactly `N` bytes (`ident.B64`).
 fn decode_key<const N: usize>(s: &str) -> Option<[u8; N]> {
     if s.len() > 2 * N + 4 {
         return None;
@@ -69,10 +66,8 @@ fn header<'a>(parts: &'a Parts, name: &str) -> &'a [u8] {
     parts.headers.get(name).map_or(&[], |v| v.as_bytes())
 }
 
-/// `pushEntitlement` (`push_http.go:201-250`): checks the request's entitlement for `account_id`. Hosts (notify)
-/// need an uplink or push:notify scope and an entitlement bound to the signing key's node id; phones need a client
-/// or push:register scope, and a node id in their entitlement must be the signing key's. A refusal is Go's status
-/// and message.
+/// Require matching account (`push_http.go:201-250`). Hosts need uplink or push:notify and signer node binding.
+/// Phones need client or push:register and must match any bound node.
 fn entitlement(
     gate: &dyn EntitlementGate,
     parts: &Parts,
@@ -154,8 +149,7 @@ fn registry_status(err: RegistryError) -> Response<Body> {
     }
 }
 
-/// Runs blocking store work on tokio's blocking pool; None when the task could not finish (it panicked or the
-/// runtime is shutting down).
+/// Run store work on Tokio's blocking pool. Panic or runtime shutdown can yield `None`.
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Option<T> {
     tokio::task::spawn_blocking(f).await.ok()
 }
@@ -370,8 +364,7 @@ where
         (MAX_PUSH_BOT_REPLY_TTL, push.bot_reply_ttl())
     };
     if let Some(t) = q.ttl_sec {
-        // Go compares time.Duration(t)*time.Second, which wraps for t past about 9.2e9; any t above the cap is
-        // refused here.
+        // Reject above-cap TTLs even where Go's duration multiplication wraps.
         match u64::try_from(t) {
             Ok(secs) if secs >= 1 && secs <= max_ttl.as_secs() => ttl = Duration::from_secs(secs),
             _ => return text(StatusCode::BAD_REQUEST, "bad ttlSec"),
@@ -428,9 +421,7 @@ where
     }
 }
 
-/// `handleSealedNotify` (pen-push/3): carries envelopes the relay cannot read. The request may not name a kind, a
-/// target list or any routing id, so nothing about the alert is here in the clear. The answer also names the account's
-/// registrations that no envelope covered.
+/// pen-push/3 forbids cleartext kind, targets and routing IDs. Report registrations missing envelopes.
 async fn sealed_notify(
     push: &Arc<PushService>,
     gate: &dyn EntitlementGate,

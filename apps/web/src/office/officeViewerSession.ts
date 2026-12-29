@@ -31,7 +31,6 @@ export interface OpenXmlSession {
   failRender(cause: unknown): void;
 }
 
-/** A download that brings nothing for this long has stopped. */
 const DOWNLOAD_STALL_MS = 30_000;
 
 export function createOpenXmlSession(deps: OpenXmlSessionDeps): OpenXmlSession {

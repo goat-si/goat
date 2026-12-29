@@ -1,46 +1,22 @@
 // #5672: diff reads stay within the host's busy limit (four in flight per connection, then `busy`) and a read the host
 // refused as busy is asked again, so the Diff surface never shows "too many diff reads in flight".
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { ClientFrame, HostFrame } from "@goat2/contracts-rs";
-import { HostClient } from "./client.ts";
-import { memoryStorage } from "./outbox.ts";
-import type { ConnectionState, Transport } from "./transport.ts";
+import { connectClient, ScriptedTransport } from "./__tests__/clientFixtures.ts";
+import type { HostClient } from "./client.ts";
+import type { ClientFrame } from "./wire.ts";
 
 const BUSY = "too many diff reads in flight on this connection";
 type VcsDiffFrame = Extract<ClientFrame, { type: "vcs_diff" }>;
 
-class ScriptedTransport implements Transport {
-  state: ConnectionState = "closed";
-  readonly sent: ClientFrame[] = [];
+class DiffTransport extends ScriptedTransport {
   readonly diffs: VcsDiffFrame[] = [];
   onDiff: (frame: VcsDiffFrame) => void = () => {};
-  private frameCb: ((f: HostFrame) => void) | null = null;
-  private stateCb: ((s: ConnectionState) => void) | null = null;
 
-  send(frame: ClientFrame) {
-    this.sent.push(frame);
+  override send(frame: ClientFrame) {
+    super.send(frame);
     if (frame.type !== "vcs_diff") return;
     this.diffs.push(frame);
     queueMicrotask(() => this.onDiff(frame));
-  }
-  onFrame(cb: (f: HostFrame) => void) {
-    this.frameCb = cb;
-    return () => { this.frameCb = null; };
-  }
-  onState(cb: (s: ConnectionState) => void) {
-    this.stateCb = cb;
-    return () => { this.stateCb = null; };
-  }
-  open() {
-    this.state = "open";
-    this.stateCb?.("open");
-  }
-  close() {
-    this.state = "closed";
-    this.stateCb?.("closed");
-  }
-  emit(frame: HostFrame) {
-    this.frameCb?.(frame);
   }
   answer(frame: VcsDiffFrame) {
     this.emit({ type: "vcs_diff", reqId: frame.reqId, threadId: frame.threadId, diff: { state: "ready", threadId: frame.threadId } } as never);
@@ -50,12 +26,7 @@ class ScriptedTransport implements Transport {
   }
 }
 
-function connect() {
-  const transport = new ScriptedTransport();
-  const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
-  transport.open();
-  return { transport, client };
-}
+const connect = () => connectClient(new DiffTransport("closed", "single"));
 
 const read = (client: HostClient, threadId: string) => client.vcsDiff({ threadId, scope: "uncommitted", ignoreWhitespace: true });
 
@@ -89,8 +60,7 @@ describe("diff reads and the host's busy limit (#5672)", () => {
 
   it("gives each machine its own four: reads waiting on a peer never hold back this host's reads", async () => {
     const { transport, client } = connect();
-    const status = transport.sent.find((f) => f.type === "subscribe_host_status");
-    if (!status || status.type !== "subscribe_host_status") throw new Error("expected subscribe_host_status");
+    const status = transport.firstFrame("subscribe_host_status");
     transport.emit({ type: "host_status", subId: status.subId, remotePanels: true } as never);
     const peer = { nodeId: "peer-node", name: "Peer" };
     const held: VcsDiffFrame[] = [];

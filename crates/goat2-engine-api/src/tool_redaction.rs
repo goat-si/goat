@@ -5,6 +5,8 @@
 //! home directory, and redactable external MCP server secrets) with the single shared credential
 //! ruleset (`goat2-secret-redaction` over `packages/secret-redaction/rules.json`).
 
+pub mod unified_diff;
+
 use std::collections::BTreeMap;
 use std::path::Path;
 

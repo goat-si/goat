@@ -1,7 +1,5 @@
-// A host_status flag read while rendering. The flags live beside HostClient's snapshot and a status changes no snapshot by
-// itself: client.subscribe fires only when the client also re-reads its cards for that status (launchPages), so a screen
-// that relies on it can keep the answer from before the status. Read a flag in render through this hook; an event handler
-// may still ask the client directly.
+// Host status can change without a card refresh, so render through
+// this hook even when event handlers read the client directly.
 import { useSyncExternalStore } from "react";
 
 /** The part of the host client this needs; fakes in tests may lack it, and then hear nothing. */

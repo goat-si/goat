@@ -1,6 +1,5 @@
 package si.goat.mobile.core.rpc
 
-import java.util.UUID
 import kotlinx.coroutines.flow.update
 import org.json.JSONArray
 import org.json.JSONObject
@@ -46,8 +45,6 @@ data class HistoryBackfillResult(
 internal class LiveGoatCoreClientActionsQueueBackfill(
     private val runtime: LiveGoatCoreClientRuntime,
 ) : ThreadQueueOperationsClient {
-    private fun freshCid(): String = "crq-${UUID.randomUUID()}"
-
     private fun resolveTarget(threadId: String): Triple<HostScopedThreadId, String?, JSONObject?> {
         val scoped = runtime.resolveScopedThreadId(threadId)
         val envId = scoped.environmentId.ifBlank { runtime.activeEnvironmentId.orEmpty() }

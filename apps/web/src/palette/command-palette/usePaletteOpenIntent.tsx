@@ -1,4 +1,3 @@
-// GOAT 2: split out of components/CommandPalette.tsx (the adapted v1 lift), code moved unchanged.
 import { PaletteIcon, SquarePenIcon } from "../../components/solar";
 import { useEffectEvent, useLayoutEffect } from "react";
 import {
@@ -12,7 +11,6 @@ import type { PaletteViewNavigationBag } from "./usePaletteViewNavigation";
 import "../../i18n/groups/palette.ts";
 import { webT } from "../../i18n/index.ts";
 
-/** Applies an open intent (search, add project, new thread in, change theme) after commit. */
 type PaletteOpenIntentInput = Pick<
   PaletteSessionBag & PaletteAddProjectStateBag & PaletteProjectRowsBag & PaletteViewNavigationBag,
   | "browseNavigation"

@@ -1,7 +1,4 @@
-// main.ts's startup failure and Help diagnostics wiring (#5639, #5631), given Electron's objects, so main.ts stays the
-// boot chunk it is (scripts/bundle-main.ts) and the OS calls these make sit in one place that says why they run: the
-// clipboard only after the person pressed Copy Details or Copy Diagnostics, folders opened only from their Help menu
-// click (scripts/lib/os-side-effect-allowlist.ts).
+// Only copy to the clipboard or open folders in response to a dialog or menu action.
 import { mkdirSync } from "node:fs";
 import { homedir, release } from "node:os";
 import { join } from "node:path";
@@ -22,7 +19,6 @@ export interface StartupElectron {
   readonly clipboard: Pick<Clipboard, "writeText">;
 }
 
-/** The fatal dialog's OS side: the dialog, Copy Details (the person's click), stderr and the exit. */
 export function fatalDialogDeps(electron: StartupElectron): FatalStartupDialogDeps {
   return {
     showMessageBoxSync: (options) => electron.dialog.showMessageBoxSync({ ...options, buttons: [...options.buttons] }),
@@ -39,8 +35,7 @@ const PROBLEM_TEXT: Readonly<Record<DataDirProblem["kind"], readonly [DesktopTex
   refused: ["dataDirFailed", "dataDirRefusedHelp"],
 };
 
-/** A run whose data folder cannot be used (#5639): one stderr line now, the dialog once Electron is ready, then exit 78
- * (also when ready never comes, after 30 s). Registers callbacks only: nothing here throws during module evaluation. */
+// Electron may never become ready to show the dialog. Bound the wait so startup still exits.
 export function failStartupOnDataDir(problem: DataDirProblem, electron: StartupElectron, displayName: string): void {
   process.stderr.write(dataDirProblemLine(problem) + "\n");
   const fallback = setTimeout(() => electron.app.exit(DATA_DIR_EXIT_CODE), 30_000);
@@ -62,12 +57,8 @@ export function failStartupOnDataDir(problem: DataDirProblem, electron: StartupE
   );
 }
 
-/**
- * The data folder check main.ts runs before anything writes there (#5639); a problem starts failStartupOnDataDir.
- * main.ts is evaluated to its end after a problem too, and Chromium makes its profile folder before the dialog shows. So
- * dataDir, the one folder main.ts uses from here on, is never a refused path. That run gets a path below the app's own
- * executable file instead, where no folder can be made: it writes nothing, as with a data folder that cannot be created.
- */
+// Chromium may create a profile while the failure dialog is pending. For refused paths,
+// point it below the executable file so no directory can be created.
 export function checkDataDir(
   configured: string,
   electron: StartupElectron,
@@ -79,7 +70,6 @@ export function checkDataDir(
   return { dataDir: problem?.kind === "refused" ? join(process.execPath, "refused-data-dir") : configured, problem };
 }
 
-/** Part of the app failed to load before any window (#5631): a short reason first, the stack second, Copy Details. */
 export function showStartupFailure(electron: StartupElectron, displayName: string, detail: string): void {
   showFatalStartupError(fatalDialogDeps(electron), {
     title: displayName,
@@ -106,7 +96,6 @@ export function startCrashReports(
   }, dataDir);
 }
 
-/** Help › Show Logs, Show Crash Reports and Copy Diagnostics (#5631), each run from the person's menu click. */
 export function helpMenuActions(input: {
   readonly shell: Pick<Shell, "openPath">;
   readonly clipboard: Pick<Clipboard, "writeText">;

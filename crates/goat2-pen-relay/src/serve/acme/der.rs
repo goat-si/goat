@@ -1,8 +1,5 @@
-//! A minimal DER reader and writer for the few structures --autocert needs and no declared crate parses: a
-//! certificate's validity and extensions (for golang.org/x/crypto/acme/autocert's validCert,
-//! autocert.go:1099-1157), and the conversion between SEC1 "EC PRIVATE KEY", which Go writes
-//! (x509.MarshalECPrivateKey in encodeECDSAKey, autocert.go:552-558), and PKCS#8, which ring, rcgen and instant-acme
-//! read. Single-byte tags and definite lengths only (DER); anything else is an error, never a panic.
+//! Inspect certificate validity and extensions and convert Go's SEC1 keys to PKCS#8
+//! (`autocert.go:1099-1157`, `autocert.go:552-558`). Accept only single-byte tags and definite lengths.
 
 use std::time::SystemTime;
 
@@ -178,9 +175,7 @@ fn sec1_fields(sec1: &[u8]) -> Result<Sec1Fields<'_>, DerError> {
     })
 }
 
-/// SEC1 ECPrivateKey (Go's "EC PRIVATE KEY") to PKCS#8 PrivateKeyInfo for ring, rcgen and instant-acme. The SEC1
-/// key is wrapped as it is: ring reads the inner [0] parameters when present and requires [1] publicKey, both of
-/// which Go's MarshalECPrivateKey writes.
+/// Wrap Go's SEC1 key unchanged in PKCS#8. ring reads optional parameters and requires the embedded public key.
 pub(crate) fn sec1_to_pkcs8(sec1: &[u8]) -> Result<Zeroizing<Vec<u8>>, DerError> {
     sec1_fields(sec1)?;
     let body = concat(&[

@@ -332,6 +332,9 @@ def select_from_changed_paths(
                 matched_crate = True
                 break
         if matched_crate:
+            # The rich client compiles the GenUI source without the contract schema derives.
+            if path.startswith("crates/goat2-contracts/src/genui/") and "goat2-client-rich" in ws_names:
+                touched.add("goat2-client-rich")
             continue
 
         if path.startswith("crates/"):

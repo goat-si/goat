@@ -1,6 +1,4 @@
-// GOAT 2 (new): a FIFO async lock standing in for v1's Effect Semaphore(1) / SynchronizedRef.modifyEffect
-// (apps/desktop/src/preview/Manager.ts:340-418 @ 916b5ccc1b2). A free lock runs the work at once, in the
-// caller's turn, as a free Effect semaphore does; waiters run in arrival order.
+// A free lock starts work in the caller's turn. Waiters run in arrival order.
 export class AsyncLock {
   #locked = false;
   readonly #waiters: Array<() => void> = [];

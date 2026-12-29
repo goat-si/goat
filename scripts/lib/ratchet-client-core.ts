@@ -271,11 +271,11 @@ export function runtimeZoneSourceFindings(filePath: string, text: string): Ratch
  * options that remap a specifier or inject an import, and its own include/files set inside the zone. `virtualFiles`
  * stands in for files on disk (tests).
  */
-function zoneTsconfigFindings(zone: Zone, tsconfigFile: string, tsconfigJson: string, virtualFiles?: ReadonlyMap<string, string>): RatchetFinding[] {
+function zoneTsconfigFindings(zone: Zone, tsconfigFile: string, tsconfigJson: string, virtualFiles?: ReadonlyMap<string, string>, repoRoot = REPO_ROOT): RatchetFinding[] {
   const findings: RatchetFinding[] = [];
   const push = (detail: string) => findings.push({ ratchet: zone.ratchet, file: tsconfigFile, line: 1, detail });
   const raw = JSON.parse(tsconfigJson) as { include?: string[]; files?: string[] };
-  const absolute = NodePath.join(REPO_ROOT, tsconfigFile);
+  const absolute = NodePath.join(repoRoot, tsconfigFile);
   const host: ts.ParseConfigHost = {
     useCaseSensitiveFileNames: ts.sys.useCaseSensitiveFileNames,
     readDirectory: () => [],
@@ -309,7 +309,7 @@ function zoneTsconfigFindings(zone: Zone, tsconfigFile: string, tsconfigJson: st
 }
 
 /** Zone A's manifest names only @goat2/contracts-rs and Zone B's packages at runtime; its tsconfig is ECMAScript only. */
-export function goat2ClientManifestFindings(packageJson: string, tsconfigJson: string, virtualFiles?: ReadonlyMap<string, string>): RatchetFinding[] {
+export function goat2ClientManifestFindings(packageJson: string, tsconfigJson: string, virtualFiles?: ReadonlyMap<string, string>, repoRoot = REPO_ROOT): RatchetFinding[] {
   const findings: RatchetFinding[] = [];
   const manifest = JSON.parse(packageJson) as Record<string, Record<string, string> | undefined>;
   for (const field of ["dependencies", "peerDependencies", "optionalDependencies"] as const) {
@@ -331,7 +331,7 @@ export function goat2ClientManifestFindings(packageJson: string, tsconfigJson: s
       });
     }
   }
-  return [...findings, ...zoneTsconfigFindings(ZONE_A, `${GOAT2_CLIENT}/tsconfig.json`, tsconfigJson, virtualFiles)];
+  return [...findings, ...zoneTsconfigFindings(ZONE_A, `${GOAT2_CLIENT}/tsconfig.json`, tsconfigJson, virtualFiles, repoRoot)];
 }
 
 function exportTargets(value: unknown): string[] {
@@ -349,6 +349,7 @@ export function runtimeZoneManifestFindings(
   runtimeTsconfigJson: string | null,
   hasRuntimeFiles: boolean,
   virtualFiles?: ReadonlyMap<string, string>,
+  repoRoot = REPO_ROOT,
 ): RatchetFinding[] {
   const findings: RatchetFinding[] = [];
   const file = `${GOAT2_CLIENT}/package.json`;
@@ -371,7 +372,7 @@ export function runtimeZoneManifestFindings(
     if (hasRuntimeFiles) findings.push({ ratchet: "goat2-client-runtime-zone-impure-imports", file: tsconfigFile, line: 1, detail: "runtime/tsconfig.json is missing" });
     return findings;
   }
-  return [...findings, ...zoneTsconfigFindings(ZONE_B, tsconfigFile, runtimeTsconfigJson, virtualFiles)];
+  return [...findings, ...zoneTsconfigFindings(ZONE_B, tsconfigFile, runtimeTsconfigJson, virtualFiles, repoRoot)];
 }
 
 function listFiles(repoRoot: string, paths: readonly string[]): string[] {
@@ -416,9 +417,9 @@ export function measureClientCoreRatchets(repoRoot: string): Record<ClientCoreRa
   const zoneB = { findings: scan(scanned.zoneB, runtimeZoneSourceFindings), sources: scanned.zoneB.length };
   const manifest = readIfPresent(repoRoot, `${GOAT2_CLIENT}/package.json`);
   const tsconfig = readIfPresent(repoRoot, `${GOAT2_CLIENT}/tsconfig.json`);
-  if (manifest !== null && tsconfig !== null) zoneA.findings.push(...goat2ClientManifestFindings(manifest, tsconfig));
+  if (manifest !== null && tsconfig !== null) zoneA.findings.push(...goat2ClientManifestFindings(manifest, tsconfig, undefined, repoRoot));
   if (manifest !== null) {
-    zoneB.findings.push(...runtimeZoneManifestFindings(manifest, readIfPresent(repoRoot, `${GOAT2_CLIENT_RUNTIME}tsconfig.json`), zoneB.sources > 0));
+    zoneB.findings.push(...runtimeZoneManifestFindings(manifest, readIfPresent(repoRoot, `${GOAT2_CLIENT_RUNTIME}tsconfig.json`), zoneB.sources > 0, undefined, repoRoot));
   }
 
   return {

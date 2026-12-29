@@ -1,5 +1,6 @@
 package si.goat.mobile.features.devtools
 
+import si.goat.mobile.core.rpc.freshCid
 import org.json.JSONObject
 import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.models.WorkspaceSnapshot
@@ -10,7 +11,6 @@ import si.goat.mobile.features.devtools.LiveGoatCoreClientDevParsers.parseReview
 import si.goat.mobile.features.devtools.LiveGoatCoreClientDevParsers.parseVcsCommits
 import si.goat.mobile.features.threads.ThreadsTerminalSummary
 import java.util.Collections
-import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -88,8 +88,6 @@ internal class LiveGoatCoreClientDevSurfaces(
         subscribeTopicWithId = subscribeTopicWithId,
         unsubscribeTopic = unsubscribeTopic,
     )
-
-    internal fun freshCid(): String = "crq-${UUID.randomUUID()}"
 
     internal fun resolveRoute(
         targetEnvironmentId: String?,

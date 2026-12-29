@@ -33,4 +33,18 @@ describe("Antigravity quota windows", () => {
     expect(forModel("gemini-4-neon", [...FOUR, w("gemini-argon-weekly")])).toEqual(["gemini-weekly", "gemini-5h"]);
     expect(forModel(null)).toEqual(ids(FOUR));
   });
+
+  it("suppresses Aside built-in subscription quota windows across all helpers", () => {
+    const ASIDE_WEEKLY = [w("weekly", "weekly", "Free · Weekly")];
+    for (const driver of ["aside", "Aside", " aside ", "aside_acp", "aside-acp", "aside-2", "aside_2", "aside:2"]) {
+      expect(shownQuotaWindows(driver, ASIDE_WEEKLY)).toEqual([]);
+      expect(summaryQuotaWindows(driver, ASIDE_WEEKLY)).toEqual([]);
+      expect(quotaWindowsForModel(driver, ASIDE_WEEKLY, "anthropic/claude-opus-5-6")).toEqual([]);
+      expect(quotaWindowsForModel(driver, ASIDE_WEEKLY, "aside/normal")).toEqual([]);
+      expect(quotaWindowsForModel(driver, ASIDE_WEEKLY, null)).toEqual([]);
+    }
+    expect(shownQuotaWindows("claudeAgent", ASIDE_WEEKLY)).toBe(ASIDE_WEEKLY);
+    expect(summaryQuotaWindows("claudeAgent", ASIDE_WEEKLY)).toBe(ASIDE_WEEKLY);
+    expect(quotaWindowsForModel("claudeAgent", ASIDE_WEEKLY, "claude-opus-5-6")).toBe(ASIDE_WEEKLY);
+  });
 });

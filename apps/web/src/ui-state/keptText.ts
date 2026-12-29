@@ -21,16 +21,12 @@ export interface KeptStore<T> {
   /** `undefined` from the change forgets the place. */
   readonly update: (place: string, change: (current: T | undefined) => T | undefined) => void;
   readonly subscribe: (listener: () => void) => () => void;
-  /**
-   * Moves everything into `heir`, where `join` settles a place both hold. This store then stands for `heir`, so a save
-   * that began before still clears what it sent, and `left` says what stays of the earlier text then.
-   */
+  /** Forward late save completions to the new store so they clear only what was sent. */
   readonly moveTo: (heir: KeptStore<T>, join: (place: string, earlier: T, moved: T) => T, left: (place: string, earlier: T, moved: T) => T | undefined) => void;
 }
 
 export function createKeptStore<T>(): KeptStore<T> {
   let movedTo: KeptStore<T> | null = null;
-  /** The places whose text was joined to one the heir had. */
   const joins = new Map<string, { readonly left: T | undefined; readonly moved: T; readonly joined: T }>();
   const entries = new Map<string, T>();
   const listeners = new Set<() => void>();
@@ -74,12 +70,8 @@ let ownerStore: { readonly scope: string; readonly store: KeptStore<unknown> } |
 /** The store each client used: a request of an earlier owner that ends late changes that one, and leaves the next owner's. */
 const usedStores = new WeakMap<HostClient, { readonly scope: string; readonly store: KeptStore<unknown> }>();
 
-/**
- * Whose text this is: an opaque id that is only compared, or null while nobody is confirmed. The only place that decides
- * it. A desktop window's owner is presentOwner: an account, or use without signing in. It is the same after a host
- * restart. A ?host= page has none, there it is the verified UI scope. The hosted browser has neither: its text ends with
- * its client.
- */
+/** Desktop owner IDs survive host restarts, and explicit host pages use the verified UI scope.
+ * Without either identity, drafts stay with the client. */
 export function keptOwner(client: HostClient): string | null {
   const base = baseClient(client);
   return presentOwner(base) ?? hostUiScopes.get(base) ?? null;
@@ -112,10 +104,7 @@ export function keptPlace(form: KeptFormName, ...thing: ReadonlyArray<string | n
 
 export type KeepText<T> = (next: T | undefined | ((current: T | undefined) => T | undefined)) => void;
 
-/**
- * The text kept for `place` (undefined when there is none) and its setter. The setter also works after the form is gone,
- * so a save that ends later still clears what it sent. Without a host (a component rendered alone) it is plain state.
- */
+/** Keep the setter usable after unmount so a pending save can still clear the text it sent. */
 export function useKeptText<T>(place: string): readonly [T | undefined, KeepText<T>] {
   const client = useOptionalHostClient();
   const [own] = useState(() => createKeptStore<unknown>());
@@ -144,14 +133,12 @@ export interface KeptForm<T> {
   readonly values: T;
   /** Whether anything was written into the form since it was last cleared. */
   readonly begun: boolean;
-  /** The setter of one field, used like the one of useState. */
   readonly set: <K extends keyof T>(field: K) => (next: T[K] | ((current: T[K]) => T[K])) => void;
   readonly clear: () => void;
   /** Call the one of the render that sent the form, when it was taken: what was written since then stays. */
   readonly sent: () => void;
 }
 
-/** A form of several fields kept together. It starts from `start`, and clear() goes back there. */
 export function useKeptForm<T extends object>(place: string, start: T): KeptForm<T> {
   const [kept, keep] = useKeptText<T>(place);
   return {

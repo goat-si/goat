@@ -3,9 +3,6 @@ import SwiftUI
 // RN: AddProjectScreen.tsx:960-1022 (Local folder, with FolderBrowser at :1004-1016).
 struct AddProjectLocalPage: View {
     @Environment(\.locale) private var locale
-    private func localized(_ text: GoatL10nSourceText) -> String {
-        GoatL10n.sourceText(text, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
-    }
     @Environment(\.goatPalette) private var palette
     @Bindable var viewModel: ProjectsManagerViewModel
     var onConnectHub: () -> Void = {}
@@ -33,7 +30,7 @@ struct AddProjectLocalPage: View {
         Form {
             if let environment {
                 if !canAdd {
-                    Section { ProjectInlineMessage(text: localized("This connection cannot add projects."), tone: .danger) }
+                    Section { ProjectInlineMessage(text: locale.sourceText("This connection cannot add projects."), tone: .danger) }
                 }
                 if let pathError = viewModel.pathError {
                     Section { ProjectInlineMessage(text: pathError, tone: .danger) }
@@ -44,7 +41,7 @@ struct AddProjectLocalPage: View {
                         .onSubmit { add(environment) }
                 }
                 Section {
-                    GoatPrimaryButton(localized("Add project"), isFullWidth: true, isDisabled: !canAdd || busy) {
+                    GoatPrimaryButton(locale.sourceText("Add project"), isFullWidth: true, isDisabled: !canAdd || busy) {
                         add(environment)
                     }
                     .projectActionRow()
@@ -54,7 +51,7 @@ struct AddProjectLocalPage: View {
                 Section { AddProjectUnavailableEnvironment(onConnectHub: onConnectHub) }
             }
         }
-        .addProjectScreen(localized("Local folder"), palette: palette)
+        .addProjectScreen(locale.sourceText("Local folder"), palette: palette)
         .projectFailureAlert(viewModel)
         .task {
             if viewModel.environments.isEmpty { await viewModel.refresh() }
@@ -81,9 +78,6 @@ struct AddProjectLocalPage: View {
 // RN: AddProjectScreen.tsx:437-544.
 struct AddProjectRepositoryPage: View {
     @Environment(\.locale) private var locale
-    private func localized(_ text: GoatL10nSourceText) -> String {
-        GoatL10n.sourceText(text, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
-    }
     @Environment(\.goatPalette) private var palette
     @Bindable var viewModel: ProjectsManagerViewModel
     var providerID: String?
@@ -99,14 +93,14 @@ struct AddProjectRepositoryPage: View {
         return environment?.providers.first { $0.id == providerID }
     }
 
-    private var screenTitle: String { provider?.label ?? localized("Git URL") }
+    private var screenTitle: String { provider?.label ?? locale.sourceText("Git URL") }
     private var placeholder: String {
         if providerID == nil { return "https://github.com/org/repo.git" }
         let hint = provider?.hint ?? ""
         return hint.isEmpty ? "owner/repo" : hint
     }
 
-    private var actionTitle: String { providerID == nil ? localized("Continue") : localized("Lookup repository") }
+    private var actionTitle: String { providerID == nil ? locale.sourceText("Continue") : locale.sourceText("Lookup repository") }
 
     var body: some View {
         Form {
@@ -175,9 +169,6 @@ struct AddProjectRepositoryPage: View {
 // RN: AddProjectScreen.tsx:1025-1204.
 struct AddProjectDestinationPage: View {
     @Environment(\.locale) private var locale
-    private func localized(_ text: GoatL10nSourceText) -> String {
-        GoatL10n.sourceText(text, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
-    }
     @Environment(\.goatPalette) private var palette
     @Bindable var viewModel: ProjectsManagerViewModel
     var remoteURL: String
@@ -236,7 +227,7 @@ struct AddProjectDestinationPage: View {
                 }
                 Section {
                     GoatPrimaryButton(
-                        localized("Clone project"),
+                        locale.sourceText("Clone project"),
                         isFullWidth: true,
                         isDisabled: !canClone || busy || remoteURL.isEmpty
                     ) {
@@ -245,7 +236,7 @@ struct AddProjectDestinationPage: View {
                     .projectActionRow()
                 }
                 if !canClone {
-                    Section { ProjectInlineMessage(text: localized("This connection cannot clone projects."), tone: .muted) }
+                    Section { ProjectInlineMessage(text: locale.sourceText("This connection cannot clone projects."), tone: .muted) }
                 }
                 // RN AddProjectScreen.tsx:1179-1197
                 ProjectFolderBrowserSection(viewModel: folderBrowser(environment), path: path)
@@ -253,7 +244,7 @@ struct AddProjectDestinationPage: View {
                 Section { AddProjectUnavailableEnvironment(onConnectHub: onConnectHub) }
             }
         }
-        .addProjectScreen(localized("Clone destination"), palette: palette)
+        .addProjectScreen(locale.sourceText("Clone destination"), palette: palette)
         .projectFailureAlert(viewModel)
         .task {
             if viewModel.environments.isEmpty { await viewModel.refresh() }

@@ -2,8 +2,7 @@
 use serde::Serialize;
 use std::io::{self, Write};
 
-/// Serializer formatter escaping HTML and JavaScript line separators like Go's json.Marshal
-/// (`encoding/json/encode.go`, appendString).
+/// Escape HTML and JavaScript separators like Go's `appendString` (`encoding/json/encode.go`).
 #[derive(Default)]
 pub struct Formatter;
 
@@ -50,14 +49,12 @@ pub fn line<T: Serialize>(value: &T) -> Result<Vec<u8>, serde_json::Error> {
     Ok(output)
 }
 
-/// Go's `jsonLine` (`pen/internal/daemon/clientops.go:150-153`): `b, _ := json.Marshal(v); append(b, '\n')`. Go drops a
-/// marshal error and writes the bare LF; the types the node writes (strings, integers, sorted string-keyed maps) never fail.
+/// Go's `jsonLine` emits a bare LF on encoding failure (`pen/internal/daemon/clientops.go:150-153`).
 pub fn json_line<T: Serialize>(value: &T) -> Vec<u8> {
     line(value).unwrap_or_else(|_| b"\n".to_vec())
 }
 
-/// Go's `json.NewEncoder(c).Encode(v)` with the error dropped (`pen/internal/daemon/control.go:278-279`): on a marshal error
-/// Go writes nothing. The types the node writes never fail.
+/// Go's `json.Encoder.Encode` writes nothing on failure (`pen/internal/daemon/control.go:278-279`).
 pub fn encoder_line<T: Serialize>(value: &T) -> Vec<u8> {
     line(value).unwrap_or_default()
 }

@@ -1,11 +1,6 @@
-//! Report-only count of simulator and emulator bytes unused for more than 30 days.
-//! This module never deletes a file and never runs a developer-tool shim.
-//!
-//! Safety & bounds:
-//! - Skips symlinks at top level and at every recursive step (`symlink_metadata`).
-//! - Bounds recursive folder scans by depth, entry count, and wall-clock deadline.
-//! - Caps `device.plist` reads at 64 KiB (with `O_NOFOLLOW` on Unix) and checks CoreSimulator's
-//!   `<key>state</key><integer>3</integer>` booted state in addition to lock files.
+//! Read-only audit of simulator and emulator bytes idle over 30 days. Walks skip symlinks,
+//! bound depth, entries and time, and run no developer tools. Read at most 64 KiB of
+//! `device.plist` (`O_NOFOLLOW` on Unix). CoreSimulator state 3 or a lock means in use.
 
 use std::fs::{self, OpenOptions};
 use std::io::Read;
@@ -178,8 +173,7 @@ pub fn read_avds(root: &Path) -> Vec<AvdRow> {
     rows
 }
 
-/// Reads one subdirectory per simulator under a CoreSimulator Devices directory, including its
-/// directory name (`udid`). Never follows symlinks and never starts a developer-tool process.
+/// Lists simulator IDs without following symlinks or invoking developer tools.
 pub fn read_simulator_entries(root: &Path) -> Vec<SimEntry> {
     let mut rows = Vec::new();
     let Ok(entries) = fs::read_dir(root) else {
@@ -217,9 +211,8 @@ pub fn read_simulator_entries(root: &Path) -> Vec<SimEntry> {
     rows
 }
 
-/// Reads one subdirectory per simulator under a CoreSimulator Devices directory.
-/// The name and booted state come from `device.plist` when present. Last use is the newest file
-/// time. A lock file or booted state marks the simulator in use. Never follows symlinks.
+/// Reads simulator names and boot state from `device.plist`, skipping links.
+/// Newest file time marks last use. A lock or booted state marks active use.
 pub fn read_simulators(root: &Path) -> Vec<SimRow> {
     read_simulator_entries(root)
         .into_iter()
@@ -264,9 +257,7 @@ fn plist_state_from_str(text: &str) -> Option<i64> {
     rest[start..end].trim().parse::<i64>().ok()
 }
 
-/// Outcome of a bounded, symlink-skipping recursive walk.
-/// `truncated == true` means depth, entry count, or deadline was hit, so callers making deletion
-/// decisions MUST fail closed and treat the folder as active/unknown.
+/// A walk truncated by depth, entry or time limits must never authorize deletion.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct FolderFacts {
     pub bytes: u64,

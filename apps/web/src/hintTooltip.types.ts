@@ -1,6 +1,4 @@
-// The typed contract of HintTooltip.tsx, the one seam component GOAT 2 code imports outside the surfaces barrel: GOAT 2
-// files that seam code itself imports (providers/ui.tsx, providers/ModelChip.tsx) cannot import the barrel without an
-// import cycle through it. HintTooltip.tsx implements these declarations. Declarations only.
+// Provider components also feed the surfaces barrel, so importing the tooltip through it would create a cycle.
 import type { ComponentType, ReactElement, ReactNode } from "react";
 
 export interface HintTooltipProps {
@@ -14,5 +12,4 @@ export interface HintTooltipProps {
   readonly describe?: boolean;
 }
 
-/** A plain text hint on one element with the app Tooltip, the replacement for a native HTML title attribute. */
 export declare const HintTooltip: ComponentType<HintTooltipProps>;

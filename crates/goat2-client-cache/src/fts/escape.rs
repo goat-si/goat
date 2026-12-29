@@ -1,11 +1,9 @@
-//! Safe FTS5 query escaping: converts arbitrary UTF-8 user input into a bounded, syntax-safe
-//! FTS5 `MATCH` expression that never triggers SQLite FTS5 parser errors or panics.
+//! Turn user text into bounded FTS5 prefix searches.
 
 use std::collections::HashSet;
 
 use crate::fts::{MAX_FTS_QUERY_BYTES, MAX_FTS_QUERY_TOKENS};
 
-/// Truncates `input` to at most `max_bytes` on a valid UTF-8 char boundary.
 fn floor_char_boundary(input: &str, max_bytes: usize) -> &str {
     if input.len() <= max_bytes {
         return input;
@@ -17,8 +15,6 @@ fn floor_char_boundary(input: &str, max_bytes: usize) -> &str {
     &input[..end]
 }
 
-/// Returns `true` for Unicode combining diacritical marks that SQLite's `unicode61 remove_diacritics 2`
-/// folds into the preceding character rather than treating as token separators.
 fn is_combining_diacritic(ch: char) -> bool {
     matches!(
         ch as u32,
@@ -30,13 +26,8 @@ fn is_combining_diacritic(ch: char) -> bool {
     )
 }
 
-/// Converts arbitrary user text into a safe FTS5 prefix-AND query (`"tok1"* AND "tok2"*`).
-///
-/// - Strips NUL/control characters and splits on non-alphanumeric delimiters matching SQLite's
-///   `unicode61` tokenizer (preserving combining marks inside a token so decomposed Unicode such
-///   as `cafe\u{0301}ine` matches composed `caféine`).
-/// - Deduplicates tokens case-insensitively and caps at `MAX_FTS_QUERY_TOKENS`.
-/// - Returns `None` when the input contains no searchable tokens (empty / punctuation-only).
+/// Build a bounded AND of quoted prefixes, deduplicated case-insensitively.
+/// Return `None` if the input has no searchable tokens.
 pub fn build_safe_fts_query(raw: &str) -> Option<String> {
     let bounded = floor_char_boundary(raw, MAX_FTS_QUERY_BYTES);
     let mut tokens: Vec<String> = Vec::new();
@@ -47,8 +38,7 @@ pub fn build_safe_fts_query(raw: &str) -> Option<String> {
         if ch.is_alphanumeric() {
             current.push(ch);
         } else if is_combining_diacritic(ch) {
-            // Skip combining marks without breaking the active token so decomposed input matches
-            // SQLite `unicode61 remove_diacritics 2` indexed tokens.
+            // Ignore combining marks within words to match `unicode61 remove_diacritics 2`.
         } else if !current.is_empty() {
             push_token(&mut current, &mut seen, &mut tokens);
             if tokens.len() >= MAX_FTS_QUERY_TOKENS {

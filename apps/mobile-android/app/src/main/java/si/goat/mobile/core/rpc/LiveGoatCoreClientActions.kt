@@ -59,6 +59,7 @@ internal class LiveGoatCoreClientActions(
     private val answerAttachmentError: () -> String = { "Files can't be attached to an answer yet. Answer without the file, then send the file as a normal message in this thread." },
 ) {
     val sideChats = LiveSideChats(runtime)
+    private val resolutionKeys = StableResolutionRequestKeys()
 
     init {
         runtime.outboxSync.attachmentUploader = uploader
@@ -157,7 +158,7 @@ internal class LiveGoatCoreClientActions(
         }
 
     suspend fun resolveRequestOrQueue(
-        environmentId: String?, rawThreadId: String, params: JSONObject, cid: String = "crq-${UUID.randomUUID()}",
+        environmentId: String?, rawThreadId: String, params: JSONObject, cid: String? = null,
     ): CoreActionResult {
         val (resolvedTransport, inferredMachine) = if (params.has("machine")) {
             environmentId to null
@@ -170,13 +171,19 @@ internal class LiveGoatCoreClientActions(
             params
         }
         val envId = resolvedTransport ?: runtime.activeEnvironmentId.orEmpty()
+        val effectiveCid = cid ?: resolutionKeys.keyFor(envId, rawThreadId, wireParams)
         if (envId.isNotEmpty() && !runtime.isConnected(envId)) {
-            val outboxId = "approval-${UUID.randomUUID()}"
+            val outboxId = "approval-$effectiveCid"
             val payload = JSONObject().apply { put("rpcMethod", LiveGoatCoreClient.METHOD_RESOLVE_REQUEST); put("params", wireParams) }.toString()
-            val saved = bridge.enqueueOutboxMessage(outboxId, cid, envId, rawThreadId, payload, clockMs(), NativeOutboxKind.OFFLINE_APPROVAL)
+            val saved = bridge.enqueueOutboxMessage(outboxId, effectiveCid, envId, rawThreadId, payload, clockMs(), NativeOutboxKind.OFFLINE_APPROVAL)
+            if (saved && cid == null) resolutionKeys.settle(envId, rawThreadId, wireParams)
             return runtime.queuedAnswer(saved, outboxId, envId, rawThreadId, wireParams)
         }
-        return rpcToAction(resolvedTransport, LiveGoatCoreClient.METHOD_RESOLVE_REQUEST, wireParams, cid)
+        val result = rpcToAction(resolvedTransport, LiveGoatCoreClient.METHOD_RESOLVE_REQUEST, wireParams, effectiveCid)
+        if (cid == null && (result == CoreActionResult.Accepted || (result is CoreActionResult.Rejected && !StableResolutionRequestKeys.isAmbiguousRejectionReason(result.reason)))) {
+            resolutionKeys.settle(envId, rawThreadId, wireParams)
+        }
+        return result
     }
 
     suspend fun sendMessageWithOptions(

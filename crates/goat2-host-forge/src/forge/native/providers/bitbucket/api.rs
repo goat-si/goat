@@ -1,12 +1,8 @@
-//! The Bitbucket Cloud transport of v1 `BitbucketApi.request` (`packages/v1/source-control-bitbucket/src/server/BitbucketApi.ts`)
-//! on `ForgeHttpClient`: the admitted credential only (Bearer access token, or Basic email:API token),
-//! URLs on the configured API origin only, a pause per credential after a 429, and bodies cut at a
-//! byte bound the way v1 cuts them (the text up to the bound, marked truncated).
-//!
-//! Like v1, a GET follows up to three redirects to the API origin (a renamed repository): the read
-//! asks `ForgeHttpClient` for the 3xx ([ForgeRequest::manual_redirects]) and sends each hop itself,
-//! fenced and with the credential derived again. One difference: v1 re-sent a write answered 307 or
-//! 308; the native client never sends a mutation twice, so such a write is an unknown outcome.
+//! v1 `packages/v1/source-control-bitbucket/src/server/BitbucketApi.ts` via `ForgeHttpClient`.
+//! Use only the admitted bearer or Basic email/API token on the API origin. Pause that
+//! credential on 429 and mark byte-limited text truncated on overflow. GETs follow up to three
+//! same-origin hops via [ForgeRequest::manual_redirects], fencing and deriving auth anew each
+//! time. A 307/308 write has unknown outcome here even though v1 retried it.
 
 use super::super::super::{ForgeAuth, ForgeHttpError, ForgeMethod, ForgeRequest, http::now_ms};
 use super::super::v1_wire::{Admitted, HttpPool};
@@ -251,8 +247,7 @@ impl Api {
                 return Ok(collect(response.into_body(), max_bytes));
             }
             if matches!(status, 301 | 302 | 303 | 307 | 308) {
-                // v1 refuses a Location off the API origin, or past MAX_REDIRECTS hops
-                // (BitbucketUntrustedUrlError, which the adapter reports as transport).
+                // Off-origin or excess hops map `BitbucketUntrustedUrlError` to transport.
                 let next = response
                     .header("location")
                     .and_then(|location| url.join(location).ok())

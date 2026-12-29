@@ -1,6 +1,5 @@
-// A desktop window whose host restarted, until the host says whose account it is. First the boot screen, for as long as
-// a window waits for its first account answer anyway. Then the app opens under a client nobody is confirmed for, as it
-// does when an account cannot be read: the person can work, a quiet line says so, and nothing of the last owner shows.
+// After a host restart, hide the previous owner's data until the account is confirmed.
+// If the initial wait expires, allow work with an unconfirmed client.
 import { useEffect, type CSSProperties, type ReactNode } from "react";
 import { refreshCloudAccountStatus, useCloudAccountStore, useInitialAccountPending } from "../auth/cloudAccountClient.ts";
 import { useWebT } from "../i18n/index.ts";

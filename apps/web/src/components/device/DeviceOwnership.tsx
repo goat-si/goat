@@ -11,7 +11,6 @@ const matches = (
   entry.hostId === device.hostId &&
   (entry.deviceId === device.id || entry.deviceName === device.name);
 
-/** Who started a running device and which other threads have it open, so leftovers have an owner. */
 export function DeviceOwnership(props: {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;

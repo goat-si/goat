@@ -1,34 +1,21 @@
 package si.goat.mobile
 
 import android.content.Context
-import android.view.View
-import android.view.ViewGroup
-import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.runtime.BroadcastFrameClock
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.Recomposer
-import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.node.RootForTest
-import androidx.compose.ui.platform.ComposeView
-import androidx.compose.ui.platform.ViewRootForTest
-import androidx.compose.ui.semantics.SemanticsActions
-import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getAllSemanticsNodes
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
-import java.util.concurrent.locks.LockSupport
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -47,10 +34,8 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
-import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import org.robolectric.shadows.ShadowLooper
 import si.goat.mobile.core.auth.ConnectionRouteKind
 import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.ffi.DirectFleetBoardUsageUniFfi
@@ -120,6 +105,7 @@ import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.LocalGoatNavigator
+import si.goat.mobile.testsupport.findComposeRoots
 
 /**
  * Android Beta .21 lane A14: close a browser tab (P2-97), the browser card's live picture (P2-98), the board's
@@ -355,7 +341,7 @@ class Beta21BrowserBoardConnDiagTest {
         val source: CardSource,
         val services: CardThreadServices,
         val navigator: GoatNavigator,
-        val activity: ComponentActivity,
+        val screen: Beta25TestScreen,
     )
 
     private fun cardScene(threadId: String, vararg tabs: Wave11FBrowserTab): CardScene {
@@ -366,13 +352,12 @@ class Beta21BrowserBoardConnDiagTest {
             GoatDestinationRegistry().apply { register(GoatRouteName.ThreadBrowserPreview) {} },
         )
         val surfaces = Wave11FThreadSurfaces(Wave11FServices(remoteBrowserSource = source, thread = services), "env-1", threadId)
-        val activity = compose {
+        val screen = compose {
             CompositionLocalProvider(LocalGoatNavigator provides navigator) {
                 GoatNativeTheme { Wave11FPreviewDockStrip(surfaces = surfaces) }
             }
         }
-        settle()
-        return CardScene(source, services, navigator, activity)
+        return CardScene(source, services, navigator, screen)
     }
 
     @Test
@@ -382,23 +367,20 @@ class Beta21BrowserBoardConnDiagTest {
         val (watchedThread, watcher) = scene.source.connected.single()
         assertTrue(watchedThread, watchedThread.endsWith("thr-1") && watchedThread.startsWith("env-1"))
         assertEquals("tab-7", watcher.uiState.value.selectedTabId)
-        assertNull("no picture before the first frame", scene.activity.node { it.tag() == PICTURE_TAG })
+        assertFalse("no picture before the first frame", scene.screen.hasTag(PICTURE_TAG))
 
         watcher.onFrame(image(1L))
-        settle()
-        assertNotNull("the live frame is drawn", scene.activity.awaitNode { it.tag() == PICTURE_TAG })
-        val card = requireNotNull(scene.activity.node { it.label() == "Open live view" })
-        val density = scene.activity.resources.displayMetrics.density
-        assertTrue("the card keeps RN's thumbnail height", card.boundsInRoot.height / density >= 112f)
-        val texts = scene.activity.texts()
+        assertTrue("the live frame is drawn", scene.screen.settleUntil { scene.screen.hasTag(PICTURE_TAG) })
+        assertTrue(scene.screen.has("Open live view"))
+        assertTrue("the card keeps RN's thumbnail height", scene.screen.boundsOf("Open live view").height >= 112f)
+        val texts = scene.screen.texts()
         assertTrue(texts.toString(), "Browser" in texts && "in GOAT browser · Mac Studio" in texts)
 
         watcher.onFrame(RemoteBrowserFrame.Unavailable("private"))
-        settle()
-        assertNull("a private page shows no picture", scene.activity.node { it.tag() == PICTURE_TAG })
+        scene.screen.settle()
+        assertFalse("a private page shows no picture", scene.screen.hasTag(PICTURE_TAG))
 
-        card.config[SemanticsActions.OnClick].action!!.invoke()
-        settle()
+        scene.screen.click("Open live view")
         assertEquals("tab-7", (scene.navigator.stack.last().route as GoatRoute.ThreadBrowserPreview).tabId)
     }
 
@@ -407,20 +389,20 @@ class Beta21BrowserBoardConnDiagTest {
         val scene = cardScene("thr-1", Wave11FBrowserTab("tab-7"))
         assertEquals(1, scene.source.open)
         scene.services.tabFlow.value = listOf(Wave11FBrowserTab("tab-8"))
-        settle()
+        scene.screen.settle()
         assertEquals("tab-8", scene.source.connected.last().second.uiState.value.selectedTabId)
         assertEquals("the old tab's feed closed", 1, scene.source.open)
         scene.services.tabFlow.value = emptyList()
-        settle()
+        scene.screen.settle()
         assertEquals(0, scene.source.open)
-        assertNull(scene.activity.node { it.label() == "Open live view" })
+        assertFalse(scene.screen.has("Open live view"))
     }
 
     /** RN ThreadBrowserFloat.tsx: a thread on another machine keeps the card but streams nothing into it. */
     @Test
     fun browserCardOfARemoteThreadStreamsNothing() {
         val scene = cardScene("goat2-remote:peer-9:thr-1", Wave11FBrowserTab("tab-7", machine = "Mac mini"))
-        assertNotNull(scene.activity.node { it.label() == "Open live view" })
+        assertTrue(scene.screen.has("Open live view"))
         assertTrue(scene.source.connected.isEmpty())
     }
 
@@ -522,17 +504,16 @@ class Beta21BrowserBoardConnDiagTest {
             text = "post $seq", untrustedSource = source,
         )
         vm.applySnapshot(events = listOf(post(1L, null), post(2L, "web")), receipts = emptyMap(), memberships = emptyList(), activeCount = 0)
-        val activity = compose {
+        val screen = compose {
             GoatNativeTheme {
                 Box(Modifier.fillMaxWidth().height(1600.dp)) { ThreadBoardBody(viewModel = vm, onOpenEvent = {}, wide = false) }
             }
         }
-        settle()
-        assertEquals(1, activity.texts().count { it == "External content" })
-        val external = requireNotNull(activity.node { it.label() == "Go to #2" })
-        assertEquals("a screen reader hears the mark", "External content", external.config.getOrNull(SemanticsProperties.StateDescription))
-        val trusted = requireNotNull(activity.node { it.label() == "Go to #1" })
-        assertNull(trusted.config.getOrNull(SemanticsProperties.StateDescription))
+        assertEquals(1, screen.texts().count { it == "External content" })
+        assertTrue(screen.has("Go to #2"))
+        assertEquals("a screen reader hears the mark", "External content", screen.stateDescriptionOf("Go to #2"))
+        assertTrue(screen.has("Go to #1"))
+        assertNull(screen.stateDescriptionOf("Go to #1"))
     }
 
     private object NoBoardClient : ThreadBoardClient {
@@ -766,58 +747,23 @@ class Beta21BrowserBoardConnDiagTest {
 
     // ---- Compose helpers ----
 
-    /**
-     * Each test drives its own recomposer: under Robolectric the process-wide one can stop getting frames after another
-     * Compose test in the same JVM (app/build.gradle.kts, isolatedComposeRobolectricPatterns).
-     */
-    private val frames = BroadcastFrameClock()
-    private val composeScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined + frames)
-    private var frameTimeNanos = 0L
+    private var openScreen: Beta25TestScreen? = null
 
-    private fun compose(content: @Composable () -> Unit): ComponentActivity {
-        val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup().get()
-        val recomposer = Recomposer(composeScope.coroutineContext)
-        composeScope.launch { recomposer.runRecomposeAndApplyChanges() }
-        activity.setContentView(ComposeView(activity).apply { setParentCompositionContext(recomposer); setContent(content) })
-        return activity
+    private fun compose(content: @Composable () -> Unit): Beta25TestScreen {
+        openScreen?.close()
+        return Beta25TestScreen(content).also { openScreen = it }
     }
 
     @After
-    fun stopComposing() = composeScope.cancel()
-
-    private fun settle() = repeat(4) {
-        ShadowLooper.idleMainLooper()
-        Snapshot.sendApplyNotifications()
-        frameTimeNanos += 16_000_000L
-        frames.sendFrame(frameTimeNanos)
+    fun stopComposing() {
+        openScreen?.close()
+        openScreen = null
     }
 
-    private fun composeRoots(view: View): List<RootForTest> = when (view) {
-        is ViewRootForTest -> listOf(view)
-        is ViewGroup -> (0 until view.childCount).flatMap { composeRoots(view.getChildAt(it)) }
-        else -> emptyList()
-    }
-
-    private fun ComponentActivity.nodes(): List<SemanticsNode> {
-        fun walk(node: SemanticsNode): List<SemanticsNode> = listOf(node) + node.children.flatMap(::walk)
-        return composeRoots(window.decorView).flatMap { walk(it.semanticsOwner.unmergedRootSemanticsNode) }
-    }
-
-    private fun ComponentActivity.node(matches: (SemanticsNode) -> Boolean): SemanticsNode? = nodes().firstOrNull(matches)
-    /** The picture decodes off the main thread: polls (up to 10 s) until it is drawn. */
-    private fun ComponentActivity.awaitNode(matches: (SemanticsNode) -> Boolean): SemanticsNode? {
-        repeat(1_000) {
-            settle()
-            node(matches)?.let { return it }
-            LockSupport.parkNanos(10_000_000L)
-        }
-        return null
-    }
-
-    private fun ComponentActivity.texts(): List<String> =
-        nodes().flatMap { node -> node.config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text } }
-    private fun SemanticsNode.label(): String? = config.getOrNull(SemanticsProperties.ContentDescription)?.firstOrNull()
-    private fun SemanticsNode.tag(): String? = config.getOrNull(SemanticsProperties.TestTag)
+    private fun Beta25TestScreen.hasTag(tag: String): Boolean =
+        findComposeRoots(activity.window.decorView)
+            .flatMap { it.semanticsOwner.getAllSemanticsNodes(mergingEnabled = false) }
+            .any { it.config.getOrNull(SemanticsProperties.TestTag) == tag }
 
     private companion object {
         const val PICTURE_TAG = "browser-float-picture"

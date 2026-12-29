@@ -37,52 +37,12 @@ final class LiveTF5GPreviewsQrSettingsVoiceTests: XCTestCase {
         socketID: String,
         tempDir: URL
     ) {
-        let tempDir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("tf5g-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
-
-        let bridge = FakeNativeClientBridge()
-        let keychain = InMemoryKeychainForRealHub()
-        let identity = GoatAppIdentity(
-            bundleIdentifier: "si.goat.mobile.tests",
-            displayName: "GOAT Tests",
-            urlScheme: "goat2",
-            keychainAccessGroup: "group.si.goat.tests",
-            appGroupIdentifier: "group.si.goat.tests",
-            penChannel: .dev
-        )
-        let store = NativePairedMachineStore(backend: keychain, accessGroup: identity.keychainAccessGroup)
-        let phoneIdentity = try bridge.newPhoneIdentity()
-        let keyRef = "goat.native.phone.identity.\(hubEnvID)"
-        _ = keychain.upsert(NativeKeychainWriteItem(
-            service: LegacyExpoSecureStoreReader.defaultNativeService,
-            logicalKey: keyRef,
-            valueData: Data(phoneIdentity.noiseKeyB64.utf8),
-            accessGroup: identity.keychainAccessGroup,
-            accessibility: .whenUnlockedThisDeviceOnly
-        ))
-        store.savePairedMachines([
-            PersistedPairedMachineRecord(
-                environmentID: hubEnvID,
-                nodeID: "node-tf5g-hub",
-                displayName: "Mac Studio",
-                remoteNoisePubB64: "remote-pub-b64",
-                relays: ["https://relay.goat.test"],
-                direct: ["192.168.1.50:4040"],
-                hostAddress: "192.168.1.50:4040",
-                routeKindRaw: ConnectionRouteKind.directLAN.rawValue,
-                phoneKeyRef: keyRef
-            ),
-        ])
-
-        let gate = ProtectedDataGate(provider: MutableProtectedDataProvider(initial: true))
-        let bootstrap = GoatAppBootstrap(
-            identity: identity,
-            protectedDataGate: gate,
-            taskRunner: NoOpBgTaskRunner(),
-            keychainBackend: keychain,
-            cacheDirectoryOverride: tempDir,
-            bridgeFactory: { _, _, _ in bridge }
+        let (bootstrap, bridge, tempDir) = try LiveTestFixtures.makePairedBootstrap(
+            directoryPrefix: "tf5g",
+            environmentID: hubEnvID,
+            nodeID: "node-tf5g-hub",
+            displayName: "Mac Studio",
+            directLANAddress: "192.168.1.50:4040"
         )
         let cutoverState = await bootstrap.awaitCutoverMigration(waitForUnlock: false)
         XCTAssertTrue(cutoverState.allowsClientStartup)

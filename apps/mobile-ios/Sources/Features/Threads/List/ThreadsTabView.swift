@@ -486,7 +486,7 @@ public struct ThreadsTabView: View {
                                 onLess: { viewModel.showLess(of: more) })
         case .row(let row):
             rowView(row, showsMachineLabel: resolvedMachines.count > 1, divided: dividedRows.contains(row.id),
-                    isMachineOnline: ThreadRowView.isMachineOnline(row.thread.machineID, in: resolvedMachines))
+                    machineReachability: ThreadRowView.machineReachability(row.thread.machineID, in: resolvedMachines))
         case .launchGroup(let group):
             LaunchedGroupLine(counts: group.counts) {
                 viewModel.openGroupSheet(group.thread, counts: group.counts, client: workspace.client)
@@ -498,7 +498,7 @@ public struct ThreadsTabView: View {
         }
     }
 
-    private func rowView(_ row: ThreadListRowModel, showsMachineLabel: Bool, divided: Bool, isMachineOnline: Bool) -> some View {
+    private func rowView(_ row: ThreadListRowModel, showsMachineLabel: Bool, divided: Bool, machineReachability: ThreadRowMachineReachability) -> some View {
         let context = viewModel.rowActionContext(for: row, destinations: destinations, client: workspace.client)
         let wake = row.lifecycle.snoozedUntil.map { snoozeWakeLabel(until: $0, now: Date(), calendar: .current) }
         return ThreadRowView(
@@ -511,7 +511,8 @@ public struct ThreadsTabView: View {
                                                       canOpen: destinations.canOpenRoute),
             onOpenPullRequest: destinations.openRoute,
             showsMachineLabel: showsMachineLabel,
-            isMachineOnline: isMachineOnline,
+            isMachineOnline: machineReachability == .online,
+            machineReachability: machineReachability,
             canDismissWoke: context.canDismissWoke,
             isSelected: workspace.navigator.usesColumns && workspace.isOpenThread(row.thread),
             showsTrailingDivider: divided && !workspace.navigator.usesColumns,

@@ -7,9 +7,8 @@ use crate::forge::pr_watch::model::{Watch, WatchCardState, build_card_states};
 const PR_WATCHES_FILE: &str = "pr-watches.json";
 
 impl ForgeHost {
-    /// Read a thread's linked PR(s) (for the PR chip and multi-PR list), optionally discovering or
-    /// refreshing them in place without overwriting siblings. `pull_requests` is newest link first;
-    /// the stored links stay in link order, which the primary lookups below read from the end.
+    /// Discover or refresh links in place without replacing siblings. Return newest first,
+    /// reversing storage order.
     pub async fn thread_pull_request(
         &self,
         thread_id: &ThreadId,
@@ -46,11 +45,9 @@ impl ForgeHost {
             });
         }
         if self.service.is_some() {
-            // Only the primary (newest open) pull request's detail is shown, so only it is read in
-            // full; the others go through the batched fingerprint, and merged or closed ones are
-            // kept as linked (linked_refresh.rs).
-            // With no open one, the newest linked PR is shown; its detail is read only on an
-            // explicit refresh (a merged or closed PR does not change).
+            // Read full detail only for the newest open PR. Batch fingerprints for others and
+            // retain terminal links. With none open, show the newest link and fetch detail only
+            // on explicit refresh.
             let primary = linked
                 .iter()
                 .rposition(|entry| entry.summary.state == PullRequestState::Open)
@@ -243,9 +240,8 @@ impl ForgeHost {
         status
     }
 
-    /// The thread's active watches, or `None` when the watch store cannot be read. Read without
-    /// yielding, as host-core reads it: a yield here lets the refresh frame a watch command causes
-    /// overtake that command's reply.
+    /// Return None on store error. Yielding could let a refresh frame overtake the watch command
+    /// reply.
     fn thread_watches(&self, thread_id: &ThreadId) -> Option<Vec<WatchCardState>> {
         let read = match std::fs::read(self.data_dir.join(PR_WATCHES_FILE)) {
             Ok(bytes) => {

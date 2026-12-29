@@ -1,7 +1,5 @@
 // Parity-Pair: crates/goat2-client-core/src/outbox_delivery/dispatch.rs
 // Parity-Pair: crates/goat2-client-core/src/outbox_delivery/uncertain.rs
-// Platform-neutral send-first outbox (docs/structure/30_wire.md "UI outbox") and bounded
-// accepted-request confirmation tracker of Web (apps/web/src/host/outbox.ts).
 import type { QuotedMessage } from "@goat2/contracts-rs";
 import { fallbackText, isSlashCommand } from "./quotedReply.ts";
 import {
@@ -25,12 +23,11 @@ export interface OutboxTarget {
   botId?: string;
   threadId?: string;
   machine?: MachineRef;
-  /** Captured with the selected chat. Never replace it with a newer owner on retry. */
+  // Captured with the selected chat; never replace with a newer owner on retry.
   expectedPoolOwner?: ExpectedPoolOwner;
 }
 
-/** PoolOwner is structurally assignable to ExpectedPoolOwner. Keep roster and phase out of
- * persisted drafts and the closed send_input object even when a caller passes the full view. */
+// PoolOwner is structurally assignable to ExpectedPoolOwner; strip roster/phase before persisting.
 function captureTarget(target: OutboxTarget): OutboxTarget {
   const copy = { ...target };
   if (copy.machine) copy.machine = { ...copy.machine };
@@ -48,21 +45,15 @@ export interface OutboxEntry {
   mode: InputModeKnown;
   attachments?: ChatAttachmentInput[];
   contextRecords?: ComposerContextRecord[];
-  /** S5c-C2: this one reply runs on another model (send_input.modelOverride); sent only to a host with the bot model
-   * policy (HostClient refuses the entry otherwise), with the same override on every attempt of this clientRequestId. */
+  // Kept constant across every retry of this clientRequestId.
   modelOverride?: PolicyReplyOverride;
-  /** The message this one quotes. */
   quotedMessage?: QuotedMessage;
-  /** How the quote went out first: as send_input.quotedMessage, or written above the text for a host that does not know
-   * the field. Every retry uses the same form, so the host sees the same message. */
+  // Every retry keeps the initial form so the host sees the same message.
   quoteForm?: "field" | "text";
-  /** S5c-C2: the host refused the message because its model cannot run (CommandError.details ModelUnavailable). */
   modelUnavailable?: PolicyModelUnavailable;
-  /** Every reqId used for this entry; a result carrying any of them settles it. */
   reqIds: string[];
   status: OutboxStatus;
   error: string | null;
-  /** False when the host rejected the payload permanently (e.g. payload_too_large); Retry is withheld. */
   retryable?: boolean;
   createdAt: string;
 }
@@ -83,7 +74,6 @@ export type OutboxTraceEvent =
 
 export interface OutboxOptions {
   readonly onTrace?: ((event: OutboxTraceEvent) => void) | undefined;
-  /** Whether the host takes send_input.quotedMessage (host_status.quotedReply); without it quotes go out as text. */
   readonly quotedReplySupported?: (() => boolean) | undefined;
 }
 
@@ -98,8 +88,6 @@ export const memoryStorage = (initial: OutboxEntry[] = []): OutboxStorage & { sa
   return s;
 };
 
-/** Persists outbox entries as JSON in a lazily looked-up StoragePort; a missing, blocked or unparsable store loads
- * as empty, and a refused write leaves the entries in memory. */
 export const createStorageOutbox = (key: string, storage: () => StoragePort): OutboxStorage => ({
   load() {
     return loadStoredJson<OutboxEntry[]>(storage, key, () => []);
@@ -195,8 +183,7 @@ export class Outbox {
     return entry;
   }
 
-  /** Send every queued entry whose target resolves to a thread. Each entry is persisted as sending first. A message that
-   * has to wait holds back the later ones of its thread, so they arrive in the order they were written. */
+  // Persists as sending first; a deferred entry holds later entries on the same thread to preserve order.
   flush(
     resolveThread: (t: OutboxTarget, clientRequestId: string) => string | null,
     send: (f: ClientFrame) => void,
@@ -251,15 +238,12 @@ export class Outbox {
     });
   }
 
-  /** An error frame names the request it refused. Only a refused quote is acted on: the entry goes out once more, as text. */
   onError(reqId: string, code: string, message: string): boolean {
     if (code !== "bad_frame") return false;
     const quoted = this.entries.some((x) => x.quoteForm === "field" && x.reqIds.includes(reqId));
     return quoted && this.onResult({ type: "command_result", reqId, ok: false, error: { reason: "bad_frame", message } } as CommandResult);
   }
 
-  /** command_result for any reqId of an entry. Results for unknown reqIds are ignored. True when the entry waits to be
-   * sent again. */
   onResult(result: CommandResult): boolean {
     const e = this.entries.find((x) => x.reqIds.includes(result.reqId));
     if (!e || e.status === "confirmed") return false;
@@ -287,26 +271,19 @@ export class Outbox {
     return false;
   }
 
-  /** input.accepted lines seen in a thread: those entries are in the log now and render from it. */
   onAccepted(clientRequestIds: ReadonlySet<string>) {
     if (!this.entries.some((e) => clientRequestIds.has(e.clientRequestId))) return;
     this.entries = this.entries.filter((e) => !clientRequestIds.has(e.clientRequestId));
     this.persist();
   }
 
-  /** Socket dropped: anything without a result is not confirmed. */
   onDisconnect() {
     if (!this.entries.some((e) => e.status === "sending")) return;
     this.entries = this.entries.map((e) => (e.status === "sending" ? { ...e, status: "unconfirmed" } : e));
     this.persist();
   }
 
-  /**
-   * Takes over the entries another client on this device kept in its own store (a desktop thread popout that closed):
-   * an id this outbox does not hold joins at the end with its clientRequestId (the host dedupes a resend), one that was
-   * sending becomes unconfirmed (its result went to the other client), and a confirmed one stays with the host's log.
-   * Returns how many joined.
-   */
+  // Adopts entries from another window's store; in-flight entries become unconfirmed since their result went elsewhere.
   adopt(entries: ReadonlyArray<OutboxEntry>): number {
     const known = new Set(this.entries.map((e) => e.clientRequestId));
     const joined: OutboxEntry[] = [];
@@ -321,7 +298,7 @@ export class Outbox {
     return joined.length;
   }
 
-  /** Explicit Resend: same clientRequestId (the host dedupes), new reqId. */
+  // Reuses clientRequestId (host dedupes) with a fresh reqId.
   resend(
     id: string,
     connected: boolean,
@@ -353,8 +330,6 @@ export class Outbox {
   }
 }
 
-/** Collects `input.accepted` clientRequestIds from log lines. Filters empty strings by default; pass
- * `{ includeEmpty: true }` to preserve callers that forward raw empty strings verbatim. */
 export function collectAcceptedClientRequestIds(
   lines: Iterable<LogLine>,
   options?: { readonly includeEmpty?: boolean },
@@ -394,10 +369,6 @@ export interface ThreadConfirmationTracker {
   clearForTests(): void;
 }
 
-/**
- * Bounded LRU + WeakMap tracker of host-accepted `clientRequestId` values and per-thread follow-up modes
- * for projected thread snapshots, so uncertain-delivery checks match exact host-accepted idempotency keys.
- */
 export function createThreadConfirmationTracker(
   options?: ThreadConfirmationTrackerOptions,
 ): ThreadConfirmationTracker {

@@ -1173,6 +1173,6 @@
     <string name="b23_state_open">Pendente</string>
     <string name="b23_prov_aside_uses_cli_or_token">Usa seu login da CLI do Aside (aside login) ou um token de API do Remote Control nas configurações do computador.</string>
     <string name="b23_prov_aside_share_thread">Compartilhar a thread ativa do GOAT</string>
-    <string name="b23_prov_aside_share_thread_hint">Enquanto um turno do Aside roda, o servidor MCP goat2 dele age como essa thread do GOAT. Qualquer outra coisa que use o mesmo navegador ou um token do GOAT com acesso total também pode.</string>
+    <string name="b23_prov_aside_share_thread_hint">Enquanto um turno do Aside roda, o servidor MCP goat2 dele age como essa thread do GOAT. Cada turno tem um ID próprio, então outras conversas e programas não podem agir como essa thread.</string>
     <string name="b23_prov_aside_desktop_managed">Altere isso nas configurações do GOAT no computador.</string>
 </resources>

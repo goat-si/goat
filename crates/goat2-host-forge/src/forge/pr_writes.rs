@@ -158,8 +158,7 @@ impl ForgeService {
         .await
     }
 
-    /// `quota.spend` under the admitted credential (RL-C1), fenced like a PR write so the
-    /// helper only ever sees the snapshot that is current, and refused if the answer echoes it.
+    /// Fence `quota.spend` like a PR write and reject replies echoing the current credential.
     pub(super) async fn dispatch_quota_spend(
         &self,
         snapshot: &CredentialSnapshot,

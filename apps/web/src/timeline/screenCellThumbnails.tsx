@@ -141,7 +141,6 @@ function skeletonAspectRatio(image: ScreenCellImageRef): string {
   return `${width} / ${height}`;
 }
 
-/** The thumbnails under a goat_screen_run row; nothing for any other row. */
 export function ScreenCellThumbnails({ itemId }: { itemId: string | undefined }) {
   const t = useWebT();
   const cell = use(ScreenCellImagesContext).get(itemId ?? "");

@@ -47,7 +47,10 @@ function sameLiveInputs(a: FleetSnapshot | null, b: FleetSnapshot | null): boole
   });
 }
 
-type FleetWatcher = { readonly watchFleet: (cb: (feed: FleetFeed) => void) => () => void };
+type FleetWatcher = {
+  readonly watchFleetSummary?: (cb: (feed: FleetFeed) => void) => () => void;
+  readonly watchFleet: (cb: (feed: FleetFeed) => void) => () => void;
+};
 
 interface LiveStore {
   readonly subscribe: (notify: () => void) => () => void;
@@ -76,7 +79,8 @@ function liveStoreOf(client: FleetWatcher): LiveStore {
   const store: LiveStore = {
     subscribe: (notify) => {
       let seen = held;
-      return client.watchFleet((feed) => {
+      const watch = typeof client.watchFleetSummary === "function" ? client.watchFleetSummary.bind(client) : client.watchFleet.bind(client);
+      return watch((feed) => {
         if (!sameLiveInputs(held, feed.snapshot)) held = feed.snapshot;
         if (seen !== held) {
           seen = held;

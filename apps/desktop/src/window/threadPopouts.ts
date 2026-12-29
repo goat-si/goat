@@ -187,10 +187,19 @@ function createThreadPopoutWindow(deps: ThreadPopoutInstallDeps, request: Thread
     syncButtonsOnLoad: true,
   });
   const planRecovery = createRendererRecovery((line) => deps.log("thread popout: " + line));
+  let recoveryTimer: ReturnType<typeof setTimeout> | undefined;
+  win.once("closed", () => {
+    if (recoveryTimer !== undefined) {
+      clearTimeout(recoveryTimer);
+      recoveryTimer = undefined;
+    }
+  });
   contents.on("render-process-gone", (_event, details) => {
     const reloadInMs = planRecovery(details, win.isDestroyed());
     if (reloadInMs === null) return;
-    setTimeout(() => {
+    if (recoveryTimer !== undefined) clearTimeout(recoveryTimer);
+    recoveryTimer = setTimeout(() => {
+      recoveryTimer = undefined;
       if (!win.isDestroyed()) contents.reload();
     }, reloadInMs);
   });

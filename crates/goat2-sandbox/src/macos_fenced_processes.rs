@@ -1,8 +1,5 @@
-//! Which processes run behind the Vault fence, asked from the kernel (macOS).
-//!
-//! A program that an agent leaves running keeps its profile, whoever its parent is. So the kernel knows it when no list of
-//! GOAT does, also after the host has started again. Each fence profile denies the lookup of a service that does not exist
-//! ([FENCE_MARKER]). A process that may look up other names and not this one is behind the fence of a GOAT.
+//! Children keep their profile across reparenting and host restarts. Identify fenced processes by
+//! a kernel denial of [FENCE_MARKER] lookup alongside a permitted control lookup.
 
 use std::collections::BTreeSet;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
@@ -45,8 +42,7 @@ pub struct FencedProcess {
     pid: libc::pid_t,
     /// When it started, in microseconds. Another process can get its number later.
     started: u64,
-    /// Numbers that the kernel gives to one process only: its own, and that of the process that made it. The usual number of
-    /// a parent changes when a debugger attaches. None when the kernel does not say.
+    /// Kernel process and creator IDs survive debugger reparenting when available.
     lineage: Option<(u64, u64)>,
     check: Check,
 }
@@ -84,8 +80,7 @@ fn denies(check: Check, pid: libc::pid_t, service: &CStr) -> bool {
 pub fn fenced_processes() -> Result<Vec<FencedProcess>, Unanswered> {
     let check = check()?;
     let marker = CString::new(FENCE_MARKER).map_err(|_| Unanswered)?;
-    // A process that ends while this looks may have left a child that is not on the list. So look again until no process on
-    // the list has ended that was still there the time before.
+    // Rescan after exits so children created during enumeration are included.
     let mut ended_before = BTreeSet::new();
     for _ in 0..TRIES {
         let mut found = Vec::new();
@@ -148,8 +143,7 @@ fn processes_of_this_user() -> Result<Vec<libc::pid_t>, Unanswered> {
     Err(Unanswered)
 }
 
-/// `struct proc_uniqidentifierinfo` of the kernel, which is not in the public headers. The kernel answers only when the size is
-/// right.
+/// The kernel requires the exact size of the private `proc_uniqidentifierinfo` structure.
 #[repr(C)]
 struct UniqueIds {
     _program: [u8; 16],
@@ -208,15 +202,13 @@ impl FencedProcess {
         (self.pid, self.started)
     }
 
-    /// Whether `other` made it. It then has the same fence, which nothing
-    /// can take off or change.
+    /// Children inherit the same immutable fence from `other`.
     pub fn is_child_of(&self, other: &Self) -> bool {
         let ids = self.lineage.zip(other.lineage);
         ids.is_some_and(|((_, parent), (own, _))| parent == own)
     }
 
-    /// Whether it still runs. Everything is denied to one that has ended, so an answer about it counts only when this says yes
-    /// afterwards. Its children go on without it.
+    /// Recheck liveness after each query. Exited processes appear to deny everything.
     pub fn is_there(&self) -> bool {
         birth_of(self.pid) == Some(self.started)
     }
@@ -242,10 +234,8 @@ impl FencedProcess {
         self.may(c"file-write-unlink", path)
     }
 
-    /// The kernel says "denied" as well when nothing is at `path`. So this process, which no fence holds back, asks for itself
-    /// before and after. macOS denies some files to every program, such as those in other apps and the name `~/Library`. Then
-    /// the same file has to be there before and after. More than one round, because the other process could take the name away
-    /// for a moment.
+    /// Missing files also yield denial. Probe before and after without the fence, comparing file
+    /// identity when macOS denies both processes. Repeat to catch transient removals.
     fn may(&self, operation: &CStr, path: &Path) -> bool {
         let Ok(name) = CString::new(path.as_os_str().as_bytes()) else {
             return true;

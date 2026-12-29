@@ -1,17 +1,8 @@
-//! The WebSocket after the upgrade, framed by the relay itself as coder/websocket v1.8.14 frames it for Go's relay
-//! (`read.go`, `write.go`, `close.go`, `frame.go`), with the read buffer of Go's `readMessage` (`outq.go:133-190`).
-//!
-//! - [`WsReader`] reads one message at a time into a buffer that grows on Go's schedule (4 KiB, 104 KiB, then
-//!   doubling up to the limit plus one byte), charging the large-read pool for each step before it allocates it
-//!   ([`ReadMeter`]). That buffer is the only copy, so what the pool counts is what the relay holds. A message past its
-//!   limit is read up to the limit plus one byte and handed over as such, as Go reads it.
-//! - Each frame gets coder/websocket's checks in its order and with its error texts. A protocol error writes a 1002
-//!   close with that reason; a negative length or an unmasked frame ends the read with no close frame.
-//! - Control frames are handled while reading, as coder/websocket does: a ping is answered with a pong written within
-//!   five seconds (the reader waits for it, so pongs never pile up), a close is echoed with its code and reason and
-//!   ends the connection, and a control payload must arrive within five seconds.
-//! - [`WsConn`] writes frames under one lock and keeps coder/websocket's close state: after a close frame is sent no
-//!   other frame goes out, and once a close was both sent and received the connection is closed.
+//! Mirror coder/websocket v1.8.14 (`read.go`, `write.go`, `close.go`, `frame.go`). [`ReadMeter`] charges the
+//! single growing buffer before allocation through limit plus one byte (`outq.go:133-190`). Protocol errors
+//! close with 1002 except negative lengths and unmasked frames, which end reads silently. Allow five seconds for
+//! control payloads and pong writes, waiting for each pong. Serialize writes and send nothing after close. Echo
+//! peer closes and disconnect once both sides have closed.
 
 use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -169,10 +160,8 @@ impl WsConn {
             .await
     }
 
-    /// A control frame by `deadline` (`writeFrame` under `writeControl`'s context). Missing it while waiting for the
-    /// write lock fails this frame only: the frame being written keeps its own time. Missing it once this frame's
-    /// bytes are going out closes the connection, as coder/websocket closes one whose write deadline passed, so a
-    /// frame left half written is never followed by another.
+    /// A timeout waiting for the lock fails only this control frame. Once writing begins, timeout closes the
+    /// connection to prevent another frame following a partial write.
     pub async fn write_control_until(
         &self,
         deadline: tokio::time::Instant,
@@ -701,9 +690,7 @@ impl WsReader {
         }
     }
 
-    /// [`WsReader::drain`] once this side's close frame went out (or the connection is gone), as Go's relay reads
-    /// nothing more after `readLoop` returns until `Close` has written its frame: a close the peer already sent must not
-    /// be echoed in place of the relay's own.
+    /// Wait for local close before [`WsReader::drain`] so a peer echo cannot replace the relay's close code.
     pub async fn drain_after_close(&mut self) {
         self.conn.close_sent().await;
         self.drain().await;

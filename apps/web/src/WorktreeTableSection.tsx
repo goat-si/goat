@@ -231,7 +231,7 @@ function RemoveWorktreeDialog({ row, force, onCancel, onRemove }: { row: Worktre
 function ConnectedInventory({ client }: { client: HostClient }) {
   const [removalUnavailable, setRemovalUnavailable] = useState(false);
   const readOpen = () => client.getSnapshot().connection === "open";
-  const open = useSyncExternalStore(client.subscribe, readOpen, readOpen);
+  const open = useSyncExternalStore(client.subscribeConnection ?? client.subscribe, readOpen, readOpen);
   return open ? <Inventory client={client} removalUnavailable={removalUnavailable} setRemovalUnavailable={setRemovalUnavailable} /> : null;
 }
 

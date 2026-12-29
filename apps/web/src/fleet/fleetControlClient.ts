@@ -1,5 +1,3 @@
-// Live host HTTP client for Fleet drain-state hydration/mutations (`/api/fleet/*`) and `/health` control-plane status.
-// Gracefully no-ops in fake-host / demo / unit-test environments where `hostHttpBase()` returns null.
 import { useEffect, useState } from "react";
 import type { FleetMachine, FleetSnapshot, MachineDecommissionOptions, MachineDecommissionRecord } from "@goat2/contracts-rs";
 import { visibleInterval } from "../lib/visibleInterval.ts";
@@ -153,7 +151,6 @@ function extractMutationError(body: unknown, status: number): string {
   return `HTTP ${status}`;
 }
 
-/** What a per-host notice says after a drain change only this machine applied (#4438). */
 export type FleetFallbackNotice = "older" | "unreachable" | "local_resume" | "local_kept";
 
 /** The notice for a drain answer: none when the machine itself changed; a hub-local resume says the rest of the fleet may still skip it. */
@@ -259,7 +256,6 @@ function parseHubMutationResult(body: unknown, fallbackNodeId: string): FleetHub
   };
 }
 
-/** Promotes a voting machine to Hub (Home) via `POST /api/fleet/home`. */
 export async function mutateFleetHome(
   config: FleetHostHttpConfig,
   nodeId: string,
@@ -290,7 +286,6 @@ export async function mutateFleetHome(
   return parseHubMutationResult(body, nodeId);
 }
 
-/** Steps down leadership on the current Hub leader via `POST /api/fleet/home/step-down`. */
 export async function stepDownFleetHome(
   config: FleetHostHttpConfig,
   targetNodeId?: string,
@@ -383,10 +378,7 @@ export interface LiveFleetHubCallbacks {
   ) => Promise<FleetVoterMutationResult>;
 }
 
-/**
- * Returns live host Hub mutation callbacks when connected to a real host (`resolveHostHttpConfig() !== null`),
- * or `null` in fake-host / unit-test mode so transfer buttons stay honestly disabled without a host.
- */
+/** Without a host HTTP connection, leave Hub transfer controls disabled. */
 export function resolveLiveFleetHubCallbacks(): LiveFleetHubCallbacks | null {
   const httpConfig = resolveHostHttpConfig();
   if (httpConfig === null) return null;
@@ -405,7 +397,6 @@ const mergedSnapshotCache = new WeakMap<
   }
 >();
 
-/** Merges authoritative `/api/fleet/drain-state` entries into a FleetSnapshot additively without mutating the input. */
 export function mergeSnapshotDrainStates(
   snapshot: FleetSnapshot | null,
   drainStates: Readonly<Record<string, HostDrainState>> | null,
@@ -437,16 +428,12 @@ export interface FleetControlSyncResult {
   readonly onRetryControlPlane: (() => void) | undefined;
   /** The host's machine decommissions by device id (#4437). */
   readonly decommissions: Readonly<Record<string, MachineDecommissionRecord>>;
-  /** Previews, runs or aborts a machine's decommission; resolves with its record. */
   readonly onDecommission:
     | ((machineId: string, options: MachineDecommissionOptions, action: DecommissionAction) => Promise<MachineDecommissionRecord>)
     | undefined;
 }
 
-/**
- * Synchronizes live host `/api/fleet/drain-state` and `/health` control-plane status for `FleetMode`.
- * Safely no-ops when connected to the in-page fake host (`resolveHostHttpConfig() === null`).
- */
+/** Skip drain and health synchronization when the host has no HTTP endpoint. */
 export function useFleetControlSync(
   snapshot: FleetSnapshot | null,
   live: boolean,

@@ -68,7 +68,6 @@ export function FastRepliesCacheCard({ bot, editable }: { bot: BotProfile; edita
   const remote = useRemoteBots() !== null;
   const capabilityClient = remote ? null : client;
   const supported = useHostCapability(capabilityClient, "botTurnEconomy");
-  // The cache section needs an engine that serves the cache requests (B-13 Part B).
   const cacheSupported = useHostCapability(capabilityClient, "botCacheKeepwarm") === true;
   const entries = useProviderEntries();
   const fastCmd = useCardCommand(bot.botId + ":fast-routing");

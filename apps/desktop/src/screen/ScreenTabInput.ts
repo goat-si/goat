@@ -1,5 +1,3 @@
-// Pointer and keyboard input helpers for ScreenTabOps.ts: drag point parsing and interpolation, CDP modifier bits and
-// key descriptors, ledger sub-request ids and a timeout race. Pure functions; no port or lease access.
 const DEFAULT_DRAG_MIN_STEPS = 8;
 const DEFAULT_DRAG_MAX_STEPS = 24;
 const DEFAULT_DRAG_STEP_SPACING_PX = 12;
@@ -103,11 +101,7 @@ export function parseModifiers(raw: unknown): number | null {
   return mask;
 }
 
-/**
- * The editing command of a Ctrl or Meta chord. A key event sent to the page runs none by itself on every platform, so the
- * event names it, and a page that handles the key itself still stops it. The clipboard chords have no command here:
- * AutomationPort.ts refuses them.
- */
+// Some platforms need an explicit editing command on the key event. AutomationPort refuses clipboard chords.
 export function editingCommand(rawKey: string, modifiers: number): "selectAll" | "undo" | "redo" | null {
   const shift = (modifiers & 8) !== 0;
   const chord = modifiers & ~8;
@@ -130,7 +124,6 @@ export async function tapEditingKey<A extends object>(
   } finally {
     released = await sendKey({ type: "keyUp", key: press.key }, press.releaseId);
   }
-  // An answer with a kind is a failed step.
   return "kind" in pressed ? pressed : "kind" in released ? released : pressed;
 }
 

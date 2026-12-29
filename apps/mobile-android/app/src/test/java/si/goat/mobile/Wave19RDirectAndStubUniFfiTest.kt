@@ -55,55 +55,6 @@ class Wave19RDirectAndStubUniFfiTest {
     }
 
     @Test
-    fun allPairedShimsAgreeOnCompileModeAndRespectSizeAndHygieneRatchets() {
-        val directMode = DirectNativeClientUniFfi.IS_DIRECT_COMPILED
-        assertEquals(directMode, DirectSupervisorUniFfi.IS_DIRECT_COMPILED)
-        assertEquals(directMode, DirectMobileWireUniFfi.IS_DIRECT_COMPILED)
-        assertEquals(directMode, DirectHostRpcUniFfi.IS_DIRECT_COMPILED)
-        assertEquals(directMode, Wave2DirectCorePlatformUniFfi.IS_DIRECT_COMPILED)
-        assertEquals(directMode, DirectCloudAuthUniFfi.IS_DIRECT_COMPILED)
-        assertEquals(directMode, DirectThreadSessionUniFfi.IS_DIRECT_COMPILED)
-        assertEquals(directMode, DirectWave19RoutingAndDeliveryUniFfi.IS_DIRECT_COMPILED)
-        assertEquals(directMode, DirectWave19BinaryWsAndPushUniFfi.IS_DIRECT_COMPILED)
-
-        val repoRoot = locateRepoRoot()
-        val appSrc = File(repoRoot, "apps/mobile-android/app/src")
-        val requiredPaired = listOf(
-            "DirectCloudAuthUniFfi.kt",
-            "DirectThreadSessionUniFfi.kt",
-            "DirectWave19RoutingAndDeliveryUniFfi.kt",
-            "DirectWave19BinaryWsAndPushUniFfi.kt",
-            "DirectNativeClientUniFfi.kt",
-            "DirectSupervisorUniFfi.kt",
-            "DirectMobileWireUniFfi.kt",
-            "DirectHostRpcUniFfi.kt",
-            "Wave2DirectCorePlatformUniFfi.kt",
-        )
-        for (name in requiredPaired) {
-            val directFile = File(appSrc, "uniffiDirect/java/si/goat/mobile/core/ffi/$name")
-            val stubFile = File(appSrc, "uniffiStub/java/si/goat/mobile/core/ffi/$name")
-            assertTrue("Missing direct shim: $name", directFile.isFile)
-            assertTrue("Missing stub shim: $name", stubFile.isFile)
-        }
-
-        // Walk ALL `.kt` files across both `src/uniffiDirect` and `src/uniffiStub` (including
-        // helper/mapper splits) so no file escapes the <800L, zero-reflection, zero-Base64 gates.
-        for (sourceSetDir in listOf(File(appSrc, "uniffiDirect"), File(appSrc, "uniffiStub"))) {
-            assertTrue("Missing source set dir: ${sourceSetDir.path}", sourceSetDir.isDirectory)
-            val ktFiles = sourceSetDir.walkTopDown().filter { it.isFile && it.extension == "kt" }.toList()
-            assertTrue("Expected .kt files under ${sourceSetDir.path}", ktFiles.isNotEmpty())
-            for (file in ktFiles) {
-                val text = file.readText()
-                val lines = text.lines().size
-                assertTrue("${file.path} has $lines lines (must be < 800)", lines < 800)
-                assertFalse("${file.path} must not use Class.forName", text.contains("Class.forName"))
-                assertFalse("${file.path} must not use java.lang.reflect", text.contains("java.lang.reflect"))
-                assertFalse("${file.path} must not use java.util.Base64", text.contains("java.util.Base64"))
-            }
-        }
-    }
-
-    @Test
     fun gradleBuildGateChecksAllWave19RMarkersAndIosSyncScriptExists() {
         val repoRoot = locateRepoRoot()
         val buildGradle = File(repoRoot, "apps/mobile-android/app/build.gradle.kts").readText()

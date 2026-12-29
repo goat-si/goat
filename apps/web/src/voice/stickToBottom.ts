@@ -8,7 +8,6 @@ export const RETURN_ON_SPEECH_IDLE_MS = 3_000;
 const OWN_ACTION_MS = 400;
 const MAX_SMOOTH_FRAMES = 40;
 
-/** Whether a scroll position counts as "at the end". */
 export function isAtEnd(scrollTop: number, clientHeight: number, scrollHeight: number): boolean {
   return scrollHeight - clientHeight - scrollTop <= STICK_THRESHOLD_PX;
 }

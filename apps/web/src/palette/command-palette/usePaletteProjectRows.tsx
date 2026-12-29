@@ -1,4 +1,3 @@
-// GOAT 2: split out of components/CommandPalette.tsx (the adapted v1 lift), code moved unchanged.
 import { topLevelThreadCandidates } from "../../components/sidebar/topLevelThreadCandidates";
 import { scopeProjectRef, scopeThreadRef } from "@goat2/client/scoped-refs";
 import { MessageSquareDashedIcon } from "../../components/solar";
@@ -26,7 +25,6 @@ import type { PaletteBrowseBag } from "./usePaletteBrowse";
 import "../../i18n/groups/palette.ts";
 import { useWebT } from "../../i18n/index.ts";
 
-/** Project, new-thread and recent-thread rows. */
 type PaletteProjectRowsInput = Pick<
   PaletteSessionBag & PaletteAddProjectStateBag & PaletteBrowseBag,
   | "activeThread"

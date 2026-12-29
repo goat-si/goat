@@ -1,113 +1,20 @@
 // @vitest-environment jsdom
 // What a person sees in the Update dialog when the host could not learn a runtime's latest version.
 import { act } from "react";
-import { createRoot } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { CommandValue } from "@goat2/contracts-rs";
-import { HostClient } from "../host/client.ts";
-import { HostProvider } from "../host/HostProvider.tsx";
-import type { OutboxEntry } from "../host/outbox.ts";
-import type { ConnectionState, Transport } from "../host/transport.ts";
-import type { ClientFrame, HostFrame } from "../host/wire.ts";
-import { setWebLocaleForTest } from "../i18n/index.ts";
-import { V1I18n } from "../i18n.tsx";
-import { UpdateEverythingDialog } from "./UpdateEverythingDialog.tsx";
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+import { beforeEach, describe, expect, it } from "vitest";
+import {
+  type DialogFixture, setupDialog, studioCheck, hostRuntime, row,
+} from "./__tests__/updateDialogFixtures.tsx";
 
-class ScriptedTransport implements Transport {
-  state: ConnectionState = "connecting";
-  sent: Array<Readonly<Record<string, unknown>>> = [];
-  private frames = new Set<(f: HostFrame) => void>();
-  private states = new Set<(s: ConnectionState) => void>();
-  send(f: ClientFrame) { this.sent.push(f as unknown as Readonly<Record<string, unknown>>); }
-  onFrame(cb: (f: HostFrame) => void) { this.frames.add(cb); return () => this.frames.delete(cb); }
-  onState(cb: (s: ConnectionState) => void) { this.states.add(cb); return () => this.states.delete(cb); }
-  close() { this.setState("closed"); }
-  setState(next: ConnectionState) { this.state = next; for (const cb of this.states) cb(next); }
-  replyToLastCheck(value: unknown) {
-    const reqId = this.sent.filter((f) => f["type"] === "fleet_update_check").at(-1)?.["reqId"];
-    if (typeof reqId !== "string") throw new Error("expected a fleet_update_check frame");
-    for (const cb of this.frames) cb({ type: "command_result", reqId, ok: true, value: value as CommandValue });
-  }
-}
-
-// Rows exactly as goat2-host serializes FleetRuntimeUpdateEntry.
-const hostRuntime = (runtime: string, over: Record<string, unknown>) => ({
-  id: "dev-studio:" + runtime, host: "pen-macstudio", machineLabel: "macstudio", runtime,
-  kind: "provider_cli", openCodexRole: null, currentVersion: "1.0.0", ...over,
-});
-const unknownLatest = { updateAvailable: false, selectable: false, reason: "latest_version_unknown" };
-const hostCheck = {
-  checkedAt: "2026-12-03T12:00:00.000Z",
-  checkingMore: false,
-  appAndServers: [],
-  runtimes: [
-    hostRuntime("claude", unknownLatest),
-    hostRuntime("cursor", unknownLatest),
-    hostRuntime("codex", { availableVersion: "1.1.0", updateAvailable: true, selectable: true }),
-  ],
-};
-
-const cleanups: Array<() => void> = [];
+let dialogFixture: DialogFixture;
 beforeEach(() => {
-  setWebLocaleForTest("en");
-  const origRO = globalThis.ResizeObserver;
-  const origMM = window.matchMedia;
-  const origGA = Element.prototype.getAnimations;
-  Object.defineProperty(globalThis, "ResizeObserver", {
-    configurable: true,
-    value: class { observe() {} unobserve() {} disconnect() {} },
-  });
-  Object.defineProperty(window, "matchMedia", {
-    configurable: true,
-    value: vi.fn().mockReturnValue({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }),
-  });
-  Object.defineProperty(Element.prototype, "getAnimations", { configurable: true, value: () => [] });
-  cleanups.push(() => {
-    Object.defineProperty(globalThis, "ResizeObserver", { configurable: true, value: origRO });
-    Object.defineProperty(window, "matchMedia", { configurable: true, value: origMM });
-    Object.defineProperty(Element.prototype, "getAnimations", { configurable: true, value: origGA });
-  });
+  dialogFixture = setupDialog();
+  return dialogFixture.cleanup;
 });
-afterEach(() => {
-  while (cleanups.length > 0) cleanups.pop()?.();
-  document.body.innerHTML = "";
-  setWebLocaleForTest(null);
-  vi.restoreAllMocks();
-});
-
-async function openDialogWith(check: unknown) {
-  const transport = new ScriptedTransport();
-  let entries: OutboxEntry[] = [];
-  const outbox = { load: () => entries, save: (next: OutboxEntry[]) => { entries = next; } };
-  const client = new HostClient(transport, { outbox, cache: null, demo: null });
-  transport.setState("open");
-  const container = document.createElement("div");
-  document.body.appendChild(container);
-  const root = createRoot(container);
-  cleanups.push(() => { act(() => root.unmount()); container.remove(); client.close(); });
-  act(() => {
-    root.render(
-      <V1I18n>
-        <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
-          <UpdateEverythingDialog open={true} onOpenChange={() => {}} />
-        </HostProvider>
-      </V1I18n>,
-    );
-  });
-  act(() => { transport.replyToLastCheck(check); });
-  await act(async () => { await Promise.resolve(); await Promise.resolve(); });
-}
-
-const row = (id: string) => {
-  const el = document.querySelector<HTMLElement>('[data-fleet-row="' + id + '"]');
-  if (!el) throw new Error("expected row " + id);
-  return el;
-};
 
 describe("Update dialog rows whose latest version is unknown", () => {
   it("leaves them out of the update count and explains them in words", async () => {
-    await openDialogWith(hostCheck);
+    await dialogFixture.openWith(studioCheck());
 
     const runtimesTab = document.querySelector('[data-fleet-tab="runtimes"] [data-fleet-tab-count]');
     expect(runtimesTab?.textContent).toBe("1");
@@ -124,8 +31,8 @@ describe("Update dialog rows whose latest version is unknown", () => {
   });
 
   it("shows any other internal reason code as a plain sentence", async () => {
-    await openDialogWith({
-      ...hostCheck,
+    await dialogFixture.openWith({
+      ...studioCheck(),
       runtimes: [hostRuntime("pi", { updateAvailable: false, selectable: false, reason: "probe_failed" })],
     });
     act(() => { document.querySelector<HTMLButtonElement>('[data-fleet-tab="runtimes"]')?.click(); });

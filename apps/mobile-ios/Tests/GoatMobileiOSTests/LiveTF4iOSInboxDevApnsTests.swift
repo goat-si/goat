@@ -579,8 +579,10 @@ final class LiveTF4iOSInboxDevApnsTests: XCTestCase {
             .detail(.thread(.existing(GoatThreadRef(environmentId: "env-hub", threadId: "env-hub::thr-77"))))
         )
 
-        let inboxLink = GoatDeepLink.fromNotificationUserInfo(["kind": "needs_you", "requestId": "req-1"])
-        XCTAssertEqual(inboxLink, .tab(.inbox))
+        let decisionLink = GoatDeepLink.fromNotificationUserInfo(["kind": "needs_you", "requestId": "req-1"])
+        XCTAssertEqual(decisionLink, .route(.decisions))
+        let bareInboxLink = GoatDeepLink.fromNotificationUserInfo(["kind": "needs_you"])
+        XCTAssertEqual(bareInboxLink, .tab(.inbox))
 
         let silentDismiss: [AnyHashable: Any] = ["type": "dismiss", "threadId": "thr-77", "requestId": "req-1", "badgeCount": 0]
         XCTAssertTrue(GoatDeepLink.isSilentNotificationDismiss(silentDismiss))

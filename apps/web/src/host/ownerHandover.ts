@@ -79,7 +79,6 @@ export function createOwnerHandover(outboxKey: (storageScope: string) => string)
       typed = owner ? [] : [...carried, (to) => { to.adoptOutboxEntries(entries); }, (to) => { for (const moved of sameOwner) moved(client, to); }];
       if (restarted && owner && store && client.storageScope) kept = { client, owner, entries, storageScope: client.storageScope, store };
     },
-    /** `next` took over. */
     settle(next: HostClient, restarted: boolean) {
       const owner = hostOwnerScopes.get(next);
       const unanswered = !owner && restarted;

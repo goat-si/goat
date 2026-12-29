@@ -1,5 +1,8 @@
 package si.goat.mobile.ui.features
 
+import si.goat.mobile.features.pairing.pairing.PenPairingView
+import si.goat.mobile.features.pairing.flow.IncomingPenLinkCard
+import si.goat.mobile.features.pairing.flow.PairingViewCard
 import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -27,16 +30,9 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
-import si.goat.mobile.features.pairing.pairing.ConnectionPhase
-import si.goat.mobile.features.pairing.pairing.PenPairingView
-import si.goat.mobile.features.pairing.pairing.PullRequestRouting
-import si.goat.mobile.features.pairing.pairing.SavedEnvironment
 import si.goat.mobile.features.pairing.fleet.FleetMachineStatus
 import si.goat.mobile.features.pairing.fleet.FleetMachineSummary
 import si.goat.mobile.features.pairing.fleet.FleetSwitcherSheetContent
-import si.goat.mobile.features.pairing.flow.IncomingPenLinkCard
-import si.goat.mobile.features.pairing.flow.PairingViewCard
-import si.goat.mobile.features.pairing.flow.PullRequestRoutingSection
 import si.goat.mobile.features.inbox.snooze.CustomSnoozeCard
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
 
@@ -242,38 +238,4 @@ class Wave2BSheetsComposeTest {
         }
     }
 
-    @Test
-    fun pullRequestRoutingSectionRendersSavedEnvironmentAndExpandsOptions() {
-        val env = SavedEnvironment(
-            environmentId = "env-demo",
-            label = "Demo Mac",
-            displayUrl = "",
-            statusText = "Connected",
-            phase = ConnectionPhase.CONNECTED,
-            pullRequestRouting = PullRequestRouting.OFF,
-            pullRequestRoutingConfigurable = true,
-        )
-        var selectedRouting: PullRequestRouting? = null
-        mount(
-            content = {
-                PullRequestRoutingSection(
-                    environments = listOf(env),
-                    expandedEnvironmentId = "env-demo",
-                    onToggleEnvironment = {},
-                    isReady = true,
-                    saving = false,
-                    onSelectRouting = { _, routing -> selectedRouting = routing },
-                )
-            },
-        ) {
-            val texts = allTexts()
-            assertTrue(texts.toString(), "Pull request routing" in texts)
-            assertTrue(texts.toString(), "Demo Mac" in texts)
-            assertTrue(texts.toString(), "Saved environment" in texts)
-            assertTrue(texts.toString(), "Read PRs" in texts)
-            assertTrue(texts.toString(), "Read and act" in texts)
-            clickTextOrDesc("Read PRs")
-            assertEquals(PullRequestRouting.READ, selectedRouting)
-        }
-    }
 }

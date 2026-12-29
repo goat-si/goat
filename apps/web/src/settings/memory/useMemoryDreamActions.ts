@@ -91,7 +91,6 @@ export function useMemoryDreamActions({
     setDreaming(false);
   };
 
-  /** Settles the followed run once a status frame lists its outcome. */
   const settleFrom = (feed: MemoryStatusFeed | null) => {
     const runId = followedRunId.current;
     if (runId === null || feed === null) return;

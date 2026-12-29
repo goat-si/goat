@@ -1,20 +1,13 @@
-//! Credentialed git for the stacked pull request cascade (v1 `githubStackRebase.ts`): a scratch
-//! repository in a temporary folder removed on drop, and git children that carry the pinned token
-//! only as an `http.<remote>.extraheader` in their own environment, never in argv, a URL or git
-//! config on disk.
-//!
-//! The child environment follows the retired helper's process boundary: only the variables the host
-//! let the helper see (now [crate::forge::child_env::ALLOWED_ENV_VARS]), then the helper's git rules
-//! (`apps/forge-helper/src/host/process.ts` `processEnvironment`): no repository selectors, no
-//! prompts or askpass, `LANGUAGE=C`, `GIT_OPTIONAL_LOCKS=0`, and `safe.bareRepository=explicit`,
-//! `maintenance.auto=false`, `gc.auto=0` appended after the caller's config entries.
-//!
-//! Every child carries the token, so every spawn runs under the call's [DispatchFence] (as each
-//! HTTP send does): once the credential rotates or is invalidated no further fetch, push or local
-//! step starts. Each child leads its own process tree (Unix process group, Windows job), and a
-//! step that times out, fails to read or is dropped with its RPC kills the whole tree, so no remote
-//! helper keeps the token alive past the call (the helper's detached group,
-//! `apps/forge-helper/src/host/process.ts`).
+//! Stacked PR cascade (v1 `githubStackRebase.ts`). Drop the scratch repository after use. Pass
+//! the pinned token only via `http.<remote>.extraheader` in each child's environment. Keep it
+//! out of argv, URLs and on-disk config.
+//! Apply [crate::forge::child_env::ALLOWED_ENV_VARS] and `apps/forge-helper/src/host/process.ts`
+//! rules. Exclude repository selectors, prompts and askpass. Set `LANGUAGE=C`,
+//! `GIT_OPTIONAL_LOCKS=0` and append `safe.bareRepository=explicit`, `maintenance.auto=false`
+//! and `gc.auto=0` after caller settings.
+//! Fence every spawn with [DispatchFence], including local steps, so rotation stops further use.
+//! Kill the entire Unix process group or Windows job on timeout, read failure or RPC
+//! cancellation so descendants cannot retain the token.
 
 use std::process::Stdio;
 use std::time::Duration;
@@ -36,10 +29,8 @@ mod tests;
 
 /// v1 `timeoutMs: 120_000` per git step.
 const STEP_TIMEOUT: Duration = Duration::from_secs(120);
-/// Output a step may print (rev-parse, merge-base): far more than they need.
 const MAX_STDOUT: usize = 1024 * 1024;
 
-/// One git step's answer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct GitOutput {
     pub exit_code: i32,
@@ -71,14 +62,12 @@ impl CredentialedGit {
         )
     }
 
-    /// The remote URL git is told to use.
     pub fn remote(&self) -> &str {
         &self.remote
     }
 
-    /// Run `git <args>` in the scratch repository. A non-zero exit fails unless `allow_nonzero`;
-    /// spawn failures and timeouts fail, and a changed credential answers the fence's error without
-    /// starting the child. Stderr is discarded: it is never shown or logged.
+    /// Discard stderr. Spawn failures and timeouts always fail, nonzero exits unless allowed.
+    /// Credential changes return the fence error without spawning.
     pub async fn run(&self, args: &[&str], allow_nonzero: bool) -> Result<GitOutput, GhError> {
         let (mut running, is_fenced) = self.spawn(args).await?;
         let mut stdout = running.child.stdout.take().ok_or(GhError::Request)?;
@@ -125,8 +114,8 @@ impl CredentialedGit {
         })
     }
 
-    /// Start `git <args>` as the leader of its own tree, under the dispatch fence when the call has one. The second value says
-    /// whether it runs behind the Vault fence, where only this start sees the folder.
+    /// Start a process tree under the dispatch fence when present. The flag indicates whether
+    /// the Vault fence limits folder access to this start.
     async fn spawn(&self, args: &[&str]) -> Result<(Running, bool), GhError> {
         let refusal = std::sync::Mutex::new(None);
         let refuse = |error| {
@@ -143,8 +132,7 @@ impl CredentialedGit {
                 .kill_on_drop(true);
             #[cfg(unix)]
             command.process_group(0);
-            // Windows: git and what it starts share a job from the first moment, because a git that is only a wrapper
-            // starts the real one, which has the authorization too.
+            // On Windows the job must cover both the wrapper and the credentialed git it starts.
             let mut start =
                 || ProcessTree::spawn(command, |command| spawn_locked(|| command.spawn()));
             match &self.fence {
@@ -244,11 +232,9 @@ impl CredentialedGit {
     }
 }
 
-/// One git child and its process tree (`ProcessTree::spawn` sets `kill_on_drop`; on Windows it
-/// holds the kill-on-close job). Every way out kills the whole tree, a git that exits on its own
-/// included (a background hook keeps the inherited authorization): on Unix the child leads its own
-/// process group, signalled only while the unreaped leader still pins the group's ID; on Windows
-/// the job closes.
+/// Even a successful exit can leave a hook with inherited authorization. Kill the whole tree on
+/// every exit (`ProcessTree::spawn` sets `kill_on_drop`). Close the Windows job or signal the
+/// Unix process group while its unreaped leader still pins the ID.
 struct Running {
     child: tokio::process::Child,
     tree: ProcessTree,

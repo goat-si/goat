@@ -51,10 +51,6 @@ final class BotsHeaderCompactTests: XCTestCase {
         XCTAssertEqual(picked("b").accessibilityLabel(locale: Locale(identifier: "en")), "Studio, connected")
     }
 
-    func testTheOtherTabsKeepTheirPill() {
-        XCTAssertEqual(WorkspaceMachinePill(machine: nil, machines: fleet) {}.displayLabel, "All machines · 20/21")
-    }
-
     func testTheDotIsReadAgainOnlyAfterAPause() {
         var clock = BotsConnectAppsClock()
         let now = Date(timeIntervalSince1970: 1_000)

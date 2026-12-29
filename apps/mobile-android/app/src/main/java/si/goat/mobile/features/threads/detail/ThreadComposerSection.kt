@@ -7,7 +7,9 @@ import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.threads.ComposerFileAttachmentCapability
 import si.goat.mobile.features.liveview.overlay.Wave11FDictationControl
 import si.goat.mobile.features.liveview.overlay.wave11fDictationActive
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -39,6 +41,7 @@ import si.goat.mobile.features.voice.live.rememberLiveVoiceCallRunning
 import si.goat.mobile.features.voice.live.rememberThreadLiveVoiceEntry
 import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.designsystem.components.GoatFeedbackBanner
+import si.goat.mobile.features.adaptive.goatChatColumn
 import si.goat.mobile.designsystem.components.LocalGoatComposerSendChoice
 
 private data class ThreadComposerFeedSlice(
@@ -157,24 +160,26 @@ internal fun ThreadComposerSection(
     val secrets = rememberThreadComposerSecrets(ref.environmentId, ref.threadId)
     val popover = state.popoverState
     if (popover != null && popover.isVisible) {
-        ThreadComposerPopover(
-            state = popover,
-            onSelect = { row ->
-                val addsSecret = row.id == ComposerTriggerMenuLogic.SECRET_COMMAND_ID
-                if (addsSecret) secrets.open()
-                viewModel.selectPopoverRow(
-                    row = if (addsSecret) row.copy(insertText = "") else row,
-                    onOpenBoard = { wave11f.openBoard() },
-                    onOpenThread = onOpenThread,
-                )
-            },
-            onDismiss = viewModel::dismissPopover,
-        )
+        Box(modifier = Modifier.goatChatColumn()) {
+            ThreadComposerPopover(
+                state = popover,
+                onSelect = { row ->
+                    val addsSecret = row.id == ComposerTriggerMenuLogic.SECRET_COMMAND_ID
+                    if (addsSecret) secrets.open()
+                    viewModel.selectPopoverRow(
+                        row = if (addsSecret) row.copy(insertText = "") else row,
+                        onOpenBoard = { wave11f.openBoard() },
+                        onOpenThread = onOpenThread,
+                    )
+                },
+                onDismiss = viewModel::dismissPopover,
+            )
+        }
     }
 
     if (state.feedbackMessage != null || (feedSlice.errorMessage != null && !feedSlice.hasOpenRequest)) {
         val generic = stringResource(R.string.b23t_notice_generic)
-        Box(modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)) {
+        Box(modifier = Modifier.goatChatColumn().padding(horizontal = 12.dp, vertical = 4.dp)) {
             GoatFeedbackBanner(
                 message = state.feedbackMessage ?: ThreadNoticeText.clean(feedSlice.errorMessage.orEmpty()) { generic },
                 isWarning = !state.feedbackIsGoodNews,
@@ -288,6 +293,31 @@ internal fun ThreadComposerSection(
             )
             ThreadCompactBeforeSendNotice(compactFirst)
             ThreadModelSwitchHoldNotice(viewModel.modelSwitchHold)
+            unavailableModel(state)?.let { blocked ->
+                val isKo = ComposerCopy.isKorean()
+                val noticeLabel = stringResource(R.string.b22t_model_unavailable, blocked.label)
+                val openSettingsLabel = if (isKo) "모델 설정 열기" else "Open model settings"
+                androidx.compose.foundation.layout.Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(role = androidx.compose.ui.semantics.Role.Button, onClick = viewModel::openModelPicker)
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                    horizontalArrangement = androidx.compose.foundation.layout.Arrangement.SpaceBetween,
+                    verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                ) {
+                    androidx.compose.material3.Text(
+                        text = noticeLabel,
+                        style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
+                        color = si.goat.mobile.designsystem.theme.GoatTheme.colors.warning,
+                        modifier = Modifier.weight(1f),
+                    )
+                    androidx.compose.material3.Text(
+                        text = openSettingsLabel,
+                        style = androidx.compose.material3.MaterialTheme.typography.labelMedium,
+                        color = si.goat.mobile.designsystem.theme.GoatTheme.colors.focus,
+                    )
+                }
+            }
         },
     )
 
@@ -317,6 +347,7 @@ internal fun ThreadComposerSection(
                     disabled = !state.hasSnapshot || state.isSending,
                     isDraft = false,
                     onAddSecret = secrets::open,
+                    persistenceSyncKey = "${state.composerSelection.modelId}:${state.composerSelection.mode}:${state.composerSelection.optionSelections["persistenceMode"]}",
                     onAttachmentsAdded = { picked ->
                         viewModel.addAttachments(picked).also {
                             if (draftStore != null) DurableAttachmentCopies.keepPicked(context, threadKey, picked, draftStore)

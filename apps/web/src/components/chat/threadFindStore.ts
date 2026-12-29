@@ -41,7 +41,6 @@ export const CLOSED_THREAD_FIND: ThreadFindState = {
 
 export const useThreadFindStore = create<ThreadFindState>(() => CLOSED_THREAD_FIND);
 
-/** What find needs from the timeline that shows a thread. */
 interface ThreadFindTimeline {
   readonly threadKey: string;
   readonly readPosition: ThreadFindPositionReader;
@@ -55,7 +54,6 @@ function timelineFor(threadKey: string): ThreadFindTimeline | null {
   return attachedTimeline?.threadKey === threadKey ? attachedTimeline : null;
 }
 
-/** Attaches the timeline showing a thread; returns the detach. */
 export function attachThreadFindTimeline(timeline: ThreadFindTimeline): () => void {
   attachedTimeline = timeline;
   return () => {
@@ -67,12 +65,7 @@ function readThreadFindPosition(threadKey: string, query: string): ThreadFindSta
   return timelineFor(threadKey)?.readPosition(query);
 }
 
-/**
- * Navigates the timeline showing the thread when find newly opens there. A
- * timeline that starts showing the thread later (a search result opened find
- * before the route switched or the thread painted) releases follow itself as
- * it opens on the thread.
- */
+/** Search can open Find before the thread mounts, in which case the timeline releases follow on mount. */
 function announceOpening(previous: ThreadFindState, threadKey: string): void {
   if (previous.threadKey !== threadKey) timelineFor(threadKey)?.navigate();
 }
@@ -102,14 +95,9 @@ export function openThreadFind(threadKey: string): void {
 
 export interface PendingThreadFind {
   readonly query: string;
-  /** Where find starts, such as the message a palette result came from. */
   readonly start?: ThreadFindStart;
 }
 
-/**
- * Opens find on `query` in the thread, such as at the message a search result
- * came from. The thread's view shows it once it is on screen.
- */
 export function openThreadFindOnQuery(threadKey: string, find: PendingThreadFind): void {
   const previous = useThreadFindStore.getState();
   announceOpening(previous, threadKey);
@@ -148,12 +136,7 @@ export function closeThreadFind(): void {
   useThreadFindStore.setState(CLOSED_THREAD_FIND);
 }
 
-/**
- * The find a message search result opens, at the matched message: the whole
- * query when the snippet holds it as typed ("vp run dev"), else its longest
- * word, as the most telling ("sidebar" in "fix sidebar"), written as the
- * snippet writes it ("Café" for "cafe", since find matches accents).
- */
+/** Prefer the full query, then its longest word. Preserve the snippet's spelling because Find distinguishes accents. */
 export function findForMessageMatch(
   match: Pick<OrchestrationThreadSearchMatch, "snippet" | "messageId">,
   query: string,

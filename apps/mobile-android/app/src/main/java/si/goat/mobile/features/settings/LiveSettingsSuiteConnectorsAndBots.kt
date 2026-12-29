@@ -54,7 +54,6 @@ import si.goat.mobile.features.settings.bot.connectapps.ConnectAppsLoad
  */
 internal object AttachedLiveSettings {
     @Volatile private var client: WeakReference<GoatCoreClient>? = null
-    @Volatile private var live: WeakReference<LiveSettingsSuiteService>? = null
     private val _registrations = MutableStateFlow(0L)
     val registrations: StateFlow<Long> = _registrations.asStateFlow()
 
@@ -84,8 +83,7 @@ internal object AttachedLiveSettings {
 
     val roster: GoatBotRosterClient? get() = if (service == null) null else client?.get() as? GoatBotRosterClient
 
-    fun register(service: LiveSettingsSuiteService) {
-        live = WeakReference(service)
+    fun register(@Suppress("UNUSED_PARAMETER") service: LiveSettingsSuiteService) {
         _registrations.update { it + 1L }
     }
     fun onClientAttached(attached: GoatCoreClient) {

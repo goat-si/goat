@@ -373,3 +373,68 @@ async fn missing_binary_settles_as_not_installed_immediately() {
     assert_eq!(full.probe.status, ServerProviderState::Error);
     assert_eq!(full.usage, ProbeUsageUpdate::Clear);
 }
+
+#[tokio::test]
+async fn repeated_unauthenticated_probe_skips_speculative_initialize() {
+    let dir = tempfile::tempdir().unwrap();
+    let init_log = dir.path().join("init_spawns.log");
+    let fake_cli = dir.path().join("fake-claude");
+    let script = r#"#!/usr/bin/env python3
+import json, os, sys
+
+args = sys.argv[1:]
+if args == ["--version"]:
+    print("2.1.332 (Claude Code)")
+    sys.exit(0)
+if args == ["auth", "status"]:
+    print(json.dumps({"loggedIn": False}))
+    sys.exit(0)
+with open(os.environ["TEST_INIT_LOG"], "a") as f:
+    f.write("init\n")
+sys.exit(1)
+"#;
+    install_fake_cli(&fake_cli, script);
+
+    let mut opts = LaunchOptions {
+        binary: fake_cli,
+        ..LaunchOptions::default()
+    };
+    opts.env
+        .push(("CLAUDE_CONFIG_DIR".into(), dir.path().display().to_string()));
+    opts.env
+        .push(("TEST_INIT_LOG".into(), init_log.display().to_string()));
+    for key in [
+        "ANTHROPIC_API_KEY",
+        "ANTHROPIC_AUTH_TOKEN",
+        "CLAUDE_CODE_USE_BEDROCK",
+        "CLAUDE_CODE_USE_VERTEX",
+        "CLAUDE_CODE_USE_FOUNDRY",
+    ] {
+        opts.env.push((key.into(), String::new()));
+    }
+
+    let instance_id = ProviderInstanceId::new("claudeAgent");
+    let first = probe_with_usage(&opts, &instance_id).await;
+    assert_eq!(
+        first.probe.auth.status,
+        ServerProviderAuthStatus::Unauthenticated
+    );
+    let count_after_first = std::fs::read_to_string(&init_log)
+        .unwrap_or_default()
+        .lines()
+        .count();
+
+    let second = probe_with_usage(&opts, &instance_id).await;
+    assert_eq!(
+        second.probe.auth.status,
+        ServerProviderAuthStatus::Unauthenticated
+    );
+    let count_after_second = std::fs::read_to_string(&init_log)
+        .unwrap_or_default()
+        .lines()
+        .count();
+    assert_eq!(
+        count_after_second, count_after_first,
+        "second probe of unchanged unauthenticated config dir must not speculatively spawn initialize"
+    );
+}

@@ -1,20 +1,12 @@
 // Parity-Pair: crates/goat2-client-core/src/indexes/launcher.rs
-// Platform-neutral push/1 card-cursor reconciliation, card-sync rules, WeakMap card revisions,
-// timer-injected persistence throttle, and launcher ownership resolution.
 import type { CardCursor, MachineRef, RemoteCardCursor, ThreadCard } from "@goat2/contracts-rs";
 import type { TimerPort } from "./ports.ts";
 
-/** Capability advertised in `phone_hello` when the host supports coalesced `cards_changed` + delta cursors. */
 export const GOAT2_PUSH_CAPABILITY = "push/1";
 
-/** Default coalescing window requested via `set_push` on paired phones. */
 export const PHONE_PUSH_COALESCE_MS = 300;
 
-/**
- * Merges a delta `cards_caught_up` cursor into `held`: adopts `delta.epoch` and `delta.cardSeq`,
- * and replaces or adds `delta.remotes` into `held.remotes` keyed by `nodeId` (sorted in code-unit
- * `nodeId` order). A host sends a whole cursor whenever a machine leaves, so nothing is removed here.
- */
+/** Merges delta remotes by nodeId (code-unit order); removals arrive as whole cursors. */
 export function mergeCardCursor(held: CardCursor | null, delta: CardCursor): CardCursor {
   const byNode = new Map<string, RemoteCardCursor>();
   for (const remote of held?.remotes ?? []) byNode.set(remote.nodeId, remote);
@@ -23,10 +15,6 @@ export function mergeCardCursor(held: CardCursor | null, delta: CardCursor): Car
   return { epoch: delta.epoch, cardSeq: delta.cardSeq, ...(remotes.length > 0 ? { remotes } : {}) };
 }
 
-/**
- * Resolves the next held `CardCursor` on `cards_caught_up` for a `push/1`-aware client:
- * merges remotes when `delta === true`, otherwise returns `cursor` verbatim (preserving reference identity).
- */
 export function applyCardCursorCaughtUp(
   held: CardCursor | null,
   cursor: CardCursor,
@@ -35,10 +23,6 @@ export function applyCardCursorCaughtUp(
   return delta === true ? mergeCardCursor(held, cursor) : cursor;
 }
 
-/**
- * Drops one remote machine from `cursor.remotes` (on a machine-scoped `cards_reset`).
- * Returns the exact `cursor` reference when `cursor === null` or `nodeId` is not present.
- */
 export function removeRemoteFromCardCursor(
   cursor: CardCursor | null,
   nodeId: string,
@@ -85,10 +69,7 @@ function sameJsonValue(a: unknown, b: unknown): boolean {
   return countA === countB;
 }
 
-/**
- * True when two cards share the exact same numeric `cardSeq` and identical field values.
- * Gated on numeric `cardSeq` so normal advancing updates exit in O(1) and partial test cards without `cardSeq` never short-circuit.
- */
+/** Gated on numeric `cardSeq` so advancing updates exit in O(1) and partial cards never short-circuit. */
 export function sameCardValue(
   previous: Partial<Pick<ThreadCard, "cardSeq">> | undefined,
   next: Partial<Pick<ThreadCard, "cardSeq">>,
@@ -99,25 +80,17 @@ export function sameCardValue(
   return sameJsonValue(previous, next);
 }
 
-/** True when a card status means no run is currently live (`needs_you` keeps live run items). */
+/** True when no run is live (`needs_you` keeps live run items). */
 export function isEndedCardStatus(status: ThreadCard["status"]): boolean {
   return status === "idle" || status === "queued" || status === "failed";
 }
 
-/**
- * Every card the host has is here: caught up, and no machine's cards are being replayed after a
- * machine-scoped reset.
- */
 export function cardsSettled(state: {
   readonly cardsCaughtUp: boolean;
   readonly machinesReplaying?: readonly string[] | undefined;
 }): boolean {
   return state.cardsCaughtUp && (state.machinesReplaying?.length ?? 0) === 0;
 }
-
-// ---------------------------------------------------------------------------
-// WeakMap card-map revision tracker (direct predecessor & changed-key deltas)
-// ---------------------------------------------------------------------------
 
 type CardRecord = Readonly<Record<string, ThreadCard>>;
 
@@ -138,12 +111,10 @@ function revisionOf(cards: CardRecord): CardRevision {
   return value;
 }
 
-/** Identity and direct predecessor of this publication, without retaining either card map. */
 export function cardRevision(cards: CardRecord): Readonly<CardRevision> {
   return revisionOf(cards);
 }
 
-/** Record one publication without retaining its predecessor map. */
 export function publishCardRevision(
   previous: CardRecord,
   next: CardRecord,
@@ -156,32 +127,21 @@ export function publishCardRevision(
   cardRevisions.set(next, { token: {}, previous: revisionOf(previous).token, ids: [...ids] });
 }
 
-/** A published replacement map cannot change in place while observed. Unversioned maps carry no such guarantee. */
 export function isPublishedReplacement(cards: CardRecord): boolean {
   return cardRevisions.get(cards)?.previous !== undefined;
 }
 
-/** Only direct immutable successors have an authoritative changed-key set. */
 export function changedCardKeys(previous: CardRecord, next: CardRecord): readonly string[] | null {
   const old = cardRevisions.get(previous);
   const current = cardRevisions.get(next);
   return old && current && current.previous === old.token ? current.ids ?? null : null;
 }
 
-// ---------------------------------------------------------------------------
-// Leading + trailing persistence throttle (over ambient-free TimerPort)
-// ---------------------------------------------------------------------------
-
 export interface PersistThrottle {
   readonly request: () => void;
-  /** Writes a request still waiting for its window, then stops the timer. */
   readonly close: () => void;
 }
 
-/**
- * Runs `write` immediately when idle, then at most once per `everyMs` while requests keep arriving
- * (the trailing request of a cooling window runs when the window expires, or immediately on `close`).
- */
 export function createPersistThrottle<Handle = unknown>(
   write: () => void,
   everyMs: number,
@@ -224,11 +184,6 @@ export function createPersistThrottle<Handle = unknown>(
   };
 }
 
-// ---------------------------------------------------------------------------
-// Launcher ownership resolution & incremental delta propagation
-// ---------------------------------------------------------------------------
-
-/** The environment id the GOAT 2 web host gives its own machine. */
 const LOCAL_LAUNCHER_ENVIRONMENT_ID = "goat2-local";
 
 export interface LauncherRef {
@@ -239,37 +194,22 @@ export interface LauncherRef {
 type HeldCard = Pick<ThreadCard, "id"> & { readonly machine?: Pick<MachineRef, "nodeId"> | null | undefined };
 
 export interface LauncherOwnerIndex {
-  /**
-   * The node id of the machine that holds the launcher thread; null for the host this client is connected to;
-   * undefined when the launcher's machine is unknown and its thread id is held on more than one machine, or on none
-   * (an id this client cannot place is never taken for this host).
-   */
+  /** Node id owning the launcher, null for this host, or undefined when ambiguous/unplaced. */
   readonly ownerOf: (
     ref: LauncherRef,
     child: { readonly machine?: Pick<MachineRef, "nodeId"> | null | undefined },
   ) => string | null | undefined;
-  /**
-   * The remote machine that holds the launcher thread, for a client that knows the launcher is not on its own host
-   * (the ref names another machine): the named machine when this map holds its cards, else the one remote machine
-   * holding the thread id; undefined otherwise. A same-id card of this host never answers.
-   */
+  /** Remote node id owning a non-local launcher; never resolves to a same-id local card. */
   readonly remoteOwnerOf: (ref: LauncherRef) => string | undefined;
-  /** A card the indexed map now holds (call after adding it); free until the index is first read. */
   readonly add: (card: HeldCard) => void;
-  /** A card the indexed map no longer holds (call after removing it). */
   readonly remove: (card: HeldCard) => void;
 }
 
-/** The ids this client's own host goes by. */
 export interface LocalLauncherIds {
   readonly hostNodeId?: string | undefined;
   readonly environmentId?: string | undefined;
 }
 
-/**
- * Indexes `cards` on first need (one pass), so a batch that never meets an unknown launcher pays nothing;
- * after that `add` and `remove` keep it current one card at a time.
- */
 export function makeLauncherOwnerIndex(
   cards: Iterable<HeldCard>,
   local: LocalLauncherIds = {},
@@ -337,16 +277,11 @@ export function makeLauncherOwnerIndex(
   };
 }
 
-/** A launcher parent a client may key a child under: a thread here (`nodeId: null`) or on a remote machine. */
 export interface LauncherParentRef {
   readonly threadId: string;
   readonly nodeId: string | null;
 }
 
-/**
- * Computes which launched children and candidate launcher parent rows must be re-evaluated when
- * `changed` cards arrive (still in `cards`) or leave (already removed from `cards`).
- */
 export function launcherChange(
   cards: Iterable<ThreadCard>,
   changed: ReadonlyArray<HeldCard>,

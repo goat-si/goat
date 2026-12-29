@@ -55,12 +55,7 @@ function collectDumps(dir: string, depth: number, out: DumpEntry[]): void {
   }
 }
 
-/**
- * Prunes stale `.dmp` minidumps under `dir` (including Crashpad subfolders `pending/`,
- * `completed/`, `new/`). Keeps the newest dumps within count, age, and total byte budgets using
- * a strict newest-first cutoff, never follows or unlinks symlinks, never touches non-`.dmp`
- * Crashpad metadata files, and never throws.
- */
+// Keep a contiguous newest-first set of dumps. Skip symlinks and leave Crashpad metadata untouched.
 export function pruneLocalCrashDumps(dir: string, options: PruneCrashDumpsOptions = {}): PruneCrashDumpsResult {
   const empty: PruneCrashDumpsResult = { scanned: 0, kept: 0, removed: 0, removedBytes: 0 };
   let rootStat;

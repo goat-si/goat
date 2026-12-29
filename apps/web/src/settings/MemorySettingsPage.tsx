@@ -1,6 +1,5 @@
 import { useMemoryFolders } from "./memory/useMemoryFolders.ts";
 import { useLatestRef } from "../lib/useLatest.ts";
-// Settings > Memory: calm achromatic page with a history and a settings view following $dev-design and frozen contracts.
 import { useEffect, useRef, useState } from "react";
 import { V1Boundary } from "../surfaces.ts";
 import { useHostContext, useHostSelector } from "../host/HostProvider.tsx";
@@ -53,7 +52,6 @@ export interface MemorySettingsMainProps {
 
 export function MemorySettingsMain(props: MemorySettingsMainProps = {}) {
   const scopeCtx = useSettingsMachineScope();
-  // Another machine whose memory this home host can open there: the full page, scoped to it.
   const machine = useRemoteMemoryMachine(scopeCtx);
   if (machine) {
     return <RemoteMemoryScope key={machine.nodeId} machine={machine}>{(remote) => <LocalMemorySettingsMain {...props} remote={remote} />}</RemoteMemoryScope>;
@@ -66,7 +64,6 @@ function LocalMemorySettingsMain({ onOpenThread, initialTab = "overview", remote
   const scopeCtx = useSettingsMachineScope();
   const webT = useWebT();
   const hostCtx = useHostContext();
-  // This machine's memory, or another machine's through its scoped client.
   const client = remote ?? hostCtx.client;
   const memoryTransport = hostCtx.rawTransport ?? hostCtx.transport ?? null;
   const dreamReview = useMemoryDreamReview(remote);

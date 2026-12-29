@@ -6,7 +6,6 @@ type JobsCode = typeof import("./sidebarJobs.ts");
 let code: JobsCode | null = null;
 let loading: Promise<JobsCode> | null = null;
 
-/** The chunk once it is here. */
 export const jobsCode = (): JobsCode | null => code;
 
 /** A load that failed is tried again by the next call. */

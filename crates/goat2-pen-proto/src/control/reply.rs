@@ -1,8 +1,6 @@
-//! Control replies written as Go's json.Encoder writes them: struct fields in Go order with omitempty, Go maps with
-//! sorted keys, a nil slice as null where Go builds the slice from nil. Encode with [super::goencode::line].
-//!
-//! The mesh member type is P1-B's, so the ls and invite-outcome replies are generic over it: M must serialize as
-//! mesh.Member does (pen/internal/mesh/view.go:13-30).
+//! Encode replies with [super::goencode::line] in Go field order with `omitempty`, sorted map keys
+//! and `null` for nil slices. `ls` and invite outcomes require `M` to serialize like `mesh.Member`
+//! (`pen/internal/mesh/view.go:13-30`).
 
 use super::request::Account;
 use super::secret::Secret;
@@ -40,10 +38,8 @@ fn encode<T: Serialize>(value: &T) -> Vec<u8> {
 pub struct RelayTraffic {
     /// Relay URL, "" for relays not in this node's list.
     pub url: String,
-    /// Bytes in.
     #[serde(rename = "in")]
     pub bytes_in: u64,
-    /// Bytes out.
     #[serde(rename = "out")]
     pub bytes_out: u64,
 }
@@ -65,26 +61,21 @@ pub struct MemberTraffic {
 /// LsMember (pen/internal/daemon/control.go:99-111): the member's own fields first (Go embedding).
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
 pub struct LsMember<M> {
-    /// The embedded mesh.Member.
     #[serde(flatten)]
     pub member: M,
     /// Noise key fingerprint.
     pub fingerprint: String,
-    /// This node.
     #[serde(rename = "self")]
     pub is_self: bool,
-    /// Online.
     pub online: bool,
     /// Last seen, Unix ms.
     #[serde(rename = "lastSeen", skip_serializing_if = "is_zero_i64")]
     pub last_seen: i64,
-    /// The admitting member's name.
     #[serde(rename = "admittedByName", skip_serializing_if = "String::is_empty")]
     pub admitted_by_name: String,
     /// Relay of the last session.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub relay: String,
-    /// Bytes of the last 24 hours.
     #[serde(rename = "traffic24h", skip_serializing_if = "Option::is_none")]
     pub traffic_24h: Option<MemberTraffic>,
 }
@@ -92,10 +83,8 @@ pub struct LsMember<M> {
 /// LsRevoked (control.go:113-117).
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
 pub struct LsRevoked<M> {
-    /// The embedded mesh.Member.
     #[serde(flatten)]
     pub member: M,
-    /// Bytes of the last 24 hours.
     #[serde(rename = "traffic24h", skip_serializing_if = "Option::is_none")]
     pub traffic_24h: Option<MemberTraffic>,
 }
@@ -103,12 +92,9 @@ pub struct LsRevoked<M> {
 /// Unforgotten (control.go:150-155).
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
 pub struct Unforgotten {
-    /// Node id.
     #[serde(rename = "nodeId")]
     pub node_id: String,
-    /// Name.
     pub name: String,
-    /// Login service URL.
     #[serde(rename = "loginUrl")]
     pub login_url: String,
 }
@@ -116,25 +102,20 @@ pub struct Unforgotten {
 /// LsReply (control.go:119-148), also the answer of join, adopt and a finished join.code.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
 pub struct LsReply<M> {
-    /// This node's id.
     #[serde(rename = "self")]
     pub self_id: String,
-    /// Mesh id.
     #[serde(rename = "meshId")]
     pub mesh_id: String,
     /// Relay URL.
     pub relay: String,
-    /// Uplink state.
     pub uplink: String,
     /// Members (built from nil: empty encodes as null).
     #[serde(serialize_with = "null_if_empty")]
     pub members: Vec<LsMember<M>>,
     /// Revoked keys (made empty: encodes as []).
     pub revoked: Vec<LsRevoked<M>>,
-    /// Account binding.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub account: Option<Account>,
-    /// Lock mode.
     pub locked: bool,
     /// Pending requests.
     pub pending: i64,
@@ -144,7 +125,6 @@ pub struct LsReply<M> {
     /// Last failed save.
     #[serde(rename = "saveError", skip_serializing_if = "String::is_empty")]
     pub save_error: String,
-    /// Record count.
     pub records: i64,
     /// Unreadable sshd host key files.
     #[serde(rename = "hostKeysError", skip_serializing_if = "String::is_empty")]
@@ -163,10 +143,8 @@ pub struct LsReply<M> {
 /// NameRef (control.go:165-169).
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
 pub struct NameRef {
-    /// Node id.
     #[serde(rename = "nodeId")]
     pub node_id: String,
-    /// Name.
     pub name: String,
 }
 
@@ -198,17 +176,13 @@ impl WatchLine {
 /// RelayState (pen/internal/daemon/daemon.go:1121-1127).
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
 pub struct RelayState {
-    /// Relay URL.
     pub url: String,
-    /// Uplink state.
     pub uplink: String,
-    /// Round trip, ms.
     #[serde(rename = "rttMs", skip_serializing_if = "is_zero_i64")]
     pub rtt_ms: i64,
     /// When measured, Unix ms.
     #[serde(rename = "rttAt", skip_serializing_if = "is_zero_i64")]
     pub rtt_at: i64,
-    /// Where the relay came from.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub source: String,
 }
@@ -216,13 +190,10 @@ pub struct RelayState {
 /// OwnerStatus (control.go:631-636).
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
 pub struct OwnerStatus {
-    /// Owner name.
     #[serde(rename = "ownerName")]
     pub owner_name: String,
-    /// Account id.
     #[serde(rename = "accountId", skip_serializing_if = "String::is_empty")]
     pub account_id: String,
-    /// Update time.
     #[serde(rename = "updatedAt")]
     pub updated_at: i64,
 }
@@ -230,100 +201,73 @@ pub struct OwnerStatus {
 /// SessionMeter (pen/internal/daemon/sessionmeter.go:12-21).
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
 pub struct SessionMeter {
-    /// Account.
     pub account_id: String,
-    /// Peer.
     pub peer_id: String,
     /// Handshake hash, hex.
     pub session_id: String,
-    /// Bytes sent.
     pub tx_bytes: u64,
-    /// Bytes received.
     pub rx_bytes: u64,
-    /// Packets sent.
     pub tx_packets: u64,
-    /// Packets received.
     pub rx_packets: u64,
-    /// Closed.
     #[serde(skip_serializing_if = "is_false")]
     pub closed: bool,
 }
 
-/// Status (control.go:594-629), the answer of status, name, owner, reconnect and others. With implementation set
-/// (the Rust daemon), "impl" is the first member; Go never writes it.
+/// `status`, `name`, `owner` and `reconnect` (control.go:594-629). Rust puts `impl` first. Go omits it.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
 pub struct Status {
-    /// Rust-only implementation marker.
     #[serde(rename = "impl", skip_serializing_if = "Option::is_none")]
     pub implementation: Option<String>,
-    /// Node id.
     #[serde(rename = "nodeId")]
     pub node_id: String,
     /// Noise key fingerprint.
     pub fingerprint: String,
-    /// Name.
     pub name: String,
     /// Relay URL.
     pub relay: String,
     /// Relay states (made empty: encodes as []).
     pub relays: Vec<RelayState>,
-    /// Uplink state.
     pub uplink: String,
-    /// Mesh id.
     #[serde(rename = "meshId")]
     pub mesh_id: String,
-    /// Member count.
     pub members: i64,
-    /// Process id.
     pub pid: i64,
     /// Direct listener.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub direct: String,
-    /// Why the direct listener failed.
     #[serde(rename = "directError", skip_serializing_if = "String::is_empty")]
     pub direct_error: String,
-    /// directError's code.
     #[serde(rename = "directErrorCode", skip_serializing_if = "String::is_empty")]
     pub direct_error_code: String,
-    /// Direct mode.
     #[serde(rename = "directMode", skip_serializing_if = "String::is_empty")]
     pub direct_mode: String,
-    /// LAN advice.
     #[serde(rename = "lanAdvice", skip_serializing_if = "String::is_empty")]
     pub lan_advice: String,
     /// Build version.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub version: String,
-    /// Features.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub features: Vec<String>,
-    /// Owner.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub owner: Option<OwnerStatus>,
-    /// Sessions.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub sessions: Vec<SessionMeter>,
 }
 
-/// The Rust-only compact status a Rust daemon answers to {"op":"status","continue":true} (switch contract): impl
-/// first, then version, pid and features, under 4 KiB.
+/// Rust `{"op":"status","continue":true}` returns `impl`, `version`, `pid`, `features` in order, under 4 KiB.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
 pub struct CompactStatus {
     /// "rust".
     #[serde(rename = "impl")]
     pub implementation: String,
-    /// Build version.
     pub version: String,
-    /// Process id.
     pub pid: i64,
-    /// Features.
     pub features: Vec<String>,
 }
 
 /// InviteReply (control.go:700-712). Debug redacts the token and the commands that carry it.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
 pub struct InviteReply {
-    /// Invite token.
     pub token: Secret,
     /// First relay.
     pub relay: String,
@@ -348,21 +292,18 @@ pub struct InviteReply {
 pub enum InviteOutcome<M> {
     /// A join was admitted; delivered says whether the joiner got its records.
     Admitted {
-        /// The admitted member.
         member: M,
         /// The joiner got its records.
         delivered: bool,
     },
     /// The invite was used, outcome unknown.
     Burned,
-    /// Cancelled.
     Cancelled,
-    /// Expired.
     Expired,
 }
 
 impl<M: Serialize> InviteOutcome<M> {
-    /// The line, keys sorted as Go's map[string]any.
+    /// The line, keys sorted as Go's `map[string]any`.
     pub fn line(&self) -> Vec<u8> {
         #[derive(Serialize)]
         struct Admitted<'a, M> {
@@ -400,16 +341,13 @@ pub const NO_DIRECT_PATH_CODE: &str = "no_direct_path";
 /// service.dial.primary with nothing better (servicedial.go:63).
 pub const NO_BETTER_PATH_CODE: &str = "no_better_path";
 
-/// A service.dial* answer (pen/internal/daemon/servicedial.go:95-232), a Go map[string]string.
+/// A service.dial* answer (pen/internal/daemon/servicedial.go:95-232), a Go `map[string]string`.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum DialReply {
     /// The stream is ready; the connection carries it next.
     Ready {
-        /// Member node id.
         node_id: String,
-        /// Member Noise key.
         noise_pub: String,
-        /// The path line.
         path: String,
     },
     /// The dial failed, with a code for no_direct_path and no_better_path.
@@ -461,7 +399,7 @@ impl DialReply {
     }
 }
 
-/// service.register's answer {"t":"registered","id","name","port"} (services.go:541), a Go map[string]any.
+/// service.register's answer {"t":"registered","id","name","port"} (services.go:541), a Go `map[string]any`.
 /// rust_impl adds "impl":"rust" (switch contract), sorted with the other keys.
 pub fn registered_line(id: &str, name: &str, port: i64, rust_impl: bool) -> Vec<u8> {
     #[derive(Serialize)]
@@ -501,11 +439,9 @@ pub fn code_line(code: &str, node: &str, path: &str) -> Vec<u8> {
 /// codeJoinRequest as join.code.watch lists it (codejoin.go:40-46). Debug redacts the pairing code.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
 pub struct CodeJoinRequest {
-    /// Request id.
     pub id: String,
     /// Joiner's name.
     pub name: String,
-    /// Pairing code.
     pub code: Secret,
     /// Joiner's fingerprint.
     pub fingerprint: String,
@@ -516,8 +452,7 @@ pub struct CodeJoinRequest {
     pub confirmed: bool,
 }
 
-/// One join.code.watch line {"t":"code-joins","requests":[...]} (codejoin.go:104-119); sorts the requests by
-/// expiry, then id, as Go does.
+/// `join.code.watch` writes `{"t":"code-joins","requests":[...]}` sorted by expiry then id (codejoin.go:104-119).
 pub fn code_joins_line(mut requests: Vec<CodeJoinRequest>) -> Vec<u8> {
     #[derive(Serialize)]
     struct L {
@@ -540,9 +475,7 @@ pub fn code_joins_line(mut requests: Vec<CodeJoinRequest>) -> Vec<u8> {
 pub enum CodeJoinAnswer {
     /// No ready, unanswered request with this id.
     Absent,
-    /// Accepted.
     Accepted,
-    /// Declined.
     Declined,
 }
 
@@ -571,9 +504,7 @@ pub fn code_join_answer_line(id: &str, state: CodeJoinAnswer) -> Vec<u8> {
 pub struct RendezvousResult {
     /// "code-join-relay".
     pub t: String,
-    /// Open.
     pub open: bool,
-    /// Relay count.
     #[serde(skip_serializing_if = "is_zero_i64")]
     pub relays: i64,
     /// An uplink was up.

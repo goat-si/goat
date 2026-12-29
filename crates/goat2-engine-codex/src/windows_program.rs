@@ -1,19 +1,8 @@
-//! Finding the program to start on Windows, where std appends only `.exe` to a bare name and
-//! would also look in the host's own folders.
-//!
-//! A bare name is searched on PATH with each PATHEXT extension, in PATH order, as v1
-//! `packages/shared/src/shell.ts:378-423` (PATHEXT candidates) and `:778-850` (`resolveSpawnCommand`,
-//! used for Codex by `apps/server/src/provider/CodexProvider.ts:423` and
-//! `orchestration-v2/Adapters/CodexAppServerClientFactory.ts:86`) do at 905c3e48af9. Only absolute PATH
-//! entries are searched and a miss is an error, so the file checked is the file started whatever
-//! the child's working folder (std's own search would add the host's exe folder and system folders).
-//!
-//! GOAT 2 starts only native binaries and never a shell: v1 runs a `.cmd` hit through an escaped
-//! cmd.exe (`shell.ts:831-848`); here a verified npm shim identifies the package's native binary.
-//! If PATH yields no usable CLI, the default instance can use the registered Windows desktop app's
-//! bundled CLI. No script is executed, and an explicit provider binary is never replaced.
-//!
-//! Paths are Windows strings joined with `\`, independent of the host, so the tests run anywhere.
+//! Resolve bare Windows programs in PATH and PATHEXT order (shell.ts:378-423, 778-850). Search only
+//! absolute directories so child cwd and std's implicit host folders cannot change the selected
+//! binary. Never execute scripts or invoke a shell. A verified npm shim can identify a native
+//! executable. Only the default instance may fall back to the desktop package. Preserve explicit
+//! overrides.
 
 use goat2_engine_api::windows_shim::{
     join_windows_path, names_absolute_path, path_extensions, read_head,
@@ -56,7 +45,6 @@ pub fn classify(program: &str) -> ProgramKind {
     }
 }
 
-/// Why a program cannot be started.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WindowsLookupError {
     /// No absolute PATH entry holds the name with a PATHEXT extension.
@@ -167,13 +155,9 @@ fn bare_hits(
         })
 }
 
-/// The native binary npm's Codex shim starts, when the first PATH hit for `codex` is that shim:
-/// `npm i -g @openai/codex` leaves only scripts on PATH (`codex`, `codex.cmd`, `codex.ps1`), so a
-/// fresh Windows machine's Codex was never found (lane P, 2026-12-07: PC1 worked only because its
-/// binary path had been set by hand). Taken only for that exact install: the shim is `codex.cmd`
-/// and itself names `node_modules\@openai\codex\`, the folder beside it holds
-/// `node_modules\@openai\codex\package.json` naming `@openai/codex`, and the package's own platform
-/// package holds the binary ([NPM_NATIVE_CODEX_HINT] on x64). Anything else stays refused.
+/// Accept `codex.cmd` only when it names the expected package directory, adjacent package metadata
+/// identifies `@openai/codex`, and its platform package contains the native binary
+/// ([NPM_NATIVE_CODEX_HINT] on x64). Never run the shim.
 pub fn npm_native_codex(
     shim: &Path,
     arch: &str,
@@ -275,10 +259,8 @@ pub(crate) fn fallback_candidates_on_host(program: &Path, path: Option<&OsStr>) 
     )
 }
 
-/// The file npm's cmd-shim starts, relative to the shim's folder, as a lower-case `/`-separated
-/// path (`node_modules/@openai/codex/bin/codex.js`), read from the shim's last command line, which
-/// cmd-shim writes as `... "%dp0%\<target>" %*` (older versions: `"%~dp0\<target>"`). None for
-/// anything else, so a same-named script that only mentions a package is not taken for npm's.
+/// Accept only npm's final cmd-shim invocation and normalize its relative target to lowercase with
+/// forward slashes. A package mention elsewhere proves nothing.
 fn npm_cmd_shim_target(body: &str) -> Option<String> {
     let line = body.lines().map(str::trim).rfind(|l| !l.is_empty())?;
     let lower = line.to_ascii_lowercase();
@@ -343,12 +325,9 @@ pub fn default_cli_path() -> io::Result<PathBuf> {
     crate::process::resolve_program(&options.program, std::env::var_os("PATH").as_deref(), None)
 }
 
-/// With no provider override, keep a usable PATH install first. A refused wrapper is never run.
-/// When PATH holds nothing GOAT can start and std would find no native `codex.exe`, the
-/// alternatives are OpenAI's standalone install (`standalone`, [standalone_install]), whose folder
-/// a host started before the install has not got on PATH, then the CLI in the current user's
-/// registered Codex desktop package. `std_folders`: std's own Windows search folders
-/// (goat2_engine_api::windows_installs::host_std_folders on the host).
+/// Without an override, prefer a usable PATH binary. If neither PATH nor std's Windows search finds
+/// one, try [standalone_install] then the current user's registered Codex desktop package. Never
+/// execute a refused wrapper.
 #[cfg(windows)]
 pub(crate) fn use_installed_fallback(
     options: &mut crate::engine::CodexEngineOptions,

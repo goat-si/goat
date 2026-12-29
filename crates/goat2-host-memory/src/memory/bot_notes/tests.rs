@@ -777,3 +777,70 @@ fn a_shared_folder_gets_a_rollback_journal() {
         super::index::open_and_init_db(&dir.join("notes.sqlite")).unwrap();
     });
 }
+
+#[test]
+fn cached_index_connection_recovers_after_external_file_replacement() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = UnifiedBotNotesStore::open(dir.path().to_path_buf()).unwrap();
+    store
+        .write_bot_notes("bot-replace", "- 2026-12-29: initial cached note\n", None)
+        .unwrap();
+    let initial_hits = store
+        .search_bot_notes("bot-replace", "initial cached", 5)
+        .unwrap();
+    assert_eq!(initial_hits.hits.len(), 1);
+
+    // Externally unlink + recreate bot_notes.sqlite at the exact same path (new inode) while
+    // `store` still holds its cached Connection.
+    let db_path = store.index_db_path().to_path_buf();
+    super::index::remove_sqlite_files(&db_path);
+    let fresh = super::index::open_and_init_db(&db_path).unwrap();
+    drop(fresh);
+
+    // Both search (resyncing from authoritative markdown) and subsequent writes must reopen the
+    // new inode cleanly rather than reading stale unlinked data or failing with
+    // SQLITE_READONLY_DBMOVED.
+    let after_replace_hits = store
+        .search_bot_notes("bot-replace", "initial cached", 5)
+        .unwrap();
+    assert_eq!(after_replace_hits.hits.len(), 1);
+
+    store
+        .write_bot_notes(
+            "bot-replace",
+            "- 2026-12-29: initial cached note\n- 2026-12-29: post replacement note\n",
+            after_replace_hits.revision.as_deref(),
+        )
+        .unwrap();
+    let updated_hits = store
+        .search_bot_notes("bot-replace", "post replacement", 5)
+        .unwrap();
+    assert_eq!(updated_hits.hits.len(), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn cached_index_connection_refuses_external_symlink_replacement() {
+    use std::os::unix::fs::symlink;
+
+    let dir = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let target = outside.path().join("outside.sqlite");
+    fs::write(&target, b"").unwrap();
+
+    let store = UnifiedBotNotesStore::open(dir.path().to_path_buf()).unwrap();
+    store
+        .write_bot_notes("bot-sym", "- 2026-12-29: safe note\n", None)
+        .unwrap();
+
+    // Replace the index DB with a symlink while the cached connection is still held.
+    let db_path = store.index_db_path().to_path_buf();
+    super::index::remove_sqlite_files(&db_path);
+    symlink(&target, &db_path).unwrap();
+
+    let err = store.search_bot_notes("bot-sym", "safe", 5);
+    assert!(
+        matches!(err, Err(BotNotesError::SymlinkRefused { .. })),
+        "expected SymlinkRefused after external symlink swap, got {err:?}"
+    );
+}

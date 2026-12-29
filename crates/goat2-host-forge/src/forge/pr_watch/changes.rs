@@ -1,5 +1,4 @@
-//! What changed on a watched pull request since its cursor, as wake lines and retained context
-//! under the person's watch policy. Moved out of goat2-host-core's core/pr_watch.rs (Wave F).
+//! Convert changes since the cursor into wake lines and context under the watch policy.
 
 use crate::forge::protocol::{PullRequestActivity, PullRequestRemark};
 use goat2_contracts::{PullRequestCheck, PullRequestCheckStatus, PullRequestDetail};

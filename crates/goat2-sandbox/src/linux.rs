@@ -1,9 +1,5 @@
-//! Linux Landlock LSM + Seccomp-BPF policy planner and runtime enforcer.
-//!
-//! All plan structures and [`build_linux_plan`] compile on every OS so unit
-//! tests and cross-platform audits can inspect Landlock rulesets and compiled
-//! BPF programs on macOS, Linux, and Windows. Runtime enforcement via
-//! [`apply_linux`] is compiled on Linux only.
+//! [`build_linux_plan`] compiles Landlock and Seccomp-BPF plans on every OS. Only Linux provides
+//! runtime enforcement via [`apply_linux`].
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -38,8 +34,7 @@ pub const LANDLOCK_ACCESS_NET_CONNECT_TCP: u64 = 1 << 1;
 pub const LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET: u64 = 1 << 0;
 pub const LANDLOCK_SCOPE_SIGNAL: u64 = 1 << 1;
 
-/// Whether the launcher runs this mode in a network namespace of its own, where only the ports its network
-/// helper listens on exist (crate::broker).
+/// Whether the launcher must isolate networking and expose only `crate::broker` listeners.
 pub fn needs_private_network(network: &NetworkPolicy) -> bool {
     match network {
         NetworkPolicy::LoopbackOnly { allow_local_ports } => !allow_local_ports.is_empty(),
@@ -60,10 +55,8 @@ fn private_ports(network: &NetworkPolicy) -> &[u16] {
 /// Where a program with a host list finds the egress proxy. Only its own network namespace has this port.
 pub const EGRESS_PROXY_PORT: u16 = 3128;
 
-/// Minimum required Linux Landlock ABI version.
-///
-/// ABI v3 (Linux 6.2+) is required so `LANDLOCK_ACCESS_FS_TRUNCATE` is enforced;
-/// earlier kernels silently allow `truncate()` outside `write_paths`.
+/// Require ABI v3 (Linux 6.2+) for `LANDLOCK_ACCESS_FS_TRUNCATE`. Older kernels allow `truncate()`
+/// outside `write_paths`.
 pub const MIN_LANDLOCK_ABI: i64 = 3;
 
 /// Validate that the host kernel's Landlock ABI meets [`MIN_LANDLOCK_ABI`].
@@ -106,8 +99,7 @@ pub const LANDLOCK_FS_HANDLED_ALL: u64 = LANDLOCK_ACCESS_FS_EXECUTE
 /// Read-only Landlock FS access mask (excluding execute).
 pub const LANDLOCK_FS_READ_ONLY: u64 = LANDLOCK_ACCESS_FS_READ_FILE | LANDLOCK_ACCESS_FS_READ_DIR;
 
-/// Safe writable Landlock FS access mask (deliberately excludes `MAKE_CHAR`,
-/// `MAKE_BLOCK`, and `MAKE_SOCK`).
+/// Exclude `MAKE_CHAR`, `MAKE_BLOCK` and `MAKE_SOCK` even on writable paths.
 pub const LANDLOCK_FS_WRITE_SAFE: u64 = LANDLOCK_ACCESS_FS_WRITE_FILE
     | LANDLOCK_ACCESS_FS_REMOVE_DIR
     | LANDLOCK_ACCESS_FS_REMOVE_FILE
@@ -117,17 +109,13 @@ pub const LANDLOCK_FS_WRITE_SAFE: u64 = LANDLOCK_ACCESS_FS_WRITE_FILE
     | LANDLOCK_ACCESS_FS_MAKE_SYM
     | LANDLOCK_ACCESS_FS_TRUNCATE;
 
-/// Subset of Landlock FS rights valid on regular (non-directory) files.
-///
-/// Linux Landlock rejects (`EINVAL`) directory-only rights such as `READ_DIR`
-/// or `MAKE_*` when attached to a non-directory file descriptor.
+/// Landlock rejects directory rights like `READ_DIR` and `MAKE_*` on files with `EINVAL`.
 pub const LANDLOCK_FS_FILE_ONLY_MASK: u64 = LANDLOCK_ACCESS_FS_EXECUTE
     | LANDLOCK_ACCESS_FS_WRITE_FILE
     | LANDLOCK_ACCESS_FS_READ_FILE
     | LANDLOCK_ACCESS_FS_TRUNCATE;
 
-/// Compute the kernel-safe Landlock `allowed_access` mask for a resolved path
-/// given whether the opened inode is a directory.
+/// Restrict `allowed_access` to rights valid for the opened inode type.
 pub const fn effective_landlock_access(requested: u64, handled_fs: u64, is_dir: bool) -> u64 {
     let masked = requested & handled_fs;
     if is_dir {
@@ -137,7 +125,6 @@ pub const fn effective_landlock_access(requested: u64, handled_fs: u64, is_dir: 
     }
 }
 
-// Classic BPF opcodes & Seccomp return actions.
 pub const BPF_LD_W_ABS: u16 = 0x20;
 pub const BPF_ALU_AND_K: u16 = 0x54;
 pub const BPF_JMP_JEQ_K: u16 = 0x15;
@@ -281,9 +268,8 @@ pub mod syscalls;
 /// The Vault fence for full-access agents.
 pub mod vault_fence;
 
-/// Compile a validated [`SandboxPolicy`] into a [`LinuxSandboxPlan`] for the
-/// specified Linux architecture (denying `tgkill` unconditionally when no self PID
-/// is bound).
+/// Compile a [`LinuxSandboxPlan`] for `arch` from a valid [`SandboxPolicy`]. Without a self PID,
+/// deny all `tgkill` calls.
 pub fn build_linux_plan(
     policy: &SandboxPolicy,
     arch: SeccompArch,
@@ -291,9 +277,7 @@ pub fn build_linux_plan(
     build_linux_plan_for_pid(policy, arch, None)
 }
 
-/// Compile a validated [`SandboxPolicy`] into a [`LinuxSandboxPlan`] bound to
-/// `self_pid` (when provided, `tgkill` is permitted only when `tgid == self_pid`
-/// so self-signals such as `abort()` work while signaling any other process is denied).
+/// Bind `tgkill` to `self_pid` when supplied so `abort()` can signal only this process.
 pub fn build_linux_plan_for_pid(
     policy: &SandboxPolicy,
     arch: SeccompArch,
@@ -310,10 +294,8 @@ pub fn build_linux_plan_for_pid(
     };
     let write_access = read_access | LANDLOCK_FS_WRITE_SAFE;
 
-    // Collect write paths first so a path listed in both read_paths and
-    // write_paths receives a single merged read-write rule. Validate both
-    // lexical and canonicalized targets against forbidden Unix write roots
-    // so symlinks to `/`, `/etc`, `$HOME`, etc. fail closed at plan time.
+    // Writes subsume reads on the same path. Check lexical and canonical targets to reject links
+    // to forbidden roots at plan time.
     let mut normalized_write_paths = Vec::with_capacity(policy.write_paths.len());
     let mut write_set = BTreeSet::new();
     for path in &policy.write_paths {
@@ -380,12 +362,9 @@ pub fn build_linux_plan_for_pid(
         }
     }
 
-    // Enforce immutable safety gate AFTER path validation so invalid write_paths keep their
-    // exact error variant.
+    // Validate paths first to preserve specific errors.
     ImmutableSafetyGate::global().enforce_sandbox_policy(policy)?;
 
-    // Fail closed on network modes that Linux Landlock/seccomp cannot enforce without
-    // a dedicated network namespace or Unix domain socket proxy.
     let mut sockets = SocketRule::Unrestricted;
     let (handled_access_net, net_port_rules) = match &policy.network {
         NetworkPolicy::Deny => (
@@ -406,8 +385,7 @@ pub fn build_linux_plan_for_pid(
                 rules,
             )
         }
-        // Landlock cannot keep this program from the user's other Unix sockets, so the combination stays with
-        // Bubblewrap, where only the listed paths exist.
+        // Bubblewrap hides unrelated Unix sockets that Landlock cannot exclude.
         NetworkPolicy::ProxyOnly {
             allow_local_ports, ..
         } if !allow_local_ports.is_empty() => {
@@ -485,7 +463,6 @@ pub fn build_linux_plan_for_pid(
         net_port_rules,
     };
 
-    // Assemble denied syscalls (sorted & deduplicated).
     let seccomp = compile_seccomp_plan(policy, arch, self_pid, sockets, false);
 
     Ok(LinuxSandboxPlan {
@@ -496,11 +473,9 @@ pub fn build_linux_plan_for_pid(
     })
 }
 
-/// Compile the hardened seccomp-BPF filter plan for a validated policy without invoking Landlock's
-/// UTF-8 path loop. Callers (such as Bubblewrap) must enforce [`ImmutableSafetyGate`] and their own
-/// path/network validations before consuming this plan.
-///
-/// own_ipc: the program gets an IPC namespace, so System V shared memory reaches nobody else.
+/// Compile seccomp without the Landlock UTF-8 path walk. Callers must enforce
+/// [`ImmutableSafetyGate`] and validate paths and networking. Set `own_ipc` only for a private IPC
+/// namespace that isolates System V shared memory.
 pub(crate) fn compile_seccomp_plan(
     policy: &SandboxPolicy,
     arch: SeccompArch,
@@ -552,20 +527,16 @@ fn compile_seccomp_bpf(
     self_pid: Option<u32>,
     sockets: SocketRule,
 ) -> Vec<BpfInstruction> {
-    // seccomp_data layout: nr at offset 0, arch at offset 4,
-    // args[0] low u32 at offset 16, args[0] high u32 at offset 20,
-    // args[1] low u32 at offset 24, args[1] high u32 at offset 28.
+    // seccomp_data stores nr and arch at 0 and 4, then argument halves at 16/20 and 24/28.
     let mut program = Vec::with_capacity(40 + denied_syscalls.len() * 2);
-    // 1. Validate architecture first; kill process immediately on mismatch.
     program.push(BpfInstruction::stmt(BPF_LD_W_ABS, 4));
     program.push(BpfInstruction::jump_eq(arch.audit_arch(), 1, 0));
     program.push(BpfInstruction::stmt(BPF_RET_K, SECCOMP_RET_KILL_PROCESS));
-    // 2. Load syscall number and kill x32 ABI syscalls (nr >= 0x40000000).
+    // Kill on architecture mismatch or x32 ABI before interpreting syscall numbers.
     program.push(BpfInstruction::stmt(BPF_LD_W_ABS, 0));
     program.push(BpfInstruction::jump_ge(X32_SYSCALL_BIT, 0, 1));
     program.push(BpfInstruction::stmt(BPF_RET_K, SECCOMP_RET_KILL_PROCESS));
-    // 3. When self_pid is known, allow tgkill ONLY for own PID (so abort/raise works on self)
-    //    while denying tgkill to any other PID (or upper-32-bit spoofed tgid).
+    // Allow self-signals for abort/raise only when the full 64-bit tgid matches.
     if let Some(pid) = self_pid {
         program.push(BpfInstruction::jump_eq(
             syscalls::tgkill_syscall(arch),
@@ -579,33 +550,29 @@ fn compile_seccomp_bpf(
         program.push(BpfInstruction::stmt(BPF_RET_K, SECCOMP_RET_ALLOW));
         program.push(BpfInstruction::stmt(BPF_RET_K, SECCOMP_RET_ERRNO_EPERM));
     }
-    // 4. Restrict `socket()` to stream sockets of the families the mode needs.
     program.extend(socket_filter(arch, sockets));
-    // 5. When allow_fork is enabled, prevent namespace creation via clone/clone3.
+    // Even when fork is allowed, block namespace creation via clone and clone3.
     if block_clone_namespaces {
         // Return ENOSYS for clone3 so libc falls back cleanly to clone(flags, ...).
         program.push(BpfInstruction::jump_eq(syscalls::clone3_syscall(), 0, 1));
         program.push(BpfInstruction::stmt(BPF_RET_K, SECCOMP_RET_ERRNO_ENOSYS));
-        // Inspect args[0] (flags) on clone and reject any CLONE_NEW* bit with EPERM.
         program.push(BpfInstruction::jump_eq(syscalls::clone_syscall(arch), 0, 4));
         program.push(BpfInstruction::stmt(BPF_LD_W_ABS, 16));
         program.push(BpfInstruction::jump_set(CLONE_NAMESPACE_FLAGS_MASK, 0, 1));
         program.push(BpfInstruction::stmt(BPF_RET_K, SECCOMP_RET_ERRNO_EPERM));
         program.push(BpfInstruction::stmt(BPF_LD_W_ABS, 0));
     }
-    // 6. Deny every blocked syscall with EPERM.
     for &nr in denied_syscalls {
         program.push(BpfInstruction::jump_eq(nr, 0, 1));
         program.push(BpfInstruction::stmt(BPF_RET_K, SECCOMP_RET_ERRNO_EPERM));
     }
-    // 7. Permit remaining syscalls (filesystem & network further bounded by Landlock).
+    // Landlock further restricts filesystem and network access.
     program.push(BpfInstruction::stmt(BPF_RET_K, SECCOMP_RET_ALLOW));
     program
 }
 
-/// Apply Landlock, `PR_SET_NO_NEW_PRIVS`, and the Seccomp-BPF filter to the
-/// current Linux process. Fails closed if Landlock or seccomp cannot be applied.
-/// Refuses modes that need a network namespace this process may not have.
+/// Apply `PR_SET_NO_NEW_PRIVS`, Landlock and seccomp to this process. Fail on any error or a mode
+/// requiring a private network namespace.
 #[cfg(target_os = "linux")]
 pub fn apply_linux(policy: &SandboxPolicy) -> Result<(), SandboxError> {
     if needs_private_network(&policy.network) {
@@ -617,15 +584,13 @@ pub fn apply_linux(policy: &SandboxPolicy) -> Result<(), SandboxError> {
     enforce(policy)
 }
 
-/// [apply_linux] for a process that crate::broker::start already moved into its own network namespace. Gives up
-/// every capability it has there.
+/// [apply_linux] after `crate::broker::start` isolates networking. Drop all capabilities there.
 #[cfg(target_os = "linux")]
 pub fn apply_linux_in_private_network(policy: &SandboxPolicy) -> Result<(), SandboxError> {
     enforce(policy)
 }
 
-/// What a read rule for a folder really covers. Landlock cannot leave a folder out below one it allows, so a rule
-/// for all of /dev becomes one for each entry but the memory shared with other processes.
+/// Expand `/dev` reads per entry to omit shared memory. Landlock cannot subtract subtrees.
 #[cfg(target_os = "linux")]
 fn expand_devices(rules: &[LandlockPathRule]) -> Vec<(LandlockPathRule, bool)> {
     let mut expanded = Vec::with_capacity(rules.len());
@@ -700,13 +665,13 @@ fn enforce(policy: &SandboxPolicy) -> Result<(), SandboxError> {
 
     let plan = build_linux_plan_for_pid(policy, arch, Some(std::process::id()))?;
 
-    // 0. Protect repository control files while this process may still mount.
+    // Protect repository controls while mounts are still possible.
     protect_ns::protect_workspaces(policy)?;
     if plan.private_network {
         protect_ns::drop_all_privileges()?;
     }
 
-    // 1. Set NO_NEW_PRIVS (required by both Landlock and unprivileged seccomp).
+    // Landlock and unprivileged seccomp both require NO_NEW_PRIVS.
     if unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) } != 0 {
         return Err(SandboxError::Io {
             stage: "linux_no_new_privs",
@@ -714,7 +679,6 @@ fn enforce(policy: &SandboxPolicy) -> Result<(), SandboxError> {
         });
     }
 
-    // 2. Query Landlock ABI version; fail closed below ABI v3 (truncate protection).
     let abi = unsafe {
         libc::syscall(
             SYS_LANDLOCK_CREATE_RULESET,
@@ -776,8 +740,7 @@ fn enforce(policy: &SandboxPolicy) -> Result<(), SandboxError> {
     let ruleset_fd = unsafe { OwnedFd::from_raw_fd(ruleset_raw as i32) };
 
     for (rule, optional) in &expand_devices(&plan.landlock.path_rules) {
-        // Resolve symlinks (e.g. merged-/usr `/bin` -> `/usr/bin`) so Landlock attaches
-        // the rule to the actual target inode rather than a symlink O_PATH descriptor.
+        // Resolve aliases like `/bin` so Landlock gets the target inode instead of an O_PATH link.
         let resolved = match std::fs::canonicalize(&rule.path) {
             Ok(resolved) => resolved,
             // A device that went away since the folder was listed.
@@ -905,7 +868,6 @@ fn enforce(policy: &SandboxPolicy) -> Result<(), SandboxError> {
     }
     drop(ruleset_fd);
 
-    // 3. Install Seccomp-BPF filter.
     let mut sock_filters: Vec<libc::sock_filter> = plan
         .seccomp
         .instructions

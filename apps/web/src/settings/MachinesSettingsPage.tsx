@@ -1,7 +1,5 @@
 import { HostMachineConnection } from "../fleet/MachineConnection.tsx";
 import { localizeHostError } from "../i18n/hostErrors";
-// Settings › Machines: fleet machine list, Home & Relay summary rows with breadcrumb detail subpages,
-// host-wired machine controls, capability-gated device pairing, and live diagnostics disclosure.
 import { useEffect, useRef, useState } from "react";
 import type { FleetAlert, FleetMachine, FleetSnapshot } from "@goat2/contracts-rs";
 import { summarizeFleetHub, fleetMachineState, fleetMachineOnline } from "@goat2/client";
@@ -164,11 +162,8 @@ function ForgetDevice({ machine, actions }: { readonly machine: FleetMachine; re
 /** How long a Connect that the host accepted may wait for the machine's live sample before the button frees up again. */
 const PEER_CONNECT_SAMPLE_WAIT_MS = 15_000;
 
-/**
- * Quiet Connect button for online remote peers that are not yet streaming live telemetry; dials `open_machine` and holds
- * focus interest. It never stays disabled: a refusal frees it at once (the page shows the host's message), and an accepted
- * open frees it as "Try again" when no live sample arrives within PEER_CONNECT_SAMPLE_WAIT_MS. A live sample unmounts it.
- */
+/** An accepted connection can still stall before the first live sample.
+ * Allow retries on timeout or immediately on refusal. */
 function PeerConnectButton({ machine }: { readonly machine: FleetMachine }) {
   const webT = useWebT();
   const client = useClient();
@@ -791,7 +786,6 @@ export interface MachinesSettingsMainProps {
   readonly listShown?: boolean | undefined;
 }
 
-/** Settings › Machines main area: machine list, Home & Relay subpages, and picked-machine detail. */
 export function MachinesSettingsMain({
   machineId,
   onSelect,

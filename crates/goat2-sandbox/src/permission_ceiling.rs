@@ -92,9 +92,8 @@ impl ExecApprovalError {
     }
 }
 
-/// Ordered permission ceiling for execution admission and cross-thread delegation.
-///
-/// Any unknown wire/config value fails closed to [`PermissionCeiling::ApprovalRequired`].
+/// Execution and delegation limit. Unknown values default to
+/// [`PermissionCeiling::ApprovalRequired`].
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum PermissionCeiling {
@@ -151,9 +150,7 @@ impl PermissionCeiling {
         }
     }
 
-    /// Compute the fail-closed intersection `min(sender, target)`.
-    ///
-    /// If either side is [`Self::Unknown`], fails closed to [`Self::ApprovalRequired`].
+    /// Take `min(sender, target)`. Either [`Self::Unknown`] forces [`Self::ApprovalRequired`].
     pub fn intersect(sender: Self, target: Self) -> Self {
         let (Some(s_rank), Some(t_rank)) = (sender.known_rank(), target.known_rank()) else {
             return Self::ApprovalRequired;
@@ -170,9 +167,7 @@ impl PermissionCeiling {
     }
 }
 
-/// Sealed, immutable execution grant bound to an intersected ceiling and canonical CWD.
-///
-/// All fields are private so callers can inspect or enforce the grant, never widen or mutate it.
+/// Immutable grant bound to the intersected ceiling and canonical CWD.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImmutableExecGrant {
     grant_id: String,
@@ -256,9 +251,7 @@ impl TurnPermissionState {
         }
     }
 
-    /// Monotonically narrow the active turn's ceiling (`effective = min(effective, ceiling)`).
-    ///
-    /// A wider `ceiling` never widens `effective_ceiling`.
+    /// Keep the lower of the active and requested ceilings.
     pub fn narrow(&mut self, ceiling: PermissionCeiling) -> PermissionCeiling {
         let intersected = PermissionCeiling::intersect(self.effective_ceiling.clone(), ceiling);
         if self.effective_ceiling.known_rank() != intersected.known_rank() {
@@ -280,10 +273,7 @@ impl TurnPermissionState {
         self.narrowed
     }
 
-    /// Validate a steer request against the active turn's ceiling.
-    ///
-    /// Rejects any attempt to elevate above `effective_ceiling` (including steering an
-    /// already-narrowed turn back toward `initial_ceiling` or `FullAccess`).
+    /// Reject steering above the effective ceiling, even back to the original grant.
     pub fn validate_steer(&self, requested: PermissionCeiling) -> Result<(), ExecApprovalError> {
         if requested.known_rank().is_none() || self.effective_ceiling.is_exceeded_by(&requested) {
             return Err(ExecApprovalError::TurnCeilingEscalationDenied {

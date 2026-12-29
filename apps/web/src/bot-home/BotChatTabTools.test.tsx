@@ -3,6 +3,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { setInputValue } from "./__tests__/botChatFixtures.tsx";
 import type { BotProfile } from "@goat2/contracts-rs";
 import { HostClient } from "../host/client.ts";
 import { demoWorld } from "../host/demoWorld.ts";
@@ -70,10 +71,7 @@ describe("open limit and closed chats", () => {
     const search = await waitFor(() => document.querySelector<HTMLInputElement>("[data-closed-chats] input"), "the closed chats list");
     const rows = () => [...document.querySelectorAll<HTMLElement>("[data-closed-chat]")];
     expect(rows()).toHaveLength(40);
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(search, "budget");
-      search.dispatchEvent(new Event("input", { bubbles: true }));
-    });
+    await act(async () => setInputValue(search, "budget"));
     expect(rows().map((row) => row.dataset.closedChat)).toEqual(["closed-31"]);
     const send = vi.spyOn(client, "command");
     await act(async () => { search.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });

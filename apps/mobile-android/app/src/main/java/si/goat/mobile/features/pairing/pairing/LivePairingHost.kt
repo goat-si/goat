@@ -12,6 +12,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import si.goat.mobile.BuildConfig
@@ -97,7 +99,8 @@ internal class LivePairingHost(
 
     init {
         scope.launch {
-            combine(workspaceFlow, snapshotRevision) { _, _ -> }.collectLatest {
+            val hostSignal = workspaceFlow.map(PairingWorkspaceSignal::from).distinctUntilChanged()
+            combine(hostSignal, snapshotRevision) { _, _ -> }.collectLatest {
                 publishConnections()
                 // The runtime publishes a failed dial before the supervisor records it, and a machine that never connected
                 // changes nothing else. So each change is read once more, and on while a dial runs, then the timer stops.
@@ -388,6 +391,7 @@ internal class LivePairingHost(
                 diagnosis = diagnosis,
                 retryAttempt = failure?.attempts ?: 0,
                 canRetry = persisted != null,
+                machineKind = inferEnvironmentMachineKind(label),
                 pullRequestRouting = pairingController.getPullRequestRouting(host.id),
             )
         }
@@ -414,6 +418,41 @@ internal class LivePairingHost(
     }
 }
 
+/** Projection of [WorkspaceSnapshot] containing only host/connection fields used by [LivePairingHost]. */
+internal data class PairingWorkspaceHostEntry(
+    val id: String,
+    val name: String,
+    val isOnline: Boolean,
+    val isActive: Boolean,
+    val authExpired: Boolean,
+    val routeKind: ConnectionRouteKind,
+    val endpointSummary: String,
+)
+
+internal data class PairingWorkspaceSignal(
+    val hosts: List<PairingWorkspaceHostEntry>,
+    val connectionState: CoreConnectionState,
+    val isOffline: Boolean,
+) {
+    companion object {
+        fun from(snapshot: WorkspaceSnapshot): PairingWorkspaceSignal = PairingWorkspaceSignal(
+            hosts = snapshot.hosts.map { h ->
+                PairingWorkspaceHostEntry(
+                    id = h.id,
+                    name = h.name,
+                    isOnline = h.isOnline,
+                    isActive = h.isActive,
+                    authExpired = h.authExpired,
+                    routeKind = h.routeKind,
+                    endpointSummary = h.endpointSummary,
+                )
+            },
+            connectionState = snapshot.connectionState,
+            isOffline = snapshot.isOffline,
+        )
+    }
+}
+
 /** What the reconnect supervisor knows about a machine that is not connected. */
 internal data class HostConnectionFailure(
     val reason: String,
@@ -421,6 +460,22 @@ internal data class HostConnectionFailure(
     val retryAtMs: Long?,
     val retrying: Boolean = false,
 )
+
+private fun inferEnvironmentMachineKind(label: String): EnvironmentMachineKind {
+    val lower = label.trim().lowercase(Locale.ROOT)
+    return when {
+        lower.contains("mac studio") || lower.contains("studio mac") -> EnvironmentMachineKind.MAC_STUDIO
+        lower.contains("mac mini") -> EnvironmentMachineKind.MAC_MINI
+        lower.contains("macbook") || lower.contains("laptop") || lower.contains("notebook") || lower.contains("thinkpad") ->
+            EnvironmentMachineKind.LAPTOP
+        lower.contains("imac") || lower.contains("windows") || lower.contains("desktop") || lower.contains("workstation") ->
+            EnvironmentMachineKind.DESKTOP
+        lower.contains("cloud") || lower.contains("vm") -> EnvironmentMachineKind.CLOUD
+        lower.contains("linux") || lower.contains("ubuntu") || lower.contains("debian") || lower.contains("wsl") ->
+            EnvironmentMachineKind.LINUX
+        else -> EnvironmentMachineKind.SERVER
+    }
+}
 
 private enum class PenHop { DEVICE, RELAY, SERVER }
 

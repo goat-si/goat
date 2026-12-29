@@ -1,7 +1,5 @@
 import { useStableCallback } from "../lib/useLatest";
 import { useWebT } from "../i18n/index.ts";
-// Composer SnapShot button, active-composer delivery target, and live capture feedback strip (S4-08).
-// Uses useSyncExternalStore + React 19 ref cleanup with zero useEffect/useMemo/useCallback hooks.
 import {
   captureDesktopSnapShot,
   dismissSnapShotFeedback,
@@ -36,9 +34,7 @@ export function ComposerSnapShotButton(props: {
   const t = useWebT();
   const ui = useSnapShotUiState();
   const platform = getDesktopSnapShotPlatformInfo();
-  // Off until Settings > SnapShots > Enable SnapShots is on (desktop SnapShot settings, default enabled: false in
-  // apps/desktop/src/snapShot/shortcut.ts). Owner 2026-12-05: no Take snapshot button by default; in a browser
-  // (no desktop state) it never shows. GOAT 1 has no composer snapshot button at all.
+  // SnapShots require explicit desktop opt-in. Browsers have no desktop settings.
   if (ui.state?.settings.enabled !== true) return null;
   const capturing = ui.status === "capturing" || ui.state?.capturing === true;
   const shortcutHint =

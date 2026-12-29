@@ -21,7 +21,7 @@ struct ThreadFeedPlaceholderView: View {
     /// The placeholder a loaded thread shows instead of the feed, or nil when the feed has something to show.
     /// RN tests the presented feed, not the messages (ThreadFeed.tsx:965-969), so work or retained entries keep it hidden.
     static func loadedContent(for detail: ThreadDetailSnapshot) -> LoadedPlaceholder? {
-        guard !detail.isStreamingActive else { return nil }
+        guard !detail.isStreamingActive, !detail.hasMoreHistory else { return nil }
         let source = ThreadFeedSourceResolver.resolve(
             feed: detail.feed, messages: detail.messages, isStreamingActive: detail.isStreamingActive
         ).source
@@ -33,7 +33,7 @@ struct ThreadFeedPlaceholderView: View {
 
     /// Everything in the thread is work that the Tool calls setting leaves out.
     static func hiddenContent(for detail: ThreadDetailSnapshot, rows: [ThreadFeedRow]) -> LoadedPlaceholder? {
-        guard rows.isEmpty, detail.feed?.entries.isEmpty == false || !detail.messages.isEmpty else { return nil }
+        guard !detail.hasMoreHistory, rows.isEmpty, detail.feed?.entries.isEmpty == false || !detail.messages.isEmpty else { return nil }
         return LoadedPlaceholder(title: ThreadDetailCopy.workHidden(), detail: ThreadDetailCopy.workHiddenDetail())
     }
 

@@ -8,11 +8,8 @@ import { useWebT } from "../../i18n/index.ts";
 
 const MathTypeset = lazy(() => import("./MathTypeset"));
 
-/**
- * One formula from `remark-math`. Shows its TeX until KaTeX loads, and
- * keeps showing it when KaTeX cannot parse it, such as mid-stream. Copying
- * any part of a formula copies its whole TeX source.
- */
+/** Show TeX while KaTeX loads or streaming leaves a formula unparseable.
+ * Even a partial selection copies the full source. */
 export const MarkdownMath = memo(function MarkdownMath(props: {
   tex: string;
   display: boolean;

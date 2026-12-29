@@ -1,6 +1,4 @@
-//! Shell card projection cache, O(page) keyset cursor queries, counts & atomic sync (`M1-C`).
-//!
-//! Disjoint lane ownership: `M1-C` owns `crates/goat2-client-cache/src/shell_cards.rs` and `shell_cards/**`.
+//! Shell card projections, keyset pagination and atomic sync.
 
 pub mod ops;
 
@@ -14,18 +12,13 @@ pub use ops::{
     query_page_keyset, sync_environment_atomic, upsert_cards,
 };
 
-/// Default page size for shell card queries.
 pub const DEFAULT_SHELL_CARD_LIMIT: u32 = 50;
-/// Hard cap on cards returned per page.
 pub const MAX_SHELL_CARD_LIMIT: u32 = 500;
 /// Hard cap on cards accepted in a single atomic batch/sync write.
 pub const MAX_SHELL_CARD_BATCH_OPS: usize = 2_000;
-/// Maximum UTF-8 byte size of a single card's `json_blob` (512 KiB).
 pub const MAX_SHELL_CARD_JSON_BYTES: usize = 512 * 1024;
 
-/// Persisted shell card row (`shell_cards`) backing cold-start Bots/Threads/Inbox rendering.
-///
-/// Field layout is frozen by `M1-0` (`sibling_store_seam.rs`).
+/// Cold-start card with fixed fields (`sibling_store_seam.rs`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ShellCardRecord {
@@ -38,9 +31,7 @@ pub struct ShellCardRecord {
     pub json_blob: String,
 }
 
-/// Filter parameters for querying persisted `shell_cards`.
-///
-/// Field layout is frozen by `M1-0` (`sibling_store_seam.rs`).
+/// Card filters with fixed fields (`sibling_store_seam.rs`).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ShellCardQuery {
@@ -107,7 +98,6 @@ pub struct ShellCardCursor {
     pub environment_id: Option<String>,
 }
 
-/// Rich keyset-paginated query over `shell_cards`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ShellCardPageQuery {
@@ -119,7 +109,6 @@ pub struct ShellCardPageQuery {
     pub limit: Option<u32>,
 }
 
-/// One page returned by `query_page_keyset`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ShellCardPage {
@@ -128,7 +117,6 @@ pub struct ShellCardPage {
     pub has_more: bool,
 }
 
-/// Filter for aggregate card counts.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ShellCardCountFilter {
@@ -146,7 +134,6 @@ pub struct ShellCardBucketCount {
     pub unread_total: u64,
 }
 
-/// Aggregate counts across machines, statuses, kinds, and ownership.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ShellCardCounts {
@@ -158,7 +145,6 @@ pub struct ShellCardCounts {
     pub by_kind: Vec<ShellCardBucketCount>,
 }
 
-/// Composite primary identity of a shell card.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ShellCardKey {
@@ -176,7 +162,6 @@ pub struct ShellCardDelta {
     pub prune_before_ts_ms: Option<i64>,
 }
 
-/// Summary counts returned by delta apply or atomic environment sync.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ShellCardSyncReport {
@@ -185,7 +170,6 @@ pub struct ShellCardSyncReport {
     pub pruned: u64,
 }
 
-/// DDL for `shell_cards` and its keyset + count indexes inside `shell-store.sqlite`.
 pub fn shell_cards_schema_sql() -> &'static str {
     "CREATE TABLE IF NOT EXISTS shell_cards (
         rowid INTEGER PRIMARY KEY AUTOINCREMENT,

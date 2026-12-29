@@ -276,12 +276,10 @@ impl MediaGenService {
         };
         let library_item_id = match library.and_then(|lib| lib.record(item, source_path)) {
             Ok(item) => Some(item.id),
-            // A studio output lives only in the library: without its record nobody can see it, so
-            // the request fails (the caller may retry). A chat output still has its thread copy.
+            // Only Studio depends entirely on the library. Chat retains a thread copy.
             Err(err) if ctx.thread_id.is_none() => {
                 tracing::warn!(error = %err, "Failed to record studio media in library");
-                // `record` errs only while the item is not in the index, so the file written for it
-                // above is reachable from nowhere: remove it. A retry stores the kept output again.
+                // A failed record leaves an unindexed file. Retries reuse the retained output.
                 if let Err(remove) = std::fs::remove_file(&input_path) {
                     tracing::warn!(error = %remove, "Failed to remove unrecorded studio media");
                 }

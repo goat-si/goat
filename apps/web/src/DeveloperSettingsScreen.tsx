@@ -105,7 +105,6 @@ function StatCell({
   );
 }
 
-/** One count of the provider table: a zero stays quiet, and a count with a state carries its dot. */
 function ProviderCount({ value, tone }: { readonly value: string; readonly tone: PillTone | null }) {
   return tone === null ? (
     <span className="text-muted-foreground">{value}</span>
@@ -119,7 +118,6 @@ export interface DeveloperSettingsScreenProps {
   readonly onSnapshotCopied?: (json: string) => void;
 }
 
-/** How long the screen has been open, as an external store that moves every 5 s while someone reads it. */
 function createElapsedClock() {
   const mountedAt = Date.now();
   let elapsedMs = 0;

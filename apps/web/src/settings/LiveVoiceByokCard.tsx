@@ -97,7 +97,6 @@ function isSpeakingProvider(value: string): value is LiveVoiceSpeakingProvider {
   );
 }
 
-/** Whether LiveVoiceByokCard renders anything: not offline, and it has a config or is reading the first one. */
 export function isLiveVoiceByokCardVisible(state: LiveVoiceByokStoreState): boolean {
   if (state.phase === "loaded" || state.phase === "loading") return true;
   return state.phase === "error" && state.previous !== null;
@@ -373,7 +372,6 @@ function ProviderKeyRow({
   );
 }
 
-/** The provider rows' tray, which holds the one provider whose key removal is being confirmed. */
 function SingleConfirm({
   children,
 }: {

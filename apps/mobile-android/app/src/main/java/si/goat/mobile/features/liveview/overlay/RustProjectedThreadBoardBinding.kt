@@ -1,5 +1,6 @@
 package si.goat.mobile.features.liveview.overlay
 
+import si.goat.mobile.core.rpc.freshCid
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -20,7 +21,6 @@ import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.features.liveview.LiveViewHostRpc
 import java.util.Locale
-import java.util.UUID
 import si.goat.mobile.features.threads.board.BOARD_PLAN_CONFLICT_CODE
 import si.goat.mobile.features.threads.board.BoardChannel
 import si.goat.mobile.features.threads.board.BoardEvent
@@ -165,8 +165,6 @@ internal class RustProjectedThreadBoardBinding(
         }
         target.add(lo, event)
     }
-
-    private fun freshCid(): String = "crq-${UUID.randomUUID()}"
 
     private fun boardActionParams(actionBody: JSONObject): JSONObject = JSONObject().apply {
         put("action", actionBody)

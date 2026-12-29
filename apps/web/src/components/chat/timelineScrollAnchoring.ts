@@ -28,11 +28,8 @@ function getRowBottom(state: TimelineListMeasurementState, index: number): numbe
   return top + Math.max(1, height);
 }
 
-/**
- * The list's own content length includes the composer inset spacer, so this
- * measures from the last row instead. Unknown row positions or an unmeasured
- * viewport counts as fitting.
- */
+/** Measure to the last row to exclude the composer spacer.
+ * Assume the content fits until positions and viewport are known. */
 export function timelineContentOverflowsViewport(
   state: TimelineListMeasurementState | undefined,
   input: { readonly composerInset: number; readonly anchorOffset: number },

@@ -1,9 +1,7 @@
-// The library's list with its heading and its states: loading, nothing there, nothing matches, a machine
-// missing. The same list stands in the well while browsing and in the sidebar beside an open artifact.
 import type { KeyboardEvent, ReactNode } from "react";
 import type { MachineRef } from "@goat2/contracts-rs";
 import type { HostClient } from "../../host/client.ts";
-import { libraryFilterKey } from "../../host/artifacts.ts";
+import { libraryFilterKey } from "@goat2/client";
 import { useWebLocale, useWebT } from "../../i18n/index.ts";
 import type { ItemsLayout } from "./itemsGeometry.ts";
 import { LibraryItem } from "./LibraryItem.tsx";
@@ -17,7 +15,6 @@ import { VirtualItems, type ItemsPosition } from "./VirtualItems.tsx";
 
 const SKELETONS = 12;
 
-/** children: what stands beside the count. */
 export function LibraryHead({ state, library, actions, children }: { readonly state: LibraryState; readonly library: ArtifactLibrary; readonly actions: LibraryActions; readonly children?: ReactNode }) {
   const t = useWebT();
   const locale = useWebLocale();
@@ -41,7 +38,6 @@ interface LibraryResultsProps {
   readonly state: LibraryState;
   readonly actions: LibraryActions;
   readonly layout: ItemsLayout;
-  /** Where the browsing list was left. */
   readonly position: ItemsPosition;
   /** The artifact open in the page (rowKey). */
   readonly openKey: string | null;
@@ -64,7 +60,6 @@ export function LibraryResults(props: LibraryResultsProps) {
     else return;
     event.preventDefault();
   };
-  // Nothing to show yet: the host or the first machine has not answered, or others that may have something are on their way.
   const waiting = library.rows.length === 0 && (!props.known || library.loading || library.reading);
   // Without a list its place says what is missing; the library is not called empty while it may hold something.
   const missing = library.trouble.length > 0 && library.counts?.total !== 0;

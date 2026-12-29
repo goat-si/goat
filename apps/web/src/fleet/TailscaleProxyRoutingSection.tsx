@@ -1,5 +1,3 @@
-// Unified Network & Tailscale Proxy Routing + Runtime Tiers (OpenCodex 1st-class / CLI Proxy 2nd-class optional).
-// Shared single source of truth mounted in both Fleet -> Routing and Settings -> Machines -> Relay (#260, #264).
 import { useState, type CSSProperties, type FormEvent, type ReactNode } from "react";
 import { useWebT, type WebTranslationKey } from "../i18n/index.ts";
 import { StatusPill } from "../settings/projects/styles.tsx";
@@ -21,7 +19,6 @@ import { CARD_SURFACE } from "../cardSurface.ts";
 export interface TailscaleProxyRoutingSectionProps {
   /** Optional snapshot override for isolated tests. */
   readonly runtimeOverride?: FleetRuntimeStoreSnapshot;
-  /** Optional callback to open OpenCodex / Fleet updates or sync action. */
   readonly onSyncOpenCodex?: () => void;
   /** True when opened from a remote browser session: locks local-only Remote MCP mutations (§6.9). */
   readonly isRemoteSession?: boolean;
@@ -221,7 +218,6 @@ function ToggleSwitch({
 }
 
 export function TailscaleProxyRoutingSection(props: TailscaleProxyRoutingSectionProps) {
-  // Fleet > Routing for this machine or another one of the fleet (the choice sits above the bands).
   return (
     <RoutingMachineScope
       {...(props.isRemoteSession !== undefined ? { isRemoteSession: props.isRemoteSession } : {})}

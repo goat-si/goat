@@ -1,7 +1,5 @@
-//! The opt-in part of `repo.activity_feed`: recent releases and failed workflow runs on the
-//! default branch or a release. Same conditional, background-priority REST reads as the pulls and
-//! issues; a repository that refuses either list (403/404: Actions off, missing scope) answers it
-//! empty, and a rate limit fails the feed.
+//! Optional `repo.activity_feed` releases and failed default-branch or release runs use
+//! conditional background REST reads. Treat 403/404 as an empty list. Rate limits fail the feed.
 
 use std::collections::HashSet;
 
@@ -205,8 +203,7 @@ async fn fetch_runs(
             .iter()
             .find_map(|row| default_branch_of(row.get("repository"), repository))
     });
-    // The runs answer's repository object is usually the short form, and a repository without
-    // pull requests names no base: only then, and only when it decides a run, read the repository.
+    // Fetch a missing default branch only when it can change which runs qualify.
     let undecided = failed
         .iter()
         .any(|row| !release_run(row, repository, tags) && own_ref(row, repository).is_some());

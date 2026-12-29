@@ -16,7 +16,6 @@ import { notifyWorkspaceMutation } from "../forge/forgePort";
 import { remoteMachineForEnvironment } from "../newThreadDraft";
 import { timelineHostAtom } from "../timeline/hostItems";
 
-/** Fallback message when no host client is connected for branch mutations. */
 export const goat2RefsUnavailable = () => webT("thread.action.notConnected");
 
 let refsClient: HostClient | null = null;
@@ -36,7 +35,8 @@ export function setGoat2RefsClient(client: HostClient | null): void {
   for (const listener of [...vcsClientListeners]) listener();
   if (client === null) return;
   let open = client.getSnapshot().connection === "open";
-  stopWatchingConnection = client.subscribe(() => {
+  const subscribeConn = typeof client.subscribeConnection === "function" ? client.subscribeConnection : client.subscribe;
+  stopWatchingConnection = subscribeConn(() => {
     const now = client.getSnapshot().connection === "open";
     if (now && !open) bumpGoat2Refs();
     open = now;
@@ -59,7 +59,6 @@ export function goat2RefsRevision(): number {
   return refsRevision;
 }
 
-/** Resolves the active HostClient used for VCS reads and branch mutations. */
 export function resolveGoat2VcsClient(): HostClient | null {
   return refsClient ?? appAtomRegistry.get(timelineHostAtom);
 }
@@ -96,7 +95,6 @@ function branchMachineNodeId(client: HostClient, threadId?: string, machine?: Ma
   return findThreadCard(client.getSnapshot().state.cards, threadId)?.machine?.nodeId;
 }
 
-/** Creates a local Git branch via `git_create_branch`, bumping ref & workspace mutation revisions. */
 export async function createGoat2Branch(
   input: CreateGoat2BranchInput,
 ): Promise<GitCreateBranchResult> {
@@ -191,10 +189,7 @@ export async function deleteGoat2Branch(
   return deleted;
 }
 
-/**
- * Returns true only for local branches that may be deleted from the UI.
- * Never allows deleting the current branch, default branch (`isDefault`, `main`, `master`), or remote refs.
- */
+/** Protect main and master even without a default flag, along with current, default and remote branches. */
 export function isBranchEligibleForDelete(
   ref: Pick<VcsRef, "name" | "current" | "isDefault" | "isRemote">,
   currentBranch?: string | null,
@@ -212,7 +207,6 @@ export interface UnmergedBranchErrorInfo {
   readonly unmergedCount: number | null;
 }
 
-/** Detects host `git_delete_branch` unmerged-branch refusals and parses commit count if present. */
 export function parseUnmergedBranchError(error: unknown): UnmergedBranchErrorInfo {
   const message = error instanceof Error ? error.message : String(error ?? "");
   const isUnmerged = /not fully merged|unmerged commit/i.test(message);
@@ -227,7 +221,6 @@ export function parseUnmergedBranchError(error: unknown): UnmergedBranchErrorInf
   };
 }
 
-/** Formats the unmerged-branch confirmation label (`"3 unmerged commits"` or `"Unmerged commits"`). */
 export function formatUnmergedDeletePrompt(unmergedCount: number | null): string {
   if (unmergedCount !== null && unmergedCount > 0) {
     return unmergedCount === 1

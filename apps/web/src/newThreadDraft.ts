@@ -1,9 +1,5 @@
-// GOAT 2 seam (lane F, owner new-thread brief part 1, 2026-11-29): the new thread's draft as v1's draft hero sees it.
-// v1 targets a composer draft session at a project (composerDraftStore, useHandleNewThread); GOAT 2's new thread has one
-// draft, and its target project becomes start_thread's cwd (the wire has no project field: a project is its folder).
-// "No project" is v1's scratch project (useScratchProject): GOAT 2's is the host's default folder, so a thread started
-// without a project sends no cwd. The host's projects (subscribe_projects) are published here by thread mode, so v1's
-// useProjects (seam state/entities) lists them with the scratch project.
+// The start_thread request has no project field.
+// Use the chosen folder as cwd and omit it for v1's scratch project so the host chooses its default folder.
 import { executionMachineBlocksStart, type ResolvedExecutionMachine } from "@goat2/client";
 import { withoutPersistence } from "@goat2/client/persistence";
 import type { EnvironmentProject } from "@goat2/client/runtime/state/models";
@@ -25,8 +21,7 @@ import { isAuxiliaryCheckoutRoot, readGroupTarget, recordGroupTarget, type Group
 import { trimFolder } from "@goat2/contracts-rs";
 import { NO_ACCOUNT_VIEW, type AccountView } from "./providers/accounts.ts";
 import { unaskedSelection } from "./providers/newChatAccount.ts";
-// #6109: a new thread can also join a top section (its + opened this draft); that pick lives beside the draft, which
-// the entry holds, so the thread view reading it adds no chunk.
+// Keep the section selected by + beside the draft so the thread view needs no extra chunk.
 export { joinStartedThread, pendingTopSectionForStart } from "./sidebar/newThreadSection.ts";
 
 export const GOAT2_NEW_THREAD_DRAFT_ID = "goat2-new-thread";
@@ -164,7 +159,6 @@ interface NewThreadDraftState {
   readonly namedWorkspace: FolderWorkspace | null;
   /** The chosen project; null = not chosen yet (the newest project, else no project). */
   readonly projectId: ProjectId | null;
-  /** v1's logical project key for the chosen project (draft session). */
   readonly logicalProjectKey: string | null;
   readonly hostProjects: ReadonlyArray<WireProject>;
   readonly remoteProviders: ServerProviderEntry[] | null;
@@ -323,11 +317,8 @@ export interface RemoteGroupTargetOptions {
   readonly preferredWorkspaceRoot?: string | null;
 }
 
-/**
- * Atomically targets New Chat at a remote machine for a clicked repository/folder group.
- * Arms `carriedProject` strictly from the clicked group (never the previous unrelated draft project)
- * and preserves `logicalProjectKey` so remote checkout selection updates group target memory.
- */
+/** Carry only the clicked group's project and logical key so the
+ * remote checkout updates that group's remembered target. */
 export function targetNewThreadRemoteGroup(machine: MachineRef, options: RemoteGroupTargetOptions) {
   pinnedRemoteProject = null;
   workspaceExplicit = false;
@@ -697,7 +688,6 @@ let draftListed: { from: ReadonlyArray<WireProject>; environmentId: EnvironmentI
 export function draftEnvironmentId(s: Pick<NewThreadDraftState, "machine"> = state): EnvironmentId {
   return s.machine ? EnvironmentId.make(s.machine.nodeId) : GOAT2_ENVIRONMENT_ID;
 }
-/** Resolves the MachineRef for a non-local EnvironmentId (for remote list_refs). */
 export function remoteMachineForEnvironment(environmentId: EnvironmentId): MachineRef | null {
   if (environmentId === GOAT2_ENVIRONMENT_ID) return null;
   if (state.machine?.nodeId === environmentId) return state.machine;
@@ -734,7 +724,6 @@ export function projectMatchesActiveDraft(
   };
   return matchCarriedProject(carry, projects as ReadonlyArray<WireProject>) !== null;
 }
-/** Thread mode publishes the host's projects (subscribe_projects) for the new thread's draft (setGoat2HostProjects). */
 export function usePublishHostProjects(projects: ReadonlyArray<WireProject>, unavailable: string | null = null) {
   useEffect(() => { setGoat2HostProjects(projects, unavailable); }, [projects, unavailable]);
 }
@@ -788,7 +777,6 @@ export function targetNewThread(projectRef: ScopedProjectRef, logicalProjectKey:
   // v1 opens the target project's own draft (DraftHeroHeadline.tsx:189-201), whose workspace starts from the project's
   // defaults: GOAT 2's one draft seeds its workspace from defaultThreadEnvMode whenever the effective project changes.
   const before = newThreadProject(state).id;
-  // A project chosen by hand replaces the one a machine switch was carrying.
   carriedProject = null;
   const keep = keepMachine || (state.machine !== null && projectRef.environmentId === state.machine.nodeId);
   if (!state.machine || !keep) writePersistedLastUsedProjectId(projectRef.projectId);

@@ -1,6 +1,3 @@
-// Structured helper readiness classification, protocol-1 hello parsing, secret-free grant-read
-// log formatting, and target-arch macOS helper build argument planning.
-
 export type HelperReadinessKind =
   | "ready"
   | "missing_permission"
@@ -80,10 +77,6 @@ function sanitizeToken(value: string, maxLength = 96): string {
   return cleaned.length > maxLength ? cleaned.slice(0, maxLength) : cleaned;
 }
 
-/**
- * Parses a protocol version 1 hello line emitted by the macOS or Windows computer-use helper.
- * Returns null if the line is malformed or uses an unsupported protocol version.
- */
 export function parseHelperHello(line: string): HelperHelloMessage | null {
   if (!line || line.length > 65_536) return null;
   let parsed: unknown;
@@ -163,11 +156,7 @@ const LINUX_DISPLAY_UNAVAILABLE_CODES = new Set([
   "wayland_backend_disabled",
 ]);
 
-/**
- * Classifies a helper grant/readiness read so the UI and host NEVER conflate
- * "Helper did not answer" with "Missing Accessibility / Screen Recording permission",
- * and never emit macOS TCC permission errors on Windows or Linux.
- */
+// Report TCC errors only on macOS. An unanswered probe cannot establish a missing grant.
 export function classifyHelperGrantRead(
   snapshot: HelperGrantSnapshot | null,
   helperError?: string,
@@ -289,9 +278,6 @@ export function classifyHelperGrantRead(
   };
 }
 
-/**
- * Normalizes desktop Computer Use readiness across macOS, Windows, and Linux (X11/Wayland/headless).
- */
 export function classifyPlatformReadiness(input: CrossOsReadinessInput): CrossOsReadinessReport {
   const displayServer =
     input.platform === "linux" ? detectLinuxDisplayServer(input.env ?? process.env) : undefined;
@@ -326,10 +312,7 @@ export function classifyPlatformReadiness(input: CrossOsReadinessInput): CrossOs
   };
 }
 
-/**
- * Formats a concise, secret-free diagnostic line for grant reads (never includes process argv,
- * tokens, or environment values).
- */
+// Keep process arguments, tokens and environment values out of grant diagnostics.
 export function formatGrantReadLog(
   bundleId: string,
   classification: HelperReadinessClassification,

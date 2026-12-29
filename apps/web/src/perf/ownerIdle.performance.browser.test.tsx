@@ -25,11 +25,11 @@ import { HostClient } from '../host/client'
 import { memoryStorage } from '../host/outbox'
 import { demoWorld } from '../host/demoWorld'
 import { FakeHost } from '../host/fakeHost'
-import { withOwnerLoad } from '../host/demoOwnerLoad'
-import { wireFrames } from '../host/demoPerfSubagents'
+import { withOwnerLoad } from '../test/demoOwnerLoad'
+import { wireFrames } from '../test/demoPerfSubagents'
 import { UiStore } from '../ui-state/uiState'
-import { startProfile } from './mainThreadProbe'
-import { delta, rendererMetrics } from './ownerLoadProbe'
+import { startProfile } from '../test/mainThreadProbe'
+import { delta, rendererMetrics } from '../test/ownerLoadProbe'
 
 const env = import.meta.env as Record<string, string | undefined>
 const SECONDS = Number(env.VITE_GOAT2_PERF_IDLE_SECONDS ?? 10)

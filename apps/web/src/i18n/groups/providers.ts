@@ -1,7 +1,4 @@
-// Lazy English catalog group "providers" (P14-4b, ../coreCatalog.ts): the account, sign-in, install and details strings of
-// Settings > Providers, the model picker's account switcher and the rate-limit bar. The model chip's own strings stay in core.
-// Importing this module registers them for t(); catalogGroups.test.ts proves every module that names one of these keys
-// loads only after it.
+// Keep the model chip's own strings in core so it can render before this group loads.
 import { registerWebStrings } from "../index.ts";
 import ns_providers_account from "../translations/en/providers.account.json";
 import ns_providers_addAccount from "../translations/en/providers.addAccount.json";

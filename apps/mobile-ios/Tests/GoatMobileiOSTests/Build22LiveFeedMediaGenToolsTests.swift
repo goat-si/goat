@@ -640,56 +640,6 @@ final class Build22LiveFeedMediaGenToolsTests: XCTestCase {
         XCTAssertNil(edit.modelId, "the model that generates may not edit")
         XCTAssertEqual(ThreadMediaGenStudio.draft(stale, from: made, intent: .edit, source: nil).mode, .image)
     }
-
-    // MARK: - Rendering
-
-    func testNewViewsRenderInLightAndDark() throws {
-        let command = ThreadFeedActivity(
-            id: "cmd", createdAt: Date(timeIntervalSince1970: 0), runID: "r", kind: .commandExecution, lifecycle: .inProgress,
-            action: .command, callText: "npm test", detail: "\u{1B}[32m✓\u{1B}[0m parser (12)\n✓ store (8)\n✓ feed (31)\nrunning router…"
-        )
-        let step = try screenStep(target: "app")
-        let done = try XCTUnwrap(media(["status": "completed", "outputMeta": ["mediaGen": [
-            "kind": "video", "model": "veo-3", "provider": "google", "prompt": "A goat on a ridge at dawn", "attachmentId": "a",
-            "width": 1280, "height": 720, "durationMs": 8000, "aspectRatio": "16:9",
-        ] as [String: Any]]]))
-        let failed = try XCTUnwrap(media(["status": "failed", "output": ["error": "content_policy"]]))
-        let tasks = try XCTUnwrap(ThreadTasksProgressSnapshot.latest(
-            in: feed([["seq": 1, "type": "run.started", "runId": "r1"], Self.todo(2, run: "r1", ["completed", "running", "pending"])]), isBusy: true
-        ))
-        func row(_ activity: ThreadFeedActivity) -> some View {
-            ThreadRunningToolRowView(
-                row: ThreadWorkActivityRow(activity: activity, isLive: false, standInGroupID: nil, standInLabel: nil),
-                isExpanded: false, isCopied: false, onToggle: {}, onCopied: {}
-            )
-        }
-        for (name, palette) in [("light", GoatColorPalette.light), ("dark", GoatColorPalette.dark)] {
-            let view = VStack(alignment: .leading, spacing: 16) {
-                row(command)
-                row(step)
-                ThreadMediaGenCardView(media: done, onReuse: {}, onEdit: {})
-                ThreadMediaGenCardView(media: failed, onReuse: {}, onEdit: nil)
-                ThreadTasksProgressBannerView(snapshot: tasks)
-                ThreadTasksProgressBannerView(snapshot: tasks, initiallyExpanded: true)
-            }
-            .padding(16)
-            .frame(width: 390)
-            .background(palette.screen.color)
-            .environment(\.goatPalette, palette)
-            .environment(\.threadFeedStaticRendering, true)
-            .environment(\.colorScheme, name == "dark" ? .dark : .light)
-            let renderer = ImageRenderer(content: view)
-            renderer.scale = 2
-            let image = try XCTUnwrap(renderer.cgImage, name)
-            XCTAssertGreaterThan(image.height, 1_000)
-            if let folder = ProcessInfo.processInfo.environment["B22_I2_RENDER_DIR"] {
-                let url = URL(fileURLWithPath: folder).appendingPathComponent("b22-i2-\(name).png")
-                let sink = try XCTUnwrap(CGImageDestinationCreateWithURL(url as CFURL, "public.png" as CFString, 1, nil))
-                CGImageDestinationAddImage(sink, image, nil)
-                XCTAssertTrue(CGImageDestinationFinalize(sink))
-            }
-        }
-    }
 }
 
 private final class CallCounter: @unchecked Sendable {

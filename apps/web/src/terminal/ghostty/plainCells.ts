@@ -13,8 +13,17 @@ interface Pair {
   readonly cells: (GhosttyCell | undefined)[];
 }
 
+const MAX_COLOR_CACHE = 256;
+const colorCache = new Map<number, GhosttyColor>();
+
 export function colorOf(rgb: number): GhosttyColor {
-  return { r: (rgb >> 16) & 255, g: (rgb >> 8) & 255, b: rgb & 255 };
+  let color = colorCache.get(rgb);
+  if (color === undefined) {
+    if (colorCache.size >= MAX_COLOR_CACHE) colorCache.clear();
+    color = Object.freeze({ r: (rgb >> 16) & 255, g: (rgb >> 8) & 255, b: rgb & 255 });
+    colorCache.set(rgb, color);
+  }
+  return color;
 }
 
 /** Whether [PlainCells] has a cell for this character: printable ASCII, or 0 for an empty cell. */

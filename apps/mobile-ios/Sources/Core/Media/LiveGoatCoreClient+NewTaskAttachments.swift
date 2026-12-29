@@ -143,7 +143,7 @@ extension LiveGoatCoreClient {
         }
         if Self.isHEICImage(mimeType: attachment.mimeType, fileName: attachment.fileName, localURI: attachment.localURI),
            originalSizeBytes <= Self.maxFileUploadBytes,
-           let transcoded = Self.transcodeHEICForUpload(from: originalURL, originalName: attachment.fileName) {
+           let transcoded = await Self.transcodeHEICForUploadOffMainActor(from: originalURL, originalName: attachment.fileName) {
             temporaryTranscodedURL = transcoded.url
             uploadURL = transcoded.url
             sizeBytes = transcoded.sizeBytes
@@ -331,60 +331,159 @@ extension LiveGoatCoreClient {
         return false
     }
 
-    private static func transcodeHEICForUpload(
+    static func transcodeHEICForUploadOffMainActor(
         from sourceURL: URL,
-        originalName: String
+        originalName: String,
+        maxOutputBytes: UInt64 = maxImageUploadBytes
+    ) async -> (url: URL, fileName: String, mimeType: String, sizeBytes: UInt64)? {
+        await Task.detached(priority: .userInitiated) {
+            transcodeHEICForUpload(from: sourceURL, originalName: originalName, maxOutputBytes: maxOutputBytes)
+        }.value
+    }
+
+    static func transcodeHEICToDataOffMainActor(
+        from sourceURL: URL,
+        originalName: String,
+        maxOutputBytes: UInt64 = maxImageUploadBytes
+    ) async -> (data: Data, fileName: String, mimeType: String)? {
+        await Task.detached(priority: .userInitiated) {
+            guard let source = CGImageSourceCreateWithURL(sourceURL as CFURL, nil) else { return nil }
+            return transcodeHEICImageSource(source, originalName: originalName, maxOutputBytes: maxOutputBytes)
+        }.value
+    }
+
+    static func transcodeHEICToDataOffMainActor(
+        from rawData: Data,
+        originalName: String,
+        maxOutputBytes: UInt64 = maxImageUploadBytes
+    ) async -> (data: Data, fileName: String, mimeType: String)? {
+        await Task.detached(priority: .userInitiated) {
+            guard let source = CGImageSourceCreateWithData(rawData as CFData, nil) else { return nil }
+            return transcodeHEICImageSource(source, originalName: originalName, maxOutputBytes: maxOutputBytes)
+        }.value
+    }
+
+    /// Transcodes and downscales iPhone HEIC/HEIF photos (including 48MP captures) via ImageIO thumbnails
+    /// so they never decode full 48MP bitmaps into RAM and always stay within `maxOutputBytes` as vision images.
+    static func transcodeHEICForUpload(
+        from sourceURL: URL,
+        originalName: String,
+        maxOutputBytes: UInt64 = maxImageUploadBytes
     ) -> (url: URL, fileName: String, mimeType: String, sizeBytes: UInt64)? {
         guard let source = CGImageSourceCreateWithURL(sourceURL as CFURL, nil),
-              let cgImage = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
+              let encoded = transcodeHEICImageSource(source, originalName: originalName, maxOutputBytes: maxOutputBytes) else {
             return nil
         }
-        let hasAlpha: Bool = {
-            switch cgImage.alphaInfo {
-            case .first, .last, .premultipliedFirst, .premultipliedLast, .alphaOnly:
-                return true
-            default:
-                return false
-            }
-        }()
-        let targetType: UTType = hasAlpha ? .png : .jpeg
-        let targetExt = hasAlpha ? "png" : "jpg"
-        let targetMime = hasAlpha ? "image/png" : "image/jpeg"
-        let baseName = URL(fileURLWithPath: originalName).deletingPathExtension().lastPathComponent
-        let cleanBase = baseName.isEmpty ? "photo" : baseName
-        let outputName = "\(cleanBase).\(targetExt)"
+        let targetExt = encoded.mimeType == "image/png" ? "png" : "jpg"
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("goat-heic-upload", isDirectory: true)
         do {
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             let destURL = dir.appendingPathComponent("\(UUID().uuidString).\(targetExt)")
-            guard let dest = CGImageDestinationCreateWithURL(
-                destURL as CFURL,
-                targetType.identifier as CFString,
-                1,
-                nil
-            ) else {
-                return nil
-            }
-            var props: [CFString: Any] = hasAlpha ? [:] : [kCGImageDestinationLossyCompressionQuality: 0.9]
-            if let sourceProps = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-               let orientation = sourceProps[kCGImagePropertyOrientation] {
-                props[kCGImagePropertyOrientation] = orientation
-            }
-            CGImageDestinationAddImage(dest, cgImage, props as CFDictionary)
-            guard CGImageDestinationFinalize(dest) else {
+            try encoded.data.write(to: destURL, options: .atomic)
+            let size = try regularFileSizeBytes(at: destURL, name: encoded.fileName)
+            guard size <= maxOutputBytes else {
                 try? FileManager.default.removeItem(at: destURL)
                 return nil
             }
-            let size = try regularFileSizeBytes(at: destURL, name: outputName)
-            guard size <= maxImageUploadBytes else {
-                try? FileManager.default.removeItem(at: destURL)
-                return nil
-            }
-            return (url: destURL, fileName: outputName, mimeType: targetMime, sizeBytes: size)
+            return (url: destURL, fileName: encoded.fileName, mimeType: encoded.mimeType, sizeBytes: size)
         } catch {
             return nil
         }
+    }
+
+    private static func transcodeHEICImageSource(
+        _ source: CGImageSource,
+        originalName: String,
+        maxOutputBytes: UInt64
+    ) -> (data: Data, fileName: String, mimeType: String)? {
+        let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
+        let pixelWidth = (props?[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue ?? 0
+        let pixelHeight = (props?[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue ?? 0
+        let origMaxDim = max(pixelWidth, pixelHeight)
+        let declaredAlpha = (props?[kCGImagePropertyHasAlpha] as? Bool) == true
+        let baseName = URL(fileURLWithPath: originalName).deletingPathExtension().lastPathComponent
+        let cleanBase = baseName.isEmpty ? "photo" : baseName
+
+        func renderThumbnail(maxPixelSize: Int) -> CGImage? {
+            var options: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceShouldCacheImmediately: true,
+            ]
+            if maxPixelSize > 0 {
+                options[kCGImageSourceThumbnailMaxPixelSize] = maxPixelSize
+            }
+            return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+                ?? CGImageSourceCreateImageAtIndex(source, 0, nil)
+        }
+
+        func encode(_ image: CGImage, type: UTType, quality: Double?) -> Data? {
+            let out = NSMutableData()
+            guard let dest = CGImageDestinationCreateWithData(out, type.identifier as CFString, 1, nil) else {
+                return nil
+            }
+            let destProps: [CFString: Any] = quality.map { [kCGImageDestinationLossyCompressionQuality: $0] } ?? [:]
+            CGImageDestinationAddImage(dest, image, destProps as CFDictionary)
+            guard CGImageDestinationFinalize(dest) else { return nil }
+            return out as Data
+        }
+
+        func clampedDim(_ cap: Int) -> Int {
+            origMaxDim > 0 ? min(origMaxDim, cap) : cap
+        }
+
+        var lastRendered: (dim: Int, image: CGImage)?
+        func imageFor(cap: Int) -> CGImage? {
+            let dim = clampedDim(cap)
+            if let hit = lastRendered, hit.dim == dim { return hit.image }
+            // Release the previous bitmap before allocating the next resolution to avoid RAM spikes.
+            lastRendered = nil
+            guard let rendered = renderThumbnail(maxPixelSize: dim) else { return nil }
+            lastRendered = (dim, rendered)
+            return rendered
+        }
+
+        guard let firstImage = imageFor(cap: 4096) else { return nil }
+        let hasAlpha: Bool = declaredAlpha || {
+            switch firstImage.alphaInfo {
+            case .first, .last, .premultipliedFirst, .premultipliedLast, .alphaOnly: return true
+            default: return false
+            }
+        }()
+
+        if hasAlpha {
+            for cap in [4096, 2048, 1536] {
+                guard let img = imageFor(cap: cap),
+                      let png = encode(img, type: .png, quality: nil),
+                      !png.isEmpty,
+                      UInt64(png.count) <= maxOutputBytes else { continue }
+                return (data: png, fileName: "\(cleanBase).png", mimeType: "image/png")
+            }
+        }
+
+        let ladder: [(cap: Int, quality: Double)] = [
+            (4096, 0.88),
+            (4096, 0.78),
+            (3072, 0.78),
+            (2048, 0.75),
+            (1536, 0.72),
+            (1024, 0.68),
+            (768, 0.60),
+            (512, 0.55),
+        ]
+        var tried: Set<String> = []
+        for step in ladder {
+            let dim = clampedDim(step.cap)
+            let key = "\(dim)@\(step.quality)"
+            guard tried.insert(key).inserted,
+                  let img = imageFor(cap: step.cap),
+                  let jpeg = encode(img, type: .jpeg, quality: step.quality),
+                  !jpeg.isEmpty,
+                  UInt64(jpeg.count) <= maxOutputBytes else { continue }
+            return (data: jpeg, fileName: "\(cleanBase).jpg", mimeType: "image/jpeg")
+        }
+        return nil
     }
 
     /// Mirrors `crates/goat2-contracts/src/attachment_upload.rs:143-154` (`valid_upload_path`) 1:1.

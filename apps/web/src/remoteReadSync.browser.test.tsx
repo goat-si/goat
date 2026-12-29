@@ -8,7 +8,7 @@ import { V1I18n } from "~/surfaces.ts";
 import { App } from "./App.tsx";
 import { HostProvider } from "./host/HostProvider.tsx";
 import { HostClient } from "./host/client.ts";
-import { wireFrames } from "./host/demoPerfSubagents.ts";
+import { wireFrames } from "./test/demoPerfSubagents.ts";
 import { demoWorld } from "./host/demoWorld.ts";
 import { FakeHost } from "./host/fakeHost.ts";
 import { memoryStorage } from "./host/outbox.ts";

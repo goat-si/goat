@@ -1,12 +1,6 @@
-//! Codex's provider retries (the `error` notification with `willRetry`) as GOAT's
-//! [ProviderFailure] and [ProviderRetry]. GOAT 1 @ 916b5ccc1b2: CodexAdapterV2.ts:4121-4199,
-//! CodexRetryProgress.ts:11 (the "N/M" in the message), CodexFailureClass.ts:144
-//! (codexRetryFailureClass).
-//!
-//! Departure from GOAT 1 (CodexFailureClass.ts:38-47, which classes `rateLimitExceeded` and a
-//! 429 retry exhaustion as `usage_limit`): only `usageLimitExceeded` is a usage limit. A rate
-//! limit (`rateLimitExceeded`, any HTTP 429) is a short-lived provider failure that Codex
-//! retries and the host times; it never opens a usage-limit request (goat-si/goat#5084).
+//! Map Codex `willRetry` errors to [ProviderFailure] and [ProviderRetry]. Only `usageLimitExceeded`
+//! opens a usage-limit request. Treat `rateLimitExceeded` and HTTP 429 as transient provider
+//! failures even after retries run out.
 
 use goat2_contracts::{ProviderFailure, ProviderFailureClass, ProviderRetry};
 use jiff::tz::TimeZone;
@@ -14,10 +8,8 @@ use serde_json::Value;
 
 use crate::protocol::client::TurnError;
 
-/// The CodexErrorInfo codes this build knows (codex app-server ServerNotification
-/// CodexErrorInfo, as v1's generated schema.gen.ts). Only these leave the driver: the code is
-/// provider text, shown on the card and kept in the log, so an unknown one is dropped, never
-/// passed on.
+/// Only known CodexErrorInfo codes may reach the card and log. Unknown values contain arbitrary
+/// provider text.
 const KNOWN_CODES: &[&str] = &[
     "contextWindowExceeded",
     "sessionBudgetExceeded",
@@ -74,8 +66,8 @@ const ARCHIVED_MESSAGE: &str =
 
 const GONE_MESSAGE: &str = "This conversation is no longer in Codex, so it cannot continue here. Start a new thread to go on.";
 
-/// What to do about a session the person archived or deleted in Codex (#7315): Codex refuses to resume
-/// or fork it with `-32600`, and unarchiving it here would move the person's file.
+/// Codex rejects resume or fork of archived sessions with `-32600`. Unarchiving would move the
+/// user's file.
 pub(crate) fn put_away_message(rpc: &crate::protocol::RpcError) -> Option<&'static str> {
     let message = rpc.message.to_ascii_lowercase();
     if rpc.code != -32600 {
@@ -89,10 +81,8 @@ pub(crate) fn put_away_message(rpc: &crate::protocol::RpcError) -> Option<&'stat
     }
 }
 
-/// True when a `thread/resume` JSON-RPC error represents `ModelProviderError::modelProviderMismatch`
-/// (`schema/codex-0.180.0/v2/ModelProviderError.json`). Structured `error.data` takes precedence
-/// so policy conflicts (`modelProviderPolicyConflict`) or unconfigured providers
-/// (`modelProviderNotConfigured`) fail closed and never trigger an automatic fork.
+/// Prefer structured error.data. Only modelProviderMismatch may trigger a fork. Policy conflicts and
+/// missing providers must fail closed.
 pub(crate) fn is_model_provider_mismatch(rpc: &crate::protocol::RpcError) -> bool {
     let matches_tag = |tag: &str| {
         tag.eq_ignore_ascii_case("modelProviderMismatch")
@@ -241,10 +231,8 @@ pub(crate) fn account_signal(
     Some(signal)
 }
 
-/// True when Codex can no longer use its sign-in: it was refused ([TurnError::is_unauthorized]), or
-/// it can not be renewed (`refresh_token_reused`, `invalid_grant` and the like), which Codex files
-/// under "other". Any other named failure only quotes such a code, and so does one about an MCP
-/// server, whose sign-in is its own.
+/// Treat refused or unrenewable Codex credentials as unusable. Ignore quoted codes in other named
+/// failures and independent MCP authentication errors.
 pub(crate) fn credentials_refused(error: &TurnError) -> bool {
     use goat2_engine_api::AccountErrorCode::CredentialsRevoked;
     if error.is_unauthorized() {
@@ -315,10 +303,8 @@ pub(crate) fn class(
     ProviderFailureClass::ProviderError
 }
 
-/// The failure and attempt of one Codex retry notification. `previous` is the last attempt seen
-/// for the turn, counted on when the message names none. A usage limit carries the reset its
-/// text names (read in the Codex process's `zone` at `now_ms`; the caller prefers the account's
-/// rate-limit snapshot); a retry whose text names its wait ("try again in 6.5s") carries it.
+/// Infer missing attempt numbers from `previous`. Recover reset times in the process zone when no
+/// account snapshot is available and preserve explicit retry delays.
 pub(crate) fn retry(
     error: &TurnError,
     previous: Option<u32>,

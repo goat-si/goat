@@ -24,14 +24,11 @@ fn is_empty_map(m: &Option<BTreeMap<String, i64>>) -> bool {
     m.as_ref().is_none_or(BTreeMap::is_empty)
 }
 
-/// A login service key (pen/internal/mesh/record.go:203-215): decoded by strictjson.UnmarshalNested, which Go
-/// calls for every value including null, so a null, a non-object, a duplicate or a case-variant member is an error
-/// and a decode replaces the whole key.
+/// `strictjson.UnmarshalNested` replaces the whole key (pen/internal/mesh/record.go:203-215).
+/// Reject `null`, non-objects, duplicates and case variants of known names.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
 pub struct LoginKey {
-    /// Key id.
     pub kid: String,
-    /// Public key.
     #[serde(rename = "pub")]
     pub public: String,
 }
@@ -300,7 +297,6 @@ impl Request {
 pub enum Line {
     /// A bound-invite op, served by [super::bound] before any Request decoding.
     Bound,
-    /// A decoded request.
     Request(Box<Request>),
     /// Not a request: answered {"error":"bad request"}.
     BadRequest,

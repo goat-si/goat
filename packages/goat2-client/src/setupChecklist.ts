@@ -1,13 +1,7 @@
-// Setup checklists for Settings > Computer use and Settings > Devices (Phone Use): one row per thing a
-// person must have before agents can work there, each with one action. Pure view models shared by
-// Web and Mobile: labels go through the caller's translate, so this file holds no catalog or DOM.
-//
-// Phone Use stands alone: its checklist never reads Computer Use settings, the desktop helper or
-// macOS privacy grants.
+// Phone Use checklist stays independent of Computer Use settings, desktop helper, and macOS privacy grants.
 import type { ComputerUsePermissions } from "@goat2/contracts-rs";
 import type { ComputerUsePermissionsPayload, PlatformPreflightItem } from "./computerUsePermissions.ts";
 
-/** Every catalog key the checklists read; Web's `webT` must accept each one. */
 export type SetupChecklistTextKey =
   | "settings.computerUse.setup.helper.title"
   | "settings.computerUse.setup.helper.ready"
@@ -47,7 +41,6 @@ export type SetupChecklistTranslate = (
   vars?: Readonly<Record<string, string | number>>,
 ) => string;
 
-/** ready: done. pending: needs the row's action. waiting: asked, waiting for the person or the OS. blocked: cannot be fixed from this row. optional: never blocks completion. */
 export type SetupRowStatus = "ready" | "pending" | "waiting" | "blocked" | "optional";
 
 export type SetupRowAction =
@@ -63,7 +56,6 @@ export interface SetupRow {
   readonly status: SetupRowStatus;
   readonly title: string;
   readonly detail: string;
-  /** One extra calm line under the detail (for example: quit and reopen after allowing). */
   readonly note?: string;
   readonly action: SetupRowAction | null;
   readonly optional: boolean;
@@ -71,10 +63,8 @@ export interface SetupRow {
 
 export interface SetupChecklist {
   readonly rows: readonly SetupRow[];
-  /** Required rows that are ready. */
   readonly readyCount: number;
   readonly requiredCount: number;
-  /** Every required row is ready. */
   readonly complete: boolean;
 }
 
@@ -84,7 +74,6 @@ function checklist(rows: readonly SetupRow[]): SetupChecklist {
   return { rows, readyCount, requiredCount: required.length, complete: readyCount === required.length };
 }
 
-/** What Settings' Allow got back from the helper's own prompt (the desktop bridge's answer). */
 export type PermissionPromptOutcome =
   | {
       readonly outcome: "requested";
@@ -99,7 +88,6 @@ export type PermissionPromptOutcome =
   | { readonly outcome: "unsupported" }
   | { readonly outcome: "host_unavailable" };
 
-/** Checks an unknown desktop answer; anything malformed is host_unavailable. */
 export function readPermissionPromptOutcome(raw: unknown): PermissionPromptOutcome {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return { outcome: "host_unavailable" };
   const r = raw as Record<string, unknown>;
@@ -147,11 +135,8 @@ export type MacPermissionCauseKind =
 
 export interface MacPermissionCause {
   readonly kind: MacPermissionCauseKind;
-  /** One plain line naming the cause and the fix. */
   readonly line: string;
-  /** `tccutil reset` commands for the helper GOAT 2 checks (copy only; never run for the person). */
   readonly resetCommands: readonly string[];
-  /** Other copies of the helper app on this Mac. */
   readonly otherCopies: readonly string[];
 }
 
@@ -169,7 +154,6 @@ function grantsMissing(permissions: ComputerUsePermissions | null): boolean {
   return permissions?.accessibility === "missing" || permissions?.screenRecording === "missing";
 }
 
-/** A live read shows a working helper (newer than any failed prompt). */
 function liveHelperAnswers(permissions: ComputerUsePermissions | null): boolean {
   return (
     permissions !== null &&
@@ -179,10 +163,6 @@ function liveHelperAnswers(permissions: ComputerUsePermissions | null): boolean 
   );
 }
 
-/**
- * The last Allow outcome, reconciled with the latest live read: a helper that answers now outweighs
- * an earlier no_helper or helper_unreachable, and live grants decide what is still missing.
- */
 function reconcilePrompt(
   permissions: ComputerUsePermissions | null,
   lastPrompt: PermissionPromptOutcome | null,
@@ -193,11 +173,6 @@ function reconcilePrompt(
   return lastPrompt;
 }
 
-/**
- * Why a macOS grant is still off, in one line: the helper has no switch yet (Allow adds it), the
- * switch is on for a stale entry or another copy, or GOAT 2 runs without its helper. Null when
- * nothing is missing.
- */
 export function deriveMacPermissionCause(
   permissions: ComputerUsePermissions | null,
   rawPrompt: PermissionPromptOutcome | null,
@@ -246,12 +221,9 @@ export type SetupPane = "accessibility" | "screen-recording";
 export interface ComputerUseSetupInput {
   readonly platform: "macos" | "linux" | "windows" | "unknown";
   readonly permissions: ComputerUsePermissions | null;
-  /** Another machine: rows stay read-only (grants happen at that machine's screen). */
   readonly remote: boolean;
-  /** The pane whose Allow was clicked and is still waiting for the person. */
   readonly waitingPane: SetupPane | null;
   readonly lastPrompt: PermissionPromptOutcome | null;
-  /** Windows/Linux readiness items (`derivePlatformReadinessChecklist`), already in the caller's language. */
   readonly platformItems?: readonly PlatformPreflightItem[];
 }
 
@@ -278,7 +250,6 @@ function grantRow(
   return note && status !== "ready" ? { ...row, note } : row;
 }
 
-/** The Computer Use setup checklist for one machine. */
 export function deriveComputerUseSetupChecklist(
   input: ComputerUseSetupInput,
   t: SetupChecklistTranslate,
@@ -374,7 +345,6 @@ export function deriveComputerUseSetupChecklist(
   return checklist(rows);
 }
 
-/** The fields of the host's device state (`DeviceServiceState`) the Phone Use checklist reads. */
 export interface PhoneSetupDeviceState {
   readonly hostStatus: string;
   readonly agentAccessEnabled: boolean;
@@ -382,13 +352,10 @@ export interface PhoneSetupDeviceState {
 }
 
 export interface PhoneUseSetupInput {
-  /** Null until the host answered. */
   readonly deviceState: PhoneSetupDeviceState | null;
-  /** The phone-use built-in skill is turned off in Settings > Skills. */
   readonly phoneSkillDisabled: boolean;
 }
 
-/** The Phone Use setup checklist: runtime, a connected phone or simulator, and Phone Use access. */
 export function derivePhoneUseSetupChecklist(input: PhoneUseSetupInput, t: SetupChecklistTranslate): SetupChecklist {
   const state = input.deviceState;
   const runtime: SetupRow = (() => {

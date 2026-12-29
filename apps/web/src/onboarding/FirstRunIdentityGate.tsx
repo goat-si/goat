@@ -1,7 +1,5 @@
-// Part 10: shows first run J0 over the app while this machine has not confirmed its owner name and machine name,
-// and the same card as an editor when the account menu or Settings › Account asks for it. Nothing shows on a host
-// without host_status.machineIdentity, on a phone (the host refuses its identity commands), or while Pen is not
-// running here (nothing could be saved).
+// Identity setup and edits require host_status.machineIdentity and a running Pen.
+// Phones cannot save identity changes because the host refuses their commands.
 import { useState, useSyncExternalStore, type ComponentType } from "react";
 import type { MachineIdentity } from "@goat2/contracts-rs";
 import type { OnboardingIdentityProps } from "./OnboardingIdentity.tsx";
@@ -14,9 +12,7 @@ import { readWelcomeDismissed, readWelcomeInProgress } from "./welcomeProgress.t
 import { closeReplay, readEditor, readReplay, setEditorOpen, subscribeEditor } from "./identityEditorStore.ts";
 export { openIdentityEditor, openWelcomeReplay } from "./identityEditorStore.ts";
 
-// Perf-R6 entry split: the welcome flow and the identity editor show only on a first run, a replay or an edit, so each
-// is its own chunk, fetched when the gate shows it; a chunk that did not load says so in a toast with a retry.
-// Dismissing a failure closes the view as its own close or cancel would.
+// Load each infrequent view on demand. Dismissing a load failure acts like closing that view.
 const WelcomePopup = deferredSurface(() => import("./WelcomePopup.tsx").then((m) => m.WelcomePopup), {
   failed: ({ retry, onClose }) => <DeferredLoadFailedToast retry={retry} onCancel={onClose} />,
 });

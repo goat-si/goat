@@ -2,7 +2,7 @@
 // Filters out browser tab cursors and resting/hidden phases via isDesktopComputerUseCursor.
 import { useSyncExternalStore } from "react";
 import type { AgentCursorPhase } from "@goat2/contracts-rs";
-import { isDesktopComputerUseCursor } from "./agentCursor.ts";
+import { isDesktopComputerUseCursor } from "@goat2/client";
 import type { HostClient } from "./client.ts";
 
 export interface DesktopCursorStatus {

@@ -72,11 +72,7 @@ function opaqueRgb(value: string | undefined): Rgb | null {
   return parsed && parsed.a >= 1 ? [parsed.r * 255, parsed.g * 255, parsed.b * 255] : null;
 }
 
-/**
- * Keeps a signal or link colour readable on every surface it is drawn on (WCAG AA, or as readable as the theme's own
- * text where that is less). A colour that is too weak moves toward the text colour in steps and keeps its hue as long
- * as it can. The built-in palettes pass unchanged; this is for imported themes.
- */
+/** Blend toward text only until each surface meets WCAG AA or its own text contrast, whichever is lower. */
 export function readableSignal(
   preferred: string | undefined,
   text: string | undefined,
@@ -109,10 +105,7 @@ function stepAbove(floor: string | undefined, candidates: ReadonlyArray<string |
   return (lighter ?? distinct[0] ?? steps[0])?.value;
 }
 
-/**
- * The fill of a danger button, the label on it (WCAG AA) and its hover. A theme may name any red, so the label is white,
- * the neutral ink or black, whichever reads first, and hover moves the fill away from the label.
- */
+/** Themes can supply any red, so choose a WCAG AA label and increase its contrast on hover. */
 function dangerFill(danger: string | undefined, canvas: string | undefined): { fill: string; hover: string; label: string } | null {
   const parsed = danger ? parseColorToRgba(danger) : null;
   if (!parsed) return null;
@@ -128,10 +121,7 @@ function dangerFill(danger: string | undefined, canvas: string | undefined): { f
   return { fill: css(fill), hover: css([lift(0), lift(1), lift(2)]), label };
 }
 
-/**
- * The chosen row on a raised surface: the grey of the other chosen rows in light, unless the theme's grey does not show on
- * its own cards, and a tint of the ink in dark (app.css --raised-row-selected).
- */
+/** Tint with ink in dark mode or when the light selection grey blends into raised cards. */
 function raisedSelected(selected: string | undefined, text: string | undefined, dark: boolean, surfaces: ReadonlyArray<string | undefined>): string | undefined {
   const row = opaqueRgb(selected);
   const raised = surfaces.map(opaqueRgb);
@@ -140,7 +130,6 @@ function raisedSelected(selected: string | undefined, text: string | undefined, 
   return ink ? "rgb(" + ink.map(Math.round).join(" ") + " / 0.12)" : undefined;
 }
 
-/** The DESIGN.md surface, ink and border tokens for a palette's resolved colors. */
 export function semanticShellTokens(
   colors: Readonly<Record<string, string>>,
   appearance: ThemeAppearance,

@@ -21,9 +21,8 @@ const MAX_VIRTUAL_EPISODIC_SHARDS: usize = 16;
 /// Maximum total bytes read across all shards for a single virtual episodic date.
 const MAX_VIRTUAL_EPISODIC_TOTAL_BYTES: usize = MEMORY_EPISODIC_SHARD_MAX_BYTES * 4;
 
-/// Derives an optional project hint from `project_key` or the `cwd` basename for search ranking
-/// metadata ONLY. Callers MUST NEVER pass a `cwd`-derived hint into `in_session`,
-/// `enrich_shared_hit`, or episodic visibility checks (use authoritative `req.project_key` only).
+/// A `cwd` basename may rank hits. Only `req.project_key` can establish project membership for
+/// session, enrichment or episodic visibility checks.
 pub(super) fn resolve_project_hint(project_key: Option<&str>, cwd: Option<&str>) -> Option<String> {
     if let Some(pk) = project_key.map(str::trim).filter(|s| !s.is_empty()) {
         return Some(pk.to_owned());
@@ -230,14 +229,10 @@ fn parse_episodic_comment_meta(comment: &str) -> Option<EpisodicEntryMeta> {
     saw_episodic_marker.then_some(meta)
 }
 
-// A daily shard is shared across threads. Its path and an index excerpt cannot establish
-// ownership. Enforce fail-closed scope isolation from the real on-disk heading + entry metadata:
-// 1. Bot-scoped or `bots/` paths are never visible in shared recall.
-// 2. Any `project:<owner>` or `path:projects/<owner>[/...]` restricts visibility strictly to that
-//    project (never falling through to `scope:shared`).
-// 3. Any `path:threads/<id>.md` restricts visibility strictly to that thread.
-// 4. `scope:shared` / `scope:user` (with no project/thread/bot restriction) is visible across
-//    threads; `scope:thread` or absent scope requires a single matching `thread:<id>`.
+// Daily shards span threads. Authorize from on-disk heading and entry metadata, never the shard
+// path or index excerpt. Exclude bot scopes and paths. Project tags and project or thread paths
+// restrict ownership even under shared scope. Without restrictions, shared/user entries cross
+// threads. Thread or absent scope requires one matching thread ID.
 fn visible_entry(
     section: Option<&str>,
     entry_meta: Option<&EpisodicEntryMeta>,
@@ -327,9 +322,8 @@ fn visible_entry(
         }
     }
 
-    // 4. Monotonic scope resolution: an entry comment can narrow a heading scope, never loosen a
-    //    stricter heading scope (e.g. `scope:thread` or unknown heading scope cannot be widened to
-    //    `shared`). In its own project an entry is visible unless a scope narrows it to a thread.
+    // Entry metadata can narrow but never widen a heading scope. Even matching projects must
+    // honor thread restrictions.
     let in_project = !project_owners.is_empty();
     let in_thread = heading_threads.len() == 1 && thread == Some(heading_threads[0].as_str());
     let allows = |scope: Option<&str>| match scope {
@@ -544,9 +538,8 @@ fn enrich_single_markdown_doc(
     Vec::new()
 }
 
-/// Resolves a pure-semantic hit on virtual `episodic/YYYY-MM-DD.md` by locating the referenced
-/// entry (`<!-- mem:<entry_id>` or excerpt body) in the on-disk shard while enforcing
-/// `visible_entry` on its real disk heading + entry metadata.
+/// Locate a virtual semantic hit by entry ID or body in the real shard and apply
+/// `visible_entry` to its heading and entry metadata.
 fn find_virtual_semantic_match_in_shard(
     raw: &str,
     target_entry_id: Option<&str>,
@@ -773,14 +766,10 @@ fn enrich_legacy_jsonl_shard(
     Vec::new()
 }
 
-/// Inspects the matched file (on a blocking thread, bounded to 64 KiB for regular pages and
-/// 256 KiB per shard for episodic shards) to classify `## Current` vs `## History`, extract
-/// frontmatter `id` and explicit `observed:` dates (NEVER file mtime!).
-///
-/// Virtual merged episodic paths (`episodic/YYYY-MM-DD.md`) are resolved against their on-disk
-/// per-device shards (`episodic/YYYY-MM-DD/*.md` and legacy `*.jsonl`) with fail-closed scope
-/// isolation. `authoritative_project` MUST come strictly from `req.project_key` (never from a
-/// `cwd` basename hint).
+/// Read up to 64 KiB per page or 256 KiB per episodic shard on a blocking thread. Classify
+/// Current/History and extract page ID and explicit dates, never mtime. Resolve virtual daily
+/// pages against device Markdown or legacy JSONL shards. Fail closed on scope and use only
+/// `req.project_key` for `authoritative_project`.
 pub(super) fn enrich_shared_hit(
     memory_root: Option<&Path>,
     recall_hit: &RecallSearchHit,
@@ -928,9 +917,8 @@ pub(super) fn enrich_shared_hit(
     }]
 }
 
-/// Enriches a single line match (for pure semantic hits with zero lexical overlap) by locating
-/// `target_line` (or the nearest following verified content line) and capturing its section,
-/// `## History` classification, and explicit `observed:`/`superseded:` dates.
+/// For semantic hits without lexical overlap, read section and observed/superseded dates at the
+/// target or next verified content line.
 fn enrich_line_at(
     raw: &str,
     body_start_offset: usize,

@@ -93,6 +93,30 @@ final class Build33FastRecoveryTests: XCTestCase {
         client.handleSceneDidEnterBackground()
     }
 
+    /// Regression (C-Gate P1-1): when the foreground watchdog evicts the sole offline host's
+    /// stalled pending dial, it must schedule exponential backoff instead of treating the host as
+    /// stranded and immediately resetting backoff into a reconnect storm.
+    func testForegroundWatchdogStalledDialEvictionSchedulesBackoffWithoutStorm() async throws {
+        let host = try await SlowNetHost(connected: false), client = host.client
+        client.connectionRecovery.updateIntervals { $0.settleDeadline = 0.05 }
+        func isDialing() -> Bool { client.lock.withLock { client.pendingSocketIDByEnv["env-1"] != nil } }
+        await eventually("It dials") { isDialing() }
+
+        client.runForegroundReconnectWatchdogTickForTesting(now: Date().addingTimeInterval(9))
+
+        let state = client.lock.withLock {
+            (
+                hasPending: client.pendingSocketIDByEnv["env-1"] != nil,
+                hasBackoffTimer: client.reconnectWorkItemByEnv["env-1"] != nil,
+                attempts: client.reconnectAttemptByEnv["env-1"] ?? 0
+            )
+        }
+        XCTAssertFalse(state.hasPending, "Stalled pending dial must be evicted without an immediate storm redial")
+        XCTAssertTrue(state.hasBackoffTimer, "Evicted offline host must enter scheduled reconnect backoff")
+        XCTAssertGreaterThanOrEqual(state.attempts, 1, "Backoff attempt counter must not be reset to zero")
+        client.handleSceneDidEnterBackground()
+    }
+
     /// The app was away while 600 lines were written. The 500 between came as one page, too large for the link: the socket was closed
     /// for its silence, the newest page came on the next one, and the same large page was asked for again, without end.
     func testTheLinesBetweenComeInSmallPiecesAfterTheirSocketWasClosed() async throws {

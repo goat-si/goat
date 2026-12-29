@@ -1,5 +1,3 @@
-// Shared hook wiring the unified morphing Composer Primary Action Button (Live <-> Live Active <-> Send <-> Stop).
-// Zero React `useEffect` hooks; eliminates the awkward 3-button right cluster across Threads, Bots, and AgentDetail.
 import type { LiveVoiceMode } from "@goat2/contracts-rs";
 import { useWebT } from "../i18n/index.ts";
 import {
@@ -18,7 +16,6 @@ export interface ComposerLiveActionInput {
   readonly disabled?: boolean | undefined;
   /** True whenever draft text, attachments, uploads, editing, or dock input makes the composer non-empty. */
   readonly hasAnyDraftOrAttachment: boolean;
-  /** True when the turn is running and the primary slot should display Stop. */
   readonly showStop: boolean;
 }
 

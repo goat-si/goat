@@ -1,5 +1,4 @@
-//! Wiring adapters connecting [`super::server::Core`] to P3-C (`SocketKicks`, `MeterState`, `Traffic`), P3-D
-//! (`RelayFactory`, `EntitlementGate`, `AccountRoomHost`), and `serve::LogSink`.
+//! Connect [`super::server::Core`] to policy, metering, traffic and account rooms.
 
 use std::io::{self, Write};
 use std::sync::Arc;
@@ -32,8 +31,7 @@ use crate::serve::server::{BuiltRelay, RelayFactory, RelayParts};
 use crate::serve::{LogSink, TrafficWriter};
 use crate::service::Peer;
 
-/// Concrete [`RelayFactory`] building a full [`Relay`] backed by P3-A (`Room`/`Transport`/`Budget`),
-/// P3-B (`tunnel`), P3-C (`policy`/`accounting`), and P3-D (`serve`/`extensions`).
+/// [`RelayFactory`] for the full [`Relay`].
 #[derive(Clone, Copy, Debug, Default)]
 pub struct CoreRelayFactory;
 
@@ -74,7 +72,7 @@ impl RelayFactory for CoreRelayFactory {
     }
 }
 
-/// [`MeterState`] adapter backed directly by P3-C's [`MeterBook`].
+/// [`MeterState`] backed by [`MeterBook`].
 #[derive(Clone)]
 pub struct CoreMeterState {
     meter: Arc<MeterBook>,

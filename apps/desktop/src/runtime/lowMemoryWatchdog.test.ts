@@ -438,5 +438,63 @@ describe("Desktop H-23 low-memory watchdog", () => {
     assert.match(source, /windowPrivateBytes\.read\(report\)/u);
     assert.match(source, /ipcMain\.on\(IPC_CHANNELS\.RENDERER_MEMORY_SAMPLE, onRendererMemorySample\)/u);
     assert.match(source, /ipcMain\.removeListener\(IPC_CHANNELS\.RENDERER_MEMORY_SAMPLE, onRendererMemorySample\)/u);
+    assert.match(source, /BLUR_WATCHDOG_MIN_INTERVAL_MS = 10_000/u);
+    assert.match(source, /powerMonitor\.on\("suspend", onPowerSuspend\)/u);
+    assert.match(source, /powerMonitor\.on\("resume", onPowerResume\)/u);
+    assert.match(source, /powerMonitor\.on\("on-battery", onBatteryPower\)/u);
+    assert.match(source, /powerMonitor\.on\("on-ac", onAcPower\)/u);
+    assert.match(source, /powerMonitor\.removeListener\("suspend", onPowerSuspend\)/u);
+    assert.match(source, /powerMonitor\.removeListener\("resume", onPowerResume\)/u);
+    assert.match(source, /powerMonitor\.removeListener\("on-battery", onBatteryPower\)/u);
+    assert.match(source, /powerMonitor\.removeListener\("on-ac", onAcPower\)/u);
+  });
+
+  it("pauses periodic polling during suspend and slows polling on battery power", (t) => {
+    t.mock.timers.enable({ apis: ["setInterval"] });
+    let samples = 0;
+    const watchdog = createLowMemoryWatchdog({
+      enabled: true,
+      platform: "darwin",
+      intervalMs: 60_000,
+      batteryIntervalMs: 180_000,
+      initiallyOnBattery: true,
+      readRssBytes: () => {
+        samples += 1;
+        return 120 * MiB;
+      },
+      readHeapUsedBytes: () => 20 * MiB,
+      readAppMetrics: () => appOf(300 * MiB),
+      reclaimMainHeap: () => ({ reclaimed: false, freedBytes: 0 }),
+      reclaimRenderers: async () => 0,
+      publishEvent: () => undefined,
+      log: () => undefined,
+    });
+
+    // On battery: 60s and 120s should not fire; 180s fires once.
+    t.mock.timers.tick(120_000);
+    assert.equal(samples, 0);
+    t.mock.timers.tick(60_000);
+    assert.equal(samples, 1);
+
+    // Pausing stops periodic polling completely.
+    watchdog.setPaused(true);
+    t.mock.timers.tick(600_000);
+    assert.equal(samples, 1);
+
+    // Switching to AC while paused stays paused until resumed.
+    watchdog.setPowerMode("ac");
+    t.mock.timers.tick(120_000);
+    assert.equal(samples, 1);
+
+    // Resuming on AC polls at the 60s cadence.
+    watchdog.setPaused(false);
+    t.mock.timers.tick(60_000);
+    assert.equal(samples, 2);
+    t.mock.timers.tick(60_000);
+    assert.equal(samples, 3);
+
+    watchdog.dispose();
+    t.mock.timers.tick(300_000);
+    assert.equal(samples, 3);
   });
 });

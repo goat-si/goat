@@ -1,18 +1,11 @@
 import { useLatestRef } from "../lib/useLatest.ts";
-// The person's provider order (host setting `providerOrder`, goat-si/goat#4257): Settings > Providers reads and saves it
-// for the machine the settings scope names; the model picker's rail reads this machine's.
-//
-// A saved order shows at once and stays until the host's settings frame carries it. A frame that repeats an order this
-// screen saved a moment earlier (two quick moves) is an echo and leaves the newest one on screen; any other new order
-// (another window or device) wins. A refused save puts the host's order back. Reordering is off while the host's
-// settings are unknown, while this machine is disconnected, and on a host whose settings frame has no `providerOrder`
-// (a build before the setting, which would take the write and drop it).
-//
-// The same feed carries the account settings of a host that keeps them itself (hostAccounts.ts). Those edits go to the
-// host one entry at a time (patch_provider_accounts), so two windows changing different accounts both keep their change.
+// Ignore echoes of earlier saves but accept external changes and roll back refused saves. Require a live
+// providerOrder setting because older hosts silently drop writes. Patch accounts separately to preserve concurrent
+// edits.
 import { useEffect, useReducer, useRef, useState, useSyncExternalStore } from "react";
 import type { HostSettings, MachineRef, ProviderAccountEdit } from "@goat2/contracts-rs";
 import { confirmWithDialogFallback } from "../confirmDialog.ts";
+import { hostStatusSubscriber } from "../host/hostStatusFlag.ts";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
 import "../i18n/groups/providers.ts";
 import { webT } from "../i18n/index.ts";
@@ -101,8 +94,16 @@ export function useProviderOrder({ scoped, machine: other = null }: { scoped: bo
 
   const [state, dispatch] = useReducer(providerOrderReducer, { live: null, pending: null });
   const [accountsState, dispatchAccounts] = useReducer(hostAccountsReducer, NO_HOST_ACCOUNTS);
-  const flag = useSyncExternalStore(client && typeof client.subscribe === "function" ? client.subscribe : never,
-    () => (typeof client?.multiAccountSettings === "function" ? client.multiAccountSettings() : false));
+  const flagSubscribe =
+    client && typeof client.watchHostStatus === "function"
+      ? hostStatusSubscriber(client)
+      : client && typeof client.subscribe === "function"
+        ? client.subscribe
+        : never;
+  const flag = useSyncExternalStore(
+    flagSubscribe,
+    () => (typeof client?.multiAccountSettings === "function" ? client.multiAccountSettings() : false),
+  );
   // The flag is unknown while the link is down; what the host said before stands until it says otherwise.
   const [keepsAccounts, setKeepsAccounts] = useState(flag);
   if (flag !== null && flag !== keepsAccounts) setKeepsAccounts(flag);
@@ -123,10 +124,16 @@ export function useProviderOrder({ scoped, machine: other = null }: { scoped: bo
     }
     if (typeof client.watchSettings !== "function") return;
     const stopSettings = client.watchSettings(onSettings);
-    if (typeof client.subscribe !== "function" || typeof client.getSnapshot !== "function") return stopSettings;
+    const subscribeConn =
+      typeof client.subscribeConnection === "function"
+        ? client.subscribeConnection
+        : typeof client.subscribe === "function"
+          ? client.subscribe
+          : null;
+    if (!subscribeConn || typeof client.getSnapshot !== "function") return stopSettings;
     const sync = () => setConnected(client.getSnapshot().connection === "open");
     sync();
-    const stopConnection = client.subscribe(sync);
+    const stopConnection = subscribeConn(sync);
     return () => {
       stopConnection();
       stopSettings();

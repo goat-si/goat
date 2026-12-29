@@ -38,7 +38,45 @@ private enum PendingSocketGenerationAssociation {
     }
 }
 
+private final class ObservedSocketOpenPathTracker: @unchecked Sendable {
+    private let lock = NSLock()
+    private var pathByEnv: [String: (socketID: String, path: String)] = [:]
+
+    func record(environmentID: String, socketID: String, path: String) {
+        lock.withLock { pathByEnv[environmentID] = (socketID, path) }
+    }
+
+    func clear(environmentID: String, socketID: String) {
+        lock.withLock {
+            if pathByEnv[environmentID]?.socketID == socketID {
+                pathByEnv.removeValue(forKey: environmentID)
+            }
+        }
+    }
+
+    func path(for environmentID: String) -> String? {
+        lock.withLock { pathByEnv[environmentID]?.path }
+    }
+}
+
+private enum ObservedSocketOpenPathAssociation {
+    nonisolated(unsafe) static var key: UInt8 = 0
+    static func tracker(for bridge: UniFFINativeClientBridge) -> ObservedSocketOpenPathTracker {
+        bridge.lock.withLock {
+            if let existing = objc_getAssociatedObject(bridge, &key) as? ObservedSocketOpenPathTracker { return existing }
+            let created = ObservedSocketOpenPathTracker()
+            objc_setAssociatedObject(bridge, &key, created, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+            return created
+        }
+    }
+}
+
 extension UniFFINativeClientBridge {
+    /// Last observed live socket open path (`"DIRECT"` / `"RELAY"`) reported by Rust `ManagedSocketListener.onOpen`.
+    public func observedSocketOpenPath(environmentID: String) -> String? {
+        ObservedSocketOpenPathAssociation.tracker(for: self).path(for: environmentID)
+    }
+
     /// R-18A `ManagedSocketListener` replacing the legacy 170-line `PenSocketListener`:
     /// Rust `InternalPenSocketBridge` handles `offer_zstd_for_socket` (+ GSB1), `attach_socket`,
     /// inline `ping`->`pong`, zero-ping-pong `ingest_raw_frame_with_peek`, `on_socket_closed`,
@@ -52,6 +90,16 @@ extension UniFFINativeClientBridge {
             autoreleasepool {
                 guard let bridge else { return }
                 PendingSocketGenerationAssociation.tracker(for: bridge).remove(socketID: event.socketId)
+                let path = switch event.path {
+                case .direct: "DIRECT"
+                case .relay: "RELAY"
+                case .unknown: "UNKNOWN"
+                }
+                ObservedSocketOpenPathAssociation.tracker(for: bridge).record(
+                    environmentID: event.environmentId,
+                    socketID: event.socketId,
+                    path: path
+                )
                 bridge.ffiLifecycleLock.withLock {
                     bridge.recordAttachmentEpoch(
                         environmentID: event.environmentId,
@@ -67,6 +115,10 @@ extension UniFFINativeClientBridge {
             autoreleasepool {
                 guard let bridge else { return }
                 PendingSocketGenerationAssociation.tracker(for: bridge).remove(socketID: event.socketId)
+                ObservedSocketOpenPathAssociation.tracker(for: bridge).clear(
+                    environmentID: event.environmentId,
+                    socketID: event.socketId
+                )
                 GoatCoreLog.warning(
                     "Pen managed socket closed env=\(event.environmentId) socketId=\(event.socketId) code=\(event.code) " +
                         "clean=\(event.clean) refusalReason=\(event.refusalReason ?? "none") reason=\(event.reason)"

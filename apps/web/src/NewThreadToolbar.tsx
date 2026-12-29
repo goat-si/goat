@@ -67,7 +67,6 @@ function NewThreadToolbarContent({ hasHostClient, hasMachinePicker, trailing, su
     );
   }
 
-  // Omit the sub-tray completely when there are no visible controls (e.g. No project on a single-machine host).
   const showWorkspaces = hasHostClient && !draft.machine && !isHostedWeb();
   const showFolders = !draft.namedWorkspace && !draft.machine && (supportsAdditionalFolders || additionalNewThreadRoots(draft).length > 0);
   if (!showWorkspaces && !showFolders && !hasMachinePicker && !remoteOffersWorktree && !missingProject && !showGitControls) {
@@ -129,7 +128,6 @@ function NewThreadToolbarWithHost({ trailing, supportsAdditionalFolders }: { rea
   return <NewThreadToolbarContent hasHostClient hasMachinePicker={hasMachinePicker} trailing={trailing} supportsAdditionalFolders={supportsAdditionalFolders} />;
 }
 
-/** trailing: the composer footer's right end (MUX-2: the quiet "Open terminal (⌘J)" ghost, ml-auto). */
 export function NewThreadToolbar({ trailing, supportsAdditionalFolders = false }: { readonly trailing?: ReactNode; readonly supportsAdditionalFolders?: boolean } = {}) {
   // The machine picker talks to the host; a toolbar rendered without one (tests, previews) shows only this machine.
   const hostClient = useOptionalHostClient();

@@ -50,6 +50,10 @@ impl Waits {
         self.last.borrow().clone()
     }
 
+    async fn silent(&self, what: &str) {
+        eventually(what, || self.state() == Some(ProviderWaitState::Silent)).await;
+    }
+
     fn state(&self) -> Option<ProviderWaitState> {
         self.now().map(|w| w.state)
     }
@@ -88,8 +92,9 @@ fn retry(t: &T, id: &ThreadId, class: ProviderFailureClass, attempt: u32, delay_
 #[tokio::test]
 async fn usage_limit_retry_waits_for_the_active_run_to_finish() {
     let t = setup(manual()).await;
-    let id = start_user_thread(&t, "ul-active-start", Some("retry me")).await;
-    eventually("run active", || running(&t, &id)).await;
+    let id = t
+        .start_running("ul-active-start", "retry me", "run active")
+        .await;
     retry(&t, &id, ProviderFailureClass::UsageLimit, 1, None);
     eventually("usage limit is open", || {
         t.host
@@ -102,20 +107,9 @@ async fn usage_limit_retry_waits_for_the_active_run_to_finish() {
     })
     .await;
     let run_id = t.host.store().card(&id).unwrap().active_run_id.unwrap();
-    let retry_thread = |key: &str| ClientFrame::RetryThread {
-        machine: None,
-        req_id: key.into(),
-        client_request_id: key.into(),
-        thread_id: id.clone(),
-        skip_setup: None,
-        expected_run_id: Some(run_id.clone()),
-    };
+    let retry_thread = |key: &str| retry_command(id.clone(), key, key, Some(run_id.clone()));
 
-    let error = t
-        .host
-        .command(retry_thread("ul-retry-active"))
-        .await
-        .unwrap_err();
+    let error = t.command_err(retry_thread("ul-retry-active")).await;
     assert_eq!(error.reason, "not_allowed");
     assert!(
         error.message.contains("active run") && error.message.contains("usage limit"),
@@ -132,13 +126,10 @@ async fn usage_limit_retry_waits_for_the_active_run_to_finish() {
         },
     ));
     eventually("run finished", || {
-        finished(&t, &id).iter().any(|run| run.run_id == run_id)
+        run_finishes(&t, &id).iter().any(|run| run.run_id == run_id)
     })
     .await;
-    t.host
-        .command(retry_thread("ul-retry-finished"))
-        .await
-        .unwrap();
+    t.command_ok(retry_thread("ul-retry-finished")).await;
     eventually("retry starts", || {
         running(&t, &id)
             && t.host.store().card(&id).unwrap().active_run_id.as_ref() != Some(&run_id)
@@ -149,8 +140,9 @@ async fn usage_limit_retry_waits_for_the_active_run_to_finish() {
 #[tokio::test]
 async fn session_usage_limit_retry_refuses_a_stale_run_id() {
     let t = setup(manual()).await;
-    let id = start_user_thread(&t, "ul-session-start", Some("retry the latest run")).await;
-    eventually("run active", || running(&t, &id)).await;
+    let id = t
+        .start_running("ul-session-start", "retry the latest run", "run active")
+        .await;
     let run_id = t.host.store().card(&id).unwrap().active_run_id.unwrap();
     assert!(t.fake.emit(
         &id,
@@ -162,7 +154,7 @@ async fn session_usage_limit_retry_refuses_a_stale_run_id() {
         },
     ));
     eventually("run failed", || {
-        finished(&t, &id).iter().any(|run| run.run_id == run_id)
+        run_finishes(&t, &id).iter().any(|run| run.run_id == run_id)
     })
     .await;
     assert!(t.fake.emit(
@@ -184,25 +176,15 @@ async fn session_usage_limit_retry_refuses_a_stale_run_id() {
     })
     .await;
 
-    let retry_thread = |key: &str, expected_run_id| ClientFrame::RetryThread {
-        machine: None,
-        req_id: key.into(),
-        client_request_id: key.into(),
-        thread_id: id.clone(),
-        skip_setup: None,
-        expected_run_id: Some(expected_run_id),
-    };
+    let retry_thread =
+        |key: &str, expected_run_id| retry_command(id.clone(), key, key, Some(expected_run_id));
     let error = t
-        .host
-        .command(retry_thread("ul-session-stale", RunId::new("older-run")))
-        .await
-        .unwrap_err();
+        .command_err(retry_thread("ul-session-stale", RunId::new("older-run")))
+        .await;
     assert_eq!(error.reason, "not_allowed");
     assert!(error.message.contains("different run"), "{error:?}");
-    t.host
-        .command(retry_thread("ul-session-current", run_id))
-        .await
-        .unwrap();
+    t.command_ok(retry_thread("ul-session-current", run_id))
+        .await;
     eventually("current run can be retried", || running(&t, &id)).await;
 }
 
@@ -223,24 +205,13 @@ fn retry_rows(t: &T, id: &ThreadId) -> Vec<(TurnItemStatus, u32, String)> {
         .collect()
 }
 
-fn finished(t: &T, id: &ThreadId) -> Vec<goat2_contracts::RunFinished> {
-    events(t, id)
-        .into_iter()
-        .filter_map(|e| match e {
-            LogEvent::RunFinished(f) => Some(f),
-            _ => None,
-        })
-        .collect()
-}
-
 #[tokio::test]
 async fn a_provider_retry_shows_its_cause_and_attempt_until_the_model_answers() {
     let t = setup_with(manual(), |o| {
         o.provider_wait = budgets(60_000, 60_000, 60_000)
     })
     .await;
-    let id = start_user_thread(&t, "pw-recover", Some("go")).await;
-    eventually("running", || running(&t, &id)).await;
+    let id = t.start_running("pw-recover", "go", "running").await;
     let waits = Waits::new(&t, &id);
     retry(&t, &id, ProviderFailureClass::TransportError, 1, Some(2000));
     eventually("retrying 1", || {
@@ -325,8 +296,8 @@ async fn a_provider_retry_shows_its_cause_and_attempt_until_the_model_answers() 
         )]
     );
     assert!(t.fake.finish_turn(&id, "done"));
-    eventually("run finished", || finished(&t, &id).len() == 1).await;
-    assert_eq!(finished(&t, &id)[0].outcome, RunOutcome::Completed);
+    eventually("run finished", || run_finishes(&t, &id).len() == 1).await;
+    assert_eq!(run_finishes(&t, &id)[0].outcome, RunOutcome::Completed);
 }
 
 #[tokio::test]
@@ -339,12 +310,12 @@ async fn silence_after_a_connection_retry_stops_the_turn_and_fails_the_run_with_
         "text": "go", "mode": "followup", "quotedMessage": quote,
     }))
     .unwrap();
-    t.host.command(send).await.unwrap();
+    t.command_ok(send).await;
     eventually("running", || running(&t, &id)).await;
     let waits = Waits::new(&t, &id);
     retry(&t, &id, ProviderFailureClass::TransportError, 3, None);
-    eventually("run failed", || finished(&t, &id).len() == 1).await;
-    let end = &finished(&t, &id)[0];
+    eventually("run failed", || run_finishes(&t, &id).len() == 1).await;
+    let end = &run_finishes(&t, &id)[0];
     assert_eq!(end.outcome, RunOutcome::Failed, "{end:?}");
     let reason = end.reason.clone().unwrap();
     assert!(
@@ -368,15 +339,8 @@ async fn silence_after_a_connection_retry_stops_the_turn_and_fails_the_run_with_
     .await;
     assert_eq!(waits.now().unwrap().retry.unwrap().attempt, 3);
     // Retry (retry_thread) sends the run's message again, once, and a new run starts.
-    let retry_frame = |key: &str| ClientFrame::RetryThread {
-        machine: None,
-        req_id: format!("r-{key}"),
-        client_request_id: key.into(),
-        thread_id: id.clone(),
-        skip_setup: None,
-        expected_run_id: None,
-    };
-    t.host.command(retry_frame("pw-retry-1")).await.unwrap();
+    let retry_frame = |key: &str| retry_command(id.clone(), format!("r-{key}"), key, None);
+    t.command_ok(retry_frame("pw-retry-1")).await;
     eventually("next run clears it", || {
         running(&t, &id) && waits.state().is_none()
     })
@@ -392,15 +356,14 @@ async fn silence_after_a_connection_retry_stops_the_turn_and_fails_the_run_with_
         .collect();
     assert_eq!(sent, vec![("go".to_owned(), quote)]);
     // Nothing is shown any more: a second Retry is a workspace retry, refused.
-    let refused = t.host.command(retry_frame("pw-retry-2")).await.unwrap_err();
+    let refused = t.command_err(retry_frame("pw-retry-2")).await;
     assert_eq!(refused.reason, "not_allowed", "{refused:?}");
 }
 
 #[tokio::test]
 async fn silence_without_a_retry_is_shown_only_while_nothing_is_pending() {
     let t = setup_with(manual(), |o| o.provider_wait = budgets(60_000, 60_000, 300)).await;
-    let id = start_user_thread(&t, "pw-silent", Some("go")).await;
-    eventually("running", || running(&t, &id)).await;
+    let id = t.start_running("pw-silent", "go", "running").await;
     let waits = Waits::new(&t, &id);
     let turn = t.fake.active_turn(&id).unwrap();
     // A running item (a tool): silence is expected.
@@ -417,18 +380,8 @@ async fn silence_without_a_retry_is_shown_only_while_nothing_is_pending() {
     tokio::time::sleep(Duration::from_millis(900)).await;
     assert_eq!(waits.state(), None, "a running tool is not silence");
     tool.status = TurnItemStatus::Completed;
-    assert!(t.fake.emit(
-        &id,
-        EngineEvent::ItemCompleted {
-            turn_id: turn.clone(),
-            item: Box::new(tool),
-            locator: None,
-        },
-    ));
-    eventually("silent", || {
-        waits.state() == Some(ProviderWaitState::Silent)
-    })
-    .await;
+    assert!(t.emit_item(&id, &turn, tool));
+    waits.silent("silent").await;
     let wait = waits.now().unwrap();
     assert!(
         wait.failure.is_none() && wait.gives_up_at.is_none(),
@@ -445,7 +398,7 @@ async fn silence_without_a_retry_is_shown_only_while_nothing_is_pending() {
     ));
     eventually("answered", || waits.state().is_none()).await;
     assert!(running(&t, &id));
-    assert!(finished(&t, &id).is_empty());
+    assert!(run_finishes(&t, &id).is_empty());
 }
 
 /// Owner report 2026-12-05 (Desk A): the agent slept 14 minutes on Codex `sleep` while its gate
@@ -454,8 +407,7 @@ async fn silence_without_a_retry_is_shown_only_while_nothing_is_pending() {
 #[tokio::test]
 async fn a_tool_the_turn_waits_on_without_an_item_is_not_silence() {
     let t = setup_with(manual(), |o| o.provider_wait = budgets(60_000, 60_000, 300)).await;
-    let id = start_user_thread(&t, "pw-sleep", Some("go")).await;
-    eventually("running", || running(&t, &id)).await;
+    let id = t.start_running("pw-sleep", "go", "running").await;
     let waits = Waits::new(&t, &id);
     let turn = t.fake.active_turn(&id).unwrap();
     let wait = |waiting: bool| EngineEvent::ToolWait {
@@ -471,10 +423,7 @@ async fn a_tool_the_turn_waits_on_without_an_item_is_not_silence() {
         "never a row of its own"
     );
     assert!(t.fake.emit(&id, wait(false)));
-    eventually("silent after the sleep", || {
-        waits.state() == Some(ProviderWaitState::Silent)
-    })
-    .await;
+    waits.silent("silent after the sleep").await;
     assert!(running(&t, &id));
 }
 
@@ -483,8 +432,7 @@ async fn a_tool_the_turn_waits_on_without_an_item_is_not_silence() {
 #[tokio::test]
 async fn model_text_settles_a_tool_wait_whose_end_never_came() {
     let t = setup_with(manual(), |o| o.provider_wait = budgets(60_000, 60_000, 300)).await;
-    let id = start_user_thread(&t, "pw-sleep-lost", Some("go")).await;
-    eventually("running", || running(&t, &id)).await;
+    let id = t.start_running("pw-sleep-lost", "go", "running").await;
     let waits = Waits::new(&t, &id);
     let turn = t.fake.active_turn(&id).unwrap();
     assert!(t.fake.emit(
@@ -515,10 +463,9 @@ async fn model_text_settles_a_tool_wait_whose_end_never_came() {
             text: "back".into(),
         },
     ));
-    eventually("silent after the model went quiet again", || {
-        waits.state() == Some(ProviderWaitState::Silent)
-    })
-    .await;
+    waits
+        .silent("silent after the model went quiet again")
+        .await;
 }
 
 /// Any event of the thread is a sign of life (v1 ProviderRetryStallWatch.ts:34-53): an engine
@@ -526,28 +473,14 @@ async fn model_text_settles_a_tool_wait_whose_end_never_came() {
 #[tokio::test]
 async fn an_event_of_another_turn_ends_the_silence_notice() {
     let t = setup_with(manual(), |o| o.provider_wait = budgets(60_000, 60_000, 300)).await;
-    let id = start_user_thread(&t, "pw-other-turn", Some("go")).await;
-    eventually("running", || running(&t, &id)).await;
+    let id = t.start_running("pw-other-turn", "go", "running").await;
     let waits = Waits::new(&t, &id);
-    eventually("silent", || {
-        waits.state() == Some(ProviderWaitState::Silent)
-    })
-    .await;
+    waits.silent("silent").await;
     let mut late = late_text(&id, "late-other", "done");
     late.status = TurnItemStatus::Completed;
-    assert!(t.fake.emit(
-        &id,
-        EngineEvent::ItemCompleted {
-            turn_id: "an-earlier-turn".into(),
-            item: Box::new(late),
-            locator: None,
-        },
-    ));
+    assert!(t.emit_item(&id, "an-earlier-turn", late));
     eventually("another turn's event ends it", || waits.state().is_none()).await;
-    eventually("silent again", || {
-        waits.state() == Some(ProviderWaitState::Silent)
-    })
-    .await;
+    waits.silent("silent again").await;
     assert!(running(&t, &id));
 }
 
@@ -556,13 +489,9 @@ async fn an_event_of_another_turn_ends_the_silence_notice() {
 #[tokio::test]
 async fn a_message_reaching_the_thread_ends_the_silence_notice() {
     let t = setup_with(manual(), |o| o.provider_wait = budgets(60_000, 60_000, 300)).await;
-    let id = start_user_thread(&t, "pw-inbound", Some("go")).await;
-    eventually("running", || running(&t, &id)).await;
+    let id = t.start_running("pw-inbound", "go", "running").await;
     let waits = Waits::new(&t, &id);
-    eventually("silent", || {
-        waits.state() == Some(ProviderWaitState::Silent)
-    })
-    .await;
+    waits.silent("silent").await;
     send(&t, &id, "pw-report", "child report", InputMode::Followup).await;
     eventually("an inbound message ends it", || waits.state().is_none()).await;
     assert!(running(&t, &id));
@@ -574,26 +503,17 @@ async fn stop_during_a_retry_interrupts_the_run_and_settles_its_row() {
         o.provider_wait = budgets(60_000, 60_000, 60_000)
     })
     .await;
-    let id = start_user_thread(&t, "pw-stop", Some("go")).await;
-    eventually("running", || running(&t, &id)).await;
+    let id = t.start_running("pw-stop", "go", "running").await;
     let waits = Waits::new(&t, &id);
     retry(&t, &id, ProviderFailureClass::UsageLimit, 1, Some(30_000));
     eventually("retrying", || {
         waits.state() == Some(ProviderWaitState::Retrying)
     })
     .await;
-    t.host
-        .command(ClientFrame::StopThread {
-            machine: None,
-            req_id: "r-pw-stop-stop".into(),
-            client_request_id: "pw-stop-stop".into(),
-            thread_id: id.clone(),
-            expected_run_id: None,
-        })
-        .await
-        .unwrap();
-    eventually("stopped", || finished(&t, &id).len() == 1).await;
-    assert_eq!(finished(&t, &id)[0].outcome, RunOutcome::Interrupted);
+    t.command_ok(stop_frame(id.clone(), "r-pw-stop-stop", "pw-stop-stop"))
+        .await;
+    eventually("stopped", || run_finishes(&t, &id).len() == 1).await;
+    assert_eq!(run_finishes(&t, &id)[0].outcome, RunOutcome::Interrupted);
     assert_eq!(
         retry_rows(&t, &id)
             .iter()
@@ -610,8 +530,7 @@ async fn a_late_item_is_no_recovery_but_keeps_a_connection_retry_alive_for_a_who
         o.provider_wait = budgets(60_000, 3_000, 60_000)
     })
     .await;
-    let id = start_user_thread(&t, "pw-late", Some("go")).await;
-    eventually("running", || running(&t, &id)).await;
+    let id = t.start_running("pw-late", "go", "running").await;
     let waits = Waits::new(&t, &id);
     retry(&t, &id, ProviderFailureClass::TransportError, 1, None);
     eventually("retrying", || {
@@ -623,18 +542,11 @@ async fn a_late_item_is_no_recovery_but_keeps_a_connection_retry_alive_for_a_who
     // A late tool result of the turn before the retry (v1 never recovers on item/completed).
     let mut tool = late_text(&id, "late-tool", "result");
     tool.status = TurnItemStatus::Completed;
-    assert!(t.fake.emit(
-        &id,
-        EngineEvent::ItemCompleted {
-            turn_id: t.fake.active_turn(&id).unwrap(),
-            item: Box::new(tool),
-            locator: None,
-        },
-    ));
+    assert!(t.emit_item(&id, &t.fake.active_turn(&id).unwrap(), tool));
     // Past the first window (3 s from the retry), inside the new one (3 s from the late item).
     tokio::time::sleep_until((signalled + Duration::from_millis(4_000)).into()).await;
     assert!(
-        finished(&t, &id).is_empty(),
+        run_finishes(&t, &id).is_empty(),
         "a sign of life moves the window"
     );
     assert_eq!(
@@ -643,8 +555,8 @@ async fn a_late_item_is_no_recovery_but_keeps_a_connection_retry_alive_for_a_who
         "not a recovery"
     );
     assert!(retry_rows(&t, &id).is_empty(), "no recovered row");
-    eventually("run failed", || finished(&t, &id).len() == 1).await;
-    assert_eq!(finished(&t, &id)[0].outcome, RunOutcome::Failed);
+    eventually("run failed", || run_finishes(&t, &id).len() == 1).await;
+    assert_eq!(run_finishes(&t, &id)[0].outcome, RunOutcome::Failed);
     assert_eq!(
         retry_rows(&t, &id)
             .iter()
@@ -657,8 +569,7 @@ async fn a_late_item_is_no_recovery_but_keeps_a_connection_retry_alive_for_a_who
 #[tokio::test]
 async fn a_turn_that_completes_as_the_host_gives_up_completes_the_run_and_clears_the_wait() {
     let t = setup_with(manual(), |o| o.provider_wait = budgets(60_000, 300, 60_000)).await;
-    let id = start_user_thread(&t, "pw-race", Some("go")).await;
-    eventually("running", || running(&t, &id)).await;
+    let id = t.start_running("pw-race", "go", "running").await;
     let waits = Waits::new(&t, &id);
     // The engine takes the stop late, as when its answer was already on the way.
     t.fake.hold_interrupts(true);
@@ -679,8 +590,8 @@ async fn a_turn_that_completes_as_the_host_gives_up_completes_the_run_and_clears
         "the row waits for the turn's end"
     );
     assert!(t.fake.finish_turn(&id, "made it"));
-    eventually("run finished", || finished(&t, &id).len() == 1).await;
-    assert_eq!(finished(&t, &id)[0].outcome, RunOutcome::Completed);
+    eventually("run finished", || run_finishes(&t, &id).len() == 1).await;
+    assert_eq!(run_finishes(&t, &id)[0].outcome, RunOutcome::Completed);
     assert_eq!(
         retry_rows(&t, &id)
             .iter()
@@ -691,16 +602,12 @@ async fn a_turn_that_completes_as_the_host_gives_up_completes_the_run_and_clears
     eventually("cleared", || waits.state().is_none()).await;
     // Nothing to send again: Retry is a workspace retry, refused.
     let refused = t
-        .host
-        .command(ClientFrame::RetryThread {
-            machine: None,
-            req_id: "r-pw-race-retry".into(),
-            client_request_id: "pw-race-retry".into(),
-            thread_id: id.clone(),
-            skip_setup: None,
-            expected_run_id: None,
-        })
-        .await
-        .unwrap_err();
+        .command_err(retry_command(
+            id.clone(),
+            "r-pw-race-retry",
+            "pw-race-retry",
+            None,
+        ))
+        .await;
     assert_eq!(refused.reason, "not_allowed", "{refused:?}");
 }

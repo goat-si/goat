@@ -1,22 +1,14 @@
 // Parity-Pair: crates/goat2-client-core/src/indexes/remote_id.rs
-// Machine-scoped thread identity, shared by the web store and the phone runtime. Two encodings exist, each persisted by
-// its client, so they stay distinct:
-// - store keys (web HostClient cards map, sidebar, links): a remote thread is `:remote:["<nodeId>","<threadId>"]`, a local
-//   one its raw id (`threadKey`, `threadKeyParts`);
-// - runtime thread ids (the phone's v1 thread refs): `goat2-remote:<encoded nodeId>:<threadId>`
-//   (`encodeRemoteMachineThreadId`, `decodeRemoteMachineThreadId`).
-// Both name the same pair (machine node id, the thread's id on that machine).
+// Two persisted encodings stay distinct: store keys (`:remote:["<nodeId>","<threadId>"]`) and phone runtime ids (`goat2-remote:<encoded nodeId>:<threadId>`).
 import type { EngineRef, MachineRef, TurnItem } from "@goat2/contracts-rs";
 import { makeLauncherOwnerIndex, type LauncherOwnerIndex } from "./cardSync.ts";
 
 export const REMOTE_MACHINE_ID_PREFIX = "goat2-remote:";
 
-/** The runtime id of thread `threadId` on machine `nodeId` (`goat2-remote:<encoded nodeId>:<threadId>`). */
 export function encodeRemoteMachineThreadId(nodeId: string, threadId: string): string {
   return `${REMOTE_MACHINE_ID_PREFIX}${encodeURIComponent(nodeId)}:${threadId}`;
 }
 
-/** The machine and thread a runtime id names, or null for a local id (or a malformed remote one). */
 export function decodeRemoteMachineThreadId(id: string): { readonly nodeId: string; readonly threadId: string } | null {
   if (!id.startsWith(REMOTE_MACHINE_ID_PREFIX)) return null;
   const rest = id.slice(REMOTE_MACHINE_ID_PREFIX.length);
@@ -31,7 +23,6 @@ export function decodeRemoteMachineThreadId(id: string): { readonly nodeId: stri
   }
 }
 
-/** A remote thread's turn item carries the thread's runtime id (the host sends the id on its own machine). */
 export function scopeRemoteTurnItem(item: TurnItem, threadId: string): TurnItem {
   const remote = decodeRemoteMachineThreadId(threadId);
   return remote && item.threadId === remote.threadId ? { ...item, threadId } : item;
@@ -54,16 +45,10 @@ export function threadKeyParts(key: string): { nodeId: string; threadId: string 
   return null;
 }
 
-/**
- * The card for a thread id that may be a raw remote id (surfaces such as the timeline and Changes get card.id): the
- * store keys remote cards by machine (threadKey), so a miss on the raw id falls back to the remote card with that id.
- * A remote thread must never be mistaken for a local one (rollback and diffs would hit this host).
- */
 export const LOCAL_HOST_ENVIRONMENT_ID = "goat2-local";
 
 type HeldCardLike = { readonly id: string; readonly machine?: Pick<MachineRef, "nodeId"> | null | undefined };
 
-// Per cards map (published maps are never changed in place): the shared launcher-owner index, built on first need.
 const launcherOwnerIndexes = new WeakMap<object, LauncherOwnerIndex>();
 
 function launcherOwnerIndexOf(cards: Readonly<Record<string, HeldCardLike | undefined>>): LauncherOwnerIndex {
@@ -81,25 +66,8 @@ function launcherOwnerIndexOf(cards: Readonly<Record<string, HeldCardLike | unde
   return index;
 }
 
-/**
- * The machine that holds a card's launcher thread (`launchedBy` / `delegatedFrom`), as the phone resolves it
- * (@goat2/client makeLauncherOwnerIndex): null for this machine, a node id for a remote machine, undefined when the
- * launcher cannot be placed (fail closed: it then matches no card).
- * - no `environmentId`: the child's own machine;
- * - `goat2-local`: this machine;
- * - the node id of a machine this map holds cards of: that machine;
- * - any other id: this machine when it holds the launcher thread (this client does not know its own host's node or
- *   device id, which an unknown id most often is; the phone, which does, needs no such rule); else the one remote
- *   machine holding the launcher thread id (a host before the device-id fix names the launcher's machine by its Pen 2
- *   node id, not the device id its cards are held by: a third machine viewing a launch between two others);
- *   undefined when more than one remote machine holds it, or none does (never taken for this machine).
- *
- * `localNodeId` is this machine's own node id, for a caller that has it (the fleet's local machine; null while it is not
- * known). With it an id other than this machine's never resolves to a same-id local card: it resolves to the remote
- * machine that holds the launcher or to undefined, so a remote launcher whose card is missing never shows or opens an
- * unrelated local thread. A launcher on this machine's own node id is this machine. Without it (undefined) an unknown
- * id still falls back to a local card with the id, as above.
- */
+// Returns null for this machine, a remote nodeId, or undefined (fail closed) when unplaceable/ambiguous.
+// When `localNodeId` is known, another machine's environmentId never falls back to a same-id local card.
 export function resolveLauncherOwnerNode(
   child: { readonly machine?: Pick<MachineRef, "nodeId"> | null | undefined },
   ref: { readonly threadId: string; readonly environmentId?: string | null | undefined },
@@ -133,17 +101,6 @@ export function resolveParentScope(
   return { rawId: parentThreadId, nodeId: null };
 }
 
-/**
- * Resolves the `cards` owner key for a card's launcher (`launchedBy` / `delegatedFrom`), matching:
- * - same machine (`environmentId` null/empty) -> child's machine
- * - local machine (`environmentId === "goat2-local"`, or an unknown id whose thread no remote machine holds) -> raw threadId
- * - remote peer (`environmentId` names a held machine, or an unknown id whose thread one remote machine holds) ->
- *   `threadKey(threadId, { nodeId })`
- * - ambiguous (the thread is held on more than one machine) -> the key the raw id names, which no held card answers
- *   to unless that machine holds it (see resolveLauncherOwnerNode).
- * `localNodeId`: this machine's node id when the caller knows it (see resolveLauncherOwnerNode); with it a remote
- * launcher never resolves to a same-id local card.
- */
 export function resolveLauncherOwnerKey<C extends HeldCardLike>(
   child: Pick<C, "machine">,
   ref: { readonly threadId: string; readonly environmentId?: string | null | undefined },
@@ -173,8 +130,6 @@ export function matchesThreadParent<C extends {
   options?: {
     readonly parentCard?: C | null | undefined;
     readonly matchMode?: "direct_or_delegated" | "launched_non_delegated" | "any";
-    /** This machine's node id when the caller knows it (resolveLauncherOwnerNode): with it a launcher named by
-     * another machine never matches a same-id parent on this machine. */
     readonly localNodeId?: string | null | undefined;
   },
 ): boolean {
@@ -215,18 +170,7 @@ export function findThreadCard<C extends { readonly id: string; readonly machine
   return null;
 }
 
-/**
- * The store key a thread id opens as, seen from the thread (or machine) it was opened from: a link in a message, a
- * child row in an agents panel, a turn's card. GOAT 1 resolves a link on the source's own environment first, then on
- * the one other environment holding that id, and names none when two do (v1 packages/shared/src/threadLinks.ts:171-192
- * resolveThreadLinkRef; MarkdownThreadLink.tsx:20-41 opens the matched thread's environment). GOAT 2 holds a remote
- * machine's cards only while it is linked (and only its hot cards), so from a thread on another machine an id always
- * resolves on that machine: a thread there starts its children and reports its tasks there (owner bug 2026-12-04,
- * depth 2+). From this machine, a held local card wins, else the one other machine holding the id.
- * A scoped key passes through. `contextNodeId` null: the source is this machine.
- *
- * Returns the key and whether a held card backs it; `ambiguous` when two other machines hold the id (fail closed).
- */
+// Resolves a thread id from a known source machine (child row / turn card); fails closed on ambiguity.
 export function resolveThreadOpenKey<C extends { readonly id: string; readonly machine?: Pick<MachineRef, "nodeId"> | null | undefined }>(
   cards: Readonly<Record<string, C | undefined>>,
   threadId: string,
@@ -235,8 +179,7 @@ export function resolveThreadOpenKey<C extends { readonly id: string; readonly m
   if (threadKeyParts(threadId) !== null) return { key: threadId, held: cards[threadId] !== undefined, ambiguous: false };
   const own = contextNodeId === null ? threadId : threadKey(threadId, { nodeId: contextNodeId });
   if (cards[own] !== undefined) return { key: own, held: true, ambiguous: false };
-  // From a thread on another machine the id stays on that machine even before its card arrives: this app holds only
-  // part of that machine's cards, so a same-id card elsewhere is never proof the thread is not there (fail closed).
+  // Remote machines only sync hot cards, so stay on `contextNodeId` rather than resolving to another machine's same-id card.
   if (contextNodeId !== null) return { key: own, held: false, ambiguous: false };
   let match: string | null = null;
   for (const key in cards) {
@@ -251,19 +194,7 @@ export function resolveThreadOpenKey<C extends { readonly id: string; readonly m
   return { key: own, held: false, ambiguous: false };
 }
 
-/**
- * Where a bare `goat-thread://v1/<id>` link in a message opens (audit P1-2: a link inside a thread on machine A to a
- * thread machine B runs opened A:<id> and waited forever). Unlike a child row or a turn's card, which know the thread
- * runs on the source machine (resolveThreadOpenKey), an agent may write any thread's id in a link. GOAT 1
- * (packages/shared/src/threadLinks.ts:171-192 resolveThreadLinkRef) and the phone
- * (apps/mobile/src/lib/mobileThreadLinks.ts resolveMobileThreadLink) resolve it:
- * 1. on the source's machine (`contextNodeId`, null for this machine);
- * 2. on the one other machine holding the id, this machine included; two or more are ambiguous (GOAT 1 fails closed
- *    where the phone prefers this machine: two machines sharing an id never open the wrong one).
- * Each step tries every written form of the id (`ids`: as written, then percent-decoded) before the next step.
- * Unheld (the source machine's key) when no held card names it: the caller asks the host (locate_thread), since this
- * app holds only part of a linked machine's cards. A scoped key passes through.
- */
+// Resolves bare links on the source machine first, then the sole other machine holding the id (fails closed on ambiguity).
 export function resolveThreadLinkKey<C extends { readonly id: string; readonly machine?: Pick<MachineRef, "nodeId"> | null | undefined }>(
   cards: Readonly<Record<string, C | undefined>>,
   ids: readonly string[],
@@ -292,10 +223,6 @@ export function resolveThreadLinkKey<C extends { readonly id: string; readonly m
   return unheld;
 }
 
-/**
- * The key of the thread a Codex app link names (#7315): the imported thread, whose id is `codex-<session>`, else the one
- * loaded thread that runs on that session (a thread GOAT itself started). Null when none does, or when two do.
- */
 export function codexThreadLinkKey<C extends {
   readonly id: string;
   readonly machine?: Pick<MachineRef, "nodeId"> | null | undefined;
@@ -314,15 +241,12 @@ export function codexThreadLinkKey<C extends {
   return match;
 }
 
-/** Shown when two other machines hold the id a link or child row names: neither opens. */
 export const THREAD_LINK_AMBIGUOUS = "More than one machine has a thread with this id";
 
-/** The machine node id a store key names (null: this machine). */
 export function threadKeyNodeId(key: string | null | undefined): string | null {
   return key ? (threadKeyParts(key)?.nodeId ?? null) : null;
 }
 
-/** The machine a node id names, with the name a held card of that machine gives it (else the node id). */
 export function machineForNode<C extends { readonly machine?: MachineRef | null | undefined }>(
   cards: Readonly<Record<string, C | undefined>>,
   nodeId: string,
@@ -334,7 +258,6 @@ export function machineForNode<C extends { readonly machine?: MachineRef | null 
   return { nodeId, name: nodeId };
 }
 
-/** The machine a machine-scoped store key names (null for a key of this machine). */
 export function keyMachine<C extends { readonly machine?: MachineRef | null | undefined }>(
   cards: Readonly<Record<string, C | undefined>>,
   key: string,

@@ -1,7 +1,7 @@
 // The artifact library as the page shows it: every machine's pages and counts for one choice, as one list. A machine
 // without the library is listed as before (its newest 2,000) and browsed here by the same rules.
 import type { MachineRef } from "@goat2/contracts-rs";
-import { artifactsScopeKey, browseArtifacts, libraryOrder, librarySource, servesArtifactLibrary, type ArtifactLibraryFilter, type ArtifactsFeed } from "../../host/artifacts.ts";
+import { artifactsScopeKey, browseArtifacts, libraryOrder, librarySource, servesArtifactLibrary, type ArtifactLibraryFilter, type ArtifactsFeed } from "@goat2/client";
 import type { HostClient } from "../../host/client.ts";
 import { useArtifactFacets, useArtifactScopes, useArtifactWindows } from "../useArtifacts.ts";
 import { libraryProjects, otherProjects, machineCountFilter, machineFilter, machineKey, mergeCounts, mergeLibrary, type LibraryChoice, type LibraryCounts, type LibraryPart, type LibraryRow, wholeProject } from "./libraryModel.ts";
@@ -25,7 +25,6 @@ export interface ArtifactLibrary {
   readonly loading: boolean;
   /** Something is on its way: a machine's first page or the next one. */
   readonly reading: boolean;
-  /** More follow the rows. */
   readonly hasMore: boolean;
   /** Machines whose artifacts are missing from the rows, or stop early. */
   readonly trouble: readonly LibraryTrouble[];

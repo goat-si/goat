@@ -1,4 +1,3 @@
-// Opens a cloud session in the main pane from anywhere: a thread's timeline, a start, the handoff dialog. The workspace holds the place.
 import type { CloudSessionRef, UiState } from "../ui-state/uiState.ts";
 
 /** The place of an open session. It is no thread of a host, so no thread is open then. */

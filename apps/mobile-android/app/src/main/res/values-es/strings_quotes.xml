@@ -9,4 +9,17 @@
     <string name="quote_author_you">Tú</string>
     <string name="quote_author_assistant">Asistente</string>
     <string name="quote_edit_blocked">Quita la cita del cuadro de texto antes de editar este mensaje.</string>
+
+    <string name="b33_quote_reply">Responder citando</string>
+    <string name="b33_select_text">Seleccionar texto</string>
+    <string name="b33_copy_markdown">Copiar Markdown</string>
+    <string name="b33_fork_here">Bifurcar desde aquí</string>
+    <string name="b33_compact_fork">Compactar y bifurcar</string>
+    <string name="b33_model_button">%1$s. %2$s</string>
+    <string name="b33_model_name">Modelo %1$s</string>
+    <string name="b33_model_effort">Nivel de razonamiento %1$s</string>
+    <string name="b33_model_mode">Modo %1$s</string>
+    <string name="b33_model_fast">Rápido</string>
+    <string name="b33_model_ultrafast">Ultrarrápido</string>
+    <string name="b33_model_change">Cambiar modelo y nivel de razonamiento</string>
 </resources>

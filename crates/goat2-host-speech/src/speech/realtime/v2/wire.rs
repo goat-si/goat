@@ -1,5 +1,4 @@
-//! The event socket of one Live v2 call: a writer that never blocks the recorder, and a reader that
-//! says how a socket ended, because only an intended close ends a call that can be picked up again.
+//! Keep writes off the recorder. Distinguish intentional closure from resumable socket loss.
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -19,8 +18,7 @@ const SEND_TIMEOUT: Duration = Duration::from_secs(10);
 /// A page that is navigated away from closes with 1001, and a plain close carries 1000 or no code.
 const INTENDED_CLOSE_CODES: [u16; 3] = [1000, 1001, 1005];
 
-/// What a page understands beyond the first version of the wire. It asks in the socket's query, which
-/// older hosts ignore. Older pages do not ask, and get exactly the frames they always got.
+/// Negotiate extensions by query. Older hosts ignore them and older pages receive v1 frames.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SocketCaps {
     /// Reads the approval payload of a job. Older decoders refuse a frame with an unknown field.

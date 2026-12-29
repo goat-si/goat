@@ -118,6 +118,7 @@ describe("attachPreviewWebviews", () => {
     assert.equal(allowedDenied, false);
     assert.deepEqual(allowedPrefs, {
       preload: "/app/guest-preload.cjs",
+      backgroundThrottling: true,
       sandbox: true,
       nodeIntegration: false,
       nodeIntegrationInSubFrames: false,
@@ -339,4 +340,66 @@ it("uses the primary Windows work area first and excludes reserved taskbar space
   const displays = [{ id: 1, bounds: other, workArea: other }, { id: 2, bounds, workArea }] as Electron.Display[];
   const { displayBounds } = loadAttachMainWindow(displays, "win32");
   assert.deepEqual([...displayBounds(assert.fail)], [workArea, other]);
+});
+
+it("skips duplicate window-bounds writes when bounds and maximized state have not changed", async () => {
+  const { mkdtempSync, rmSync, statSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { EventEmitter } = await import("node:events");
+  const dir = mkdtempSync(join(tmpdir(), "goat2-bounds-dedup-"));
+  const stateFile = join(dir, "window-state.json");
+  try {
+    const path = new URL("./attachMainWindow.ts", import.meta.url);
+    const source = readFileSync(path, "utf8");
+    const js = ts.transpileModule(source, {
+      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+    }).outputText;
+    const exports: Record<string, unknown> = {};
+    const require = createRequire(import.meta.url);
+    let writeCalls = 0;
+    const realSettings = require("../settings/DesktopAppSettings.ts") as typeof import("../settings/DesktopAppSettings.ts");
+    runInNewContext(js, {
+      exports,
+      process: { platform: "linux" },
+      setTimeout,
+      clearTimeout,
+      require: (id: string) => {
+        if (id === "electron") return { screen: { getAllDisplays: () => [], getPrimaryDisplay: () => ({}) } };
+        if (id.includes("DesktopAppSettings")) {
+          return {
+            ...realSettings,
+            writeMainWindowState: (file: string, state: import("../settings/DesktopAppSettings.ts").MainWindowState) => {
+              writeCalls += 1;
+              return realSettings.writeMainWindowState(file, state);
+            },
+          };
+        }
+        return require(id);
+      },
+    });
+    const attachMainWindowBounds = exports.attachMainWindowBounds as typeof import("./attachMainWindow.ts").attachMainWindowBounds;
+    let bounds = { x: 100, y: 120, width: 1200, height: 800 };
+    const win = Object.assign(new EventEmitter(), {
+      isDestroyed: () => false,
+      isFullScreen: () => false,
+      isMinimized: () => false,
+      isMaximized: () => false,
+      getBounds: () => bounds,
+      getNormalBounds: () => bounds,
+    });
+    attachMainWindowBounds(win as never, { windowStateFile: stateFile, log: () => undefined, displayBounds: () => [] });
+    win.emit("close");
+    assert.equal(writeCalls, 1);
+    assert.ok(statSync(stateFile).size > 0);
+    // Repeated close/flush with identical bounds performs zero disk writes.
+    win.emit("close");
+    assert.equal(writeCalls, 1);
+    // Changed bounds write again.
+    bounds = { x: 140, y: 120, width: 1200, height: 800 };
+    win.emit("close");
+    assert.equal(writeCalls, 2);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

@@ -1502,3 +1502,115 @@ fn retention_prune_collapses_old_events_preserves_totals_and_survives_append_res
         "rebuild_rollups on pricing change must preserve frozen >90d tokens"
     );
 }
+
+#[test]
+fn idle_unchanged_scan_writes_zero_sqlite_rows_and_append_fast_path_matches_memory() {
+    let tmp = TempDir::new().unwrap();
+    let home = tmp.path().join("home");
+    let data = tmp.path().join("data");
+    let claude_dir = home.join(".claude/projects/perf");
+    fs::create_dir_all(&claude_dir).unwrap();
+    let log_path = claude_dir.join("session.jsonl");
+    let ts1 = "2026-12-28T10:00:00Z";
+    let ts2 = "2026-12-28T10:05:00Z";
+    let ts3 = "2026-12-28T10:10:00Z";
+
+    let mut content = format!(
+        "{}\n{}\n",
+        claude_line_at("sess-1", "msg-1", "req-1", ts1, 100),
+        claude_line_at("sess-1", "msg-2", "req-2", ts2, 200),
+    );
+    fs::write(&log_path, &content).unwrap();
+
+    let cfg = config(&home, Some(&data));
+    let (mut raw_db, mut store) = LedgerDb::open(&legacy_path(&data)).unwrap();
+    let pricing = super::PricingCatalog::load(&cfg);
+    raw_db
+        .scan_with_mode(
+            &mut store,
+            &cfg,
+            Some(&pricing),
+            true,
+            &super::scanner::NEVER_CANCELLED,
+        )
+        .unwrap();
+
+    // Second scan with zero filesystem changes must NOT write any SQLite rows or bump generation.
+    assert_eq!(pragma_i64(raw_db.connection(), "wal_autocheckpoint"), 1000);
+    let gen_before: String = raw_db
+        .connection()
+        .query_row("SELECT value FROM meta WHERE key = 'generation'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    let changes_before = raw_db.connection().total_changes();
+    raw_db
+        .scan_with_mode(
+            &mut store,
+            &cfg,
+            Some(&pricing),
+            true,
+            &super::scanner::NEVER_CANCELLED,
+        )
+        .unwrap();
+    let gen_after: String = raw_db
+        .connection()
+        .query_row("SELECT value FROM meta WHERE key = 'generation'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(
+        gen_before, gen_after,
+        "unchanged idle scan must not bump meta.generation"
+    );
+    assert_eq!(
+        raw_db.connection().total_changes(),
+        changes_before,
+        "unchanged idle scan must execute zero SQLite mutations"
+    );
+    drop(raw_db);
+
+    // Pure append fast path + prefix-dirty duplicate merge parity with in-memory ledger.
+    let mut db = UsageLedger::open(cfg.clone());
+    content.push_str(&claude_line_at("sess-1", "msg-3", "req-3", ts3, 300));
+    content.push('\n');
+    fs::write(&log_path, &content).unwrap();
+    db.scan().unwrap();
+
+    content.push_str(&claude_line_at("sess-1", "msg-1", "req-1", ts1, 450));
+    content.push('\n');
+    fs::write(&log_path, &content).unwrap();
+    db.scan().unwrap();
+
+    let mut mem = UsageLedger::in_memory(cfg.clone());
+    mem.scan().unwrap();
+    let ref_now = chrono::DateTime::parse_from_rfc3339("2026-12-28T12:00:00Z")
+        .unwrap()
+        .with_timezone(&chrono::Utc);
+    let db_totals = db.snapshot_at(ref_now).all.totals;
+    let mem_totals = mem.snapshot_at(ref_now).all.totals;
+    assert_eq!(
+        db_totals.output_tokens, 950,
+        "expected msg-1(450) + msg-2(200) + msg-3(300) output tokens"
+    );
+    assert_eq!(
+        db_totals, mem_totals,
+        "append fast path + prefix-dirty duplicate merge must match in-memory totals exactly"
+    );
+
+    // Reopen verifies EXISTS-based load_store restores cursor.has_events() cleanly.
+    drop(db);
+    let reopened = UsageLedger::open(cfg);
+    assert!(
+        !reopened.cursor_store().files.is_empty(),
+        "reopened store must retain the tracked file cursor"
+    );
+    assert!(
+        reopened
+            .cursor_store()
+            .files
+            .values()
+            .all(|c| c.has_events()),
+        "reopened cursors with stored events must report has_events() == true"
+    );
+}

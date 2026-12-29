@@ -1,11 +1,4 @@
-//! Authenticated HTTP handlers for Live Voice BYOK provider configuration, key vault writes,
-//! voice catalog listing, and Modular TTS synthesis:
-//! - `GET    /api/speech/live/providers`
-//! - `PUT    /api/speech/live/settings`
-//! - `PUT    /api/speech/live/providers/{provider}/key`
-//! - `DELETE /api/speech/live/providers/{provider}/key`
-//! - `GET    /api/speech/live/providers/{provider}/voices`
-//! - `POST   /api/speech/live/tts`
+//! Authenticated Live Voice provider settings, keys, voice catalogs and speech synthesis.
 
 use std::sync::Arc;
 
@@ -135,9 +128,7 @@ pub fn set_provider_key(
         LiveVoiceError::InvalidRequest(format!("Unknown Live Voice provider '{provider_raw}'."))
     })?;
     set_byok_api_key(service.data_dir(), provider, raw_api_key)?;
-    // If the host has no local STT attached and hearing is still set to Local, auto-select
-    // the newly configured BYOK provider for Modular hearing & speaking so tapping Live works
-    // immediately without extra clicks (Issue #6614).
+    // If local STT is unavailable, switch local hearing and Auto speaking to this provider.
     let mut full = service.settings();
     if !service.local_stt_readiness().0
         && full.live_voice.hearing_provider == LiveVoiceHearingProvider::Local
@@ -280,8 +271,7 @@ pub async fn run_tts(service: &SpeechService, req: LiveVoiceTtsRequest) -> Respo
         .filter(|m| !m.trim().is_empty())
         .or_else(|| settings.models.get(slug).map(String::as_str));
 
-    // Speech inside a call belongs to the turn it answers. A turn that is over, or a call that is, needs
-    // no audio.
+    // Stop synthesis when its turn or call ends.
     let (generation, turns) = match req.session_id.as_deref() {
         None => (0, None),
         Some(id) => {
@@ -320,8 +310,7 @@ fn tts_cancelled() -> Response {
     )
 }
 
-/// The first sentence decides the status. The others follow in the same body as they are ready, and a
-/// body that cannot be completed ends with an error, so half a reply is never taken for a whole one.
+/// The first sentence sets HTTP status. Fail the body on later errors to signal truncation.
 async fn speak_sentences<F, Fut>(
     generation: u64,
     turns: Option<watch::Receiver<u64>>,
@@ -426,7 +415,7 @@ fn tts_error(err: ModularTtsError) -> Response {
     }
 }
 
-// --- Loopback HTTP handlers ---
+// Loopback handlers check Bearer credentials before calling the shared provider operations.
 
 pub(crate) async fn get_providers_http(
     State(state): State<SpeechRouteState>,

@@ -1,12 +1,4 @@
-//! Helpers several verbs share: flag parsing and the exit code of a failure, the state store and the local view,
-//! daemon options from the environment, the default node name, short node ids, the terminal-safe labels `ls` and
-//! `login` print, and the checked control connection every client verb uses. The replaceable stdin of
-//! `common.go:24-25` (`Stdin`) is plain `std::io::stdin` for `pipe`, `login` and `service register`; the signals
-//! that end a session (`sessionStopSignals`) are P2-E's, in `pipe`.
-//!
-//! Owner: lane P2-A (runtime + control). Ports: `pen/internal/cli/common.go` (all but `sessionStopSignals`),
-//! `qrlabel.go`, Go's `flag` package as the verbs use it (`newFlags`, `parse`, `flagPassed`, `PrintDefaults`), and
-//! the client side of the switch check for this binary's own verbs (blueprint "Host opt-in switch contract").
+//! Shared Go-compatible flags, state, terminal labels and daemon checks.
 
 use std::collections::{BTreeMap, HashSet};
 use std::io::{self, Read, Write};
@@ -33,12 +25,11 @@ pub(super) fn fail(e: impl std::fmt::Display) -> i32 {
     1
 }
 
-/// `openState`.
 pub(super) fn open_state(ch: Channel) -> Result<Home, String> {
     Home::open(tag(ch)).map_err(|e| e.to_string())
 }
 
-// ---- Go's flag package ----
+// Use Go's flag types and default formatting in usage output.
 
 enum Kind {
     Bool(bool),
@@ -59,7 +50,6 @@ enum Val {
     Multi(Vec<String>),
 }
 
-/// A verb's flags (`flag.NewFlagSet("pen <verb>", ContinueOnError)` with stderr output).
 pub(super) struct Flags {
     verb: &'static str,
     defs: Vec<Def>,
@@ -67,7 +57,6 @@ pub(super) struct Flags {
     passed: HashSet<&'static str>,
 }
 
-/// `strconv.ParseBool`.
 fn parse_bool(s: &str) -> Option<bool> {
     match s {
         "1" | "t" | "T" | "TRUE" | "true" | "True" => Some(true),
@@ -134,12 +123,10 @@ impl Flags {
         }
     }
 
-    /// `flagPassed`.
     pub fn passed(&self, name: &str) -> bool {
         self.passed.contains(name)
     }
 
-    /// `(*FlagSet).PrintDefaults` after Go's default usage line.
     fn usage(&self) -> String {
         let mut out = format!("Usage of pen {}:\n", self.verb);
         let mut defs: Vec<&Def> = self.defs.iter().collect();
@@ -279,7 +266,7 @@ impl Flags {
     }
 }
 
-// ---- names and labels ----
+// Treat host names and account labels as untrusted input for terminal output.
 
 /// `envBool`: the first of `names` that holds a boolean word; `def` when none does.
 pub(super) fn env_bool(def: bool, names: &[String]) -> bool {
@@ -308,7 +295,6 @@ pub(super) fn valid_name(n: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || b"-_.".contains(c))
 }
 
-/// `nodeNameFromHost`.
 pub(super) fn node_name_from_host(h: &str) -> String {
     let lower = h.to_lowercase();
     let h = lower.strip_suffix(".local").unwrap_or(&lower);
@@ -355,12 +341,10 @@ fn hostname() -> String {
     }
 }
 
-/// `defaultName`.
 pub(super) fn default_name() -> String {
     node_name_from_host(&hostname())
 }
 
-/// `short`: the first 8 characters of a node id.
 pub(super) fn short(node_id: &str) -> &str {
     node_id.get(..8).unwrap_or(node_id)
 }
@@ -401,7 +385,7 @@ pub(super) fn local_view(home: &Home) -> Result<View, String> {
     }
 }
 
-// ---- the checked control connection ----
+// After a successful Rust check, send the request on the same connection.
 
 #[cfg(unix)]
 type Stream = std::os::unix::net::UnixStream;
@@ -420,12 +404,10 @@ fn connect(path: &Path) -> io::Result<Stream> {
     Ok(s)
 }
 
-/// The deadline of the check (Go's control dial timeout, as P1-C).
 pub(super) const CHECK_DEADLINE: Duration = Duration::from_secs(2);
-/// The check answer's cap (P1-C: a compact status is under 4 KiB; anything over 64 KiB is no Rust daemon).
+/// A compact status must fit in 64 KiB, including the newline.
 const CHECK_CAP: usize = 64 << 10;
-/// Answers after the check are bounded only by memory sanity, as Go's `json.Decoder` reads them (`ls` of a large
-/// mesh with host keys passes 64 KiB).
+/// Large meshes with host keys can exceed the compact status limit.
 const ANSWER_CAP: usize = 256 << 20;
 
 /// A control connection on which a Rust daemon answered the check.
@@ -433,20 +415,16 @@ pub(super) struct Checked {
     stream: Stream,
     /// Bytes read past the last line.
     buf: Vec<u8>,
-    /// The compact status.
     pub status: serde_json::Map<String, serde_json::Value>,
 }
 
-/// What a dial found.
 pub(super) enum Dialed {
-    /// Nothing listens (`ErrNotRunning`).
     NotRunning,
     Rust(Checked),
 }
 
-/// One line (LF removed) from `buf` and then `stream`, at most `cap` bytes with its LF, before `deadline`; bytes
-/// after the LF stay in `buf`. The receive timeout is set per read and a refusal to set it is ignored: macOS refuses
-/// `SO_RCVTIMEO` once the peer closed, and the answer may already be waiting.
+/// Count LF against the cap and buffer any following bytes. macOS may reject SO_RCVTIMEO
+/// after peer close even with a full reply queued.
 fn read_line(
     stream: &mut Stream,
     buf: &mut Vec<u8>,
@@ -500,16 +478,14 @@ fn read_line(
     }
 }
 
-/// Opens `<home>/control.sock` and runs the implementation check on it: only a Rust daemon passes; a Go daemon is
-/// refused before it gets anything but the check line.
+/// Only a Rust daemon may receive a request after the implementation check.
 pub(super) fn dial_checked(home: &Home) -> Result<Dialed, String> {
     dial_checked_kind(home).map_err(|f| match f {
         CheckFailure::Go(e, _) | CheckFailure::Other(e) => e,
     })
 }
 
-/// As [dial_checked] for `down`, which stops a Go daemon of an earlier GOAT version too: that is how a node the host
-/// cannot move gets to this program. Go serves one request per connection, so `stop` goes on a new one.
+/// Only `down` may stop a Go daemon. Go needs a fresh connection for each request.
 pub(super) fn dial_to_stop(home: &Home) -> Result<Dialed, String> {
     match dial_checked_kind(home) {
         Err(CheckFailure::Go(_, status)) => {
@@ -531,21 +507,16 @@ pub(super) fn dial_to_stop(home: &Home) -> Result<Dialed, String> {
     }
 }
 
-/// Why the implementation check did not pass.
 enum CheckFailure {
     /// A Go daemon answered (no `"impl":"rust"`): the refusal, and its status.
     Go(String, serde_json::Map<String, serde_json::Value>),
-    /// Anything else: a broken or late answer.
     Other(String),
 }
 
-/// What the implementation check found, for the service code's probes (Go's `daemon.CallWithin(status)`).
 pub(super) enum DialAnswer {
     /// A Rust daemon passed the check (its pid).
     Rust(i64),
-    /// A Go daemon answered; the text names it.
     Go(String),
-    /// Nothing listens.
     None,
     /// Something on the socket answered but did not pass the check (broken or late): not proof that nothing runs.
     Unverified(String),
@@ -594,8 +565,7 @@ fn dial_checked_kind(home: &Home) -> Result<Dialed, CheckFailure> {
             crate::control_client::go_daemon(&path, goat2_pen_store::dirs::binary(home.channel()));
         return Err(CheckFailure::Go(text, status));
     }
-    // A Rust daemon answers the check and then waits for the request: bytes after the line, read with it or queued
-    // on the socket, or its end, are not one.
+    // A Rust daemon waits for a request after status. Reject extra bytes or EOF.
     if !buf.is_empty() || more_waiting(&mut stream).map_err(|e| bad(&e))? {
         return Err(bad(&"unexpected data after the status"));
     }
@@ -607,7 +577,6 @@ fn dial_checked_kind(home: &Home) -> Result<Dialed, CheckFailure> {
 }
 
 impl Checked {
-    /// The daemon's pid from the compact status.
     pub fn pid(&self) -> i64 {
         self.status.get("pid").and_then(|p| p.as_i64()).unwrap_or(0)
     }
@@ -627,8 +596,7 @@ impl Checked {
     }
 }
 
-/// Whether bytes, or the peer's end, are waiting on the socket right now (P1-C's check: a Rust daemon answers the
-/// check and then waits for the request, so anything more means it is not one).
+/// Check for queued bytes or EOF without blocking.
 fn more_waiting(stream: &mut Stream) -> io::Result<bool> {
     stream.set_nonblocking(true)?;
     let mut one = [0u8; 1];
@@ -641,7 +609,6 @@ fn more_waiting(stream: &mut Stream) -> io::Result<bool> {
     }
 }
 
-/// An answer's `error` member, if it is one.
 pub(super) fn answer_error(line: &[u8]) -> Option<String> {
     let v: serde_json::Value = serde_json::from_slice(line).ok()?;
     v.get("error")

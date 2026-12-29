@@ -1,8 +1,5 @@
-// GOAT 2 seam (P3-R 2b): the host client the lifted v1 inspector reads items through. V1ThreadTimeline installs it
-// (as V1ThreadTerminal installs the terminal host, seam state/terminal.ts). v1 reads an item's full detail with
-// orchestration.getTurnItem (contracts orchestrationV2.ts:4120-4130, state/queries.ts:487-507 @916b5ccc1b2); GOAT 2 has the
-// same command, get_turn_item (goat2-contracts subscribe.rs:199 -> CommandValue.turnItem), answered by the host from the
-// log line, its blob, or the engine's read_item. One request per (thread, item, revision) while the row is open.
+// V1ThreadTimeline installs the inspector's host client. get_turn_item can resolve details from
+// a log line, its blob or the engine. Share one request per thread, item and revision while open.
 import { OrchestrationV2TurnItem, type OrchestrationV2GetTurnItemResult } from "@goat2/contracts";
 import { readToolOutputImage, toolOutputImageBlocks } from "@goat2/client/runtime/shared/toolOutput";
 import { hostItemRef } from "./itemKeys.ts";
@@ -166,7 +163,7 @@ const decodeItem = Schema.decodeUnknownExit(Schema.toCodecJson(OrchestrationV2Tu
 
 export class TurnItemDetailError extends Error {}
 
-/** What the person reads for a refused read (the host's own message is a note for logs, review P2 on 11c177e). */
+/** Keep host refusal details in logs and show a user-facing explanation. */
 export function turnItemDetailErrorText(reason: string | undefined, message?: string | undefined): string {
   const lower = (message ?? "").toLowerCase();
   if (reason === "output_empty") return OUTPUT_EMPTY;
@@ -192,7 +189,6 @@ export function turnItemDetailErrorText(reason: string | undefined, message?: st
   }
 }
 
-/** The item's full detail from the host; a refusal becomes a sentence for the person. */
 export async function fetchTurnItemDetail(client: HostClient, threadId: string, key: string): Promise<OrchestrationV2GetTurnItemResult> {
   // A row is (runId, itemId) (itemKeys.ts): the read names the row's run, so a reused id reads that run's copy.
   const view = client.getSnapshot().state.threads[threadId];

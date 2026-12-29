@@ -176,8 +176,7 @@ function settleImageWorkerTask(id: number, response: ImageWorkerResponse | null)
   pendingImageWorkerTasks.delete(id);
 }
 
-// P14-6: an idle reclaim pass (idleMemoryReclaim.ts) ends the worker (its OffscreenCanvas and decoded bitmaps) while
-// no encode or read is pending; the next task starts a new one.
+// Release the worker's canvas and bitmaps between tasks only when no read or encode is pending.
 function releaseIdleImageWorker(): void {
   if (imageWorker === null || pendingImageWorkerTasks.size > 0) return;
   imageWorker.terminate();
@@ -210,11 +209,8 @@ function startImageWorker(): Worker | null {
   return imageWorker;
 }
 
-/**
- * Chromium runs main-thread canvas encodes as idle tasks (~1 s each on a page with no idle time),
- * and main-thread Blob reads wait behind every busy frame. A worker does neither.
- * `null` means the caller should do the work on the main thread.
- */
+/** Busy frames delay Chromium's main-thread canvas encodes and Blob reads.
+ * Use a worker when possible. A null result requests main-thread fallback. */
 async function runInImageWorker<Task extends ImageWorkerTask>(
   task: Task,
   transfer: Transferable[] = [],

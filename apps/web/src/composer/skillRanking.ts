@@ -1,5 +1,3 @@
-// Pure multi-harness two-zone skill ranking & partitioning engine for GOAT 2.
-// Zero React/DOM dependencies.
 import {
   type ComposerSkillEntry,
   type MentionUsageMetadata,
@@ -31,15 +29,9 @@ import {
 
 export type SkillZone = "available" | "other";
 
-/**
- * Zone 1 tiers (strictly ordered on empty `$`, tie-breaking equal match quality on typed `$query`):
- *   0 = Global & Workspace (`workspace`, `goat`)
- *   1 = The thread's harness and its plugins (`activeHarness`)
- *   2 = Shared by every harness (`agents`)
- *   3 = Built-in (`builtIn`)
- * Zone 2 (`other`):
- *   4 = Every other harness (strictly behind Zone 1, never interleaved)
- */
+// Tiers 0–3 cover global/workspace skills, the active harness, shared skills and built-ins, in order.
+// They determine the order for bare `$` and break ties for typed queries.
+// Tier 4 (other harnesses) always comes last.
 export type SkillTierRank = 0 | 1 | 2 | 3 | 4;
 
 export interface ProviderSkillLike {
@@ -165,7 +157,6 @@ interface MergedCatalog {
 const mergedCatalogs = new WeakMap<ReadonlyArray<ComposerSkillEntry>, Map<string, MergedCatalog>>();
 const preparedCatalogs = new WeakMap<ReadonlyArray<ComposerSkillEntry>, Map<string | null, PreparedHarnessSkills>>();
 
-/** The harness a caller names, else the one its provider driver names. */
 export const activeHarnessOf = (input: { readonly activeHarness?: string | null | undefined; readonly providerDriver?: string | null | undefined }): string | null =>
   input.activeHarness === undefined ? resolveActiveHarness(input.providerDriver) : input.activeHarness;
 
@@ -183,10 +174,7 @@ export function mergeCatalogAndProviderSkills(input: MergeCatalogAndProviderSkil
   return merged;
 }
 
-/**
- * Merges runtime/provider-discovered skills into the host catalog without ever dropping
- * `providerSkills` when `catalogSkills` is non-empty.
- */
+/** A populated catalog can still lack skills discovered by the provider at runtime. */
 function mergeSkillCatalog(
   input: MergeCatalogAndProviderSkillsInput,
   activeHarness: string | null,
@@ -328,11 +316,7 @@ function sectionTitleForTier(tierRank: SkillTierRank, activeHarness: string | nu
   return tierRank === 3 ? "Built-in" : "Other harnesses";
 }
 
-/**
- * Promotes shared/symlinked/identical entries into the active harness (or Zone 1 global root)
- * and partitions the catalog into Zone 1 ("Available in this thread") and Zone 2 ("Other harnesses")
- * while deduplicating exact physical or contentHash duplicates between Zone 1 and Zone 2.
- */
+/** Cache the partition per harness because the active harness determines which copy represents a skill. */
 export function prepareSkillsForActiveHarness(
   skills: ReadonlyArray<ComposerSkillEntry>,
   activeHarness: string | null,
@@ -417,11 +401,7 @@ function skillSortLabel(skill: ComposerSkillEntry): string {
   return (skill.displayName?.trim() || skill.name).toLowerCase();
 }
 
-/**
- * Ranks and partitions skills into two strict zones:
- * - Zone 1 ("Available in this thread"): Global & Workspace, the thread's harness, shared, built-in (`tierRank` 0 to 3)
- * - Zone 2 ("Other harnesses"): non-active harnesses, strictly behind Zone 1 and never interleaved.
- */
+/** Other harnesses always follow available skills, even when their search scores are higher. */
 export function rankSkillsTwoZone(input: RankSkillsTwoZoneInput): RankSkillsTwoZoneResult {
   const now = input.now ?? Date.now();
   const getItemId = skillItemIdForCatalogEntry;
@@ -459,7 +439,6 @@ export function rankSkillsTwoZone(input: RankSkillsTwoZoneInput): RankSkillsTwoZ
     return { activeHarness, isEmptyQuery: true, available, other: [], otherHarnessGroups };
   }
 
-  // Typed `$query`: rank Zone 1 and Zone 2 independently (STRICT WALL — never interleave).
   const includePath = trimmedQuery.startsWith("/");
 
   const z1Candidates = zone1.map((skill) =>
@@ -467,8 +446,7 @@ export function rankSkillsTwoZone(input: RankSkillsTwoZoneInput): RankSkillsTwoZ
   );
   const z1RankedRaw = rankMentions(z1Candidates, trimmedQuery, { now, getUsage: input.getUsage });
 
-  // Noise pruning: when Zone 1 has at least one strong primary/alias match, drop secondary-only
-  // description hits and generic weak scattered hits from Zone 1.
+  // Secondary and scattered hits are useful only when no strong name or alias matches.
   const hasStrongPrimary = z1RankedRaw.some(
     (r) => r.matchedField !== "secondary" && STRONG_PRIMARY_TIERS.has(r.matchTier),
   );

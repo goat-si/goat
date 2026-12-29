@@ -625,20 +625,76 @@ fn antigravity_use_system_login_validates_and_rejects_added_instances() {
 }
 
 #[test]
-fn only_an_aside_account_shares_its_active_thread_and_only_when_it_says_true() {
-    let patch = |value: &str| {
+fn aside_shares_active_thread_by_default_and_fails_closed_on_false_or_invalid() {
+    let patch = |value: Option<&str>| {
         ProviderConfigPatch(BTreeMap::from([(
             ASIDE_SHARE_ACTIVE_THREAD_MCP.to_owned(),
-            Some(value.to_owned()),
+            value.map(str::to_owned),
         )]))
     };
     let none = BTreeMap::new();
-    assert!(!shares_active_thread_mcp("aside", &none), "off by default");
-    let on = apply_config("aside", true, &none, &patch("TRUE")).unwrap();
+    assert!(
+        shares_active_thread_mcp("aside", &none),
+        "on by default when unset"
+    );
+    let on = apply_config("aside", true, &none, &patch(Some("TRUE"))).unwrap();
     assert!(shares_active_thread_mcp("aside", &on));
-    let off = apply_config("aside", true, &on, &patch("false")).unwrap();
+    let off = apply_config("aside", true, &on, &patch(Some("false"))).unwrap();
+    assert_eq!(
+        off.get(ASIDE_SHARE_ACTIVE_THREAD_MCP).map(String::as_str),
+        Some("false")
+    );
     assert!(!shares_active_thread_mcp("aside", &off));
-    assert!(apply_config("aside", true, &none, &patch("yes")).is_err());
-    assert!(apply_config("codex", true, &none, &patch("true")).is_err());
+    let cleared = apply_config("aside", true, &on, &patch(None)).unwrap();
+    assert_eq!(
+        cleared
+            .get(ASIDE_SHARE_ACTIVE_THREAD_MCP)
+            .map(String::as_str),
+        Some("false"),
+        "legacy null toggle-off must persist false"
+    );
+    assert!(
+        !shares_active_thread_mcp("aside", &cleared),
+        "legacy null turns it off"
+    );
+    let emptied = apply_config("aside", true, &on, &patch(Some("   "))).unwrap();
+    assert_eq!(
+        emptied
+            .get(ASIDE_SHARE_ACTIVE_THREAD_MCP)
+            .map(String::as_str),
+        Some("false"),
+        "empty/whitespace toggle-off must persist false"
+    );
+    assert!(
+        !shares_active_thread_mcp("aside", &emptied),
+        "empty/whitespace turns it off"
+    );
+    // Non-aside drivers keep normal removal behavior on null without inserting an unsupported key.
+    let codex_cleared = apply_config("codex", true, &none, &patch(None)).unwrap();
+    assert!(!codex_cleared.contains_key(ASIDE_SHARE_ACTIVE_THREAD_MCP));
+
+    // Case-insensitive trimmed "true" is on; malformed stored strings fail closed.
+    let padded_true = BTreeMap::from([(
+        ASIDE_SHARE_ACTIVE_THREAD_MCP.to_owned(),
+        "  TrUe ".to_owned(),
+    )]);
+    assert!(shares_active_thread_mcp("aside", &padded_true));
+    for malformed in [
+        "false", "FALSE", " false ", "", "   ", "yes", "1", "invalid",
+    ] {
+        let raw = BTreeMap::from([(
+            ASIDE_SHARE_ACTIVE_THREAD_MCP.to_owned(),
+            malformed.to_owned(),
+        )]);
+        assert!(
+            !shares_active_thread_mcp("aside", &raw),
+            "must fail closed for {malformed:?}"
+        );
+    }
+
+    assert!(apply_config("aside", true, &none, &patch(Some("yes"))).is_err());
+    assert!(apply_config("codex", true, &none, &patch(Some("true"))).is_err());
+    assert!(apply_config("codex", true, &none, &patch(Some("false"))).is_err());
+    assert!(!shares_active_thread_mcp("codex", &none));
     assert!(!shares_active_thread_mcp("codex", &on));
 }

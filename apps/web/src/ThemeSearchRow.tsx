@@ -8,8 +8,7 @@ import type { ThemeMode } from "./hooks/useTheme";
 import { modeToShowTheme } from "./themeFileImport.ts";
 import { deferredSurface } from "./deferredSurface.ts";
 
-// PR-057: the Open VSX search (and the theme installer with it) is its own chunk, fetched when a person points at or
-// focuses the toggle and at the latest when the row opens; a chunk that did not load says so in the row with a retry.
+// Preload Open VSX on hover or focus so opening the row rarely waits for the installer chunk.
 function ThemeSearchLoadFailed({ retry }: { readonly retry: () => void }) {
   return (
     <div data-theme-search-load-failed="" role="alert" className="flex flex-col items-start gap-2 text-xs text-muted-foreground">
@@ -84,7 +83,6 @@ export function ThemeSearchRow({
                   ? webT("settings.appearance.import.statusImported", { name: first.label })
                   : webT("settings.appearance.import.statusImportedMany", { count: String(themes.length) }),
               );
-              // The first theme is selected; one made for the other mode only takes the window there.
               const mode = first ? modeToShowTheme(first, resolvedTheme) : null;
               onSaved(mode ? setAppearanceMode(mode) : true);
             }}

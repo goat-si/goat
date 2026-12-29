@@ -322,8 +322,7 @@ fn classify_checkout_stderr(raw_stderr: &str, branch: &str) -> GitActionError {
     GitActionError::GitFailed(format!("Failed to check out branch '{branch}'."))
 }
 
-/// Create a local Git branch from an optional start point (default `HEAD`), optionally checking it
-/// out (v1 `vcs.createRef`).
+/// Create from the start point or HEAD, optionally checking out (v1 `vcs.createRef`).
 pub async fn create_branch(
     git: &Git,
     input: CreateBranchInput,
@@ -554,10 +553,8 @@ pub async fn checkout_branch(
     })
 }
 
-/// Initialize Git in the requested folder, matching v1 `GitVcsDriver.init`.
-/// Runs git init in cwd (GOAT 1 GitVcsDriver.ts:823-827: 10 s, 64 KiB). hold stays alive until
-/// git has exited, also when the caller is cancelled, so the repository locks it carries never let a
-/// second write overlap a dying git init.
+/// Run `git init` in cwd (v1 GitVcsDriver.ts:823-827, 10 s, 64 KiB). Keep `hold` through child
+/// exit even on cancellation to prevent overlapping writes.
 pub async fn init_repository(
     git: &Git,
     cwd: &Path,

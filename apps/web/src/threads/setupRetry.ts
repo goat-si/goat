@@ -21,11 +21,7 @@ export function setupApproveAvailable(
   return !thread.machine || host.remoteWorktreeScripts;
 }
 
-/**
- * Whether the refusal card offers Delete thread: when this view can delete the thread, and for a thread on another
- * machine only when the connected host forwards delete there (host_status remoteDeleteArchive), as the sidebar's delete
- * does (HostClient scopes delete_thread to the card's machine).
- */
+/** Remote deletion also requires remoteDeleteArchive so the host can forward delete_thread to the owning machine. */
 export function setupCancelAvailable(
   thread: { readonly machine?: unknown },
   host: { readonly canDelete: boolean; readonly remoteDeleteArchive: boolean },

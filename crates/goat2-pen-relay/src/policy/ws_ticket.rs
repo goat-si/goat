@@ -1,9 +1,6 @@
-//! Browser WS tickets: `POST /v2/ws-ticket` exchanges an entitlement for a single-use, short-lived ticket bound to
-//! one node and origin, which a browser presents on `/v2/tunnel/<nodeId>` as the `pen-ticket.<ticket>`
-//! subprotocol (the relay echoes only `pen-v2`). Tokens and tickets are never taken from the URL.
-//!
-//! Ports: `pen/internal/relayserver/ws_ticket.go`, and the token bucket it borrows from `push.go` (`pushBucket`,
-//! `takeKeyed`).
+//! Exchange entitlements at `POST /v2/ws-ticket` for short-lived single-use tickets bound to node and origin.
+//! Tunnels accept `pen-ticket.<ticket>` and echo only `pen-v2`. Never read credentials from URLs
+//! (`pen/internal/relayserver/ws_ticket.go`, `push.go`).
 
 use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard};
@@ -220,9 +217,8 @@ pub struct ClientAuth {
     pub offered_pen_v2: bool,
 }
 
-/// `application/json` as `mime.ParseMediaType` reads a `Content-Type` header's raw bytes: the media type lowercased and
-/// trimmed, then every parameter must parse, and a repeated parameter must repeat its value byte for byte (Go keeps
-/// values as bytes, so two different non-UTF-8 values stay different and fail; `mime/mediatype.go:185-187`).
+/// Match trimmed, lowercased `application/json`. Parse all parameters and require repeated values to match
+/// byte-for-byte, even for invalid UTF-8 (`mime/mediatype.go:185-187`).
 fn is_json_media_type(v: &[u8]) -> bool {
     let base_len = v.iter().position(|&c| c == b';').unwrap_or(v.len());
     // strings.ToLower turns invalid UTF-8 into U+FFFD, which is no token byte, so such a media type fails.
@@ -261,8 +257,7 @@ fn is_tspecial(c: u8) -> bool {
     b"()<>@,;:\\\"/[]?=".contains(&c)
 }
 
-/// A token byte: printable ASCII above the space and below DEL, not a tspecial (Go's `isTokenChar`,
-/// `mime/grammar.go`). A byte of a multi-byte rune is never one, as in Go's rune check.
+/// Go MIME tokens allow printable ASCII except spaces and tspecials (`mime/grammar.go`).
 fn is_token_byte(c: u8) -> bool {
     c > 0x20 && c < 0x7f && !is_tspecial(c)
 }
@@ -351,8 +346,7 @@ impl Policy {
         )
     }
 
-    /// `mintWSTicket`: a ticket that lives the ticket TTL or until the entitlement expires, whichever is first; or the
-    /// HTTP status and message of the refusal.
+    /// Limit ticket lifetime to the earlier of its TTL and entitlement expiry. Return HTTP errors on refusal.
     pub fn mint_ws_ticket(
         &self,
         ent: &Entitlement,
@@ -497,8 +491,7 @@ impl Policy {
         }
     }
 
-    /// `POST /v2/ws-ticket` and its CORS preflight (`handleWSTicket`). `origin` is the request's relay origin
-    /// (`requestOrigin`), which an `aud` claim must name.
+    /// Ticket POST and CORS preflight. Any `aud` must name the relay request origin.
     pub async fn handle_ws_ticket<B>(
         &self,
         req: Request<B>,

@@ -1,4 +1,3 @@
-// Pure host-side frame redaction decision logic shared by CaptureRedaction.ts and RecordingRedaction.ts.
 import { isSensitiveField, redactText } from "@goat2/secret-redaction";
 import type { CollectedField, CollectedFrame, CollectedText, FrameDecision, FrameVerification } from "./captureRedactionTypes.ts";
 
@@ -86,7 +85,6 @@ export const markSplitSecretNodes = (
   }
 };
 
-/** Main's decision for one frame, from the shared ruleset plus any thread-filled secrets. */
 export const decideFrame = (
   collected: CollectedFrame,
   options?: { readonly filledSecrets?: ReadonlyArray<string> },
@@ -97,7 +95,6 @@ export const decideFrame = (
       maskedTexts.add(text.index);
     }
   }
-  // Check adjacent inline text runs so secrets split across sibling elements (e.g. <span>sk-</span><span>...</span>) are masked.
   let run: CollectedText[] = [];
   let runGroupId: number | undefined;
   let hasRunGroup = false;
@@ -157,26 +154,22 @@ const SECRET_ENDINGS = [KEY, "A1B2C3D4E5F6G7H8", ...['"', "'", "." + KEY].map((e
 const PASSWORD_IN_URL_ENDING = KEY + "@h.co";
 /** Words looked at up to the place a secret may stop: enough for its name, separators and groups of digits. */
 const SECRET_WORDS = 12;
-/** The most text looked at for one check of one frame. Past it the change is not judged. */
 const MAX_SECRET_CHARS = 400_000;
 const SECRET_CHARACTER = /[\p{L}\p{N}_=+/~-]/u;
 const LETTER_OR_DIGIT = /[\p{L}\p{N}]/u;
-/** Where a text ends without the punctuation or the cursor after it. */
 const endOf = (text: string, character: RegExp): number => {
   let end = text.length;
   while (end > 0 && !character.test(text.charAt(end - 1))) end -= 1;
   return end;
 };
 
-/** The text up to each place a secret could stop: the end, and in and after each word that is not plain prose. */
 const secretStarts = (text: string): ReadonlyArray<string> => {
   const starts: number[] = [], found: string[] = [];
   const add = (end: number): void => { if (end > 0) found.push(text.slice(starts.at(-SECRET_WORDS) ?? 0, end)); };
   let before = "";
   for (const { 0: word, index } of text.matchAll(/\S+/g)) {
     starts.push(index);
-    // Only a filter for speed: a secret mixes letters with digits, separators or case, is a long number or one in groups, or
-    // follows a name for a secret.
+    // Skip ordinary prose to limit the number of candidate endings.
     if (
       /[_\-:=@]|[A-Za-z][0-9]|[0-9][A-Za-z]|[a-z][A-Z]|[A-Z]{4}|[0-9]{12}/.test(word) ||
       /^(?:bearer|basic|--?.*|.*[:=]["']?)$/i.test(before) || (/^[0-9]/.test(word) && /^[0-9]{4,6}$/.test(before))
@@ -184,7 +177,6 @@ const secretStarts = (text: string): ReadonlyArray<string> => {
       add(index + word.length);
       add(index + endOf(word, SECRET_CHARACTER));
       add(index + endOf(word, LETTER_OR_DIGIT));
-      // Digits of a card number end where anything else follows.
       if (/[0-9]{12}|[0-9]{4}-[0-9]{4,6}-/.test(word) || /^[0-9]{4,6}$/.test(before)) for (const { index: at } of word.matchAll(/[0-9](?![0-9])/g)) add(index + at + 1);
       for (const { index: at } of word.matchAll(/["'`,;()[\]{}<>/_]/g)) add(index + at);
     }
@@ -221,10 +213,7 @@ const endsInsideSecret = (typed: string): boolean => {
   return false;
 };
 
-/**
- * Whether everything a page changed after it was read may be shown, whichever of its states the pixels caught.
- * cleared: texts found harmless by an earlier check of the same capture, kept up to date here.
- */
+// Cache cleared text only within this capture. The pixels may reflect any intermediate change.
 export const changesAreHarmless = (
   changed: NonNullable<FrameVerification["changed"]>,
   filledSecrets: ReadonlyArray<string>,

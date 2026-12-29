@@ -4,7 +4,7 @@ use zeroize::Zeroizing;
 
 use super::*;
 
-// ---- writing --------------------------------------------------------------------------------------------------
+// Go preserves struct field order, so callers supply members in wire order.
 
 /// `json.Marshal`'s bytes for `v`.
 pub fn encode(v: &Value) -> Vec<u8> {
@@ -20,8 +20,7 @@ pub fn encode_indent(v: &Value) -> Vec<u8> {
     out
 }
 
-/// `json.MarshalIndent(v, "", "  ")` plus a final LF, pre-sized into a single [`Zeroizing`] allocation so
-/// intermediate reallocations never leave unzeroized copies of secret-bearing JSON on the heap.
+/// Indented Go JSON plus LF in one [`Zeroizing`] allocation to avoid stray copies of secrets.
 pub fn encode_indent_zeroizing_line(v: &Value) -> Zeroizing<Vec<u8>> {
     let exact = measure_value(v, true) + 1;
     let mut out = Zeroizing::new(Vec::with_capacity(exact));

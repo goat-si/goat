@@ -1,5 +1,4 @@
-//! Skill root discovery: the workspace, harness, host and user roots a driver searches, in
-//! precedence order (split out of `skills/mod.rs`, no behavior change).
+//! Discover skill roots in the driver's search order.
 
 use std::collections::HashSet;
 use std::fs;
@@ -32,7 +31,6 @@ pub(super) const NAMED_BUILT_IN_SKILL_META: &[(BuiltInSkillName, &str, &str)] = 
     ),
 ];
 
-/// Options for [GlobalSkills::list_unified](super::GlobalSkills::list_unified).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct SkillListOptions<'a> {
     pub disabled_global_skills: &'a [String],
@@ -42,8 +40,7 @@ pub struct SkillListOptions<'a> {
     pub include_built_in: bool,
 }
 
-/// One candidate skill root paired with its [SkillSource] category, optional plugin origin, and
-/// optional canonical confinement boundary (enforced for workspace and plugin roots).
+/// Workspace and plugin roots carry a canonical confinement boundary.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiscoveredSkillRoot {
     pub path: PathBuf,
@@ -72,8 +69,7 @@ impl DiscoveredSkillRoot {
         }
     }
 
-    /// A folder that a manifest names: one skill, or a folder of skills. None for one that holds no
-    /// skill, since sessions may read every root whole.
+    /// Reject empty manifest roots because sessions may read the entire folder.
     pub(super) fn at(path: PathBuf, source: SkillSource) -> Option<Self> {
         let is_skill = |dir: &Path| dir.join("SKILL.md").symlink_metadata().is_ok();
         let mut root = Self::new(path, source);
@@ -87,11 +83,7 @@ impl DiscoveredSkillRoot {
     }
 }
 
-/// Returns `cwd` when it is a non-empty workspace path distinct from `home_dir`.
-///
-/// When a thread's `cwd` defaults to `$HOME`, treating `$HOME` as a workspace root would
-/// misclassify `~/.agents/skills`, `~/.claude/skills`, and `~/.codex/skills` as workspace skills
-/// and invert precedence against `<dataDir>/skills` and `~/.gemini/config/skills`.
+/// Exclude empty paths and home itself so personal skills never gain workspace precedence.
 pub fn effective_workspace_cwd<'a>(
     cwd: Option<&'a Path>,
     home_dir: Option<&Path>,
@@ -113,16 +105,10 @@ pub fn effective_workspace_cwd<'a>(
     Some(cwd)
 }
 
-/// Builds the ordered list of workspace/project, host-managed, user-global, and enabled-plugin
-/// skill search roots tailored to `active_source`:
-///
-/// - When `active_source` is `Some(active)`:
-///   `Workspace -> Goat -> Active Harness (+ plugins) -> Agents -> Other Harnesses (+ plugins)`
-/// - When `active_source` is `None`:
-///   `Workspace -> Goat -> Antigravity -> Codex -> Claude -> Agents -> Other Harnesses`
-///
-/// Without `existing_only` the list also has the folders worth watching for although they are missing:
-/// the workspace's, GOAT's, `~/.agents/skills` and the active harness' own.
+/// Search workspace, GOAT, active harness, shared agents, then remaining harnesses.
+/// Each harness includes its plugins immediately after its home roots.
+/// Without an active harness, Antigravity, Codex and Claude precede shared agents.
+/// Unless `existing_only`, include missing roots worth watching.
 pub fn discover_skill_roots_for_driver(
     data_dir: &Path,
     cwd: Option<&Path>,
@@ -139,8 +125,7 @@ pub fn discover_skill_roots_for_driver(
     )
 }
 
-/// Builds the ordered list of workspace/project, host-managed, user-global, and enabled-plugin
-/// skill search roots in canonical default order (`active_source = None`).
+/// Use default search order without an active harness.
 pub fn discover_skill_roots_tagged(
     data_dir: &Path,
     cwd: Option<&Path>,
@@ -190,8 +175,6 @@ pub(super) fn discover_skill_roots_for_driver_with_host_root(
             found.extend(plugins::plugin_roots(harness_id, &places, cwd, &levels));
             found
         };
-        // The shared folder comes right after the thread's own harness, or after the three oldest
-        // when there is no thread.
         let first = if active_source.is_some() { 0 } else { 3 };
         roots.extend(active.map(of).into_iter().flatten());
         let others = HARNESS_ORDER.iter().filter(|id| active != Some(**id));
@@ -209,8 +192,7 @@ pub(super) fn discover_skill_roots_for_driver_with_host_root(
             if !r.path.is_dir() {
                 return !existing_only && r.watch_missing;
             }
-            // Sessions are handed these folders as they are, so one that leads out of its boundary
-            // may not be among them.
+            // Sessions read whole directories. Exclude any that escape confinement.
             let Ok(real) = fs::canonicalize(&r.path) else {
                 return false;
             };
@@ -226,10 +208,7 @@ pub(super) fn discover_skill_roots_for_driver_with_host_root(
         .collect()
 }
 
-/// Builds the ordered list of workspace/project and user-global skill search roots.
-///
-/// Delegates to [discover_skill_roots_tagged] so the send path and listing path share one exact
-/// precedence order.
+/// Use the same root precedence for listings and turn resolution.
 pub fn discover_skill_roots(
     data_dir: &Path,
     cwd: Option<&Path>,

@@ -1,6 +1,3 @@
-// Seam (lane CM-5): renders a native desktop application icon from either a pre-minted
-// `list_desktop_apps` `iconUrl` or an on-demand `native-app-icon` asset URL, with seamless
-// fallback (e.g. MonitorIcon / BrowserIcon) while loading or when unavailable.
 import type { AssetResource } from "@goat2/contracts";
 import type { NativeAppIconRef } from "@goat2/contracts-rs";
 import { useState, type ReactNode } from "react";
@@ -29,7 +26,6 @@ export function clearLoadedNativeAppLogoCache(): void {
   loadedLogoSrcs.clear();
 }
 
-/** Builds the best `NativeAppIconRef` for an app from its bundle path, bundle id, or display name. */
 export function buildNativeAppIconRef(input: {
   readonly bundlePath?: string | undefined;
   readonly bundleId?: string | undefined;

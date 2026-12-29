@@ -1,21 +1,10 @@
-//! Cross-OS `cua-driver`-backed live preview frame capture source for non-macOS hosts.
+//! Windows and Linux implement [FrameCaptureSource] with a dedicated read-only driver. Packaged
+//! macOS uses [super::HelperFrameSource]. Isolate the manifest under `<state_dir>/live-frames`,
+//! keep GOAT/driver exclusions and allow only `get_window_state`.
 //!
-//! macOS packaged builds capture live window previews over `GOAT Computer Use.app`'s Swift helper
-//! stream ([super::HelperFrameSource]). Windows and Linux hosts have no `.app` helper bundle, so
-//! [DriverFrameSource] provides the same [FrameCaptureSource] contract using a dedicated,
-//! strictly read-only `cua-driver` session scoped solely to `get_window_state` with
-//! `include_accessibility_tree: false` and `display_only: true` (preserving agent snapshot tokens
-//! and pixel frames).
-//!
-//! Invariants:
-//! - **Zero cost when idle**: no background task or driver process is spawned until `set_targets`
-//!   receives at least one active target; setting `targets: []` or calling `stop()` immediately
-//!   terminates the polling loop and shuts down the capture driver.
-//! - **Bounded cadence & payload**: every target obeys `interval_ms >= PREVIEW_FRAME_MIN_INTERVAL_MS`
-//!   (`500ms`), `width <= target.max_width <= 480`, and `<= 256 KiB` baseline JPEG (`0xFF 0xD8`),
-//!   passing through native JPEGs directly and transcoding PNG frames via [super::png_to_jpeg].
-//! - **Read-only isolation**: writes its manifest in a dedicated `<state_dir>/live-frames`
-//!   directory with `tools = ["get_window_state"]` and the owner-only GOAT/driver exclusion list.
+//! Start polling and the driver only for active targets. Empty targets or `stop()` shut both down.
+//! Limit each target to one frame per 500 ms, its requested width up to 480 px and 256 KiB
+//! baseline JPEG. Pass through JPEG and transcode PNG via [super::png_to_jpeg].
 
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
@@ -33,7 +22,7 @@ use super::super::driver::{
     CuaDriver, DriverCallbacks, DriverLaunch, EnvelopeReply, image_size, is_driver_connection_lost,
 };
 use super::super::manifest::{admitted_app_from_id, capability_manifest};
-use super::png_to_jpeg::transcode_png_to_jpeg_bounded;
+use super::png_to_jpeg::{clear_transcode_memo, transcode_png_to_jpeg_bounded};
 use super::{CaptureTarget, FrameCaptureSource, HelperFrameMessage, wall_ms};
 
 /// Per-frame capture deadline so a wedged target window cannot stall the polling loop forever.
@@ -168,11 +157,8 @@ impl DriverCaptureBackend for LiveDriverCaptureBackend {
     }
 }
 
-/// Builds `get_window_state` arguments for a read-only live preview grab.
-///
-/// Omits macOS-only `screenshot_format` so Windows/Linux `additionalProperties: false` schemas
-/// accept the call cleanly; `display_only: true` + `include_accessibility_tree: false` leaves
-/// active agent element tokens and pixel frames untouched.
+/// Omit macOS-only `screenshot_format` for strict Windows/Linux schemas. `display_only: true` and
+/// `include_accessibility_tree: false` preserve agent tokens and pixel frames.
 pub(super) fn build_preview_capture_args(target: &CaptureTarget) -> Value {
     json!({
         "pid": target.pid,
@@ -464,6 +450,7 @@ impl FrameCaptureSource for DriverFrameSource {
     ) -> Result<(), String> {
         self.stop_loop().await;
         if targets.is_empty() {
+            clear_transcode_memo();
             self.backend.shutdown().await;
             return Ok(());
         }
@@ -519,7 +506,18 @@ impl FrameCaptureSource for DriverFrameSource {
 
                     match capture {
                         Ok(RawCaptureOutcome::Image(bytes)) => {
-                            let msg = encode_capture_message(frames_id, target, &bytes);
+                            let target_clone = target.clone();
+                            let msg = tokio::task::spawn_blocking(move || {
+                                encode_capture_message(frames_id, &target_clone, &bytes)
+                            })
+                            .await
+                            .unwrap_or_else(|_| {
+                                HelperFrameMessage::Unavailable {
+                                    frames_id,
+                                    key: target.key.clone(),
+                                    reason: PreviewFrameNoPicture::CaptureFailed,
+                                }
+                            });
                             if sink.send(msg).is_err() {
                                 break 'poll;
                             }
@@ -623,6 +621,7 @@ impl FrameCaptureSource for DriverFrameSource {
     async fn stop(&self) {
         self.cancel_pending();
         self.stop_loop().await;
+        clear_transcode_memo();
         self.backend.shutdown().await;
     }
 }

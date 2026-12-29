@@ -1,5 +1,4 @@
 import { useLatestRef } from "../../lib/useLatest.ts";
-// The pending view of a thread on another machine whose card has not arrived (split from ThreadMode.tsx).
 import { findLocalFleetMachine } from "../../fleet/localMachine.ts";
 import { useFleetFeed } from "../../fleet/useFleetFeed.ts";
 import { forgetInferredThreadKey } from "../inferredThreadKeys.ts";
@@ -13,27 +12,14 @@ const REMOTE_CARD_WAIT_MS = 10_000;
 /** The most machines a locate_thread answer lists as unreachable (goat2-host-ws locate_thread.rs MAX_PEERS). */
 const LOCATE_UNREACHABLE_CAP = 16;
 
-/**
- * Whether some machines that did not answer are left out of `unreachable`: the host counts them in
- * `unreachableOmitted`; an older host lists at most 16 and says nothing, so a full list may hide more.
- */
+/** Older hosts omit unreachableOmitted, so a full list may hide more unreachable peers. */
 function locateLeftMachinesOut(location: ThreadLocation): boolean {
   return (location.unreachableOmitted ?? 0) > 0 || (location.unreachable?.length ?? 0) >= LOCATE_UNREACHABLE_CAP;
 }
 
-/**
- * Where a RemoteThreadPending view for `<pending machine>:<id>` opens instead, from its own locate_thread answer
- * (follow-up of #4464). Two machines can hold copies of one id (review round 1 P1), so a key moves only when nothing
- * named its machine and the answer points elsewhere:
- * - `remote` naming another machine, for a key this app guessed (`inferred`: a child id opened from a thread on that
- *   machine, inferredThreadKeys.ts). A scoped link or a row named the machine and stays: the host may answer from a
- *   lookup cached before that machine joined (locate_thread.rs Cache, review round 2 P1). Even a guess moves only when
- *   this host's fleet lists the pending machine, it is not unreachable and the unreachable list is under its cap of 16
- *   (locate_thread.rs locate asks every fleet machine and lists the ones that did not answer).
- * - `local`: the host answers it from its own store without asking any other machine, so it proves nothing about the
- *   pending machine unless that machine is this one (a scoped link to this machine pasted here).
- * Null otherwise (the pending machine itself, several machines, none, or no proof): the view stays.
- */
+/** Machines can share thread ids. Cached lookups may predate a peer joining, so preserve explicit targets.
+ * Redirect a guess only when the pending fleet member answered and the unreachable list is complete.
+ * A local hit skips peer lookup and only confirms a link to this machine. */
 export function remotePendingRedirectKey(location: ThreadLocation, threadId: string, pendingNodeId: string, fleet: FleetSnapshot | null, inferred: boolean): string | null {
   if (location.outcome === "local") return findLocalFleetMachine(fleet)?.status.machine.nodeId === pendingNodeId ? threadId : null;
   if (!inferred || location.outcome !== "remote" || !location.machine || location.machine.nodeId === pendingNodeId) return null;
@@ -43,13 +29,7 @@ export function remotePendingRedirectKey(location: ThreadLocation, threadId: str
   return threadKey(threadId, location.machine);
 }
 
-/**
- * A thread on another machine whose card this app does not hold yet (a child or a link of a thread on that machine):
- * the machine is linked while this shows so the card can arrive, and an unreachable machine says so, never the
- * new-thread hero (owner bug 2026-12-04; wording as TurnThreadCards' remote card). A key naming this machine itself
- * opens the thread here at once, and a guessed key (`inferred`) whose answer shows the thread runs on another machine
- * opens it there (remotePendingRedirectKey, onRedirect) instead of waiting on this one.
- */
+/** Keep the machine linked until its card arrives. An unreachable thread must never appear as a new draft. */
 export function RemoteThreadPending({ machine, threadId, settled, inferred, onRedirect }: { machine: MachineRef; threadId: string; settled: boolean; inferred: boolean; onRedirect: (key: string) => void }) {
   useMachineInterest(machine, "focus", { open: true });
   const client = useClient();
@@ -65,9 +45,7 @@ export function RemoteThreadPending({ machine, threadId, settled, inferred, onRe
   // oxlint-disable-next-line goat/react-effect-budget -- forgets this view's guessed key when the view closes
   useEffect(() => () => forgetInferredThreadKey(threadKey(threadId, { nodeId: pendingNodeId })), [threadId, pendingNodeId]);
   const name = machine.name.trim() || machine.nodeId;
-  // Once the machine is linked and this app's cards are settled the card may still be missing: it can be older than
-  // the hot cards this host keeps per machine (goat2-mesh MAX_HOT_CARDS). Asking the host where it is (locate_thread)
-  // pins that card on this host, so the machine's cards are replayed with it (review round 2 P1, cold cards).
+  // A settled machine can omit cards older than MAX_HOT_CARDS. locate_thread pins the missing card for replay.
   const linked = open.status === "open" && settled;
   const locale = useWebLocale();
   const [answer, setAnswer] = useState<"asking" | "there" | "missing" | "failed" | null>(null);

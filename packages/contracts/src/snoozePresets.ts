@@ -40,7 +40,6 @@ export const DEFAULT_SNOOZE_PRESETS: ReadonlyArray<SnoozePresetSetting> = [
   { kind: "at", day: "monday", time: "09:00" },
 ];
 
-/** Snooze fields of `ServerSettings`. */
 export const SnoozeSettingsFields = {
   snoozeLimitedThreads: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   snoozePresets: SnoozePresetSettings.pipe(
@@ -48,7 +47,6 @@ export const SnoozeSettingsFields = {
   ),
 };
 
-/** Snooze fields of `ServerSettingsPatch`. */
 export const SnoozeSettingsPatchFields = {
   snoozeLimitedThreads: Schema.optionalKey(Schema.Boolean),
   snoozePresets: Schema.optionalKey(SnoozePresetSettings),

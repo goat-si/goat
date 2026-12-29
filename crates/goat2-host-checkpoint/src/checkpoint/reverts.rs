@@ -1,20 +1,10 @@
-//! Turns a checkpoint file restore undid (backlog P1.md:318, marker half; coordinator option B,
-//! 2026-12-05). GOAT 2 kept these only in browser storage, so another client or a reload lost
-//! them. The host keeps them in `threads/<id>/checkpoints/reverts.json` (versioned, at most
-//! `MAX_RECORDS` records, written atomically under the thread's index lock). A restore to turn `n`
-//! records the turns after `n` up to the last one the index had then (a range, so no thread is too
-//! long for it); an Undo takes the latest record back and a second Undo, which re-applies the
-//! revert, puts it back; a new run start drops a record taken back (its Undo is gone). `vcs_diff`
-//! marks those turns `reverted`. An unreadable, too large or other-version file reads as no markers
-//! with one warning per thread and never fails a restore or a list; no file is the normal case of a
-//! thread that never reverted (no warning). GOAT 1 wrote a `thread.reverted` log event instead
-//! (option A, deferred to the owner's conversation-rewind decision).
+//! `reverts.json` stores the ranges `vcs_diff` marks reverted. Invalid files yield no
+//! markers and one warning per thread. Missing files are normal.
 
 use serde::{Deserialize, Serialize};
 
 pub(crate) const FILE: &str = "reverts.json";
 pub(crate) const VERSION: u32 = 1;
-/// Records kept; the oldest go first.
 pub(crate) const MAX_RECORDS: usize = 64;
 /// Largest file read; a bigger one is unreadable (no markers, one warning).
 pub(crate) const MAX_FILE_BYTES: u64 = 1 << 20;
@@ -27,8 +17,7 @@ pub(crate) struct Reverts {
     /// The latest record an Undo took back; a second Undo puts it back.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub taken_back: Option<Record>,
-    /// Older records folded into merged `(after, up_to]` ranges once more than `MAX_RECORDS` were
-    /// kept: no Undo reaches them any more, and their turns stay marked (R2, macmini @495a05cf7c).
+    /// Merge older ranges beyond Undo's reach so their turns stay marked.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub settled: Vec<(u32, u32)>,
 }
@@ -38,17 +27,13 @@ pub(crate) struct Reverts {
 pub(crate) struct Record {
     pub at_ms: u64,
     pub target_turn: u32,
-    /// The last turn the index had when the files were restored: turns in
-    /// `(target_turn, up_to_turn]` were undone.
+    /// The restore undid `(target_turn, up_to_turn]` as of the last indexed turn.
     pub up_to_turn: u32,
 }
 
-/// What a restore did, for the markers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Change {
-    /// Files restored to `target_turn`.
     Revert { target_turn: u32 },
-    /// The revert undo snapshot restored.
     Undo,
 }
 

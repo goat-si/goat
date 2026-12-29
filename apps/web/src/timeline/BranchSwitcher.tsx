@@ -1,4 +1,3 @@
-// GOAT 2 seam: Monochrome inline sibling branch switcher (< 1 / 2 >) and rewound-state banner.
 import type { BranchSiblingInfo } from "@goat2/client";
 import { ChevronLeftIcon, ChevronRightIcon, RotateCcwIcon } from "../components/solar";
 import { Button } from "../components/ui/button";

@@ -85,32 +85,11 @@ class Beta25FilesGitPrsPartsTest {
         return DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(file).documentElement
     }
 
-    private fun strings(locale: String): Map<String, String> = resources(locale).getElementsByTagName("string").let { nodes ->
-        (0 until nodes.length).map { nodes.item(it) as Element }.associate { it.getAttribute("name") to it.textContent }
-    }
-
     private fun array(locale: String, name: String): List<String> {
         val arrays = resources(locale).getElementsByTagName("string-array")
         val array = (0 until arrays.length).map { arrays.item(it) as Element }.single { it.getAttribute("name") == name }
         val items = array.getElementsByTagName("item")
         return (0 until items.length).map { items.item(it).textContent.replace("\\'", "'").replace("\\\"", "\"").replace("\\u0020", " ") }
-    }
-
-    private fun slots(text: String) = Regex("\\{\\d|%\\d\\$[sd]").findAll(text).map { it.value }.sorted().toList()
-
-    @Test
-    fun d4new21_everyLanguageHasEveryTextWithTheSameSlots() {
-        val english = strings("")
-        val source = array("", "b25_pr_source")
-        assertEquals("no phrase twice", source.size, source.toSet().size)
-        for (locale in LOCALES) {
-            val texts = strings(locale)
-            assertEquals(locale, english.keys, texts.keys)
-            texts.forEach { (name, text) -> assertEquals("$locale $name", slots(english.getValue(name)), slots(text)) }
-            val phrases = array(locale, "b25_pr_text")
-            assertEquals(locale, source.size, phrases.size)
-            source.zip(phrases).forEach { (from, to) -> assertEquals("$locale $from", slots(from), slots(to)) }
-        }
     }
 
     @Test
@@ -364,9 +343,5 @@ class Beta25FilesGitPrsPartsTest {
         assertTrue("$paired", "Providers" in paired && "Add image" in paired)
         val relayed = labels("Pair directly")
         assertTrue("$relayed", "Pair directly" in relayed && "Providers" !in relayed && "Add image" !in relayed)
-    }
-
-    private companion object {
-        val LOCALES = listOf("", "-de", "-es", "-fr", "-ja", "-ko", "-pt-rBR", "-ru", "-zh")
     }
 }

@@ -49,9 +49,7 @@ export function resolveChatCanvasLayout({
     : container.width - padding;
   const normalWidth = Math.max(0, Math.min(centeredWidth, laneRight - padding));
   const canvasCenterLeft = (container.width - normalWidth) / 2;
-  // Beside a card it would crowd, the chat centers between the card and the canvas edge. The shift
-  // eases to zero as clearance grows, so very wide windows keep the chat still and a resize
-  // never jumps it.
+  // Ease the shift to zero as clearance grows so resizing never makes the chat jump.
   const besideShift =
     detailsCard && centerBesideDetails
       ? Math.min(

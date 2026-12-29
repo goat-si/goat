@@ -1,6 +1,4 @@
-// Local desktop dock for approving or denying a new machine signing into the same GOAT account on
-// a locked Pen 2 mesh (`host_status.accountJoinApprovals` -> `account_join_answer`).
-// Zero useEffects: uses `useSyncExternalStore` over `client.watchHostStatus`.
+// On a locked mesh, the local desktop can approve same-account joins via account_join_answer.
 import { useState, useSyncExternalStore } from "react";
 import type { AccountJoinApprovalRequest } from "@goat2/contracts-rs";
 import type { PhoneAccountAdmitRequest } from "../auth/cloudAccountApi.ts";
@@ -24,23 +22,25 @@ import {
   secondaryButtonStyle,
   subtitleStyle,
 } from "./onboardingStyles.ts";
-import { phoneAccountAdmitsStore } from "./phoneAccountAdmitsStore.ts";
-import { formatSignPubFingerprint, phoneSignKeyBindsStore } from "./phoneSignKeyBindsStore.ts";
+import { phoneAccountAdmitsStoreFor } from "./phoneAccountAdmitsStore.ts";
+import { formatSignPubFingerprint, phoneSignKeyBindsStoreFor } from "./phoneSignKeyBindsStore.ts";
 
 export function AccountJoinDock() {
   const webT = useWebT();
   const client = useOptionalHostClient();
   const store = approvalsStore(client);
+  const phoneAdmitsStore = phoneAccountAdmitsStoreFor(client);
+  const signKeyBindsStore = phoneSignKeyBindsStoreFor(client);
   const requests = useSyncExternalStore(store.subscribe, store.get, store.get);
   const phoneAdmits = useSyncExternalStore(
-    phoneAccountAdmitsStore.subscribe,
-    phoneAccountAdmitsStore.getSnapshot,
-    phoneAccountAdmitsStore.getSnapshot,
+    phoneAdmitsStore.subscribe,
+    phoneAdmitsStore.getSnapshot,
+    phoneAdmitsStore.getSnapshot,
   );
   const signKeyBinds = useSyncExternalStore(
-    phoneSignKeyBindsStore.subscribe,
-    phoneSignKeyBindsStore.getSnapshot,
-    phoneSignKeyBindsStore.getSnapshot,
+    signKeyBindsStore.subscribe,
+    signKeyBindsStore.getSnapshot,
+    signKeyBindsStore.getSnapshot,
   );
   const [answered, setAnswered] = useState<Readonly<Record<string, "allow" | "deny">>>({});
   const [absentIds, setAbsentIds] = useState<ReadonlySet<string>>(() => new Set());
@@ -84,7 +84,7 @@ export function AccountJoinDock() {
   const answerPhoneAdmit = async (phoneReq: PhoneAccountAdmitRequest, accept: boolean) => {
     const id = phoneReq.id;
     setAnswered((prev) => ({ ...prev, [id]: accept ? "allow" : "deny" }));
-    const result = await phoneAccountAdmitsStore.answer(id, accept);
+    const result = await phoneAdmitsStore.answer(id, accept);
     if (!result.ok) {
       setAnswered((prev) => {
         const next = { ...prev };
@@ -105,7 +105,7 @@ export function AccountJoinDock() {
   const answerSignKeyBind = async (bindId: string, accept: boolean) => {
     const key = `bind:${bindId}`;
     setAnswered((prev) => ({ ...prev, [key]: accept ? "allow" : "deny" }));
-    const result = await phoneSignKeyBindsStore.answer(bindId, accept);
+    const result = await signKeyBindsStore.answer(bindId, accept);
     if (!result.ok) {
       setAnswered((prev) => {
         const next = { ...prev };

@@ -106,30 +106,10 @@ async fn launch_here(host: &Host, coord: &Caller, key: &str) -> ThreadId {
             .thread_launch(
                 coord,
                 ThreadLaunchArgs {
-                    capabilities: None,
-                    title: format!("Local {key}"),
-                    host: None,
-                    project_id: None,
-                    cwd: Some("/tmp".into()),
-                    scratch: Some(true),
-                    generate_title: None,
-                    model_selection: None,
-                    runtime_mode: None,
-                    interaction_mode: None,
-                    workspace_strategy: None,
                     message: Some("Work until stopped".into()),
                     notify_on_completion: Some(false),
-                    linked: None,
-                    report_delivery: None,
                     client_request_id: Some(key.into()),
-                    bot_work_kind: None,
-                    attachments: None,
-                    parent_thread_id: None,
-                    job_id: None,
-                    job_key: None,
-                    session_key: None,
-                    job_title: None,
-                    agent: None,
+                    ..scratch_launch(format!("Local {key}"), None)
                 },
             )
             .await,
@@ -141,20 +121,13 @@ async fn launch_here(host: &Host, coord: &Caller, key: &str) -> ThreadId {
 #[tokio::test]
 async fn a_local_stop_cascade_stops_the_thread_and_the_threads_it_started() {
     let a = make_peer("peer-a", &["peer-a"], manual_script()).await;
-    let (_, coord) = create_active_thread(
-        &a.host,
-        &a.fake,
-        "sc-local",
-        "Coord",
-        RuntimeMode::FullAccess,
-    )
-    .await;
+    let (_, coord) = a
+        .active_thread("sc-local", "Coord", RuntimeMode::FullAccess)
+        .await;
     let launched = launch_here(&a.host, &coord, "sc-local-launch").await;
-    let worker = wait_for_active_caller(&a.host, &a.fake, &launched).await;
+    let worker = a.active_caller(&launched).await;
     let child = start_child(&a.host, &worker).await;
-    let child_run = wait_for_active_caller(&a.host, &a.fake, &child)
-        .await
-        .run_id;
+    let child_run = a.active_caller(&child).await.run_id;
 
     let refused = surface_error(
         a.host
@@ -202,20 +175,13 @@ async fn a_local_stop_cascade_stops_the_thread_and_the_threads_it_started() {
 #[tokio::test]
 async fn a_remote_stop_cascade_stops_the_thread_and_its_threads_on_the_owning_machine() {
     let (a, b, _dialer) = two_peers().await;
-    let (_, coord) = create_active_thread(
-        &a.host,
-        &a.fake,
-        "sc-remote",
-        "Coord",
-        RuntimeMode::FullAccess,
-    )
-    .await;
+    let (_, coord) = a
+        .active_thread("sc-remote", "Coord", RuntimeMode::FullAccess)
+        .await;
     let (tid, run) = remote_launch_running(&a, &b, &coord, "sc-remote-launch").await;
-    let worker = wait_for_active_caller(&b.host, &b.fake, &tid).await;
+    let worker = b.active_caller(&tid).await;
     let child = start_child(&b.host, &worker).await;
-    let child_run = wait_for_active_caller(&b.host, &b.fake, &child)
-        .await
-        .run_id;
+    let child_run = b.active_caller(&child).await.run_id;
 
     let refused = surface_error(
         a.host
@@ -323,14 +289,9 @@ async fn an_older_peer_gets_the_plain_interrupt_and_the_answer_says_so() {
     let ops = Arc::new(Mutex::new(Vec::new()));
     let a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
     a.host.set_peer_dialer(Arc::new(NoCancelPeer(ops.clone())));
-    let (_, coord) = create_active_thread(
-        &a.host,
-        &a.fake,
-        "sc-older",
-        "Coord",
-        RuntimeMode::FullAccess,
-    )
-    .await;
+    let (_, coord) = a
+        .active_thread("sc-older", "Coord", RuntimeMode::FullAccess)
+        .await;
     let value = unwrap_ok(
         a.host
             .mcp()

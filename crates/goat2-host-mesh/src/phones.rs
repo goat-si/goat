@@ -93,6 +93,8 @@ pub struct Phones {
     /// Pending LocalUiOnly Desktop confirmations for first-time approval signPub pinning on
     /// already-paired phones (eliminating silent TOFU first-bind race).
     sign_key_binds: Mutex<BTreeMap<String, PendingSignKeyBind>>,
+    /// Generation counter bumped whenever `sign_key_binds` changes so `host_status` pushes live updates.
+    sign_key_binds_watch: watch::Sender<u64>,
     /// The check with six digits. None on a host that does not serve it.
     machine_checks: std::sync::OnceLock<crate::machine_check::MachineChecks>,
     /// Removed phones the offline trust store took neither in its journal nor its database; retried
@@ -254,8 +256,13 @@ impl Phones {
                 .sign_key_binds
                 .lock()
                 .unwrap_or_else(|p| p.into_inner());
+            let before_binds = binds.len();
             binds.retain(|_, b| !ids.contains(&b.phone_id));
+            let changed_binds = binds.len() != before_binds;
             drop(binds);
+            if changed_binds {
+                self.notify_sign_key_binds_changed();
+            }
             self.flush_room_revocations_later();
         }
         if !removed {

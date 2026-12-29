@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { it } from 'node:test';
 import { installDesktopTray, trayToolTip, type MenuPort } from './DesktopTray.ts';
+import { trayLabel } from './trayMenu.ts';
 import type { MenuItemConstructorOptions, NativeImage } from 'electron';
 
 it('builds gated menus, routes picks and updates the tooltip independently', () => {
@@ -182,10 +183,54 @@ it('guards destroyed tray against late updates, refreshes, clicks, and duplicate
 it('sanitizes control/bidi characters and caps trayToolTip at 127 UTF-16 code units without splitting surrogates', () => {
   const dirty = trayToolTip('GOAT\u0007\u202e2', { running: 1, needsYou: 0 });
   assert.equal(dirty, 'GOAT 2 · 1 running');
+  assert.equal(trayLabel('Safe\u0007\u202eTitle'), 'Safe Title');
   const emojiName = '😀'.repeat(80);
   const capped = trayToolTip(emojiName, { running: 1, needsYou: 2 });
   assert.ok(capped.length <= 127, `tooltip length ${capped.length} exceeded Win32 127-code-unit limit`);
   assert.equal(capped.endsWith('…'), true);
   // Must not contain unpaired UTF-16 surrogate halves.
   assert.equal(capped.isWellFormed(), true);
+});
+
+it('skips redundant setToolTip and updateComputerUse OS updates when values are unchanged', () => {
+  const tips: string[] = [];
+  let menuBuilds = 0;
+  const image = { addRepresentation() {}, setTemplateImage() {} } as unknown as NativeImage;
+  const tray = installDesktopTray({
+    platform: 'linux',
+    appName: 'GOAT 2',
+    createImage: () => image,
+    createTray: () => ({
+      setContextMenu() {},
+      setToolTip: (tip) => { tips.push(tip); },
+      on() {},
+      destroy() {},
+    }),
+    buildMenu: () => { menuBuilds += 1; return { on() {} } as MenuPort; },
+    actions: { inbox() {}, openThread() {}, openBot() {}, stopAllComputerUse() {}, openApp() {}, newThread() {}, quit() {} },
+  });
+  try {
+    assert.equal(tips.length, 1);
+    assert.equal(menuBuilds, 1);
+    // Changing only recentThreads must not re-invoke tray.setToolTip.
+    tray.update({ needsYou: 0, running: 0, recentThreads: [{ threadId: 't1', title: 'One', project: null }] });
+    assert.equal(tips.length, 1);
+    assert.equal(menuBuilds, 2);
+    // Identical update must skip both tooltip and menu rebuild.
+    tray.update({ needsYou: 0, running: 0, recentThreads: [{ threadId: 't1', title: 'One', project: null }] });
+    assert.equal(tips.length, 1);
+    assert.equal(menuBuilds, 2);
+    // Unchanged computerUse (null -> null, active -> identical active) must skip menu rebuild.
+    tray.updateComputerUse(null);
+    assert.equal(menuBuilds, 2);
+    tray.updateComputerUse({ threadCount: 1, statusText: 'Stop' });
+    assert.equal(menuBuilds, 3);
+    tray.updateComputerUse({ threadCount: 1, statusText: 'Stop' });
+    assert.equal(menuBuilds, 3);
+    // Changed counts update the tooltip once.
+    tray.update({ needsYou: 1, running: 2, recentThreads: [] });
+    assert.equal(tips.length, 2);
+  } finally {
+    tray.destroy();
+  }
 });

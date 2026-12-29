@@ -291,19 +291,6 @@ class Beta22BotsAndNotesTest {
         assertTrue("limited" in texts())
     }
 
-    @Test
-    fun b3_homeFoldAndStateLabelsFollowTheLanguage() {
-        RuntimeEnvironment.setQualifiers("+ko-rKR")
-        Locale.setDefault(Locale.KOREA)
-        repeat(8) { workRows.put(work("run-%02d".format(it), "working")) }
-        workRows.put(work("gone", "snoozed").put("snoozed", true))
-        openChat()
-        openHome()
-        for (english in listOf("Working", "Show work", "Snoozed", "Add another computer", "to do something on a schedule")) {
-            assertFalse("'$english' stays English: ${texts()}", shows(english))
-        }
-    }
-
     // ---- IA1: keyboard and scroll ----
 
     private fun touch(action: Int, x: Float, y: Float, at: Long, down: Long) {

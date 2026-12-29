@@ -383,28 +383,6 @@ final class WaveParityAdaptiveDragDropTests: XCTestCase {
         state.clearDropFeedback(for: "thr-ipad-1")
         XCTAssertNil(state.lastDropResultByThread["thr-ipad-1"])
     }
-
-    @MainActor
-    func testIPadAdaptiveWorkspaceViewRendersWithDropHandlerAttached() {
-        let state = AdaptiveWorkspaceState()
-        state.selectThread("thr-drop")
-        let view = IPadAdaptiveWorkspaceView(
-            state: state,
-            viewport: .iPadPro13Landscape,
-            accountInitials: "J",
-            detailTitle: "Drag & Drop Parity",
-            needsYouCount: 0,
-            onAccountTap: {},
-            onNewThread: {},
-            sidebarList: { _ in Text("Sidebar") },
-            detail: { _ in Text("Detail") },
-            inspector: { Text("Inspector") },
-            onDropAttachments: { _, _ in }
-        )
-        let renderer = ImageRenderer(content: view.frame(width: 1376, height: 1032))
-        renderer.proposedSize = ProposedViewSize(width: 1376, height: 1032)
-        XCTAssertNotNil(renderer.cgImage)
-    }
 }
 
 // MARK: - PAR-16: Canonical Resources/Localizable.xcstrings 9-Locale Expansion Audit

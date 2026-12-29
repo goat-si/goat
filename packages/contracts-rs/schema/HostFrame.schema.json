@@ -24792,6 +24792,56 @@
       ],
       "type": "object"
     },
+    "PendingPhoneSignKeyBind": {
+      "additionalProperties": false,
+      "description": "A paired owner phone waiting for explicit LocalUiOnly confirmation to pin its biometric approval signing key.",
+      "properties": {
+        "bindId": {
+          "type": "string"
+        },
+        "createdAtMs": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "expiresAtMs": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "noisePub": {
+          "type": "string"
+        },
+        "pairingGen": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "phoneId": {
+          "type": "string"
+        },
+        "phoneName": {
+          "type": "string"
+        },
+        "signPub": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "bindId",
+        "phoneId",
+        "phoneName",
+        "noisePub",
+        "signPub",
+        "pairingGen",
+        "createdAtMs",
+        "expiresAtMs"
+      ],
+      "type": "object"
+    },
     "PendingPublishStage": {
       "enum": [
         "prepared",
@@ -24875,6 +24925,55 @@
       "required": [
         "bundlePath",
         "name"
+      ],
+      "type": "object"
+    },
+    "PhoneAccountAdmitRequest": {
+      "additionalProperties": false,
+      "description": "A phone signed into the same GOAT account waiting for 1-click LocalUiOnly approval with a 6-digit SAS code.",
+      "properties": {
+        "at": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "code": {
+          "type": "string"
+        },
+        "deviceName": {
+          "type": "string"
+        },
+        "email": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "expiresAt": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "fingerprint": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "platform": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "deviceName",
+        "platform",
+        "code",
+        "fingerprint",
+        "at",
+        "expiresAt"
       ],
       "type": "object"
     },
@@ -48525,6 +48624,30 @@
         },
         "multiFolderThreads": {
           "description": "Local chats can include additional workspace folders for Codex and Claude.",
+          "type": "boolean"
+        },
+        "phoneAccountAdmits": {
+          "description": "Pending phone account-admit requests (local desktop UI only; omitted when empty).",
+          "items": {
+            "$ref": "#/$defs/PhoneAccountAdmitRequest"
+          },
+          "maxItems": 16,
+          "type": "array"
+        },
+        "phoneAccountAdmitsPush": {
+          "description": "True when this host pushes pending phone account-admit requests over `host_status`\n(local desktop UI only; stripped for phones). Lets the UI eliminate 3s blind HTTP polling.",
+          "type": "boolean"
+        },
+        "phoneSignKeyBinds": {
+          "description": "Pending phone approval signing-key confirmations (local desktop UI only; omitted when empty).",
+          "items": {
+            "$ref": "#/$defs/PendingPhoneSignKeyBind"
+          },
+          "maxItems": 16,
+          "type": "array"
+        },
+        "phoneSignKeyBindsPush": {
+          "description": "True when this host pushes pending phone sign-key bind confirmations over `host_status`\n(local desktop UI only; stripped for phones). Lets the UI eliminate 3s blind HTTP polling.",
           "type": "boolean"
         },
         "phones": {

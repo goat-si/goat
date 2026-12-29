@@ -387,7 +387,7 @@ fn check_canary_memory(
     }
 }
 
-/// Run every probe and return an exit code for [report]. Problems are told on stderr.
+/// Print probe failures to stderr and return the exit-code bitmask decoded by `report`.
 pub fn probe(policy: &SandboxPolicy, confinement: Confinement, canaries: &Canaries) -> u8 {
     let mut failed = PROBED;
     let mut judge = |bit: u8, result: Result<(), String>| {

@@ -1,8 +1,5 @@
-// P14-6: the IndexedDB side of the composer draft store (composerDraftPersistence.ts). A draft whose JSON is larger
-// than COMPOSER_DRAFT_SPILL_MIN_BYTES lives here as one string per written version, and localStorage keeps only a
-// small reference to it. Loaded with import() the first time a draft spills or the stored index names a spilled draft,
-// so the entry bundle never carries it. Every failure (no IndexedDB, a blocked or failed open, a quota error) answers
-// null or false: the caller then keeps the draft inline in localStorage, as before P14-6.
+// Load IndexedDB support on demand to keep it out of the entry bundle.
+// If opening or writing fails, the caller keeps new drafts inline in localStorage.
 
 const DB_VERSION = 1;
 const STORE = "drafts";

@@ -113,9 +113,8 @@ pub const fn socket_syscall(arch: SeccompArch) -> u32 {
     }
 }
 
-/// Network syscalls denied even in UDS `ProxyOnly` mode (only `socket(AF_UNIX, SOCK_STREAM)`,
-/// `connect()`, and connected-stream `send`/`sendto` to the proxy socket are permitted;
-/// `SOCK_DGRAM` is blocked in the `socket()` BPF filter).
+/// UDS `ProxyOnly` permits only Unix streams, connect and connected sends to the proxy. The
+/// `socket()` filter blocks datagrams.
 pub fn proxy_uds_denied_network_syscalls(arch: SeccompArch) -> &'static [u32] {
     match arch {
         SeccompArch::X86_64 => &[
@@ -137,8 +136,7 @@ pub fn proxy_uds_denied_network_syscalls(arch: SeccompArch) -> &'static [u32] {
     }
 }
 
-/// Server calls, denied where a program may only connect. Its network namespace has no Unix socket to pass a
-/// descriptor through, so the sendmsg calls stay.
+/// Allow sendmsg without server calls. No Unix socket here can transfer descriptors.
 pub fn inbound_syscalls(arch: SeccompArch) -> &'static [u32] {
     match arch {
         SeccompArch::X86_64 => &[
@@ -218,11 +216,9 @@ pub fn exec_syscalls(arch: SeccompArch) -> &'static [u32] {
     }
 }
 
-/// Calls the Vault fence denies: looking into other processes and taking their open files, kernel keyrings, everything that
-/// could undo its mounts, and io_uring, which would make denied calls without passing the filter.
-///
-/// `pidfd_getfd` copies an open file or socket out of another process of the same user. `pidfd_open` gives the handle for it.
-/// Programs that use such a handle to wait for a process have another way for kernels without it.
+/// The Vault fence blocks process inspection, descriptor theft, keyrings, mount changes and
+/// `io_uring` operations outside seccomp. Deny both `pidfd_getfd` and its handle source
+/// `pidfd_open`. Process waiters can use their older-kernel fallback.
 pub fn vault_fence_syscalls(arch: SeccompArch) -> &'static [u32] {
     match arch {
         SeccompArch::X86_64 => &[

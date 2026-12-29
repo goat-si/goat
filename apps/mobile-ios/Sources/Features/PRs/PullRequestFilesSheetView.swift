@@ -20,9 +20,6 @@ public enum PullRequestFilesSheetRow: Identifiable, Equatable, Sendable {
 
 public struct PullRequestFilesSheetContentView: View {
     @Environment(\.locale) private var locale
-    private func localized(_ text: GoatL10nSourceText) -> String {
-        GoatL10n.sourceText(text, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
-    }
     @Environment(\.goatPalette) private var palette
 
     public let files: [DiffFileDetail]
@@ -84,19 +81,19 @@ public struct PullRequestFilesSheetContentView: View {
     private var summaryCaption: String {
         let count = visibleFiles.count
         let fileCountLabel: String = if count == 1 {
-            hiddenCount > 0 ? localized("1 visible file") : localized("1 changed file")
+            hiddenCount > 0 ? locale.sourceText("1 visible file") : locale.sourceText("1 changed file")
         } else {
-            hiddenCount > 0 ? localized("\(count) visible files") : localized("\(count) changed files")
+            hiddenCount > 0 ? locale.sourceText("\(count) visible files") : locale.sourceText("\(count) changed files")
         }
         let hiddenTestsLabel: String = if hideTestFiles {
-            hiddenCount == 1 ? localized("1 test file hidden") : localized("\(hiddenCount) test files hidden")
+            hiddenCount == 1 ? locale.sourceText("1 test file hidden") : locale.sourceText("\(hiddenCount) test files hidden")
         } else {
-            localized("Test files included")
+            locale.sourceText("Test files included")
         }
         var parts = [fileCountLabel]
         if supportsViewed {
             let viewedCount = visibleFiles.filter { viewedPaths.contains($0.summary.path) }.count
-            parts.append(localized("\(viewedCount) viewed"))
+            parts.append(locale.sourceText("\(viewedCount) viewed"))
         }
         parts.append(hiddenTestsLabel)
         return parts.joined(separator: " \u{00B7} ")
@@ -154,7 +151,7 @@ public struct PullRequestFilesSheetContentView: View {
                 if isLoading && files.isEmpty {
                     HStack(spacing: 10) {
                         ProgressView().tint(palette.primary.color)
-                        Text(localized("Loading changed files…"))
+                        Text(locale.sourceText("Loading changed files…"))
                             .font(GoatTokens.Typography.caption)
                             .foregroundStyle(palette.foregroundMuted.color)
                     }
@@ -183,7 +180,7 @@ public struct PullRequestFilesSheetContentView: View {
                         }
                     }
                 } else if !isLoading && errorMessage == nil {
-                    Text(localized("No text changes available."))
+                    Text(locale.sourceText("No text changes available."))
                         .font(GoatTokens.Typography.body)
                         .foregroundStyle(palette.foregroundMuted.color)
                         .padding(.vertical, 20)
@@ -199,13 +196,13 @@ public struct PullRequestFilesSheetContentView: View {
 
     private var onlyTestsEmptyState: some View {
         VStack(spacing: 10) {
-            Text(nextCursor != nil ? localized("No non-test files loaded yet") : localized("Only test files changed"))
+            Text(nextCursor != nil ? locale.sourceText("No non-test files loaded yet") : locale.sourceText("Only test files changed"))
                 .font(GoatTokens.Typography.sectionTitle)
                 .foregroundStyle(palette.foreground.color)
-            Text(localized("Test files are hidden from this review."))
+            Text(locale.sourceText("Test files are hidden from this review."))
                 .font(GoatTokens.Typography.caption)
                 .foregroundStyle(palette.foregroundMuted.color)
-            GoatPrimaryButton(localized("Show test files")) {
+            GoatPrimaryButton(locale.sourceText("Show test files")) {
                 onShowTestFiles()
             }
         }
@@ -214,7 +211,7 @@ public struct PullRequestFilesSheetContentView: View {
     }
 
     private func directoryHeader(_ directory: String, collapsed: Bool) -> some View {
-        let label = directory.isEmpty ? localized("Repository root") : directory
+        let label = directory.isEmpty ? locale.sourceText("Repository root") : directory
         return Button {
             onToggleDirectory(directory)
         } label: {
@@ -260,7 +257,7 @@ public struct PullRequestFilesSheetContentView: View {
                                 .lineLimit(2)
                                 .multilineTextAlignment(.leading)
                             if let oldPath = summary.oldPath, !oldPath.isEmpty, oldPath != summary.path {
-                                Text(localized("Renamed from \(oldPath)"))
+                                Text(locale.sourceText("Renamed from \(oldPath)"))
                                     .font(GoatTokens.Typography.caption)
                                     .foregroundStyle(palette.foregroundMuted.color)
                                     .lineLimit(1)
@@ -288,8 +285,8 @@ public struct PullRequestFilesSheetContentView: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel(
                     isViewed
-                        ? localized("View diff for \(summary.path), \(summary.additions) additions, \(summary.deletions) deletions, viewed")
-                        : localized("View diff for \(summary.path), \(summary.additions) additions, \(summary.deletions) deletions")
+                        ? locale.sourceText("View diff for \(summary.path), \(summary.additions) additions, \(summary.deletions) deletions, viewed")
+                        : locale.sourceText("View diff for \(summary.path), \(summary.additions) additions, \(summary.deletions) deletions")
                 )
 
                 if supportsViewed, let onToggleViewed {
@@ -303,7 +300,7 @@ public struct PullRequestFilesSheetContentView: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel(isViewed ? localized("Mark \(basename) unviewed") : localized("Mark \(basename) viewed"))
+                    .accessibilityLabel(isViewed ? locale.sourceText("Mark \(basename) unviewed") : locale.sourceText("Mark \(basename) viewed"))
                 }
             }
 
@@ -318,7 +315,7 @@ public struct PullRequestFilesSheetContentView: View {
         VStack(alignment: .leading, spacing: 10) {
             if nextCursor != nil {
                 GoatSecondaryButton(
-                    isLoadingMore ? localized("Loading…") : (errorMessage != nil ? localized("Retry loading files") : localized("Load more files")),
+                    isLoadingMore ? locale.sourceText("Loading…") : (errorMessage != nil ? locale.sourceText("Retry loading files") : locale.sourceText("Load more files")),
                     isFullWidth: true,
                     isDisabled: isLoadingMore
                 ) {
@@ -345,9 +342,6 @@ public struct PullRequestFilesSheetContentView: View {
 
 public struct PullRequestFilesSheetView: View {
     @Environment(\.locale) private var locale
-    private func localized(_ text: GoatL10nSourceText) -> String {
-        GoatL10n.sourceText(text, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
-    }
     @Environment(\.goatPalette) private var palette
     @Environment(\.dismiss) private var dismiss
     @Environment(GoatNavigator.self) private var navigator: GoatNavigator?
@@ -439,10 +433,10 @@ public struct PullRequestFilesSheetView: View {
                     .goatMinTouchTarget()
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(localized("Close"))
+            .accessibilityLabel(locale.sourceText("Close"))
 
             VStack(alignment: .leading, spacing: 1) {
-                Text(localized("Changed files"))
+                Text(locale.sourceText("Changed files"))
                     .font(GoatTokens.Typography.headerTitle)
                     .foregroundStyle(palette.foreground.color)
                 Text(subtitle)
@@ -459,7 +453,7 @@ public struct PullRequestFilesSheetView: View {
                     coordinator.preferences.setHideTestFiles(!coordinator.preferences.hideTestFiles)
                 } label: {
                     Label(
-                        localized("Hide test files"),
+                        locale.sourceText("Hide test files"),
                         systemImage: coordinator.preferences.hideTestFiles ? "checkmark" : "line.3.horizontal.decrease"
                     )
                 }
@@ -469,7 +463,7 @@ public struct PullRequestFilesSheetView: View {
                     .foregroundStyle(coordinator.preferences.hideTestFiles ? palette.focus.color : palette.icon.color)
                     .goatMinTouchTarget()
             }
-            .accessibilityLabel(localized("Review files"))
+            .accessibilityLabel(locale.sourceText("Review files"))
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)

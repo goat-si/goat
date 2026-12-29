@@ -169,23 +169,20 @@ public struct AddProjectRepositoryView: View {
 // RN: AddProjectScreen.tsx:193-211 and useConnectHubEntryLabel.ts:16.
 struct AddProjectUnavailableEnvironment: View {
     @Environment(\.locale) private var locale
-    private func localized(_ text: GoatL10nSourceText) -> String {
-        GoatL10n.sourceText(text, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
-    }
     @Environment(\.goatPalette) private var palette
     var onConnectHub: () -> Void
 
     var body: some View {
         VStack(spacing: 12) {
-            Text(localized("Environment unavailable"))
+            Text(locale.sourceText("Environment unavailable"))
                 .font(.headline)
                 .foregroundStyle(palette.foreground.color)
                 .multilineTextAlignment(.center)
-            Text(localized("Start or reconnect an environment before adding a project."))
+            Text(locale.sourceText("Start or reconnect an environment before adding a project."))
                 .font(.subheadline)
                 .foregroundStyle(palette.foregroundMuted.color)
                 .multilineTextAlignment(.center)
-            GoatPrimaryButton(localized("Connect hub"), action: onConnectHub)
+            GoatPrimaryButton(locale.sourceText("Connect hub"), action: onConnectHub)
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 8)
@@ -438,9 +435,6 @@ func addProjectDestination(
 // RN: AddProjectScreen.tsx:272-427.
 struct AddProjectSourcePage: View {
     @Environment(\.locale) private var locale
-    private func localized(_ text: GoatL10nSourceText) -> String {
-        GoatL10n.sourceText(text, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
-    }
     @Environment(\.goatPalette) private var palette
     @Bindable var viewModel: ProjectsManagerViewModel
     var onConnectHub: () -> Void = {}
@@ -460,7 +454,7 @@ struct AddProjectSourcePage: View {
                 Section { AddProjectUnavailableEnvironment(onConnectHub: onConnectHub) }
             }
         }
-        .addProjectScreen(localized("Add project"), palette: palette)
+        .addProjectScreen(locale.sourceText("Add project"), palette: palette)
         .projectFailureAlert(viewModel)
         .task {
             if viewModel.environments.isEmpty { await viewModel.refresh() }
@@ -470,7 +464,7 @@ struct AddProjectSourcePage: View {
 
     // RN: AddProjectScreen.tsx:301-340.
     private var environmentSection: some View {
-        Section(localized("Environments")) {
+        Section(locale.sourceText("Environments")) {
             ForEach(viewModel.environments) { env in
                 Button {
                     viewModel.selectedEnvironmentID = env.id
@@ -481,7 +475,7 @@ struct AddProjectSourcePage: View {
                                 .font(.body)
                                 .foregroundStyle(palette.foreground.color)
                             if !env.isConnected {
-                                Text(localized("Offline"))
+                                Text(locale.sourceText("Offline"))
                                     .font(.subheadline)
                                     .foregroundStyle(palette.foregroundMuted.color)
                             }

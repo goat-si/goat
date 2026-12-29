@@ -5,13 +5,11 @@ import type { ComputerUseRun } from "@goat2/client/work-log";
 import { englishReaders } from "../i18n/englishReaders.ts";
 import { getWebLocale, type WebLocale } from "../i18n/index.ts";
 
-/** What a call did ("Click element 3"), as its run card and row show it. */
 export function computerUseSummaryLabel(run: Pick<ComputerUseRun, "tool" | "summary">, locale: WebLocale = getWebLocale()): string {
   const summary = run.summary.trim();
   return locale === "en" ? summary : (englishReaders()?.computerUseSummary(run, locale) ?? summary);
 }
 
-/** The target a card names: an app's or window's own name, or the process a call addressed. */
 export function computerUseTargetLabel(target: string, locale: WebLocale = getWebLocale()): string {
   return locale === "en" ? target : (englishReaders()?.computerUseTarget(target, locale) ?? target);
 }

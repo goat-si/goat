@@ -84,10 +84,7 @@ export function matchMemoryHeading(text: string, meter?: LinearScanMeter): Linea
   return content ? anchoredMatch(text, [text.slice(0, hashEnd), content.value]) : null;
 }
 
-/**
- * Linear replacement for /!\[[^\]\n]*\]\([^)\n]*\)/g. Cached delimiter answers keep repeated '!['
- * candidates from searching the same closing bracket, parenthesis, or newline suffix again.
- */
+/** Cache delimiter positions so repeated image openers cannot force quadratic rescans of the same suffix. */
 export function replaceMemoryImages(
   text: string,
   replacer: LinearMemoryReplacer,

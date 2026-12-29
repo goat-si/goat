@@ -1,5 +1,3 @@
-// Bot Inspector Activity tab section for Proactive Bot Briefings and pending channel drafts.
-// Collapses completely when proactive is disabled and no briefings or pending drafts exist.
 import { goatBotPreviewText } from "@goat2/client/goat-bot-preview-text";
 import { useEffect, useId, useState, type ReactNode } from "react";
 import type {
@@ -89,7 +87,6 @@ export function ProactiveInspectorSection(): ReactNode {
         : effectiveStatus?.nextBriefingAtMs === undefined
           ? tr("botHome.proactive.inspectorActive")
           : compact
-            // One line in a narrow panel: the weekday and time of the next briefing.
             ? new Date(effectiveStatus.nextBriefingAtMs).toLocaleString(locale, {
                 weekday: "short",
                 hour: "2-digit",

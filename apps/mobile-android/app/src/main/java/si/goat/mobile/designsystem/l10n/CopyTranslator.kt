@@ -1,5 +1,7 @@
 package si.goat.mobile.designsystem.l10n
 
+import android.content.res.Configuration
+import java.util.Locale
 import android.content.res.Resources
 import androidx.annotation.ArrayRes
 import androidx.compose.runtime.Composable
@@ -170,3 +172,6 @@ internal fun capsuleStopCopy(): CopyTranslator = copyTable(R.array.l10n_capsule_
 /** The approval and proposal cards of a bot. */
 @Composable
 internal fun botApprovalCopy(): CopyTranslator = copyTable(R.array.l10n_bot_approval_source, R.array.l10n_bot_approval_text)
+
+/** The language of this configuration, or of the phone when it names none. */
+internal val Configuration.firstLocale: Locale get() = locales[0] ?: Locale.getDefault()

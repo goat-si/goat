@@ -1,9 +1,5 @@
-// Imperative audio meter for Live Voice plus the entry points of the playout controller (liveVoicePlayback.ts).
-// Kept outside React state so the orb reads levels with zero React re-renders. The analysers only measure: the
-// real output is the WebRTC audio element (or the PCM player), and the playout controller is the one place that
-// sets its volume. Levels follow the audio with time constants, not per call, so two orbs on screen, a render
-// that reads the meter or a 144 Hz display never speed up or slow down the motion. The microphone level is gated by
-// the room's tracked noise floor, so a fan or a cafe does not read as speech.
+// Orbs read levels outside React. Time-based smoothing keeps multiple readers and high refresh rates
+// from changing the motion. Analysers only measure audio. The playout controller owns output gain.
 import { livePlayout } from "./liveVoicePlayback.ts";
 import { speakModularLiveTts, stopModularLiveTts } from "./liveVoiceTts.ts";
 import {
@@ -65,7 +61,6 @@ let unbindAudio: (() => void) | null = null;
 
 const clockMs = () => (typeof performance !== "undefined" && typeof performance.now === "function" ? performance.now() : Date.now());
 
-/** Updates the latched speech flag from the current microphone level. */
 function latchSpeech(nowMs: number): void {
   if (input.level >= SPEECH_ACTIVE_THRESHOLD) {
     inputSpeaking = true;
@@ -94,10 +89,7 @@ function computeRms(samples: Float32Array): number {
   return Math.sqrt(sum / samples.length);
 }
 
-/**
- * One microphone reading: the floor learns the room only while the reading sits near it, so a long sentence never
- * becomes the new background; the level is what stands above the floor's gate.
- */
+/** Learn the room's noise floor only from nearby levels so sustained speech never becomes background. */
 function readInput(rms: number, dtMs: number): number {
   const gated = gateAboveFloor(rms, input.floor);
   if (input.floor.rms === null || rms < (input.floor.rms ?? 0) * 2.5 || gated === 0) input.floor = trackNoiseFloor(input.floor, rms, dtMs);
@@ -167,10 +159,7 @@ export function attachRemoteStreamMeter(stream: MediaStream | null): void {
   attachStream(output, stream);
 }
 
-/**
- * Meters a reply that plays through its own audio graph (the PCM player of the gemini_pcm and local_stt routes).
- * The analyser stays owned by that graph; the returned function stops metering it.
- */
+/** The PCM graph owns its analyser. Cleanup only detaches the meter. */
 export function attachOutputAnalyser(analyser: AnalyserNode): () => void {
   detach(output, false);
   adopt(output, analyser, null);
@@ -234,10 +223,7 @@ function bindAssistantAudio(audioEl: HTMLAudioElement | null): void {
   });
 }
 
-/**
- * Takes over the audio element that plays a remote reply stream: metered, and driven by the playout controller.
- * It starts at the gain the playout state asks for (a cut, the person's speaker mute), never at its default volume.
- */
+/** Apply the current cut or speaker mute before the new stream can play at default volume. */
 export function adoptAssistantAudioElement(audio: HTMLAudioElement, stream: MediaStream): HTMLAudioElement {
   audio.autoplay = true;
   audio.srcObject = stream;
@@ -308,10 +294,7 @@ function snapshot(): LiveVoiceAudioLevels {
   };
 }
 
-/**
- * Advances the meter to now and returns the levels (called from the orb's frame loop). A second call in the same
- * frame reads nothing new, so any number of orbs move exactly like one.
- */
+/** Reuse the same reading for every orb in a frame. */
 export function sampleLiveVoiceAudioLevels(muted: boolean, nowMs = clockMs()): LiveVoiceAudioLevels {
   const dt = lastSampleMs === null ? 16 : nowMs - lastSampleMs;
   if (lastSampleMs !== null && dt >= 0 && dt < SAME_FRAME_MS) return snapshot();

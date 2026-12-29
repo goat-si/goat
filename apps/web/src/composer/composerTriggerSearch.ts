@@ -1,7 +1,4 @@
-// Multi-token + NFKD diacritic-folded composer trigger search & ranking built on GOAT v1's
-// `searchRanking.ts` (`scoreQueryMatch`, `normalizeSearchQuery`; local copy in `../searchRanking.ts`) and
-// `providerSkillSearch.ts` (`scoreProviderSkill`), plus prompt-position slash filtering
-// (`composerSlashCommandSearch.ts` @916b5ccc1b2).
+// Adapted from GOAT 1 searchRanking.ts, providerSkillSearch.ts and composerSlashCommandSearch.ts @ 916b5ccc1b2.
 import type { ServerProviderSkill } from "@goat2/contracts";
 import { formatProviderSkillDisplayName } from "@goat2/client/inline-skills";
 import { normalizeSearchQuery, scoreQueryMatch } from "@goat2/client/search-ranking";
@@ -13,12 +10,10 @@ export { foldSearchText };
 /** Strips leading Unicode currency symbols (`$`, `€`, `£`, `¥`, `₹`, `₩`, `₿`, etc.) from skill queries. */
 export const SKILL_QUERY_LEADING_PATTERN = /^\p{Sc}+/u;
 
-/** Strips leading `/` characters from slash-command queries. */
 export const SLASH_QUERY_LEADING_PATTERN = /^\/+/;
 
 const MULTI_TOKEN_SCATTER_PENALTY = 15;
 
-/** Normalizes a trigger query by trimming, stripping optional prefix markers, folding diacritics, and collapsing whitespace. */
 export function normalizeTriggerQuery(query: string, trimLeadingPattern?: RegExp): string {
   const base = normalizeSearchQuery(
     query,
@@ -69,10 +64,7 @@ function scoreSingleTokenAcrossFields(
   return best;
 }
 
-/**
- * Scores a candidate across weighted fields using GOAT 1's `scoreQueryMatch` (lower is better; `null` = unmatched).
- * Supports NFKD diacritic folding and whitespace-delimited multi-token queries where every token must match.
- */
+/** Lower scores rank first. Return null if any token fails to match across the folded fields. */
 export function scoreWeightedFields(
   queryRaw: string,
   fields: ReadonlyArray<WeightedSearchFieldSpec>,
@@ -117,11 +109,7 @@ function foldSkillForSearch(skill: ServerProviderSkill): ServerProviderSkill {
   };
 }
 
-/**
- * Scores a `ServerProviderSkill` against a trigger query using lifted GOAT 1 `scoreProviderSkill`
- * with leading currency-symbol stripping (`^\p{Sc}+`), NFKD diacritic folding, and multi-token matching
- * (so Korean and multi-word queries like `"드라이브 동기화"` and `"pdf rag"` match across all skill fields).
- */
+/** Allow tokens to match different skill fields, with a penalty when the phrase never matches as a whole. */
 export function scoreProviderSkillMultiToken(
   skill: ServerProviderSkill,
   queryRaw: string,

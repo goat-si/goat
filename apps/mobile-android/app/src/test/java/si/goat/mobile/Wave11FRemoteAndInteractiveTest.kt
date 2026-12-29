@@ -2,7 +2,6 @@ package si.goat.mobile
 
 import si.goat.mobile.R
 import si.goat.mobile.features.liveview.remotebrowser.*
-import java.io.File
 import java.util.Locale
 import kotlin.math.pow
 import kotlin.math.sqrt
@@ -2138,45 +2137,6 @@ class Wave11FRemoteAndInteractiveTest {
         assertEquals(listOf(2L), vm.uiState.value.timeline.map { it.seq })
     }
 
-    @Test
-    fun t_DS_1_designGuard() {
-        val root = androidSourceRoot()
-        val relative = listOf(
-            "features/liveview/remotebrowser/RemoteBrowserModels.kt",
-            "features/liveview/remotebrowser/RemoteBrowserViewModel.kt",
-            "features/liveview/remotebrowser/RemoteBrowserScreen.kt",
-            "features/liveview/devicepreview/DevicePreviewModels.kt",
-            "features/liveview/devicepreview/DevicePreviewViewModel.kt",
-            "features/liveview/devicepreview/DevicePreviewScreen.kt",
-            "features/voice/VoiceInputModels.kt",
-            "features/voice/VoiceInputViewModel.kt",
-            "features/voice/VoiceInputBar.kt",
-            "features/threads/find/ConversationFindModels.kt",
-            "features/threads/find/ConversationFindBar.kt",
-            "features/threads/board/ThreadBoardModels.kt",
-            "features/threads/board/ThreadBoardViewModel.kt",
-            "features/threads/board/ThreadBoardScreen.kt",
-        )
-        assertEquals(14, relative.size)
-        val missing = relative.filter { !File(root, it).isFile }
-        assertTrue("missing Wave 11F sources: " + missing, missing.isEmpty())
-        relative.forEach { path ->
-            val file = File(root, path)
-            val source = file.readText()
-            assertFalse(path + " contains 11.sp", source.contains("11.sp"))
-            assertFalse(path + " contains labelSmall", source.contains("labelSmall"))
-            assertFalse(path + " contains 181818", source.contains("181818"))
-            assertFalse(path + " contains AutoAwesome", source.contains("AutoAwesome"))
-            val isChrome = file.name.endsWith("Screen.kt") || file.name.endsWith("Bar.kt")
-            if (isChrome && (source.contains("IconButton(") || source.contains(".clickable"))) {
-                assertTrue(
-                    path + " needs MinTouchTarget or 48.dp",
-                    source.contains("MinTouchTarget") || source.contains("48.dp"),
-                )
-            }
-        }
-    }
-
 
     private fun browserControl(
         controller: RemoteBrowserController = RemoteBrowserController.NONE,
@@ -2287,16 +2247,6 @@ class Wave11FRemoteAndInteractiveTest {
         channel = channel,
         createdAtMs = createdAtMs,
     )
-
-    private fun androidSourceRoot(): File {
-        val candidates = listOf(
-            File("src/main/java/si/goat/mobile"),
-            File("app/src/main/java/si/goat/mobile"),
-            File("apps/mobile-android/app/src/main/java/si/goat/mobile"),
-        )
-        return candidates.firstOrNull { it.isDirectory }
-            ?: error("Android Kotlin sources not found from " + File(".").absolutePath)
-    }
 
 
     private class FakeRemoteBrowserClient : RemoteBrowserClient {

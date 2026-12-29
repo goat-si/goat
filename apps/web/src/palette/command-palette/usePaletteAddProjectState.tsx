@@ -1,4 +1,3 @@
-// GOAT 2: split out of components/CommandPalette.tsx (the adapted v1 lift), code moved unchanged.
 import { getCloneDirectoryLeafName, getAddProjectInitialQuery } from "@goat2/client/runtime/operations/projects";
 import { canCreateProjectInEnvironment } from "@goat2/client/connection-phase";
 import { connectionStatusText } from "../../lib/environmentConnection.ts";
@@ -38,7 +37,6 @@ import { pickableProjectGroups } from "@goat2/client/runtime/state/projectGroupi
 import { buildSidebarProjectPickerEntries } from "../../sidebarProjectGrouping";
 import type { PaletteSessionBag } from "./usePaletteSession";
 
-/** Add-project flow state, project picker entries, machine options and the browse target. */
 type PaletteAddProjectStateInput = Pick<
   PaletteSessionBag,
   | "activeDraftThread"

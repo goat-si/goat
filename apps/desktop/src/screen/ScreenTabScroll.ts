@@ -1,7 +1,5 @@
-// Scroll helpers for ScreenTabOps' scroll op: the fallback port surface and the settle wait.
-// A wheel scroll can animate for a few hundred ms after Chromium acks it (smooth scrolling on macOS), and a wheel
-// over an inner container moves the container, not the window. The scroll op reads both until they stop moving
-// before it decides the wheel did nothing; an early read made the scrollBy fallback stack on top of the wheel.
+// Chromium can acknowledge a wheel event before smooth scrolling finishes.
+// Wait for both the window and inner container to settle so scrollBy cannot double the movement.
 import type { AgentTabRef, CdpLease, CdpProjected } from "../preview/automation/AutomationPort.ts";
 import { isRefusal } from "./ScreenTabVerify.ts";
 
@@ -23,13 +21,11 @@ export interface ScrollFallbackPort {
   ): Promise<{ readonly left: number; readonly top: number } | { readonly kind: "refused"; readonly reason: string }>;
 }
 
-/** Window and inner-container offsets; null where that read failed or timed out. */
 export interface ScrollOffsets {
   readonly window: string | null;
   readonly inner: string | null;
 }
 
-/** Resolves to null when `work` takes longer than `ms`; the late answer is dropped. */
 async function within<T>(work: Promise<T>, ms: number): Promise<T | null> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<null>((resolve) => {
@@ -42,7 +38,6 @@ async function within<T>(work: Promise<T>, ms: number): Promise<T | null> {
   }
 }
 
-/** Reads the window offsets and the offsets of the scrollable container under `point`, each bounded by `ms`. */
 export function scrollOffsetsReader(
   lease: CdpLease,
   port: ScrollFallbackPort,
@@ -70,10 +65,7 @@ export function scrollOffsetsReader(
 
 const differs = (a: string | null, b: string | null): boolean => a !== null && b !== null && a !== b;
 
-/**
- * Polls scroll offsets until they stop changing or `budgetMs` ends; true when a channel read on both sides
- * moved from `start`. A failed or slow read never counts as movement.
- */
+// Compare only successful reads of the same offset. Timeouts cannot establish movement.
 export async function waitForScrollToSettle(
   read: (ms: number) => Promise<ScrollOffsets>,
   start: ScrollOffsets,

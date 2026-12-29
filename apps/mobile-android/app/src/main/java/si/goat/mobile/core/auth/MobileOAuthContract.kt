@@ -115,15 +115,31 @@ internal object MobileOAuthContract {
 
     fun isAllowedRedirectUri(raw: String): Boolean = RustCloudAuthManagerAdapter.isAllowedRedirectUri(raw)
 
+    /**
+     * Canonicalizes benign redirect artifacts (bare empty `#` fragment, exact `/callback/` trailing
+     * slash, case-insensitive scheme/host) while strictly rejecting non-empty fragments and extra paths.
+     */
+    fun canonicalizeCallbackUrl(raw: String): String? {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return null
+        val uri = runCatching { URI(trimmed) }.getOrNull() ?: return null
+        val scheme = uri.scheme?.lowercase() ?: return null
+        val host = uri.host?.lowercase() ?: return null
+        val path = uri.path ?: return null
+        if (scheme !in RustCloudAuthManagerAdapter.ALLOWED_SCHEMES) return null
+        if (uri.rawUserInfo != null || uri.port != -1) return null
+        if (host != OAUTH_CALLBACK_HOST) return null
+        if (path != OAUTH_CALLBACK_PATH && path != "$OAUTH_CALLBACK_PATH/") return null
+        if (!uri.rawFragment.isNullOrEmpty()) return null
+        val querySuffix = uri.rawQuery?.let { "?$it" }.orEmpty()
+        return "$scheme://$host$OAUTH_CALLBACK_PATH$querySuffix"
+    }
+
     /** True when [raw] targets an allowlisted GOAT OAuth callback URI (with or without query params). */
     fun isOAuthCallbackUrl(raw: String): Boolean {
-        val uri = runCatching { URI(raw) }.getOrNull() ?: return false
-        return uri.scheme?.lowercase() in ALLOWED_OAUTH_SCHEMES &&
-            uri.rawUserInfo == null &&
-            uri.port == -1 &&
-            uri.host?.lowercase() == OAUTH_CALLBACK_HOST &&
-            uri.path == OAUTH_CALLBACK_PATH &&
-            uri.rawFragment == null
+        val canonical = canonicalizeCallbackUrl(raw) ?: return false
+        val scheme = runCatching { URI(canonical).scheme?.lowercase() }.getOrNull()
+        return scheme in ALLOWED_OAUTH_SCHEMES
     }
 
     fun sanitizeLoginBaseUrl(raw: String?, allowLoopbackHttp: Boolean = false): String {

@@ -275,7 +275,7 @@ internal class LiveInboxCards(private val runtime: LiveGoatCoreClientRuntime) {
     internal companion object {
         /** How long the card of an answered request stays closed before the next one of its thread may show. */
         private const val SETTLE_MS = 5_000L
-        private const val MAX_OLDER_PAGES = 3
+        private const val MAX_OLDER_PAGES = 8
         private const val MAX_GONE = 64
         private const val LOAD_WAIT_MS = 15_000L
         private const val REFUSAL_WAIT_MS = 5_000L

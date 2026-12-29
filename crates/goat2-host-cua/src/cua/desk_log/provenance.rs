@@ -30,11 +30,8 @@ const MAX_VERIFIED_PROVENANCE_RUNS: usize = 64;
 pub enum DispatchPoint {
     /// The sender thread's last log seq when the host recorded the dispatch: exact.
     Seq(u64),
-    /// Nothing proves when (the in-memory record is gone after eviction or a restart, or a
-    /// report woke the thread from its key alone): no input steered into the sender run counts
-    /// as the person's. The dispatched input's own time on the target is no substitute: it is
-    /// written after the dispatch left the sender run, so a steer accepted in between would
-    /// pass as earlier.
+    /// Without dispatch timing after eviction, restart or a key-only wake, no sender steer counts
+    /// as personal. The target timestamp comes later and could admit an intervening steer.
     Unknown,
 }
 
@@ -85,8 +82,7 @@ pub struct DispatchedSender {
     pub point: DispatchPoint,
 }
 
-/// Bounded FIFO-evicting map so overflow evicts only the oldest entries instead of wiping
-/// active provenance bindings mid-session (`#4917`).
+/// FIFO eviction preserves recent provenance bindings on overflow.
 struct BoundedFifoMap<K, V> {
     entries: HashMap<K, (V, u64)>,
     order: VecDeque<(K, u64)>,
@@ -140,10 +136,8 @@ where
     }
 }
 
-/// Bounded in-memory tracker for authenticated `(sender_thread_id, sender_run_id)` provenance on
-/// local MCP-dispatched inputs (`thread.launch`, `task.create`/`thread.start`, `thread.send`,
-/// `continueFrom`, local launch wakes, and `origin.report`). Evicts oldest entries FIFO on
-/// overflow (fail-closed: callers prompt if provenance cannot be verified).
+/// Track authenticated local MCP sender threads and runs for launches, sends, continuations, wakes
+/// and reports. FIFO eviction requires prompting if provenance can no longer be verified.
 pub struct DispatchedInputRuns {
     inner: Mutex<DispatchedInputRunsInner>,
 }
@@ -378,8 +372,8 @@ pub fn is_full_access_cua_thread<H: CuaProvenanceHost>(host: &H, thread_id: &Thr
     full_access_cua_ancestry(host, thread_id).is_some()
 }
 
-/// Top-level (non-dispatched) local `person_facing_thread` in `RuntimeMode::FullAccess` and not in
-/// Plan mode — the exact original scope for `#4443` thread-scoped `@App` / `@Window` mentions.
+/// App and window mentions require a local, undispatched person-facing thread in FullAccess
+/// outside Plan mode.
 pub fn is_top_level_full_access_person_facing_thread<H: CuaProvenanceHost>(
     host: &H,
     thread_id: &ThreadId,
@@ -509,8 +503,8 @@ async fn is_full_access_cua_run_inner<H: CuaProvenanceHost>(
         let run = run_id.clone();
         let cutoff = point.cloned();
         let use_views = if depth == 0 { views.cloned() } else { None };
-        // Evaluate `child_wake_deps` uniformly at `depth >= 0` (`#4917`): every wake is strictly
-        // validated below through `is_owned_local_child` and recursive `FullAccess` provenance.
+        // At every depth, verify child wakes through local ownership and recursive FullAccess
+        // provenance.
         let allow_child_wakes = true;
         let provenance = tokio::task::spawn_blocking(move || match use_views {
             Some(views) => views
@@ -691,10 +685,8 @@ pub fn full_access_mode_now<H: CuaProvenanceHost>(host: &H, thread_id: &ThreadId
     })
 }
 
-/// Whether a run may skip an approval card that full-access lifts (owner 2026-12-18): full-access,
-/// not Plan, and [is_full_access_cua_run_with_views] provenance, so scheduled runs, unattended
-/// wakes, untrusted bots and unverified agent or Pen 2 dispatches keep their card. The mode is read
-/// again after the slow walk, so a downgrade during it refuses the shortcut.
+/// Require FullAccess outside Plan and [is_full_access_cua_run_with_views] provenance to skip the
+/// card. Recheck mode after the walk so a concurrent downgrade refuses the shortcut.
 pub async fn full_access_person_run_with_views<H: CuaProvenanceHost>(
     host: &H,
     views: Option<&Arc<LogViews<DeskEvents>>>,

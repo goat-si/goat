@@ -887,9 +887,13 @@ export function zstdDecompress(src: Uint8Array, options: ZstdDecodeOptions): Uin
           }
           ensureCapacity(ll + ml);
           if (ll > 0) {
-            out.set(litData.subarray(litPos, litPos + ll), outPos);
-            litPos += ll;
-            outPos += ll;
+            if (ll <= 16) {
+              for (let k = 0; k < ll; k++) out[outPos++] = litData[litPos++] ?? 0;
+            } else {
+              out.set(litData.subarray(litPos, litPos + ll), outPos);
+              litPos += ll;
+              outPos += ll;
+            }
           }
 
           if (actualOffset > maxWin) throw new Error("zstd: match offset exceeds 8 MiB window");
@@ -911,8 +915,12 @@ export function zstdDecompress(src: Uint8Array, options: ZstdDecodeOptions): Uin
             }
             const dictStart = dictContent.length - dictBack;
             const fromDict = Math.min(ml, dictBack);
-            out.set(dictContent.subarray(dictStart, dictStart + fromDict), outPos);
-            outPos += fromDict;
+            if (fromDict <= 16) {
+              for (let k = 0; k < fromDict; k++) out[outPos++] = dictContent[dictStart + k] ?? 0;
+            } else {
+              out.set(dictContent.subarray(dictStart, dictStart + fromDict), outPos);
+              outPos += fromDict;
+            }
             let rem = ml - fromDict;
             let wrapPos = 0;
             while (rem > 0) {

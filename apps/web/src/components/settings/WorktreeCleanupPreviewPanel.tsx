@@ -36,7 +36,6 @@ export function WorktreeCleanupPreviewPanel({
   const running = useAtomValue(
     serverEnvironment.worktreeCleanupConfirming({ environmentId, input: { previewId: preview.id } }),
   );
-  // Lane WC: the host's progress for the run, when it reports one.
   const progress = useAtomValue(serverEnvironment.worktreeCleanupRun({ environmentId, input: {} }));
   return (
     <SettingsGroup>

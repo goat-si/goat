@@ -1,5 +1,4 @@
 import { localizeHostError } from "../i18n/hostErrors";
-// Row components for the Fleet Update modal (`App & servers` and `Runtimes` tabs).
 import { Children, useId, useState, type ReactNode } from "react";
 import type {
   FleetAppOrServerUpdateItem,
@@ -422,7 +421,6 @@ export function RuntimeRow({
   );
 }
 
-/** The open/closed arrow of a disclosure button. */
 function DisclosureChevron({ expanded }: { readonly expanded: boolean }) {
   return (
     <ChevronRightIcon
@@ -435,11 +433,6 @@ function DisclosureChevron({ expanded }: { readonly expanded: boolean }) {
 const DISCLOSURE_BUTTON =
   "flex min-w-0 flex-1 items-center gap-1.5 rounded-sm text-left focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring";
 
-/**
- * One machine on the Runtimes tab. Closed it is one line: its checkbox (every update on it), its
- * name and how many updates it has. Opening it shows its server and automatic-update lines and
- * one row per runtime.
- */
 export function RuntimeMachineSection({
   group,
   selectableIds,
@@ -607,7 +600,6 @@ export function RuntimeMachineSection({
   );
 }
 
-/** One line that names a set of machines when opened. */
 function MachineSummaryLine({
   marker,
   icon,
@@ -656,7 +648,6 @@ function MachineName({ name, isThisMachine }: { readonly name: string; readonly 
   );
 }
 
-/** Machines with nothing to update: one line with their count, which opens to name them. */
 export function UpToDateMachines({
   machines,
 }: {
@@ -701,7 +692,6 @@ export function HubFirstGuardBanner() {
   );
 }
 
-/** Tab-scoped select-all bar for either App & servers or Runtimes. */
 export function TabSelectAllBar({
   state,
   ariaLabel,

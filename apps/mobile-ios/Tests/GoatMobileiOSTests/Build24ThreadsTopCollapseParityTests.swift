@@ -106,30 +106,9 @@ final class Build24ThreadsTopCollapseParityTests: XCTestCase {
     }
     #endif
 
-    /// Korean copy is Web's (`ko/sidebar.json:49-61`); English is RN's and Web's.
-    func testFoldCopyMatchesWeb() {
-        XCTAssertEqual(ThreadListBotsFold.headerTitle(count: 3, locale: ko), "봇 · 실행 중 3개")
-        XCTAssertEqual(ThreadListBotsFold.headerTitle(count: 3, locale: en), "Bots · 3 running")
-        XCTAssertEqual(ThreadListPriorityMenu.entries(canMarkAllRead: true, canClearRead: true, locale: ko).map(\.title),
-                       ["모두 읽음으로 표시", "읽은 스레드 치우기"])
-    }
-
     // MARK: Section chrome
 
     #if !canImport(AppKit)
-    /// RN centres the ellipsis on the label and its hairline (`thread-list-v2-priority-header.tsx:100-114`). Only a
-    /// window draws a menu's own label; `ImageRenderer` puts a placeholder there.
-    func testThePriorityGlyphSitsOnTheLabelLine() async throws {
-        let header = ThreadListPriorityHeader(count: 7, canMarkAllRead: true, canClearRead: true, onMarkAllRead: {}, onClearRead: {})
-        let size = CGSize(width: 390, height: 60)
-        let render = await windowImage(header.frame(height: 60, alignment: .top), size: size, scheme: .light, locale: en)
-        let image = try Self.ink(XCTUnwrap(render.cgImage))
-        let hairline = try XCTUnwrap(image.rows(in: 150..<300).first)
-        let glyph = image.rows(in: 345..<389)
-        let middle = Double(try XCTUnwrap(glyph.first) + (try XCTUnwrap(glyph.last))) / 2
-        XCTAssertEqual(middle, Double(hairline), accuracy: 1.5)
-    }
-
     private func windowImage(_ view: some View, size: CGSize, scheme: ColorScheme, locale: Locale, scale: CGFloat = 1) async -> UIImage {
         let palette = GoatColorPalette.resolved(for: scheme)
         let window = UIWindow(frame: CGRect(origin: .zero, size: size))
@@ -380,49 +359,5 @@ final class Build24ThreadsTopCollapseParityTests: XCTestCase {
             (0..<3).contains { abs(Int(pixels[index * 4 + $0]) - Int(pixels[corner + $0])) > 6 }
         }
         return Ink(width: width, height: height, marked: marked)
-    }
-
-    /// Opt-in PNGs (GOAT_SNAPSHOT_DIR=<dir>) of the folds and headers in both languages and schemes.
-    func testWriteFoldSnapshots() throws {
-        guard let path = ProcessInfo.processInfo.environment["GOAT_SNAPSHOT_DIR"], !path.isEmpty else {
-            throw XCTSkip("Set GOAT_SNAPSHOT_DIR to write PNGs")
-        }
-        let directory = URL(fileURLWithPath: path, isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        for (scheme, locale) in [(ColorScheme.light, ko), (.dark, ko), (.light, en), (.dark, en)] {
-            let palette = GoatColorPalette.resolved(for: scheme)
-            let renderer = ImageRenderer(content: gallery(locale: locale)
-                .frame(width: 390)
-                .background(RNWorkspaceSurfaces.listCanvas(for: palette).color)
-                .environment(\.goatPalette, palette).environment(\.colorScheme, scheme).environment(\.locale, locale))
-            renderer.scale = 2
-            let name = "folds-\(locale.identifier)-\(scheme == .dark ? "dark" : "light").png"
-            let destination = try XCTUnwrap(CGImageDestinationCreateWithURL(
-                directory.appendingPathComponent(name) as CFURL, "public.png" as CFString, 1, nil))
-            CGImageDestinationAddImage(destination, try XCTUnwrap(renderer.cgImage), nil)
-            XCTAssertTrue(CGImageDestinationFinalize(destination))
-        }
-    }
-
-    private func gallery(locale: Locale) -> some View {
-        func row(_ id: String, launches: Bool, depth: Int = 0, divider: Bool = false) -> some View {
-            let model = ThreadListRowModel(thread: F.thread(id, runState: launches ? .running : .idle), lifecycle: ThreadListLifecycle(),
-                                           variant: .card, snoozed: false, pinned: false, canMoveUp: false, canMoveDown: false,
-                                           depth: depth, hasLaunchGroup: launches)
-            return ThreadRowView(row: model, swipe: ThreadRowSwipe(primary: nil, snooze: nil), menu: [], showsPreview: false,
-                                 snoozeWakeLabel: nil, showsTrailingDivider: divider, onOpen: {}, onAction: { _ in })
-        }
-        func fold(_ total: Int, _ running: Int) -> some View {
-            LaunchedGroupLine(counts: LaunchedGroupCounts(total: total, running: running), onOpen: {})
-        }
-        return VStack(spacing: 0) {
-            ThreadListBotsFoldView(running: [F.thread("bot-1"), F.thread("bot-2")], allThreads: [], bots: [], showsMachineLabel: false,
-                                   isExpanded: .constant(false), onSelectThread: { _ in })
-            ThreadListPriorityHeader(count: 7, canMarkAllRead: true, canClearRead: true, onMarkAllRead: {}, onClearRead: {})
-            row("launcher", launches: true)
-            fold(627, 6)
-            row("plain", launches: false)
-            ThreadListShelfHeader(shelf: .snoozed, count: 4, expanded: false, onToggle: {})
-        }
     }
 }

@@ -1,11 +1,6 @@
-//! Windows side of the zero-prompt `@` picker listing, running apps: the processes that own a
-//! visible top-level window, with those windows' titles and the foreground app.
-//!
-//! Window titles need no permission on Windows, so they are listed whenever a window shows. A
-//! running app's id is its `.exe` path, the same id a Start Menu shortcut to it gets
-//! (`start_menu`), so the two rows merge. Windows of the shell's own hosts
-//! (`ApplicationFrameHost.exe` frames packaged apps) are left out: the process says nothing
-//! about which app the frame shows.
+//! List visible top-level window owners, titles and foreground state without prompts. Merge with
+//! Start Menu entries by `.exe` path. Omit shell hosts like `ApplicationFrameHost.exe` because
+//! their process identity cannot identify the framed app.
 
 use std::collections::HashMap;
 

@@ -474,7 +474,7 @@ extension LiveGoatCoreClient {
 
     // MARK: - Paired Hosts Diagnostics Enrichment (`P1-27`)
 
-    func enrichSettingsMachineRecords(_ records: [SettingsMachineRecord]) async -> [SettingsMachineRecord] {
+    func enrichSettingsMachineRecords(_ records: [SettingsMachineRecord], fetchComputerUse: Bool = true) async -> [SettingsMachineRecord] {
         let orderedScopes: [(String, String)] = [
             ("orchestration:read", GoatL10n.sourceText("Read threads & status")), ("orchestration:operate", GoatL10n.sourceText("Run & approve agents")),
             ("settings:write", GoatL10n.sourceText("Change phone-safe settings")), ("filesystem:read", GoatL10n.sourceText("Browse files")),
@@ -492,7 +492,16 @@ extension LiveGoatCoreClient {
                     let kind = lower.contains(".ts.net") ? "MagicDNS" : (lower.hasPrefix("100.") ? "Tailnet" : "LAN")
                     return SettingsDirectAddressEntry(address: addr, subtitle: GoatL10n.sourceText("\(kind) · Saved route"), isUserAdded: false)
                 }
-                let routeKind = ConnectionRouteKind(rawValue: persisted.routeKindRaw) ?? record.routeKind ?? .penRelay
+                let staticRouteKind = ConnectionRouteKind(rawValue: persisted.routeKindRaw) ?? record.routeKind ?? .penRelay
+                let observedPath = bridge.observedSocketOpenPath(environmentID: record.id)?.uppercased()
+                let routeKind: ConnectionRouteKind = {
+                    guard record.isOnline, let observedPath else { return staticRouteKind }
+                    if observedPath == "RELAY" { return .penRelay }
+                    if observedPath == "DIRECT", staticRouteKind == .penRelay { return .directLAN }
+                    return staticRouteKind
+                }()
+                let userAddedDirect = machineStore.currentOverrides().customDirectAddressesByEnv[record.id] ?? []
+                let hasAnyDirectAddress = !directEntries.isEmpty || !userAddedDirect.isEmpty
                 let (pathLabel, symbol, title, detail): (String, String, String, String) = switch routeKind {
                 case .directLAN:
                     (GoatL10n.sourceText("Direct LAN"), "wifi", record.isOnline ? GoatL10n.sourceText("Direct LAN connected") : GoatL10n.sourceText("Direct LAN offline"),
@@ -502,15 +511,16 @@ extension LiveGoatCoreClient {
                      persisted.hostAddress.isEmpty ? GoatL10n.sourceText("Connected directly over Tailscale.") : persisted.hostAddress)
                 case .penRelay:
                     (GoatL10n.sourceText("Pen relay"), "cloud", record.isOnline ? GoatL10n.sourceText("Connected via Pen relay") : GoatL10n.sourceText("Pen relay offline"),
-                     directEntries.isEmpty ? GoatL10n.sourceText("Encrypted relay connection. Add a LAN or Tailnet address for direct transport.") : GoatL10n.sourceText("Relay fallback active while direct addresses are configured."))
+                     hasAnyDirectAddress ? GoatL10n.sourceText("Relay fallback active while direct addresses are configured.") : GoatL10n.sourceText("Encrypted relay connection. Add a LAN or Tailnet address for direct transport."))
                 }
                 let lan = frames.threadList.hostStatus(for: record.id).lanConnections
                 record.directConnection = SettingsDirectConnectionInfo(
                     symbol: symbol, title: title, detail: detail,
-                    zeroDirectExplanation: directEntries.isEmpty ? GoatL10n.sourceText("No direct LAN or Tailnet addresses saved yet.") : nil,
+                    zeroDirectExplanation: hasAnyDirectAddress
+                        ? nil : GoatL10n.sourceText("No direct LAN or Tailnet addresses saved yet."),
                     activePathLabel: pathLabel,
                     relaysSummary: persisted.relays.isEmpty ? nil : persisted.relays.joined(separator: ", "),
-                    canTryDirect: true,
+                    canTryDirect: record.isOnline && routeKind == .penRelay && hasAnyDirectAddress,
                     directMode: lan?.mode,
                     directModeNotes: lan?.notes(machine: record.label) ?? [],
                     directModeUnavailableText: lan == nil
@@ -522,7 +532,7 @@ extension LiveGoatCoreClient {
             if let scopes = snap.scopes {
                 record.permissionScopes = orderedScopes.map { SettingsMachinePermissionScope(id: $0.0, label: $0.1, granted: scopes.contains($0.0)) }
             }
-            if record.isOnline, (try? requireAttachedSocket(for: record.id)) != nil {
+            if fetchComputerUse, record.isOnline, (try? requireAttachedSocket(for: record.id)) != nil {
                 record.computerUse = await fetchComputerUseReadiness(environmentID: record.id)
             }
             out.append(record)

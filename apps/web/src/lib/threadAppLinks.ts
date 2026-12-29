@@ -1,8 +1,5 @@
-// #5665: thread links a person can open from outside GOAT. GOAT 2 never registers goat-thread:// with the OS (GOAT 1 keeps
-// it, apps/desktop/src/mainReady.ts), so the desktop app links a thread in its own channel scheme (goat2://,
-// goat2-nightly://, which apps/desktop/src/app/deepLinks.ts parseAppThreadLink reads) and a page in a browser links it at
-// its own origin. goat-thread://v1/<id> stays the in-app form agents write. Kept free of other imports: the sidebar's
-// copy shortcut loads it with the entry bundle (P14-5).
+// GOAT 1 owns the OS registration for goat-thread://. Use the desktop channel scheme or browser origin externally.
+// Keep this module dependency-free because the sidebar copy shortcut loads it in the entry bundle.
 
 export type ThreadLinkBase =
   | { readonly kind: "scheme"; readonly scheme: string }

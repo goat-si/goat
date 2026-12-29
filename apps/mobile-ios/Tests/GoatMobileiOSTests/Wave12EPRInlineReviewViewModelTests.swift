@@ -91,19 +91,26 @@ final class Wave12EPRInlineReviewViewModelTests: XCTestCase, Wave12EFixtures {
         XCTAssertNil(model.selectedLine)
     }
 
+    private func sampleReviewContext(
+        headSHA: String? = nil,
+        permissions: PRReviewPermissions? = nil
+    ) -> PRInlineReviewContext {
+        let base = PreviewPRInlineReviewService.sampleContext
+        return PRInlineReviewContext(
+            prID: base.prID,
+            number: base.number,
+            repository: base.repository,
+            title: base.title,
+            headSHA: headSHA ?? base.headSHA,
+            files: base.files,
+            threads: base.threads,
+            permissions: permissions ?? base.permissions
+        )
+    }
+
     @MainActor
     func testCommentingNeedsTheInlinePermission() async {
-        var context = PreviewPRInlineReviewService.sampleContext
-        context = PRInlineReviewContext(
-            prID: context.prID,
-            number: context.number,
-            repository: context.repository,
-            title: context.title,
-            headSHA: context.headSHA,
-            files: context.files,
-            threads: context.threads,
-            permissions: PRReviewPermissions(canInlineComment: false)
-        )
+        let context = sampleReviewContext(permissions: PRReviewPermissions(canInlineComment: false))
         let model = await loadedReviewModel(service: PreviewPRInlineReviewService(context: context))
         XCTAssertFalse(model.canCommentOnDiff)
         model.tapLine(path: samplePath, lineIndex: 2)
@@ -151,17 +158,7 @@ final class Wave12EPRInlineReviewViewModelTests: XCTestCase, Wave12EFixtures {
         let model = await loadedReviewModel(service: service)
         model.tapLine(path: samplePath, lineIndex: 2)
         model.updateComposerBody("Note")
-        var moved = PreviewPRInlineReviewService.sampleContext
-        moved = PRInlineReviewContext(
-            prID: moved.prID,
-            number: moved.number,
-            repository: moved.repository,
-            title: moved.title,
-            headSHA: "ffffffffffff",
-            files: moved.files,
-            threads: moved.threads,
-            permissions: moved.permissions
-        )
+        let moved = sampleReviewContext(headSHA: "ffffffffffff")
         await service.setContext(moved)
         await model.load()
         XCTAssertNotNil(model.composer)
@@ -325,17 +322,7 @@ final class Wave12EPRInlineReviewViewModelTests: XCTestCase, Wave12EFixtures {
         XCTAssertFalse(resolved)
         XCTAssertEqual(model.discussionError, "The provider couldn't complete this action.")
 
-        let base = PreviewPRInlineReviewService.sampleContext
-        let readOnly = PRInlineReviewContext(
-            prID: base.prID,
-            number: base.number,
-            repository: base.repository,
-            title: base.title,
-            headSHA: base.headSHA,
-            files: base.files,
-            threads: base.threads,
-            permissions: PRReviewPermissions(canReply: false, canResolve: false)
-        )
+        let readOnly = sampleReviewContext(permissions: PRReviewPermissions(canReply: false, canResolve: false))
         let readOnlyService = PreviewPRInlineReviewService(context: readOnly)
         let locked = await loadedReviewModel(service: readOnlyService)
         locked.openDiscussion(id: "thread-1")
@@ -403,23 +390,14 @@ final class Wave12EPRInlineReviewViewModelTests: XCTestCase, Wave12EFixtures {
 
     @MainActor
     func testDiscussionResultLandsOnlyOnTheThreadThatStartedIt() async throws {
-        let base = PreviewPRInlineReviewService.sampleContext
+        var context = PreviewPRInlineReviewService.sampleContext
         let second = ReviewThread(
             id: "thread-2",
             path: samplePath,
             line: 46,
             comments: [ReviewThreadComment(id: "c-2", authorLogin: "jun", body: "Is defer enough?", createdAtMs: 1)]
         )
-        let context = PRInlineReviewContext(
-            prID: base.prID,
-            number: base.number,
-            repository: base.repository,
-            title: base.title,
-            headSHA: base.headSHA,
-            files: base.files,
-            threads: base.threads + [second],
-            permissions: base.permissions
-        )
+        context.threads.append(second)
         let gated = Wave12EGatedReviewService(inner: PreviewPRInlineReviewService(context: context), gating: .reply)
         let model = await loadedReviewModel(service: gated)
         model.openDiscussion(id: "thread-1")

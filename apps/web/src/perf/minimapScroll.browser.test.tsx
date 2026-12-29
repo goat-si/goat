@@ -12,11 +12,11 @@ import { HostClient } from '../host/client'
 import { memoryStorage } from '../host/outbox'
 import { demoWorld } from '../host/demoWorld'
 import { FakeHost } from '../host/fakeHost'
-import { OWNER_LONG_THREAD, withOwnerLoad } from '../host/demoOwnerLoad'
-import { wireFrames } from '../host/demoPerfSubagents'
+import { OWNER_LONG_THREAD, withOwnerLoad } from '../test/demoOwnerLoad'
+import { wireFrames } from '../test/demoPerfSubagents'
 import { UiStore } from '../ui-state/uiState'
-import { frames } from './mainThreadProbe'
-import { quiet, until } from './ownerLoadProbe'
+import { frames } from '../test/mainThreadProbe'
+import { quiet, until } from '../test/ownerLoadProbe'
 
 vi.setConfig({ testTimeout: 60_000 })
 let root: Root | undefined

@@ -18,13 +18,9 @@ function normalizeConsentEntries(list: readonly string[] | undefined): string[] 
   return out;
 }
 
-/**
- * Matches Rust `DreamModelConsentConfig::set_authorized_providers`:
- * - Empty list `[]` -> default-ON for all connected providers.
- * - `"!<id>"` -> explicitly opted out (wins on conflict).
- * - `"!*"` or legacy positive-only non-empty list -> explicit allowlist.
- * - Opt-out list without `"!*"` -> ON unless `"!<id>"` is present.
- */
+/** Match DreamModelConsentConfig::set_authorized_providers. A nonempty positive-only list or `!*`
+ * requires explicit grants. Otherwise all connected providers default on, including for `[]`.
+ * An explicit `!<id>` always overrides a grant. */
 export function isProviderAuthorizedForDream(
   list: readonly string[] | undefined,
   providerInstanceId: string,
@@ -40,11 +36,7 @@ export function isProviderAuthorizedForDream(
   return true;
 }
 
-/**
- * Computes the next `memoryDreamAuthorizedProviders` array when toggling `providerInstanceId`
- * ON or OFF, preserving legacy allowlist mode via `"!*"` so disabling the last provider never
- * silently flips back to default-ON `[]`.
- */
+/** Keep `!*` in allowlist mode so disabling the last provider cannot restore default-on `[]`. */
 export function toggleProviderDreamConsent(
   list: readonly string[] | undefined,
   providerInstanceId: string,

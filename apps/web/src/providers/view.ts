@@ -1,6 +1,3 @@
-// The provider screens' view of the host's provider list (boards 1PBB-2, 1Q0P-2, 1QAN-2, 2LEU-2, 2LEV-2): which
-// providers are added, each one's state line and dot, the catalog and the first-run list. Pure, so it is tested
-// without React. Inputs are the approved wire entries (docs/part2/provider-wire.md).
 import type { AcpRegistrySearchAgent, ServerProviderEntry } from "./wire.ts";
 import { CLOUD, DRIVERS, PRESETS, driverLabel } from "./catalogMeta.ts";
 import { webT, type WebLocale } from "../i18n/index.ts";
@@ -9,8 +6,6 @@ import { isCloudProviderEntry } from "@goat2/client";
 
 const isCloudEntry = (e: ServerProviderEntry): boolean => isCloudProviderEntry(e) || Boolean(CLOUD[e.driver]);
 
-/** Board colours: green ready, blue under way or not installed, needs a sign-in the person owes (the amber of "needs you"),
- * red broken, amber at a limit; grey for off or unknown. */
 export type Dot = "green" | "blue" | "needs" | "red" | "amber" | "grey";
 export const DOT_COLOR: Record<Dot, string> = {
   green: "var(--goat2-status-ready, #1F9D55)",
@@ -30,12 +25,10 @@ const SIGNING_IN = new Set(["starting", "waiting", "verifying"]);
 /** Placeholder rows the seam adds for drivers this host build lacks (seam/goat2/providerPort.ts unservedPlaceholders). */
 export const isUnserved = (e: ServerProviderEntry) => !e.enabled && e.probe.status === "disabled" && /does not include|later GOAT 2 release/.test(e.probe.message ?? "");
 
-/** The host keeps a turned-on provider listed while its probe runs ("Checking status…"), and after a finished sign-in
- * until the re-probe lands. */
+/** The host also reports checking between sign-in and the next probe. */
 export const isProbeChecking = (p: ServerProviderEntry["probe"]) => p.status === "warning" && /^Checking/.test(p.message ?? "");
 
-/** Probe failures rooted in provider home materialization, private-home permissions, or unsupported
- * platform home layout cannot be fixed by reinstalling the CLI binary (#6803). */
+/** Reinstalling the CLI cannot repair provider home creation, permissions or layout failures. */
 export function isNonReinstallableFailure(message?: string | null): boolean {
   if (!message) return false;
   return (
@@ -54,14 +47,11 @@ export function providerState(e: ServerProviderEntry): ProviderState {
   if (!e.enabled) return { dot: "grey", word: webT("providers.state.off"), need: "none", busy: null };
   if (e.authFlow && SIGNING_IN.has(e.authFlow.phase)) return { dot: "blue", word: webT("providers.state.signingIn"), need: "sign-in", busy: "signing-in" };
   const p = e.probe;
-  // Not installed and signed out are setup steps, never failures (issue 4258): blue for the install and the amber of
-  // "needs you" for the sign-in (owner 2026-12-25), each with its card on the detail page; red stays for a provider that
-  // is installed and broken.
+  // Missing installs and sign-ins need setup. Reserve red for a broken installation.
   if (!p.installed || p.cli === "missing") {
     return { dot: "blue", word: webT("providers.state.notInstalled"), need: "install", busy: null };
   }
-  // Not signed in comes before a failure: a driver that cannot start without sign-in reports both (Claude:
-  // status error + unauthenticated, "not signed in for GOAT"); signing in is the next step.
+  // Claude can report both failure and missing auth. Sign-in takes priority.
   if (p.auth.status === "unauthenticated" || p.auth.expired === true || p.auth.planRequired === true || p.auth.action) {
     return { dot: "needs", word: webT("providers.state.needsSignIn"), need: "sign-in", busy: null };
   }
@@ -69,12 +59,10 @@ export function providerState(e: ServerProviderEntry): ProviderState {
   // Green is Ready and nothing else: callers test the dot, never the (translated) word.
   if (p.status === "ready") return { dot: "green", word: webT("providers.state.ready"), need: "none", busy: null };
   if (p.status === "disabled") return { dot: "grey", word: webT("providers.state.unavailable"), need: "unknown", busy: null };
-  // The host keeps a turned-on provider listed while its probe runs (lane E: "Checking status…").
   if (isProbeChecking(p)) return { dot: "grey", word: webT("providers.state.checking"), need: "unknown", busy: null };
   return { dot: "grey", word: webT("providers.state.unknown"), need: "unknown", busy: null };
 }
 
-/** "Codex", with the chosen or automatic account label; registry agents use their name. */
 export function titleParts(e: ServerProviderEntry): { name: string; account: string | null } {
   if (e.driver === "acpRegistry") return { name: e.displayName ?? e.acpAgentId ?? e.instanceId, account: null };
   return { name: e.cloudName ?? driverLabel(e.driver), account: e.displayName || e.accountName || null };
@@ -96,7 +84,6 @@ export function rowLine(e: ServerProviderEntry): string {
   return extra ? `${s.word} \u00b7 ${extra}` : s.word;
 }
 
-/** Detail header line: state (or the word given for it), version, when it was checked. */
 export function headerLine(e: ServerProviderEntry, now: number, locale: import("../i18n/index.ts").WebLocale, word = providerState(e).word): string {
   const parts = [word];
   if (e.probe.version) parts.push(`v${e.probe.version}`);
@@ -104,16 +91,12 @@ export function headerLine(e: ServerProviderEntry, now: number, locale: import("
   return parts.join(" \u00b7 ");
 }
 
-/** What a ready provider's check said, such as an ACP agent with no full-access mode (v1 getProviderSummary:
- *  the detail of an available provider is its message, providerStatus.ts:97-107). Other states show their
- *  message in their own banner or card. */
+/** Other states show the probe message in their own banner or card. */
 export function readyNote(e: ServerProviderEntry): string | null {
   return e.enabled && providerState(e).dot === "green" ? e.probe.message ?? null : null;
 }
 
-/** What an enabled provider's check said when it asks for no step (no sign-in, install or repair) and is not ready: an
- *  external server that cannot be reached, a CLI that answered too slowly. A provider GOAT can sign in to says this in
- *  its account row instead (ProviderDetail AccountSection), so only the others show it here. */
+/** Show warnings without a setup action here unless the account row already reports them. */
 export function warningNote(e: ServerProviderEntry): string | null {
   if (!e.enabled || e.setup?.canAuthenticate !== false) return null;
   if (e.probe.status !== "warning" || isProbeChecking(e.probe) || providerState(e).need !== "unknown") return null;
@@ -130,37 +113,26 @@ export function ago(iso: string, now: number): string {
   return h < 24 ? webT("providers.ago.hours", { count: h }) : webT("providers.ago.days", { count: Math.round(h / 24) });
 }
 
-/** Masked account email as the boards show it (y\u2022\u2022\u2022@example.com). */
 export function maskEmail(email: string): string {
   const at = email.indexOf("@");
   return at <= 0 ? email : `${email[0]}\u2022\u2022\u2022${email.slice(at)}`;
 }
 
-/**
- * Added = the person uses it: switched on, or configured (named, a registry agent), or switched off from its detail
- * page (kept in ui-state so it stays listed). Everything else lives in the catalog (principle 7).
- */
 const retired = (e: ServerProviderEntry) => ["cursor", "cursorCloud", "gemini", "gemini-cli", "geminiCli"].includes(e.driver)
   || (e.driver === "acpRegistry" && e.acpAgentId === "gemini");
 
 export function isAdded(e: ServerProviderEntry, keptOff: ReadonlyArray<string>, hidden: ReadonlyArray<string> = []): boolean {
   if (retired(e) || isUnserved(e)) return false;
-  // Removed from the list here (no delete command on the wire): switched off and hidden until it is added again.
+  // Removing a disabled provider hides it until added again. Switching it off alone keeps it listed.
   if (!e.enabled && hidden.includes(e.instanceId)) return false;
   return e.enabled || e.acpAgentId !== undefined || e.displayName !== undefined || (e.driver !== "acpRegistry" && e.instanceId.toLowerCase() !== e.driver.toLowerCase()) || keptOff.includes(e.instanceId);
 }
 
-/** Sidebar order of board 1PBB-2. */
 const KIND_ORDER = ["codex", "claudeAgent", "opencode", "antigravity", "aside", "pi", "omo", "mhc", "muse", "grok", "fx", "acpRegistry"];
 
-/** The mark of an entry: the driver's, or a registry agent's icon from the registry CDN (v1 acpRegistry.ts icon URL). */
 export const iconOf = (e: ServerProviderEntry): { driver: string } | { url: string } =>
   e.acpAgentId ? { url: `https://cdn.agentclientprotocol.com/registry/v1/latest/${e.acpAgentId}.svg` } : { driver: e.driver };
-/**
- * The providers you added, in your order (host setting `providerOrder`, goat-si/goat#4257): listed instances first in
- * that order, then every other one in the board's kind order (a new provider lands at the end); a listed id the host no
- * longer reports is skipped. Settings > Providers and the model picker's rail both list them this way.
- */
+/** Settings and the model picker share the saved order. Unlisted instances follow in driver order. */
 export function addedProviders(entries: ReadonlyArray<ServerProviderEntry>, keptOff: ReadonlyArray<string>, hidden: ReadonlyArray<string> = [], order: ReadonlyArray<string> = []): ServerProviderEntry[] {
   const position = new Map(order.map((id, i) => [id, i] as const));
   const placed = (e: ServerProviderEntry) => position.get(e.instanceId) ?? order.length;
@@ -194,7 +166,6 @@ export type CatalogAction =
   | { kind: "copy"; text: string; docsUrl: string }
   | { kind: "none"; reason: string };
 export interface CatalogItem {
-  /** added: the person already added it (its badge says so in the language shown). */
   key: string; name: string; blurb: string; badge: string; added: boolean; section: "mac" | "more";
   icon: { driver: string } | { url: string }; action: CatalogAction; cloud: boolean; installed: boolean;
   /** A built-in provider the host checked and found not installed: checking again finds a CLI installed since. */
@@ -238,7 +209,7 @@ export function catalog(entries: ReadonlyArray<ServerProviderEntry>, keptOff: Re
         action: { kind: "none", reason: hint }, cloud: false, installed: false, recheck: true });
     }
   }
-  // Local kinds the host does not report: its build lacks the driver (lane E lists only built-in drivers).
+  // An absent local driver is unavailable in this host build.
   for (const [driver, meta] of Object.entries(DRIVERS)) {
     if (driver === "acpRegistry" || kinds.has(driver)) continue;
     const name = driverLabel(driver);
@@ -261,7 +232,7 @@ export function catalog(entries: ReadonlyArray<ServerProviderEntry>, keptOff: Re
   }
   const q = query.trim().toLowerCase();
   for (const [driver, c] of Object.entries(CLOUD)) {
-    // Counterparts live on their local provider (principle 9) and show under Cloud or when searched for (brief).
+    // Cloud counterparts normally live under their local provider. Search and Cloud also list them directly.
     if (!c.platform && filter !== "cloud" && !q) continue;
     items.push({ key: driver, name: c.label, blurb: c.blurb, badge: webT("providers.badge.cloud", undefined, locale), added: false, section: "more", icon: { driver },
       action: { kind: "none", reason: webT("providers.cloud.later", undefined, locale) }, cloud: true, installed: false });
@@ -276,7 +247,6 @@ export function unchecked(entries: ReadonlyArray<ServerProviderEntry>, keptOff: 
   return entries.filter((e) => !retired(e) && e.driver !== "acpRegistry" && !isCloudEntry(e) && !isAdded(e, keptOff, hidden) && !isUnserved(e) && !installKnown(e) && e.instanceId === e.driver);
 }
 
-/** First run (board 2LEV-2): providers found on this Mac that are not added yet. */
 export function detected(entries: ReadonlyArray<ServerProviderEntry>, keptOff: ReadonlyArray<string>, hidden: ReadonlyArray<string> = []): ServerProviderEntry[] {
   return entries.filter((e) => !retired(e) && e.driver !== "acpRegistry" && !isCloudEntry(e) && !isAdded(e, keptOff, hidden) && !isUnserved(e)
     && installKnown(e) && e.probe.installed && e.probe.cli !== "missing" && e.instanceId === e.driver);
@@ -310,20 +280,12 @@ export function enableBody(e: ServerProviderEntry) {
   return { instanceId: e.instanceId, driver: e.driver, enabled: true, ...(e.displayName ? { displayName: e.displayName } : {}), ...(e.acpAgentId ? { acpAgentId: e.acpAgentId } : {}) };
 }
 
-/**
- * A switched-off instance gets a status-only row (probe status "disabled"): its install state is not known, except
- * for a built-in GOAT switched off because its check found it missing (installed: false, cli: missing; issue 4258).
- */
+/** Disabled probes omit install state unless the host disabled a built-in after finding its CLI missing. */
 export const knownMissing = (e: ServerProviderEntry) => !e.probe.installed && e.probe.cli === "missing";
 export const installKnown = (e: ServerProviderEntry) => e.probe.status !== "disabled" || knownMissing(e);
 
-/**
- * The instance id for a registry agent being added. An agent that already has an instance (e.g. removed from the list
- * earlier) keeps it. A new one gets v1's id (AddProviderInstanceDialog handleAcpPrepared): acpRegistry_<slug of its
- * name>, slug cut to 48 characters, _2, _3, ... while taken. Registry agent ids may hold '.' or run to 128 characters,
- * which the host's instance-id rule refuses, so the id is never built from the agent id. Taken is compared without
- * letter case, as the host refuses ids that differ only in case.
- */
+/** Reuse existing instances. Registry IDs can contain dots or exceed the host limit, so derive new IDs from
+ * a name slug capped at 48 characters and check suffixes case-insensitively, as the host does. */
 export function registryInstanceId(entries: ReadonlyArray<ServerProviderEntry>, agentId: string, name: string,
   reserved: ReadonlyMap<string, string> = new Map(), handedOut: ReadonlySet<string> = new Set()): string {
   const existing = entries.find((e) => e.driver === "acpRegistry" && e.acpAgentId === agentId);
@@ -331,8 +293,7 @@ export function registryInstanceId(entries: ReadonlyArray<ServerProviderEntry>, 
   // reserved: agent id -> the id last handed to an add for it (it may not be in the list yet, or ever): the same agent
   // gets it again. handedOut: every id ever handed out, superseded ones too: a new id never takes one of them.
   const held = reserved.get(agentId);
-  // A held id that the list now shows for something else (e.g. another window added an agent under it) is not this
-  // agent's any more: pick a fresh one. Ids are compared without case, as the host compares them.
+  // Another window may have claimed this reservation for a different agent.
   if (held && !entries.some((e) => e.instanceId.toLowerCase() === held.toLowerCase())) return held;
   const taken = new Set([...entries.map((e) => e.instanceId), ...reserved.values(), ...handedOut].map((id) => id.toLowerCase()));
   const caseless = { has: (id: string) => taken.has(id.toLowerCase()) } as ReadonlySet<string>;

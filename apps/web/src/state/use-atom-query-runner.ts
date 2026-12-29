@@ -1,7 +1,3 @@
-// Seam (lane F, wp7 / message markdown; local parity sweep): replaces v1 apps/web/src/state/use-atom-query-runner.ts @916b5cc.
-// Executes any async Atom query family against the active RegistryContext (appAtomRegistry inside AppAtomRegistryProvider)
-// via executeAtomQuery, matching GOAT 1's label, reporting, refresh, and AbortSignal cancellation semantics.
-// Listed in docs/PROVENANCE.md (v1 bridge table).
 import { RegistryContext } from "@effect/atom-react";
 import {
   executeAtomQuery,

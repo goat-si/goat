@@ -1,63 +1,27 @@
-//! End-to-end integration tests for PRD Part 2 (02-queued-turns-goals-and-checkpoints):
-//! - 5 queued-turn RPCs (`hold_queue`, `reorder_queued`, `edit_queued`, `cancel_queued`, `list_queued`)
-//!   with monotonic `queueRevision` CAS and persistence across host restart.
-//! - 1-Click Goal control (`goal_control`, `goal.pause`, `goal.resume`) and automatic goal pause on `USER_STOP`.
-//! - `create_side_chat` / `thread.side_chat.create` sequential titles, depth-1 guard, and workspace inheritance.
-//! - `pre_compact_fork` / `thread.pre_compact_fork` 65% threshold, `force: true`, 9-section structured
-//!   checkpoint summary with secret redaction, and `CheckpointSummary` handoff delivery without double-injection.
+//! Queue revisions across restart, goal control, side chats and pre-compaction forks.
 
+#[path = "support/queue.rs"]
+mod queue;
+#[path = "support/send_input.rs"]
+mod send_input;
 use goat2_host_mcp_dispatch::HostMcp as _;
 use goat2_host_testkit as _;
-
-use std::{path::Path, sync::Arc, time::Duration};
+use queue::{open_host, start_thread_frame};
+use send_input::send_input;
+use std::time::Duration;
 
 use goat2_contracts::{
     Actor, ClientFrame, CreationSource, GoalUpdated, HandoffStrategy, InputMode, ItemCompleted,
-    LogEvent, ModelSelection, ProviderGoal, ProviderGoalStatus, ThreadKind, TurnItem, TurnItemBody,
-    TurnItemStatus, UserMessageInputIntent,
+    LogEvent, ProviderGoal, ProviderGoalStatus, ThreadKind, TurnItem, TurnItemBody, TurnItemStatus,
+    UserMessageInputIntent,
 };
 use goat2_host::{
     api::{Caller, McpHost, SurfaceResult, WsHost},
-    core::{Host, HostOptions},
     engine::fake::{FakeEngine, FakeScript},
-    stall::StallRecorder,
-    store::LaneAStore,
 };
 use serde_json::json;
 
-fn test_model() -> ModelSelection {
-    ModelSelection {
-        instance_id: "codex".into(),
-        model: "test-model".into(),
-        options: None,
-    }
-}
-
-async fn open_host(data_dir: &Path, generation: u64, fake: FakeEngine, default_cwd: &Path) -> Host {
-    let (store, report) = LaneAStore::open(data_dir).unwrap();
-    let mut opts = HostOptions::new(
-        data_dir.to_path_buf(),
-        generation,
-        "ui-token".into(),
-        default_cwd.display().to_string(),
-    );
-    opts.child_coalesce = Duration::from_millis(30);
-    opts.collect_window = Duration::from_millis(30);
-    let host = Host::open(
-        opts,
-        Arc::new(store),
-        Arc::new(fake),
-        StallRecorder::open(data_dir).unwrap(),
-    )
-    .unwrap();
-    let settled = report
-        .settled
-        .iter()
-        .map(|s| s.thread_id.clone().into())
-        .collect::<Vec<_>>();
-    host.start(&settled).await.unwrap();
-    host
-}
+const QUEUE_WINDOW: Duration = Duration::from_millis(30);
 
 async fn eventually(label: &str, mut cond: impl FnMut() -> bool) {
     tokio::time::timeout(Duration::from_secs(20), async {
@@ -70,36 +34,6 @@ async fn eventually(label: &str, mut cond: impl FnMut() -> bool) {
     .unwrap_or_else(|_| panic!("timed out waiting for: {label}"));
 }
 
-fn start_thread(
-    req_id: &str,
-    key: &str,
-    title: &str,
-    cwd: &Path,
-    text: Option<&str>,
-) -> ClientFrame {
-    ClientFrame::StartThread {
-        additional_workspace_roots: None,
-        machine: None,
-        req_id: req_id.into(),
-        client_request_id: key.into(),
-        kind: ThreadKind::User,
-        title: Some(title.into()),
-        text: text.map(str::to_owned),
-        attachments: None,
-        context_records: None,
-        bot_id: None,
-        parent: None,
-        side_chat_of: None,
-        model_selection: Some(test_model()),
-        mode: None,
-        runtime_mode: None,
-        interaction_mode: None,
-        cwd: Some(cwd.display().to_string()),
-        project_id: None,
-        workspace_strategy: None,
-    }
-}
-
 #[tokio::test]
 async fn queue_rpcs_cas_monotonic_across_hold_edit_reorder_cancel_list_and_restart() {
     let tmp = tempfile::tempdir().unwrap();
@@ -109,15 +43,16 @@ async fn queue_rpcs_cas_monotonic_across_hold_edit_reorder_cancel_list_and_resta
         auto_finish: false,
         ..FakeScript::default()
     });
-    let host = open_host(tmp.path(), 1, fake.clone(), &work_dir).await;
+    let host = open_host(QUEUE_WINDOW, tmp.path(), 1, fake.clone(), &work_dir).await;
 
     let started = host
-        .command(start_thread(
+        .command(start_thread_frame(
             "r1",
             "k1",
             "Queue CAS",
             &work_dir,
             Some("turn 1"),
+            None,
         ))
         .await
         .unwrap();
@@ -126,39 +61,25 @@ async fn queue_rpcs_cas_monotonic_across_hold_edit_reorder_cancel_list_and_resta
 
     // Enqueue two follow-ups while turn 1 runs.
     let q1 = host
-        .command(ClientFrame::SendInput {
-            machine: None,
-            req_id: "r2".into(),
-            client_request_id: "k2".into(),
-            thread_id: tid.clone(),
-            text: "first queued".into(),
-            mode: InputMode::Followup,
-            attachments: None,
-            context_records: None,
-            workspace_strategy: None,
-            expected_pool_owner: None,
-            model_override: None,
-            quoted_message: None,
-        })
+        .command(send_input(
+            &tid,
+            "r2",
+            "k2",
+            "first queued",
+            InputMode::Followup,
+        ))
         .await
         .unwrap()
         .input_id
         .unwrap();
     let q2 = host
-        .command(ClientFrame::SendInput {
-            machine: None,
-            req_id: "r3".into(),
-            client_request_id: "k3".into(),
-            thread_id: tid.clone(),
-            text: "second queued".into(),
-            mode: InputMode::Followup,
-            attachments: None,
-            context_records: None,
-            workspace_strategy: None,
-            expected_pool_owner: None,
-            model_override: None,
-            quoted_message: None,
-        })
+        .command(send_input(
+            &tid,
+            "r3",
+            "k3",
+            "second queued",
+            InputMode::Followup,
+        ))
         .await
         .unwrap()
         .input_id
@@ -288,6 +209,7 @@ async fn queue_rpcs_cas_monotonic_across_hold_edit_reorder_cancel_list_and_resta
     drop(host);
 
     let host2 = open_host(
+        QUEUE_WINDOW,
         tmp.path(),
         2,
         FakeEngine::new(FakeScript::default()),
@@ -318,15 +240,16 @@ async fn user_stop_auto_pauses_active_goal_while_non_person_stop_does_not() {
         auto_finish: false,
         ..FakeScript::default()
     });
-    let host = open_host(tmp.path(), 1, fake.clone(), &work_dir).await;
+    let host = open_host(QUEUE_WINDOW, tmp.path(), 1, fake.clone(), &work_dir).await;
 
     let started = host
-        .command(start_thread(
+        .command(start_thread_frame(
             "r1",
             "k1",
             "Goal Stop",
             &work_dir,
             Some("run goal"),
+            None,
         ))
         .await
         .unwrap();
@@ -397,14 +320,15 @@ async fn side_chat_create_and_pre_compact_fork_with_redacted_9_section_summary()
     let work_dir = tmp.path().join("work");
     std::fs::create_dir(&work_dir).unwrap();
     let fake = FakeEngine::new(FakeScript::default());
-    let host = open_host(tmp.path(), 1, fake.clone(), &work_dir).await;
+    let host = open_host(QUEUE_WINDOW, tmp.path(), 1, fake.clone(), &work_dir).await;
 
     let started = host
-        .command(start_thread(
+        .command(start_thread_frame(
             "r1",
             "k1",
             "Main Architecture",
             &work_dir,
+            None,
             None,
         ))
         .await
@@ -574,20 +498,13 @@ async fn side_chat_create_and_pre_compact_fork_with_redacted_9_section_summary()
     // Send the first turn on the pre-compaction fork and prove the 9-section checkpoint summary
     // is delivered ONCE (no portable_fork_payload double-injection) and pending_handoff clears.
     let _ = host
-        .command(ClientFrame::SendInput {
-            machine: None,
-            req_id: "r7".into(),
-            client_request_id: "k7".into(),
-            thread_id: result.thread_id.clone(),
-            text: "Continue from checkpoint".into(),
-            mode: InputMode::Followup,
-            attachments: None,
-            context_records: None,
-            workspace_strategy: None,
-            expected_pool_owner: None,
-            model_override: None,
-            quoted_message: None,
-        })
+        .command(send_input(
+            &result.thread_id,
+            "r7",
+            "k7",
+            "Continue from checkpoint",
+            InputMode::Followup,
+        ))
         .await
         .unwrap();
     eventually("fork first turn completed", || {
@@ -643,14 +560,22 @@ async fn side_chat_create_and_pre_compact_fork_with_redacted_9_section_summary()
         auto_finish: false,
         ..FakeScript::default()
     });
-    let host_mcp = open_host(&tmp.path().join("mcp"), 1, fake_live.clone(), &work_dir).await;
+    let host_mcp = open_host(
+        QUEUE_WINDOW,
+        &tmp.path().join("mcp"),
+        1,
+        fake_live.clone(),
+        &work_dir,
+    )
+    .await;
     let started_mcp = host_mcp
-        .command(start_thread(
+        .command(start_thread_frame(
             "m1",
             "mk1",
             "MCP Parent",
             &work_dir,
             Some("active caller"),
+            None,
         ))
         .await
         .unwrap();
@@ -661,27 +586,14 @@ async fn side_chat_create_and_pre_compact_fork_with_redacted_9_section_summary()
     .await;
     // Create a child thread, run one quick turn so it has a provider session, then test `goal.pause` + `goal.resume`.
     let child_started = host_mcp
-        .command(ClientFrame::StartThread {
-            additional_workspace_roots: None,
-            machine: None,
-            req_id: "m-child".into(),
-            client_request_id: "mk-child".into(),
-            kind: ThreadKind::Worker,
-            title: Some("MCP Goal Child".into()),
-            text: Some("init child session".into()),
-            attachments: None,
-            context_records: None,
-            bot_id: None,
-            parent: Some(mcp_tid.clone()),
-            side_chat_of: None,
-            model_selection: Some(test_model()),
-            mode: None,
-            runtime_mode: None,
-            interaction_mode: None,
-            cwd: Some(work_dir.display().to_string()),
-            project_id: None,
-            workspace_strategy: None,
-        })
+        .command(start_thread_frame(
+            "m-child",
+            "mk-child",
+            "MCP Goal Child",
+            &work_dir,
+            Some("init child session"),
+            Some(mcp_tid.clone()),
+        ))
         .await
         .unwrap();
     let child_tid = child_started.thread_id.unwrap();

@@ -99,7 +99,6 @@ export function useTimelineDisplay(
   };
 }
 
-/** The entries a thread shows under the person's tool-call visibility. */
 export function entriesShownForToolCallVisibility(
   input: ToolCallVisibilityInput,
   isWorking: boolean,

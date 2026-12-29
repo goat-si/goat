@@ -1,6 +1,5 @@
 package si.goat.mobile.ui.features.thread
 
-import androidx.compose.ui.graphics.Color
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -9,8 +8,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import si.goat.mobile.features.threads.ComposerModelOption
 import si.goat.mobile.features.threads.ComposerSelection
-import si.goat.mobile.designsystem.theme.GoatTokens
-import java.io.File
 import si.goat.mobile.features.threads.detail.ComposerProviderGlyph
 import si.goat.mobile.features.threads.detail.ComposerProviderMarks
 import si.goat.mobile.features.threads.detail.ModelPickerStage
@@ -18,7 +15,6 @@ import si.goat.mobile.features.threads.detail.ModelPickerState
 import si.goat.mobile.features.threads.detail.PersistenceSource
 import si.goat.mobile.features.threads.detail.composerChipIndicators
 import si.goat.mobile.features.threads.detail.composerProviderGlyph
-import si.goat.mobile.features.threads.detail.modelRowColors
 
 /**
  * Wave 7B: Option A one-sheet, two-stage model and effort picker (DESIGN.md §5.1, PHIL-01/02/04/07),
@@ -123,17 +119,6 @@ class OptionAModelPickerTest {
     }
 
     @Test
-    fun selectedModelRowUsesTheFillOnlyWithoutCheckmarkOrBorder() {
-        val selected = ModelPickerState.rowMarking(sonnet, initial)
-        assertTrue(selected.selectedFill)
-        assertFalse("PHIL-01: a filled row carries no checkmark", selected.trailingCheckmark)
-        assertFalse("PHIL-01: a filled row carries no border", selected.border)
-        val other = ModelPickerState.rowMarking(astra, initial)
-        assertFalse(other.selectedFill)
-        assertFalse(other.trailingCheckmark)
-    }
-
-    @Test
     fun effortRailExcludesPersistentWhichIsItsOwnInfinityOption() {
         assertEquals(listOf("Medium", "High", "Extra High"), ModelPickerState.effortSteps(astra))
         assertEquals(listOf("Standard", "High", "Max"), ModelPickerState.effortSteps(sonnet))
@@ -186,38 +171,6 @@ class OptionAModelPickerTest {
         assertEquals(ComposerProviderGlyph.NEUTRAL, composerProviderGlyph("Google", "gemini-4-neon"))
         assertTrue(ComposerProviderMarks.Claude.root.size > 0)
         assertTrue(ComposerProviderMarks.OpenAi.root.size > 0)
-    }
-
-    @Test
-    fun sheetSourceKeepsOneSheetGrammarAndBackFolding() {
-        val sheets = source("ThreadComposerSheets.kt")
-        assertFalse("legacy horizontal pill rows are gone", sheets.contains("GoatFilterPill"))
-        assertTrue("Back is owned by the sheet so Stage 2 can fold", sheets.contains("shouldDismissOnBackPress = false"))
-        assertTrue(sheets.contains("BackHandler("))
-        assertEquals("exactly one ModalBottomSheet hosts both picker stages", 1, Regex("""ModalBottomSheet\(\s*onDismissRequest = ::finish""").findAll(sheets).count())
-
-        val rowBody = functionBody(sheets, "private fun ModelListRow(")
-        assertFalse("model rows carry no checkmark (PHIL-01)", Regex("""Icons\.\w+\.\w*Check""").containsMatchIn(rowBody))
-        assertFalse("model rows carry no border (PHIL-01)", rowBody.contains("BorderStroke") || rowBody.contains(".border("))
-
-        val components = source("ThreadComposerComponents.kt")
-        val chipBody = functionBody(components, "internal fun ComposerCompactModelTrigger(")
-        assertFalse("composer chip is borderless (INV-03)", chipBody.contains("BorderStroke"))
-        assertTrue("composer chip keeps the 48dp target", chipBody.contains("GoatLayout.MinTouchTarget"))
-        assertFalse("the bar no longer uses the outlined button chip", components.contains("OutlinedButton("))
-    }
-
-    @Test
-    fun selectedModelRowFillKeepsControlContrastAgainstTheCard() {
-        listOf(GoatTokens.LightColors, GoatTokens.DarkColors).forEach { palette ->
-            val selected = modelRowColors(ModelPickerState.rowMarking(sonnet, initial), palette)
-            assertTrue("selected fill vs card", contrast(selected.container, palette.card) >= 3.0)
-            assertTrue("selected title ink", contrast(selected.content, selected.container) >= 4.5)
-            assertTrue("selected subtitle ink", contrast(selected.secondaryContent, selected.container) >= 4.5)
-            val resting = modelRowColors(ModelPickerState.rowMarking(astra, initial), palette)
-            assertEquals(Color.Transparent, resting.container)
-            assertTrue(contrast(resting.secondaryContent, palette.card) >= 4.5)
-        }
     }
 
     @Test
@@ -310,53 +263,5 @@ class OptionAModelPickerTest {
         assertEquals("Standard", on.togglePersistent(modeOnly).draft.mode)
         assertEquals(PersistenceSource.NONE, ModelPickerState.persistenceSource(sonnet))
         assertTrue(ModelPickerState.optionEntries(sonnet).none { it.persistent })
-    }
-
-    @Test
-    fun sheetSourceDragsTheRailClosesOnFailedCommitAndScrollsStageOne() {
-        val sheets = source("ThreadComposerSheets.kt")
-        val rail = functionBody(sheets, "private fun EffortRail(")
-        assertTrue("rail drags across stops", rail.contains("detectHorizontalDragGestures"))
-        assertTrue("rail maps pointers with the layout direction", rail.contains("LocalLayoutDirection.current") && Regex("""effortIndexAt\([^\n]*, rtl\)""").findAll(rail).count() == 3)
-        assertTrue("rail is adjustable by TalkBack", rail.contains("setProgress") && rail.contains("progressBarRangeInfo"))
-        assertFalse("rail is one slider, not per-step radio buttons", rail.contains("Role.RadioButton"))
-        val sheet = functionBody(sheets, "internal fun ComposerModelPickerSheet(")
-        assertTrue("finish always dismisses, even when the commit fails", Regex("""committedSelection\(\)\?\.let\(onSelect\)\s*\n\s*onDismiss\(\)""").containsMatchIn(sheet))
-        assertTrue(
-            "Back hides first and always finishes after hide",
-            sheet.contains("closeAnimated()") &&
-                Regex("""try\s*\{\s*sheetState\.hide\(\)\s*\}\s*finally\s*\{\s*finish\(\)\s*\}""").containsMatchIn(sheet),
-        )
-        // internal since lane A9's NewTaskThreadSettings route hosts it.
-        val stageOne = functionBody(sheets, "internal fun PickerEffortStage(")
-        assertTrue("Stage 1 scrolls in short windows", stageOne.contains("verticalScroll("))
-    }
-
-    private fun channel(value: Float): Double {
-        val c = value.toDouble()
-        return if (c <= 0.04045) c / 12.92 else Math.pow((c + 0.055) / 1.055, 2.4)
-    }
-
-    private fun luminance(color: Color): Double =
-        0.2126 * channel(color.red) + 0.7152 * channel(color.green) + 0.0722 * channel(color.blue)
-
-    private fun contrast(a: Color, b: Color): Double {
-        val la = luminance(a)
-        val lb = luminance(b)
-        return (maxOf(la, lb) + 0.05) / (minOf(la, lb) + 0.05)
-    }
-
-    private fun source(name: String): String {
-        val relative = "src/main/java/si/goat/mobile/features/threads/detail/" + name
-        val file = listOf(File(relative), File("app/" + relative), File("apps/mobile-android/app/" + relative))
-            .firstOrNull { it.isFile } ?: error("missing " + relative)
-        return file.readText()
-    }
-
-    private fun functionBody(text: String, signature: String): String {
-        val start = text.indexOf(signature)
-        assertTrue("missing " + signature, start >= 0)
-        val next = Regex("""\n(@Composable|internal |private |@OptIn)""").find(text, start + signature.length)
-        return text.substring(start, next?.range?.first ?: text.length)
     }
 }

@@ -1,7 +1,5 @@
-//! The helper's write boundary for a GitLab credential (`apps/forge-helper/src/pr-writes.ts`
-//! `parseWriteRequest`, `isMutationMethod`, `isWriteResult` and `server.ts` dispatch), in the order
-//! the host saw it: the Rust frame checks (`helper/scoped.rs`), then the helper's own parse, whose
-//! `bad_request` reaches the host as `Transport` (`helper/receive.rs`).
+//! Check frames (`helper/scoped.rs`) before parsing writes (`apps/forge-helper/src/pr-writes.ts`
+//! and `server.ts`). `helper/receive.rs` maps parser `bad_request` to `Transport`.
 
 use serde_json::Value;
 
@@ -51,7 +49,6 @@ pub(crate) fn is_known(method: &str) -> bool {
     is_base_write_method(method)
 }
 
-/// `isMutationMethod`.
 pub(crate) fn is_mutation(method: &str) -> bool {
     is_mutation_method(method, false)
 }
@@ -176,8 +173,7 @@ fn valid(method: &str, input: &Obj) -> bool {
                 })
                 && optional(input, "replyWithSummary", |v| v == Some(&Value::Bool(true)))
                 && optional(input, "runId", positive)
-                // dismiss-review and deployment reviews need GitHub; every other action takes none
-                // of their fields.
+                // Review dismissal, deployment reviews and their fields are GitHub-only.
                 && !one_of(
                     input.get("action"),
                     &["dismiss-review", "approve-deployment", "reject-deployment"],
@@ -543,8 +539,7 @@ fn label_ok(v: &Value) -> bool {
     })
 }
 
-/// `isWriteResult` for the methods a GitLab credential reaches, plus `server.ts`'s check that a
-/// `pr.run_action` summary names the requested pull request.
+/// `server.ts` also requires `pr.run_action` summaries to name the requested pull request.
 pub(crate) fn is_write_result(method: &str, result: &Value, key: &MrKey) -> bool {
     let Some(object) = result.as_object() else {
         return false;

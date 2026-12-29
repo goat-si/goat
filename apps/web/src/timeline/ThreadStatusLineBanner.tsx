@@ -63,10 +63,6 @@ function subscribeClock(listener: () => void): () => void {
 
 const subscribeNoClock = (_listener: () => void): (() => void) => () => {};
 
-/**
- * Derives GOAT 1 HandoffTimelineRun[] entries for MessagesTimeline from GOAT 2's projected runs + log lines,
- * attributing each run's providerInstanceId and modelSelection.
- */
 export function deriveHandoffTimelineRuns(
   projectedRuns: ReadonlyArray<Goat2RunSummary>,
   lines: ReadonlyArray<LogLine>,

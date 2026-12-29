@@ -7,6 +7,8 @@ export const BOT_PANEL_SHEET_BELOW = 1024;
 export const BOT_CHAT_MIN_WIDTH = 480;
 /** The inspector's docked width (paper/parts.tsx Panel). */
 export const BOT_PANEL_WIDTH = 320;
+/** Left gutter kept open beside the right panel when it opens as an overlay sheet (`calc(100% - 16px)`). */
+export const BOT_PANEL_SHEET_GUTTER = 16;
 /** The main well's gutters: its 8 px right margin and the 2 px sidebar seam. */
 const SHELL_GUTTERS = 10;
 

@@ -117,8 +117,7 @@ function terminateDiffWorkerPool(entry: NonNullable<typeof sharedWorkerPool>) {
   if (sharedWorkerPool === entry) sharedWorkerPool = undefined;
 }
 
-// P14-6: an idle reclaim pass (lib/idleMemoryReclaim.ts) ends a pool no view used for DIFF_WORKER_RECLAIM_MIN_IDLE_MS
-// instead of waiting out its TTL; the next diff view creates a new one.
+// Idle reclamation can release an unused pool before its TTL. The next diff recreates it.
 registerIdleReclaimer(({ now }) => {
   const entry = sharedWorkerPool;
   if (entry === undefined || entry.consumers !== 0 || entry.idleTimer === undefined) return;

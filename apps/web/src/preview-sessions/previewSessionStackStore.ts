@@ -31,7 +31,6 @@ function loadShown(): Record<string, boolean> {
   try { const raw = sessionStorage.getItem(key); return raw ? JSON.parse(raw) as Record<string, boolean> : {}; } catch { return {}; }
 }
 
-/** Whether the preview stack should be visible for `thread` given explicit preference and viewport narrowness. */
 export function isPreviewStackShown(
   state: Pick<State, "shown" | "narrow">,
   thread?: string,

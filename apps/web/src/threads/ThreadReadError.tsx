@@ -1,5 +1,3 @@
-// The strip above a conversation whose log could not be read: what failed, and Retry. The thread view and the bot chat
-// show the same one, in the chat's lane, above the lines they kept.
 import type { ReactNode } from "react";
 import { useWebT } from "../i18n/index.ts";
 

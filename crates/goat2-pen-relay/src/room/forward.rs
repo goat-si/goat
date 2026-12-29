@@ -1,5 +1,4 @@
-//! Message handling, uplink authentication, ACK accounting, and bidirectional frame forwarding for [`Room`]
-//! (split from `room/state.rs`).
+//! Uplink authentication, cumulative ACKs and frame forwarding for [`Room`].
 
 use std::sync::Arc;
 
@@ -126,8 +125,7 @@ impl Room {
         if !self.arm_entitlement_expiry(st, k) {
             return;
         }
-        // Stage 2 atomic route preimage guard under room lock: prevents a concurrent handshake race
-        // from evicting an active publisher that bound an rt-* route token hash.
+        // Recheck under the room lock so racing handshakes cannot evict a token-bound publisher.
         if let Some(old_hash) = st
             .uplink
             .and_then(|old| st.members.get(&old))
@@ -174,8 +172,7 @@ impl Room {
         self.offer_webhooks(st, k);
     }
 
-    /// A text message: `ping` gets `pong` and resets the idle timer, `auth:<seq>:<tok>` renews an uplink's
-    /// entitlement, `a:<n>` is a cumulative ACK, anything else closes 1003 (`onText`).
+    /// Text accepts ping (pong and idle reset), auth renewal and cumulative ACKs. Otherwise close with 1003.
     fn on_text(self: &Arc<Self>, st: &mut RoomState, k: SockId, text: &[u8]) {
         if text == b"ping" {
             self.arm_idle(st, k);

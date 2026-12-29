@@ -1,6 +1,4 @@
-// Pure dialog frame origin/URL sanitizer shared by BrowserJavaScriptDialogs and AutomationLeaseHelpers.
-// Allows only http/https URLs with a non-opaque origin, stripping credentials, query, and fragment.
-// Unparseable or non-HTTP(S) inputs are omitted cleanly so raw strings and query secrets never leak.
+// Omit invalid locations entirely so raw credentials and query secrets cannot reach the dialog.
 
 export interface SanitizedDialogLocation {
   readonly origin?: string;

@@ -6,17 +6,8 @@ import XCTest
 /// from a Settings page it pushes inside Settings (SettingsEnvironmentsRouteScreen.tsx:407).
 @MainActor
 final class AddEnvironmentEntryTests: XCTestCase {
-    private func appWorkspace() -> WorkspaceViewModel {
-        let navigator = GoatNavigator(registry: GoatDestinationRegistry(), effects: .none, onUnregisteredRoute: { route in
-            XCTFail("Unregistered route \(route.name.rawValue)")
-        })
-        let workspace = WorkspaceViewModel(client: PreviewGoatCoreClient(), identity: .preview, navigator: navigator)
-        GoatAppDestinations.register(into: navigator.registry, workspace: workspace)
-        return workspace
-    }
-
     func testPairMachineFromATabOpensSettingsWithAddEnvironment() throws {
-        let workspace = appWorkspace()
+        let workspace = registeredAppWorkspace()
         workspace.navigator.selectTab(.threads)
         workspace.presentPairing()
         XCTAssertTrue(workspace.navigator.isSettingsOpen)
@@ -24,7 +15,7 @@ final class AddEnvironmentEntryTests: XCTestCase {
     }
 
     func testPairMachineFromASettingsPagePushesInsideSettings() throws {
-        let workspace = appWorkspace()
+        let workspace = registeredAppWorkspace()
         let environments = try XCTUnwrap(GoatRoute.settingsPageRoute(.settingsEnvironments))
         XCTAssertTrue(workspace.navigator.openSettings(environments))
         workspace.presentPairing()

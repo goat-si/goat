@@ -1,4 +1,3 @@
-// The cold-start state a host client rebuilds from its card cache (Part 3 Wave 7, from the web HostClient constructor).
 import { isKnownTurnItem } from "@goat2/contracts-rs";
 import type { LogLine, ThreadCard } from "@goat2/contracts-rs";
 import { isBotNoReplyPlaceholder, visibleBotCard } from "./botNotifyDedup.ts";

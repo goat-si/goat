@@ -1,6 +1,4 @@
-// Seam for the npm module @tanstack/react-router, which lifted v1 files import (settingsLayout, ModelPickerProviderNotices, TimelineWorkEntryRow, lib/sentFromNavigation).
-// GOAT 2 has its own navigation (apps/web/src/ui-state), so this module answers v1's two hooks: useLocation reads the
-// location the GOAT 2 frame sets, and useNavigate hands v1 paths to the GOAT 2 frame (setGoat2Navigator).
+// Lifted v1 components use TanStack Router APIs. The GOAT 2 frame supplies location and navigation.
 import { useSyncExternalStore, type AnchorHTMLAttributes, type ReactNode } from "react";
 
 export interface HistoryState {}
@@ -20,7 +18,7 @@ export interface NavigateOptions {
   readonly state?: HistoryState;
   readonly hashScrollIntoView?: boolean;
   readonly resetScroll?: boolean;
-  /** v1 route params (e.g. "/$environmentId/$threadId"), filled into the path before the GOAT 2 navigator sees it (G6). */
+  /** Expand v1 path parameters before handing the route to the frame. */
   readonly params?: Record<string, string>;
 }
 
@@ -34,7 +32,6 @@ let location: Goat2Location = { pathname: "/settings/providers", hash: "", searc
 const listeners = new Set<() => void>();
 let navigator: (options: NavigateOptions) => void = () => {};
 
-/** The GOAT 2 frame tells v1 code where it is and how to move. */
 export function setGoat2Location(next: Goat2Location): void {
   location = next;
   for (const listener of listeners) listener();
@@ -63,10 +60,7 @@ export function useNavigate() {
   };
 }
 
-/** TanStack Router scrolls a navigation's hash target into view unless hashScrollIntoView is false (v1 relied on it, e.g.
- * CustomSnoozeDialog's "Edit snooze options" -> /settings/general#snooze-options). The GOAT 2 frame renders the target
- * after the navigation, and the first visit loads the page's code first, so this waits for the element (at most ~5 s), then
- * scrolls it to the top. */
+/** Match TanStack's default hash scrolling. A lazy page can mount its target several frames after navigation. */
 function scrollToHash(options: NavigateOptions): void {
   const hash = options.hash?.replace(/^#/, "");
   if (!hash || options.hashScrollIntoView === false || typeof document === "undefined") return;
@@ -82,11 +76,6 @@ function scrollToHash(options: NavigateOptions): void {
 /** v1's router register interface; lifted files augment it (lib/sentFromNavigation.ts). */
 export interface Register {}
 
-/**
- * v1 <Link to="/$environmentId/$threadId" params>: the path is resolved with its params and handed to the GOAT 2
- * navigator, so a timeline "read thread" link opens the thread through the GOAT 2 frame (lane F). Markup and classes
- * are the ones the lifted row passes.
- */
 export function Link(
   props: Omit<AnchorHTMLAttributes<HTMLAnchorElement>, "href"> & {
     readonly to: string;
@@ -114,8 +103,7 @@ export function Link(
   );
 }
 
-/** v1 useRouter({ warn: false }) returns null outside a router; GOAT 2 has none (lane F wp7: useSentCallReveal reads
- * history.location.state.sentFrom, which GOAT 2 never sets). */
+/** Match v1 outside a router. The GOAT 2 frame never sets history.location.state.sentFrom. */
 export function useRouter(_options?: { readonly warn?: boolean }): {
   readonly history: { readonly subscribe: (onChange: () => void) => () => void; readonly location: { readonly state: HistoryState } };
 } | null {

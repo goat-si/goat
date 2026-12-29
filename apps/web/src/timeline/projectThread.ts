@@ -27,7 +27,7 @@ import { askAnswer } from "../host/askAnswer.ts";
 import { upgradeLegacyContextMessage } from "../lib/composerContext/composerContextLegacy.ts";
 import { extractCapabilityContextForDisplay } from "../composer/composerCapabilityContext.ts";
 import { userMessageIdForRequest } from "./outboxTimeline.tsx";
-import { createBotNotifyDeduper, createBotResultWatermarks, type BotResultWatermarkSeed } from "../host/botNotifyDedup.ts";
+import { createBotNotifyDeduper, createBotResultWatermarks, type BotResultWatermarkSeed } from "@goat2/client/bot-notify-dedup";
 import { couldBeSuppressedBotAssistantReplyPrefix, isBotWorkingNote, isSuppressedBotAssistantReply, sanitizeBotAssistantText, shownBotReply } from "../bot-home/botReplySanitizer.ts";
 import {
   createComputerUseHistoryTracker,

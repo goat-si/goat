@@ -1,6 +1,3 @@
-// Settings > Bots (S2e) picker: the main bot first (Main badge), then active member bots, then archived bots folded
-// under "Archived (N)" (open by default while an archived bot is selected). A member bot's color shows only in its face;
-// a bot with unsaved edits says so.
 import { useState } from "react";
 import type { BotProfile } from "@goat2/contracts-rs";
 import { V1BotFaceAt } from "../../surfaces.ts";

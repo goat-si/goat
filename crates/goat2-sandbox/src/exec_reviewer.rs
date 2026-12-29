@@ -193,9 +193,7 @@ fn strip_transcripts_depth(
     }
 }
 
-/// Outcome returned by [`ExecRejectionTracker`] after an automated or policy rejection.
-///
-/// Structurally omits any auto-allow / auto-promote / auto-escalate variant.
+/// [`ExecRejectionTracker`] outcomes cannot grant or escalate access.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "decision", rename_all = "snake_case")]
 pub enum ReviewerDecision {

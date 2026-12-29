@@ -1,8 +1,5 @@
 import { desktopText, type DesktopTranslator } from "../i18n/desktopText.ts";
-// Right-click menu of browser guests: GOAT v1 apps/desktop/src/window/DesktopWindow.ts:66-79 (parseMailtoAddress)
-// and :492-588 (installContextMenu with isBrowserContents = true, did-attach-webview) @ 916b5ccc1b2, adapted to
-// plain Electron with cross-OS platform-idiomatic labels/accelerators, safe Open Link / Save Image / Inspect,
-// separator normalization, and non-macOS popup menu-bar hiding.
+// Adapted from GOAT v1 DesktopWindow.ts:66-79,492-588 at 916b5ccc1b2.
 import { clipboard, Menu } from "electron";
 import { browserContextMenuPrefix } from "./browserContextMenu.ts";
 import { copyContextMenuImage } from "./ContextMenuImage.ts";
@@ -314,17 +311,11 @@ export interface InstallAppWindowContextMenuOptions {
   readonly openExternal?: ((url: unknown) => Promise<boolean>) | undefined;
   readonly isAppUrl: (url: string | undefined) => boolean;
   readonly platform?: NodeJS.Platform | undefined;
-  /** Items about the window itself, below the page's own. */
   readonly windowItems?: () => Electron.MenuItemConstructorOptions[];
 }
 
-/**
- * Installs a native context menu on the app's own BrowserWindow (main window or thread popout).
- * Never shows Reload or Download (defaultSession has no download policy) and strips link/image actions
- * for untrusted/sandboxed subframes (e.g. /live-visual-shell.html, /doc-viewer-shell.html, /artifact-shell.html,
- * host /api/assets/... & /api/artifacts/render/..., about:srcdoc) to preserve zero-egress isolation and link
- * confirmation dialogs.
- */
+// Omit downloads because the default session has no download policy. Strip link and image
+// actions in untrusted frames to preserve sandbox restrictions and link confirmation.
 export function installAppWindowContextMenu(
   win: Electron.BrowserWindow,
   log: (line: string) => void,

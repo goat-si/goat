@@ -1,15 +1,6 @@
-// Seam for v1 apps/web/src/composerDraftStore.ts (goat 916b5ccc1b2), shared by lanes F and P2-M. v1's 4,000-line draft
-// store is not carried: GOAT 2 keeps drafts in its own composer. DraftId keeps v1's schema (composerDraftStore.ts:138).
-// Lane F: the attachment types (verbatim, composerDraftStore.ts:153-162) for lifted composer context records.
-// The lifted TraitsPicker is always given onModelOptionsChange in GOAT 2, so it never writes options into a draft.
-// P3-T wp5b: PersistedComposerImageAttachment (composerDraftStore.ts:143-151), ComposerThreadDraftState (:331-349) and
-// composerDraftHasUserContent (:351-369), verbatim, for the lifted composerSideChatPresentation.ts.
-// Lane F (owner new-thread brief part 1): the lifted DraftHeroHeadline reads the new thread's draft session (its target
-// project, seam goat2/newThreadDraft.ts) and an empty v1 draft for it: GOAT 2's composer holds the typed text, so v1
-// always retargets through useNewThreadHandler (DraftHeroHeadline.tsx:189-201). setLogicalProjectDraftThreadId,
-// applyStickyState and setModelSelection answer that path too (target, nothing sticky, the project's model).
-// P3-D: diff line comments are kept per thread (or draft) as the draft's review comments (v1 composerDraftStore.ts:577-590,
-// 3602-3650: kept per thread, replaced by id); a zustand store so the composer sees them change.
+// Compatibility with v1 composerDraftStore.ts @916b5ccc1b2. The composer owns typed text,
+// so DraftHeroHeadline can retarget the empty new-thread draft via useNewThreadHandler.
+// Keep review comments and preview annotations here so lifted selectors observe changes.
 import type { ChatFileAttachment, ChatImageAttachment } from "~/types";
 import {
   SnapShotSource,
@@ -36,7 +27,6 @@ import { GOAT2_NEW_THREAD_DRAFT_ID, newThreadDraftSession, setNewThreadWorkspace
 import { DraftId, type DraftThreadEnvMode } from "./lib/draftIdentity";
 import type { DraftSshDestination } from "./lib/draftSshDestination";
 export { useWebT as useDraftWebT } from "./i18n/index.ts";
-// Lane F (new-thread brief, BranchToolbar): v1 re-exports these from lib/draftSshDestination (composerDraftStore.ts:109).
 export { DraftId, type DraftThreadEnvMode } from "./lib/draftIdentity";
 export { type DraftSshDestination } from "./lib/draftSshDestination";
 
@@ -46,7 +36,6 @@ interface Goat2DraftSession {
   readonly projectId: ProjectId;
   readonly logicalProjectKey?: string;
   readonly promotedTo?: null;
-  // Lane F (BranchToolbar): the new thread's workspace (v1 DraftSessionState branch / worktreePath / envMode / ssh).
   readonly branch?: string | null;
   readonly worktreePath?: string | null;
   readonly envMode?: DraftThreadEnvMode;
@@ -61,16 +50,11 @@ interface Goat2DraftStoreState {
   readonly draftThreadsByThreadKey: Readonly<Record<string, { environmentId: EnvironmentId; threadId: ThreadId }>>;
   readonly setProviderModelOptions: (...args: ReadonlyArray<unknown>) => void;
   readonly getDraftSession: (draftId: DraftId) => Goat2DraftSession | null;
-  /** Lane F, gap G6 (questionAttachmentDrafts): GOAT 2 keeps no v1 drafts, so a question has no attachments.
-   * P3-D: a thread's diff line comments are its draft's only content (reviewComments). */
   readonly getComposerDraft: (target: ComposerThreadTarget) => ComposerThreadDraftState | null;
   readonly setLogicalProjectDraftThreadId: (logicalProjectKey: string, projectRef: ScopedProjectRef, draftId: DraftId) => void;
   readonly applyStickyState: (draftId: DraftId) => void;
   readonly setModelSelection: (draftId: DraftId, modelSelection: ModelSelection | null, options?: { readonly replaceOptions?: boolean }) => void;
-  /** P3-D: review comments a diff line comment adds for the thread's composer (v1's inline prompt reference waits for
-   * the composer side). */
   readonly reviewCommentsByThreadKey: Readonly<Record<string, ReadonlyArray<ReviewCommentContext>>>;
-  /** S2-15: browser element picker & page annotations waiting for the thread's composer. */
   readonly previewAnnotationsByThreadKey: Readonly<Record<string, ReadonlyArray<PreviewAnnotationPayload>>>;
   /** The draft getComposerDraft returns per key: kept until its comments/annotations change, so a selector reading it sees the
    * same object between changes (v1 returned its stored draft; a fresh object each read loops useSyncExternalStore). */
@@ -79,16 +63,14 @@ interface Goat2DraftStoreState {
   readonly removeReviewComment: (target: ComposerThreadTarget, commentId: string) => void;
   readonly addPreviewAnnotation: (target: ComposerThreadTarget, annotation: PreviewAnnotationPayload) => void;
   readonly removePreviewAnnotation: (target: ComposerThreadTarget, annotationId: string) => void;
-  /** Lane F (BranchToolbar): GOAT 2 keeps no drafts for started threads (v1 getDraftThreadByRef, :420). */
+  /** Started threads have no draft session. */
   readonly getDraftThreadByRef: (threadRef: unknown) => Goat2DraftSession | null;
-  /** Lane F (BranchToolbar): v1 setDraftThreadContext (:463-480) for the new thread's workspace. */
   readonly setDraftThreadContext: (
     target: unknown,
     options: { readonly branch?: string | null; readonly worktreePath?: string | null; readonly envMode?: DraftThreadEnvMode; readonly startFromOrigin?: boolean; readonly [key: string]: unknown },
   ) => void;
 }
 
-/** v1 ComposerThreadTarget (composerDraftStore.ts): a thread or a draft. */
 export type ComposerThreadTarget = ScopedThreadRef | DraftId;
 const draftKey = (target: ComposerThreadTarget) => (typeof target === "string" ? target : scopedThreadKey(target));
 
@@ -263,7 +245,7 @@ export interface ComposerFileAttachment extends Omit<ChatFileAttachment, "previe
   uploadEnvironmentId?: EnvironmentId;
 }
 
-/** Lane F wp8 (thread sidebar): GOAT 2 keeps no v1 composer drafts per thread, so no row shows v1's unsent-draft pen. */
+/** The sidebar has no v1 unsent draft to mark for a started thread. */
 export function useThreadHasUnsentDraft(_threadRef: unknown): boolean {
   return false;
 }

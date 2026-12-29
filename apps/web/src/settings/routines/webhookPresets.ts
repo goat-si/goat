@@ -863,10 +863,7 @@ function readTestMessage(record: Record<string, unknown>): string | null {
   return null;
 }
 
-/**
- * Checks raw top-level or nested delivery/sample objects for explicit failure or verification-rejection
- * signals even when display metadata (`id`, `receivedAt`, `payload`) is omitted or another alias is `true`.
- */
+/** Explicit failure or rejection takes precedence over a positive alias even when display fields are missing. */
 export function hasExplicitFailureSignal(raw: unknown): boolean {
   if (!isRecord(raw)) return false;
   if (readStrictBoolean(raw, ["ok", "success", "accepted", "queued", "replayed"]) === false) {

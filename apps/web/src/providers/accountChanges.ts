@@ -1,5 +1,3 @@
-// What a person can do with the accounts of one provider, and what a change looks like before the host answers it. Loaded
-// with the screens that offer it; which account is the default is in accounts.ts.
 import type { ProviderAccountEdit } from "@goat2/contracts-rs";
 import { NO_ACCOUNT_VIEW, accountFull, accountsOf, fullProviderOrder, heldBack, isPaused, leftOut, modelLimited, usesApiKey, type AccountView } from "./accounts.ts";
 import { isStartableProviderEntry } from "./defaultSelection.ts";
@@ -10,7 +8,6 @@ import type { ServerProviderEntry } from "./wire.ts";
 export const API_KEY_DRIVERS: ReadonlySet<string> = new Set(["codex", "claudeAgent", "grok"]);
 export const API_KEY_METHOD = "api-key";
 
-/** A change the person just made to an account. */
 export type AccountEdit = Partial<Pick<ServerProviderEntry, "enabled" | "displayName">>;
 
 /** Such a change while it shows ahead of the host's list. */
@@ -48,7 +45,6 @@ export function withAccountEdits(entries: ReadonlyArray<ServerProviderEntry>, ed
   });
 }
 
-/** Whether the host's entry already says what the edit asked for. */
 export const carriesEdit = (e: ServerProviderEntry, edit: AccountEdit): boolean =>
   (edit.enabled === undefined || edit.enabled === e.enabled) && (edit.displayName === undefined || edit.displayName === (e.displayName ?? ""));
 
@@ -110,7 +106,6 @@ export function accountCredits(e: ServerProviderEntry) {
   return credits && (credits.hasCredits || credits.unlimited) ? credits : null;
 }
 
-/** Limit resets the account can still spend. */
 export const accountResetCredits = (e: ServerProviderEntry): number => e.usage?.resetCredits?.availableCount ?? 0;
 
 const canTakeOver = (e: ServerProviderEntry, current: string, model: string, now: number, view: AccountView) =>

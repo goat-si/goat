@@ -56,8 +56,7 @@ impl CuaAppEngine {
         }
 
         let strict_guards = self.strict_input_guards();
-        // First ensure each bound window exists and sync its `strict_input_guards` policy, then
-        // inspect ALL browser-surface batch members atomically (`DF-410`, `DF-411`).
+        // Sync window policies before atomically checking all browser steps.
         let mut stripped_batch_args: Vec<(usize, &'static str, Map<String, Value>)> =
             Vec::with_capacity(calls.len());
         let empty_map = Map::new();
@@ -243,8 +242,7 @@ impl CuaAppEngine {
             );
         }
 
-        // Mark all preflighted browser-group calls so `call_inner` does not re-refuse verified
-        // native browser dialog batches one-by-one (`DF-410`).
+        // Keep `call_inner` from rejecting approved native dialog steps in isolation.
         if inner.preflighted_browser_groups.len() >= 1024 {
             inner.preflighted_browser_groups.clear();
         }

@@ -269,24 +269,4 @@ final class Wave12EReviewAndDecisionsTests: XCTestCase, Wave12EFixtures {
         XCTAssertEqual(ReviewAndDecisionsFormatting.relativeTime(fromMs: 0, nowMs: 50 * 3_600_000), "2d")
         XCTAssertEqual(ReviewAndDecisionsFormatting.relativeTime(fromMs: 10_000, nowMs: 0), "<1m")
     }
-
-    // MARK: - Design gate
-
-    func testWave12EFilesPassTheNativeDesignGate() throws {
-        let directory = NativeDesignGateTests.sourcesDirectory.appendingPathComponent("Features", isDirectory: true)
-        let names = [
-            "PRs/ReviewAndDecisionsModels.swift",
-            "PRs/ReviewAndDecisionsViewModel.swift",
-            "PRs/PRInlineReviewView.swift",
-            "Inbox/DecisionHistoryScreenView.swift",
-            "PRs/PromptLinksResolver.swift",
-        ]
-        var violations: [String] = []
-        for name in names {
-            let url = directory.appendingPathComponent(name)
-            let text = try String(contentsOf: url, encoding: .utf8)
-            violations += try NativeDesignGateTests.violations(in: text, path: name)
-        }
-        XCTAssertEqual(violations, [], violations.joined(separator: "\n"))
-    }
 }

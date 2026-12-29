@@ -37,11 +37,8 @@ import { EmptyList } from "../components/ui/empty.tsx";
 const NO_HOST_COUNTED: ReadonlyMap<string, MachineThreadCounts> = new Map();
 const NO_LIVE_ROWS: ReadonlyArray<FleetLiveHeadRow> = [];
 
-/**
- * A section's live head rows after its card rows: they take the room the card window leaves, the open thread's row is
- * listed even past that room (as `windowRows` keeps the route's row), and every row the section does not show yet
- * (cards and heads) counts toward its Show more.
- */
+/** Live rows fill the space left by cards, with the open thread always visible.
+ * Show more counts hidden rows of both kinds. */
 function windowLiveRows(
   cards: { readonly shown: ReadonlyArray<unknown>; readonly hidden: number; readonly next: number },
   live: ReadonlyArray<FleetLiveHeadRow>,
@@ -50,9 +47,7 @@ function windowLiveRows(
 ): { readonly live: ReadonlyArray<FleetLiveHeadRow>; readonly hidden: number; readonly next: number } {
   if (live.length === 0) return { live: NO_LIVE_ROWS, hidden: cards.hidden, next: cards.next };
   const activeAt = activeKey == null ? -1 : live.findIndex((row) => row.key === activeKey);
-  // Live rows listed for a given room, the open row included past it (windowRows' `listed`).
   const listed = (room: number) => Math.min(live.length, room) + (activeAt >= room ? 1 : 0);
-  // Cards listed now and after one more page (windowRows' `next` is that difference), and the room each leaves.
   const cardsTotal = cards.shown.length + cards.hidden;
   const cardsLater = cards.shown.length + cards.next;
   const room = cards.hidden > 0 ? 0 : Math.max(0, count - cards.shown.length);
@@ -117,7 +112,6 @@ function resolveIsolatedPinsAndRest(input: {
     if (thread.pinnedAt == null && card?.pinnedAt == null) return false;
     return !isSnoozed(thread, key, card);
   });
-  // Sort the merged pinned list by pinOrderKey whenever extra priority-ranked pins were added.
   const pinned =
     extraPins.length === 0 ? pinnedRows : sortPinnedThreadsByOrderKey([...pinnedRows, ...extraPins]);
   const pinnedKeys = new Set(pinned.map(keyOf));
@@ -437,14 +431,12 @@ export function ThreadSidebarStatusView(props: ThreadSidebarGroupedViewProps) {
     readonly label: string;
     /** The header count; null when unknown (no number shown). */
     readonly total: number | null;
-    /** Rows listed under the header. */
     readonly rows: number;
     readonly window: {
       readonly shown: ReadonlyArray<EnvironmentThreadShell>;
       readonly hidden: number;
       readonly next: number;
     };
-    /** Live head rows shown after the card rows, and the paging of cards and heads together. */
     readonly live: { readonly live: ReadonlyArray<FleetLiveHeadRow>; readonly hidden: number; readonly next: number };
     readonly onShowMore: (() => void) | null;
     readonly section: SidebarSection;
@@ -788,7 +780,6 @@ export function ThreadSidebarArchivedView(props: ThreadSidebarArchivedViewProps)
     if (unseen > 0 && visibleCount + SECTION_PAGE_COUNT > archived.length) pages.more();
   };
 
-  // The search field's arrows and Enter walk these rows while the view searches.
   usePublishedArchivedRows(query === "" ? null : shownArchived.map((card) => threadKey(card.id, card.machine)));
   const openThread = (key: string) => {
     if (query === "") props.onOpenThread(key);

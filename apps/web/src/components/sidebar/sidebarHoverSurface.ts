@@ -37,7 +37,6 @@ export function isSidebarRowControlTarget(target: EventTarget | null, row: HTMLE
   return trigger !== null && trigger !== row && row.contains(trigger) && !trigger.hasAttribute("data-sidebar-row");
 }
 
-/** True when the pointer over `target` starts another sidebar hover surface than the owner's card. */
 function startsOtherSurface(target: EventTarget | null, claim: SidebarHoverPreviewClaim): boolean {
   if (!(target instanceof Element)) return false;
   if (claim.card()?.contains(target)) return false;
@@ -95,7 +94,6 @@ export function claimSidebarHoverPreview(claim: SidebarHoverPreviewClaim): void 
   emit();
 }
 
-/** Gives up the hover ownership `rowKey` holds, if it still holds it. */
 export function releaseSidebarHoverPreview(rowKey: string): void {
   if (owner?.rowKey !== rowKey) return;
   owner = null;
@@ -103,7 +101,6 @@ export function releaseSidebarHoverPreview(rowKey: string): void {
   emit();
 }
 
-/** True while the row's own space preview card owns its hover (its details tooltip then stays closed). */
 export function useSidebarHoverPreviewOwnsRow(rowKey: string): boolean {
   return useSyncExternalStore(subscribe, () => owner?.rowKey === rowKey, () => false);
 }

@@ -1,6 +1,4 @@
-//! The HTTP side of the relay as Go's `net/http` and coder/websocket answer it: `http.Error` responses, `/healthz`,
-//! the decoded path (`URL.Path`) and query (`URL.Query`), the request's Host, and the WebSocket handshake checks and
-//! 101 answer of coder/websocket's `Accept` (`accept.go:106-151`, `verifyClientRequest`), byte for byte.
+//! Match Go HTTP responses and URL decoding, including coder/websocket handshake checks (`accept.go:106-151`).
 
 use base64::Engine as _;
 use bytes::Bytes;

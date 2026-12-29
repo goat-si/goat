@@ -13,6 +13,7 @@ public struct PullRequestChecksRow: View {
     public let onOpenChecks: (URL) -> Void
     public let onFixFailingChecks: (() -> Void)?
     public let onViewCheckLog: ((PrCheckRunItem) -> Void)?
+    public let onRerunFailedChecks: (() -> Void)?
     public let onRerunAllChecks: (() -> Void)?
 
     public init(
@@ -20,12 +21,14 @@ public struct PullRequestChecksRow: View {
         canApproveWorkflows: Bool, isExpanded: Binding<Bool>, onApproveWorkflows: @escaping () -> Void,
         onOpenChecks: @escaping (URL) -> Void, onFixFailingChecks: (() -> Void)? = nil,
         onViewCheckLog: ((PrCheckRunItem) -> Void)? = nil,
+        onRerunFailedChecks: (() -> Void)? = nil,
         onRerunAllChecks: (() -> Void)? = nil
     ) {
         self.checks = checks; self.rollupState = rollupState; self.checksUrl = checksUrl; self.providerName = providerName
         self.canApproveWorkflows = canApproveWorkflows; self._isExpanded = isExpanded
         self.onApproveWorkflows = onApproveWorkflows; self.onOpenChecks = onOpenChecks
-        self.onFixFailingChecks = onFixFailingChecks; self.onViewCheckLog = onViewCheckLog; self.onRerunAllChecks = onRerunAllChecks
+        self.onFixFailingChecks = onFixFailingChecks; self.onViewCheckLog = onViewCheckLog
+        self.onRerunFailedChecks = onRerunFailedChecks; self.onRerunAllChecks = onRerunAllChecks
     }
 
     public static func sortPriority(for item: PrCheckRunItem) -> Int {
@@ -94,8 +97,11 @@ public struct PullRequestChecksRow: View {
                         }
                         .buttonStyle(.plain).disabled(check.detailsURL == nil)
                     }
+                    if let onRerunFailedChecks {
+                        GoatSecondaryButton(PullRequestExtendedL10n.rerunFailed(locale: locale), systemImage: "arrow.clockwise", isFullWidth: true, action: onRerunFailedChecks)
+                    }
                     if let onRerunAllChecks {
-                        GoatSecondaryButton(ForgeText.rerunAll.string(), systemImage: "arrow.clockwise", isFullWidth: true, action: onRerunAllChecks)
+                        GoatSecondaryButton(ForgeText.rerunAll.string(locale), systemImage: "arrow.clockwise", isFullWidth: true, action: onRerunAllChecks)
                     }
                     if canApproveWorkflows { GoatPrimaryButton(ForgeText.approveWorkflows.string(locale), systemImage: "checkmark.shield", isFullWidth: true, action: onApproveWorkflows) }
                     if let checksUrl, let url = URL(string: checksUrl) { GoatSecondaryButton(ForgeText.openChecksOn.format(locale, providerName), systemImage: "arrow.up.right", isFullWidth: true) { onOpenChecks(url) } }

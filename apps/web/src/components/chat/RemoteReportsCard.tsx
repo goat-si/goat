@@ -32,7 +32,6 @@ const EMPTY_CARDS: Readonly<Record<string, ThreadCard>> = {};
 const NO_SUBSCRIBE = () => () => {};
 const READ_EMPTY_CARDS = () => EMPTY_CARDS;
 
-/** Status accents: a dot and a quiet pill in the semantic signal colors; nothing else on the card is colored. */
 export const REMOTE_REPORT_STATUS_TONE: Record<RemoteReportStatus, { readonly dot: string; readonly pill: string }> = {
   completed: { dot: "bg-success", pill: "bg-success/10 text-success" },
   progress: { dot: "bg-info motion-safe:animate-pulse", pill: "bg-info/10 text-info" },
@@ -56,7 +55,6 @@ export function remoteReportStatusLabel(t: WebT, report: Pick<RemoteReport, "sta
   }
 }
 
-/** The machines this client knows as other than its own: those its remote cards run on. */
 function knownMachineNames(cards: Readonly<Record<string, ThreadCard>>): string[] {
   return Object.values(cards).flatMap((card) => (card.machine ? [card.machine.name.trim() || card.machine.nodeId] : []));
 }

@@ -3,6 +3,7 @@
 // close and reopen; the bot without tabs keeps its single session thread.
 import { act } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { setInputValue, activeTab, tabs } from "./__tests__/botChatFixtures.tsx";
 import { setWebLocaleForTest } from "../i18n/index.ts";
 import { poolMainReaderFor } from "./poolMainBot.ts";
 import { rememberedBotChat, rememberBotChat } from "./botChatTabs.ts";
@@ -21,8 +22,6 @@ afterEach(() => {
   setWebLocaleForTest(null);
 });
 
-const tabs = (root: HTMLElement) => [...root.querySelectorAll<HTMLElement>("[data-bot-chat-tab]")];
-const activeTab = (root: HTMLElement) => root.querySelector<HTMLElement>("[data-bot-chat-tab][aria-selected=true]")?.dataset.botChatTab ?? null;
 
 describe("bot chat tab bar", () => {
   it("shows the Hub bot in Workspace and keeps the local chat selection separate", async () => {
@@ -87,11 +86,7 @@ describe("bot chat tab bar", () => {
     const second = tabs(container)[1]!;
     await act(async () => { second.dispatchEvent(new MouseEvent("dblclick", { bubbles: true })); });
     const input = await waitFor(() => container.querySelector<HTMLInputElement>("[data-bot-chat-tab] input"), "the rename field");
-    await act(async () => {
-      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
-      setter.call(input, "Release review");
-      input.dispatchEvent(new Event("input", { bubbles: true }));
-    });
+    await act(async () => setInputValue(input, "Release review"));
     await act(async () => { input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
     await waitFor(() => host.world.threads[tabId]!.card.title === "Release review", "the rename on the host");
     await waitFor(() => tabs(container)[1]?.textContent?.includes("Release review"), "the renamed tab");

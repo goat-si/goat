@@ -1,6 +1,5 @@
-// Settings > General > Open at login (Discussion #2667): starts the packaged GOAT desktop app automatically when
-// signing in on Windows or macOS. Hidden in web browsers, Linux, and unpackaged dev runs; re-reads when the window
-// regains focus so changes made in Windows Startup Apps or macOS Login Items appear immediately.
+// Refresh on focus to pick up changes in Windows Startup Apps or macOS Login Items.
+// Only packaged apps on these platforms support this setting.
 import { useSyncExternalStore } from "react";
 import { useWebT } from "./i18n/index.ts";
 import { SettingsRow } from "./components/settings/settingsLayout";

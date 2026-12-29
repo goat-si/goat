@@ -1,9 +1,7 @@
 use super::*;
 
-/// Parses `/usr/bin/lsappinfo list` output into running foreground GUI apps.
-///
-/// Only entries with `type="Foreground"` are kept, excluding background daemons and `UIElement`
-/// menu-bar agents. Header lines carrying `(in front)` mark the active/frontmost app.
+/// Keep only `type="Foreground"` GUI apps from `lsappinfo list`. The `(in front)` header marks the
+/// active app.
 pub fn parse_lsappinfo_list(stdout: &str) -> Vec<RunningAppInfo> {
     let mut apps = Vec::new();
     let mut cur_name: Option<String> = None;

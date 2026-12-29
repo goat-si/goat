@@ -100,16 +100,14 @@ fun NewTaskThreadSettingsScreen(flow: NewTaskFlow) {
             onEffort = { apply(picker.withoutImpliedSpeed(picker.chooseEffort(it, model), model)) },
             onMode = { apply(picker.chooseSpeedMode(it)) },
             onRuntimeMode = { modeLabel ->
-                apply(picker.chooseRuntimeMode(modeLabel))
-                flow.controller.setRuntimeMode(state.requestId, pickerRuntimeModeToNewTaskRuntimeMode(modeLabel))
+                if (!state.submitting) {
+                    apply(picker.chooseRuntimeMode(modeLabel))
+                    flow.controller.setRuntimeMode(state.requestId, pickerRuntimeModeToNewTaskRuntimeMode(modeLabel))
+                }
             },
             onTogglePersistent = { apply(picker.withoutImpliedSpeed(picker.togglePersistent(model), model)) },
             onTrait = { trait, value -> apply(picker.chooseTrait(trait, value)) },
         )
-        RuntimeChoice(state.runtimeMode, enabled = !state.submitting) { mode ->
-            flow.controller.setRuntimeMode(state.requestId, mode)
-            apply(picker.chooseRuntimeMode(mode.label))
-        }
     }
 }
 
@@ -178,36 +176,6 @@ fun NewTaskModelPickerScreen(flow: NewTaskFlow) {
             },
             modifier = Modifier.weight(1f),
             listModifier = Modifier.weight(1f),
-        )
-    }
-}
-
-/** RN ThreadSettingsFooter's Runtime dropdown (ThreadSettingsControls.tsx:255-271, 459-475). */
-@Composable
-private fun RuntimeChoice(current: NewTaskRuntimeMode, enabled: Boolean, onChoose: (NewTaskRuntimeMode) -> Unit) {
-    val tr = appCopy()
-    val colors = GoatTheme.colors
-    var open by remember { mutableStateOf(false) }
-    Box(Modifier.padding(horizontal = 16.dp).padding(bottom = 16.dp)) {
-        Row(
-            modifier = Modifier
-                .heightIn(min = 44.dp)
-                .semantics(mergeDescendants = true) { contentDescription = tr("Runtime") + ", " + tr.phrase(current.label) }
-                .clickable(enabled = enabled, role = Role.Button) { open = true }
-                .padding(horizontal = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Icon(Icons.Outlined.Shield, contentDescription = null, tint = colors.foregroundMuted, modifier = Modifier.size(14.dp))
-            Text(tr.phrase(current.label), style = MaterialTheme.typography.bodyMedium, color = if (enabled) colors.foreground else colors.foregroundTertiary)
-        }
-        GoatMenu(
-            expanded = open,
-            onDismissRequest = { open = false },
-            title = tr("Runtime"),
-            items = NewTaskRuntimeMode.entries.map { mode ->
-                GoatMenuAction(id = "runtime:" + mode.wire, title = mode.label, subtitle = mode.description, selected = mode == current, onClick = { onChoose(mode) })
-            },
         )
     }
 }

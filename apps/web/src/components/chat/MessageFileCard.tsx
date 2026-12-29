@@ -1,5 +1,3 @@
-// A file of a message as a card: its name, type and size, open and save. The save button is shared with the
-// person's own file rows.
 import { useState } from "react";
 import { useOptionalHostClient } from "../../host/HostProvider.tsx";
 import { useWebT } from "../../i18n/index.ts";
@@ -43,7 +41,6 @@ export function useSaveMessageFile(file: Pick<ChatFileAttachment, "id" | "name">
         next = "gone";
       }
     } catch {
-      // The host or the network went away on the way: the card says so and offers a retry.
       next = "failed";
     }
     setState(next);
@@ -80,7 +77,6 @@ export function FileSaveButton(props: {
   );
 }
 
-/** "HWP" for "contract.hwp"; a name without a usable extension has no type. */
 function fileTypeLabel(name: string): string | null {
   const extension = /\.([\p{L}\p{N}]{1,8})$/u.exec(name)?.[1];
   return extension ? extension.toUpperCase() : null;

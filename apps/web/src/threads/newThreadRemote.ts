@@ -21,7 +21,6 @@ export function selectionForMachine(
   return defaultSelection(providers);
 }
 
-/** A remote thread's card key in the client store (machine-scoped since L1 S2). */
 export function remoteThreadKey(threadId: string, machine: MachineRef): string {
   return threadKey(threadId, machine);
 }

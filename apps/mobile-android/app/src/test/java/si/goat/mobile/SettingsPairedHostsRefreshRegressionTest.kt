@@ -1,5 +1,6 @@
 package si.goat.mobile
 
+import si.goat.mobile.testsupport.InMemorySecretStore
 import android.app.Application
 import android.content.Context
 import kotlinx.coroutines.Dispatchers
@@ -65,13 +66,6 @@ class SettingsPairedHostsRefreshRegressionTest {
         Dispatchers.resetMain()
     }
 
-    private class InMemorySecretStore : SecureSecretStore {
-        private val data = LinkedHashMap<String, String>()
-        override fun contains(key: String) = key in data
-        override fun getString(key: String) = data[key]
-        override fun putString(key: String, value: String): Boolean = true.also { data[key] = value }
-        override fun remove(key: String) = data.remove(key) != null
-    }
 
     private fun pairedHostJson(envId: String, label: String): String = JSONArray().put(
         JSONObject()

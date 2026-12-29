@@ -1,5 +1,3 @@
-// M6 Hosted Browser Workspace runtime profile, #fragment pairing-secret hygiene,
-// 5-step Host-First fallback state machine, and deterministic preview store (#363, #364).
 import type { useWebT } from "../i18n/index.ts";
 import { type SnapshotSource, useSelectedSnapshot } from "../lib/selectedSnapshot.ts";
 
@@ -77,7 +75,6 @@ export function isHostedFakeScene(scene: string | null): scene is HostedFakeScen
   return scene !== null && HOSTED_SCENES.has(scene);
 }
 
-/** Detect declarative surface profile per §6.9 (desktop-electron | web-desktop | web-mobile-lite). */
 export function resolveRuntimeSurfaceProfile(opts?: {
   readonly isDesktopElectron?: boolean;
   readonly viewportWidth?: number;
@@ -109,10 +106,8 @@ export function isHostedBrowserOrigin(
   return host === "app.trygoat.ai" || host === "nightly.app.trygoat.ai";
 }
 
-/**
- * Validates a relay origin supplied via #fragment pairing URL.
- * Allows HTTPS official `*.trygoat.ai` and pinned `158-180-76-7.sslip.io`, or loopback `http:` only on non-hosted dev.
- */
+// Pair only over HTTPS to official *.trygoat.ai or pinned 158-180-76-7.sslip.io hosts.
+// Allow loopback HTTP only in non-hosted development.
 export function validateHostedRelayOrigin(
   raw: string,
   opts?: { readonly hostedOrigin?: boolean },
@@ -143,11 +138,8 @@ export function validateHostedRelayOrigin(
 
 let pendingPairingFragment: HostedPairingFragment | null = null;
 
-/**
- * Extracts pairing credentials strictly from URL #fragment (never query string), stashes them in
- * memory-only module state (never localStorage/sessionStorage), and immediately scrubs the fragment
- * from window.history via replaceState so secrets never leak to referrer/logs (#363).
- */
+// Keep pairing credentials in memory only. Immediately strip the fragment from the current
+// history entry with replaceState to avoid leaking secrets to referrers or logs.
 export function extractAndStripPairingFragment(
   loc: (Pick<Location, "hash" | "pathname" | "search"> & Partial<Pick<Location, "hostname">>) | undefined =
     typeof window !== "undefined" ? window.location : undefined,
@@ -345,7 +337,6 @@ export function buildFakeHostedSnapshot(scene: HostedFakeScene): HostedWorkspace
   };
 }
 
-// ---------- Reactive External Store (zero component useEffects) ----------
 
 const INITIAL_HOSTED_STATE: HostedWorkspaceSnapshot = {
   active: false,
@@ -518,7 +509,6 @@ export function getHostedWorkspaceSnapshot(): HostedWorkspaceSnapshot {
 
 const HOSTED_WORKSPACE_STORE: SnapshotSource<HostedWorkspaceSnapshot> = { subscribe: subscribeHosted, getSnapshot: getHostedWorkspaceSnapshot };
 
-/** The part of the hosted workspace snapshot a component reads (lib/selectedSnapshot.ts). */
 export function useHostedWorkspaceStore<T>(selector: (snapshot: HostedWorkspaceSnapshot) => T): T {
   return useSelectedSnapshot(HOSTED_WORKSPACE_STORE, selector);
 }

@@ -1,4 +1,3 @@
-// What a card shows of its artifact, out of the readable beginning of its text.
 const MAX_BARS = 14;
 
 /** The text without the title it usually starts with, which stands below the preview anyway. */

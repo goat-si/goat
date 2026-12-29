@@ -1,41 +1,24 @@
-//! Serde types for every control-socket op and reply, and Go's error shape (`{"error":"..."}`).
-//!
-//! Owner: lane P1-A (proto). Ports: `pen/internal/daemon/control.go`, `clientops.go`, `boundinvite.go`, `traffic.go`,
-//! `codejoin.go`, `servicedial.go`, `services.go`.
-//!
-//! Requests decode with encoding/json's rules over [gojson] (case-insensitive member names, the last duplicate wins,
-//! null leaves a value unchanged, invalid UTF-8 becomes U+FFFD) and with strictjson's rules where Go uses it
-//! ([strict]); replies encode as json.Encoder writes them ([goencode], [reply]). The Rust-only additions (`impl`,
-//! `continue`, `impl.yield`, `code: impl_unverified`) follow the switch contract of the blueprint
-//! (`docs/design/devlog/2026-12-18-pen-host-rust-migration-phase0.md`).
+//! Control socket requests and replies (`pen/internal/daemon/control.go`, `clientops.go`,
+//! `boundinvite.go`, `traffic.go`, `codejoin.go`, `servicedial.go`, `services.go`).
+//! [gojson] follows `encoding/json` except where [strict] applies. Names match case-insensitively,
+//! later scalar values win, `null` preserves scalars and invalid UTF-8 becomes U+FFFD.
+//! [goencode] writes [reply] values and `{"error":"..."}` lines like Go's encoder.
+//! For Rust's `impl`, `continue`, `impl.yield` and `code: impl_unverified` switch contract, see
+//! `docs/design/devlog/2026-12-18-pen-host-rust-migration-phase0.md`.
 
-/// Answers of the one-shot ops not in [reply], and the pending watch lines.
 pub mod answers;
-/// Bound-invite ops.
 pub mod bound;
-/// The joiner's follow-up line of join.code.
 pub mod codejoin;
-/// Go encoding/json Unmarshal rules for typed fields.
 pub mod godecode;
-/// Go-compatible JSON encoder.
 pub mod goencode;
-/// Go-compatible JSON scanner and struct field name matching.
 pub mod gojson;
-/// Go's strconv.Quote.
 pub mod goquote;
-/// Ops on a service registration's connection.
 pub mod holder;
-/// Control replies.
 pub mod reply;
-/// The control Request.
 pub mod request;
-/// Credential strings.
 pub mod secret;
-/// watch.snapshot frames.
 pub mod snapshot;
-/// strictjson over the Go scanner.
 pub mod strict;
-/// traffic.report.
 pub mod traffic;
 
 pub use bound::{is_bound_op, present_members};
@@ -54,8 +37,7 @@ pub const WRITE_TIMEOUT_MS: u64 = 5_000;
 /// The answer to a line that is not a request (control.go:283-285).
 pub const BAD_REQUEST_LINE: &[u8] = b"{\"error\":\"bad request\"}\n";
 
-/// Rust switch contract: operations without side effects. Until Phase 4b the only ones a daemon served to a connection
-/// that had not made the implementation check.
+/// Before Phase 4b, unverified connections could only use these side-effect-free operations.
 /// See `docs/design/devlog/2026-12-18-pen-host-rust-migration-phase0.md:298`.
 pub fn side_effect_free(op: &str) -> bool {
     matches!(
@@ -91,14 +73,11 @@ pub fn unknown_op_message(op: &str) -> String {
     format!("unknown op {}", go_quote(op.as_bytes()))
 }
 
-/// The error line of an op nobody serves.
 pub fn unknown_op(op: &str) -> Vec<u8> {
     error_line(&unknown_op_message(op))
 }
 
-/// The ops the Go daemon serves on the control socket: handleControl's streams and one-shot ops, do's ops
-/// (control.go:291-590) and the bound-invite ops (boundinvite.go:84-93). The registration holder ops are
-/// [holder::CLIENTS_OP] and its siblings.
+/// Go control ops (control.go:291-590, boundinvite.go:84-93). For registration ops see [holder::CLIENTS_OP].
 pub const GO_OPS: &[&str] = &[
     "join.code.watch",
     "pending.watch",

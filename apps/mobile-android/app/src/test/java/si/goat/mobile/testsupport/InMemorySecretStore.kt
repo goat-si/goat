@@ -4,7 +4,7 @@ import java.util.concurrent.ConcurrentHashMap
 import si.goat.mobile.core.storage.SecureSecretStore
 
 internal class InMemorySecretStore : SecureSecretStore {
-    private val map = ConcurrentHashMap<String, String>()
+    internal val map = ConcurrentHashMap<String, String>()
     override fun getString(key: String): String? = map[key]
     override fun putString(key: String, value: String): Boolean { map[key] = value; return true }
     override fun remove(key: String): Boolean = map.remove(key) != null

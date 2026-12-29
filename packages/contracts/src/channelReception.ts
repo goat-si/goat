@@ -125,7 +125,6 @@ export const CHANNEL_RECEPTION_MAX_READS = 3;
 /** The most additional coding tasks one reception pass may start alongside its primary task. */
 export const CHANNEL_RECEPTION_MAX_ADDITIONAL_TASKS = 3;
 
-/** The most choices a clarifying question offers. */
 export const CHANNEL_RECEPTION_MAX_OPTIONS = 4;
 
 /**
@@ -317,7 +316,6 @@ export const ChannelReceptionResult = Schema.Struct({
 });
 export type ChannelReceptionResult = typeof ChannelReceptionResult.Type;
 
-/** Bounds on the conversation tail a reception pass reads. */
 export const CHANNEL_RECEPTION_TAIL_LIMITS = {
   messages: 20,
   bytes: 16 * 1024,

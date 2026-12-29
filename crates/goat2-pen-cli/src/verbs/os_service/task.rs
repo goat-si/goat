@@ -1,10 +1,5 @@
-//! The Windows logon task (pen/internal/cli/service_task.go): a Task Scheduler task that runs `up --supervise` at the
-//! user's logon with the user's own token (no admin rights; it runs only while the user is signed in), the task turn
-//! (`start.lock`) that orders `up`, `down` and `leave`, the start request a supervisor reads, its refusal record, and
-//! the supervisor, which restarts a daemon that crashed (the task's own restart covers launch failures only).
-//!
-//! The file names and formats are Go's, so a Go and a Rust command on the same home take turns and read each other's
-//! records.
+//! The Windows logon task runs `up --supervise` as the signed-in user. Go and Rust share
+//! start.lock to serialize up, down and leave, plus request and refusal records.
 
 use std::io::Write;
 use std::path::PathBuf;
@@ -18,27 +13,19 @@ use serde_json::json;
 use super::templates::{render_task, task_name, utf16_file};
 use super::{Answer, DOWN_WAIT, Os, PROBE_TIMEOUT, READY_TIMEOUT, Sys};
 
-/// `startLock`.
 const START_LOCK: &str = "start.lock";
-/// `turnHolder`.
 const TURN_HOLDER: &str = "start.holder";
-/// `startRequest`.
 const START_REQUEST: &str = "start-request";
-/// `refusedRecord`.
 pub(super) const REFUSED_RECORD: &str = "start-refused";
-/// `supervisorLock`.
 pub(super) const SUPERVISOR_LOCK: &str = "supervisor.lock";
 /// `turnWait`: longer than any holder keeps the turn.
 const TURN_WAIT: Duration = Duration::from_secs(3 * 60 + 10);
 /// `runRetry`: how long up waits for the daemon before it repeats schtasks /Run.
 const RUN_RETRY: Duration = Duration::from_secs(2);
-/// `restartFirst`, `restartMax`.
 pub(super) const RESTART_FIRST: Duration = Duration::from_secs(2);
 pub(super) const RESTART_MAX: Duration = Duration::from_secs(60);
 
-/// `taskTurnApplies`: only the default state folder can install a service.
-/// The folder itself decides, as for [super::installed] (Go looks at `GOAT2_PEN_HOME` being set): a variable that names
-/// the default folder still takes the turn its service's up, down and leave share (review r2 finding 1).
+/// Take the turn even if an explicit home names the default service directory.
 pub(in crate::verbs) fn task_turn_applies(sys: &dyn Sys, home: &Home) -> bool {
     let default = sys
         .user_home()
@@ -59,7 +46,6 @@ impl Drop for TurnGuard {
     }
 }
 
-/// `turnHolderName`.
 fn holder_name(home: &Home) -> String {
     let text = std::fs::read_to_string(home.path(TURN_HOLDER)).unwrap_or_default();
     match text.trim() {
@@ -118,8 +104,7 @@ fn remove(home: &Home, name: &str) -> Result<(), String> {
     home.remove(name).map_err(|e| e.to_string())
 }
 
-/// `startTaskInTurn`: registers (or replaces) the logon task for this executable and starts it, repeating
-/// `schtasks /Run` until the daemon answers, the supervisor records that it refused this start, or [READY_TIMEOUT].
+/// Retry /Run until the daemon answers, this request is refused or [READY_TIMEOUT] expires.
 pub(super) fn start_task_in_turn(sys: &dyn Sys, home: &Home) -> Result<(), String> {
     let account = sys.account()?;
     let exe = sys.exe()?;
@@ -138,8 +123,7 @@ pub(super) fn start_task_in_turn(sys: &dyn Sys, home: &Home) -> Result<(), Strin
     let req = sys.random_id()?;
     home.write_atomic(START_REQUEST, req.as_bytes(), 0o600)
         .map_err(|e| e.to_string())?;
-    // a supervisor goat2-pen down just ended can still count as running, so Task Scheduler drops this /Run
-    // (IgnoreNew); another /Run is harmless, as a second supervisor finds its lock held and exits
+    // IgnoreNew can drop /Run during shutdown. The supervisor lock makes a retry safe.
     let deadline = sys.now() + READY_TIMEOUT;
     loop {
         sys.run("schtasks", &["/Run", "/TN", &name])?;
@@ -161,8 +145,7 @@ pub(super) fn start_task_in_turn(sys: &dyn Sys, home: &Home) -> Result<(), Strin
     }
 }
 
-/// `started`: waits up to `d` for the daemon to answer (up) or for the task to record that it refused start `req`. A Go
-/// daemon answering ends the wait with its text as the reason.
+/// Stop waiting on a Rust reply, a Go daemon error or a refusal matching this request.
 fn started(sys: &dyn Sys, home: &Home, d: Duration, req: &str) -> (bool, String) {
     let deadline = sys.now() + d;
     loop {
@@ -223,8 +206,7 @@ fn stop_daemon(sys: &dyn Sys, home: &Home) -> bool {
     lock_free(sys, home, DAEMON_LOCK, DOWN_WAIT)
 }
 
-/// `stopTaskInTurn`: records goat2-pen down, stops the daemon and waits until the supervisor ended; `schtasks /End`
-/// ends one that does not. The task stays registered.
+/// Stop the daemon before the supervisor. Force /End only on timeout and keep the task registered.
 pub(super) fn stop_task_in_turn(sys: &dyn Sys, home: &Home) -> Result<(), String> {
     home.write_atomic(DOWN_MARKER, b"", 0o600)
         .map_err(|e| e.to_string())?;
@@ -245,7 +227,6 @@ pub(super) fn stop_task_in_turn(sys: &dyn Sys, home: &Home) -> Result<(), String
     Ok(())
 }
 
-/// `removeTaskInTurn`.
 pub(super) fn remove_task_in_turn(sys: &dyn Sys, home: &Home) -> Result<(), String> {
     stop_task_in_turn(sys, home)?;
     let name = account_task_name(sys, home)?;
@@ -267,8 +248,7 @@ fn append_log(home: &Home, msg: &str) {
     }
 }
 
-/// `noteRefused`: the reason for a refused service start, on stderr (daemon.log for a supervised daemon), in daemon.log
-/// for the supervisor itself, and for the Windows task in the refusal record `up` reports.
+/// Log the refusal and record it for the Windows task's waiting `up`.
 pub(in crate::verbs) fn note_refused(
     sys: &dyn Sys,
     home: &Home,
@@ -288,9 +268,8 @@ pub(in crate::verbs) fn note_refused(
     }
 }
 
-/// `superviseLoop`: runs the daemon until it exits 0 (down, leave, the left marker, a refused start, impl.yield) or
-/// goat2-pen down is recorded (checked before every start). After any other exit it waits 2 s, doubling up to 1 min
-/// while the daemon keeps failing fast, as systemd's Restart=on-failure and launchd's KeepAlive do.
+/// Check the down marker before each start. Exit 0 ends supervision.
+/// Back off from 2 s to 1 min on repeated fast failures.
 pub(super) fn supervise_loop(
     mut run: impl FnMut() -> i32,
     stop_requested: impl Fn() -> bool,
@@ -330,8 +309,7 @@ pub(super) fn go_duration(d: Duration) -> String {
     }
 }
 
-/// `runSupervised`: `up --supervise`, the task's action. It drops the console window the task gave it, runs the daemon
-/// as a windowless child that logs to daemon.log, and starts it again after a crash. The daemon dies with it.
+/// Run a windowless daemon that dies with its supervisor.
 pub(in crate::verbs) fn run_supervised(
     home: &Home,
     stderr: &mut dyn Write,

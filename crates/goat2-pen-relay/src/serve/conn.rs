@@ -1,12 +1,6 @@
-//! One accepted connection: the optional TLS handshake, hyper's HTTP/1.1 server with upgrades, and the timeouts
-//! Go's `http.Server` puts on plain requests (`relaycmd.go:537-541`): 10 s for the headers, the read timeout (30 s)
-//! for the whole request, and on the public listener a 30 s write timeout, all cleared once the relay upgrades the
-//! connection (an answer of 101), as Go's WebSocket accept does. The TLS handshake gets Go's
-//! `tlsHandshakeTimeout`, the smallest of those (10 s).
-//!
-//! Differences from Go, all on the side of closing sooner: an idle keep-alive connection is closed when the read
-//! timeout of its last request runs out (Go's idle timeout is 60 s), and the read timeout counts from when the
-//! headers were read rather than from the first byte.
+//! Default deadlines (`relaycmd.go:537-541`) allow 10 s for TLS and headers, 30 s for reads and public writes,
+//! then clear on 101. Reads count from header completion. Idle keep-alive ends at the last read deadline instead
+//! of Go's 60 s timeout.
 
 use std::convert::Infallible;
 use std::future::Future;
@@ -74,15 +68,13 @@ impl DeadlineHandle {
     }
 }
 
-/// A stream whose reads and writes fail with `TimedOut` once their deadline passes (Go's `SetReadDeadline`,
-/// `SetWriteDeadline`).
+/// Reads and writes fail with `TimedOut` after their deadlines.
 pub struct TimedIo<S> {
     inner: S,
     deadlines: DeadlineHandle,
     read_timer: Option<(Instant, Pin<Box<Sleep>>)>,
     write_timer: Option<(Instant, Pin<Box<Sleep>>)>,
-    /// The connection's place in the accept-time caps (`listen.go` `capConn`): it lives as long as the stream,
-    /// so an upgraded socket keeps holding it until it closes.
+    /// The accept slot follows the stream through upgrade until close (`listen.go`'s `capConn`).
     _admission: Option<Box<dyn Send>>,
 }
 
@@ -228,8 +220,7 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for TimedIo<S> {
 pub enum Listener {
     /// The public listener: [`RelayService::serve`], with a write timeout.
     Public,
-    /// The admin listener: [`RelayService::serve_admin`], plain, without a write timeout (Go's admin
-    /// `http.Server` sets none).
+    /// Plain [`RelayService::serve_admin`] without a write timeout.
     Admin,
 }
 
@@ -243,8 +234,7 @@ pub struct ConnSettings {
     pub write_timeout: Option<Duration>,
 }
 
-/// Serves one connection until it ends, is upgraded, or `shutdown` turns true; then hyper finishes the request in
-/// flight and closes it (Go's `Shutdown`, bounded by the caller).
+/// On shutdown finish the in-flight request before closing. The caller bounds the wait.
 pub async fn serve_conn(
     stream: TcpStream,
     remote: SocketAddr,

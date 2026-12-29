@@ -10,10 +10,7 @@ final class Build19ModelSwitchConfigTests: XCTestCase {
 
     func testSameProviderSwitchPreservesProviderInstanceIdAndCrossProviderUsesTargetCatalog() async throws {
         let (client, bridge, socketID) = try await Build19ModelSwitchResendTests.makeConnectedLiveClient()
-        bridge.emitInboundFrame(
-            environmentID: "env-hub",
-            socketID: socketID,
-            rawJSON: """
+        bridge.emitHubFrame(socketID: socketID, rawJSON: """
             {
               "type": "providers",
               "providers": [
@@ -46,12 +43,8 @@ final class Build19ModelSwitchConfigTests: XCTestCase {
                 }
               ]
             }
-            """
-        )
-        bridge.emitInboundFrame(
-            environmentID: "env-hub",
-            socketID: socketID,
-            rawJSON: """
+            """)
+        bridge.emitHubFrame(socketID: socketID, rawJSON: """
             {
               "type": "card_changed",
               "card": {
@@ -68,13 +61,8 @@ final class Build19ModelSwitchConfigTests: XCTestCase {
                 }
               }
             }
-            """
-        )
-        bridge.rpcResponder = { method, _ in
-            if method == "change_thread" { return (true, #"{"ok":true}"#, nil) }
-            if method == "read_page" { return (true, #"{"lines":[],"hasMore":false}"#, nil) }
-            return (true, "{}", nil)
-        }
+            """)
+        bridge.respondToModelSwitchAndPageRead()
 
         // Catalog misses gemini-4-carbon, and caller passes "default": must resolve priorEngine "antigravity-personal".
         let sameSwitch = ComposerConfiguration(
@@ -92,10 +80,7 @@ final class Build19ModelSwitchConfigTests: XCTestCase {
         XCTAssertEqual(sameSel["instanceId"] as? String, "antigravity-personal")
 
         // Cross-provider switch with nil providerInstanceID picks target model's provider ("claude-work"), NOT stale priorEngine.
-        bridge.emitInboundFrame(
-            environmentID: "env-hub",
-            socketID: socketID,
-            rawJSON: """
+        bridge.emitHubFrame(socketID: socketID, rawJSON: """
             {
               "type": "card_changed",
               "card": {
@@ -112,8 +97,7 @@ final class Build19ModelSwitchConfigTests: XCTestCase {
                 }
               }
             }
-            """
-        )
+            """)
         let crossSwitch = ComposerConfiguration(
             modelID: "claude-opus-4-6",
             modelLabel: "Claude Opus 4.6",
@@ -133,10 +117,7 @@ final class Build19ModelSwitchConfigTests: XCTestCase {
 
     func testStaleOptionSelectionsAreFilteredDedupedMappedAndSyncedWithWireOptions() async throws {
         let (client, bridge, socketID) = try await Build19ModelSwitchResendTests.makeConnectedLiveClient()
-        bridge.emitInboundFrame(
-            environmentID: "env-hub",
-            socketID: socketID,
-            rawJSON: """
+        bridge.emitHubFrame(socketID: socketID, rawJSON: """
             {
               "type": "providers",
               "providers": [
@@ -188,8 +169,7 @@ final class Build19ModelSwitchConfigTests: XCTestCase {
                 }
               ]
             }
-            """
-        )
+            """)
         bridge.rpcResponder = { method, _ in
             if method == "change_thread" { return (true, #"{"ok":true}"#, nil) }
             return (true, "{}", nil)
@@ -254,10 +234,7 @@ final class Build19ModelSwitchConfigTests: XCTestCase {
 
     func testEffortChangeRapidABCAndPartialCardChangedDoNotSnapBack() async throws {
         let (client, bridge, socketID) = try await Build19ModelSwitchResendTests.makeConnectedLiveClient()
-        bridge.emitInboundFrame(
-            environmentID: "env-hub",
-            socketID: socketID,
-            rawJSON: """
+        bridge.emitHubFrame(socketID: socketID, rawJSON: """
             {
               "type": "providers",
               "providers": [
@@ -275,12 +252,8 @@ final class Build19ModelSwitchConfigTests: XCTestCase {
                 }
               ]
             }
-            """
-        )
-        bridge.emitInboundFrame(
-            environmentID: "env-hub",
-            socketID: socketID,
-            rawJSON: """
+            """)
+        bridge.emitHubFrame(socketID: socketID, rawJSON: """
             {
               "type": "card_changed",
               "card": {
@@ -291,13 +264,8 @@ final class Build19ModelSwitchConfigTests: XCTestCase {
                 }
               }
             }
-            """
-        )
-        bridge.rpcResponder = { method, _ in
-            if method == "change_thread" { return (true, #"{"ok":true}"#, nil) }
-            if method == "read_page" { return (true, #"{"lines":[],"hasMore":false}"#, nil) }
-            return (true, "{}", nil)
-        }
+            """)
+        bridge.respondToModelSwitchAndPageRead()
 
         // 1. Effort-only change (low -> high) must NOT be wiped by stale card still showing "low"!
         let highEffort = ComposerConfiguration(
@@ -315,10 +283,7 @@ final class Build19ModelSwitchConfigTests: XCTestCase {
         _ = try await client.updateComposerConfiguration(threadID: "env-hub::thr-race", configuration: modelC)
 
         // Emit late card_changed(B):
-        bridge.emitInboundFrame(
-            environmentID: "env-hub",
-            socketID: socketID,
-            rawJSON: """
+        bridge.emitHubFrame(socketID: socketID, rawJSON: """
             {
               "type": "card_changed",
               "card": {
@@ -326,8 +291,7 @@ final class Build19ModelSwitchConfigTests: XCTestCase {
                 "engine": { "providerInstanceId": "claude", "runtimeMode": "full-access", "cwd": "/tmp/repo", "modelSelection": { "instanceId": "claude", "model": "claude-opus-4-6" } }
               }
             }
-            """
-        )
+            """)
         let afterLateB = try await client.loadThreadDetail(threadID: "env-hub::thr-race")
         XCTAssertEqual(afterLateB.composerConfig.modelID, "gemini-4-neon", "Late intermediate card_changed(B) must not snap back rapid A->B->C write")
     }
@@ -383,31 +347,20 @@ final class Build19ModelSwitchConfigTests: XCTestCase {
         )
 
         // Hub has hub-only catalog; remote `node-studio` has NOT pushed its providers yet.
-        bridge.emitInboundFrame(
-            environmentID: "env-hub",
-            socketID: socketID,
-            rawJSON: """
+        bridge.emitHubFrame(socketID: socketID, rawJSON: """
             {
               "type": "providers",
               "providers": [{ "instanceId": "codex-hub", "driver": "codex", "displayName": "Codex Hub", "enabled": true, "probe": { "models": [{ "slug": "gpt-6.1-sol", "name": "GPT 6.1 Sol" }] } }]
             }
-            """
-        )
-        bridge.emitInboundFrame(
-            environmentID: "env-hub",
-            socketID: socketID,
-            rawJSON: """
+            """)
+        bridge.emitHubFrame(socketID: socketID, rawJSON: """
             {
               "type": "fleet_summary",
               "seq": 1,
               "machines": [{ "machine": { "nodeId": "node-studio", "name": "Mac Studio" }, "state": "online", "enabled": true }]
             }
-            """
-        )
-        bridge.emitInboundFrame(
-            environmentID: "env-hub",
-            socketID: socketID,
-            rawJSON: """
+            """)
+        bridge.emitHubFrame(socketID: socketID, rawJSON: """
             {
               "type": "card_changed",
               "card": {
@@ -425,13 +378,8 @@ final class Build19ModelSwitchConfigTests: XCTestCase {
                 }
               }
             }
-            """
-        )
-        bridge.rpcResponder = { method, _ in
-            if method == "read_page" { return (true, #"{"lines":[],"hasMore":false}"#, nil) }
-            if method == "change_thread" { return (true, #"{"ok":true}"#, nil) }
-            return (true, "{}", nil)
-        }
+            """)
+        bridge.respondToModelSwitchAndPageRead()
 
         // 1. Before remote providers arrive, Hub's `codex-hub` must NEVER leak into remote thread's availableModels or override `codex-studio`.
         let preCatalogDetail = try await client.loadThreadDetail(threadID: "node-studio::thr-rem-1", machineID: "env-hub")
@@ -455,6 +403,20 @@ final class Build19ModelSwitchConfigTests: XCTestCase {
         )
         let secRPC = try XCTUnwrap(bridge.recordedRPCs.last(where: { $0.method == "change_thread" }))
         XCTAssertEqual(secRPC.environmentID, "env-secondary")
+    }
+}
+
+private extension FakeNativeClientBridge {
+    func emitHubFrame(socketID: String, rawJSON: String) {
+        emitInboundFrame(environmentID: "env-hub", socketID: socketID, rawJSON: rawJSON)
+    }
+
+    func respondToModelSwitchAndPageRead() {
+        rpcResponder = { method, _ in
+            if method == "change_thread" { return (true, #"{"ok":true}"#, nil) }
+            if method == "read_page" { return (true, #"{"lines":[],"hasMore":false}"#, nil) }
+            return (true, "{}", nil)
+        }
     }
 }
 

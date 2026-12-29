@@ -198,6 +198,22 @@ extension PullRequestDetailViewModel {
     }
 
     @discardableResult
+    func rerunFailedChecks(locale: Locale = GoatL10n.activeLocale) async -> Bool {
+        guard !isPerformingAction, let detail, !detail.entry.headSha.isEmpty else { return false }
+        isPerformingAction = true
+        defer { isPerformingAction = false }
+        do {
+            try await coordinator.client.rerunFailedPullRequestChecks(target: target, headSha: detail.entry.headSha)
+            coordinator.bumpRefresh(for: target)
+            showFeedback(ForgeText.rerunAllDone.string(locale), isError: false)
+            return true
+        } catch {
+            showFeedback(PullRequestErrorText.message(error, locale: locale), isError: true)
+            return false
+        }
+    }
+
+    @discardableResult
     func runForgeAction(_ action: PullRequestForgeAction, locale: Locale = GoatL10n.activeLocale) async -> Bool {
         guard !isPerformingAction else { return false }
         isPerformingAction = true

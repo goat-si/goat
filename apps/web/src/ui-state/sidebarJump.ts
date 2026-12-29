@@ -4,13 +4,9 @@
 /** Marks a far-left rail destination with its 0-based keyboard slot (Workspace numbers them top to bottom). */
 export const RAIL_SLOT_ATTR = "data-rail-slot";
 
-/** Spaces rows at the top of the Threads sidebar (mux/SpacesSection.tsx). */
 const SPACE_ROW_SELECTOR = "[data-sidebar-spaces] [data-space-row]";
 
-/**
- * The list items of the inner sidebar in modes other than Threads and Bots, in DOM (visual) order. A new sidebar list
- * joins Cmd+1..9 by marking its rows with data-sidebar-jump.
- */
+/** Mark sidebar rows with data-sidebar-jump to assign Cmd+1 through Cmd+9 in DOM order outside Threads and Bots. */
 export const INNER_SIDEBAR_JUMP_SELECTOR = [
   "[data-sidebar-jump]",
   "button[data-artifact-row]",
@@ -41,18 +37,14 @@ export function visibleSpaceRows(doc: QueryDoc | null | undefined): HTMLElement[
   return usable(doc, SPACE_ROW_SELECTOR);
 }
 
-/**
- * The top-level sections' Collapse all / Expand all button, or null when the sections are not on screen (#7001).
- * An aria-hidden ancestor still counts: the open command palette puts that on the whole app while it lists its items,
- * and the keyboard path already rests behind an overlay.
- */
+/** Keep the section toggle discoverable under aria-hidden because the
+ * command palette hides the app while collecting actions. */
 export function topSectionsToggle(doc: QueryDoc | null | undefined): HTMLElement | null {
   const shown = (el: HTMLElement) => el.closest("[hidden], [inert]") === null
     && (typeof el.checkVisibility !== "function" || el.checkVisibility({ visibilityProperty: true }));
   return Array.from(doc?.querySelectorAll<HTMLElement>("[data-top-toggle-all]") ?? []).find(shown) ?? null;
 }
 
-/** The inner sidebar's list items in modes other than Threads and Bots. */
 export function innerSidebarJumpItems(doc: QueryDoc | null | undefined): HTMLElement[] {
   return usable(doc, INNER_SIDEBAR_JUMP_SELECTOR);
 }
@@ -75,7 +67,6 @@ export function railSlotEntries(doc: QueryDoc | null | undefined): Array<{ reado
 
 const SIDEBAR_THREAD_ORDER_SYMBOL = Symbol.for("goat2.sidebarThreadOrder");
 
-/** True when ThreadSidebarList is currently mounted in the DOM. */
 export function hasMountedSidebarThreadList(
   doc: Pick<Document, "querySelectorAll"> | null | undefined,
 ): boolean {

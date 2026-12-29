@@ -1,17 +1,6 @@
 import type { FleetMachine, FleetMachineWork, ThreadCounters } from "@goat2/contracts-rs";
 import { fleetMachineOnline } from "./fleetMachineState.ts";
 
-/**
- * Plane ① machine counters of the 3-Plane Fleet/Card Sync design (FLEET-P1-CLIENT-MONOTONIC-COUNTERS).
- *
- * A machine's host maintains its thread counts. When a host reports them, they are the one source of truth for that
- * machine on every client: cards a client happens to have loaded never raise or lower them (no `Math.max` floor), so
- * Web and Mobile agree, a finished run drops to 0 at once and a detached link does not change them. The counter order
- * `(storeEpoch, counterSeq)` decides which host update is newest; hosts before FLEET-P0B-P1 send neither, and their
- * latest summary wins.
- */
-
-
 export interface MachineThreadCounts {
   readonly running: number;
   readonly attention: number;
@@ -19,27 +8,18 @@ export interface MachineThreadCounts {
   readonly completedUnread?: number;
   readonly failed?: number;
   readonly total?: number;
-  /** Identity of the host's counter store; a new value means the host rebuilt its counters and `counterSeq` restarts. */
   readonly storeEpoch?: string;
-  /** The host's counter sequence within `storeEpoch`; never decreases for one epoch. */
   readonly counterSeq?: number;
 }
 
 export interface MachineCounterEntry {
   readonly nodeId: string;
   readonly counts: MachineThreadCounts;
-  /** Client clock time the update arrived. */
   readonly receivedAtMs: number;
   readonly offline: boolean;
 }
 
-/**
- * Whether `next` is at least as new as `prev`:
- * - a different `storeEpoch` (both present) is a rebuilt host store and is adopted whole;
- * - within one epoch (or with no epochs) and both sequenced, only `next.counterSeq >= prev.counterSeq` is accepted;
- * - an update without counter fields (a host before FLEET-P0B-P1) is the host's latest summary and is accepted;
- * - an unsequenced update for a store that already sent a sequence cannot be ordered and is rejected.
- */
+/** Orders counter updates by `(storeEpoch, counterSeq)`; unsequenced updates from legacy hosts are accepted. */
 export function isCurrentCounterUpdate(prev: MachineThreadCounts, next: MachineThreadCounts): boolean {
   if (prev.storeEpoch !== undefined && next.storeEpoch !== undefined && prev.storeEpoch !== next.storeEpoch) {
     return true;
@@ -49,10 +29,6 @@ export function isCurrentCounterUpdate(prev: MachineThreadCounts, next: MachineT
   return next.storeEpoch === undefined && next.counterSeq === undefined;
 }
 
-/**
- * The monotonic reducer: `next` replaces `prev` atomically when it is current, otherwise `prev` is returned as is
- * (the same object, so a caller can tell nothing changed). Counts are never combined.
- */
 export function applyMachineCounterUpdate(
   prev: MachineCounterEntry | undefined,
   next: MachineCounterEntry,
@@ -65,12 +41,7 @@ function countField(value: unknown): number | undefined {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
 }
 
-/**
- * Reads the host's authoritative `ThreadCounters` (#4495) from `source.counters`, the field `FleetMachineWork` and
- * `FleetMachineSummary` carry them in. The counters are one tally taken at one `(storeEpoch, counterSeq)`, so a
- * malformed or incomplete one is dropped whole, never partly used; the caller then falls back to the top-level counts
- * an older host sends.
- */
+/** Validates an atomic `ThreadCounters` tally; drops the whole object if any field is missing or invalid. */
 export function threadCountersOf(source: object): ThreadCounters | undefined {
   const raw = (source as { readonly counters?: unknown }).counters;
   if (typeof raw !== "object" || raw === null) return undefined;
@@ -97,17 +68,12 @@ export function threadCountersOf(source: object): ThreadCounters | undefined {
   return { storeEpoch: c.storeEpoch, counterSeq, running, attention, completed, completedUnread, failed, total };
 }
 
-/**
- * Reads a host's `FleetMachineWork` as counts: its `ThreadCounters` when it sends them (running and attention
- * included), else the top-level running/attention of a host before #4495.
- */
 export function machineCountsOfWork(work: FleetMachineWork): MachineThreadCounts {
   const counters = threadCountersOf(work);
   if (counters === undefined) return { running: work.running, attention: work.attention };
   return counters;
 }
 
-/** The counts as the `ThreadCounters` they were read from, when they carry a whole tally. */
 export function threadCountersOfCounts(counts: MachineThreadCounts): ThreadCounters | undefined {
   const { storeEpoch, counterSeq, running, attention, completed, completedUnread, failed, total } = counts;
   if (
@@ -123,7 +89,6 @@ export function threadCountersOfCounts(counts: MachineThreadCounts): ThreadCount
   return { storeEpoch, counterSeq, running, attention, completed, completedUnread, failed, total };
 }
 
-/** Whether two machines' `ThreadCounters` are the same tally at the same `(storeEpoch, counterSeq)`; both absent is the same. */
 export function sameThreadCounters(a: ThreadCounters | undefined, b: ThreadCounters | undefined): boolean {
   if (a === undefined || b === undefined) return a === b;
   return (
@@ -138,12 +103,7 @@ export function sameThreadCounters(a: ThreadCounters | undefined, b: ThreadCount
   );
 }
 
-/**
- * The remote machines whose counts a client takes from their host: listed online, not switched off here
- * (`fleetMachineOnline`) and not a cached record, with valid
- * `ThreadCounters` on their `work`, keyed by node id. Their loaded cards (whatever links are attached) never change
- * these counts. The local machine (`localNodeId`) is left out: a client counts its own loaded cards.
- */
+/** Online, non-cached remote machines with valid host `ThreadCounters` (excludes `localNodeId`). */
 export function hostCountedRemoteMachines(
   machines: ReadonlyArray<FleetMachine>,
   localNodeId: string,
@@ -158,16 +118,10 @@ export function hostCountedRemoteMachines(
   return counted;
 }
 
-/** Store epochs a key remembers as retired; a rebuilt host store gets a new epoch, so a few cover delayed frames. */
 export const RETIRED_EPOCHS_KEPT = 8;
 
-/**
- * Per-machine counter entries kept through the monotonic reducer, keyed by the client's machine key. Each key also
- * remembers the store epochs it moved away from: a delayed frame of a retired epoch is rejected instead of adopted as a
- * "new" epoch, so e1 -> e2 -> late e1 never flips the counts back.
- */
+/** Monotonic per-machine counter store; remembers retired store epochs so delayed frames cannot roll back counts. */
 export interface MachineCounterStore {
-  /** Applies an update and returns the entry now held (the previous one when the update is out of order). */
   apply(key: string, next: MachineCounterEntry): MachineCounterEntry;
   get(key: string): MachineCounterEntry | undefined;
   delete(key: string): void;
@@ -177,8 +131,7 @@ export interface MachineCounterStore {
 export function createMachineCounterStore(): MachineCounterStore {
   const byKey = new Map<string, MachineCounterEntry>();
   const retiredByKey = new Map<string, string[]>();
-  // The highest (storeEpoch, counterSeq) each key accepted. A legacy or malformed update in between replaces the held
-  // counts but not this mark, so a delayed lower sequence of the same epoch is still refused after it.
+  // High-water (storeEpoch, counterSeq) per key so an intervening unsequenced update cannot admit a stale seq.
   const reachedByKey = new Map<string, { readonly storeEpoch: string | undefined; readonly counterSeq: number }>();
   return {
     apply(key, next) {
@@ -204,8 +157,7 @@ export function createMachineCounterStore(): MachineCounterStore {
       }
       const left = prev?.counts.storeEpoch;
       const entered = held.counts.storeEpoch;
-      // Only a move to another present epoch retires the old one: a legacy update without an epoch in between says
-      // nothing about the host's store, and retiring there would freeze the counts when the epoch carries on.
+      // Only retire when moving between two present epochs; legacy unsequenced updates do not retire an epoch.
       if (left !== undefined && entered !== undefined && left !== entered) {
         const kept = [...(retired ?? []).filter((epoch) => epoch !== entered), left];
         retiredByKey.set(key, kept.slice(-RETIRED_EPOCHS_KEPT));
@@ -223,12 +175,6 @@ export function createMachineCounterStore(): MachineCounterStore {
   };
 }
 
-/**
- * Passes every machine's `work` of one fleet update through `store` (keyed by node id) as the update arrives, and
- * returns the machines with each work holding the counts the store kept: an out-of-order update shows the newer
- * counts it lost to. Run it on every feed frame before the fleet is published, so a burst of frames between two
- * renders is still ordered. A machine whose work was accepted keeps its object; nodes no longer listed are dropped.
- */
 export function orderFleetMachines(
   store: MachineCounterStore,
   machines: ReadonlyArray<FleetMachine>,

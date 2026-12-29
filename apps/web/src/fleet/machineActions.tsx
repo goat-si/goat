@@ -1,12 +1,7 @@
 import { HostErrorText } from "../i18n/HostErrorText";
-// Identity alerts and machine pairing actions (lane R-E over R-D's contract, goat2 980f163058d + 3a9b73bc40e): the host
-// raises an identity alert when a Pen node's mesh hello is refused (FleetSnapshot.alerts, kind "identity"). The alert
-// carries no peer strings: machine.nodeId is the refused Pen node id, the name is always "Unknown machine", label and
-// detail are fixed host text, and holder (when present) is the machine this host already bound to the device id it
-// claimed. Actions are derived from the kind (FleetAlert.action stays absent): with a holder, "Trust this machine"
-// sends trust_machine; without one the recovery is "Forget device" on the replaced machine's own row (forget_machine).
-// Both ask first through the app-root ConfirmDialogHost (lane neon 8a5139c3d6). It is a security notice, so it is red
-// (v1 FleetConsole ALERT_DOT destructive), never needs-you blue (owner 2026-11-30).
+// Identity alerts use security red and host-authored text only. machine.nodeId identifies the refused
+// Pen node and holder identifies the existing binding for the claimed device. Confirm before trusting
+// a replacement with a holder or forgetting the old device on its own row when no holder is known.
 import { useSyncExternalStore, type CSSProperties } from "react";
 import { webT, useWebT } from "../i18n/index.ts";
 import type { FleetAlert, FleetSnapshot } from "@goat2/contracts-rs";
@@ -22,7 +17,6 @@ const INK = "var(--goat2-ink, #0D0D0D)";
 const MUTED = "var(--goat2-muted, #5D5D5D)";
 
 const NO_ALERTS: readonly FleetAlert[] = [];
-/** The host's identity alerts (sorted by key on the host); the same array while the snapshot is the same. */
 export function identityAlerts(snapshot: FleetSnapshot | null): readonly FleetAlert[] {
   const alerts = snapshot?.alerts;
   if (alerts === undefined || alerts.length === 0) return NO_ALERTS;
@@ -40,7 +34,6 @@ export function forgetQuestion(name: string): string {
   return webT("fleet.security.forgetQuestion", { name });
 }
 
-/** What a refused command says to the person; null when it went through. */
 export function commandMessage(result: CommandResult): string | null {
   if (result.ok) return null;
   const error = result.error;
@@ -56,7 +49,6 @@ export interface MachineActions {
   readonly forget: (machine: { readonly nodeId: string; readonly name: string }) => void;
   /** Keys in flight: an alert's key, or "forget:<device id>". */
   readonly pending: ReadonlySet<string>;
-  /** The last refusal per key. */
   readonly errors: ReadonlyMap<string, string>;
 }
 
@@ -125,7 +117,6 @@ const BUTTON: CSSProperties = {
   boxSizing: "border-box", cursor: "pointer", display: "flex", flexShrink: 0, height: 28, paddingInline: 10, ...t(12, 16, INK, 500),
 };
 
-/** One identity alert: what the host refused, the machine it named, and the one next step. */
 export function IdentityAlertCard(props: {
   readonly alert: FleetAlert;
   readonly actions: MachineActions;
@@ -159,7 +150,6 @@ export function IdentityAlertCard(props: {
   );
 }
 
-/** Fleet's health warning: every identity alert, above the graph (Table) or under the header (Analysis). */
 export function IdentityAlertList(props: { readonly alerts: readonly FleetAlert[]; readonly actions: MachineActions; readonly onOpenSettings: (alert: FleetAlert) => void }) {
   const translate = useWebT();
   if (props.alerts.length === 0) return null;

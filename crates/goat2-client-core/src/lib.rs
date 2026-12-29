@@ -56,6 +56,7 @@ pub mod scope;
 pub mod steer_order;
 pub mod stream;
 pub mod supervisor;
+pub mod text_util;
 pub mod thread_control;
 pub mod thread_window;
 pub mod usage_omitted;

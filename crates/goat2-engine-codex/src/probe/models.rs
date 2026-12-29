@@ -22,12 +22,8 @@ pub(super) async fn deadline_models(
     }
 }
 
-/// v1 `requestAllCodexModels`: every page of model/list.
-/// The pinned codex 0.180.0 `Model` definition (schema/codex-0.180.0/v2/ModelListResponse.json): v1
-/// decodes every client response with Codex's schema (packages/effect-codex-app-server/src/
-/// client.ts:276-288), so one entry that does not match (a missing or mistyped field, an unknown
-/// enum value, an empty reasoning effort) fails the whole catalog instead of thinning it. Unknown
-/// fields are tolerated, as there.
+/// Read every model/list page against ModelListResponse.json. Allow extra fields, but reject the
+/// whole catalog on a malformed entry, unknown enum or empty reasoning effort (client.ts:276-288).
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[allow(dead_code)]
@@ -282,9 +278,23 @@ pub(super) async fn chatgpt_models(
     };
     let cache = Path::new(home).join("models_cache.json");
     let refresh_until = deadline.min(Instant::now() + CATALOG_REFRESH_TIMEOUT);
+    let mut last_stamp: Option<(Option<std::time::SystemTime>, u64)> = None;
     loop {
-        if cache_fetched_at_ms(&cache).is_some_and(|at| at >= spawned_at_ms) {
-            break;
+        let stamp = tokio::fs::metadata(&cache)
+            .await
+            .ok()
+            .filter(|m| m.is_file())
+            .map(|m| (m.modified().ok(), m.len()));
+        if stamp.is_some() && stamp != last_stamp {
+            last_stamp = stamp;
+            let cache_path = cache.clone();
+            let fetched = tokio::task::spawn_blocking(move || cache_fetched_at_ms(&cache_path))
+                .await
+                .ok()
+                .flatten();
+            if fetched.is_some_and(|at| at >= spawned_at_ms) {
+                break;
+            }
         }
         if Instant::now() + CATALOG_REFRESH_POLL > refresh_until {
             // v1: "Codex did not refresh its model catalog in time; using the cached catalog."
@@ -450,7 +460,6 @@ pub(super) fn label_for(table: &[(&str, &str)], id: &str) -> String {
         .map_or_else(|| id.to_string(), |(_, v)| (*v).to_string())
 }
 
-/// v1 `codexModelFamily`.
 pub(super) fn model_family(slug: &str) -> &str {
     if slug.starts_with("openai.gpt-") {
         &slug["openai.".len()..]
@@ -810,7 +819,6 @@ pub(super) fn map_descriptors(
         .collect()
 }
 
-/// v1 `withConfiguredSelectDefault`.
 pub(super) fn with_select_default(
     models: Vec<ServerProviderModel>,
     descriptor_id: &str,
@@ -863,7 +871,6 @@ pub(super) fn with_select_default(
     })
 }
 
-/// v1 `applyConfiguredCodexServiceTier`.
 pub(super) fn configured_service_tier(
     models: Vec<ServerProviderModel>,
     tier: Option<&str>,

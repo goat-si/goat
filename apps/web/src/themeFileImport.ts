@@ -1,8 +1,4 @@
-// GOAT 1 theme files into GOAT 2 palettes: VS Code color themes and GOAT 1 theme files are read by GOAT 1's converter
-// (lifted vscodeThemeImport.ts @916b5ccc1b2) and become GOAT 2 palette tokens; several files import the way GOAT 1's
-// ThemeImportDialog.tsx:276-321 does. A file's theme CSS is kept and must pass the strict sanitizer that later shows
-// it, or the file is refused (ThemeImportDialog.tsx:44-47 validateThemeCss). The GOAT 2 role JSON format lives in
-// appearanceThemeImport.ts (readNativeThemeJson).
+// Imported CSS must pass the same sanitizer used for display (v1 ThemeImportDialog.tsx:44-47).
 import type { ThemeAppearance, ThemeDefinition } from "@goat2/client/theme-palettes";
 import { parse, printParseErrorCode, type ParseError } from "jsonc-parser";
 import { isThemeCssResourceError } from "@goat2/client/theme-css-errors";
@@ -22,15 +18,12 @@ import {
   type ThemeImportResult,
 } from "./appearanceThemeImport.ts";
 
-// Reading theme files moved here from appearanceThemeImport.ts (P14-4a): GOAT 1's converter and jsonc-parser load with
-// the import flow, not with the boot path that applies the stored palette. The real parser reports malformed JSONC
-// instead of repairing it; GOAT 2 role JSON then still has to pass strict JSON.parse below.
+// Keep the converter and jsonc-parser off the boot path. Reject malformed JSONC and require strict JSON for GOAT 2.
 
 export type ThemeSource =
   | { readonly ok: true; readonly definition: ThemeDefinition; readonly unnamed: boolean }
   | ThemeImportResult;
 
-/** Reads one theme file: VS Code and GOAT 1 files as a GOAT 1 definition, GOAT 2 role JSON as a palette. */
 export function readThemeSource(raw: string, fallbackName?: string): ThemeSource {
   if (raw.length > THEME_IMPORT_MAX_BYTES) {
     return {
@@ -137,11 +130,7 @@ function readableColorsOrFailure(colors: Readonly<Record<string, string>>): Them
   return null;
 }
 
-/**
- * Turns a GOAT 1 theme definition (from a VS Code theme or a GOAT 1 theme file, converted by the lifted
- * vscodeThemeImport.ts) into GOAT 2 palette tokens: the same roles, as hex colors, under a custom- id. The canvas/text
- * check matches what the host-sync restore accepts, so an imported theme never disappears on the next start.
- */
+/** Match host restore's canvas and text checks so imported themes survive restart. */
 export function importedThemeFromDefinition(theme: ThemeDefinition): ThemeImportResult {
   const colors = toGoat2ThemeColors(theme.colors);
   const variants: Partial<Record<ThemeAppearance, Record<string, string>>> = {};
@@ -168,11 +157,7 @@ export function importedThemeFromDefinition(theme: ThemeDefinition): ThemeImport
   };
 }
 
-/**
- * Checks imported theme CSS with GOAT 1's strict [data-goat-theme-root] data-slot sanitizer, the one that shows it
- * (themeCss.ts): null when it is accepted or absent, otherwise why the file is refused. The sanitizer loads only when
- * a file carries CSS; if it cannot load, the file is refused.
- */
+// Load the strict [data-goat-theme-root] slot sanitizer only for files with CSS. Reject on load failure.
 async function themeCssFailure(css: string | undefined): Promise<ThemeImportFailure | null> {
   if (css === undefined) return null;
   try {
@@ -193,7 +178,6 @@ export function parseImportedThemeJson(raw: string, fallbackName?: string): Them
   return result.ok && source.unnamed ? { ...result, unnamed: true } : result;
 }
 
-/** Imports one theme file: parseImportedThemeJson, then its CSS must pass the strict sanitizer. */
 export async function importThemeJson(raw: string, fallbackName?: string): Promise<ThemeImportResult> {
   const result = parseImportedThemeJson(raw, fallbackName);
   if (!result.ok) return result;
@@ -220,11 +204,8 @@ export interface ThemeFileImportFailure {
   readonly detail: string;
 }
 
-/**
- * Imports several theme files at once, as GOAT 1's ThemeImportDialog.tsx:276-321 does: same-named themes are told
- * apart by their file names and a Light and a Dark VS Code file of one family become one theme with both variants. Each
- * file's CSS is checked before pairing, so a refusal names the file.
- */
+// Resolve name collisions by filename and pair light/dark variants (v1 ThemeImportDialog.tsx:276-321).
+// Validate CSS before pairing so a refusal identifies the offending file.
 export async function importThemeFiles(
   files: ReadonlyArray<{ readonly name: string; readonly text: string }>,
 ): Promise<{
@@ -253,10 +234,7 @@ export async function importThemeFiles(
   return { themes, failures };
 }
 
-/**
- * The mode a window must switch to so a newly selected theme shows: a theme with no variant for the current mode
- * takes the window to its own mode, as GOAT 1's picker does for single-appearance themes. Null keeps the mode.
- */
+/** Switch only if the theme lacks a variant for the current mode. Null keeps that mode. */
 export function modeToShowTheme(
   theme: ImportedThemePalette,
   current: ThemeAppearance,

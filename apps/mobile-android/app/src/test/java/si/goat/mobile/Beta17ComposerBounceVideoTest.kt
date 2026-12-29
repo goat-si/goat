@@ -3,7 +3,6 @@ package si.goat.mobile
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
-import java.io.File
 import java.nio.file.Files
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -433,21 +432,6 @@ class Beta17ComposerBounceVideoTest {
         assertEquals(
             "/Users/jun/clips/demo.mp4",
             LiveGoatRichContentHost.expandHomeRelativeMediaPath("~/clips/demo.mp4", "/Users/jun/Developer/goat"),
-        )
-    }
-
-    @Test
-    fun sourceGuardsEnsureNoHardcodedImageOnlyInBotComposerAndTextFieldValueInCapsule() {
-        val capsule = File("src/main/java/si/goat/mobile/designsystem/components/GoatComposerCapsule.kt").readText()
-        assertTrue(
-            "GoatComposerFieldText must use ComposerTextFieldSynchronizer with TextFieldValue",
-            capsule.contains("ComposerTextFieldSynchronizer") && capsule.contains("TextFieldValue"),
-        )
-
-        val botComposer = File("src/main/java/si/goat/mobile/features/bots/chat/GoatBotComposerBar.kt").readText()
-        assertFalse(
-            "GoatBotComposerBar must not hardcode PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)",
-            botComposer.contains("PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)"),
         )
     }
 

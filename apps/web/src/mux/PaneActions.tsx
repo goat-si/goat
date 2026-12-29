@@ -1,5 +1,4 @@
-// The action cluster of a Space pane's header: split right, split down, zoom, the menu with the rest (swap with a
-// neighbour, equalize, rename, dissolve) and close. Controls keep their place: what cannot run now dims and says why.
+// Keep unavailable actions in place and explain why they are disabled.
 import { useRef, type ReactNode } from "react";
 import type { MuxPaneDirection } from "@goat2/client";
 import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuShortcut, MenuTrigger } from "../components/ui/menu.tsx";

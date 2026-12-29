@@ -505,6 +505,7 @@ public protocol NativeClientBridgeProtocol: AnyObject, Sendable {
     // Transport & RPC
     func canonicalMethodName(_ method: String) -> String
     func openManagedSocket(environmentID: String, request: PenOpenSocketRequest) throws
+    func observedSocketOpenPath(environmentID: String) -> String?
     func closeManagedSocket(socketID: String, reason: String)
     func sendRawText(socketID: String, text: String) throws
     func sendRpcRequest(
@@ -770,4 +771,8 @@ public final class NativeClientSuspensionParticipant: SuspensionQuiesceParticipa
         bgHandler?(false)
         bridge.setActiveSurface(restoredSurface)
     }
+}
+
+public extension NativeClientBridgeProtocol {
+    func observedSocketOpenPath(environmentID: String) -> String? { nil }
 }

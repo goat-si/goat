@@ -167,5 +167,29 @@ describe("mapProviderUsageWindowToV1 and providerUsageToV1Limits", () => {
     const decoded = Schema.decodeUnknownSync(ServerProviderUsageLimits)(limits);
     expect(decoded.windows).toHaveLength(1);
     expect(decoded.windows[0]?.usedPercent).toBe(42);
+
+    // Aside built-in subscription windows (including empty modelIds: [] that normalize to undefined)
+    // are suppressed across primary and numbered/named Aside accounts.
+    for (const instanceId of ["aside", "aside-2", "aside-work"]) {
+      const asideEntry = makeProvider(instanceId, "aside", {
+        usage: {
+          providerInstanceId: instanceId,
+          checkedAt: CHECKED_AT,
+          windows: [
+            {
+              id: "weekly",
+              kind: "weekly",
+              label: "Free · Weekly",
+              usedPercent: 100,
+              exhausted: true,
+              modelIds: [],
+              resetsAt: "2027-01-01T00:00:00.000Z",
+            },
+          ],
+        },
+      });
+      const asideLimits = providerUsageToV1Limits(asideEntry);
+      expect(asideLimits?.windows).toEqual([]);
+    }
   });
 });

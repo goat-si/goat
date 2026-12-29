@@ -1,5 +1,3 @@
-// Copy for the bot home's Work Peek, task list states, Computers and Routines cards and rail status (owner D3/D4 2026-12-04).
-// The text lives in the GOAT 2 web catalogs under botHome.*; this module builds the object for one language at call time.
 import { t, useWebLocale, type WebLocale } from "../i18n/index.ts";
 
 function buildBotHomeCopy(locale: WebLocale) {

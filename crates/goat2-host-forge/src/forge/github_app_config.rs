@@ -1,7 +1,7 @@
-//! GitHub App sign-in configuration, endpoints and OAuth answer checks (forge lane L2,
-//! docs/design/forge-github-app.md). Split from github_app.rs; adapted from the same T3 Code source
-//! (github.com/pingdotgg/t3code @ 1516df5c74d, packages/source-control-github/src/server/GitHubAppSignIn.ts:30-63,
-//! Copyright (c) 2026 T3 Tools Inc., MIT, LICENSES/T3-Code-MIT.txt).
+//! GitHub App endpoints and OAuth validation (`docs/design/forge-github-app.md`).
+//! Adapted from github.com/pingdotgg/t3code @ 1516df5c74d,
+//! packages/source-control-github/src/server/GitHubAppSignIn.ts:30-63,
+//! Copyright (c) 2026 T3 Tools Inc., MIT, LICENSES/T3-Code-MIT.txt.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -22,10 +22,6 @@ const MAX_REFRESH_LIFETIME_S: i64 = 2 * 366 * 24 * 60 * 60;
 
 pub(super) const NOT_CONFIGURED: &str =
     "To turn it on, add the GitHub App's clientId to github-app.json in the GOAT data folder.";
-
-// ---------------------------------------------------------------------------------------------
-// Configuration
-// ---------------------------------------------------------------------------------------------
 
 /// The public side of a GitHub App: a device-flow client needs no client secret.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -124,8 +120,8 @@ pub(super) enum ConfigState {
     Off(String),
 }
 
-/// `<data dir>/github-app.json` first, then the build-time GOAT2_GITHUB_APP_* values; neither
-/// means the feature is off. Nothing is hard-coded.
+/// Data-dir `github-app.json` overrides build-time `GOAT2_GITHUB_APP_*`. Absent both, disable
+/// sign-in.
 pub(super) fn load_config(data_dir: &Path) -> ConfigState {
     let path = data_dir.join(CONFIG_FILE);
     match std::fs::metadata(&path) {
@@ -208,9 +204,7 @@ pub fn endpoints_for(host: &str) -> Option<GithubEndpoints> {
 pub(super) type EndpointFn = Arc<dyn Fn(&str) -> Option<GithubEndpoints> + Send + Sync>;
 pub(super) type ClockFn = Arc<dyn Fn() -> i64 + Send + Sync>;
 
-/// Production defaults: config from the data dir, public GitHub endpoints, https only, background
-/// refresher on. Tests replace the config, the endpoints (a loopback fake), the clock and the poll
-/// unit, and drive refreshes themselves.
+/// Defaults to data-dir configuration, public GitHub endpoints, HTTPS and background refresh.
 #[derive(Clone)]
 pub struct GithubAppOptions {
     pub config: Option<GithubAppConfig>,
@@ -244,10 +238,6 @@ impl std::fmt::Debug for GithubAppOptions {
             .finish()
     }
 }
-
-// ---------------------------------------------------------------------------------------------
-// HTTP (GitHub OAuth endpoints and GET /user)
-// ---------------------------------------------------------------------------------------------
 
 /// GitHub answers both token grants with HTTP 200 and puts refusals in `error` (T3 :44-53).
 #[derive(Deserialize, Default)]
@@ -307,9 +297,8 @@ pub(super) fn valid_login(login: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
 }
 
-/// Accept only grants whose lifetimes make sense (review r1/r2 P2): an expiring access token comes
-/// with a bounded expiry and a refresh token with its own bounded expiry. A grant with neither expiry
-/// nor refresh token is a non-expiring token (the app has token expiry off).
+/// Expiring grants require bounded access and refresh lifetimes. Non-expiring grants omit both
+/// expiry and refresh token.
 pub(super) fn validate_grant(response: TokenResponse, now: i64) -> Option<Grant> {
     let access = response.access_token.filter(|t| valid_token(t))?;
     let access_expires_at = match response.expires_in {
@@ -318,8 +307,6 @@ pub(super) fn validate_grant(response: TokenResponse, now: i64) -> Option<Grant>
         Some(_) => return None,
     };
     let refresh = match response.refresh_token {
-        // An expiring token must come with a way to renew it (review r2 P2); only an app with token
-        // expiry off hands out a token with neither.
         None if access_expires_at.is_some() => return None,
         None => None,
         Some(token) => {
@@ -340,8 +327,7 @@ pub(super) fn validate_grant(response: TokenResponse, now: i64) -> Option<Grant>
     })
 }
 
-/// Check the device-code answer (review r1 P2): bounded sizes and times, and a verification page on
-/// exactly this host's web origin.
+/// Bound sizes and times and require the verification page on this host's exact web origin.
 pub(super) fn validate_device_code(
     code: DeviceCodeResponse,
     endpoints: &GithubEndpoints,

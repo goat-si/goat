@@ -83,6 +83,40 @@ describe("ICON-PROVIDER-01 & ICON-SYSTEM-01: real ProviderGlyph SVG & zero 2-let
     }
   });
 
+  it("normalizes numbered remote provider instance ids (antigravity-3, codex-2, claude-2) to their brand mark instead of Cpu fallback", () => {
+    const baseAg = mount(
+      createElement(ProviderInstanceIcon, {
+        driverKind: ProviderDriverKind.make("antigravity"),
+        displayName: "Antigravity",
+      }),
+    );
+    const ag3 = mount(
+      createElement(ProviderInstanceIcon, {
+        driverKind: ProviderDriverKind.make("antigravity-3"),
+        displayName: "Antigravity 3",
+      }),
+    );
+    expect(ag3.querySelector("svg path")?.getAttribute("d")).toBe(
+      baseAg.querySelector("svg path")?.getAttribute("d"),
+    );
+
+    const baseCodex = mount(
+      createElement(ProviderInstanceIcon, {
+        driverKind: ProviderDriverKind.make("codex"),
+        displayName: "Codex",
+      }),
+    );
+    const codex2 = mount(
+      createElement(ProviderInstanceIcon, {
+        driverKind: ProviderDriverKind.make("codex-2"),
+        displayName: "Codex 2",
+      }),
+    );
+    expect(codex2.querySelector("svg path")?.getAttribute("d")).toBe(
+      baseCodex.querySelector("svg path")?.getAttribute("d"),
+    );
+  });
+
   it("ProjectIconBadge uses a monochrome folder SVG instead of 📁 when emoji is empty", () => {
     const container = mount(
       createElement(ProjectIconBadge, {

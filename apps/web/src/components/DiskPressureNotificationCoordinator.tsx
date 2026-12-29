@@ -17,10 +17,7 @@ import {
 } from "./diskPressureNotifications.logic";
 import { toastManager } from "./ui/toast";
 
-/**
- * Tells the person when a machine's disk gets low, once per rise in level, with a way to free
- * space. Servers that predate the disk stream are not asked.
- */
+/** Skip hosts without a disk stream and notify only when pressure rises. */
 export function DiskPressureNotificationCoordinator() {
   const identities = useEnvironmentIdentities();
   return identities.map(({ environmentId, label }) => (
@@ -61,7 +58,6 @@ function DiskNotice(props: { readonly environmentId: EnvironmentId; readonly lab
   const mode = useClientSettings((settings) => settings.notificationMode);
   const inApp = useClientSettings((settings) => settings.inAppNotificationsEnabled);
   const navigate = useNavigate();
-  // GOAT 2: the text speaks the chosen language (web catalog diskWarning.*); v1 had English only.
   const locale = useWebLocale();
 
   useEffect(() => {
@@ -78,7 +74,6 @@ function DiskNotice(props: { readonly environmentId: EnvironmentId; readonly lab
     );
     const open = () =>
       void navigate({ to: "/settings/storage", search: { machine: props.environmentId } });
-    /** Whether the person was shown the warning. */
     const present = () => {
       if (inApp && document.visibilityState === "visible" && document.hasFocus()) {
         const toastId = toastManager.add({

@@ -1,12 +1,10 @@
-// Checkpoint restore with a dry-run preview, an exact-plan apply and redo (part 2-02 §3.1-3.2). The rollback dialog
-// previews with checkpoint_restore dryRun on a host that serves it (host_status checkpointRestorePlan, or
-// remoteConversationBranching for a thread on another machine); confirm applies exactly the previewed plan
-// (expectedPlanHash); the inline strip's Undo and Redo both call checkpoint_redo with the latest redoId. Other threads
-// keep the revert_checkpoint flow.
+// Confirm only the dry run's expectedPlanHash. Undo and Redo both call checkpoint_redo with the latest redoId.
+// Without checkpointRestorePlan locally or remoteConversationBranching remotely, use revert_checkpoint.
 import type { CheckpointRestoreAnswer, CheckpointRestorePlan, CheckpointRestoreRefusal } from "@goat2/contracts-rs";
 import { useSyncExternalStore } from "react";
 import type { HostClient } from "../host/client.ts";
 import { useHostStatusFlag } from "../host/hostStatusFlag.ts";
+import { cardsSubscribeOf } from "../lib/cardsSubscribe.ts";
 import { webT } from "../i18n/index.ts";
 import { toastManager } from "../components/ui/toast.tsx";
 import {
@@ -17,7 +15,6 @@ import {
   type ThreadUndoState,
 } from "./checkpointRollback.ts";
 
-/** The checkpoint id a turn's restore names. */
 export function checkpointIdForTurn(turn: number): string {
   return `turn:${turn}`;
 }
@@ -37,11 +34,10 @@ const NO_SUBSCRIBE = () => () => {};
 /** checkpointPlanServed while rendering: follows both the host's status and the thread's card. */
 export function useCheckpointPlanServed(client: HostClient | null | undefined, threadId: string | null): boolean | null {
   const read = () => (client && threadId !== null ? checkpointPlanServed(client, threadId) : null);
-  useSyncExternalStore(client?.subscribe ?? NO_SUBSCRIBE, read, () => null);
+  useSyncExternalStore(client ? cardsSubscribeOf(client) : NO_SUBSCRIBE, read, () => null);
   return useHostStatusFlag(client, read);
 }
 
-/** Whether this thread's rollback previews and applies through checkpoint_restore, while rendering. */
 export function useCheckpointPlanSupported(client: HostClient | null | undefined, threadId: string | null): boolean {
   return useCheckpointPlanServed(client, threadId) === true;
 }
@@ -51,7 +47,6 @@ export type CheckpointPreview =
   | { readonly status: "refused"; readonly refusal: CheckpointRestoreRefusal }
   | { readonly status: "error"; readonly message: string };
 
-/** The dry-run plan of restoring `turn` (nothing is written). */
 export async function previewCheckpointRestore(client: HostClient, threadId: string, turn: number): Promise<CheckpointPreview> {
   try {
     const answer = await client.checkpointRestore({ threadId, checkpointId: checkpointIdForTurn(turn), dryRun: true });

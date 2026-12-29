@@ -32,7 +32,6 @@ const DOT_CLASS: Record<LaunchDotState, string> = {
   finished: "bg-success",
 };
 
-/** What each dot color means, in the order the legend lists them. */
 const DOT_LEGEND: ReadonlyArray<{ readonly state: LaunchDotState; readonly label: (count: number) => WebTranslationKey; readonly color: WebTranslationKey }> = [
   { state: "attention", label: (count) => (count === 1 ? "sidebar.launch.dot.needsYouOne" : "sidebar.launch.dot.needsYouOther"), color: "sidebar.launch.color.amber" },
   { state: "working", label: () => "sidebar.launch.dot.running", color: "sidebar.launch.color.blue" },

@@ -1,18 +1,7 @@
-//! The push adapters' HTTPS client (Go's `pushHTTPClient` / `pushDefaultHTTPClient`, `push_jwt.go:48-79`): TLS 1.2+ over
-//! tokio-rustls with ring and verified certificates, HTTP/2 by ALPN (APNs requires it; FCM and the OAuth endpoint
-//! fall back to HTTP/1.1 when the server offers only that, as Go's `ForceAttemptHTTP2` transport does), Go's
-//! timeouts, pooled connections, and **no redirects**: a 3xx comes back as the answer itself, so nothing in front
-//! of a gateway can send a bearer token or a device token to another URL.
-//!
-//! Connections: one shared HTTP/2 connection per gateway (requests multiplex over it, as Go's transport does), and
-//! up to 16 idle HTTP/1.1 connections (Go's `MaxIdleConnsPerHost`). An idle connection older than the idle timeout is
-//! not reused. A request that a reused connection refused before sending it (the gateway closed it meanwhile) is
-//! retried once on a fresh connection.
-//!
-//! The test seam is the root store: production uses Mozilla's roots (`webpki-roots`), tests trust an in-process
-//! loopback gateway's own certificate. There is no plain-HTTP path.
-//!
-//! Not ported: Go's `http.ProxyFromEnvironment` (`HTTPS_PROXY`). This client always connects to the gateway directly.
+//! Direct HTTPS only (`push_jwt.go:48-79`). Verify TLS 1.2+ against Mozilla roots and never follow redirects,
+//! which could expose bearer or device tokens. Ignore HTTPS_PROXY. Share one HTTP/2 connection per gateway. FCM
+//! and OAuth can fall back to HTTP/1.1 with 16 idle connections. APNs requires HTTP/2. Retry once on a fresh
+//! connection only if reuse failed before transmission.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -40,9 +29,7 @@ use super::{PUSH_DRAIN_LIMIT, PUSH_RESP_LIMIT, go_io_text};
 /// Go's `MaxIdleConnsPerHost`.
 const MAX_IDLE_PER_HOST: usize = 16;
 
-/// The client's timeouts. [`Default`] is Go's `pushDefaultHTTPClient`: 10 s dial, 10 s TLS handshake, 20 s
-/// for response headers, 30 s for a whole request (Go's `Client.Timeout`), 90 s before an idle connection is not
-/// reused.
+/// Go defaults in seconds for dial, TLS, headers, total and idle are 10, 10, 20, 30 and 90.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PushHttpTimeouts {
     pub dial: Duration,
@@ -64,9 +51,7 @@ impl Default for PushHttpTimeouts {
     }
 }
 
-/// An HTTPS client for push gateways that never follows redirects. Cloning shares its connections; it is safe for
-/// concurrent use. Hand one to both providers to share connections, or leave theirs unset for a dedicated one each
-/// (Go's nil `HTTPClient`).
+/// Concurrent HTTPS client. Clones share connections across providers. Redirects are returned as responses.
 #[derive(Clone)]
 pub struct PushHttpClient {
     inner: Arc<Inner>,
@@ -104,8 +89,7 @@ pub(crate) struct GatewayResponse {
     pub body: Vec<u8>,
 }
 
-/// Why a request got no answer. The text names the host and port at most, never the path (an APNs path holds the
-/// device token), a header or the body.
+/// Expose at most host and port. APNs paths contain device tokens.
 #[derive(Debug)]
 pub(crate) enum TransportError {
     InvalidUrl,
@@ -159,9 +143,7 @@ struct PoolKey {
     protocols: Protocols,
 }
 
-/// The connections to one gateway. `idle` is locked only to take or put back a connection, never across an await,
-/// so giving a connection back never waits for a dial. `dial` is held while dialing (inside the request's total
-/// timeout), so concurrent first requests share one HTTP/2 connection instead of racing to open many.
+/// Serialize dials within the request timeout to share HTTP/2 connections. Never hold `idle` across await.
 #[derive(Default)]
 struct Pool {
     idle: StdMutex<PoolState>,
@@ -258,9 +240,8 @@ impl PushHttpClient {
         self.inner.timeouts
     }
 
-    /// POSTs `body` to `url` (an absolute https URL) and returns the status and at most
-    /// [`PUSH_RESP_LIMIT`] bytes of the answer; up to [`PUSH_DRAIN_LIMIT`] more are read and dropped so the
-    /// connection can be reused (Go's `pushReadBody`). A 3xx is returned like any other status.
+    /// POST to absolute HTTPS URLs. Return status (including 3xx) and at most [`PUSH_RESP_LIMIT`] body bytes,
+    /// draining up to [`PUSH_DRAIN_LIMIT`] more for reuse.
     pub(crate) async fn post(
         &self,
         protocols: Protocols,
@@ -289,8 +270,7 @@ impl PushHttpClient {
                 .map_err(|_| TransportError::TotalTimeout)??;
         let (response, conn) = headers;
         let status = response.status().as_u16();
-        // Go's Client.Timeout also bounds the body; Go keeps what it read and judges by the status, so a body
-        // cut short by the deadline still yields an answer here.
+        // A body timeout preserves the status and partial body as in Go.
         let (body, complete) = read_bounded(response.into_body(), deadline).await;
         if complete && let Some(tx) = conn {
             Self::release_h1(&pool, tx);
@@ -307,8 +287,7 @@ impl PushHttpClient {
         pools.entry(key.clone()).or_default().clone()
     }
 
-    /// Sends the request and waits for its headers. Returns the HTTP/1.1 connection to give back once the body is
-    /// drained (an HTTP/2 connection stays in the pool while it is used).
+    /// Return HTTP/1.1 connections after draining the body. HTTP/2 stays pooled during use.
     async fn send(
         &self,
         pool: &Pool,
@@ -398,8 +377,7 @@ impl PushHttpClient {
         }
     }
 
-    /// A pooled connection when `reuse` allows one that is open and not idle too long, else a new one. The
-    /// second value says whether it was reused.
+    /// Return a connection and whether it came from the pool, skipping stale connections.
     async fn lease(
         &self,
         pool: &Pool,
@@ -474,8 +452,7 @@ impl PushHttpClient {
         .await
         .map_err(|_| TransportError::DialTimeout(addr.clone()))?
         .map_err(|e| TransportError::Dial(addr, e))?;
-        // Go's dialer: no Nagle delay, 30 s keep-alive probes. Both only tune the socket; a platform that refuses
-        // them still carries the request, as Go's dialer does.
+        // Nagle and keepalive tuning are best effort, as in Go.
         let _ = tcp.set_nodelay(true);
         let keepalive = socket2::TcpKeepalive::new()
             .with_time(Duration::from_secs(30))
@@ -501,8 +478,7 @@ impl PushHttpClient {
             return Err(TransportError::NoHttp2);
         }
         let io = TokioIo::new(tls);
-        // The connection futures below run until the gateway or the last request handle closes them; their
-        // errors reach the requests in flight, so the tasks have nothing left to report.
+        // Connection errors reach in-flight requests directly.
         if h2 {
             let (tx, conn) = http2::Builder::new(TokioExecutor::new())
                 .handshake(io)
@@ -556,8 +532,7 @@ fn tls_connector(roots: Arc<RootCertStore>, alpn: Vec<Vec<u8>>) -> TlsConnector 
     TlsConnector::from(Arc::new(config))
 }
 
-/// Reads at most [`PUSH_RESP_LIMIT`] bytes and drains at most [`PUSH_DRAIN_LIMIT`] more before `deadline`. The flag
-/// says whether the body ended within those bounds without an error, so its connection may be reused.
+/// Bound reads and draining by size and deadline. Only a clean end permits reuse.
 async fn read_bounded(mut body: Incoming, deadline: Instant) -> (Vec<u8>, bool) {
     let mut kept = Vec::new();
     let mut dropped = 0usize;

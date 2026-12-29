@@ -66,10 +66,7 @@ export function hangulFailure(cause: unknown): PreviewError {
 
 let trapped = false;
 
-/**
- * Every call into rhwp goes through here. One can end in a WebAssembly trap, whose text means nothing to a person. The engine's memory
- * is in an unknown state after that, so it is not called again.
- */
+/** A WebAssembly trap leaves rhwp memory in an unknown state, so never call the engine again after a trap. */
 function engine<T>(call: () => T): T {
   if (trapped) throw new PreviewError({ code: "hangul-invalid" });
   try {
@@ -80,10 +77,7 @@ function engine<T>(call: () => T): T {
   }
 }
 
-/**
- * rhwp replaces a section it cannot read with an empty one and says nothing, so its pages are blank. In a sound document every section
- * has a paragraph, also when the document is empty.
- */
+/** Even an empty document has a paragraph per section. Zero means rhwp silently replaced an unreadable section. */
 const hasEmptySection = (document: HwpDocument, sections: number): boolean =>
   Array.from({ length: sections }, (_, index) => engine(() => document.getParagraphCount(index))).includes(0);
 
@@ -168,7 +162,6 @@ export function openHangulDocument(bytes: Uint8Array, password: string | undefin
       const scale = Math.min(requestedScale, Math.sqrt(MAX_PAGE_PIXELS / (page.width * page.height)));
       pictures.begin(index, scale);
 
-      /** The pictures that may be decoded, each with its size and its part of the budget. */
       const claimed = (missing: typeof MissingImages.Type) =>
         missing.flatMap(([key, type, data, where]) => {
           const placement = decodePlacement(where);
@@ -201,7 +194,6 @@ export function openHangulDocument(bytes: Uint8Array, password: string | undefin
       if (vectors.length === 0) pictures.finish(index);
       return { bitmap: surface.transferToImageBitmap(), vectors, limited: pictures.limited() };
     },
-    /** Takes the window's pictures. */
     vectors(decoded: readonly VectorBitmap[]) {
       for (const { asset, bitmap } of decoded) supply(asset, bitmap);
     },

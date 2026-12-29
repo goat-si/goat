@@ -1,5 +1,4 @@
-//! Atomic state file writes and the cleanup of temporaries a crash left behind (`writeFileAtomic`,
-//! `removeStaleTemps`, `relaycmd.go:672-727`). The meter state keeper ([`super::meter`]) writes through them.
+//! Atomic meter saves and stale temporary cleanup (`relaycmd.go:672-727`).
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
@@ -18,8 +17,7 @@ fn parent_dir(path: &Path) -> PathBuf {
     }
 }
 
-/// An OS error as Go's `*fs.PathError` prints it: `<op> <path>: <reason>`, with the reason as Go's `syscall.Errno`
-/// text (the platform message, lower-cased first letter, without Rust's `(os error N)` suffix).
+/// Format Go path errors with a lowercase initial reason and no Rust OS error suffix.
 pub(crate) fn go_path_error(op: &str, path: &Path, e: &io::Error) -> String {
     format!("{op} {}: {}", path.display(), go_errno_text(e))
 }
@@ -38,10 +36,7 @@ pub(crate) fn go_errno_text(e: &io::Error) -> String {
     }
 }
 
-/// `removeStaleTemps`: removes the temporaries that saves of `path` the process did not live to finish left beside
-/// it: exactly [`write_file_atomic`]'s names, `.<base>.tmp` followed by one or more digits, matched by name (never
-/// a pattern built from the path) and only when they are regular files, so no other file goes. Errors are ignored,
-/// as in Go.
+/// Best-effort removal of regular files matching [`write_file_atomic`]'s literal `.<base>.tmp` plus digits.
 pub fn remove_stale_temps(path: &Path) {
     let Some(prefix) = temp_prefix(path) else {
         return;
@@ -96,9 +91,7 @@ fn create_temp(path: &Path) -> io::Result<(File, PathBuf)> {
     ))
 }
 
-/// Replaces `to` with `from` (Go's `state.Replace`). On Windows a concurrent open of the same file can fail the
-/// rename for a moment (access denied, sharing violation); those are retried for up to about a second, as Go's
-/// `retryTransient` does.
+/// Retry transient Windows sharing and access errors for about one second (`state.Replace`).
 fn replace(from: &Path, to: &Path) -> io::Result<()> {
     #[cfg(windows)]
     {
@@ -128,11 +121,8 @@ fn replace(from: &Path, to: &Path) -> io::Result<()> {
     }
 }
 
-/// `writeFileAtomic`: streams `write` into a temporary file beside `path` with mode `perm` (unix), syncs it,
-/// renames it over `path` and syncs the folder (unix only: Windows cannot open a folder for syncing), so a reader
-/// sees the old file or the whole new one, and a power cut cannot bring the old one back. Unlike Go, a failed folder
-/// sync is an error. On any error the temporary
-/// is removed and `path` is untouched.
+/// Sync a sibling temporary before atomic replacement. Unix applies `perm` and syncs the parent directory.
+/// Directory sync errors propagate after replacement, when the new file is already visible.
 pub fn write_file_atomic(
     path: &Path,
     perm: u32,
@@ -160,8 +150,7 @@ pub fn write_file_atomic(
         let _ = fs::remove_file(&tmp);
         return Err(e);
     }
-    // Go ignores this sync; a save whose rename is not durable is reported here, so the meter keeper marks the
-    // counts changed and saves them again.
+    // Report directory sync failures so the meter keeper retries.
     #[cfg(unix)]
     File::open(parent_dir(path))?.sync_all()?;
     Ok(())

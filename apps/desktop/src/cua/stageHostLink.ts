@@ -1,4 +1,3 @@
-// The host's side of the stage: which window an agent holds in front, and moving that window.
 import type { CuaHostTarget } from "./cuaSafetyBridge.ts";
 import type { ForegroundWindow, RestoreStatus, StageFrame } from "./autoStageCoordinator.ts";
 

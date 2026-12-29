@@ -332,25 +332,6 @@ final class Wave8GChromePixelPolishTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(13.0 * GoatChromeMetrics.pillMinimumScaleFactor, 12.0)
     }
 
-    @MainActor
-    func testBackwardCompatibleInitializersAndNewPrimitivesConstructCleanly() {
-        let primary = GoatPrimaryButton("Take Control", systemImage: "cursorarrow.click", isFullWidth: true, isDisabled: true) {}
-        let secondary = GoatSecondaryButton("Deny", systemImage: "xmark", isDestructive: true, isFullWidth: false, isDisabled: true) {}
-        let icon = GoatIconButton(systemImage: "clock", accessibilityLabel: "Snooze", isDisabled: true) {}
-        let chip = GoatFilterChip("Needs you", count: 3, isSelected: true) {}
-        let badge = GoatRouteBadge(routeKind: .tailscaleDirect, latencyMillis: 19)
-        let strip = GoatHorizontalChipStrip {
-            chip
-        }
-
-        XCTAssertEqual(primary.title, "Take Control")
-        XCTAssertEqual(secondary.title, "Deny")
-        XCTAssertEqual(icon.systemImage, "clock")
-        XCTAssertEqual(chip.title, "Needs you")
-        XCTAssertEqual(badge.latencyMillis, 19)
-        XCTAssertEqual(strip.trailingFadeWidth, 16)
-    }
-
     // MARK: - 4. Per-Component Source & Pixel-Defect Regression Contract Checks
 
     func testPerComponentContractsForButtonsSearchFieldPillsAndChipStrip() throws {

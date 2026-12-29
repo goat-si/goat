@@ -308,4 +308,101 @@
     <string name="rich_thread_link_unavailable_title">对话不可用</string>
     <string name="rich_thread_link_ambiguous">有多台机器存在此 ID 的对话。</string>
     <string name="rich_thread_link_unplaced">此应用无法判断此对话在哪台机器上运行。</string>
+
+    <string name="b21_a14_close_tab">关闭标签页</string>
+    <string name="b21_a14_close_tab_failed">无法关闭浏览器标签页</string>
+    <string name="b21_a14_external_content">外部内容</string>
+
+    <!-- Terminal menu, shares that wait behind an open draft, links with no computer to ask -->
+    <string name="b23_terminal_line_wrap">自动换行</string>
+    <string name="b23_share_waiting_title">有共享内容待处理</string>
+    <string name="b23_share_waiting_detail">离开此任务后，会在新任务中打开。</string>
+    <string name="b23_share_add_here">添加到此处</string>
+    <string name="b23_share_discard">丢弃</string>
+    <string name="b23_share_files_lost">部分共享文件未能保存。</string>
+    <string name="b23_share_no_room">此任务无法再添加附件。</string>
+    <string name="b23_link_no_machine_title">没有已连接的电脑</string>
+    <string name="b23_link_no_machine_detail">有电脑连接后，此链接会立即打开。</string>
+
+    <string name="b24_voice_needs_webrtc">这台电脑的实时语音使用 ChatGPT 登录或 OpenAI 密钥。这类通话需要 WebRTC，而此应用尚不支持。要用这部手机通话，请在电脑上设置 Gemini、Grok 或本地语音。</string>
+    <string name="b24_notes_unavailable_title">笔记不可用</string>
+    <string name="b24_notes_unavailable_message">你的电脑都不提供笔记。你保存在这部手机上的笔记会保留。</string>
+
+    <string name="b26_terminal_close_row_a11y">关闭终端 %1$s</string>
+    <string name="b26_terminal_close_title">关闭终端“%1$s”？</string>
+    <string name="b26_terminal_close_body">正在运行的进程会停止，历史记录会被清除。</string>
+    <string name="b26_terminal_close_exited">关闭所有已退出的终端 (%1$d)</string>
+    <string name="b26_terminal_close_exited_title">关闭所有已退出的终端 (%1$d)？</string>
+    <string name="b26_terminal_close_exited_body">它们的历史记录会被清除。</string>
+    <string name="b26_terminal_close_exited_body_machines">它们在 %1$s 上的历史记录会被清除。</string>
+    <string name="b26_terminal_close_not_allowed">这部手机只能查看 %1$s 上的终端。要关闭终端，请在那台电脑上允许终端操作。</string>
+    <string name="b26_terminal_close_not_allowed_here">这部手机只能查看这台电脑上的终端。要关闭终端，请在那台电脑上允许终端操作。</string>
+    <string name="b26_terminal_close_failed">无法关闭 %1$s。%2$s</string>
+    <string name="b26_terminal_close_some_failed">未能关闭的终端：%1$d</string>
+    <string name="b26_terminal_link_refused">GOAT 不会打开终端中的配对或批准链接。</string>
+    <string name="b26_that_computer">那台电脑</string>
+    <string name="b26_live_no_tabs">没有打开的标签页</string>
+    <string name="b26_live_no_window">没有打开的窗口</string>
+    <string name="b26_live_no_window_detail">智能体打开窗口后会显示在这里。</string>
+    <string name="b26_live_finished">智能体已完成操作。</string>
+    <string name="b26_live_controls_browser">正在控制浏览器</string>
+    <string name="b26_live_controls_desktop">正在控制屏幕</string>
+    <string name="b26_live_controls_phone">正在控制设备</string>
+    <string name="b26_live_unreachable">现在无法连接到电脑。</string>
+    <string name="b26_device_remove_from_thread">从会话中移除</string>
+    <string name="b26_device_remove_unsupported">这台电脑上的 GOAT 还不能从会话中移除设备。请更新它，或在那台电脑上移除。</string>
+    <string name="b26_device_remove_failed">无法从此会话中移除设备。</string>
+    <string name="b26_task_app_event">应用事件</string>
+    <string name="b26_task_unknown_trigger">此应用无法识别的触发方式</string>
+    <string name="b26_task_read_only">此任务在电脑上设置。在这里只能暂停和恢复。</string>
+    <string name="b26_task_bot">机器人</string>
+    <string name="b26_task_no_bot">不使用机器人</string>
+    <string name="b26_task_bot_footer">交给机器人后，它会在自己的聊天中回复。</string>
+    <string name="b26_live_no_history">此会话中还没有使用电脑的记录。</string>
+    <string name="b26_device_input_needs_stream">现在触摸和按键无法传到此设备。</string>
+    <string name="b26_device_no_picture">尚未收到设备画面。</string>
+    <string name="b26_device_unsupported">这台电脑上的 GOAT 还不支持从手机执行此操作。请更新它，或在那台电脑上使用设备。</string>
+    <string name="b26_device_list_failed">无法加载设备。</string>
+
+    <string name="b34_file_loading">正在下载…</string>
+    <string name="b34_file_failed">无法下载。请重试。</string>
+    <string name="b34_file_gone">此文件已不在电脑上。</string>
+    <string name="b34_file_save">保存到手机</string>
+    <string name="b34_file_save_named">保存或分享 %1$s</string>
+    <string name="b34_file_retry_named">重试 %1$s</string>
+
+    <string name="b33_l6_discard_title">放弃更改？</string>
+    <string name="b33_l6_discard_message">你在此处输入的内容尚未保存，将会丢失。</string>
+    <string name="b33_l6_discard_keep">继续编辑</string>
+    <string name="b33_l6_discard">放弃</string>
+
+    <string name="b33_l7_folder_title">%1$s 上的文件夹</string>
+    <string name="b33_l7_folder_search">文件夹名称或路径</string>
+    <string name="b33_l7_folder_path">文件夹完整路径</string>
+    <string name="b33_l7_folder_start">在此开始 · %1$s</string>
+    <string name="b33_l7_folder_home">主文件夹</string>
+    <string name="b33_l7_folder_parent">上级文件夹</string>
+    <string name="b33_l7_folder_new">新建文件夹</string>
+    <string name="b33_l7_folder_new_message">将在 %1$s 中创建新文件夹。</string>
+    <string name="b33_l7_folder_name">文件夹名称</string>
+    <string name="b33_l7_folder_empty">%1$s 中没有可显示的文件夹</string>
+    <string name="b33_l7_folder_no_match">没有与“%1$s”匹配的文件夹</string>
+    <string name="b33_l7_folder_truncated">仅列出了部分文件夹。输入名称可查找其他文件夹。</string>
+    <string name="b33_l7_folder_not_listed">此手机无法列出或检查 %1$s 上的文件夹。请输入该电脑上已有文件夹的完整路径。</string>
+    <string name="b33_l7_folder_retry">重试</string>
+    <string name="b33_l7_folder_missing">%2$s 上不存在“%1$s”。</string>
+    <string name="b33_l7_folder_unreadable">无法在 %2$s 上打开“%1$s”。</string>
+    <string name="b33_l7_folder_no_answer">%1$s 没有响应。请检查连接后重试。</string>
+    <string name="b33_l7_folder_full_path">请输入以 / 或盘符（例如 C:\\）开头的完整路径。</string>
+    <string name="b33_l7_folder_bad_name">此名称不能用于文件夹。</string>
+    <string name="b33_l7_folder_name_taken">“%1$s”已存在。</string>
+    <string name="b33_l7_folder_not_created">无法创建“%1$s”。</string>
+    <string-array name="b33_l7_start_text">
+        <item>此电脑上不存在文件夹 {0}。请选择其他文件夹。</item>
+        <item>无法在此电脑上打开文件夹 {0}。请选择其他文件夹。</item>
+        <item>无法在通过另一台电脑连接的电脑上查找 {0}。请使用完整路径选择文件夹。</item>
+    </string-array>
+
+    <string name="w11f_mount_in_goat_browser">在 GOAT 浏览器中</string>
+    <string name="w11f_mount_open_live_view">打开实时视图</string>
 </resources>

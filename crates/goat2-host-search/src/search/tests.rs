@@ -3774,3 +3774,173 @@ fn periodic_compaction_respects_idle_interval_busy_and_persists_last_compacted_a
     );
     assert_eq!(w.find("periodic compact needle").len(), 8);
 }
+
+#[test]
+fn search_indexer_parks_with_zero_wakeups_when_idle_and_wakes_on_write_and_merge() {
+    use std::time::{Duration, Instant};
+
+    let mut w = World::new();
+    let id = w.thread("idle-wakeup-test", "idle wakeup thread", None);
+    w.say(&id, "initial message before going idle", None);
+    assert!(w.index().wait_indexed(Duration::from_secs(10)));
+
+    // Wait for any initial FTS merge step to clear so the indexer parks indefinitely.
+    let settle_deadline = Instant::now() + Duration::from_secs(5);
+    while w.index().has_merge_pending() && Instant::now() < settle_deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(!w.index().has_merge_pending());
+    // Allow one scheduling slice for the indexer thread to enter `wait_while`.
+    std::thread::sleep(Duration::from_millis(50));
+
+    let before = w.store().indexer_idle_wakeups_for_test();
+    std::thread::sleep(Duration::from_millis(700));
+    let after = w.store().indexer_idle_wakeups_for_test();
+    assert_eq!(
+        before, after,
+        "idle search-indexer must not wake on a 200ms timer (before={before}, after={after})"
+    );
+
+    // A new write wakes the parked indexer immediately and indexes cleanly.
+    let wake_start = Instant::now();
+    w.say(&id, "event driven wakeup needle", None);
+    assert!(w.index().wait_indexed(Duration::from_secs(5)));
+    assert!(
+        wake_start.elapsed() < Duration::from_millis(500),
+        "write wakeup took {:?}",
+        wake_start.elapsed()
+    );
+    assert_eq!(
+        w.find("event driven wakeup needle"),
+        vec!["idle-wakeup-test"]
+    );
+
+    // External `schedule_merges()` wakes a parked indexer and drains `merge_pending` cleanly.
+    w.index().schedule_merges();
+    let merge_deadline = Instant::now() + Duration::from_secs(5);
+    while w.index().has_merge_pending() && Instant::now() < merge_deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(
+        !w.index().has_merge_pending(),
+        "external schedule_merges must wake parked indexer and drain pending merges"
+    );
+}
+
+#[test]
+fn legacy_pair_text_scan_uses_partial_covering_index() {
+    let dir = tempfile::tempdir().unwrap();
+    let idx = SearchIndex::open(dir.path()).unwrap();
+    let conn = super::lock(&idx.write);
+    let plan: Vec<String> = conn
+        .prepare(
+            "EXPLAIN QUERY PLAN
+             SELECT rowid FROM messages
+             WHERE rowid > ?1 AND cjk_bigrams IS NOT NULL AND cjk_bigrams <> ''
+             ORDER BY rowid LIMIT ?2",
+        )
+        .unwrap()
+        .query_map(rusqlite::params![i64::MIN, 256i64], |r| {
+            r.get::<_, String>(3)
+        })
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert!(
+        plan.iter()
+            .any(|detail| detail.contains("messages_legacy_pair_text")),
+        "expected partial covering index messages_legacy_pair_text in query plan, got {plan:?}"
+    );
+}
+
+#[test]
+fn schema_7_without_cjk_bigrams_column_upgrades_in_place_with_partial_index() {
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("search.sqlite");
+    {
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+             CREATE TABLE threads (
+               thread_id TEXT PRIMARY KEY,
+               project_id TEXT NOT NULL,
+               title TEXT NOT NULL,
+               created_at INTEGER NOT NULL,
+               updated_at INTEGER NOT NULL,
+               archived INTEGER NOT NULL DEFAULT 0
+             );
+             CREATE TABLE messages (
+               rowid INTEGER PRIMARY KEY,
+               thread_id TEXT NOT NULL,
+               message_id TEXT NOT NULL,
+               run_id TEXT NOT NULL DEFAULT '',
+               role TEXT NOT NULL,
+               created_at INTEGER NOT NULL,
+               indexed INTEGER NOT NULL DEFAULT 1,
+               UNIQUE (thread_id, message_id, run_id)
+             );
+             CREATE VIRTUAL TABLE message_search USING fts5(
+               text,
+               content = '',
+               contentless_delete = 1,
+               tokenize = 'trigram remove_diacritics 1'
+             );
+             CREATE VIRTUAL TABLE pair_search USING fts5(
+               terms, content = '', contentless_delete = 1
+             );
+             INSERT INTO meta (key, value) VALUES ('schema', '7'), ('complete', '1');
+             INSERT INTO threads (thread_id, project_id, title, created_at, updated_at, archived)
+               VALUES ('t-legacy', 'p1', 'Legacy Title', 100, 100, 0);
+             INSERT INTO messages (rowid, thread_id, message_id, run_id, role, created_at, indexed)
+               VALUES (1, 't-legacy', 'm1', '', 'user', 100, 1);
+             INSERT INTO message_search (rowid, text) VALUES (1, 'surviving legacy message');",
+        )
+        .unwrap();
+    }
+
+    let idx = SearchIndex::open(dir.path()).unwrap();
+    let conn = super::lock(&idx.write);
+    let schema: String = conn
+        .query_row("SELECT value FROM meta WHERE key = 'schema'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    let complete: String = conn
+        .query_row("SELECT value FROM meta WHERE key = 'complete'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    let msg_count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM messages WHERE thread_id = 't-legacy'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(schema, super::SCHEMA_VERSION);
+    assert_eq!(
+        complete, "1",
+        "in-place upgrade must preserve existing index"
+    );
+    assert_eq!(msg_count, 1, "in-place upgrade must preserve existing rows");
+
+    let plan: Vec<String> = conn
+        .prepare(
+            "EXPLAIN QUERY PLAN
+             SELECT rowid FROM messages
+             WHERE rowid > ?1 AND cjk_bigrams IS NOT NULL AND cjk_bigrams <> ''
+             ORDER BY rowid LIMIT ?2",
+        )
+        .unwrap()
+        .query_map(rusqlite::params![i64::MIN, 256i64], |r| {
+            r.get::<_, String>(3)
+        })
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert!(
+        plan.iter()
+            .any(|detail| detail.contains("messages_legacy_pair_text")),
+        "upgraded DB must create and use messages_legacy_pair_text, got {plan:?}"
+    );
+}

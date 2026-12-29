@@ -1,10 +1,5 @@
-//! `relay add [--standby] <url>`, `relay rm <url>`: with no daemon, the list is edited under the state lock (an edit that changes nothing writes
-//! nothing, and removing the last relay sets `relaysOff` so `up --default-relays` keeps it); with a Rust daemon the
-//! new list goes to op `relays` and the running node switches to it. `--standby` records the relay's role in
-//! `relay-roles.json` before that, and adding a relay without it makes the relay a primary; the node reads the roles again
-//! with the list.
-//!
-//! Owner: lane P2-C (links). Ports `pen/internal/cli/relaycmd.go:58-157` (`runRelayEdit`).
+//! Save relay roles before updating a running daemon. Offline, edit under the state lock
+//! and skip unchanged writes. Removing the last relay disables automatic defaults.
 
 use goat2_pen_node::links::valid_relays;
 use goat2_pen_node::standby::{forget_relay_role, relay_roles, set_relay_role};
@@ -15,7 +10,6 @@ use goat2_pen_store::config::Config;
 use super::super::common::{Dialed, answer_error, dial_checked};
 use super::Io;
 
-/// One edit of the list.
 struct Change<'a> {
     url: &'a str,
     /// The role to add the relay with; none removes it.
@@ -103,8 +97,7 @@ pub(super) fn run(verb: &str, args: &[String], io: &mut Io<'_>) -> i32 {
         Err(e) => return io.fail(e),
         Ok(Dialed::Rust(mut conn)) => {
             let r = edit(&home, &change, &cfg);
-            // An add is sent even when nothing changes here: an earlier one may have recorded its role and not reached the
-            // node, for which a list and roles it already has change nothing.
+            // Resend unchanged adds in case a previous attempt saved the role but missed the daemon.
             if let Ok((list, already)) = &r {
                 let saved = home
                     .lock()

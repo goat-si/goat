@@ -1,5 +1,6 @@
 package si.goat.mobile.cutover
 
+import si.goat.mobile.testsupport.InMemorySecretStore
 import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
@@ -35,7 +36,6 @@ import si.goat.mobile.core.storage.KeyStoreLookup
 import si.goat.mobile.core.storage.LegacyExpoSecureStoreMigrator
 import si.goat.mobile.core.storage.MigrationFailureReason
 import si.goat.mobile.core.storage.SQLiteCatalogMetadataProvider
-import si.goat.mobile.core.storage.SecureSecretStore
 
 /**
  * Fixture-DB cutover tests for R7-05 (`#6443` OPT-20-B moved RN's `goat.catalog.metadata.v2`
@@ -163,16 +163,6 @@ class CutoverR705CatalogMetadataTest {
         override fun getPrivateKey(alias: String): PrivateKey? = null
     }
 
-    private class InMemorySecretStore : SecureSecretStore {
-        val map = LinkedHashMap<String, String>()
-        override fun getString(key: String): String? = map[key]
-        override fun putString(key: String, value: String): Boolean {
-            map[key] = value
-            return true
-        }
-        override fun remove(key: String): Boolean = map.remove(key) != null
-        override fun contains(key: String): Boolean = map.containsKey(key)
-    }
 
     @Test
     fun post6443ConversationsSqliteBlobMigratesShardedSecretsWithoutLegacyHotShellDb() {

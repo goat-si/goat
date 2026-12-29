@@ -1,4 +1,3 @@
-// Pure validation, draft conversion, and SDK compatibility logic for Settings › Skills & MCP.
 import {
   EnvKey,
   GOAT_MCP_SERVER_SUPPORT as CONTRACT_GOAT_MCP_SERVER_SUPPORT,

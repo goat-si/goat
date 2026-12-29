@@ -127,4 +127,6 @@
     <string name="library_rn_b10e0ade06466967" formatted="false">Artefakte nach Titel filtern</string>
     <string name="library_rn_e3fcb9e22b8fd16d" formatted="false">Artefakte sind für diese Maschine nicht verfügbar.</string>
     <string name="library_rn_e64bb3c15cedadda" formatted="false">Kopple eine Maschine, um die Seiten, Diagramme und Berichte zu lesen, die deine Agenten dort gespeichert haben.</string>
+
+    <string name="b34_artifact_unavailable">Nicht mehr verfügbar</string>
 </resources>

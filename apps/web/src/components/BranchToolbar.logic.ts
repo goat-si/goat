@@ -29,7 +29,6 @@ export type EnvMode = typeof EnvMode.Type;
 
 const GENERIC_LOCAL_ENVIRONMENT_LABELS = new Set(["local", "local environment"]);
 
-/** The primary environment's name when it has no specific one. Translated sentences swap it in. */
 const PRIMARY_ENVIRONMENT_FALLBACK_LABEL = "This device";
 
 function normalizeDisplayLabel(value: string | null | undefined): string | null {
@@ -90,7 +89,6 @@ const CHANGE_REQUEST_NOUN_KEYS: Readonly<Record<string, WebTranslationKey>> = {
   "change request": "composerView.changeRequest",
 };
 
-/** The code host's own word for a change request, in the interface language. */
 export function changeRequestNoun(singular: string, t: WebT): string {
   const key = CHANGE_REQUEST_NOUN_KEYS[singular];
   return key === undefined ? singular : t(key);
@@ -169,10 +167,7 @@ export function resolveBranchToolbarValue(input: {
 export interface BranchHold {
   readonly branch: string | null;
   readonly environmentId: EnvironmentId;
-  /**
-   * Each checkout the thread can show before it catches up, with the branch its status reported
-   * before the switch. A move from a worktree to the project root lists both.
-   */
+  /** While status catches up, a move to the project root can still show either checkout's previous branch. */
   readonly checkouts: ReadonlyArray<{ readonly cwd: string; readonly replaces: string | null }>;
 }
 
@@ -196,10 +191,7 @@ export function isBranchHoldCurrent(
   );
 }
 
-/**
- * The base a New worktree thread gets without the user picking one. Only a listed ref qualifies:
- * during a clone the status names an unborn HEAD that no ref backs.
- */
+/** Use only listed refs because status can report an unborn HEAD during a clone. */
 export function resolveDefaultWorktreeBaseBranch(
   refs: ReadonlyArray<Pick<VcsRef, "name" | "isDefault" | "current">>,
 ): string | null {

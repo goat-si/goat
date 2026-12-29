@@ -1,8 +1,4 @@
-//! What a person sees and confirms as this machine's owner name and machine name on first run (PRD part10
-//! identity.md "세 가지 이름" and "첫 실행"): name suggestions, the check that a machine name is not one many
-//! machines share (an image hostname such as Cursor Cloud's "cursor", or another tailnet device's name), and the
-//! Tailscale read behind the anonymous "Tailscale only" state. Pure apart from [read_tailscale] and
-//! [system_full_name].
+//! First-run owner and machine names, including checks for shared image names and tailnet conflicts.
 
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -20,8 +16,7 @@ pub fn valid_machine_name(name: &str) -> bool {
         })
 }
 
-/// A Pen machine name from a label people know ("Jun's MacBook Pro" -> "juns-macbook-pro"): lowercase, apostrophes
-/// dropped, every other character outside the rule a dash, dashes collapsed, cut to 32. None when nothing is left.
+/// Normalize a label to a Pen name of up to 32 characters or return `None` if empty.
 pub fn machine_name_from_label(label: &str) -> Option<String> {
     let lower = label.trim().to_lowercase();
     let lower = lower.strip_suffix(".local").unwrap_or(&lower);
@@ -46,8 +41,6 @@ pub fn machine_name_from_label(label: &str) -> Option<String> {
     valid_machine_name(&trimmed).then_some(trimmed)
 }
 
-/// Names that cloud images and containers give every machine made from them, so a machine named this way is
-/// almost never the only one with the name.
 const IMAGE_HOSTNAMES: &[&str] = &[
     "cursor",
     "localhost",
@@ -82,10 +75,8 @@ const IMAGE_HOSTNAMES: &[&str] = &[
     "coder",
 ];
 
-/// True when "name" looks like a hostname an image gives every machine: a known image name (also with a number
-/// after it, like "ubuntu-2"), a container id (12+ hex digits), or a cloud default like "ip-10-0-0-5".
-/// A dotted name is also judged by its first DNS label, so a cloud FQDN ("ip-172-16-255-2.us-west-2.compute.internal")
-/// and Pen's 32-byte cut of one ("ip-172-16-255-2.us-west-2.comput", #5611) count like the bare label.
+/// Check image defaults, container IDs and cloud addresses. Match the first DNS label too
+/// so truncated cloud hostnames still match.
 pub fn looks_like_image_hostname(name: &str) -> bool {
     let n = name.trim().to_lowercase();
     let n = n.strip_suffix(".local").unwrap_or(&n);
@@ -128,7 +119,7 @@ impl TailscaleStatusReason {
     }
 }
 
-/// True when `ip` lies inside Tailscale's CGNAT allocation (`100.64.0.0/10`, i.e. `100.64.0.0`–`100.127.255.255`).
+/// Match Tailscale's CGNAT range (`100.64.0.0/10`).
 pub fn is_tailscale_cgnat_ipv4(ip: std::net::Ipv4Addr) -> bool {
     (u32::from(ip) & 0xffc0_0000) == 0x6440_0000
 }
@@ -137,7 +128,6 @@ pub fn is_tailscale_cgnat_ipv4(ip: std::net::Ipv4Addr) -> bool {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TailscaleRead {
     pub state: TailscaleState,
-    /// Safe machine-readable reason (`running | not_installed | not_running | not_logged_in | timeout`).
     pub status_reason: TailscaleStatusReason,
     /// This machine's Tailscale CGNAT IPv4 (`100.64.0.0/10`) when running.
     pub self_ipv4: Option<String>,
@@ -147,7 +137,6 @@ pub struct TailscaleRead {
     pub https_serve_enabled: bool,
     /// The signed-in Tailscale user's display name (the anonymous owner-name suggestion).
     pub user_display_name: Option<String>,
-    /// The other tailnet devices' host names.
     pub peer_host_names: Vec<String>,
     /// The other tailnet devices with their tailnet addresses and whether Tailscale sees them online
     /// (tailnet_peers_list).
@@ -197,8 +186,7 @@ impl TailscaleRead {
     }
 }
 
-/// Reads "tailscale status --json" output (v1 packages/tailscale/src/tailscale.ts:217-230 @916b5ccc reads the
-/// same fields). Anything unreadable is "stopped": Tailscale answered, so it is installed.
+/// An unreadable response still proves installation. Treat it as stopped.
 pub fn parse_tailscale_status(raw: &str) -> TailscaleRead {
     let Ok(v) = serde_json::from_str::<serde_json::Value>(raw) else {
         return TailscaleRead {
@@ -344,8 +332,7 @@ pub fn parse_tailscale_status(raw: &str) -> TailscaleRead {
     }
 }
 
-/// Why "machine_name" is likely shared by several machines, if it is: another tailnet device with the same name
-/// (letter case and a ".local" ignored) wins over the image-name guess.
+/// Tailnet conflicts take precedence over image guesses. Ignore case and the `.local` suffix.
 pub fn shared_name_reason(
     machine_name: &str,
     tailscale: &TailscaleRead,
@@ -365,8 +352,7 @@ pub fn shared_name_reason(
     looks_like_image_hostname(&mine).then_some(SharedNameReason::ImageHostname)
 }
 
-/// The owner-name suggestion: the Tailscale user's display name when Tailscale runs (PRD: anonymous start), else
-/// the OS account's full name.
+/// Prefer the running Tailscale user's display name, then the OS account's full name.
 pub fn suggested_owner_name(
     tailscale: &TailscaleRead,
     system_full_name: Option<String>,
@@ -386,12 +372,9 @@ fn tailscale_programs() -> Vec<String> {
     out
 }
 
-/// This machine's observed `(self_ipv4, magic_dns)` pair.
 type SelfTailscale = (Option<String>, Option<String>);
 
-/// Process-wide non-blocking cache of this machine's last observed Tailscale IPv4 and MagicDNS name.
-/// Updated whenever [read_tailscale] runs (or explicitly via [record_self_tailscale]); read by peer
-/// status snapshots without ever spawning a subprocess or adding state to `host_core::Inner`.
+/// Cache [read_tailscale] results so peer snapshots avoid spawning the CLI.
 static SELF_TAILSCALE_CACHE: std::sync::OnceLock<std::sync::Mutex<Option<SelfTailscale>>> =
     std::sync::OnceLock::new();
 
@@ -403,8 +386,7 @@ pub fn record_self_tailscale(ipv4: Option<String>, dns_name: Option<String>) {
     }
 }
 
-/// Non-blocking read of this machine's last observed `(self_ipv4, magic_dns)`. Returns `(None, None)`
-/// before any [read_tailscale] has run or when Tailscale is not running.
+/// Last observed IPv4 and MagicDNS pair, both absent before discovery or while stopped.
 pub fn cached_self_tailscale() -> SelfTailscale {
     let Some(slot) = SELF_TAILSCALE_CACHE.get() else {
         return (None, None);
@@ -427,8 +409,7 @@ pub fn read_tailscale() -> TailscaleRead {
     read
 }
 
-/// [read_tailscale] over the given programs. The whole read is bounded: the child is killed at "limit", and its
-/// output is awaited only a little past that, so a descendant that kept the stdout pipe open cannot hold the caller.
+/// Bound child execution and pipe reads even if a descendant inherits stdout.
 pub fn read_tailscale_from(programs: &[String], limit: Duration) -> TailscaleRead {
     for program in programs {
         if program.starts_with('/') && !std::path::Path::new(&program).exists() {
@@ -453,7 +434,6 @@ pub fn read_tailscale_from(programs: &[String], limit: Duration) -> TailscaleRea
         if out.timed_out {
             return TailscaleRead::timeout();
         }
-        // A stopped tailscaled still answers with JSON (BackendState "Stopped"); no answer at all reads as stopped.
         return parse_tailscale_status(&String::from_utf8_lossy(&out.bytes));
     }
     TailscaleRead::missing()
@@ -464,9 +444,7 @@ struct BoundedStdout {
     timed_out: bool,
 }
 
-/// The stdout of a child spawned with a piped stdout, bounded: the child is killed at "limit" from now, and its
-/// output is awaited only a little past that, so a descendant that kept the stdout pipe open cannot hold the caller.
-/// None when the child has no stdout pipe (it is killed and reaped).
+/// Kill and reap a child on timeout or missing stdout. Bound the wait for inherited pipes.
 fn bounded_stdout(mut child: std::process::Child, limit: Duration) -> Option<BoundedStdout> {
     // Read stdout on its own thread so a large status cannot fill the pipe while we wait.
     let Some(stdout) = child.stdout.take() else {

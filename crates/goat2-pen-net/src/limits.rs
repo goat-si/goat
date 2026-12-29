@@ -40,6 +40,13 @@ pub const MAX_SESSIONS: usize = 512;
 pub const MIN_BACKOFF: Duration = ms(500);
 /// The largest reconnect delay step.
 pub const MAX_BACKOFF: Duration = secs(30);
+/// The first reconnect delay step when a relay refuses the upgrade with a permanent HTTP status
+/// (404 Not Found / 410 Gone, e.g. a retired relay worker; no Go counterpart).
+pub const PERMANENT_HTTP_MIN_BACKOFF: Duration = secs(30);
+/// The largest reconnect delay step for permanent HTTP upgrade refusals (404/410; no Go
+/// counterpart), preventing 15-30 s infinite DNS/TLS/log churn while allowing eventual recovery
+/// and instant redial on config change or manual reconnect.
+pub const PERMANENT_HTTP_MAX_BACKOFF: Duration = secs(30 * 60);
 /// An uplink that lasted longer than this starts its next backoff from [`MIN_BACKOFF`].
 pub const BACKOFF_RESET_AFTER: Duration = secs(10);
 /// An uplink or client socket that hears nothing for this many ping intervals is dead.

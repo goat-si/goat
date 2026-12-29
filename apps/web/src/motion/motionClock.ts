@@ -51,7 +51,6 @@ function hasFrames(scheduler: MotionTimerScheduler | MotionFrameScheduler): sche
   return "requestFrame" in scheduler && "cancelFrame" in scheduler;
 }
 
-/** The injected timers (tests), else the window's; display frames from the injected scheduler or requestAnimationFrame. */
 function frameScheduler(
   win: Window | undefined,
   timers: MotionTimerScheduler | MotionFrameScheduler | undefined,
@@ -98,11 +97,7 @@ function eventElement(event: Event): Element | null {
   return target !== null && target.nodeType === 1 ? (target as Element) : null;
 }
 
-/**
- * Whether the animation that just started loops forever (a spinner, a pulsing status dot). Reads the computed
- * animation-name and animation-iteration-count lists of the element (or its pseudo-element), which the browser has
- * just resolved to start the animation.
- */
+/** At animation start the browser has already resolved the name and iteration lists, even for pseudo-elements. */
 function isInfiniteAnimation(event: AnimationEvent, win: Window | undefined): boolean {
   const target = eventElement(event);
   if (!win || typeof win.getComputedStyle !== "function" || target === null) return false;
@@ -269,7 +264,6 @@ export function markMotionDelta(): void {
   activeController?.markDelta();
 }
 
-/** Installs the document-level motion controller once at app bootstrap. */
 export function installMotionController(): () => void {
   if (typeof document === "undefined" || typeof window === "undefined") {
     return () => undefined;

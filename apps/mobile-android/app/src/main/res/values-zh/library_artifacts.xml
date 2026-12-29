@@ -127,4 +127,6 @@
     <string name="library_rn_b10e0ade06466967" formatted="false">按标题筛选产物</string>
     <string name="library_rn_e3fcb9e22b8fd16d" formatted="false">此机器的产物不可用。</string>
     <string name="library_rn_e64bb3c15cedadda" formatted="false">配对一台机器，即可阅读你的代理在那里保存的页面、图表和报告。</string>
+
+    <string name="b34_artifact_unavailable">已不可用</string>
 </resources>

@@ -1,4 +1,3 @@
-// Lifted from GOAT v1 packages/shared/src/keybindingOptionGlyphs.ts:1-25 @ 916b5ccc1b2 (verbatim).
 // macOS US layout Option+letter glyphs (Option+P types "π"). Dead keys (E, I, N, U) are absent.
 export const US_MAC_OPTION_GLYPH_LETTERS: ReadonlyMap<string, string> = new Map([
   ["å", "a"],

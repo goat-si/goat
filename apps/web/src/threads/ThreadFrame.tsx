@@ -4,38 +4,23 @@ import { V1Boundary, workspaceAreaProps } from "../surfaces.ts";
 import { UpdateReadyBanner } from "../desktop/RestartCoordinators.tsx";
 import { HintTooltip } from "../HintTooltip.tsx";
 import { JoinAsidePlace } from "../onboarding/joinAsidePlace.tsx";
-// Thread-mode frame (lane F). Was the generated part ThreadFrame (board 1NEM-1 path 0); the thread boards are now drawn
-// from GOAT v1 code and are a visual check only (docs/DECISIONS.md 2026-11-29), so the frame is GOAT 2 code until v1's
-// AppSidebarLayout is lifted. Change from the generated copy: the title bar control (top 6px, after the traffic lights at
-// controlsLeft, which follows the page zoom; the board drew it at a fixed 91px) is a slot for v1's sidebar controls
-// (seam goat2/ThreadSidebarTopBar.tsx) instead of a drawn toggle, and the
-// sidebar column is sidebarWidth wide (v1 threadSidebarWidth.ts rule, seam useThreadSidebarWidth) instead of 256px; 0 while
-// collapsed, when the main pane spans the workspace and its header starts after the title bar controls (headerInset, like
-// v1's --workspace-collapsed-brand-inline-size).
+// In collapsed mode the header still needs to clear the title bar controls as page zoom changes.
 /* eslint-disable */
 import type { ReactNode } from "react";
 import { PanelBottomIcon, PanelRightIcon } from "../components/solar/index.tsx";
 import type { El } from "../paper/parts.tsx";
 import { TITLEBAR_CONTROLS_LEFT } from "../shell/TopBar.tsx";
 
-//
-// P3-W: the chat column and v1's right panel share one row (data-workspace-row, v1 ChatView's workspace layout): the
-// header, the main pane and the window's top-right controls live in the chat column, so an open inline panel takes the
-// row's right end from the title bar down and its own tab row (tabs, "+", full view, collapse) sits in the title bar.
-// G34: the chat column is v1's data-chat-column with its header (data-chat-header) inside (v1 ChatView.tsx:3361-3371), so
-// the terminal drawer's cap (terminalDrawerLayout.ts readDrawerLayout) subtracts the header from the column it measures.
+// The inline panel spans the row from the title bar down. Keep the header inside data-chat-column
+// so the terminal drawer can subtract its height when measuring the column (v1 ChatView.tsx:3361-3371).
 export function ThreadFrame({ rail, main, header, headerActions, lights, sidebar, toggle, bottom, bottomHint, panel, panelHint, panelBadge, stamp, sidebarWidth, headerInset, collapsedInset, controlsLeft, sideChat, threadPanel, rightPanel, panelInline, chatAway, rowRef, navigationKey = "", sidebarResizeHandle, sidebarOverlay, onDismissOverlay }: { rail: ReactNode; main: ReactNode; header: ReactNode; headerActions?: ReactNode; lights: ReactNode; sidebar: ReactNode; toggle: ReactNode; /** null: what is open has no terminal. */ bottom: El | null; panel: El; stamp: ReactNode; sidebarWidth: number; headerInset?: number | undefined; collapsedInset?: number | undefined; controlsLeft?: number | undefined;
-  /** Hover and focus hints of the terminal drawer and right panel toggles, shown with the app tooltip (HintTooltip). */
   bottomHint?: string;
   panelHint?: string;
   /** Cycle 06: the board's needs-you count pinned to the right panel toggle (lazy; nothing when nothing needs the person). */
   panelBadge?: ReactNode;
-  /** P3-T wp5b: the side chat toggle, before the details toggle in the header controls order (side chat, menu,
-   * terminal, panel); v1 ChatHeader.tsx:506-522. */
+  /** Keep the header order from v1 ChatHeader.tsx:506-522 (side chat, menu, terminal, panel). */
   sideChat?: ReactNode;
-  /** Live thread panel control (V1ThreadDetailsPopover or NewThreadDetailsToggle). */
   threadPanel?: ReactNode;
-  /** P3-W: v1's right panel (seam goat2/rightPanel), the row's last column. */
   rightPanel?: ReactNode;
   /** The inline panel is open: its tab row carries collapse, so the window's panel toggle is not drawn twice. */
   panelInline?: boolean;
@@ -45,11 +30,9 @@ export function ThreadFrame({ rail, main, header, headerActions, lights, sidebar
   rowRef?: (row: HTMLDivElement | null) => void;
   /** The chat on screen. Its right panel slides when the person opens it, and stands still when they come to this chat. */
   navigationKey?: string;
-  /** G23 Item B: right-edge resize handle rendered inside the inline sidebar column. */
   sidebarResizeHandle?: ReactNode;
   /** G23 Item C: narrow-window (< 768px) overlay drawer mode with scrim. */
   sidebarOverlay?: boolean | undefined;
-  /** Dismisses the narrow-window overlay drawer on backdrop click. */
   onDismissOverlay?: (() => void) | undefined }) {
   const t = useWebT();
   const panelAnimation = usePanelAnimationRow(navigationKey);

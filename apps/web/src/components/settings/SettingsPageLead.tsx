@@ -1,8 +1,3 @@
-// Seam for v1 apps/web/src/components/settings/SettingsPageLead.tsx (goat 916b5ccc1b2). v1 picks the lead from the
-// router path (settingsNav.ts SETTINGS_PAGE_LEADS); GOAT 2's settings frame sets that path through the router seam.
-// Markup and the first sentence of each text are v1's (settingsNav.ts:67-72, 89-93); the sentences about v1-only
-// features (OpenCodex Home, the hub link, the "Runs on" environment picker) are dropped. v1 translated the leads
-// (msg()); here they come from the GOAT 2 web catalog (settings.lead.*, goat2_p6_i18n_web).
 import { useLocation } from "~/npm-shims/tanstack-react-router.tsx";
 
 import { useWebT, type WebTranslationKey } from "../../i18n/index.ts";
@@ -24,7 +19,6 @@ const LEADS: Readonly<Record<string, { readonly title: WebTranslationKey; readon
   "/settings/memory-storage": { title: "settings.section.memoryStorage", text: "settings.lead.memoryStorage" },
   "/settings/security-system": { title: "settings.section.securitySystem", text: "settings.lead.securitySystem" },
   "/settings/browser": { title: "settings.section.browser", text: "settings.lead.browser" },
-  // v1 had no Devices page (its section sat under Integrations, settingsNav.ts:74-78); this lead is new.
   "/settings/devices": { title: "settings.section.phoneDevices", text: "settings.lead.devices" },
 };
 

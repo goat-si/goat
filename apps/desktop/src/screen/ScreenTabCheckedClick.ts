@@ -1,8 +1,4 @@
-// A tab click with { checked }: after the click, the target's checked state decides the answer, read within a short
-// fixed budget. When the first click left the state unchanged on the same page under agent control, the click is sent
-// once more (stopped before anything goes out once the budget is spent). A state that still differs answers
-// suspected_noop with the state read back (a page can cancel the toggle, e.g. preventDefault on click); a read that
-// does not come back in time leaves the click unverifiable. Nothing here waits on the cell deadline.
+// A page can cancel a toggle, so verify the checked state even after a successful click.
 import type { AgentTabRef, AutomationPort } from "../preview/automation/AutomationPort.ts";
 import { raceWithTimeout } from "./ScreenTabInput.ts";
 import {
@@ -36,7 +32,6 @@ const withChecked = (outcome: ScreenTabOutcome, checked: boolean): ScreenTabOutc
   return { ...outcome, value: { ...base, pressed: true, checked } };
 };
 
-/** Sent, yet the checked state read back is still the other one. */
 export function suspectedNoopChecked(outcome: ScreenTabOutcome, checkedNow: boolean): ScreenTabOutcome {
   const read = withChecked(outcome, checkedNow);
   if (read.kind !== "ok") return read;
@@ -48,7 +43,6 @@ export async function settleCheckedClick(input: {
   readonly port: AutomationPort;
   readonly tabRef: AgentTabRef;
   readonly checked: boolean;
-  /** The first click's ok outcome. */
   readonly outcome: ScreenTabOutcome;
   readonly hadDialogBefore: boolean;
   readonly before: Snapshot;

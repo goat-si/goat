@@ -1,15 +1,10 @@
-// window.prompt() for the pages of the built-in browser, shared by the guest and popup preloads (bundled into each).
-// Electron replaces prompt() with a function that throws; this one asks the main process over one synchronous IPC message
-// (BrowserJavaScriptDialogs.ts answers it on the page's own ipc, so only a page the browser manages gets an answer).
+// Electron's prompt() throws. Only managed guests and popups get a synchronous answer on their own IPC channel.
 import type { ContextBridge, IpcRenderer } from "electron";
 
 // Inlined: a sandboxed preload requires only electron. guestPreload.test.ts checks it against GuestProtocol.ts.
 const PREVIEW_SYNC_PROMPT_CHANNEL = "preview:sync-prompt";
 
-/**
- * Puts prompt() on Window.prototype, so the window gains no property of its own a page cannot replace, with the
- * native function's name, length (0) and attributes. The arguments become strings in the page's world, as Web IDL does.
- */
+// Define prompt on Window.prototype so pages can override it. Convert arguments in the page's world.
 export function installSyncPromptBridge(electron: {
   readonly contextBridge: Pick<ContextBridge, "executeInMainWorld">;
   readonly ipcRenderer: Pick<IpcRenderer, "sendSync">;

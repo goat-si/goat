@@ -93,9 +93,28 @@ fun SettingsSubScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val colors = GoatTheme.colors
     val lifecycleOwner = LocalLifecycleOwner.current
-    DisposableEffect(viewModel) {
-        viewModel.setScreenVisible(true)
-        onDispose { viewModel.setScreenVisible(false) }
+    DisposableEffect(lifecycleOwner, viewModel) {
+        var countedVisible = false
+        fun setVisible(visible: Boolean) {
+            if (countedVisible == visible) return
+            countedVisible = visible
+            viewModel.setScreenVisible(visible)
+        }
+        if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+            setVisible(true)
+        }
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> setVisible(true)
+                Lifecycle.Event.ON_STOP -> setVisible(false)
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            setVisible(false)
+        }
     }
     // Both pages show something the person may just have changed outside the app: the permission or a browser sign-in.
     if (route == SettingsRoute.NOTIFICATIONS || route == SettingsRoute.CONNECTORS || route == SettingsRoute.AGENT_APPROVALS) {

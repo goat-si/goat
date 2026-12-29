@@ -10,9 +10,7 @@ pub const MAX_OPEN_URL_BYTES: usize = 2048;
 /// Web schemes `phone.openUrl` permits by default, beside the [`GOAT_APP_LINKS`].
 pub const DEFAULT_ALLOWED_URL_SCHEMES: &[&str] = &["https", "http"];
 
-/// Schemes that are ALWAYS rejected fail-closed regardless of host configuration:
-/// executable/script schemes, local file/intent/settings bridges, telephony/messaging
-/// actions, and payment/banking deep-link schemes.
+/// Always reject executable, local bridge, messaging, telephony and payment schemes.
 pub const HARD_BLOCKED_URL_SCHEMES: &[&str] = &[
     "file",
     "javascript",
@@ -65,11 +63,8 @@ pub const HARD_BLOCKED_URL_SCHEMES: &[&str] = &[
     "kakaobank",
 ];
 
-/// Host-configurable allowlist policy for `phone.openUrl`.
-///
-/// Defaults strictly to `https:`, `http:` and the schemes of GOAT's own apps ([`GOAT_APP_LINKS`]).
-/// Additional explicitly vetted schemes may be added via [`Self::with_vetted_scheme`], but
-/// [`HARD_BLOCKED_URL_SCHEMES`] can never be admitted.
+/// Default to HTTP, HTTPS and [`GOAT_APP_LINKS`]. [`Self::with_vetted_scheme`] cannot override
+/// [`HARD_BLOCKED_URL_SCHEMES`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UrlOpenPolicy {
     allowed_schemes: BTreeSet<String>,
@@ -93,8 +88,7 @@ impl UrlOpenPolicy {
         }
     }
 
-    /// Adds a vetted custom scheme if syntactically valid per RFC 3986 and not in
-    /// [`HARD_BLOCKED_URL_SCHEMES`]. Hard-blocked schemes are silently ignored (fail-closed).
+    /// Ignore schemes invalid under RFC 3986 or listed in [`HARD_BLOCKED_URL_SCHEMES`].
     pub fn with_vetted_scheme(mut self, scheme: &str) -> Self {
         if let Some(norm) = normalize_rfc3986_scheme(scheme)
             && !is_hard_blocked_scheme(&norm)
@@ -167,8 +161,7 @@ fn normalize_rfc3986_scheme(raw: &str) -> Option<String> {
     Some(trimmed.to_ascii_lowercase())
 }
 
-/// Returns `true` if `ch` is an invisible Unicode format / BiDi control character (`Cf` / zero-width
-/// / directional override) that could disguise or split URL hostnames or schemes.
+/// Invisible format and BiDi controls can disguise schemes and hostnames.
 fn is_invisible_format_char(ch: char) -> bool {
     matches!(
         ch,
@@ -234,15 +227,11 @@ fn validate_authority(authority: &str) -> Result<String, UrlValidationError> {
     Ok(host_part.to_ascii_lowercase())
 }
 
-/// Strictly validates `raw` against `policy` before dispatching `phone.openUrl`.
-///
-/// Enforces:
-/// - Non-empty, `<= MAX_OPEN_URL_BYTES`, zero control chars, whitespace (including leading/trailing
-///   `\r\n\t `), or invisible/BiDi Unicode format characters.
-/// - Valid RFC 3986 scheme present in `policy` and never in [`HARD_BLOCKED_URL_SCHEMES`].
-/// - For `http:` / `https:`: requires `://`, non-empty host (strict IPv6 `[...]` and numeric
-///   `1..=65535` port validation) without backslashes, and forbids embedded `user:pass@` userinfo.
-/// - For [`GOAT_APP_LINKS`]: requires `scheme://name` with a plain name, and URL characters only.
+/// Require a nonempty URL within `MAX_OPEN_URL_BYTES` without controls, whitespace or
+/// invisible/BiDi characters. Allow only RFC 3986 schemes permitted by policy and absent from
+/// [`HARD_BLOCKED_URL_SCHEMES`]. HTTP(S) requires `://` and a host. Bracket IPv6, limit ports to
+/// `1..=65535` and reject userinfo and backslashes. [`GOAT_APP_LINKS`] requires `scheme://name`
+/// with a plain name and URL characters only.
 pub fn validate_open_url(
     raw: &str,
     policy: &UrlOpenPolicy,

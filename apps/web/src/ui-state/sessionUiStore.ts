@@ -10,10 +10,7 @@ const UI_KEY_PREFIX = "goat2.ui.v3.";
 const PER_RUN_KEY_PREFIX = "goat2.ui.v2.";
 /** The key before #6023: one for every owner of this origin. */
 const SHARED_KEY = "goat2.ui.v1";
-/**
- * What the shared key hands over. It names no owner, so only layout that says nothing about an account goes: the rail's
- * built-in destinations and which panes are open. Pins, rail bots, provider choices, navigation and read state stay.
- */
+/** The shared key has no owner, so migrate only built-in rail destinations and pane visibility. */
 const SHARED_SETTINGS = [
   "railPrefs", "sidebarOpen", "panelOpen", "threadsFoldOpen", "snoozedShelfOpen",
 ] as const satisfies ReadonlyArray<keyof UiState>;
@@ -29,11 +26,8 @@ export function sessionUiStore(client: HostClient, initial: Partial<UiState>, sc
   return new UiStore(initial, key);
 }
 
-/**
- * A verified owner without a v3 key takes the state it kept under its current per-run key (same owner, same host run),
- * else the layout from the shared pre-#6023 key. The adopted per-run key is removed (other hosts' per-run keys are left
- * to their own owners), and the shared key goes after its one hand-over so a later account never takes it.
- */
+/** Seed missing v3 state from the same owner’s current run or from shared layout.
+ * Remove only that run’s key and the shared key so another account cannot inherit them. */
 function adoptEarlierUi(key: string, runScope: string | null): void {
   try {
     const perRunKey = runScope ? PER_RUN_KEY_PREFIX + runScope : null;

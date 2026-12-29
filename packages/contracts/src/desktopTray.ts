@@ -1,4 +1,3 @@
-/** A thread row in the desktop tray menu. */
 interface DesktopTrayThread {
   readonly environmentId: string;
   readonly threadId: string;
@@ -33,7 +32,6 @@ interface DesktopTrayComputerUse {
   readonly targets: readonly DesktopTrayComputerUseTarget[];
 }
 
-/** What a tray pick asks the renderer to do. */
 type DesktopTrayAction =
   | ({ readonly kind: "open-thread" } & Pick<DesktopTrayThread, "environmentId" | "threadId">)
   | { readonly kind: "new-thread" }

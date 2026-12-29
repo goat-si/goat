@@ -1,7 +1,5 @@
-// Settings > Memory for another machine of the fleet (host_status remoteMemory): the page's memory calls go to that
-// machine's memory store over Pen 2. Memory commands and its memory settings carry the machine; any other command the
-// page sends (e.g. a bot's memory isolation, which belongs to that machine's bots) is refused here instead of running
-// on this host. The status feed subscribes to that machine's memory status (filtered snapshots its host forwards).
+// Scope memory commands, settings and status to the remote machine over Pen 2.
+// Reject unrelated commands to prevent local writes.
 import type { ClientFrame, MachineRef } from "@goat2/contracts-rs";
 import type { CommandBody, CommandResult } from "./wire.ts";
 import type { Transport } from "./transport.ts";

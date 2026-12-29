@@ -5,6 +5,7 @@
 // stays locked with its reason when this host cannot forward update_bot or the Hub cannot be reached.
 import { act, createElement } from "react";
 import { beforeAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { flushCommands as flush } from "./__tests__/botChatFixtures.tsx";
 import { ModelPicker as DeferredModelPicker } from "../providers/deferredModelPicker.ts";
 
 vi.mock("@legendapp/list/react", () => ({
@@ -44,12 +45,6 @@ afterEach(() => {
   setWebLocaleForTest(null);
   HTMLElement.prototype.scrollIntoView = origScrollIntoView;
 });
-
-async function flush() {
-  await act(async () => {
-    for (let i = 0; i < 10; i += 1) await Promise.resolve();
-  });
-}
 
 /** The Hub's own catalog (Claude signed in there, so a cross-provider switch is offered). */
 function hubCatalog(): ServerProviderEntry[] {

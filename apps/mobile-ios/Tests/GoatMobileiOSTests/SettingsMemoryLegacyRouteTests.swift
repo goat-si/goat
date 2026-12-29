@@ -2,6 +2,16 @@ import Foundation
 import Testing
 @testable import GoatMobileiOSCore
 
+extension ControlledMemoryTestClient {
+    @MainActor
+    func legacyRoute(on environmentID: String, params: [String: String] = [:]) -> SettingsMemoryRouteViewModel {
+        var routeParams = params
+        routeParams["environmentId"] = environmentID
+        let machine = SettingsMachineRecord(id: environmentID, label: "Legacy Mac", status: .online)
+        return SettingsMemoryRouteViewModel(params: routeParams, machines: [machine], client: self)
+    }
+}
+
 /// Red-first behavioral tests for P1-1: host-type/support/permission branching and legacy deep links.
 /// RN truth: origin/goat2 apps/mobile/src/features/settings/SettingsMemoryRouteScreen.tsx:225-272,506-1639.
 @Suite("Settings Memory legacy route and deep links")
@@ -12,18 +22,10 @@ struct SettingsMemoryLegacyRouteTests {
     private let memoryID = "00000000-0000-4000-8000-000000000002"
     private let resolutionID = "00000000-0000-4000-8000-000000000006"
 
-    private var legacyMachine: SettingsMachineRecord {
-        SettingsMachineRecord(id: legacyEnvID, label: "Legacy Mac", status: .online)
-    }
-
     @Test func legacyHostBranchesBySupportAndPermissionsAndGoat2StillRendersV2() async throws {
         // 1. Supported legacy host with permissions renders legacy MemoryConnected, NOT V2.
         let legacyClient = ControlledMemoryTestClient()
-        let legacyRoute = SettingsMemoryRouteViewModel(
-            params: ["environmentId": legacyEnvID],
-            machines: [legacyMachine],
-            client: legacyClient
-        )
+        let legacyRoute = legacyClient.legacyRoute(on: legacyEnvID)
         await legacyRoute.load()
         defer { legacyRoute.stop() }
 
@@ -39,11 +41,7 @@ struct SettingsMemoryLegacyRouteTests {
         // 2. Unsupported legacy host shows update/reconnect help (SettingsMemoryRouteScreen.tsx:253-259).
         let unsupportedClient = ControlledMemoryTestClient()
         unsupportedClient.reachabilityOverride = [legacyEnvID: false]
-        let unsupportedRoute = SettingsMemoryRouteViewModel(
-            params: ["environmentId": legacyEnvID],
-            machines: [legacyMachine],
-            client: unsupportedClient
-        )
+        let unsupportedRoute = unsupportedClient.legacyRoute(on: legacyEnvID)
         await unsupportedRoute.load()
         defer { unsupportedRoute.stop() }
 
@@ -56,11 +54,7 @@ struct SettingsMemoryLegacyRouteTests {
         deniedClient.accessSnapshotOverride[legacyEnvID] = GoatCoreLegacyMemoryAccessSnapshot(
             authenticated: true, permissions: [], proxiedByHub: false, isGoat2Pen: false
         )
-        let deniedRoute = SettingsMemoryRouteViewModel(
-            params: ["environmentId": legacyEnvID],
-            machines: [legacyMachine],
-            client: deniedClient
-        )
+        let deniedRoute = deniedClient.legacyRoute(on: legacyEnvID)
         await deniedRoute.load()
         defer { deniedRoute.stop() }
 
@@ -76,11 +70,7 @@ struct SettingsMemoryLegacyRouteTests {
             proxiedByHub: false,
             isGoat2Pen: false
         )
-        let revokeRoute = SettingsMemoryRouteViewModel(
-            params: ["environmentId": legacyEnvID],
-            machines: [legacyMachine],
-            client: revokeClient
-        )
+        let revokeRoute = revokeClient.legacyRoute(on: legacyEnvID)
         await revokeRoute.load()
         defer { revokeRoute.stop() }
         #expect(revokeRoute.state == .legacyConnected)
@@ -120,15 +110,10 @@ struct SettingsMemoryLegacyRouteTests {
 
     @Test func legacyMemoryIdDeepLinkOpensDetailWithEditorAndMoveControl() async throws {
         let client = ControlledMemoryTestClient()
-        let route = SettingsMemoryRouteViewModel(
-            params: [
-                "environmentId": legacyEnvID,
-                "memorySpaceId": spaceID,
-                "memoryId": memoryID,
-            ],
-            machines: [legacyMachine],
-            client: client
-        )
+        let route = client.legacyRoute(on: legacyEnvID, params: [
+            "memorySpaceId": spaceID,
+            "memoryId": memoryID,
+        ])
         await route.load()
         defer { route.stop() }
 
@@ -158,16 +143,11 @@ struct SettingsMemoryLegacyRouteTests {
 
     @Test func legacyResolutionIdDeepLinkTargetsResolutionInDetailHistory() async throws {
         let client = ControlledMemoryTestClient(legacyMemoryFixture: .resolutionHistory)
-        let route = SettingsMemoryRouteViewModel(
-            params: [
-                "environmentId": legacyEnvID,
-                "memorySpaceId": spaceID,
-                "memoryId": memoryID,
-                "resolutionId": resolutionID,
-            ],
-            machines: [legacyMachine],
-            client: client
-        )
+        let route = client.legacyRoute(on: legacyEnvID, params: [
+            "memorySpaceId": spaceID,
+            "memoryId": memoryID,
+            "resolutionId": resolutionID,
+        ])
         await route.load()
         defer { route.stop() }
 
@@ -182,15 +162,10 @@ struct SettingsMemoryLegacyRouteTests {
 
     @Test func legacyProjectDeepLinkOpensProjectSettingsAndLoadsBinding() async throws {
         let client = ControlledMemoryTestClient()
-        let route = SettingsMemoryRouteViewModel(
-            params: [
-                "environmentId": legacyEnvID,
-                "projectKey": "synthetic-project",
-                "projectEnvironmentId": legacyEnvID,
-            ],
-            machines: [legacyMachine],
-            client: client
-        )
+        let route = client.legacyRoute(on: legacyEnvID, params: [
+            "projectKey": "synthetic-project",
+            "projectEnvironmentId": legacyEnvID,
+        ])
         await route.load()
         defer { route.stop() }
 
@@ -206,15 +181,10 @@ struct SettingsMemoryLegacyRouteTests {
 
     @Test func legacyThreadDeepLinkFiltersByOriginAndEnablesThreadScope() async throws {
         let client = ControlledMemoryTestClient(legacyMemoryFixture: .threadEvidence)
-        let route = SettingsMemoryRouteViewModel(
-            params: [
-                "environmentId": legacyEnvID,
-                "threadId": "synthetic-source-thread",
-                "threadEnvironmentId": legacyEnvID,
-            ],
-            machines: [legacyMachine],
-            client: client
-        )
+        let route = client.legacyRoute(on: legacyEnvID, params: [
+            "threadId": "synthetic-source-thread",
+            "threadEnvironmentId": legacyEnvID,
+        ])
         await route.load()
         defer { route.stop() }
 
@@ -234,11 +204,7 @@ struct SettingsMemoryLegacyRouteTests {
     @Test func legacyRouteIntegratesConfigureSectionsAndAdminOnlyReadFallback() async throws {
         // Full permissions mount generation, sync diagnostics, sharing, and import sections.
         let fullClient = ControlledMemoryTestClient()
-        let fullRoute = SettingsMemoryRouteViewModel(
-            params: ["environmentId": legacyEnvID],
-            machines: [legacyMachine],
-            client: fullClient
-        )
+        let fullRoute = fullClient.legacyRoute(on: legacyEnvID)
         await fullRoute.load()
         defer { fullRoute.stop() }
 
@@ -256,11 +222,7 @@ struct SettingsMemoryLegacyRouteTests {
             proxiedByHub: false,
             isGoat2Pen: false
         )
-        let adminRoute = SettingsMemoryRouteViewModel(
-            params: ["environmentId": legacyEnvID],
-            machines: [legacyMachine],
-            client: adminOnlyClient
-        )
+        let adminRoute = adminOnlyClient.legacyRoute(on: legacyEnvID)
         await adminRoute.load()
         defer { adminRoute.stop() }
 

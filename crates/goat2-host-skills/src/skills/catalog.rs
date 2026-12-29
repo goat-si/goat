@@ -1,12 +1,5 @@
-//! The skills of each root, kept between listings.
-//!
-//! Reading a root opens, hashes and parses every SKILL.md in it. A listing takes a root from memory
-//! only while the root's [Print] still matches what is on disk, so a skill written just before the
-//! listing is always in it. [super::catalog_watch] reads changed roots again on its own and tells
-//! the listeners, which keep a copy of the skills outside this crate.
-//!
-//! Only listings use this. The text of a skill that goes into a turn is read from disk when the turn
-//! is made, and a turn already made never changes.
+//! Reuse listings only while [Print] matches disk. [super::catalog_watch] refreshes changed roots
+//! and notifies listeners. Turns always read fresh text from disk.
 
 use std::collections::HashMap;
 use std::fs;
@@ -21,13 +14,11 @@ use super::{DiscoveredSkillRoot, MAX_FILE};
 
 /// Roots kept; the one listed longest ago goes first.
 const MAX_ROOTS: usize = 128;
-/// A file changed this close to its read may change again without a new time stamp, so what was
-/// read is not served from memory yet.
+/// Recent writes can share a timestamp, so wait before reusing a listing.
 const SETTLE: Duration = Duration::from_secs(2);
 
 struct CachedRoot {
     skills: Arc<Vec<ScannedSkill>>,
-    /// The folders below the root that hold them.
     containers: Vec<PathBuf>,
     /// None when what was read may not be served again (see [SETTLE]).
     print: Option<Print>,
@@ -38,15 +29,13 @@ struct CachedRoot {
 
 type Listener = Arc<dyn Fn() + Send + Sync>;
 
-/// The kept roots and their watcher. The watcher's thread holds only [Kept], never the catalog, so
-/// dropping the last handle ends the thread before it returns (see [Watch::stop] for a listener's).
+/// The watcher owns only [Kept] so dropping the last catalog handle stops it.
 #[derive(Default)]
 pub(super) struct Catalog {
     pub(super) kept: Arc<Kept>,
     watch: Mutex<Watch>,
 }
 
-/// What listings and the watcher's thread share: the cached roots and the listeners for changes.
 #[derive(Default)]
 pub(super) struct Kept {
     roots: Mutex<HashMap<RootKey, CachedRoot>>,
@@ -71,8 +60,7 @@ pub(super) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Catalog {
-    /// The skills of the roots, in root order, from memory where nothing changed. Roots that do not
-    /// exist are watched for, and have no skills.
+    /// List in root order and watch for missing roots.
     pub(super) fn skills_of(&self, roots: &[DiscoveredSkillRoot]) -> Vec<Arc<Vec<ScannedSkill>>> {
         let mut new = false;
         let skills = roots
@@ -109,8 +97,7 @@ impl Drop for Catalog {
 }
 
 impl Kept {
-    /// Reads one root and keeps it. True when its folders differ from what was kept, so the watcher
-    /// has to look at them again.
+    /// Return true if the watcher must refresh its folder list.
     fn read(&self, key: &RootKey, print: Option<Print>) -> (Arc<Vec<ScannedSkill>>, bool) {
         #[cfg(test)]
         self.scans.fetch_add(1, Ordering::Relaxed);
@@ -159,8 +146,7 @@ impl Kept {
         (skills, changed)
     }
 
-    /// The watcher saw a change under these roots: reads them again whatever their print says, and
-    /// tells the listeners when a skill came, went or changed.
+    /// Ignore cached prints after events. Notify listeners only of skill changes.
     pub(super) fn reload(&self, keys: &[RootKey]) {
         let mut changed = false;
         for key in keys {
@@ -190,7 +176,6 @@ impl Kept {
         lock(&self.roots).keys().cloned().collect()
     }
 
-    /// The skills of a root that are folders.
     pub(super) fn folders(&self, key: &RootKey) -> Vec<PathBuf> {
         let skills = lock(&self.roots).get(key).map(|entry| entry.skills.clone());
         let dirs = skills
@@ -215,8 +200,7 @@ fn summary(skills: &[ScannedSkill]) -> Vec<(String, String)> {
         .collect()
 }
 
-/// Reads every skill of a root, the shallow ones first and in name order. A root outside its
-/// confinement folder, and a SKILL.md that is a link or leads out of its folder, give nothing.
+/// Scan shallowest first by name, rejecting root escapes and linked or escaping guides.
 fn scan(key: &RootKey) -> (Vec<ScannedSkill>, Vec<PathBuf>) {
     let found = walk(key);
     let skills = found.skills.into_iter();
@@ -224,9 +208,7 @@ fn scan(key: &RootKey) -> (Vec<ScannedSkill>, Vec<PathBuf>) {
     (skills.collect(), found.containers)
 }
 
-/// What tells two states of a root apart without reading its files: where it really is, and the
-/// identity, size and times of each folder or file that counts (the link itself and its target) and of
-/// the SKILL.md in it.
+/// Compare real paths and metadata for folders, links, targets and guides without reading content.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Print {
     real: PathBuf,
@@ -244,8 +226,7 @@ struct Stamp {
 }
 
 impl Print {
-    /// None when the root cannot be told apart safely: it is not there, a file changed a moment ago,
-    /// or the system has no change time (Windows), where every listing reads the files.
+    /// Skip reuse for missing or unsettled roots and systems without change times.
     fn of(key: &RootKey) -> Option<Self> {
         let settled = SystemTime::now()
             .checked_sub(SETTLE)?
@@ -261,7 +242,6 @@ impl Print {
                 stamp(fs::metadata(&dir)),
                 stamp(fs::symlink_metadata(dir.join("SKILL.md"))),
             ];
-            // A folder always has a stamp where the system gives one.
             stamps[0]?;
             if stamps.iter().flatten().any(|s| s.changed >= settled) {
                 return None;

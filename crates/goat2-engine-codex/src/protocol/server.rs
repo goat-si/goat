@@ -190,7 +190,6 @@ pub struct ItemNotification {
     pub completed_at_ms: Option<i64>,
 }
 
-/// A streamed text chunk.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Delta {

@@ -1,15 +1,5 @@
-// One owner of Target.setAutoAttach per guest debugger. Observation (automation/OopifRouting.ts), screenshots
-// (CaptureRedaction.ts) and recordings (RecordingRedaction.ts) all need the flattened sessions of cross-process iframes,
-// and Chromium has one auto-attach switch per debugger client: whoever turned it off used to detach the sessions the
-// others still relied on. Each of them now holds a lease here instead:
-// - auto-attach stays on and every iframe session stays attached while any lease is held; the last release detaches
-//   the sessions and turns it off,
-// - new frames attach paused (waitForDebuggerOnStart) while any lease asks for it (a recording), running otherwise,
-// - Chromium reports a target only once, so a lease taken later reads the sessions already attached from targets(),
-// - a lease that no longer wants a session (observation drops sign-in and payment frames) detaches it at once, or, while
-//   another lease may still use it, when that lease is released.
-// No lock: every command a state change needs is sent in the same turn as the change, and Chromium runs a debugger's
-// commands in the order they were sent, so an enable that follows a release is never undone by it.
+// Chromium has one auto-attach switch per debugger and reports each target once. Later leases must read targets().
+// Send commands in the same turn as each state change so Chromium processes releases and enables in order.
 import { buildWorkletSafeAutoAttach } from "./cdpAutoAttach.ts";
 
 type MessageListener = (event: unknown, method: string, params: unknown, sessionId?: string) => void;
@@ -31,22 +21,16 @@ export interface AttachedFrameTarget {
 export interface AutoAttachLeaseOptions {
   /** New frames wait for Runtime.runIfWaitingForDebugger; the holder must resume each one. */
   readonly paused?: boolean;
-  /** Sends this lease's commands (a holder with its own deadlines); default: the debugger itself. */
   readonly send?: (method: string, params: Record<string, unknown>, sessionId: string | undefined) => Promise<unknown>;
-  /** A frame attached, or its address changed. Told once the event was handled, so it may drop the session. */
   readonly onTarget?: (target: AttachedFrameTarget) => void;
-  /** A session ended (detached, its frame removed or its parent session gone). */
   readonly onSessionGone?: (sessionId: string) => void;
   /** The debugger detached: the lease, auto-attach and every session are gone. */
   readonly onLost?: () => void;
 }
 
 export interface AutoAttachLease {
-  /** False after release() and after the debugger detached. */
   readonly active: () => boolean;
-  /** Turns auto-attach on for the tab's own session (undefined) or a child session. Repeating it is harmless. */
   readonly enable: (sessionId?: string) => Promise<void>;
-  /** True once an enable of this session was answered and nothing tore it down since. */
   readonly isEnabled: (sessionId?: string) => boolean;
   /** The attached cross-process iframes, parents before their children. */
   readonly targets: () => ReadonlyArray<AttachedFrameTarget>;
@@ -70,7 +54,6 @@ interface Holder {
 const createAutoAttachCoordinator = (debuggee: AutoAttachDebuggee): AutoAttachCoordinator => {
   const holders = new Set<Holder>();
   const attached = new Map<string, AttachedFrameTarget>();
-  /** Sessions auto-attach was turned on for ("" is the tab's own): the mode sent, and whether it was answered. */
   const enabled = new Map<string, { readonly paused: boolean; answered: boolean }>();
   /** Sessions a holder dropped while another one may still use them. */
   const unwanted = new Map<string, Holder>();
@@ -230,7 +213,6 @@ const createAutoAttachCoordinator = (debuggee: AutoAttachDebuggee): AutoAttachCo
 
 const coordinators = new WeakMap<object, AutoAttachCoordinator>();
 
-/** The debugger's coordinator (BrowserControlSession.autoAttach), for holders that are handed the debugger alone. */
 export const autoAttachCoordinatorFor = (debuggee: AutoAttachDebuggee): AutoAttachCoordinator => {
   let coordinator = coordinators.get(debuggee);
   if (!coordinator) coordinators.set(debuggee, (coordinator = createAutoAttachCoordinator(debuggee)));

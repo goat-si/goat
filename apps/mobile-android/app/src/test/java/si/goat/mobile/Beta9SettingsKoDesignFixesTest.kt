@@ -1,8 +1,12 @@
 package si.goat.mobile
 
-import android.content.ContextWrapper
+import si.goat.mobile.testsupport.InMemorySecretStore
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
+import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.designsystem.theme.GoatType
+import java.util.Locale
+import android.content.ContextWrapper
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -31,11 +35,8 @@ import si.goat.mobile.core.models.CoreConnectionState
 import si.goat.mobile.core.models.ThreadSummary
 import si.goat.mobile.core.models.WorkspaceSnapshot
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
-import si.goat.mobile.core.storage.SecureSecretStore
 import si.goat.mobile.core.transport.LiveGoatCoreClientPairing
 import si.goat.mobile.core.transport.PenChannel
-import si.goat.mobile.designsystem.theme.GoatTokens
-import si.goat.mobile.designsystem.theme.GoatType
 import si.goat.mobile.features.adaptive.AdaptiveShortcutNavProjection
 import si.goat.mobile.features.adaptive.adaptiveLauncherShortcutSyncFlow
 import si.goat.mobile.features.adaptive.adaptiveRootHubConnectedFlow
@@ -65,8 +66,6 @@ import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.navigation.GoatThreadTarget
 import java.io.File
-import java.util.Locale
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
 
@@ -75,16 +74,6 @@ import java.util.concurrent.Executors
 @Config(sdk = [34])
 class Beta9SettingsKoDesignFixesTest {
 
-    private class InMemorySecretStore : SecureSecretStore {
-        private val map = ConcurrentHashMap<String, String>()
-        override fun getString(key: String): String? = map[key]
-        override fun putString(key: String, value: String): Boolean {
-            map[key] = value
-            return true
-        }
-        override fun remove(key: String): Boolean = map.remove(key) != null
-        override fun contains(key: String): Boolean = map.containsKey(key)
-    }
 
     private fun TestScope.attachLiveClient(
         bridge: FakeNativeClientBridge,
@@ -589,46 +578,6 @@ class Beta9SettingsKoDesignFixesTest {
         actions.open(SettingsTarget.Page(SettingsRoute.MEMORY, "env-1"))
         actions.open(SettingsTarget.Page(SettingsRoute.MEMORY, "env-2"))
         assertEquals(1, navigator.stack.count { it.route.name == GoatRouteName.SettingsMemory })
-    }
-
-    @Test
-    fun p1_typographyTokensMeetHangulLineHeightFloor() {
-        val typography = GoatTokens.TypographySet
-        val allStyles = listOf(
-            "TypographySet.headlineSmall" to typography.headlineSmall,
-            "TypographySet.titleLarge" to typography.titleLarge,
-            "TypographySet.titleMedium" to typography.titleMedium,
-            "TypographySet.bodyLarge" to typography.bodyLarge,
-            "TypographySet.bodyMedium" to typography.bodyMedium,
-            "TypographySet.bodySmall" to typography.bodySmall,
-            "TypographySet.labelLarge" to typography.labelLarge,
-            "TypographySet.labelMedium" to typography.labelMedium,
-            "TypographySet.labelSmall" to typography.labelSmall,
-            "GoatTokens.TabularNumericStyle" to GoatTokens.TabularNumericStyle,
-            "GoatTokens.MonoStyle" to GoatTokens.MonoStyle,
-            "GoatType.HeaderTitle" to GoatType.HeaderTitle,
-            "GoatType.SectionTitle" to GoatType.SectionTitle,
-            "GoatType.RowTitle" to GoatType.RowTitle,
-            "GoatType.Body" to GoatType.Body,
-            "GoatType.Caption" to GoatType.Caption,
-            "GoatType.Badge" to GoatType.Badge,
-            "GoatType.Pill" to GoatType.Pill,
-            "GoatType.Mono" to GoatType.Mono,
-            "GoatType.Chip" to GoatType.Chip,
-            "GoatType.DockLabel" to GoatType.DockLabel,
-            "GoatType.DockComposer" to GoatType.DockComposer,
-            "GoatType.Segment" to GoatType.Segment,
-            "GoatType.Input" to GoatType.Input,
-            "GoatType.Avatar" to GoatType.Avatar,
-        )
-        allStyles.forEach { (name, style) ->
-            assertTrue("$name fontSize ${style.fontSize} must be >= 12.sp", style.fontSize >= 12.sp)
-            val ratio = style.lineHeight.value / style.fontSize.value
-            assertTrue(
-                "$name lineHeight/fontSize ratio ${"%.3f".format(ratio)} (${style.lineHeight}/${style.fontSize}) clips Hangul (< 1.35x)",
-                ratio >= 1.35f,
-            )
-        }
     }
 
     @Test

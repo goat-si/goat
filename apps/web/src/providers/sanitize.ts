@@ -179,7 +179,6 @@ export function sanitizeProviderEntry(raw: unknown): ServerProviderEntry | null 
   };
 }
 
-/** Validate and sanitize every entry of a `providers` frame individually. */
 export function sanitizeProviderEntries(raw: unknown): ServerProviderEntry[] {
   if (!Array.isArray(raw)) {
     console.warn("[goat2] Ignoring malformed providers frame (providers): expected array");

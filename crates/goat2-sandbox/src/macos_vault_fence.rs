@@ -1,7 +1,5 @@
-//! The macOS side of the Vault fence ([crate::vault_fence]): a Seatbelt profile that allows by default.
-//!
-//! The text is built and tested on every system. Only macOS can load it. The last matching rule decides,
-//! so the rules follow the order of the plan, and the denies for named files come last.
+//! Compile default-allow [crate::vault_fence] profiles anywhere and load only on macOS. Preserve
+//! plan order and deny named files last because Seatbelt uses the last match.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -23,12 +21,9 @@ const DENIED_SERVICES: &[&str] = &[
     "com.apple.CoreAuthentication.daemon.libxpc",
 ];
 
-/// Services of the system that start a program for whoever asks, outside the profile of the one that asked. All of a
-/// service's names begin with one of these.
-///
-/// `simctl spawn` runs any program in a simulator, where it reads the files of this Mac. Previews and tests of Xcode and
-/// Shortcuts with a shell script run what an agent wrote too. Builds that ask the simulator service, for example for an asset
-/// catalog, may fail.
+/// Block service prefixes that run code outside the profile, including `simctl spawn`, Xcode
+/// previews and tests, and Shortcuts scripts. Builds using simulator APIs for asset catalogs can
+/// also fail.
 const DENIED_STARTERS: &[&str] = &[
     "com.apple.CoreSimulator.",
     "com.apple.dt.previewsd",
@@ -36,9 +31,8 @@ const DENIED_STARTERS: &[&str] = &[
     "com.apple.siri.VoiceShortcuts",
 ];
 
-/// Asking launchd or another program to start something, which would then run without this profile: a launchd
-/// job, a document or program opened through LaunchServices, and an Apple event. The profile allows by default,
-/// so each needs its own rule.
+/// Explicitly deny each external launch route under default allow, including launchd jobs,
+/// LaunchServices and Apple events.
 const DENIED_STARTS: &[&str] = &["job-creation", "lsopen", "appleevent-send"];
 
 /// An older state of the disk would show the hidden folders under a new name.
@@ -47,12 +41,9 @@ const DENIED_MOUNTS: &[&str] = &["fs-snapshot-mount"];
 /// The tops of the disk that holds the home folders. See `above_hidden`.
 const DISK_TOPS: &[&str] = &["/", "/System/Volumes/Data"];
 
-/// Ways to press keys and buttons in other programs. The agent runs in GOAT's name, so a permission a person gave GOAT
-/// for this counts for the agent too. A program that receives input checks only that permission, never the sender's
-/// profile, so the sender must not get as far as sending.
-///
-/// The Accessibility API finds a program by a name of its own for each process, which makes it a local name. Posted
-/// events go through the window server. Without it an agent cannot show windows or take screenshots either.
+/// Recipients trust GOAT's input permissions without checking the agent profile. Block per-process
+/// Accessibility lookups and window server access to prevent injected input. This also prevents
+/// windows and screenshots.
 const DENIED_INPUT: &[&str] = &[
     "hid-control",
     "mach-lookup (local-name \"com.apple.axserver\")",
@@ -60,8 +51,7 @@ const DENIED_INPUT: &[&str] = &[
     "mach-lookup (global-name \"com.apple.windowserver.active\")",
 ];
 
-/// Looking into other processes and getting control of them. A program and what it started stay visible to
-/// each other.
+/// Restrict process inspection and control while preserving visibility within the process tree.
 const OWN_PROCESSES_ONLY: &[&str] = &[
     "process-info*",
     "mach-priv-task-port",
@@ -69,12 +59,10 @@ const OWN_PROCESSES_ONLY: &[&str] = &[
     "mach-task-inspect",
 ];
 
-/// The name of a service that does not exist. Only a fence profile denies its lookup, which is how the host finds what still
-/// runs behind one (`macos_fenced_processes`).
+/// Deny lookup of this absent service to identify fenced processes in `macos_fenced_processes`.
 pub(crate) const FENCE_MARKER: &str = "si.goat.vault-fence.marker";
 
-/// A name of the same kind for one path at which a fence lets nobody make anything. The kernel answers for files that are there
-/// only, and this tells the host about the others.
+/// Mark creation denials for missing paths that the kernel cannot query directly.
 pub(crate) fn kept_free_marker(path: &Path) -> String {
     let digest = Sha256::digest(path.as_os_str().as_encoded_bytes());
     let digest: String = digest[..16]
@@ -102,8 +90,7 @@ pub fn compile_vault_fence_profile(plan: &FencePlan) -> Result<String, SandboxEr
     ];
 
     let mut pinned: BTreeSet<&Path> = BTreeSet::new();
-    // `clonefile` copies a folder with everything in it, and the kernel asks about the folder alone. So nobody may clone one
-    // that something hidden lies in.
+    // `clonefile` checks only the root of a recursive copy. Block ancestors of hidden paths.
     let mut above_hidden: BTreeSet<&Path> = DISK_TOPS.iter().map(Path::new).collect();
     for step in &plan.mounts {
         match step {
@@ -131,8 +118,8 @@ pub fn compile_vault_fence_profile(plan: &FencePlan) -> Result<String, SandboxEr
                 allow_lookup(plan, path, &mut rule)?;
             }
             FenceMount::Protect { path } => {
-                // A hard link would give the file a second name, which these rules do not cover. A clone is a file of its own, and
-                // some programs copy with one.
+                // Hard links alias protected files under unchecked names. Clones are independent
+                // copies.
                 for operation in ["file-write*", "file-link"] {
                     rule("deny", operation, "subpath", path)?;
                 }
@@ -171,8 +158,7 @@ pub fn compile_vault_fence_profile(plan: &FencePlan) -> Result<String, SandboxEr
     for path in &plan.missing_parents {
         rule("deny", "file-write-create", "literal", path)?;
     }
-    // A data folder given as a link: whoever replaces the link or a folder above it decides what the next
-    // session hides.
+    // Replacing a data link or its ancestor would redirect the next session's fence.
     for (given, _) in &plan.aliases {
         pinned.insert(given);
         pinned.extend(folders_above(given));
@@ -260,8 +246,7 @@ fn names(plan: &FencePlan, path: &Path) -> Result<Vec<String>, SandboxError> {
     out.iter().map(|name| escape_sbpl_string(name)).collect()
 }
 
-/// Put this process and everything it starts behind the fence of `policy`. After a refusal the caller must
-/// exit without starting the program.
+/// Fence this process and descendants. Exit without launching the program on refusal.
 #[cfg(target_os = "macos")]
 pub fn enter_vault_fence(
     policy: &crate::vault_fence::VaultFencePolicy,
@@ -269,8 +254,7 @@ pub fn enter_vault_fence(
     enter_vault_fence_with(policy, None).map(drop)
 }
 
-/// [enter_vault_fence] with the profile that [crate::compile_vault_fence] made earlier. It is used only when it belongs to
-/// the profile this process needs now.
+/// [enter_vault_fence] reusing [crate::compile_vault_fence] output only for an exact profile match.
 #[cfg(target_os = "macos")]
 pub fn enter_vault_fence_with(
     policy: &crate::vault_fence::VaultFencePolicy,

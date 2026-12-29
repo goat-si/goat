@@ -1,4 +1,3 @@
-// Danger Zone & Mesh Unbind Card for Settings > Account (Web/Desktop).
 import type { CSSProperties } from "react";
 import { useWebT } from "../i18n/index.ts";
 import { INK, LINE, MUTED, text } from "../providers/ui.tsx";

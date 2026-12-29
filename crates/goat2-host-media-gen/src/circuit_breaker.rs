@@ -1,8 +1,4 @@
-//! Bounded per-provider circuit breaker for official BYOK media APIs (`openai`, `google`, `xai`).
-//!
-//! Protects callers from cascading latency and repeated failing requests when an upstream BYOK
-//! vendor is degraded, rate-limited, or rejecting credentials. Every transition is exposed in
-//! deterministic `*_at(now)` form so unit tests run with zero wall-clock sleeps.
+//! Per-provider BYOK circuit breakers with explicit timestamps for deterministic tests.
 
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
@@ -29,12 +25,10 @@ pub const DEFAULT_HALF_OPEN_MAX_PROBES: usize = 1;
 /// Default consecutive probe successes needed to close a `HalfOpen` circuit.
 pub const DEFAULT_HALF_OPEN_SUCCESS_THRESHOLD: usize = 1;
 
-/// Default bounded capacity of tracked provider keys.
 pub const DEFAULT_MAX_TRACKED_PROVIDERS: usize = 64;
 
 const MAX_SUMMARY_CHARS: usize = 200;
 
-/// Configuration validation error for [`ByokCircuitConfig`].
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ByokCircuitConfigError {
     #[error("failure_threshold must be >= 1")]
@@ -53,7 +47,6 @@ pub enum ByokCircuitConfigError {
     ZeroMaxTrackedProviders,
 }
 
-/// Validated configuration for [`ByokCircuitBreaker`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ByokCircuitConfig {
     pub failure_threshold: usize,
@@ -299,7 +292,6 @@ impl ByokCircuitBreaker {
             .or_insert_with(|| CircuitEntry::new_closed(now));
         entry.last_activity = now;
 
-        // Transition Open -> HalfOpen once cooldown has elapsed.
         if let EntryState::Open {
             opened_at,
             failure_count,
@@ -629,11 +621,8 @@ impl ByokCircuitBreaker {
     }
 }
 
-/// RAII call permit issued by [`ByokCircuitBreaker::acquire`].
-///
-/// Dropping a permit without calling [`Self::record_success`] or [`Self::record_failure`] releases
-/// any half-open probe slot neutrally so cancelled futures or client/content errors never deadlock
-/// or falsely trip the breaker.
+/// Dropping an unreported permit releases its half-open slot without counting a failure,
+/// so cancellation and client errors cannot block probes or trip the circuit.
 pub struct ByokCircuitPermit {
     breaker: ByokCircuitBreaker,
     provider: String,

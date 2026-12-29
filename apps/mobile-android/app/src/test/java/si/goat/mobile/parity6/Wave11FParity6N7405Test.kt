@@ -1,6 +1,5 @@
 package si.goat.mobile.parity6
 
-import java.io.File
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
@@ -93,12 +92,6 @@ class Wave11FParity6N7405Test {
     }
 
     private fun testScope(): TestScope = TestScope(UnconfinedTestDispatcher())
-
-    private fun repoRoot(): File {
-        return generateSequence(File(".").canonicalFile) { it.parentFile }
-            .firstOrNull { File(it, "docs/design/devlog/2026-12-19-wave11f-android-parity4.md").isFile }
-            ?: error("Repo root not found from ${File(".").absolutePath}")
-    }
 
     @Test
     fun n7_405_leavingThreadKeepsRecordingAndEdgePillFinishesIntoRegisteredDraft() {
@@ -447,29 +440,5 @@ class Wave11FParity6N7405Test {
         } finally {
             registry.dispose()
         }
-    }
-
-    @Test
-    fun n7_405_mountTableHoistsDictationOwnershipAndNoStopStripUnderTheHeader() {
-        val devlog = File(repoRoot(), "docs/design/devlog/2026-12-19-wave11f-android-parity4.md")
-        assertTrue("Missing parity4 devlog", devlog.isFile)
-        val lines = devlog.readLines()
-
-        val dictationRow = lines.firstOrNull { it.startsWith("| Dictation in the composer") }
-            ?: error("Missing dictation mount table row")
-        assertFalse(
-            "Dictation mount row must not construct a per-thread VoiceInputViewModel that stops on back",
-            dictationRow.contains("viewModel(key = \"voice:\$threadId\")"),
-        )
-        assertTrue(
-            "Dictation mount row must reference hoisted GlobalVoiceInputRegistry ownership",
-            dictationRow.contains("GlobalVoiceInputRegistry"),
-        )
-
-        // Owner 2026-12-26: the emergency stop left the strip under the header for the thread's one status pill above the
-        // composer (ThreadActivityPill.kt, ThreadActivityPillTest), so no second stop control is mounted under the header.
-        val screen = listOf(File("src/main/java"), File("app/src/main/java"), File("apps/mobile-android/app/src/main/java"))
-            .first { it.isDirectory }.resolve("si/goat/mobile/features/threads/detail/ThreadDetailScreen.kt").readText()
-        assertFalse("No automation strip under the thread header", screen.contains("Wave11FAutomationStripSlot"))
     }
 }

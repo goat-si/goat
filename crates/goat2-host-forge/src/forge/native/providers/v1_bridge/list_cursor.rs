@@ -1,7 +1,5 @@
-//! The helper's list cursor (`apps/forge-helper/src/list-cursor.ts`, adapted from v1
-//! `pullRequestListCursor.ts:18-61`): an inclusive `updatedAt` boundary that keeps the numbers
-//! already delivered at that instant, so equal-time rows spanning pages are neither lost nor
-//! repeated.
+//! `apps/forge-helper/src/list-cursor.ts` (v1 `pullRequestListCursor.ts:18-61`) tracks numbers
+//! delivered at the inclusive `updatedAt` boundary so ties span pages without gaps or repeats.
 
 use std::collections::HashSet;
 
@@ -37,8 +35,7 @@ pub(crate) fn list_scope_hash(
     Ok(format!("{:x}", Sha256::digest(bytes)))
 }
 
-/// `excludeSeenAtBoundary`: drop rows the previous page delivered at its boundary instant, and
-/// repeats within this page.
+/// Exclude duplicates within the page and rows already delivered at the boundary.
 pub(crate) fn exclude_seen_at_boundary(
     cursor: Option<&PullRequestListCursor>,
     items: Vec<PullRequestSummary>,
@@ -62,8 +59,7 @@ pub(crate) fn exclude_seen_at_boundary(
         .collect()
 }
 
-/// `listCursorAt`: the cursor after `items` (the rows this page fetched), advancing
-/// `delivered` by `advance`.
+/// Build the next cursor from fetched rows, increasing `delivered` by `advance`.
 pub(crate) fn list_cursor_at(
     request: &PullRequestListRef,
     scope_id: &str,

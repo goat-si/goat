@@ -1,7 +1,5 @@
-//! File-boundary diff frames, ported from `apps/forge-helper/src/diff-frame.ts:1-42`.
-//!
-//! Native cursors stay within one host process. Their deterministic digest uses serde's sorted
-//! JSON object keys rather than JavaScript insertion order (see the lane's lead decision).
+//! File-boundary frames (`apps/forge-helper/src/diff-frame.ts:1-42`). Process-local cursors hash
+//! serde's sorted JSON keys instead of JavaScript insertion order.
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::{Deserialize, Serialize};
@@ -12,8 +10,7 @@ use crate::forge::ForgeError;
 
 const PREFIX: &str = "goat2-diff-v1:";
 const MAX_FRAME_LENGTH: usize = 1_048_576;
-// The helper's numeric request ids are safe integers. Use the largest safe integer's width,
-// which conservatively reserves space for any such ID in the serialized envelope.
+// Reserve the widest safe integer for the request ID when sizing the envelope.
 const FRAME_ID: u64 = 9_007_199_254_740_991;
 
 #[derive(Deserialize, Serialize)]

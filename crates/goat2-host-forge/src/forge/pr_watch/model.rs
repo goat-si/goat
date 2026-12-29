@@ -1,5 +1,4 @@
-//! The persisted pull request watch model (pr-watches.json) and its pure helpers, moved out of
-//! goat2-host-core's core/pr_watch.rs (Wave F). The host keeps the reads, writes and wakes.
+//! Persistent `pr-watches.json` model and in-memory projections.
 
 use goat2_contracts::{
     PullRequestCheckStatus, PullRequestChecksState, PullRequestDetail, PullRequestMergeability,
@@ -17,8 +16,7 @@ use super::changes::RetainedEvent;
 /// How often the host sweeps its pull request watches.
 pub const INTERVAL: std::time::Duration = std::time::Duration::from_secs(120);
 
-/// Compact in-memory watch projection cached on `Inner` so `with_fence` / `serve_card` reads
-/// watch state in O(1) without touching `pr-watches.json`.
+/// O(1) card reads without opening `pr-watches.json` under `with_fence` or `serve_card`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WatchCardState {
     pub host: String,
@@ -62,16 +60,13 @@ pub struct Pending {
     pub text: String,
     pub cursor: Cursor,
     pub ended: bool,
-    /// The input that carries this update (its client request id: this pending's own id, or a
-    /// block's id), written before it is sent: replay after a crash finds it in the log.
+    /// Persist the individual or batch request ID before sending so crash replay can find it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub batch: Option<String>,
-    /// How many updates that input carries: the thread takes it only while all of them still
-    /// wait (an unwatched PR's update never reaches it with the rest).
+    /// Deliver a batch only while every update still waits, excluding cancelled watches.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub batch_of: Option<usize>,
-    /// The watch's counters before this update, so a newer read rebuilds it from the last
-    /// delivered state. Absent on a final update and on updates older builds wrote.
+    /// Rebuild from the last delivered counters. Absent on final and legacy updates.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base: Option<Base>,
     /// When this PR's first undelivered change was seen: a block lists PRs in this order.
@@ -213,8 +208,7 @@ pub fn wake_ids(w: &Watch) -> Vec<String> {
         .collect()
 }
 
-/// The wake inputs to cancel when `removed` watches stop: never one that also carries an update
-/// of a watch that stays (a block of several PRs), so that update is not lost.
+/// Cancel only inputs that carry no updates for retained watches.
 pub fn cancel_ids<'a>(removed: impl IntoIterator<Item = &'a Watch>, kept: &[Watch]) -> Vec<String> {
     let shared: BTreeSet<String> = kept.iter().flat_map(wake_ids).collect();
     let mut ids: Vec<String> = removed

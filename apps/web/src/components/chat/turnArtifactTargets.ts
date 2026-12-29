@@ -1,10 +1,5 @@
-// GOAT 2 (owner 2026-12-08, lane ART-UX): the artifacts a turn created or updated, as chips after its closing answer,
-// styled like the launched-thread cards (TurnThreadCards.tsx). A turn's artifact.create / artifact.update /
-// artifact.promote calls (direct, or through goat_call) name the artifact by the compact metadata the host keeps on the
-// tool row (tool_output.rs read_artifact_ref: artifactId, version, kind, title), by the whole result while it is
-// live, or, for an update logged before that, by its own arguments. A create or promote logged before that names no
-// artifact until its kept output is read (get_turn_item), as a thread card does. Several writes to one artifact in a
-// turn are one chip with the newest version.
+// Without host metadata or a live result, older updates name the artifact in their arguments,
+// but creates and promotions need get_turn_item. Show only the latest version per artifact per turn.
 import type { OrchestrationV2ProjectedTurnItem, OrchestrationV2TurnItem, RunId } from "@goat2/contracts";
 import { goatCallTarget } from "@goat2/contracts/agentSurface/callArguments";
 import { resolveGoatMcpShippedToolId } from "@goat2/client/runtime/shared/goatMcpToolPresentation";
@@ -15,7 +10,6 @@ import { isRecord } from "~/lib/records.ts";
 
 export type ArtifactCallKind = "create" | "update" | "promote";
 
-/** One artifact a turn wrote: known by id once the row or its kept output names it. */
 export interface TurnArtifactTarget {
   /** Stable within the turn: the artifact id, or the source item's id while the id is unknown. */
   readonly key: string;
@@ -52,7 +46,6 @@ const PATH_KIND: Readonly<Record<string, ArtifactCallKind>> = {
 // mcp__goat__goat_artifact_create, goat.goat_artifact_create, goat-<id>_goat_artifact_create.
 const TOOL_NAME = /(?:^|[._:-]|__)goat_artifact_(create|update|promote)$/;
 
-/** The artifact path a call ran and the arguments it ran with, or null for any other tool. */
 export function artifactCallTarget(
   toolName: string | null | undefined,
   input: unknown,
@@ -199,10 +192,6 @@ export function turnArtifactTargetsEqual(
   );
 }
 
-/**
- * Puts the artifacts each run wrote in one chip row after its closing answer, after the run's thread cards when it
- * has both.
- */
 export function attachTurnArtifactCards(
   rows: MessagesTimelineRow[],
   timelineEntries: ReadonlyArray<TimelineEntry>,

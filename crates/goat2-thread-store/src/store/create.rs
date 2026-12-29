@@ -208,7 +208,9 @@ impl Store {
         // intent.
         self.volume_refusal(&id)?;
         // 1. creation intent
-        lock(&self.shared).index.mark(id.as_str(), true, true)?;
+        lock(&self.shared)
+            .index
+            .mark_durable(id.as_str(), true, true)?;
         if stop_after == 1 {
             return Err(StoreError::InvalidEvent("test stop after step 1".into()));
         }

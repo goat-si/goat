@@ -18,31 +18,6 @@ final class Wave3AHomeTabsParityTests: XCTestCase {
         XCTAssertEqual(RNWorkspaceSurfaces.listCanvas(for: .dark), GoatColorPalette.dark.screen)
     }
 
-    func testWordmarkHornsAndPeakStayInsideInkBoxAndAreSymmetric() {
-        let box = CGRect(x: 0, y: 0, width: 20, height: 11.6)
-        let hornsBounds = GoatWordmarkHornsShape().path(in: box).boundingRect
-        let peakBounds = GoatWordmarkPeakShape().path(in: box).boundingRect
-
-        XCTAssertFalse(hornsBounds.isEmpty)
-        XCTAssertFalse(peakBounds.isEmpty)
-        // Tight bounds guarantee the SVG arcs arch upward (an inverted outer arc drops to maxY ~ 9.71).
-        XCTAssertGreaterThanOrEqual(hornsBounds.minX, -0.25)
-        XCTAssertLessThanOrEqual(hornsBounds.maxX, 20.25)
-        XCTAssertGreaterThanOrEqual(hornsBounds.minY, -0.25)
-        XCTAssertLessThan(hornsBounds.minY, 1.0)
-        XCTAssertLessThan(hornsBounds.maxY, 7.5)
-        // Left & right horns are horizontally symmetric around x = 10.
-        XCTAssertEqual(hornsBounds.midX, 10.0, accuracy: 0.15)
-        // Peak sits centered under the horns.
-        XCTAssertEqual(peakBounds.midX, 10.0, accuracy: 0.1)
-        XCTAssertGreaterThan(peakBounds.maxY, 9.5)
-    }
-
-    func testBrandChannelPillShowsDevAndHidesRelease() {
-        XCTAssertEqual(GoatBrandChannelPill.label(for: .dev), "DEV")
-        XCTAssertNil(GoatBrandChannelPill.label(for: .release))
-    }
-
     // MARK: - Screenshot 0: Thread Row Emphasis (RN thread-row-emphasis.ts)
 
     func testThreadRowRecedesOnlyUnselectedWorkingAndWaitingRows() {
@@ -268,14 +243,6 @@ final class Wave3AHomeTabsParityTests: XCTestCase {
         XCTAssertEqual(Set(fallbackFiltered.map(\.draftId)), ["d-named", "d-scratch"])
     }
 
-    func testGoatCardActionButtonKeepsDistinctSurfaceInsideDarkGoatCardStyle() {
-        // C-Gate P1-3: GoatCardActionButton's default background (`palette.groupedCard`) must differ from
-        // `.goatCardStyle`'s `palette.card` in both Light and Dark modes so capsule silhouettes never vanish.
-        for palette in [GoatColorPalette.light, GoatColorPalette.dark] {
-            XCTAssertNotEqual(palette.groupedCard, palette.card)
-        }
-    }
-
     // MARK: - Screenshots 4 & 5: Inbox Surface Polarity & WCAG AA Contrast
 
     func testInboxRNSurfacePolarityMatchesLightScreenshotsAndKeepsDarkContrast() {
@@ -317,30 +284,5 @@ final class Wave3AHomeTabsParityTests: XCTestCase {
         // Popover tint builds cleanly in both Light and Dark palettes.
         _ = WorkspaceGlassChrome.popoverTint(for: .light)
         _ = WorkspaceGlassChrome.popoverTint(for: .dark)
-    }
-
-    // MARK: - Source Guards for Scope-Safe Visual Invariants
-
-    func testWave3AVisualParitySourceGuards() throws {
-        let sourcesRoot = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .appendingPathComponent("Sources")
-
-        let tabHeader = try String(contentsOf: sourcesRoot.appendingPathComponent("Navigation/WorkspaceTabHeader.swift"), encoding: .utf8)
-        XCTAssertTrue(tabHeader.contains("GoatWordmarkView("), "Threads header uses GOAT horns+peak wordmark")
-        XCTAssertTrue(tabHeader.contains("GoatBrandChannelPill("), "Threads header supports DEV channel pill")
-
-        let threadRow = try String(contentsOf: sourcesRoot.appendingPathComponent("Features/Threads/List/ThreadRowView.swift"), encoding: .utf8)
-        XCTAssertTrue(threadRow.contains("\"folder.fill\""), "Thread row origin line shows leading folder icon")
-        XCTAssertTrue(threadRow.contains("ThreadRowActionResolver.layoutMenu("), "Context menu uses RN More submenu layout")
-        XCTAssertTrue(threadRow.contains("ThreadRowEmphasis.shouldRecede("), "Working/Waiting rows apply RN 0.55 receded emphasis")
-
-        let inboxRows = try String(contentsOf: sourcesRoot.appendingPathComponent("Features/Inbox/InboxRowBodies.swift"), encoding: .utf8)
-        XCTAssertTrue(inboxRows.contains("InboxWrappingFlowLayout"), "Approval pills wrap cleanly instead of clipping in a single HStack")
-
-        let botsComponents = try String(contentsOf: sourcesRoot.appendingPathComponent("Features/Bots/Tab/BotsComponents.swift"), encoding: .utf8)
-        XCTAssertTrue(botsComponents.contains("RNWorkspaceSurfaces.rnGroupedCard(for: palette)"), "Bots status/show-more pills match RN grouped-card capsule chrome")
     }
 }

@@ -1,6 +1,7 @@
 //! Prompt blocks, `session/prompt`, settings and config writes.
 
 use super::*;
+use goat2_engine_api::goat_turn::GOAT_TURN_KEY;
 use goat2_engine_api::tagged_section::{defuse_tag, tagged_section};
 
 #[path = "inline_media.rs"]
@@ -336,7 +337,12 @@ impl Shared {
         let conn = self.conn().map_err(|e| failed(&e))?.clone();
         self.flavor.prompt_sent(&self.session_id());
         let mut request = PromptRequest::new(self.session_id(), blocks);
-        if let Some(meta) = meta_of(self.flavor.prompt_meta(&prompt_id_of(&turn_id, prompt_seq))) {
+        let mut meta = self.flavor.prompt_meta(&prompt_id_of(&turn_id, prompt_seq));
+        if let Some(id) = self.goat_turn.lock().expect("goat turn").clone() {
+            meta.get_or_insert_default()
+                .insert(GOAT_TURN_KEY.to_owned(), json!(id));
+        }
+        if let Some(meta) = meta_of(meta) {
             request = request.meta(meta);
         }
         let message = UntypedMessage::new("session/prompt", request).map_err(|e| failed(&e))?;

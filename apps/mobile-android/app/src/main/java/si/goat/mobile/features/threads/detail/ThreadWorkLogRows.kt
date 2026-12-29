@@ -231,10 +231,13 @@ internal fun ThreadWorkActivityRow(
                         fallbackDisplayPath = activity.label,
                     )
                 } ?: FileChangeInlineDiffState.Loading
+                val openFile = si.goat.mobile.features.richcontent.LocalRichContentScope.current?.onGenUiOpenFile
+                val fullDiffPath = (resolvedDiffState as? FileChangeInlineDiffState.Loaded)?.displayPath?.takeIf { it.isNotBlank() }
                 FileChangeInlineDiffCard(
                     state = resolvedDiffState,
                     onCopy = onCopyDiff,
                     onRetry = onRetryInlineDiff,
+                    onOpenFullDiff = if (openFile != null && fullDiffPath != null) { { openFile(fullDiffPath, null) } } else null,
                 )
             } else if (planSteps.isNotEmpty()) {
                 ThreadPlanSteps(planSteps)

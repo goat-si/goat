@@ -1,6 +1,3 @@
-// The automation port implementation (lane P3-B / P3-S): agent tabs, navigation, history, receipts, state events,
-// leased CDP calls (admitLeaseCall + closed param/result schemas), observe() snapshots, ring logs, and popup adoption.
-// dispose() ends only one port's subscriptions; the ledger and tabs survive across reconnects.
 import type { DesktopPreviewTabState } from "../previewContracts.ts";
 import { agentInputOptionsForCdp } from "../Input.ts";
 import { createDocIdentityReader, createSecretFence, filterDraftElements, filterObservationByQuery, liveOriginOf } from "./AutomationSecretFence.ts";
@@ -43,18 +40,12 @@ export function createAutomationPorts(deps: {
   readonly epoch?: string;
   readonly newTabId?: () => string;
   readonly now?: () => number;
-  /** How long openAgentTab waits for the guest before answering unknown (the open still settles when it attaches). */
   readonly openWaitMs?: number;
-  /** Bounded wait after guest attach for the initial navigation to commit before settling openAgentTab (DF-804). */
   readonly openCommitWaitMs?: number;
   readonly egress?: AgentEgressOptions;
-  /** Notifies Manager when a tab's agent CDP lease or stepsInFlight transitions between idle and active. */
   readonly onAgentActivityChange?: (runtimeTabId: string, active: boolean) => void;
-  /** Whether the agent holds this tab may have changed (agentHoldsTab). */
   readonly onAgentHoldChange?: (runtimeTabId: string) => void;
-  /** A paired person took live control of the tab or uses it. */
   readonly onRemotePersonActs?: (runtimeTabId: string) => void;
-  /** The agent, or the paired person driving its tab, uses the tab right now, reads included. */
   readonly onAgentTouch?: (runtimeTabId: string) => void;
 }) {
   const openWaitMs = deps.openWaitMs ?? 30_000;
@@ -65,9 +56,8 @@ export function createAutomationPorts(deps: {
   const now = deps.now ?? Date.now;
   const newTabId = deps.newTabId ?? (() => crypto.randomUUID());
   const ledger = createReceiptLedger(epoch);
-  /** The redaction delivery sessions, one per thread (DeliverySession.ts); memory only (owner decision A). */
   const sessions = createDeliverySessions({ redactText, replacement: REDACTION_REPLACEMENT });
-  /** Post-fill fence (R1-P1-1): blocks evaluate/screenshots after secret fills until navigation. */
+  // Blocks evaluate/screenshots after secret fills until navigation.
   const fence = fenceWithRoutes(createSecretFence(), () => agentTabs, (id) => deps.tabs.state(id));
   const collabGuards = createAutomationCollabGuards();
   const readDoc = createDocIdentityReader(deps.tabs);
@@ -76,36 +66,28 @@ export function createAutomationPorts(deps: {
     tabs: deps.tabs, now, isDestroyed: () => destroyed,
     onDocument: (runtimeTabId) => { if (fence.hasTabFence(runtimeTabId)) void fence.learnCurrentDoc(runtimeTabId, readDoc); },
   });
-  /** runtime tab id -> agent tab. */
   const agentTabs = new Map<string, AgentTab>();
   const emulation = createAgentScopeKeeper({ fence, readDoc, tabs: deps.tabs, tabOf: (id) => agentTabs.get(id) ?? personTabs.releasingTab(id), tabIds: () => agentTabs.keys(), egress: deps.egress, maskUrl: (id, url) => maskAgentUrl(sessions, agentTabs.get(id)?.threadKey, url) });
   const listeners = new Set<(event: AutomationEvent, threadKey: string) => void>();
-  /** Opens waiting for their guest: runtime tab id -> settle. */
   const pendingOpens = new Map<string, (tab: AgentTab) => void>();
-  /** Attached opens waiting for initial navigation commit / loading guard readiness (DF-804). */
   const pendingInitialCommits = new Map<string, () => void>();
   let destroyed = false;
   const liveControls = new Set<ReturnType<typeof createAutomationLiveControl>>();
   const clearLiveControlTab = (runtimeTabId: string) => {
     for (const lc of liveControls) lc.forgetTab(runtimeTabId);
   };
-  /** Every live lease of every port, so destroy() can end them (review P3 on 6f21f94). */
   const allLeases = new Set<(reason: AutomationRefusal["reason"]) => void>();
   const activity = createAgentActivityTracker({ agentTabs, isDestroyed: () => destroyed, ...(deps.onAgentActivityChange ? { onChange: deps.onAgentActivityChange } : {}) });
-  /** P3-09: held-input releases, in-flight agent input and outlived presses per tab (AutomationHeldInput.ts). */
   const heldInput = createHeldInputTracker();
-  /** Idle agent tabs may hibernate; the agent's next step wakes them (AutomationAgentTabSleep.ts). */
   const sleep = createAgentTabSleep({ agentTabs, now, state: (id) => deps.tabs.state(id), ...(deps.tabs.guestPartition ? { guestPartition: (id: string) => deps.tabs.guestPartition?.(id) ?? null } : {}), busy: (id) => pendingOpens.has(id) || pendingInitialCommits.has(id) || heldInput.hasLiveLease(id) || heldInput.busy(id), fenced: (id) => fence.hasTabFence(id), ...(deps.renderer.wake ? { wake: deps.renderer.wake } : {}),
     dropGuest: (id, tab) => { tab.logs?.stop(); tab.logs = undefined; tab.network = undefined; tab.networkIdle = undefined; pendingLogs.delete(id); emulation.drop(tab); clearLiveControlTab(id); collabGuards.clearTab(id); },
     closeTab: (id, tab) => { if (tab.claim) return personTabs.release(id); deps.renderer.close({ threadKey: tab.threadKey, tabId: tab.tabId }); finalizeClosedTab(id, tab, deps.tabs.state(id)); } });
-  /** Per-popup navigation listener cleanups keyed by popup runtime tabId. */
   const popupCleanups = new Map<string, () => void>();
   const emit = (...args: Parameters<typeof stateEvent>) => {
     const [runtimeTabId, tab] = args, event = stateEvent(...args);
     for (const listener of [...listeners]) listener(event, tab.threadKey);
     emulation.afterState(runtimeTabId, tab); deps.onAgentHoldChange?.(runtimeTabId);
   };
-  /** The agent's hold on a tab ends: the page is gone, or (stillOpen) the person keeps it and only its secret fence stays. */
   const finalizeClosedTab = (runtimeTabId: string, tab: AgentTab, state: DesktopPreviewTabState | null, stillOpen = false) => {
     if (tab.closed) return;
     if (!stillOpen) tab.closed = true;
@@ -143,15 +125,11 @@ export function createAutomationPorts(deps: {
     if (tab === undefined && deps.tabs.state(runtimeTabId) === null) fence.onTabClosed(runtimeTabId); // a released tab keeps its fence until it closes
     if (tab === undefined || tab.closed) return;
     tab.seen = true;
-    // A closed tab is gone from the store; its last event is the closed one.
     if (deps.tabs.state(runtimeTabId) === null) {
-      if (!tab.asleep) finalizeClosedTab(runtimeTabId, tab, state); // a sleeping tab keeps its record until it wakes or closes
+      if (!tab.asleep) finalizeClosedTab(runtimeTabId, tab, state); // sleeping tab keeps its record until it wakes or closes
       return;
     }
-    // The live indicator delimits input episodes; sticky ownership persists after idle.
-    // Input.ts absorbs content-matched remote CDP echoes before writing TabStore, so any
-    // state.controller === "human" here is confirmed local desktop input and unconditionally
-    // revokes remote takeover (Rules 1 & 4).
+    // Input.ts absorbs remote CDP echoes before TabStore, so controller === "human" here is local desktop input and revokes remote takeover.
     const localRevokedRemote = state.controller === "human" && tab.remoteHumanTakeover === true;
     if (localRevokedRemote) {
       tab.remoteHumanTakeover = false;
@@ -187,9 +165,8 @@ export function createAutomationPorts(deps: {
         tab.remoteHumanTakeover = false;
         clearLiveControlTab(runtimeTabId);
         reset = "guest_replaced";
-        if (state.webContentsId !== tab.webContentsId) fence.onGuestReplaced(runtimeTabId); // a crashed guest keeps its history, and a failed-closed fence
+        if (state.webContentsId !== tab.webContentsId) fence.onGuestReplaced(runtimeTabId); // crashed guest keeps its history and fail-closed fence
         collabGuards.clearTab(runtimeTabId);
-        // A new guest: a new collector (the old one's entries belong to the old page).
         tab.logs?.stop(); tab.logs = undefined; tab.network = undefined; tab.networkIdle = undefined;
         emulation.drop(tab);
         pendingLogs.delete(runtimeTabId);
@@ -214,8 +191,7 @@ export function createAutomationPorts(deps: {
     }
     emit(runtimeTabId, tab, state, reset, tab.controller !== "human" || humanEpisode || reset === "guest_replaced");
     sleep.afterState(runtimeTabId, tab, state);
-    // (Re)start the collector whenever the tab has a guest and none runs: after the first attach and after a
-    // reattach (DevTools closed, a recovered session) the next state event restarts it (review P2 on a2706b1).
+    // Restart log collector whenever a guest exists without one (e.g. after DevTools closes or session recovers).
     if (tab.webContentsId !== null && tab.logs === undefined && !tab.logsStarting) {
       tab.logsStarting = true;
       void startLogs(runtimeTabId, tab).finally(() => (tab.logsStarting = false));
@@ -233,13 +209,10 @@ export function createAutomationPorts(deps: {
   const portFor = (threadKey: string): AutomationPort => {
     let disposed = false;
     const ends = new Set<() => void>();
-    /** This port's subscribers (lease events go only to the port that holds the lease). */
     const own = new Set<(event: AutomationEvent) => void>();
-    /** Live leases of this port: lease id -> its tab and end (one per tab: review P2 on 6f21f94). */
     const leases = new Map<string, { readonly tabId: string; readonly end: (reason: AutomationRefusal["reason"]) => void }>();
     let leaseSeq = 0;
     const offState = (() => {
-      // A state change that ends the agent's hold on a tab ends its leases.
       const onState = (event: AutomationEvent, eventThread: string) => {
         if (eventThread !== threadKey || event.kind !== "state") return;
         for (const lease of [...leases.values()]) {
@@ -275,9 +248,7 @@ export function createAutomationPorts(deps: {
     };
     const live = (ref: AgentTabRef): { tab: AgentTab; state: DesktopPreviewTabState } | AutomationRefusal =>
       liveWithOwner(ref, false);
-    /** Asked right before a page call that waited: the tab may have closed, been given back or got a new guest meanwhile. */
     const held = (ref: AgentTabRef) => (): boolean => agentTabs.get(ref.tabId)?.generation === ref.generation;
-    /** Reserve, run, settle: a throw after dispatch began answers unknown (it may have reached the page). */
     const effect = async (
       requestId: string,
       fingerprint: string,
@@ -292,10 +263,8 @@ export function createAutomationPorts(deps: {
       if (touched) {
         const at = now();
         touched.lastEffectAt = at;
-        // Download waits start at the agent's latest page action; emulate, route and unroute start no download.
         if (!skipCollabGuard) touched.lastEffectStartedAt = at;
       }
-      // Expired before anything ran: settled as refused, so a repeat of the id answers the same (P3-S relay).
       const expired = () => threadLedger().settle(requestId, refusal("expired", "The deadline passed before the browser acted."));
       if (relayDeadlinePassed(requestId, deadlineAt)) return expired();
       if (!skipCollabGuard) {
@@ -315,10 +284,7 @@ export function createAutomationPorts(deps: {
         if (touched) { touched.stepsInFlight = Math.max(0, (touched.stepsInFlight ?? 1) - 1); activity.sync(ref.tabId); }
       }
     };
-    /**
-     * The debugger session for a page write that runs script outside the leased calls: refused, with nothing sent, on a page
-     * a secret was filled into and while an unknown effect or a person's edits must be read back first.
-     */
+    /** CDP session for non-lease page writes; refuses on secret-fenced pages or stale generations. */
     const pageWriteSession = async (ref: AgentTabRef, what: string): Promise<AutomationCdpSession | AutomationRefusal> => {
       const admitted = () => {
         const checked = live(ref);
@@ -394,8 +360,7 @@ export function createAutomationPorts(deps: {
         if (reservation.kind === "refused") return reservation.receipt;
         if (reservation.kind === "unknown") return reservation.receipt;
         if (reservation.kind === "tab") return reservation.ref;
-        // The cap applies to new opens only, after the id lookup, so a retry of an earlier open still answers its tab
-        // (review P1 on c5db94a); the refusal is settled, so a retry of this id answers it too.
+        // Tab cap applies after id reservation so retries of existing opens still replay their tab.
         const open = [...agentTabs.values()].filter((each) => !each.closed);
         if (open.filter((each) => each.threadKey === threadKey).length >= MAX_AGENT_TABS_PER_THREAD || open.length >= MAX_AGENT_TABS) {
           const refused = refusal("tab_limit", "Too many agent tabs are open; close one first.");
@@ -456,10 +421,9 @@ export function createAutomationPorts(deps: {
             settleOpen: (outcome, alive) => threadLedger().settleOpen(requestId, outcome, alive),
           }),
         );
-        // A profile tab opens on about:blank and loads the page only after its partition was read back (AutomationLeapfrogActions.ts).
+        // Profile tabs open on about:blank and navigate only after partition verification.
         const openDispatch = deps.renderer.open({ threadKey, tabId, url: profile ? "about:blank" : url, ...(profile ? { profileId: rendererProfileId(profile) } : {}), ...(deadlineAt === undefined ? {} : { deadlineAt }) });
         if (openDispatch === false || openDispatch === "unavailable") {
-          // Main dropped it before anything reached the renderer: expired or no ready renderer (nothingSent: true).
           tab.closed = true;
           agentTabs.delete(runtimeTabId);
           pendingOpens.delete(runtimeTabId);
@@ -477,8 +441,7 @@ export function createAutomationPorts(deps: {
         ]);
         clearTimeout(timer);
         if (waited === null) {
-          // The renderer never created the tab (no window, an older web build, still loading): forget it and settle the
-          // open as not alive, so nothing leaks and a retry opens nothing (review P2 on ba281b4).
+          // Never seen by renderer: clean up and settle as not alive so retries do not leak or double-open.
           if (!tab.seen) {
             tab.closed = true;
             agentTabs.delete(runtimeTabId);
@@ -486,7 +449,6 @@ export function createAutomationPorts(deps: {
             threadLedger().settleOpen(requestId, refOf(runtimeTabId, tab), false);
             return { kind: "unknown", requestId, reason: "not_in_ledger" };
           }
-          // Created but not attached yet: unknown; completed settles ledger only after profile landing + DOM readiness.
           return { kind: "unknown", requestId, reason: "lost_channel" };
         }
         return await completed;
@@ -509,7 +471,7 @@ export function createAutomationPorts(deps: {
             }
             if (deps.renderer.close({ threadKey, tabId: checked.tab.tabId, ...(deadlineAt === undefined ? {} : { deadlineAt }) }) === false)
               throw new DispatchExpiredError();
-            // BD-101: synchronously retire the closed tab before resolving closeAgentTab so listTabs() has zero ghost tabs.
+            // Synchronously retire before resolving so listTabs() has no ghost tabs.
             finalizeClosedTab(ref.tabId, checked.tab, checked.state);
           },
           deadlineAt,
@@ -595,38 +557,31 @@ export function createAutomationPorts(deps: {
         let focusEmulated = false;
         const focusClaim = focusEmulationClaim(ref.tabId);
         const offs: Array<() => void> = [];
-        // P3-09: what this lease pressed and has not released; let go of when the lease ends partway (takeover, Stop,
-        // deadline), on the leased session itself, as GOAT 1's resetPressedInput (actionChannel.ts:113-128).
+        // Tracks pressed inputs to release if the lease ends mid-gesture (takeover, stop, deadline).
         const held = createHeldAgentInput();
         let endedBy: AutomationRefusal["reason"] | null = null;
         const releaseHeld = (snapshot: HeldInputSnapshot | null, outlived = false): Promise<void> | null => {
-          // A closed or replaced page holds nothing of ours any more.
           if (snapshot === null || endedBy === "tab_closed" || endedBy === "stale_generation") return null;
-          // A press a newer lease stopped waiting for landed after that lease's own input: while it is live, releasing now
-          // would let go of its button, so it lets go of both when it ends.
+          // Outlived press landed after a newer lease started: defer so we don't release the newer lease's button.
           if (outlived && heldInput.hasLiveLease(ref.tabId)) {
             heldInput.defer(ref.tabId, snapshot);
             return null;
           }
           const direct = deps.tabs.dispatchDirectInput;
-          // Stale once a new lease stopped waiting for it: then it must not let go of that lease's press.
           const fence = { stale: false };
-          // Keys go the way the agent's own keys go (an unfocused webview drops root CDP keys); mouse calls are issued at once.
+          // Route key releases through direct input because unfocused webviews drop root CDP key events.
           const run = () =>
             releaseHeldAgentInput(snapshot, async (method, params) =>
               fence.stale ? {} : method === "Input.dispatchKeyEvent" && direct && (await direct(ref.tabId, method, params)) ? {} : fence.stale ? {} : session.send(method, params));
           const inject = deps.tabs.withAgentInputInjection;
-          // A wake that fails (the page stayed frozen) never ran the release: send it on the session anyway.
           const sent = (inject ? inject(ref.tabId, run, { kind: "any" }).catch(() => run()) : run()).catch(() => undefined);
           heldInput.trackRelease(ref.tabId, fence, sent);
           return sent;
         };
-        /** Notes an input step; one that landed after the lease ended (the person took over mid-send) is let go at once. */
         const noteHeld = (method: string, params: Record<string, unknown>, receipt: "dispatched" | "unknown", flight?: InputFlight) => {
           held.note(method, params, receipt);
           if (!leaseLive) releaseHeld(held.take(), flight?.outlived === true);
         };
-        /** A lease a controller change ended says so (user_in_control, not_in_control), so the host hears of the takeover. */
         const truthful = (refused: AutomationRefusal): AutomationRefusal =>
           refused.reason === "lease_lost" && !leaseLive && (endedBy === "user_in_control" || endedBy === "not_in_control")
             ? refusal(endedBy, `The CDP lease ended: ${endedBy}.`)
@@ -909,7 +864,7 @@ export function createAutomationPorts(deps: {
       subscribe(listener, options) {
         if (disposed || destroyed) return () => undefined;
         let ended = false;
-        // A listener that throws ends its own subscription; nothing escapes into the main process (review P2 on ba281b4).
+        // A throwing listener ends its own subscription so nothing escapes into main.
         const deliver = (event: AutomationEvent) => {
           if (ended) return;
           try {
@@ -968,19 +923,14 @@ export function createAutomationPorts(deps: {
     epoch,
     portFor,
     ...createAgentTabLookups(agentTabs), isPrivatePopup: personTabs.isPrivatePopup,
-    /** Every open agent tab as a state event, for the relay to list once it is attached again (ScreenRelay.ts). */
     openAgentTabs: () => [...agentTabs].filter(([, t]) => t.seen && !t.closed).map(([id, t]) => ({ threadKey: t.threadKey, event: stateEvent(id, t, deps.tabs.state(id) ?? t.asleep?.state ?? null) })),
-    /** An agent tab that must not hibernate now; the guest of a tab that may is about to close (AutomationAgentTabSleep.ts). */
     keepAgentTabAwake: (runtimeTabId: string): boolean => sleep.keepAwake(runtimeTabId),
     noteAgentTabSleeping: (runtimeTabId: string): void => sleep.noteSleeping(runtimeTabId),
-    /** The renderer closed a tab: a sleeping agent tab (no guest, so no store event) closes for the agent too. */
     tabClosed: (runtimeTabId: string): void => { const t = agentTabs.get(runtimeTabId); if (t?.asleep && !t.closed) finalizeClosedTab(runtimeTabId, t, t.asleep.state); },
-    /** Hibernation poster & live recording secret guard (P4-E / R1-P1-1 / B4). */
     posterSecretGuard: (runtimeTabId: string): { readonly fenced: boolean; readonly filledSecrets: ReadonlyArray<string> } =>
       ({ fenced: fence.hasTabFence(runtimeTabId) || fence.captureTaint(runtimeTabId, undefined).forgot, filledSecrets: fence.allFilledSecrets() }),
     captureTaint: (runtimeTabId: string) => fence.captureTaint(runtimeTabId, agentTabs.get(runtimeTabId)?.threadKey),
     onFilledSecretsChanged: (listener: () => void): (() => void) => fence.onSecretsChanged(listener),
-    /** App quit: stop following tab state; every port answers disconnected and waiting opens settle. */
     destroy(): void {
       destroyed = true;
       fence.clear(); sleep.dispose();

@@ -1,20 +1,7 @@
-//! Official `agy` (Antigravity) CLI BYOS image adapter.
-//!
-//! Security & isolation invariants (empirically verified against `agy` CLI):
-//! - Explicitly strips ACP-inherited environment variables (`AGY_CLI_FORCE_FILE_TOKEN_STORAGE`,
-//!   `AGY_ACP_FORCE_FILE_TOKEN_STORAGE`, `AGY_ACP_FORCE_FILE_STORAGE`, `GEMINI_HOME`,
-//!   `ANTIGRAVITY_APP_DATA_DIR`, and all `ANTIGRAVITY_*` variables) before spawning `agy`,
-//!   preventing standalone CLI OAuth hangs and credential cross-talk.
-//! - Runs strictly with `--sandbox --mode accept-edits --disable-slash-commands --effort low
-//!   --output-format json --print-timeout 150s -p <prompt>`:
-//!   NEVER passes `--dangerously-skip-permissions` and NEVER passes `--mode plan` (which prepends
-//!   `/plan` and hijacks image generation into writing `implementation_plan.md`). In
-//!   `--sandbox --mode accept-edits`, headless `agy` auto-denies shell (`command` / Bash) tools
-//!   and records `denied_actions`, disables slash-command expansion, avoids wasted thinking tokens,
-//!   and dispatches the built-in `image-generator` subagent directly.
-//! - Fixed non-slash prompt framing prevents slash-command expansion at position 0.
-//! - Reads generated images via anchored component-walk `openat` + `O_DIRECTORY | O_NOFOLLOW` +
-//!   `fstat` strictly under `<workdir>` or `~/.gemini/antigravity-cli/brain/<conversation_id>/`.
+//! Strip inherited ACP and Antigravity settings to prevent OAuth hangs and account mix-ups.
+//! Run `agy` with sandboxed `accept-edits`, shell denied and slash commands disabled.
+//! Never bypass permissions or use plan mode, which turns the image request into a plan.
+//! Confine reads to the workdir or the conversation's brain directory.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -450,8 +437,7 @@ fn is_transient_capacity_text(lower: &str) -> bool {
         || lower.contains("high demand")
 }
 
-/// Quota stops that say so in words without an HTTP 429 or `RESOURCE_EXHAUSTED` status (for
-/// example "third-party quota reached").
+/// Some quota errors omit both HTTP 429 and `RESOURCE_EXHAUSTED`.
 fn is_quota_stop_text(lower: &str) -> bool {
     lower.contains("quota reached")
         || lower.contains("quota exceeded")

@@ -1,14 +1,7 @@
-//! The answer to `computer_use_permissions` (C5-38): Settings > Permissions asks the host
-//! whether computer use can run, and the host asks the driver every time (a read, never cached:
-//! a grant turned on in System Settings shows on the next check).
-//!
-//! The host starts a short-lived driver whose capability manifest allows `check_permissions` and
-//! nothing else, in its own private state dir (the computer use engine's driver keeps its own),
-//! asks it, and stops it. The answer is the same judgement computer use itself makes
-//! ([PermissionStatus::not_ready]): grants count only when the driver runs inside a verified
-//! GOAT app's responsibility chain ([HostTcc]); otherwise the state is `identity_unverified` and
-//! both grants read `unknown` (what the driver saw belongs to another process). Pane URLs and
-//! titles target the macOS Privacy & Security System Settings panes.
+//! Settings checks `computer_use_permissions` with a short-lived driver restricted to
+//! `check_permissions` in a private state directory. Apply [PermissionStatus::not_ready] as for
+//! live actions. On macOS, unverified [HostTcc] attribution yields `identity_unverified` and
+//! unknown grants because another process may own them.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -525,11 +518,9 @@ fn typed_probe(
     }
 }
 
-/// The Input Monitoring permission a probe proves for the process that would catch a physical
-/// Esc. Through a helper that is the helper's own hello (a `CGPreflightListenEventAccess`
-/// preflight); otherwise the driver's answer, when it is attributed to this host. A permission is
-/// no running tap: through a helper only its overlay channel's `escapeTap` frame says the tap runs
-/// (`CuaAppEngine::helper_escape_tap_reporter`), and the engine takes this value as permission.
+/// Read Input Monitoring from the helper's `CGPreflightListenEventAccess` greeting or the
+/// host-attributed driver. Permission alone cannot prove a live Esc tap. Only the helper's
+/// `escapeTap` frame confirms that.
 fn probed_input_monitoring(probe: &Probe, host: &HostTcc) -> Option<bool> {
     if let Probe::Answered(status) = probe
         && let Some(said) = status.helper.as_ref().and_then(|h| h.input_monitoring)
@@ -552,11 +543,9 @@ struct CachedHostTcc {
     exe_identity: Option<ExeIdentity>,
 }
 
-/// Non-sticky cache for [HostTcc]: caches only verified positive `HostTcc::Responsible { bundle_id: Some(_), .. }`
-/// (or `HostTcc::NotApplicable`) and cheaply re-checks `symlink_metadata` `(dev, ino)` on the cached executable
-/// path so BOTH bundle unlinking (`ENOENT`) and atomic in-place bundle replacement (`renameatx_np` at the same
-/// pathname with a new inode) invalidate the cache immediately instead of staying stale.
-/// `HostTcc::UnlinkedBundle` and `HostTcc::Unknown` are NEVER permanently cached.
+/// Cache only verified `Responsible` bundles and `NotApplicable`. Recheck executable device and
+/// inode via `symlink_metadata` to catch unlink or atomic replacement. Retry `Unknown` and
+/// `UnlinkedBundle`.
 #[derive(Default)]
 pub(crate) struct HostTccCache {
     slot: tokio::sync::RwLock<Option<CachedHostTcc>>,
@@ -647,13 +636,9 @@ async fn finalize_probe_status(
     .await
 }
 
-/// Reconciles child `cua-driver` `check_permissions` false negatives on macOS with the
-/// disclaimed helper bundle's own preflight reported in its `hello` greeting (`#5637`).
-///
-/// Only applies when the driver's `source` proves it ran as an embedded child of this exact
-/// accepted GOAT helper bundle (`responsible_pid == helper.pid`, `responsible_pid != pid`,
-/// `responsible_bundle_id` agrees when present). Host attribution (`host_attributed`) is still
-/// enforced independently before any grant is treated as valid.
+/// Correct macOS driver false negatives from the helper's own preflight only for its embedded
+/// child. Require the exact helper PID distinct from the driver and a matching bundle when
+/// reported. Independently enforce `host_attributed` before accepting grants.
 fn reconcile_helper_grants(status: &mut PermissionStatus) {
     let Some(helper) = status.helper.as_ref() else {
         return;
@@ -757,8 +742,7 @@ async fn finalize_probe_status_in(
             }
         });
     }
-    // DF-704: Never spawn a redundant 2nd `probe_grants` helper process here; when running
-    // without a helper on macOS, read Input Monitoring in-process with zero spawns.
+    // Without a macOS helper, probe Input Monitoring in-process to avoid a second spawn.
     if status.input_monitoring.is_none() && !has_helper && os == "macos" {
         status.input_monitoring = Some(super::permissions::input_monitoring_granted());
     }

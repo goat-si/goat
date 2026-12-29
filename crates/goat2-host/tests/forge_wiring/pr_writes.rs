@@ -6,6 +6,23 @@ struct WriteBackend {
     started: Arc<tokio::sync::Notify>,
 }
 
+impl WriteBackend {
+    fn new(permission: bool) -> Arc<Self> {
+        Arc::new(Self {
+            calls: Mutex::new(vec![]),
+            permission,
+            started: Arc::new(tokio::sync::Notify::new()),
+        })
+    }
+
+    fn config(self: &Arc<Self>) -> ForgeHostConfig {
+        ForgeHostConfig {
+            service: Some(ForgeService::with_credentials(self.clone())),
+            ..Default::default()
+        }
+    }
+}
+
 impl ScopedForgeBackend for WriteBackend {
     fn dispatch(
         &self,
@@ -94,15 +111,7 @@ impl ScopedForgeBackend for WriteBackend {
 #[tokio::test]
 async fn ws_issue_create_is_admitted_and_replayed_once() {
     let (_repo, _data, work, backend, host, mut ws, server) = setup(true).await;
-    run_git(
-        &work,
-        &[
-            "remote",
-            "set-url",
-            "origin",
-            "https://github.com/owner/repo.git",
-        ],
-    );
+    set_origin(&work, "https://github.com/owner/repo.git");
     let thread = start_thread(&host, &work).await;
     for (req, input, expected_account_id) in [
         ("issue-capabilities", json!({"kind":"capabilities"}), None),
@@ -112,19 +121,17 @@ async fn ws_issue_create_is_admitted_and_replayed_once() {
             Some("viewer-1"),
         ),
     ] {
-        let mut frame = json!({"type":"issue_write","reqId":req,"clientRequestId":req,"cwd":work,"threadId":thread,"issue":{"host":"github.com","repository":"owner/repo","number":1},"input":input});
+        let mut frame = json!({"type":"issue_write","reqId":req,"clientRequestId":req,"cwd":work,"threadId":thread,"issue": pr_ref(1),"input":input});
         if let Some(account) = expected_account_id {
             frame["expectedAccountId"] = json!(account);
         }
-        send_json(&mut ws, frame).await;
-        let reply = recv_until(&mut ws, |value| value["reqId"] == req).await;
+        let reply = reply_to(&mut ws, frame).await;
         assert_eq!(reply["ok"], true, "{reply}");
         assert!(reply["value"]["issueWrite"].is_object());
     }
-    let frame = json!({"type":"issue_write","reqId":"issue-create","clientRequestId":"issue-create","cwd":work,"threadId":thread,"issue":{"host":"github.com","repository":"owner/repo","number":1},"expectedAccountId":"viewer-1","input":{"kind":"create","title":"Bug","body":"details","labels":["bug"]}});
+    let frame = json!({"type":"issue_write","reqId":"issue-create","clientRequestId":"issue-create","cwd":work,"threadId":thread,"issue": pr_ref(1),"expectedAccountId":"viewer-1","input":{"kind":"create","title":"Bug","body":"details","labels":["bug"]}});
     for _ in 0..2 {
-        send_json(&mut ws, frame.clone()).await;
-        let reply = recv_until(&mut ws, |value| value["reqId"] == "issue-create").await;
+        let reply = reply_to(&mut ws, frame.clone()).await;
         assert_eq!(reply["ok"], true, "{reply}");
         assert_eq!(reply["value"]["issueWrite"]["number"], 8);
     }
@@ -144,10 +151,9 @@ async fn ws_milestones_read_and_write_replay() {
         ),
         ("pull_request_set_milestone", json!({"milestone":null})),
     ] {
-        let frame = json!({"type":kind,"reqId":kind,"clientRequestId":kind,"cwd":work,"threadId":thread,"pullRequest":{"host":"github.com","repository":"owner/repo","number":1},"input":input});
+        let frame = json!({"type":kind,"reqId":kind,"clientRequestId":kind,"cwd":work,"threadId":thread,"pullRequest": pr_ref(1),"input":input});
         for _ in 0..2 {
-            send_json(&mut ws, frame.clone()).await;
-            let reply = recv_until(&mut ws, |v| v["reqId"] == kind).await;
+            let reply = reply_to(&mut ws, frame.clone()).await;
             assert_eq!(reply["ok"], true, "{reply}");
             if kind == "pull_request_milestone_candidates" {
                 assert_eq!(
@@ -175,31 +181,9 @@ async fn setup(
 ) {
     let (repo, _bare, work) = init_repo_with_origin();
     let data = tempfile::tempdir().unwrap();
-    let store = CredentialStore::open(data.path().join("forge-credentials")).unwrap();
-    store
-        .create(
-            CredentialMetadata {
-                provider: "github".into(),
-                origin: "https://github.com".into(),
-                account: Some("octocat".into()),
-                secret_kind: None,
-            },
-            CredentialMaterial::Value(SecretValue::new("fake")),
-        )
-        .unwrap();
-    let backend = Arc::new(WriteBackend {
-        calls: Mutex::new(vec![]),
-        permission,
-        started: Arc::new(tokio::sync::Notify::new()),
-    });
-    let (host, ws, server) = start_ws_host_with_config(
-        data.path(),
-        Some(ForgeHostConfig {
-            service: Some(ForgeService::with_credentials(backend.clone())),
-            ..Default::default()
-        }),
-    )
-    .await;
+    let _store = seed_credential(&data, "fake");
+    let backend = WriteBackend::new(permission);
+    let (host, ws, server) = start_ws_host_with_config(data.path(), Some(backend.config())).await;
     (repo, data, work, backend, host, ws, server)
 }
 
@@ -207,7 +191,7 @@ async fn setup(
 async fn viewed_file_write_is_dispatched_once_for_a_reader() {
     let (_repo, _data, work, backend, host, mut ws, server) = setup(false).await;
     let thread = start_thread(&host, &work).await;
-    let frame = json!({"type":"pull_request_set_file_viewed","reqId":"viewed","clientRequestId":"viewed","cwd":work,"threadId":thread,"pullRequest":{"host":"github.com","repository":"owner/repo","number":1},"input":{"path":"src/a.ts","viewed":true}});
+    let frame = json!({"type":"pull_request_set_file_viewed","reqId":"viewed","clientRequestId":"viewed","cwd":work,"threadId":thread,"pullRequest": pr_ref(1),"input":{"path":"src/a.ts","viewed":true}});
     send_json(&mut ws, frame.clone()).await;
     let reply = recv_until(&mut ws, |v| v["reqId"] == "viewed").await;
     assert_eq!(reply["ok"], true, "{reply}");
@@ -258,7 +242,7 @@ async fn ws_pr_writes_dispatch_once_and_reject_conflicting_replay() {
     ];
     for (method, input) in inputs {
         let kind = format!("pull_request_{method}");
-        let frame = json!({"type":kind,"reqId":method,"clientRequestId":method,"cwd":work,"threadId":thread,"pullRequest":{"host":"github.com","repository":"owner/repo","number":1},"input":input});
+        let frame = json!({"type":kind,"reqId":method,"clientRequestId":method,"cwd":work,"threadId":thread,"pullRequest": pr_ref(1),"input":input});
         send_json(&mut ws, frame.clone()).await;
         let reply = recv_until(&mut ws, |v| v["reqId"] == method).await;
         assert_eq!(reply["ok"], true, "{method}: {reply}");
@@ -267,8 +251,7 @@ async fn ws_pr_writes_dispatch_once_and_reject_conflicting_replay() {
         assert_eq!(replay["ok"], true, "{method}: {replay}");
     }
     assert_eq!(backend.calls.lock().unwrap().len(), 10);
-    send_json(&mut ws,json!({"type":"pull_request_comment","reqId":"conflict","clientRequestId":"comment","cwd":work,"threadId":thread,"pullRequest":{"host":"github.com","repository":"owner/repo","number":1},"input":{"body":"different"}})).await;
-    let conflict = recv_until(&mut ws, |v| v["reqId"] == "conflict").await;
+    let conflict = reply_to(&mut ws, json!({"type":"pull_request_comment","reqId":"conflict","clientRequestId":"comment","cwd":work,"threadId":thread,"pullRequest": pr_ref(1),"input":{"body":"different"}})).await;
     assert_eq!(
         conflict["error"]["reason"], "idempotency_conflict",
         "{conflict}"
@@ -289,8 +272,7 @@ async fn ws_pr_write_refuses_permission_and_expected_account_and_reports_unknown
             json!({"body":"hello","expectedAccountId":"wrong"}),
         ),
     ] {
-        send_json(&mut ws,json!({"type":"pull_request_comment","reqId":id,"clientRequestId":id,"cwd":work,"threadId":thread,"pullRequest":{"host":"github.com","repository":"owner/repo","number":1},"input":input})).await;
-        let reply = recv_until(&mut ws, |v| v["reqId"] == id).await;
+        let reply = reply_to(&mut ws, json!({"type":"pull_request_comment","reqId":id,"clientRequestId":id,"cwd":work,"threadId":thread,"pullRequest": pr_ref(1),"input":input})).await;
         assert_eq!(reply["error"]["reason"], "failed_precondition", "{reply}");
         assert_eq!(reply["error"]["retryable"], false, "{reply}");
     }
@@ -299,10 +281,9 @@ async fn ws_pr_write_refuses_permission_and_expected_account_and_reports_unknown
     server.abort();
     let (_repo, _data, work, backend, host, mut ws, server) = setup(true).await;
     let thread = start_thread(&host, &work).await;
-    let frame = json!({"type":"pull_request_comment","reqId":"unknown","clientRequestId":"unknown","cwd":work,"threadId":thread,"pullRequest":{"host":"github.com","repository":"owner/repo","number":1},"input":{"body":"unknown"}});
+    let frame = json!({"type":"pull_request_comment","reqId":"unknown","clientRequestId":"unknown","cwd":work,"threadId":thread,"pullRequest": pr_ref(1),"input":{"body":"unknown"}});
     for _ in 0..2 {
-        send_json(&mut ws, frame.clone()).await;
-        let reply = recv_until(&mut ws, |v| v["reqId"] == "unknown").await;
+        let reply = reply_to(&mut ws, frame.clone()).await;
         assert_eq!(reply["error"]["reason"], "unknown_outcome", "{reply}");
         assert_eq!(reply["error"]["retryable"], false, "{reply}");
     }
@@ -315,7 +296,7 @@ async fn ws_pr_write_refuses_permission_and_expected_account_and_reports_unknown
 async fn cancelled_pr_write_reserves_unknown_outcome() {
     let (_repo, _data, work, backend, host, _ws, server) = setup(true).await;
     let thread = start_thread(&host, &work).await;
-    let frame: ClientFrame = serde_json::from_value(json!({"type":"pull_request_comment","reqId":"cancel","clientRequestId":"cancel","cwd":work,"threadId":thread,"pullRequest":{"host":"github.com","repository":"owner/repo","number":1},"input":{"body":"block"}})).unwrap();
+    let frame: ClientFrame = serde_json::from_value(json!({"type":"pull_request_comment","reqId":"cancel","clientRequestId":"cancel","cwd":work,"threadId":thread,"pullRequest": pr_ref(1),"input":{"body":"block"}})).unwrap();
     let owned = host.clone();
     let copy = frame.clone();
     let task = tokio::spawn(async move { owned.command(copy).await });
@@ -339,8 +320,7 @@ async fn cancelled_pr_write_reserves_unknown_outcome() {
 async fn malformed_success_after_pr_mutation_is_unknown_outcome() {
     let (_repo, _data, work, backend, host, mut ws, server) = setup(true).await;
     let thread = start_thread(&host, &work).await;
-    send_json(&mut ws,json!({"type":"pull_request_comment","reqId":"malformed","clientRequestId":"malformed","cwd":work,"threadId":thread,"pullRequest":{"host":"github.com","repository":"owner/repo","number":1},"input":{"body":"bad-response"}})).await;
-    let reply = recv_until(&mut ws, |v| v["reqId"] == "malformed").await;
+    let reply = reply_to(&mut ws, json!({"type":"pull_request_comment","reqId":"malformed","clientRequestId":"malformed","cwd":work,"threadId":thread,"pullRequest": pr_ref(1),"input":{"body":"bad-response"}})).await;
     assert_eq!(reply["error"]["reason"], "unknown_outcome", "{reply}");
     assert_eq!(reply["error"]["retryable"], false, "{reply}");
     assert_eq!(backend.calls.lock().unwrap().len(), 1);
@@ -374,13 +354,12 @@ async fn ws_pr_capabilities_and_candidates_dispatch_as_reads() {
             "pullRequestBaseCandidates",
         ),
     ] {
-        let mut frame = json!({"type":kind,"reqId":kind,"clientRequestId":kind,"cwd":work,"threadId":thread,"pullRequest":{"host":"github.com","repository":"owner/repo","number":1}});
+        let mut frame = json!({"type":kind,"reqId":kind,"clientRequestId":kind,"cwd":work,"threadId":thread,"pullRequest": pr_ref(1)});
         frame
             .as_object_mut()
             .unwrap()
             .extend(payload.as_object().unwrap().clone());
-        send_json(&mut ws, frame).await;
-        let reply = recv_until(&mut ws, |v| v["reqId"] == kind).await;
+        let reply = reply_to(&mut ws, frame).await;
         assert_eq!(reply["ok"], true, "{reply}");
         assert!(reply["value"].get(field).is_some(), "{reply}");
         if kind == "pull_request_capabilities" {
@@ -397,51 +376,18 @@ async fn ws_pr_capabilities_and_candidates_dispatch_as_reads() {
 }
 
 fn comment_frame(work: &Path, thread: &str, key: &str, body: &str) -> ClientFrame {
-    serde_json::from_value(json!({"type":"pull_request_comment","reqId":"r","clientRequestId":key,"cwd":work,"threadId":thread,"pullRequest":{"host":"github.com","repository":"owner/repo","number":1},"input":{"body":body}})).unwrap()
+    serde_json::from_value(json!({"type":"pull_request_comment","reqId":"r","clientRequestId":key,"cwd":work,"threadId":thread,"pullRequest": pr_ref(1),"input":{"body":body}})).unwrap()
 }
 
 async fn open_durable_host(data: &Path, backend: Arc<WriteBackend>) -> Host {
-    let (store, _) = LaneAStore::open(data).unwrap();
-    let mut opts = HostOptions::new(
-        data.to_path_buf(),
-        1,
-        "ui-secret".into(),
-        data.to_string_lossy().into_owned(),
-    );
-    opts.forge = Some(ForgeHostConfig {
-        service: Some(ForgeService::with_credentials(backend)),
-        ..Default::default()
-    });
-    let host = Host::open(
-        opts,
-        Arc::new(store),
-        Arc::new(FakeEngine::new(FakeScript::default())),
-        StallRecorder::open(data).unwrap(),
-    )
-    .unwrap();
-    host.start(&[]).await.unwrap();
-    host
+    open_host(data, Some(backend.config())).await
 }
+
 async fn durable_setup() -> (TempDir, TempDir, PathBuf, Arc<WriteBackend>, Host) {
     let (repo, _bare, work) = init_repo_with_origin();
     let data = tempfile::tempdir().unwrap();
-    let store = CredentialStore::open(data.path().join("forge-credentials")).unwrap();
-    store
-        .create(
-            CredentialMetadata {
-                provider: "github".into(),
-                origin: "https://github.com".into(),
-                account: Some("octocat".into()),
-                secret_kind: None,
-            },
-            CredentialMaterial::Value(SecretValue::new("fake")),
-        )
-        .unwrap();
-    let backend = Arc::new(WriteBackend {
-        calls: Mutex::new(vec![]),
-        permission: true,
-        started: Arc::new(tokio::sync::Notify::new()),
-    });
+    let _store = seed_credential(&data, "fake");
+    let backend = WriteBackend::new(true);
     let host = open_durable_host(data.path(), backend.clone()).await;
     (repo, data, work, backend, host)
 }

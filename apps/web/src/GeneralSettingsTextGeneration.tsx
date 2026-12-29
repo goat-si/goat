@@ -43,7 +43,6 @@ export interface GeneralSettingsModelPickerSlotProps {
   }) => void;
 }
 
-/** Wired to live HostSettings.textGenerationModelSelection & threadTitleInstructions via update_settings. */
 export function TextGenerationSection({
   host,
   renderModelPicker,

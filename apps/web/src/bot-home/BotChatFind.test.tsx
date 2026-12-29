@@ -4,38 +4,9 @@
 // Search history button is there too (ThreadFindHistory.test.tsx covers what it opens).
 import { act, createElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { setInputValue } from "./__tests__/botChatFixtures.tsx";
 
-vi.mock("@legendapp/list/react", () => ({
-  LegendList: (props: {
-    readonly data: ReadonlyArray<unknown>;
-    readonly renderItem: (info: { readonly item: unknown; readonly index: number }) => unknown;
-    readonly keyExtractor?: (item: unknown, index: number) => string;
-    readonly ListFooterComponent?: unknown;
-    readonly className?: string;
-    readonly ref?: { current: unknown } | ((value: unknown) => void);
-  }) => {
-    const { createElement: h, Fragment: F, useLayoutEffect } = require("react");
-    useLayoutEffect(() => {
-      const handle = {
-        scrollToEnd: () => {},
-        scrollToIndex: () => {},
-        scrollToOffset: () => {},
-        getScrollableNode: () => null,
-        getState: () => ({ listen: () => () => {}, scroll: 0, scrollLength: 0, contentLength: 0, isAtEnd: true }),
-      };
-      if (typeof props.ref === "function") props.ref(handle);
-      else if (props.ref) props.ref.current = handle;
-    }, [props.ref]);
-    return h(
-      "div",
-      { className: props.className, "data-mock-legend-list": "" },
-      props.data.map((item, index) =>
-        h(F, { key: props.keyExtractor ? props.keyExtractor(item, index) : String(index) }, props.renderItem({ item, index })),
-      ),
-      typeof props.ListFooterComponent === "function" ? h(props.ListFooterComponent) : (props.ListFooterComponent ?? null),
-    );
-  },
-}));
+vi.mock("@legendapp/list/react", async () => (await import("./__tests__/botChatFixtures.tsx")).legendListMock());
 
 import { BotChat } from "../app/BotChat.tsx";
 import { closeThreadFindForSurface } from "../surfaces.ts";
@@ -115,11 +86,7 @@ describe("Cmd+F in the GOAT Bot chat", () => {
     expect(event.defaultPrevented).toBe(true);
     const input = await waitForFindInput();
     expect(document.activeElement).toBe(input);
-    act(() => {
-      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
-      setter.call(input, "needle");
-      input!.dispatchEvent(new Event("input", { bubbles: true }));
-    });
+    act(() => setInputValue(input, "needle"));
     await flush();
     expect(document.querySelector("[data-thread-find-bar]")?.textContent).toContain("1/2");
     act(() => {

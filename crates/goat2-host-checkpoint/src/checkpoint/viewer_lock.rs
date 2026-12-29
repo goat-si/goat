@@ -1,5 +1,4 @@
-//! How a viewer's read shares a folder with the work that must not wait: a turn's seal and a run
-//! start's baseline have one short budget together, and a viewer can wait or ask again.
+//! Viewers yield to seals and starts sharing the same short budget.
 
 use tokio::sync::{OwnedMutexGuard, OwnedSemaphorePermit, Semaphore, watch};
 
@@ -12,7 +11,6 @@ pub(super) struct ViewerLock {
     _turn: OwnedMutexGuard<()>,
 }
 
-/// The seal or run start a viewer's read gave way to.
 pub(super) struct GaveWay {
     end: watch::Receiver<bool>,
     /// It is the seal of the reader's own thread: the turn it wanted to show has just ended.
@@ -51,7 +49,6 @@ impl Place {
         self.held = None;
     }
 
-    /// Waits for a place unless it has one.
     pub(super) async fn take(&mut self) {
         if let (None, Some(places)) = (&self.held, &self.places) {
             self.held = Arc::clone(places).acquire_owned().await.ok();
@@ -60,10 +57,8 @@ impl Place {
 }
 
 impl CheckpointService {
-    /// The folder's lock for a read that a viewer asked for, or what the read has to give way to: a
-    /// seal or a run start that wants the folder by the time the read has it. The caller then holds
-    /// nothing. Viewers queue among themselves first, so at most one of them is ever in the folder's
-    /// own queue.
+    /// Queue viewers separately so only one competes for the folder lock. Release all
+    /// locks before yielding to a waiting seal or start.
     pub(super) async fn lock_for_viewer(
         &self,
         thread: &ThreadId,

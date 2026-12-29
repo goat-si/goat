@@ -260,4 +260,18 @@ describe("botReplySanitizer: closed internal blocks before an answer (verifier f
       }
     });
   }
+
+  it("unwraps legacy Aside/Anthropic citation XML tags while preserving code blocks and inline code", () => {
+    expect(
+      sanitizeBotAssistantText(
+        '필름 가운데에 선이 보여도 바로 떼지 마. <citation refs="z59M_JCArcmBhJuGgJBsV">시간이 지나면 보통 옅어진다</citation>고 삼성이 안내하고 있어.',
+      ),
+    ).toBe("필름 가운데에 선이 보여도 바로 떼지 마. 시간이 지나면 보통 옅어진다고 삼성이 안내하고 있어.");
+
+    const withCode =
+      '```xml\n<citation refs="a">keep</citation>\n```\ninline `<cite index="1">keep</cite>` and <antml:cite index="2">shown</antml:cite>';
+    expect(sanitizeBotAssistantText(withCode)).toBe(
+      '```xml\n<citation refs="a">keep</citation>\n```\ninline `<cite index="1">keep</cite>` and shown',
+    );
+  });
 });

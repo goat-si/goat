@@ -3,6 +3,23 @@ import SwiftUI
 import XCTest
 @testable import GoatMobileiOSCore
 
+@MainActor
+func registeredAppWorkspace(client: any GoatCoreClientProtocol = PreviewGoatCoreClient()) -> WorkspaceViewModel {
+    let navigator = GoatNavigator(registry: GoatDestinationRegistry(), effects: .none, onUnregisteredRoute: { route in
+        XCTFail("Unregistered route \(route.name.rawValue)")
+    })
+    let workspace = WorkspaceViewModel(client: client, identity: .preview, navigator: navigator)
+    GoatAppDestinations.register(into: navigator.registry, workspace: workspace)
+    return workspace
+}
+
+@MainActor
+func refreshedAppWorkspace() async -> WorkspaceViewModel {
+    let workspace = registeredAppWorkspace()
+    await workspace.refresh()
+    return workspace
+}
+
 /// The route table, navigator and deep links against RN's `Stack.tsx`, `settings-navigation.ts`,
 /// `workspace-tab-navigation.ts` and `appLinking.ts`.
 @MainActor

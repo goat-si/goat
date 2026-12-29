@@ -1,5 +1,3 @@
-// Form/selection/upload DOM actions extracted from AutomationActions.ts
-// to keep every desktop automation module strictly under 600 lines.
 import { constants as fsConstants } from "node:fs";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";

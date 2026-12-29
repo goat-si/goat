@@ -1,6 +1,4 @@
-// #5664: what the model picker shows when no provider is on (a fresh setup that skipped "Which agents would you like to
-// connect?"): a model needs a provider, and the way to add one, in place of an empty Favorites list. Send keeps the draft
-// and opens the picker (bot-home/BotWelcomeModel.test.tsx); this says why. Another machine's picker names that machine.
+// Sending without a provider keeps the draft and opens setup in the picker for the selected machine.
 import { useWebT } from "../i18n/index.ts";
 import { INK, MUTED, text } from "./ui.tsx";
 

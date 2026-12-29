@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use goat2_contracts::{BotId, LogEvent, ThreadCard, ThreadId};
 
+use super::receipts::{ReceiptSweepOutcome, sweep_receipt_snapshot};
 use super::{
     RECEIPTS_LOCK, RESTORE_BUNDLE_FILE, RESTORE_BUNDLE_VERSION, ThreadDeleteReceipt,
     ThreadRestoreBundle, copy_thread_dir_held, is_bot_chat_tab_bundle, is_receipt_expired,
@@ -59,18 +60,12 @@ pub fn persist_delete_snapshot(
         }
     };
     let mut kept = Vec::with_capacity(existing.len() + 1);
-    for mut item in existing {
-        if is_receipt_expired(&item, deleted_ms) {
-            if remove_snapshot_checked(&data_dir, &item.snapshot_dir, &item.receipt_id).is_err() {
-                kept.push(item);
+    for item in existing {
+        match sweep_receipt_snapshot(&data_dir, item, deleted_ms, false) {
+            ReceiptSweepOutcome::Pruned => {}
+            ReceiptSweepOutcome::Keep(updated) | ReceiptSweepOutcome::RetainUnchanged(updated) => {
+                kept.push(updated);
             }
-        } else if item.restored_at.is_some() && !item.snapshot_purged {
-            if remove_snapshot_checked(&data_dir, &item.snapshot_dir, &item.receipt_id).is_ok() {
-                item.snapshot_purged = true;
-            }
-            kept.push(item);
-        } else {
-            kept.push(item);
         }
     }
     kept.push(receipt_clone);
@@ -302,23 +297,17 @@ pub fn purge_delete_receipt_locked(data_dir: &Path, receipt_id: &str) -> Result<
     remove_snapshot_checked(data_dir, &receipts[pos].snapshot_dir, receipt_id)?;
 
     let mut kept = Vec::with_capacity(receipts.len().saturating_sub(1));
-    for (idx, mut item) in receipts.into_iter().enumerate() {
+    for (idx, item) in receipts.into_iter().enumerate() {
         if idx == pos || item.thread_id == target_thread_id {
             // Target and all sibling snapshots for this permanently deleted thread are now
             // confirmed removed above; drop their ledger entries too.
             continue;
         }
-        if is_receipt_expired(&item, now) {
-            if remove_snapshot_checked(data_dir, &item.snapshot_dir, &item.receipt_id).is_err() {
-                kept.push(item);
+        match sweep_receipt_snapshot(data_dir, item, now, false) {
+            ReceiptSweepOutcome::Pruned => {}
+            ReceiptSweepOutcome::Keep(updated) | ReceiptSweepOutcome::RetainUnchanged(updated) => {
+                kept.push(updated);
             }
-        } else if item.restored_at.is_some() && !item.snapshot_purged {
-            if remove_snapshot_checked(data_dir, &item.snapshot_dir, &item.receipt_id).is_ok() {
-                item.snapshot_purged = true;
-            }
-            kept.push(item);
-        } else {
-            kept.push(item);
         }
     }
     write_delete_receipts(data_dir, &kept).map_err(|err| {

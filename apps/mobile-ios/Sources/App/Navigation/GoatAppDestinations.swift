@@ -1,18 +1,6 @@
 import SwiftUI
 
-/// The one place feature lanes register the native screen for an RN route (charter section 4: one line per
-/// route is the hook a lane adds outside its own files). Runs after `WorkspaceViewModel`'s own
-/// registrations, so a line here replaces them. Example:
-///
-/// ```swift
-/// registry.register(.settingsUsage) { _ in UsageScreenView(client: workspace.client) }
-/// registry.register(.gitOverview) { route in
-///     if case .gitOverview(let ref) = route { GitOverviewSheet(thread: ref, client: workspace.client) }
-/// }
-/// ```
-///
-/// Routes with no line here and no workspace registration are refused by `GoatNavigator` (assertion in
-/// Debug), and entry points that RN only shows for working screens stay hidden.
+/// These registrations override the workspace defaults.
 @MainActor
 public enum GoatAppDestinations {
     public static func register(into registry: GoatDestinationRegistry, workspace: WorkspaceViewModel) {
@@ -22,7 +10,6 @@ public enum GoatAppDestinations {
             navigator: workspace.navigator,
             clients: workspace.liveSurfaceClients
         )
-        // The one app-wide preference document (RN keeps one settings store); the app root reads its appearance.
         let settingsPreferences = SettingsPreferences.app
         var accountService: (any SettingsAccountServing)? = LiveSettingsAccountService.make(workspace.client)
         #if DEBUG
@@ -35,8 +22,6 @@ public enum GoatAppDestinations {
             machines: { [weak workspace] in
                 (workspace?.snapshot?.machines ?? []).map { SettingsMachineRecord(hubMachine: SettingsHubMachine(summary: $0)) }
             },
-            // RN's Machines pill opens FleetSwitcherSheet (SettingsEnvironmentsRouteScreen.tsx:392-406): a pick opens
-            // that machine's Settings detail, Pair opens Add Environment, and Set as Hub persists the chosen hub (`P1-27`).
             fleetSheet: { [weak workspace] after in
                 guard let workspace else { return AnyView(EmptyView()) }
                 let machines = workspace.snapshot?.machines ?? []
@@ -75,10 +60,7 @@ public enum GoatAppDestinations {
             if let workspace { openSettingsRoute(request, in: workspace.navigator) }
         }
         registry.register(.settings) { [weak workspace] _ in
-            // Drawn only while the Settings tab is open: the shell keeps hidden slots mounted inside its one
-            // NavigationStack, so a hidden hub would still put its "Settings" title, toolbar and rows into the
-            // shared navigation bar and the accessibility tree on every tab. Closing removes the hub, which resets
-            // its scope and checklist review the way settingsClosed() does.
+            // Hidden tabs share the navigation bar and accessibility tree. Mount Settings only while selected.
             if let workspace, workspace.navigator.isSettingsOpen {
                 SettingsTabRootView(
                     client: workspace.client,
@@ -88,8 +70,6 @@ public enum GoatAppDestinations {
                     destinations: settingsPages,
                     isOpen: workspace.navigator.isSettingsOpen,
                     embedsNavigationStack: false,
-                    // A row shows only when the navigator can open its route, this lane's pages and other lanes'
-                    // screens alike (Decision inbox appears once the inbox lane registers it).
                     canOpenRoute: { [weak workspace] name in
                         guard let workspace, let route = GoatRouteName(rawValue: name.rawValue) else { return false }
                         return workspace.navigator.canOpen(route)
@@ -98,7 +78,6 @@ public enum GoatAppDestinations {
                 )
             }
         }
-        // Every page this lane builds, one registration per RN route; the navigator applies RN's presentation.
         for name in settingsPages.routeNames {
             if name == .settingsMemory && usesLiveMemory(workspace.client) { continue }
             guard let routeName = GoatRouteName(rawValue: name.rawValue) else { continue }
@@ -159,7 +138,6 @@ public enum GoatAppDestinations {
                 ThreadAgentsRouteScreen(ref: ref, client: workspace.client, navigator: workspace.navigator)
             }
         }
-        // Files, Terminal and Project Files (lane s6b, #6561).
         registry.register(.threadFiles) { [weak workspace] route in
             if let workspace, case .threadFiles(let context) = route {
                 WorkspaceThreadFilesScreen(context: context, workspace: workspace)
@@ -187,9 +165,7 @@ public enum GoatAppDestinations {
                 TerminalRouteScreen(ref: ref, target: target, client: workspace.client)
             }
         }
-        // Pull Requests (lane s12: all 13 RN pull request routes).
         PullRequestsDestinations.register(into: registry, workspace: workspace)
-        // Review and Git sheets (lane s10, TICKET-16 / TICKET-20).
         registry.register(.threadReview) { [weak workspace] route in
             if let workspace, case .threadReview(let ref) = route {
                 ThreadReviewScreen(thread: ref, client: workspace.client)
@@ -224,21 +200,17 @@ public enum GoatAppDestinations {
                 GitConfirmSheetView(thread: ref, confirmAction: action, client: workspace.client)
             }
         }
-        // Media Studio (lane s13b, Stack.tsx:675-681).
         registry.register(.mediaStudio) { [weak workspace] route in
             if let workspace, case .mediaStudio(let environmentId) = route {
                 MediaStudioRouteView(environmentId: environmentId, workspace: workspace)
             }
         }
-        // New thread draft and NewTask routes (lane S8c, Stack.tsx:820-891).
         let newTaskFlow = NewTaskDestinations.register(into: registry, workspace: workspace)
         registerProjectsAndQueue(into: registry, workspace: workspace)
         registerIssueDetail(into: registry, workspace: workspace)
-        // The iPad files column beside a draft's file reads the draft project's files.
         workspace.draftFilesContext = { [weak newTaskFlow] in
             newTaskFlow.flatMap { NewTaskFilesRouteSupport.filesContext(for: $0) }
         }
-        // Thread model & reasoning picker routes (lane s8, P8B1-01, Stack.tsx:977-984).
         registry.register(.threadSettingsSheet) { [weak workspace] route in
             if let workspace, case .threadSettingsSheet(let ref) = route {
                 let machineID = ref.environmentId.isEmpty ? nil : ref.environmentId
@@ -259,8 +231,6 @@ public enum GoatAppDestinations {
         }
     }
 
-    /// The Worktrees sheet's model for a thread, or nil when the client has no worktree calls. The model itself asks
-    /// the client which machine the thread runs on before it lists or removes anything.
     static func worktreeInventoryFactory(
         thread: GoatThreadRef, client: any GoatCoreClientProtocol
     ) -> (@MainActor () -> WorktreeInventoryViewModel?)? {
@@ -282,15 +252,10 @@ public enum GoatAppDestinations {
         }
     }
 
-    /// Opens a Settings route through the navigator once its screen is registered (this lane's pages, Decision
-    /// inbox, Add Environment); an unregistered route does nothing instead of tripping the navigator's assertion,
-    /// and the hub does not draw its row.
-    /// Fleet sheet pick on Settings > Paired hosts: the machine's detail (RN openEnvironment).
     static func openFleetPick(_ environmentID: String, in navigator: GoatNavigator) {
         openSettingsRoute(SettingsRouteRequest(.settingsEnvironmentDetail, params: ["environmentId": environmentID]), in: navigator)
     }
 
-    /// Fleet sheet Pair machine on Settings > Paired hosts: Add Environment to add another machine without overwriting existing hosts.
     static func openFleetPair(in navigator: GoatNavigator) {
         openSettingsRoute(SettingsRouteRequest(.settingsEnvironmentNew, params: ["intent": "add-server"]), in: navigator)
     }
@@ -300,10 +265,7 @@ public enum GoatAppDestinations {
         navigator.navigate(route)
     }
 
-    /// The pairing model for a form. The card reuses the model `presentPairing(route:)` made only for that same
-    /// route and only when no link delivered it; a link that refilled the form (RN `pairingFormLinkAction`) or
-    /// brought an invite gets a new model, so a link never runs what the card was opened for (a hub change, an added
-    /// route) and never brings back the model the card started with. Sheets always start their own.
+    // A new invite must never inherit the previous pairing intent.
     static func pairingModel(
         for route: AddEnvironmentRoute, delivered: Bool = false, presentation: AddEnvironmentView.Presentation,
         workspace: WorkspaceViewModel
@@ -319,13 +281,11 @@ public enum GoatAppDestinations {
         }
         let model = PairingViewModel(client: workspace.client, identity: workspace.identity, route: route)
         model.onMachinesChanged = { [weak workspace] in await workspace?.refresh() }
-        // RN's account card above the scan card (ConnectionsNewRouteScreen.tsx:900), when the client has account calls.
         model.accountCard = PairingAccountCard.model(for: workspace.cloudAccountClient)
         model.makeApprovalViewModel = makeApprovalViewModelFactory(workspace: workspace, model: model)
         return model
     }
 
-    /// Wires 12C's `QrApprovalSheetView` onto `AddEnvironmentView` (`P0-19`, RN `ConnectionsNewRouteScreen.tsx:993`).
     static func makeApprovalViewModelFactory(
         workspace: WorkspaceViewModel,
         model: PairingViewModel,
@@ -359,13 +319,8 @@ public enum GoatAppDestinations {
         }
     }
 
-    // MARK: - Add Environment (RN `SettingsEnvironmentNew`, lane S1b)
-
-    /// RN pushes Add Environment as a card (`Stack.tsx`, no presentation set). Every entry point (Settings rows
-    /// with their intent params, the account menu's Pair a machine, the Machines sheet, empty states) opens this
-    /// route directly or through `WorkspaceViewModel.presentPairing(route:)`, so one page draws them all.
     static func registerAddEnvironment(into registry: GoatDestinationRegistry, workspace: WorkspaceViewModel) {
-        // Sample data cannot pair: every way to the pairing form ends the demo and opens the real one.
+        // Pairing always leaves demo mode.
         if (workspace.client as? PreviewGoatCoreClient)?.demoMode != nil {
             for name in [GoatRouteName.settingsEnvironmentNew, .pair, .connectionsNew] {
                 registry.register(name) { _ in DemoModePairingGate() }
@@ -380,12 +335,9 @@ public enum GoatAppDestinations {
                     route: AddEnvironmentRoute(settingsParams: params),
                     delivered: params["linkDelivery"] != nil
                 )
-                // A link that refills the card restarts the form with the new params (RN REPLACE_PARAMS).
                 .id(route)
             }
         }
-        // RN `Pair` and `ConnectionsNew` (`Stack.tsx:1084-1107`): the same form as a sheet over the current screen,
-        // opened by `goat2://pair` and `connections/new` links. Done closes the sheet (`GoatNavigator.leavePairing`).
         for name in [GoatRouteName.pair, .connectionsNew] {
             registry.register(name) { [weak workspace] route in
                 if let workspace {
@@ -394,12 +346,10 @@ public enum GoatAppDestinations {
                         route: AddEnvironmentRoute(settingsParams: route.pairingParams?.values ?? [:]),
                         presentation: .formSheet
                     )
-                    // A second link keeps the sheet and restarts its form with the new params (RN REPLACE_PARAMS).
                     .id(route)
                 }
             }
         }
-        // RN `Connections` (`Stack.tsx:1070-1083`): the Environments sheet the `goat2://connections` link opens.
         registry.register(.connections) { [weak workspace] _ in
             if let workspace {
                 WorkspaceConnectionsPage(workspace: workspace, model: connectionsModel(workspace: workspace))
@@ -407,14 +357,11 @@ public enum GoatAppDestinations {
         }
     }
 
-    /// Pair a machine as a sheet. With a computer saved on this phone it adds another one and never replaces the first.
     static func openPairingSheet(for workspace: WorkspaceViewModel) {
         let hasMachines = workspace.snapshot?.machines.isEmpty == false
         workspace.navigator.navigate(.connectionsNew(hasMachines ? GoatRouteParams(AddEnvironmentRoute(intent: .addServer).settingsParams) : .none))
     }
 
-    /// The Environments sheet's model, started from the workspace's machines when it has them; + opens Pair a machine
-    /// over it (RN `navigate("ConnectionsNew")`).
     static func connectionsModel(workspace: WorkspaceViewModel) -> ConnectionsSheetModel {
         let model = ConnectionsSheetModel(
             client: GoatCoreMachinesClient(client: workspace.client),
@@ -429,7 +376,6 @@ public enum GoatAppDestinations {
     }
 }
 
-/// Keeps one model for the sheet's life and follows the workspace's machines (pairing refreshes the workspace).
 private struct WorkspaceConnectionsPage: View {
     let workspace: WorkspaceViewModel
     @State private var model: ConnectionsSheetModel
@@ -447,9 +393,6 @@ private struct WorkspaceConnectionsPage: View {
     }
 }
 
-/// The pairing form: the Add Environment card, or the Pair a machine sheet. The card reuses the pairing model
-/// `presentPairing(route:)` created unless a link brought another invite; otherwise it makes one for the route.
-/// Finishing leaves the form the way RN does (`GoatNavigator.leavePairing`) and refreshes.
 private struct WorkspaceAddEnvironmentPage: View {
     let workspace: WorkspaceViewModel
     let presentation: AddEnvironmentView.Presentation
@@ -479,7 +422,6 @@ private struct WorkspaceAddEnvironmentPage: View {
                 }
             }
             .onDisappear {
-                // The card left the stack: drop the model `presentPairing` kept, including one a link replaced.
                 if presentation == .card, workspace.navigator.path.last?.name != .settingsEnvironmentNew {
                     workspace.dismissPairing()
                 }
@@ -488,8 +430,6 @@ private struct WorkspaceAddEnvironmentPage: View {
 }
 
 extension AddEnvironmentRoute {
-    /// RN route params of `SettingsEnvironmentNew` (`connectionsNewRouteHelpers.ts:15-28`): `intent` is
-    /// `hub`, `change-hub` or `add-server`; `routeFor` makes it an added route; `pen` is an OS camera link.
     init(settingsParams params: [String: String]) {
         let intent: ConnectHubIntent? = switch params["intent"] {
         case "hub": .hub
@@ -505,7 +445,6 @@ extension AddEnvironmentRoute {
         )
     }
 
-    /// The same params, for opening the route.
     var settingsParams: [String: String] {
         var params: [String: String] = [:]
         switch intent {

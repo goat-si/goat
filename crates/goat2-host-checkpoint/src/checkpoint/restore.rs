@@ -1,6 +1,4 @@
-//! Restoring a working folder to a checkpoint commit (port of GOAT v1
-//! `apps/server/src/vcs/GitVcsDriver.ts:1519-1580` `restoreCheckpoint` and
-//! `apps/server/src/vcs/checkpointSkipWorktreeRestore.ts` @ 916b5ccc1b2).
+//! Restore tracked files and clean the working folder to match a checkpoint.
 
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -10,11 +8,9 @@ use goat2_contracts::CheckpointRestoreSafety;
 use super::capture::{self, CaptureError};
 use super::git::{Git, GitError, Overflow};
 
-/// Max output bytes for workspace file listings.
 const WORKSPACE_FILES_MAX_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
 /// Prefix for 30-day rescue refs preserving pre-revert trees across undo invalidation and GC.
 pub const RESCUE_REF_PREFIX: &str = "refs/goat/revert-rescue/";
-/// Retention window for revert rescue refs (30 days in milliseconds).
 pub const RESCUE_RETENTION_MS: u64 = 30 * 24 * 60 * 60 * 1000;
 /// Maximum external-edit paths included inline in `CheckpointRestoreSafety`.
 pub const RESTORE_SAFETY_MAX_PATHS: usize = 50;
@@ -69,8 +65,7 @@ fn long_paths() -> Vec<String> {
     }
 }
 
-/// Update (or create) the thread's undo ref to point at `commit` using durable writes and a
-/// reflog so prior snapshots remain recoverable if overwritten.
+/// Keep a durable undo ref with a reflog so overwritten snapshots remain recoverable.
 pub async fn update_undo_ref(
     cwd: &Path,
     undo_ref_name: &str,
@@ -96,7 +91,6 @@ pub async fn delete_undo_ref(cwd: &Path, undo_ref_name: &str) {
         .await;
 }
 
-/// Current wall-clock time as Unix milliseconds.
 pub fn now_unix_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -104,8 +98,7 @@ pub fn now_unix_ms() -> u64 {
         .unwrap_or(0)
 }
 
-/// Parse the leading Unix timestamp from a rescue ref suffix (`<ts>` or `<ts>-<seq>`),
-/// accepting both Unix seconds and Unix milliseconds. Returns `None` for unparseable suffixes.
+/// Accept seconds or milliseconds with an optional collision suffix.
 fn parse_rescue_ref_ts_ms(suffix: &str) -> Option<u64> {
     let ts_part = match suffix.split_once('-') {
         Some((ts, seq)) if !seq.is_empty() && seq.bytes().all(|b| b.is_ascii_digit()) => ts,
@@ -116,7 +109,6 @@ fn parse_rescue_ref_ts_ms(suffix: &str) -> Option<u64> {
         return None;
     }
     let raw: u64 = ts_part.parse().ok()?;
-    // Values below 1e11 represent Unix seconds (through year 5138); convert to milliseconds.
     Some(if raw < 100_000_000_000 {
         raw.saturating_mul(1_000)
     } else {
@@ -124,8 +116,7 @@ fn parse_rescue_ref_ts_ms(suffix: &str) -> Option<u64> {
     })
 }
 
-/// Persist a create-only rescue ref `refs/goat/revert-rescue/<unix_ms>` (or `<unix_ms>-<seq>` on
-/// millisecond collision) pointing to `commit`, using durable writes and a reflog.
+/// Create a durable rescue ref with a reflog, suffixing same-millisecond collisions.
 pub async fn write_rescue_ref(cwd: &Path, commit: &str, now_ms: u64) -> Result<String, GitError> {
     let durable = capture::durable_write();
     for seq in 0u32..=1_000 {
@@ -164,7 +155,6 @@ pub async fn write_rescue_ref(cwd: &Path, commit: &str, now_ms: u64) -> Result<S
     })
 }
 
-/// True if any existing `refs/goat/revert-rescue/*` ref already points to `commit`.
 pub async fn has_rescue_ref_for_commit(cwd: &Path, commit: &str) -> bool {
     let Ok(out) = Git::new(
         cwd,
@@ -182,9 +172,7 @@ pub async fn has_rescue_ref_for_commit(cwd: &Path, commit: &str) -> bool {
     out.text().lines().any(|line| line.trim() == commit)
 }
 
-/// Preserve `undo_ref_name`'s target commit under `refs/goat/revert-rescue/<ts>` if it is not
-/// already rescued, then delete `undo_ref_name` so active Undo expires on the new turn while the
-/// pre-revert tree stays reachable for 30 days.
+/// Rescue the target for 30 days before expiring active Undo.
 pub async fn archive_and_delete_undo_ref(cwd: &Path, undo_ref_name: &str) {
     if let Ok(Some(commit)) = capture::resolve_commit(cwd, undo_ref_name).await
         && !has_rescue_ref_for_commit(cwd, &commit).await
@@ -200,8 +188,7 @@ pub async fn archive_and_delete_undo_ref(cwd: &Path, undo_ref_name: &str) {
     delete_undo_ref(cwd, undo_ref_name).await;
 }
 
-/// Best-effort pruning of `refs/goat/revert-rescue/*` refs strictly older than 30 days.
-/// Never deletes unexpired or unparseable refs. Returns the number of pruned refs.
+/// Prune only parseable rescue refs older than 30 days, returning the deletion count.
 pub async fn prune_expired_rescue_refs(cwd: &Path, now_ms: u64) -> usize {
     let Ok(out) = Git::new(
         cwd,
@@ -239,8 +226,7 @@ pub async fn prune_expired_rescue_refs(cwd: &Path, now_ms: u64) -> usize {
     pruned
 }
 
-/// Compare the working folder against `baseline_commit` using a private temporary index and build
-/// the bounded `CheckpointRestoreSafety` summary.
+/// Summarize possible external edits against the baseline using a private index.
 pub async fn compute_restore_safety(
     cwd: &Path,
     baseline_commit: &str,
@@ -261,7 +247,6 @@ pub async fn compute_restore_safety(
     })
 }
 
-/// Resolve the tree OID of `commit` (used to reuse unchanged live mid-turn snapshot commits).
 pub async fn commit_tree_oid(cwd: &Path, commit: &str) -> Option<String> {
     let out = Git::new(
         cwd,
@@ -275,8 +260,7 @@ pub async fn commit_tree_oid(cwd: &Path, commit: &str) -> Option<String> {
     (out.code == 0 && !oid.is_empty()).then_some(oid)
 }
 
-/// Finds hand-flagged `skip-worktree` paths inside a sparse checkout that the sparse rules still
-/// select (v1 `checkpointSkipWorktreeRestore.ts:37-115`).
+/// Find manually skipped paths still selected by sparse checkout rules.
 async fn sparse_manual_skip_worktree_paths(cwd: &Path) -> Result<Vec<String>, GitError> {
     let mut skipped: Vec<String> = Vec::new();
     let mut skipped_bytes: usize = 0;
@@ -370,8 +354,7 @@ async fn sparse_manual_skip_worktree_paths(cwd: &Path) -> Result<Vec<String>, Gi
     }
 }
 
-/// Restores tracked files of `commit_oid`, handling `core.sparseCheckout` and
-/// `--ignore-skip-worktree-bits` (v1 `checkpointSkipWorktreeRestore.ts`).
+/// Restore tracked paths while respecting sparse checkout boundaries.
 async fn restore_checkpoint_files(
     cwd: &Path,
     commit_oid: &str,
@@ -422,9 +405,7 @@ async fn restore_checkpoint_files(
     Ok(())
 }
 
-/// Lowest-level directory boundary check for checkpoint file restore and cleanup (`git restore`
-/// and `git clean -fd`). Refuses to modify or delete files unless `cwd` resolves to `expected_root`
-/// or a subfolder inside it using canonical component-wise path matching (never string prefixes).
+/// Before restore or cleanup, require canonical containment in `expected_root` by path component.
 pub fn validate_restore_directory(
     cwd: &Path,
     expected_root: &Path,
@@ -456,8 +437,7 @@ pub fn validate_restore_directory(
     Ok(())
 }
 
-/// `create_dir_all(cwd)` off the runtime workers and bounded (fs_gate): a folder that stops
-/// answering mid-restore fails the restore instead of parking a worker.
+/// Bound directory creation off the runtime workers so a stalled folder fails the restore.
 async fn ensure_folder(cwd: &Path) -> Result<(), RestoreCheckpointError> {
     let probe_cwd = cwd.to_path_buf();
     goat2_engine_api::fs_gate::probe(cwd, move || std::fs::create_dir_all(&probe_cwd))
@@ -466,8 +446,7 @@ async fn ensure_folder(cwd: &Path) -> Result<(), RestoreCheckpointError> {
     Ok(())
 }
 
-/// [validate_restore_directory] off the runtime workers and bounded (fs_gate): a folder that does
-/// not answer refuses the restore (fail closed) instead of parking a worker.
+/// Fail closed on slow directory validation without blocking the runtime.
 pub async fn validate_restore_directory_bounded(
     cwd: &Path,
     expected_root: &Path,
@@ -484,7 +463,6 @@ pub async fn validate_restore_directory_bounded(
     })
 }
 
-/// Restores `cwd` to the exact tree of `commit_oid` (v1 `GitVcsDriver.ts:1519-1580`).
 pub async fn restore_worktree_to_commit(
     cwd: &Path,
     expected_root: &Path,

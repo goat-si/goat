@@ -6,7 +6,6 @@ export type StarterMoodId = "warmPaper" | "compactConsole" | "softMinimal" | "ni
 
 export interface StarterMood {
   readonly id: StarterMoodId;
-  /** What the agent is asked for. */
   readonly brief: string;
 }
 
@@ -35,7 +34,6 @@ export const STARTER_MOODS: ReadonlyArray<StarterMood> = [
 
 export const MAX_APPEARANCE_REQUEST_CHARS = 2000;
 
-/** The first message of the customization chat. */
 export function buildAppearancePrompt(request: string): string {
   const wish = request.trim().slice(0, MAX_APPEARANCE_REQUEST_CHARS);
   return [

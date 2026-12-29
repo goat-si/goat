@@ -91,6 +91,11 @@ internal fun QuickSteer(state: ThreadBoardUiState, viewModel: ThreadBoardViewMod
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             HoldToggle(held = state.steer.held, enabled = state.canToggleHold, onToggle = viewModel::toggleHold)
+            RecipientCapsule(
+                label = if (java.util.Locale.getDefault().language.equals("ko", ignoreCase = true)) "긴급" else "Urgent",
+                selected = state.steer.urgent,
+                onClick = viewModel::toggleUrgent,
+            )
             SteerField(state, recipientId, viewModel, Modifier.weight(1f))
             SendButton(state, viewModel::post)
         }

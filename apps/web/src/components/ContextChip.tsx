@@ -12,9 +12,6 @@ const contextChipVariants = cva(
     variants: {
       appearance: {
         pill: "h-[1.41em] items-center gap-[0.33em] rounded-[max(0px,calc(0.5em+var(--radius-mark)-6px))] border px-[0.5em] align-middle text-[0.86em] leading-none [&_svg]:size-[1.17em] [button&,a&]:transition-colors [button&,a&]:motion-reduce:transition-none focus-visible:-outline-offset-2",
-        // A reference reads as a link inside the sentence: the text's own size and
-        // baseline, the link color, and an underline only where it does something.
-        // The label sets the baseline; the icon centers on the label's line.
         link: "items-baseline gap-1 rounded-xs px-0.5 align-baseline text-info-foreground no-underline decoration-dashed underline-offset-2 [&_svg]:size-[1em] [button:enabled&,a&]:hover:underline focus-visible:outline-1 focus-visible:-outline-offset-1",
       },
       kind: {

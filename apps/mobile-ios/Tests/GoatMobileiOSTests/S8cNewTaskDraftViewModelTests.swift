@@ -502,7 +502,7 @@ private final class PausableFleetUploadGate: @unchecked Sendable {
     }
 }
 
-private final class PausableEnqueueClient: GoatCoreClientProtocol, @unchecked Sendable {
+private final class PausableEnqueueClient: UnattachedTestClient, @unchecked Sendable {
     private let backing: PreviewGoatCoreClient
     private let lock = NSLock()
     private var pendingRequest: NewTaskEnqueueRequest?
@@ -543,47 +543,8 @@ private final class PausableEnqueueClient: GoatCoreClientProtocol, @unchecked Se
     func switchNewTaskBranch(environmentId: String, cwd: String, refName: String) async throws -> String? { try await backing.switchNewTaskBranch(environmentId: environmentId, cwd: cwd, refName: refName) }
     func newThreadEnqueueStatus(messageId: String) async throws -> GoatThreadRef? { try await backing.newThreadEnqueueStatus(messageId: messageId) }
     var projectsManagerClient: (any ProjectsManagerClient)? { backing.projectsManagerClient }
-    private func unimplemented(_ name: String) -> GoatCoreError { .coreBindingNotAttached(operation: name) }
-    func loadWorkspaceSnapshot() async throws -> WorkspaceSnapshot { throw unimplemented(#function) }
-    func selectMachine(id: String) async throws -> WorkspaceSnapshot { throw unimplemented(#function) }
-    func reconnectMachine(id: String) async throws -> MachineSummary { throw unimplemented(#function) }
-    func removeMachine(id: String) async throws -> WorkspaceSnapshot { throw unimplemented(#function) }
-    func pairMachine(input: PairingMethodInput) async throws -> MachineSummary { throw unimplemented(#function) }
-    func launchBotPrompt(botID: String, prompt: String, modelID: String?) async throws -> ThreadSummary { throw unimplemented(#function) }
-    func searchThreads(query: ThreadSearchQuery) async throws -> ThreadPageResult { throw unimplemented(#function) }
-    func setThreadPinned(threadID: String, isPinned: Bool) async throws -> ThreadSummary { throw unimplemented(#function) }
-    func setThreadArchived(threadID: String, isArchived: Bool) async throws -> ThreadSummary { throw unimplemented(#function) }
-    func resolveDecision(decisionID: String, action: InboxDecisionAction) async throws { throw unimplemented(#function) }
-    func answerDecision(decisionID: String, answer: String) async throws { throw unimplemented(#function) }
-    func loadThreadDetail(threadID: String, machineID: String?) async throws -> ThreadDetailSnapshot { throw unimplemented(#function) }
-    func sendMessage(threadID: String, text: String, attachments: [ComposerAttachmentItem], configuration: ComposerConfiguration?) async throws -> ThreadMessageItem { throw unimplemented(#function) }
-    func stopThreadRun(threadID: String) async throws -> ThreadDetailSnapshot { throw unimplemented(#function) }
-    func updateComposerConfiguration(threadID: String, configuration: ComposerConfiguration) async throws -> ComposerConfiguration { throw unimplemented(#function) }
-    func queueOutboxMessage(threadID: String, text: String, attachments: [ComposerAttachmentItem]) async throws -> OutboxMessageEntry { throw unimplemented(#function) }
-    func retryOutboxMessage(entryID: String) async throws -> ThreadMessageItem { throw unimplemented(#function) }
-    func cancelOutboxMessage(entryID: String) async throws { throw unimplemented(#function) }
-    func loadLibrarySettings(identity: GoatAppIdentity) async throws -> LibrarySettingsSnapshot { throw unimplemented(#function) }
-    func updateNotificationPrivacy(_ mode: NotificationPrivacyMode) async throws -> NotificationPrivacyMode { throw unimplemented(#function) }
-    func updateAppearancePreference(_ preference: AppearancePreference) async throws -> AppearancePreference { throw unimplemented(#function) }
-    func clearVolatileCache() async throws -> StorageCacheBreakdown { throw unimplemented(#function) }
-    func loadDiffSnapshot(threadID: String?, scope: DiffScope) async throws -> DiffSnapshot { throw unimplemented(#function) }
-    func loadDiffFile(threadID: String?, scope: DiffScope, path: String) async throws -> DiffFileDetail { throw unimplemented(#function) }
-    func toggleDiffFileReviewed(threadID: String?, scope: DiffScope, path: String) async throws -> Bool { throw unimplemented(#function) }
-    func loadDiffReviewComments(threadID: String?, path: String) async throws -> [PrReviewCommentItem] { throw unimplemented(#function) }
-    func loadFilesSnapshot(threadID: String?, dirPath: String) async throws -> FilesSnapshot { throw unimplemented(#function) }
-    func setDirectoryExpanded(threadID: String?, dirPath: String, expanded: Bool) async throws -> FilesSnapshot { throw unimplemented(#function) }
-    func loadFilePreview(threadID: String?, path: String, startLine: Int, endLine: Int) async throws -> FilePreviewResult { throw unimplemented(#function) }
-    func searchFiles(threadID: String?, query: String, limit: Int) async throws -> [FileSearchMatchItem] { throw unimplemented(#function) }
-    func invalidateFilePath(threadID: String?, path: String) async throws -> FilesSnapshot { throw unimplemented(#function) }
-    func loadTerminalSnapshot(threadID: String?) async throws -> TerminalSnapshot { throw unimplemented(#function) }
-    func selectTerminalSession(sessionID: String) async throws -> TerminalSnapshot { throw unimplemented(#function) }
-    func createTerminalSession(threadID: String?, cwd: String?, title: String?) async throws -> TerminalSessionItem { throw unimplemented(#function) }
-    func sendTerminalInput(sessionID: String, input: String) async throws -> TerminalSessionItem { throw unimplemented(#function) }
-    func clearTerminalScrollback(sessionID: String) async throws -> TerminalSessionItem { throw unimplemented(#function) }
-    func reconnectTerminalSession(sessionID: String) async throws -> TerminalSessionItem { throw unimplemented(#function) }
-    func closeTerminalSession(sessionID: String) async throws -> TerminalSnapshot { throw unimplemented(#function) }
-    func loadPullRequests(filter: PrFilter) async throws -> PrSnapshot { throw unimplemented(#function) }
-    func loadPullRequestDetail(prID: String) async throws -> PrDetailItem { throw unimplemented(#function) }
-    func setPullRequestWatched(prID: String, watched: Bool) async throws -> PrSummaryItem { throw unimplemented(#function) }
-    func performPullRequestAction(prID: String, action: PrActionKind) async throws -> PrDetailItem { throw unimplemented(#function) }
+
+    func unusedOperation(_ name: String, function: String) -> GoatCoreError {
+        .coreBindingNotAttached(operation: function)
+    }
 }

@@ -1,5 +1,6 @@
 package si.goat.mobile
 
+import si.goat.mobile.testsupport.InMemorySecretStore
 import android.app.Application
 import android.app.NotificationManager
 import android.content.Context
@@ -49,7 +50,6 @@ import si.goat.mobile.core.models.CoreConnectionState
 import si.goat.mobile.core.models.WorkspaceSnapshot
 import si.goat.mobile.core.push.GoatPushMessageHandler
 import si.goat.mobile.core.push.RustPushPlatform
-import si.goat.mobile.core.storage.SecureSecretStore
 import si.goat.mobile.core.transport.LiveGoatCoreClientPairing
 import si.goat.mobile.core.transport.PairingLinkParser
 import si.goat.mobile.core.transport.PairingParseResult
@@ -62,7 +62,6 @@ import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.navigation.GoatThreadTarget
 import java.io.File
-import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Android Beta .19 FFI Wire Lane 5 contract & fail-closed regression suite:
@@ -80,13 +79,6 @@ class Beta19FfiWire5CloudAuthPushPairingTest {
 
     private val context: Context = ApplicationProvider.getApplicationContext()
 
-    private class InMemorySecretStore : SecureSecretStore {
-        private val map = ConcurrentHashMap<String, String>()
-        override fun getString(key: String): String? = map[key]
-        override fun putString(key: String, value: String): Boolean { map[key] = value; return true }
-        override fun remove(key: String): Boolean = map.remove(key) != null
-        override fun contains(key: String): Boolean = map.containsKey(key)
-    }
 
     private class RecordingCloudAuthBinding : RustCloudAuthManagerBinding {
         val calls = mutableListOf<String>()

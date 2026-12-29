@@ -1,5 +1,3 @@
-// Moved from packages/v1 client-runtime state/threadSettled.ts (Cut 2B): the snooze menu (presets resolved to wake
-// times and labels, custom snoozes, the short wake label) shared by the web and the phone.
 // Local calendar boundaries and Intl labels: these read the device clock and locale on purpose.
 import type { SnoozePreset as SnoozePresetSetting } from "@goat2/contracts-rs";
 

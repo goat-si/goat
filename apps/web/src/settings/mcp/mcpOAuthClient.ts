@@ -357,12 +357,8 @@ async function openAuthorizationPage(browser: McpOAuthBrowser, url: string): Pro
   }
 }
 
-/**
- * The system browser: in the desktop app its bridge (the OS browser, at any time; a refusal is reported and never
- * retried through window.open, which lands on the same opener); in a plain browser a tab reserved during the click,
- * pointed at the page without an opener. (window.open with noopener answers null even when it opened, so it cannot
- * say whether the page opened.)
- */
+/** A desktop refusal is final because window.open uses the same opener.
+ * On the web, detach the opener after reserving the tab because noopener returns null even on success. */
 export function systemBrowser(): McpOAuthBrowser {
   if (hasDesktopOpener()) return { open: (url) => openInDesktopBrowser(url), cancel: () => {} };
   const tab = reserveBrowserTab();

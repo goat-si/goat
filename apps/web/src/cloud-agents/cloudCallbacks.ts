@@ -12,7 +12,6 @@ type Callbacks = Pick<ThreadSidebarListProps,
 export function cloudCallbacks(props: Callbacks, act: { readonly open: (ref: CloudSessionRef) => void; readonly putAway: (key: string) => void }): Callbacks {
   const keyOf = (rowKey: string) => { const ref = cloudRefOfRow(rowKey); return ref && cloudSessionKey(ref); };
   const now = () => new Date().toISOString();
-  /** A cloud row takes the marks, and any other row its own callback. */
   const marked = <A extends readonly unknown[]>(run: (threadId: string, ...rest: A) => void, marks: (...rest: A) => CloudMarks | null) => (threadId: string, ...rest: A) => {
     const key = keyOf(threadId);
     if (key === null) return run(threadId, ...rest);

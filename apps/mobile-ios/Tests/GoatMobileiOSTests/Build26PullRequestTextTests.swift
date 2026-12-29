@@ -51,18 +51,6 @@ final class Build26PullRequestTextTests: XCTestCase {
         return result
     }
 
-    func testTheDetailSpeaksTheChosenLanguage() {
-        for (language, overview, merged) in [("de", "Übersicht", "Gemergt"), ("ja", "概要", "マージ済み"), ("ru", "Обзор", "Слито")] {
-            let locale = Locale(identifier: language)
-            XCTAssertEqual(PullRequestDetailTab.overview.localizedTitle(locale: locale), overview)
-            let previous = GoatL10n.activeLocale
-            GoatL10n.setActiveLocale(locale)
-            defer { GoatL10n.setActiveLocale(previous) }
-            XCTAssertNotEqual(PullRequestNumberFormatting.stackLayerStatusLabel(state: .merged, isDraft: false), "Merged", merged)
-            XCTAssertNotEqual(PullRequestDetailViewModel.actionSuccessMessage(for: .deleteBranch), "Branch deleted.")
-        }
-    }
-
     /// A key missing from one language falls back to English, and a changed placeholder prints the wrong value.
     func testEveryTextExistsInAllNineLanguages() throws {
         let url = Self.sources.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()

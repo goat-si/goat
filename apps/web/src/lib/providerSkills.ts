@@ -1,8 +1,4 @@
-// Seam (devlog 2026-12-08-v1-packages-mirror-cleanup-phase3): the web's version of v1 packages/client-runtime/src/providerSkills.ts,
-// moved unchanged from the former web copy of packages/client-runtime (src/providerSkills.ts) except its imports, which
-// name @goat2/client (the clock and the workspace refresh key live there) or a sibling kit module.
-// Web only until the phone takes it: app/plugin skill scopes read as apps, and a provider refresh can retry without a catalog digest.
-// Part 13 P13-3 moved it to the web kit: web files import ~/lib/providerSkills.ts.
+// The web client groups app and plugin skills under apps and can retry workspace scans without a catalog digest.
 import {
   BUILTIN_SKILL_SCOPE,
   type EnvironmentId,
@@ -35,10 +31,7 @@ function normalizePathSeparators(pathValue: string): string {
   return pathValue.replaceAll("\\", "/");
 }
 
-/**
- * Exclude disabled and agent-only skills (Claude Code's `user-invocable: false`).
- * Skills the agent cannot start on its own can still be invoked by users in the provider's native form.
- */
+/** Users can invoke skills that the agent cannot start. Exclude disabled and agent-only skills. */
 export function isProviderSkillUserInvocable(
   skill: Pick<ServerProviderSkill, "enabled" | "userInvocable">,
 ): boolean {
@@ -77,7 +70,6 @@ export function skillsWithoutCommand<Skill extends NamedSkill>(
   return skills.filter((skill) => !skillCommandKeys(skill).some((key) => commandKeys.has(key)));
 }
 
-/** Whether a path lies in a harness's plugin folder ("~/.<harness>/plugins/..."). */
 function isHarnessPluginPath(path: string): boolean {
   const parts = normalizePathSeparators(path).split("/");
   return parts.some((part, at) => part === "plugins" && /^\.\w/.test(parts[at - 1] ?? ""));
@@ -166,12 +158,8 @@ const WORKSPACE_SNAPSHOT_MAX_ATTEMPTS = 3;
 
 export interface ProviderWorkspaceSnapshotRefreshState {
   readonly refreshKey: string | undefined;
-  /**
-   * When the last scan was requested. A request inside the TTL is not
-   * repeated, so a client clock ahead of the server's cannot loop rescans.
-   */
+  /** Suppress repeat requests within the TTL so a fast client clock cannot trigger a rescan loop. */
   readonly requestedAt: number | null;
-  /** A failed scan is not retried before this time. */
   readonly retryNotBefore: number | null;
   /** Failed scans within the current request TTL. */
   readonly failedAttempts: number;
@@ -189,11 +177,7 @@ const initialProviderWorkspaceSnapshotRefreshState: ProviderWorkspaceSnapshotRef
   snapshotPending: false,
 };
 
-/**
- * Decides whether a composer looking at `cwd` should ask the server to rescan
- * the provider's workspace, and when to look again if a retry is due while the
- * server still reports the scan as pending.
- */
+/** A pending scan may need a scheduled recheck even when the composer cannot request a refresh yet. */
 function planProviderWorkspaceSnapshotRefresh(
   previous: ProviderWorkspaceSnapshotRefreshState,
   refreshKey: string | undefined,
@@ -249,11 +233,8 @@ function planProviderWorkspaceSnapshotRefresh(
   };
 }
 
-/**
- * A scan that failed, or finished without a complete snapshot, cools down
- * before retrying. After the last attempt the request marker stays, so only
- * the TTL, a snapshot loss, or a refresh key change lets the next scan through.
- */
+/** Failed or incomplete scans cool down before retrying. Keep the final request marker until
+ * the TTL expires, the snapshot disappears or the refresh key changes. */
 function failProviderWorkspaceSnapshotRefresh(
   state: ProviderWorkspaceSnapshotRefreshState,
   requestedAt: number,
@@ -272,12 +253,7 @@ function failProviderWorkspaceSnapshotRefresh(
   };
 }
 
-/**
- * A scan is in flight, or the server is still discovering, for a cwd without a
- * complete snapshot, so its skills and commands may still arrive. A failed scan
- * clears `requestedAt`, and exhausted attempts end it, so this cannot stay true
- * for a scan that will not finish.
- */
+/** Skills may still arrive during a request or server discovery. Stop indicating progress when retries run out. */
 export function isProviderWorkspaceSnapshotScanning(
   state: ProviderWorkspaceSnapshotRefreshState | undefined,
 ): boolean {
@@ -306,12 +282,8 @@ interface ProviderWorkspaceSnapshotRefreshTarget {
   readonly cwd: string;
 }
 
-/**
- * Keeps one environment/provider/cwd workspace snapshot fresh while mounted:
- * reading scans when it is missing or stale, and refreshing re-checks (the
- * composer does as the user types). It owns the retry timer, so the timer dies
- * with the last subscriber.
- */
+/** Reading refreshes missing or stale snapshots per environment, provider and cwd.
+ * The composer rechecks as the user types. The last unsubscribe cancels the retry timer. */
 export function createProviderWorkspaceSnapshotRefreshAtomFamily(input: {
   readonly retryWithoutCatalogDigest?: boolean;
   readonly providers: (

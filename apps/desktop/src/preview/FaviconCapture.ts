@@ -1,4 +1,3 @@
-// Lifted from GOAT v1 apps/desktop/src/preview/FaviconCapture.ts:1-682 @ 916b5ccc1b2 (verbatim; only the @goat/contracts import now reads ./previewContracts.ts).
 import { FAVICON_DATA_URL_MAX_LENGTH } from "./previewContracts.ts";
 
 export const MAX_FAVICON_RESPONSE_BYTES = 100_000;

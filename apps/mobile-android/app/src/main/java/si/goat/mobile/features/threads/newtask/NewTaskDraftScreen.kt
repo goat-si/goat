@@ -67,6 +67,7 @@ import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.navigation.GoatThreadTarget
 import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.features.adaptive.adaptiveComposerInput
+import si.goat.mobile.features.adaptive.goatChatColumn
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.threads.ComposerAttachHostCalls
 import si.goat.mobile.features.threads.ComposerAttachment
@@ -233,6 +234,7 @@ fun NewTaskDraftScreen(
         NewTaskScreenHeader(
             title = stringResource(R.string.action_new_thread),
             containerColor = draftCanvas,
+            allowSidebarToggle = true,
             onBack = { if (!state.submitting) navigator.goBack() },
             trailing = if (project != null) {
                 {
@@ -376,7 +378,23 @@ fun NewTaskDraftScreen(
         val sendBlockedReason = sendGate.reason ?: sendGate.blockedModel?.let { modelBlockText(it) ?: stringResource(R.string.b25a1_model_unavailable, it.provider) }
             ?: sendGate.missingModel?.let { stringResource(R.string.b25a1_model_not_offered, it.modelLabel.ifBlank { it.modelId }) }
         sendBlockedReason?.let { reason ->
-            Text(tr.message(reason), style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted, modifier = Modifier.padding(horizontal = 20.dp, vertical = 2.dp))
+            val canOpenModelSettings = (sendGate.blockedModel != null || sendGate.missingModel != null) &&
+                !state.submitting &&
+                navigator.canOpen(GoatRouteName.NewTaskThreadSettings)
+            Text(
+                text = tr.message(reason),
+                style = MaterialTheme.typography.bodySmall,
+                color = if (canOpenModelSettings) colors.focus else colors.foregroundMuted,
+                modifier = Modifier
+                    .then(
+                        if (canOpenModelSettings) {
+                            Modifier.clickable(role = Role.Button) { navigator.navigate(GoatRoute.NewTaskThreadSettings) }
+                        } else {
+                            Modifier
+                        },
+                    )
+                    .padding(horizontal = 20.dp, vertical = 4.dp),
+            )
         }
         val warning = state.deliveryError ?: MAYBE_STARTED.takeIf { state.sent != null && state.queued == null && !state.submitting }
         warning?.let { reason ->
@@ -526,7 +544,7 @@ private fun WorkspaceControls(
         else -> newTaskBranchLabel(branch, state.startFromOrigin, state.workspaceMode, state.pullRequestReference)
     }
     Row(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+        modifier = Modifier.goatChatColumn().padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(2.dp),
     ) {
@@ -585,7 +603,7 @@ private fun NoModelDraft(
         verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.Bottom),
     ) {
         Column(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+            modifier = Modifier.goatChatColumn().padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Box { environmentControl() }
@@ -593,7 +611,7 @@ private fun NoModelDraft(
         }
         Box(
             modifier = Modifier
-                .fillMaxWidth()
+                .goatChatColumn()
                 .padding(horizontal = GoatLayout.ComposerScreenInset)
                 .padding(top = 4.dp, bottom = 10.dp),
         ) {

@@ -1,6 +1,4 @@
-// Explicit confirmation dialog for Bot Memory Reset (`reset_bot_memory`).
-// Neutral L3 overlay (--surface-popover) with destructive accent reserved strictly for the final
-// confirmed wipe button (FE-COLOR-RESTRAINT-01).
+// Reserve destructive styling for the final confirmation of reset_bot_memory.
 import { useEffect, useId, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { BotMemoryResetResult, MachineRef } from "@goat2/contracts-rs";

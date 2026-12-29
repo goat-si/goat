@@ -1,5 +1,3 @@
-// Space preview data model and thumbnail cache shared by sidebar ThreadHoverPreviewCard
-// and the SpacesChip in the right panel.
 import { scopeThreadRef, scopedThreadKey } from "@goat2/client/scoped-refs";
 import { parseScopedThreadKey } from "../scopedThreadKey.ts";
 import { EnvironmentId, ThreadId } from "@goat2/contracts";
@@ -366,7 +364,6 @@ export interface ThreadSpaceSliceInput {
   readonly privateByKey?: Readonly<Record<string, true>>;
   readonly card: SpacePreviewCard | undefined;
   readonly fallbackTitle?: string;
-  /** The name of a thread without a title, in the interface language. */
   readonly untitledThread?: string;
   readonly tab?: Goat2BrowserTab;
 }

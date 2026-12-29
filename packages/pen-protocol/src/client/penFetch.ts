@@ -15,6 +15,8 @@ import type { PenStream } from "./stream.ts";
 export const FETCH_LIMITS = Object.freeze({
   /** From the request's last byte to the response head (the pairing poll is held at most 25 s). */
   headMs: 30_000,
+  /** Bound on writing the request head or any body piece when the peer stops returning stream credit. */
+  writeMs: 30_000,
   bodyIdleMs: 60_000,
   queue: 16,
   writePiece: 1024 * 1024,
@@ -336,10 +338,20 @@ class PenFetcher {
     const stillLive = () => {
       if (!live.value) throw new PenError("fetch-ended", "the exchange already ended");
     };
+    const armWrite = () =>
+      deadline.arm(
+        FETCH_LIMITS.writeMs,
+        () =>
+          new PenError("http1/write-timeout", "request write stalled for 30 s", {
+            closeCode: 4408,
+          }),
+      );
+    armWrite();
     await stream.write(prepared.head);
     stillLive();
     const body = prepared.body ?? new Uint8Array(0);
     for (let at = 0; at < body.length; at += FETCH_LIMITS.writePiece) {
+      armWrite();
       await stream.write(body.subarray(at, at + FETCH_LIMITS.writePiece));
       stillLive();
     }

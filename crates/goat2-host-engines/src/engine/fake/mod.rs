@@ -231,6 +231,8 @@ struct Shared {
     held_interrupts: Vec<(ThreadId, String)>,
     senders: HashMap<ThreadId, mpsc::UnboundedSender<EngineEvent>>,
     active_turn: HashMap<ThreadId, String>,
+    /// The newest [EngineSession::set_goat_turn](crate::engine::EngineSession::set_goat_turn) of each thread.
+    goat_turns: HashMap<ThreadId, String>,
     persistent_turn: HashMap<ThreadId, String>,
     rss: HashMap<ThreadId, u64>,
     pgids: HashMap<ThreadId, i32>,

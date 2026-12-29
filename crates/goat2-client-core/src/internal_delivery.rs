@@ -10,6 +10,7 @@
 
 pub mod assistant_reply;
 pub mod assistant_sanitize;
+pub mod citation_tags;
 pub mod remote_reports;
 pub(crate) mod turn_echo;
 pub mod types;
@@ -26,6 +27,7 @@ pub use assistant_reply::sanitize_assistant_reply;
 pub use assistant_sanitize::{
     is_suppressed_assistant_message, no_reply_fenced_block_len, sanitize_assistant_text,
 };
+pub use citation_tags::strip_citation_tags;
 pub use remote_reports::{
     RemoteReport, RemoteReportStatus, RemoteReportsMessage, parse_remote_reports,
     remote_report_preview, short_thread_id_label,

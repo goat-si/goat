@@ -218,9 +218,8 @@ impl TurnRecallBackend for MemoryService {
     }
 }
 
-/// Each probe's wall-clock budget in ms: the joined query (first) gets two thirds of
-/// `search_budget`, the single-term probes share the last third (at least 5 ms each). With the
-/// 120 ms production deadline that is 40 ms and, for three more probes, 6 ms each.
+/// Give the joined query two thirds of the budget and split the rest between probes with a 5 ms
+/// floor each.
 pub(super) fn probe_time_budgets_ms(search_budget: Duration, probe_count: usize) -> Vec<u64> {
     let total = u64::try_from(search_budget.as_millis()).unwrap_or(u64::MAX);
     let singles = u64::try_from(probe_count.saturating_sub(1)).unwrap_or(u64::MAX);
@@ -235,11 +234,8 @@ pub(super) fn probe_time_budgets_ms(search_budget: Duration, probe_count: usize)
         .collect()
 }
 
-/// Per-turn query plan over [`MemoryService::search_hybrid_batch`]: hybrid lanes AND all
-/// substantive tokens, so a conversational turn ("check alpha_codename deploy steps") is searched
-/// as the joined substantive query plus its two highest-signal single terms in one batched store
-/// call inside `search_budget` (half the per-turn deadline), keeping the best-scoring hit per file
-/// while preserving Bekko semantic cosine similarity across probes.
+/// Hybrid search requires all tokens. Batch the joined query with high-signal terms and names
+/// under one budget, keeping the best hit per file and semantic cosine across probes.
 async fn hybrid_multi_term_v2(
     service: &MemoryService,
     base: HybridSearchV2Request,

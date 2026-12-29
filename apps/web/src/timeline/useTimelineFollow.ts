@@ -30,11 +30,7 @@ export interface UseTimelineFollowInput {
   readonly listRef: RefObject<LegendListRef | null>;
   /** Pending/optimistic user messages sent from the composer (outbox / starting). */
   readonly pending?: ReadonlyArray<{ readonly id: string }> | undefined;
-  /**
-   * Find is open in this timeline. Find moves the list itself (jumps to
-   * matches, older pages it reads), so reaching the end does not re-arm follow
-   * while it is open; closing it resumes follow only when the reader is at the end.
-   */
+  /** Find jumps and page loads can reach the end unintentionally. Resume following only if Find closes at the end. */
   readonly suspended?: boolean | undefined;
 }
 
@@ -199,11 +195,8 @@ export function useTimelineFollow(input: UseTimelineFollowInput): UseTimelineFol
     return () => clearTimeout(timer);
   }, [shouldOfferScrollToEnd, threadKey]);
 
-  // Moves the scroll node itself to its end, for a send and for Scroll to end. LegendList's scrollToEnd opens a
-  // scroll session that stays open while its computed end differs from the DOM's; when rows leave the list in that
-  // window (the "Sending" row draining, a finished run folding its work) its onScroll clamp reads a content size that
-  // is still being recomputed and scrolls to the top (owner P0 2026-12-08, sendBottomScroll.browser.test.tsx,
-  // threadSwitchScroll.browser.test.tsx). Rows that measure taller on arrival are the end pin's to follow.
+  // Scroll the DOM node directly. If rows disappear while LegendList's computed end differs from the DOM,
+  // its scrollToEnd session can clamp the list to the top during remeasurement.
   const pinScrollNodeToEnd = (behavior: ScrollBehavior = "auto") => {
     const scrollNode = viewportRef.current?.scrollNode ?? listRef.current?.getScrollableNode();
     if (!scrollNode) return;

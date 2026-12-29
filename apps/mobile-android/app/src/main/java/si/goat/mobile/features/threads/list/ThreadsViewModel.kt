@@ -23,6 +23,7 @@ import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.ffi.DirectThreadListUniFfi
 import si.goat.mobile.core.ffi.RustThreadOrder
 import si.goat.mobile.core.models.CoreConnectionState
+import si.goat.mobile.core.models.WorkspaceSnapshot
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.core.transport.FleetHubClient
 import si.goat.mobile.core.transport.FleetSelectionStore
@@ -43,11 +44,19 @@ import si.goat.mobile.features.liveview.LiveViewHostRpc
 
 internal const val THREADS_SEARCH_DEBOUNCE_MS = 250L
 
-private data class ThreadsSeamReloadKey(
-    val connectionState: CoreConnectionState,
+internal data class ThreadsSeamReloadKey(
+    val connectedEnvironmentId: String?,
     val isOffline: Boolean,
     val hostConnectivity: List<Pair<String, Boolean>>,
-)
+) {
+    companion object {
+        fun from(snapshot: WorkspaceSnapshot): ThreadsSeamReloadKey = ThreadsSeamReloadKey(
+            connectedEnvironmentId = (snapshot.connectionState as? CoreConnectionState.Connected)?.environmentId,
+            isOffline = snapshot.isOffline,
+            hostConnectivity = snapshot.hosts.map { it.id to it.isOnline },
+        )
+    }
+}
 
 private data class ThreadsOverlayInputs(
     val chrome: ThreadsChromeState,
@@ -305,13 +314,7 @@ class ThreadsViewModel(
         }
         scope.launch {
             coreClient.workspace
-                .map { snapshot ->
-                    ThreadsSeamReloadKey(
-                        connectionState = snapshot.connectionState,
-                        isOffline = snapshot.isOffline,
-                        hostConnectivity = snapshot.hosts.map { it.id to it.isOnline },
-                    )
-                }
+                .map(ThreadsSeamReloadKey::from)
                 .distinctUntilChanged()
                 .collectLatest {
                     liveWorkingGuard.clear()

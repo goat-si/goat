@@ -120,7 +120,6 @@ export function executionMachineBlocksStart(resolved: ResolvedExecutionMachine):
 }
 
 export interface DefaultExecutionMachineOption {
-  /** The value to save. */
   readonly value: string;
   readonly kind: "last" | "hub" | "machine";
   readonly nodeId: string | null;

@@ -1,6 +1,4 @@
-// Starter Connector Catalog dialog for Web & Desktop Connectors Hub.
-// Built-in channels (Slack, Discord, Telegram) redirect directly to their
-// native Settings pages instead of duplicating external MCP/OAuth setup forms.
+// Send built-in channels to their own Settings pages to avoid duplicating setup here.
 import type { ConnectorAuthMode, StarterCatalogEntry } from "@goat2/contracts-rs";
 import { useState, type ReactNode } from "react";
 import { FactRow, StatusPill } from "../projects/styles.tsx";

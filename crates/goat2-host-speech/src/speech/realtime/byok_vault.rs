@@ -1,9 +1,5 @@
-//! Encrypted host vault storage and masked status for Live Voice BYOK API keys.
-//!
-//! All 4 BYOK providers (`elevenlabs`, `openai`, `gemini`, `xai`) store their explicit
-//! API keys exclusively inside `ManagedSecretsVault` (`<data_dir>/secrets/`, `0600` `.bin`)
-//! with environment-variable fallback. Plaintext keys are NEVER persisted in `settings.json`,
-//! NEVER logged, and NEVER echoed back to any client.
+//! Store keys only in ManagedSecretsVault, with host environment fallback. Never put plaintext
+//! in settings, logs or client responses.
 
 use std::path::Path;
 

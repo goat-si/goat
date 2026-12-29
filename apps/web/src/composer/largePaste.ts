@@ -12,8 +12,7 @@ import {
 } from "@goat2/client";
 import { getWebLocale, webT, type useWebT, type WebLocale } from "../i18n/index.ts";
 
-// Unified long-paste auto-collapse (>= 5 KiB UTF-8 or >= 25 lines) and Cmd/Ctrl+Shift+V paste-as-plain-text helpers.
-// Core thresholds, metadata, smart bypasses, and reverse-state unwrap live in @goat2/client so Web and Mobile stay in parity.
+// Keep paste classification and unwrap limits in @goat2/client so both paths use the same policy.
 
 export const DESKTOP_PASTE_AS_TEXT_EVENT = "goat:paste-as-text";
 export const PASTE_AS_TEXT_ARM_WINDOW_MS = 1500;
@@ -45,10 +44,7 @@ export function formatLargePasteLabel(byteLength: number, lineCount: number, t: 
   return t(lineCount === 1 ? "composer.pastedTextOne" : "composer.pastedTextOther", { size, count: lineCount });
 }
 
-/**
- * Evaluates a pasted plain-text payload using the shared @goat2/client policy (5 KiB UTF-8 / 25 lines / 120K cap,
- * smart bypass for manual Shift+Mod+V, single URLs, code blocks, and hidden Unicode character stripping).
- */
+/** Delegate bypass rules and hidden Unicode stripping to the shared paste policy. */
 export function evaluateLargePaste(input: {
   readonly text: string;
   readonly canAttach?: boolean | undefined;
@@ -102,9 +98,7 @@ export function createLargePasteChip(
   };
 }
 
-/**
- * Hydrates a stored/legacy paste object into a complete LargePasteChip with deterministic metadata.
- */
+/** Rebuild missing metadata for legacy drafts. */
 export function hydrateLargePasteChip(raw: {
   readonly id: string;
   readonly text: string;
@@ -168,10 +162,7 @@ export function hydrateLargePasteChip(raw: {
   };
 }
 
-/**
- * Expands any collapsed large-paste pills that are NOT backed by a live ready `.txt` attachment upload
- * back into the submitted prompt payload in exact insertion order.
- */
+/** Append pastes in insertion order, skipping chips with ready .txt attachments in this send. */
 export function expandComposerPayload(
   text: string,
   largePastes: ReadonlyArray<LargePasteChip>,
@@ -195,10 +186,7 @@ export function canSendPastedTextInline(chip: Pick<LargePasteChip, "text">): boo
   return chip.text.length <= COMPOSER_PASTE_MAX_INPUT_CHARS;
 }
 
-/**
- * True when this send expands at least one chip inline (no live ready upload in the send) and the payload passes the
- * host's message limit: the send must stop with a reason instead of reaching the host, which would refuse it.
- */
+/** Stop before the host rejects an oversized message containing an expanded paste. */
 export function sendsPastedTextInlineOverLimit(
   payload: string,
   largePastes: ReadonlyArray<Pick<LargePasteChip, "id">>,
@@ -227,10 +215,7 @@ export function pastedTextRevisionId(contentHash: string): string {
   return `paste-rev-${contentHash}`;
 }
 
-/**
- * The chip for an edited body: content-addressed id, the previous chip's file name, and metadata the viewer's worker
- * computed (buildPastedTextChipMeta), so a 5 MB body is never measured on the composer's thread.
- */
+/** Reuse worker metadata so the composer thread never measures a 5 MB edit. */
 export function revisePastedTextChip(
   previous: Pick<LargePasteChip, "fileName">,
   text: string,

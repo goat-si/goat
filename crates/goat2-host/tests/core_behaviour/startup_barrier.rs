@@ -12,8 +12,7 @@ use goat2_host_kit::startup::StartupPhase;
 fn queued_behind_a_crash(path: std::path::PathBuf) -> (ThreadId, InputId) {
     first_generation(path, |t| {
         Box::pin(async move {
-            let id = start_user_thread(&t, "sb-start", Some("first")).await;
-            eventually("turn running", || running(&t, &id)).await;
+            let id = t.start_running("sb-start", "first", "turn running").await;
             let value = send(
                 &t,
                 &id,
@@ -70,20 +69,13 @@ fn resend(
     id: &ThreadId,
 ) -> tokio::task::JoinHandle<Result<CommandValue, goat2_contracts::CommandError>> {
     let host = t.host.clone();
-    let frame = ClientFrame::SendInput {
-        machine: None,
-        context_records: None,
-        req_id: "r-sb-queued-again".into(),
-        client_request_id: "sb-queued".into(),
-        thread_id: id.clone(),
-        text: "queued follow-up".into(),
-        mode: InputMode::Followup,
-        attachments: None,
-        workspace_strategy: None,
-        expected_pool_owner: None,
-        model_override: None,
-        quoted_message: None,
-    };
+    let frame = send_input(
+        id,
+        "r-sb-queued-again",
+        "sb-queued",
+        "queued follow-up",
+        InputMode::Followup,
+    );
     tokio::spawn(async move { host.command(frame).await })
 }
 

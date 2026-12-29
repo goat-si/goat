@@ -1,7 +1,5 @@
-// GOAT 2 (diff hunk actions): per-hunk Stage / Unstage / Revert for an edited file in the Changes panel's Uncommitted,
-// Unstaged and Staged scopes, opened from the file's sticky header. Revert asks for a second click, and every action
-// offers Undo right after it lands (the host applies the same patch the other way). Host: `git_apply_patch`, which
-// runs `git apply --check` first so a hunk that changed since the diff was read changes nothing.
+// Revert needs a second click and Undo reverses the same patch.
+// The host runs git apply --check first so stale hunks leave files untouched.
 import { useRef, useState, type MouseEvent } from "react";
 import type { FileDiffMetadata } from "@pierre/diffs";
 import { undoHunkAction, type HunkPatchAction } from "@goat2/client/hunk-patch";

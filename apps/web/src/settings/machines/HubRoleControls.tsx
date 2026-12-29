@@ -1,4 +1,3 @@
-// Hub role, coordinated switches, legacy handoffs and confirmed offline recovery.
 import { useState } from "react";
 import type { FleetMachine, FleetSnapshot } from "@goat2/contracts-rs";
 import {
@@ -26,7 +25,6 @@ export type StepDownHandler = (
   targetNodeId?: string,
 ) => void | FleetHubMutationResult | Promise<void | FleetHubMutationResult>;
 
-/** The Hub's role beside its name, as text in full ink. */
 export function HubBadge() {
   const webT = useWebT();
   return (
@@ -39,7 +37,6 @@ export function HubBadge() {
   );
 }
 
-/** Human-readable inline explanation when "Set as Hub" is disabled for a machine. */
 export function hubDisabledReasonText(reason: HubDisabledReason | null, webT: WebTranslate): string | null {
   switch (reason) {
     case "offline":
@@ -86,7 +83,6 @@ function formatOutcomeNotice(
   return webT("settings.machines.hub.resultSuccess", { name: targetName });
 }
 
-/** Inline confirmation sheet for Set as Hub / Switch Hub / Offline Takeover (zero browser window.confirm). */
 export function HubConfirmPanel({
   machine,
   evaluation,
@@ -231,10 +227,7 @@ export function HubConfirmPanel({
   );
 }
 
-/**
- * Honest alert banner for offline Hub, quorum loss, no leader, or superseded split-brain lineage.
- * Offers confirmed takeover when quorum is still alive and an eligible online voter exists.
- */
+/** Takeover requires confirmation, quorum and an eligible online voter. */
 export function HubRecoveryBanner({
   snapshot,
   live,

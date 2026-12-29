@@ -2,11 +2,7 @@ import type { ComponentProps } from "react";
 
 import { cn } from "~/lib/utils";
 
-/**
- * A grouped card: one step lighter than the page floor it sits on, without a border. A hairline divides its children
- * and starts at their text (--card-inset is the rows' own side padding). It is painted, so rows keep their position
- * and their 1px.
- */
+/** Paint dividers at the text inset so they take no space and leave rows in place. */
 export function GroupedCard({
   variant = "grouped",
   divided = true,

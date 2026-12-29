@@ -12,7 +12,7 @@ import { HostClient } from '../host/client'
 import { memoryStorage } from '../host/outbox'
 import { demoWorld } from '../host/demoWorld'
 import { FakeHost } from '../host/fakeHost'
-import { withOwnerLoad } from '../host/demoOwnerLoad'
+import { withOwnerLoad } from '../test/demoOwnerLoad'
 import { UiStore } from '../ui-state/uiState'
 
 it('defers closed sidebar popups and preserves detail and settlement interactions', async () => {

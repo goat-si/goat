@@ -6,7 +6,6 @@
 // either client.
 import type { ComposerContextRecord } from "@goat2/contracts-rs";
 
-/** Most context records one message carries. */
 export const MAX_COMPOSER_CONTEXT_RECORDS = 32;
 /** Longest mention id, in UTF-16 code units. */
 export const MAX_CONTEXT_MENTION_ID_CHARS = 128;
@@ -14,7 +13,6 @@ export const MAX_CONTEXT_MENTION_ID_CHARS = 128;
 export const MAX_CONTEXT_LABEL_CHARS = 200;
 /** Longest identifying field (ids, urls), in code points; a longer field is refused, never cut. */
 export const MAX_CONTEXT_FIELD_CHARS = 2048;
-/** Characters a mention id may use. */
 export const CONTEXT_MENTION_ID_PATTERN = /^[A-Za-z0-9_-]+$/;
 
 /** Drops C0 controls, DEL and C1 controls. */

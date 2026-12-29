@@ -1,6 +1,6 @@
 use super::shortcuts::{HostOs, destructive_action_on};
 use super::*;
-use serde_json::json;
+use serde_json::{Map, Value, json};
 
 const EVERY_OS: [HostOs; 3] = [HostOs::MacOs, HostOs::Windows, HostOs::Linux];
 

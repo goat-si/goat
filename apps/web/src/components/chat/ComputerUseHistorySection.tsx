@@ -31,9 +31,7 @@ export interface ComputerUseHistoryItem {
 export interface ComputerUseHistorySectionProps {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
-  /** Lane F (BranchToolbar): lifted ThreadDetailsPanel.tsx:262-266 and V1ThreadDetailsPopover pass it. */
   readonly hideWithoutPermission?: boolean;
-  /** Optional explicit history items (used by tests or future host history feeds). */
   readonly entries?: ReadonlyArray<ComputerUseHistoryItem>;
   /** Optional explicit heading DOM id; defaults to a per-instance useId() so multiple sections never collide. */
   readonly headingId?: string;
@@ -87,7 +85,6 @@ function formatDuration(ms: number | null | undefined): string | null {
   return `${seconds.toFixed(seconds < 10 ? 1 : 0)}s`;
 }
 
-/** Extracts computer-use screen_cell and CUA tool actions from a thread's log lines. */
 export function extractComputerUseHistory(
   lines: ReadonlyArray<LogLine>,
   locale?: WebLocale,
@@ -176,9 +173,10 @@ function ComputerUseHistoryContent({
     typeof client.subscribe === "function" &&
     typeof client.getSnapshot === "function";
 
+  const needsLines = canReadSnapshot && explicitEntries === undefined;
   const lines = useSyncExternalStore(
-    canReadSnapshot ? client.subscribe : NO_SUBSCRIBE,
-    () => (canReadSnapshot ? (client.getSnapshot().state.threads[threadId]?.lines ?? EMPTY_LINES) : EMPTY_LINES),
+    needsLines ? client.subscribe : NO_SUBSCRIBE,
+    () => (needsLines ? (client.getSnapshot().state.threads[threadId]?.lines ?? EMPTY_LINES) : EMPTY_LINES),
   );
 
   const entries = explicitEntries ?? extractComputerUseHistory(lines, locale);

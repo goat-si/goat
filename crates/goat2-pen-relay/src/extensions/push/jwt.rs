@@ -1,11 +1,5 @@
-//! Shared plumbing for the push adapters (`push_jwt.go`): JWT segment encoding, an HTTPS client that never
-//! follows redirects ([`PushHttpClient`]), bounded reads (8 KiB parsed, 64 KiB more drained), and error text
-//! that cannot carry a device token, a bearer token or key material.
-//!
-//! Ports `pen/internal/relayserver/push_jwt.go` (all of it) and `pushDismissCollapseID` from `push.go:83-90`,
-//! which the FCM adapter needs. Go's `pushRequestError` also reports a done `ctx` as its own error; here a caller
-//! cancels a send by dropping its future (the push service bounds it with its send timeout), so there is no such
-//! error to report.
+//! Push JWTs and HTTPS (`pen/internal/relayserver/push_jwt.go`, `push.go:83-90`). [`PushHttpClient`] refuses
+//! redirects, parses 8 KiB and drains up to 64 KiB more. Dropping the future cancels a send.
 
 use std::fmt;
 use std::io::{self, Write};
@@ -42,9 +36,7 @@ pub const PUSH_DRAIN_LIMIT: usize = 64 << 10;
 /// `pushCollapseDismissPrefix` (`push.go:80`): keys an Android dismiss per thread so only the newest is kept.
 pub const PUSH_COLLAPSE_DISMISS_PREFIX: &str = "goat-dismiss:";
 
-/// Building a provider or reading its key material failed. The text is Go's (`NewAPNsProvider`,
-/// `NewFCMProvider`, `pushReadBoundedFile`) and names a field or a path, never a value or file contents;
-/// `serve` wraps it as `relaypush.go` does.
+/// Provider setup errors may name a field or path, never a value or file contents.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("{0}")]
 pub struct PushConfigError(pub String);
@@ -55,8 +47,7 @@ impl PushConfigError {
     }
 }
 
-/// One send's result with Go's error text (Go's `(PushOutcome, error)`): every outcome but delivery carries an
-/// error, and that error never holds the device token, a bearer token, key material or the payload.
+/// Only delivery omits error text. Errors must exclude tokens, key material and payloads.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Delivery {
     /// `PushDelivered, nil`.
@@ -93,8 +84,7 @@ impl Delivery {
         }
     }
 
-    /// The [`super::PushProvider::send`] form: `Ok(Delivered)`, `Ok(TokenGone)`, and `Err` with Go's text
-    /// for a failure. The token-gone text is dropped, as Go's push service drops it (`push.go:979`).
+    /// [`super::PushProvider::send`] drops token-gone text and preserves failures (`push.go:979`).
     pub fn into_result(self) -> Result<PushOutcome, PushProviderError> {
         match self {
             Delivery::Delivered => Ok(PushOutcome::Delivered),
@@ -104,9 +94,7 @@ impl Delivery {
     }
 }
 
-/// Go's `encoding/json` escapes `<`, `>`, `&`, U+2028 and U+2029 inside strings; serde_json does not. This
-/// formatter adds those escapes so JWT segments and gateway bodies are byte for byte what Go sends (and the APNs
-/// 4096-byte payload check counts the same bytes).
+/// Match Go's escapes for HTML characters and U+2028/U+2029 so JWT bytes and the APNs 4096-byte check agree.
 struct GoJsonFormatter;
 
 impl serde_json::ser::Formatter for GoJsonFormatter {
@@ -150,9 +138,7 @@ pub(crate) fn jwt_segment<T: Serialize>(value: &T) -> Result<String, serde_json:
     Ok(b64url(&go_json(value)?))
 }
 
-/// `pushSafeCode`: `s` when it is a short gateway reason code (`[A-Za-z_]`, at most 48 bytes: the shape of
-/// every APNs reason, FCM errorCode, google.rpc status and OAuth error), else `"unknown"`, so free text or an
-/// echoed token (APNs: 64 hex, FCM: contains ':') never lands in an error.
+/// Limit gateway codes to 1–48 ASCII letters or underscores to exclude echoed tokens. Otherwise use "unknown".
 pub(crate) fn safe_code(s: &str) -> &str {
     if s.is_empty() || s.len() > 48 || !s.bytes().all(|c| c.is_ascii_alphabetic() || c == b'_') {
         return "unknown";
@@ -160,12 +146,8 @@ pub(crate) fn safe_code(s: &str) -> &str {
     s
 }
 
-/// `pushBaseURL`: a configured gateway base URL (https, a host, no query or fragment, no userinfo), else
-/// `def`, without its trailing slashes. Plain http is refused, as in Go; tests use loopback TLS servers.
-///
-/// Go parses with `net/url`; this parses with the `url` crate and also requires the URL to be one hyper can send
-/// to, so a few strings Go accepted but could never have delivered to (an opaque `https:host`, an empty `?`) are
-/// refused here with the same message.
+/// Use the configured HTTPS base or `def`, trimming trailing slashes. Require a host and no userinfo, query or
+/// fragment. Unlike Go, reject opaque URLs and empty queries that hyper cannot send.
 pub(crate) fn base_url(name: &str, raw: &str, def: &str) -> Result<String, PushConfigError> {
     let raw = if raw.is_empty() { def } else { raw };
     let refuse = || {
@@ -196,8 +178,7 @@ pub(crate) fn base_url(name: &str, raw: &str, def: &str) -> Result<String, PushC
     Ok(trimmed.to_string())
 }
 
-/// `pushReadBoundedFile`: a credentials file of at most `max` bytes. Errors name the path, never the contents,
-/// in Go's words (`open <path>: no such file or directory`, `<path> is larger than <max> bytes`, `<path> is empty`).
+/// Read at most `max` credential bytes. Errors name the path only.
 pub(crate) fn read_bounded_file(
     path: &Path,
     max: usize,
@@ -222,8 +203,7 @@ pub(crate) fn read_bounded_file(
     Ok(out)
 }
 
-/// An I/O error the way Go's `syscall.Errno` prints it: the system's text, first letter lowercased, without
-/// Rust's `(os error N)` suffix (Linux: `no such file or directory`, `permission denied`, `is a directory`).
+/// Match Go's errno text by lowercasing the initial letter and omitting Rust's OS code suffix.
 pub(crate) fn go_io_text(e: &io::Error) -> String {
     let text = e.to_string();
     let text = match (e.raw_os_error(), text.rfind(" (os error ")) {
@@ -277,8 +257,7 @@ pub(crate) fn ttl_seconds(d: Duration) -> u64 {
     s.max(1)
 }
 
-/// `pushDismissCollapseID` (`push.go:83-90`): the per-thread collapse key of a dismiss, at most 64 bytes, the
-/// thread id hashed when it would not fit.
+/// Hash long thread IDs to keep dismiss collapse keys within 64 bytes (`push.go:83-90`).
 pub fn dismiss_collapse_id(thread_id: &str) -> String {
     if PUSH_COLLAPSE_DISMISS_PREFIX.len() + thread_id.len() <= PUSH_MAX_COLLAPSE_ID {
         return format!("{PUSH_COLLAPSE_DISMISS_PREFIX}{thread_id}");
@@ -303,9 +282,7 @@ pub(crate) fn unix_seconds_after(t: SystemTime, d: Duration) -> i64 {
     i64::try_from(secs).unwrap_or(if secs < 0 { i64::MIN } else { i64::MAX })
 }
 
-/// `pushRequestError`: a transport error as `<prefix>: request failed: <text>`. The transport text never holds
-/// the request URL (an APNs URL holds the device token: `client::TransportError` names only the host and port),
-/// and any secret that still appears in it is replaced by `[redacted]`.
+/// Exclude URLs (APNs paths contain tokens) and redact any remaining secrets from transport errors.
 pub(crate) fn request_error(
     prefix: &str,
     err: &impl fmt::Display,
@@ -320,9 +297,7 @@ pub(crate) fn request_error(
     PushProviderError(format!("{prefix}: request failed: {text}"))
 }
 
-/// The first PEM block of a key file the way Go's `pem.Decode` reads it, through `rustls-pki-types`: its label
-/// and DER, or `None` when there is no well-formed block. Unlike Go, a block with a label rustls does not know
-/// (say `FOO`) is skipped instead of returned; the providers refuse every label but their own either way.
+/// Return the first recognized PEM label and DER. Unlike Go's `pem.Decode`, rustls skips unknown labels.
 pub(crate) fn first_pem_block(
     input: &[u8],
 ) -> Option<(rustls_pki_types::pem::SectionKind, Zeroizing<Vec<u8>>)> {
@@ -333,8 +308,7 @@ pub(crate) fn first_pem_block(
     }
 }
 
-/// A JSON object field the way Go's `json.Unmarshal` matches struct fields: the exact key, else the first key
-/// equal to it ignoring ASCII case.
+/// Prefer exact keys, then the first ASCII case-insensitive match.
 pub(crate) fn go_field<'a>(
     object: &'a serde_json::Map<String, serde_json::Value>,
     name: &str,
@@ -347,8 +321,7 @@ pub(crate) fn go_field<'a>(
     })
 }
 
-/// A Go `string` struct field: absent or `null` is empty, a string is itself, anything else is the type error
-/// that fails Go's whole `Unmarshal` (`Err`).
+/// Missing and null strings decode as empty. Other nonstrings fail the entire decode.
 pub(crate) fn go_string_field(
     object: &serde_json::Map<String, serde_json::Value>,
     name: &str,
@@ -360,8 +333,7 @@ pub(crate) fn go_string_field(
     }
 }
 
-/// A Go `json.Unmarshal` target object: an object, or `null` (which leaves the struct empty); `Err` for invalid
-/// JSON or any other top-level value.
+/// Accept only JSON objects or null, which leaves an empty struct.
 pub(crate) fn go_object(raw: &[u8]) -> Result<serde_json::Map<String, serde_json::Value>, ()> {
     match serde_json::from_slice::<serde_json::Value>(raw) {
         Ok(serde_json::Value::Object(map)) => Ok(map),

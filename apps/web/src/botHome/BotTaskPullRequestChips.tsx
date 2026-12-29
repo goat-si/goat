@@ -16,7 +16,6 @@ import { V1I18n } from "../i18n.tsx";
 import { useWebT, webT, type WebLocale, type WebTranslationKey } from "../i18n/index.ts";
 import "../i18n/groups/workerSteps.ts";
 
-/** The card's pull request fields read here (GOAT 2 ThreadCardPullRequest, structurally). */
 export interface BotTaskCardPullRequest {
   readonly repository: string;
   readonly number: number;

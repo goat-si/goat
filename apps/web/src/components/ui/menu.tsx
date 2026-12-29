@@ -78,7 +78,6 @@ function MenuPopup({
   );
 }
 
-/** A menu's filter field, drawn like `ComboboxSearchInput` so every searchable popup matches. */
 function MenuSearchInput({
   busy = false,
   onKeyDown,

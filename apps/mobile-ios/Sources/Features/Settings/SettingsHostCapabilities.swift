@@ -12,6 +12,8 @@ public struct SettingsHubMachine: Identifiable, Equatable, Sendable {
     public let hasConnectionError: Bool
     /// Optional human-readable error string for the checklist diagnostics banner.
     public let connectionError: String?
+    /// True for machines directly paired with this device; false for fleet peers reached via a hub.
+    public let isDirectPaired: Bool
 
     public init(
         id: String,
@@ -19,7 +21,8 @@ public struct SettingsHubMachine: Identifiable, Equatable, Sendable {
         hostAddress: String,
         isOnline: Bool,
         hasConnectionError: Bool,
-        connectionError: String? = nil
+        connectionError: String? = nil,
+        isDirectPaired: Bool = true
     ) {
         self.id = id
         self.label = label
@@ -27,6 +30,7 @@ public struct SettingsHubMachine: Identifiable, Equatable, Sendable {
         self.isOnline = isOnline
         self.hasConnectionError = hasConnectionError
         self.connectionError = connectionError
+        self.isDirectPaired = isDirectPaired
     }
 
     /// Maps the client's machine summary: online or degraded is connected; an expired sign-in is a connection error.
@@ -37,7 +41,8 @@ public struct SettingsHubMachine: Identifiable, Equatable, Sendable {
             hostAddress: summary.hostAddress,
             isOnline: summary.status == .online || summary.status == .degraded,
             hasConnectionError: summary.status == .authExpired,
-            connectionError: summary.status == .authExpired ? GoatL10n.sourceText("Sign-in expired. Reconnect this computer.") : nil
+            connectionError: summary.status == .authExpired ? GoatL10n.sourceText("Sign-in expired. Reconnect this computer.") : nil,
+            isDirectPaired: summary.isDirectPaired
         )
     }
 }

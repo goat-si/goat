@@ -1,6 +1,5 @@
-//! Confined file operations for the skill approval gate. Every path is walked from the canonical
-//! scope root with `lstat`; links (symlinks, junctions and other reparse points) are refused; files
-//! open without following a final link; create and rename never replace an existing file.
+//! Check each parent with `lstat` from the canonical root. Open files without following links.
+//! Create and rename must never replace an existing file.
 
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, Metadata, OpenOptions};
@@ -64,9 +63,7 @@ enum Missing {
     Create,
 }
 
-/// Walks from the canonical `root` to the folder holding `rel`, refusing links and non-folders.
-/// Returns the canonical folder, or `None` when a folder is missing and `missing` allows it.
-/// With `Missing::Create` each missing folder is created on its own and checked again.
+/// Reject linked or non-directory parents. Recheck each created directory.
 fn confined_parent(
     root: &Path,
     rel: &[String],
@@ -202,8 +199,7 @@ fn hash_regular(path: &Path) -> Option<String> {
         .map(|bytes| sha256_hex(&bytes))
 }
 
-/// Re-reads `rel` right before a write: anything but the same bytes (gone, now a link, grown past
-/// the cap, different content) is drift.
+/// Recheck the base before writing. Missing, linked, oversized or changed files mean drift.
 fn read_base(root: &Path, rel: &[String], base_sha: &str) -> Result<Current, FsError> {
     match read_existing(root, rel) {
         Ok(current) => {
@@ -239,8 +235,7 @@ pub(super) fn create(root: &Path, rel: &[String], content: &[u8]) -> Result<(), 
         Err(err) if err.error.kind() == io::ErrorKind::AlreadyExists => {
             Err(FsError::Drift(hash_regular(&target)))
         }
-        // No atomic no-replace rename on this file system: an exclusive create still never
-        // replaces a file that appeared meanwhile.
+        // Exclusive creation still prevents replacement without atomic no-replace rename.
         Err(err) => {
             drop(err.path);
             write_exclusive(&target, content, None)
@@ -248,8 +243,7 @@ pub(super) fn create(root: &Path, rel: &[String], content: &[u8]) -> Result<(), 
     }
 }
 
-/// Replaces the file only while it still is the regular file with the base content: checked again right before the
-/// rename. Everything else is drift.
+/// Recheck the regular file and its base hash immediately before renaming.
 pub(super) fn modify(
     root: &Path,
     rel: &[String],
@@ -276,7 +270,6 @@ pub(super) fn modify(
     })
     .map(|_| ())
     .map_err(|err| match err {
-        // It went away while it was read.
         FsError::NotFound => FsError::Drift(None),
         other => other,
     })
@@ -359,10 +352,8 @@ fn write_exclusive(
     Ok(())
 }
 
-/// Every path `path` may really name: canonicalized paths and every hop of a link/reparse-point
-/// chain (including symlinked/dangling ancestors and relative paths resolved against `cwd`).
-/// Errors (including a chain longer than [MAX_LINK_HOPS] or an unreadable reparse point) mean the
-/// caller cannot tell and must fail closed.
+/// Include canonical paths and every link hop, even dangling ancestors.
+/// Fail closed on errors, including unreadable reparse points and excess hops.
 pub(super) fn aliases(path: &Path) -> io::Result<Vec<PathBuf>> {
     if path.is_absolute() {
         aliases_from_base(path, None)
@@ -454,10 +445,8 @@ fn nearest_existing_ancestor(
     }
 }
 
-/// Whether the folder at `path` (a link is not followed) holds a `skills` folder, a `SKILL.md`,
-/// or (when already inside a `skills` ancestor) a protected resource folder (`scripts`,
-/// `references`, `assets`). A folder too large or too deep to scan is an error, so the caller
-/// fails closed.
+/// Find `SKILL.md`, `skills` folders and resources beneath `skills` without following links.
+/// Exceeding depth or size limits fails closed.
 pub(super) fn folder_holds_skills(path: &Path, initially_under_skills: bool) -> io::Result<bool> {
     let meta = match fs::symlink_metadata(path) {
         Ok(meta) => meta,

@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import si.goat.mobile.core.auth.ConnectionRouteKind
 import si.goat.mobile.core.i18n.SettingsAppLocaleStore
 import si.goat.mobile.core.models.CoreConnectionState
 import si.goat.mobile.core.models.WorkspaceSnapshot
@@ -34,6 +35,7 @@ internal data class SettingsWorkspaceHostSignal(
         val isActive: Boolean,
         val endpointSummary: String,
         val authExpired: Boolean,
+        val routeKind: ConnectionRouteKind = ConnectionRouteKind.OFFLINE,
     )
 }
 
@@ -49,6 +51,7 @@ internal fun workspaceHostSignal(snapshot: WorkspaceSnapshot): SettingsWorkspace
                 isActive = host.isActive,
                 endpointSummary = host.endpointSummary,
                 authExpired = host.authExpired,
+                routeKind = host.routeKind,
             )
         },
     )

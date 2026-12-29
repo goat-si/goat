@@ -7,7 +7,6 @@ export interface RevertedTurnEpoch {
   readonly targetTurn: number;
   /** Upper bound of turns in this epoch so later new turns are never marked reverted. */
   readonly upToTurn: number | null;
-  /** Exact run IDs known to be reverted in this epoch. */
   readonly revertedRunIds: ReadonlyArray<string>;
 }
 
@@ -377,9 +376,6 @@ export function computeCheckpointRevertTransition(input: {
   return { nextState, nextHistory };
 }
 
-/**
- * Computes the next reverted epoch list after restoring checkpoint `effectiveTurn`.
- */
 export function applyRevertedCheckpoint(input: {
   readonly previous: ThreadRevertedState | null;
   readonly history?: ThreadCheckpointHistory | null | undefined;
@@ -390,7 +386,6 @@ export function applyRevertedCheckpoint(input: {
   return computeCheckpointRevertTransition(input).nextState;
 }
 
-/** Returns true when a turn diff summary's files were reverted by a checkpoint rollback. */
 export function isTurnSummaryReverted(
   turnSummary: {
     readonly runId: string;

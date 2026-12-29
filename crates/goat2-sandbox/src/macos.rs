@@ -1,8 +1,4 @@
-//! macOS Seatbelt (SBPL) profile compiler and runtime enforcer.
-//!
-//! Profile compilation is available on all target platforms so unit tests and
-//! tooling can validate generated SBPL profiles everywhere. Runtime enforcement
-//! via `sandbox_init` is compiled on macOS only.
+//! Compile Seatbelt profiles on all platforms. Only macOS applies them via `sandbox_init`.
 
 use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
@@ -31,10 +27,8 @@ pub struct SeatbeltCredentialRule {
     pub is_dir: bool,
 }
 
-/// Escape a string for inclusion inside an SBPL double-quoted string literal.
-///
-/// Rejects NUL bytes and ASCII control characters (`< 0x20` or `0x7f`) so
-/// S-expression injection or malformed profile lines are impossible.
+/// Escape a double-quoted SBPL string. Reject ASCII controls, including NUL and DEL, to prevent
+/// malformed expressions.
 pub fn escape_sbpl_string(input: &str) -> Result<String, SandboxError> {
     let mut out = String::with_capacity(input.len());
     for ch in input.chars() {
@@ -87,13 +81,8 @@ pub(crate) fn push_with_macos_firmlinks(
     }
 }
 
-/// Compile the explicit macOS Seatbelt credential-masking rules for `homes` plus any caller-supplied
-/// `extra_masked` paths.
-///
-/// Non-Unix-absolute `homes` (such as Windows drive paths when running cross-OS tests) are
-/// ignored. Every rule is expanded with canonical symlink targets, macOS `/private/*` firmlinks,
-/// and `/System/Volumes/Data` variants so Seatbelt cannot be bypassed via firmlink aliases. Files that are known
-/// by name only have their own rules in the compiled profile.
+/// Mask credentials for absolute Unix homes and `extra_masked` paths. Include canonical targets,
+/// `/private` and `/System/Volumes/Data` aliases. The profile handles name-only rules separately.
 pub fn seatbelt_credential_files(
     homes: &[String],
     extra_masked: &[PathBuf],
@@ -163,11 +152,8 @@ pub fn seatbelt_credential_files(
     Ok(rules)
 }
 
-/// Normalize a Unix path, resolve symlinks via `realpath` (`std::fs::canonicalize`
-/// with deepest-existing-ancestor fallback for non-existent leaves), and expand
-/// macOS firmlink/symlink prefixes (`/var`, `/tmp`, `/etc` -> `/private/var`,
-/// `/private/tmp`, `/private/etc`) so Seatbelt kernel path matching cannot be
-/// broken or bypassed by symlink indirection.
+/// Resolve symlinks through the deepest existing ancestor and expand `/var`, `/tmp` and `/etc`
+/// aliases under `/private` for kernel path matching.
 fn expand_macos_subpaths(field: &'static str, path: &Path) -> Result<Vec<String>, SandboxError> {
     let Some(raw) = path.to_str() else {
         return Err(SandboxError::InvalidPath {
@@ -214,20 +200,15 @@ fn expand_macos_subpaths(field: &'static str, path: &Path) -> Result<Vec<String>
     Ok(expanded)
 }
 
-/// Compile a validated [`SandboxPolicy`] into a fail-closed macOS Seatbelt
-/// (SBPL) profile string using the current process's candidate home directories.
-///
-/// The generated profile starts with `(version 1)` and `(deny default)` and
-/// only opens the minimal dyld/system baseline plus the paths, process
-/// operations, and network destinations explicitly authorized by `policy`,
-/// followed by explicit credential-masking deny rules (last-match-wins).
+/// Compile a validated [`SandboxPolicy`] using candidate homes. Start with `(version 1)` and
+/// `(deny default)`, allow the dyld/system baseline and explicit grants, then deny credentials last
+/// because the last match wins.
 pub fn compile_seatbelt_profile(policy: &SandboxPolicy) -> Result<String, SandboxError> {
     let homes = candidate_home_dirs_with_policy(policy);
     compile_seatbelt_profile_for_homes(policy, &homes)
 }
 
-/// Compile a validated [`SandboxPolicy`] into a fail-closed macOS Seatbelt
-/// (SBPL) profile string with explicit `homes` for credential masking.
+/// Compile Seatbelt rules with explicit homes for credential masking.
 pub fn compile_seatbelt_profile_for_homes(
     policy: &SandboxPolicy,
     homes: &[String],
@@ -269,7 +250,6 @@ pub fn compile_seatbelt_profile_for_homes(
     // Enforce immutable safety gate AFTER path validation so path errors keep their exact type.
     ImmutableSafetyGate::global().enforce_sandbox_policy(policy)?;
 
-    // Pre-expand proxy Unix domain socket paths (if any) before emitting SBPL.
     let mut proxy_socket_literals: Vec<String> = Vec::new();
     if let NetworkPolicy::ProxyOnly {
         proxy_socket: Some(sock),
@@ -313,21 +293,16 @@ pub fn compile_seatbelt_profile_for_homes(
     );
     out.push_str("(allow file-write-data (literal \"/dev/null\"))\n");
 
-    // Explicit filesystem read rules (includes write_paths).
     for escaped in &read_set {
         out.push_str(&format!("(allow file-read* (subpath \"{escaped}\"))\n"));
     }
 
-    // Explicit filesystem write rules (write_paths only).
     for escaped in &write_set {
         out.push_str(&format!("(allow file-write* (subpath \"{escaped}\"))\n"));
     }
 
-    // Explicitly block hardlinks (`file-link`) and APFS clones (`file-clone`) outside allowed
-    // writable paths so read-only files and host roots cannot be hardlinked/cloned into a
-    // writable directory (or out of it), while keeping normal git/package-manager link/clone
-    // operations intact inside explicit `write_paths`. Trailing credential-masking denies below
-    // override these allows via Seatbelt's last-match-wins semantics.
+    // Keep each end of hard links and APFS clones within writable paths so Git and package managers
+    // can use them without exposing read-only files. Credential denies still take precedence.
     out.push_str("(deny file-link)\n");
     out.push_str("(deny file-clone)\n");
     for escaped in &write_set {
@@ -335,7 +310,6 @@ pub fn compile_seatbelt_profile_for_homes(
         out.push_str(&format!("(allow file-clone (subpath \"{escaped}\"))\n"));
     }
 
-    // Process execution and executable memory mapping.
     if policy.allow_exec {
         out.push_str("(allow process-exec)\n");
         out.push_str(
@@ -347,10 +321,8 @@ pub fn compile_seatbelt_profile_for_homes(
              \x20\x20(subpath \"/Library/Apple/System/Library\")\n\
              \x20\x20(subpath \"/private/var/db/dyld\"))\n",
         );
-        // Only `read_paths` (not write-only paths) are allowed to map executables (W^X).
-        // Explicit `(deny file-map-executable ...)` rules for `write_paths` come last so
-        // Seatbelt's last-match-wins semantics also block exec mapping in write dirs nested
-        // beneath a read path.
+        // Allow executable mappings only on read paths. Last-match denies keep nested writable
+        // directories non-executable.
         for escaped in &exec_set {
             if !write_seen.contains(escaped) {
                 out.push_str(&format!(
@@ -367,9 +339,7 @@ pub fn compile_seatbelt_profile_for_homes(
         out.push_str("(deny process-exec)\n");
     }
 
-    // Explicit credential-masking deny rules emitted AFTER all allow rules (Seatbelt
-    // last-match-wins) so credential stores remain inaccessible even when a parent read path
-    // covers `$HOME` or `/Users/...`.
+    // Deny credentials last so broad parent grants cannot expose them.
     for rule in &credential_rules {
         let matcher = if rule.is_dir { "subpath" } else { "literal" };
         out.push_str(&format!(
@@ -400,14 +370,12 @@ pub fn compile_seatbelt_profile_for_homes(
 
     out.push_str(&workspace_protection_rules(policy)?);
 
-    // Child process creation.
     if policy.allow_fork {
         out.push_str("(allow process-fork)\n");
     } else {
         out.push_str("(deny process-fork)\n");
     }
 
-    // Network policy (fail-closed; directional loopback or proxy-only rules).
     match &policy.network {
         // Seatbelt cannot tell hosts apart. The launcher starts the egress proxy and applies
         // [SandboxPolicy::with_egress_proxy] instead; without one a host list opens nothing.
@@ -445,18 +413,14 @@ pub fn compile_seatbelt_profile_for_homes(
     Ok(out)
 }
 
-/// Apply the compiled Seatbelt profile to the current macOS process.
-///
-/// This is a one-way restriction. Fails closed on any compilation or kernel
-/// error.
+/// Irreversibly apply Seatbelt to this process. Fail on compilation or kernel errors.
 #[cfg(target_os = "macos")]
 pub fn apply_seatbelt(policy: &SandboxPolicy) -> Result<(), SandboxError> {
     let homes = candidate_home_dirs_with_policy(policy);
     apply_seatbelt_for_homes(policy, &homes)
 }
 
-/// Apply the compiled Seatbelt profile using pre-captured `homes` (called by `goat2-sandbox-exec`
-/// after `clear_process_environment()` so `$HOME` captured pre-clear is still masked).
+/// Apply Seatbelt with homes captured before clearing `$HOME`.
 #[cfg(target_os = "macos")]
 pub fn apply_seatbelt_for_homes(
     policy: &SandboxPolicy,

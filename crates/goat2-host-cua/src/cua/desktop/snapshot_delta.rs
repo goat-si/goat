@@ -1,15 +1,8 @@
-//! Host-side bounded `snapshot --since` delta store and diff engine.
-//!
-//! Security & correctness invariants:
-//! - Scoped strictly by `(thread_id, pid, window_id, snapshot_id)` so cross-thread or cross-window
-//!   lookups fail closed with `SNAPSHOT_NOT_FOUND (reason: unknown)`.
-//! - Never caches or hashes secure fields (`AXSecureTextField` role or subrole, or `secure: true`):
-//!   all secure values are stripped before hashing or storage.
-//! - Rejects caching any baseline larger than `MAX_BASELINE_BYTES` (1 MiB).
-//! - Tracks explicit `expired` (TTL) and `pruned` (LRU eviction) tombstones so callers get exact
-//!   `SNAPSHOT_NOT_FOUND` reasons (`expired`, `pruned`, `unknown`).
-//! - Partial / filtered / query reads omit `removed` and `unchanged` and never overwrite a full
-//!   window baseline.
+//! Scope `snapshot --since` to thread, PID, window and snapshot. Other scopes return
+//! `SNAPSHOT_NOT_FOUND` with `unknown`. Tombstones distinguish TTL expiry (`expired`) from LRU
+//! eviction (`pruned`). Strip secure values before hashing or storage and reject baselines over
+//! 1 MiB. Partial, filtered and query reads omit `removed` and `unchanged` and never replace a
+//! full baseline.
 
 use std::collections::{HashMap, VecDeque};
 use std::path::Path;
@@ -85,8 +78,7 @@ impl SnapshotRowDigest {
         }
     }
 
-    /// Builds deterministically keyed scrubbed digests from `rows`, disambiguating duplicate
-    /// non-id keys with `#2`/`#3` suffixes without relying on rotating `driver_token`s.
+    /// Number duplicate non-ID keys deterministically because driver tokens rotate.
     pub fn build_list<'a>(
         rows: &[DesktopRow],
         subrole_of: impl Fn(&str) -> Option<&'a str>,

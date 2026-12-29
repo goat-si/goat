@@ -1,7 +1,5 @@
-// Cohesive monochrome SVG icon & chip primitives for Web Bot Sidebar, ConnectHub, and Inspector (Home | Library).
-// Design rules: 14-16px primary stroke SVGs (12px inside dense chips), uniform strokeWidth 1.6, round caps/joins,
-// currentColor stroke, aria-hidden="true", neutral theme surfaces and 1px hairline borders (FE-COLOR-RESTRAINT-01,
-// FE-GRADIENT-02, FE-SIDE-ACCENT-01).
+// Keep icons monochrome with round 1.6 strokes at 14–16px or 12px in dense
+// chips (FE-COLOR-RESTRAINT-01, FE-GRADIENT-02, FE-SIDE-ACCENT-01).
 import type { ReactNode } from "react";
 
 export type LibraryFileType = "image" | "code" | "doc" | "sheet" | "file";
@@ -123,19 +121,16 @@ export function TelegramLogo({ size = 16 }: { readonly size?: number }) {
   );
 }
 
-/** Brand mark for any supported GOAT bot channel platform. */
 export function ChannelPlatformLogo({ platform, size = 16 }: { readonly platform: "slack" | "discord" | "telegram"; readonly size?: number }) {
   if (platform === "slack") return <SlackLogo size={size} />;
   if (platform === "discord") return <DiscordLogo size={size} />;
   return <TelegramLogo size={size} />;
 }
 
-/** The Connect Slack suggestion badge: Slack's own logo. */
 export function SlackBadgeIcon({ size = 16 }: { readonly size?: number }) {
   return <SlackLogo size={size} />;
 }
 
-/** Monochrome scheduled-cycle glyph for the Create a routine suggestion badge. */
 export function RoutineSparkIcon({ size = 16 }: { readonly size?: number }) {
   return (
     <ChromeSvg size={size}>

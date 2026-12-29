@@ -8,11 +8,9 @@ impl CuaAppEngine {
         self.pause.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// While the host-wide pause holds, every app call (reads such as list_windows included) is
-    /// refused screen_paused at once, nothing sent, and the thread's run gets one person-only
-    /// "Paused, you used the screen" request; the person's Resume lifts the pause for every
-    /// thread, and then this call goes on. v1 ComputerUseLeaseProxy.ts denies every method with
-    /// waiting_for_human while paused, never letting it reach the driver.
+    /// While paused, refuse even reads with `screen_paused` before dispatch (v1
+    /// ComputerUseLeaseProxy.ts `waiting_for_human`). Ask once per run. A person's Resume
+    /// releases every thread and allows this call to proceed.
     pub(super) async fn hold_while_paused(
         &self,
         inner: &mut Inner,
@@ -66,10 +64,8 @@ impl CuaAppEngine {
         Err(Self::screen_paused_error())
     }
 
-    /// The gate before any app input: while the pause holds, the call is refused (see
-    /// [CuaAppEngine::hold_while_paused]). Then
-    /// another thread's lease refuses app_busy. An admitted input opens the judging window and
-    /// starts the human-input monitor.
+    /// Check pause before other threads' leases (`app_busy`). Admission opens the input
+    /// monitoring window.
     pub(super) async fn gate(
         &self,
         inner: &mut Inner,
@@ -191,8 +187,7 @@ impl CuaAppEngine {
     }
 
     pub(super) fn ensure_input_monitor_locked(&self, inner: &mut Inner, for_live_control: bool) {
-        // Avoid spawning a redundant host-side polling InputMonitor when the active helper already
-        // streams native `humanInput` events over fd 3 (`DF-705`).
+        // Skip host polling when the helper streams native `humanInput` over fd 3.
         if inner
             .driver
             .as_ref()
@@ -201,7 +196,9 @@ impl CuaAppEngine {
             inner.monitor = None;
             return;
         }
-        if (ORDINARY_INPUT_PAUSES || for_live_control) && inner.monitor.is_none() {
+        if (ORDINARY_INPUT_PAUSES || for_live_control)
+            && inner.monitor.as_ref().is_none_or(|m| !m.is_alive())
+        {
             let (pause, active) = (self.pause.clone(), self.active_until.clone());
             let window_yield = self.window_yield.clone();
             let cursor_phases = self.cursor_phases.clone();
@@ -209,30 +206,41 @@ impl CuaAppEngine {
             let active_kill = self.active_kill.clone();
             let overlay_bridge = self.overlay_bridge.clone();
             let live_control_state = self.live_control_state.clone();
-            inner.monitor = crate::cua::human_input::InputMonitor::start(move |at, kinds| {
-                // Keep `ORDINARY_INPUT_PAUSES == false` semantics intact when no desktop live-view
-                // takeover lease is held, while ALWAYS enforcing local human priority during takeover.
-                if !ORDINARY_INPUT_PAUSES && !live_control_state.has_any_lease() {
-                    return;
-                }
-                if record_monitored_human_input(
-                    &pause,
-                    &window_yield,
-                    &cursor_phases,
-                    &active_cursor_targets,
-                    &active,
-                    &live_control_state,
-                    MonitoredHumanEvent {
-                        now: now_ms(),
-                        at,
-                        kinds,
-                    },
-                ) {
-                    let mut bridge = overlay_bridge.lock().unwrap_or_else(|e| e.into_inner());
-                    bridge.clear_active_for_suppression();
-                    hide_active_overlay_with_reason(&active_kill, "human_input");
-                }
-            });
+            let keep_running_state = self.live_control_state.clone();
+            // Brief startup grace ensures `take_control_as` (which arms the monitor right before
+            // inserting the lease) can never race the first 25 ms poll tick before the lease lands.
+            let started_at = std::time::Instant::now();
+            inner.monitor = crate::cua::human_input::InputMonitor::start_while(
+                move || {
+                    ORDINARY_INPUT_PAUSES
+                        || keep_running_state.has_any_lease()
+                        || started_at.elapsed() < Duration::from_secs(2)
+                },
+                move |at, kinds| {
+                    // Keep `ORDINARY_INPUT_PAUSES == false` semantics intact when no desktop live-view
+                    // takeover lease is held, while ALWAYS enforcing local human priority during takeover.
+                    if !ORDINARY_INPUT_PAUSES && !live_control_state.has_any_lease() {
+                        return;
+                    }
+                    if record_monitored_human_input(
+                        &pause,
+                        &window_yield,
+                        &cursor_phases,
+                        &active_cursor_targets,
+                        &active,
+                        &live_control_state,
+                        MonitoredHumanEvent {
+                            now: now_ms(),
+                            at,
+                            kinds,
+                        },
+                    ) {
+                        let mut bridge = overlay_bridge.lock().unwrap_or_else(|e| e.into_inner());
+                        bridge.clear_active_for_suppression();
+                        hide_active_overlay_with_reason(&active_kill, "human_input");
+                    }
+                },
+            );
             if inner.monitor.is_none() {
                 tracing::warn!(target: "goat2_host::cua", "human-input monitor did not start");
             }
@@ -306,9 +314,7 @@ impl CuaAppEngine {
                 target_id,
             }
         });
-        // If `call()` deferred cursor tracking while the screen was paused and `gate()` just
-        // resumed via human hand-back, start tracking now; if `call()` already tracked this
-        // call key, `ScreenCursorPhases::track` returns an inert guard.
+        // Resume deferred cursor tracking. Duplicate call keys yield inert guards.
         let _resumed_cursor_guard = match (
             self.cursor_phases(),
             Self::app_cursor_target(ctx, inner.bound.get(key)),
@@ -476,9 +482,8 @@ impl CuaAppEngine {
         if let Some(error) = self.linux_input_refusal() {
             return Err(error);
         }
-        // A menu command first goes to the helper, which leaves the menus closed. While the helper is asked,
-        // the person can turn computer use off, stop or pause it, use the window or copy something, so those
-        // are checked again before it presses and again before the driver runs in its place.
+        // Recheck stop, pause, enablement, window use and clipboard ownership before the helper
+        // presses a closed menu item and again before driver fallback.
         #[allow(
             clippy::result_large_err,
             reason = "AppError is the crate-wide computer-use error type"
@@ -742,12 +747,9 @@ impl CuaAppEngine {
             .send_input_raw(inner, ctx, key, tool, forwarded.clone(), app, window_point)
             .await?;
         if let Some(mut error) = driver_error(&envelope, Some(tool), Some(&forwarded)) {
-            // CUA-N1: mutations NEVER auto-rebind to another window (100% fail-closed), but when
-            // `window_not_key` / `window_id_not_found` hits a hidden or closed ghost window, attach
-            // structured `candidateWindows` for the same PID so the caller can recover in 1 step.
-            // A `window_not_key` on a window still on screen usually means another window of the
-            // app holds key focus in front of it (an alert or app-modal dialog): name the app's
-            // other on-screen windows, front first, so that window is not invisible to the caller.
+            // Never rebind a mutation. For hidden or missing windows, suggest same-PID
+            // candidates. If the window is visible but not key, list others front first to
+            // expose modal dialogs.
             let raw_code = driver_refusal_code(&envelope);
             let ghost_mutation_candidate =
                 matches!(raw_code, Some("window_not_key" | "window_id_not_found"))

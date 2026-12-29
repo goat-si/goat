@@ -30,30 +30,15 @@ fn data_dir(t: &T) -> std::path::PathBuf {
 /// A user thread whose workspace is `cwd` (outside the host's data folder), running.
 async fn start_in(t: &T, key: &str, cwd: &std::path::Path) -> ThreadId {
     let value = t
-        .host
-        .command(ClientFrame::StartThread {
-            additional_workspace_roots: None,
-            context_records: None,
-            interaction_mode: None,
-            attachments: None,
-            machine: None,
-            req_id: format!("r-{key}"),
-            client_request_id: key.into(),
-            kind: ThreadKind::User,
-            title: Some(key.into()),
-            bot_id: None,
-            parent: None,
-            side_chat_of: None,
-            model_selection: Some(selection()),
-            runtime_mode: None,
-            cwd: Some(cwd.to_string_lossy().into_owned()),
-            text: Some("go".into()),
-            mode: None,
-            workspace_strategy: None,
-            project_id: None,
-        })
-        .await
-        .unwrap();
+        .command_ok(
+            ThreadStart {
+                cwd: cwd.to_string_lossy().into_owned(),
+                text: Some("go".into()),
+                ..ThreadStart::user(key)
+            }
+            .frame(),
+        )
+        .await;
     let id = value.thread_id.unwrap();
     eventually("parent running", || running(t, &id)).await;
     id
@@ -87,22 +72,6 @@ fn stored(t: &T, thread: &ThreadId, attachment: &goat2_contracts::ChatAttachment
     .expect("blob readable")
 }
 
-async fn start_child(t: &T, parent: &Caller, task: &str) -> ThreadId {
-    let started = t
-        .host
-        .mcp()
-        .thread_start(
-            parent,
-            ThreadStartMcpInput {
-                capabilities: None,
-                task: task.into(),
-                ..thread_start_input("")
-            },
-        )
-        .await;
-    child_id(&started)
-}
-
 fn send(id: &ThreadId, key: &str, paths: &[std::path::PathBuf]) -> ThreadSendArgs {
     serde_json::from_value(json!({
         "threadId": id,
@@ -122,7 +91,7 @@ async fn a_child_gets_an_image_whose_stored_bytes_are_the_file() {
     std::fs::write(&shot, PNG).unwrap();
     let parent = start_in(&t, "att-a1", ws.path()).await;
     let pc = caller(&t, &parent).await;
-    let child = start_child(&t, &pc, "look at what I send").await;
+    let child = t.child(&pc, "look at what I send").await;
 
     let sent = t
         .host
@@ -173,10 +142,8 @@ async fn thread_start_and_an_attachment_only_launch_carry_their_files() {
         .thread_start(
             &pc,
             ThreadStartMcpInput {
-                capabilities: None,
-                task: "read the log".into(),
                 attachments: Some(vec![log.to_string_lossy().into_owned()]),
-                ..thread_start_input("")
+                ..thread_start_input("read the log")
             },
         )
         .await;
@@ -232,7 +199,7 @@ async fn paths_outside_the_boundary_secrets_links_and_oversize_files_are_refused
     std::os::unix::fs::symlink(&outside, ws.path().join("link.txt")).unwrap();
     let parent = start_in(&t, "att-refuse", ws.path()).await;
     let pc = caller(&t, &parent).await;
-    let child = start_child(&t, &pc, "wait").await;
+    let child = t.child(&pc, "wait").await;
 
     let refused = |paths: Vec<std::path::PathBuf>, key: &str| {
         let args = send(&child, key, &paths);
@@ -274,7 +241,7 @@ async fn keyed_retries_answer_first_even_after_the_file_moved() {
     std::fs::write(&shot, PNG).unwrap();
     let parent = start_in(&t, "att-retry", ws.path()).await;
     let pc = caller(&t, &parent).await;
-    let child = start_child(&t, &pc, "wait").await;
+    let child = t.child(&pc, "wait").await;
 
     let first = t
         .host

@@ -1,10 +1,6 @@
-// Settings > Bots > Tools (PRD part7/index done-condition 2, part7/lifecycle "profile fence"; host half goat2_p7_host_events
-// S1): BotProfile.tools, the MCP servers and skills a bot may use, edited through update_bot. Lifted from GOAT 1
-// apps/web/src/components/goatBot/GoatBotToolsField.tsx @ 916b5ccc1b2 (an "Allow all" switch per kind, one name per line
-// otherwise, names trimmed and de-duplicated, its note) and shown, as GOAT 1 did behind capabilities.goatBotTools
-// (GoatBotEditBotDialog.tsx:33), only when the host says it keeps tools (host_status.botTools): an older host would drop
-// update_bot.tools and answer ok. Narrowing stops the bot's running work and, as in GOAT 1 (channelBotTools.ts:16-22), a
-// bot with limits does not start work, so the card says both before the save.
+// Gate on host_status.botTools because older hosts silently discard update_bot.tools.
+// Warn before saving that narrowing stops running work and limits prevent new work
+// (GOAT 1 GoatBotToolsField.tsx and channelBotTools.ts:16-22 @916b5ccc1b2).
 import { useId, useState, type KeyboardEvent, type ReactNode } from "react";
 import { GOAT_SKILL_NAME_PREFIX } from "@goat2/contracts";
 import type {
@@ -35,9 +31,7 @@ type Kind = "mcpServers" | "skills";
 const KINDS: readonly Kind[] = ["mcpServers", "skills"];
 const ALL_TOOLS: BotTools = { mcpServers: "all", skills: "all" };
 
-/** One kind as the person edits it: the switch, whether the names are kept out (B-14, skills only), the text typed
- * under it and the host value it started from. Only an edited kind has a draft: the other follows the host, so a save
- * never sends back another client's older value. */
+/** Draft only edited kinds so saving one cannot overwrite another client's changes to the other. */
 interface KindDraft { readonly all: boolean; readonly except: boolean; readonly text: string; readonly base: BotToolAllowlist }
 type Draft = Readonly<Partial<Record<Kind, KindDraft | undefined>>>;
 const NO_DRAFT: Draft = {};
@@ -81,9 +75,7 @@ function skillsNarrow(before: BotToolAllowlist, after: BotToolAllowlist): boolea
   });
 }
 
-/** Whether `next` allows less than `saved` (the host's BotTools::narrowed): a kind goes from all to a list, a list
- * loses a name, an open list keeps out a new one, or an open list becomes a closed one. Skills compare both spellings of
- * a GOAT skill as one. That is the change that stops the bot's running work. */
+/** Match the host's BotTools::narrowed check because restricting access stops running work. */
 export function narrows(saved: BotTools, next: BotTools): boolean {
   return KINDS.some((k) => {
     const before = saved[k], after = next[k];

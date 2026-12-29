@@ -401,7 +401,10 @@ extension SettingsPageDestinations {
                         ? DevicePullRequestRoutingStore { try await context.client.loadWorkspaceSnapshot().machines }
                         : nil,
                     canOpen: context.canOpenExternal,
-                    onOpen: open, onOpenFleet: openFleet
+                    onOpen: open, onOpenFleet: openFleet,
+                    onSelectMachine: { id in
+                        _ = try? await context.client.selectMachine(id: id)
+                    }
                 )
                 return SettingsMachinesPageState(model: model, fleet: fleet)
             }
@@ -431,7 +434,10 @@ extension SettingsPageDestinations {
             memoryReachable: context.client.canLoadMemory,
             providerClient: context.client, scope: context.scope, scopeMachines: context.machines,
             overridesStore: overrides,
-            skillsService: LiveSettingsSkillsService(client: context.client)
+            skillsService: LiveSettingsSkillsService(client: context.client),
+            dependentLabelsProvider: { envID in
+                unwrapLiveClient(context.client)?.dependentFleetPeerLabels(forHubEnvironmentID: envID) ?? []
+            }
         )
     }
 

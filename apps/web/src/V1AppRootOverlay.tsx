@@ -76,7 +76,6 @@ export function useHasAppRootToastProvider(): boolean {
   return fromContext || fromMount;
 }
 
-/** Counts the root overlay while its element is on the page. */
 function countRootToastProvider(overlay: HTMLDivElement | null) {
   if (!overlay) return undefined;
   mountedRootToastProviders += 1;

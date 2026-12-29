@@ -1,26 +1,18 @@
-//! Diagnostics for an `agent-iphone` sidecar that cannot be provisioned or started (#5820).
-//!
-//! These failures happen before any request reaches a device, so the host can refuse a bind
-//! with "nothing was sent" instead of an uncertain outcome. The diagnostic travels inside
-//! [`PhoneError::Transport`] behind a fixed marker, so the shared error enum (and every match
-//! on it) stays unchanged and input calls keep treating transport errors as uncertain. Only
-//! safe `[a-z0-9_]` tokens are recorded: never raw loader output, paths or environment values.
+//! A startup marker in [`PhoneError::Transport`] lets bind report no dispatch (#5820). Input
+//! transport failures remain uncertain. Record only `[a-z0-9_]` tokens, never loader text, paths or
+//! environment values.
 
 use crate::PhoneError;
 
 /// Prefix that marks a [`PhoneError::Transport`] message as a pre-dispatch sidecar failure.
 const MARKER: &str = "agent-iphone sidecar unavailable [";
-/// Longest detail token kept; longer input is cut at this length.
 const MAX_DETAIL_LEN: usize = 48;
 
-/// Why the sidecar could not run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SidecarFailureKind {
-    /// The binary cannot load on this OS: C library or shared library too old or missing,
-    /// or the wrong executable format.
+    /// Missing or incompatible libraries or executable format.
     HostAbi,
-    /// The binary started but failed (bad exit, wrong version, no readiness), or could not
-    /// be spawned for another reason.
+    /// Spawn, exit, version or readiness failure.
     Launch,
     /// Download, verification, extraction or install of the pinned release failed.
     Provision,
@@ -46,8 +38,7 @@ impl SidecarFailureKind {
     }
 }
 
-/// A classified pre-dispatch sidecar failure with one safe detail token
-/// (for example `glibc_2_39_required`).
+/// Pre-dispatch failure with a safe detail token such as `glibc_2_39_required`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SidecarFailure {
     pub kind: SidecarFailureKind,
@@ -63,7 +54,6 @@ impl SidecarFailure {
         }
     }
 
-    /// The safe detail token.
     pub fn detail(&self) -> &str {
         &self.detail
     }
@@ -82,9 +72,8 @@ impl SidecarFailure {
         PhoneError::Transport(self.to_message())
     }
 
-    /// Reads an encoded failure from the start of `text`: a transport message, or a discovery
-    /// error string `"transport error: agent-iphone sidecar unavailable [...]"`. The marker is
-    /// accepted only there, so text a sidecar sends inside its own error cannot forge one.
+    /// Accept the marker only at the start or after the discovery prefix `transport error: ` so
+    /// embedded sidecar errors cannot forge pre-dispatch failure.
     pub fn parse(text: &str) -> Option<Self> {
         let rest = text.strip_prefix("transport error: ").unwrap_or(text);
         let rest = rest.strip_prefix(MARKER)?;
@@ -107,10 +96,7 @@ impl SidecarFailure {
     }
 }
 
-/// Classifies a sidecar process that exited unsuccessfully from its stderr and exit code.
-///
-/// The dynamic loader's messages are recognised so an old C library reports the exact
-/// version needed (`glibc_2_39_required`); anything else reports the exit code.
+/// Report required loader versions such as `glibc_2_39_required`, otherwise the exit code.
 pub fn classify_exit(stderr: &str, exit_code: Option<i32>) -> SidecarFailure {
     let mut glibc: Option<Vec<u32>> = None;
     let mut cxx = false;
@@ -168,11 +154,8 @@ pub fn classify_exit(stderr: &str, exit_code: Option<i32>) -> SidecarFailure {
     }
 }
 
-/// Classifies a sidecar process that closed stdout and exited before emitting its readiness line.
-///
-/// Dynamic-loader ABI failures (`GLIBC_* not found`, missing shared libraries, `Exec format error`)
-/// preserve their [`SidecarFailureKind::HostAbi`] diagnosis; any other early exit keeps the
-/// `exited_before_ready_<N>` / `killed_before_ready` launch detail.
+/// Preserve [`SidecarFailureKind::HostAbi`] on early stdout closure. Other exits report
+/// `exited_before_ready_<N>` or `killed_before_ready`.
 pub fn classify_exit_before_ready(stderr: &str, exit_code: Option<i32>) -> SidecarFailure {
     let classified = classify_exit(stderr, exit_code);
     if classified.kind == SidecarFailureKind::HostAbi {
@@ -192,8 +175,7 @@ pub fn classify_spawn_error(err: &std::io::Error, exe: &std::path::Path) -> Side
     if err.raw_os_error() == Some(libc::ENOEXEC) {
         return SidecarFailure::new(SidecarFailureKind::HostAbi, "exec_format_error");
     }
-    // The file is there but the kernel reports "not found": its ELF interpreter (loader) is
-    // missing on this host, for example a glibc binary on a musl system.
+    // ENOENT for an existing binary can indicate a missing ELF interpreter.
     if err.kind() == std::io::ErrorKind::NotFound && exe.is_file() {
         return SidecarFailure::new(SidecarFailureKind::HostAbi, "loader_not_found");
     }

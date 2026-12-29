@@ -13,12 +13,10 @@ use crate::unix_paths::is_symlink_loop_error;
 /// Most links followed for one path, as in the kernel.
 const MAX_LINKS: usize = 40;
 
-/// Where macOS mounts the volume of all data. Its folders also appear under `/`, so `/Users` and
-/// `/System/Volumes/Data/Users` are one folder, and `canonicalize` keeps whichever name it was given.
+/// `canonicalize` preserves both macOS Data volume spellings for the same directory.
 const MACOS_DATA_VOLUME: &str = "/System/Volumes/Data";
 
-/// `path` without links and, on macOS, without [MACOS_DATA_VOLUME]. Every path of a plan goes through this, because
-/// they are compared as text.
+/// Resolve links and strip [MACOS_DATA_VOLUME] so plan paths compare consistently.
 pub(crate) fn real_path(path: &Path) -> io::Result<PathBuf> {
     let real = std::fs::canonicalize(path)?;
     if cfg!(target_os = "macos")
@@ -151,8 +149,7 @@ pub(super) fn passed(path: &Path) -> BTreeMap<PathBuf, bool> {
     out
 }
 
-/// Whether a program of this user can rename or replace `entry`: the folder above is writable, or belongs to
-/// the user, who can then make it writable. Pinning more than that would only add mounts.
+/// Pin entries whose parent the user owns or can write, since either allows replacement.
 pub(super) fn can_be_replaced(entry: &Path) -> bool {
     let Some(parent) = entry.parent() else {
         return false;

@@ -61,17 +61,6 @@ import si.goat.mobile.designsystem.theme.GoatType
 import si.goat.mobile.designsystem.theme.icon
 import si.goat.mobile.designsystem.theme.iconMuted
 
-/**
- * Pill search field built on [BasicTextField] with leading search icon and trailing clear action.
- *
- * Mirrors iOS `WorkspaceSearchField` (`WorkspaceTabHeader.swift:159-212`): 48dp height
- * ([GoatLayout.SearchFieldHeight]), 24dp radius ([GoatRadius.SearchField]), `card` fill, 1dp
- * `border`, 18dp `iconMuted` search glyph, and [GoatType.Input] text.
- * Android deviations: a focus-ink border while focused, the whole pill focusing the editor on tap,
- * [ImeAction.Search] clearing focus on submit, a 48dp ripple clear button,
- * and exposes [placeholder] as `contentDescription` on the text field node while keeping outer
- * padding with the caller. [onSubmit] also runs when the keyboard's search key is pressed.
- */
 @Composable
 fun GoatSearchField(
     query: String,
@@ -88,19 +77,15 @@ fun GoatSearchField(
     val focused by interactionSource.collectIsFocusedAsState()
     val focusRequester = remember { FocusRequester() }
     if (autoFocus) {
-        // RN and iOS WorkspaceSearchField focus the field when it appears (WorkspaceTabHeader.swift:220-222).
         LaunchedEffect(Unit) { focusRequester.requestFocusWhenShown() }
     }
 
-    // The whole pill is the text field's decoration, so a tap anywhere outside the clear button
-    // focuses the editor; the focused border uses the focus ink like the trunk field did.
     BasicTextField(
         value = query,
         onValueChange = onQueryChange,
         singleLine = true,
         textStyle = GoatType.Input.copy(color = colors.foreground),
         cursorBrush = SolidColor(colors.focus),
-        // Search terms are names and paths: no autocorrect (RN WorkspaceSearchField.tsx:56-57).
         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search, autoCorrectEnabled = false),
         keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus(); onSubmit() }),
         interactionSource = interactionSource,
@@ -162,16 +147,6 @@ fun GoatSearchField(
     )
 }
 
-/**
- * Neutral-ink selectable filter capsule with optional tabular count.
- *
- * Mirrors iOS `GoatFilterChip` (`GoatChromeComponents.swift:531-593`) and
- * `GoatChromeStyleResolver.filterChip` (`GoatChromeComponents.swift:144-168`): capsule shape,
- * 13dp x 8dp padding, `primary`/`onPrimary` without border when selected, `groupedCard` + 1dp
- * `border`/`foreground` when unselected.
- * Android deviations: keeps the existing `GoatFilterPill` signature, enforces the 48dp minimum
- * touch target (iOS uses 44pt), uses [Role.Tab] selectable semantics, and keeps platform ripple.
- */
 @Composable
 fun GoatFilterPill(
     label: String,
@@ -182,7 +157,6 @@ fun GoatFilterPill(
     enabled: Boolean = true,
 ) {
     val colors = GoatTheme.colors
-    // Disabled: the recessed screen fill with muted ink (iOS filterChip, GoatChromeComponents.swift:144-168).
     val container = when {
         !enabled -> colors.screen
         selected -> colors.primary
@@ -242,14 +216,6 @@ fun GoatFilterPill(
     }
 }
 
-/**
- * Compact semantic status capsule with an optional leading dot.
- *
- * Mirrors the capsule badge proportions of iOS `GoatCardRouteBadge`
- * (`WorkspaceCardPrimitives.swift:320-345`) and `GoatRouteBadge`
- * (`GoatChromeComponents.swift:606-635`) using [GoatType.Badge] (12sp tabular numerals).
- * Android keeps the existing caller-driven color parameters.
- */
 @Composable
 fun GoatSemanticBadge(
     label: String,
@@ -284,14 +250,6 @@ fun GoatSemanticBadge(
     }
 }
 
-/**
- * Inline status/feedback banner with optional capsule text action and borderless dismiss button.
- *
- * Mirrors iOS card corner and border geometry (`GoatTokens.swift:191, :226`) and borderless
- * capsule action rhythm (`WorkspaceCardPrimitives.swift:168-217`).
- * Android deviations: preserves the existing `GoatFeedbackBanner` signature and uses 48dp ripple
- * targets for both action and dismiss controls without Material `TextButton` or `IconButton`.
- */
 @Composable
 fun GoatFeedbackBanner(
     message: String,
@@ -391,15 +349,6 @@ fun GoatFeedbackBanner(
     }
 }
 
-/**
- * Structured loading, empty, or error state card with primary and optional secondary actions.
- *
- * Mirrors iOS `GoatErrorStateView` / `GoatEmptyStateView` (`GoatChromeComponents.swift:694-790`)
- * action controls (`GoatPrimaryButton`, `GoatSecondaryButton`) inside an expanded card
- * (`GoatTokens.swift:193`, `GoatTokens.ExpandedCardRadius`).
- * Android deviations: preserves the existing `GoatStateCard` signature and card container,
- * marks [headline] as a TalkBack heading, and uses 48dp ripple buttons.
- */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun GoatStateCard(
@@ -451,7 +400,6 @@ fun GoatStateCard(
                 (secondaryLabel != null && onSecondaryClick != null)
             ) {
                 Spacer(modifier = Modifier.height(2.dp))
-                // Wraps to a second line instead of squeezing a long label (narrow width, large font).
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),

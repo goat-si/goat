@@ -234,12 +234,8 @@ pub(super) fn strip_leading_date_tag(text: &str) -> &str {
     trimmed
 }
 
-/// Extracts dream ownership and provenance date exclusively from an explicit dream comment marker:
-/// - `provenance:dream_verified@YYYY-MM-DD` (or `provenance:dream_verified_pinned@YYYY-MM-DD`)
-/// - `<!-- dream:l1 observed:YYYY-MM-DD -->`
-///
-/// Plain hand-written bullets — even when dated like `- [2026-12-01] ...` — NEVER return
-/// `owned_by_dream = true`.
+/// Only explicit `dream_verified`, `dream_verified_pinned` or `dream:l1 observed:` comment
+/// markers establish dream ownership and date. Handwritten dates never suffice.
 pub(super) fn extract_dream_provenance(comment: Option<&str>) -> (bool, Option<NaiveDate>) {
     let Some(c) = comment else {
         return (false, None);

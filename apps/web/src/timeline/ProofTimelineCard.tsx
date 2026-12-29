@@ -1,7 +1,4 @@
-// Lazy-loaded compact 3-use chaptered proof playback card (Browser / Desktop / Phone).
-// Kept outside `apps/web/src/components/` (ratchet compliance) and lazy-imported from
-// ScreenRunMetaStrip so first-frame JS bundle stays < 2,960,000 B gzip.
-// Registers its own lazy English strings (`../i18n/groups/proofTimeline.ts`).
+// ScreenRunMetaStrip loads playback and its translations lazily to keep them out of the first-frame bundle.
 import "../i18n/groups/proofTimeline.ts";
 import { useState, useSyncExternalStore } from "react";
 import { SurfaceUseIcon } from "../components/icons/SurfaceUseIcons.tsx";
@@ -55,9 +52,7 @@ function toSurfaceIconKind(surface: ProofSurface): "browser" | "computer" | "pho
 export interface ProofTimelineCardProps {
   readonly threadId: string;
   readonly cellId: string;
-  /** Optional pre-seeded proof record (tests and inline previews). */
   readonly initialRecord?: ProofTimelineRecord | null | undefined;
-  /** Optional dependency overrides for isolated unit tests. */
   readonly fetchDeps?: ProofTimelineFetchDeps | undefined;
   /** True when the thread runs on a remote peer machine (local proof store has no remote data). */
   readonly isRemoteThread?: boolean | undefined;

@@ -96,7 +96,7 @@ class GoatNativeApplication : Application() {
     val lifecycleDriver: GoatAndroidLifecycleDriver = GoatAndroidLifecycleDriver()
     private val jvmCacheTrimParticipant = GoatJvmCacheMemoryTrimParticipant()
 
-    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    internal val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     internal val roamingRecoveryCoordinator: PenRoamingRecoveryCoordinator by lazy {
         PenRoamingRecoveryCoordinator(
             scope = appScope,

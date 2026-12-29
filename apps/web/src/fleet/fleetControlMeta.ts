@@ -135,10 +135,7 @@ function asStringList(value: unknown): ReadonlyArray<string> | undefined {
   return value.filter((item): item is string => typeof item === "string" && item.trim().length > 0);
 }
 
-/**
- * Reads host-reported Home / quorum metadata if present on the snapshot.
- * Returns null when the host has not reported Home metadata (never fabricates voters or leader).
- */
+/** Missing Home metadata leaves the leader and voters unknown. */
 export function readHostHomeMetadata(snapshot: FleetSnapshot | null): HostHomeMetadata | null {
   if (snapshot === null) return null;
   const additive = snapshot as FleetSnapshot & AdditiveFleetSnapshot;
@@ -167,10 +164,7 @@ export function readHostHomeMetadata(snapshot: FleetSnapshot | null): HostHomeMe
   };
 }
 
-/**
- * Reads host-reported relay traffic metadata if present on the snapshot or machine entries.
- * Returns null when no host relay telemetry is present (never fabricates bytes or caps).
- */
+/** Missing relay telemetry means usage and caps are unknown. */
 export function readHostRelayMetadata(snapshot: FleetSnapshot | null): HostRelayMetadata | null {
   if (snapshot === null) return null;
   const additive = snapshot as FleetSnapshot & AdditiveFleetSnapshot;
@@ -256,11 +250,7 @@ export function formatRelayBytes(bytes: number): string {
   return `${gb >= 10 ? Math.round(gb * 10) / 10 : Math.round(gb * 100) / 100} GB`;
 }
 
-/**
- * Reads host-reported drainState per machine from the FleetSnapshot.
- * Checks machine.drainState, machine.status.drainState, and snapshot.drainStates[nodeId].
- * Never fabricates a non-active state when the host does not report one.
- */
+/** Only the host can report that a machine is draining or drained. */
 export function readHostDrainStates(snapshot: FleetSnapshot | null): ReadonlyMap<string, HostDrainState> {
   const result = new Map<string, HostDrainState>();
   if (snapshot === null) return result;
@@ -301,11 +291,7 @@ function asIdString(value: unknown): string | null {
   return null;
 }
 
-/**
- * Parses a raw host control-plane health payload (either `GET /health`'s `controlPlane`
- * Rust `ControlPlaneHealth` struct or additive `FleetSnapshot.controlPlane`).
- * Returns `null` when absent, disabled, or stopped (never fabricates degradation).
- */
+/** Missing, disabled or stopped control planes give no health reading. */
 export function parseHostControlPlaneHealth(
   raw: unknown,
   machines: ReadonlyArray<FleetMachine> = [],
@@ -462,11 +448,7 @@ export function parseHostControlPlaneHealth(
   };
 }
 
-/**
- * Reads additive host-reported Raft/control-plane health from the FleetSnapshot.
- * Checks snapshot.controlPlane first, falling back to snapshot.home.healthy when present.
- * Returns null when the host does not report control-plane health (never fabricates degradation).
- */
+/** Older hosts may report only home.healthy. Missing health data alone never implies degradation. */
 export function readHostControlPlaneMetadata(
   snapshot: FleetSnapshot | null,
 ): HostControlPlaneMetadata | null {
@@ -492,7 +474,6 @@ export function readHostControlPlaneMetadata(
   };
 }
 
-/** True when host-reported control-plane metadata indicates quorum loss, error, or degradation. */
 export function isControlPlaneDegraded(cp: HostControlPlaneMetadata | null): boolean {
   if (cp === null) return false;
   return (

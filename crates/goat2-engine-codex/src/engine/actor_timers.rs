@@ -37,8 +37,7 @@ impl Actor {
                         .as_ref()
                         .and_then(|d| d.settings.run_id.clone());
                     let activate_goal = self.dispatch.as_ref().is_some_and(|d| d.activate_goal);
-                    // GOAT stopped this start before Codex answered: the turn is stopping from
-                    // the moment it is known, so it is never announced (review r1 P1).
+                    // Never announce a turn stopped before its start reply.
                     let interrupt = std::mem::take(&mut self.interrupt_pending);
                     let active_settings =
                         self.dispatch.as_ref().filter(|d| !d.compact).map(|d| {
@@ -98,8 +97,7 @@ impl Actor {
                         let internal = self.internal.clone();
                         let thread = self.codex_thread.clone();
                         tokio::spawn(async move {
-                            // P0-01.8: ungated on purpose; goal set carries only the goal's
-                            // status, never GOAT's context (turn/start additionalContext only).
+                            // Goal status carries no GOAT context.
                             let result = conn
                                 .request_value(
                                     "thread/goal/set",
@@ -130,8 +128,8 @@ impl Actor {
                     return;
                 }
             },
-            // P0-01.8: the gate refused the write; nothing reached Codex and nothing is retried
-            // here (the host sends again without the withdrawn memory, or on a fresh session).
+            // No write occurred. Only the host can retry without withdrawn memory or with a new
+            // session.
             Err(CallError::SendRefused) => self.finish_dispatch(TurnStartResult::Declined {
                 reason: SEND_REFUSED_MEMORY_WITHDRAWN.into(),
             }),
@@ -192,8 +190,6 @@ impl Actor {
         self.exit(&format!("{what}; GOAT stopped the Codex process"), false)
             .await;
     }
-
-    // ---- timers ----
 
     pub(super) async fn on_timer(&mut self) {
         let now = Instant::now();
@@ -313,8 +309,6 @@ impl Actor {
             }
         }
     }
-
-    // ---- exit ----
 
     /// End the process once: close open requests, answer waiting calls, kill the group, emit
     /// Exited (v1 CodexAppServerExit.ts: the session ends and the next open starts a fresh one).

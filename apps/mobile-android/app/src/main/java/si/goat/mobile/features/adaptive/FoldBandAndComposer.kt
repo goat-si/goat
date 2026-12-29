@@ -3,12 +3,23 @@ package si.goat.mobile.features.adaptive
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ViewSidebar
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.OpenInFull
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import kotlin.math.max
+import si.goat.mobile.R
+import si.goat.mobile.designsystem.components.GoatHeaderCircleButton
+import si.goat.mobile.navigation.LocalGoatEntryKey
 
 /**
  * Keeps the workspace in one half of a separating horizontal fold (RN AdaptiveWorkspaceLayout.tsx:860 and the
@@ -57,11 +68,92 @@ fun Modifier.foldPostureAware(
     )
 
 /**
- * Marks the thread composer's text field (RN setComposerEditing, AdaptiveWorkspaceLayout.tsx:244-251): while it has
- * focus, a split below 840dp hides the list for the soft keyboard. Focus anywhere else in the thread does not count.
+ * Tracks focus on a composer text field via a per-field token so animated route transitions never
+ * let an outgoing screen's disposal clear an incoming composer's focus state. Focus never auto-collapses
+ * the expanded-screen sidebar.
  */
 fun Modifier.adaptiveComposerInput(): Modifier = composed {
     val controller = LocalAdaptiveWorkspace.current
-    DisposableEffect(controller) { onDispose { controller?.composerEditing = false } }
-    Modifier.onFocusChanged { state -> controller?.composerEditing = state.hasFocus }
+    val token = remember { Any() }
+    DisposableEffect(controller, token) {
+        onDispose { controller?.setComposerFocus(token, focused = false) }
+    }
+    Modifier.onFocusChanged { state -> controller?.setComposerFocus(token, focused = state.hasFocus) }
+}
+
+/** Which leading navigation affordance a detail header renders (1:1 parity with iOS iPad detail bar). */
+enum class AdaptiveDetailLeadingKind { NONE, BACK, MAXIMIZE_CONTENT, SHOW_SIDEBAR }
+
+/** Pure decision for detail header leading chrome: fullscreen/sidebar toggle at split root (scoped by entry key), else Back. */
+fun resolveAdaptiveDetailLeading(
+    showsSidebarToggleAtDetailRoot: Boolean,
+    sidebarVisible: Boolean,
+    allowSidebarToggle: Boolean,
+    hasBack: Boolean,
+): AdaptiveDetailLeadingKind = when {
+    allowSidebarToggle && showsSidebarToggleAtDetailRoot ->
+        if (sidebarVisible) AdaptiveDetailLeadingKind.MAXIMIZE_CONTENT else AdaptiveDetailLeadingKind.SHOW_SIDEBAR
+    hasBack -> AdaptiveDetailLeadingKind.BACK
+    else -> AdaptiveDetailLeadingKind.NONE
+}
+
+/** Resolves the leading kind synchronously from [LocalAdaptiveDetailState] + [LocalGoatEntryKey] (zero 1-frame flash). */
+@Composable
+fun rememberAdaptiveDetailLeadingKind(
+    allowSidebarToggle: Boolean,
+    hasBack: Boolean,
+): AdaptiveDetailLeadingKind {
+    val detailState = LocalAdaptiveDetailState.current
+    val entryKey = LocalGoatEntryKey.current
+    val isCurrentDetailRoot = detailState != null &&
+        detailState.canToggleSidebar &&
+        detailState.detailRootEntryKey != null &&
+        detailState.detailRootEntryKey == entryKey
+    return resolveAdaptiveDetailLeading(
+        showsSidebarToggleAtDetailRoot = isCurrentDetailRoot,
+        sidebarVisible = detailState?.sidebarVisible == true,
+        allowSidebarToggle = allowSidebarToggle,
+        hasBack = hasBack,
+    )
+}
+
+/**
+ * Single leading header control for detail routes: in split view at detail root (Thread, Bot Chat, Draft,
+ * PR Detail), renders the discoverable Maximize / Show sidebar button instead of a redundant Back arrow;
+ * on nested detail pages, overlay routes, workspace pages (Inbox/Library), or compact phones, renders Back.
+ */
+@Composable
+fun AdaptiveDetailLeadingButton(
+    onBack: (() -> Unit)?,
+    allowSidebarToggle: Boolean = true,
+    backIcon: ImageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+    backContentDescription: String = stringResource(R.string.action_back),
+    modifier: Modifier = Modifier,
+) {
+    val controller = LocalAdaptiveWorkspace.current
+    val kind = rememberAdaptiveDetailLeadingKind(
+        allowSidebarToggle = allowSidebarToggle,
+        hasBack = onBack != null,
+    )
+    when (kind) {
+        AdaptiveDetailLeadingKind.NONE -> Unit
+        AdaptiveDetailLeadingKind.MAXIMIZE_CONTENT -> GoatHeaderCircleButton(
+            icon = Icons.Rounded.OpenInFull,
+            contentDescription = stringResource(R.string.adaptive_sidebar_maximize),
+            onClick = { controller?.toggleSidebar() },
+            modifier = modifier,
+        )
+        AdaptiveDetailLeadingKind.SHOW_SIDEBAR -> GoatHeaderCircleButton(
+            icon = Icons.AutoMirrored.Outlined.ViewSidebar,
+            contentDescription = stringResource(R.string.adaptive_sidebar_show),
+            onClick = { controller?.toggleSidebar() },
+            modifier = modifier,
+        )
+        AdaptiveDetailLeadingKind.BACK -> GoatHeaderCircleButton(
+            icon = backIcon,
+            contentDescription = backContentDescription,
+            onClick = checkNotNull(onBack),
+            modifier = modifier,
+        )
+    }
 }

@@ -1,5 +1,3 @@
-// GOAT v1 apps/desktop/src/preview/detachDestroyedTab.ts:1-23 @ 916b5ccc1b2, adapted: returns the new state or
-// undefined (Option removed) next to the next map, as v1's SynchronizedRef.modify pair did.
 import type { PreviewTabState } from "./TabLife.ts";
 
 export const detachDestroyedTab =

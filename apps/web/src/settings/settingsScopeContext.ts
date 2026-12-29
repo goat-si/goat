@@ -1,7 +1,4 @@
-// Shared React context and types for the machine-scoped settings selector.
-// Kept separate from settingsScope.tsx so entry/host-feed modules (scopedHostSettings.ts,
-// providerOrder.ts) can read the active scope without pulling SettingsScopeProvider,
-// SettingsScopeSentence, or settingsNavIcons.tsx into the first-frame bundle.
+// Keep the scope context separate so startup code can read it without loading the Settings UI and icons.
 import { createContext, useContext } from "react";
 import type { MachineRef } from "@goat2/contracts-rs";
 import type { FleetMachineState } from "@goat2/client";

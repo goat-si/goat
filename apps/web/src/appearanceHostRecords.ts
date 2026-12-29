@@ -1,5 +1,3 @@
-// Pure shapes of the host appearance value (ClientAppearanceSettings) for appearanceHostSync.ts: theme records to
-// palettes and back, the machine color, layout slots, the agent theme review and theme history, and equality checks.
 import type {
   AppearanceLayoutSlots,
   AppearanceThemeReview,

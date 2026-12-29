@@ -1,5 +1,4 @@
-//! What a host prepares for the Vault fence before its first session: the folders of GOAT's terminal socket, and the
-//! list of everything that decides which host and launcher start next.
+//! Prepare terminal socket folders and protect the host and launcher installation.
 
 use std::io;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
@@ -24,8 +23,7 @@ pub fn terminal_folders(
         .collect()
 }
 
-/// Make the missing [terminal_folders], for this user alone. A folder that appeared during a session could not be
-/// hidden from it any more.
+/// Create private [terminal_folders] before launch so the fence can hide them.
 pub fn prepare_terminal_folders(
     home: &Path,
     runtime_dir: Option<&Path>,
@@ -70,8 +68,7 @@ pub struct InstallInputs<'a> {
     pub files: &'a [PathBuf],
 }
 
-/// The paths for [super::FenceInputs::install_paths]. The whole installation is among them, so a version that an update
-/// adds later is protected too.
+/// Include all versions in [super::FenceInputs::install_paths] to protect future updates.
 pub fn install_paths(inputs: &InstallInputs<'_>, home: Option<&Path>) -> io::Result<Vec<PathBuf>> {
     let home = home.map(real_path).transpose()?;
     let mut roots: Vec<PathBuf> = Vec::new();

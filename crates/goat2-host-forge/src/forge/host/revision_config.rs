@@ -1,12 +1,7 @@
-//! The config files hashed into the revision fingerprint (revision_probe.rs). They are hashed as
-//! bytes and never parsed, so whatever git makes of them, a change to any of them changes the hash:
-//!
-//! - the repository's `config` and `config.worktree`, where a branch's upstream is set (`git branch -u`,
-//!   `git push -u`, `git config`); one with an `include` or `includeIf` section makes the hash give up, so
-//!   git runs for that repository every time, as before;
-//! - the global and system config files git may read, every candidate whether or not git reads it
-//!   (hashing a file git ignores only costs a read). Their includes are not followed: what an included
-//!   global or system file sets is seen when the kept answer expires ([super::MAX_AGE]).
+//! Hash config bytes for `revision_probe.rs`. Repository `config` and `config.worktree` can set
+//! upstreams. Their `include` or `includeIf` sections force a Git probe every time. Hash all
+//! candidate global and system files without following their includes, whose changes take effect
+//! by [super::MAX_AGE].
 
 use std::path::{Path, PathBuf};
 

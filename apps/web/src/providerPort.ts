@@ -70,7 +70,6 @@ export interface Goat2ProviderProbe {
   readonly message?: string;
 }
 
-/** One provider instance as the GOAT 2 host reports it (P2-M wire proposal: providers frame entry). */
 export interface Goat2ProviderEntry {
   readonly instanceId: string;
   readonly driver: string;
@@ -98,7 +97,6 @@ export interface ProviderPort {
   readonly subscribe: (listener: (entries: ReadonlyArray<Goat2ProviderEntry>) => void) => () => void;
   /** Answers a v1 method; rejects with an Error whose message is shown to the person. */
   readonly call: (method: Goat2ProviderMethod, payload: unknown) => Promise<unknown>;
-  /** Streams a v1 subscription's values (auth flow, install progress). */
   readonly watch: (method: Goat2ProviderStream, payload: unknown, listener: (value: unknown) => void) => () => void;
 }
 
@@ -418,7 +416,6 @@ export function withHostInstances(settings: ServerSettings, entries: ReadonlyArr
   return same ? settings : { ...settings, providerInstances: instances as ServerSettings["providerInstances"] };
 }
 
-/** Server settings the provider screens read and write (favorites, provider instances). */
 export const goat2SettingsAtom: Atom.Writable<ServerSettings, ServerSettings> = Atom.make<ServerSettings>(
   DEFAULT_SERVER_SETTINGS,
 ).pipe(Atom.keepAlive, Atom.withLabel("goat2:server-settings"));

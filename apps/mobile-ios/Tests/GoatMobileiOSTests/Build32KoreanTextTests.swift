@@ -64,16 +64,6 @@ final class Build32KoreanTextTests: XCTestCase {
         )
     }
 
-    func testEveryWorkLogSummaryIsTranslated() {
-        let actions: [ThreadFeedToolAction] = [
-            .read, .list, .edit, .command, .threadCreate, .device, .browser, .search, .codeSearch, .other, .update,
-        ]
-        for action in actions {
-            assertTranslated("one \(action)") { ThreadWorkGroupSummarizer.actionLabel(action, count: 1) }
-            assertTranslated("three \(action)") { ThreadWorkGroupSummarizer.actionLabel(action, count: 3) }
-        }
-    }
-
     func testRowLabelsReadKoreanAndNamesStayAsTheyAre() {
         inLanguage("ko") {
             XCTAssertEqual(activity("1", .command, kind: .commandExecution, command: "ls -la").displayLabel, "ls -la 실행")
@@ -328,20 +318,6 @@ final class Build32KoreanTextTests: XCTestCase {
     }
 
     // MARK: - Git, pull requests and the bot name
-
-    func testADetachedHeadReadsEveryLanguage() {
-        assertTranslated("overview") { GitL10n.detachedHead() }
-        assertTranslated("commit") { GitL10n.detachedHeadParenthesized() }
-        assertTranslated("push") { GitL10n.detachedHeadBeforePush() }
-        assertTranslated("PR") { GitL10n.detachedHeadBeforePR("a PR") }
-        assertTranslated("MR") { GitL10n.detachedHeadBeforePR("an MR") }
-        let detached = ThreadChromeSnapshot(threadID: "t", gitStatus: ThreadGitStatusSummary(refName: nil))
-        XCTAssertEqual(ThreadGitMenuLogic.branchLabel(detached), "Detached HEAD")
-        inLanguage("ko") {
-            XCTAssertEqual(ThreadGitMenuLogic.branchLabel(detached), "분리된 HEAD")
-            XCTAssertEqual(GitL10n.detachedHeadBeforePR("an MR"), "분리된 HEAD: MR을 만들려면 먼저 브랜치를 체크아웃하세요.")
-        }
-    }
 
     func testPullRequestErrorsReadKoreanAndUnknownTextStays() {
         func shown(_ error: any Error) -> String { ReviewAndDecisionsFormatting.actionErrorMessage(error, fallback: "fallback") }

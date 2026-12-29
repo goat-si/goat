@@ -1,5 +1,3 @@
-// GOAT 2 seam (Wave B-2): Anchored popover menu for "Fork from this response" when the thread can
-// fork into either the current workspace/worktree or a new git worktree.
 import { useEffect, useRef } from "react";
 import { GitBranchIcon, GitForkIcon } from "../components/solar";
 import { useWebT } from "../i18n/index.ts";

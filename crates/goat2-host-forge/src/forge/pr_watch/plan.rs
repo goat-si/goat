@@ -1,6 +1,5 @@
-//! Which forge reads a pull request watch sweep makes (v1 PullRequestWatchReactor.ts planRead):
-//! the read plan from what the sweeps last read and the batched fingerprint, the read groups and
-//! the rate limit floor. Moved out of goat2-host-core core/pr_watch/reads.rs (Wave F).
+//! Plan reads from previous results, batched fingerprints and quota floors (v1
+//! PullRequestWatchReactor.ts planRead).
 
 use crate::forge::protocol::WatchFingerprintRead;
 
@@ -101,10 +100,8 @@ pub fn readable(watch: &Watch) -> bool {
         .is_some_and(|p| p.ended || p.batch.is_some() || p.base.is_none())
 }
 
-/// One pull request's watches share one read. That keeps credentials apart: the forge resolves a
-/// read's credential from the forge host alone (`ForgeHost::resolve_credential_source`), so every
-/// watch of one pull request reads under the same credential, and the fingerprint call resolves
-/// and checks it per target before batching or reusing anything.
+/// Watches of the same PR share a read. Fingerprints verify each target's credential before
+/// batching or reuse.
 pub fn group_key(watch: &Watch) -> (String, String, u32) {
     (
         watch.pr.host.to_ascii_lowercase(),

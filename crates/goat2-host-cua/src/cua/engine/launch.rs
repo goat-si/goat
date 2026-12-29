@@ -245,9 +245,7 @@ impl CuaAppEngine {
         };
         self.approved(inner, ctx, &app).await?;
         self.activity_handle().touch_session(&ctx.thread);
-        // Promote the admitted target window before driver dispatch (matching `input`) so live
-        // preview cards immediately follow window switches even while the driver call is pending
-        // or if it later returns an error.
+        // Switch live preview before dispatch, even if the call later fails.
         if target_window_id > 0
             && let Ok(pid32) = u32::try_from(target_pid)
         {
@@ -313,7 +311,7 @@ impl CuaAppEngine {
         } else {
             None
         };
-        // C2 (goat-cu #356): macOS windowless `invoke_menu` omits `window_id` when `window_id == 0`.
+        // Windowless macOS `invoke_menu` omits a zero `window_id` (goat-cu #356).
         let forwarded = if bound_window_id > 0 {
             json!({"pid": bound_pid, "window_id": bound_window_id, "path": path})
         } else {
@@ -362,10 +360,8 @@ impl CuaAppEngine {
         Ok(out)
     }
 
-    /// Evaluates the per-session 1x Screen Recording permission guide gate (`DF-703`) and builds
-    /// a `computer_use_permission_missing` surface error naming the exact helper `CFBundleDisplayName`
-    /// and authoritative bundle path. `details.showPermissionGuide` is `true` only on the first
-    /// denied check in `session_id` until Screen Recording is granted or the session is reset.
+    /// Name the helper's display name and authoritative bundle path on denial. Set
+    /// `details.showPermissionGuide` once per session until grant or reset.
     pub fn screen_recording_not_ready_error(
         &self,
         session_id: &str,
@@ -388,12 +384,8 @@ impl CuaAppEngine {
             .and_then(|l| l.helper)
     }
 
-    /// After a driver start. Through a helper (it said hello) the Esc tap state comes from that
-    /// helper's overlay channel alone: [Self::helper_escape_tap_reporter] counted the tap as gone
-    /// before this start, and only the channel's `escapeTap: true` brings it back. The hello's
-    /// `inputMonitoring` is the helper's permission (a preflight, not a running tap); it is
-    /// recorded without arming a restart, since this helper just started with it. A driver
-    /// without a helper puts the host-process rules back in charge.
+    /// Record the hello's permission without restarting a freshly started helper. Only its
+    /// overlay channel can confirm a live tap. Without a helper, restore host rules.
     pub(super) fn apply_started_helper_escape_tap(
         &self,
         hello: Option<&crate::cua::driver::HelperHello>,
@@ -408,9 +400,8 @@ impl CuaAppEngine {
         }
     }
 
-    /// Prompts as the grants' owner when helper grants are missing: opens the person-only
-    /// request, has the helper raise macOS prompts once per run, and rechecks until grants
-    /// arrive (restarting the driver so the call continues) or the cell deadline expires.
+    /// Ask the person and prompt macOS via the helper once per run. Wait for grants until the
+    /// deadline, then restart on grant.
     pub(super) async fn wait_for_grants(&self, ctx: &AppCallCtx) -> Result<(), AppError> {
         use std::sync::atomic::Ordering;
         if !self.is_enabled() {
@@ -563,10 +554,8 @@ impl CuaAppEngine {
                 return Ok(());
             }
         }
-        // The guide beside System Settings: one permission at a time, Accessibility first, then
-        // Screen Recording once Accessibility is on; closed however the wait ends, the call's
-        // future dropped included. A refused guide is not asked again during this wait, and the
-        // Screen Recording guide is gated at most once per session (`DF-703`).
+        // Show Accessibility before Screen Recording, closing even on cancellation. Never repeat
+        // a refused guide during this wait or Screen Recording within the session.
         let mut shown = self.guide.get().map(|guide| ShownGuide {
             guide: guide.clone(),
             id: None,

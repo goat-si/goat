@@ -1,7 +1,5 @@
-//! [`Policy`]: the policy half of Go's `Server`, which the relay core (P3-A) builds once and asks at each upgrade, each
-//! in-band renewal and each policy endpoint. It holds the policy settings, the relay's clock, the entitlement and JWT
-//! verifiers, the revocation store and streams, the owner slot registry and the WS tickets. It never takes a core
-//! lock: what it needs from live sockets it asks through [`super::sockets::SocketKicks`].
+//! [`Policy`] handles upgrades, renewals and policy endpoints without taking core locks. Access live sockets
+//! through [`super::sockets::SocketKicks`].
 
 use std::fmt;
 use std::sync::Arc;
@@ -55,8 +53,7 @@ impl fmt::Debug for Policy {
 }
 
 impl Policy {
-    /// The policy of a relay with `config`, `clock` (Go's `Server.Now`) and `handles`; `tunnel_enabled` is
-    /// `TunnelConfig::enable_v2`.
+    /// Use the relay clock and `TunnelConfig::enable_v2` for policy checks.
     pub fn new(
         config: PolicyConfig,
         tunnel_enabled: bool,

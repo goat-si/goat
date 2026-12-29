@@ -1,20 +1,10 @@
-//! Live command output (Codex item/commandExecution/outputDelta) on its way to the host.
-//!
-//! GOAT's own secrets never reach the stream, also when Codex splits them across chunks: the
-//! session's GOAT MCP bearer token (v1 apps/server/src/mcp/goatCredentialRedaction.ts redacts the
-//! thread's MCP credential from command output, chunk-aware, @916b5ccc1b2) and the instance's
-//! private home paths (never shown, owner decision). Each command keeps back only the tail of its
-//! output that could still become one of those strings, and never cuts inside one.
-//!
-//! The live stream is also bounded per command: the host keeps a streaming item's text until the
-//! item completes, so a verbose command could otherwise grow it without limit. After
-//! [LIVE_OUTPUT_LIMIT] bytes the stream says so once and stops; the command goes on and its
-//! completed item comes as usual. (v1 bounds this in its CommandOutputHub with a tail; a host-side
-//! tail is the host's to add.)
+//! Redact the session MCP token and private home paths across command output chunks. Hold back just
+//! the suffix that could complete a match (goatCredentialRedaction.ts). Stop streaming once at
+//! [LIVE_OUTPUT_LIMIT] bytes to bound host memory. The command continues and still reports
+//! completion.
 
 /// Most bytes of one command's output streamed live.
 pub const LIVE_OUTPUT_LIMIT: usize = 1024 * 1024;
-/// What replaces the GOAT MCP credential.
 pub use goat2_engine_api::REDACTED_CREDENTIAL;
 /// The line that ends a stream at [LIVE_OUTPUT_LIMIT].
 pub const LIMIT_NOTICE: &str = "\n[GOAT shows the first 1 MiB of this command's output live]\n";
@@ -113,21 +103,15 @@ impl OutputRedaction {
     }
 }
 
-/// The shared credential ruleset (goat2-secret-redaction, packages/secret-redaction/rules.json)
-/// over a tool call's arguments re-read from Codex or the parts of a call the log keeps: every
-/// string through its text rules, and the whole value of every key that names a credential
-/// (`apiKey`, `password`, `Authorization`, ...), an object or a list included, replaced.
+/// Scrub every string and replace entire values under credential keys, including nested objects and
+/// lists.
 pub fn redact_credentials(value: &mut serde_json::Value) {
     goat2_secret_redaction::redact_json_credentials(value);
 }
 
-/// The parts of a tool call the log keeps (a goat_call's target and the compact output metadata)
-/// are agent and tool text: they pass the live output rule (the session's GOAT MCP token, the
-/// private home) and the credential ruleset before the item leaves the driver. A target either
-/// changes is dropped (no GOAT tool is named by a secret); metadata either changes is kept only
-/// while it still reads as the contract's type. A finished command's or tool's output (kept in
-/// the thread's blobs by the host, which applies the credential ruleset to it) passes the live
-/// output rule here, so it reads as it did live and as the expanded view's read_item gives it.
+/// Apply live and credential redaction to logged targets and metadata. Drop changed targets and keep
+/// redacted metadata only if it still decodes. For blobs, apply live redaction here and credential
+/// redaction in the host so expanded output matches the stream.
 pub fn scrub_tool_call(item: &mut goat2_contracts::TurnItem, redaction: &OutputRedaction) {
     match &mut item.body {
         goat2_contracts::TurnItemBody::DynamicTool {
@@ -196,7 +180,6 @@ pub fn scrub_output_meta(
     redaction.inner.scrub_output_meta(output_meta);
 }
 
-/// One command's live output.
 #[derive(Debug, Default)]
 pub struct CommandOutput {
     held: String,

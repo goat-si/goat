@@ -8,39 +8,6 @@ use std::collections::HashSet;
 /// More than the hub keeps of one machine (`REMOTE_CARDS_CAP`).
 const CHILDREN: usize = 1_600;
 
-fn created(owner: Option<&str>) -> ThreadCreated {
-    ThreadCreated {
-        capability_ceiling: None,
-        title: "child".into(),
-        kind: ThreadKind::User,
-        bot_id: None,
-        parent: None,
-        launched_by: None,
-        side_chat_of: owner.map(ThreadId::from),
-        forked_from: None,
-        engine_ref: None,
-        project_id: None,
-        workspace: None,
-        client_request_id: None,
-        request_hash: None,
-        follow_up_mode: FollowUpMode::Steer,
-        engine: EngineConfig {
-            additional_workspace_roots: None,
-            interaction_mode: None,
-            provider_instance_id: "codex".into(),
-            model_selection: ModelSelection {
-                instance_id: "codex".into(),
-                model: "test-model".into(),
-                options: None,
-            },
-            runtime_mode: RuntimeMode::FullAccess,
-            cwd: "/tmp".into(),
-        },
-        bot_work_kind: None,
-        google_workspace_connectors: None,
-    }
-}
-
 fn news(text: &str) -> LogEvent {
     LogEvent::UserNotified(goat2_contracts::UserNotified {
         work: None,
@@ -69,9 +36,7 @@ impl PeerTransport for NoWayBack {
 /// What two linked machines have and the shared fixture leaves out: a dialer on this host, and the owner's binding of
 /// this host's device. The owner's thread stream refuses a caller it has not bound.
 fn link_thread_streams(fx: &TwoHostFixture) {
-    fx.local.set_peer_dialer(Arc::new(PenPeerDialer::new(
-        fx.local.pen_links_slot().clone(),
-    )));
+    fx.use_pen_dialer();
     let bindings = Arc::new(Bindings::in_memory());
     bindings
         .check_and_bind(LOCAL_DEVICE_ID, LOCAL_PEN_NODE, "2026-12-24T00:00:00Z")
@@ -106,10 +71,14 @@ async fn a_linked_machine_reports_exact_counts_and_answers_its_pages_and_group_r
     tokio::task::spawn_blocking({
         let store = store.clone();
         move || {
-            store.create(&"far".into(), created(None)).unwrap();
+            store
+                .create(&"far".into(), thread_created("child", None))
+                .unwrap();
             for i in 0..CHILDREN {
                 let id = ThreadId::from(format!("k{i:04}"));
-                store.create(&id, created(Some("far"))).unwrap();
+                store
+                    .create(&id, thread_created("child", Some("far")))
+                    .unwrap();
                 store.append(&id, vec![news("done")]).unwrap();
             }
         }

@@ -1,9 +1,5 @@
-// A startup failure the person has to see before GOAT quits (#5639, #5631): a short title, the cause and what to do,
-// with the technical detail kept second (raw V8 stack dumps stripped from the visible dialog while kept in Copy
-// Details, legacy T3 brand leftovers and control characters scrubbed) and a Copy Details button, then a nonzero exit
-// in every case. A dialog that throws still ends the process, with the detail on stderr.
+// Keep stack traces in Copy Details. Even if the dialog fails, report the error on stderr and exit.
 
-/** How long a Copy Details write may take before the run exits anyway. */
 export const FATAL_COPY_WAIT_MS = 2_000;
 const MAX_VISIBLE_DETAIL_CHARS = 800;
 const NON_NEWLINE_CONTROL_AND_BIDI = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\u202a-\u202e\u2066-\u2069]/gu;

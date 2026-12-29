@@ -11,34 +11,10 @@ import java.util.concurrent.atomic.AtomicLong
 import si.goat.mobile.core.models.GoatCoreLog
 import si.goat.mobile.core.rpc.LiveGoatCoreClientProjections
 
-/**
- * Zero-reflection callback dispatcher and per-socket FIFO executor backing compile-time
- * `DirectNativeClientListenersUniFfi` (`expo.modules.goatpenrs.core.PenSocketListener`).
- *
- * CRITICAL ART/JNA THREADING INVARIANT:
- * Every JNA callback (`onOpen`, `onTextFrame`, `onBinaryFrame`, `onClose`) arrives on a Rust
- * Tokio thread attached to ART by JNA's default `CallbackThreadInitializer(detach=true)`.
- * Calling back into Rust (`attachSocket`, `ingestRawFrame`, `sendText`, `onSocketClosed`)
- * synchronously on that thread triggers a nested JNA callback (`NativeClientWakeListener`) whose
- * exit calls `DetachCurrentThread()` while the outer `PenSocketListener` Java frame is still on
- * the stack, aborting ART (`runtime.cc:2584 attempting to detach while still running code`).
- *
- * Therefore every callback copies pure JVM values out of `args` and dispatches all work onto a
- * per-socket ordered JVM [callbackExecutor] (backed by a shared worker pool so machines never
- * head-of-line block each other), returning immediately on the Rust/JNA thread with ZERO
- * synchronous Rust/JNA re-entry while preserving strict FIFO `onOpen -> frame -> onClose` order.
- */
+// Re-entering Rust inside a JNA callback can detach an active ART frame. Dispatch on a JVM worker.
 internal object UniFFIPenSocketProxy {
 
-    /**
-     * Lock-free dual-lane FIFO serializing executor backed by a shared multi-thread [workerPool].
-     * Guarantees strict per-key FIFO ordering within each lane without head-of-line blocking other
-     * keys, drains [urgentQueue] (`onOpen`, `onClose`, `rpc_response`, `phone_hello`, `ping`,
-     * `memory_status`, active thread deltas) strictly ahead of [bulkQueue] (`card_*`, `bot_*`,
-     * `inbox`, `fleet*`, `projects`) so interactive RPC replies never starve behind 20-host
-     * `card_changed` bursts, and yields its worker back to the pool every [maxTasksPerQuantum]
-     * tasks so a chatty socket cannot starve other machines.
-     */
+    // Each socket has two FIFO queues. Limit each turn so a busy socket cannot monopolize a worker.
     internal class PerKeySerializingExecutor(
         private val workerPool: Executor,
         private val maxTasksPerQuantum: Int = 16,
@@ -76,7 +52,6 @@ internal object UniFFIPenSocketProxy {
                             try {
                                 scheduleDrain()
                             } catch (_: RejectedExecutionException) {
-                                // Pool shutting down; drop remaining trailing callbacks cleanly.
                             }
                         }
                     }
@@ -97,7 +72,7 @@ internal object UniFFIPenSocketProxy {
         "card_removed",
         "cards_caught_up",
         "card_page",
-        // The counts of a machine that starts over come after its cards_reset, which clears them.
+        // Restart counts follow the reset that clears them.
         "group_rollups",
     )
 
@@ -109,12 +84,6 @@ internal object UniFFIPenSocketProxy {
         "bot_profiles",
     )
 
-    /**
-     * Classifies high-volume workspace broadcast frames that can be deprioritized behind urgent
-     * RPC replies, `phone_hello`, `memory_status`, local `cards_reset`, `bot_*` roster frames,
-     * and live thread streaming deltas on a single socket without violating FIFO ordering among
-     * bulk workspace updates (Build 7 P0 + Beta .12 burst guard).
-     */
     internal fun isBulkInboundFrameType(topType: String?): Boolean = when (topType) {
         "card_changed",
         "cards_changed",
@@ -145,13 +114,6 @@ internal object UniFFIPenSocketProxy {
         val rawCardObject: String,
     )
 
-    /**
-     * Zero-reflection callback dispatcher used by compile-time `DirectNativeClientListenersUniFfi`
-     * (`uniffiDirect`). Copies pure JVM values and dispatches strictly off the JNA/Tokio thread in
-     * FIFO order, coalescing consecutive `card_changed` frames into batched `cards_changed`
-     * payloads (up to [MAX_CARD_COALESCE_BATCH] cards) while unblocking `bot_*` frames ahead of
-     * large card bursts and preserving `cards_reset` / `card_removed` / `cards_caught_up` ordering.
-     */
     internal class Dispatcher(
         private val environmentId: String,
         private val callbackExecutor: Executor,
@@ -472,15 +434,9 @@ internal object UniFFIPenSocketProxy {
                 executor.execute(task)
             }
         } catch (_: RejectedExecutionException) {
-            // Bridge is shutting down; drop trailing native callback cleanly.
         }
     }
 
-    /**
-     * Allocation-free depth-1 JSON scanner that extracts the string value of the top-level `"type"`
-     * property without building a [JSONObject] tree. Returns `null` if the input is not a JSON
-     * object or if `"type"` has escapes/non-string value so callers can fall back to [JSONObject].
-     */
     internal fun extractTopLevelFrameType(rawJson: String): String? {
         val len = rawJson.length
         var i = 0
@@ -573,10 +529,7 @@ internal object UniFFIPenSocketProxy {
         }
     }
 
-    /**
-     * Allocation-free depth-1 scan returning true when a top-level `"machine"` property has a
-     * non-null value (distinguishes remote-peer `cards_reset` from a full local `cards_reset`).
-     */
+    // A non-null machine marks a remote reset, which must not clear local state.
     internal fun hasTopLevelMachineKey(rawJson: String): Boolean {
         val len = rawJson.length
         var i = 0
@@ -607,12 +560,7 @@ internal object UniFFIPenSocketProxy {
         return false
     }
 
-    /**
-     * Allocation-free depth-1 extractor for `{"type":"card_changed","subId":...,"card":{...}}`
-     * so consecutive `card_changed` frames coalesce into `cards_changed` without parsing JSON.
-     * Returns `null` if unexpected top-level properties (such as `"machine"`) or malformed JSON
-     * are present so callers safely fall back to forwarding the raw frame untouched.
-     */
+    // Forward frames with unexpected fields intact instead of coalescing them.
     internal fun extractCardChangedParts(rawJson: String): CardChangedParts? {
         val len = rawJson.length
         var i = 0
@@ -726,7 +674,6 @@ internal object UniFFIPenSocketProxy {
         }
         runCatching { onIngest(socketId, epoch, text, System.currentTimeMillis()) }
             .onFailure { err -> GoatCoreLog.w("Rust ingestRawFrame failed env=$environmentId", err) }
-        // Ping frames carry no UI projection state; avoid redundant downstream dispatch/JSON parse.
         if (pong != null) return
         runCatching { onInboundFrame(socketId, text) }
             .onFailure { err -> GoatCoreLog.w("Inbound HostFrame projection failed env=$environmentId", err) }

@@ -25,7 +25,6 @@ export interface LiveTimelineBinding {
 
 export interface LiveTimelineSummary {
   readonly hasItems: boolean;
-  /** Approval cards that wait for the person. */
   readonly approvalCount: number;
   readonly runningCount: number;
   /** The newest running card, for the pill and the status line. */
@@ -101,11 +100,8 @@ let publishedSummary: LiveTimelineSummary = EMPTY_SUMMARY;
 let publishedRows: readonly LiveTimelineRow[] = [];
 const listeners = new Set<() => void>();
 
-/**
- * Grows each time the call's target or session changes. Every row keeps the generation it first appeared in (a
- * reservation filled late keeps the one it started in), so "said to the current target" never depends on a marker
- * staying on screen or on timestamps. Archived rows get new ids and no generation.
- */
+// Advance on session or target changes. Even late reservations keep their original generation so
+// corrections work without timestamps or visible markers. Archived ids have no generation.
 let scopeGeneration = 0;
 const rowGeneration = new Map<string, number>();
 /** Past its bound the map stops answering for the rest of the call: no line offers a fix (fail closed). */
@@ -223,9 +219,8 @@ export function dispatchLiveTimeline(event: LiveTimelineEvent): LiveTimeline {
   const next = reduceLiveTimeline(live, event);
   if (next === live) return live;
   live = next;
-  // Only the person's lines can be corrected, so only they are tracked, and none is forgotten during a call: a
-  // reservation that settles late keeps the generation it started in, however many rows arrive meanwhile (the reducer
-  // may drop its segment, the id is still known). A new call starts empty.
+  // Keep correctable user ids for the entire call, even after the reducer drops a segment,
+  // so a late reservation cannot move to a different target.
   for (const item of next.items) {
     if (item.kind === "utterance" && item.role === "user" && !rowGeneration.has(item.id)) rowGeneration.set(item.id, scopeGeneration);
   }
@@ -278,11 +273,8 @@ export function upsertLiveActivity(
   return activity;
 }
 
-/**
- * Records the outcome of work that may have outlived its session (a message that was still being sent when the
- * call reconnected). The card is updated where it is now: in the live session, or in the history a finished
- * session left on screen. It never creates a card, and it needs an id no other card can have. False: no such card.
- */
+// Work can outlive its session. Update the uniquely identified card even in history,
+// returning false if the card is missing. Never create one here.
 export function settleLiveActivity(id: string, patch: Pick<LiveActivity, "activity" | "state" | "title">): boolean {
   if (findActivity(id)) {
     upsertLiveActivity(id, patch);
@@ -324,7 +316,6 @@ function archived(state: LiveTimeline): LiveTimelineItem[] {
   });
 }
 
-/** A new call: nothing of the previous one stays. */
 export function resetLiveTimeline(binding?: LiveTimelineBinding): void {
   history = [];
   scopeGeneration += 1;
@@ -335,10 +326,7 @@ export function resetLiveTimeline(binding?: LiveTimelineBinding): void {
   publish();
 }
 
-/**
- * The same call continues on a new session (reconnect or target change): what was said stays as history and
- * the reducer starts clean, so the old session's turn ids, cuts and sequence numbers cannot leak into the new one.
- */
+/** Archive the transcript on reconnect or retarget so turn ids, cuts and sequence numbers start fresh. */
 export function rolloverLiveTimeline(binding?: LiveTimelineBinding): void {
   history = [...history, ...archived(live)].slice(-MAX_ITEMS);
   scopeGeneration += 1;

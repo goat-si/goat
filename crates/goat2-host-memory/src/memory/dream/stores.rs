@@ -126,10 +126,6 @@ pub(super) fn ensure_dir_no_symlinks(root: &Path, rel_dir: &Path) -> Result<Path
     Ok(target)
 }
 
-// ---------------------------------------------------------------------------
-// Memory v2 Home-Leader Transactional Dreaming
-// ---------------------------------------------------------------------------
-
 /// Pause after this many full sweeps without progress, until new input or a manual run.
 pub const DREAM_MAX_CONSECUTIVE_STALLED_RUNS: u32 = 3;
 /// Short cooldown (5 minutes) between automatic backlog-drain batches when forward progress is made.
@@ -160,9 +156,8 @@ pub struct DreamCursor {
     /// Consecutive runs that consumed zero new unique entry IDs while backlog remained.
     #[serde(default)]
     pub consecutive_stalled_runs: u32,
-    /// Consecutive complete sweeps over the sorted unconsumed backlog that consumed zero new
-    /// unique entry IDs. Automatic draining halts only once full sweeps stall (`>= 3`), so a
-    /// prefix of >1,500 failing entries never starves healthy entries later in the queue.
+    /// Count full sweeps with no newly consumed IDs. Stop after three so a long failing prefix
+    /// cannot starve later entries.
     #[serde(default)]
     pub consecutive_stalled_sweeps: u32,
     /// Earliest RFC3339 timestamp when the next automatic backlog-drain or retry run may execute.
@@ -172,9 +167,8 @@ pub struct DreamCursor {
     /// compatibility; superseded by `last_attempted_sort_key`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_attempted_after_id: Option<String>,
-    /// Sortable rolling fair-traversal watermark (`<priority>|<observed_date>|<entry_id>`).
-    /// Persists the exact scan position independently of whether the last attempted entry was
-    /// consumed and removed from the unconsumed set.
+    /// Resume at `<priority>|<observed_date>|<entry_id>` even if the last entry was consumed
+    /// and removed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_attempted_sort_key: Option<String>,
     /// RFC3339 stamp of the last admitted Pressure Dream (persisted before the run starts, so a
@@ -220,11 +214,8 @@ impl DreamCursor {
         }
     }
 
-    /// Returns `true` when the automatic dreaming gate is satisfied:
-    /// - Either active backlog drain (`backlog_remaining && consecutive_stalled_runs < 3`) has
-    ///   passed its durable `next_eligible_at` cooldown/backoff, OR
-    /// - The normal cadence (`enabled && >= interval && >= min_sessions`) is satisfied and not in
-    ///   backoff.
+    /// Require enabled dreaming, fewer than three stalled sweeps and elapsed backoff. Backlog
+    /// bypasses the usual interval and session minimum.
     pub fn should_auto_dream(
         &self,
         now: DateTime<Utc>,
@@ -257,10 +248,8 @@ impl DreamCursor {
         elapsed.num_seconds() >= interval_secs as i64
     }
 
-    /// Updates durable backlog-drain, progress, exponential backoff, and fair-traversal cursor
-    /// state after a transactional dream run completes.
-    ///
-    /// Progress is defined strictly as `unique_consumed_count > 0` (never transient file edits).
+    /// Persist traversal, backlog and backoff after a run. Only newly consumed IDs count as
+    /// progress.
     pub fn record_run_progress(
         &mut self,
         now: DateTime<Utc>,
@@ -303,9 +292,7 @@ impl DreamCursor {
             let next_dt = now + chrono::Duration::seconds(backoff_secs);
             self.next_eligible_at = Some(format_rfc3339(next_dt));
             if self.consecutive_stalled_sweeps >= DREAM_MAX_CONSECUTIVE_STALLED_RUNS {
-                // Halt automatic retry loops only after 3 full sweeps across the entire backlog
-                // produced zero progress (so a long prefix of failing entries cannot starve tail
-                // entries); new input re-arms draining after backoff.
+                // New input re-arms draining after backoff.
                 self.backlog_remaining = false;
             } else {
                 self.backlog_remaining = true;
@@ -314,10 +301,9 @@ impl DreamCursor {
     }
 }
 
-/// Symlink-safe atomic store for `<memory_root>/.dream/cursor.json`.
-///
-/// Every load-modify-save goes through [`DreamCursorStore::update`], which holds a process-wide
-/// lock, so turn settlement, Pressure Dream stamps and dream commits never overwrite each other.
+/// Atomic, symlink-safe `.dream/cursor.json`. Always use [`DreamCursorStore::update`] for
+/// read-modify-write so its process-wide lock serializes settlements, pressure stamps and
+/// commits.
 #[derive(Debug, Clone)]
 pub struct DreamCursorStore {
     memory_root: PathBuf,
@@ -402,10 +388,8 @@ impl DreamCursorStore {
     }
 }
 
-/// Commits a dream run's cursor into the latest cursor on disk. The run's own result wins for
-/// every field it owns, except that sessions settled while it ran (`fresh - sessions_at_load`) are
-/// added on top of the run's count (reset to 0 or preserved by `record_run_progress`), and a
-/// Pressure Dream stamp written meanwhile is kept.
+/// Merge run-owned fields into the latest cursor. Add sessions settled since load to the run’s
+/// count and preserve concurrent Pressure Dream stamps.
 pub(super) fn commit_cursor_snapshot(
     store: &DreamCursorStore,
     run_cursor: &DreamCursor,

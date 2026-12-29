@@ -1,5 +1,3 @@
-// Shared HostClient.watchSettings + machine-scoped remote settings feed state machine for GOAT 2 settings hooks
-// (generalSettingsHost.ts, storageSettingsHost.ts, WorktreeSettingsSection.tsx, skillsMcpHost.ts).
 export {
   initialStatusForClient,
   useScopedHostSettingsFeed as useHostSettingsFeed,

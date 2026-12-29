@@ -274,21 +274,23 @@ private fun SplitHomeDetail(
     val addConnection: (() -> Unit)? =
         if (navigator.canOpen(GoatRouteName.SettingsEnvironmentNew)) ({ navigator.openAddEnvironment() }) else null
     Column(Modifier.fillMaxSize().background(colors.screen)) {
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .windowInsetsPadding(WindowInsets.statusBars)
-                .height(GoatTokens.HeaderRowHeight)
-                .padding(horizontal = GoatTokens.HeaderEdgePadding),
-            contentAlignment = Alignment.CenterStart,
-        ) {
-            Text(
-                text = stringResource(if (tab == WorkspaceTab.BOTS) R.string.bots_title else R.string.threads_title),
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.SemiBold,
-                color = colors.foreground,
-                modifier = Modifier.semantics { heading() },
-            )
+        if (!panes.sidebarVisible) {
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .windowInsetsPadding(WindowInsets.statusBars)
+                    .height(GoatTokens.HeaderRowHeight)
+                    .padding(horizontal = GoatTokens.HeaderEdgePadding),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                Text(
+                    text = stringResource(if (tab == WorkspaceTab.BOTS) R.string.bots_title else R.string.threads_title),
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.foreground,
+                    modifier = Modifier.semantics { heading() },
+                )
+            }
         }
         WorkspaceEmptyDetail(
             kind = if (tab == WorkspaceTab.BOTS) EmptyDetailKind.BOTS else EmptyDetailKind.THREADS,

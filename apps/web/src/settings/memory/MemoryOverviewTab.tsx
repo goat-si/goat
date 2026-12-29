@@ -1,4 +1,3 @@
-// Overview tab for Settings > Memory (search + scope filter, folder tree, preview/editor).
 import type {
   MemoryFileDocument,
   MemoryFileEntry,
@@ -20,9 +19,7 @@ import { deferredSurface } from "../../deferredSurface.ts";
 import { webT } from "../../i18n/index.ts";
 import { CARD_SURFACE } from "../../cardSurface.ts";
 
-// PR-057: the rich editor (TipTap starter kit, ProseMirror plugins, the markdown codec) is its own chunk. Opening a file
-// fetches it, and Edit waits for it with the file still shown, so the editor never opens blank; a chunk that did not
-// load says so in the editor's place with a retry.
+// Load the editor when the file opens. Keep showing the file until the editor is ready so Edit never opens blank.
 function MemoryEditorLoadFailed({ retry }: { readonly retry: () => void }) {
   return (
     <div data-memory-editor-load-failed="" role="alert" style={{ display: "flex", flexDirection: "column", alignItems: "flex-start" }}>
@@ -70,7 +67,6 @@ export interface MemoryOverviewTabProps {
   readonly listShown: boolean;
   readonly onListShownChange: (shown: boolean) => void;
   readonly requireShrinkConfirm: boolean;
-  /** What the editor holds now: the base content, or the unsaved edit of it. */
   readonly editText: string;
   readonly nowMs: number;
   readonly nowIso: string;

@@ -8,11 +8,8 @@ pub(crate) fn version_from_user_agent(user_agent: &str) -> Option<String> {
     (!version.is_empty()).then_some(version)
 }
 
-/// Parse a strict Codex CLI `--version` banner (e.g. `codex-cli 0.179.0`, `codex 0.179.0-rc.1`).
-///
-/// The entire trimmed output must be a single line consisting solely of `codex-cli` or `codex`
-/// followed by a valid semantic version (optional leading `v`, optional prerelease and build
-/// metadata), so another binary placed at the Codex path never reports its own version as Codex.
+/// Require one complete `codex-cli` or `codex` banner and a semantic version to avoid reporting
+/// another binary's version.
 pub fn version_from_cli_output(stdout: &str) -> Option<String> {
     let trimmed = stdout.trim();
     if trimmed.is_empty() || trimmed.contains(['\n', '\r']) {
@@ -88,7 +85,40 @@ pub(super) async fn failure_after_version(
 
 /// `codex --version` in its own process group, ended on every outcome (v1 runs it scoped with
 /// a forced kill). `Err(())` = the command is missing; `Ok(None)` = no usable answer.
+/// Native executable version answers are memoized via `VersionCache` so repeated probes,
+/// session starts, and text-generation calls do not re-spawn `codex --version`.
 pub(crate) async fn cli_version(
+    options: &CodexEngineOptions,
+    program: &Path,
+    cwd: &Path,
+    binary_path: Option<&str>,
+) -> Result<Option<String>, ()> {
+    use goat2_engine_api::version_cache::VersionCache;
+    static VERSIONS: VersionCache<String> = VersionCache::empty();
+
+    let resolve = || {
+        binary_path
+            .map(PathBuf::from)
+            .or_else(|| resolve_binary(program, options).map(PathBuf::from))
+    };
+    let probe = async {
+        match cli_version_uncached(options, program, cwd, binary_path).await {
+            Ok(Some(version)) => Ok(version),
+            Ok(None) => Err(Some(())),
+            Err(()) => Err(None),
+        }
+    };
+    match VERSIONS
+        .probe(resolve, (program, &options.env_set), Some(()), probe)
+        .await
+    {
+        Ok(version) => Ok(Some(version)),
+        Err(Some(())) => Ok(None),
+        Err(None) => Err(()),
+    }
+}
+
+async fn cli_version_uncached(
     options: &CodexEngineOptions,
     program: &Path,
     cwd: &Path,
@@ -176,10 +206,8 @@ pub(super) fn failed(
     }
 }
 
-/// The executable the probe runs: the path as given when it has a directory, else the first
-/// match on PATH (the factory's PATH override first). On Windows it is exactly the file
-/// [crate::process::resolve_program] starts (PATHEXT, native .exe/.com only), and None
-/// where the spawn refuses (a miss, a script, a drive-relative `C:codex`).
+/// Resolve the probe executable using the factory PATH first. On Windows, follow
+/// [crate::process::resolve_program] and return None for refused launches.
 pub(crate) fn resolve_binary(program: &Path, options: &CodexEngineOptions) -> Option<String> {
     let path_setting = || {
         options

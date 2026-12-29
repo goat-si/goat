@@ -488,3 +488,37 @@ fn a_corrupt_or_oversized_frame_fails_closed_without_panicking() {
         );
     }
 }
+
+#[test]
+fn steady_state_appends_do_not_double_capacity_past_limit_and_line_trim_shrinks() {
+    let max_bytes = 512 * 1024;
+    let mut history = BoundedHistory::new(usize::MAX, max_bytes);
+    let chunk = vec![b'a'; 16 * 1024];
+    for _ in 0..64 {
+        history.append(&chunk);
+    }
+    assert_eq!(history.len(), max_bytes);
+    let cap = match &history.buffer {
+        HistoryBuffer::Resident(data) => data.capacity(),
+        HistoryBuffer::Suspended { .. } => panic!("expected resident buffer"),
+    };
+    assert!(
+        cap <= max_bytes + 64 * 1024,
+        "steady-state buffer should not double to 2x max_bytes (cap={cap}, max_bytes={max_bytes})"
+    );
+
+    // Line-limited history that temporarily held a large single line shrinks once short lines
+    // evict the large line.
+    let mut line_bounded = BoundedHistory::new(4, max_bytes);
+    line_bounded.append(&vec![b'x'; 400 * 1024]);
+    line_bounded.append(b"\n1\n2\n3\n4\n");
+    assert!(line_bounded.len() <= 16);
+    let shrunk_cap = match &line_bounded.buffer {
+        HistoryBuffer::Resident(data) => data.capacity(),
+        HistoryBuffer::Suspended { .. } => panic!("expected resident buffer"),
+    };
+    assert!(
+        shrunk_cap <= 128 * 1024,
+        "trimmed history should shrink oversized VecDeque capacity (cap={shrunk_cap})"
+    );
+}

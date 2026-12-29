@@ -1,16 +1,11 @@
-// How click and hover wait for a target that is not there or is covered (with timeoutMs only): the pauses before each
-// try, the last one repeating. The direct browser engine uses the same ladder (direct_cdp/ops.rs).
+// Keep click and hover delays in sync with direct_cdp/ops.rs.
 
 export const ACTIONABILITY_RETRY_MS: ReadonlyArray<number> = [0, 20, 100, 100, 500];
 
-/** The pause before a try, counted from 0. */
 export const actionabilityPauseMs = (attempt: number): number =>
   ACTIONABILITY_RETRY_MS[Math.min(attempt, ACTIONABILITY_RETRY_MS.length - 1)] ?? 0;
 
-/**
- * Tries at once, then on the ladder until `retry` says no or `until` passes; the last try is at `until`. The pauses
- * are counted as well, so a clock that stands still ends the wait too.
- */
+// Count pauses against the budget so even a stalled clock ends the wait.
 export async function retryOnLadder<T>(input: {
   readonly attempt: () => Promise<T>;
   readonly retry: (result: T) => boolean;

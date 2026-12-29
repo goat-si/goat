@@ -1,12 +1,6 @@
-//! The `goat2-raft` Pen service line (R-D proposal 2026-11-30: Pen service names allow no dot, so
-//! the PRD's `goat2.raft` registers as `goat2-raft`). One long-lived byte stream per peer pair
-//! carries every call: frames are a 4-byte big-endian length and JSON, and each request has an id
-//! so replies can come back in any order. Opening a stream per call would cost a Noise handshake,
-//! plus a relay hop without a direct path.
-//!
-//! The crate stays network-free: the host gives [`StreamTransport`] a [`Dialer`] (goat2-mesh
-//! `open_service`) and runs [`serve_line`] on each accepted delivery, after checking the caller
-//! is a member of this mesh (the Pen node id goat2-mesh verified).
+//! Pen service names exclude dots, so the wire name is `goat2-raft`. Reuse one stream
+//! per peer pair to amortize handshakes. A big-endian u32 prefixes each JSON frame
+//! and request IDs allow out-of-order replies. Verify mesh membership before [`serve_line`].
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -172,18 +166,13 @@ impl LocalRefusal {
 type Reply = oneshot::Sender<Result<RaftResponse, TransportError>>;
 type Line = mpsc::Sender<(RaftRequest, Reply)>;
 
-/// How long a line may leave a request unanswered without any frame arriving before it is taken
-/// for dead (a path that died without a reset: partition, relay drop) and closed, so the next call
-/// dials again. Above every round trip (relay RTT up to 1.9 s, PRD home.md) and the relay heartbeat
-/// (3 s), so a live line always answers in time; below the 10 s a relay follower waits without a
-/// heartbeat before it campaigns, so a dead line is redialled before an election starts. Writes
-/// are bounded by it too (each 64 KiB piece), so a write stuck on a dead path ends within it
-/// and with it any wait on replies queued behind that write.
+/// Close a line when a request is outstanding and no frame arrives in time.
+/// Allow a relay heartbeat (3 s) but redial before an election (10 s).
+/// Bound each 64 KiB write too so stalled writes cannot block queued replies.
 pub const DEFAULT_STALL: std::time::Duration = std::time::Duration::from_secs(8);
 
-/// A [`ControlTransport`] over one line per peer, dialled on first use and again after it broke.
-/// A dial failure is `Unreachable`; a line that breaks, or stalls (see [`DEFAULT_STALL`]), with
-/// calls in flight fails them with `Network`.
+/// Dial each peer on demand. Failed dials return `Unreachable`. Broken or stalled
+/// lines ([`DEFAULT_STALL`]) fail in-flight calls with `Network`.
 pub struct StreamTransport<D: Dialer> {
     dialer: Arc<D>,
     stall: std::time::Duration,
@@ -205,10 +194,8 @@ impl<D: Dialer> StreamTransport<D> {
         }
     }
 
-    /// A transport that shares one dial per peer between its calls and paces the dials to peers
-    /// that do not answer (the rules are in wire/gate.rs). `report` hears of a peer that becomes
-    /// unreachable, stays so and recovers. It is called from the failing or answered call and must
-    /// not block.
+    /// Share dials per peer and pace retries. The synchronous `report` callback
+    /// receives outage, reminder and recovery events and must never block.
     pub fn gated(
         dialer: D,
         timings: ControlTimings,

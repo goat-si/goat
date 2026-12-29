@@ -1,6 +1,4 @@
-// App Connections' pure rules: one list of apps from the host's catalog, installed connectors, built-in channels and
-// sign-in status, and one state per app that says what the person does next. The host decides what is recommended,
-// featured, unavailable or needs the person's own client (ConnectorsSnapshot), so every GOAT app shows the same list.
+// Use the host's catalog and registration requirements so every client offers the same apps.
 import type {
   ConnectorManifestRecord,
   ConnectorTopic,
@@ -97,13 +95,9 @@ export function connectorState(
   return { state: "not_connected", problem: null };
 }
 
-/** Where a connector the person added connects to. */
 export const recordUrl = (record: ConnectorManifestRecord): string | null => (record.spec.tierKind === "mcp" ? record.spec.url ?? null : null);
 
-/**
- * Whether the app works through a sign-in that can be ended here. One with a saved key or its own header works without: a
- * sign-out would leave it working, so it is switched off instead.
- */
+/** Apps using a saved key or header must be switched off because signing out leaves those credentials active. */
 export function usesSignIn({ record, connection }: Pick<AppEntry, "record" | "connection">): boolean {
   if (record?.spec.tierKind !== "mcp" || !record.spec.oauth_supported) return false;
   return record.accounts.length > 0 || (connection !== null && connection.state !== "signed_out");
@@ -195,10 +189,7 @@ export interface AppSection {
 
 const YOURS: ReadonlySet<AppState> = new Set<AppState>(["connected", "needs_login", "off", "approval", "added"]);
 
-/**
- * Every app once. "Yours" holds what the person already has. An app being connected keeps its place, so the row does not
- * jump away under the pointer while its sign-in runs, fails or is cancelled.
- */
+/** Keep each app in one section throughout sign-in so its row stays under the pointer, even on failure or cancellation. */
 export function appSections(entries: readonly AppEntry[]): AppSection[] {
   const rank = (entry: AppEntry) => (entry.state === "needs_login" ? 0 : entry.state === "approval" ? 1 : 2);
   const yours = entries.filter((entry) => YOURS.has(entry.state));
@@ -222,7 +213,6 @@ export interface AppQuery {
   readonly connectedOnly: boolean;
 }
 
-/** In-memory filter over what the person reads: the name, the shown line and the id. */
 export function filterApps(entries: readonly AppEntry[], query: AppQuery, describe: (entry: AppEntry) => string): AppEntry[] {
   const needle = query.text.trim().toLowerCase();
   return entries.filter((entry) =>

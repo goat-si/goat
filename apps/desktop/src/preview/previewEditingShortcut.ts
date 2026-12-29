@@ -1,4 +1,3 @@
-// Lifted from GOAT v1 apps/desktop/src/preview/previewEditingShortcut.ts:1-22 @ 916b5ccc1b2 (verbatim).
 export const isPreviewEditingShortcut = (
   input: Electron.Input,
   platform: NodeJS.Platform,

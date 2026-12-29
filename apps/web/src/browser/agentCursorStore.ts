@@ -11,7 +11,7 @@ import {
   extractPhoneDeviceIdFromCursorTargetId,
   isBrowserTabCursorTargetId,
   isPhoneCursorTargetId,
-} from "../host/agentCursor";
+} from "@goat2/client";
 import type { HostClient } from "../host/client";
 
 const hostCursorSubscriptions = new WeakMap<

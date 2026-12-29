@@ -1,14 +1,12 @@
-//! cgroup v2 memory pressure (`mempressure.go`, `mempressure_linux.go`, `mempressure_other.go`): whether this
-//! process should refuse new relay sockets. The core (P3-A) asks [`crate::MemoryPressure::tight`] before each
-//! upgrade and refuses with [`crate::contract::CODE_TRY_AGAIN_LATER`] when it is.
+//! Check cgroup v2 before upgrades (`mempressure.go`, `mempressure_linux.go`, `mempressure_other.go`). Pressure
+//! closes new sockets with [`crate::contract::CODE_TRY_AGAIN_LATER`].
 
 use std::path::{Path, PathBuf};
 
 use crate::service::MemoryPressure;
 
-/// `memoryHeadroomTight`: true when even the reclaimable file cache (`inactive_file` and `active_file` in
-/// `memory.stat`) would leave under 10% of the cgroup limit free. A missing, unlimited (`max`) or unreadable limit
-/// is not tight, nor is an unreadable current usage.
+/// Tight below 10% headroom after reclaiming active and inactive file cache. Missing, unlimited or unreadable
+/// limits and unreadable usage report no pressure.
 pub fn memory_headroom_tight(max_raw: &str, current_raw: &str, stat: &str) -> bool {
     let max_raw = max_raw.trim();
     if max_raw.is_empty() || max_raw == "max" {

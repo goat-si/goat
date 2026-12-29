@@ -17,7 +17,7 @@ import {
 } from "./ratchet-source.ts";
 import { analyzeOsSideEffects, isOsSideEffectSource } from "./os-side-effects.ts";
 import { measurePromptBudget } from "./ratchets-prompt-budget.ts";
-import { measureReactCompilerRatchets } from "./react-compiler-bailouts.ts";
+import { loadWebCompiler, measureReactCompilerRatchets } from "./react-compiler-bailouts.ts";
 import { measureHostFacadeLines } from "./ratchet-host-facade.ts";
 import { measurePartHotW4, PART_HOT_W4_DESCRIPTIONS, PART_HOT_W4_RATCHET_IDS } from "./ratchet-part-hot-w4.ts";
 import { LIFTED_WEB_FILES } from "./web-lift-manifest.ts";
@@ -28,6 +28,7 @@ import { FEATURE_DESCRIPTIONS, FEATURE_RATCHET_IDS, measureFeatureRatchets } fro
 import { NATIVE_MOBILE_DESCRIPTIONS, NATIVE_MOBILE_RATCHET_IDS, measureNativeMobileRatchets } from "./ratchet-native-mobile.ts";
 import { RECESSED_PRECISION_DESCRIPTION, RECESSED_PRECISION_RATCHET_ID, measureRecessedPrecisionRatchet } from "./ratchet-recessed-precision.ts";
 import { REGEX_LINEAR_ALLOW_DESCRIPTION, REGEX_LINEAR_ALLOW_RATCHET_ID, measureRegexLinearAllowComments } from "./regex-linear-scan.ts";
+import { TEST_BLOAT_DESCRIPTIONS, TEST_BLOAT_RATCHET_IDS, measureTestBloatRatchets } from "./ratchet-test-bloat.ts";
 export { measureCrateLayers } from "./ratchet-crate-layers.ts";
 export { MAX_FILE_LINES, analyzePlaceholderSource, analyzeRustSource, countLines,
   isBudgetedFile, isTestCode, isWebCode, normalizeRepoPath, staleAllowlistFindings, stalePlaceholderWaitStateFindings } from "./ratchet-source.ts";
@@ -66,10 +67,7 @@ export const RATCHET_IDS = [
   ...CLIENT_CORE_RATCHET_IDS,
   ...PERF_SAFETY_RATCHET_IDS,
   ...LATTICE_RATCHET_IDS,
-  ...FEATURE_RATCHET_IDS,
-  ...NATIVE_MOBILE_RATCHET_IDS,
-  RECESSED_PRECISION_RATCHET_ID,
-  REGEX_LINEAR_ALLOW_RATCHET_ID,
+  ...FEATURE_RATCHET_IDS, ...NATIVE_MOBILE_RATCHET_IDS, RECESSED_PRECISION_RATCHET_ID, REGEX_LINEAR_ALLOW_RATCHET_ID, ...TEST_BLOAT_RATCHET_IDS,
 ] as const;
 
 export type RatchetId = (typeof RATCHET_IDS)[number];
@@ -145,10 +143,9 @@ export const RATCHET_DESCRIPTIONS: Readonly<Record<RatchetId, string>> = {
   ...CLIENT_CORE_DESCRIPTIONS,
   ...PERF_SAFETY_DESCRIPTIONS,
   ...LATTICE_DESCRIPTIONS,
-  ...FEATURE_DESCRIPTIONS,
-  ...NATIVE_MOBILE_DESCRIPTIONS,
+  ...FEATURE_DESCRIPTIONS, ...NATIVE_MOBILE_DESCRIPTIONS,
   [RECESSED_PRECISION_RATCHET_ID]: RECESSED_PRECISION_DESCRIPTION,
-  [REGEX_LINEAR_ALLOW_RATCHET_ID]: REGEX_LINEAR_ALLOW_DESCRIPTION,
+  [REGEX_LINEAR_ALLOW_RATCHET_ID]: REGEX_LINEAR_ALLOW_DESCRIPTION, ...TEST_BLOAT_DESCRIPTIONS,
 };
 
 const EFFECT_HOOKS = new Set(["useEffect", "useLayoutEffect", "useInsertionEffect"]);
@@ -651,8 +648,7 @@ export function measureRepoRatchets(
     ...measurePartHotW4(repoRoot),
     ...measureClientCoreRatchets(repoRoot),
     ...measureLatticeRatchets(repoRoot),
-    ...measureFeatureRatchets(repoRoot),
-    ...measureNativeMobileRatchets(repoRoot),
+    ...measureFeatureRatchets(repoRoot), ...measureNativeMobileRatchets(repoRoot), ...measureTestBloatRatchets(repoRoot),
   };
 
   const rustModules = new Map<string, ReturnType<typeof rustModuleDeclarations>>();
@@ -683,7 +679,8 @@ export function measureRepoRatchets(
   byRatchet["production-pre-exec"].push(...staleAllowlistFindings(repoRoot));
   byRatchet["goat2-host-src-lines"].push(...measureHostFacadeLines(repoRoot));
   byRatchet["prompt-budget"].push(...measurePromptBudget(repoRoot));
-  ({ bailouts: byRatchet["react-compiler-bailouts"], unlisted: byRatchet["react-compiler-unlisted-bailouts"] } = measureReactCompilerRatchets(repoRoot));
+  const transform = loadWebCompiler(NodePath.resolve(import.meta.dirname, "../.."));
+  ({ bailouts: byRatchet["react-compiler-bailouts"], unlisted: byRatchet["react-compiler-unlisted-bailouts"] } = measureReactCompilerRatchets(repoRoot, { transform }));
   const layers = measureCrateLayers(repoRoot);
   byRatchet["crates-without-layer"].push(...layers.missing);
   byRatchet["crate-layer-violations"].push(...layers.violations);
@@ -924,6 +921,7 @@ export function evaluateRatchets(
     const ceiling = config.ratchets[id];
     const current = findings.reduce((sum, finding) => sum + (finding.weight ?? 1), 0);
     const max = ceiling.max;
+    if (!Number.isSafeInteger(max) || max < 0) throw new Error(`Invalid ratchet ceiling for ${id}`);
     const status = current > max ? "fail" : current < max ? "lowerable" : "pass";
     return {
       id,

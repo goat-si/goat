@@ -1,7 +1,6 @@
 import type { ReactNode } from "react";
 import { InlineButton } from "../ui/button";
 
-// Ported 1:1 from GOAT 1 apps/web/src/components/chat/ThreadStatusLine.tsx:1-34.
 export function ThreadStatusLine(props: {
   readonly icon: ReactNode;
   readonly label: string;

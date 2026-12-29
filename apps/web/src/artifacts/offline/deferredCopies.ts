@@ -18,7 +18,6 @@ export function followSavedArtifacts(client: HostClient): () => void {
   return () => clearTimeout(timer);
 }
 
-/** Saves the latest version of an artifact a person opened. */
 export function keepOpenedArtifact(client: HostClient, artifact: ArtifactRef, record: ArtifactRecord): void {
   setTimeout(() => withCopies((copies) => copies.keepCopy(client, artifact, record)), KEEP_AFTER_MS);
 }

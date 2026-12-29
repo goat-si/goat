@@ -337,6 +337,13 @@ class ThreadBoardViewModel(
         }
     }
 
+    fun toggleUrgent() {
+        _uiState.update { state ->
+            if (!state.writable) return@update state
+            state.copy(steer = state.steer.copy(urgent = !state.steer.urgent))
+        }
+    }
+
     fun resolve(rootEventId: String) {
         val snapshot = _uiState.value
         if (!snapshot.writable) {
@@ -406,11 +413,17 @@ class ThreadBoardViewModel(
         val memberId = snapshot.selectedMemberId ?: return
         val attempt = nextSteerAttempt(snapshot.steer, memberId, snapshot.draft, newRequestId) ?: return
         _uiState.update { it.copy(steer = it.steer.copy(pending = attempt)) }
+        val urgent = snapshot.steer.urgent
         viewModelScope.launch {
             val ok = try {
                 client.post(
                     snapshot.boardId,
-                    BoardPostInput(kind = BoardPostKind.INSTRUCTION, text = attempt.text, to = listOf(attempt.memberId)),
+                    BoardPostInput(
+                        kind = BoardPostKind.INSTRUCTION,
+                        text = attempt.text,
+                        to = listOf(attempt.memberId),
+                        urgent = urgent,
+                    ),
                     attempt.clientRequestId,
                 ) is BoardWriteResult.Ok
             } catch (cancelled: CancellationException) {
@@ -419,7 +432,10 @@ class ThreadBoardViewModel(
             } catch (_: Exception) {
                 false
             }
-            _uiState.update { it.copy(steer = finishSteerSend(it.steer, attempt, ok)) }
+            _uiState.update { current ->
+                val finished = finishSteerSend(current.steer, attempt, ok)
+                current.copy(steer = if (ok) finished.copy(urgent = false) else finished)
+            }
         }
     }
 

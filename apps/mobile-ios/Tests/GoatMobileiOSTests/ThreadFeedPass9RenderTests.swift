@@ -6,21 +6,6 @@ import XCTest
 /// cannot draw headless, so the PDF page is not rendered here.
 @MainActor
 final class ThreadFeedPass9RenderTests: XCTestCase, ThreadFeedEvidenceRendering {
-    /// Embedded PDF, audio and video files draw as rows that open the viewer; prose PDF and audio links are live links.
-    func testFileRowsAndLinks() throws {
-        try write("pdf-audio-file-rows") {
-            ThreadMarkdownRendererView(markdown: """
-            The [release notes](https://x.dev/notes.pdf) and the [stand-up](media/standup.m4a) are below.
-
-            ![Release notes](docs/release-notes.pdf)
-            ![Stand-up](media/standup.m4a)
-            ![Demo](media/demo.mp4)
-            """)
-            .environment(\.threadWorkspaceMediaLoader, { path in URL(fileURLWithPath: "/tmp/\(path)") })
-            .padding(16)
-        }
-    }
-
     /// The viewer header over the Files lane's audio preview, loaded from the demo client.
     func testAudioPageInTheViewer() async throws {
         let url = try await PreviewGoatCoreClient().loadWorkspaceMedia(threadID: "thr-ios-scaffold", path: "media/standup.m4a")
@@ -31,23 +16,6 @@ final class ThreadFeedPass9RenderTests: XCTestCase, ThreadFeedEvidenceRendering 
                 FileAudioPreview(url: url, onRetry: {}).padding(.top, 56)
                 ThreadMediaViewerHeader(items: [item], index: 0, url: url, onClose: {})
             }
-        }
-    }
-
-    /// P9O2-04: direct document, SVG and CSV links are live links; embedded ones are rows that open the viewer.
-    func testDocumentAndSVGRowsAndLinks() throws {
-        try write("documents-svg-file-rows") {
-            ThreadMarkdownRendererView(markdown: """
-            ## Budget in [budget.xlsx](https://x.dev/files/budget.xlsx)
-
-            The [weekly numbers](https://x.dev/files/weekly.csv), the [memo](https://x.dev/files/memo.docx) and the \
-            [logo](https://x.dev/brand/logo.svg) open in the app; the [clip](https://x.dev/clip.mkv) has no player.
-
-            ![Weekly numbers](https://x.dev/files/weekly.csv)
-            ![Logo](https://x.dev/brand/logo.svg)
-            ![Memo](https://x.dev/files/memo.docx)
-            """)
-            .padding(16)
         }
     }
 

@@ -1,12 +1,3 @@
-// The browser control session of a preview guest: GOAT v1 apps/desktop/src/preview/Manager.ts @ 916b5ccc1b2,
-// adapted to plain TypeScript (no Effect; lane P3-B plan D1/D2, Revision A1 P1-3):
-// - BrowserControlSession :258-271, detachControlSession :742-755, releaseControlSession :757-768,
-//   ensureControlSession :770-929 without the Page.screencastFrame recording fan-out (:811-844, slice 2),
-// - leaveBusyPage :1856-1866, openDevTools hand-off :1957-1972,
-// - restoreControlSession :2258-2302 and recoverDetachedControlSession :2304-2324 without the server relay
-//   (browserHost.attach / loadFailed: no DesktopBrowserHost in GOAT 2 yet).
-// v1's SynchronizedRef over the session map is one AsyncLock here: ensure, detach and recover queue behind each
-// other exactly as they did on the ref's semaphore. Screencast.ts (slice 2) builds on this module.
 import { mediaFeaturesFor } from "./EmulatedMedia.ts";
 import { AsyncLock } from "./asyncLock.ts";
 import { autoAttachCoordinatorFor, type AutoAttachCoordinator, type AutoAttachDebuggee } from "./AutoAttachCoordinator.ts";
@@ -28,14 +19,12 @@ export interface BrowserControlSession {
   // Retain the attached Debugger to prevent GC crashes (electron/electron#53376); wc.debugger throws after destruction.
   readonly debugger: Electron.Debugger;
   readonly navigation: ReturnType<typeof PreviewNavigation.makeNavigationProbe>;
-  /** Who may turn Target.setAutoAttach on and off for this debugger: observation, screenshots and recordings share it. */
   readonly autoAttach: AutoAttachCoordinator;
   readonly onMessage: (
     event: Electron.Event,
     method: string,
     params: Record<string, unknown>,
   ) => void;
-  /** v1 Scope.close(control.scope): runs the session's finalizer once. */
   readonly close: () => void;
 }
 
@@ -44,10 +33,6 @@ export type ControlSessions = ReturnType<typeof createControlSessions>;
 export const createControlSessions = (deps: {
   readonly port: PreviewPort;
   readonly store: TabStore;
-  /**
-   * A tab whose guest must keep running while hidden (an agent owns or drives it, or its page shows a dialog): it is
-   * never throttled or frozen here, and its debugger comes back at once after a detach.
-   */
   readonly mustStayAwake?: (tabId: string) => boolean;
 }) => {
   const { port, store } = deps;
@@ -55,17 +40,13 @@ export const createControlSessions = (deps: {
   const sessions = new Map<number, BrowserControlSession>();
   const lifecycle = new Map<number, { hidden: boolean; frozen: boolean; pending: boolean }>();
   const lock = new AsyncLock();
-  /** Guests whose renderer process died and is not back yet: a debugger attached now would never answer. */
   const goneRenderers = new Set<number>();
   const assertRendererAlive = (webContentsId: number): void => {
     if (!goneRenderers.has(webContentsId)) return;
     throw new PreviewOperationError({ operation: "ensureControlSession", webContentsId, cause: new Error("the renderer process is gone") });
   };
 
-  /**
-   * The guest's renderer died (RendererCrashRecovery.ts). Its session is dropped in this turn, outside the lock: a
-   * command that waits for the dead renderer may hold the lock, and only the detach makes it answer.
-   */
+  // Drops outside `lock` so a pending CDP command waiting on the dead renderer unblocks on detach.
   const rendererGone = (wc: Electron.WebContents): void => {
     goneRenderers.add(wc.id);
     const control = sessions.get(wc.id);
@@ -73,10 +54,8 @@ export const createControlSessions = (deps: {
     lifecycle.delete(wc.id);
     control?.close();
     try {
-      // A session that was still being opened.
       if (!wc.isDestroyed() && wc.debugger.isAttached()) wc.debugger.detach();
     } catch {
-      // The guest went away with its renderer.
     }
   };
   const rendererBack = (webContentsId: number): void => {
@@ -102,8 +81,6 @@ export const createControlSessions = (deps: {
       }
     });
 
-  // Closes a session already removed from the map. (The server can only drive a tab while the desktop holds
-  // its debugger: v1 detached the relay here; GOAT 2 has no relay yet.)
   const releaseControlSession = (control: BrowserControlSession): void => {
     control.close();
   };
@@ -139,9 +116,7 @@ export const createControlSessions = (deps: {
       const webContentsId = wc.id;
       const wcDebugger = wc.debugger;
       let closed = false;
-      // Console eviction leaves strong debugger handles; release the group because we keep only text.
-      // v1 drained a sliding queue of one with a single worker; this is the same: at most one release in
-      // flight and one more queued behind it.
+      // Console eviction retains strong debugger handles; coalesce releases to at most one in-flight + one queued.
       let releaseInFlight = false;
       let releaseQueued = false;
       const releaseConsoleObjects = (): void => {
@@ -157,7 +132,6 @@ export const createControlSessions = (deps: {
             try {
               await wcDebugger.sendCommand("Runtime.releaseObjectGroup", { objectGroup: "console" });
             } catch {
-              // v1 ignored a failed release (attemptPromise(...).pipe(Effect.ignore)).
             }
           } while (releaseQueued && !closed);
           releaseInFlight = false;
@@ -171,9 +145,6 @@ export const createControlSessions = (deps: {
           releaseConsoleObjects();
         }
       };
-      // Electron emits `detach` when Chromium closes the debugger session on its
-      // own. The cached session would then fail every command until the webview
-      // is replaced.
       let dropped = false;
       const onDetach = () => {
         navigation.close();
@@ -181,9 +152,7 @@ export const createControlSessions = (deps: {
         dropped = true;
         void recoverDetachedControlSession(wc, control);
       };
-      // The listener comes off before detach() so a detach this manager requested
-      // never looks like a dropped one. A dropped session has nothing left to
-      // detach: `wc.debugger` is shared, so detaching here would hit a successor.
+      // Remove listeners before detach() so requested detaches aren't treated as drops, and skip detaching a dropped shared debugger.
       const close = () => {
         if (closed) return;
         closed = true;
@@ -194,7 +163,6 @@ export const createControlSessions = (deps: {
           wcDebugger.off("detach", onDetach);
           if (!dropped && wcDebugger.isAttached()) wcDebugger.detach();
         } catch {
-          // v1: attempt({ operation: "detachControlSession" }).pipe(Effect.ignore).
         }
       };
       const control: BrowserControlSession = {
@@ -240,8 +208,7 @@ export const createControlSessions = (deps: {
       control.debugger.sendCommand("Emulation.setEmulatedMedia", { features: mediaFeaturesFor(wc.id, colorScheme) }),
     );
 
-  // The scheme is read after the session attaches so a concurrent color-scheme change is not
-  // overwritten with a stale snapshot. Failures are ignored (v1).
+  // Read the scheme after attaching so a concurrent color-scheme change is not overwritten with a stale snapshot.
   const restoreControlSession = async (tabId: string, wc: Electron.WebContents): Promise<void> => {
     try {
       const beforeAttach = store.get().get(tabId);
@@ -256,7 +223,6 @@ export const createControlSessions = (deps: {
         await sendColorScheme(tabId, wc, control, afterAttach.colorScheme);
       }
     } catch {
-      // v1 restoreControlSession: (effect) => effect.pipe(Effect.ignore).
     }
   };
 
@@ -316,14 +282,9 @@ export const createControlSessions = (deps: {
       if (tabId === null) return;
       await restoreControlSession(tabId, wc);
     } catch {
-      // v1: (recover) => Effect.ignore(recover).
     }
   };
 
-  /**
-   * v1 leaveBusyPage: before a navigation, end a script that holds the page (1 s probe). deadlineAt (P3-S): a
-   * script is never ended once the caller's deadline has passed.
-   */
   const leaveBusyPage = async (wc: Electron.WebContents, deadlineAt?: number): Promise<void> => {
     await resumeIfFrozen(wc);
     await (sessions
@@ -353,13 +314,13 @@ export const createControlSessions = (deps: {
       try {
         await control.debugger.sendCommand("Page.setWebLifecycleState", { state: "frozen" });
         state.frozen = true;
+        void control.debugger.sendCommand("Memory.purgeMemory").catch(() => undefined);
       } catch { /* unsupported or destroyed */ }
       return false;
     });
     if (restore) await restoreControlSession(tabId, wc);
   };
 
-  /** Throttles and freezes a guest that is still hidden, once nothing keeps it awake any more. */
   const settleHidden = (tabId: string, wc: Electron.WebContents): void => {
     if (wc.isDestroyed() || lifecycle.get(wc.id)?.hidden !== true || mustStayAwake(tabId) || store.get().get(tabId)?.capturing === true) return;
     try { wc.setBackgroundThrottling?.(true); } catch { /* guest was destroyed */ }
@@ -406,7 +367,6 @@ export const createControlSessions = (deps: {
     };
   };
 
-  /** v1 openDevTools: DevTools needs the debugger, so the session steps aside until DevTools closes. */
   const openDevTools = async (tabId: string, wc: Electron.WebContents): Promise<void> => {
     if (wc.isDevToolsOpened()) {
       attempt({ operation: "openDevTools.focus", tabId, webContentsId: wc.id }, () =>
@@ -438,7 +398,6 @@ export const createControlSessions = (deps: {
     wake,
     rendererGone,
     rendererBack,
-    /** Test and Screencast (slice 2) access: the live session of a guest, if any. */
     get: (webContentsId: number) => sessions.get(webContentsId),
   };
 };

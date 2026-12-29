@@ -18,10 +18,10 @@ import { HostClient } from '../host/client'
 import { memoryStorage } from '../host/outbox'
 import { demoWorld } from '../host/demoWorld'
 import { FakeHost } from '../host/fakeHost'
-import { withPerfThreads } from '../host/demoPerfThreads'
-import { finishSwarmThread, SWARM_LAUNCHER, SWARM_PARENT, SWARM_SIZE, streamSwarm, swarmChildId, swarmLaunchedId, wireFrames, withSubagentSwarm } from '../host/demoPerfSubagents'
+import { withPerfThreads } from '../test/demoPerfThreads'
+import { finishSwarmThread, SWARM_LAUNCHER, SWARM_PARENT, SWARM_SIZE, streamSwarm, swarmChildId, swarmLaunchedId, wireFrames, withSubagentSwarm } from '../test/demoPerfSubagents'
 import { UiStore } from '../ui-state/uiState'
-import { longTaskRecorder } from './mainThreadProbe'
+import { longTaskRecorder } from '../test/mainThreadProbe'
 
 vi.setConfig({ testTimeout: 120000 })
 const env = import.meta.env as Record<string, string | undefined>

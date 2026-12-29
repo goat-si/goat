@@ -1,29 +1,6 @@
-//! `up`: start this node, as Go's pen/internal/cli/up.go does in Go's order.
-//!
-//! `up --foreground` runs the daemon in this process: the other channel's default folder is refused before the home
-//! is opened (before any lock, write or socket). The node honours account and deletion state (D7a lifted: the account
-//! lane P2-G and the clients lane P2-H are installed), so a signed-in or bound home starts as it does under Go. Then the
-//! left marker, the identity, config.json (`--relay`, `--name`, `--default-relays`), `CheckConfig`, a new mesh when there is
-//! none (`--owner`), the saved `pq-require` marker (`--require-pq` writes it; an explicit `GOAT2_PEN_PQ` wins over it), and
-//! the daemon until `stop`, `impl.yield`, SIGINT or SIGTERM. A start refused for the left marker or config.json exits 0
-//! under a service manager (`--service`, `--supervise`), as Go, and the Windows task records why.
-//!
-//! Without `--foreground` (Phase 4a-1, docs/design/devlog/2026-12-19-pen-host-rust-phase4a-1-service-and-labs.md) it
-//! answers from a running Rust daemon, or starts the node under the OS service ([os_service]: systemd --user, launchd
-//! or the Windows logon task) or, with none (`--no-service`, a scratch home, no service manager), as a detached daemon
-//! (`--spawn-daemon`). That start is [start], which `join` and `login` run too (Go calls RunUp there). Before it writes
-//! anything it refuses a Go daemon (never driven) and a start beside another program's service ([may_start]).
-//! `--supervise` is the logon task's action.
-//!
-//! The daemon runs every node lane (P2-B membership, P2-C relay links, P2-D sessions, P2-E services, P2-F discovery,
-//! P2-G accounts, P2-H phones and browsers, P2-I dashboard and host keys), connected by
-//! `goat2_pen_node::wiring::NodeLanes`, with Go's `daemonOptions` (`pen/internal/cli/common.go:153-196`): relay recovery
-//! follows `GOAT2_PEN_RELAY_RECOVERY`, the signed direct addresses `GOAT2_PEN_DIRECT_ADDRS`, the host keys
-//! `GOAT2_PEN_HOSTKEYS` and `GOAT2_PEN_SSH_USER`, `known_hosts` `GOAT2_PEN_SSH_DIR`, the push revocation of devices
-//! `GOAT2_PEN_PUSH_URL`, and the ssh config is kept current on every view (`OnView`).
-//!
-//! Owner: lane P2-A (runtime + control); the background start is Phase 4a-1's. Ports: `pen/internal/cli/up.go`,
-//! `startconfig.go`, `proc_unix.go`, `proc_windows.go` (the ready descriptor).
+//! Run the node in the foreground or start a service or detached daemon for `up`, `join` and `login`.
+//! Reject the other channel's default home before opening state. Explicit `GOAT2_PEN_PQ` wins
+//! over the saved `pq-require` marker. Service refusals for leave or config exit 0 to prevent restarts.
 
 use std::io::Write;
 use std::sync::Arc;
@@ -65,7 +42,6 @@ fn flags() -> Flags {
         .bool("default-relays", false, "when config.json has no relay and none was removed on purpose (goat2-pen relay rm), use this build's relays (also GOAT2_PEN_DEFAULT_RELAYS=1)")
 }
 
-/// `opTimeout`.
 const OP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
 pub(super) fn run(inv: &Invocation<'_>) -> i32 {
@@ -135,7 +111,7 @@ pub(super) fn run(inv: &Invocation<'_>) -> i32 {
         return start(&home, &s, &mut std::io::stdout(), &mut std::io::stderr());
     }
     let sys = svc::System::new();
-    // the start this service start serves: the supervisor reads the id goat2-pen up wrote before it checks anything
+    // Read the request ID before checking for refusals so the waiting start can match the result.
     let req = if supervise {
         svc::start_request_of(&home)
     } else {
@@ -228,12 +204,10 @@ pub(super) fn run(inv: &Invocation<'_>) -> i32 {
     run_foreground(opts, node)
 }
 
-/// What a background start takes from its verb (Go's RunUp arguments).
 #[derive(Debug, Clone, Default)]
 pub(super) struct Start {
     pub relays: Vec<String>,
     pub name: String,
-    /// `--owner`, when it was given.
     pub owner: Option<String>,
     pub no_service: bool,
     pub default_relays: bool,
@@ -242,8 +216,7 @@ pub(super) struct Start {
 }
 
 impl Start {
-    /// The start `join` and `login` run once the node is in a mesh: `up` with at most `--no-service`, so its other settings
-    /// are the channel's variables and the home's own files.
+    /// After join or login, use the channel and home defaults except for `--no-service`.
     pub(super) fn after(inv: &Invocation<'_>, home: &Home, no_service: bool) -> Start {
         Start {
             no_service,
@@ -255,8 +228,7 @@ impl Start {
     }
 }
 
-/// Whether a background start may go on, asked before anything is written: a Go daemon, or one that does not pass the
-/// check, is never driven or started beside, and neither is another program's service (os_service::up_guard).
+/// Before writing, reject Go or unverified daemons and conflicting installed services.
 pub(super) fn may_start(home: &Home, no_service: bool) -> Result<(), String> {
     may_start_on(&svc::System::new(), home, no_service)
 }
@@ -269,7 +241,6 @@ fn may_start_on(sys: &svc::System, home: &Home, no_service: bool) -> Result<(), 
     }
 }
 
-/// The service mode of a start on this machine, or why the start is refused.
 fn guard(sys: &svc::System, home: &Home, no_service: bool) -> Result<Mode, String> {
     let ch = home.channel();
     let mode = svc::service_mode(sys, ch, no_service);
@@ -295,8 +266,7 @@ fn try_start(
     err: &mut dyn Write,
 ) -> Result<(), String> {
     let sys = svc::System::new();
-    // a goat2-pen down or up (Go's or this one's) holding the turn finishes first, and the service start below runs
-    // in this turn
+    // Hold the shared task turn through service startup.
     let _turn = if svc::task_turn_applies(&sys, home) {
         Some(svc::task_turn(&sys, home, "goat2-pen up", err)?)
     } else {
@@ -305,7 +275,7 @@ fn try_start(
     may_start_on(&sys, home, s.no_service)?;
     // a person starting Pen ends a goat2-pen down, also when Pen then runs without the service
     home.remove(DOWN_MARKER).map_err(|e| e.to_string())?;
-    // and starts a node that left again: the left marker goes in the identity's state-lock hold
+    // Clear the left marker under the same state lock as identity creation.
     let (_, cfg) = prepare(
         home,
         &s.relays,
@@ -324,8 +294,7 @@ fn try_start(
         }
         home.save_pq_require().map_err(|e| e.to_string())?;
     }
-    // only a node with nothing on its socket is started; any other failure (a Go daemon, a check that failed) is
-    // reported, never started beside
+    // Only a missing listener permits a new daemon. A failed check may mean one is running.
     match call(home, &json!({"op": "status"}), Some(svc::PROBE_TIMEOUT)) {
         Err(CallError::NotRunning) => {}
         Err(e) => return Err(e.text()),
@@ -357,15 +326,13 @@ fn try_start(
     Ok(())
 }
 
-/// Why a node could not be made ready to run.
 enum NotReady {
     /// config.json does not let it start; a service start records this instead of failing.
     Config(String),
     Failed(String),
 }
 
-/// The node as a start needs it: its identity (made on the first start, `marker` removed in the same hold of the state
-/// lock), config.json with this start's relays and name, and a mesh of its own when it has none.
+/// Ensure the identity and clear its marker under one state lock, then prepare config and mesh.
 fn prepare(
     home: &Home,
     relays: &[String],
@@ -417,7 +384,6 @@ fn answer_running(home: &Home, cfg: &Config, mut s: Value, out: &mut dyn Write) 
     print_status(&s, out);
 }
 
-/// `printStatus`.
 fn print_status(s: &Value, out: &mut dyn Write) {
     let _ = writeln!(
         out,
@@ -462,8 +428,7 @@ pub(super) fn same_relays(states: &Value, want: &[String]) -> bool {
     urls.len() == want.len() && urls.iter().zip(want).all(|(a, b)| *a == b)
 }
 
-/// `GOAT2_PEN_PUSH_URL` wires the signed push revocation of devices on delete, logout and revoke
-/// (`pen/internal/cli/common.go:178-186`): a URL the revoker refuses still installs one, which answers its error.
+/// Keep an invalid push URL's error visible through the installed revoker.
 fn push_revoker(url: &str, id: goat2_pen_proto::identity::PenIdentity) -> Option<PushRevoker> {
     let url = url.trim();
     if url.is_empty() {
@@ -479,9 +444,7 @@ fn push_revoker(url: &str, id: goat2_pen_proto::identity::PenIdentity) -> Option
     )
 }
 
-/// The soft open-file limit (`RLIMIT_NOFILE`) the daemon raises itself to: macOS caps it at
-/// `OPEN_MAX` (10240) or `kern.maxfilesperproc` if lower, other Unix at 65536; never above the
-/// hard limit. Mirrors `goat2-host`'s `server/open_files.rs` (D10 forbids depending on `goat2-host*`).
+/// Mirror the host's soft limit cap without adding a host dependency.
 #[cfg(target_os = "macos")]
 fn open_file_cap() -> u64 {
     const OPEN_MAX: u64 = 10_240;
@@ -521,10 +484,7 @@ fn open_file_limits() -> std::io::Result<(u64, u64)> {
     Ok((lim.rlim_cur, lim.rlim_max))
 }
 
-/// Raises this daemon's soft `RLIMIT_NOFILE` toward the hard limit, up to [`open_file_cap`],
-/// returning `(before, after)`. Never lowers the limit; best-effort (logs and continues on error).
-/// Necessary under macOS launchd where the default soft limit is 256 unless raised, which causes
-/// `EMFILE` (`os error 24`) on control socket accepts and phone/peer deliveries.
+/// Raise only the soft limit, best effort. launchd's default of 256 can cause EMFILE on accept.
 #[cfg(unix)]
 fn raise_open_file_limit() -> (u64, u64) {
     let (soft, hard) = match open_file_limits() {
@@ -569,7 +529,7 @@ fn run_foreground(opts: Options, node: NodeOptions) -> i32 {
         Ok(d) => d,
         Err(e) => return fail(e),
     };
-    // Every lane of the node (P2-B to P2-F), connected; built inside the runtime, which their network setup needs.
+    // Initialize node networking inside the runtime.
     let lanes = {
         let _rt = rt.enter();
         NodeLanes::new(node)
@@ -611,9 +571,7 @@ async fn stop_signals() {
     }
 }
 
-/// `readyFile`: the ready pipe a starting `up` handed down: `0` is this process's stdin (goat2-pen-rust's own detached
-/// start, os_service::start_detached), taken as a copy of its own; another number is a descriptor (a handle value on
-/// Windows) a parent passed to own, as Go passes fd 3.
+/// Duplicate stdin for `READY_FD=0`. Take ownership of any other inherited descriptor or handle.
 pub(super) fn ready_file(var: &str) -> Option<std::fs::File> {
     let n: u64 = std::env::var(var).ok()?.parse().ok()?;
     if n == 0 {
@@ -649,7 +607,6 @@ fn started_by_service(inv: &Invocation<'_>) -> bool {
         || std::env::var("XPC_SERVICE_NAME").ok().as_deref() == Some(label)
 }
 
-/// `serviceZeroRelay`: the setting saved when the service was installed.
 fn service_zero_relay(home: &Home, fallback: bool) -> bool {
     let Ok(Some(b)) = home.read_bytes("zero-relay-anonymous") else {
         return fallback;
@@ -661,9 +618,7 @@ fn service_zero_relay(home: &Home, fallback: bool) -> bool {
     }
 }
 
-/// Go's `startConfig` (`cli/startconfig.go`): `--relay` (when given) and `--name` applied to config.json in one change under the
-/// state lock; with `default_relays`, a config with no relay gets this build's channel list unless every relay was removed
-/// on purpose (`relays_off`).
+/// Apply name and relay changes under one state lock. Respect explicit removal of all relays.
 pub(super) fn start_config(
     home: &Home,
     relays: &[String],

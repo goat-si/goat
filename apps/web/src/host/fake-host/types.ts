@@ -62,7 +62,7 @@ export interface FakeWorld {
     baseBranches?: Record<number, string[]>;
     labels?: Record<number, ReadonlyArray<import("@goat2/contracts-rs").PullRequestLabelCandidate>>;
     assignees?: Record<number, import("@goat2/contracts-rs").PullRequestAssigneeCandidate[]>;
-    milestones?: Record<number, import("../forgePrActionTypes.ts").MilestoneCandidates>;
+    milestones?: Record<number, import("@goat2/contracts-rs").PullRequestMilestoneCandidateList>;
     timelines?: Record<number, import("@goat2/contracts-rs").PullRequestActivity>;
     viewedFiles?: Record<number, import("@goat2/contracts-rs").PullRequestViewedFiles>;
     diffs?: Record<number, import("@goat2/contracts-rs").PullRequestDiffResult>;

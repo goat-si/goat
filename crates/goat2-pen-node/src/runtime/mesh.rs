@@ -232,14 +232,17 @@ impl Core {
         let mut st = self.hub.lock();
         if *st.last_view == *view {
             st.records = records;
+            self.hub.publish_records(records);
             return None;
         }
         let line: Line = Arc::from(watch_line(&view, self.now_ms()));
         let old = Arc::clone(&st.last_view);
-        let doomed = st.swap_view(Arc::clone(&view), records, &line);
-        // counted before the view is visible (still under the hub lock), so a reach check that sees it waits for
+        let doomed = st.swap_view(Arc::clone(&view), records);
+        // counted before the view is visible to readers, so a reach check that sees it waits for
         // the close frames of what it dooms (`super::closes`)
         let closing = (!doomed.is_empty()).then(|| self.wire_closes().begin());
+        self.hub.publish_view_snapshot(Arc::clone(&view), records);
+        st.notify_view_watchers(&line);
         st.publish_snapshot(|s| self.snapshot_line(s));
         Some(Published {
             old,

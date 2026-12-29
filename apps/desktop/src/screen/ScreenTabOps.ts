@@ -1,6 +1,3 @@
-// Browser tab operations for ScreenRelay.ts (Wave A-2 + Wave 2 parity S2-01..S2-08 & S2-19).
-// Interactive input ops run over AutomationPort's closed CDP lease; DOM/capture/tab-management/secret ops
-// run through AutomationPort's typed methods (CaptureRedaction + DeliverySession).
 import type {
   AgentTabRef,
   AutomationPort,
@@ -150,7 +147,6 @@ async function resolveTargetPoint(
     return Array.isArray(quads) && quads.length > 0 ? quadCenter(quads[0]) : null;
   };
   const quadBefore = await readQuadCenter();
-  // A step that can stop the action before anything is dispatched (the click's pre-scroll hit test).
   if (beforeScroll && quadBefore) {
     const stop = await beforeScroll({ ...quadBefore, ...nodeTarget });
     if (stop) return stop;
@@ -222,7 +218,6 @@ async function withLease(
   }
 }
 
-/** Whether any of these CSS points lies outside the layout viewport (false when the viewport cannot be read). */
 async function outsideViewport(lease: CdpLease, points: ReadonlyArray<{ readonly x: number; readonly y: number }>): Promise<boolean> {
   const metrics = await lease.send("Page.getLayoutMetrics", {});
   if (isRefusal(metrics)) return false;
@@ -253,7 +248,6 @@ async function readNodeCenter<T extends { readonly x: number; readonly y: number
 
 type TargetPoint = { readonly x: number; readonly y: number; readonly backendNodeId?: number; readonly frameId?: string };
 
-/** Where the target is once it was scrolled out from under the sticky bar that covers it; the same point when it could not be. */
 async function pointClearOfSticky(port: AutomationPort, lease: CdpLease, tabRef: AgentTabRef, point: TargetPoint, state: StepState): Promise<TargetPoint> {
   if (state.now() >= state.deadline || !(await scrollClearOfSticky(port, tabRef, point))) return point;
   state.effectStarted = true;
@@ -312,7 +306,6 @@ async function clickAt(
   return primaryReceipt ? receiptToOutcome(primaryReceipt) : failStep(state, "unavailable");
 }
 
-/** The after read of an action whose before read carried the page witness settles in the page. */
 function afterWitness(before: Awaited<ReturnType<typeof captureActionSnapshot>>) {
   return before?.witness !== undefined ? { witnessSince: before.witness, phase: "after" as const } : {};
 }
@@ -330,7 +323,6 @@ function verifyTargetOpts(
   };
 }
 
-/** Serves per-tab operations beyond the original core relay ops. */
 export async function serveExtendedTabOp(input: {
   readonly port: AutomationPort;
   readonly op: string;
@@ -412,8 +404,6 @@ export async function serveExtendedTabOp(input: {
         return clickAt(lease, pt, { button, count: count as number, modifiers, id }, steps);
       });
       if (typeof checked === "boolean" && outcome.kind === "ok") {
-        // Bounded: the state reads and the one retry share CHECKED_CLICK_VERIFY_MS, and a click that left the state
-        // unchanged answers suspected_noop with the state read back (ScreenTabCheckedClick.ts).
         return settleCheckedClick({
           port, tabRef, checked, outcome, hadDialogBefore, before, target: verifyTarget, deadline, now,
           retry: (retryDeadline) => {

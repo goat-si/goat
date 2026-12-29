@@ -9,9 +9,10 @@ private struct Wave7DBiometricAuthorizer: BiometricApprovalAuthorizer {
 }
 
 /// Custom controllable client for testing Wave 7D concurrency, refresh failures, and duplicate-ID races.
-private final class Wave7DControlledCoreClient: GoatCoreClientProtocol, @unchecked Sendable {
+private final class Wave7DControlledCoreClient: PreviewBackedTestClient, @unchecked Sendable {
     private let lock = NSLock()
     private let inner: PreviewGoatCoreClient
+    var preview: PreviewGoatCoreClient { inner }
     var failLoadThreadDetailAfterCount: Int?
     var failNextSendError: GoatCoreError?
     var loadThreadDetailCallCount: Int = 0
@@ -124,16 +125,6 @@ private final class Wave7DControlledCoreClient: GoatCoreClientProtocol, @uncheck
         }
     }
 
-    func loadWorkspaceSnapshot() async throws -> WorkspaceSnapshot { try await inner.loadWorkspaceSnapshot() }
-    func selectMachine(id: String) async throws -> WorkspaceSnapshot { try await inner.selectMachine(id: id) }
-    func reconnectMachine(id: String) async throws -> MachineSummary { try await inner.reconnectMachine(id: id) }
-    func removeMachine(id: String) async throws -> WorkspaceSnapshot { try await inner.removeMachine(id: id) }
-    func pairMachine(input: PairingMethodInput) async throws -> MachineSummary { try await inner.pairMachine(input: input) }
-    func launchBotPrompt(botID: String, prompt: String, modelID: String?) async throws -> ThreadSummary { try await inner.launchBotPrompt(botID: botID, prompt: prompt, modelID: modelID) }
-    func searchThreads(query: ThreadSearchQuery) async throws -> ThreadPageResult { try await inner.searchThreads(query: query) }
-    func setThreadPinned(threadID: String, isPinned: Bool) async throws -> ThreadSummary { try await inner.setThreadPinned(threadID: threadID, isPinned: isPinned) }
-    func setThreadArchived(threadID: String, isArchived: Bool) async throws -> ThreadSummary { try await inner.setThreadArchived(threadID: threadID, isArchived: isArchived) }
-
     func resolveDecision(decisionID: String, action: InboxDecisionAction) async throws {
         let shouldPause = lock.withLock { () -> Bool in
             resolveDecisionCallCount += 1
@@ -236,40 +227,9 @@ private final class Wave7DControlledCoreClient: GoatCoreClientProtocol, @uncheck
         return msg
     }
 
-    func stopThreadRun(threadID: String) async throws -> ThreadDetailSnapshot { try await inner.stopThreadRun(threadID: threadID) }
     func dispatchMessage(threadID: String, text: String, attachments: [ComposerAttachmentItem], configuration: ComposerConfiguration?, dispatchMode: ComposerDispatchMode) async throws -> ComposerDispatchResult {
         ComposerDispatchResult(message: try await sendMessage(threadID: threadID, text: text, attachments: attachments, configuration: configuration), runState: .idle)
     }
-    func resumeThread(threadID: String) async throws -> ThreadDetailSnapshot { try await inner.resumeThread(threadID: threadID) }
-    func startSideChat(threadID: String, prompt: String) async throws -> ThreadSummary { try await inner.startSideChat(threadID: threadID, prompt: prompt) }
-    func updateComposerConfiguration(threadID: String, configuration: ComposerConfiguration) async throws -> ComposerConfiguration { try await inner.updateComposerConfiguration(threadID: threadID, configuration: configuration) }
-    func queueOutboxMessage(threadID: String, text: String, attachments: [ComposerAttachmentItem]) async throws -> OutboxMessageEntry { try await inner.queueOutboxMessage(threadID: threadID, text: text, attachments: attachments) }
-    func retryOutboxMessage(entryID: String) async throws -> ThreadMessageItem { try await inner.retryOutboxMessage(entryID: entryID) }
-    func cancelOutboxMessage(entryID: String) async throws { try await inner.cancelOutboxMessage(entryID: entryID) }
-    func loadLibrarySettings(identity: GoatAppIdentity) async throws -> LibrarySettingsSnapshot { try await inner.loadLibrarySettings(identity: identity) }
-    func updateNotificationPrivacy(_ mode: NotificationPrivacyMode) async throws -> NotificationPrivacyMode { try await inner.updateNotificationPrivacy(mode) }
-    func updateAppearancePreference(_ preference: AppearancePreference) async throws -> AppearancePreference { try await inner.updateAppearancePreference(preference) }
-    func clearVolatileCache() async throws -> StorageCacheBreakdown { try await inner.clearVolatileCache() }
-    func loadDiffSnapshot(threadID: String?, scope: DiffScope) async throws -> DiffSnapshot { try await inner.loadDiffSnapshot(threadID: threadID, scope: scope) }
-    func loadDiffFile(threadID: String?, scope: DiffScope, path: String) async throws -> DiffFileDetail { try await inner.loadDiffFile(threadID: threadID, scope: scope, path: path) }
-    func toggleDiffFileReviewed(threadID: String?, scope: DiffScope, path: String) async throws -> Bool { try await inner.toggleDiffFileReviewed(threadID: threadID, scope: scope, path: path) }
-    func loadDiffReviewComments(threadID: String?, path: String) async throws -> [PrReviewCommentItem] { try await inner.loadDiffReviewComments(threadID: threadID, path: path) }
-    func loadFilesSnapshot(threadID: String?, dirPath: String) async throws -> FilesSnapshot { try await inner.loadFilesSnapshot(threadID: threadID, dirPath: dirPath) }
-    func setDirectoryExpanded(threadID: String?, dirPath: String, expanded: Bool) async throws -> FilesSnapshot { try await inner.setDirectoryExpanded(threadID: threadID, dirPath: dirPath, expanded: expanded) }
-    func loadFilePreview(threadID: String?, path: String, startLine: Int, endLine: Int) async throws -> FilePreviewResult { try await inner.loadFilePreview(threadID: threadID, path: path, startLine: startLine, endLine: endLine) }
-    func searchFiles(threadID: String?, query: String, limit: Int) async throws -> [FileSearchMatchItem] { try await inner.searchFiles(threadID: threadID, query: query, limit: limit) }
-    func invalidateFilePath(threadID: String?, path: String) async throws -> FilesSnapshot { try await inner.invalidateFilePath(threadID: threadID, path: path) }
-    func loadTerminalSnapshot(threadID: String?) async throws -> TerminalSnapshot { try await inner.loadTerminalSnapshot(threadID: threadID) }
-    func selectTerminalSession(sessionID: String) async throws -> TerminalSnapshot { try await inner.selectTerminalSession(sessionID: sessionID) }
-    func createTerminalSession(threadID: String?, cwd: String?, title: String?) async throws -> TerminalSessionItem { try await inner.createTerminalSession(threadID: threadID, cwd: cwd, title: title) }
-    func sendTerminalInput(sessionID: String, input: String) async throws -> TerminalSessionItem { try await inner.sendTerminalInput(sessionID: sessionID, input: input) }
-    func clearTerminalScrollback(sessionID: String) async throws -> TerminalSessionItem { try await inner.clearTerminalScrollback(sessionID: sessionID) }
-    func reconnectTerminalSession(sessionID: String) async throws -> TerminalSessionItem { try await inner.reconnectTerminalSession(sessionID: sessionID) }
-    func closeTerminalSession(sessionID: String) async throws -> TerminalSnapshot { try await inner.closeTerminalSession(sessionID: sessionID) }
-    func loadPullRequests(filter: PrFilter) async throws -> PrSnapshot { try await inner.loadPullRequests(filter: filter) }
-    func loadPullRequestDetail(prID: String) async throws -> PrDetailItem { try await inner.loadPullRequestDetail(prID: prID) }
-    func setPullRequestWatched(prID: String, watched: Bool) async throws -> PrSummaryItem { try await inner.setPullRequestWatched(prID: prID, watched: watched) }
-    func performPullRequestAction(prID: String, action: PrActionKind) async throws -> PrDetailItem { try await inner.performPullRequestAction(prID: prID, action: action) }
 }
 
 final class Wave7DThreadFeedQualityTests: XCTestCase {

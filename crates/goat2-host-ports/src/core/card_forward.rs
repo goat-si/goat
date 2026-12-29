@@ -14,18 +14,14 @@
 //! store, as after its own lag.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Weak};
-use std::time::Duration;
 
 use goat2_contracts::CardCursor;
 use tokio::sync::broadcast;
 
 use crate::api::CardUpdate;
 use crate::store::{StoreCardUpdate, ThreadStore};
-
-/// How often an idle forwarder checks whether its host stopped or went away.
-const STOP_CHECK: Duration = Duration::from_millis(200);
 
 /// The host's handle on its forwarder thread.
 #[derive(Default)]
@@ -39,7 +35,8 @@ pub struct CardForward {
 }
 
 impl CardForward {
-    /// Ends the forwarder (within [STOP_CHECK] when idle).
+    /// Marks the forwarder stopped so no later update is relayed; the thread parks with zero
+    /// periodic wakeups until the store drops its card channel on host shutdown.
     pub fn stop(&self) {
         self.stop.store(true, Ordering::SeqCst);
     }
@@ -82,23 +79,26 @@ impl Relay {
     }
 
     fn run(mut self, mut rx: Receiver<StoreCardUpdate>) {
+        // Block directly in `recv()` with zero timeout polling (0 Hz while idle). When the host
+        // stops or drops, the store drops its subscriber senders, immediately returning `Err`.
         loop {
-            match rx.recv_timeout(STOP_CHECK) {
+            match rx.recv() {
                 Ok(update) => {
+                    if self.stopped() {
+                        return;
+                    }
                     #[cfg(any(test, feature = "test-support"))]
                     let pause = self.pause.clone();
                     #[cfg(any(test, feature = "test-support"))]
                     let _paused = pause.read().unwrap_or_else(|p| p.into_inner());
-                    self.relay(update);
-                }
-                Err(RecvTimeoutError::Timeout) => {
                     if self.stopped() {
                         return;
                     }
+                    self.relay(update);
                 }
                 // The store dropped the channel (it was full) or is gone. Every card before the
                 // drop was received above: the channel hands out what it holds first.
-                Err(RecvTimeoutError::Disconnected) => {
+                Err(_) => {
                     if self.stopped() {
                         return;
                     }
@@ -111,6 +111,9 @@ impl Relay {
                     match read.reset {
                         None => {
                             for card in read.cards {
+                                if self.stopped() {
+                                    return;
+                                }
                                 self.relay(StoreCardUpdate::Changed(Box::new(card)));
                             }
                         }

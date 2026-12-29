@@ -174,4 +174,9 @@
     <string name="bot_home_search_tasks_a11y">%1$sのタスクを検索</string>
     <string name="bot_home_search_tasks_failed">タスクを検索できませんでした。再試行</string>
     <string name="bot_home_task_unread">未読</string>
+
+    <string name="b35_bot_send_hub_moving">ボットが別のメインコンピューターへ移動中のため、このメッセージは送信されませんでした。移動が終わったらもう一度お試しください。</string>
+    <string name="b35_bot_send_hub_unreachable">接続中のコンピューターがメインコンピューターに接続できないため、このメッセージは送信されませんでした。接続を確認してもう一度お試しください。</string>
+    <string name="b35_bot_send_hub_locked">接続中のコンピューターの参加が完了するまでメインコンピューターがロックされているため、このメッセージは送信されませんでした。コンピューターをオンラインのままにしてもう一度お試しください。</string>
+    <string name="b35_bot_send_hub_busy">メインコンピューターが今このメッセージを受け付けられなかったため、送信されませんでした。接続を確認してもう一度お試しください。</string>
 </resources>

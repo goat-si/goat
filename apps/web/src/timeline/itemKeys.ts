@@ -27,7 +27,6 @@ export function hostItemRef(key: string, lines: ReadonlyArray<{ readonly type: s
   return parsed;
 }
 
-/** Which run first completed each item id, in log order, and the timeline id for an item of any run. */
 export class ItemIdOwners {
   private readonly owners = new Map<string, string>();
 
@@ -37,7 +36,6 @@ export class ItemIdOwners {
     return this.key(itemId, runId);
   }
 
-  /** The timeline id of item itemId of run runId (a live item, a parent reference). */
   key(itemId: string, runId: string | null): string {
     const owner = this.owners.get(itemId);
     return owner === undefined || runId === null || owner === runId ? itemId : qualifiedItemId(itemId, runId);

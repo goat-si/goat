@@ -1,13 +1,14 @@
 // @vitest-environment jsdom
-import { act, createElement } from "react";
-import { createRoot } from "react-dom/client";
+import { act } from "react";
+import {
+  cardsById, installSidebarDom, installSidebarSearch, offlineSidebarClient, pressSearchKeys,
+  sidebarCard, sidebarListProps, sidebarRoot, sidebarTree, typeSearch,
+} from "./__tests__/sidebarFixtures.tsx";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Project as WireProject, ThreadCard } from "@goat2/contracts-rs";
 import { project__example } from "../../../../packages/contracts-rs/test/fixtures.gen.ts";
-import { HostClient } from "../host/client.ts";
-import { HostProvider } from "../host/HostProvider.tsx";
-import { memoryStorage } from "../host/outbox.ts";
-import { OfflineTransport } from "../host/transport.ts";
+import type { HostThreadSearcher } from "../palette/search.ts";
+import { tick } from "../host/client.test-utils.ts";
 import { setGoat2Navigator, type NavigateOptions } from "../npm-shims/tanstack-react-router";
 import { closeThreadFind, useThreadFindStore } from "../components/chat/threadFindStore.ts";
 import { scopedThreadKey, scopeThreadRef } from "@goat2/client/scoped-refs";
@@ -15,7 +16,7 @@ import { EnvironmentId, ThreadId } from "@goat2/contracts";
 import { threadKey } from "../host/threadIdentity.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import { V1I18n } from "../i18n.tsx";
-import { clearPalettePortStateForTests, installPalettePort } from "../palette/palettePort.ts";
+import { clearPalettePortStateForTests } from "../palette/palettePort.ts";
 import {
   DeferredSidebarSearchResults,
   clearThreadSidebarScope,
@@ -39,34 +40,7 @@ beforeEach(async () => {
   await DeferredSidebarSearchResults.preload();
   navigated.length = 0;
   setGoat2Navigator((opts) => navigated.push(opts));
-  if (typeof window.matchMedia !== "function") {
-    Object.defineProperty(window, "matchMedia", {
-      writable: true,
-      value: () => ({
-        matches: false,
-        media: "",
-        onchange: null,
-        addListener: () => {},
-        removeListener: () => {},
-        addEventListener: () => {},
-        removeEventListener: () => {},
-        dispatchEvent: () => false,
-      }),
-    });
-  }
-  if (typeof globalThis.ResizeObserver === "undefined") {
-    globalThis.ResizeObserver = class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    };
-  }
-  if (typeof Element !== "undefined" && typeof Element.prototype.getAnimations !== "function") {
-    Element.prototype.getAnimations = () => [];
-  }
-  if (typeof Element !== "undefined" && typeof Element.prototype.scrollIntoView !== "function") {
-    Element.prototype.scrollIntoView = () => {};
-  }
+  installSidebarDom();
 });
 
 afterEach(() => {
@@ -84,22 +58,9 @@ afterEach(() => {
 describe("ThreadSidebarHeader openProjectSettings navigation", () => {
   it("navigates to /settings/projects with the clicked project's id instead of showing an unavailable notice", async () => {
     const project = project__example as unknown as WireProject;
-    const container = document.createElement("div");
-    document.body.appendChild(container);
-    const root = createRoot(container);
-    act(() => {
-      root.render(
-        createElement(ThreadSidebarHeader, {
-          projects: [project],
-          onNewThread: () => {},
-          onOpenThread: () => {},
-        }),
-      );
-    });
-    cleanup = () => {
-      act(() => root.unmount());
-      container.remove();
-    };
+    const { container, render, unmount } = sidebarRoot();
+    render(<ThreadSidebarHeader projects={[project]} onNewThread={() => {}} onOpenThread={() => {}} />);
+    cleanup = unmount;
 
     const filterBtn = container.querySelector<HTMLButtonElement>(
       'button[aria-label="Filter threads by project"]',
@@ -108,7 +69,7 @@ describe("ThreadSidebarHeader openProjectSettings navigation", () => {
 
     await act(async () => {
       filterBtn!.click();
-      await new Promise((r) => setTimeout(r, 15));
+      await tick(15);
     });
 
     const settingsBtn = document.body.querySelector<HTMLButtonElement>(
@@ -118,7 +79,7 @@ describe("ThreadSidebarHeader openProjectSettings navigation", () => {
 
     await act(async () => {
       settingsBtn!.click();
-      await new Promise((r) => setTimeout(r, 10));
+      await tick(10);
     });
 
     expect(navigated).toEqual([
@@ -129,26 +90,37 @@ describe("ThreadSidebarHeader openProjectSettings navigation", () => {
 });
 
 function makeSidebarCard(id: string, title: string): ThreadCard {
-  return {
-    id,
-    kind: "user",
-    botId: null,
-    title,
-    projectId: null,
-    parent: null,
-    engine: {
-      providerInstanceId: "codex",
-      modelSelection: { instanceId: "codex", model: "gpt-6" },
-      runtimeMode: "full-access",
-      cwd: "/Users/dev/goat2",
-    },
-    status: "idle",
-    needsYou: null,
-    latestAnswerExcerpt: "",
-    archivedAt: null,
-    updatedAt: "2026-11-30T12:00:00.000Z",
-    appliedSeq: 1,
-  } as unknown as ThreadCard;
+  return sidebarCard(id, title, "2026-11-30T12:00:00.000Z") as unknown as ThreadCard;
+}
+
+function mountSearchList(list: React.ReactElement, opened: string[], projects: WireProject[]) {
+  const { container, render, unmount } = sidebarRoot();
+  const client = offlineSidebarClient();
+  render(sidebarTree(
+    client,
+    <div>
+      <ThreadSidebarHeader projects={projects} onNewThread={() => {}} onOpenThread={(id) => opened.push(id)} />
+      {list}
+    </div>,
+  ));
+  cleanup = () => unmount(() => client.close());
+  return container;
+}
+
+function mountSearch(cards: Record<string, ThreadCard>, searcher: HostThreadSearcher, projects: WireProject[] = []) {
+  const opened: string[] = [];
+  installSidebarSearch(() => cards, searcher);
+  const props = sidebarListProps({ cards, projects, onOpenThread: (id) => opened.push(id) });
+  const container = mountSearchList(<ThreadSidebarList {...props} />, opened, projects);
+  return { container, opened };
+}
+
+function settleSearch() {
+  return act(async () => {
+    vi.advanceTimersByTime(300);
+    await Promise.resolve();
+    await Promise.resolve();
+  });
 }
 
 describe("DECISIONS 2143e084920: ThreadSidebarHeader + ThreadSidebarList inline thread search", () => {
@@ -157,121 +129,29 @@ describe("DECISIONS 2143e084920: ThreadSidebarHeader + ThreadSidebarList inline 
     try {
       const titleCard = makeSidebarCard("t-title", "Billing invoice retry");
       const contentCard = makeSidebarCard("t-content", "Release checklist");
-      const cards: Record<string, ThreadCard> = {
-        [titleCard.id]: titleCard,
-        [contentCard.id]: contentCard,
-      };
-      const opened: string[] = [];
+      const cards = cardsById(titleCard, contentCard);
       const searchCalls: string[] = [];
-
-      installPalettePort({
-        browse: async () => ({ error: { message: "unused" } }),
-        openProjectFolder: async () => ({ error: "unused" }),
-        cards: () => cards,
-        openThread: () => {},
-        openNewThread: () => {},
-        openBot: () => {},
-        projectsUnavailable: () => null,
-        connected: true,
-        bots: [],
-        searcher: async (request) => {
-          searchCalls.push(request.query);
-          return {
-            matches: [
-              {
-                threadId: contentCard.id,
-                title: contentCard.title,
-                source: "assistant_message",
-                snippet: "Verified billing webhook signature in staging",
-                updatedAt: "2026-11-30T12:05:00.000Z",
-              },
-            ],
-          };
-        },
+      const { container, opened } = mountSearch(cards, async (request) => {
+        searchCalls.push(request.query);
+        return {
+          matches: [
+            {
+              threadId: contentCard.id,
+              title: contentCard.title,
+              source: "assistant_message",
+              snippet: "Verified billing webhook signature in staging",
+              updatedAt: "2026-11-30T12:05:00.000Z",
+            },
+          ],
+        };
       });
-
-      const container = document.createElement("div");
-      document.body.appendChild(container);
-      const root = createRoot(container);
-      const noop = () => {};
-      const hostClient = new HostClient(new OfflineTransport(), {
-        outbox: memoryStorage(),
-        cache: null,
-        demo: null,
-      });
-      act(() => {
-        root.render(
-          createElement(
-            V1I18n,
-            null,
-            createElement(
-              HostProvider as import("react").ComponentType<Omit<import("react").ComponentProps<typeof HostProvider>, "children"> & { children?: import("react").ReactNode }>,
-              {
-                value: {
-                  client: hostClient,
-                  now: () => new Date("2026-11-30T12:10:00.000Z"),
-                  desktop: false,
-                  build: null,
-                },
-                children: createElement(
-                  "div",
-                  null,
-                  createElement(ThreadSidebarHeader, {
-                    projects: [],
-                    onNewThread: noop,
-                    onOpenThread: (id) => opened.push(id),
-                  }),
-                  createElement(ThreadSidebarList, {
-                    cards,
-                    activeThreadId: null,
-                    providers: null,
-                    projects: [],
-                    foldOpen: true,
-                    onFoldOpenChange: noop,
-                    snoozedOpen: false,
-                    onSnoozedOpenChange: noop,
-                    onOpenThread: (id) => opened.push(id),
-                    onPin: noop,
-                    onUnpin: noop,
-                    onReorderPinned: async () => true,
-                    onRename: noop,
-                    onSettle: noop,
-                    onUnsettle: noop,
-                    onSnooze: noop,
-                    onUnsnooze: noop,
-                    onSetAutoSettle: noop,
-                    onArchive: noop,
-                    onRegenerateTitle: noop,
-                    onDelete: noop,
-                    onError: noop,
-                    onMarkThreadsRead: async () => new Set<string>(),
-                  }),
-                ),
-              },
-            ),
-          ),
-        );
-      });
-      cleanup = () => {
-        act(() => root.unmount());
-        container.remove();
-      };
 
       const input = container.querySelector<HTMLInputElement>('input[aria-label="Search threads"]');
       expect(input).not.toBeNull();
-      // Native input setter triggers React onChange cleanly in jsdom.
-      const valueSetter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
-      await act(async () => {
-        valueSetter?.call(input!, "billing");
-        input!.dispatchEvent(new Event("input", { bubbles: true }));
-      });
+      await typeSearch(input!, "billing");
 
       // Advance past usePaletteRemoteThreadSearch debounce and flush promise.
-      await act(async () => {
-        vi.advanceTimersByTime(300);
-        await Promise.resolve();
-        await Promise.resolve();
-      });
+      await settleSearch();
 
       expect(searchCalls).toContain("billing");
       const resultsList = container.querySelector('#sidebar-thread-search-results');
@@ -291,14 +171,9 @@ describe("DECISIONS 2143e084920: ThreadSidebarHeader + ThreadSidebarList inline 
       expect(container.querySelector('#sidebar-thread-search-results')).toBeNull();
 
       // Typing again and pressing Escape clears inline search and restores the normal list.
-      await act(async () => {
-        valueSetter?.call(input!, "billing");
-        input!.dispatchEvent(new Event("input", { bubbles: true }));
-      });
+      await typeSearch(input!, "billing");
       expect(container.querySelector('#sidebar-thread-search-results')).not.toBeNull();
-      await act(async () => {
-        input!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
-      });
+      await pressSearchKeys(input!, "Escape");
       expect(input!.value).toBe("");
       expect(container.querySelector('#sidebar-thread-search-results')).toBeNull();
     } finally {
@@ -311,144 +186,44 @@ describe("DECISIONS 2143e084920: ThreadSidebarHeader + ThreadSidebarList inline 
     try {
       const firstCard = makeSidebarCard("t-billing-msg", "Ops runbook");
       const secondCard = makeSidebarCard("t-deploy-msg", "Deploy notes");
-      const cards: Record<string, ThreadCard> = {
-        [firstCard.id]: firstCard,
-        [secondCard.id]: secondCard,
-      };
-      const opened: string[] = [];
-
-      installPalettePort({
-        browse: async () => ({ error: { message: "unused" } }),
-        openProjectFolder: async () => ({ error: "unused" }),
-        cards: () => cards,
-        openThread: () => {},
-        openNewThread: () => {},
-        openBot: () => {},
-        projectsUnavailable: () => null,
-        connected: true,
-        bots: [],
-        searcher: async (request) => {
-          if (request.query === "billing") {
-            return {
-              matches: [
-                {
-                  threadId: firstCard.id,
-                  title: firstCard.title,
-                  source: "assistant_message",
-                  snippet: "Updated billing retry backoff",
-                  updatedAt: "2026-11-30T12:05:00.000Z",
-                },
-              ],
-            };
-          }
-          return { matches: [] };
-        },
-      });
-
-      const container = document.createElement("div");
-      document.body.appendChild(container);
-      const root = createRoot(container);
-      const noop = () => {};
-      const hostClient = new HostClient(new OfflineTransport(), {
-        outbox: memoryStorage(),
-        cache: null,
-        demo: null,
-      });
-      act(() => {
-        root.render(
-          createElement(
-            V1I18n,
-            null,
-            createElement(
-              HostProvider as import("react").ComponentType<Omit<import("react").ComponentProps<typeof HostProvider>, "children"> & { children?: import("react").ReactNode }>,
+      const cards = cardsById(firstCard, secondCard);
+      const { container, opened } = mountSearch(cards, async (request) => {
+        if (request.query === "billing") {
+          return {
+            matches: [
               {
-                value: {
-                  client: hostClient,
-                  now: () => new Date("2026-11-30T12:10:00.000Z"),
-                  desktop: false,
-                  build: null,
-                },
-                children: createElement(
-                  "div",
-                  null,
-                  createElement(ThreadSidebarHeader, {
-                    projects: [],
-                    onNewThread: noop,
-                    onOpenThread: (id) => opened.push(id),
-                  }),
-                  createElement(ThreadSidebarList, {
-                    cards,
-                    activeThreadId: null,
-                    providers: null,
-                    projects: [],
-                    foldOpen: true,
-                    onFoldOpenChange: noop,
-                    snoozedOpen: false,
-                    onSnoozedOpenChange: noop,
-                    onOpenThread: (id) => opened.push(id),
-                    onPin: noop,
-                    onUnpin: noop,
-                    onReorderPinned: async () => true,
-                    onRename: noop,
-                    onSettle: noop,
-                    onUnsettle: noop,
-                    onSnooze: noop,
-                    onUnsnooze: noop,
-                    onSetAutoSettle: noop,
-                    onArchive: noop,
-                    onRegenerateTitle: noop,
-                    onDelete: noop,
-                    onError: noop,
-                    onMarkThreadsRead: async () => new Set<string>(),
-                  }),
-                ),
+                threadId: firstCard.id,
+                title: firstCard.title,
+                source: "assistant_message",
+                snippet: "Updated billing retry backoff",
+                updatedAt: "2026-11-30T12:05:00.000Z",
               },
-            ),
-          ),
-        );
+            ],
+          };
+        }
+        return { matches: [] };
       });
-      cleanup = () => {
-        act(() => root.unmount());
-        container.remove();
-      };
 
       const input = container.querySelector<HTMLInputElement>('input[aria-label="Search threads"]')!;
-      const valueSetter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
 
       // Render-1 of "billing" (before debounce settles): shows "Searching thread messages…", NOT "No threads found".
-      await act(async () => {
-        valueSetter?.call(input, "billing");
-        input.dispatchEvent(new Event("input", { bubbles: true }));
-      });
+      await typeSearch(input, "billing");
       expect(container.querySelector('[role="status"]')?.textContent).toBe("Searching thread messages…");
 
       // Settle "billing" -> shows Ops runbook match.
-      await act(async () => {
-        vi.advanceTimersByTime(300);
-        await Promise.resolve();
-        await Promise.resolve();
-      });
+      await settleSearch();
       expect(container.querySelector("#sidebar-thread-search-results")?.textContent).toContain("Ops runbook");
 
       // Switch to unrelated query "zzzzzz": stale "billing" match drops immediately, status shows searching,
       // and pressing Enter CANNOT open "t-billing-msg".
-      await act(async () => {
-        valueSetter?.call(input, "zzzzzz");
-        input.dispatchEvent(new Event("input", { bubbles: true }));
-      });
+      await typeSearch(input, "zzzzzz");
       expect(container.querySelector("#sidebar-thread-search-results")).toBeNull();
       expect(container.querySelector('[role="status"]')?.textContent).toBe("Searching thread messages…");
-      await act(async () => {
-        input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
-      });
+      await pressSearchKeys(input, "Enter");
       expect(opened).toEqual([]);
 
       // Once "zzzzzz" settles with 0 matches, status transitions honestly to "No threads found".
-      await act(async () => {
-        vi.advanceTimersByTime(300);
-        await Promise.resolve();
-        await Promise.resolve();
-      });
+      await settleSearch();
       expect(container.querySelector('[role="status"]')?.textContent).toBe("No threads found");
     } finally {
       vi.useRealTimers();
@@ -460,144 +235,40 @@ describe("DECISIONS 2143e084920: ThreadSidebarHeader + ThreadSidebarList inline 
     try {
       const firstCard = makeSidebarCard("t-alpha", "Alpha billing task");
       const secondCard = makeSidebarCard("t-beta", "Beta billing task");
-      const cards: Record<string, ThreadCard> = {
-        [firstCard.id]: firstCard,
-        [secondCard.id]: secondCard,
-      };
-      const opened: string[] = [];
-
-      installPalettePort({
-        browse: async () => ({ error: { message: "unused" } }),
-        openProjectFolder: async () => ({ error: "unused" }),
-        cards: () => cards,
-        openThread: () => {},
-        openNewThread: () => {},
-        openBot: () => {},
-        projectsUnavailable: () => null,
-        connected: true,
-        bots: [],
-        searcher: async (request) => {
-          if (request.query === "failquery") {
-            throw new Error("Host index unavailable");
-          }
-          return { matches: [] };
-        },
+      const cards = cardsById(firstCard, secondCard);
+      const { container, opened } = mountSearch(cards, async (request) => {
+        if (request.query === "failquery") {
+          throw new Error("Host index unavailable");
+        }
+        return { matches: [] };
       });
-
-      const container = document.createElement("div");
-      document.body.appendChild(container);
-      const root = createRoot(container);
-      const noop = () => {};
-      const hostClient = new HostClient(new OfflineTransport(), {
-        outbox: memoryStorage(),
-        cache: null,
-        demo: null,
-      });
-      act(() => {
-        root.render(
-          createElement(
-            V1I18n,
-            null,
-            createElement(
-              HostProvider as import("react").ComponentType<Omit<import("react").ComponentProps<typeof HostProvider>, "children"> & { children?: import("react").ReactNode }>,
-              {
-                value: {
-                  client: hostClient,
-                  now: () => new Date("2026-11-30T12:10:00.000Z"),
-                  desktop: false,
-                  build: null,
-                },
-                children: createElement(
-                  "div",
-                  null,
-                  createElement(ThreadSidebarHeader, {
-                    projects: [],
-                    onNewThread: noop,
-                    onOpenThread: (id) => opened.push(id),
-                  }),
-                  createElement(ThreadSidebarList, {
-                    cards,
-                    activeThreadId: null,
-                    providers: null,
-                    projects: [],
-                    foldOpen: true,
-                    onFoldOpenChange: noop,
-                    snoozedOpen: false,
-                    onSnoozedOpenChange: noop,
-                    onOpenThread: (id) => opened.push(id),
-                    onPin: noop,
-                    onUnpin: noop,
-                    onReorderPinned: async () => true,
-                    onRename: noop,
-                    onSettle: noop,
-                    onUnsettle: noop,
-                    onSnooze: noop,
-                    onUnsnooze: noop,
-                    onSetAutoSettle: noop,
-                    onArchive: noop,
-                    onRegenerateTitle: noop,
-                    onDelete: noop,
-                    onError: noop,
-                    onMarkThreadsRead: async () => new Set<string>(),
-                  }),
-                ),
-              },
-            ),
-          ),
-        );
-      });
-      cleanup = () => {
-        act(() => root.unmount());
-        container.remove();
-      };
 
       const input = container.querySelector<HTMLInputElement>('input[aria-label="Search threads"]')!;
-      const valueSetter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
 
       // Keyboard ArrowDown -> ArrowUp -> ArrowDown -> Enter selects second result.
-      await act(async () => {
-        valueSetter?.call(input, "billing");
-        input.dispatchEvent(new Event("input", { bubbles: true }));
-      });
+      await typeSearch(input, "billing");
       const options = [...container.querySelectorAll<HTMLButtonElement>('#sidebar-thread-search-results [role="option"]')];
       expect(options.length).toBe(2);
       expect(options[0]!.getAttribute("aria-selected")).toBe("true");
 
-      await act(async () => {
-        input.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
-      });
+      await pressSearchKeys(input, "ArrowDown");
       expect(options[1]!.getAttribute("aria-selected")).toBe("true");
 
-      await act(async () => {
-        input.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true, cancelable: true }));
-      });
+      await pressSearchKeys(input, "ArrowUp");
       expect(options[0]!.getAttribute("aria-selected")).toBe("true");
 
-      await act(async () => {
-        input.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
-        input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
-      });
+      await pressSearchKeys(input, "ArrowDown", "Enter");
       expect(opened).toEqual(["t-beta"]);
       expect(input.value).toBe("");
 
       // Failed search renders error status once settled, and a new query clears error immediately without render-1 flash.
-      await act(async () => {
-        valueSetter?.call(input, "failquery");
-        input.dispatchEvent(new Event("input", { bubbles: true }));
-      });
+      await typeSearch(input, "failquery");
       expect(container.querySelector('[role="status"]')?.textContent).toBe("Searching thread messages…");
 
-      await act(async () => {
-        vi.advanceTimersByTime(300);
-        await Promise.resolve();
-        await Promise.resolve();
-      });
+      await settleSearch();
       expect(container.querySelector('[role="status"]')?.textContent).toBe("Couldn't search thread messages.");
 
-      await act(async () => {
-        valueSetter?.call(input, "freshquery");
-        input.dispatchEvent(new Event("input", { bubbles: true }));
-      });
+      await typeSearch(input, "freshquery");
       expect(container.querySelector('[role="status"]')?.textContent).toBe("Searching thread messages…");
     } finally {
       vi.useRealTimers();
@@ -616,107 +287,27 @@ describe("DECISIONS 2143e084920: ThreadSidebarHeader + ThreadSidebarList inline 
         ...makeSidebarCard("t-msg-hit", "Release checklist"),
         projectId: project.id,
       };
-      const cards: Record<string, ThreadCard> = {
-        [titleCard.id]: titleCard,
-        [messageCard.id]: messageCard,
-      };
-      const opened: string[] = [];
+      const cards = cardsById(titleCard, messageCard);
       const requests: Array<{ query: string; projectIds?: ReadonlyArray<string> }> = [];
-
-      installPalettePort({
-        browse: async () => ({ error: { message: "unused" } }),
-        openProjectFolder: async () => ({ error: "unused" }),
-        cards: () => cards,
-        openThread: () => {},
-        openNewThread: () => {},
-        openBot: () => {},
-        projectsUnavailable: () => null,
-        connected: true,
-        bots: [],
-        searcher: async (request) => {
-          requests.push({
-            query: request.query,
-            ...(request.projectIds ? { projectIds: request.projectIds } : {}),
-          });
-          return {
-            matches: [
-              {
-                threadId: messageCard.id,
-                projectId: project.id,
-                title: messageCard.title,
-                source: "assistant_message",
-                snippet: "Verified billing webhook signature in staging",
-                messageId: "msg-billing-99",
-                updatedAt: "2026-11-30T12:05:00.000Z",
-              },
-            ],
-          };
-        },
-      });
-
-      const container = document.createElement("div");
-      document.body.appendChild(container);
-      const root = createRoot(container);
-      const noop = () => {};
-      const hostClient = new HostClient(new OfflineTransport(), {
-        outbox: memoryStorage(),
-        cache: null,
-        demo: null,
-      });
-      act(() => {
-        root.render(
-          createElement(
-            V1I18n,
-            null,
-            createElement(HostProvider as import("react").ComponentType<Omit<import("react").ComponentProps<typeof HostProvider>, "children"> & { children?: import("react").ReactNode }>, {
-              value: {
-                client: hostClient,
-                now: () => new Date("2026-11-30T12:10:00.000Z"),
-                desktop: false,
-                build: null,
-              },
-              children: createElement(
-                "div",
-                null,
-                createElement(ThreadSidebarHeader, {
-                  projects: [project],
-                  onNewThread: noop,
-                  onOpenThread: (id) => opened.push(id),
-                }),
-                createElement(ThreadSidebarList, {
-                  cards,
-                  activeThreadId: null,
-                  providers: null,
-                  projects: [project],
-                  foldOpen: true,
-                  onFoldOpenChange: noop,
-                  snoozedOpen: false,
-                  onSnoozedOpenChange: noop,
-                  onOpenThread: (id) => opened.push(id),
-                  onPin: noop,
-                  onUnpin: noop,
-                  onReorderPinned: async () => true,
-                  onRename: noop,
-                  onSettle: noop,
-                  onUnsettle: noop,
-                  onSnooze: noop,
-                  onUnsnooze: noop,
-                  onSetAutoSettle: noop,
-                  onArchive: noop,
-                  onRegenerateTitle: noop,
-                  onDelete: noop,
-                  onError: noop,
-                  onMarkThreadsRead: async () => new Set<string>(),
-                }),
-              ),
-            }),
-          ),
-        );
-      });
-      cleanup = () => {
-        act(() => root.unmount());
-        container.remove();
-      };
+      const { container, opened } = mountSearch(cards, async (request) => {
+        requests.push({
+          query: request.query,
+          ...(request.projectIds ? { projectIds: request.projectIds } : {}),
+        });
+        return {
+          matches: [
+            {
+              threadId: messageCard.id,
+              projectId: project.id,
+              title: messageCard.title,
+              source: "assistant_message",
+              snippet: "Verified billing webhook signature in staging",
+              messageId: "msg-billing-99",
+              updatedAt: "2026-11-30T12:05:00.000Z",
+            },
+          ],
+        };
+      }, [project]);
 
       // Scope sidebar to `project` via the project filter menu.
       const filterBtn = container.querySelector<HTMLButtonElement>('button[aria-label="Filter threads by project"]')!;
@@ -734,19 +325,11 @@ describe("DECISIONS 2143e084920: ThreadSidebarHeader + ThreadSidebarList inline 
       });
 
       const input = container.querySelector<HTMLInputElement>('input[aria-label="Search threads"]')!;
-      const valueSetter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
       const expectedKey = scopedThreadKey(scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(messageCard.id)));
 
       // 1. Search with project scope active -> searcher receives projectIds, clicking message-matched row opens ThreadFind.
-      await act(async () => {
-        valueSetter?.call(input, "billing");
-        input.dispatchEvent(new Event("input", { bubbles: true }));
-      });
-      await act(async () => {
-        vi.advanceTimersByTime(300);
-        await Promise.resolve();
-        await Promise.resolve();
-      });
+      await typeSearch(input, "billing");
+      await settleSearch();
 
       expect(requests.at(-1)).toEqual({ query: "billing", projectIds: [project.id] });
       const options = [...container.querySelectorAll<HTMLButtonElement>('#sidebar-thread-search-results [role="option"]')];
@@ -763,19 +346,9 @@ describe("DECISIONS 2143e084920: ThreadSidebarHeader + ThreadSidebarList inline 
 
       // 2. Re-search and select the message-matched result via ArrowDown + Enter -> also opens ThreadFind!
       closeThreadFind();
-      await act(async () => {
-        valueSetter?.call(input, "billing");
-        input.dispatchEvent(new Event("input", { bubbles: true }));
-      });
-      await act(async () => {
-        vi.advanceTimersByTime(300);
-        await Promise.resolve();
-        await Promise.resolve();
-      });
-      await act(async () => {
-        input.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
-        input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
-      });
+      await typeSearch(input, "billing");
+      await settleSearch();
+      await pressSearchKeys(input, "ArrowDown", "Enter");
       expect(opened).toEqual([messageCard.id, messageCard.id]);
       expect(useThreadFindStore.getState().threadKey).toBe(expectedKey);
       expect(useThreadFindStore.getState().query).toBe("billing");
@@ -794,107 +367,55 @@ describe("DECISIONS 2143e084920: ThreadSidebarHeader + ThreadSidebarList inline 
       };
       const localCard: ThreadCard = makeSidebarCard("t-shared", "Local unrelated");
       const remoteOpenKey = threadKey("t-shared", remoteCard.machine);
-      const opened: string[] = [];
       let lastRequest: Record<string, unknown> | null = null;
-      installPalettePort({
-        browse: async () => ({ error: { message: "unused" } }),
-        openProjectFolder: async () => ({ error: "unused" }),
-        cards: () => ({}),
-        openThread: () => {},
-        openNewThread: () => {},
-        openBot: () => {},
-        projectsUnavailable: () => null,
-        connected: true,
-        bots: [],
-        searcher: async (request) => {
-          lastRequest = request as unknown as Record<string, unknown>;
-          return {
-            matches: [
-              {
-                threadId: "t-shared",
-                host: "m2",
-                hostName: "Mac Studio",
-                kind: "user",
-                title: "Peer billing check",
-                source: "assistant_message",
-                snippet: "Verified peer notarization key",
-                messageId: "msg-peer-42",
-                updatedAt: "2026-11-30T12:05:00.000Z",
-              },
-            ],
-          };
-        },
+      const opened: string[] = [];
+      installSidebarSearch(() => ({}), async (request) => {
+        lastRequest = request as unknown as Record<string, unknown>;
+        return {
+          matches: [
+            {
+              threadId: "t-shared",
+              host: "m2",
+              hostName: "Mac Studio",
+              kind: "user",
+              title: "Peer billing check",
+              source: "assistant_message",
+              snippet: "Verified peer notarization key",
+              messageId: "msg-peer-42",
+              updatedAt: "2026-11-30T12:05:00.000Z",
+            },
+          ],
+        };
       });
-
-      const container = document.createElement("div");
-      document.body.appendChild(container);
-      const root = createRoot(container);
       const noop = () => {};
-      const hostClient = new HostClient(new OfflineTransport(), {
-        outbox: memoryStorage(),
-        cache: null,
-        demo: null,
-      });
-      act(() => {
-        root.render(
-          createElement(
-            V1I18n,
-            null,
-            createElement(HostProvider as import("react").ComponentType<Omit<import("react").ComponentProps<typeof HostProvider>, "children"> & { children?: import("react").ReactNode }>, {
-              value: {
-                client: hostClient,
-                now: () => new Date("2026-11-30T12:10:00.000Z"),
-                desktop: false,
-                build: null,
-              },
-              children: createElement(
-                "div",
-                null,
-                createElement(ThreadSidebarHeader, {
-                  projects: [],
-                  onNewThread: noop,
-                  onOpenThread: (id: string) => opened.push(id),
-                }),
-                createElement(ThreadSidebarList, {
-                  cards: {
-                    [localCard.id]: localCard,
-                    [remoteOpenKey]: remoteCard,
-                  },
-                  activeThreadId: null,
-                  now: "2026-11-30T12:10:00.000Z",
-                  foldOpen: false,
-                  onToggleFold: noop,
-                  snoozedOpen: false,
-                  onToggleSnoozed: noop,
-                  onOpenThread: (id: string) => opened.push(id),
-                  onRename: async () => true,
-                  onDelete: async () => {},
-                  onPin: async () => {},
-                  onUnpin: async () => {},
-                  onMarkUnread: async () => {},
-                  onSettle: async () => {},
-                  onUnsnooze: async () => {},
-                  onSnooze: async () => {},
-                  onKeepActive: async () => {},
-                  onClearRead: async () => {},
-                } as unknown as import("react").ComponentProps<typeof ThreadSidebarList>),
-              ),
-            }),
-          ),
-        );
-      });
+      const remoteProps = {
+        cards: {
+          [localCard.id]: localCard,
+          [remoteOpenKey]: remoteCard,
+        },
+        activeThreadId: null,
+        now: "2026-11-30T12:10:00.000Z",
+        foldOpen: false,
+        onToggleFold: noop,
+        snoozedOpen: false,
+        onToggleSnoozed: noop,
+        onOpenThread: (id: string) => opened.push(id),
+        onRename: async () => true,
+        onDelete: async () => {},
+        onPin: async () => {},
+        onUnpin: async () => {},
+        onMarkUnread: async () => {},
+        onSettle: async () => {},
+        onUnsnooze: async () => {},
+        onSnooze: async () => {},
+        onKeepActive: async () => {},
+        onClearRead: async () => {},
+      } as unknown as React.ComponentProps<typeof ThreadSidebarList>;
+      const container = mountSearchList(<ThreadSidebarList {...remoteProps} />, opened, []);
 
       const input = container.querySelector<HTMLInputElement>('input[aria-label="Search threads"]')!;
-      const valueSetter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
-      await act(async () => {
-        valueSetter?.call(input, "notarization");
-        input.dispatchEvent(new Event("input", { bubbles: true }));
-      });
-      await act(async () => {
-        vi.advanceTimersByTime(300);
-        await Promise.resolve();
-        await Promise.resolve();
-      });
+      await typeSearch(input, "notarization");
+      await settleSearch();
 
       expect(lastRequest).toMatchObject({ query: "notarization", kinds: ["user"], excludeSideChats: true });
       const options = [...container.querySelectorAll<HTMLButtonElement>('#sidebar-thread-search-results [role="option"]')];
@@ -902,9 +423,7 @@ describe("DECISIONS 2143e084920: ThreadSidebarHeader + ThreadSidebarList inline 
       expect(options[0]!.textContent).toContain("Peer billing check");
       expect(options[0]!.textContent).toContain("Verified peer notarization key");
 
-      await act(async () => {
-        input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
-      });
+      await pressSearchKeys(input, "Enter");
       expect(opened).toEqual([remoteOpenKey]);
       expect(useThreadFindStore.getState().threadKey).toBe(
         scopedThreadKey(scopeThreadRef(EnvironmentId.make("m2"), ThreadId.make("t-shared"))),
@@ -926,26 +445,13 @@ describe("ThreadSidebarHeader + New chat shortcut badge (chat.new)", () => {
     const originalPlatform = Object.getOwnPropertyDescriptor(navigator, "platform");
     Object.defineProperty(navigator, "platform", { value: "MacIntel", configurable: true });
     try {
-      const container = document.createElement("div");
-      document.body.appendChild(container);
-      const root = createRoot(container);
-      act(() => {
-        root.render(
-          createElement(
-            V1I18n,
-            null,
-            createElement(ThreadSidebarHeader, {
-              projects: [],
-              onNewThread: () => {},
-              onOpenThread: () => {},
-            }),
-          ),
-        );
-      });
-      cleanup = () => {
-        act(() => root.unmount());
-        container.remove();
-      };
+      const { container, render, unmount } = sidebarRoot();
+      render(
+        <V1I18n>
+          <ThreadSidebarHeader projects={[]} onNewThread={() => {}} onOpenThread={() => {}} />
+        </V1I18n>,
+      );
+      cleanup = unmount;
 
       const badge = () => container.querySelector<HTMLElement>("[data-sidebar-new-chat] kbd")?.textContent ?? null;
       // Default multi-binding (mod+n + legacy mod+shift+o) shows ⌘N, never ⇧⌘O.

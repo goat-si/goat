@@ -58,7 +58,6 @@ const SUMMARY_PATTERNS: readonly Pattern[] = [
   [["launch_app"], /^Open (?<app>.+)$/u, "computerSteps.openApp"],
 ];
 
-/** What a call did ("Click element 3"), as its run card and row show it. */
 export function readComputerUseSummary(run: Pick<ComputerUseRun, "tool" | "summary">, locale: WebLocale): string {
   const summary = run.summary.trim();
   const key = Object.hasOwn(SUMMARY_KEYS, summary) ? SUMMARY_KEYS[summary] : undefined;
@@ -70,7 +69,6 @@ export function readComputerUseSummary(run: Pick<ComputerUseRun, "tool" | "summa
   return summary;
 }
 
-/** The target a card names: an app's or window's own name, or the process a call addressed. */
 export function readComputerUseTarget(target: string, locale: WebLocale): string {
   const match = /^Process (?<pid>\d+)(?:, window (?<window>\d+))?$/u.exec(target);
   if (!match?.groups?.pid) return target;

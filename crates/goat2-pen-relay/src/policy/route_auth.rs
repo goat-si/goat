@@ -1,9 +1,6 @@
-//! Stateless `rt-*` publisher route preimage verification (`pen/internal/relayserver/route_auth.go`).
-//!
-//! A publisher connecting to `/v1/node/<nodeId>` may present an `X-GOAT-Route-Token: rt-<secret>` preimage
-//! header. The relay never retains the raw preimage: it hashes it with a domain-separated SHA-256 commitment
-//! and compares digests in constant time (`subtle::ConstantTimeEq`) BEFORE acquiring or evicting live daemon
-//! ownership.
+//! Verify publisher route tokens before acquiring or evicting daemon ownership
+//! (`pen/internal/relayserver/route_auth.go`). Compare domain-separated SHA-256 commitments in constant time
+//! without retaining preimages.
 
 use hyper::header::HeaderMap;
 use sha2::{Digest, Sha256};
@@ -21,8 +18,7 @@ const ROUTE_TOKEN_MIN_BODY_LEN: usize = 16;
 const ROUTE_TOKEN_MAX_BODY_LEN: usize = 256;
 const ROUTE_TOKEN_DIGEST_DOMAIN: &[u8] = b"goat2-pen-relay-route-token-v1\0";
 
-/// Returns `true` iff `token` is a well-formed publisher route preimage: starts with `"rt-"` followed by
-/// `16..=256` ASCII URL-safe bytes `[A-Za-z0-9_-]` with no leading/trailing whitespace.
+/// Require `rt-` followed by 16–256 ASCII bytes in `[A-Za-z0-9_-]` without surrounding whitespace.
 pub fn valid_route_token(token: &str) -> bool {
     let Some(body) = token.strip_prefix(ROUTE_TOKEN_PREFIX) else {
         return false;
@@ -78,9 +74,8 @@ pub fn verify_route_token_preimage(token: &str, expected: &[u8; 32]) -> bool {
     route_token_digest(token).is_some_and(|got| equal_route_token_digest(&got, expected))
 }
 
-/// Inspects all `X-GOAT-Route-Token` header values to prevent multi-header smuggling.
-/// Absent -> `Ok(None)`. Duplicate headers, blank, whitespace-padded, non-ASCII, or malformed tokens -> `403`.
-/// Valid preimage -> immediately hashed to `Ok(Some([u8; 32]))` without retaining the raw secret.
+/// Return `None` if absent. Reject repeated, blank, padded or malformed headers with 403. Hash valid tokens
+/// immediately.
 pub fn extract_route_token_header(headers: &HeaderMap) -> Result<Option<[u8; 32]>, HttpRefusal> {
     let invalid = HttpRefusal {
         status: 403,
@@ -102,8 +97,7 @@ pub fn extract_route_token_header(headers: &HeaderMap) -> Result<Option<[u8; 32]
     Ok(Some(digest))
 }
 
-/// Stage 1 stateless preimage verification on a `/v1/node/<nodeId>` upgrade BEFORE `reserve()` or
-/// unauthenticated-slot eviction.
+/// Verify the node upgrade before reservation or unauthenticated eviction.
 pub fn check_uplink_route_token(
     headers: &HeaderMap,
     require_route_token: bool,

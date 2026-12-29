@@ -1,6 +1,4 @@
-// Host frame routing core (Part 3 Wave 6A, from the web host client's frames.ts): the folds the frame dispatcher runs
-// on its own maps (browser tab owners, cleanup run ends, agent cursors, keyed watches) and the small frame readers it
-// branches on. The caller owns the maps and notifies its listeners.
+// The caller owns the routing maps and notifies its listeners.
 import type { AgentCursorSnapshot, HostFrame, PreviewFrameEvent, StorageCleanupRun, ThreadCard } from "@goat2/contracts-rs";
 import type { AgentCursorFrameEvent } from "./clientSharedTypes.ts";
 import { isStaleCardUpdate } from "./cardSync.ts";
@@ -112,12 +110,24 @@ export function terminalErrorNotice(frame: HostFrame): { readonly terminalId: st
   return { terminalId: frame.message.slice(0, separator), overflowed: frame.message.slice(separator) === TERMINAL_INPUT_OVERFLOW };
 }
 
+/** Max visible agent cursor entries retained if a hidden/yielded frame is missed (LRU evicted). */
+export const MAX_AGENT_CURSORS = 64;
+
 /** The agent cursor event every overlay listener hears; lastCursors (by thread and target) keeps the visible ones. */
 export function agentCursorEvent(frame: FrameOf<HostFrame, "agent_cursor">, lastCursors: Map<string, AgentCursorFrameEvent>): AgentCursorFrameEvent {
   const event: AgentCursorFrameEvent = { threadId: frame.threadId, snapshot: frame.snapshot, subId: frame.subId, ...(frame.machine !== undefined ? { machine: frame.machine } : {}) };
   const key = `${frame.threadId}\u0000${frame.snapshot.identity.targetId}`;
-  if (frame.snapshot.phase === "hidden" || frame.snapshot.phase === "yielded") lastCursors.delete(key);
-  else lastCursors.set(key, event);
+  if (frame.snapshot.phase === "hidden" || frame.snapshot.phase === "yielded") {
+    lastCursors.delete(key);
+  } else {
+    lastCursors.delete(key);
+    lastCursors.set(key, event);
+    while (lastCursors.size > MAX_AGENT_CURSORS) {
+      const oldest = lastCursors.keys().next().value;
+      if (oldest === undefined) break;
+      lastCursors.delete(oldest);
+    }
+  }
   return event;
 }
 

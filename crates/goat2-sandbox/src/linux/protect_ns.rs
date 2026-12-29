@@ -1,10 +1,6 @@
-//! Read-only repository control files on the Landlock path.
-//!
-//! Landlock can only add permissions, so it cannot take `.git/hooks` out of a writable worktree. Before
-//! Landlock and seccomp apply, the launcher therefore enters a private mount namespace and mounts each
-//! protected path over itself read-only ([crate::workspace_protect]). Folders above such a path are
-//! mounted over themselves writable: a mount point cannot be renamed or removed. Afterwards seccomp
-//! denies every mount call and CAP_SYS_ADMIN is gone, so the program cannot undo the mounts.
+//! Landlock cannot carve read-only controls out of writable worktrees. In a private namespace, bind
+//! protected paths read-only and their ancestors writable to prevent renames and removal
+//! ([crate::workspace_protect]). Then drop CAP_SYS_ADMIN and block mount calls with seccomp.
 
 use std::ffi::{CStr, CString, OsStr};
 use std::io;
@@ -39,8 +35,8 @@ fn os_failed(what: &str, path: &Path) -> SandboxError {
     failed(format!("{what} {path:?}: {err}"))
 }
 
-/// Protect `policy`'s writable workspaces for this process and everything it starts. Does nothing when
-/// only scratch folders are writable. Any refusal by the kernel is an error.
+/// Protect writable workspaces for this process and descendants. Skip scratch-only writes and
+/// propagate kernel refusals.
 pub(crate) fn protect_workspaces(policy: &SandboxPolicy) -> Result<(), SandboxError> {
     if resolve_workspace_protection(policy)?.is_empty() {
         return Ok(());
@@ -215,8 +211,7 @@ pub(crate) fn mount_over_itself(
 
 const EMPTY: &CStr = c"";
 
-/// A detached copy of what is mounted at `source` and below. `source` must have been opened in this
-/// mount namespace. `path` is only for messages, here and below.
+/// Clone `source` and submounts detached. Open `source` in this namespace. `path` is diagnostic.
 pub(crate) fn copy_mount(source: &OwnedFd, path: &Path) -> Result<OwnedFd, SandboxError> {
     let tree_flags = libc::OPEN_TREE_CLONE as libc::c_long
         | libc::OPEN_TREE_CLOEXEC as libc::c_long
@@ -292,8 +287,7 @@ pub(crate) fn attach_mount(
     Ok(())
 }
 
-/// Create what is missing at protected paths and resolve again. What still is missing afterwards is
-/// on a read-only file system or needs no protection here.
+/// Resolve again after creating placeholders. Read-only or unprotected paths may stay absent.
 pub(crate) fn create_placeholders(
     policy: &SandboxPolicy,
 ) -> Result<WorkspaceProtection, SandboxError> {
@@ -378,8 +372,7 @@ fn create_file(parent: &OwnedFd, name: &CStr, content: &[u8]) -> io::Result<()> 
 
 /// Appears complete or not at all: git fails on a `commondir` without content.
 fn create_common_dir_file(parent: &OwnedFd, name: &CStr) -> io::Result<()> {
-    // The final mount point persists across launches. Only the unpublished
-    // staging file belongs to this call, even for siblings in the same process.
+    // Only the unpublished file belongs to this call. Sibling launches share the mount point.
     let mut nonce = [0; 16];
     crate::egress_proxy::fill_random(&mut nonce)?;
     let temporary = CString::new(format!(

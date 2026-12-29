@@ -6,7 +6,6 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
-/// User or host preference for speech inference acceleration.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "mode", rename_all = "snake_case")]
 pub enum AccelerationPreference {
@@ -19,7 +18,6 @@ pub enum AccelerationPreference {
     Cpu,
 }
 
-/// Active runtime compute backend for speech inference.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ActiveAccelerator {
@@ -44,7 +42,6 @@ impl ActiveAccelerator {
     }
 }
 
-/// Classification of a speech inference crash event.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum CrashKind {
@@ -78,7 +75,6 @@ impl CrashKind {
     }
 }
 
-/// Threshold configuration for GPU-to-CPU crash fallback.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FallbackConfig {
     /// Number of fatal GPU crashes (init failure, device lost, OOM) in `window` before demoting.
@@ -99,7 +95,6 @@ impl Default for FallbackConfig {
     }
 }
 
-/// Outcome of recording a crash in [AccelerationStateMachine].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FallbackDecision {
@@ -111,7 +106,6 @@ pub struct FallbackDecision {
     pub crash_count: u32,
 }
 
-/// Point-in-time snapshot of the acceleration fallback state machine.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AccelerationSnapshot {
@@ -180,7 +174,6 @@ pub struct AccelerationStateMachine {
 }
 
 impl AccelerationStateMachine {
-    /// Creates a new state machine using [FallbackConfig::default].
     pub fn new(
         preference: AccelerationPreference,
         gpu_available: bool,
@@ -194,7 +187,6 @@ impl AccelerationStateMachine {
         )
     }
 
-    /// Creates a new state machine with an explicit [FallbackConfig].
     pub fn with_config(
         preference: AccelerationPreference,
         gpu_available: bool,
@@ -217,13 +209,11 @@ impl AccelerationStateMachine {
         }
     }
 
-    /// Returns the currently active compute backend.
     pub fn active_backend(&self) -> ActiveAccelerator {
         let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
         guard.active_backend.clone()
     }
 
-    /// Records a crash event at the current monotonic timestamp and evaluates fallback.
     pub fn record_crash(&self, kind: CrashKind) -> FallbackDecision {
         self.record_crash_at(kind, Instant::now())
     }
@@ -276,7 +266,6 @@ impl AccelerationStateMachine {
         }
     }
 
-    /// Returns a serializable snapshot of the current fallback state.
     pub fn snapshot(&self) -> AccelerationSnapshot {
         let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
         guard.prune_crashes(Instant::now(), self.config.window);
@@ -300,7 +289,6 @@ impl AccelerationStateMachine {
         guard.active_backend.clone()
     }
 
-    /// Updates the acceleration preference and recalculates the active backend.
     pub fn set_preference(&self, preference: AccelerationPreference) -> ActiveAccelerator {
         let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
         guard.preference = preference;

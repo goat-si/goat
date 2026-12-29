@@ -1,5 +1,3 @@
-// Settings › Browser (Controls group): unifies Agent Browser access & blocked sites,
-// real Chrome extension Native Messaging discovery & 1-click install/repair, and built-in browser preferences.
 import { useLatestRef } from "../lib/useLatest.ts";
 import { useWebT } from "../i18n/index.ts";
 import { INK, MUTED, text } from "../providers/ui.tsx";

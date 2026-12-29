@@ -1,5 +1,3 @@
-// GOAT v1 apps/desktop/src/preview/previewNavigation.ts:1-48 @ 916b5ccc1b2, adapted: beforeNavigation is a Promise
-// (Effect.timeoutOption(1_000) became a 1 s timer race); names, probe and nav-status rules unchanged.
 import type { PreviewNavStatus } from "./TabLife.ts";
 import { stripPreviewUrlUserinfo } from "./previewUrl.ts";
 
@@ -16,10 +14,7 @@ export const makeNavigationProbe = (debuggee: Pick<Electron.Debugger, "sendComma
       if (method === "Page.javascriptDialogOpening") dialog = true;
       if (method === "Page.javascriptDialogClosed") dialog = false;
     },
-    /**
-     * v1 PreviewManager.leaveBusyPage: a page that does not answer within 1 s has its script terminated. mayAct
-     * (P3-S): false once the caller's deadline has passed, and then the page is left alone.
-     */
+    // A stalled probe may outlast the caller's deadline. Check mayAct before terminating the page's script.
     async beforeNavigation(isCurrent: () => boolean, mayAct: () => boolean = () => true): Promise<void> {
       if (!attached || dialog || !isCurrent()) return;
       let timer: ReturnType<typeof setTimeout> | undefined;

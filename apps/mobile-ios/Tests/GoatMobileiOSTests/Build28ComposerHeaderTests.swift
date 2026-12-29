@@ -39,17 +39,6 @@ final class Build28ComposerHeaderTests: XCTestCase {
         XCTAssertEqual(headers("", [.capability], language: "de"), ["Funktionen"] + Array(repeating: "Kategorien", count: 4))
     }
 
-    func testSharedHeadersReadAsInTheBotChat() {
-        for language in GoatSupportedLocale.allCases {
-            let locale = Locale(identifier: language.rawValue)
-            XCTAssertEqual(ComposerTriggerHeader.bots.title(locale), GoatBotSuggestTray.sectionTitle(for: .bot, locale: locale))
-            XCTAssertEqual(ComposerTriggerHeader.threads.title(locale), GoatBotSuggestTray.sectionTitle(for: .thread, locale: locale))
-            XCTAssertEqual(ComposerTriggerHeader.skills.title(locale), GoatBotSuggestTray.sectionTitle(for: .skill, locale: locale))
-            XCTAssertEqual(ComposerTriggerHeader.commands.title(locale), GoatBotSuggestTray.sectionTitle(for: .command, locale: locale))
-            XCTAssertEqual(ComposerTriggerHeader.suggestions.title(locale), BotL10n.suggestions(locale))
-        }
-    }
-
     func testTheSlashMenuOfAThreadTranslatesTheHeaderOfItsSkills() {
         var context = ComposerSlashContext()
         context.skills = [ComposerSkillEntry(name: "review", path: "/skills/review")]

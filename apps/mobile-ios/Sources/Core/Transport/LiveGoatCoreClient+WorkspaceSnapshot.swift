@@ -176,7 +176,8 @@ extension LiveGoatCoreClient {
                 activeThreadCount: max(threadCountByMachine[peer.nodeID] ?? 0, peer.activeThreadCount ?? 0),
                 routeKind: peer.routeKind, hostAddress: address,
                 waitingCount: peer.waitingCount ?? cached.map { Int($0.needsYouCards) } ?? hot?.waiting,
-                runningCount: peer.runningCount ?? cached.map { Int($0.runningCards) } ?? hot?.running
+                runningCount: peer.runningCount ?? cached.map { Int($0.runningCards) } ?? hot?.running,
+                isDirectPaired: false
             )
         }
         if rawFleetPeers.isEmpty, let cachedMachines = hotShell?.machines {
@@ -186,7 +187,8 @@ extension LiveGoatCoreClient {
                     id: cached.id, name: cached.name, transportLabel: cached.routeKind,
                     status: connectedEnvs.isEmpty ? .connecting : .offline, activeThreadCount: threadCountByMachine[cached.id] ?? 0,
                     routeKind: ConnectionRouteKind(rawValue: cached.routeKind) ?? .penRelay,
-                    hostAddress: cached.hostAddress ?? "", waitingCount: cached.waiting, runningCount: cached.running
+                    hostAddress: cached.hostAddress ?? "", waitingCount: cached.waiting, runningCount: cached.running,
+                    isDirectPaired: false
                 ))
             }
         }

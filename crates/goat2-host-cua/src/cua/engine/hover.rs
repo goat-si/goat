@@ -1,20 +1,9 @@
-//! `app.hover` over goat-cu's window-scoped `move_cursor` (cua-driver 0.73.1-goat.9 and later).
-//!
-//! A window `move_cursor` never moves the person's pointer. It always moves GOAT's drawn cursor,
-//! and where the driver has a pointer-free hover route it also hovers the app and says so in
-//! `hover_delivered` / `hover_route`:
-//! - macOS: AXShowAlternateUI on the element under the point (`ax_alternate_ui`), an Electron page
-//!   through `webContents.sendInputEvent`, or a Chromium page through its browser pointer.
-//! - Linux: Hyprland's own Cua input seat (`linux_hyprland_agent_seat`); other desktops answer
-//!   `hover_delivered: false`.
-//! - Windows: the tool has no window hover route at all (it moves the overlay only and reports no
-//!   `hover_delivered`), so the host refuses before dispatch.
-//!
-//! An overlay-only move is not a hover: agents that trusted one clicked without the hover the task
-//! needed (goat-cu `platform-linux/src/tools/move_cursor.rs`). So the cell sees a hover receipt
-//! (`hovered: true` and the route) only when the driver delivered one, `hovered: "unknown"` when
-//! the driver could not tell, and otherwise a Tier 2 refusal `hover_not_delivered` with nothing
-//! sent to the app.
+//! Window-scoped `move_cursor` (cua-driver 0.73.1-goat.9+) leaves the person's pointer alone.
+//! macOS uses AXShowAlternateUI, Electron `webContents.sendInputEvent` or Chromium's browser
+//! pointer. Linux requires Hyprland's agent seat. Windows refuses before dispatch. An overlay
+//! move alone proves nothing (goat-cu platform-linux/src/tools/move_cursor.rs). Report `hovered:
+//! true` and `hover_route` only on confirmed delivery, `unknown` when indeterminate, otherwise
+//! Tier 2 `hover_not_delivered`.
 
 use serde_json::{Map, Value, json};
 

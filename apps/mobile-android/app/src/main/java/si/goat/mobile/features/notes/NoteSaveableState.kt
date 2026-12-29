@@ -96,6 +96,40 @@ private fun noteStatusFromWire(wire: String?): NoteStatus? =
 private const val PACK_FROM_CHARS = 8_000
 
 /**
+ * Combined Binder Bundle text budget (bytes) across `body` and `savedSnapshotBody`.
+ * Android's one-way Binder transaction buffer is ~500 KB for the entire Activity; capping note text
+ * well below that prevents `TransactionTooLargeException` even on incompressible megabyte notes.
+ */
+private const val MAX_BUNDLE_TEXT_BYTES = 300_000
+private const val MAX_INFLATE_BYTES = 8 * 1024 * 1024
+private const val SPILL_MARKER = "__goat_note_spill__"
+
+/** Bounded in-process spill cache for huge notes that exceed the Binder Bundle byte cap. */
+internal object NoteSavedStateSpillCache {
+    private const val MAX_ENTRIES = 4
+    private val lock = Any()
+    private val entries = object : LinkedHashMap<String, String>(MAX_ENTRIES + 1, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean = size > MAX_ENTRIES
+    }
+
+    fun put(text: String): String {
+        val token = java.util.UUID.randomUUID().toString()
+        synchronized(lock) { entries[token] = text }
+        return token
+    }
+
+    fun get(token: String): String? = synchronized(lock) { entries[token] }
+
+    internal fun clearForTesting() = synchronized(lock) { entries.clear() }
+}
+
+private fun packedByteEstimate(packed: Any?): Int = when (packed) {
+    is ByteArray -> packed.size
+    is String -> packed.length * 2
+    else -> 0
+}
+
+/**
  * Android ends the app when the saved state of the activity is over about 500 KB, and a character takes two bytes there. A long note
  * is saved as deflated UTF-8, a short one as it is.
  */
@@ -104,18 +138,65 @@ private fun packed(text: String?): Any? {
     return ByteArrayOutputStream().also { out -> DeflaterOutputStream(out).use { it.write(text.toByteArray()) } }.toByteArray()
 }
 
-private fun unpacked(saved: Any?): String? = when (saved) {
-    is ByteArray -> InflaterInputStream(saved.inputStream()).use { it.readBytes() }.decodeToString()
-    else -> saved as? String
+private fun spillToken(text: String): List<String> = listOf(SPILL_MARKER, NoteSavedStateSpillCache.put(text))
+
+private fun isSpillToken(saved: Any?): Boolean =
+    saved is List<*> && saved.size == 2 && saved[0] == SPILL_MARKER && saved[1] is String
+
+private data class UnpackedField(val text: String?, val spillMissed: Boolean = false)
+
+private fun unpackedField(saved: Any?): UnpackedField {
+    if (isSpillToken(saved)) {
+        val token = (saved as List<*>)[1] as String
+        val restored = NoteSavedStateSpillCache.get(token)
+        return if (restored != null) UnpackedField(restored) else UnpackedField(null, spillMissed = true)
+    }
+    return when (saved) {
+        is ByteArray -> UnpackedField(
+            runCatching {
+                InflaterInputStream(saved.inputStream()).use { input ->
+                    val out = ByteArrayOutputStream()
+                    val buf = ByteArray(8 * 1024)
+                    var total = 0
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n < 0) break
+                        total += n
+                        check(total <= MAX_INFLATE_BYTES)
+                        out.write(buf, 0, n)
+                    }
+                    out.toByteArray().decodeToString()
+                }
+            }.getOrNull(),
+        )
+        else -> UnpackedField(saved as? String)
+    }
 }
 
 /**
- * Bundle-safe [Saver] for [NoteEditorSavedState] (emits only String?, ByteArray, Int, and Boolean values).
+ * Bundle-safe [Saver] for [NoteEditorSavedState] (emits only String?, ByteArray, Int, Boolean, and List<String> values).
+ * Deduplicates identical `savedSnapshotBody` copies and caps total Bundle text bytes to prevent `TransactionTooLargeException`.
  */
 val NoteEditorSavedStateSaver: Saver<NoteEditorSavedState, Any> = listSaver(
     save = { state ->
+        var savedBody: Any? = packed(state.body)
+        val snapshotSameAsBody = state.savedSnapshotBody != null && state.savedSnapshotBody == state.body
+        var savedSnapshot: Any? = when {
+            snapshotSameAsBody -> true
+            else -> packed(state.savedSnapshotBody)
+        }
+        val bodyBytes = packedByteEstimate(savedBody)
+        val snapBytes = packedByteEstimate(savedSnapshot)
+        if (bodyBytes + snapBytes > MAX_BUNDLE_TEXT_BYTES) {
+            if (!snapshotSameAsBody && state.savedSnapshotBody != null) {
+                savedSnapshot = spillToken(state.savedSnapshotBody)
+            }
+            if (bodyBytes > MAX_BUNDLE_TEXT_BYTES) {
+                savedBody = spillToken(state.body)
+            }
+        }
         listOf(
-            packed(state.body),
+            savedBody,
             state.selectionStart,
             state.selectionEnd,
             state.status.wireName,
@@ -126,25 +207,32 @@ val NoteEditorSavedStateSaver: Saver<NoteEditorSavedState, Any> = listSaver(
             state.createSessionMarker,
             state.showSourceInToolbar,
             state.noteTitle,
-            packed(state.savedSnapshotBody),
+            savedSnapshot,
             state.savedSnapshotStatus?.wireName,
         )
     },
     restore = { raw ->
         if (raw.size < 13) return@listSaver null
-        val body = unpacked(raw[0]) ?: ""
+        val bodyResult = unpackedField(raw[0])
+        val body = bodyResult.text ?: ""
         val selectionStart = ((raw[1] as? Int) ?: body.length).coerceIn(0, body.length)
         val selectionEnd = ((raw[2] as? Int) ?: selectionStart).coerceIn(0, body.length)
         val status = noteStatusFromWire(raw[3] as? String) ?: NoteStatus.IDEA
-        val editing = raw[4] as? Boolean ?: false
-        val dirty = raw[5] as? Boolean ?: false
-        val hasSnapshot = raw[6] as? Boolean ?: false
+        val editing = if (bodyResult.spillMissed) false else (raw[4] as? Boolean ?: false)
+        val dirty = if (bodyResult.spillMissed) false else (raw[5] as? Boolean ?: false)
+        val hasSnapshot = if (bodyResult.spillMissed) false else (raw[6] as? Boolean ?: false)
         val baseRevision = raw[7] as? String
         val createSessionMarker = raw[8] as? String
         val showSourceInToolbar = raw[9] as? Boolean ?: true
         val noteTitle = raw[10] as? String
-        val savedSnapshotBody = unpacked(raw[11])
-        val savedSnapshotStatus = noteStatusFromWire(raw[12] as? String)
+        val rawSnapshot = raw[11]
+        val (savedSnapshotBody, savedSnapshotStatus) = when {
+            rawSnapshot == true -> if (bodyResult.spillMissed) (null to null) else (body to noteStatusFromWire(raw[12] as? String))
+            else -> {
+                val snapResult = unpackedField(rawSnapshot)
+                if (snapResult.spillMissed) (null to null) else (snapResult.text to noteStatusFromWire(raw[12] as? String))
+            }
+        }
         NoteEditorSavedState(
             body = body,
             selectionStart = selectionStart,

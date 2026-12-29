@@ -13,7 +13,6 @@ export interface JobCardsView {
   readonly openThreadId: string | null;
   /** Search lists every thread, those of finished jobs too. */
   readonly searching: boolean;
-  /** Threads in a section that the person made. */
   readonly sections: TopSections["sections"];
   /** What the host holds back under each launcher (launch_pages/3). */
   readonly held?: readonly ProjectPageState[];

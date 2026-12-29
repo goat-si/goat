@@ -1,7 +1,4 @@
-// An agent's tab.reload() (live retro 2026-12-11). The guest reloads itself (AutomationTabSource.reload:
-// webContents.reload / reloadIgnoringCache) and the receipt waits, bounded, for the commit. A CDP Page.reload is never
-// used: on a <webview> guest it reloads the embedding window and destroys the guest, which left the tab listed as
-// loaded with no live page and every later read answering tab_closed.
+// CDP Page.reload reloads the embedding window and destroys the webview guest. Reload the guest directly.
 import { createDocIdentityReader } from "./AutomationSecretFence.ts";
 import { DispatchExpiredError, refusal, relayDeadlinePassed, type AgentTabRef, type AutomationReceipt } from "./AutomationPort.ts";
 import type { ActionContext } from "./AutomationActions.ts";
@@ -33,7 +30,6 @@ export function createReloadActions(ctx: ActionContext): {
           try {
             await reloadTab(ref.tabId, ignoreCache, deadlineAt, () => ctx.agentTabs.get(ref.tabId)?.generation === ref.generation);
           } catch (error) {
-            // The deadline passed before the guest reloaded: the document is the same one.
             notSent = error instanceof DispatchExpiredError;
             throw error;
           } finally {

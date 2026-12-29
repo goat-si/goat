@@ -1,7 +1,3 @@
-// Shared monochrome SVG chip system for the Web Bot Chat surface:
-// - 14-16px crisp stroke SVGs (viewBox="0 0 24 24", strokeWidth=1.75, round caps/joins, currentColor, aria-hidden)
-// - Neutral ink/hairline controls (FE-COLOR-RESTRAINT-01), full 1px perimeter (FE-SIDE-ACCENT-01),
-//   zero gradients (FE-GRADIENT-02), and zero tinted icon-tile boxes (FE-ICON-TILE-01).
 import type { ButtonHTMLAttributes, ReactNode } from "react";
 
 interface GlyphProps {
@@ -24,9 +20,7 @@ function glyphProps(name: string, size: number) {
   };
 }
 
-// ---------------------------------------------------------------------------
 // Chat & card action glyphs (14-16px)
-// ---------------------------------------------------------------------------
 
 export function CopyGlyph({ size = 14 }: GlyphProps) {
   return (
@@ -97,9 +91,7 @@ export function DocumentGlyph({ size = 16 }: GlyphProps) {
   );
 }
 
-// ---------------------------------------------------------------------------
 // Empty-state starter prompt glyphs (16px)
-// ---------------------------------------------------------------------------
 
 export function ResearchGlyph({ size = 16 }: GlyphProps) {
   return (
@@ -140,9 +132,7 @@ export function CodeTaskGlyph({ size = 16 }: GlyphProps) {
   );
 }
 
-// ---------------------------------------------------------------------------
 // Confirmed execution & model-dock state glyphs (14-16px)
-// ---------------------------------------------------------------------------
 
 export function ModelChipGlyph({ size = 14 }: GlyphProps) {
   return (
@@ -191,9 +181,7 @@ export function StatusAlertGlyph({ size = 16 }: GlyphProps) {
   );
 }
 
-// ---------------------------------------------------------------------------
 // Shared chip primitives
-// ---------------------------------------------------------------------------
 
 export type BotActionChipVariant = "ghost" | "outline" | "pill" | "icon";
 
@@ -203,7 +191,6 @@ export interface BotActionChipProps extends Omit<ButtonHTMLAttributes<HTMLButton
   readonly children?: ReactNode;
 }
 
-/** Tactile monochrome action chip for chat rows, table headers, document cards, and viewer actions. */
 export function BotActionChip({ variant = "ghost", icon, children, className, ...rest }: BotActionChipProps) {
   const classes = className ? `bot-polish-button bot-svg-chip ${className}` : "bot-polish-button bot-svg-chip";
   return (
@@ -220,7 +207,6 @@ export interface BotMetaChipProps {
   readonly children: ReactNode;
 }
 
-/** Read-only hairline monochrome micro-chip for confirmed execution metadata and document stats. */
 export function BotMetaChip({ kind, icon, children }: BotMetaChipProps) {
   return (
     <span className="bot-meta-chip" data-bot-meta-chip={kind}>

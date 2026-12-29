@@ -21,7 +21,9 @@ use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, mpsc};
+use std::time::{Duration, Instant};
 
 use goat2_engine_api::private_fs;
 use serde::{Deserialize, Serialize};
@@ -38,6 +40,14 @@ pub const REMOTE_AUDIT_MAX_FILES: usize = 5;
 
 const MAX_IDENTIFIER_LEN: usize = 128;
 const MAX_SHORT_TOKEN_LEN: usize = 64;
+/// Bounded queue capacity for the dedicated background remote audit writer thread.
+const AUDIT_WRITER_QUEUE_CAPACITY: usize = 4096;
+/// Maximum number of queued audit commands drained per batch on the background writer thread.
+const AUDIT_WRITER_MAX_BATCH: usize = 128;
+/// Maximum time buffered read-only audit lines remain unsynced before a periodic `sync_data()`.
+const AUDIT_PERIODIC_SYNC_INTERVAL: Duration = Duration::from_secs(5);
+
+static DROPPED_AUDIT_RECORDS: AtomicU64 = AtomicU64::new(0);
 
 /// Remote invocation ingress surface recorded in [`RemoteAuditRecord`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -315,11 +325,26 @@ impl RemoteAuditLogger {
     /// Append a pre-built [`RemoteAuditRecord`] under the per-path mutex with symlink checks,
     /// owner-only permissions (`0o600` / Windows owner-only DACL), and atomic size-based rotation.
     pub fn append_record(&self, record: &RemoteAuditRecord) -> io::Result<()> {
-        let line = format!(
-            "{}\n",
-            serde_json::to_string(record).map_err(io::Error::other)?
-        );
-        let line_bytes = line.as_bytes();
+        self.append_batch(std::slice::from_ref(&record), true)?;
+        Ok(())
+    }
+
+    /// Append a batch of pre-built [`RemoteAuditRecord`] values under a single per-path mutex
+    /// acquisition, preserving symlink checks, owner-only permissions, and atomic size-based
+    /// rotation. Returns `true` if `sync_data()` was executed for the active file (either because
+    /// `sync_data` was requested or because a rotation occurred).
+    fn append_batch(&self, records: &[&RemoteAuditRecord], sync_data: bool) -> io::Result<bool> {
+        if records.is_empty() {
+            return Ok(false);
+        }
+
+        let mut encoded = Vec::with_capacity(records.len());
+        for record in records {
+            encoded.push(format!(
+                "{}\n",
+                serde_json::to_string(record).map_err(io::Error::other)?
+            ));
+        }
 
         let lock = path_mutex(&self.audit_dir, REMOTE_AUDIT_FILE_NAME);
         let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
@@ -327,7 +352,7 @@ impl RemoteAuditLogger {
         ensure_private_audit_dir(&self.audit_dir)?;
         ensure_private_or_absent_regular_file(&self.active_path, self.config.max_file_bytes)?;
 
-        let current_len = match std::fs::symlink_metadata(&self.active_path) {
+        let mut current_len = match std::fs::symlink_metadata(&self.active_path) {
             Ok(meta) => {
                 reject_unsafe_file_metadata(&self.active_path, &meta)?;
                 meta.len()
@@ -336,29 +361,442 @@ impl RemoteAuditLogger {
             Err(e) => return Err(e),
         };
 
-        if current_len > 0
-            && current_len.saturating_add(line_bytes.len() as u64) > self.config.max_file_bytes
-        {
-            rotate_locked(&self.active_path, self.config.max_files)?;
+        let mut pending = Vec::<u8>::new();
+        let mut did_rotate = false;
+
+        for line in &encoded {
+            let line_bytes = line.as_bytes();
+            if current_len > 0
+                && current_len.saturating_add(line_bytes.len() as u64) > self.config.max_file_bytes
+            {
+                let mut file = private_fs::open_private_append(&self.active_path)?;
+                if !pending.is_empty() {
+                    file.write_all(&pending)?;
+                    pending.clear();
+                }
+                // Always sync the outgoing generation before renaming it to `.1`, including when
+                // earlier unsynced read-only batches populated `active_path`.
+                sync_file_data(&file)?;
+                drop(file);
+                rotate_locked(&self.active_path, self.config.max_files)?;
+                current_len = 0;
+                did_rotate = true;
+            }
+            pending.extend_from_slice(line_bytes);
+            current_len = current_len.saturating_add(line_bytes.len() as u64);
         }
 
-        let mut file = private_fs::open_private_append(&self.active_path)?;
-        file.write_all(line_bytes)?;
-        file.sync_data()
+        if !pending.is_empty() {
+            let mut file = private_fs::open_private_append(&self.active_path)?;
+            file.write_all(&pending)?;
+            if sync_data || did_rotate {
+                sync_file_data(&file)?;
+                return Ok(true);
+            }
+            return Ok(false);
+        }
+
+        Ok(did_rotate)
+    }
+
+    /// Durably flush the active audit file if it exists, without following symlinks or widening
+    /// permissions.
+    fn sync_active(&self) -> io::Result<()> {
+        let lock = path_mutex(&self.audit_dir, REMOTE_AUDIT_FILE_NAME);
+        let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
+
+        ensure_private_audit_dir(&self.audit_dir)?;
+        match std::fs::symlink_metadata(&self.active_path) {
+            Ok(meta) => reject_unsafe_file_metadata(&self.active_path, &meta)?,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e),
+        }
+        ensure_private_or_absent_regular_file(&self.active_path, self.config.max_file_bytes)?;
+        let file = private_fs::open_private_append(&self.active_path)?;
+        sync_file_data(&file)
     }
 }
 
-/// Best-effort recording helper for production ingress paths: writes to
-/// `<data_dir>/audit/remote-calls.jsonl` and emits a metadata-free warning on IO/security error.
+fn sync_file_data(file: &File) -> io::Result<()> {
+    file.sync_data()
+}
+
+/// Conservative allowlist of read-only remote audit action names whose `Ok` outcomes may be
+/// buffered and synced periodically instead of triggering an immediate `sync_data()` barrier.
+/// Any unknown, mutating, or non-`Ok` event syncs immediately on the background writer thread.
+pub fn is_read_only_audit_action(action: &str) -> bool {
+    matches!(
+        action,
+        "ui_new_thread_options"
+            | "ui_list_refs"
+            | "fleet_update_report"
+            | "host_diagnostics"
+            | "brain_fence_confirm"
+            | "read_thread"
+            | "read_thread_options"
+            | "list_threads"
+            | "status_thread"
+            | "wait_thread"
+            | "decision_list"
+            | "decision_read"
+            | "artifact_open"
+            | "artifact_read"
+            | "ui_artifact_read"
+            | "ui_asset_open"
+            | "ui_asset_read"
+    ) || action.starts_with("queue_read")
+        || action.starts_with("project_read")
+        || action.starts_with("surface_read")
+}
+
+enum AuditCommand {
+    Append {
+        data_dir: PathBuf,
+        record: RemoteAuditRecord,
+        sync_now: bool,
+    },
+    AppendAndFlush {
+        data_dir: PathBuf,
+        record: RemoteAuditRecord,
+        reply: tokio::sync::oneshot::Sender<()>,
+    },
+    Flush {
+        data_dir: Option<PathBuf>,
+        reply: mpsc::SyncSender<()>,
+    },
+}
+
+struct AuditWriter {
+    tx: mpsc::SyncSender<AuditCommand>,
+}
+
+impl AuditWriter {
+    fn global() -> &'static Self {
+        static WRITER: OnceLock<AuditWriter> = OnceLock::new();
+        WRITER.get_or_init(Self::spawn)
+    }
+
+    fn spawn() -> Self {
+        let (tx, rx) = mpsc::sync_channel(AUDIT_WRITER_QUEUE_CAPACITY);
+        let spawned = std::thread::Builder::new()
+            .name("goat2-remote-audit".into())
+            .spawn(move || run_audit_writer(rx, AUDIT_PERIODIC_SYNC_INTERVAL));
+        if let Err(err) = spawned {
+            tracing::warn!(
+                target: "goat2_host_kit::remote_audit",
+                kind = ?err.kind(),
+                "failed to spawn background remote audit writer thread"
+            );
+        }
+        Self { tx }
+    }
+}
+
+fn run_audit_writer(rx: mpsc::Receiver<AuditCommand>, sync_interval: Duration) {
+    let _ = run_audit_writer_counted(rx, sync_interval);
+}
+
+fn run_audit_writer_counted(rx: mpsc::Receiver<AuditCommand>, sync_interval: Duration) -> u64 {
+    let mut pending_sync: HashMap<PathBuf, Instant> = HashMap::new();
+    let mut batch: Vec<AuditCommand> = Vec::with_capacity(AUDIT_WRITER_MAX_BATCH);
+    let mut sync_count = 0u64;
+
+    loop {
+        sync_count += flush_due_syncs(&mut pending_sync, sync_interval);
+        let first =
+            if let Some(next_deadline) = earliest_sync_deadline(&pending_sync, sync_interval) {
+                let wait = next_deadline.saturating_duration_since(Instant::now());
+                match rx.recv_timeout(wait) {
+                    Ok(cmd) => cmd,
+                    Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                }
+            } else {
+                match rx.recv() {
+                    Ok(cmd) => cmd,
+                    Err(mpsc::RecvError) => break,
+                }
+            };
+
+        batch.clear();
+        batch.push(first);
+        while batch.len() < AUDIT_WRITER_MAX_BATCH {
+            match rx.try_recv() {
+                Ok(cmd) => batch.push(cmd),
+                Err(mpsc::TryRecvError::Empty | mpsc::TryRecvError::Disconnected) => break,
+            }
+        }
+
+        sync_count += process_audit_batch(&mut batch, &mut pending_sync, sync_interval);
+    }
+
+    for (dir, _) in pending_sync.drain() {
+        if RemoteAuditLogger::for_data_dir(&dir).sync_active().is_ok() {
+            sync_count += 1;
+        }
+    }
+    sync_count
+}
+
+fn earliest_sync_deadline(
+    pending_sync: &HashMap<PathBuf, Instant>,
+    sync_interval: Duration,
+) -> Option<Instant> {
+    pending_sync
+        .values()
+        .min()
+        .map(|oldest| *oldest + sync_interval)
+}
+
+fn flush_due_syncs(pending_sync: &mut HashMap<PathBuf, Instant>, sync_interval: Duration) -> u64 {
+    if pending_sync.is_empty() {
+        return 0;
+    }
+    let now = Instant::now();
+    let due: Vec<PathBuf> = pending_sync
+        .iter()
+        .filter(|&(_, since)| now.saturating_duration_since(*since) >= sync_interval)
+        .map(|(dir, _)| dir.clone())
+        .collect();
+    let mut synced = 0u64;
+    for dir in due {
+        pending_sync.remove(&dir);
+        match RemoteAuditLogger::for_data_dir(&dir).sync_active() {
+            Ok(()) => synced += 1,
+            Err(err) => {
+                tracing::warn!(
+                    target: "goat2_host_kit::remote_audit",
+                    kind = ?err.kind(),
+                    "failed periodic sync of remote invocation audit log"
+                );
+            }
+        }
+    }
+    synced
+}
+
+fn process_audit_batch(
+    batch: &mut Vec<AuditCommand>,
+    pending_sync: &mut HashMap<PathBuf, Instant>,
+    sync_interval: Duration,
+) -> u64 {
+    let mut synced = 0u64;
+    let items = std::mem::take(batch);
+    let mut iter = items.into_iter().peekable();
+    while let Some(cmd) = iter.next() {
+        match cmd {
+            AuditCommand::Append {
+                data_dir,
+                record,
+                sync_now,
+            } => {
+                let mut records = vec![record];
+                let mut should_sync = sync_now;
+                while let Some(AuditCommand::Append {
+                    data_dir: next_dir, ..
+                }) = iter.peek()
+                {
+                    if next_dir != &data_dir {
+                        break;
+                    }
+                    if let Some(AuditCommand::Append {
+                        record: next_rec,
+                        sync_now: next_sync,
+                        ..
+                    }) = iter.next()
+                    {
+                        should_sync |= next_sync;
+                        records.push(next_rec);
+                    }
+                }
+                if pending_sync
+                    .get(&data_dir)
+                    .is_some_and(|since| since.elapsed() >= sync_interval)
+                {
+                    should_sync = true;
+                }
+                let refs: Vec<&RemoteAuditRecord> = records.iter().collect();
+                match RemoteAuditLogger::for_data_dir(&data_dir).append_batch(&refs, should_sync) {
+                    Ok(true) => {
+                        synced += 1;
+                        pending_sync.remove(&data_dir);
+                    }
+                    Ok(false) => {
+                        pending_sync.entry(data_dir).or_insert_with(Instant::now);
+                    }
+                    Err(err) => {
+                        let surface = records[0].surface;
+                        tracing::warn!(
+                            target: "goat2_host_kit::remote_audit",
+                            ?surface,
+                            kind = ?err.kind(),
+                            "failed to append remote invocation audit record"
+                        );
+                    }
+                }
+            }
+            AuditCommand::AppendAndFlush {
+                data_dir,
+                record,
+                reply,
+            } => {
+                let surface = record.surface;
+                match RemoteAuditLogger::for_data_dir(&data_dir).append_batch(&[&record], true) {
+                    Ok(did_sync) => {
+                        if did_sync {
+                            synced += 1;
+                        }
+                        pending_sync.remove(&data_dir);
+                    }
+                    Err(err) => {
+                        tracing::warn!(
+                            target: "goat2_host_kit::remote_audit",
+                            ?surface,
+                            kind = ?err.kind(),
+                            "failed to append remote invocation audit record"
+                        );
+                    }
+                }
+                let _ = reply.send(());
+            }
+            AuditCommand::Flush { data_dir, reply } => {
+                match data_dir {
+                    Some(dir) => {
+                        if pending_sync.remove(&dir).is_some() {
+                            match RemoteAuditLogger::for_data_dir(&dir).sync_active() {
+                                Ok(()) => synced += 1,
+                                Err(err) => {
+                                    tracing::warn!(
+                                        target: "goat2_host_kit::remote_audit",
+                                        kind = ?err.kind(),
+                                        "failed to flush remote invocation audit log"
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    None => {
+                        for (dir, _) in pending_sync.drain() {
+                            match RemoteAuditLogger::for_data_dir(&dir).sync_active() {
+                                Ok(()) => synced += 1,
+                                Err(err) => {
+                                    tracing::warn!(
+                                        target: "goat2_host_kit::remote_audit",
+                                        kind = ?err.kind(),
+                                        "failed to flush remote invocation audit log"
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+                let _ = reply.send(());
+            }
+        }
+    }
+    synced
+}
+
+/// Best-effort recording helper for production ingress paths: offloads writes off Tokio async
+/// worker threads onto the dedicated background audit writer, syncing immediately for mutating,
+/// security-sensitive, or non-`Ok` outcomes and batching/periodically syncing read-only polls.
 pub fn record_remote_audit_best_effort(data_dir: &Path, input: RemoteAuditInput) {
+    let sync_now =
+        input.outcome != RemoteAuditOutcome::Ok || !is_read_only_audit_action(&input.action);
+    record_remote_audit_best_effort_with_sync(data_dir, input, sync_now);
+}
+
+/// Best-effort recording helper with an explicit durability hint (`sync_now = true` for mutating
+/// or security-sensitive calls; `false` for read-only polls that sync periodically in the
+/// background). Never performs blocking filesystem I/O on the caller thread.
+pub fn record_remote_audit_best_effort_with_sync(
+    data_dir: &Path,
+    input: RemoteAuditInput,
+    sync_now: bool,
+) {
     let surface = input.surface;
-    if let Err(err) = RemoteAuditLogger::for_data_dir(data_dir).record(input) {
-        tracing::warn!(
-            target: "goat2_host_kit::remote_audit",
-            ?surface,
-            kind = ?err.kind(),
-            "failed to append remote invocation audit record"
-        );
+    let record = RemoteAuditRecord::from_input(input);
+    let cmd = AuditCommand::Append {
+        data_dir: data_dir.to_path_buf(),
+        record,
+        sync_now,
+    };
+    if let Err(err) = AuditWriter::global().tx.try_send(cmd) {
+        let dropped = DROPPED_AUDIT_RECORDS.fetch_add(1, Ordering::Relaxed) + 1;
+        if dropped == 1 || dropped.is_multiple_of(100) {
+            tracing::warn!(
+                target: "goat2_host_kit::remote_audit",
+                ?surface,
+                dropped,
+                reason = match err {
+                    mpsc::TrySendError::Full(_) => "queue_full",
+                    mpsc::TrySendError::Disconnected(_) => "writer_disconnected",
+                },
+                "dropped remote invocation audit record"
+            );
+        }
+    }
+}
+
+/// Offloads a security-critical audit record off Tokio async worker threads and awaits durable
+/// completion (`sync_data()`) before returning.
+pub async fn record_remote_audit_durable_async(data_dir: PathBuf, input: RemoteAuditInput) {
+    let surface = input.surface;
+    let record = RemoteAuditRecord::from_input(input);
+    let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
+    let cmd = AuditCommand::AppendAndFlush {
+        data_dir: data_dir.clone(),
+        record: record.clone(),
+        reply: reply_tx,
+    };
+    let sent_ok = match AuditWriter::global().tx.try_send(cmd) {
+        Ok(()) => reply_rx.await.is_ok(),
+        Err(_) => false,
+    };
+    if !sent_ok {
+        let _ = tokio::task::spawn_blocking(move || {
+            if let Err(err) = RemoteAuditLogger::for_data_dir(&data_dir).append_record(&record) {
+                tracing::warn!(
+                    target: "goat2_host_kit::remote_audit",
+                    ?surface,
+                    kind = ?err.kind(),
+                    "failed to append durable remote invocation audit record"
+                );
+            }
+        })
+        .await;
+    }
+}
+
+/// Blocks until every previously enqueued background audit record across all data directories has
+/// been written and synced to disk.
+pub fn flush_remote_audit() {
+    let (tx, rx) = mpsc::sync_channel(1);
+    if AuditWriter::global()
+        .tx
+        .send(AuditCommand::Flush {
+            data_dir: None,
+            reply: tx,
+        })
+        .is_ok()
+    {
+        let _ = rx.recv();
+    }
+}
+
+/// Blocks until every previously enqueued background audit record for `data_dir` has been written
+/// and synced to disk.
+pub fn flush_remote_audit_for(data_dir: &Path) {
+    let (tx, rx) = mpsc::sync_channel(1);
+    if AuditWriter::global()
+        .tx
+        .send(AuditCommand::Flush {
+            data_dir: Some(data_dir.to_path_buf()),
+            reply: tx,
+        })
+        .is_ok()
+    {
+        let _ = rx.recv();
     }
 }
 

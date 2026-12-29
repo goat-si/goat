@@ -1,8 +1,5 @@
-//! RL-C1 spend meter, host side: each GitHub credential's spend as the running forge helper counted
-//! it (`quota.spend`), for `host.diagnostics` forgeQuota and the hourly host log line. The host asks
-//! only with the credential it would use for that origin now, and only a helper that is already
-//! running; any failure, including an older helper that does not know the method, is shown as
-//! spend unavailable.
+//! Read `quota.spend` for diagnostics and hourly logs using only the currently selected
+//! credential for each GitHub origin. Failed or unsupported reads report unavailable.
 
 use std::time::Duration;
 
@@ -13,16 +10,15 @@ use super::{ForgeHost, ForgeQuotaEntry};
 use crate::forge::credentials::CredentialIdentity;
 use crate::forge::spend::{SpendReport, parse_spend};
 
-/// One read of every credential's spend must not hold diagnostics up for long: this bounds the
-/// whole read, however many credentials there are.
+/// One diagnostics deadline covers all credentials.
 const SPEND_READ_DEADLINE: Duration = Duration::from_secs(5);
 /// Credentials asked at once within that deadline.
 const SPEND_READ_CONCURRENCY: usize = 4;
 
-/// What the helper said one credential spent.
+/// GitHub usage for a single credential.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ForgeSpend {
-    /// The helper is stopped, older than `quota.spend`, or the credential changed since.
+    /// The read failed, timed out, lacked backend support or lost its credential.
     Unavailable,
     Available(SpendReport),
 }
@@ -35,10 +31,8 @@ impl ForgeHost {
         };
         let reports = service.quota_report();
         let deadline = tokio::time::Instant::now() + SPEND_READ_DEADLINE;
-        // In report order, a few at a time, all against the one deadline: a credential still
-        // waiting for its turn when the deadline passes is shown unavailable at once. The reads are
-        // boxed into a Vec first: a stream over a borrowing closure trips rustc's higher-ranked
-        // Send check where the host spawns the hourly log loop.
+        // Keep report order. Queued reads share the deadline and expire as unavailable. Box first
+        // to satisfy the hourly task's higher-ranked Send bound.
         let reads: Vec<BoxFuture<'_, Option<ForgeSpend>>> = reports
             .iter()
             .map(|report| {

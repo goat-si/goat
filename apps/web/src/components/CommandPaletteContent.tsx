@@ -6,11 +6,7 @@ import { Command, CommandFooter, CommandInput, CommandPanel } from "./ui/command
 import { Kbd, KbdGroup } from "./ui/kbd";
 import { restoreBrowseSelection, type PendingInputSelection } from "./CommandPaletteSelection";
 
-/**
- * A view replacing another inside an open dialog mounts with focus on the body,
- * left there by the removed input. Claim it so typing cannot reach the composer
- * behind the modal. On first open the dialog's own initial focus handles it.
- */
+/** Replacing the input leaves focus on the body, where typing can reach the composer. The dialog handles first open. */
 function claimFocusInOpenDialog(input: HTMLInputElement | null) {
   if (!input) return;
   const active = input.ownerDocument.activeElement;

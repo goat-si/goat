@@ -113,7 +113,6 @@ export function createCodeViewFileReveal() {
       // A patch-only diff holds no unchanged lines, and `revealLine` declines to expand it. The
       // viewer's own expander loads the file first, so a line outside every hunk is opened with it.
       if (diff?.isPartial && rendered.instance.expandHunk) {
-        // Wait for the file contents the expander asked for.
         if (pending.loadingFile) return;
         const { expandHunk } = rendered.instance;
         // A removed line is always in a hunk, and a deleted file has no contents to load.

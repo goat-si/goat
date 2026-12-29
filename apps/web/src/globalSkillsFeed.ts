@@ -1,6 +1,4 @@
-// Shared HostClient-scoped reactive store for GlobalSkills inventory and settings invalidation (Web-S1).
-// Shared by Settings › Skills & MCP (skillsMcpHost.ts) and composer triggers (useComposerTriggerSources.ts)
-// so rescan, removal, disable/enable toggles, and HostClient reconnects propagate immediately.
+// Settings and composer share one inventory per client so edits and reconnects reach both immediately.
 import { useSyncExternalStore } from "react";
 import type { GlobalSkillEntry, GlobalSkillsInventory, HostSettings } from "@goat2/contracts-rs";
 import type { HostClient } from "./host/client.ts";
@@ -377,7 +375,6 @@ function getStore(client: HostClient): GlobalSkillsClientStore {
   return store;
 }
 
-/** Subscribes to the shared HostClient-scoped GlobalSkills feed (zero useEffect / zero manual memo). */
 export function useGlobalSkillsFeed(client: HostClient | null): GlobalSkillsFeedSnapshot {
   const store = client ? getStore(client) : EMPTY_STORE;
   return useSyncExternalStore(store.subscribe, store.getSnapshot, store.getServerSnapshot);

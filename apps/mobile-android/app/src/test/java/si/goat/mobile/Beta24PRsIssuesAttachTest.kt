@@ -577,11 +577,11 @@ class Beta24PRsIssuesAttachTest {
     }
 
     @Test
-    fun ap11_aFileWhoseAppDoesNotNameItsSizeIsMeasured() {
+    fun ap11_aFileWhoseAppDoesNotNameItsSizeIsMeasured() = runBlocking {
         java.io.RandomAccessFile(File(context.cacheDir, "silent.mp4"), "rw").use { it.setLength(30L * 1024 * 1024) }
         org.robolectric.Robolectric.setupContentProvider(SilentProvider::class.java, "com.example.silent")
         val intent = Intent(Intent.ACTION_SEND).setType("video/mp4").putExtra(Intent.EXTRA_STREAM, Uri.parse("content://com.example.silent/silent.mp4"))
-        val destination = ShareIntentIntake.routeShareIntent(context, intent, null, { env, id -> "$env::$id" }, null)
+        val destination = ShareIntentIntake.routeShareIntentAsync(context, intent, null, { env, id -> "$env::$id" }, null)
         assertEquals(ShareIntentIntake.RouteDestination.REJECTED, destination)
         assertEquals("'silent.mp4' exceeds the 25 MB attachment limit.", ShadowToast.getTextOfLatestToast())
     }

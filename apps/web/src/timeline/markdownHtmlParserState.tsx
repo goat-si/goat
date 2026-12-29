@@ -1,4 +1,3 @@
-// Markdown that needs the HTML parser before its chunk arrived (lib/markdown/markdownHtmlParser.ts).
 import { useSyncExternalStore, type ReactElement } from "react";
 import {
   loadMarkdownHtmlParser,
@@ -13,10 +12,7 @@ import { isProvisionalMarkdown, provisionalMarkdown } from "../components/chat/m
 export const useMarkdownHtmlParserState = (): MarkdownHtmlParserState =>
   useSyncExternalStore(subscribeMarkdownHtmlParser, markdownHtmlParserState, markdownHtmlParserState);
 
-/**
- * The message's element, drawn again once the parser arrives (its state is an argument so the compiled caller does).
- * When the parser did not load, a message that needs it shows its source as plain text with a retry.
- */
+/** Pass parser state explicitly so the compiled caller renders again when the parser loads. */
 export function renderMarkdownWithParser(
   render: (text: string) => ReactElement,
   text: string,

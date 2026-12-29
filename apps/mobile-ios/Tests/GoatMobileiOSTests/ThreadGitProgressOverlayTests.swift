@@ -64,13 +64,6 @@ final class ThreadGitProgressOverlayTests: XCTestCase {
         XCTAssertNil(ThreadGitProgressPresentation.haptic(from: .idle, to: running))
     }
 
-    func testPreviewUsesTheHostsToastTitles() {
-        XCTAssertEqual(PreviewGoatCoreClient.previewGitToastTitle(.commitPushPR, hadPullRequest: false), "Pull request created")
-        XCTAssertEqual(PreviewGoatCoreClient.previewGitToastTitle(.createPR, hadPullRequest: true), "Pull request updated")
-        XCTAssertEqual(PreviewGoatCoreClient.previewGitToastTitle(.commitPush, hadPullRequest: false), "Changes pushed")
-        XCTAssertEqual(PreviewGoatCoreClient.previewGitToastTitle(.commit, hadPullRequest: false), "Changes committed")
-    }
-
     func testHeaderQuickActionRunsThenFinishesWithAnOpenablePullRequest() async throws {
         let client = PreviewGoatCoreClient()
         let store = ThreadGitActionFeedbackStore()

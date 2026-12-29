@@ -21,7 +21,6 @@ export function canRequestHelperPermission(desktop: DesktopBridge | undefined): 
   return typeof desktop?.requestComputerUsePermission === "function";
 }
 
-/** The helper's grant for `pane` right after its prompt. */
 export function promptGrantedPane(outcome: PermissionPromptOutcome | null, pane: SetupPane): boolean {
   if (outcome?.outcome !== "requested") return false;
   return pane === "accessibility" ? outcome.accessibility : outcome.screenRecording;
@@ -48,11 +47,7 @@ async function requestHelperPermission(desktop: DesktopBridge | undefined): Prom
   }
 }
 
-/**
- * Allow for one pane: the helper's own macOS prompt first, then System Settings (`via: "settings"`)
- * or the drag guide (`via: "guide"`) for a pane that is still off. A standalone or helperless host
- * opens nothing when the caller has somewhere better to send the person (`openWithoutHelper: false`).
- */
+/** Callers with their own fallback can suppress Settings and the guide when the helper is missing or unreachable. */
 export async function allowComputerUsePane(
   pane: SetupPane,
   desktop: DesktopBridge | undefined,

@@ -1,5 +1,3 @@
-// Lightweight external store for the Help & Capabilities and Report a Problem dialogs.
-// Uses useSyncExternalStore with zero React effect hooks.
 import { useSyncExternalStore } from "react";
 
 export type HelpTopicId =

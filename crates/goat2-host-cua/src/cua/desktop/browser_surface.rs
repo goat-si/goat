@@ -351,13 +351,9 @@ pub fn group_refusal(bound: &BoundWindow) -> Option<AppError> {
     is_browser(bound).then(|| refusal(Reason::Unverified))
 }
 
-/// Refined single-call browser group refusal (`DF-410`):
-/// - Non-browser windows and non-guarded methods (such as native menu bar `invoke_menu`) are not
-///   refused as web content.
-/// - If this member itself targets web content, the address bar, or invalid mixed targets, report
-///   that exact refusal reason instead of generic `Reason::Unverified`.
-/// - Otherwise (when sibling members were not preflighted together), refuse `Reason::Unverified`
-///   so an unverified sibling cannot ride along.
+/// Skip non-browser windows and unguarded methods. Report specific web, address bar or
+/// mixed-target errors first. Without joint preflight, refuse otherwise valid members as
+/// `Unverified` because siblings remain unchecked.
 pub fn group_refusal_for(
     bound: &BoundWindow,
     method: &str,
@@ -373,10 +369,8 @@ pub fn group_refusal_for(
     }
 }
 
-/// Full-batch browser surface inspection used by `preflight_batch` (`DF-410`):
-/// inspects every guarded member before any of them is sent. Allows batches where EVERY member is
-/// verified native browser chrome/dialog/sheet, and returns `(offending_index, exact_error)` if
-/// any member targets web content, the address bar, or an unverified browser element.
+/// Before dispatch, verify every guarded step targets native chrome, a dialog or sheet. Return
+/// the offending index and exact error on failure.
 #[allow(clippy::type_complexity)] // Internal batch member tuple slice.
 pub fn group_refusal_batch<'a, F>(
     members: &[(

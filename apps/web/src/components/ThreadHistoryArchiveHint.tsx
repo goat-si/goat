@@ -16,10 +16,7 @@ const LABELS = {
   },
 } as const;
 
-/**
- * Says that a thread's tool history is outside the database before anyone opens it. Title rows
- * have room for an icon only; the detail lives in the tooltip either way.
- */
+/** Title rows fit only the icon, so the tooltip always explains where the tool history lives. */
 export function ThreadHistoryArchiveHint(props: {
   readonly state: OrchestrationV2ThreadHistoryArchive | undefined;
   readonly variant: "icon" | "text";

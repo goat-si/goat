@@ -1,5 +1,6 @@
 package si.goat.mobile
 
+import si.goat.mobile.testsupport.MemoryKv
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import java.util.concurrent.ConcurrentHashMap
@@ -318,13 +319,6 @@ class Beta19GitArtifactsPrsNotesDiffTest {
     // S1-P0-16: Artifacts viewer write mutations must NOT wipe cache on LocalUiOnly
     // -------------------------------------------------------------------------
 
-    private class MemoryKv : ArtifactKeyValueStore {
-        private val map = linkedMapOf<String, String>()
-        override fun read(key: String): String? = map[key]
-        override fun write(key: String, value: String) { map[key] = value }
-        override fun remove(key: String) { map.remove(key) }
-        override fun keys(prefix: String): List<String> = map.keys.filter { it.startsWith(prefix) }
-    }
 
     @Test
     fun s1P016_artifactViewerWriteLocalUiOnlyShowsActionErrorWithoutWipingCache() = runTest {

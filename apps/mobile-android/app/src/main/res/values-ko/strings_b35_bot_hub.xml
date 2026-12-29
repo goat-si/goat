@@ -1,7 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<resources>
-    <string name="b35_bot_send_hub_moving">봇이 다른 메인 기기로 옮겨 가는 중이라 메시지를 보내지 못했어요. 옮기기가 끝나면 다시 보내 주세요.</string>
-    <string name="b35_bot_send_hub_unreachable">연결된 기기가 메인 기기에 닿지 못해 메시지를 보내지 못했어요. 연결을 확인하고 다시 보내 주세요.</string>
-    <string name="b35_bot_send_hub_locked">연결된 기기가 메인 기기에 합류를 마칠 때까지 메인 기기가 잠겨 있어 메시지를 보내지 못했어요. 기기들을 온라인으로 두고 다시 보내 주세요.</string>
-    <string name="b35_bot_send_hub_busy">메인 기기가 지금 이 메시지를 받지 못해 보내지 못했어요. 연결을 확인하고 다시 보내 주세요.</string>
-</resources>

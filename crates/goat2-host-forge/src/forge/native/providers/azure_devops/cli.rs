@@ -1,6 +1,6 @@
-//! The REST implementation of v1's `AzureDevOpsPullRequestCli` (`apps/forge-helper/src/drivers/azure-devops-pr-rest.ts`):
-//! one [Scope] per helper `execute` call, which learns the viewer and the project id on the way and
-//! records the rate-limit time of the last refusal.
+//! `apps/forge-helper/src/drivers/azure-devops-pr-rest.ts` implements v1
+//! `AzureDevOpsPullRequestCli`. Each [Scope] tracks one call's viewer, project ID and latest
+//! rate-limit time.
 
 use std::collections::HashMap;
 
@@ -39,7 +39,6 @@ pub(super) enum CliError {
 
 pub(super) type CliResult<T> = Result<T, CliError>;
 
-/// Everything one admitted `execute` needs.
 pub(super) struct Scope<'a> {
     pub http: &'a HttpPool,
     pub rest: &'a Rest,
@@ -50,7 +49,6 @@ pub(super) struct Scope<'a> {
     viewer: Option<Viewer>,
 }
 
-/// One page of v1 `listPullRequests`.
 pub(super) struct ListPage {
     pub items: Vec<PullRequest>,
     pub truncated: bool,
@@ -182,8 +180,7 @@ impl<'a> Scope<'a> {
         Ok(id)
     }
 
-    /// v1 `listPullRequests`: one row past the limit, raw rows counted so decoding cannot end
-    /// paging early, the cursor advanced by raw rows consumed.
+    /// Fetch one extra row. Count and advance by raw rows so decode skips cannot end paging.
     pub(super) async fn list_pull_requests(
         &mut self,
         state: &str,

@@ -10,7 +10,6 @@ import type { FleetHeatTier } from "@goat2/client/fleet-rows";
 import { cpuPercent, loadPerCore } from "@goat2/client/host-metrics";
 import type { EnvironmentId, HostStatusEntry } from "@goat2/contracts";
 
-/** What one environment answered about itself and the SSH hosts it reaches. */
 export interface FleetHostRead {
   readonly environmentId: EnvironmentId;
   readonly hosts: ReadonlyArray<HostStatusEntry>;
@@ -30,11 +29,8 @@ export function pushBounded<T>(
   return [...list.slice(Math.max(0, list.length + 1 - capacity)), item];
 }
 
-/**
- * Percentages from 0 to 100; load is the one-minute average. Null where the host sent none.
- * `at` is the host's own clock and only tells samples apart; `seenAt` is this client's clock,
- * so retention and ages hold when a host's clock is off.
- */
+/** CPU and memory are percentages, load is a one-minute average, and null means missing.
+ * Host time identifies samples while client time governs age and expiry despite clock skew. */
 export interface HostSample {
   readonly at: number;
   readonly seenAt: number;
@@ -63,11 +59,7 @@ function sampleOf(metrics: NonNullable<HostStatusEntry["metrics"]>, seenAt: numb
   };
 }
 
-/**
- * Appends each reachable host's newest sample. A repeated `sampledAt` (a cached read) adds
- * nothing, so recording the same reads twice is a no-op and returns the same map. Last-known
- * metrics of an unreachable host are not new readings and are not recorded.
- */
+/** Cached timestamps and unreachable hosts' last known metrics would duplicate readings. */
 export function recordHostSamples(
   history: HostHistory,
   reads: ReadonlyArray<FleetHostRead>,
@@ -189,10 +181,7 @@ export function fleetHostRows(input: {
   return rows;
 }
 
-/**
- * A reading's tier on the graph's thresholds. Without the graph's hysteresis: a value is
- * colored by what it is now, while the node's ring holds its tier through small dips.
- */
+/** Color readings at the current thresholds even when hysteresis keeps the graph ring in its previous tier. */
 export function signalTier(
   key: keyof typeof FLEET_HEAT_THRESHOLDS,
   value: number | null,
@@ -251,10 +240,7 @@ export function hottestHost(
 }
 
 
-/**
- * One SVG path for a series in a width x height box, values from 0 to `max`. Gaps (null) break
- * the line; a single value draws a short level stroke so it still reads as a reading.
- */
+/** Null breaks the line. Give isolated samples a short horizontal stroke so they stay visible. */
 export function sparklinePath(
   values: ReadonlyArray<number | null>,
   width: number,

@@ -3,11 +3,9 @@
 
 use super::*;
 
-/// The apps a person always-allowed in `thread` and has not revoked since, deduplicated by
-/// driver key, each with the name the person approved, sorted by app name (C5-47 invariant).
-/// Scans structured `RequestOpened.computer_use_app` (never the clamped summary); a `Withdrawn`
-/// revoke supersedes earlier `AcceptForSession` for that app. At most 256 (C5-47's bound); the
-/// oldest go first before sorting.
+/// Read approved names from structured `RequestOpened.computer_use_app`, never the clamped
+/// summary. A later `Withdrawn` overrides `AcceptForSession`. Deduplicate by driver key, drop the
+/// oldest beyond 256 and sort by name.
 pub fn always_allowed_apps_in<'a>(
     events: impl IntoIterator<Item = &'a LogEvent>,
     thread: &ThreadId,
@@ -54,11 +52,8 @@ pub fn always_allowed_apps_in<'a>(
     apps
 }
 
-/// Whether `card` is a thread a person talks to directly: a top-level person thread or a bot's
-/// own thread (main or member), never a child, worker or a bot's channel conversation (those
-/// have a parent). Owner 2026-12-06 (IMG_3251): a person who asks their bot for Computer Use is
-/// treated like one asking on their own thread; whether a given run was the person's is
-/// [person_started_in]'s question.
+/// A top-level person thread or bot's own thread (main or member), excluding children, workers and
+/// bot channel conversations. [person_started_in] checks individual runs.
 pub fn person_facing_thread(card: &ThreadCard) -> bool {
     card.parent.is_none() && matches!(card.kind, ThreadKind::User | ThreadKind::Bot)
 }
@@ -84,11 +79,8 @@ pub fn is_dispatched_agent_input(i: &goat2_contracts::InputAccepted) -> bool {
         && i.creation_source == Some(CreationSource::Mcp)
 }
 
-/// Whether an `InputAccepted` is a candidate initial remote-launch prompt written by
-/// `peer_launch.rs` (`from: User`, `kind: None`, `created_by: Agent`, `sender_thread_id: None`,
-/// `creation_source: Mcp`, `client_request_id: "remote:..."`). Never authorizes a run on its own;
-/// preserved in `DeskEvents` (`slim_desk_input`) so a direct human mid-run steer into Turn 1 of a
-/// Pen-2-launched thread can match the thread's exact launch key (`is_remote_launch_input_for`).
+/// Preserve the `peer_launch.rs` prompt shape in `DeskEvents` for a human steer during a Pen 2
+/// launch. A candidate alone grants nothing. [is_remote_launch_input_for] checks the exact key.
 pub fn is_remote_launch_input_candidate(i: &goat2_contracts::InputAccepted) -> bool {
     i.from == InputSource::User
         && i.kind.is_none()
@@ -106,10 +98,8 @@ pub struct RemoteLaunchOrigin {
     pub origin_thread_id: String,
 }
 
-/// Whether `i` is the exact initial remote-launch prompt for `origin` (either unkeyed
-/// `remote:{thread_id}:launch` or keyed `remote:{peer_node_id}:{origin_thread_id}:launch:{key}`).
-/// Colon-safe: strips `"remote:"`, splits a single non-empty `peer_node_id`, then matches the exact
-/// `{origin_thread_id}:launch:` prefix with a non-empty trimmed dedupe key.
+/// Match `remote:{thread_id}:launch` or `remote:{peer_node_id}:{origin_thread_id}:launch:{key}`.
+/// Split only the nonempty peer ID, match the exact origin prefix and require a nonblank key.
 pub fn is_remote_launch_input_for(
     i: &goat2_contracts::InputAccepted,
     origin: &RemoteLaunchOrigin,
@@ -140,16 +130,12 @@ pub fn is_remote_launch_input_for(
         .is_some_and(|key| !key.trim().is_empty())
 }
 
-/// `client_request_id` prefixes of the System inputs the host itself writes to relay what it
-/// observed: a pull request watch update (`core/pr_watch`) and a background wait's result
-/// (`core/wait_promotion.rs`). A scheduled firing, an approved escalation or a merge receipt is
-/// a System input too, but none of these keys.
+/// System wake keys for PR watches and background waits. Scheduled firings, approved escalations
+/// and merge receipts are also System inputs but never use these keys.
 pub const HOST_WAKE_SYSTEM_PREFIXES: [&str; 2] = ["pr-watch:", "background-wait:"];
 
-/// Whether an `InputAccepted` is a host wake: data the host relays into the thread (a local
-/// child's or remote peer's report, a pull request watch update, a background wait's result),
-/// never a command typed by a person or sent by an agent. A wake carries no author, sender or
-/// creation source: anything an agent or channel sent has one of them and is not a wake.
+/// Host-relayed child or peer reports, PR updates and background results carry no author, sender
+/// or creation source. Any such metadata rules out a wake.
 pub fn is_host_wake_input(i: &goat2_contracts::InputAccepted) -> bool {
     if i.kind.is_some()
         || i.created_by.is_some()
@@ -167,14 +153,10 @@ pub fn is_host_wake_input(i: &goat2_contracts::InputAccepted) -> bool {
     }
 }
 
-/// Whether `run` of the thread `card` was started by a person (owner 2026-12-01: only such runs
-/// inherit Always allow). Fails closed: the thread must be one a person talks to directly
-/// ([person_facing_thread]), and every input in the run's run.started (at least one) must be an
-/// input the person typed (InputSource::User, kind None, not created by an agent or the system,
-/// not through MCP or a provider), or a host wake ([is_host_wake_input]) batched next to at
-/// least one such input (a report that arrived seconds after the person's message is data in
-/// the person's run). A batch with any other non-person input, a batch of wakes only, or a run
-/// the log does not show, is not person-started.
+/// Only person-started runs inherit Always allow. Require a logged start on a
+/// [person_facing_thread] with at least one direct user input and only direct user inputs or
+/// [is_host_wake_input] data. Wakes alone, agent, system-authored commands, MCP and provider
+/// inputs fail closed.
 pub fn person_started_in<'a>(
     card: &ThreadCard,
     events: impl IntoIterator<Item = &'a LogEvent>,
@@ -325,18 +307,11 @@ fn parse_legacy_local_question_hash(client_request_id: &str) -> Option<String> {
     }
 }
 
-/// Inspects every input that started or steered into `run` (`RunStarted`, in-flight
-/// `InputSteering`, and non-declined/non-refused `InputDelivered`). Fails closed if `run` is
-/// missing, has no starting inputs, or includes any input from an unauthorized source.
-///
-/// Host wakes ([is_host_wake_input]: a child's or remote peer's report, a pull request watch
-/// update, a background wait's result) are data the host relays. In a run that holds at least one
-/// person-authored input they never poison it: the person is driving that run, and a report
-/// that arrived seconds later (batched into its start or steered into it) is part of what the
-/// person's run reads (owner 2026-12-10, live coordinator bug). Their child-wake dependencies are
-/// then not needed. A run with no person input keeps the old rules: an owned local child's wake
-/// is a dependency to verify, any other wake fails closed (#4917: remote data alone never
-/// authorizes FullAccess computer use).
+/// Inspect starting inputs, pending steers and deliveries except declines and refusals. A missing
+/// run, empty start or unauthorized source fails closed. With a person driving,
+/// [is_host_wake_input] reports and updates count as data without child dependencies. Otherwise
+/// verify each owned local child wake and reject other wakes. Remote data alone never authorizes
+/// FullAccess.
 pub fn inspect_run_inputs_in<'a>(
     events: impl IntoIterator<Item = &'a LogEvent>,
     run: &RunId,
@@ -352,16 +327,10 @@ pub fn inspect_run_inputs_in<'a>(
     )
 }
 
-/// [inspect_run_inputs_in] for a run judged at a dispatch point (a child it launched, a report it
-/// sent): `late_steers` are the inputs steered into `run` that the run had not accepted yet at
-/// that point. A late person input neither authorizes nor poisons the run there, so a person's
-/// steer never vouches after the fact for what the run did before it (owner 2026-12-11). Every
-/// other late input still counts against the run (fails closed).
-///
-/// In a run that holds an on-time person input the person drives the run: inputs from the
-/// thread's own verified local ancestors (`allowed_senders`: a launch message, a `thread.send`
-/// follow-up) are data there like host wakes, so their sender runs need no verification. Agent
-/// input from any other thread still fails closed.
+/// Judge [inspect_run_inputs_in] at dispatch time. A person's `late_steers` neither authorize nor
+/// disqualify earlier actions. Other late inputs still undergo checks. With an on-time person
+/// input, verified local ancestors in `allowed_senders` may provide data without sender-run
+/// checks. Agent inputs from other threads still fail closed.
 pub fn inspect_run_inputs_before<'a>(
     events: impl IntoIterator<Item = &'a LogEvent>,
     run: &RunId,
@@ -379,12 +348,9 @@ pub fn inspect_run_inputs_before<'a>(
     )
 }
 
-/// [inspect_run_inputs_before] with optional `remote_launch` metadata for a Pen-2-launched
-/// `ThreadKind::User` thread. When `remote_launch` is `Some(origin)`, that thread's exact initial
-/// remote-launch prompt (`is_remote_launch_input_for`) is waived ONLY when it is in `started_set`
-/// AND an accepted on-time person input drives the run (`has_person == true`). Without a person
-/// input — or if such an input ever arrives as a mid-run steer (`!started_set.contains(id)`) — it
-/// fails closed (`RunInputProvenance::Unauthorized`).
+/// For a Pen 2 user thread, waive only its exact [is_remote_launch_input_for] prompt in the
+/// starting batch when an on-time person input drives the run. A remote prompt steered in later or
+/// lacking that person input is unauthorized.
 pub fn inspect_run_inputs_with_origin<'a>(
     events: impl IntoIterator<Item = &'a LogEvent>,
     run: &RunId,
@@ -538,12 +504,9 @@ pub fn inspect_run_inputs_with_origin<'a>(
     }
 }
 
-/// Whether every input that started or steered into `run` came from either a person directly
-/// ([is_person_authored_input]) or a verified local ancestor in `allowed_senders`
-/// ([is_dispatched_agent_input]). Fails closed when `run` is absent, has no starting inputs, or
-/// includes any input (initial batch, in-flight steer, or delivered steer) from an unauthorized
-/// sender (such as an external channel, scheduled trigger, child wake, outside MCP client, or
-/// non-ancestor thread).
+/// Require a nonempty logged start. All starting inputs and pending or delivered steers must come
+/// directly from a person ([is_person_authored_input]) or a verified local ancestor
+/// ([is_dispatched_agent_input]). Other sources, including child wakes, fail closed.
 pub fn run_inputs_authorized_in<'a>(
     events: impl IntoIterator<Item = &'a LogEvent>,
     run: &RunId,
@@ -555,10 +518,8 @@ pub fn run_inputs_authorized_in<'a>(
     )
 }
 
-/// Whether `events` (one thread's log) hold a person-authored `@App` or `@Window` mention naming
-/// `app`, with no subsequent `Withdrawn` revoke of `app` on `thread` (#4443). Excluded apps,
-/// non-person inputs (system/scheduled/agent/MCP), other apps, and other threads count for
-/// nothing. Returns the canonical mentioned bundle id when admitted.
+/// Return the canonical bundle ID for a person-authored `@App` or `@Window` mention on this thread
+/// unless excluded or superseded by a `Withdrawn` revoke for that app.
 pub fn mentioned_app_admitted_in<'a>(
     events: impl IntoIterator<Item = &'a LogEvent>,
     thread: &ThreadId,
@@ -609,11 +570,9 @@ pub fn mentioned_app_admitted_in<'a>(
     admitted
 }
 
-/// Whether `events` (one thread's log) hold a person's Always allow for `app`: an engine-origin
-/// approval request whose id is this thread's request_id for `app` in its run (any attempt) and
-/// whose structured `computer_use_app` names `app`, resolved `AcceptForSession`, with no
-/// `Withdrawn` revoke of `app` after it. Excluded apps, agent-origin requests, other apps, other
-/// threads and every other outcome count for nothing.
+/// Require an engine approval for this thread, run and non-excluded app (any attempt), matching
+/// both request ID and structured `computer_use_app`. Only `AcceptForSession` without a later
+/// `Withdrawn` revoke counts.
 pub fn always_allowed_in<'a>(
     events: impl IntoIterator<Item = &'a LogEvent>,
     thread: &ThreadId,
@@ -671,11 +630,9 @@ pub fn answer_of(outcome: &RequestOutcome) -> Option<AppAnswer> {
     }
 }
 
-/// The latest attempt's state for `base` in `events`. Only engine-origin approval requests count.
-/// When `revoke_base` is given (app approvals), an engine-origin runless revoke resolved
-/// `Withdrawn` after an `AllowOnce` or `AlwaysAllow` decision invalidates that decision (yielding
-/// `ClosedAt(n)` so `answer` returns `None` and `ask` opens attempt `n + 1`). A `Deny` holds for
-/// the rest of the run even after a revoke.
+/// Latest engine approval attempt. With `revoke_base`, a later runless engine `Withdrawn` closes
+/// either allow as `ClosedAt(n)`, clearing the answer and advancing the next ask to `n + 1`. Deny
+/// survives revocation for the run.
 pub fn request_state_in<'a>(
     events: impl IntoIterator<Item = &'a LogEvent>,
     base: &RequestId,
@@ -745,10 +702,8 @@ pub fn request_state_in<'a>(
     }
 }
 
-/// If `run` currently has an unrevoked `AllowOnce` or `AlwaysAllow` decision for `app` in
-/// `events`, returns the exact card-approved app name from that run's approval request. Used by
-/// `revoke_at_cursor` so revoking a same-run `AllowOnce` (even without an earlier `AlwaysAllow`)
-/// writes a durable `Withdrawn` revoke record instead of allowing `desk.answer()` to resurrect it.
+/// Return the exact app name from this run's unrevoked allow. `revoke_at_cursor` needs it to
+/// record `Withdrawn` even for Allow once alone, preventing `desk.answer()` from reviving it.
 pub fn active_run_allowed_app<'a>(
     events: impl IntoIterator<Item = &'a LogEvent>,
     thread: &ThreadId,

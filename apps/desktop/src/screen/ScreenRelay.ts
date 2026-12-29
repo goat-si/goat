@@ -148,6 +148,8 @@ export interface ScreenRelayDeps {
   readonly clearTimer?: (timer: unknown) => void;
   /** Reconnect backoff after a lost connection (doubles up to max). */
   readonly retryMs?: { readonly min: number; readonly max: number };
+  /** Silence duration (ms) before a socket with no inbound frames/pings is dropped as a zombie (default 90 s). */
+  readonly livenessTimeoutMs?: number;
 }
 
 type Outcome = ScreenTabOutcome;
@@ -451,11 +453,14 @@ export function createScreenRelay(deps: ScreenRelayDeps) {
   const setTimer = deps.setTimer ?? ((run: () => void, ms: number) => setTimeout(run, ms));
   const clearTimer = deps.clearTimer ?? ((timer: unknown) => clearTimeout(timer as ReturnType<typeof setTimeout>));
   const retry = deps.retryMs ?? { min: 1_000, max: 30_000 };
+  const livenessMs = deps.livenessTimeoutMs ?? 90_000;
   let target: ScreenRelayTarget | null = null;
   let socket: RelaySocket | null = null;
   /** Sends the attach on the current connection (set per connection in open()). */
   let attachTo: ((own: RelaySocket) => void) | null = null;
   let timer: unknown = null;
+  let livenessTimer: unknown = null;
+  let lastHeardAt = 0;
   let backoff = retry.min;
   let attaches = 0;
   let attachReqId: string | null = null;
@@ -511,25 +516,25 @@ export function createScreenRelay(deps: ScreenRelayDeps) {
   const ports = new Map<string, { readonly port: AutomationPort; readonly off: () => void }>();
   const sentFaviconByTab = new Map<string, string>();
 
-  const closePorts = () => {
-    for (const { port, off } of ports.values()) {
-      off();
-      port.dispose();
-    }
-    ports.clear();
+  const closePorts = () => { for (const { port, off } of ports.values()) { off(); port.dispose(); } ports.clear(); };
+  const cancelTimer = () => { if (timer !== null) clearTimer(timer); timer = null; };
+  const cancelLiveness = () => { if (livenessTimer !== null) clearTimer(livenessTimer); livenessTimer = null; };
+  const armLiveness = (own: RelaySocket, delayMs: number) => {
+    cancelLiveness();
+    if (!Number.isFinite(livenessMs) || livenessMs <= 0 || stopped || socket !== own) return;
+    livenessTimer = setTimer(() => {
+      livenessTimer = null;
+      if (socket !== own || stopped) return;
+      const elapsed = monotonic() - lastHeardAt;
+      if (elapsed < livenessMs) { armLiveness(own, Math.max(1, livenessMs - elapsed)); return; }
+      deps.log("screen relay: host connection went silent; reconnecting");
+      drop(); schedule(backoff); backoff = Math.min(backoff * 2, retry.max);
+    }, delayMs);
+    if (!deps.setTimer) (livenessTimer as { unref?: () => void } | null)?.unref?.();
   };
-  const cancelTimer = () => {
-    if (timer !== null) clearTimer(timer);
-    timer = null;
-  };
-  const schedule = (ms: number) => {
-    cancelTimer();
-    timer = setTimer(() => {
-      timer = null;
-      open();
-    }, ms);
-  };
+  const schedule = (ms: number) => { cancelTimer(); timer = setTimer(() => { timer = null; open(); }, ms); };
   const drop = () => {
+    cancelLiveness();
     for (const [id, entry] of serving) cancelServing(id, entry);
     guideGeneration++;
     if (activeGuideId !== null) deps.guide?.closePermissionGuide(activeGuideId);
@@ -551,11 +556,7 @@ export function createScreenRelay(deps: ScreenRelayDeps) {
     closePorts();
     if (old) {
       old.onopen = old.onmessage = old.onclose = old.onerror = null;
-      try {
-        old.close();
-      } catch {
-        // Already closed.
-      }
+      try { old.close(); } catch { /* already closed */ }
     }
   };
   const send = (own: RelaySocket, frame: Record<string, unknown>) => {
@@ -783,6 +784,7 @@ export function createScreenRelay(deps: ScreenRelayDeps) {
   };
   const onMessage = (own: RelaySocket, data: unknown) => {
     if (socket !== own || typeof data !== "string") return;
+    lastHeardAt = monotonic();
     let frame: Record<string, unknown>;
     try {
       frame = JSON.parse(data) as Record<string, unknown>;
@@ -896,8 +898,11 @@ export function createScreenRelay(deps: ScreenRelayDeps) {
       return;
     }
     socket = own;
+    lastHeardAt = monotonic();
+    armLiveness(own, livenessMs);
     own.onopen = () => {
       if (socket !== own) return;
+      lastHeardAt = monotonic();
       // Attach only after the host says it serves the relay (host_status.screenRelay): a host with the relay off,
       // or one from before the flag, never gets the credential.
       send(own, { type: "subscribe_host_status", subId: STATUS_SUB });

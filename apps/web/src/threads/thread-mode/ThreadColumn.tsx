@@ -849,7 +849,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
       {card && view?.subscriptionError && settled.lines.length === 0 ? (
         // Nothing kept to show: the composer stays at the bottom of the pane.
         <div style={{ flex: 1, minHeight: 0 }} />
-      ) : card && view && empty !== undefined && agents.counts.total === 0 && agents.nativeAgentsDropped === 0 && outbox.length === 0 && !view.lines.some((line) => line.type === "input.accepted")
+      ) : card && view && empty !== undefined && agents.counts.total === 0 && agents.nativeAgentsDropped === 0 && outbox.length === 0 && !thread.hasOlder && !view.lines.some((line) => line.type === "input.accepted")
         && (view.caughtUp || card.latestAnswerExcerpt === "") ? empty
         : card && view && settled.replaying && settled.lines.length === 0 && outbox.length === 0 && thread.starting.length === 0 ? <TimelineReplaySkeleton />
         : card && view ? (

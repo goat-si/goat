@@ -854,7 +854,7 @@ describe("Slice 6 adapter invariants (Web store & cardRevisions)", () => {
 
   it("shares WeakMap card revisions between cardRevisions.ts and @goat2/client and preserves mutable ToolOutput contract", async () => {
     const clientRevs = await import("@goat2/client");
-    const webRevs = await import("./cardRevisions.ts");
+    const webRevs = await import("@goat2/client/card-sync");
     const storeMod = await import("./store.ts");
 
     const prev = { a: card("a", 1) };

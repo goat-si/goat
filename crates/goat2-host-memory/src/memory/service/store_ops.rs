@@ -38,9 +38,8 @@ impl MemoryService {
         self.run_blocking(move |s| s.append_history_run(run)).await
     }
 
-    /// Reverts a recorded history run (or one file within it) through the store's non-destructive
-    /// 3-way reverse merge with tombstone re-checks (Invariants #4 and #10), recording a revertible
-    /// `Revert` run.
+    /// Reverse a run or single file by three-way merge with tombstone checks (invariants 4 and
+    /// 10). The resulting `Revert` run is itself reversible.
     pub async fn revert_run(
         &self,
         run_id: String,
@@ -370,13 +369,10 @@ impl MemoryService {
             .clone()
     }
 
-    /// Writes the files of one page family in order under one store lock. Every member's hash is
-    /// checked before the first write, so no other store write (sync apply, edit, forget, revert)
-    /// can land between the check and the writes. A member that matches neither its base nor its
-    /// new hash fails the whole family with `Conflict` before anything is written; a member
-    /// already at its new hash is skipped (recovery); a write error stops the family there, so
-    /// later members (which only lose lines to earlier ones) stay untouched. The result has one
-    /// entry per member reached, in order.
+    /// Under one store lock, verify all members before writing. Skip matching new hashes on
+    /// replay and return `Conflict` for any other base mismatch. Write receivers before donors.
+    /// Stop on error to protect later donors and return one result per member reached, in
+    /// order.
     pub async fn write_family_v2(
         &self,
         writes: Vec<FamilyWrite>,
@@ -458,9 +454,8 @@ impl MemoryService {
         self.forget_with_bot_scope(req, None, false).await
     }
 
-    /// Executes a permanent forget, optionally constraining private `bots/*` purging to
-    /// `allowed_bot_id` (or none when `restrict_bots` is true and `allowed_bot_id` is `None`),
-    /// then scrubs all in-RAM and on-disk turn receipts across every thread.
+    /// Permanently forget and scrub all threads’ in-memory and persisted receipts. When
+    /// restricted, purge only `allowed_bot_id` among bots, or none if absent.
     pub async fn forget_with_bot_scope(
         &self,
         req: ForgetRequest,
@@ -512,9 +507,8 @@ impl MemoryService {
         Ok(res)
     }
 
-    /// Prunes expired episodic shards (both shared and per-bot) into provenance stubs, appends
-    /// Pen 2 `sync_db` tombstones + stub puts, suppresses watcher self-echo, scrubs persisted
-    /// turn receipts referencing pruned shards, and triggers sync.
+    /// Replace expired shared and bot shards with stubs. Queue Pen 2 tombstones and puts,
+    /// suppress watcher echoes, scrub affected persisted receipts and trigger sync.
     pub async fn prune_expired_episodic(
         &self,
         retention: MemoryEpisodicRetention,
@@ -601,9 +595,8 @@ impl MemoryService {
 }
 
 impl MemoryService {
-    /// A rejected preflight drops the staged manifest without publishing page
-    /// history or sync operations. After the commit point an I/O failure must
-    /// leave the manifest available for recovery, never run compensating edits.
+    /// Preflight rejection discards staging before history or sync. After commit, retain the
+    /// manifest for recovery on I/O failure and never compensate with edits.
     pub(crate) async fn write_mixed_dream(
         &self,
         writes: Vec<FamilyWrite>,

@@ -1,4 +1,3 @@
-// Words and marks of a workflow card, shared by its rows and the agent drawer.
 import "../../i18n/groups/workflow.ts";
 import { workflowStoppedCount, type WorkflowAgentDisplayState, type WorkflowDisplayStatus, type WorkflowPhaseDisplayState, type WorkflowRunView } from "@goat2/client/runtime/state/workflowRun";
 import { formatTokens } from "@goat2/client/runtime/shared/formatTokens";

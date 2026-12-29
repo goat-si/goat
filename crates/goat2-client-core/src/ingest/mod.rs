@@ -14,8 +14,10 @@ mod tests;
 pub use parser::{parse_and_route_host_frame, route_host_frame};
 pub use parser_cards::{
     CardModelOption, MAX_CARD_PAYLOAD_BYTES, MAX_MODEL_OPTIONS, NormalizedThreadLookupKey,
-    ParsedCardMetadata, clean_display_name, normalize_thread_lookup_key, parse_card_metadata_bytes,
+    ParsedCardMetadata, clean_display_name, infer_provider_driver_from_instance_id,
+    infer_provider_driver_from_model, normalize_thread_lookup_key, parse_card_metadata_bytes,
     parse_card_metadata_json, parse_card_metadata_value, parse_model_options_value,
+    resolve_display_provider_driver,
 };
 pub use shell_sync::{
     HydratedThreadMetadata, MAX_READ_PAGE_JSON_BYTES, MAX_READ_PAGE_LINES, ReadPageHydrationError,

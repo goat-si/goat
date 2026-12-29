@@ -1,20 +1,14 @@
-//! This machine's name as people see it: v1 resolveServerEnvironmentLabel
-//! (apps/server/src/environment/ServerEnvironmentLabel.ts:46-213 @916b5ccc1b2), ported to Rust.
-//! macOS: `scutil --get ComputerName`; Linux: PRETTY_HOSTNAME from /etc/machine-info, then
-//! `hostnamectl --pretty`; then the hostname (WSL qualified with its distro); then
-//! "GOAT environment" (v1 falls back to the working folder's name first; the GOAT 2 host has no
-//! meaningful working folder, so that step is left out).
+//! Prefer the OS display name, then the hostname (qualified by distro on WSL).
+//! The host has no meaningful working directory, so the final fallback is “GOAT environment”.
 
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-/// v1 normalizeLabel (:46-49).
 fn normalize(value: Option<&str>) -> Option<String> {
     let trimmed = value?.trim();
     (!trimmed.is_empty()).then(|| trimmed.to_owned())
 }
 
-/// v1 parseMachineInfoValue (:51-67).
 pub fn machine_info_value(raw: &str, key: &str) -> Option<String> {
     for line in raw.lines() {
         let trimmed = line.trim();
@@ -34,11 +28,9 @@ pub fn machine_info_value(raw: &str, key: &str) -> Option<String> {
     None
 }
 
-/// v1 runFriendlyLabelCommand (:109-153): a probe that fails, exits non-zero or takes longer than
-/// 5 s gives no label (hostnamectl can block on D-Bus when hostnamed is down).
+/// Bound probes to five seconds because hostnamectl can block on D-Bus.
 fn run_label_command(command: &str, args: &[&str]) -> Option<String> {
-    // Spawned under the host's spawn lock (goat2_engine_api::spawn_guard): its stdout pipe is made
-    // there, so no guarded spawn on another thread inherits it. The bounded wait runs outside the lock.
+    // Create the pipe under the spawn lock to prevent inheritance. Wait outside the lock.
     let command = goat2_engine_api::vault_fence::program::unchangeable(command).ok()?;
     let mut cmd = Command::new(command);
     use goat2_engine_api::spawn_guard::NoConsoleWindow;
@@ -70,7 +62,6 @@ fn run_label_command(command: &str, args: &[&str]) -> Option<String> {
     }
 }
 
-/// v1 resolveFriendlyHostLabel (:155-182).
 fn friendly_label() -> Option<String> {
     if cfg!(target_os = "macos") {
         return run_label_command("scutil", &["--get", "ComputerName"]);
@@ -86,7 +77,6 @@ fn friendly_label() -> Option<String> {
     None
 }
 
-/// v1 isWsl (:184-193).
 fn is_wsl() -> bool {
     cfg!(target_os = "linux")
         && std::fs::read_to_string("/proc/sys/kernel/osrelease")
@@ -94,7 +84,7 @@ fn is_wsl() -> bool {
             .unwrap_or(false)
 }
 
-/// v1 resolveServerEnvironmentLabel (:195-214). Blocking (runs a probe command once).
+/// Blocks while probing the OS display name.
 pub fn machine_label() -> String {
     if let Some(label) = friendly_label() {
         return label;

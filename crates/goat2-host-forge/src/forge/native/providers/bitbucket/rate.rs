@@ -1,7 +1,6 @@
-//! The pause a 429 starts for one credential (v1 `SourceControlRateLimit`,
-//! `packages/v1/source-control-core/src/server/SourceControlRateLimit.ts`): while it lasts a background read
-//! fails at once; a write still goes out. A success after the pause ends clears it. The helper kept
-//! this per helper generation; here it lives as long as the backend.
+//! A 429 pauses background reads per credential while writes continue. A later success after
+//! expiry clears the pause. State lasts for the backend's lifetime (v1
+//! `packages/v1/source-control-core/src/server/SourceControlRateLimit.ts`).
 
 use std::collections::HashMap;
 use std::sync::Mutex;

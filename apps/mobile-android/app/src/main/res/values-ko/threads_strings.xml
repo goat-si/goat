@@ -91,7 +91,7 @@
     <string name="threads_section_priority_count">우선순위 (%1$d)</string>
     <string name="threads_section_threads">스레드</string>
     <string name="threads_section_working">작업 중</string>
-    <string name="threads_section_snoozed">다시 알림</string>
+    <string name="threads_section_snoozed">스누즈됨</string>
     <string name="threads_section_settled">정리됨</string>
     <string name="threads_bots_running">봇 · %1$d개 실행 중</string>
     <string name="threads_bots_running_a11y">봇, %1$d개 실행 중</string>

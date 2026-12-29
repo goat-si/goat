@@ -1,26 +1,7 @@
-//! GOAT 2 incremental Markdown parser for native chat feeds (PRD Part 12, P12-14).
-//!
-//! A streamed assistant message becomes a list of top-level [Block]s, one feed cell each, with stable
-//! ids. [MarkdownStream::push] parses each complete line exactly once; [MarkdownStream::drain] renders
-//! only the open tail and returns revisioned [BlockPatch]es (`InsertBlock`, `UpdateTailBlock`,
-//! `CloseBlock`, `RemoveTailBlock`, `ResetBlocks`). A closed block never changes and is never named by a
-//! later patch.
-//!
-//! Every span carries UTF-8 bytes and UTF-16 code units ([Span]); leaf text is a flat [RichText] (display
-//! string + contiguous styled runs + link table), ready for `NSAttributedString` and
-//! `SpannableStringBuilder`. Links carry a [LinkTarget]: web, email, GOAT thread / citation / context,
-//! local file with line range, or blocked (`javascript:`, `data:`, `vbscript:`, unknown schemes).
-//!
-//! Supported: paragraphs, ATX and setext headings, fenced code (info, language, unclosed fences),
-//! indented code, block quotes, bullet and ordered lists (nested, tight/loose, GFM task items), GFM
-//! tables, thematic breaks; inline code, emphasis, strong, `~~strike~~`, links, images, autolinks, GFM
-//! extended autolinks, hard and soft breaks, escapes and entities.
-//!
-//! Deliberately not supported, so that no later line can change a settled block: link reference
-//! definitions and footnotes (`[a][b]` stays text) and HTML blocks / inline HTML (shown as text).
-//!
-//! No I/O, clocks, threads or dependencies; plain owned data with fixed-width integers, ready for a
-//! UniFFI wrapper (P12-8).
+//! Incremental Markdown for native chat feeds. [MarkdownStream] emits patches for the open tail.
+//! Closed blocks keep their IDs and contents. Reference links and footnotes stay literal
+//! because a later definition could change an earlier block. Raw HTML also renders as text.
+//! Each [Span] tracks UTF-8 byte offsets and UTF-16 code units.
 
 #![forbid(unsafe_code)]
 

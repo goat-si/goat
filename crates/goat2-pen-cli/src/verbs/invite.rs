@@ -1,7 +1,4 @@
-//! `invite [--ttl 10m] [--auto]`: print a single-use join token and its install one-liners, then wait for the join
-//! (plain invites; bound invites are P2-G's).
-//!
-//! Owner: lane P2-B (membership). Ports: `pen/internal/cli/invite.go`.
+//! Issue a single-use invite and wait for the join.
 
 use goat2_pen_proto::tokens::invite::token_prefix;
 use goat2_pen_store::dirs::binary;

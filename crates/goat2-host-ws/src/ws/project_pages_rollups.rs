@@ -386,7 +386,7 @@ impl Feed {
             }
         }
         // Later changes of other cards reach this feed's receiver, which was open before the read.
-        self.seen.floor = first.cursor.card_seq;
+        self.seen.advance_floor(first.cursor.card_seq);
         send_bots(&self.host, &full, &self.sub_id, &mut self.client);
         self.rows_at = first.rows.seq;
         let pending = first.rows.unread_pending > 0;

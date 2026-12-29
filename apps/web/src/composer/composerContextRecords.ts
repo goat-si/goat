@@ -1,8 +1,5 @@
-// Structured composer context records (S4-03):
-// Extracts, merges, validates, and prunes `@tab`, `@app`, `@window`, and `@thread` context records
-// using the generated `ComposerContextRecord` wire contract from `@goat2/contracts-rs`.
-// Intentionally pure TypeScript with zero React hooks so it can run from TipTap docs,
-// Markdown fallbacks, draft persistence, and submit pipelines alike.
+// Keep record handling independent of React so drafts, TipTap and Markdown submissions
+// share the same validation and deduplication rules.
 import {
   CONTEXT_MENTION_ID_PATTERN,
   MAX_COMPOSER_CONTEXT_RECORDS,
@@ -271,10 +268,7 @@ function nodeTypeName(node: ProseMirrorNodeLike): string {
   return "";
 }
 
-/**
- * Walks a TipTap / ProseMirror document in document order and extracts structured context records
- * for real `@tab` (excluding PR chips), `@app`, `@window`, and `@thread` inline chip nodes.
- */
+/** Visit chips in document order, excluding pull requests from tab context. */
 export function extractContextRecordsFromTipTapDoc(
   doc: ProseMirrorNodeLike | null | undefined,
 ): ComposerContextRecord[] {
@@ -349,10 +343,7 @@ export function extractContextRecordsFromTipTapDoc(
   return collector.finish();
 }
 
-/**
- * Checks whether a Markdown link `[rawLabel](href)` matches a saved `tab` context record.
- * Matches both exact `formatTabChipMarkdown` serialization and long-title (>200 chars) truncation.
- */
+/** Match both the exact serialization and labels truncated to the saved title limit. */
 export function doesMarkdownLinkMatchTabRecord(
   rawLabel: string,
   href: string,
@@ -398,7 +389,6 @@ interface MarkdownLinkToken {
   readonly fullMatch: string;
 }
 
-/** Scans Markdown links outside fenced code blocks and inline code spans. */
 function scanMarkdownLinksOutsideCode(text: string): MarkdownLinkToken[] {
   if (text.length === 0) return [];
   const tokens: MarkdownLinkToken[] = [];
@@ -460,10 +450,7 @@ function scanMarkdownLinksOutsideCode(text: string): MarkdownLinkToken[] {
   return tokens;
 }
 
-/**
- * Extracts structured context records from serialized composer Markdown (outside fenced/inline code)
- * plus optional saved `sidecarTabs` so `@tab` records retain their `tabId` and `mentionId`.
- */
+/** Recover tab and mention IDs from saved records for links outside code. */
 export function extractContextRecordsFromMarkdown(
   text: string,
   sidecarTabs?: ReadonlyArray<ComposerContextRecord>,
@@ -648,7 +635,6 @@ export function sanitizeContextRecords(raw: unknown): ComposerContextRecord[] {
   return collector.finish();
 }
 
-/** Shallow structural equality check for two `ComposerContextRecord` arrays. */
 export function areContextRecordsEqual(
   a: ReadonlyArray<ComposerContextRecord> | undefined,
   b: ReadonlyArray<ComposerContextRecord> | undefined,

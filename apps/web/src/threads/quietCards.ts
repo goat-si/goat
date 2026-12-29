@@ -59,11 +59,7 @@ function sameApart(previous: ThreadCard, next: ThreadCard, ignored: ReadonlySet<
   return true;
 }
 
-/**
- * Equality for the sidebar's cards selector: the same cards, each unchanged or changed only by its run's streaming
- * fields (and, for the keys in `folded`, its context usage). Equal keeps the cards the sidebar has, so a running
- * thread's routine frame re-renders no row.
- */
+/** Reusing the previous cards prevents routine streaming updates from rendering sidebar rows. */
 export function quietCardsEqual(previous: Readonly<Record<string, ThreadCard>>, next: Readonly<Record<string, ThreadCard>>, folded: ReadonlySet<string> = NO_KEYS): boolean {
   if (previous === next) return true;
   let count = 0;

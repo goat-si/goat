@@ -1,8 +1,5 @@
-// GOAT 2 seam (lane SB): sidebar row layout preference ("auto" | "two-line" | "one-line").
-// Default "auto" delegates directly to GOAT 1's resolveNestedRowVariant (settledLaunchShelf.ts:6-15,
-// Sidebar.tsx:2965 @ 916b5ccc1b2): priority/pinned/active use two-line "card", settled/snoozed use
-// one-line "slim", and settled launched children inherit their parent's variant. Explicit "two-line"
-// or "one-line" overrides all rows, including launched child rows.
+// In auto mode settled launch children inherit their parent's variant.
+// An explicit layout applies to every row, including launched children.
 import { useSyncExternalStore } from "react";
 import type { ThreadListSection } from "@goat2/client/thread-list-section";
 import { resolveNestedRowVariant } from "../components/sidebar/settledLaunchShelf.ts";
@@ -114,20 +111,13 @@ export interface EffectiveSidebarRows {
   readonly slots?: unknown;
 }
 
-/**
- * An agent's `layout.sidebarRowLayout` in this setting's terms: slim is one line for every thread, compact two lines
- * for active and pinned threads and one for settled ones, card three-line cards for every thread.
- */
 const AGENT_ROWS: Readonly<Record<SidebarRowLayoutSlot, EffectiveSidebarRows>> = {
   slim: { layout: "one-line", detailLine: false },
   compact: { layout: "auto", detailLine: false },
   card: { layout: "two-line", detailLine: true },
 };
 
-/**
- * The rows the sidebar shows: the person's own setting when they changed it from its default, otherwise the agent's
- * `layout.sidebarRowLayout` (appearance.theme_set), otherwise the default. Safe mode passes no agent value.
- */
+/** A non-default user layout wins. Safe mode passes no agent layout. */
 export function resolveEffectiveSidebarRows(person: SidebarRowLayout, agent: unknown): EffectiveSidebarRows {
   if (person === DEFAULT_SIDEBAR_ROW_LAYOUT && (agent === "slim" || agent === "compact" || agent === "card")) {
     return AGENT_ROWS[agent];

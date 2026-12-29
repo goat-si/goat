@@ -45,7 +45,6 @@ export function useThreadWorkspaceStatus(
   return query;
 }
 
-/** Changes with the thread's items while the worktree needs attention; null once it is healthy. */
 function workspaceItemRefreshKey(needsAttention: boolean, itemCount: number | null) {
   return needsAttention && itemCount !== null ? String(itemCount) : null;
 }

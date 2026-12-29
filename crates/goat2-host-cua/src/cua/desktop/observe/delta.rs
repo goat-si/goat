@@ -1,9 +1,5 @@
-//! app.observe({ mode: "diff", deltaOnly: true }): what changed since the last read, as nodes.
-//!
-//! The helper may answer a repeated read itself when no accessibility notification arrived since
-//! a recent tree read. Apps do not report every change, so that answer names its basis and the
-//! age of the tree, and it leaves everything the host kept from that tree as it was. Every other
-//! answer comes from a driver read and compares the rows the host parsed from both reads.
+//! Diff parsed nodes between driver reads. Without AX notifications the helper may reuse a
+//! recent tree unchanged. Report its age and basis because apps can miss notifications.
 
 use std::collections::HashMap;
 

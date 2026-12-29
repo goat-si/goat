@@ -1,26 +1,15 @@
-//! Live VCS status and current-branch broadcaster with OS filesystem watchers and a
-//! lifecycle-bound isolated upstream fetch scheduler.
+//! Live VCS status and branch streams. Arm OS watches before the first snapshot and stop watches
+//! and isolated upstream fetches with the last subscriber. Keep the notify callback free of locks
+//! held across watch, unwatch or drop to avoid macOS FSEvents restart deadlocks.
 //!
-//! Ported from GOAT 1 `apps/server/src/vcs/VcsStatusBroadcaster.ts`, `headWatchers.ts`, and
+//! Exclude `.git/objects` (including isolated fetches) and `.git/logs` from watches and recursive
+//! events. Check noisy directories with `git check-ignore` and `git ls-files` to keep tracked and
+//! unignored files live. Watch failures or Linux inotify cap overflow trigger bounded periodic
+//! resync with dirty-file fingerprints. Local edits advance `revision` even at equal line counts
+//! so diff panels reload.
+//!
+//! Ported from GOAT 1 `apps/server/src/vcs/VcsStatusBroadcaster.ts`, `headWatchers.ts` and
 //! `headWatchSignals.ts` @ `9a305e95e5b`.
-//!
-//! Key guarantees:
-//! - Zero background watchers or upstream fetches when a repository has zero active subscribers.
-//! - Watch readiness barrier: OS watches are armed before the initial snapshot is returned so
-//!   edits immediately after subscribe are never missed.
-//! - `.git/objects` (including `tmp_objdir-goat-*` created by `isolated_fetch`) and `.git/logs`
-//!   are never watched and are filtered out of recursive worktree events, so unchanged background
-//!   upstream polls trigger zero watcher churn or spurious `VcsStatusChanged` frames.
-//! - Candidate build/cache directories (`target`, `node_modules`, `dist`, `build`, etc.) are
-//!   evaluated via Git (`git check-ignore` + `git ls-files`), so tracked or unignored files inside
-//!   them still live-refresh on every OS while ignored build outputs emit zero churn.
-//! - Watcher initialization/install failures or Linux inotify directory-cap overflow activate a
-//!   bounded periodic local fallback resync (with dirty-file fingerprinting) so live status and
-//!   branch streams never silently go stale.
-//! - Real local `.git/` or worktree edits always increment the monotonic `revision` (even on
-//!   same-line-count edits) so diff panels reload patches reliably.
-//! - The `notify` event callback never acquires any lock held across `Watcher::watch`/`unwatch`
-//!   or drop (avoiding macOS FSEvents run-loop restart deadlocks).
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -302,10 +291,7 @@ impl VcsStatusBroadcaster {
         })
     }
 
-    /// Open a live VCS status subscription for `cwd`.
-    ///
-    /// Arms OS `.git/` and worktree watchers BEFORE returning the initial snapshot so edits right
-    /// after subscription startup are never lost.
+    /// Arm Git and worktree watches before returning the initial status snapshot.
     pub async fn subscribe_status(
         self: &Arc<Self>,
         cwd: &Path,
@@ -416,9 +402,8 @@ impl VcsStatusBroadcaster {
         VcsWatcherEventCounts { status, branch }
     }
 
-    /// Run an explicit non-interactive isolated upstream fetch for `cwd` (bypassing automatic
-    /// failure backoff), read fresh status, and broadcast any updated snapshot to active
-    /// `subscribe_vcs_status` subscribers.
+    /// Fetch upstream non-interactively in isolation, bypass backoff and broadcast changed
+    /// status.
     pub async fn refresh_upstream_now(
         &self,
         cwd: &Path,

@@ -1,7 +1,4 @@
-// Lossless Markdown <-> TipTap 3 JSON/HTML codec for the Right Panel Files Live WYSIWYG editor.
-// Preserves YAML frontmatter, GFM tables, Mermaid diagrams, GitHub Alerts, block math, raw HTML,
-// reference definitions, inline images, and original line endings byte-for-byte verbatim while
-// letting headings, prose, formatting, links, lists, task checklists, quotes, and code blocks edit live.
+// Preserve original line endings and unsupported Markdown blocks verbatim across TipTap edits.
 import type { JSONContent } from "@tiptap/core";
 import { parseFenceOpenerLine } from "@goat2/client/fence-opener";
 import {

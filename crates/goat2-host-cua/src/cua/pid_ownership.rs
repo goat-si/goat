@@ -410,8 +410,6 @@ fn is_windows_goat_desktop_basename(basename_lower: &str) -> bool {
         || basename_lower.starts_with("goat2-desktop")
 }
 
-/// Windows-specific host-process ownership check (#5974).
-///
 /// Unlike macOS (where `launch_app` spawns via `launchd`), Windows `cua-driver` spawns launched
 /// apps directly (`goat2-host.exe -> cua-driver.exe -> app.exe`), so blindly excluding every
 /// descendant of `self_pid` would break `launch_app` + `observe()` on Windows. Instead, a

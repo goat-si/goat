@@ -357,10 +357,10 @@ public struct ThreadMessageCardView: View, Equatable {
                             style: .continuous
                         )
                     )
-                    .accessibilityAction(named: Text(localized("Copy"))) {
+                    .accessibilityAction(named: Text(locale.sourceText("Copy"))) {
                         copyMessageText(messageText)
                     }
-                    .accessibilityAction(named: Text(localized("Select text"))) {
+                    .accessibilityAction(named: Text(locale.sourceText("Select text"))) {
                         let trimmed = messageText.trimmingCharacters(in: .whitespacesAndNewlines)
                         if !trimmed.isEmpty { selectedTextForSheet = InlineMarkScanner.strip(messageText) }
                     }
@@ -404,10 +404,10 @@ public struct ThreadMessageCardView: View, Equatable {
                 threadRef: activeThreadRef,
                 inlineAttachmentIDs: message.inlineAttachmentIDs
             )
-            .accessibilityAction(named: Text(localized("Copy"))) {
+            .accessibilityAction(named: Text(locale.sourceText("Copy"))) {
                 if !message.isStreaming { copyMessageText(sanitizedBody) }
             }
-            .accessibilityAction(named: Text(localized("Select text"))) {
+            .accessibilityAction(named: Text(locale.sourceText("Select text"))) {
                 let trimmed = sanitizedBody.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !message.isStreaming, !trimmed.isEmpty { selectedTextForSheet = InlineMarkScanner.strip(sanitizedBody) }
             }
@@ -442,10 +442,6 @@ public struct ThreadMessageCardView: View, Equatable {
         }
         .padding(.vertical, 2)
         .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private func localized(_ english: GoatL10nSourceText) -> String {
-        GoatL10n.sourceText(english, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
     }
 
     private var canQuote: Bool { branchHost?.canQuoteReply == true && editQueuedAction == nil && cancelQueuedAction == nil }
@@ -539,11 +535,11 @@ public struct ThreadMessageCardView: View, Equatable {
         ForEach(actions, id: \.self) { action in
             switch action {
             case .copy:
-                Button(localized("Copy"), systemImage: "doc.on.doc") { copyMessageText(actionText) }
+                Button(locale.sourceText("Copy"), systemImage: "doc.on.doc") { copyMessageText(actionText) }
             case .selectText:
-                Button(localized("Select text"), systemImage: "character.cursor.ibeam") { selectedTextForSheet = actionText }
+                Button(locale.sourceText("Select text"), systemImage: "character.cursor.ibeam") { selectedTextForSheet = actionText }
             case .share:
-                ShareLink(localized("Share"), item: actionText)
+                ShareLink(locale.sourceText("Share"), item: actionText)
             case .quoteReply:
                 Button(quoteTitle, systemImage: "quote.bubble") {
                     haptics?.selectionTick()
@@ -553,7 +549,7 @@ public struct ThreadMessageCardView: View, Equatable {
                 ThreadReadAloudMenuButton(messageID: message.id, threadID: branchHost?.threadID, text: actionText)
             case .copyPromptLink:
                 if let link = ThreadPromptLink.link(forMessage: source) {
-                    Button(localized("Copy prompt link"), systemImage: "link") { copyMessageText(link) }
+                    Button(locale.sourceText("Copy prompt link"), systemImage: "link") { copyMessageText(link) }
                 }
             case .editMessage:
                 if let editRunID {
@@ -564,14 +560,14 @@ public struct ThreadMessageCardView: View, Equatable {
                 }
             case .fork:
                 if let forkAction {
-                    Button(localized("Fork from this response"), systemImage: "arrow.triangle.branch") {
+                    Button(locale.sourceText("Fork from this response"), systemImage: "arrow.triangle.branch") {
                         haptics?.selectionTick()
                         forkAction()
                     }
                     .disabled(isForkBusy)
                 }
             case .read:
-                Button(localized("Read"), systemImage: "book") { isReadingFromMenu = true }
+                Button(locale.sourceText("Read"), systemImage: "book") { isReadingFromMenu = true }
             case .report:
                 let language = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
                 Button(AppStoreComplianceL10n.report(language), systemImage: "flag") {
@@ -579,35 +575,35 @@ public struct ThreadMessageCardView: View, Equatable {
                 }
             case .editQueued:
                 if let editQueuedAction {
-                    Button(localized("Edit pending message"), systemImage: "pencil") {
+                    Button(locale.sourceText("Edit pending message"), systemImage: "pencil") {
                         haptics?.selectionTick()
                         editQueuedAction()
                     }
                 }
             case .promoteQueued:
                 if let promoteQueuedAction {
-                    Button(localized("Steer now"), systemImage: "arrow.turn.left.up") {
+                    Button(locale.sourceText("Steer now"), systemImage: "arrow.turn.left.up") {
                         haptics?.selectionTick()
                         promoteQueuedAction()
                     }
                 }
             case .moveQueuedUp:
                 if let moveQueuedUpAction {
-                    Button(localized("Move up"), systemImage: "chevron.up") {
+                    Button(locale.sourceText("Move up"), systemImage: "chevron.up") {
                         haptics?.selectionTick()
                         moveQueuedUpAction()
                     }
                 }
             case .moveQueuedDown:
                 if let moveQueuedDownAction {
-                    Button(localized("Move down"), systemImage: "chevron.down") {
+                    Button(locale.sourceText("Move down"), systemImage: "chevron.down") {
                         haptics?.selectionTick()
                         moveQueuedDownAction()
                     }
                 }
             case .cancelQueued:
                 if let cancelQueuedAction {
-                    Button(localized("Cancel queued message"), systemImage: "trash", role: .destructive) {
+                    Button(locale.sourceText("Cancel queued message"), systemImage: "trash", role: .destructive) {
                         haptics?.selectionTick()
                         cancelQueuedAction()
                     }

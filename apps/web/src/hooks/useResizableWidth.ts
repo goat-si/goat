@@ -133,7 +133,6 @@ export function useResizableWidth(options: UseResizableWidthOptions): {
   const onKeyDown = (event: ReactKeyboardEvent<HTMLElement>) => {
     if (event.nativeEvent.isComposing) return;
     const step = event.shiftKey ? KEY_STEP_LARGE : KEY_STEP;
-    // The handle on a panel's left edge widens it to the left; on a right edge, to the right.
     const grow = edge === "left" ? "ArrowLeft" : "ArrowRight";
     const shrink = edge === "left" ? "ArrowRight" : "ArrowLeft";
     const next = event.key === grow ? clampedWidth + step : event.key === shrink ? clampedWidth - step

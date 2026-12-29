@@ -59,7 +59,7 @@
   "providers.aside.host": "Hôte",
   "providers.aside.profile": "Profil",
   "providers.aside.shareThread": "Partager le fil GOAT actif",
-  "providers.aside.shareThreadHint": "Pendant un tour d’Aside, son serveur MCP goat2 agit en tant que ce fil GOAT. Tout ce qui utilise le même navigateur ou un jeton GOAT en accès complet le peut aussi.",
+  "providers.aside.shareThreadHint": "Pendant un tour d’Aside, son serveur MCP goat2 agit en tant que ce fil GOAT. Chaque tour a son propre identifiant : les autres conversations et programmes ne peuvent donc pas agir en tant que ce fil.",
   "providers.aside.summaryToken": "Jeton API",
   "providers.aside.usesCliOrToken": "Utilise votre connexion Aside CLI (aside login) ou un jeton API Remote Control dans Détails ci-dessous.",
   "providers.badge.added": "Ajouté",

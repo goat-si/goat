@@ -210,10 +210,7 @@ function collectTaskIdsFromRecord(
   }
 }
 
-/**
- * Returns true if any top-level or nested task identifier in a webhook extension response
- * explicitly disagrees with the requested `expectedTaskId`.
- */
+/** A conflicting task ID anywhere in the response invalidates the match, even if another ID agrees. */
 export function hasMismatchedWebhookTaskId(raw: unknown, expectedTaskId: string): boolean {
   if (!isRecord(raw)) return false;
   const found: string[] = [];

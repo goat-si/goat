@@ -1,4 +1,3 @@
-// IndexedDB persistence for composer attachment drafts (#5686).
 import type { DesktopSnapShotContext } from "./env.d.ts";
 import type { ComposerAttachmentDraftEntry } from "./composerAttachmentDrafts";
 import type { ComposerThreadTarget } from "./composerDraftStore";

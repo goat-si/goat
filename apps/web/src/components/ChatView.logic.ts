@@ -1,17 +1,11 @@
 import { ProjectId } from "@goat2/contracts";
 import * as Schema from "effect/Schema";
 
-// v1 drawer retention rule, with a total of three recently mounted threads.
 export const MAX_HIDDEN_MOUNTED_TERMINAL_THREADS = 3;
-/**
- * PERF-P1-04: hidden drawers of threads whose terminal is running or typed into (state/terminal.ts
- * activeTerminalThreads) stay mounted past the three above, up to v1's own retention (ChatView.logic.ts:103 @
- * 916b5ccc1b2, MAX_HIDDEN_MOUNTED_TERMINAL_THREADS = 10). Evicting one throws away its drawer: returning replays the
- * terminal's whole retained history into a new surface and loses where the person had scrolled.
- */
+/** Keep active terminals beyond the usual limit because remounting replays their history
+ * and loses the scroll position. */
 export const MAX_HIDDEN_MOUNTED_ACTIVE_TERMINAL_THREADS = 10;
 
-// P3-T project scripts: the last run script per project, verbatim from v1 components/ChatView.logic.ts:102 and :238.
 export const LAST_INVOKED_SCRIPT_BY_PROJECT_KEY = "goat:last-invoked-script-by-project";
 export const LastInvokedScriptByProjectSchema = Schema.Record(ProjectId, Schema.String);
 

@@ -115,8 +115,7 @@ fn mount_identity(fd: libc::c_int) -> io::Result<MountIdentity> {
     Ok(MountIdentity { fsid, mount_point })
 }
 
-/// Opens an existing directory root without following symlinks and verifies its opened `(st_dev, st_ino)`
-/// matches `canonicalize(path)` so root swaps between canonicalization and open fail closed.
+/// Reject root swaps by comparing the no-follow handle's device and inode to the canonical path.
 pub(crate) fn open_verified_root(
     path: &Path,
 ) -> Result<(OwnedFd, MountBoundary, PathBuf), (CleanupOutcome, String)> {
@@ -214,8 +213,7 @@ pub(crate) fn open_verified_root(
     Ok((fd, boundary, canonical))
 }
 
-/// Resolves a single child entry beneath an opened parent directory fd without following symlinks
-/// or crossing mount boundaries. On Linux, uses `SYS_openat2` and NEVER downgrades to `openat`.
+/// Open one child without crossing mounts or following links. Linux requires `openat2`.
 pub(crate) fn open_confined(
     parent_fd: libc::c_int,
     name: &CStr,

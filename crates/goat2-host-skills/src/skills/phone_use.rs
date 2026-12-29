@@ -1,9 +1,4 @@
-//! First-class built-in `phone-use` skill (`PG-01..PG-04`).
-//!
-//! Covers `screen.phone()` inside `goat_screen_run` across physical iPhone (USB/Wi-Fi),
-//! iOS Simulator, and Android / foldable multi-display targets via the `agent-iphone` pure-Rust
-//! engine. Contains zero currency-sigil characters so downstream skill parsers never misread
-//! skill prose as skill mentions.
+//! Guide to `screen.phone()` on iOS and Android. Avoid currency sigils that parse as mentions.
 
 use std::path::Path;
 
@@ -12,9 +7,7 @@ pub use crate::skills::builtin::PHONE_USE_SKILL_CORE;
 /// Embedded reference: `references/phone.md` (`PhoneUseGuide` recipes & recovery playbooks).
 pub const PHONE_USE_REFERENCE_MD: &str = include_str!("references/phone.md");
 
-/// Full `phone-use/SKILL.md` written to `<dataDir>/builtin-skills/phone-use/SKILL.md` and
-/// loadable on demand via built-in skill resolution. Its `<phone_use>` block repeats
-/// [PHONE_USE_SKILL_CORE] verbatim (asserted in tests).
+/// The installed guide must repeat [PHONE_USE_SKILL_CORE] verbatim.
 pub const PHONE_USE_SKILL_MD: &str = r#"---
 name: phone-use
 description: Operate physical iPhone (USB/Wi-Fi), iOS Simulator, and Android / foldable devices via screen.phone() in goat_screen_run.
@@ -116,13 +109,11 @@ See references/phone.md section 5 for the edit-to-reload table and per-platform 
   - **Android OEM limits**: handle OEM `INJECT_EVENTS` blocks (report required Developer Options toggle and stop) and Samsung `semclipboard` restrictions (fall back to IME-safe typing and verify readback).
 "#;
 
-/// Returns the rendered body for the built-in `phone-use` skill.
 pub fn phone_use_skill_md() -> String {
     PHONE_USE_SKILL_MD.to_owned()
 }
 
-/// Formats `PHONE_USE_SKILL_CORE` and, when `skill_path` is a non-empty single-line path,
-/// appends a compact home-compressed pointer to `phone-use/SKILL.md`.
+/// Append the compressed guide path only when nonempty and on one line.
 pub fn phone_use_skill_pointer(skill_path: Option<&Path>) -> String {
     let mut out = PHONE_USE_SKILL_CORE.to_owned();
     if let Some(path) = skill_path {

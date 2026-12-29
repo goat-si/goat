@@ -1,5 +1,6 @@
 package si.goat.mobile.features.threads.list
 
+import si.goat.mobile.testsupport.rootViews
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.os.Looper
@@ -63,10 +64,7 @@ internal class ComposeTestScreen(content: @Composable () -> Unit) : AutoCloseabl
     }
 
     private fun nodes(): List<SemanticsNode> {
-        val global = Class.forName("android.view.WindowManagerGlobal")
-        val instance = global.getMethod("getInstance").invoke(null)
-        @Suppress("UNCHECKED_CAST")
-        val roots = global.getDeclaredField("mViews").apply { isAccessible = true }.get(instance) as List<android.view.View>
+        val roots = rootViews()
         val found = mutableListOf<SemanticsNode>()
         fun visit(node: SemanticsNode) {
             found += node

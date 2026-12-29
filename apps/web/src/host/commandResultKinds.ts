@@ -1,4 +1,3 @@
-// What a refused host command result means for a client feature: an older host without the command, or no connection.
 import type { CommandResult } from "./wire.ts";
 
 /** The host does not know the command (an older host): the feature reads as unavailable, not as failed. */

@@ -14,10 +14,7 @@ export interface RoutineStarterTemplate {
   readonly notificationPolicy: RoutineNotificationPolicy;
 }
 
-/**
- * Curated empty-state starter templates that pre-fill RoutineCreatePanel in one click.
- * Accepts localized RoutinesCopy so no module-level translation lookup occurs at import time.
- */
+/** Pass localized copy in to avoid translating templates at import time. */
 export function getRoutineStarterTemplates(copy: RoutinesCopy): readonly RoutineStarterTemplate[] {
   return [
     {
