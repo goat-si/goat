@@ -46,8 +46,7 @@ fn recovered_question(
 ) -> (ThreadId, goat2_contracts::RequestId) {
     first_generation(path, move |t| {
         Box::pin(async move {
-            let id = start_user_thread(&t, key, Some("start")).await;
-            eventually("turn running", || running(&t, &id)).await;
+            let id = t.start_running(key, "start", "turn running").await;
             emit_question(&t, &id, "question-key", "Which release?", Some(true));
             eventually("question opened", || !open_requests(&t, &id).is_empty()).await;
             let request_id = open_requests(&t, &id)[0].request_id.clone();
@@ -62,17 +61,7 @@ fn resolution(
     key: &str,
     outcome: RequestOutcome,
 ) -> ClientFrame {
-    ClientFrame::ResolveRequest {
-        machine: None,
-        req_id: key.into(),
-        client_request_id: key.into(),
-        thread_id: id.clone(),
-        request_id: request_id.clone(),
-        outcome,
-        text: None,
-        answers: None,
-        option_id: None,
-    }
+    resolve_frame(id.clone(), key, key, request_id.clone(), outcome)
 }
 
 #[tokio::test]
@@ -80,15 +69,13 @@ async fn recovered_question_dismiss_closes_without_starting_a_run() {
     let keep = tempfile::tempdir().unwrap();
     let (id, request_id) = recovered_question(keep.path().to_path_buf(), "restart-dismiss");
     let t = open_at(keep.path(), None, FakeEngine::new(manual()), 2).await;
-    t.host
-        .command(resolution(
-            &id,
-            &request_id,
-            "dismiss",
-            RequestOutcome::Cancel,
-        ))
-        .await
-        .unwrap();
+    t.command_ok(resolution(
+        &id,
+        &request_id,
+        "dismiss",
+        RequestOutcome::Cancel,
+    ))
+    .await;
     assert!(open_requests(&t, &id).is_empty());
     assert!(turns(&t, &id).is_empty());
     assert!(events(&t, &id).iter().any(|event| matches!(event,
@@ -145,19 +132,15 @@ async fn restart_cancels_requests_without_textual_recovery_provenance() {
         Box::pin(async move {
             let mut opened = Vec::new();
             for key in ["approval", "questions"] {
-                let id = start_user_thread(&t, key, Some("start")).await;
-                eventually("turn running", || running(&t, &id)).await;
+                let id = t.start_running(key, "start", "turn running").await;
                 if key == "approval" {
                     t.fake.emit(
                         &id,
-                        goat2_host::engine::EngineEvent::RequestOpened {
-                            turn_id: t.fake.active_turn(&id).unwrap(),
-                            key: "approval-key".into(),
-                            item_id: None,
-                            kind: RequestKind::Approval,
-                            summary: "Approve?".into(),
-                            item: None,
-                        },
+                        approval_event(
+                            t.fake.active_turn(&id).unwrap(),
+                            "approval-key",
+                            "Approve?",
+                        ),
                     );
                     eventually("approval opened", || !open_requests(&t, &id).is_empty()).await;
                     let request_id = open_requests(&t, &id)[0].request_id.clone();
@@ -204,10 +187,8 @@ async fn restart_cancels_requests_without_textual_recovery_provenance() {
 }
 
 async fn worker_without_run(t: &T, parent: &ThreadId, key: &str) -> ThreadId {
-    t.host
-        .command(start_frame(key, ThreadKind::Worker, None, Some(parent)))
+    t.command_ok(start_frame(key, ThreadKind::Worker, None, Some(parent)))
         .await
-        .unwrap()
         .thread_id
         .unwrap()
 }
@@ -284,14 +265,7 @@ async fn persisted_blocked_report_wins_over_latest_answer_after_restart() {
             let caller = caller(&t, &child).await;
             let run_id = caller.run_id.clone();
             let answer = late_text(&child, "latest-answer", "latest answer only");
-            t.fake.emit(
-                &child,
-                goat2_host::engine::EngineEvent::ItemCompleted {
-                    turn_id: t.fake.active_turn(&child).unwrap(),
-                    item: Box::new(answer),
-                    locator: None,
-                },
-            );
+            t.emit_item(&child, &t.fake.active_turn(&child).unwrap(), answer);
             let result = t
                 .host
                 .mcp()
@@ -462,17 +436,12 @@ async fn mcp_child_followup_registers_before_restart() {
             .await;
             eventually("parent wake running", || running(&t, &parent)).await;
             let me = caller(&t, &parent).await;
-            let args = goat2_host::api::ThreadSendArgs {
-                thread_id: child.clone(),
-                host: None,
-                text: "second run".into(),
-                mode: None,
-                client_request_id: Some("second-run-key".into()),
-                wait_for_reply: None,
-                wait_timeout_ms: None,
-                reply_to: None,
-                attachments: None,
-            };
+            let args = mcp_send_args(
+                child.clone(),
+                "second run",
+                None,
+                Some("second-run-key".into()),
+            );
             let sent = t.host.mcp().thread_send(&me, args.clone()).await;
             assert!(matches!(sent, SurfaceResult::Ok { .. }), "{sent:?}");
             eventually("second run running", || running(&t, &child)).await;
@@ -505,18 +474,7 @@ async fn completed_wait_result_is_not_rewoken_after_restart() {
             let me = caller(&t, &parent).await;
             let host = t.host.clone();
             let waiting = tokio::spawn(async move {
-                host.mcp()
-                    .thread_start(
-                        &me,
-                        ThreadStartMcpInput {
-                            capabilities: None,
-                            interaction_mode: None,
-                            task: "wait result".into(),
-                            mode: Some(StartMode::Wait),
-                            ..thread_start_input("")
-                        },
-                    )
-                    .await
+                host.mcp().thread_start(&me, wait_task("wait result")).await
             });
             eventually("wait child exists", || {
                 t.host
@@ -581,8 +539,9 @@ async fn two_questions_in_one_dead_run_both_survive_without_silent_resolution() 
     let keep = tempfile::tempdir().unwrap();
     let (id, first, second) = first_generation(keep.path().to_path_buf(), |t| {
         Box::pin(async move {
-            let id = start_user_thread(&t, "two-questions", Some("start")).await;
-            eventually("turn running", || running(&t, &id)).await;
+            let id = t
+                .start_running("two-questions", "start", "turn running")
+                .await;
             emit_question(&t, &id, "first-question", "First?", Some(true));
             eventually("first open", || open_requests(&t, &id).len() == 1).await;
             let first = open_requests(&t, &id)[0].request_id.clone();
@@ -670,11 +629,8 @@ async fn continued_round_without_accepted_input_does_not_reuse_its_previous_repo
                     .thread_start(
                         &parent_caller,
                         ThreadStartMcpInput {
-                            capabilities: None,
-                            interaction_mode: None,
-                            task: "review round 1".into(),
                             role: Some(goat2_contracts::ThreadStartMcpRole::Review),
-                            ..thread_start_input("")
+                            ..thread_start_input("review round 1")
                         },
                     )
                     .await,
@@ -713,15 +669,12 @@ async fn continued_round_without_accepted_input_does_not_reuse_its_previous_repo
                 .thread_start(
                     &parent_caller,
                     ThreadStartMcpInput {
-                        capabilities: None,
-                        interaction_mode: None,
-                        task: "review round 2".into(),
                         role: Some(goat2_contracts::ThreadStartMcpRole::Review),
                         continue_from: Some(
                             goat2_contracts::ProjectText::parse(child.as_str()).unwrap(),
                         ),
                         client_request_id: Some("review-round-2".into()),
-                        ..thread_start_input("")
+                        ..thread_start_input("review round 2")
                     },
                 )
                 .await;

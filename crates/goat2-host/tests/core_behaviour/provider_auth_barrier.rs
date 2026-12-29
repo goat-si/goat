@@ -103,10 +103,7 @@ async fn a_sign_out_without_a_known_can_logout_stops_live_sessions() {
     let t = setup(manual()).await;
     // The probe says nothing about signing out (canLogout absent).
     t.fake.set_probe(Ok(ready_probe("0.167.0")));
-    t.host
-        .command(refresh("logout-unknown-0", None))
-        .await
-        .unwrap();
+    t.command_ok(refresh("logout-unknown-0", None)).await;
     eventually_provider(&t, |_| true).await;
     let id = start_user_thread(&t, "logout-unknown-thread", Some("keep running")).await;
     eventually("turn active", || t.fake.active_turn(&id).is_some()).await;
@@ -189,31 +186,20 @@ async fn a_cursor_browser_account_switch_recycles_live_sessions_before_next_turn
 
     // Start an Antigravity thread under Account A and complete turn 1 so the ACP session stays warm/idle.
     let id = host
-        .command(ClientFrame::StartThread {
-            additional_workspace_roots: None,
-            context_records: None,
-            interaction_mode: None,
-            attachments: None,
-            machine: None,
-            req_id: "r-cur-start".into(),
-            client_request_id: "cur-start".into(),
-            kind: ThreadKind::User,
-            title: Some("Antigravity A to B".into()),
-            bot_id: None,
-            parent: None,
-            side_chat_of: None,
-            model_selection: Some(goat2_contracts::ModelSelection {
-                instance_id: "antigravity".into(),
-                model: "m1".into(),
-                options: None,
-            }),
-            runtime_mode: None,
-            cwd: Some(dir.path().to_string_lossy().into_owned()),
-            text: Some("turn 1 as A".into()),
-            mode: None,
-            workspace_strategy: None,
-            project_id: None,
-        })
+        .command(
+            ThreadStart {
+                title: "Antigravity A to B".into(),
+                model_selection: ModelSelection {
+                    instance_id: "antigravity".into(),
+                    model: "m1".into(),
+                    options: None,
+                },
+                cwd: dir.path().to_string_lossy().into_owned(),
+                text: Some("turn 1 as A".into()),
+                ..ThreadStart::user("cur-start")
+            }
+            .frame(),
+        )
         .await
         .unwrap()
         .thread_id
@@ -279,20 +265,13 @@ async fn a_cursor_browser_account_switch_recycles_live_sessions_before_next_turn
     .await;
 
     // A follow-up turn on the SAME thread must spawn a fresh ACP process (never reusing A's session).
-    host.command(ClientFrame::SendInput {
-        machine: None,
-        context_records: None,
-        req_id: "r-cur-2".into(),
-        client_request_id: "cur-turn-2".into(),
-        thread_id: id.clone(),
-        text: "turn 2 as B".into(),
-        mode: InputMode::Followup,
-        attachments: None,
-        workspace_strategy: None,
-        expected_pool_owner: None,
-        model_override: None,
-        quoted_message: None,
-    })
+    host.command(send_input(
+        &id,
+        "r-cur-2",
+        "cur-turn-2",
+        "turn 2 as B",
+        InputMode::Followup,
+    ))
     .await
     .unwrap();
     eventually("antigravity turn 2 starts on fresh session", || {

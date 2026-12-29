@@ -189,6 +189,69 @@ struct TwoHostFixture {
     ui_server: tokio::task::JoinHandle<()>,
 }
 
+impl TwoHostFixture {
+    fn use_pen_dialer(&self) {
+        self.local.set_peer_dialer(Arc::new(PenPeerDialer::new(
+            self.local.pen_links_slot().clone(),
+        )));
+    }
+
+    /// B reports its own registry on `/mesh/host_status`, as the production server binds it.
+    fn bind_remote_drain_registry(&self) {
+        self.remote_access.bind_drain_registry(
+            goat2_host::control::machine::drain_registry_for_host(&self._remote),
+            REMOTE_DEVICE_ID.into(),
+        );
+    }
+}
+
+fn local_peer() -> Peer {
+    Peer {
+        node_id: LOCAL_PEN_NODE.to_owned(),
+        name: "Local Mac".to_owned(),
+    }
+}
+
+fn ok(res: SurfaceResult) -> Value {
+    match res {
+        SurfaceResult::Ok { value, .. } => value,
+        other => panic!("expected ok, got {other:?}"),
+    }
+}
+
+fn thread_created(title: &str, owner: Option<&str>) -> ThreadCreated {
+    ThreadCreated {
+        capability_ceiling: None,
+        title: title.into(),
+        kind: ThreadKind::User,
+        bot_id: None,
+        parent: None,
+        launched_by: None,
+        side_chat_of: owner.map(ThreadId::from),
+        forked_from: None,
+        engine_ref: None,
+        project_id: None,
+        workspace: None,
+        client_request_id: None,
+        request_hash: None,
+        follow_up_mode: FollowUpMode::Steer,
+        engine: EngineConfig {
+            additional_workspace_roots: None,
+            interaction_mode: None,
+            provider_instance_id: "codex".into(),
+            model_selection: ModelSelection {
+                instance_id: "codex".into(),
+                model: "test-model".into(),
+                options: None,
+            },
+            runtime_mode: RuntimeMode::FullAccess,
+            cwd: "/tmp".into(),
+        },
+        bot_work_kind: None,
+        google_workspace_connectors: None,
+    }
+}
+
 impl Drop for TwoHostFixture {
     fn drop(&mut self) {
         self.peer_server.abort();
@@ -272,39 +335,7 @@ async fn setup_two_hosts_seeded(config: PenLinksConfig, seed_run: bool) -> TwoHo
     let remote_thread = ThreadId::from("remote-thread-1");
     remote
         .store()
-        .create(
-            &remote_thread,
-            ThreadCreated {
-                capability_ceiling: None,
-                title: "Remote build lane".into(),
-                kind: ThreadKind::User,
-                bot_id: None,
-                parent: None,
-                launched_by: None,
-                side_chat_of: None,
-                forked_from: None,
-                engine_ref: None,
-                project_id: None,
-                workspace: None,
-                client_request_id: None,
-                request_hash: None,
-                follow_up_mode: FollowUpMode::Steer,
-                engine: EngineConfig {
-                    additional_workspace_roots: None,
-                    interaction_mode: None,
-                    provider_instance_id: "codex".into(),
-                    model_selection: ModelSelection {
-                        instance_id: "codex".into(),
-                        model: "test-model".into(),
-                        options: None,
-                    },
-                    runtime_mode: RuntimeMode::FullAccess,
-                    cwd: "/tmp".into(),
-                },
-                bot_work_kind: None,
-                google_workspace_connectors: None,
-            },
-        )
+        .create(&remote_thread, thread_created("Remote build lane", None))
         .unwrap();
     if seed_run {
         start_remote_run(&remote, &remote_thread);
@@ -606,6 +637,68 @@ async fn recv_until(ws: &mut UiSocket, mut pred: impl FnMut(&Value) -> bool) -> 
     }
 }
 
+async fn command_result(ws: &mut UiSocket, req_id: &str) -> Value {
+    recv_until(ws, |frame| {
+        frame["type"] == "command_result" && frame["reqId"] == req_id
+    })
+    .await
+}
+
+async fn open_machine(ws: &mut UiSocket, req_id: &str, key: &str, node: &str, name: &str) -> Value {
+    send_json(
+        ws,
+        json!({
+            "type": "open_machine",
+            "reqId": req_id,
+            "clientRequestId": key,
+            "machine": {"nodeId": node, "name": name}
+        }),
+    )
+    .await;
+    command_result(ws, req_id).await
+}
+
+async fn set_interest(
+    ws: &mut UiSocket,
+    req_id: &str,
+    key: &str,
+    node: &str,
+    name: &str,
+    level: &str,
+) -> Value {
+    send_json(
+        ws,
+        json!({
+            "type": "set_machine_interest",
+            "reqId": req_id,
+            "clientRequestId": key,
+            "machine": {"nodeId": node, "name": name},
+            "level": level
+        }),
+    )
+    .await;
+    command_result(ws, req_id).await
+}
+
+async fn subscribe_cards(ws: &mut UiSocket, sub_id: &str) {
+    send_json(
+        ws,
+        json!({
+            "type": "subscribe_cards", "subId": sub_id, "includeRemote": true
+        }),
+    )
+    .await;
+}
+
+async fn remote_card(ws: &mut UiSocket, sub_id: &str) -> Value {
+    let frame = recv_until(ws, |f| {
+        f["type"] == "card_changed" && f["subId"] == sub_id && f["card"]["id"] == "remote-thread-1"
+    })
+    .await;
+    assert_eq!(frame["card"]["machine"]["nodeId"], REMOTE_DEVICE_ID);
+    frame
+}
+
 fn remote_state_in_fleet(host: &Host, device_id: &str) -> Option<MachineState> {
     let snap = WsHost::fleet(host)?.ok()?;
     snap.machines
@@ -682,10 +775,7 @@ async fn retry_machine_over_ui_dials_bound_remote_and_denies_other_targets() {
             "clientRequestId":id, "machine":{"nodeId":node,"name":"Machine"}}),
         )
         .await;
-        let result = recv_until(&mut ws, |f| {
-            f["type"] == "command_result" && f["reqId"] == id
-        })
-        .await;
+        let result = command_result(&mut ws, id).await;
         assert_eq!(result["ok"], expected, "{result}");
         if expected {
             tokio::time::timeout(Duration::from_secs(10), async {
@@ -704,11 +794,14 @@ async fn fleet_reports_backoff_and_retry_recovers_the_link() {
     let fx = setup_two_hosts().await;
     let mut ws = connect_ui(&fx.local_ws_url).await;
     send_json(&mut ws, json!({"type":"subscribe_fleet","subId":"backoff"})).await;
-    send_json(&mut ws, json!({"type":"set_machine_interest","reqId":"focus",
-        "clientRequestId":"focus", "machine":{"nodeId":REMOTE_DEVICE_ID,"name":"Remote"}, "level":"focus"})).await;
-    let result = recv_until(&mut ws, |f| {
-        f["type"] == "command_result" && f["reqId"] == "focus"
-    })
+    let result = set_interest(
+        &mut ws,
+        "focus",
+        "focus",
+        REMOTE_DEVICE_ID,
+        "Remote",
+        "focus",
+    )
     .await;
     assert_eq!(result["ok"], true, "{result}");
     let is_phase = |f: &Value, phase: &str| {
@@ -763,10 +856,7 @@ async fn fleet_reports_backoff_and_retry_recovers_the_link() {
         "clientRequestId":"retry-backoff","machine":{"nodeId":REMOTE_DEVICE_ID,"name":"Remote"}}),
     )
     .await;
-    let result = recv_until(&mut ws, |f| {
-        f["type"] == "command_result" && f["reqId"] == "retry-backoff"
-    })
-    .await;
+    let result = command_result(&mut ws, "retry-backoff").await;
     assert_eq!(result["ok"], true, "{result}");
     recv_until(&mut ws, |f| is_phase(f, "connected")).await;
     assert!(fx.transport_opens.load(Ordering::SeqCst) > before);
@@ -806,10 +896,7 @@ async fn set_machine_enabled_over_ui_updates_only_bound_remote() {
             "clientRequestId":id, "machine":{"nodeId":node,"name":"Machine"}, "enabled":enabled}),
         )
         .await;
-        let result = recv_until(&mut ws, |f| {
-            f["type"] == "command_result" && f["reqId"] == id
-        })
-        .await;
+        let result = command_result(&mut ws, id).await;
         assert_eq!(result["ok"], expected, "{result}");
         if id == "local" {
             assert_eq!(result["error"]["reason"], "invalid_request", "{result}");
@@ -826,10 +913,7 @@ async fn set_machine_enabled_over_ui_updates_only_bound_remote() {
         if id == "disable" {
             send_json(&mut ws, json!({"type":"retry_machine", "reqId":"disabled-retry",
                 "clientRequestId":"disabled-retry", "machine":{"nodeId":REMOTE_DEVICE_ID,"name":"Remote"}})).await;
-            let denied = recv_until(&mut ws, |f| {
-                f["type"] == "command_result" && f["reqId"] == "disabled-retry"
-            })
-            .await;
+            let denied = command_result(&mut ws, "disabled-retry").await;
             assert_eq!(denied["ok"], false, "{denied}");
         }
         // Switching off outbound connections must not revoke inbound authority for
@@ -890,30 +974,17 @@ async fn remote_pending_request_counts_survive_card_replay() {
     assert_eq!(owner.open_resends, Some(1));
 
     let mut ws = connect_ui(&fx.local_ws_url).await;
-    send_json(
-        &mut ws,
-        json!({"type":"subscribe_cards","subId":"cards-counts","includeRemote":true}),
-    )
-    .await;
+    subscribe_cards(&mut ws, "cards-counts").await;
     send_json(&mut ws, json!({"type":"open_machine","reqId":"open-counts","clientRequestId":"open-counts","machine":{"nodeId":REMOTE_DEVICE_ID,"name":"Remote Box"}})).await;
-    let card = recv_until(&mut ws, |f| {
-        f["type"] == "card_changed"
-            && f["subId"] == "cards-counts"
-            && f["card"]["id"] == "remote-thread-1"
-    })
-    .await;
-    assert_eq!(card["card"]["machine"]["nodeId"], REMOTE_DEVICE_ID);
+    let card = remote_card(&mut ws, "cards-counts").await;
     assert_eq!(card["card"]["openAsks"], 2);
     assert_eq!(card["card"]["openResends"], 1);
 }
 
-/// Criterion 1: `OpenMachine` connects to a remote peer over Pen 2, transitions machine state to
-/// `Online`, streams remote cards, and reuses the existing authenticated link on repeat open.
 #[tokio::test]
 async fn open_machine_connects_to_remote_peer_and_transitions_fleet_state_to_online() {
     let fx = setup_two_hosts().await;
 
-    // Before open_machine, Remote is bound, reachable, and visible in FleetSnapshot as Online (unlinked).
     assert_eq!(
         remote_state_in_fleet(&fx.local, REMOTE_DEVICE_ID),
         Some(MachineState::Online)
@@ -937,35 +1008,21 @@ async fn open_machine_connects_to_remote_peer_and_transitions_fleet_state_to_onl
     assert_eq!(initial_remote["status"]["state"], "online");
     assert!(initial_remote["status"]["path"].is_null());
 
-    // Subscribe to cards with includeRemote to verify remote cards flow once opened.
-    send_json(
-        &mut ws,
-        json!({"type": "subscribe_cards", "subId": "cards-1", "includeRemote": true}),
-    )
-    .await;
+    subscribe_cards(&mut ws, "cards-1").await;
 
-    // Open remote machine over Pen 2.
-    send_json(
+    let res = open_machine(
         &mut ws,
-        json!({
-            "type": "open_machine",
-            "reqId": "open-1",
-            "clientRequestId": "open-remote-1",
-            "machine": {"nodeId": REMOTE_DEVICE_ID, "name": "Remote Box"}
-        }),
+        "open-1",
+        "open-remote-1",
+        REMOTE_DEVICE_ID,
+        "Remote Box",
     )
-    .await;
-    let res = recv_until(&mut ws, |f| {
-        f["type"] == "command_result" && f["reqId"] == "open-1"
-    })
     .await;
     assert_eq!(res["ok"], true, "{res}");
 
-    // Machine state transitioned to Online and link is connected.
     wait_for_fleet_state(&fx.local, REMOTE_DEVICE_ID, MachineState::Online).await;
     assert!(fx.remote_links.is_connected(REMOTE_DEVICE_ID));
 
-    // FleetSnapshot carries live remote path + version + sample.
     let snap = WsHost::fleet(&fx.local).unwrap().unwrap();
     let remote_row = snap
         .machines
@@ -977,92 +1034,57 @@ async fn open_machine_connects_to_remote_peer_and_transitions_fleet_state_to_onl
     assert!(remote_row.status.last_seen_at.is_some());
     assert!(remote_row.status.version.is_some());
 
-    // Remote card arrived on includeRemote subscription.
-    let remote_card = recv_until(&mut ws, |f| {
-        f["type"] == "card_changed"
-            && f["subId"] == "cards-1"
-            && f["card"]["id"] == "remote-thread-1"
-    })
-    .await;
-    assert_eq!(remote_card["card"]["machine"]["nodeId"], REMOTE_DEVICE_ID);
+    remote_card(&mut ws, "cards-1").await;
 
-    // Second open_machine reuses the existing authenticated link without redialing.
-    let dials_before = fx
-        .remote_links
-        .stats()
-        .into_iter()
-        .find(|(m, _)| m.node_id == REMOTE_DEVICE_ID)
-        .unwrap()
-        .1
-        .dials;
-    send_json(
+    let dials = || {
+        fx.remote_links
+            .stats()
+            .into_iter()
+            .find(|(m, _)| m.node_id == REMOTE_DEVICE_ID)
+            .unwrap()
+            .1
+            .dials
+    };
+    let dials_before = dials();
+    let res2 = open_machine(
         &mut ws,
-        json!({
-            "type": "open_machine",
-            "reqId": "open-2",
-            "clientRequestId": "open-remote-2",
-            "machine": {"nodeId": REMOTE_DEVICE_ID, "name": "Remote Box"}
-        }),
+        "open-2",
+        "open-remote-2",
+        REMOTE_DEVICE_ID,
+        "Remote Box",
     )
     .await;
-    let res2 = recv_until(&mut ws, |f| {
-        f["type"] == "command_result" && f["reqId"] == "open-2"
-    })
-    .await;
     assert_eq!(res2["ok"], true, "{res2}");
-    let dials_after = fx
-        .remote_links
-        .stats()
-        .into_iter()
-        .find(|(m, _)| m.node_id == REMOTE_DEVICE_ID)
-        .unwrap()
-        .1
-        .dials;
+    let dials_after = dials();
     assert_eq!(
         dials_before, dials_after,
         "second open_machine must reuse existing peer link"
     );
 
-    // Local machine open_machine succeeds as a no-op.
-    send_json(
+    let local_res = open_machine(
         &mut ws,
-        json!({
-            "type": "open_machine",
-            "reqId": "open-local",
-            "clientRequestId": "open-local-1",
-            "machine": {"nodeId": LOCAL_DEVICE_ID, "name": "Local Mac"}
-        }),
+        "open-local",
+        "open-local-1",
+        LOCAL_DEVICE_ID,
+        "Local Mac",
     )
-    .await;
-    let local_res = recv_until(&mut ws, |f| {
-        f["type"] == "command_result" && f["reqId"] == "open-local"
-    })
     .await;
     assert_eq!(local_res["ok"], true, "{local_res}");
 }
 
-/// Criterion 2: `SetMachineInterest` subscribes, updates reflected remote state on disconnect
-/// and reconnect, unsubscribes on `Summary`, and cleans up automatically when UI socket drops.
 #[tokio::test]
 async fn set_machine_interest_subscribes_handles_disconnect_reconnect_and_unsubscribes() {
     let fx = setup_two_hosts().await;
     let mut ws = connect_ui(&fx.local_ws_url).await;
 
-    // Subscribe via SetMachineInterest(Visible).
-    send_json(
+    let res = set_interest(
         &mut ws,
-        json!({
-            "type": "set_machine_interest",
-            "reqId": "int-1",
-            "clientRequestId": "interest-vis-1",
-            "machine": {"nodeId": REMOTE_DEVICE_ID, "name": "Remote Box"},
-            "level": "visible"
-        }),
+        "int-1",
+        "interest-vis-1",
+        REMOTE_DEVICE_ID,
+        "Remote Box",
+        "visible",
     )
-    .await;
-    let res = recv_until(&mut ws, |f| {
-        f["type"] == "command_result" && f["reqId"] == "int-1"
-    })
     .await;
     assert_eq!(res["ok"], true, "{res}");
     assert_eq!(
@@ -1070,7 +1092,6 @@ async fn set_machine_interest_subscribes_handles_disconnect_reconnect_and_unsubs
         MachineInterest::Visible
     );
 
-    // Wait for link to establish and FleetSnapshot to show Online.
     wait_for_fleet_state(&fx.local, REMOTE_DEVICE_ID, MachineState::Online).await;
 
     // Simulate remote disconnect: revoke active member access + drop transport availability.
@@ -1078,10 +1099,8 @@ async fn set_machine_interest_subscribes_handles_disconnect_reconnect_and_unsubs
     fx.remote_access
         .set_members(BTreeSet::from([REMOTE_PEN_NODE.to_owned()]));
 
-    // Reflected remote state transitions to Offline immediately.
     wait_for_fleet_state(&fx.local, REMOTE_DEVICE_ID, MachineState::Offline).await;
 
-    // Restore remote availability: link reconnects automatically and state returns to Online.
     fx.remote_access.set_members(BTreeSet::from([
         LOCAL_PEN_NODE.to_owned(),
         REMOTE_PEN_NODE.to_owned(),
@@ -1089,21 +1108,14 @@ async fn set_machine_interest_subscribes_handles_disconnect_reconnect_and_unsubs
     fx.remote_online.store(true, Ordering::SeqCst);
     wait_for_fleet_state(&fx.local, REMOTE_DEVICE_ID, MachineState::Online).await;
 
-    // Unsubscribe via SetMachineInterest(Summary): link tears down cleanly.
-    send_json(
+    let res2 = set_interest(
         &mut ws,
-        json!({
-            "type": "set_machine_interest",
-            "reqId": "int-2",
-            "clientRequestId": "interest-sum-1",
-            "machine": {"nodeId": REMOTE_DEVICE_ID, "name": "Remote Box"},
-            "level": "summary"
-        }),
+        "int-2",
+        "interest-sum-1",
+        REMOTE_DEVICE_ID,
+        "Remote Box",
+        "summary",
     )
-    .await;
-    let res2 = recv_until(&mut ws, |f| {
-        f["type"] == "command_result" && f["reqId"] == "int-2"
-    })
     .await;
     assert_eq!(res2["ok"], true, "{res2}");
     assert_eq!(
@@ -1127,20 +1139,14 @@ async fn set_machine_interest_subscribes_handles_disconnect_reconnect_and_unsubs
 
     // Disconnect cleanup: a second UI connection sets Focus, then closes -> link & interest clean up.
     let mut ws2 = connect_ui(&fx.local_ws_url).await;
-    send_json(
+    let res3 = set_interest(
         &mut ws2,
-        json!({
-            "type": "set_machine_interest",
-            "reqId": "int-focus",
-            "clientRequestId": "interest-focus-1",
-            "machine": {"nodeId": REMOTE_DEVICE_ID, "name": "Remote Box"},
-            "level": "focus"
-        }),
+        "int-focus",
+        "interest-focus-1",
+        REMOTE_DEVICE_ID,
+        "Remote Box",
+        "focus",
     )
-    .await;
-    let res3 = recv_until(&mut ws2, |f| {
-        f["type"] == "command_result" && f["reqId"] == "int-focus"
-    })
     .await;
     assert_eq!(res3["ok"], true, "{res3}");
     assert_eq!(
@@ -1172,26 +1178,16 @@ async fn set_machine_interest_subscribes_handles_disconnect_reconnect_and_unsubs
     assert!(!fx.remote_links.has_link(REMOTE_DEVICE_ID));
 }
 
-/// Criterion 3: `host.status` returns live local metrics/placement AND fetches live remote status
-/// over the Pen 2 peer RPC (including unreachable `lastKnown` fallback and placement ranking).
 #[tokio::test]
 async fn host_status_returns_live_local_and_remote_status_over_pen2_peer_link() {
     let fx = setup_two_hosts().await;
 
-    // 1. Local-only status.
-    let SurfaceResult::Ok {
-        value: local_val, ..
-    } = host_status::execute(
-        &fx.local,
-        HostStatusArgs {
-            local: Some(true),
-            ..Default::default()
-        },
-    )
-    .await
-    else {
-        panic!("expected ok for local host.status");
-    };
+    let status = async |args: HostStatusArgs| ok(host_status::execute(&fx.local, args).await);
+    let local_val = status(HostStatusArgs {
+        local: Some(true),
+        ..Default::default()
+    })
+    .await;
     let local_hosts = local_val["hosts"].as_array().unwrap();
     assert_eq!(local_hosts.len(), 1, "{local_val}");
     assert!(local_hosts[0]["host"].is_null());
@@ -1205,20 +1201,11 @@ async fn host_status_returns_live_local_and_remote_status_over_pen2_peer_link() 
     );
     assert_eq!(local_hosts[0]["metrics"]["threads"]["running"], 0);
 
-    // 2. Targeted remote status over Pen 2 peer RPC by device id.
-    let SurfaceResult::Ok {
-        value: remote_val, ..
-    } = host_status::execute(
-        &fx.local,
-        HostStatusArgs {
-            host: Some(REMOTE_DEVICE_ID.to_owned()),
-            ..Default::default()
-        },
-    )
-    .await
-    else {
-        panic!("expected ok for remote host.status");
-    };
+    let remote_val = status(HostStatusArgs {
+        host: Some(REMOTE_DEVICE_ID.to_owned()),
+        ..Default::default()
+    })
+    .await;
     let remote_hosts = remote_val["hosts"].as_array().unwrap();
     assert_eq!(remote_hosts.len(), 1, "{remote_val}");
     assert_eq!(remote_hosts[0]["host"], REMOTE_DEVICE_ID);
@@ -1233,32 +1220,18 @@ async fn host_status_returns_live_local_and_remote_status_over_pen2_peer_link() 
             > 0
     );
 
-    // 3. Targeted remote status by unique member name.
-    let SurfaceResult::Ok { value: by_name, .. } = host_status::execute(
-        &fx.local,
-        HostStatusArgs {
-            host: Some("Remote Box".to_owned()),
-            ..Default::default()
-        },
-    )
-    .await
-    else {
-        panic!("expected ok for remote host.status by name");
-    };
+    let by_name = status(HostStatusArgs {
+        host: Some("Remote Box".to_owned()),
+        ..Default::default()
+    })
+    .await;
     assert_eq!(by_name["hosts"][0]["host"], REMOTE_DEVICE_ID);
 
-    // 4. Fan-out + placement ranking across local and remote hosts.
-    let SurfaceResult::Ok { value: ranked, .. } = host_status::execute(
-        &fx.local,
-        HostStatusArgs {
-            placement: Some(HostStatusPlacementArgs::default()),
-            ..Default::default()
-        },
-    )
-    .await
-    else {
-        panic!("expected ok for fan-out host.status with placement");
-    };
+    let ranked = status(HostStatusArgs {
+        placement: Some(HostStatusPlacementArgs::default()),
+        ..Default::default()
+    })
+    .await;
     assert_eq!(ranked["hosts"].as_array().unwrap().len(), 2, "{ranked}");
     let eligible = ranked["placement"]["eligible"].as_array().unwrap();
     assert_eq!(eligible.len(), 2, "{ranked}");
@@ -1268,26 +1241,16 @@ async fn host_status_returns_live_local_and_remote_status_over_pen2_peer_link() 
             .unwrap()
             .is_empty()
     );
-    // Local has 0 running threads vs Remote's 1 running thread at equal load/pressure -> local ranks first.
     assert!(ranked["placement"]["recommended"].is_null(), "{ranked}");
 
-    // 5. Placement filter that matches neither host puts both in skipped with platform_mismatch.
-    let SurfaceResult::Ok {
-        value: filtered, ..
-    } = host_status::execute(
-        &fx.local,
-        HostStatusArgs {
-            placement: Some(HostStatusPlacementArgs {
-                platform: Some("plan9".to_owned()),
-                ..Default::default()
-            }),
+    let filtered = status(HostStatusArgs {
+        placement: Some(HostStatusPlacementArgs {
+            platform: Some("plan9".to_owned()),
             ..Default::default()
-        },
-    )
-    .await
-    else {
-        panic!("expected ok for filtered placement");
-    };
+        }),
+        ..Default::default()
+    })
+    .await;
     assert!(
         filtered["placement"]["eligible"]
             .as_array()
@@ -1299,26 +1262,16 @@ async fn host_status_returns_live_local_and_remote_status_over_pen2_peer_link() 
         2
     );
 
-    // 6. When remote goes offline, host.status returns unreachable with lastKnown cached metrics.
     fx.remote_online.store(false, Ordering::SeqCst);
-    let SurfaceResult::Ok {
-        value: offline_val, ..
-    } = host_status::execute(
-        &fx.local,
-        HostStatusArgs {
-            host: Some(REMOTE_DEVICE_ID.to_owned()),
-            ..Default::default()
-        },
-    )
-    .await
-    else {
-        panic!("expected ok unreachable entry");
-    };
+    let offline_val = status(HostStatusArgs {
+        host: Some(REMOTE_DEVICE_ID.to_owned()),
+        ..Default::default()
+    })
+    .await;
     assert_eq!(offline_val["hosts"][0]["reachability"], "unreachable");
     assert_eq!(offline_val["hosts"][0]["lastKnown"], true);
     assert_eq!(offline_val["hosts"][0]["metrics"]["threads"]["running"], 1);
 
-    // 7. Combining local:true with host is rejected cleanly.
     let SurfaceResult::Error { error } = host_status::execute(
         &fx.local,
         HostStatusArgs {
@@ -1335,27 +1288,18 @@ async fn host_status_returns_live_local_and_remote_status_over_pen2_peer_link() 
     assert_eq!(error.reason, "invalid_arguments");
 }
 
-/// Criterion 4: Unauthorized, unknown, departed, and identity-spoofed machine IDs return clean
-/// typed errors without panics or auth bypasses.
 #[tokio::test]
 async fn unauthorized_and_unknown_machine_ids_return_clean_typed_errors() {
     let fx = setup_two_hosts().await;
     let mut ws = connect_ui(&fx.local_ws_url).await;
 
-    // 1. Unknown/unbound machine id on open_machine -> machine_not_found, never echoes untrusted name.
-    send_json(
+    let bad_open = open_machine(
         &mut ws,
-        json!({
-            "type": "open_machine",
-            "reqId": "bad-open",
-            "clientRequestId": "bad-open-1",
-            "machine": {"nodeId": "unknown-dev-99", "name": "SecretUntrustedName"}
-        }),
+        "bad-open",
+        "bad-open-1",
+        "unknown-dev-99",
+        "SecretUntrustedName",
     )
-    .await;
-    let bad_open = recv_until(&mut ws, |f| {
-        f["type"] == "command_result" && f["reqId"] == "bad-open"
-    })
     .await;
     assert_eq!(bad_open["ok"], false);
     assert_eq!(
@@ -1364,61 +1308,48 @@ async fn unauthorized_and_unknown_machine_ids_return_clean_typed_errors() {
     );
     assert!(!bad_open.to_string().contains("SecretUntrustedName"));
 
-    // 2. Unknown/unbound machine id on set_machine_interest -> machine_not_found.
-    send_json(
+    let bad_int = set_interest(
         &mut ws,
-        json!({
-            "type": "set_machine_interest",
-            "reqId": "bad-int",
-            "clientRequestId": "bad-int-1",
-            "machine": {"nodeId": "unknown-dev-99", "name": "Unknown"},
-            "level": "visible"
-        }),
+        "bad-int",
+        "bad-int-1",
+        "unknown-dev-99",
+        "Unknown",
+        "visible",
     )
-    .await;
-    let bad_int = recv_until(&mut ws, |f| {
-        f["type"] == "command_result" && f["reqId"] == "bad-int"
-    })
     .await;
     assert_eq!(bad_int["ok"], false);
     assert_eq!(bad_int["error"]["reason"], "machine_not_found", "{bad_int}");
 
-    // 3. Unsupported future interest level -> invalid_request.
-    send_json(
+    let bad_lvl = set_interest(
         &mut ws,
-        json!({
-            "type": "set_machine_interest",
-            "reqId": "bad-lvl",
-            "clientRequestId": "bad-lvl-1",
-            "machine": {"nodeId": REMOTE_DEVICE_ID, "name": "Remote Box"},
-            "level": "future-level"
-        }),
+        "bad-lvl",
+        "bad-lvl-1",
+        REMOTE_DEVICE_ID,
+        "Remote Box",
+        "future-level",
     )
-    .await;
-    let bad_lvl = recv_until(&mut ws, |f| {
-        f["type"] == "command_result" && f["reqId"] == "bad-lvl"
-    })
     .await;
     assert_eq!(bad_lvl["ok"], false);
     assert_eq!(bad_lvl["error"]["reason"], "invalid_request", "{bad_lvl}");
 
-    // 4. Unknown host on MCP host.status -> NotFound / machine_not_found.
-    let SurfaceResult::Error { error } = host_status::execute(
-        &fx.local,
-        HostStatusArgs {
-            host: Some("unknown-dev-99".to_owned()),
-            ..Default::default()
-        },
-    )
-    .await
-    else {
-        panic!("expected machine_not_found error");
+    let check_missing = async |host: &str| {
+        let SurfaceResult::Error { error } = host_status::execute(
+            &fx.local,
+            HostStatusArgs {
+                host: Some(host.to_owned()),
+                ..Default::default()
+            },
+        )
+        .await
+        else {
+            panic!("expected machine_not_found for {host}")
+        };
+        assert_eq!(error.code, ErrorCode::NotFound);
+        assert_eq!(error.reason, "machine_not_found");
     };
-    assert_eq!(error.code, ErrorCode::NotFound);
-    assert_eq!(error.reason, "machine_not_found");
+    check_missing("unknown-dev-99").await;
 
-    // 5. Departed member: still bound in Bindings (identity memory), no longer in Pen snapshot ->
-    //    must be rejected with machine_not_found across open_machine, set_machine_interest, and host.status.
+    // A departed member still has an identity binding.
     fx.pen_links
         .sync(&[member(LOCAL_PEN_NODE, "Local Mac", true)]);
     assert_eq!(
@@ -1426,38 +1357,19 @@ async fn unauthorized_and_unknown_machine_ids_return_clean_typed_errors() {
         Some(REMOTE_PEN_NODE),
         "binding stays as identity memory"
     );
-    send_json(
+    let dep = open_machine(
         &mut ws,
-        json!({
-            "type": "open_machine",
-            "reqId": "departed-open",
-            "clientRequestId": "departed-open-1",
-            "machine": {"nodeId": REMOTE_DEVICE_ID, "name": "Remote Box"}
-        }),
+        "departed-open",
+        "departed-open-1",
+        REMOTE_DEVICE_ID,
+        "Remote Box",
     )
-    .await;
-    let dep = recv_until(&mut ws, |f| {
-        f["type"] == "command_result" && f["reqId"] == "departed-open"
-    })
     .await;
     assert_eq!(dep["ok"], false);
     assert_eq!(dep["error"]["reason"], "machine_not_found", "{dep}");
 
-    let SurfaceResult::Error { error } = host_status::execute(
-        &fx.local,
-        HostStatusArgs {
-            host: Some(REMOTE_DEVICE_ID.to_owned()),
-            ..Default::default()
-        },
-    )
-    .await
-    else {
-        panic!("expected machine_not_found for departed member");
-    };
-    assert_eq!(error.code, ErrorCode::NotFound);
-    assert_eq!(error.reason, "machine_not_found");
+    check_missing(REMOTE_DEVICE_ID).await;
 
-    // 6. UI HTTP listener must NOT expose the Pen peer host_status route (404).
     let http_url = fx
         .local_ws_url
         .replace("ws://", "http://")
@@ -1903,49 +1815,122 @@ async fn mux_falls_back_to_legacy_host_status_when_peer_lacks_mux_route() {
     server.abort();
 }
 
-/// CORE-P9-HOST: R5 LRU capacity eviction on a 30-machine mesh (`max_active_links = 4`):
-/// activating 30 machines keeps `active_links <= 4` and `active_streams <= 4`, evicts LRU peers,
-/// keeps `Focus` peer pinned, and evicted reachable peers continue reporting `MachineState::Online`.
-#[tokio::test]
-async fn r5_lru_capacity_eviction_on_30_machine_mesh_pins_focus_and_keeps_evicted_online() {
-    use std::collections::HashMap;
+struct MapTransport(std::collections::HashMap<String, mpsc::Sender<(PeerIo, Peer)>>);
 
-    const PEER_COUNT: usize = 30;
-    const CAP: usize = 4;
+impl PeerTransport for MapTransport {
+    fn open(&self, target: ServiceTarget) -> TransportFuture {
+        let tx = self.0.get(&target.node_id).cloned();
+        Box::pin(async move {
+            let tx = tx.ok_or(LinkError::Unreachable)?;
+            let (client, server) = tokio::io::duplex(1 << 16);
+            tx.send((
+                peer_io(Vec::new(), server),
+                Peer {
+                    node_id: LOCAL_PEN_NODE.to_owned(),
+                    name: "Local".into(),
+                },
+            ))
+            .await
+            .map_err(|_| LinkError::Unreachable)?;
+            Ok(Box::pin(client) as PeerIo)
+        })
+    }
+}
 
-    struct MultiPeerTransport {
-        caller_node: String,
-        routes: HashMap<String, mpsc::Sender<(PeerIo, Peer)>>,
+struct LanTransport(MapTransport);
+
+impl PeerTransport for LanTransport {
+    fn open(&self, target: ServiceTarget) -> TransportFuture {
+        self.0.open(target)
     }
 
-    impl PeerTransport for MultiPeerTransport {
-        fn open(&self, target: ServiceTarget) -> TransportFuture {
-            let tx = self.routes.get(&target.node_id).cloned();
-            let caller = self.caller_node.clone();
-            Box::pin(async move {
-                let Some(tx) = tx else {
-                    return Err(LinkError::Unreachable);
-                };
-                let (client, server) = tokio::io::duplex(1 << 16);
-                tx.send((
-                    peer_io(Vec::new(), server),
-                    Peer {
-                        node_id: caller.clone(),
-                        name: "Local".into(),
-                    },
-                ))
-                .await
-                .map_err(|_| LinkError::Unreachable)?;
-                Ok(Box::pin(client) as PeerIo)
-            })
+    fn open_with_path(&self, target: ServiceTarget) -> goat2_host::pen_links::PathTransportFuture {
+        goat2_host::pen_links::with_path(self.open(target), PenPath::Direct(DirectClass::Lan))
+    }
+}
+
+struct EvictionMesh {
+    pen_links: Arc<PenLinks>,
+    remote_links: Arc<RemoteLinks>,
+    servers: Vec<tokio::task::JoinHandle<()>>,
+    _dirs: Vec<tempfile::TempDir>,
+}
+
+impl EvictionMesh {
+    fn new<S: AsRef<str>>(
+        peers: impl IntoIterator<Item = (S, S, S)>,
+        max_active_links: usize,
+        idle_evict_after: Duration,
+        report_lan: bool,
+    ) -> Self {
+        let mut dirs = Vec::new();
+        let mut servers = Vec::new();
+        let mut routes = std::collections::HashMap::new();
+        let mut snapshot = vec![member(LOCAL_PEN_NODE, "Local", true)];
+        let bindings = Arc::new(Bindings::in_memory());
+
+        for (node, device, name) in peers {
+            let (node, device, name) = (node.as_ref(), device.as_ref(), name.as_ref());
+            let (dir, host) = open_host_with_id(device, name);
+            dirs.push(dir);
+            let access = PeerAccess::new(node);
+            access.set_members(BTreeSet::from([LOCAL_PEN_NODE.to_owned(), node.to_owned()]));
+            let (tx, rx) = mpsc::channel(16);
+            servers.push(tokio::spawn(serve_peers(
+                rx,
+                peer_router(Arc::new(host), access, WsOptions::default()),
+            )));
+            routes.insert(node.to_owned(), tx);
+            snapshot.push(member(node, name, true));
+            bindings
+                .check_and_bind(device, node, "2026-12-01T00:00:00Z")
+                .unwrap();
+        }
+
+        let transport: Arc<dyn PeerTransport> = if report_lan {
+            Arc::new(LanTransport(MapTransport(routes)))
+        } else {
+            Arc::new(MapTransport(routes))
+        };
+        let remote_links = RemoteLinks::new();
+        let pen_links = PenLinks::with_transport_and_config(
+            transport,
+            LOCAL_PEN_NODE.to_owned(),
+            remote_links.clone(),
+            bindings,
+            Arc::new(goat2_host::pen_links::IdentityAlerts::default()),
+            None,
+            PenLinksConfig {
+                max_active_links,
+                max_child_links: 0,
+                max_work_links: 0,
+                idle_evict_after,
+                ..PenLinksConfig::default()
+            },
+        );
+        pen_links.sync(&snapshot);
+        Self {
+            pen_links,
+            remote_links,
+            servers,
+            _dirs: dirs,
         }
     }
+}
 
-    let mut dirs = Vec::new();
-    let mut servers = Vec::new();
-    let mut routes = HashMap::new();
-    let mut snapshot = vec![member(LOCAL_PEN_NODE, "Local", true)];
-    let bindings = Arc::new(Bindings::in_memory());
+impl Drop for EvictionMesh {
+    fn drop(&mut self) {
+        self.pen_links.stop();
+        for server in &self.servers {
+            server.abort();
+        }
+    }
+}
+
+#[tokio::test]
+async fn r5_lru_capacity_eviction_on_30_machine_mesh_pins_focus_and_keeps_evicted_online() {
+    const PEER_COUNT: usize = 30;
+    const CAP: usize = 4;
 
     fn test_pen_node_id(i: usize) -> String {
         let hi = (b'a' + (i / 26) as u8) as char;
@@ -1953,55 +1938,19 @@ async fn r5_lru_capacity_eviction_on_30_machine_mesh_pins_focus_and_keeps_evicte
         format!("peer{hi}{lo}aaaaaaaaaaaaaaaaaaaa")
     }
 
-    for i in 1..=PEER_COUNT {
-        let pen_id = test_pen_node_id(i);
-        let dev_id = format!("peer-dev-{i:02}");
-        let name = format!("Worker {i:02}");
-        let (dir, host) = open_host_with_id(&dev_id, &name);
-        dirs.push(dir);
-
-        let access = PeerAccess::new(&pen_id);
-        access.set_members(BTreeSet::from([LOCAL_PEN_NODE.to_owned(), pen_id.clone()]));
-        let (tx, rx) = mpsc::channel(16);
-        let srv = tokio::spawn(serve_peers(
-            rx,
-            peer_router(Arc::new(host), access, WsOptions::default()),
-        ));
-        servers.push(srv);
-        routes.insert(pen_id.clone(), tx);
-        snapshot.push(member(&pen_id, &name, true));
-        bindings
-            .check_and_bind(&dev_id, &pen_id, "2026-12-01T00:00:00Z")
-            .unwrap();
-    }
-
-    let remote_links = RemoteLinks::new();
-    let pen_links = PenLinks::with_transport_and_config(
-        Arc::new(MultiPeerTransport {
-            caller_node: LOCAL_PEN_NODE.to_owned(),
-            routes,
-        }),
-        LOCAL_PEN_NODE.to_owned(),
-        remote_links.clone(),
-        bindings,
-        Arc::new(goat2_host::pen_links::IdentityAlerts::default()),
-        None,
-        PenLinksConfig {
-            max_active_links: CAP,
-            max_child_links: 0,
-            max_work_links: 0,
-            idle_evict_after: Duration::from_secs(300),
-            ..PenLinksConfig::default()
-        },
-    );
-    pen_links.sync(&snapshot);
-
-    // Pin peer-dev-01 as Focus.
+    let peers = (1..=PEER_COUNT).map(|i| {
+        (
+            test_pen_node_id(i),
+            format!("peer-dev-{i:02}"),
+            format!("Worker {i:02}"),
+        )
+    });
+    let mesh = EvictionMesh::new(peers, CAP, Duration::from_secs(300), false);
+    let (pen_links, remote_links) = (&mesh.pen_links, &mesh.remote_links);
     pen_links
         .set_machine_interest(1, None, "peer-dev-01", MachineInterest::Focus)
         .unwrap();
 
-    // Activate all remaining 29 machines as Visible and fetch mux status on several peers.
     for i in 2..=PEER_COUNT {
         let dev_id = format!("peer-dev-{i:02}");
         let pen_id = test_pen_node_id(i);
@@ -2028,7 +1977,6 @@ async fn r5_lru_capacity_eviction_on_30_machine_mesh_pins_focus_and_keeps_evicte
         }
     }
 
-    // Final invariant checks across all 30 machines:
     let active_devices: Vec<String> = (1..=PEER_COUNT)
         .map(|n| format!("peer-dev-{n:02}"))
         .filter(|d| remote_links.has_link(d))
@@ -2049,7 +1997,6 @@ async fn r5_lru_capacity_eviction_on_30_machine_mesh_pins_focus_and_keeps_evicte
         "expected LRU evictions across 30 machines: {stats:?}"
     );
 
-    // Every evicted reachable peer continues reporting MachineState::Online (never GoatOff)!
     let fleet = pen_links.fleet_machines();
     assert_eq!(fleet.len(), PEER_COUNT);
     for m in &fleet {
@@ -2063,93 +2010,25 @@ async fn r5_lru_capacity_eviction_on_30_machine_mesh_pins_focus_and_keeps_evicte
             assert!(m.status.path.is_none());
         }
     }
-
-    pen_links.stop();
-    for srv in servers {
-        srv.abort();
-    }
-    drop(dirs);
 }
 
-/// CORE-P9-HOST: R5 idle eviction reaps idle non-Focus links & pooled mux streams after
-/// `idle_evict_after` while leaving `Focus` peers intact.
 #[tokio::test]
 async fn r5_evict_idle_links_reaps_idle_visible_and_mux_streams_but_preserves_focus() {
-    let (_dir_a, host_a) = open_host_with_id("dev-focus", "Focus Box");
-    let (_dir_b, host_b) = open_host_with_id("dev-idle", "Idle Box");
-    let (_dir_c, host_c) = open_host_with_id("dev-mux-only", "Mux Only Box");
-
     let node_a = "focusnodeaaaaaaaaaaaaaaaaa";
     let node_b = "idlenodebbbbbbbbbbbbbbbbbb";
     let node_c = "muxnodeccccccccccccccccccc";
 
-    let mut servers = Vec::new();
-    let mut routes = std::collections::HashMap::new();
-    for (nid, host) in [(node_a, host_a), (node_b, host_b), (node_c, host_c)] {
-        let access = PeerAccess::new(nid);
-        access.set_members(BTreeSet::from([LOCAL_PEN_NODE.to_owned(), nid.to_owned()]));
-        let (tx, rx) = mpsc::channel(16);
-        servers.push(tokio::spawn(serve_peers(
-            rx,
-            peer_router(Arc::new(host), access, WsOptions::default()),
-        )));
-        routes.insert(nid.to_owned(), tx);
-    }
-
-    struct MapTransport(std::collections::HashMap<String, mpsc::Sender<(PeerIo, Peer)>>);
-    impl PeerTransport for MapTransport {
-        fn open(&self, target: ServiceTarget) -> TransportFuture {
-            let tx = self.0.get(&target.node_id).cloned();
-            Box::pin(async move {
-                let tx = tx.ok_or(LinkError::Unreachable)?;
-                let (client, server) = tokio::io::duplex(1 << 16);
-                tx.send((
-                    peer_io(Vec::new(), server),
-                    Peer {
-                        node_id: LOCAL_PEN_NODE.to_owned(),
-                        name: "Local".into(),
-                    },
-                ))
-                .await
-                .map_err(|_| LinkError::Unreachable)?;
-                Ok(Box::pin(client) as PeerIo)
-            })
-        }
-    }
-
-    let bindings = Arc::new(Bindings::in_memory());
-    bindings
-        .check_and_bind("dev-focus", node_a, "2026-12-01T00:00:00Z")
-        .unwrap();
-    bindings
-        .check_and_bind("dev-idle", node_b, "2026-12-01T00:00:00Z")
-        .unwrap();
-    bindings
-        .check_and_bind("dev-mux-only", node_c, "2026-12-01T00:00:00Z")
-        .unwrap();
-
-    let remote_links = RemoteLinks::new();
-    let pen_links = PenLinks::with_transport_and_config(
-        Arc::new(MapTransport(routes)),
-        LOCAL_PEN_NODE.to_owned(),
-        remote_links.clone(),
-        bindings,
-        Arc::new(goat2_host::pen_links::IdentityAlerts::default()),
-        None,
-        PenLinksConfig {
-            max_active_links: 8,
-            max_child_links: 0,
-            max_work_links: 0,
-            idle_evict_after: Duration::from_millis(400),
-            ..PenLinksConfig::default()
-        },
+    let mesh = EvictionMesh::new(
+        [
+            (node_a, "dev-focus", "Focus Box"),
+            (node_b, "dev-idle", "Idle Box"),
+            (node_c, "dev-mux-only", "Mux Only Box"),
+        ],
+        8,
+        Duration::from_millis(400),
+        false,
     );
-    pen_links.sync(&[
-        member(LOCAL_PEN_NODE, "Local", true),
-        member(node_a, "Focus Box", true),
-        member(node_b, "Idle Box", true),
-        member(node_c, "Mux Only Box", true),
-    ]);
+    let (pen_links, remote_links) = (&mesh.pen_links, &mesh.remote_links);
 
     // Attach Focus on dev-focus and Visible on dev-idle, and wait for their initial connect +
     // on_link_connected status fetch to settle before measuring idle mux eviction.
@@ -2188,7 +2067,6 @@ async fn r5_evict_idle_links_reaps_idle_visible_and_mux_streams_but_preserves_fo
     tokio::time::sleep(Duration::from_millis(450)).await;
     let _ = pen_links.evict_idle_links();
 
-    // Focus peer's card link and mux stream remain intact!
     assert!(
         remote_links.has_link("dev-focus"),
         "Focus peer card link must NOT be evicted"
@@ -2204,7 +2082,6 @@ async fn r5_evict_idle_links_reaps_idle_visible_and_mux_streams_but_preserves_fo
         remote_links.has_link("dev-idle"),
         "client-wanted Visible card link must remain active"
     );
-    // Idle non-Focus mux streams (dev-idle & dev-mux-only) ARE reaped cleanly!
     let stats = pen_links.mux_stats();
     assert_eq!(
         stats.active_streams, 1,
@@ -2212,7 +2089,6 @@ async fn r5_evict_idle_links_reaps_idle_visible_and_mux_streams_but_preserves_fo
     );
     assert!(stats.lru_evictions >= 2, "{stats:?}");
 
-    // Unlinked peer whose idle mux stream was evicted continues to report MachineState::Online!
     let fleet = pen_links.fleet_machines();
     let mux_only_row = fleet
         .iter()
@@ -2220,11 +2096,6 @@ async fn r5_evict_idle_links_reaps_idle_visible_and_mux_streams_but_preserves_fo
         .unwrap();
     assert_eq!(mux_only_row.status.state, MachineState::Online);
     assert!(mux_only_row.status.path.is_none());
-
-    pen_links.stop();
-    for srv in servers {
-        srv.abort();
-    }
 }
 
 /// Semantic-conflict regression: `/mesh/mux` status fetches accurately record serialized request/response
@@ -2307,81 +2178,19 @@ async fn mux_status_fetch_records_frame_bytes_and_updates_peer_drain_state() {
 /// capacity eviction, which keeps byte totals, closes the evicted peer's mux stream and counts in `lru_evictions`.
 #[tokio::test]
 async fn reconcile_links_clears_connection_path_on_both_uninterest_and_capacity_eviction() {
-    let (_dir_1, host_1) = open_host_with_id("dev-evict-1", "Evict Peer 1");
-    let (_dir_2, host_2) = open_host_with_id("dev-evict-2", "Evict Peer 2");
-
     let node_1 = "evictnodeaaaaaaaaaaaaaaaaa";
     let node_2 = "evictnodebbbbbbbbbbbbbbbbb";
 
-    let mut servers = Vec::new();
-    let mut routes = std::collections::HashMap::new();
-    for (nid, host) in [(node_1, host_1), (node_2, host_2)] {
-        let access = PeerAccess::new(nid);
-        access.set_members(BTreeSet::from([LOCAL_PEN_NODE.to_owned(), nid.to_owned()]));
-        let (tx, rx) = mpsc::channel(16);
-        servers.push(tokio::spawn(serve_peers(
-            rx,
-            peer_router(Arc::new(host), access, WsOptions::default()),
-        )));
-        routes.insert(nid.to_owned(), tx);
-    }
-
-    struct MapTransport(std::collections::HashMap<String, mpsc::Sender<(PeerIo, Peer)>>);
-    impl PeerTransport for MapTransport {
-        fn open_with_path(
-            &self,
-            target: ServiceTarget,
-        ) -> goat2_host::pen_links::PathTransportFuture {
-            goat2_host::pen_links::with_path(self.open(target), PenPath::Direct(DirectClass::Lan))
-        }
-        fn open(&self, target: ServiceTarget) -> TransportFuture {
-            let tx = self.0.get(&target.node_id).cloned();
-            Box::pin(async move {
-                let tx = tx.ok_or(LinkError::Unreachable)?;
-                let (client, server) = tokio::io::duplex(1 << 16);
-                tx.send((
-                    peer_io(Vec::new(), server),
-                    Peer {
-                        node_id: LOCAL_PEN_NODE.to_owned(),
-                        name: "Local".into(),
-                    },
-                ))
-                .await
-                .map_err(|_| LinkError::Unreachable)?;
-                Ok(Box::pin(client) as PeerIo)
-            })
-        }
-    }
-
-    let bindings = Arc::new(Bindings::in_memory());
-    bindings
-        .check_and_bind("dev-evict-1", node_1, "2026-12-01T00:00:00Z")
-        .unwrap();
-    bindings
-        .check_and_bind("dev-evict-2", node_2, "2026-12-01T00:00:00Z")
-        .unwrap();
-
-    let remote_links = RemoteLinks::new();
-    let pen_links = PenLinks::with_transport_and_config(
-        Arc::new(MapTransport(routes)),
-        LOCAL_PEN_NODE.to_owned(),
-        remote_links.clone(),
-        bindings,
-        Arc::new(goat2_host::pen_links::IdentityAlerts::default()),
-        None,
-        PenLinksConfig {
-            max_active_links: 1,
-            max_child_links: 0,
-            max_work_links: 0,
-            idle_evict_after: Duration::from_secs(300),
-            ..PenLinksConfig::default()
-        },
+    let mesh = EvictionMesh::new(
+        [
+            (node_1, "dev-evict-1", "Evict Peer 1"),
+            (node_2, "dev-evict-2", "Evict Peer 2"),
+        ],
+        1,
+        Duration::from_secs(300),
+        true,
     );
-    pen_links.sync(&[
-        member(LOCAL_PEN_NODE, "Local", true),
-        member(node_1, "Evict Peer 1", true),
-        member(node_2, "Evict Peer 2", true),
-    ]);
+    let (pen_links, remote_links) = (&mesh.pen_links, &mesh.remote_links);
 
     // 1. Connect dev-evict-1 with Visible interest and wait for active connection path + status bytes.
     pen_links
@@ -2471,11 +2280,6 @@ async fn reconcile_links_clears_connection_path_on_both_uninterest_and_capacity_
     }
     let agg = pen_links.aggregate_relay_counters();
     assert_eq!(agg.direct_connections, 1);
-
-    pen_links.stop();
-    for srv in servers {
-        srv.abort();
-    }
 }
 
 /// Regression for Nightly + paired phone simultaneously sending `open_machine` and
@@ -2986,29 +2790,15 @@ async fn a_working_remote_machine_is_linked_without_any_ui_interest() {
     }
 }
 
-/// Fleet scale F1 end to end (review P2 of 4628a0da0971): no direct reconcile call and no UI interest. The unlinked
-/// probe (here every 200 ms instead of 15 s) reads the remote's status, its running thread marks it working, the work
-/// wake re-reconciles, the card link comes up, and the remote's running card reaches a desktop subscribe_cards
-/// subscriber.
 #[tokio::test]
 async fn the_unlinked_probe_links_a_working_machine_and_its_running_card_reaches_the_desktop() {
     let fx = setup_two_hosts_with(PenLinksConfig::default()).await;
     let mut ws = connect_ui(&fx.local_ws_url).await;
-    send_json(
-        &mut ws,
-        json!({"type": "subscribe_cards", "subId": "cards-f1", "includeRemote": true}),
-    )
-    .await;
+    subscribe_cards(&mut ws, "cards-f1").await;
     assert!(!fx.remote_links.has_link(REMOTE_DEVICE_ID));
     fx.pen_links
         .set_unlinked_probe_interval(Duration::from_millis(200));
-    let remote_card = recv_until(&mut ws, |f| {
-        f["type"] == "card_changed"
-            && f["subId"] == "cards-f1"
-            && f["card"]["id"] == "remote-thread-1"
-    })
-    .await;
-    assert_eq!(remote_card["card"]["machine"]["nodeId"], REMOTE_DEVICE_ID);
+    remote_card(&mut ws, "cards-f1").await;
     assert!(fx.remote_links.has_link(REMOTE_DEVICE_ID));
     assert_eq!(
         fx.pen_links.interest_level(REMOTE_DEVICE_ID),
@@ -3016,12 +2806,7 @@ async fn the_unlinked_probe_links_a_working_machine_and_its_running_card_reaches
     );
 }
 
-/// Owner bug report 2026-12-05 (Nightly .9): a machine that STARTS work later (idle and unlinked, then a thread starts
-/// there) never rendered; only machines running from the start showed. Here the remote is idle and unlinked while the
-/// desktop is subscribed; once its status has been probed idle (still unlinked), a run starts there; within the next
-/// probes it gets a work-pool link and its running card reaches the desktop subscription, with no reload, no UI
-/// interest and no direct reconcile call. With the work pool off (\`max_work_links: 0\`, the old 8-link behaviour) the
-/// running card never arrives.
+/// Nightly .9 regression: work starting after an idle probe must reach an already subscribed desktop.
 #[tokio::test]
 async fn a_machine_that_starts_work_later_is_linked_and_its_running_card_reaches_the_desktop() {
     for (work_pool, expect_card) in [
@@ -3036,14 +2821,9 @@ async fn a_machine_that_starts_work_later_is_linked_and_its_running_card_reaches
     ] {
         let fx = setup_two_hosts_seeded(work_pool, false).await;
         let mut ws = connect_ui(&fx.local_ws_url).await;
-        send_json(
-            &mut ws,
-            json!({"type": "subscribe_cards", "subId": "cards-later", "includeRemote": true}),
-        )
-        .await;
+        subscribe_cards(&mut ws, "cards-later").await;
         fx.pen_links
             .set_unlinked_probe_interval(Duration::from_millis(200));
-        // The idle machine is probed (its status is known) and stays unlinked.
         let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
         while fx.pen_links.cached_host_status(REMOTE_DEVICE_ID).is_none() {
             assert!(
@@ -3057,7 +2837,6 @@ async fn a_machine_that_starts_work_later_is_linked_and_its_running_card_reaches
             "an idle machine gets no link"
         );
 
-        // Work starts there later.
         start_remote_run(&fx._remote, &ThreadId::from("remote-thread-1"));
         let arrived = tokio::time::timeout(
             Duration::from_secs(5),

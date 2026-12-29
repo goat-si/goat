@@ -139,7 +139,7 @@ impl DecommissionHooks for FakeHooks {
 }
 
 /// The fixture with B's drain registry reported and both hosts on `hooks`.
-async fn fixture(hooks: &Arc<FakeHooks>, seed_run: bool) -> TwoHostFixture {
+async fn fixture_with_hooks(hooks: &Arc<FakeHooks>, seed_run: bool) -> TwoHostFixture {
     let fx = setup_two_hosts_seeded(
         PenLinksConfig {
             max_work_links: 0,
@@ -148,14 +148,17 @@ async fn fixture(hooks: &Arc<FakeHooks>, seed_run: bool) -> TwoHostFixture {
         seed_run,
     )
     .await;
-    fx.remote_access.bind_drain_registry(
-        drain_registry_for_host(&fx._remote),
-        REMOTE_DEVICE_ID.into(),
-    );
+    fx.bind_remote_drain_registry();
     set_decommission_hooks(&fx.local.options().data_dir, hooks.clone());
     set_decommission_hooks(&fx._remote.options().data_dir, hooks.clone());
     *hooks.links.lock().unwrap() = Some(fx.pen_links.clone());
     fx
+}
+
+async fn decommission_fixture(seed_run: bool) -> (TwoHostFixture, Arc<FakeHooks>) {
+    let hooks = FakeHooks::new(false);
+    let fx = fixture_with_hooks(&hooks, seed_run).await;
+    (fx, hooks)
 }
 
 fn options() -> MachineDecommissionOptions {
@@ -178,11 +181,9 @@ fn request(options: MachineDecommissionOptions, confirm: Option<&str>) -> Decomm
     }
 }
 
-fn ok(res: SurfaceResult) -> Value {
-    match res {
-        SurfaceResult::Ok { value, .. } => value,
-        other => panic!("expected ok, got {other:?}"),
-    }
+async fn decommission_record(fx: &TwoHostFixture, options: MachineDecommissionOptions) -> Value {
+    let req = request(options, Some(REMOTE_DEVICE_ID));
+    ok(run_decommission(&fx.local, req).await)["record"].clone()
 }
 
 fn err_reason(res: SurfaceResult) -> String {
@@ -255,8 +256,7 @@ async fn wait_for_finalizer(hooks: &FakeHooks) -> FinalizePlan {
 
 #[tokio::test]
 async fn a_dry_run_previews_every_stage_from_the_machine_and_changes_nothing() {
-    let hooks = FakeHooks::new(false);
-    let fx = fixture(&hooks, true).await;
+    let (fx, hooks) = decommission_fixture(true).await;
     let mut req = request(options(), None);
     req.dry_run = true;
     let preview = ok(run_decommission(&fx.local, req).await)["record"].clone();
@@ -299,8 +299,7 @@ async fn a_dry_run_previews_every_stage_from_the_machine_and_changes_nothing() {
 
 #[tokio::test]
 async fn a_real_run_needs_confirm_naming_the_machine_and_never_targets_this_machine() {
-    let hooks = FakeHooks::new(false);
-    let fx = fixture(&hooks, false).await;
+    let (fx, _hooks) = decommission_fixture(false).await;
     for confirm in [None, Some("someone-else"), Some("")] {
         assert_eq!(
             err_reason(run_decommission(&fx.local, request(options(), confirm)).await),
@@ -332,8 +331,7 @@ async fn a_real_run_needs_confirm_naming_the_machine_and_never_targets_this_mach
 
 #[tokio::test]
 async fn it_waits_for_the_last_run_then_tears_down_leaves_and_forgets_on_its_own() {
-    let hooks = FakeHooks::new(false);
-    let fx = fixture(&hooks, true).await;
+    let (fx, hooks) = decommission_fixture(true).await;
     let worktree = fx
         ._remote
         .options()
@@ -341,9 +339,7 @@ async fn it_waits_for_the_last_run_then_tears_down_leaves_and_forgets_on_its_own
         .join("worktrees/goat2_lane-1/src");
     std::fs::create_dir_all(&worktree).unwrap();
     std::fs::write(worktree.join("main.rs"), b"fn main() {}").unwrap();
-    let started = ok(run_decommission(&fx.local, request(options(), Some(REMOTE_DEVICE_ID))).await)
-        ["record"]
-        .clone();
+    let started = decommission_record(&fx, options()).await;
     assert_eq!(started["state"], "waiting", "{started}");
     assert_eq!(stage(&started, "drain")["status"], "done");
     assert_eq!(stage(&started, "wait_runs")["status"], "waiting");
@@ -358,9 +354,7 @@ async fn it_waits_for_the_last_run_then_tears_down_leaves_and_forgets_on_its_own
     assert_eq!(hooks.leaves.load(Ordering::SeqCst), 0);
 
     // A second call with the same options is idempotent: still waiting, drain not run again.
-    let again =
-        ok(run_decommission(&fx.local, request(options(), Some(REMOTE_DEVICE_ID))).await)["record"]
-            .clone();
+    let again = decommission_record(&fx, options()).await;
     assert_eq!(again["state"], "waiting");
     assert_eq!(stage(&again, "drain")["attempts"], 1);
     // Other options never take over a decommission in flight.
@@ -446,13 +440,10 @@ async fn it_waits_for_the_last_run_then_tears_down_leaves_and_forgets_on_its_own
 
 #[tokio::test]
 async fn fail_if_busy_stops_at_wait_runs_and_a_later_call_resumes_without_redoing_the_drain() {
-    let hooks = FakeHooks::new(false);
-    let fx = fixture(&hooks, true).await;
+    let (fx, hooks) = decommission_fixture(true).await;
     let mut opts = options();
     opts.mode = MachineDecommissionMode::FailIfBusy;
-    let failed =
-        ok(run_decommission(&fx.local, request(opts, Some(REMOTE_DEVICE_ID))).await)["record"]
-            .clone();
+    let failed = decommission_record(&fx, opts).await;
     assert_eq!(failed["state"], "failed", "{failed}");
     assert_eq!(
         stage(&failed, "wait_runs")["reason"],
@@ -463,9 +454,7 @@ async fn fail_if_busy_stops_at_wait_runs_and_a_later_call_resumes_without_redoin
         "nothing destructive while busy"
     );
     finish_remote_run(&fx);
-    let done =
-        ok(run_decommission(&fx.local, request(opts, Some(REMOTE_DEVICE_ID))).await)["record"]
-            .clone();
+    let done = decommission_record(&fx, opts).await;
     assert_eq!(done["state"], "done", "{done}");
     assert_eq!(
         stage(&done, "drain")["attempts"],
@@ -477,11 +466,8 @@ async fn fail_if_busy_stops_at_wait_runs_and_a_later_call_resumes_without_redoin
 
 #[tokio::test]
 async fn abort_stops_a_waiting_decommission_and_the_machine_stays_drained() {
-    let hooks = FakeHooks::new(false);
-    let fx = fixture(&hooks, true).await;
-    let started = ok(run_decommission(&fx.local, request(options(), Some(REMOTE_DEVICE_ID))).await)
-        ["record"]
-        .clone();
+    let (fx, hooks) = decommission_fixture(true).await;
+    let started = decommission_record(&fx, options()).await;
     assert_eq!(started["state"], "waiting");
     let mut abort = request(options(), None);
     abort.abort = true;
@@ -506,8 +492,7 @@ async fn abort_stops_a_waiting_decommission_and_the_machine_stays_drained() {
 
 #[tokio::test]
 async fn the_machine_refuses_a_teardown_it_was_not_drained_for_or_that_names_another_machine() {
-    let hooks = FakeHooks::new(false);
-    let fx = fixture(&hooks, false).await;
+    let (fx, hooks) = decommission_fixture(false).await;
     let req = MachineDecommissionTargetRequest {
         uninstall: true,
         leave_mesh: true,
@@ -599,12 +584,10 @@ async fn the_machine_refuses_a_teardown_it_was_not_drained_for_or_that_names_ano
 #[tokio::test]
 async fn a_machine_that_does_not_leave_is_revoked_and_an_unreachable_one_is_retried() {
     let hooks = FakeHooks::new(true);
-    let fx = fixture(&hooks, false).await;
+    let fx = fixture_with_hooks(&hooks, false).await;
     // Unreachable B: the drain cannot reach it, so nothing past the drain runs.
     fx.remote_online.store(false, Ordering::SeqCst);
-    let failed = ok(run_decommission(&fx.local, request(options(), Some(REMOTE_DEVICE_ID))).await)
-        ["record"]
-        .clone();
+    let failed = decommission_record(&fx, options()).await;
     assert_eq!(failed["state"], "failed", "{failed}");
     assert_eq!(
         stage(&failed, "drain")["reason"],
@@ -614,9 +597,7 @@ async fn a_machine_that_does_not_leave_is_revoked_and_an_unreachable_one_is_retr
     assert!(hooks.finalizers.lock().unwrap().is_empty());
     // Back online: the same call retries the drain and goes on; B stays a member, so hub A revokes it.
     fx.remote_online.store(true, Ordering::SeqCst);
-    let done =
-        ok(run_decommission(&fx.local, request(options(), Some(REMOTE_DEVICE_ID))).await)["record"]
-            .clone();
+    let done = decommission_record(&fx, options()).await;
     assert_eq!(done["state"], "done", "{done}");
     assert_eq!(stage(&done, "drain")["attempts"], 2);
     assert_eq!(stage(&done, "pen_leave")["reason"], "revoked");
@@ -625,8 +606,7 @@ async fn a_machine_that_does_not_leave_is_revoked_and_an_unreachable_one_is_retr
 
 #[tokio::test]
 async fn forget_reaches_another_hub_over_pen2_and_never_forgets_the_machine_itself() {
-    let hooks = FakeHooks::new(false);
-    let fx = fixture(&hooks, false).await;
+    let (fx, _hooks) = decommission_fixture(false).await;
     let answer = ask_peer_to_forget(&fx.local, REMOTE_DEVICE_ID, "retired-vm-9")
         .await
         .unwrap();
@@ -643,8 +623,7 @@ async fn forget_reaches_another_hub_over_pen2_and_never_forgets_the_machine_itse
 async fn the_power_off_hook_is_checked_before_anything_runs_and_runs_without_a_shell() {
     use goat2_contracts::MachineDecommissionPowerOff;
     use std::os::unix::fs::PermissionsExt;
-    let hooks = FakeHooks::new(false);
-    let fx = fixture(&hooks, false).await;
+    let (fx, _hooks) = decommission_fixture(false).await;
     let mut opts = options();
     opts.power_off = MachineDecommissionPowerOff::ProviderHook;
     // No hook configured: refused up front, nothing changed.
@@ -681,9 +660,7 @@ async fn the_power_off_hook_is_checked_before_anything_runs_and_runs_without_a_s
     );
     assert!(!out.exists(), "a dry run never runs the hook");
 
-    let done =
-        ok(run_decommission(&fx.local, request(opts, Some(REMOTE_DEVICE_ID))).await)["record"]
-            .clone();
+    let done = decommission_record(&fx, opts).await;
     assert_eq!(done["state"], "done", "{done}");
     assert_eq!(stage(&done, "poweroff_hook")["data"]["exitCode"], 0);
     assert_eq!(
@@ -695,12 +672,9 @@ async fn the_power_off_hook_is_checked_before_anything_runs_and_runs_without_a_s
 #[tokio::test]
 async fn a_finalizer_that_cannot_start_fails_the_stage_before_the_machine_leaves_and_a_retry_recovers()
  {
-    let hooks = FakeHooks::new(false);
-    let fx = fixture(&hooks, false).await;
+    let (fx, hooks) = decommission_fixture(false).await;
     hooks.fail_start.store(true, Ordering::SeqCst);
-    let failed = ok(run_decommission(&fx.local, request(options(), Some(REMOTE_DEVICE_ID))).await)
-        ["record"]
-        .clone();
+    let failed = decommission_record(&fx, options()).await;
     assert_eq!(failed["state"], "failed", "{failed}");
     assert_eq!(
         stage(&failed, "uninstall_wipe")["reason"],
@@ -714,9 +688,7 @@ async fn a_finalizer_that_cannot_start_fails_the_stage_before_the_machine_leaves
     );
     assert!(fx.pen_links.is_bound_device(REMOTE_DEVICE_ID));
     hooks.fail_start.store(false, Ordering::SeqCst);
-    let done =
-        ok(run_decommission(&fx.local, request(options(), Some(REMOTE_DEVICE_ID))).await)["record"]
-            .clone();
+    let done = decommission_record(&fx, options()).await;
     assert_eq!(done["state"], "done", "{done}");
     assert_eq!(stage(&done, "uninstall_wipe")["attempts"], 2);
     assert_eq!(hooks.finalizers.lock().unwrap().len(), 1);
@@ -726,14 +698,11 @@ async fn a_finalizer_that_cannot_start_fails_the_stage_before_the_machine_leaves
 #[tokio::test]
 async fn a_path_the_machine_cannot_remove_stops_its_teardown_before_it_leaves() {
     use std::os::unix::fs::PermissionsExt;
-    let hooks = FakeHooks::new(false);
-    let fx = fixture(&hooks, false).await;
+    let (fx, hooks) = decommission_fixture(false).await;
     let stuck = fx._remote.options().data_dir.join("worktrees/locked");
     std::fs::create_dir_all(stuck.join("inner")).unwrap();
     std::fs::set_permissions(&stuck, std::fs::Permissions::from_mode(0o555)).unwrap();
-    let failed = ok(run_decommission(&fx.local, request(options(), Some(REMOTE_DEVICE_ID))).await)
-        ["record"]
-        .clone();
+    let failed = decommission_record(&fx, options()).await;
     std::fs::set_permissions(&stuck, std::fs::Permissions::from_mode(0o755)).unwrap();
     assert_eq!(failed["state"], "failed", "{failed}");
     assert_eq!(
@@ -751,9 +720,7 @@ async fn a_path_the_machine_cannot_remove_stops_its_teardown_before_it_leaves() 
         "B stays in the mesh"
     );
     // Fixed: the same call starts the teardown over and finishes.
-    let done =
-        ok(run_decommission(&fx.local, request(options(), Some(REMOTE_DEVICE_ID))).await)["record"]
-            .clone();
+    let done = decommission_record(&fx, options()).await;
     assert_eq!(done["state"], "done", "{done}");
     assert!(!fx._remote.options().data_dir.join("worktrees").exists());
 }
@@ -764,7 +731,7 @@ async fn a_machine_that_had_to_be_revoked_is_not_powered_off_automatically() {
     use goat2_contracts::MachineDecommissionPowerOff;
     use std::os::unix::fs::PermissionsExt;
     let hooks = FakeHooks::new(true);
-    let fx = fixture(&hooks, false).await;
+    let fx = fixture_with_hooks(&hooks, false).await;
     let dir = fx.local.options().data_dir.clone();
     let script = dir.join("stop-vm.sh");
     let out = dir.join("stop-vm.out");
@@ -778,9 +745,7 @@ async fn a_machine_that_had_to_be_revoked_is_not_powered_off_automatically() {
     .unwrap();
     let mut opts = options();
     opts.power_off = MachineDecommissionPowerOff::ProviderHook;
-    let rec =
-        ok(run_decommission(&fx.local, request(opts, Some(REMOTE_DEVICE_ID))).await)["record"]
-            .clone();
+    let rec = decommission_record(&fx, opts).await;
     assert_eq!(stage(&rec, "pen_leave")["reason"], "revoked", "{rec}");
     assert_eq!(
         stage(&rec, "poweroff_hook")["reason"],

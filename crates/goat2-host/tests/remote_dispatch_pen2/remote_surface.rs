@@ -43,22 +43,10 @@ async fn idle_thread_in(host: &Host, key: &str, cwd: &std::path::Path) -> Thread
 
 #[tokio::test]
 async fn agent_reads_another_machines_files_and_schedules_with_host() {
-    let a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
-    let b = make_peer("peer-b", &["peer-a", "peer-b"], manual_script()).await;
-    let dialer = LoopbackMeshDialer::new("peer-a", "peer-a");
-    dialer.register("peer-b", "peer-b", b.streams.clone());
-    a.host.set_peer_dialer(dialer);
-    let dialer_b = LoopbackMeshDialer::new("peer-b", "peer-b");
-    dialer_b.register("peer-a", "peer-a", a.streams.clone());
-    b.host.set_peer_dialer(dialer_b);
-    let (_, coord) = create_active_thread(
-        &a.host,
-        &a.fake,
-        "surface-coord",
-        "Coordinator",
-        RuntimeMode::Auto,
-    )
-    .await;
+    let (a, b) = linked_pair().await;
+    let (_, coord) = a
+        .active_thread("surface-coord", "Coordinator", RuntimeMode::Auto)
+        .await;
     let folder = tempfile::tempdir().unwrap();
     std::fs::write(folder.path().join("note.txt"), "hello\n").unwrap();
     let other = idle_thread_in(&b.host, "surface-other", folder.path()).await;

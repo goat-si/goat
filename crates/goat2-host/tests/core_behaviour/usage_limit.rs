@@ -34,7 +34,7 @@ async fn set_usage_limit_settings(
         payload["autoResumeLimitedThreads"] = serde_json::json!(v);
     }
     let frame: ClientFrame = serde_json::from_value(payload).unwrap();
-    t.host.command(frame).await.unwrap();
+    t.command_ok(frame).await;
 }
 
 fn emit_usage_limited(t: &T, id: &ThreadId, message: &str, reset_at: Option<String>) {
@@ -98,16 +98,6 @@ fn run_starts(t: &T, id: &ThreadId) -> Vec<goat2_contracts::RunStarted> {
         .collect()
 }
 
-fn run_finishes(t: &T, id: &ThreadId) -> Vec<goat2_contracts::RunFinished> {
-    events(t, id)
-        .into_iter()
-        .filter_map(|e| match e {
-            LogEvent::RunFinished(f) => Some(f),
-            _ => None,
-        })
-        .collect()
-}
-
 fn assert_retry_has_durable_run_guard(t: &T, id: &ThreadId, run: &goat2_contracts::RunId) {
     let log = events(t, id);
     let retry = log.iter().position(|event| matches!(event,
@@ -123,8 +113,9 @@ fn assert_retry_has_durable_run_guard(t: &T, id: &ThreadId, run: &goat2_contract
 async fn usage_limit_cancel_dismisses_and_clears_owned_snooze() {
     let t = setup(manual()).await;
     set_usage_limit_settings(&t, "ul-dismiss-settings", Some(true), Some(false)).await;
-    let id = start_user_thread(&t, "ul-dismiss-start", Some("try this")).await;
-    eventually("run active", || running(&t, &id)).await;
+    let id = t
+        .start_running("ul-dismiss-start", "try this", "run active")
+        .await;
     emit_usage_limited(&t, &id, "limit", Some(future_rfc3339(2_000)));
     fail_active_turn(&t, &id, "limit");
     eventually("limit open and snoozed", || {
@@ -141,16 +132,14 @@ async fn usage_limit_cancel_dismisses_and_clears_owned_snooze() {
         .append(&id, vec![LogEvent::RequestOpened(second)])
         .unwrap();
     let request_id = open_usage_limits(&t, &id)[0].request_id.clone();
-    let frame = |outcome, key: &str| ClientFrame::ResolveRequest {
-        machine: None,
-        req_id: format!("r-{key}"),
-        client_request_id: key.into(),
-        thread_id: id.clone(),
-        request_id: request_id.clone(),
-        outcome,
-        text: None,
-        answers: None,
-        option_id: None,
+    let frame = |outcome, key: &str| {
+        resolve_frame(
+            id.clone(),
+            format!("r-{key}"),
+            key,
+            request_id.clone(),
+            outcome,
+        )
     };
     for (outcome, key) in [
         (RequestOutcome::Accept, "ul-dismiss-accept"),
@@ -158,13 +147,11 @@ async fn usage_limit_cancel_dismisses_and_clears_owned_snooze() {
         (RequestOutcome::Decided, "ul-dismiss-decided"),
         (RequestOutcome::Withdrawn, "ul-dismiss-withdrawn"),
     ] {
-        let refusal = t.host.command(frame(outcome, key)).await.unwrap_err();
+        let refusal = t.command_err(frame(outcome, key)).await;
         assert_eq!(refusal.reason, "invalid_request");
     }
-    t.host
-        .command(frame(RequestOutcome::Cancel, "ul-dismiss-cancel"))
-        .await
-        .unwrap();
+    t.command_ok(frame(RequestOutcome::Cancel, "ul-dismiss-cancel"))
+        .await;
     assert!(open_usage_limits(&t, &id).is_empty());
     assert!(t.host.store().card(&id).unwrap().snoozed_until.is_none());
     assert!(events(&t, &id).iter().any(|event| matches!(event,
@@ -227,8 +214,9 @@ async fn usage_limit_cancel_dismisses_and_clears_owned_snooze() {
 #[tokio::test]
 async fn usage_limit_retry_after_cancel_uses_expected_run() {
     let t = setup(manual()).await;
-    let id = start_user_thread(&t, "ul-dismiss-retry-start", Some("retry me")).await;
-    eventually("run active", || running(&t, &id)).await;
+    let id = t
+        .start_running("ul-dismiss-retry-start", "retry me", "run active")
+        .await;
     emit_usage_limited(&t, &id, "limit", Some(future_rfc3339(600_000)));
     fail_active_turn(&t, &id, "limit");
     eventually("failed", || {
@@ -237,31 +225,21 @@ async fn usage_limit_retry_after_cancel_uses_expected_run() {
     .await;
     let request_id = open_usage_limits(&t, &id)[0].request_id.clone();
     let run_id = run_starts(&t, &id)[0].run_id.clone();
-    t.host
-        .command(ClientFrame::ResolveRequest {
-            machine: None,
-            req_id: "r-ul-dismiss-retry".into(),
-            client_request_id: "ul-dismiss-retry".into(),
-            thread_id: id.clone(),
-            request_id,
-            outcome: RequestOutcome::Cancel,
-            text: None,
-            answers: None,
-            option_id: None,
-        })
-        .await
-        .unwrap();
-    t.host
-        .command(ClientFrame::RetryThread {
-            machine: None,
-            req_id: "r-ul-dismiss-retry-run".into(),
-            client_request_id: "ul-dismiss-retry-run".into(),
-            thread_id: id.clone(),
-            skip_setup: None,
-            expected_run_id: Some(run_id.clone()),
-        })
-        .await
-        .unwrap();
+    t.command_ok(resolve_frame(
+        id.clone(),
+        "r-ul-dismiss-retry",
+        "ul-dismiss-retry",
+        request_id,
+        RequestOutcome::Cancel,
+    ))
+    .await;
+    t.command_ok(retry_command(
+        id.clone(),
+        "r-ul-dismiss-retry-run",
+        "ul-dismiss-retry-run",
+        Some(run_id.clone()),
+    ))
+    .await;
     eventually("retry starts", || run_starts(&t, &id).len() == 2).await;
     let log = events(&t, &id);
     let cancelled = log.iter().position(|event| matches!(event, LogEvent::RequestResolved(r) if r.outcome == RequestOutcome::Cancel)).unwrap();
@@ -269,14 +247,12 @@ async fn usage_limit_retry_after_cancel_uses_expected_run() {
     assert!(log[cancelled + 1..retry].iter().any(|event| matches!(event, LogEvent::RequestOpened(r) if r.request_id.as_str().ends_with(&format!(":{run_id}")))), "retry after dismissal must reopen a run-scoped guard");
     let _ = t
         .host
-        .command(ClientFrame::RetryThread {
-            machine: None,
-            req_id: "r-ul-dismiss-retry-repeat".into(),
-            client_request_id: "ul-dismiss-retry-repeat".into(),
-            thread_id: id.clone(),
-            skip_setup: None,
-            expected_run_id: Some(run_id.clone()),
-        })
+        .command(retry_command(
+            id.clone(),
+            "r-ul-dismiss-retry-repeat",
+            "ul-dismiss-retry-repeat",
+            Some(run_id.clone()),
+        ))
         .await;
     let retry_count = events(&t, &id).into_iter().filter(|event| matches!(event,
         LogEvent::InputAccepted(input) if input.input_id.as_str().starts_with(&format!("retry:{run_id}:"))
@@ -287,8 +263,9 @@ async fn usage_limit_retry_after_cancel_uses_expected_run() {
 #[tokio::test]
 async fn usage_limit_session_retry_replays_latest_failed_run() {
     let t = setup(manual()).await;
-    let id = start_user_thread(&t, "ul-session-retry-start", Some("try again")).await;
-    eventually("run active", || running(&t, &id)).await;
+    let id = t
+        .start_running("ul-session-retry-start", "try again", "run active")
+        .await;
     fail_active_turn(&t, &id, "session limit");
     eventually("run failed", || run_finishes(&t, &id).len() == 1).await;
     assert!(t.fake.emit(
@@ -303,17 +280,13 @@ async fn usage_limit_session_retry_replays_latest_failed_run() {
         run_finishes(&t, &id).len() == 1 && open_usage_limits(&t, &id).len() == 1
     })
     .await;
-    t.host
-        .command(ClientFrame::RetryThread {
-            machine: None,
-            req_id: "r-ul-session-retry".into(),
-            client_request_id: "ul-session-retry".into(),
-            thread_id: id.clone(),
-            skip_setup: None,
-            expected_run_id: None,
-        })
-        .await
-        .unwrap();
+    t.command_ok(retry_command(
+        id.clone(),
+        "r-ul-session-retry",
+        "ul-session-retry",
+        None,
+    ))
+    .await;
     eventually("session retry starts", || run_starts(&t, &id).len() == 2).await;
     assert_retry_has_durable_run_guard(&t, &id, &run_starts(&t, &id)[0].run_id);
 }
@@ -328,7 +301,7 @@ async fn usage_limit_retry_keeps_the_quote_of_the_message() {
         "text": "why?", "mode": "followup", "quotedMessage": quote,
     }))
     .unwrap();
-    t.host.command(send).await.unwrap();
+    t.command_ok(send).await;
     eventually("run active", || running(&t, &id)).await;
     emit_usage_limited(&t, &id, "limit", Some(future_rfc3339(600_000)));
     fail_active_turn(&t, &id, "limit");
@@ -336,17 +309,13 @@ async fn usage_limit_retry_keeps_the_quote_of_the_message() {
         run_finishes(&t, &id).len() == 1 && open_usage_limits(&t, &id).len() == 1
     })
     .await;
-    t.host
-        .command(ClientFrame::RetryThread {
-            machine: None,
-            req_id: "r-ul-quote-retry".into(),
-            client_request_id: "ul-quote-retry".into(),
-            thread_id: id.clone(),
-            skip_setup: None,
-            expected_run_id: None,
-        })
-        .await
-        .unwrap();
+    t.command_ok(retry_command(
+        id.clone(),
+        "r-ul-quote-retry",
+        "ul-quote-retry",
+        None,
+    ))
+    .await;
     eventually("retry starts", || run_starts(&t, &id).len() == 2).await;
     let quotes: Vec<_> = events(&t, &id)
         .into_iter()
@@ -363,8 +332,9 @@ async fn usage_limit_retry_keeps_the_quote_of_the_message() {
 #[tokio::test]
 async fn usage_limit_session_retry_refuses_without_failed_run() {
     let t = setup(manual()).await;
-    let id = start_user_thread(&t, "ul-session-success-start", Some("finished")).await;
-    eventually("run active", || running(&t, &id)).await;
+    let id = t
+        .start_running("ul-session-success-start", "finished", "run active")
+        .await;
     assert!(t.fake.finish_turn(&id, "done"));
     eventually("run completed", || run_finishes(&t, &id).len() == 1).await;
     assert!(t.fake.emit(
@@ -380,17 +350,13 @@ async fn usage_limit_session_retry_refuses_without_failed_run() {
     })
     .await;
     let err = t
-        .host
-        .command(ClientFrame::RetryThread {
-            machine: None,
-            req_id: "r-ul-session-success".into(),
-            client_request_id: "ul-session-success".into(),
-            thread_id: id,
-            skip_setup: None,
-            expected_run_id: None,
-        })
-        .await
-        .unwrap_err();
+        .command_err(retry_command(
+            id,
+            "r-ul-session-success",
+            "ul-session-success",
+            None,
+        ))
+        .await;
     assert!(
         err.message.contains("usage limit") && err.message.contains("failed run"),
         "{err:?}"
@@ -401,8 +367,9 @@ async fn usage_limit_session_retry_refuses_without_failed_run() {
 async fn usage_limit_manual_retry_clears_actor_owned_snooze() {
     let t = setup(manual()).await;
     set_usage_limit_settings(&t, "ul-owned-snooze", Some(true), Some(false)).await;
-    let id = start_user_thread(&t, "ul-owned-start", Some("retry")).await;
-    eventually("run active", || running(&t, &id)).await;
+    let id = t
+        .start_running("ul-owned-start", "retry", "run active")
+        .await;
     emit_usage_limited(&t, &id, "limit", Some(future_rfc3339(600_000)));
     fail_active_turn(&t, &id, "limit");
     eventually("failed and snoozed", || {
@@ -410,17 +377,13 @@ async fn usage_limit_manual_retry_clears_actor_owned_snooze() {
             && t.host.store().card(&id).unwrap().snoozed_until.is_some()
     })
     .await;
-    t.host
-        .command(ClientFrame::RetryThread {
-            machine: None,
-            req_id: "r-ul-owned-retry".into(),
-            client_request_id: "ul-owned-retry".into(),
-            thread_id: id.clone(),
-            skip_setup: None,
-            expected_run_id: None,
-        })
-        .await
-        .unwrap();
+    t.command_ok(retry_command(
+        id.clone(),
+        "r-ul-owned-retry",
+        "ul-owned-retry",
+        None,
+    ))
+    .await;
     eventually("retry started and unsnoozed", || {
         run_starts(&t, &id).len() == 2 && t.host.store().card(&id).unwrap().snoozed_until.is_none()
     })
@@ -431,8 +394,9 @@ async fn usage_limit_manual_retry_clears_actor_owned_snooze() {
 async fn usage_limit_event_opens_card_and_clears_only_on_active_turn_output_or_stop() {
     let t = setup(manual()).await;
     set_usage_limit_settings(&t, "ul-card-settings", Some(true), Some(false)).await;
-    let id = start_user_thread(&t, "ul-card-start", Some("check status")).await;
-    eventually("running", || running(&t, &id)).await;
+    let id = t
+        .start_running("ul-card-start", "check status", "running")
+        .await;
 
     let reset_at = future_rfc3339(600_000);
     emit_usage_limited(
@@ -468,14 +432,7 @@ async fn usage_limit_event_opens_card_and_clears_only_on_active_turn_output_or_s
     // Another turn's late item must NOT clear the active turn's usage limit.
     let mut other = late_text(&id, "other-turn-item", "noise");
     other.status = goat2_contracts::TurnItemStatus::Completed;
-    assert!(t.fake.emit(
-        &id,
-        EngineEvent::ItemCompleted {
-            turn_id: "unrelated-turn".into(),
-            item: Box::new(other),
-            locator: None,
-        },
-    ));
+    assert!(t.emit_item(&id, "unrelated-turn", other));
     // discipline-allow: test-fixed-sleep negative assertion window confirming other-turn events do not clear usage_limit
     tokio::time::sleep(Duration::from_millis(80)).await;
     assert_eq!(
@@ -507,16 +464,8 @@ async fn usage_limit_event_opens_card_and_clears_only_on_active_turn_output_or_s
         open_usage_limits(&t, &id).len() == 1
     })
     .await;
-    t.host
-        .command(ClientFrame::StopThread {
-            machine: None,
-            req_id: "r-ul-stop".into(),
-            client_request_id: "ul-stop".into(),
-            thread_id: id.clone(),
-            expected_run_id: None,
-        })
-        .await
-        .unwrap();
+    t.command_ok(stop_frame(id.clone(), "r-ul-stop", "ul-stop"))
+        .await;
     eventually("stopped withdraws usage_limit", || {
         run_finishes(&t, &id).len() == 1 && open_usage_limits(&t, &id).is_empty()
     })
@@ -529,8 +478,9 @@ async fn usage_limit_event_opens_card_and_clears_only_on_active_turn_output_or_s
 async fn snooze_limited_threads_flag_controls_auto_snooze_and_preserves_manual_snooze() {
     let t = setup(manual()).await;
     // Default: snooze_limited_threads is false.
-    let id_off = start_user_thread(&t, "ul-snooze-off", Some("go off")).await;
-    eventually("off running", || running(&t, &id_off)).await;
+    let id_off = t
+        .start_running("ul-snooze-off", "go off", "off running")
+        .await;
     let reset_off = future_rfc3339(600_000);
     emit_usage_limited(&t, &id_off, "Limited while off", Some(reset_off));
     fail_active_turn(&t, &id_off, "Limited while off");
@@ -546,8 +496,7 @@ async fn snooze_limited_threads_flag_controls_auto_snooze_and_preserves_manual_s
 
     // Enable snooze_limited_threads: a usage-limited thread is snoozed until reset_at.
     set_usage_limit_settings(&t, "ul-snooze-enable", Some(true), Some(false)).await;
-    let id_on = start_user_thread(&t, "ul-snooze-on", Some("go on")).await;
-    eventually("on running", || running(&t, &id_on)).await;
+    let id_on = t.start_running("ul-snooze-on", "go on", "on running").await;
     let reset_on = future_rfc3339(600_000);
     emit_usage_limited(&t, &id_on, "Limited while on", Some(reset_on.clone()));
     eventually("on snoozed", || {
@@ -570,7 +519,7 @@ async fn snooze_limited_threads_flag_controls_auto_snooze_and_preserves_manual_s
         "threadId": id_on,
     }))
     .unwrap();
-    t.host.command(unsnooze).await.unwrap();
+    t.command_ok(unsnooze).await;
     assert_eq!(t.host.store().card(&id_on).unwrap().snoozed_until, None);
     emit_usage_limited(&t, &id_on, "Duplicate limit", Some(reset_on.clone()));
     // discipline-allow: test-fixed-sleep negative assertion window confirming manual unsnooze is not overwritten
@@ -591,7 +540,7 @@ async fn snooze_limited_threads_flag_controls_auto_snooze_and_preserves_manual_s
         "snoozedUntil": manual_until,
     }))
     .unwrap();
-    t.host.command(snooze).await.unwrap();
+    t.command_ok(snooze).await;
     assert!(t.fake.finish_turn(&id_on, "done"));
     eventually("finished and cleared limit", || {
         run_finishes(&t, &id_on).len() == 1 && open_usage_limits(&t, &id_on).is_empty()
@@ -613,8 +562,9 @@ async fn snooze_limited_threads_flag_controls_auto_snooze_and_preserves_manual_s
 async fn auto_resume_stays_manual_when_off_and_resumes_immediately_when_enabled() {
     let t = setup(manual()).await;
     set_usage_limit_settings(&t, "ul-auto-off", Some(false), Some(false)).await;
-    let id = start_user_thread(&t, "ul-auto-off-thread", Some("ship patch")).await;
-    eventually("run 1 active", || running(&t, &id)).await;
+    let id = t
+        .start_running("ul-auto-off-thread", "ship patch", "run 1 active")
+        .await;
 
     let reset_at = future_rfc3339(180);
     emit_usage_limited(&t, &id, "Usage limit hit", Some(reset_at));
@@ -648,8 +598,9 @@ async fn auto_resume_stays_manual_when_off_and_resumes_immediately_when_enabled(
 
     // Also prove manual RetryThread works while auto_resume_limited_threads=false.
     set_usage_limit_settings(&t, "ul-auto-off-2", Some(false), Some(false)).await;
-    let id_manual = start_user_thread(&t, "ul-manual-retry", Some("manual retry me")).await;
-    eventually("manual run 1 active", || running(&t, &id_manual)).await;
+    let id_manual = t
+        .start_running("ul-manual-retry", "manual retry me", "manual run 1 active")
+        .await;
     emit_usage_limited(
         &t,
         &id_manual,
@@ -661,17 +612,13 @@ async fn auto_resume_stays_manual_when_off_and_resumes_immediately_when_enabled(
         run_finishes(&t, &id_manual).len() == 1 && open_usage_limits(&t, &id_manual).len() == 1
     })
     .await;
-    t.host
-        .command(ClientFrame::RetryThread {
-            machine: None,
-            req_id: "r-ul-manual-retry".into(),
-            client_request_id: "ul-manual-retry-cmd".into(),
-            thread_id: id_manual.clone(),
-            skip_setup: None,
-            expected_run_id: None,
-        })
-        .await
-        .unwrap();
+    t.command_ok(retry_command(
+        id_manual.clone(),
+        "r-ul-manual-retry",
+        "ul-manual-retry-cmd",
+        None,
+    ))
+    .await;
     eventually("manual retry started run 2", || {
         run_starts(&t, &id_manual).len() == 2
             && running(&t, &id_manual)
@@ -689,8 +636,9 @@ async fn auto_resume_stays_manual_when_off_and_resumes_immediately_when_enabled(
 async fn snooze_and_auto_resume_together_snooze_until_reset_then_wake_and_resume() {
     let t = setup(manual()).await;
     set_usage_limit_settings(&t, "ul-both-on", Some(true), Some(true)).await;
-    let id = start_user_thread(&t, "ul-both-thread", Some("finish after reset")).await;
-    eventually("run 1 active", || running(&t, &id)).await;
+    let id = t
+        .start_running("ul-both-thread", "finish after reset", "run 1 active")
+        .await;
 
     let reset_at = future_rfc3339(350);
     emit_usage_limited(&t, &id, "Usage limit", Some(reset_at.clone()));
@@ -719,8 +667,9 @@ async fn snooze_and_auto_resume_together_snooze_until_reset_then_wake_and_resume
 async fn auto_resume_does_not_fire_when_another_request_is_open() {
     let t = setup(manual()).await;
     set_usage_limit_settings(&t, "ul-other-req", Some(false), Some(true)).await;
-    let id = start_user_thread(&t, "ul-other-req-thread", Some("need approval")).await;
-    eventually("run 1 active", || running(&t, &id)).await;
+    let id = t
+        .start_running("ul-other-req-thread", "need approval", "run 1 active")
+        .await;
 
     let reset_at = future_rfc3339(150);
     emit_usage_limited(&t, &id, "Usage limit", Some(reset_at));
@@ -930,20 +879,14 @@ async fn retry_partial_recovery_from_session_or_dismissed(session: bool) {
     eventually("limit open", || open_usage_limits(&t, &id).len() == 1).await;
     let old = open_usage_limits(&t, &id).remove(0);
     if !session {
-        t.host
-            .command(ClientFrame::ResolveRequest {
-                machine: None,
-                req_id: "r-ul-partial-dismiss".into(),
-                client_request_id: "ul-partial-dismiss".into(),
-                thread_id: id.clone(),
-                request_id: old.request_id.clone(),
-                outcome: RequestOutcome::Cancel,
-                text: None,
-                answers: None,
-                option_id: None,
-            })
-            .await
-            .unwrap();
+        t.command_ok(resolve_frame(
+            id.clone(),
+            "r-ul-partial-dismiss",
+            "ul-partial-dismiss",
+            old.request_id.clone(),
+            RequestOutcome::Cancel,
+        ))
+        .await;
     }
     // Model the durable prefix of a retry interrupted after its first input.
     let mut guard = old.clone();
@@ -987,14 +930,12 @@ async fn retry_partial_recovery_from_session_or_dismissed(session: bool) {
     );
     reopened
         .host
-        .command(ClientFrame::RetryThread {
-            machine: None,
-            req_id: "r-ul-partial-retry".into(),
-            client_request_id: "ul-partial-retry".into(),
-            thread_id: id.clone(),
-            skip_setup: None,
-            expected_run_id: Some(run.run_id.clone()),
-        })
+        .command(retry_command(
+            id.clone(),
+            "r-ul-partial-retry",
+            "ul-partial-retry",
+            Some(run.run_id.clone()),
+        ))
         .await
         .unwrap();
     eventually("whole retry starts", || {
@@ -1024,8 +965,9 @@ async fn usage_limit_dismissed_partial_retry_recovers_after_restart() {
 async fn auto_resume_preserves_manual_snooze_while_manual_retry_unsnoozes() {
     let t = setup(manual()).await;
     set_usage_limit_settings(&t, "ul-manual-snz-settings", Some(true), Some(false)).await;
-    let id = start_user_thread(&t, "ul-manual-snz-auto", Some("auto keep snooze")).await;
-    eventually("run 1 active", || running(&t, &id)).await;
+    let id = t
+        .start_running("ul-manual-snz-auto", "auto keep snooze", "run 1 active")
+        .await;
 
     // Emit usage limit with auto_resume off so the manual snooze is guaranteed to be applied
     // before auto-resume fires (deterministic even under heavy CPU load).
@@ -1046,7 +988,7 @@ async fn auto_resume_preserves_manual_snooze_while_manual_retry_unsnoozes() {
         "snoozedUntil": longer_manual,
     }))
     .unwrap();
-    t.host.command(snooze).await.unwrap();
+    t.command_ok(snooze).await;
     assert_eq!(
         t.host.store().card(&id).unwrap().snoozed_until.as_deref(),
         Some(longer_manual.as_str())
@@ -1070,8 +1012,13 @@ async fn auto_resume_preserves_manual_snooze_while_manual_retry_unsnoozes() {
 
     // By contrast, an explicit manual RetryThread DOES unsnooze the thread.
     set_usage_limit_settings(&t, "ul-manual-snz-off", Some(false), Some(false)).await;
-    let id_manual = start_user_thread(&t, "ul-manual-snz-retry", Some("manual unsnooze")).await;
-    eventually("manual run 1 active", || running(&t, &id_manual)).await;
+    let id_manual = t
+        .start_running(
+            "ul-manual-snz-retry",
+            "manual unsnooze",
+            "manual run 1 active",
+        )
+        .await;
     emit_usage_limited(&t, &id_manual, "Usage limit", Some(future_rfc3339(600_000)));
     fail_active_turn(&t, &id_manual, "Usage limit");
     eventually("manual run 1 failed", || {
@@ -1087,18 +1034,14 @@ async fn auto_resume_preserves_manual_snooze_while_manual_retry_unsnoozes() {
         "snoozedUntil": manual_snooze_2,
     }))
     .unwrap();
-    t.host.command(snooze2).await.unwrap();
-    t.host
-        .command(ClientFrame::RetryThread {
-            machine: None,
-            req_id: "r-manual-retry-unsnooze".into(),
-            client_request_id: "ul-manual-retry-unsnooze".into(),
-            thread_id: id_manual.clone(),
-            skip_setup: None,
-            expected_run_id: None,
-        })
-        .await
-        .unwrap();
+    t.command_ok(snooze2).await;
+    t.command_ok(retry_command(
+        id_manual.clone(),
+        "r-manual-retry-unsnooze",
+        "ul-manual-retry-unsnooze",
+        None,
+    ))
+    .await;
     eventually("manual retry unsnoozed and started run 2", || {
         run_starts(&t, &id_manual).len() == 2
             && running(&t, &id_manual)
@@ -1123,8 +1066,9 @@ async fn an_unknown_reset_expires_on_a_backoff_auto_resumes_and_yields_to_a_know
     })
     .await;
     set_usage_limit_settings(&t, "ul-unknown-settings", Some(true), Some(true)).await;
-    let id = start_user_thread(&t, "ul-unknown-thread", Some("keep going")).await;
-    eventually("run 1 active", || running(&t, &id)).await;
+    let id = t
+        .start_running("ul-unknown-thread", "keep going", "run 1 active")
+        .await;
 
     let before = goat2_host::thread_actions::now_ms();
     emit_usage_limited(&t, &id, "Usage limit reached", None);
@@ -1204,8 +1148,9 @@ async fn a_usage_limit_written_without_an_expiry_is_auto_resumed() {
     })
     .await;
     set_usage_limit_settings(&t, "ul-legacy-settings", Some(false), Some(true)).await;
-    let id = start_user_thread(&t, "ul-legacy-thread", Some("resume me")).await;
-    eventually("run 1 active", || running(&t, &id)).await;
+    let id = t
+        .start_running("ul-legacy-thread", "resume me", "run 1 active")
+        .await;
     let run_id = t.host.store().card(&id).unwrap().active_run_id.unwrap();
     fail_active_turn(&t, &id, "Usage limit reached");
     eventually("run 1 failed", || run_finishes(&t, &id).len() == 1).await;
@@ -1251,8 +1196,9 @@ async fn a_usage_limit_written_without_an_expiry_is_auto_resumed() {
 async fn the_host_snapshot_reset_waits_for_every_exhausted_window() {
     let t = setup(manual()).await;
     set_usage_limit_settings(&t, "ul-host-snap", Some(false), Some(false)).await;
-    let id = start_user_thread(&t, "ul-host-snap-thread", Some("go")).await;
-    eventually("run 1 active", || running(&t, &id)).await;
+    let id = t
+        .start_running("ul-host-snap-thread", "go", "run 1 active")
+        .await;
     let instance = t
         .host
         .store()

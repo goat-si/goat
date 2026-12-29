@@ -84,8 +84,7 @@ async fn refused(host: &Host, caller: &Caller, plan: &Value) -> (String, Value) 
 #[tokio::test]
 async fn a_plan_reaches_a_linked_machine_only_while_that_machine_is_ready() {
     let fx = setup_two_hosts().await;
-    let dialer = PenPeerDialer::new(fx.local.pen_links_slot().clone());
-    fx.local.set_peer_dialer(Arc::new(dialer));
+    fx.use_pen_dialer();
     let caller = working_thread(&fx.local).await;
     let routine = plan(&[(
         "there",
@@ -163,10 +162,7 @@ async fn a_plan_reaches_a_linked_machine_only_while_that_machine_is_ready() {
 #[tokio::test]
 async fn another_machine_cannot_answer_a_control_plan() {
     let fx = setup_two_hosts().await;
-    let peer = Peer {
-        node_id: LOCAL_PEN_NODE.to_owned(),
-        name: "Local Mac".to_owned(),
-    };
+    let peer = local_peer();
     let answer = |id: &str| goat2_host_peer::rpc::PeerRpcRequest {
         brain_fence: None,
         req_id: "answer".into(),

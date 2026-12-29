@@ -59,7 +59,7 @@ async fn set_suggestions(host: &TestHost, on: bool, key: &str) {
 }
 
 async fn open(ws: &mut UiSocket, sub: &str, id: &ThreadId, after: Value) -> Value {
-    send(ws, json!({"type":"subscribe_thread","subId":sub,"threadId":id,"machine":remote(),"after":after})).await;
+    subscribe_thread(ws, sub, id.as_str(), Some(after)).await;
     caught_up(ws, sub).await["cursor"].clone()
 }
 

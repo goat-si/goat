@@ -460,8 +460,7 @@ async fn only_a_listed_phone_with_a_key_gets_an_offer() {
     let mut ws = asked.mesh.connect().await;
     let frame = json!({"type": "open_secret_intake", "reqId": "ui", "clientRequestId": "ui", "threadId": asked.thread,
         "machine": remote(), "requestId": asked.request});
-    send(&mut ws, frame).await;
-    let reply = command_result(&mut ws, "ui").await;
+    let reply = command(&mut ws, frame).await;
     let trust = &reply["secretIntake"]["routeTrust"];
     assert_ne!(trust["kind"], through_a, "{reply}");
     assert!(reply["secretIntake"]["offer"].is_null(), "{reply}");
@@ -742,13 +741,9 @@ async fn plain_reply(
         frame["machine"] = machine;
     }
     send(&mut ws, frame).await;
-    loop {
-        let reply = receive(&mut ws).await;
-        if reply["reqId"] == "plain" {
-            assert_eq!(reply["type"], "command_result", "{reply}");
-            return reply;
-        }
-    }
+    let reply = receive_matching(&mut ws, |reply| reply["reqId"] == "plain").await;
+    assert_eq!(reply["type"], "command_result", "{reply}");
+    reply
 }
 
 /// GOAT web that is signed in with the account is never in the phone list, so its answer must not wait for one.

@@ -15,7 +15,6 @@ use goat2_host::search::{MessageRole, SearchIndex, SearchMatch, SearchRequest, S
 use goat2_host::ws::peer::{MESH_CAP_REMOTE_CANCEL, MESH_CAP_REMOTE_DISPATCH};
 use tokio_tungstenite::tungstenite::Message;
 
-use super::delegation_delivery::connect;
 use super::*;
 
 fn cancel_args(task: &str, host: &str, reason: Option<&str>, key: Option<&str>) -> TaskCancelArgs {
@@ -25,8 +24,7 @@ fn cancel_args(task: &str, host: &str, reason: Option<&str>, key: Option<&str>) 
     .unwrap()
 }
 
-/// A peer that answers mesh_hello with `caps` and then either drops every request unanswered
-/// (`answer: false`) or never reads one. Counts the streams opened and the requests received.
+/// Counts each stream and drops its first text request without replying.
 struct ScriptedPeer {
     caps: Vec<&'static str>,
     opens: Arc<AtomicUsize>,
@@ -92,19 +90,13 @@ fn scripted(caps: Vec<&'static str>) -> (Arc<ScriptedPeer>, Arc<AtomicUsize>, Ar
 /// interrupted there, and the clientRequestId key answers a repeat without a second cancel.
 #[tokio::test]
 async fn remote_task_cancel_runs_on_the_owning_machine_for_its_launcher_only() {
-    let a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
-    let b = make_peer("peer-b", &["peer-a", "peer-b"], manual_script()).await;
-    connect(&a, &b);
-    let (_, coord) = create_active_thread(
-        &a.host,
-        &a.fake,
-        "c3a-coord",
-        "Coordinator",
-        RuntimeMode::Auto,
-    )
-    .await;
-    let (_, other) =
-        create_active_thread(&a.host, &a.fake, "c3a-other", "Other", RuntimeMode::Auto).await;
+    let (a, b) = linked_pair().await;
+    let (_, coord) = a
+        .active_thread("c3a-coord", "Coordinator", RuntimeMode::Auto)
+        .await;
+    let (_, other) = a
+        .active_thread("c3a-other", "Other", RuntimeMode::Auto)
+        .await;
     let (tid, run) = remote_launch_running(&a, &b, &coord, "c3a-cancel-1").await;
 
     // A thread the caller did not launch is refused on the owning machine; its run goes on.
@@ -157,14 +149,9 @@ async fn remote_task_cancel_refuses_bad_input_and_older_peers_before_sending() {
     let (older, opens, frames) = scripted(vec![MESH_CAP_REMOTE_DISPATCH]);
     let a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
     a.host.set_peer_dialer(older);
-    let (_, coord) = create_active_thread(
-        &a.host,
-        &a.fake,
-        "c3a-old",
-        "Coordinator",
-        RuntimeMode::Auto,
-    )
-    .await;
+    let (_, coord) = a
+        .active_thread("c3a-old", "Coordinator", RuntimeMode::Auto)
+        .await;
 
     let blank = surface_error(
         a.host
@@ -206,14 +193,9 @@ async fn lost_reply_to_a_remote_cancel_keeps_its_key_and_never_sends_twice() {
     let (dropper, opens, frames) = scripted(vec![MESH_CAP_REMOTE_DISPATCH, MESH_CAP_REMOTE_CANCEL]);
     let a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
     a.host.set_peer_dialer(dropper);
-    let (_, coord) = create_active_thread(
-        &a.host,
-        &a.fake,
-        "c3a-lost",
-        "Coordinator",
-        RuntimeMode::Auto,
-    )
-    .await;
+    let (_, coord) = a
+        .active_thread("c3a-lost", "Coordinator", RuntimeMode::Auto)
+        .await;
     let args = cancel_args("t", "peer-b", None, Some("k-lost"));
     let first = surface_error(a.host.mcp().task_cancel(&coord, args.clone()).await);
     assert_eq!(first.code, ErrorCode::UnknownOutcome, "{first:?}");
@@ -310,14 +292,9 @@ async fn remote_thread_search_keeps_the_scope_explicit_and_names_the_machine() {
     let index = SearchIndex::open(a._dir.path()).unwrap();
     index.set_peer_search(fake.clone());
     a.host.set_search(index);
-    let (_, user) = create_active_thread(
-        &a.host,
-        &a.fake,
-        "c3a-search",
-        "Searcher",
-        RuntimeMode::Auto,
-    )
-    .await;
+    let (_, user) = a
+        .active_thread("c3a-search", "Searcher", RuntimeMode::Auto)
+        .await;
     let bot = create_bot_thread(&a.host, &a.fake, "c3a-bot").await;
 
     for (caller, value) in [
@@ -489,14 +466,9 @@ async fn remote_thread_search_on_an_older_peer_asks_for_an_update() {
         fail: Some(PeerSearchError::Unsupported),
     }));
     a.host.set_search(index);
-    let (_, user) = create_active_thread(
-        &a.host,
-        &a.fake,
-        "c3a-old-search",
-        "Searcher",
-        RuntimeMode::Auto,
-    )
-    .await;
+    let (_, user) = a
+        .active_thread("c3a-old-search", "Searcher", RuntimeMode::Auto)
+        .await;
     let old = surface_error(
         a.host
             .mcp().thread_search(
@@ -513,17 +485,10 @@ async fn remote_thread_search_on_an_older_peer_asks_for_an_update() {
 /// and an older peer is told to update before anything is sent.
 #[tokio::test]
 async fn remote_host_diagnostics_reads_the_owning_machine_read_only() {
-    let a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
-    let b = make_peer("peer-b", &["peer-a", "peer-b"], manual_script()).await;
-    connect(&a, &b);
-    let (_, coord) = create_active_thread(
-        &a.host,
-        &a.fake,
-        "c3a-diag",
-        "Coordinator",
-        RuntimeMode::Auto,
-    )
-    .await;
+    let (a, b) = linked_pair().await;
+    let (_, coord) = a
+        .active_thread("c3a-diag", "Coordinator", RuntimeMode::Auto)
+        .await;
     let args = |value: serde_json::Value| -> HostDiagnosticsArgs {
         serde_json::from_value(value).unwrap()
     };

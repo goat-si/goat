@@ -2,242 +2,29 @@
 
 use goat2_host_testkit as _;
 
-use std::collections::{BTreeSet, HashMap};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+#[path = "support/attachment_peers.rs"]
+pub mod attachment_peers;
 
-use async_trait::async_trait;
-use futures_util::{SinkExt, StreamExt};
-use goat2_contracts::{
-    AttachmentImageMimeType, AttachmentUploadRequest, ChatAttachment, ClientFrame, LogEvent,
-    MachineRef, ModelSelection, ProjectId, RuntimeMode, ThreadId, ThreadKind,
+use attachment_peers::{
+    Node, accepted_inputs, access, attachment_node, attachment_start, connect_start,
+    direct_ui_start, draft_image, draft_text, legacy_peer, peer,
 };
+use goat2_contracts::{ChatAttachment, ClientFrame, ProjectId};
 use goat2_host::api::WsHost;
-use goat2_host::core::{Host, HostOptions};
-use goat2_host::engine::fake::{FakeEngine, FakeScript};
 use goat2_host::mcp::remote_dispatch::{
-    OpenedPeerStream, PeerDialer, PeerRpcBody, PeerRpcRequest, RemoteDialError, UiAttachmentMeta,
-    UiStartRequest, handle_peer_rpc_with_access,
+    PeerRpcBody, PeerRpcRequest, UiAttachmentMeta, handle_peer_rpc_with_access,
 };
-use goat2_host::stall::StallRecorder;
-use goat2_host::store::LaneAStore;
-use goat2_host::ws::WsOptions;
-use goat2_host::ws::peer::{Peer, PeerAccess, PeerIo, peer_io, peer_router, serve_peers};
-use tokio::sync::mpsc;
-use tokio_tungstenite::tungstenite::Message;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n-remote-start-attachment-png";
 const TXT: &[u8] = b"hello remote first turn file";
 
-type PeerAccept = mpsc::Sender<(PeerIo, Peer)>;
-
-struct Node {
-    _dir: tempfile::TempDir,
-    host: Host,
-    streams: PeerAccept,
-    _server: tokio::task::JoinHandle<()>,
-}
-
-struct Loopback {
-    caller: Peer,
-    peers: Mutex<HashMap<String, (String, PeerAccept)>>,
-}
-
-#[async_trait]
-impl PeerDialer for Loopback {
-    fn resolve_ui_device(&self, device_id: &str) -> Option<String> {
-        self.peers
-            .lock()
-            .unwrap()
-            .get(device_id)
-            .map(|(n, _)| n.clone())
-    }
-
-    async fn open_rpc_stream(&self, host: &str) -> Result<OpenedPeerStream, RemoteDialError> {
-        let (node, tx) = self
-            .peers
-            .lock()
-            .unwrap()
-            .get(host)
-            .cloned()
-            .ok_or_else(|| RemoteDialError::UnknownPeer(host.into()))?;
-        let (client, server) = tokio::io::duplex(1 << 16);
-        tx.send((peer_io(Vec::new(), server), self.caller.clone()))
-            .await
-            .map_err(|_| RemoteDialError::Unreachable(format!("peer '{host}' closed")))?;
-        Ok(OpenedPeerStream {
-            stream: peer_io(Vec::new(), client),
-            peer_node_id: node.clone(),
-            peer_name: host.into(),
-            expect_device: Some(node),
-        })
-    }
-}
-
-struct LegacyPeerDialer {
-    sent_rpc: Arc<AtomicBool>,
-    capabilities: Vec<String>,
-}
-
-#[async_trait]
-impl PeerDialer for LegacyPeerDialer {
-    fn resolve_ui_device(&self, device_id: &str) -> Option<String> {
-        Some(device_id.to_owned())
-    }
-
-    async fn open_rpc_stream(&self, host: &str) -> Result<OpenedPeerStream, RemoteDialError> {
-        let (client, server) = tokio::io::duplex(65536);
-        let (device, sent_rpc, capabilities) = (
-            host.to_owned(),
-            self.sent_rpc.clone(),
-            self.capabilities.clone(),
-        );
-        tokio::spawn(async move {
-            let mut ws = tokio_tungstenite::accept_async(server).await.unwrap();
-            let hello = goat2_contracts::HostFrame::MeshHello {
-                hello: goat2_contracts::MeshHello {
-                    protocol_version: 1,
-                    min_protocol_version: 1,
-                    capabilities,
-                    host_version: "old".into(),
-                },
-                machine: machine(&device),
-            };
-            let txt = serde_json::to_string(&hello).unwrap();
-            ws.send(Message::Text(txt.into())).await.unwrap();
-            if matches!(ws.next().await, Some(Ok(Message::Text(_)))) {
-                sent_rpc.store(true, Ordering::SeqCst);
-            }
-        });
-        Ok(OpenedPeerStream {
-            stream: peer_io(Vec::new(), client),
-            peer_node_id: host.into(),
-            peer_name: host.into(),
-            expect_device: None,
-        })
-    }
-}
-
-fn machine(node_id: &str) -> MachineRef {
-    serde_json::from_value(serde_json::json!({"nodeId": node_id, "name": node_id})).unwrap()
-}
-
-fn test_model() -> ModelSelection {
-    ModelSelection {
-        instance_id: "codex".into(),
-        model: "gpt-6.1-terra".into(),
-        options: None,
-    }
-}
-
-async fn node_with_clock(node_id: &str, members: &[&str], clock: Option<Arc<AtomicU64>>) -> Node {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().to_path_buf();
-    let mut opts = HostOptions::new(path.clone(), 1, "ui-token".into(), "/tmp".into())
-        .with_peer_tools(Arc::new(goat2_host_mcp_dispatch::McpDispatch))
-        .with_ws_remote(Arc::new(goat2_host_ws::WsRemoteDispatch));
-    if let Some(clock) = clock {
-        opts.upload_clock = Some(Arc::new(move || clock.load(Ordering::SeqCst)));
-    }
-    opts.memory_sample = Duration::from_secs(3600);
-    opts.child_coalesce = Duration::from_millis(10);
-    opts.collect_window = Duration::from_millis(10);
-    let (store, _) = LaneAStore::open(&path).unwrap();
-    let fake = FakeEngine::new(FakeScript {
-        auto_finish: true,
-        turn_ms: 10,
-        ..FakeScript::default()
-    });
-    let host = Host::open(
-        opts,
-        Arc::new(store),
-        Arc::new(fake),
-        StallRecorder::open(&path).unwrap(),
-    )
-    .unwrap();
-    host.set_machine(machine(node_id));
-    host.start(&[]).await.unwrap();
-    let access = PeerAccess::new(node_id);
-    access.set_members(
-        members
-            .iter()
-            .map(|s| (*s).to_owned())
-            .collect::<BTreeSet<_>>(),
-    );
-    let (streams, rx) = mpsc::channel(32);
-    let router = peer_router(Arc::new(host.clone()), access, WsOptions::default());
-    Node {
-        _dir: dir,
-        host,
-        streams,
-        _server: tokio::spawn(serve_peers(rx, router)),
-    }
-}
-
 async fn wired_pair(owner_members: &[&str], clock: Option<Arc<AtomicU64>>) -> (Node, Node) {
-    let owner = node_with_clock("peer-a", owner_members, clock).await;
-    let sender = node_with_clock("peer-b", &["peer-a"], None).await;
-    let dialer = Arc::new(Loopback {
-        caller: Peer {
-            node_id: "peer-b".into(),
-            name: "peer-b".into(),
-        },
-        peers: Mutex::new(HashMap::from([(
-            "peer-a".into(),
-            ("peer-a".into(), owner.streams.clone()),
-        )])),
-    });
-    sender.host.set_peer_dialer(dialer);
+    let owner = attachment_node("peer-a", owner_members, clock).await;
+    let sender = attachment_node("peer-b", &["peer-a"], None).await;
+    connect_start(&sender, &owner);
     (owner, sender)
-}
-
-async fn draft(
-    host: &Host,
-    key: &str,
-    request: AttachmentUploadRequest,
-    bytes: &[u8],
-) -> ChatAttachment {
-    let url = host
-        .command(ClientFrame::CreateAttachmentUploadUrl {
-            req_id: key.into(),
-            client_request_id: key.into(),
-            thread_id: None,
-            attachment: request,
-        })
-        .await
-        .unwrap()
-        .attachment_upload
-        .unwrap();
-    let token = url
-        .relative_url
-        .strip_prefix("/api/attachments/upload/")
-        .unwrap()
-        .to_owned();
-    host.attachment_uploads()
-        .put(
-            token,
-            Some(bytes.len() as u64),
-            axum::body::Body::from(bytes.to_vec()),
-        )
-        .await
-        .unwrap()
-}
-
-fn image_req(name: &str, bytes: &[u8]) -> AttachmentUploadRequest {
-    AttachmentUploadRequest::Image {
-        name: name.into(),
-        mime_type: AttachmentImageMimeType::Png,
-        size_bytes: bytes.len() as u64,
-    }
-}
-
-fn file_req(name: &str, bytes: &[u8]) -> AttachmentUploadRequest {
-    AttachmentUploadRequest::File {
-        name: name.into(),
-        mime_type: "text/plain".into(),
-        size_bytes: bytes.len() as u64,
-    }
 }
 
 fn start_frame(
@@ -246,59 +33,19 @@ fn start_frame(
     attachments: Vec<ChatAttachment>,
     project_id: Option<ProjectId>,
 ) -> ClientFrame {
-    ClientFrame::StartThread {
-        additional_workspace_roots: None,
-        req_id: key.into(),
-        client_request_id: key.into(),
-        kind: ThreadKind::User,
-        title: Some("Remote attach start".into()),
-        bot_id: None,
-        parent: None,
-        side_chat_of: None,
-        machine: Some(machine("peer-a")),
-        model_selection: Some(test_model()),
-        runtime_mode: Some(RuntimeMode::Auto),
-        interaction_mode: None,
-        cwd: Some("/tmp".into()),
-        text: text.map(str::to_owned),
-        attachments: Some(attachments),
-        context_records: None,
-        mode: None,
-        workspace_strategy: None,
-        project_id,
-    }
-}
-
-fn direct_ui_start(key: &str, attachments: Option<Vec<ChatAttachment>>) -> UiStartRequest {
-    UiStartRequest {
-        client_request_id: key.into(),
-        title: Some("Direct".into()),
-        model_selection: test_model(),
-        runtime_mode: Some(RuntimeMode::Auto),
-        interaction_mode: None,
-        cwd: Some("/tmp".into()),
-        text: Some("direct".into()),
-        project_id: None,
-        workspace_strategy: None,
+    attachment_start(
+        key,
+        key,
+        "Remote attach start",
+        text,
         attachments,
-    }
-}
-
-fn accepted_inputs(host: &Host, thread_id: &ThreadId) -> Vec<(String, Vec<ChatAttachment>)> {
-    host.store()
-        .read_after(thread_id, 0)
-        .unwrap()
-        .into_iter()
-        .filter_map(|line| match line.event {
-            LogEvent::InputAccepted(input) => Some((input.text, input.attachments)),
-            _ => None,
-        })
-        .collect()
+        project_id,
+    )
 }
 
 #[test]
 fn ui_start_wire_omits_attachments_when_none_and_supports_draft_offer_without_thread_id() {
-    let without = serde_json::to_value(direct_ui_start("k1", None)).unwrap();
+    let without = serde_json::to_value(direct_ui_start("k1", "Direct", "direct", None)).unwrap();
     assert!(without.get("attachments").is_none());
     let offer = PeerRpcRequest::new(
         "r1",
@@ -329,8 +76,8 @@ fn ui_start_wire_omits_attachments_when_none_and_supports_draft_offer_without_th
 #[tokio::test]
 async fn remote_start_forwards_image_and_file_attachments() {
     let (owner, sender) = wired_pair(&["peer-b"], None).await;
-    let img = draft(&sender.host, "d-img", image_req("shot.png", PNG), PNG).await;
-    let doc = draft(&sender.host, "d-txt", file_req("notes.txt", TXT), TXT).await;
+    let img = draft_image(&sender.host, "d-img", "shot.png", PNG).await;
+    let doc = draft_text(&sender.host, "d-txt", "notes.txt", TXT).await;
 
     let reply = sender
         .host
@@ -356,7 +103,7 @@ async fn remote_start_forwards_image_and_file_attachments() {
     for (att, expected) in [(&inputs[0].1[0], PNG), (&inputs[0].1[1], TXT)] {
         let rel = att.blob.as_ref().expect("blob").path.as_str();
         let path = owner
-            ._dir
+            .dir
             .path()
             .join("threads")
             .join(tid.as_str())
@@ -364,11 +111,10 @@ async fn remote_start_forwards_image_and_file_attachments() {
         assert_eq!(std::fs::read(path).unwrap(), expected);
     }
 
-    // #6592: after remote start succeeds, mobile calls delete_attachment_upload (`attachments.delete`)
-    // on the paired host so the eager draft uploads are removed immediately without warnings.
+    // #6592: mobile deletes eager drafts from the paired host after a successful remote start.
     for (idx, local_draft) in [&img, &doc].into_iter().enumerate() {
         let rel = local_draft.blob.as_ref().expect("draft blob").path.as_str();
-        let draft_path = sender._dir.path().join("attachment-uploads").join(rel);
+        let draft_path = sender.dir.path().join("attachment-uploads").join(rel);
         assert!(
             draft_path.exists(),
             "draft upload stays until client deletes it"
@@ -403,7 +149,7 @@ async fn remote_start_forwards_image_and_file_attachments() {
 #[tokio::test]
 async fn remote_start_supports_attachments_only_with_none_or_empty_text() {
     let (owner, sender) = wired_pair(&["peer-b"], None).await;
-    let img1 = draft(&sender.host, "d-only-1", image_req("a.png", PNG), PNG).await;
+    let img1 = draft_image(&sender.host, "d-only-1", "a.png", PNG).await;
     let r1 = sender
         .host
         .command(start_frame("only-none", None, vec![img1], None))
@@ -415,7 +161,7 @@ async fn remote_start_supports_attachments_only_with_none_or_empty_text() {
         (1, "", "a.png")
     );
 
-    let img2 = draft(&sender.host, "d-only-2", image_req("b.png", PNG), PNG).await;
+    let img2 = draft_image(&sender.host, "d-only-2", "b.png", PNG).await;
     let r2 = sender
         .host
         .command(start_frame("only-empty", Some(""), vec![img2], None))
@@ -430,18 +176,18 @@ async fn remote_start_supports_attachments_only_with_none_or_empty_text() {
 
 #[tokio::test]
 async fn remote_start_refuses_older_peer_without_start_attachments_capability() {
-    let sender = node_with_clock("peer-b", &["peer-a"], None).await;
-    let sent_rpc = Arc::new(AtomicBool::new(false));
-    sender.host.set_peer_dialer(Arc::new(LegacyPeerDialer {
-        sent_rpc: sent_rpc.clone(),
-        capabilities: vec![
-            "remote_dispatch/1".into(),
-            "ui_start_thread/1".into(),
-            "ui_thread_control.attachments/1".into(),
+    let sender = attachment_node("peer-b", &["peer-a"], None).await;
+    let sent_rpc = legacy_peer(
+        &sender.host,
+        None,
+        &[
+            "remote_dispatch/1",
+            "ui_start_thread/1",
+            "ui_thread_control.attachments/1",
         ],
-    }));
+    );
 
-    let img = draft(&sender.host, "d-old", image_req("shot.png", PNG), PNG).await;
+    let img = draft_image(&sender.host, "d-old", "shot.png", PNG).await;
     let err = sender
         .host
         .command(start_frame("start-old", Some("with img"), vec![img], None))
@@ -475,39 +221,21 @@ async fn remote_start_rejects_unowned_or_forged_attachments_fail_closed() {
     assert_eq!(err.reason, "attachment_not_uploaded");
     assert_eq!(owner.host.store().cards().len(), before);
 
-    let owner_local = draft(&owner.host, "owner-draft", file_req("priv.txt", TXT), TXT).await;
-    let peer_b = Peer {
-        node_id: "peer-b".into(),
-        name: "peer-b".into(),
-    };
-    let peer_c = Peer {
-        node_id: "peer-c".into(),
-        name: "peer-c".into(),
-    };
-    let access = Arc::new({
-        let a = PeerAccess::new("peer-a");
-        a.set_members(
-            ["peer-b", "peer-c"]
-                .into_iter()
-                .map(str::to_owned)
-                .collect(),
-        );
-        a
-    });
+    let owner_local = draft_text(&owner.host, "owner-draft", "priv.txt", TXT).await;
+    let peer_b = peer("peer-b");
+    let peer_c = peer("peer-c");
+    let access = access("peer-a", &["peer-b", "peer-c"]);
 
-    // peer-b cannot bind owner's local draft.
-    let steal_local = handle_peer_rpc_with_access(
-        &owner.host,
-        &peer_b,
-        PeerRpcRequest::new(
-            "req-local",
-            PeerRpcBody::UiStartThread {
-                request: direct_ui_start("steal-local", Some(vec![owner_local])),
-            },
-        ),
-        Some(&access),
-    )
-    .await;
+    let start_as_b = |id: &str, key: &str, draft| {
+        let request = direct_ui_start(key, "Direct", "direct", Some(vec![draft]));
+        handle_peer_rpc_with_access(
+            &owner.host,
+            &peer_b,
+            PeerRpcRequest::new(id, PeerRpcBody::UiStartThread { request }),
+            Some(&access),
+        )
+    };
+    let steal_local = start_as_b("req-local", "steal-local", owner_local).await;
     assert_eq!(
         steal_local.error.as_ref().map(|e| e.reason.as_str()),
         Some("not_allowed")
@@ -564,18 +292,7 @@ async fn remote_start_rejects_unowned_or_forged_attachments_fail_closed() {
     .await;
     let peer_c_att: ChatAttachment =
         serde_json::from_value(chunk.value.unwrap()["stored"].clone()).unwrap();
-    let steal_c = handle_peer_rpc_with_access(
-        &owner.host,
-        &peer_b,
-        PeerRpcRequest::new(
-            "req-steal-c",
-            PeerRpcBody::UiStartThread {
-                request: direct_ui_start("steal-c", Some(vec![peer_c_att])),
-            },
-        ),
-        Some(&access),
-    )
-    .await;
+    let steal_c = start_as_b("req-steal-c", "steal-c", peer_c_att).await;
     assert_eq!(
         steal_c.error.as_ref().map(|e| e.reason.as_str()),
         Some("not_allowed")
@@ -588,7 +305,7 @@ async fn remote_start_attachments_idempotent_retry_and_failed_start_cleanup() {
     let clock = Arc::new(AtomicU64::new(1_000_000));
     let (owner, sender) = wired_pair(&["peer-b"], Some(clock.clone())).await;
     let before = owner.host.store().cards().len();
-    let img = draft(&sender.host, "d-idem", image_req("shot.png", PNG), PNG).await;
+    let img = draft_image(&sender.host, "d-idem", "shot.png", PNG).await;
 
     let refused = sender
         .host
@@ -606,24 +323,15 @@ async fn remote_start_attachments_idempotent_retry_and_failed_start_cleanup() {
     clock.fetch_add(25 * 60 * 60 * 1000, Ordering::SeqCst);
     assert!(owner.host.attachment_uploads().sweep().uploads >= 1);
 
+    let retry = start_frame("retry-key", Some("first"), vec![img.clone()], None);
     let first = sender
         .host
-        .command(start_frame(
-            "retry-key",
-            Some("first"),
-            vec![img.clone()],
-            None,
-        ))
+        .command(retry.clone())
         .await
         .expect("first start succeeds");
     let second = sender
         .host
-        .command(start_frame(
-            "retry-key",
-            Some("first"),
-            vec![img.clone()],
-            None,
-        ))
+        .command(retry)
         .await
         .expect("retry with same key replays cleanly");
     assert_eq!(first.thread_id, second.thread_id);

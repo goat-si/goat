@@ -5,24 +5,17 @@
 //! (`RemoteThreads`). GOAT 1 forwards every remote wait to the remote host's `goat_thread_wait`
 //! with a 60 s answer margin (apps/server/src/mcp/HostThreadsMcpService.ts:729-760 @0356c495278).
 
-use super::delegation_delivery::connect;
 use super::*;
 use futures_util::{SinkExt, StreamExt};
 use goat2_contracts::{HostFrame, MeshHello};
-use goat2_host::api::ThreadWaitArgs;
 use tokio::sync::oneshot;
 use tokio_tungstenite::tungstenite::Message;
 
 fn remote_run_wait(id: &ThreadId, host: &str, run: Option<RunId>, ms: u64) -> ThreadWaitArgs {
     ThreadWaitArgs {
-        thread_id: id.clone(),
-        timeout_ms: Some(ms),
         host: Some(host.into()),
         run_id: run,
-        until_delegated_work_settled: None,
-        after_seq: None,
-        input_id: None,
-        return_reply: None,
+        ..wait_request(id.clone(), ms)
     }
 }
 
@@ -30,25 +23,13 @@ fn remote_run_wait(id: &ThreadId, host: &str, run: Option<RunId>, ms: u64) -> Th
 /// for its run to end there, as a full peer; a worker member is refused both.
 #[tokio::test]
 async fn a_remote_wait_follows_a_run_to_its_end_on_the_other_machine() {
-    let peer_a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
-    let peer_b = make_peer("peer-b", &["peer-a", "peer-b"], manual_script()).await;
-    connect(&peer_a, &peer_b);
-    let (_, watcher) = create_active_thread(
-        &peer_a.host,
-        &peer_a.fake,
-        "rrw-watcher",
-        "Watcher on A",
-        RuntimeMode::Auto,
-    )
-    .await;
-    let (target, _) = create_active_thread(
-        &peer_b.host,
-        &peer_b.fake,
-        "rrw-target",
-        "Target on B",
-        RuntimeMode::Auto,
-    )
-    .await;
+    let (peer_a, peer_b) = linked_pair().await;
+    let (_, watcher) = peer_a
+        .active_thread("rrw-watcher", "Watcher on A", RuntimeMode::Auto)
+        .await;
+    let (target, _) = peer_b
+        .active_thread("rrw-target", "Target on B", RuntimeMode::Auto)
+        .await;
 
     // Status: no origin binding, only the full peer's RemoteThreads grant.
     let status = unwrap_ok(
@@ -255,14 +236,9 @@ async fn a_remote_run_wait_fails_closed_when_the_peer_goes_away_and_stops_when_c
         ],
         seen: seen_tx,
     }));
-    let (_, watcher) = create_active_thread(
-        &peer_a.host,
-        &peer_a.fake,
-        "rrw-silent",
-        "Watcher",
-        RuntimeMode::Auto,
-    )
-    .await;
+    let (_, watcher) = peer_a
+        .active_thread("rrw-silent", "Watcher", RuntimeMode::Auto)
+        .await;
     let target = ThreadId::new("thr_on_silent");
 
     // The peer goes away while it holds the wait.
@@ -317,23 +293,16 @@ async fn a_remote_run_wait_fails_closed_when_the_peer_goes_away_and_stops_when_c
 /// with `delegatedWorkSettled: false` instead. The launcher itself may check and wait.
 #[tokio::test]
 async fn a_bound_launchers_settle_wait_never_follows_a_child_it_cannot_read() {
-    let peer_a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
-    let peer_b = make_peer("peer-b", &["peer-a", "peer-b"], manual_script()).await;
-    connect(&peer_a, &peer_b);
-    let (_, coord) = create_active_thread(
-        &peer_a.host,
-        &peer_a.fake,
-        "rrw-settle-coord",
-        "Coordinator",
-        RuntimeMode::FullAccess,
-    )
-    .await;
+    let (peer_a, peer_b) = linked_pair().await;
+    let (_, coord) = peer_a
+        .active_thread("rrw-settle-coord", "Coordinator", RuntimeMode::FullAccess)
+        .await;
     let (launched, run) =
         super::remote_launch_running(&peer_a, &peer_b, &coord, "rrw-settle").await;
     // From here peer-a reaches B only through its origin binding to the launched thread.
     peer_b.access.set_member_role("peer-a", PeerRole::Worker);
     // The launched thread delegates work of its own on B: a local child, busy.
-    let launched_caller = wait_for_active_caller(&peer_b.host, &peer_b.fake, &launched).await;
+    let launched_caller = peer_b.active_caller(&launched).await;
     let started = unwrap_ok(
         peer_b
             .host
@@ -341,32 +310,16 @@ async fn a_bound_launchers_settle_wait_never_follows_a_child_it_cannot_read() {
             .task_create(
                 &launched_caller,
                 TaskCreateArgs {
-                    capabilities: None,
-                    interaction_mode: None,
-                    task: "child work".into(),
                     title: Some("Private child".into()),
                     cwd: Some("/tmp".into()),
-                    host: None,
-                    model: None,
-                    target: None,
-                    runtime_mode: None,
-                    role: None,
-                    continue_from: None,
-                    isolation: None,
-
-                    workspace_strategy: None,
-                    mode: None,
-                    timeout_ms: None,
                     client_request_id: Some("rrw-settle-child".into()),
-                    machine: None,
-                    bot_work_kind: None,
-                    attachments: None,
+                    ..task_request("child work")
                 },
             )
             .await,
     );
     let child = ThreadId::new(started["childThreadId"].as_str().unwrap().to_owned());
-    wait_for_active_caller(&peer_b.host, &peer_b.fake, &child).await;
+    peer_b.active_caller(&child).await;
 
     // The child is not the launcher's to read or check.
     let status = |thread_id: &ThreadId| ThreadStatusArgs {

@@ -1,6 +1,4 @@
-//! WebSocket tests on a whole `Host` through the facade: the `/ws` cards, threads and inbox streams, the peer router with
-//! the control plane's `MachineDrainRegistry` (`peer_router`) and the phone socket (`phone`). They came from the router's
-//! unit tests, so the helpers are copies of the ones there.
+//! Host WebSocket integration tests for UI subscriptions, peer routing and paired phones.
 
 // Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
 use goat2_host_testkit as _;
@@ -25,6 +23,7 @@ use goat2_host::api::{
     BotProfile, CardUpdate, Command, CommandReply, CommandValue, Reason, StreamingItem, ThreadLive,
     WsHost, command_error,
 };
+use goat2_host::core::{Host, HostOptions};
 use goat2_host::store::{LaneAStore, ThreadStore};
 use goat2_host::ws::*;
 
@@ -446,16 +445,7 @@ async fn setup() -> (tempfile::TempDir, Arc<Fake>, String) {
     setup_on(dir, store, WsOptions::default()).await
 }
 
-/// [setup_with_options] over a store the caller opened in `dir`.
 async fn setup_on(
-    dir: tempfile::TempDir,
-    store: Arc<LaneAStore>,
-    options: WsOptions,
-) -> (tempfile::TempDir, Arc<Fake>, String) {
-    setup_served(dir, store, options).await
-}
-
-async fn setup_served(
     dir: tempfile::TempDir,
     store: Arc<LaneAStore>,
     options: WsOptions,
@@ -727,35 +717,61 @@ async fn an_overflowed_cards_client_catches_up_with_exactly_the_changed_cards() 
     drop(dir);
 }
 
-#[tokio::test]
-async fn w4_3_skills_mcp_and_agent_tools_over_ws() {
-    let dir = tempfile::tempdir().unwrap();
-    let (lane_store, _) = goat2_host::store::LaneAStore::open_unsynced(dir.path()).unwrap();
-    let store: Arc<dyn goat2_host::store::ThreadStore> = Arc::new(lane_store);
-    let mut opts = goat2_host::core::HostOptions::new(
-        dir.path().to_path_buf(),
-        1,
-        "secret".into(),
-        dir.path().to_string_lossy().into_owned(),
-    );
-    // Isolate from the developer machine's real `$HOME` skills directories.
-    opts.skills_home_dir = Some(dir.path().join("fake-home"));
-    let host = Arc::new(
-        goat2_host::core::Host::open_with_factories(
+fn core_host(dir: &tempfile::TempDir, store: Arc<dyn ThreadStore>, opts: HostOptions) -> Arc<Host> {
+    Arc::new(
+        Host::open_with_factories(
             opts,
             store,
             std::collections::BTreeMap::new(),
             goat2_host::stall::StallRecorder::open(dir.path()).unwrap(),
         )
         .unwrap(),
+    )
+}
+
+fn core_options(dir: &tempfile::TempDir) -> HostOptions {
+    HostOptions::new(
+        dir.path().to_path_buf(),
+        1,
+        "secret".into(),
+        dir.path().display().to_string(),
+    )
+}
+
+fn default_host(dir: &tempfile::TempDir) -> Arc<Host> {
+    let store = Arc::new(LaneAStore::open(dir.path()).unwrap().0);
+    core_host(dir, store, core_options(dir))
+}
+
+fn skills_host(dir: &tempfile::TempDir, configure: impl FnOnce(&mut HostOptions)) -> Arc<Host> {
+    let store = Arc::new(LaneAStore::open_unsynced(dir.path()).unwrap().0);
+    let mut opts = HostOptions::new(
+        dir.path().to_path_buf(),
+        1,
+        "secret".into(),
+        dir.path().to_string_lossy().into_owned(),
     );
+    configure(&mut opts);
+    core_host(dir, store, opts)
+}
+
+fn serve_core(host: &Arc<Host>) -> (String, tokio::task::JoinHandle<()>) {
     let listener = test_listener();
     let addr = listener.local_addr().unwrap();
     let router = router(host.clone());
-    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-    let url = format!("ws://{addr}/ws");
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    (format!("ws://{addr}/ws"), server)
+}
+
+#[tokio::test]
+async fn w4_3_skills_mcp_and_agent_tools_over_ws() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = skills_host(&dir, |opts| {
+        // Isolate from the developer machine's real `$HOME` skills directories.
+        opts.skills_home_dir = Some(dir.path().join("fake-home"));
+    });
+    let (url, _) = serve_core(&host);
     let mut ws = connect(&url).await;
-    // A local UI connection to a core Host first receives the computer-use emergency stop state.
     assert_eq!(read(&mut ws).await["type"], "computer_use_state");
 
     // 1. subscribe_settings reports defaults and externalMcpInjectionEnabled: true.
@@ -1045,33 +1061,13 @@ async fn unified_skills_and_zero_prompt_desktop_apps_over_ws() {
         calls: AtomicUsize::new(0),
         screen_recording: std::sync::atomic::AtomicBool::new(false),
     });
-    let (lane_store, _) = goat2_host::store::LaneAStore::open_unsynced(dir.path()).unwrap();
-    let store: Arc<dyn goat2_host::store::ThreadStore> = Arc::new(lane_store);
-    let mut opts = goat2_host::core::HostOptions::new(
-        dir.path().to_path_buf(),
-        1,
-        "secret".into(),
-        dir.path().to_string_lossy().into_owned(),
-    );
-    opts.skills_home_dir = Some(fake_home);
-    opts.desktop_apps_provider = Some(provider.clone());
-    opts.serves_desktop_apps = Some(true);
-    let host = Arc::new(
-        goat2_host::core::Host::open_with_factories(
-            opts,
-            store,
-            std::collections::BTreeMap::new(),
-            goat2_host::stall::StallRecorder::open(dir.path()).unwrap(),
-        )
-        .unwrap(),
-    );
-    let listener = test_listener();
-    let addr = listener.local_addr().unwrap();
-    let router = router(host.clone());
-    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-    let url = format!("ws://{addr}/ws");
+    let host = skills_host(&dir, |opts| {
+        opts.skills_home_dir = Some(fake_home);
+        opts.desktop_apps_provider = Some(provider.clone());
+        opts.serves_desktop_apps = Some(true);
+    });
+    let (url, _) = serve_core(&host);
     let mut ws = connect(&url).await;
-    // A local UI connection to a core Host first receives the computer-use emergency stop state.
     assert_eq!(read(&mut ws).await["type"], "computer_use_state");
 
     // 1. Unified rescan_global_skills returns all roots in exact precedence + built-ins.
@@ -1211,27 +1207,13 @@ async fn usage_ledger_ws_subscribe_query_and_mcp_environment_usage() {
     )
     .unwrap();
 
-    let (lane_store, _) = goat2_host::store::LaneAStore::open_unsynced(dir.path()).unwrap();
-    let store: Arc<dyn goat2_host::store::ThreadStore> = Arc::new(lane_store);
-    let mut opts = goat2_host::core::HostOptions::new(
-        dir.path().to_path_buf(),
-        1,
-        "secret".into(),
-        dir.path().display().to_string(),
-    );
+    let store = Arc::new(LaneAStore::open_unsynced(dir.path()).unwrap().0);
+    let mut opts = core_options(&dir);
     opts.usage_ledger_config = Some(UsageLedgerConfig::new(
         &fake_home,
         Some(dir.path().to_path_buf()),
     ));
-    let host = Arc::new(
-        goat2_host::core::Host::open_with_factories(
-            opts,
-            store,
-            std::collections::BTreeMap::new(),
-            goat2_host::stall::StallRecorder::open(dir.path()).unwrap(),
-        )
-        .unwrap(),
-    );
+    let host = core_host(&dir, store, opts);
     host.start(&[]).await.unwrap();
 
     let app = router(host.clone());
@@ -1445,28 +1427,8 @@ async fn usage_ledger_ws_subscribe_query_and_mcp_environment_usage() {
 #[tokio::test]
 async fn appearance_store_mutations_emit_ws_appearance_updated_frames() {
     let dir = tempfile::tempdir().unwrap();
-    let store: Arc<dyn ThreadStore> =
-        Arc::new(goat2_host::store::LaneAStore::open(dir.path()).unwrap().0);
-    let opts = goat2_host::core::HostOptions::new(
-        dir.path().to_path_buf(),
-        1,
-        "secret".into(),
-        dir.path().display().to_string(),
-    );
-    let host = Arc::new(
-        goat2_host::core::Host::open_with_factories(
-            opts,
-            store,
-            std::collections::BTreeMap::new(),
-            goat2_host::stall::StallRecorder::open(dir.path()).unwrap(),
-        )
-        .unwrap(),
-    );
-    let listener = test_listener();
-    let addr = listener.local_addr().unwrap();
-    let router = router(host.clone());
-    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-    let url = format!("ws://{addr}/ws");
+    let host = default_host(&dir);
+    let (url, server) = serve_core(&host);
     let mut ws = connect(&url).await;
 
     // First frame on local UI connect remains computer_use_state (no unsolicited appearance frame).
@@ -1531,31 +1493,11 @@ async fn appearance_store_mutations_emit_ws_appearance_updated_frames() {
 #[tokio::test]
 async fn live_host_status_advertises_secrets_capability() {
     let dir = tempfile::tempdir().unwrap();
-    let store: Arc<dyn ThreadStore> =
-        Arc::new(goat2_host::store::LaneAStore::open(dir.path()).unwrap().0);
-    let opts = goat2_host::core::HostOptions::new(
-        dir.path().to_path_buf(),
-        1,
-        "secret".into(),
-        dir.path().display().to_string(),
-    );
-    let host = Arc::new(
-        goat2_host::core::Host::open_with_factories(
-            opts,
-            store,
-            std::collections::BTreeMap::new(),
-            goat2_host::stall::StallRecorder::open(dir.path()).unwrap(),
-        )
-        .unwrap(),
-    );
+    let host = default_host(&dir);
     assert!(host.serves_secrets());
     assert!(WsHost::serves_secrets(host.as_ref()));
 
-    let listener = test_listener();
-    let addr = listener.local_addr().unwrap();
-    let router = router(host.clone());
-    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-    let url = format!("ws://{addr}/ws");
+    let (url, server) = serve_core(&host);
     let mut ws = connect(&url).await;
 
     assert_eq!(read(&mut ws).await["type"], "computer_use_state");
@@ -1591,23 +1533,7 @@ async fn ws_host_status_push_follows_the_switch() {
             goat2_host::ws::push_from_env(std::env::var("GOAT2_PUSH").ok().as_deref())
         });
         let dir = tempfile::tempdir().unwrap();
-        let store: Arc<dyn ThreadStore> =
-            Arc::new(goat2_host::store::LaneAStore::open(dir.path()).unwrap().0);
-        let opts = goat2_host::core::HostOptions::new(
-            dir.path().to_path_buf(),
-            1,
-            "secret".into(),
-            dir.path().display().to_string(),
-        );
-        let host = Arc::new(
-            goat2_host::core::Host::open_with_factories(
-                opts,
-                store,
-                std::collections::BTreeMap::new(),
-                goat2_host::stall::StallRecorder::open(dir.path()).unwrap(),
-            )
-            .unwrap(),
-        );
+        let host = default_host(&dir);
         let listener = test_listener();
         let addr = listener.local_addr().unwrap();
         let mut options = goat2_host::ws::WsOptions::default();
@@ -1659,28 +1585,11 @@ async fn ws_subscribe_preview_frames_streams_masks_and_unsubscribes() {
         signal.clone(),
     );
 
-    let mut opts = goat2_host::core::HostOptions::new(
-        dir.path().to_path_buf(),
-        1,
-        "secret".into(),
-        dir.path().display().to_string(),
-    );
+    let mut opts = core_options(&dir);
     opts.preview_frames = Some(hub.clone());
-    let host = Arc::new(
-        goat2_host::core::Host::open_with_factories(
-            opts,
-            store,
-            std::collections::BTreeMap::new(),
-            goat2_host::stall::StallRecorder::open(dir.path()).unwrap(),
-        )
-        .unwrap(),
-    );
+    let host = core_host(&dir, store, opts);
 
-    let listener = test_listener();
-    let addr = listener.local_addr().unwrap();
-    let router = router(host.clone());
-    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-    let url = format!("ws://{addr}/ws");
+    let (url, server) = serve_core(&host);
     let mut ws = connect(&url).await;
 
     assert_eq!(read(&mut ws).await["type"], "computer_use_state");
@@ -1747,29 +1656,9 @@ async fn ws_subscribe_preview_frames_streams_masks_and_unsubscribes() {
 #[tokio::test]
 async fn ws_subscribe_preview_frames_without_hub_answers_unsupported() {
     let dir = tempfile::tempdir().unwrap();
-    let store: Arc<dyn ThreadStore> =
-        Arc::new(goat2_host::store::LaneAStore::open(dir.path()).unwrap().0);
-    let opts = goat2_host::core::HostOptions::new(
-        dir.path().to_path_buf(),
-        1,
-        "secret".into(),
-        dir.path().display().to_string(),
-    );
-    let host = Arc::new(
-        goat2_host::core::Host::open_with_factories(
-            opts,
-            store,
-            std::collections::BTreeMap::new(),
-            goat2_host::stall::StallRecorder::open(dir.path()).unwrap(),
-        )
-        .unwrap(),
-    );
+    let host = default_host(&dir);
 
-    let listener = test_listener();
-    let addr = listener.local_addr().unwrap();
-    let router = router(host.clone());
-    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-    let url = format!("ws://{addr}/ws");
+    let (url, server) = serve_core(&host);
     let mut ws = connect(&url).await;
 
     assert_eq!(read(&mut ws).await["type"], "computer_use_state");
@@ -2168,6 +2057,27 @@ mod phone {
 
     include!("ws_host/phone_owner_harness.rs");
 
+    impl PhoneTestHarness {
+        async fn paired_request(&self, method: &str, path: &str, body: &[u8]) -> (u16, Vec<u8>) {
+            let (status, _, body) =
+                send_raw_http(&self.streams, &self.paired, method, path, &[], body).await;
+            (status, body)
+        }
+
+        async fn post_json(&self, path: &str, body: &[u8]) -> (u16, Vec<u8>) {
+            let (status, _, body) = send_raw_http(
+                &self.streams,
+                &self.paired,
+                "POST",
+                path,
+                &[("Content-Type", "application/json")],
+                body,
+            )
+            .await;
+            (status, body)
+        }
+    }
+
     #[tokio::test]
     async fn phone_router_serves_assets_uploads_voice_and_speech_and_enforces_auth_and_gate() {
         let h = start_phone_harness(true).await;
@@ -2184,20 +2094,11 @@ mod phone {
                 attachment_id: "img-1".into(),
             })
             .unwrap();
-        let (status, _, body) =
-            send_raw_http(&h.streams, &h.paired, "GET", &minted.relative_url, &[], &[]).await;
+        let (status, body) = h.paired_request("GET", &minted.relative_url, &[]).await;
         assert_eq!(status, 200);
         assert_eq!(body, png_bytes);
 
-        let (status, _, body) = send_raw_http(
-            &h.streams,
-            &h.paired,
-            "HEAD",
-            &minted.relative_url,
-            &[],
-            &[],
-        )
-        .await;
+        let (status, body) = h.paired_request("HEAD", &minted.relative_url, &[]).await;
         assert_eq!(status, 200);
         assert!(body.is_empty());
 
@@ -2206,29 +2107,21 @@ mod phone {
             .split('/')
             .nth(3)
             .expect("asset token in relative url");
-        let (status, _, _) = send_raw_http(
-            &h.streams,
-            &h.paired,
-            "GET",
-            &format!("/api/assets/{token}/%2e%2e%2fsecret.txt"),
-            &[],
-            &[],
-        )
-        .await;
+        let (status, _) = h
+            .paired_request(
+                "GET",
+                &format!("/api/assets/{token}/%2e%2e%2fsecret.txt"),
+                &[],
+            )
+            .await;
         assert_eq!(
             status, 400,
             "encoded traversal in asset name must fail closed"
         );
 
-        let (status, _, _) = send_raw_http(
-            &h.streams,
-            &h.paired,
-            "GET",
-            "/api/assets/unknown-token/file.png",
-            &[],
-            &[],
-        )
-        .await;
+        let (status, _) = h
+            .paired_request("GET", "/api/assets/unknown-token/file.png", &[])
+            .await;
         assert_eq!(status, 404);
 
         // 2. Attachment uploads: PUT and POST valid token -> 200 ChatAttachment JSON; invalid -> 404.
@@ -2242,15 +2135,9 @@ mod phone {
             .uploads
             .create(Some(&h.thread_id), "req-put-1", upload_req.clone())
             .unwrap();
-        let (status, _, body) = send_raw_http(
-            &h.streams,
-            &h.paired,
-            "PUT",
-            &upload_url_put.relative_url,
-            &[],
-            upload_payload,
-        )
-        .await;
+        let (status, body) = h
+            .paired_request("PUT", &upload_url_put.relative_url, upload_payload)
+            .await;
         assert_eq!(status, 200);
         let parsed: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(parsed["id"], upload_url_put.attachment_id);
@@ -2260,40 +2147,20 @@ mod phone {
             .uploads
             .create(Some(&h.thread_id), "req-post-1", upload_req)
             .unwrap();
-        let (status, _, body) = send_raw_http(
-            &h.streams,
-            &h.paired,
-            "POST",
-            &upload_url_post.relative_url,
-            &[],
-            upload_payload,
-        )
-        .await;
+        let (status, body) = h
+            .paired_request("POST", &upload_url_post.relative_url, upload_payload)
+            .await;
         assert_eq!(status, 200);
         let parsed_post: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(parsed_post["id"], upload_url_post.attachment_id);
 
-        let (status, _, _) = send_raw_http(
-            &h.streams,
-            &h.paired,
-            "PUT",
-            "/api/attachments/upload/invalid-token",
-            &[],
-            b"abc",
-        )
-        .await;
+        let (status, _) = h
+            .paired_request("PUT", "/api/attachments/upload/invalid-token", b"abc")
+            .await;
         assert_eq!(status, 404);
 
         // 3. Voice prewarm & transcribe (200 on valid WAV, 400 on bad base64/WAV/odd PCM16, 413 on oversize).
-        let (status, _, body) = send_raw_http(
-            &h.streams,
-            &h.paired,
-            "POST",
-            PHONE_VOICE_PREWARM_PATH,
-            &[("Content-Type", "application/json")],
-            b"{}",
-        )
-        .await;
+        let (status, body) = h.post_json(PHONE_VOICE_PREWARM_PATH, b"{}").await;
         assert_eq!(status, 200);
         let prewarm_json: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(prewarm_json["ok"], true);
@@ -2308,30 +2175,14 @@ mod phone {
             "locale": "en-US"
         }))
         .unwrap();
-        let (status, _, body) = send_raw_http(
-            &h.streams,
-            &h.paired,
-            "POST",
-            PHONE_VOICE_TRANSCRIBE_PATH,
-            &[("Content-Type", "application/json")],
-            &req_body,
-        )
-        .await;
+        let (status, body) = h.post_json(PHONE_VOICE_TRANSCRIBE_PATH, &req_body).await;
         assert_eq!(status, 200);
         let transcribe_json: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(transcribe_json["text"], "ok:8@24000");
 
         // Bad base64 -> 400 JSON with message
         let bad_b64 = serde_json::to_vec(&json!({ "audioBase64": "%%%not-base64%%%" })).unwrap();
-        let (status, _, body) = send_raw_http(
-            &h.streams,
-            &h.paired,
-            "POST",
-            PHONE_VOICE_TRANSCRIBE_PATH,
-            &[("Content-Type", "application/json")],
-            &bad_b64,
-        )
-        .await;
+        let (status, body) = h.post_json(PHONE_VOICE_TRANSCRIBE_PATH, &bad_b64).await;
         assert_eq!(status, 400);
         let err_json: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert!(err_json["message"].as_str().is_some_and(|m| !m.is_empty()));
@@ -2342,15 +2193,7 @@ mod phone {
             "audioBase64": base64::engine::general_purpose::STANDARD.encode(&odd_wav),
         }))
         .unwrap();
-        let (status, _, _) = send_raw_http(
-            &h.streams,
-            &h.paired,
-            "POST",
-            PHONE_VOICE_TRANSCRIBE_PATH,
-            &[("Content-Type", "application/json")],
-            &odd_req,
-        )
-        .await;
+        let (status, _) = h.post_json(PHONE_VOICE_TRANSCRIBE_PATH, &odd_req).await;
         assert_eq!(status, 400);
 
         // Oversized Content-Length -> 413 JSON with message
@@ -2470,7 +2313,7 @@ mod phone {
             ("POST", PHONE_VOICE_TRANSCRIBE_PATH),
             ("GET", "/ws/speech/sess-revoked"),
         ] {
-            let (status, _, _) = send_raw_http(&h.streams, &h.paired, method, path, &[], &[]).await;
+            let (status, _) = h.paired_request(method, path, &[]).await;
             assert_eq!(status, 403, "revoked phone must get 403 on {method} {path}");
         }
 
@@ -2486,7 +2329,7 @@ mod phone {
             ("POST", PHONE_VOICE_TRANSCRIBE_PATH),
             ("GET", "/ws/speech/sess-closed"),
         ] {
-            let (status, _, _) = send_raw_http(&h.streams, &h.paired, method, path, &[], &[]).await;
+            let (status, _) = h.paired_request(method, path, &[]).await;
             assert_eq!(
                 status, 503,
                 "closed gate must return 503 on {method} {path}"
@@ -2497,15 +2340,7 @@ mod phone {
     #[tokio::test]
     async fn phone_voice_routes_return_503_json_when_backend_unattached() {
         let h = start_phone_harness(false).await;
-        let (status, _, body) = send_raw_http(
-            &h.streams,
-            &h.paired,
-            "POST",
-            PHONE_VOICE_PREWARM_PATH,
-            &[("Content-Type", "application/json")],
-            b"{}",
-        )
-        .await;
+        let (status, body) = h.post_json(PHONE_VOICE_PREWARM_PATH, b"{}").await;
         assert_eq!(status, 503);
         let prewarm: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(
@@ -2518,15 +2353,7 @@ mod phone {
             "audioBase64": base64::engine::general_purpose::STANDARD.encode(&wav),
         }))
         .unwrap();
-        let (status, _, body) = send_raw_http(
-            &h.streams,
-            &h.paired,
-            "POST",
-            PHONE_VOICE_TRANSCRIBE_PATH,
-            &[("Content-Type", "application/json")],
-            &req,
-        )
-        .await;
+        let (status, body) = h.post_json(PHONE_VOICE_TRANSCRIBE_PATH, &req).await;
         assert_eq!(status, 503);
         let transcribe: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(
