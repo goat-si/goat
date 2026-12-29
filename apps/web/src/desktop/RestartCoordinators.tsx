@@ -1,8 +1,7 @@
 export {
   DesktopRestartCoordinator,
-  RestartActiveWorkDialog,
-  RestartProgressOverlay,
   UpdateReadyBanner,
   UpdateRecoveryBanner,
   showUpdateAppliedToast,
-} from "../updates/RestartCoordinators.tsx";
+} from "../surfaces.shell.ts";
+export { RestartActiveWorkDialog, RestartProgressOverlay } from "../updates/RestartCoordinators.tsx";
