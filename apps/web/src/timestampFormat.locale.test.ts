@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { localizeDurationText } from "./durationText.ts";
 import { setWebLocaleForTest } from "./i18n/index.ts";
 import {
@@ -45,6 +45,21 @@ describe("times follow the interface language and the time format setting", () =
     setWebLocaleForTest("en");
     expect(formatShortTimestamp(at, "12-hour", "ko")).toBe("오후 3:33");
     expect(formatRelativeTimeLabel(at, now, "ko")).toBe("12분 전");
+  });
+
+  it("builds no formatter for a time it has written before", () => {
+    const write = () => ["en", "ko"].map((locale) => {
+      setWebLocaleForTest(locale as "en" | "ko");
+      return formatShortTimestamp(at, "12-hour") + formatDayAwareTimestamp(at, "12-hour", now + DAY);
+    });
+    const first = write();
+    const formatter = vi.spyOn(Intl, "DateTimeFormat");
+    try {
+      expect(write()).toEqual(first);
+      expect(formatter).not.toHaveBeenCalled();
+    } finally {
+      formatter.mockRestore();
+    }
   });
 
   it("keeps English as it was", () => {

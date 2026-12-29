@@ -408,10 +408,11 @@ describe("Checkpoint Rollback guards (ordinal, tail window, non-git, unresolved,
     await editMessage(0, "Prompt 41");
     expectTextOnly(null);
     await cancelEdit();
+    // Edit on another message moves the one open editor there, so no cancel (a second render of all 12 turns) is needed.
     for (let index = 11; index >= 1; index--) {
       await editMessage(index, "Prompt " + (41 + index));
+      expect(container.querySelectorAll("[data-user-message-editor]")).toHaveLength(1);
       expect(container.querySelector("[data-restore-files-toggle]")?.getAttribute("aria-checked")).toBe("false");
-      if (index > 1) await cancelEdit();
     }
     const restore = vi.spyOn(client, "checkpointRestore").mockResolvedValue({
       status: "planned",

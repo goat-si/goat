@@ -43,6 +43,8 @@ function readHostSystemLocale(): string | null {
 export const timestampLocale = resolveTimestampLocale(readHostSystemLocale());
 
 const languageOf = (tag: string) => tag.toLowerCase().split(/[-_]/u)[0];
+/** Read once, like timestampLocale: asking the runtime builds a formatter, and every timestamp drawn needs the answer. */
+const systemLanguage = languageOf(timestampLocale ?? Intl.DateTimeFormat().resolvedOptions().locale);
 
 /**
  * The locale dates and times are written in: the person's interface language, in the system's regional variant when the
@@ -50,8 +52,7 @@ const languageOf = (tag: string) => tag.toLowerCase().split(/[-_]/u)[0];
  * Renders pass their useWebLocale() so a memoized label follows a language change.
  */
 export function uiTimeLocale(locale: WebLocale = getWebLocale()): string | undefined {
-  const system = timestampLocale ?? Intl.DateTimeFormat().resolvedOptions().locale;
-  return languageOf(system) === languageOf(locale) ? timestampLocale : locale;
+  return systemLanguage === languageOf(locale) ? timestampLocale : locale;
 }
 
 const WEEKDAY_INDEXES = [0, 1, 2, 3, 4, 5, 6] as const;
