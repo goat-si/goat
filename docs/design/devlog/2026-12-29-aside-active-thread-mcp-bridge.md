@@ -1,5 +1,8 @@
 # Aside active-thread MCP bridge
 
+> 2026-12-29: how a call finds its thread changed. Each call now names its turn, and decision 4 below no longer holds. See
+> [Aside concurrent turns](./2026-12-29-aside-concurrent-turn-identity.md).
+
 ## Goal
 
 An Aside turn that GOAT runs on this machine can use Aside's one registered `goat2` MCP server as the calling GOAT
@@ -21,7 +24,8 @@ Baseline `5720c5a7152` (2026-12-29). Read from code:
   `ActiveRun` lives exactly as long as the turn, also when the actor is dropped.
 - `crates/goat2-host-mcp/src/mcp/remote_mcp_policy.rs:409` builds its own outside-client grant for Remote MCP Connect and
   never calls `McpHost::grant`.
-- `crates/goat2-aside-acp/src/turn.rs:97` serializes turns per profile with an OS file lock that promises no order.
+- `crates/goat2-aside-acp/src/state.rs:102` locks one session at a time (`session-<acp_session_id>.lock`), so turns of different
+  sessions of one account run together. Corrected 2026-12-29: this entry said that turns are serialized per profile.
 
 ## Decisions
 
@@ -32,9 +36,8 @@ Baseline `5720c5a7152` (2026-12-29). Read from code:
    Connect builds its own grants and is refused here as well.
 3. The upgrade needs a full-access client token with every standard scope, so the token never holds less than the thread it
    acts as, and the thread keeps its own runtime mode and approvals. A confined API thread is never handed out.
-4. Several Aside turns at once: `aside-acp` runs the turns of one account one after the other, so among turns of one account
-   the only one with output is at work and the queued ones wait. Turns of different accounts can run together, and then no
-   one is picked. A turn that is not certain leaves the client an outside client.
+4. Several Aside turns at once (replaced 2026-12-29): the only turn with output was taken for the calling one. That rested on
+   the wrong statement above, and gave a call of a silent turn or of an outside conversation to another thread.
 5. The grant remembers the lease, the run and the client token. Every use (`mcp_caller`) checks that the turn still runs,
    the token still counts and the setting is still on, because a code cell or a subscription outlives one request.
 6. `provider.update` takes `shareActiveThreadMcp` on the machine that has the account. Turning it on always opens an
@@ -87,8 +90,7 @@ NOT RUN: the independent review of the finished code. The coordinator runs it on
 
 ## Open Gaps
 
-- Any full-access MCP client on the computer gets the thread during the turn, because Aside's requests carry nothing that
-  tells them apart from another program with a full-access token. The setting's text says so.
+- Closed 2026-12-29: any full-access MCP client on the computer got the thread during the turn. A call now has to name the turn.
 - An SSH or raw TCP tunnel that keeps the loopback `Host` and adds no header looks local.
 - A call retried with the same `clientRequestId` across the start or end of a turn comes from another caller, so it is a new
   call.
