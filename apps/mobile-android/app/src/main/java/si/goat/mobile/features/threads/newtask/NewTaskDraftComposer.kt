@@ -21,6 +21,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.CallSplit
+import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.MoveToInbox
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
@@ -431,6 +433,7 @@ internal fun NewTaskDraftComposerBar(
                         onSend = onSend,
                         onStop = {},
                         sendContentDescription = sendBlockedReason ?: if (deferred) tr("Queue message") else tr("Send message"),
+                        sendIcon = if (deferred) Icons.Rounded.MoveToInbox else Icons.Rounded.ArrowUpward,
                     )
                 },
             )

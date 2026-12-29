@@ -111,15 +111,28 @@ internal fun PickerCheckMenuItem(
     selected: Boolean,
     onClick: () -> Unit,
     leadingIcon: ImageVector? = null,
+    subtitle: String? = null,
 ) {
     val colors = GoatTheme.colors
     DropdownMenuItem(
         text = {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.bodyMedium,
-                color = colors.foreground,
-            )
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.bodyMedium.copy(
+                        fontWeight = if (subtitle != null) FontWeight.SemiBold else MaterialTheme.typography.bodyMedium.fontWeight,
+                    ),
+                    color = colors.foreground,
+                )
+                if (!subtitle.isNullOrBlank()) {
+                    Text(
+                        text = subtitle,
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp,
+                        color = colors.foregroundMuted,
+                    )
+                }
+            }
         },
         leadingIcon = leadingIcon?.let { icon ->
             {
@@ -223,25 +236,34 @@ internal fun SpeedCornerButton(
     }
     var expanded by remember { mutableStateOf(false) }
     val bolts = ComposerModeSemantics.speedBolts(draft.mode)
+    val speedActive = bolts > 0
     Box {
         IconButton(
             onClick = { expanded = true },
             modifier = Modifier.size(GoatTokens.MinTouchTarget),
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    imageVector = Icons.Rounded.Bolt,
-                    contentDescription = stringResource(R.string.b30_picker_speed, pickerChoiceLabel(draft.mode)),
-                    tint = colors.foreground,
-                    modifier = Modifier.size(18.dp),
-                )
-                if (bolts >= 2) {
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(CircleShape)
+                    .background(if (speedActive) colors.groupedCard else androidx.compose.ui.graphics.Color.Transparent),
+                contentAlignment = Alignment.Center,
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(
                         imageVector = Icons.Rounded.Bolt,
-                        contentDescription = null,
+                        contentDescription = stringResource(R.string.b30_picker_speed, pickerChoiceLabel(draft.mode)),
                         tint = colors.foreground,
-                        modifier = Modifier.size(18.dp).offset(x = (-6).dp),
+                        modifier = Modifier.size(18.dp),
                     )
+                    if (bolts >= 2) {
+                        Icon(
+                            imageVector = Icons.Rounded.Bolt,
+                            contentDescription = null,
+                            tint = colors.foreground,
+                            modifier = Modifier.size(18.dp).offset(x = (-6).dp),
+                        )
+                    }
                 }
             }
         }
@@ -271,6 +293,10 @@ internal fun OptionsCornerButton(
     val colors = GoatTheme.colors
     val entries = ModelPickerState.optionEntries(model)
     val persistentOn = ModelPickerState.isPersistent(draft)
+    val selectedRuntime = ComposerRuntimeMode.fromRaw(draft.runtimeMode) ?: ComposerRuntimeMode.DEFAULT
+    val hasNonDefaultOption = persistentOn ||
+        selectedRuntime != ComposerRuntimeMode.DEFAULT ||
+        ModelPickerState.optionsSummary(draft, model) != null
     var expanded by remember { mutableStateOf(false) }
 
     Box {
@@ -278,12 +304,24 @@ internal fun OptionsCornerButton(
             onClick = { expanded = true },
             modifier = Modifier.size(GoatTokens.MinTouchTarget),
         ) {
-            Icon(
-                imageVector = Icons.Rounded.Tune,
-                contentDescription = stringResource(R.string.b30_picker_options),
-                tint = colors.foreground,
-                modifier = Modifier.size(18.dp),
-            )
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = Icons.Rounded.Tune,
+                    contentDescription = stringResource(R.string.b30_picker_options),
+                    tint = colors.foreground,
+                    modifier = Modifier.size(18.dp),
+                )
+                if (hasNonDefaultOption) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .offset(x = 3.dp, y = (-2).dp)
+                            .size(5.dp)
+                            .clip(CircleShape)
+                            .background(colors.foreground),
+                    )
+                }
+            }
         }
         PickerDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
             if (entries.isNotEmpty()) {
@@ -302,11 +340,11 @@ internal fun OptionsCornerButton(
                 HorizontalDivider(thickness = 0.5.dp, color = colors.divider)
             }
             PickerMenuSectionHeader(ComposerCopy.runtimeSectionHeader())
-            val selectedRuntime = ComposerRuntimeMode.fromRaw(draft.runtimeMode) ?: ComposerRuntimeMode.DEFAULT
             PICKER_RUNTIME_MODES.forEach { mode ->
                 val parsedMode = ComposerRuntimeMode.fromRaw(mode)
                 PickerCheckMenuItem(
                     label = parsedMode?.label() ?: mode,
+                    subtitle = parsedMode?.detail(),
                     selected = parsedMode == selectedRuntime || mode == draft.runtimeMode,
                     onClick = {
                         expanded = false
@@ -373,9 +411,10 @@ internal fun PickerSettingsFooter(
                         }
                     }
                     if (showLeftOptions) {
+                        val nonSpeedSummary = summary?.takeUnless { it in speedChoices }
                         Box {
                             FooterMenuTrigger(
-                                label = summary?.let { pickerChoiceLabel(it) } ?: stringResource(R.string.b30_picker_options),
+                                label = nonSpeedSummary?.let { pickerChoiceLabel(it) } ?: stringResource(R.string.b30_picker_options),
                                 leadingIcon = null,
                                 trailingIcon = Icons.Rounded.ExpandMore,
                                 semanticsLabel = null,
@@ -418,6 +457,7 @@ internal fun PickerSettingsFooter(
                         val parsedMode = ComposerRuntimeMode.fromRaw(mode)
                         PickerCheckMenuItem(
                             label = parsedMode?.label() ?: mode,
+                            subtitle = parsedMode?.detail(),
                             selected = parsedMode == selectedRuntime || mode == draft.runtimeMode,
                             onClick = {
                                 runtimeExpanded = false

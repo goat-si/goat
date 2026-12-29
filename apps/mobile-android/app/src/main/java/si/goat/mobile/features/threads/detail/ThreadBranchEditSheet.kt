@@ -3,6 +3,7 @@ package si.goat.mobile.features.threads.detail
 import androidx.compose.ui.text.TextRange
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -95,6 +96,37 @@ internal fun ThreadBranchEditContent(
             GoatQuoteBlock(it.authorLabel, it.excerpt, GoatQuoteStyle.SENT, Modifier.padding(horizontal = GoatLayout.ScreenHorizontalPadding))
         }
         BranchDraftField(edit.draft, enabled = !isSending, onDraft = onDraft)
+        val hasSecretInBranchDraft = remember(edit.draft.text) {
+            si.goat.mobile.features.secrets.ComposerSecretScanner.detect(edit.draft.text).isNotEmpty()
+        }
+        if (hasSecretInBranchDraft) {
+            val isKo = ComposerCopy.isKorean()
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = GoatLayout.ScreenHorizontalPadding),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = if (isKo) "메시지에 비밀 키가 포함되어 있습니다." else "Secret key detected in message.",
+                    style = GoatType.Caption,
+                    color = colors.warning,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    text = if (isKo) "키 숨기기" else "Hide key",
+                    style = GoatType.Caption.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.Medium),
+                    color = colors.focus,
+                    modifier = Modifier
+                        .clickable(enabled = !isSending, role = androidx.compose.ui.semantics.Role.Button) {
+                            val cleaned = si.goat.mobile.features.secrets.ComposerSecretScanner.redactDetected(edit.draft.text)
+                            onDraft(TextFieldValue(cleaned, TextRange(cleaned.length)))
+                        }
+                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                )
+            }
+        }
         Box(Modifier.padding(horizontal = GoatLayout.ScreenHorizontalPadding)) { si.goat.mobile.features.secrets.SentSecretChips(edit.secretNames) }
         // Stays while it is on, so losing the computer never turns a file restore into a plain send.
         if (edit.checkpointTurn != null && (state.availability.canRestoreFiles || edit.restoresFiles)) {
@@ -119,6 +151,43 @@ internal fun ThreadBranchEditContent(
                 stringResource(if (edit.restoresFiles) R.string.b23_branch_notice_files else R.string.b23_branch_notice),
                 style = GoatType.Caption, color = colors.foregroundMuted,
             )
+            val confirmSecretResend = remember(edit.checkpointTurn) { androidx.compose.runtime.mutableStateOf(false) }
+            if (confirmSecretResend.value) {
+                val isKo = ComposerCopy.isKorean()
+                androidx.compose.material3.AlertDialog(
+                    onDismissRequest = { confirmSecretResend.value = false },
+                    containerColor = colors.card,
+                    titleContentColor = colors.foreground,
+                    textContentColor = colors.foreground,
+                    title = { Text(if (isKo) "메시지에 비밀 키가 포함되어 있습니다" else "Secret key detected in message") },
+                    text = {
+                        Text(
+                            if (isKo) {
+                                "다시 보내기 전에 감지된 API 키나 토큰을 숨길 수 있습니다."
+                            } else {
+                                "You can remove detected API keys or tokens before resending."
+                            },
+                        )
+                    },
+                    confirmButton = {
+                        androidx.compose.material3.TextButton(onClick = {
+                            val cleaned = si.goat.mobile.features.secrets.ComposerSecretScanner.redactDetected(edit.draft.text)
+                            onDraft(TextFieldValue(cleaned, TextRange(cleaned.length)))
+                            confirmSecretResend.value = false
+                        }) {
+                            Text(if (isKo) "키 숨기기" else "Hide key")
+                        }
+                    },
+                    dismissButton = {
+                        androidx.compose.material3.TextButton(onClick = {
+                            confirmSecretResend.value = false
+                            onSend()
+                        }) {
+                            Text(if (isKo) "그대로 보내기" else "Send anyway", color = colors.danger)
+                        }
+                    },
+                )
+            }
             Row(
                 modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
@@ -132,7 +201,10 @@ internal fun ThreadBranchEditContent(
                             else -> R.string.b23_branch_resend
                         },
                     ),
-                    onClick = onSend, enabled = canSend,
+                    onClick = {
+                        if (hasSecretInBranchDraft) confirmSecretResend.value = true else onSend()
+                    },
+                    enabled = canSend,
                 )
             }
         }

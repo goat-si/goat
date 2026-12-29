@@ -19,11 +19,55 @@ data class ConversationFindMatch(
 )
 
 private val FENCE = Regex("^[ \\t]*(?:```|~~~)[^\\n]*(?:\\n|$)", RegexOption.MULTILINE)
-private val IMAGE = Regex("!\\[([^\\]]*)\\]\\([^)]*\\)")
-private val LINK = Regex("\\[([^\\]]+)\\]\\([^)]*\\)")
 private val HEADING_OR_QUOTE = Regex("^[ \\t]{0,3}(?:#{1,6}[ \\t]+|>[ \\t]?)", RegexOption.MULTILINE)
 private val EMPHASIS = Regex("\\*\\*|__|~~|`")
 private val WHITESPACE_RUN = Regex("\\s+")
+
+/**
+ * Linear O(N) markdown image/link stripper matching iOS `ConversationFindLinkStripper.swift`.
+ * Avoids quadratic regex backtracking on pathological unmatched `[` / `![` inputs.
+ */
+private fun stripMarkdownLinksLinear(text: String): String {
+    if ('[' !in text) return text
+    val out = StringBuilder(text.length)
+    var i = 0
+    val n = text.length
+    var noMoreCloseParen = false
+    while (i < n) {
+        val isImage = text[i] == '!' && i + 1 < n && text[i + 1] == '['
+        if (!noMoreCloseParen && (isImage || text[i] == '[')) {
+            val labelStart = if (isImage) i + 2 else i + 1
+            var closeBracket = labelStart
+            var foundNewBracket = false
+            while (closeBracket < n && text[closeBracket] != ']') {
+                if (text[closeBracket] == '[') {
+                    foundNewBracket = true
+                    break
+                }
+                closeBracket += 1
+            }
+            if (!foundNewBracket &&
+                closeBracket < n &&
+                text[closeBracket] == ']' &&
+                closeBracket + 1 < n &&
+                text[closeBracket + 1] == '(' &&
+                (isImage || closeBracket > labelStart)
+            ) {
+                val closeParen = text.indexOf(')', closeBracket + 2)
+                if (closeParen >= 0) {
+                    out.append(text, labelStart, closeBracket)
+                    i = closeParen + 1
+                    continue
+                } else {
+                    noMoreCloseParen = true
+                }
+            }
+        }
+        out.append(text[i])
+        i += 1
+    }
+    return out.toString()
+}
 
 /**
  * What a reader sees of a markdown message, closely enough for find.
@@ -31,8 +75,7 @@ private val WHITESPACE_RUN = Regex("\\s+")
  */
 fun plainFindText(markdown: String): String {
     val withoutFences = FENCE.replace(InlineMarkScanner.strip(markdown), "")
-    val withoutImages = IMAGE.replace(withoutFences) { match -> match.groupValues[1] }
-    val withoutLinks = LINK.replace(withoutImages) { match -> match.groupValues[1] }
+    val withoutLinks = stripMarkdownLinksLinear(withoutFences)
     val withoutMarkers = HEADING_OR_QUOTE.replace(withoutLinks, "")
     return EMPHASIS.replace(withoutMarkers, "")
 }

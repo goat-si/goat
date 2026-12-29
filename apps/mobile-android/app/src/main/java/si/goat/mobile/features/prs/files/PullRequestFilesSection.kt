@@ -88,6 +88,7 @@ internal fun LazyListScope.pullRequestFilesSectionItems(
                 directory = fileDirectory(file.path).ifEmpty { null },
                 enabled = navigator.canDraw(route),
                 onClick = { navigator.navigate(route) },
+                onToggleViewed = { holder.toggleViewed(file.path) },
             )
         }
     }

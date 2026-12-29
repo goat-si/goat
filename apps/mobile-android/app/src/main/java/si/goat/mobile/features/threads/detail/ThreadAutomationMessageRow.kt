@@ -177,7 +177,7 @@ fun ThreadAutomationMessageRow(
             ) {
                 if (!scheduledTaskId.isNullOrBlank() && onOpenAutomation != null) {
                     Text(
-                        text = "Open automation",
+                        text = if (ComposerCopy.isKorean()) "자동화 열기" else "Open automation",
                         style = AutomationFooterStyle,
                         color = colors.foregroundMuted,
                         modifier = Modifier

@@ -482,6 +482,7 @@ internal fun PullRequestDetailScreen(
                                         onTaskToggle = onTaskToggle,
                                         onToggleReaction = onToggleReaction,
                                         onOpenUrl = onOpenUrl,
+                                        onOpenCheckLog = forgeControls?.let { holder -> { check -> holder.openCheckLog(check) } },
                                         onForgeAction = onForgeAction,
                                     )
                                 }

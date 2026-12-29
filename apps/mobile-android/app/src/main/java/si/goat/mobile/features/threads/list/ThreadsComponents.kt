@@ -1,5 +1,7 @@
 package si.goat.mobile.features.threads.list
 
+import androidx.compose.ui.draw.alpha
+import si.goat.mobile.features.threads.ThreadListStatus
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -262,6 +264,7 @@ private fun ThreadListV2CardRow(
     val isOpen = entry.thread.isBesideList()
     val narrowSidebar = LocalAdaptiveDetailState.current?.let { it.usesSplitView && it.listPaneWidth in 1f..310f } == true
     val horizontalPad = if (narrowSidebar) 12.dp else 20.dp
+    val isReceded = !isOpen && (entry.status == ThreadListStatus.WORKING || entry.status == ThreadListStatus.WAITING)
     val navigator = LocalGoatNavigator.current
     val nestPad = (entry.depth * ROW_NESTING_INDENT_DP).dp
     val prControl = entry.prControl?.takeIf { navigator.canDraw(it.route) }
@@ -276,6 +279,7 @@ private fun ThreadListV2CardRow(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .alpha(if (isReceded) 0.55f else 1f)
                 .heightIn(min = GoatTokens.MinTouchTarget)
                 .combinedClickable(
                     role = Role.Button,
@@ -306,7 +310,11 @@ private fun ThreadListV2CardRow(
                 Text(
                     text = entry.thread.title,
                     style = MaterialTheme.typography.bodyLarge.copy(
-                        fontWeight = if (entry.isUnread) FontWeight.SemiBold else FontWeight.Medium,
+                        fontWeight = when {
+                            isReceded -> FontWeight.Normal
+                            entry.isUnread -> FontWeight.SemiBold
+                            else -> FontWeight.Medium
+                        },
                     ),
                     color = colors.foreground,
                     maxLines = 1,

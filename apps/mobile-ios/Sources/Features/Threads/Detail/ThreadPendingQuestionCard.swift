@@ -335,9 +335,10 @@ struct ThreadQuestionPrompt: View {
                     .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(ThreadRNFeedStyle.footerSecondaryInk(for: palette).color)
             }
-            Text(question.question)
-                .font(.system(size: 16))
-                .foregroundStyle(palette.foreground.color)
+            ThreadMarkdownRendererView(
+                blocks: MarkdownBlockParser.parseCached(question.question),
+                isMutedProse: false
+            )
         }
         .questionTextTap(onCloseKeyboard)
     }

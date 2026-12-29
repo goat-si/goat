@@ -378,7 +378,23 @@ fun NewTaskDraftScreen(
         val sendBlockedReason = sendGate.reason ?: sendGate.blockedModel?.let { modelBlockText(it) ?: stringResource(R.string.b25a1_model_unavailable, it.provider) }
             ?: sendGate.missingModel?.let { stringResource(R.string.b25a1_model_not_offered, it.modelLabel.ifBlank { it.modelId }) }
         sendBlockedReason?.let { reason ->
-            Text(tr.message(reason), style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted, modifier = Modifier.padding(horizontal = 20.dp, vertical = 2.dp))
+            val canOpenModelSettings = (sendGate.blockedModel != null || sendGate.missingModel != null) &&
+                !state.submitting &&
+                navigator.canOpen(GoatRouteName.NewTaskThreadSettings)
+            Text(
+                text = tr.message(reason),
+                style = MaterialTheme.typography.bodySmall,
+                color = if (canOpenModelSettings) colors.focus else colors.foregroundMuted,
+                modifier = Modifier
+                    .then(
+                        if (canOpenModelSettings) {
+                            Modifier.clickable(role = Role.Button) { navigator.navigate(GoatRoute.NewTaskThreadSettings) }
+                        } else {
+                            Modifier
+                        },
+                    )
+                    .padding(horizontal = 20.dp, vertical = 4.dp),
+            )
         }
         val warning = state.deliveryError ?: MAYBE_STARTED.takeIf { state.sent != null && state.queued == null && !state.submitting }
         warning?.let { reason ->

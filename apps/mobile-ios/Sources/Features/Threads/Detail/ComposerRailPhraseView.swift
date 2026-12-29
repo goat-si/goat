@@ -15,7 +15,14 @@ struct ComposerRailPhraseView: View {
     let isExpanded: Bool
 
     nonisolated static func parts(of phrase: ComposerRailPhrase?, isExpanded: Bool) -> [ComposerRailPart] {
-        guard isExpanded, let phrase else { return [.provider, .chevron] }
+        guard let phrase else { return [.provider, .chevron] }
+        if !isExpanded {
+            var compact: [ComposerRailPart] = [.provider]
+            if phrase.boltCount > 0 { compact.append(.speed(phrase.boltCount)) }
+            if phrase.isPersistent { compact.append(.infinity) }
+            compact.append(.chevron)
+            return compact
+        }
         let model = phrase.modelLabel.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !model.isEmpty else { return [.provider, .chevron] }
         var parts: [ComposerRailPart] = [.provider, .model(model)]

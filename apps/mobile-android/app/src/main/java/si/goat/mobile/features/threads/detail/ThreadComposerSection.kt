@@ -7,7 +7,9 @@ import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.threads.ComposerFileAttachmentCapability
 import si.goat.mobile.features.liveview.overlay.Wave11FDictationControl
 import si.goat.mobile.features.liveview.overlay.wave11fDictationActive
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -291,6 +293,31 @@ internal fun ThreadComposerSection(
             )
             ThreadCompactBeforeSendNotice(compactFirst)
             ThreadModelSwitchHoldNotice(viewModel.modelSwitchHold)
+            unavailableModel(state)?.let { blocked ->
+                val isKo = ComposerCopy.isKorean()
+                val noticeLabel = stringResource(R.string.b22t_model_unavailable, blocked.label)
+                val openSettingsLabel = if (isKo) "모델 설정 열기" else "Open model settings"
+                androidx.compose.foundation.layout.Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(role = androidx.compose.ui.semantics.Role.Button, onClick = viewModel::openModelPicker)
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                    horizontalArrangement = androidx.compose.foundation.layout.Arrangement.SpaceBetween,
+                    verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                ) {
+                    androidx.compose.material3.Text(
+                        text = noticeLabel,
+                        style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
+                        color = si.goat.mobile.designsystem.theme.GoatTheme.colors.warning,
+                        modifier = Modifier.weight(1f),
+                    )
+                    androidx.compose.material3.Text(
+                        text = openSettingsLabel,
+                        style = androidx.compose.material3.MaterialTheme.typography.labelMedium,
+                        color = si.goat.mobile.designsystem.theme.GoatTheme.colors.focus,
+                    )
+                }
+            }
         },
     )
 
@@ -320,6 +347,7 @@ internal fun ThreadComposerSection(
                     disabled = !state.hasSnapshot || state.isSending,
                     isDraft = false,
                     onAddSecret = secrets::open,
+                    persistenceSyncKey = "${state.composerSelection.modelId}:${state.composerSelection.mode}:${state.composerSelection.optionSelections["persistenceMode"]}",
                     onAttachmentsAdded = { picked ->
                         viewModel.addAttachments(picked).also {
                             if (draftStore != null) DurableAttachmentCopies.keepPicked(context, threadKey, picked, draftStore)
