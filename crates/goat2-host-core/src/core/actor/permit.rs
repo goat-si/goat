@@ -1,6 +1,11 @@
 //! Actor methods: Scheduler permits: the checked permit path that opens or resumes a session.
 
 use super::*;
+use crate::core::commands;
+use goat2_host_ports::core::bot_reset_fence;
+
+#[path = "permit/session_start.rs"]
+mod session_start;
 
 /// Why a session is retired before a turn when an interrupt sent to it out of band was never
 /// answered within the stop grace and it holds no work ([Actor::session_holds_work]).
@@ -11,6 +16,28 @@ impl Actor {
     #[inline(never)]
     pub(super) fn on_permit(&mut self, permit: RunPermit) -> BoxFuture<'_, ()> {
         Box::pin(self.on_permit_inner(permit))
+    }
+
+    fn thread_card_or_fail_goal(&mut self, clear_hold: bool) -> Option<ThreadCard> {
+        let card = self.card();
+        if card.is_none() {
+            self.phase = Phase::Idle;
+            if clear_hold {
+                self.workspace_hold = None;
+            }
+            self.fail_pending_goal_control(
+                Reason::ThreadNotFound,
+                format!("thread {} not found", self.id),
+            );
+        }
+        card
+    }
+
+    fn pending_batch_ids(&self) -> Vec<InputId> {
+        self.batch_from(&self.pending())
+            .iter()
+            .map(|input| input.input_id.clone())
+            .collect()
     }
 
     pub(super) async fn on_permit_inner(&mut self, permit: RunPermit) {
@@ -24,21 +51,11 @@ impl Actor {
             return;
         }
         if self.host.disk_preflight_enabled() {
-            let Some(card) = self.host.inner.store.card(&self.id) else {
-                self.phase = Phase::Idle;
-                self.workspace_hold = None;
-                self.fail_pending_goal_control(
-                    Reason::ThreadNotFound,
-                    format!("thread {} not found", self.id),
-                );
+            let Some(card) = self.thread_card_or_fail_goal(true) else {
                 return;
             };
             let cwd = crate::worktree::wiring::engine_in_workspace(&card).cwd;
-            let inputs = self
-                .batch_from(&self.pending())
-                .iter()
-                .map(|input| input.input_id.clone())
-                .collect();
+            let inputs = self.pending_batch_ids();
             let generation = self.permit_generation;
             let host = self.host.clone();
             let tx = self.tx.clone();
@@ -74,6 +91,23 @@ impl Actor {
         self.phase = Phase::Idle;
         self.fail_pending_goal_control(code, reason);
         self.maybe_start();
+    }
+
+    fn defer_permit_start(&mut self, permit: RunPermit, for_goal: bool, goal_reason: &str) {
+        drop(permit);
+        self.phase = Phase::Idle;
+        let retry_at = Instant::now() + std::time::Duration::from_secs(1);
+        if for_goal {
+            self.fail_pending_goal_control(Reason::NotAllowed, goal_reason);
+            if !self.pending().is_empty() {
+                self.not_before = Some(retry_at);
+                self.arm_tick();
+            }
+            return;
+        }
+        self.withdraw_starts();
+        self.not_before = Some(retry_at);
+        self.arm_tick();
     }
 
     #[inline(never)]
@@ -121,91 +155,64 @@ impl Actor {
             }
             return;
         }
-        let Some(card) = self.host.inner.store.card(&self.id) else {
-            self.phase = Phase::Idle;
-            self.fail_pending_goal_control(
-                Reason::ThreadNotFound,
-                format!("thread {} not found", self.id),
-            );
+        let Some(card) = self.thread_card_or_fail_goal(false) else {
             return;
         };
-        if let Some(reason) = unsupported_plan_reason_now(&self.host, &card) {
-            self.refuse_start(permit, Reason::NotAvailable, &reason, None)
-                .await;
-            return;
-        }
-        // The worktree could not be restored: the start fails here, the engine never starts
-        // (GOAT 1 prepareTurnWorkspace.ts:78-83 returns Failed on a restore error). Whatever is
-        // at that path now (a folder with other files, a symlink) is never worked in, and the
-        // person's Retry or drop says why ([Actor::fail_before_send]).
-        if self.restore_failure.is_some() {
-            self.refuse_start(permit, Reason::Internal, "the engine was not started", None)
-                .await;
-            return;
-        }
-        // v1 channelSessionProfileFence.ts:37-48: a bot whose tools are narrower than all does
-        // not run, on its own thread or a worker's (crate::bot::tools).
-        if let Some(reason) = crate::bot::tools::refusal(&self.host, &card) {
-            self.refuse_start(permit, Reason::NotAllowed, &reason, None)
-                .await;
-            return;
-        }
-        // Bot model policy: a reply whose model cannot run fails before an engine starts for it
-        // (begin_run checks again right before the send).
-        if let Err((reason, unavailable)) = self.turn_model(&card).await {
-            self.refuse_start(permit, Reason::NotAvailable, &reason, unavailable)
-                .await;
+        let start_refusal = if let Some(reason) = unsupported_plan_reason_now(&self.host, &card) {
+            Some((Reason::NotAvailable, reason, None))
+        } else if self.restore_failure.is_some() {
+            // The worktree could not be restored: the start fails here, the engine never starts
+            // (GOAT 1 prepareTurnWorkspace.ts:78-83 returns Failed on a restore error). Whatever is
+            // at that path now (a folder with other files, a symlink) is never worked in, and the
+            // person's Retry or drop says why ([Actor::fail_before_send]).
+            Some((
+                Reason::Internal,
+                "the engine was not started".to_owned(),
+                None,
+            ))
+        } else if let Some(reason) = crate::bot::tools::refusal(&self.host, &card) {
+            // v1 channelSessionProfileFence.ts:37-48: a bot whose tools are narrower than all
+            // does not run, on its own thread or a worker's (crate::bot::tools).
+            Some((Reason::NotAllowed, reason, None))
+        } else if let Err((reason, unavailable)) = self.turn_model(&card).await {
+            // Bot model policy: a reply whose model cannot run fails before an engine starts for
+            // it (begin_run checks again right before the send).
+            Some((Reason::NotAvailable, reason, unavailable))
+        } else {
+            None
+        };
+        if let Some((code, reason, unavailable)) = start_refusal {
+            self.refuse_start(permit, code, &reason, unavailable).await;
             return;
         }
         // The run holds its folder shared until it ends (lane E, claim ordering of the worktree
         // removal): a cleanup removing it holds it exclusively, and then the start waits, with
         // its inputs queued, and tries again shortly.
         let engine = crate::worktree::wiring::engine_in_workspace(&card);
+        let owning_bot = resolve_owning_bot(&self.host, &card);
         // A bot whose memory reset is in progress starts no engine: a session started now is shut
         // down when it comes up (started.rs), and retrying at once spawned provider sessions in a
         // loop. The start waits, its inputs queued, and tries again shortly.
-        if let Some(bot) = resolve_owning_bot(&self.host, &card)
-            && goat2_host_ports::core::bot_reset_fence::is_in_progress(
-                &self.host.options().data_dir,
-                bot.bot_id.as_str(),
-            )
+        if let Some(bot) = owning_bot.as_ref()
+            && bot_reset_fence::is_in_progress(&self.host.options().data_dir, bot.bot_id.as_str())
         {
-            drop(permit);
-            self.phase = Phase::Idle;
-            if for_goal {
-                self.fail_pending_goal_control(
-                    Reason::NotAllowed,
-                    "the bot's memory is being reset; try again in a moment",
-                );
-                if !self.pending().is_empty() {
-                    self.not_before = Some(Instant::now() + std::time::Duration::from_secs(1));
-                    self.arm_tick();
-                }
-                return;
+            if !for_goal {
+                tracing::info!(thread = %self.id, bot = %bot.bot_id, "the start waits: the bot's memory reset is in progress");
             }
-            self.withdraw_starts();
-            tracing::info!(thread = %self.id, bot = %bot.bot_id, "the start waits: the bot's memory reset is in progress");
-            self.not_before = Some(Instant::now() + std::time::Duration::from_secs(1));
-            self.arm_tick();
+            self.defer_permit_start(
+                permit,
+                for_goal,
+                "the bot's memory is being reset; try again in a moment",
+            );
             return;
         }
         match crate::worktree::lease::try_share(std::path::Path::new(&engine.cwd)) {
             Ok(hold) => self.workspace_hold = Some(hold),
             Err(reason) => {
-                drop(permit);
-                self.phase = Phase::Idle;
-                if for_goal {
-                    self.fail_pending_goal_control(Reason::NotAllowed, reason);
-                    if !self.pending().is_empty() {
-                        self.not_before = Some(Instant::now() + std::time::Duration::from_secs(1));
-                        self.arm_tick();
-                    }
-                    return;
+                if !for_goal {
+                    tracing::info!(thread = %self.id, reason, "the start waits: its worktree is being cleaned up");
                 }
-                self.withdraw_starts();
-                tracing::info!(thread = %self.id, reason, "the start waits: its worktree is being cleaned up");
-                self.not_before = Some(Instant::now() + std::time::Duration::from_secs(1));
-                self.arm_tick();
+                self.defer_permit_start(permit, for_goal, reason);
                 return;
             }
         }
@@ -251,8 +258,8 @@ impl Actor {
         // without it, resuming the same conversation, takes this turn.
         let memory_withdrawn = self.session_memory_withdrawn();
         let bot_memory_ref_invalidated = card.engine_ref.as_ref().is_some_and(|r| {
-            resolve_owning_bot(&self.host, &card).is_some_and(|bot| {
-                goat2_host_ports::core::bot_reset_fence::invalidates_ref(
+            owning_bot.as_ref().is_some_and(|bot| {
+                bot_reset_fence::invalidates_ref(
                     &self.host.options().data_dir,
                     bot.bot_id.as_str(),
                     &r.id,
@@ -304,25 +311,18 @@ impl Actor {
                             Reason::NotAvailable,
                             "the engine has not answered an earlier interrupt yet",
                         );
-                        if !self.pending().is_empty() {
-                            self.host.arm_start_interrupts_waiter(
-                                &self.id,
-                                pgen,
-                                fence,
-                                recheck_at,
-                                self.tx.downgrade(),
-                            );
-                        }
-                        return;
+                    } else {
+                        self.withdraw_starts();
                     }
-                    self.withdraw_starts();
-                    self.host.arm_start_interrupts_waiter(
-                        &self.id,
-                        pgen,
-                        fence,
-                        recheck_at,
-                        self.tx.downgrade(),
-                    );
+                    if !for_goal || !self.pending().is_empty() {
+                        self.host.arm_start_interrupts_waiter(
+                            &self.id,
+                            pgen,
+                            fence,
+                            recheck_at,
+                            self.tx.downgrade(),
+                        );
+                    }
                     return;
                 }
             }
@@ -395,17 +395,7 @@ impl Actor {
                     return;
                 }
             } else if !self.stale_session_restartable() {
-                if let Some(pending) = self.pending_goal_control.take() {
-                    self.finish_goal_control(
-                        pending.action,
-                        Some(permit),
-                        pending_ref,
-                        pending.reply,
-                    )
-                    .await;
-                    return;
-                }
-                Box::pin(self.begin_run(permit, pending_ref)).await;
+                self.run_or_finish_goal(permit, pending_ref).await;
                 return;
             } else {
                 // PRD providers P9: the reused session runs a program that changed since it started
@@ -464,11 +454,7 @@ impl Actor {
         // is waiting, not starting.
         let held_slot = self.host.inner.sched.try_start_slot();
         let waited_for_slot = held_slot.is_none();
-        let slot_inputs: Vec<_> = self
-            .batch_from(&self.pending())
-            .iter()
-            .map(|input| input.input_id.clone())
-            .collect();
+        let slot_inputs = self.pending_batch_ids();
         if held_slot.is_none() {
             self.start_admitted = false;
             self.withdraw_starts();
@@ -502,37 +488,24 @@ impl Actor {
             if host.is_shutting_down() || !slot_valid {
                 // Waited for a slot past the fence: the engine is never launched.
                 host.settle_start(start);
-                let _ = tx.send(Msg::Started {
-                    usage_epoch: 0,
+                session_start::send_started_err(
+                    &tx,
                     pgen,
                     start,
-                    cwd: spec_cwd,
-                    result: Err("the host is shutting down".to_owned()),
-                    capabilities: StartedSessionCapabilities {
+                    0,
+                    spec_cwd,
+                    StartedSessionCapabilities {
                         provider_instance_id: instance,
                         ..Default::default()
                     },
-                    approval_guards: Vec::new(),
-                    frozen_l1: None,
-                    resumed_memory_state: None,
-                    memory_policy: None,
-                    memory_free_instructions: None,
-                });
+                    "the host is shutting down".to_owned(),
+                );
                 return;
             }
             // Read before the settings: a write in between makes this session's rate limits stale
             // (dropped), never the other way round.
             let usage_epoch = host.inner.providers.usage_epoch(&instance);
             let provider_catalog_epoch = host.inner.providers.workspace_epoch(&instance);
-            let mut approval_guards: Vec<
-                crate::secrets::approval_values::ApprovalValueRegistration,
-            > = Vec::new();
-            let mut frozen_l1: Option<crate::memory::context::FrozenL1Context> = None;
-            let mut resumed_memory_state: Option<
-                crate::memory::context::PersistedSessionMemoryState,
-            > = None;
-            let mut memory_policy: Option<MemoryPolicy> = None;
-            let mut memory_free_instructions: Option<crate::engine::Instructions> = None;
             // Capture before reading/resolving the settings snapshot. A write after this
             // point makes the captured epoch stale, so the session is not reused or admitted.
             let mcp_servers_epoch = host
@@ -541,8 +514,8 @@ impl Actor {
                 .mcp_servers()
                 .as_ref()
                 .ok()
-                .map(|store| store.mutation_epoch());
-            let mut started_caps = StartedSessionCapabilities {
+                .map(|s| s.mutation_epoch());
+            let started_caps = StartedSessionCapabilities {
                 transfer_fingerprint: host.transfer_fingerprint(&instance),
                 provider_instance_id: instance.clone(),
                 mcp_servers_epoch,
@@ -551,35 +524,20 @@ impl Actor {
             };
             // The thread's provider instance picks the driver (the factory registry).
             let fenced = host.inner.store.card(&spec.thread_id);
-            let result = match host.inner.providers.start_factory(&instance, fenced) {
+            let start_err = match host.inner.providers.start_factory(&instance, fenced) {
                 Ok((_, _, driver))
                     if spec
                         .engine
                         .additional_workspace_roots
                         .as_ref()
                         .is_some_and(|roots| !roots.is_empty())
-                        && !crate::core::commands::takes_additional_workspace_roots(&driver) =>
+                        && !commands::takes_additional_workspace_roots(&driver) =>
                 {
-                    Err(crate::core::commands::ADDITIONAL_FOLDERS_UNSUPPORTED.to_owned())
+                    commands::ADDITIONAL_FOLDERS_UNSUPPORTED.to_owned()
                 }
                 Ok((factory, mut target, driver)) => {
                     let mut spec = spec;
                     spec.provider_catalog_epoch = provider_catalog_epoch;
-                    let has_goat_tools = !spec.mcp.url.is_empty();
-                    // Runs beside the skill and memory work below. A session started in Plan mode is
-                    // told too: its instructions stay when it leaves Plan, and a call before that
-                    // is refused with the reason.
-                    let image_tools = host
-                        .inner
-                        .opts
-                        .image_tools
-                        .clone()
-                        .filter(|_| has_goat_tools)
-                        .map(|ready| {
-                            let assets = host.inner.files.assets().clone();
-                            let data_dir = host.inner.opts.data_dir.clone();
-                            tokio::spawn(async move { ready(assets, data_dir).await })
-                        });
                     let screen_capable = factory.screen_approval_identity();
                     spec.mcp.bearer_token = host.issue_token(&spec.thread_id, pgen, screen_capable);
                     let card_workspace = host
@@ -597,610 +555,32 @@ impl Actor {
                         &host.inner.opts.data_dir,
                     );
                     spec.instance = Some(target);
-                    let fence_refusal = match host.fence_session(&mut spec, &factory).await {
-                        Ok(fence) => {
-                            started_caps.vault_fence = fence;
-                            None
-                        }
-                        Err(reason) => Some(reason),
-                    };
-                    let settings = host.inner.settings.get();
-                    started_caps.mcp_servers_fingerprint =
-                        Some(mcp_server_settings_fingerprint(&settings));
-                    let browser_available = browser_skill_available(
-                        has_goat_tools && screen_capable,
-                        host.inner.screen.tab_port().tabs_ready(),
-                        &settings,
-                    );
-                    let computer_use_available = has_goat_tools
-                        && screen_capable
-                        && host.inner.opts.app_engine.is_some()
-                        && settings.computer_use_enabled;
-                    let provider_code_mode = host
-                        .inner
-                        .providers
-                        .instance(&instance)
-                        .map(|i| crate::providers::settings::code_mode_of(&i.config))
-                        .unwrap_or(goat2_contracts::ProviderCodeMode::Auto);
-                    let code_mode_listed = has_goat_tools
-                        && provider_code_mode != goat2_contracts::ProviderCodeMode::Off
-                        && host.inner.screen.sandbox_probe().gate_reason().is_none()
-                        && crate::mcp::code_mode::static_native_code_mode(&driver) == Some(false)
-                        // The code-mode built-in skill turned off in Settings keeps the
-                        // <code_mode> block and the code-mode skill out of the session.
-                        && !settings
-                            .disabled_built_in_skills
-                            .iter()
-                            .any(|s| s == "code-mode");
-                    let skill_caps = crate::skills::builtin::BuiltInSkillCapabilities {
-                        screen_capable: has_goat_tools && screen_capable,
-                        browser_available,
-                        computer_use_available,
-                        code_mode_available: code_mode_listed,
-                        artifacts_available: has_goat_tools && host.artifact_store().is_some(),
-                    };
-                    let data_dir = host.inner.opts.data_dir.clone();
-                    let home_dir = host.inner.opts.skills_home_dir.clone();
-                    let cwd_path = (!spec.engine.cwd.is_empty())
-                        .then(|| std::path::PathBuf::from(&spec.engine.cwd));
-                    let folder = cwd_path.clone().unwrap_or_default();
-                    let disabled_built_in = settings.disabled_built_in_skills.clone();
-                    let active_source = host.inner.providers.harness_of(&instance);
-                    let capability_fence = host.inner.secrets.memory().send_fence_read().await;
-                    let policy_generation = host
-                        .inner
-                        .secrets
-                        .memory()
-                        .policy_generation_for(&spec.thread_id);
-                    let session_caps = crate::bot::capabilities::effective_thread_capabilities(
-                        &host,
-                        &spec.thread_id,
-                    );
-                    started_caps.policy = Some((policy_generation, session_caps));
-                    started_caps.bot_reset_epoch =
-                        host.inner.store.card(&spec.thread_id).and_then(|c| {
-                            resolve_owning_bot(&host, &c).map(|bot| {
-                                let epoch = goat2_host_ports::core::bot_reset_fence::current_epoch(
-                                    &host.options().data_dir,
-                                    bot.bot_id.as_str(),
-                                );
-                                (bot.bot_id.as_str().to_owned(), epoch)
-                            })
-                        });
-                    drop(capability_fence);
-                    let personal_skills = session_caps.personal_skills;
-                    let session_skills = tokio::task::spawn_blocking(move || {
-                        let extra_dirs = if personal_skills {
-                            crate::skills::discover_skill_roots_for_driver(
-                                &data_dir,
-                                cwd_path.as_deref(),
-                                home_dir.as_deref(),
-                                active_source,
-                                true,
-                            )
-                            .into_iter()
-                            .map(|r| r.path)
-                            .collect()
-                        } else {
-                            Vec::new()
-                        };
-                        crate::skills::builtin::build_session_skills(
-                            &data_dir,
-                            &skill_caps,
-                            &disabled_built_in,
-                            extra_dirs,
-                            crate::mcp::listed,
-                        )
+                    session_start::finish_and_send_started(session_start::SessionStartInput {
+                        host,
+                        tx,
+                        spec,
+                        factory,
+                        driver,
+                        started_caps,
+                        spec_cwd,
+                        new_user_thread,
+                        start,
+                        usage_epoch,
                     })
-                    .await
-                    .unwrap_or_default();
-                    // B-14: the bot's skill limits go with the session (the driver keeps the
-                    // other skills off), and GOAT's own built-ins obey them too.
-                    let mut session_skills = session_skills;
-                    if let Some(card) = host.inner.store.card(&spec.thread_id) {
-                        session_skills.skill_scope = crate::bot::tools::skill_scope(&host, &card);
-                        session_skills.keep_to_scope();
-                    }
-                    // P0-01.8: the memory policy this session's memory is gathered under; checked
-                    // again right before the engine starts.
-                    let memory_generation = host
-                        .inner
-                        .secrets
-                        .memory()
-                        .policy_generation_for(&spec.thread_id);
-                    let memory_ceiling_at_build =
-                        host.inner.secrets.memory().thread_ceiling(&spec.thread_id);
-                    let mut is_bot_thread = false;
-                    let mut final_confirm = settings.final_confirm;
-                    frozen_l1 = match host.inner.store.card(&spec.thread_id) {
-                        Some(card) => {
-                            is_bot_thread = card.kind == goat2_contracts::ThreadKind::Bot;
-                            let memory_ceiling =
-                                host.inner.secrets.memory().thread_ceiling(&spec.thread_id);
-                            let bot_profile = resolve_owning_bot(&host, &card);
-                            let personal_memory_allowed =
-                                crate::bot::capabilities::personal_memory_access(
-                                    &host,
-                                    &spec.thread_id,
-                                );
-                            let briefed_bot_worker = card.kind
-                                == goat2_contracts::ThreadKind::Worker
-                                && ((!personal_memory_allowed && bot_profile.is_some())
-                                    || card.parent.as_ref().is_some_and(|p| {
-                                        crate::bot::registry::bot_of_thread(&host, &p.thread_id)
-                                            .is_some()
-                                    }));
-                            if is_bot_thread || briefed_bot_worker {
-                                final_confirm = false;
-                            } else if let Some(bot) = bot_profile.as_ref() {
-                                final_confirm = bot.final_confirm
-                                    || crate::bot::capabilities::is_external_boundary(
-                                        &host,
-                                        &spec.thread_id,
-                                    );
-                            }
-                            let exclude_shared_memory =
-                                !crate::bot::capabilities::effective_thread_capabilities(
-                                    &host,
-                                    &spec.thread_id,
-                                )
-                                .personal_memory;
-                            let no_personal = !crate::bot::capabilities::personal_memory_access(
-                                &host,
-                                &spec.thread_id,
-                            );
-                            let effective = memory_ceiling
-                                .resolve(settings.memory_enabled && !no_personal, &card.kind);
-                            // If resuming an existing provider conversation (`spec.resume`), reuse
-                            // its persisted frozen L1 + dedup state so prompt cache & `l1_hash`
-                            // stay immutable across idle stops and restarts (Invariant #6, §2 #4).
-                            if effective != goat2_contracts::MemoryAccessCeiling::None
-                                && let Some(resume_ref) = &spec.resume
-                                && let Some(persisted) =
-                                    crate::memory::context::load_resumed_session_memory_state(
-                                        host.inner.secrets.memory(),
-                                        &spec.thread_id,
-                                        resume_ref,
-                                        exclude_shared_memory,
-                                        effective,
-                                    )
-                                    .await
-                            {
-                                let reused_l1 = persisted.frozen_l1.clone();
-                                resumed_memory_state = Some(persisted);
-                                reused_l1
-                            } else {
-                                let opts = crate::memory::context::SessionMemoryOptions {
-                                    memory_enabled: settings.memory_enabled && !no_personal,
-                                    thread_kind: card.kind.clone(),
-                                    ceiling: memory_ceiling,
-                                    bot_id: bot_profile
-                                        .as_ref()
-                                        .map(|b| b.bot_id.as_str().to_owned()),
-                                    exclude_shared_memory,
-                                    incognito: false,
-                                    thread_id: Some(spec.thread_id.clone()),
-                                };
-                                crate::memory::context::build_frozen_session_l1(
-                                    host.inner.secrets.memory(),
-                                    &opts,
-                                )
-                                .await
-                            }
-                        }
-                        // Fail closed when the thread card is missing.
-                        None => None,
-                    };
-                    memory_policy = frozen_l1
-                        .is_some()
-                        .then_some((memory_generation, memory_ceiling_at_build));
-                    let memory_block = frozen_l1.as_ref().map(|f| f.rendered.clone());
-                    let has_skill =
-                        |name: &str| session_skills.built_in_skills.iter().any(|s| s == name);
-                    let mut instr_ctx = crate::core::instructions::SessionInstructionsContext {
-                        has_goat_tools,
-                        is_bot: is_bot_thread,
-                        harness: crate::core::instructions::harness_label(&driver),
-                        model: Some(spec.engine.model_selection.model.clone()),
-                        model_name: None,
-                        reasoning_effort: crate::core::instructions::extract_reasoning_effort(
-                            spec.engine.model_selection.options.as_deref(),
-                        ),
-                        native_subagents: spec.native_subagent_limit != Some(0),
-                        screen_code: has_skill("screen-code"),
-                        screen_code_skill_path: session_skills.screen_code_skill_path.clone(),
-                        browser: has_skill("browser"),
-                        browser_skill_path: session_skills.browser_skill_path.clone(),
-                        computer_use: has_skill("computer-use"),
-                        computer_use_skill_path: session_skills.computer_use_skill_path.clone(),
-                        phone_use: has_skill("phone-use")
-                            && crate::core::actor::phone_device_access(&host, &spec.thread_id)
-                                .await,
-                        phone_use_skill_path: session_skills.phone_use_skill_path.clone(),
-                        code_mode_listed,
-                        code_mode_skill_path: session_skills.code_mode_skill_path.clone(),
-                        channel_tools: goat2_host_ports::core::channel_provenance::session_rule(
-                            &host,
-                            &spec.thread_id,
-                        )
-                        .await,
-                        artifacts: has_skill("artifacts"),
-                        artifacts_skill_path: session_skills.artifacts_skill_path.clone(),
-                        images: match image_tools {
-                            Some(ready) => ready.await.unwrap_or_else(|error| {
-                                tracing::warn!(thread = %spec.thread_id, %error, "image readiness check failed; the session gets no image rule");
-                                None
-                            }),
-                            None => None,
-                        },
-                        memory_block,
-                        worktree_block:
-                            goat2_host_worktree::agent_rules::session_workspace_instructions(
-                                host.inner.store.card(&spec.thread_id).as_ref(),
-                                |id| host.inner.store.card(id),
-                            )
-                            .await,
-                        final_confirm,
-                    };
-                    let screen_listed = has_goat_tools && crate::mcp::listed("screen.run");
-                    let code_run_listed = has_goat_tools && crate::mcp::listed("code.run");
-                    started_caps.has_goat_tools = has_goat_tools;
-                    started_caps.screen_capable = screen_capable;
-                    started_caps.initial_caps = crate::skills::builtin::SessionCapabilityMask {
-                        screen_capable: screen_listed && instr_ctx.screen_code,
-                        browser_capable: screen_listed && instr_ctx.browser,
-                        computer_use_enabled: screen_listed && instr_ctx.computer_use,
-                        phone_use_enabled: screen_listed && instr_ctx.phone_use,
-                        code_mode_listed: code_run_listed
-                            && session_skills
-                                .built_in_skills
-                                .iter()
-                                .any(|s| s == "code-mode"),
-                    };
-                    spec.instructions = Some(crate::engine::Instructions {
-                        append_system_prompt: Some(
-                            crate::core::instructions::compose_session_instructions(
-                                &instr_ctx,
-                                crate::mcp::listed,
-                            ),
-                        ),
-                        first_message_preamble: None,
-                    });
-                    spec.skills = session_skills;
-                    // Only this admitted first input may warm its own process. No host-start,
-                    // focus, resume or background refill. All final admission checks still run.
-                    let factory = if new_user_thread
-                        && !host.is_shutting_down()
-                        && !host.new_run_pressure_held()
-                        && host
-                            .inner
-                            .store
-                            .card(&spec.thread_id)
-                            .is_some_and(|current| {
-                                current.engine.provider_instance_id
-                                    == spec.engine.provider_instance_id
-                                    && current.engine_ref.is_none()
-                            }) {
-                        factory.prewarm_new_thread(&spec).unwrap_or(factory)
-                    } else {
-                        factory
-                    };
-                    // User-configured MCP servers may carry stored credentials or reach an
-                    // already-authenticated account. Do not resolve or attach them to a session
-                    // whose capability ceiling excludes personal vaults.
-                    if session_caps.personal_vaults
-                        && let Ok(store) = host.inner.mcp.mcp_servers()
-                    {
-                        let resolved = host
-                            .resolve_session_mcp_servers(store, &driver, &settings, &spec)
-                            .await;
-                        for skipped in &resolved.skipped {
-                            match skipped.reason {
-                                crate::mcp_servers::SkipReason::Disabled => {}
-                                crate::mcp_servers::SkipReason::UnsupportedTransport => {
-                                    tracing::debug!(
-                                        thread = %spec.thread_id,
-                                        server = %skipped.name,
-                                        reason = ?skipped.reason,
-                                        "skipping external MCP server with unsupported transport"
-                                    );
-                                }
-                                _ => {
-                                    tracing::warn!(
-                                        thread = %spec.thread_id,
-                                        server = %skipped.name,
-                                        reason = ?skipped.reason,
-                                        "skipping external MCP server for engine session"
-                                    );
-                                }
-                            }
-                        }
-                        spec.external_mcp_servers = resolved.servers;
-                        approval_guards = resolved.approval_guards;
-                    }
-                    if !crate::bot::capabilities::effective_thread_capabilities(
-                        &host,
-                        &spec.thread_id,
-                    )
-                    .personal_vaults
-                    {
-                        spec.external_mcp_servers.clear();
-                        approval_guards.clear();
-                    }
-                    started_caps.mcp_config = Some(mcp_telemetry_config(
-                        host.inner.mcp.mcp_telemetry(),
-                        &driver,
-                        has_goat_tools,
-                        &spec.external_mcp_servers,
-                    ));
-                    let servers =
-                        crate::projects::vault_fence::fence_servers(&mut spec, &folder).await;
-                    let fence_refusal = fence_refusal.or_else(|| servers.as_ref().err().cloned());
-                    let fence = started_caps.vault_fence.take();
-                    started_caps.vault_fence =
-                        fence.map(|fence| fence.with_servers(servers.ok().flatten()));
-                    // PERF-P0-09: after telemetry took the real launches, opted-in stdio servers go
-                    // through the lazy proxy (started on the first call, stopped when idle).
-                    crate::core::mcp_lazy::apply(
-                        &host.inner.opts.data_dir,
-                        &settings,
-                        &driver,
-                        &mut spec,
-                    );
-                    let current = host.inner.store.card(&spec.thread_id);
-                    let refusal = if let Some(card) = current.as_ref() {
-                        if card.engine.provider_instance_id != spec.engine.provider_instance_id {
-                            Some("provider changed before engine start; retry the input".to_owned())
-                        } else {
-                            unsupported_plan_reason(&host, card).await
-                        }
-                    } else {
-                        None
-                    };
-                    if host.is_shutting_down() {
-                        approval_guards.clear();
-                        Err("the host is shutting down".to_owned())
-                    } else if let Some(reason) = fence_refusal.or(refusal) {
-                        approval_guards.clear();
-                        Err(reason)
-                    } else if current.is_none() {
-                        approval_guards.clear();
-                        Err("thread disappeared before engine start".to_owned())
-                    } else if host.new_run_pressure_held() {
-                        approval_guards.clear();
-                        let _ = tx.send(Msg::OverflowDuringStart { pgen });
-                        Err("resource pressure held this start".to_owned())
-                    } else {
-                        #[cfg(any(test, feature = "test-support"))]
-                        if frozen_l1.is_some() {
-                            crate::core::commands::pause_test_memory(&format!(
-                                "start-memory-pause:{}",
-                                spec.thread_id
-                            ))
-                            .await;
-                        }
-                        // P0-01.8 (v1 #3973): memory turned off, or this thread's ceiling changed,
-                        // while the session was being prepared (skills, MCP servers: awaits since
-                        // the L1 block was built): the session starts without that memory.
-                        if frozen_l1.is_some()
-                            && !memory_send_allowed(
-                                &host,
-                                &spec.thread_id,
-                                memory_generation,
-                                memory_ceiling_at_build,
-                            )
-                        {
-                            frozen_l1 = None;
-                            resumed_memory_state = None;
-                            instr_ctx.memory_block = None;
-                            spec.instructions = Some(crate::engine::Instructions {
-                                append_system_prompt: Some(
-                                    crate::core::instructions::compose_session_instructions(
-                                        &instr_ctx,
-                                        crate::mcp::listed,
-                                    ),
-                                ),
-                                first_message_preamble: None,
-                            });
-                        }
-                        // P0-01.8: the same instructions without `<goat_memory>`, built the way the
-                        // check above builds them: what the engine's own copy is replaced with if
-                        // this memory is withdrawn while the session lives.
-                        memory_free_instructions = frozen_l1.is_some().then(|| {
-                            let block = instr_ctx.memory_block.take();
-                            let text = crate::core::instructions::compose_session_instructions(
-                                &instr_ctx,
-                                crate::mcp::listed,
-                            );
-                            instr_ctx.memory_block = block;
-                            crate::engine::Instructions {
-                                append_system_prompt: Some(text),
-                                first_message_preamble: None,
-                            }
-                        });
-                        // Still allowed: a driver that supports it passes its write of these
-                        // instructions through a gate that checks the policy again under the memory
-                        // send fence; for the others the check above is the last one.
-                        let started = if host.new_run_pressure_held() {
-                            let _ = tx.send(Msg::OverflowDuringStart { pgen });
-                            Err(crate::engine::EngineError::StartFailed(
-                                "resource pressure held this start".to_owned(),
-                            ))
-                        } else if factory.send_gate_support() {
-                            let gate: Arc<dyn crate::engine::SendGate> = Arc::new(MemorySendGate {
-                                host: Arc::downgrade(&host.inner),
-                                thread: spec.thread_id.clone(),
-                                policies: if frozen_l1.is_some() {
-                                    vec![(memory_generation, memory_ceiling_at_build)]
-                                } else {
-                                    vec![]
-                                },
-                                capability_policy: started_caps.policy,
-                                // Thread content goes with a turn, which has its own check.
-                                transfer_to: None,
-                            });
-                            match factory.start_gated(spec.clone(), Some(gate)).await {
-                                // P0-01.8: memory was turned off after the check above, before the
-                                // driver wrote the instructions; nothing was started: start
-                                // without that memory, as the check above would have.
-                                Err(crate::engine::EngineError::NotAllowed(reason))
-                                    if crate::engine::is_send_refused(&reason) =>
-                                {
-                                    frozen_l1 = None;
-                                    resumed_memory_state = None;
-                                    memory_free_instructions = None;
-                                    instr_ctx.memory_block = None;
-                                    spec.instructions = Some(crate::engine::Instructions {
-                                        append_system_prompt: Some(
-                                            crate::core::instructions::compose_session_instructions(
-                                                &instr_ctx,
-                                                crate::mcp::listed,
-                                            ),
-                                        ),
-                                        first_message_preamble: None,
-                                    });
-                                    // The first process used up its fence.
-                                    let fenced = host.fence_session(&mut spec, &factory).await;
-                                    // Rebuild the external-server selection under the current
-                                    // capability policy; never retry with the refused spec.
-                                    spec.external_mcp_servers.clear();
-                                    approval_guards.clear();
-                                    let generation = host
-                                        .inner
-                                        .secrets
-                                        .memory()
-                                        .policy_generation_for(&spec.thread_id);
-                                    let caps =
-                                        crate::bot::capabilities::effective_thread_capabilities(
-                                            &host,
-                                            &spec.thread_id,
-                                        );
-                                    started_caps.policy = Some((generation, caps));
-                                    if !caps.personal_skills {
-                                        // The bot's skill limits stay (B-14).
-                                        spec.skills = crate::engine::SessionSkills {
-                                            skill_scope: spec.skills.skill_scope.clone(),
-                                            ..Default::default()
-                                        };
-                                    }
-                                    let mut servers = Ok(None);
-                                    if caps.personal_vaults
-                                        && let Ok(store) = host.inner.mcp.mcp_servers()
-                                    {
-                                        let now = host.inner.settings.get();
-                                        let resolved = host
-                                            .resolve_session_mcp_servers(
-                                                store, &driver, &now, &spec,
-                                            )
-                                            .await;
-                                        spec.external_mcp_servers = resolved.servers;
-                                        approval_guards = resolved.approval_guards;
-                                        servers = crate::projects::vault_fence::fence_servers(
-                                            &mut spec, &folder,
-                                        )
-                                        .await;
-                                        crate::core::mcp_lazy::apply(
-                                            &host.inner.opts.data_dir,
-                                            &host.inner.settings.get(),
-                                            &driver,
-                                            &mut spec,
-                                        );
-                                    }
-                                    let fenced = fenced.and_then(|fence| Ok((fence, servers?)));
-                                    let fence_refusal = match fenced {
-                                        Ok((fence, servers)) => {
-                                            started_caps.vault_fence =
-                                                fence.map(|fence| fence.with_servers(servers));
-                                            None
-                                        }
-                                        Err(reason) => Some(reason),
-                                    };
-                                    if let Some(reason) = fence_refusal {
-                                        Err(crate::engine::EngineError::StartFailed(reason))
-                                    } else if host.new_run_pressure_held() {
-                                        let _ = tx.send(Msg::OverflowDuringStart { pgen });
-                                        Err(crate::engine::EngineError::StartFailed(
-                                            "resource pressure held this start".to_owned(),
-                                        ))
-                                    } else {
-                                        let retry_gate: Arc<dyn crate::engine::SendGate> =
-                                            Arc::new(MemorySendGate {
-                                                host: Arc::downgrade(&host.inner),
-                                                thread: spec.thread_id.clone(),
-                                                policies: vec![],
-                                                capability_policy: started_caps.policy,
-                                                // Thread content goes with a turn, which has its own check.
-                                                transfer_to: None,
-                                            });
-                                        factory.start_gated(spec, Some(retry_gate)).await
-                                    }
-                                }
-                                other => other,
-                            }
-                        } else {
-                            let fence = host.inner.secrets.memory().send_fence_read().await;
-                            if !capability_policy_current(
-                                &host,
-                                &spec.thread_id,
-                                started_caps.policy,
-                            ) {
-                                drop(fence);
-                                Err(crate::engine::EngineError::NotAllowed(
-                                    "capability policy changed during start".into(),
-                                ))
-                            } else {
-                                let result = factory.start(spec).await;
-                                drop(fence);
-                                result
-                            }
-                        }
-                        .map_err(|e| start_failure(&e));
-                        if started.is_err() {
-                            approval_guards.clear();
-                        }
-                        started
-                    }
+                    .await;
+                    return;
                 }
-                Err(reason) => Err(format!("engine start failed: {reason}")),
+                Err(reason) => format!("engine start failed: {reason}"),
             };
-            if let Ok(handle) = &result
-                && host.start_produced(start, handle.session.process_group_id())
-            {
-                // Shutdown began while it launched: stop it here, inside the shutdown budget
-                // (past it, the host kills this group).
-                if let Ok(handle) = result {
-                    handle.session.shutdown().await;
-                }
-                drop(approval_guards);
-                host.settle_start(start);
-                let _ = tx.send(Msg::Started {
-                    usage_epoch,
-                    pgen,
-                    start,
-                    cwd: spec_cwd,
-                    result: Err("the host is shutting down".to_owned()),
-                    capabilities: started_caps,
-                    approval_guards: Vec::new(),
-                    frozen_l1: None,
-                    resumed_memory_state: None,
-                    memory_policy: None,
-                    memory_free_instructions: None,
-                });
-                return;
-            }
-            let _ = tx.send(Msg::Started {
-                usage_epoch,
+            session_start::send_started_err(
+                &tx,
                 pgen,
                 start,
-                cwd: spec_cwd,
-                result,
-                capabilities: started_caps,
-                approval_guards,
-                frozen_l1,
-                resumed_memory_state,
-                memory_policy,
-                memory_free_instructions,
-            });
+                usage_epoch,
+                spec_cwd,
+                started_caps,
+                start_err,
+            );
         });
         self.host.start_task(start, task.abort_handle());
     }
