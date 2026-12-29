@@ -573,20 +573,45 @@ def other_part_crates(meta: dict[str, Any]) -> set[str]:
     return other - {HOST_CORE_CRATE, HOST_CRATE, CONTRACTS_CRATE}
 
 
-def needed_check_parts(crates: list[str]) -> list[str]:
-    """The parts ci.yml starts beside "crates". Only changes reaching goat2-contracts select "contracts"."""
+CHECK_TARGET_SCOPES = ("all-targets", "lib-bins")
+
+
+def needed_check_parts(crates: list[str], target_scope: str = "all-targets") -> list[str]:
+    """The parts ci.yml starts beside "crates".
+
+    In `lib-bins` mode (Stage 1 normal PRs), `fast-rust` checks `--lib --bins` for every selected crate in a single
+    runner so `fast-rust-more` starts 0 extra runners. In `all-targets` mode (`ci:train`, `ci:rust-full`, `ci:full`,
+    `push`, `workflow_dispatch`), only changes reaching goat2-contracts select "contracts".
+    """
+    if target_scope == "lib-bins":
+        return []
     return [part for part in CHECK_PARTS[1:] if part != "contracts" or CONTRACTS_CRATE in crates]
 
 
-def plan_check_parts(crates: list[str], meta: dict[str, Any]) -> dict[str, dict[str, str]]:
+def plan_check_parts(
+    crates: list[str],
+    meta: dict[str, Any],
+    target_scope: str = "all-targets",
+) -> dict[str, dict[str, str]]:
     """Arguments of the two cargo check commands of each part, first_args and second_args. An empty one runs nothing.
 
-    The host parts name their integration tests, because --all-targets cannot be split. --profile test checks the library
-    and the binaries of goat2-host with cfg(test), and the second command checks them without it.
+    In `lib-bins` mode (Stage 1 normal PRs), part "crates" checks `--lib --bins` for every selected crate in one
+    command (omitting integration test binaries and cfg(test) targets, which Stage 2 `ci:train` checks via full
+    `all-targets` mode). In `all-targets` mode, the host parts name their integration tests because `--all-targets`
+    cannot be split; `--profile test` checks the library and binaries of goat2-host with cfg(test), and the second
+    command checks them without it.
     """
     packages = {pkg["name"]: pkg for pkg in meta["packages"]}
-    in_other = other_part_crates(meta)
     parts = {name: {"first_args": "", "second_args": ""} for name in CHECK_PARTS}
+    if target_scope == "lib-bins":
+        if crates:
+            if len(crates) >= len(packages):
+                parts["crates"]["first_args"] = "--workspace --lib --bins"
+            else:
+                parts["crates"]["first_args"] = "--lib --bins " + " ".join(f"-p {c}" for c in crates)
+        return parts
+
+    in_other = other_part_crates(meta)
     for name in ("crates", "other"):
         group = [c for c in crates if c not in (HOST_CRATE, CONTRACTS_CRATE) and (c in in_other) == (name == "other")]
         if group:
@@ -663,6 +688,12 @@ def main(argv: list[str]) -> int:
         help="Print the parts of the Fast Rust checks to start beside crates (JSON array); reads Cargo.toml, no cargo",
     )
     parser.add_argument(
+        "--target-scope",
+        choices=CHECK_TARGET_SCOPES,
+        default="all-targets",
+        help="Target scope for --check-part / --check-parts: all-targets (default; ci:train/push/full) or lib-bins (Stage 1 single-runner fast check)",
+    )
+    parser.add_argument(
         "--pr-shards",
         action="store_true",
         help="Print the PR opt-in Rust test shards (JSON array) for the changed paths; reads Cargo.toml, no cargo",
@@ -706,9 +737,9 @@ def main(argv: list[str]) -> int:
 
     def show(result: dict[str, Any]) -> None:
         if args.check_part is not None:
-            result = {**result, **plan_check_parts(result["crates"], meta)[args.check_part]}
+            result = {**result, **plan_check_parts(result["crates"], meta, target_scope=args.target_scope)[args.check_part]}
         if args.check_parts:
-            print(json.dumps(needed_check_parts(result["crates"]), separators=(",", ":")))
+            print(json.dumps(needed_check_parts(result["crates"], target_scope=args.target_scope), separators=(",", ":")))
         else:
             print(format_output(result, args.format))
 

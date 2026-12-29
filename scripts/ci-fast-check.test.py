@@ -130,6 +130,21 @@ class PlanTests(unittest.TestCase):
                 self.assertLessEqual({name for name, part in parts.items() if part["first_args"]}, started)
         self.assertNotIn("contracts", selector.needed_check_parts(["goat2-host-ws"]))
 
+    def test_lib_bins_target_scope_uses_single_crates_part(self) -> None:
+        all_crates = sorted(self.packages)
+        ws_parts = selector.plan_check_parts(all_crates, self.meta, target_scope="lib-bins")
+        self.assertEqual(ws_parts["crates"]["first_args"], "--workspace --lib --bins")
+        self.assertEqual(ws_parts["crates"]["second_args"], "")
+        for other in selector.CHECK_PARTS[1:]:
+            self.assertEqual(ws_parts[other], {"first_args": "", "second_args": ""}, other)
+        self.assertEqual(selector.needed_check_parts(all_crates, target_scope="lib-bins"), [])
+
+        scoped = ["goat2-host-ws", "goat2-host"]
+        scoped_parts = selector.plan_check_parts(scoped, self.meta, target_scope="lib-bins")
+        self.assertEqual(scoped_parts["crates"]["first_args"], "--lib --bins -p goat2-host-ws -p goat2-host")
+        self.assertEqual(scoped_parts["crates"]["second_args"], "")
+        self.assertEqual(selector.needed_check_parts(scoped, target_scope="lib-bins"), [])
+
     def test_a_part_without_a_crate_list_fails(self) -> None:
         with tempfile.TemporaryDirectory() as empty:
             proc = subprocess.run(
@@ -194,6 +209,12 @@ class SelectTests(unittest.TestCase):
     def test_a_dispatch_without_crates_checks_every_crate(self) -> None:
         out = self.select({}, EVENT_NAME="workflow_dispatch")
         self.assertEqual((out["mode"], out["crates"], out["clippy"]), ("workspace", "alpha beta", "false"))
+
+    def test_lib_bins_target_scope_selects_lib_bins_args(self) -> None:
+        out = self.select({"crates/beta/src/lib.rs": "pub fn b() {}\n"}, EVENT_NAME="pull_request", TARGET_SCOPE="lib-bins")
+        self.assertEqual((out["mode"], out["crates"], out["first_args"], out["second_args"]), ("scoped", "beta", "--lib --bins -p beta", ""))
+        full = self.select({"crates/beta/src/lib.rs": "pub fn b() {}\n"}, EVENT_NAME="pull_request", FORCE_WORKSPACE="true", TARGET_SCOPE="lib-bins")
+        self.assertEqual((full["mode"], full["first_args"], full["second_args"]), ("workspace", "--workspace --lib --bins", ""))
 
     def test_a_failed_selection_fails_the_step(self) -> None:
         with self.assertRaises(subprocess.CalledProcessError):

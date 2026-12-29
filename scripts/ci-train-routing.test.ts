@@ -304,6 +304,10 @@ NodeTest.test("PR Fast Gate fails whenever an activated train/opt-in slice is sk
   NodeAssert.equal(runGate(), 0);
   for (const [neededKey, resultKey] of [
     ["TS_NEEDED", "R_FAST_TS"],
+    ["RUST_NEEDED", "R_FAST_RUST"],
+    ["RUST_MORE_NEEDED", "R_FAST_RUST_MORE"],
+    ["WINDOWS_RUST_NEEDED", "R_FAST_WINDOWS"],
+    ["WINDOWS_RUST_MORE_NEEDED", "R_FAST_WINDOWS_MORE"],
     ["PR_RUST_TEST_NEEDED", "R_PR_RUST_TEST"],
     ["PR_RUST_CLIPPY_NEEDED", "R_PR_RUST_CLIPPY"],
     ["PR_MACOS_NEEDED", "R_PR_MACOS"],
@@ -314,5 +318,156 @@ NodeTest.test("PR Fast Gate fails whenever an activated train/opt-in slice is sk
     NodeAssert.equal(runGate({ [neededKey]: "false", [resultKey]: "skipped" }), 0, `${neededKey} skipped`);
     NodeAssert.equal(runGate({ [neededKey]: "true", [resultKey]: "skipped" }), 1, `${neededKey} activated-skipped`);
     NodeAssert.equal(runGate({ [neededKey]: "true", [resultKey]: "failure" }), 1, `${neededKey} failure`);
+  }
+});
+
+function detectWithContents(files: Record<string, string>, env: Record<string, string> = {}): Map<string, string> {
+  const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "goat2-ci-stage1-"));
+  try {
+    git(dir, "init", "-q");
+    git(dir, "commit", "-q", "--allow-empty", "-m", "base");
+    for (const [rel, body] of Object.entries(files)) {
+      NodeFS.mkdirSync(NodePath.dirname(NodePath.join(dir, rel)), { recursive: true });
+      NodeFS.writeFileSync(NodePath.join(dir, rel), body);
+    }
+    git(dir, "add", "-A");
+    git(dir, "commit", "-q", "--allow-empty", "-m", "head");
+    const output = NodePath.join(dir, "output");
+    NodeFS.writeFileSync(output, "");
+    const run = NodeChild.spawnSync(
+      "bash",
+      ["-c", script(job(ciYml, "changes"), "Classify changed paths and PR opt-in labels")],
+      {
+        cwd: dir,
+        encoding: "utf8",
+        env: {
+          PATH: process.env["PATH"] ?? "",
+          HOME: dir,
+          GITHUB_OUTPUT: output,
+          EVENT_NAME: "pull_request",
+          BEFORE_SHA: "",
+          ...LABELS_OFF,
+          ...env,
+        },
+      },
+    );
+    NodeAssert.equal(run.status, 0, run.stderr);
+    return new Map(
+      NodeFS.readFileSync(output, "utf8")
+        .trim()
+        .split("\n")
+        .map((line) => line.split("=", 2) as [string, string]),
+    );
+  } finally {
+    NodeFS.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+function hygieneScope(paths: string[], env: Record<string, string> = {}): Map<string, string> {
+  const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "goat2-hygiene-scope-"));
+  try {
+    git(dir, "init", "-q");
+    git(dir, "commit", "-q", "--allow-empty", "-m", "base");
+    for (const rel of paths) {
+      NodeFS.mkdirSync(NodePath.dirname(NodePath.join(dir, rel)), { recursive: true });
+      NodeFS.writeFileSync(NodePath.join(dir, rel), "x\n");
+    }
+    git(dir, "add", "-A");
+    git(dir, "commit", "-q", "--allow-empty", "-m", "head");
+    const output = NodePath.join(dir, "output");
+    NodeFS.writeFileSync(output, "");
+    const run = NodeChild.spawnSync(
+      "bash",
+      ["-c", script(job(ciYml, "hygiene"), "Classify Repo Hygiene self-test scope")],
+      {
+        cwd: dir,
+        encoding: "utf8",
+        env: {
+          PATH: process.env["PATH"] ?? "",
+          HOME: dir,
+          GITHUB_OUTPUT: output,
+          EVENT_NAME: "pull_request",
+          HAS_CI_TRAIN: "false",
+          HAS_CI_FULL: "false",
+          ...env,
+        },
+      },
+    );
+    NodeAssert.equal(run.status, 0, run.stderr);
+    return new Map(
+      NodeFS.readFileSync(output, "utf8")
+        .trim()
+        .split("\n")
+        .map((line) => line.split("=", 2) as [string, string]),
+    );
+  } finally {
+    NodeFS.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+NodeTest.test("Stage 1 fast optimization scopes runners: pure Rust vs Windows-touching vs ci:train", POSIX, () => {
+  // Pure cross-platform Rust PR: 1 Linux Rust runner (lib-bins), 0 Windows runners, ratchets-only TS runner.
+  const pureRust = detectWithContents({ "crates/goat2-mesh/src/lib.rs": "pub fn ok() -> usize { 1 }\n" });
+  NodeAssert.equal(pureRust.get("ts"), "true");
+  NodeAssert.equal(pureRust.get("ts_code"), "false");
+  NodeAssert.equal(pureRust.get("ts_web"), "false");
+  NodeAssert.equal(pureRust.get("rust"), "true");
+  NodeAssert.equal(pureRust.get("rust_target_scope"), "lib-bins");
+  NodeAssert.equal(pureRust.get("rust_more"), "false");
+  NodeAssert.equal(pureRust.get("windows_rust"), "false");
+  NodeAssert.equal(pureRust.get("windows_rust_more"), "false");
+
+  // Platform cfg / Unix OS API / Windows path / Cargo.toml triggers 1 Windows runner (lib-bins) on Stage 1.
+  for (const [label, files] of [
+    ["cfg(windows)", { "crates/goat2-mesh/src/lib.rs": "#[cfg(windows)]\npub fn w() {}\n" }],
+    ["std::os::unix", { "crates/goat2-mesh/src/lib.rs": "use std::os::unix::fs::PermissionsExt;\n" }],
+    ["windows path", { "crates/goat2-host-service/src/windows_acl.rs": "pub fn acl() {}\n" }],
+    ["Cargo.toml", { "crates/goat2-mesh/Cargo.toml": "[package]\nname = \"goat2-mesh\"\n" }],
+  ] as const) {
+    const res = detectWithContents(files);
+    NodeAssert.equal(res.get("windows_rust"), "true", label);
+    NodeAssert.equal(res.get("windows_rust_more"), "false", label);
+    NodeAssert.equal(res.get("rust_target_scope"), "lib-bins", label);
+  }
+
+  // Stage 2 ci:train ALWAYS escalates Rust + Windows to full all-targets multi-part checks.
+  const trainRust = detectWithContents(
+    { "crates/goat2-mesh/src/lib.rs": "pub fn ok() -> usize { 1 }\n" },
+    { HAS_CI_TRAIN: "true" },
+  );
+  NodeAssert.equal(trainRust.get("rust_target_scope"), "all-targets");
+  NodeAssert.equal(trainRust.get("rust_more"), "true");
+  NodeAssert.equal(trainRust.get("windows_rust"), "true");
+  NodeAssert.equal(trainRust.get("windows_rust_more"), "true");
+  NodeAssert.equal(trainRust.get("ts_code"), "true");
+  NodeAssert.equal(trainRust.get("ts_web"), "true");
+
+  // Non-web TS package skips @goat2/web typecheck/entry-bundle while checking non-web packages; Web PR runs all.
+  const nonWebTs = detect(["apps/chrome-extension/src/background.ts"]);
+  NodeAssert.equal(nonWebTs.get("ts"), "true");
+  NodeAssert.equal(nonWebTs.get("ts_code"), "true");
+  NodeAssert.equal(nonWebTs.get("ts_web"), "false");
+  const webTs = detect(["apps/web/src/App.tsx"]);
+  NodeAssert.equal(webTs.get("ts"), "true");
+  NodeAssert.equal(webTs.get("ts_code"), "true");
+  NodeAssert.equal(webTs.get("ts_web"), "true");
+});
+
+NodeTest.test("Repo Hygiene path-gates heavy self-tests on Stage 1 PRs and fails open on ci:train/push", POSIX, () => {
+  const normal = hygieneScope(["apps/web/src/App.tsx", "crates/goat2-mesh/src/lib.rs"]);
+  NodeAssert.equal(normal.get("release_tests"), "false");
+  NodeAssert.equal(normal.get("ademark_tests"), "false");
+  NodeAssert.equal(normal.get("installer_tests"), "false");
+
+  NodeAssert.equal(hygieneScope(["scripts/install-goat2-server.sh"]).get("installer_tests"), "true");
+  NodeAssert.equal(hygieneScope(["scripts/release/host-size.ts"]).get("release_tests"), "true");
+  NodeAssert.equal(hygieneScope(["apps/desktop/src/runtime/compileCache.ts"]).get("ademark_tests"), "true");
+
+  // ci:train, ci:full, and push fail open to all three self-test suites.
+  for (const env of [{ HAS_CI_TRAIN: "true" }, { HAS_CI_FULL: "true" }, { EVENT_NAME: "push" }]) {
+    const open = hygieneScope(["apps/web/src/App.tsx"], env);
+    NodeAssert.equal(open.get("release_tests"), "true");
+    NodeAssert.equal(open.get("ademark_tests"), "true");
+    NodeAssert.equal(open.get("installer_tests"), "true");
   }
 });

@@ -4,6 +4,7 @@
 # ci-fast-check.sh select <part>: prints the affected crates and the part's cargo arguments as step outputs.
 #   EVENT_NAME, BEFORE_SHA  the GitHub event and, for a push, the commit before it
 #   FORCE_WORKSPACE         true: check every crate (label ci:rust-full)
+#   TARGET_SCOPE            all-targets (default; ci:train/push/full) or lib-bins (Stage 1 single-runner check)
 #   INPUT_CRATES            crates of a workflow_dispatch run; empty for every crate
 #   The clippy output is for the Windows jobs: true on a pull request with FORCE_WORKSPACE or whose diff adds or removes a
 #   platform cfg.
@@ -24,7 +25,8 @@ touches_platform_cfg() {
 }
 
 select_part() {
-  local args=(--check-part "$1" --format github-output) clippy=false
+  local target_scope="${TARGET_SCOPE:-all-targets}"
+  local args=(--check-part "$1" --target-scope "$target_scope" --format github-output) clippy=false
   if [ "${EVENT_NAME:?}" = "workflow_dispatch" ]; then
     if [ -n "${INPUT_CRATES:-}" ]; then
       args+=(--crates "$INPUT_CRATES")

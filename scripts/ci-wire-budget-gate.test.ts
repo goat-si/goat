@@ -109,12 +109,32 @@ NodeTest.test("PR Fast Gate fails unless every Fast Rust check that was asked fo
       env: { PATH: process.env["PATH"] ?? "", PR_MODE: "fast", ...Object.fromEntries(names.map((name) => [name, "success"])), ...env },
     }).status;
   };
-  const checks = ["R_FAST_RUST", "R_FAST_RUST_MORE", "R_FAST_WINDOWS", "R_FAST_WINDOWS_MORE"];
-  const skipped = Object.fromEntries([...checks, "R_FAST_RUST_GOLDEN"].map((name) => [name, "skipped"]));
-  NodeAssert.equal(run({ RUST_NEEDED: "false", GOLDEN_NEEDED: "false", ...skipped }), 0, "no Rust change");
-  NodeAssert.equal(run({ RUST_NEEDED: "true", GOLDEN_NEEDED: "false", R_FAST_RUST_GOLDEN: "skipped" }), 0);
-  for (const check of checks) {
-    for (const result of ["skipped", "cancelled", "failure"]) NodeAssert.equal(run({ RUST_NEEDED: "true", [check]: result }), 1, check + " " + result);
+  const checks = [
+    ["RUST_NEEDED", "R_FAST_RUST"],
+    ["RUST_MORE_NEEDED", "R_FAST_RUST_MORE"],
+    ["WINDOWS_RUST_NEEDED", "R_FAST_WINDOWS"],
+    ["WINDOWS_RUST_MORE_NEEDED", "R_FAST_WINDOWS_MORE"],
+  ] as const;
+  const skipped = Object.fromEntries([...checks.map(([, r]) => r), "R_FAST_RUST_GOLDEN"].map((name) => [name, "skipped"]));
+  NodeAssert.equal(run({ RUST_NEEDED: "false", RUST_MORE_NEEDED: "false", WINDOWS_RUST_NEEDED: "false", WINDOWS_RUST_MORE_NEEDED: "false", GOLDEN_NEEDED: "false", ...skipped }), 0, "no Rust change");
+  // Stage 1 single-runner PR: fast-rust runs, fast-rust-more and fast-windows* cleanly skip.
+  NodeAssert.equal(
+    run({
+      RUST_NEEDED: "true", RUST_MORE_NEEDED: "false", WINDOWS_RUST_NEEDED: "false", WINDOWS_RUST_MORE_NEEDED: "false", GOLDEN_NEEDED: "false",
+      R_FAST_RUST: "success", R_FAST_RUST_MORE: "skipped", R_FAST_WINDOWS: "skipped", R_FAST_WINDOWS_MORE: "skipped", R_FAST_RUST_GOLDEN: "skipped",
+    }),
+    0,
+    "Stage 1 single-runner Rust PR",
+  );
+  // Every activated Rust / Windows job must succeed (skipped/cancelled/failure fails the gate).
+  for (const [needed, check] of checks) {
+    for (const result of ["skipped", "cancelled", "failure"]) {
+      NodeAssert.equal(run({ [needed]: "true", [check]: result }), 1, needed + " " + check + " " + result);
+    }
+    // Even when not needed, a failure or cancellation still fails the gate.
+    for (const result of ["cancelled", "failure"]) {
+      NodeAssert.equal(run({ [needed]: "false", [check]: result }), 1, needed + "=false " + check + " " + result);
+    }
   }
   NodeAssert.equal(run({ RUST_NEEDED: "true", GOLDEN_NEEDED: "true", R_FAST_RUST_GOLDEN: "skipped" }), 1);
 });
