@@ -5,28 +5,30 @@ coordinator running the landing desk. AGENTS.md and `docs/lanes/PART1.md` ("Fast
 bullet there disagrees with this page about trains, this page wins. The safety rules (squash only, never force
 `goat2`, the merge locks, disk preflight, review by risk) are unchanged and live in PART1.
 
-## 0. What a PR needs before it merges (owner 2026-12-27)
+## 0. What a PR needs before it merges (owner 2026-12-29: 3-stage Batch/Train flow)
 
-This replaces the rule of 2026-12-13 that every PR adds a `ci:*` label for each area it touches.
+This supersedes direct per-PR merging of feature PRs so individual PRs stop regressing `lane=full` before releases.
 
-1. **The merge gate is the GitHub-hosted fast CI** on the exact head: `PR Fast Gate`, and `UI screenshot` for a UI change.
-   Merge with `--match-head-commit <head>`. A missing, cancelled or older-head run is not green.
-2. **No `ci:*` labels on a PR.** They start slow jobs, mostly on the self-hosted runners, which are kept for releases and the full
-   run of a merge freeze. Add one only during such a freeze, or when the owner or a maintainer asks for it on that PR.
-3. **The author runs locally what the fast checks leave out**, on the final head, and lists the commands and results in the PR
-   body with a `NOT RUN:` line for the rest. `ci:full` 48986820367 shows why: after 16 squashes that had passed PR Fast Gate it
-   found a Clippy error, a catalog schema test, an engine race and a mobile test.
+1. **Stage 1 — Individual PRs (Fast CI & wait):** Feature PRs run GitHub-hosted Fast CI on the exact head (`PR Fast Gate`, and `UI screenshot` for a UI change) and wait for coordinator batching — **do not direct-merge feature PRs to `goat2`**.
+   - **Direct-merge exceptions:** docs-only PRs, urgent hotfixes, and CI repair PRs may still squash-merge directly (`gh pr merge --squash --match-head-commit <head>`) once Fast CI is green on their exact head.
+   - **No `ci:*` labels on Stage 1 PRs.** Authors, lanes and reviewers do not add `ci:train`, `ci:rust-test`, `ci:rust-full`, `ci:web`, `ci:macos`, `ci:mobile` or `ci:full` to individual PRs unless requested by the owner or a maintainer.
+2. **Stage 2 — Coordinator Batch/Train PR (`ci:train`):** The coordinator batches 5–10 waiting PRs (or a periodic batch) onto a train branch/PR with the single label **`ci:train`**. `.github/workflows/ci.yml` automatically selects ONLY changed-area tests from `git diff`:
+   - Rust changes -> changed-crate Rust tests (`scripts/ci-select-rust-crates.py`, same logic as `ci:rust-test`)
+   - Web/UI changes -> changed Web unit + compiled tests (`pr-web` `unit-changed`) + bounded Chromium browser tests (`pr-web-browser`, excluding `browser-perf`) via `scripts/ci-select-web-tests.py`
+   - macOS / Swift / install-script changes -> `pr-macos` (`ci:macos` slice)
+   - Shared core changes (`crates/goat2-contracts/**`, `packages/contracts/**`, `packages/contracts-rs/**`, `Cargo.toml`/`Cargo.lock`, `rust-toolchain*`, `pnpm-lock.yaml`, `.github/workflows/ci.yml`, core CI routing scripts) -> automatic escalation to the full PR test matrix (`ci:full` equivalent)
+   - Fix any failures on the train PR until `PR Fast Gate` is green on its exact head, then integrate cleanly into `goat2` preserving contributor `Co-authored-by:` trailers and clean commit history.
+3. **The author still runs locally what Stage 1 Fast CI leaves out**, on the final head, and lists the commands and results in the PR body with a `NOT RUN:` line for the rest.
 
-   | Touches | Run locally | Label, on request only |
+   | Touches | Run locally | Stage 2 `ci:train` auto-runs |
    |---|---|---|
-   | Rust code or tests | `cargo test -p <crate>` for the changed crates | `ci:rust-test` |
-   | Rust code, `Cargo.toml`, `Cargo.lock` | `cargo clippy --workspace --all-targets` | `ci:rust-full` |
-   | `apps/web`, `apps/desktop`, web packages | the unit tests of each touched package | `ci:web` |
-   | `apps/mobile-ios`, `apps/mobile-android` | the app's own build and tests | `ci:mobile` |
-   | `pen/` (protocol vectors, installers) | `cargo test -p goat2-pen-proto -p goat2-pen-cli` | `ci:rust-test` |
+   | Rust code or tests | `cargo test -p <crate>` for the changed crates | changed-crate `pr-rust-test` |
+   | Shared contracts, `Cargo.lock`, `ci.yml` | `cargo clippy --workspace --all-targets` + affected tests | escalated full PR matrix (`ci:full` equivalent) |
+   | `apps/web`, `apps/desktop`, web packages | the unit/browser tests of each touched package | changed `pr-web` + bounded `pr-web-browser` |
+   | macOS / Swift helper / install scripts | `scripts/test-computer-use-helper.sh` / installer tests | `pr-macos` |
+   | `apps/mobile-ios`, `apps/mobile-android` | the app's own build and tests | native path-filtered checks (`ci:mobile` opt-in) |
 
-4. `lane=full` (`scripts/ci-full.sh`) runs on the `goat2` tip before a release cut and to recover a red base: never per PR, and not
-   continuously between releases.
+4. **Stage 3 — Pre-Nightly `lane=full`:** Run 1 official `lane=full` (`scripts/ci-full.sh <sha>`) on the `goat2` tip right before cutting a release (or to recover a red base): never per PR, and not continuously between releases.
 
 ## 1. What slowed us down (measured 2026-12-03)
 

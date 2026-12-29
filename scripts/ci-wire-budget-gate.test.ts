@@ -30,7 +30,7 @@ const git = (cwd: string, ...args: string[]) =>
   NodeChild.execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...args], { cwd, encoding: "utf8" });
 
 const LABELS_OFF = {
-  IS_DRAFT: "false", HAS_CI_RUN: "false", HAS_CI_RUST_FULL: "false", HAS_CI_RUST_TEST: "false", HAS_CI_MACOS: "false",
+  IS_DRAFT: "false", HAS_CI_RUN: "false", HAS_CI_TRAIN: "false", HAS_CI_RUST_FULL: "false", HAS_CI_RUST_TEST: "false", HAS_CI_MACOS: "false",
   HAS_CI_WEB: "false", HAS_CI_PEN: "false", HAS_CI_FULL: "false",
 };
 

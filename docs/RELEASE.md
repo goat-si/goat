@@ -330,6 +330,8 @@ Always run from a clean checkout at the exact commit you are releasing (`git fet
 
 ### 0. Full CI before a release
 
+`goat2` lands changes through the 3-stage Batch/Train merge flow (`AGENTS.md` "Landing and review"): Stage 1 individual feature PRs pass Fast CI and wait (direct-merge exceptions: docs-only PRs, urgent hotfixes, CI repairs), Stage 2 coordinator Batch/Train PRs run changed-area tests under the single `ci:train` label before integrating into `goat2`, and Stage 3 runs one official `lane=full` right before cutting a release.
+
 A PR merge to `goat2` runs no CI job (force pushes and direct pushes/branch merges run the fast subset; each PR already passed the fast CI checks on its exact head: Repo Hygiene, `Fast TypeScript checks`: `pnpm -r typecheck`, `pnpm check:ratchets`, `pnpm lint:oxlint` with the `@goat2/oxlint-plugin` tests, the `@goat2/client` suite and the web core parity gate, `Fast Rust check`: `cargo fmt --check` and `cargo check --workspace --all-targets --locked`). Before a release (nightly, dry run or stable), dispatch the full suite on the candidate SHA and wait for it to be green:
 
 ```bash

@@ -1,0 +1,318 @@
+// Contract tests for Stage 2 `ci:train` changed-area routing, `pr-web-browser` runner/cache safety,
+// and `PR Fast Gate` activation enforcement in `.github/workflows/ci.yml`.
+import * as NodeAssert from "node:assert/strict";
+import * as NodeChild from "node:child_process";
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+import * as NodeTest from "node:test";
+
+const REPO_ROOT = NodePath.join(import.meta.dirname, "..");
+const CI_YML_PATH = NodePath.join(REPO_ROOT, ".github", "workflows", "ci.yml");
+const ciYml = NodeFS.readFileSync(CI_YML_PATH, "utf8");
+
+function job(yml: string, id: string): string {
+  const block = yml.split(/\n(?=  [a-z0-9-]+:\n)/).find((candidate) => candidate.startsWith("  " + id + ":\n"));
+  NodeAssert.ok(block, "no job " + id);
+  return block;
+}
+
+function script(jobBlock: string, name: string): string {
+  const step = jobBlock.split(/\n(?=      - )/).find((candidate) => candidate.startsWith("      - name: " + name + "\n"));
+  const run = /\n        run: \|\n((?:          .*(?:\n|$)|\n)+)/.exec(step ?? "")?.[1];
+  NodeAssert.ok(run, "no script in step " + name);
+  return run.replace(/^ {10}/gm, "");
+}
+
+const git = (cwd: string, ...args: string[]) =>
+  NodeChild.execFileSync(
+    "git",
+    ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...args],
+    { cwd, encoding: "utf8" },
+  );
+
+const LABELS_OFF = {
+  IS_DRAFT: "false",
+  HAS_CI_RUN: "false",
+  HAS_CI_TRAIN: "false",
+  HAS_CI_RUST_FULL: "false",
+  HAS_CI_RUST_TEST: "false",
+  HAS_CI_MACOS: "false",
+  HAS_CI_WEB: "false",
+  HAS_CI_FULL: "false",
+};
+
+function detect(paths: string[], env: Record<string, string> = {}): Map<string, string> {
+  const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "goat2-ci-train-"));
+  try {
+    git(dir, "init", "-q");
+    git(dir, "commit", "-q", "--allow-empty", "-m", "base");
+    for (const rel of paths) {
+      NodeFS.mkdirSync(NodePath.dirname(NodePath.join(dir, rel)), { recursive: true });
+      NodeFS.writeFileSync(NodePath.join(dir, rel), "x\n");
+    }
+    git(dir, "add", "-A");
+    git(dir, "commit", "-q", "--allow-empty", "-m", "head");
+    const output = NodePath.join(dir, "output");
+    NodeFS.writeFileSync(output, "");
+    const run = NodeChild.spawnSync(
+      "bash",
+      ["-c", script(job(ciYml, "changes"), "Classify changed paths and PR opt-in labels")],
+      {
+        cwd: dir,
+        encoding: "utf8",
+        env: {
+          PATH: process.env["PATH"] ?? "",
+          HOME: dir,
+          GITHUB_OUTPUT: output,
+          EVENT_NAME: "pull_request",
+          BEFORE_SHA: "",
+          ...LABELS_OFF,
+          ...env,
+        },
+      },
+    );
+    NodeAssert.equal(run.status, 0, run.stderr);
+    return new Map(
+      NodeFS.readFileSync(output, "utf8")
+        .trim()
+        .split("\n")
+        .map((line) => line.split("=", 2) as [string, string]),
+    );
+  } finally {
+    NodeFS.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+function runGate(overrides: Record<string, string> = {}): number | null {
+  const gateBlock = job(ciYml, "ci-pr-gate");
+  const rNames = [...gateBlock.matchAll(/\n          (R_[A-Z_]+): /g)].map((m) => m[1] as string);
+  const env: Record<string, string> = {
+    PATH: process.env["PATH"] ?? "",
+    PR_MODE: "fast",
+    ...Object.fromEntries(rNames.map((n) => [n, "success"])),
+    ...overrides,
+  };
+  return NodeChild.spawnSync("bash", ["-c", script(gateBlock, "Verify PR checks")], { env }).status;
+}
+
+function chosenRunner(runsOn: string, run: { on: boolean; event: string; fork?: boolean; author?: string }): string {
+  const expression = /^\$\{\{ (.+) \}\}$/.exec(runsOn)?.[1];
+  if (expression === undefined) return runsOn;
+  const values: Record<string, unknown> = {
+    "vars.LIDGE_RUNNERS": run.on ? "on" : "",
+    "vars.MAC_STUDIO_RUNNERS": run.on ? "on" : "",
+    "github.event_name": run.event,
+    "github.repository": "goat-si/goat",
+    "github.event.pull_request.head.repo.full_name":
+      run.event !== "pull_request" ? "" : run.fork ? "someone/goat" : "goat-si/goat",
+    "github.event.pull_request.user.login": run.author ?? "someone",
+  };
+  const compiled = expression.replace(/'[^']*'|\b(?:vars|github)\.[a-zA-Z_.]+/g, (token) => {
+    if (token.startsWith("'")) return JSON.stringify(token.slice(1, -1));
+    NodeAssert.ok(token in values, "unknown value in runs-on: " + token);
+    return JSON.stringify(values[token]);
+  });
+  return String(new Function("fromJSON", "return " + compiled)(JSON.parse));
+}
+
+const POSIX = { skip: process.platform === "win32" ? "bash and git on POSIX" : false };
+
+NodeTest.test("Stage 1 individual PR without ci:train stays fast-only", POSIX, () => {
+  const res = detect(["crates/goat2-mesh/src/lib.rs", "apps/web/src/composer/editor.ts"]);
+  NodeAssert.equal(res.get("train"), "false");
+  NodeAssert.equal(res.get("train_escalated"), "false");
+  NodeAssert.equal(res.get("ts"), "true");
+  NodeAssert.equal(res.get("rust"), "true");
+  NodeAssert.equal(res.get("pr_rust_test"), "false");
+  NodeAssert.equal(res.get("pr_rust_clippy"), "false");
+  NodeAssert.equal(res.get("pr_macos"), "false");
+  NodeAssert.equal(res.get("pr_web"), "false");
+});
+
+NodeTest.test("ci:train routes Rust-only diff to changed-crate pr-rust-test only", POSIX, () => {
+  const res = detect(["crates/goat2-mesh/src/lib.rs"], { HAS_CI_TRAIN: "true" });
+  NodeAssert.equal(res.get("train"), "true");
+  NodeAssert.equal(res.get("train_escalated"), "false");
+  NodeAssert.equal(res.get("pr_rust_test"), "true");
+  NodeAssert.equal(res.get("pr_rust_clippy"), "false");
+  NodeAssert.equal(res.get("pr_macos"), "false");
+  NodeAssert.equal(res.get("pr_web"), "false");
+});
+
+NodeTest.test("ci:train routes Web/UI-only diff to scoped pr-web (not full) and skips Rust/macOS", POSIX, () => {
+  const res = detect(["apps/web/src/composer/editor.ts"], { HAS_CI_TRAIN: "true" });
+  NodeAssert.equal(res.get("train"), "true");
+  NodeAssert.equal(res.get("train_escalated"), "false");
+  NodeAssert.equal(res.get("pr_rust_test"), "false");
+  NodeAssert.equal(res.get("pr_rust_clippy"), "false");
+  NodeAssert.equal(res.get("pr_macos"), "false");
+  NodeAssert.equal(res.get("pr_web"), "true");
+  NodeAssert.equal(res.get("pr_web_full"), "false");
+});
+
+NodeTest.test("ci:train routes macOS / Swift / install-script diffs to pr-macos", POSIX, () => {
+  for (const path of [
+    "apps/desktop/native/computer-use-helper/WindowSettle.swift",
+    "scripts/install-goat2-server.sh",
+    "pen/install/install.sh",
+    "crates/goat2-host-cua/src/lib.rs",
+    "crates/goat2-host-service/src/update.rs",
+  ]) {
+    const res = detect([path], { HAS_CI_TRAIN: "true" });
+    NodeAssert.equal(res.get("pr_macos"), "true", path);
+    NodeAssert.equal(res.get("train_escalated"), "false", path);
+  }
+  // Swift helper change alone must not activate Web/UI slice.
+  const swiftOnly = detect(["apps/desktop/native/computer-use-helper/WindowSettle.swift"], { HAS_CI_TRAIN: "true" });
+  NodeAssert.equal(swiftOnly.get("pr_web"), "false");
+  // Native iOS app changes are owned by native-ios.yml, not ci.yml pr-macos.
+  const iosOnly = detect(["apps/mobile-ios/Sources/App/Main.swift"], { HAS_CI_TRAIN: "true" });
+  NodeAssert.equal(iosOnly.get("pr_macos"), "false");
+});
+
+NodeTest.test("ci:train escalates shared core changes to full PR test matrix", POSIX, () => {
+  for (const path of [
+    "crates/goat2-contracts/src/lib.rs",
+    "Cargo.lock",
+    "Cargo.toml",
+    ".github/workflows/ci.yml",
+    "packages/contracts/src/index.ts",
+    "packages/contracts-rs/schema.json",
+    "scripts/ci-select-web-tests.py",
+  ]) {
+    const res = detect([path], { HAS_CI_TRAIN: "true" });
+    NodeAssert.equal(res.get("train_escalated"), "true", path);
+    NodeAssert.equal(res.get("rust_full"), "true", path);
+    NodeAssert.equal(res.get("pr_rust_test"), "true", path);
+    NodeAssert.equal(res.get("pr_rust_clippy"), "true", path);
+    NodeAssert.equal(res.get("pr_macos"), "true", path);
+    NodeAssert.equal(res.get("pr_web"), "true", path);
+    NodeAssert.equal(res.get("pr_web_full"), "true", path);
+  }
+});
+
+NodeTest.test("ci:train exempts Draft PR from draft-skip and stays no-op on docs-only diff", POSIX, () => {
+  const draftWeb = detect(["apps/web/src/composer/editor.ts"], { IS_DRAFT: "true", HAS_CI_TRAIN: "true" });
+  NodeAssert.equal(draftWeb.get("mode"), "fast");
+  NodeAssert.equal(draftWeb.get("pr_web"), "true");
+
+  const docs = detect(["docs/RELEASE.md"], { HAS_CI_TRAIN: "true" });
+  NodeAssert.equal(docs.get("ts"), "false");
+  NodeAssert.equal(docs.get("rust"), "false");
+  NodeAssert.equal(docs.get("pr_rust_test"), "false");
+  NodeAssert.equal(docs.get("pr_web"), "false");
+  NodeAssert.equal(docs.get("pr_macos"), "false");
+});
+
+NodeTest.test("pr-web-browser enforces fork/Dependabot runner safety and distinct job name", () => {
+  const block = job(ciYml, "pr-web-browser");
+  const name = /\n    name: (.+)\n/.exec(block)?.[1]?.trim();
+  NodeAssert.equal(name, "PR Web browser (opt-in)");
+  NodeAssert.notEqual(name, "Web browser", "must stay distinct from REQUIRED_CI_JOBS");
+
+  const runsOn = /\n    runs-on: (.+)\n/.exec(block)?.[1] ?? "";
+  NodeAssert.equal(chosenRunner(runsOn, { on: true, event: "pull_request" }), "self-hosted,linux,x64,lidge");
+  NodeAssert.equal(chosenRunner(runsOn, { on: true, event: "pull_request", fork: true }), "ubuntu-latest");
+  NodeAssert.equal(chosenRunner(runsOn, { on: true, event: "pull_request", author: "dependabot[bot]" }), "ubuntu-latest");
+  NodeAssert.equal(chosenRunner(runsOn, { on: false, event: "pull_request" }), "ubuntu-latest");
+
+  NodeAssert.doesNotMatch(block, /test:browser-perf/, "browser-perf must stay excluded from PR train runs");
+});
+
+NodeTest.test("Plan PR Web test slices handles ci:train scoped, ci:web, ci:full, and escalation cleanly", POSIX, () => {
+  const planWeb = (env: Record<string, string>, mockSelectorOut?: string): Map<string, string> => {
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "goat2-plan-web-"));
+    try {
+      if (mockSelectorOut !== undefined) {
+        NodeFS.writeFileSync(
+          NodePath.join(dir, "python3"),
+          `#!/bin/sh\ncat <<'EOF'\n${mockSelectorOut}\nEOF\n`,
+          { mode: 0o755 },
+        );
+      }
+      const output = NodePath.join(dir, "output");
+      NodeFS.writeFileSync(output, "");
+      const res = NodeChild.spawnSync(
+        "bash",
+        ["-c", script(job(ciYml, "changes"), "Plan PR Web test slices")],
+        {
+          cwd: dir,
+          encoding: "utf8",
+          env: {
+            PATH: (mockSelectorOut !== undefined ? dir + ":" : "") + (process.env["PATH"] ?? ""),
+            GITHUB_OUTPUT: output,
+            PR_WEB: "false",
+            PR_WEB_FULL: "false",
+            HAS_CI_TRAIN: "false",
+            HAS_CI_FULL: "false",
+            TRAIN_ESCALATED: "false",
+            ...env,
+          },
+        },
+      );
+      NodeAssert.equal(res.status, 0, res.stderr);
+      return new Map(
+        NodeFS.readFileSync(output, "utf8")
+          .trim()
+          .split("\n")
+          .map((line) => line.split("=", 2) as [string, string]),
+      );
+    } finally {
+      NodeFS.rmSync(dir, { recursive: true, force: true });
+    }
+  };
+
+  // No web slice -> dummy shard + browser off.
+  const inactive = planWeb({});
+  NodeAssert.equal(inactive.get("shards"), '["build-desktop"]');
+  NodeAssert.equal(inactive.get("pr_web_browser"), "false");
+
+  // Explicit ci:web (without ci:train or ci:full) -> 4 full unit shards, browser off (existing behavior).
+  const ciWeb = planWeb({ PR_WEB: "true", PR_WEB_FULL: "true" });
+  NodeAssert.equal(ciWeb.get("shards"), '["build-desktop","unit-1-of-3","unit-2-of-3","unit-3-of-3"]');
+  NodeAssert.equal(ciWeb.get("pr_web_browser"), "false");
+
+  // ci:full or train escalation -> 4 full unit shards + full browser.
+  for (const env of [{ HAS_CI_FULL: "true" }, { TRAIN_ESCALATED: "true" }]) {
+    const full = planWeb(env);
+    NodeAssert.equal(full.get("shards"), '["build-desktop","unit-1-of-3","unit-2-of-3","unit-3-of-3"]');
+    NodeAssert.equal(full.get("pr_web_browser"), "true");
+    NodeAssert.equal(full.get("pr_web_browser_mode"), "full");
+  }
+
+  // ci:train scoped Web/UI -> delegates to ci-select-web-tests.py.
+  const scoped = planWeb(
+    { PR_WEB: "true", HAS_CI_TRAIN: "true" },
+    'shards=["build-desktop","unit-changed"]\npr_web_browser=true\npr_web_browser_mode=changed',
+  );
+  NodeAssert.equal(scoped.get("shards"), '["build-desktop","unit-changed"]');
+  NodeAssert.equal(scoped.get("pr_web_browser"), "true");
+  NodeAssert.equal(scoped.get("pr_web_browser_mode"), "changed");
+
+  // Both ci:web + ci:train -> keeps full unit shards AND train-selected browser slice.
+  const combined = planWeb(
+    { PR_WEB: "true", PR_WEB_FULL: "true", HAS_CI_TRAIN: "true" },
+    'shards=["build-desktop","unit-changed"]\npr_web_browser=true\npr_web_browser_mode=changed',
+  );
+  NodeAssert.equal(combined.get("shards"), '["build-desktop","unit-1-of-3","unit-2-of-3","unit-3-of-3"]');
+  NodeAssert.equal(combined.get("pr_web_browser"), "true");
+  NodeAssert.equal(combined.get("pr_web_browser_mode"), "changed");
+});
+
+NodeTest.test("PR Fast Gate fails whenever an activated train/opt-in slice is skipped or fails", POSIX, () => {
+  NodeAssert.equal(runGate(), 0);
+  for (const [neededKey, resultKey] of [
+    ["TS_NEEDED", "R_FAST_TS"],
+    ["PR_RUST_TEST_NEEDED", "R_PR_RUST_TEST"],
+    ["PR_RUST_CLIPPY_NEEDED", "R_PR_RUST_CLIPPY"],
+    ["PR_MACOS_NEEDED", "R_PR_MACOS"],
+    ["PR_WEB_NEEDED", "R_PR_WEB"],
+    ["PR_WEB_BROWSER_NEEDED", "R_PR_WEB_BROWSER"],
+  ] as const) {
+    NodeAssert.equal(runGate({ [neededKey]: "true", [resultKey]: "success" }), 0, `${neededKey} success`);
+    NodeAssert.equal(runGate({ [neededKey]: "false", [resultKey]: "skipped" }), 0, `${neededKey} skipped`);
+    NodeAssert.equal(runGate({ [neededKey]: "true", [resultKey]: "skipped" }), 1, `${neededKey} activated-skipped`);
+    NodeAssert.equal(runGate({ [neededKey]: "true", [resultKey]: "failure" }), 1, `${neededKey} failure`);
+  }
+});
