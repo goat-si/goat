@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use goat2_contracts::{ClientFrame, ThreadId};
 use goat2_host::api::WsHost;
-use goat2_host::assets::{AssetError, AssetService, AssetSource, HTML_CSP};
+use goat2_host::assets::{AssetError, AssetService, AssetSource, HTML_CSP, XML_CSP};
 use goat2_host::core::{Host, HostOptions};
 use goat2_host::engine::fake::{FakeEngine, FakeScript};
 use goat2_host::stall::StallRecorder;
@@ -423,4 +423,109 @@ async fn range_requests_and_head_work_on_both_workspace_files_and_thread_blobs()
             assert_eq!(r.headers()["content-range"], "bytes */0", "{label} {spec}");
         }
     }
+}
+
+#[tokio::test]
+async fn media_mime_types_are_served_accurately_for_workspace_and_thread_blobs() {
+    let f = Fixture::new().await;
+    let a = f.assets();
+    let ws = tempfile::tempdir().unwrap();
+    let cwd = ws.path().to_str().unwrap().to_string();
+
+    let media_cases = [
+        ("v.mp4", "video/mp4"),
+        ("v.webm", "video/webm"),
+        ("v.mov", "video/quicktime"),
+        ("v.ogv", "video/ogg"),
+        ("a.mp3", "audio/mpeg"),
+        ("a.wav", "audio/wav"),
+        ("a.ogg", "audio/ogg"),
+        ("a.m4a", "audio/mp4"),
+        ("a.flac", "audio/flac"),
+        ("a.aac", "audio/aac"),
+        ("a.opus", "audio/opus"),
+        ("i.png", "image/png"),
+        ("i.jpg", "image/jpeg"),
+        ("i.webp", "image/webp"),
+        ("i.avif", "image/avif"),
+        ("i.gif", "image/gif"),
+        ("i.heic", "image/heic"),
+    ];
+
+    let mut urls = Vec::new();
+    for (idx, (filename, expected_mime)) in media_cases.iter().enumerate() {
+        std::fs::write(ws.path().join(filename), b"media-bytes").unwrap();
+        let ws_url = a
+            .mint(AssetSource::WorkspaceFile {
+                cwd: cwd.clone(),
+                relative_path: (*filename).into(),
+            })
+            .unwrap();
+        urls.push((
+            format!("ws:{filename}"),
+            ws_url.relative_url,
+            *expected_mime,
+        ));
+
+        let att_id = format!("media-{idx}");
+        a.put_thread_blob(&f.thread, &att_id, expected_mime, b"media-bytes")
+            .unwrap();
+        let blob_url = a
+            .mint(AssetSource::ThreadBlob {
+                thread_id: f.thread.clone(),
+                attachment_id: att_id,
+            })
+            .unwrap();
+        urls.push((
+            format!("blob:{filename}"),
+            blob_url.relative_url,
+            *expected_mime,
+        ));
+    }
+
+    // Security invariants: workspace SVG keeps XML_CSP; put_thread_blob rejects SVG and PDF.
+    std::fs::write(ws.path().join("vector.svg"), b"<svg/>").unwrap();
+    let svg_url = a
+        .mint(AssetSource::WorkspaceFile {
+            cwd,
+            relative_path: "vector.svg".into(),
+        })
+        .unwrap();
+    assert_eq!(
+        a.put_thread_blob(&f.thread, "bad-svg", "image/svg+xml", b"<svg/>"),
+        Err(AssetError::UnsupportedType)
+    );
+    assert_eq!(
+        a.put_thread_blob(&f.thread, "bad-pdf", "application/pdf", b"%PDF-1.4"),
+        Err(AssetError::UnsupportedType)
+    );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, goat2_host::assets::router(a))
+            .await
+            .unwrap()
+    });
+    let client = reqwest::Client::new();
+
+    for (label, url, want_mime) in urls {
+        let r = client
+            .get(format!("http://{addr}{url}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 200, "{label}");
+        assert_eq!(r.headers()["content-type"], want_mime, "{label}");
+        assert_eq!(r.headers()["x-content-type-options"], "nosniff", "{label}");
+    }
+
+    let svg = client
+        .get(format!("http://{addr}{}", svg_url.relative_url))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(svg.status(), 200);
+    assert_eq!(svg.headers()["content-type"], "image/svg+xml");
+    assert_eq!(svg.headers()["content-security-policy"], XML_CSP);
 }

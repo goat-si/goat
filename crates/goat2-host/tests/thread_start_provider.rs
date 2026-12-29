@@ -13,8 +13,8 @@ use std::time::{Duration, Instant};
 
 use goat2_contracts::{ClientFrame, ThreadId};
 use goat2_host::api::{
-    Caller, McpHost, SurfaceResult, ThreadStartMcpInput, ThreadStartMcpTarget, WsHost,
-    thread_start_input,
+    Caller, McpHost, SurfaceResult, ThreadStartMcpInput, ThreadStartMcpOptions,
+    ThreadStartMcpTarget, WsHost, thread_start_input, thread_start_target,
 };
 use goat2_host::core::{Host, HostOptions};
 use goat2_host::engine::fake::{FakeCall, FakeEngine, FakeScript};
@@ -502,6 +502,127 @@ fn options_of(card: &goat2_contracts::ThreadCard) -> Vec<(String, String)> {
             (o.id, value)
         })
         .collect()
+}
+
+/// v1 task.create (task.ts guide, OrchestratorMcpService.ts:900-923, modelOptionOverrides.ts):
+/// options inherit only for the same instance and model; each requested id replaces its
+/// inherited value, [] clears them, unknown ids are refused; an Antigravity
+/// "<family>-<thinking>" id runs the family with that thinking option.
+#[tokio::test]
+async fn options_inherit_on_the_same_model_and_follow_v1_overrides() {
+    let w = world().await;
+    let (_parent, me) = codex_parent(&w, None).await;
+    let start = |t: Option<ThreadStartMcpTarget>| ThreadStartMcpInput {
+        capabilities: None,
+        interaction_mode: None,
+        task: "x".into(),
+        target: t,
+        ..thread_start_input("")
+    };
+    let card = |r: &SurfaceResult| w.host.store().card(&child_of(r)).unwrap();
+    let high = vec![("reasoningEffort".to_owned(), "high".to_owned())];
+    // Inherited on the same instance and model.
+    let r = w.host.mcp().thread_start(&me, start(None)).await;
+    assert_eq!(options_of(&card(&r)), high);
+    // One id replaced, given as an object (v1 accepts a map or a list).
+    let r = w
+        .host
+        .mcp()
+        .thread_start(
+            &me,
+            start(Some(ThreadStartMcpTarget {
+                options: Some(
+                    serde_json::from_value::<ThreadStartMcpOptions>(
+                        serde_json::json!({"reasoningEffort": "max"}),
+                    )
+                    .unwrap(),
+                ),
+                ..thread_start_target()
+            })),
+        )
+        .await;
+    assert_eq!(
+        options_of(&card(&r)),
+        vec![("reasoningEffort".to_owned(), "max".to_owned())]
+    );
+    // [] clears.
+    let r = w
+        .host
+        .mcp()
+        .thread_start(
+            &me,
+            start(Some(ThreadStartMcpTarget {
+                options: Some(ThreadStartMcpOptions::List(Vec::new())),
+                ..thread_start_target()
+            })),
+        )
+        .await;
+    assert!(options_of(&card(&r)).is_empty());
+    // Another provider: nothing inherited.
+    let r = w
+        .host
+        .mcp()
+        .thread_start(&me, start(target(Some("claudeAgent"), None)))
+        .await;
+    assert!(options_of(&card(&r)).is_empty());
+    // Unknown ids and values outside the descriptor are refused before any child.
+    let before = w.host.store().cards().len();
+    let (reason, message) = refusal(
+        w.host
+            .mcp()
+            .thread_start(
+                &me,
+                start(Some(ThreadStartMcpTarget {
+                    options: Some(
+                        serde_json::from_value::<ThreadStartMcpOptions>(
+                            serde_json::json!({"bogus": true, "reasoningEffort": "ultra"}),
+                        )
+                        .unwrap(),
+                    ),
+                    ..thread_start_target()
+                })),
+            )
+            .await,
+    );
+    assert_eq!(reason, "invalid_params");
+    assert_eq!(
+        message,
+        "Model gpt-6.1-terra on provider codex rejected options: Unknown option bogus; supported options: reasoningEffort. Option reasoningEffort must be one of: low, high, max."
+    );
+    assert_eq!(w.host.store().cards().len(), before);
+    // Antigravity's thinking suffix.
+    let r = w
+        .host
+        .mcp()
+        .thread_start(
+            &me,
+            start(target(Some("antigravity"), Some("gemini-3-pro-high"))),
+        )
+        .await;
+    let c = card(&r);
+    assert_eq!(c.engine.model_selection.model, "gemini-3-pro");
+    assert_eq!(
+        options_of(&c),
+        vec![("thinking".to_owned(), "high".to_owned())]
+    );
+    // The model is named once.
+    let (reason, _) = refusal(
+        w.host
+            .mcp()
+            .thread_start(
+                &me,
+                ThreadStartMcpInput {
+                    capabilities: None,
+                    interaction_mode: None,
+                    task: "x".into(),
+                    model: Some("gpt-6.1-terra".into()),
+                    target: target(None, Some("gpt-6.1-terra")),
+                    ..thread_start_input("")
+                },
+            )
+            .await,
+    );
+    assert_eq!(reason, "invalid_params");
 }
 
 /// v1 task.create runtimeMode: inherited by default, a lower one when named, never above the

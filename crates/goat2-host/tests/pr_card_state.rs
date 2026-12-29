@@ -152,6 +152,92 @@ impl ForgePrDriver for MockPrDriver {
     }
 }
 
+#[tokio::test]
+async fn sweep_twenty_threads_on_one_branch_uses_one_discovery_lookup() {
+    let (_repo, work) = init_branch_repo("feat/grouped-discovery");
+    let data = tempfile::tempdir().unwrap();
+    let backend = MockBackend::new(
+        open_detail(42, "feat/grouped-discovery", "success"),
+        empty_activity(),
+    );
+    let driver = MockPrDriver::new(Vec::new());
+    // Do not start the reactor until the explicit sweep has been measured: thread-created
+    // notifications otherwise race with the test's cache reset.
+    let (store, _) = LaneAStore::open(data.path()).unwrap();
+    let mut options = HostOptions::new(
+        data.path().to_path_buf(),
+        1,
+        "ui-secret".into(),
+        data.path().to_string_lossy().into_owned(),
+    );
+    options.forge = Some(ForgeHostConfig {
+        service: Some(ForgeService::new(backend)),
+        pr_driver: Some(driver.clone()),
+        text_generator: None,
+        credential_source: None,
+        cli_credentials: None,
+        azure_credentials: None,
+        gitea_credentials: None,
+        github_app: None,
+        gh_program: None,
+        poll: ForgePollCadence {
+            open_interval: Duration::from_secs(600),
+            checks_pending_interval: Duration::from_secs(600),
+            merged_interval: Duration::from_secs(600),
+        },
+        git: Default::default(),
+    });
+    let host = Host::open(
+        options,
+        Arc::new(store),
+        Arc::new(FakeEngine::new(FakeScript::default())),
+        StallRecorder::open(data.path()).unwrap(),
+    )
+    .unwrap();
+    for n in 0..20 {
+        create_thread(&host, &format!("group-{n}"), &work).await;
+    }
+    host.forge().invalidate_discovery_cache_silent(&work, None);
+    driver.discovery_calls.store(0, Ordering::SeqCst);
+    host.sweep_pr_sync(false).await;
+    assert_eq!(driver.discovery_calls.load(Ordering::SeqCst), 1);
+    std::fs::write(work.join("new-commit.txt"), "change\n").unwrap();
+    run_git(&work, &["add", "new-commit.txt"]);
+    run_git(&work, &["commit", "-m", "new commit"]);
+    host.sweep_pr_sync(false).await;
+    assert_eq!(
+        driver.discovery_calls.load(Ordering::SeqCst),
+        2,
+        "a new local HEAD must reset the empty-result backoff and cache"
+    );
+    run_git(&work, &["push"]);
+    host.sweep_pr_sync(false).await;
+    assert_eq!(
+        driver.discovery_calls.load(Ordering::SeqCst),
+        3,
+        "an external push must reset the empty-result backoff and cache"
+    );
+    host.start(&[]).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while host.forge().discovery_invalidation_receivers() == 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("discovery reactor did not subscribe");
+    // The same invalidation is emitted by a successful push; an empty-result backoff must not
+    // hide a PR that appeared after that push.
+    host.forge().invalidate_discovery_cache(&work, None);
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while driver.discovery_calls.load(Ordering::SeqCst) < 4 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("push invalidation did not wake discovery");
+    host.shutdown().await;
+}
+
 /// This forge and PR driver, polled so rarely that a test sees only the lookups it asks for.
 fn quiet_forge(backend: Arc<MockBackend>, driver: Arc<MockPrDriver>) -> ForgeHostConfig {
     let rarely = Duration::from_secs(600);
@@ -373,6 +459,309 @@ async fn create_thread_kind(
         .await
         .unwrap();
     val.thread_id.expect("thread id")
+}
+
+#[tokio::test]
+async fn child_completion_discovers_its_branch_without_linking_parent() {
+    let (_parent_repo, parent_work) = init_branch_repo("feat/parent-branch");
+    let (_child_repo, child_work) = init_branch_repo("feat/child-branch");
+    let data = tempfile::tempdir().unwrap();
+    let detail = open_detail(99, "feat/child-branch", "success");
+    let driver = MockPrDriver::new(vec![detail.summary.clone()]);
+    let (host, _ws, server) = start_ws_host(
+        data.path(),
+        MockBackend::new(detail, empty_activity()),
+        driver,
+        None,
+    )
+    .await;
+    let parent = create_thread(&host, "child-test-parent", &parent_work).await;
+    let child = create_thread_kind(
+        &host,
+        "child-test-worker",
+        &child_work,
+        ThreadKind::Worker,
+        Some(parent.clone()),
+    )
+    .await;
+    host.append(
+        &child,
+        vec![goat2_contracts::LogEvent::RunStarted(
+            goat2_contracts::RunStarted {
+                run_id: "child-run".into(),
+                input_ids: vec![],
+                generation: 1,
+                engine_ref: None,
+            },
+        )],
+    )
+    .unwrap();
+    tokio::task::yield_now().await;
+    host.append(
+        &child,
+        vec![goat2_contracts::LogEvent::RunFinished(
+            goat2_contracts::RunFinished {
+                run_id: "child-run".into(),
+                outcome: goat2_contracts::RunOutcome::Completed,
+                stopped_by: None,
+                reason: None,
+                token_usage: None,
+                model_unavailable: None,
+            },
+        )],
+    )
+    .unwrap();
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while host.forge().linked_thread_prs(&child).is_empty() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("child PR was not discovered after completion");
+    assert!(host.forge().linked_thread_prs(&parent).is_empty());
+    server.abort();
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn host_status_pr_refreshes_discovery_watch_toggle_unlink_and_auto_settle_on_merge() {
+    let (_repo, work) = init_branch_repo("feat/card-sync");
+    let data = tempfile::tempdir().unwrap();
+    let detail = open_detail(42, "feat/card-sync", "pending");
+    let backend = MockBackend::new(detail.clone(), empty_activity());
+    let driver = MockPrDriver::new(vec![detail.summary.clone()]);
+    // Inactivity timer explicitly OFF (None) so only PR merge auto-settlement can settle!
+    let (host, mut ws, server) = start_ws_host(data.path(), backend.clone(), driver, None).await;
+
+    // 1. HostStatus advertises threadPrTracking = true.
+    send_json(
+        &mut ws,
+        json!({ "type": "subscribe_host_status", "subId": "hs-1" }),
+    )
+    .await;
+    let status = recv_until(&mut ws, |v| {
+        v["type"] == "host_status" && v["subId"] == "hs-1"
+    })
+    .await;
+    assert_eq!(status["threadPrTracking"], json!(true));
+
+    // 2. SubscribePullRequestRefreshes emits initial epoch.
+    send_json(
+        &mut ws,
+        json!({ "type": "subscribe_pull_request_refreshes", "subId": "pr-ref-1" }),
+    )
+    .await;
+    let init_ref = recv_until(&mut ws, |v| {
+        v["type"] == "pull_request_refreshes" && v["subId"] == "pr-ref-1"
+    })
+    .await;
+    let epoch0 = init_ref["epoch"].as_u64().expect("initial epoch");
+
+    // 3. Subscribe to cards and create thread on feat/card-sync.
+    send_json(
+        &mut ws,
+        json!({ "type": "subscribe_cards", "subId": "cards-1" }),
+    )
+    .await;
+    let _ = recv_until(&mut ws, |v| v["type"] == "cards_caught_up").await;
+
+    let tid = create_thread(&host, "create-1", &work).await;
+    let _ = recv_until(&mut ws, |v| {
+        v["type"] == "card_changed" && v["card"]["id"] == tid.as_str()
+    })
+    .await;
+
+    // 4. Headless PR sync discovers PR #42 and projects it onto ThreadCard.pullRequests.
+    let _ = host.sync_thread_prs(&tid, true).await.unwrap();
+    let served = host.serve_card(host.store().card(&tid).unwrap());
+    let prs = served.pull_requests.as_ref().expect("card pull_requests");
+    assert_eq!(prs.len(), 1);
+    assert_eq!(prs[0].number.get(), 42);
+    assert_eq!(prs[0].state, PullRequestState::Open);
+    assert!(!prs[0].watching);
+
+    // 5. WatchThreadPullRequest { watching: true } starts watch -> watchHolding = true (pending check)
+    //    and advances PullRequestRefreshes epoch.
+    send_json(
+        &mut ws,
+        json!({
+            "type": "watch_thread_pull_request",
+            "reqId": "w-on",
+            "clientRequestId": "w-on",
+            "threadId": tid.as_str(),
+            "pullRequest": { "host": "github.com", "repository": "owner/repo", "number": 42 },
+            "watching": true,
+            "url": "https://github.com/owner/repo/pull/42"
+        }),
+    )
+    .await;
+    let w_on = recv_until(&mut ws, |v| v["reqId"] == "w-on").await;
+    assert_eq!(w_on["ok"], json!(true), "{w_on}");
+    let watched_card = host.serve_card(host.store().card(&tid).unwrap());
+    let wpr = &watched_card.pull_requests.as_ref().unwrap()[0];
+    assert!(wpr.watching);
+    assert!(wpr.watch_holding, "pending check must hold Working/Waiting");
+    assert!(wpr.watch_started_at.is_some());
+
+    let ref_after_watch = recv_until(&mut ws, |v| {
+        v["type"] == "pull_request_refreshes"
+            && v["subId"] == "pr-ref-1"
+            && v["epoch"].as_u64().unwrap_or(0) > epoch0
+    })
+    .await;
+    let epoch1 = ref_after_watch["epoch"].as_u64().unwrap();
+    assert!(epoch1 > epoch0);
+
+    // 6. Active watch blocks merge auto-settlement even if PR summary says merged.
+    let merged_at = chrono::Utc::now()
+        .checked_add_signed(chrono::Duration::seconds(5))
+        .unwrap()
+        .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    {
+        let mut d = backend.detail.lock().unwrap();
+        d.summary.state = PullRequestState::Merged;
+        d.summary.merged_at = Some(merged_at.clone());
+        d.summary.closed_at = Some(merged_at.clone());
+        d.checks = Some(vec![ProtoCheck {
+            name: "ci/rust".into(),
+            status: "success".into(),
+            description: Some("passed".into()),
+            url: None,
+            required: Some(true),
+            placeholder: None,
+        }]);
+    }
+    // On GitHub a merge changes the PR's fingerprint, which sends the linked refresh past the
+    // summary cache. This backend offers no fingerprint, so the refresh reads through the cache,
+    // and the card-change PR sync in the background may have cached the open summary after the
+    // watch start cleared it (under load the sync then stored Open and the watch stop below did
+    // not settle). Drop it as the merge would.
+    let link_cwd = host.forge().linked_thread_prs(&tid)[0].cwd.clone();
+    host.forge().invalidate_pr(&PullRequestRef {
+        cwd: link_cwd,
+        host: "github.com".into(),
+        repository: "owner/repo".into(),
+        number: NonZeroU32::new(42).unwrap(),
+    });
+    let _ = host.sync_thread_prs(&tid, true).await.unwrap();
+    assert_eq!(
+        host.forge().linked_thread_prs(&tid)[0].summary.state,
+        PullRequestState::Merged,
+        "the sync must store the merge before the watch decides settlement"
+    );
+    assert!(
+        host.store().card(&tid).unwrap().settled_at.is_none(),
+        "active PR watch must block auto-settlement even when PR merged"
+    );
+
+    // 7. Stopping watch via WatchThreadPullRequest { watching: false } unblocks merge auto-settlement!
+    send_json(
+        &mut ws,
+        json!({
+            "type": "watch_thread_pull_request",
+            "reqId": "w-off",
+            "clientRequestId": "w-off",
+            "threadId": tid.as_str(),
+            "pullRequest": { "host": "github.com", "repository": "owner/repo", "number": 42 },
+            "watching": false
+        }),
+    )
+    .await;
+    let w_off = recv_until(&mut ws, |v| v["reqId"] == "w-off").await;
+    assert_eq!(w_off["ok"], json!(true), "{w_off}");
+    assert!(
+        host.store().card(&tid).unwrap().settled_at.is_some(),
+        "stopping watch on a merged PR with sidebarAutoSettleOnMerge=true must settle thread even when auto_settle_after=None"
+    );
+
+    // 8. Unsettle + test WatchThreadPullRequest on a merged PR is refused with failed_precondition.
+    send_json(
+        &mut ws,
+        json!({
+            "type": "unsettle_thread",
+            "reqId": "unsettle-1",
+            "clientRequestId": "unsettle-1",
+            "threadId": tid.as_str()
+        }),
+    )
+    .await;
+    let _ = recv_until(&mut ws, |v| v["reqId"] == "unsettle-1").await;
+
+    send_json(
+        &mut ws,
+        json!({
+            "type": "watch_thread_pull_request",
+            "reqId": "w-merged",
+            "clientRequestId": "w-merged",
+            "threadId": tid.as_str(),
+            "pullRequest": { "host": "github.com", "repository": "owner/repo", "number": 42 },
+            "watching": true
+        }),
+    )
+    .await;
+    let w_merged = recv_until(&mut ws, |v| v["reqId"] == "w-merged").await;
+    assert_eq!(w_merged["ok"], json!(false));
+    assert_eq!(w_merged["error"]["reason"], json!("failed_precondition"));
+
+    // 9. Switch PR back to open, start watch, then UnlinkThreadPullRequest:
+    //    must stop the active watch, clear card.pullRequests, record tombstone, and skip re-discovery.
+    {
+        let mut d = backend.detail.lock().unwrap();
+        d.summary.state = PullRequestState::Open;
+        d.summary.merged_at = None;
+        d.summary.closed_at = None;
+    }
+    send_json(
+        &mut ws,
+        json!({
+            "type": "watch_thread_pull_request",
+            "reqId": "w-on-2",
+            "clientRequestId": "w-on-2",
+            "threadId": tid.as_str(),
+            "pullRequest": { "host": "github.com", "repository": "owner/repo", "number": 42 },
+            "watching": true
+        }),
+    )
+    .await;
+    let w_on_2 = recv_until(&mut ws, |v| v["reqId"] == "w-on-2").await;
+    assert_eq!(w_on_2["ok"], json!(true), "{w_on_2}");
+    assert!(
+        host.serve_card(host.store().card(&tid).unwrap())
+            .pull_requests
+            .as_ref()
+            .unwrap()[0]
+            .watching
+    );
+
+    send_json(
+        &mut ws,
+        json!({
+            "type": "unlink_thread_pull_request",
+            "reqId": "unlink-1",
+            "clientRequestId": "unlink-1",
+            "threadId": tid.as_str(),
+            "pullRequest": { "host": "github.com", "repository": "owner/repo", "number": 42 }
+        }),
+    )
+    .await;
+    let unlink = recv_until(&mut ws, |v| v["reqId"] == "unlink-1").await;
+    assert_eq!(unlink["ok"], json!(true), "{unlink}");
+    assert!(
+        host.serve_card(host.store().card(&tid).unwrap())
+            .pull_requests
+            .is_none(),
+        "unlink must clear card.pullRequests"
+    );
+    // Subsequent headless discovery skips the unlinked tombstone!
+    assert!(!host.sync_thread_prs(&tid, true).await.unwrap());
+    assert!(
+        host.serve_card(host.store().card(&tid).unwrap())
+            .pull_requests
+            .is_none()
+    );
+
+    server.abort();
+    host.shutdown().await;
 }
 
 #[tokio::test]

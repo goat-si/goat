@@ -5,10 +5,6 @@
 //!    profile `maxLanes: 32`) and refuses the 33rd with a `child_budget` message naming `32` on
 //!    both the MCP (`thread.start`) and WebSocket (`start_thread`) paths while keeping
 //!    `MAX_CONCURRENT_STARTS = 2` intact.
-//! 2. The web contract for child rows holds end-to-end: child `ThreadCard` fields (`parent`,
-//!    `kind`, `engine`), parent `child.started` persisted before the child run begins, and parent
-//!    `child.reported` persisted before the wake `input.accepted` with
-//!    `from: { kind: "child", threadId }`.
 
 // Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
 use goat2_host_mcp_dispatch::HostMcp as _;

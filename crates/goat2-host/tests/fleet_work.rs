@@ -1,4 +1,5 @@
-//! The fleet feed of a machine whose GOAT host is down while its Pen node still answers.
+//! R-E slice F: the fleet feed carries this machine's work counters (lane C's FleetMachineWork, R-C3), kept by the
+//! host from card changes: zero once seeded, then a running thread counts as running for its provider instance.
 
 // Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
 use goat2_host_testkit as _;
@@ -10,6 +11,10 @@ use futures_util::{SinkExt, StreamExt};
 use goat2_host::engine::fake::{FakeEngine, FakeScript};
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::Message;
+
+#[path = "support/fake_config.rs"]
+mod fake_config;
+use fake_config::fake_config;
 
 async fn until(
     ws: &mut (impl StreamExt<Item = Result<Message, tokio_tungstenite::tungstenite::Error>> + Unpin),
@@ -30,11 +35,267 @@ async fn until(
     }
 }
 
-type Ws =
-    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+#[tokio::test]
+async fn the_fleet_feed_counts_a_running_thread_for_its_provider_instance() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeEngine::new(FakeScript {
+        auto_finish: false,
+        ..FakeScript::default()
+    });
+    let cfg = fake_config(dir.path());
+    let running = goat2_host::server::start_with_engine(cfg, Some(Arc::new(fake.clone())))
+        .await
+        .unwrap();
+    let (mut ws, _) =
+        tokio_tungstenite::connect_async(format!("{}?token=ui-secret", running.ready.ws_url))
+            .await
+            .unwrap();
+    ws.send(Message::text(
+        json!({"type":"subscribe_fleet","subId":"fleet"}).to_string(),
+    ))
+    .await
+    .unwrap();
+    // Seeded from the store: counts are known and zero (not absent = unknown).
+    let first = until(&mut ws, |f| {
+        f["type"] == "fleet" && f["snapshot"]["machines"][0]["work"].is_object()
+    })
+    .await;
+    let seeded = &first["snapshot"]["machines"][0]["work"];
+    assert_eq!(
+        (&seeded["running"], &seeded["attention"], &seeded["agents"]),
+        (&json!(0), &json!(0), &json!([])),
+        "{first}"
+    );
 
-async fn send(ws: &mut Ws, frame: Value) {
-    ws.send(Message::text(frame.to_string())).await.unwrap();
+    ws.send(Message::text(json!({
+        "type":"start_thread","reqId":"r1","clientRequestId":"c1","kind":"user","title":"busy",
+        "modelSelection":{"instanceId":"codex","model":"m"},"runtimeMode":"full-access","cwd":"/tmp","text":"work"
+    }).to_string())).await.unwrap();
+    let busy = until(&mut ws, |f| {
+        f["type"] == "fleet" && f["snapshot"]["machines"][0]["work"]["running"] == 1
+    })
+    .await;
+    let work = &busy["snapshot"]["machines"][0]["work"];
+    assert_eq!(work["attention"], 0, "{busy}");
+    assert_eq!(
+        work["agents"],
+        json!([{"instanceId":"codex","running":1,"attention":0}]),
+        "{busy}"
+    );
+    // The frame is lane C's strict HostFrame.
+    let parsed: goat2_contracts::HostFrame = serde_json::from_value(busy.clone()).unwrap();
+    assert!(matches!(parsed, goat2_contracts::HostFrame::Fleet { .. }));
+}
+
+/// P1 over the wire: this machine's fleet work carries the authoritative thread counters. A finished run moves
+/// running to completed (and unread) with a higher counterSeq in the same storeEpoch, and mark_read moves only the
+/// unread count.
+#[tokio::test]
+async fn the_fleet_feed_counts_completed_and_unread_threads_with_a_monotonic_counter_seq() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeEngine::new(FakeScript {
+        auto_finish: false,
+        ..FakeScript::default()
+    });
+    let cfg = fake_config(dir.path());
+    let running = goat2_host::server::start_with_engine(cfg, Some(Arc::new(fake.clone())))
+        .await
+        .unwrap();
+    let (mut ws, _) =
+        tokio_tungstenite::connect_async(format!("{}?token=ui-secret", running.ready.ws_url))
+            .await
+            .unwrap();
+    ws.send(Message::text(
+        json!({"type":"subscribe_fleet","subId":"fleet"}).to_string(),
+    ))
+    .await
+    .unwrap();
+    let counters = |f: &Value| f["snapshot"]["machines"][0]["work"]["counters"].clone();
+    let first = until(&mut ws, |f| f["type"] == "fleet" && counters(f).is_object()).await;
+    let seeded = counters(&first);
+    // a new host may already hold threads of its own (e.g. a bot's): the checks below are relative to the seed
+    assert_eq!(seeded["running"], 0, "{first}");
+    let n = |c: &Value, k: &str| c[k].as_u64().unwrap();
+    let (total0, completed0, unread0) = (
+        n(&seeded, "total"),
+        n(&seeded, "completed"),
+        n(&seeded, "completedUnread"),
+    );
+    let epoch = seeded["storeEpoch"].clone();
+    assert!(epoch.is_string(), "{first}");
+
+    ws.send(Message::text(json!({
+        "type":"start_thread","reqId":"r1","clientRequestId":"c1","kind":"user","title":"busy",
+        "modelSelection":{"instanceId":"codex","model":"m"},"runtimeMode":"full-access","cwd":"/tmp","text":"work"
+    }).to_string())).await.unwrap();
+    let started = until(&mut ws, |f| {
+        f["type"] == "command_result" && f["reqId"] == "r1"
+    })
+    .await;
+    assert_eq!(started["ok"], true, "{started}");
+    let thread = started["value"]["threadId"].as_str().unwrap().to_owned();
+    let busy = until(&mut ws, |f| {
+        f["type"] == "fleet" && counters(f)["running"] == 1
+    })
+    .await;
+    let busy = counters(&busy);
+    assert_eq!(
+        (n(&busy, "completed"), n(&busy, "total")),
+        (completed0, total0 + 1)
+    );
+
+    let thread_id = goat2_contracts::ThreadId::new(thread.as_str());
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while !fake.finish_turn(&thread_id, "done") {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the run never became active"
+        );
+        // discipline-allow: test-fixed-sleep bounded poll (10 s) until the fake engine's turn is active; no deadline is armed on it
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let done = until(&mut ws, |f| {
+        f["type"] == "fleet"
+            && counters(f)["completed"] == completed0 + 1
+            && counters(f)["completedUnread"] == unread0 + 1
+    })
+    .await;
+    let done = counters(&done);
+    assert_eq!(
+        (n(&done, "running"), n(&done, "total"), n(&done, "failed")),
+        (0, total0 + 1, n(&seeded, "failed"))
+    );
+    assert_eq!(done["storeEpoch"], epoch);
+    assert!(
+        done["counterSeq"].as_u64() > busy["counterSeq"].as_u64(),
+        "{done}"
+    );
+
+    ws.send(Message::text(json!({
+        "type":"mark_read","reqId":"r2","clientRequestId":"c2","threadId": thread, "seq": 1_000_000
+    }).to_string())).await.unwrap();
+    let read = until(&mut ws, |f| {
+        f["type"] == "fleet"
+            && counters(f)["completed"] == completed0 + 1
+            && counters(f)["completedUnread"] == unread0
+    })
+    .await;
+    let read = counters(&read);
+    assert_eq!(read["storeEpoch"], epoch);
+    assert!(
+        read["counterSeq"].as_u64() > done["counterSeq"].as_u64(),
+        "{read}"
+    );
+    let parsed: goat2_contracts::FleetMachineWork =
+        serde_json::from_value(json!({"running":0,"attention":0,"agents":[],"counters":read}))
+            .unwrap();
+    assert_eq!(
+        u64::from(parsed.counters.unwrap().completed),
+        completed0 + 1
+    );
+}
+
+/// Lane goat2_p6_fleet_usage: the host says it serves every machine's provider limits, and
+/// `subscribe_fleet_usage` answers with this machine once one of its providers reports limits
+/// (then only a delta). The fake provider reports no signed-in email, so no account key goes out:
+/// a reading of an unknown account is never given one.
+#[tokio::test]
+async fn the_fleet_usage_feed_lists_this_machine_once_a_provider_reports_limits() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeEngine::new(FakeScript {
+        auto_finish: false,
+        ..FakeScript::default()
+    });
+    let cfg = fake_config(dir.path());
+    let running = goat2_host::server::start_with_engine(cfg, Some(Arc::new(fake.clone())))
+        .await
+        .unwrap();
+    let (mut ws, _) =
+        tokio_tungstenite::connect_async(format!("{}?token=ui-secret", running.ready.ws_url))
+            .await
+            .unwrap();
+    ws.send(Message::text(
+        json!({"type":"subscribe_host_status","subId":"hs"}).to_string(),
+    ))
+    .await
+    .unwrap();
+    let status = until(&mut ws, |f| {
+        f["type"] == "host_status" && f["subId"] == "hs"
+    })
+    .await;
+    assert_eq!(status["fleetUsage"], true, "{status}");
+
+    ws.send(Message::text(
+        json!({"type":"subscribe_fleet_usage","subId":"fu"}).to_string(),
+    ))
+    .await
+    .unwrap();
+    let first = until(&mut ws, |f| {
+        f["type"] == "fleet_usage" && f["subId"] == "fu"
+    })
+    .await;
+    assert_eq!(first["seq"], 1, "{first}");
+    assert_eq!(
+        first["machines"],
+        json!([]),
+        "no provider has limits yet: {first}"
+    );
+
+    ws.send(Message::text(json!({
+        "type":"start_thread","reqId":"r1","clientRequestId":"c1","kind":"user","title":"busy",
+        "modelSelection":{"instanceId":"codex","model":"m"},"runtimeMode":"full-access","cwd":"/tmp","text":"work"
+    }).to_string())).await.unwrap();
+    let started = until(&mut ws, |f| {
+        f["type"] == "command_result" && f["reqId"] == "r1"
+    })
+    .await;
+    assert_eq!(started["ok"], true, "{started}");
+    let thread_id = goat2_contracts::ThreadId::new(
+        started["value"]["threadId"]
+            .as_str()
+            .expect("threadId in the answer"),
+    );
+    let usage: goat2_contracts::ProviderUsageSnapshot = serde_json::from_value(json!({
+        "providerInstanceId": "codex",
+        "accountId": "acct-private",
+        "checkedAt": "2026-12-05T10:00:00Z",
+        "windows": [{"id": "weekly", "kind": "weekly", "label": "Weekly", "usedPercent": 37.0}]
+    }))
+    .unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !fake.emit(
+        &thread_id,
+        goat2_host::engine::EngineEvent::ProviderUsage {
+            usage: usage.clone(),
+        },
+    ) {
+        assert!(std::time::Instant::now() < deadline, "no live session");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let delta = until(&mut ws, |f| {
+        f["type"] == "fleet_usage_delta" && f["subId"] == "fu"
+    })
+    .await;
+    assert_eq!(delta["seq"], 2, "{delta}");
+    let machine = &delta["updated"][0];
+    assert_eq!(machine["state"], "online", "{delta}");
+    let provider = &machine["providers"][0];
+    assert_eq!(provider["instanceId"], "codex", "{delta}");
+    assert_eq!(
+        provider["usage"]["windows"][0]["usedPercent"], 37.0,
+        "{delta}"
+    );
+    assert!(provider["usage"].get("accountKey").is_none(), "{delta}");
+    // Track C-2: the reading says how the instance reached its provider (the fake provider has no
+    // custom endpoint), and nothing more about the login.
+    assert_eq!(provider["usage"]["route"], "native", "{delta}");
+    assert!(provider["usage"].get("plan").is_none(), "{delta}");
+    assert!(!delta.to_string().contains("acct-private"), "{delta}");
+    let parsed: goat2_contracts::HostFrame = serde_json::from_value(delta).unwrap();
+    assert!(matches!(
+        parsed,
+        goat2_contracts::HostFrame::FleetUsageDelta { .. }
+    ));
 }
 
 /// P0 "A linked machine shows 'Nothing running' when it is not connected":
@@ -248,11 +509,11 @@ async fn fleet_frame_reports_goat_off_for_pen_online_worker_whose_host_is_down()
     let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/ws?token={UI_TOKEN}"))
         .await
         .unwrap();
-    send(
-        &mut ws,
-        json!({"type": "subscribe_fleet", "subId": "fleet-down"}),
-    )
-    .await;
+    ws.send(Message::text(
+        json!({"type": "subscribe_fleet", "subId": "fleet-down"}).to_string(),
+    ))
+    .await
+    .unwrap();
 
     let remote_state = || {
         pen_links
@@ -417,4 +678,135 @@ async fn fleet_frame_reports_goat_off_for_pen_online_worker_whose_host_is_down()
     remote_links.stop_all();
     peer_server.abort();
     ui_server.abort();
+}
+
+/// The normal fleet feed carries a locally sampled Pen report under the bound GOAT device ID.
+#[cfg(unix)]
+#[tokio::test]
+async fn fleet_feed_reports_local_pen_relay_usage_for_bound_device() {
+    use goat2_contracts::MachineRef;
+    use goat2_host::core::{Host, HostOptions};
+    use goat2_host::pen_links::{Bindings, PenLinks};
+    use goat2_host::remote_links::RemoteLinks;
+    use goat2_host::stall::StallRecorder;
+    use goat2_host::store::LaneAStore;
+    use goat2_mesh::pen::{PenChannel, PenNode, SnapshotMember};
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::{TcpListener, UnixListener};
+
+    const LOCAL: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const REMOTE: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbb";
+    const DEVICE: &str = "remote-dev-02";
+    const TOKEN: &str = "fleet-relay-test";
+    let dir = tempfile::tempdir().unwrap();
+    let pen_dir = tempfile::tempdir().unwrap();
+    std::fs::write(pen_dir.path().join("channel"), "dev\n").unwrap();
+    let node = PenNode {
+        dir: pen_dir.path().to_owned(),
+        channel: PenChannel::Dev,
+    };
+    let listener = UnixListener::bind(node.socket_path()).unwrap();
+    let (request_tx, request_rx) = tokio::sync::oneshot::channel();
+    let (answer_tx, answer_rx) = tokio::sync::oneshot::channel();
+    let pen_server = tokio::spawn(async move {
+        let (socket, _) = listener.accept().await.unwrap();
+        let mut socket = BufReader::new(socket);
+        let mut request = String::new();
+        socket.read_line(&mut request).await.unwrap();
+        request_tx.send(request).unwrap();
+        answer_rx.await.unwrap();
+        let answer = json!({"trafficReading":1,"members":[
+            {"nodeId": REMOTE, "self":false,"traffic24h":{"in":19,"out":23,"relays":[
+                {"url":"https://private.example", "in":19,"out":23}]}}
+        ]});
+        socket
+            .get_mut()
+            .write_all(format!("{answer}\n").as_bytes())
+            .await
+            .unwrap();
+    });
+    let (store, _) = LaneAStore::open_unsynced(dir.path()).unwrap();
+    let host = Host::open(
+        HostOptions::new(
+            dir.path().to_path_buf(),
+            1,
+            TOKEN.into(),
+            dir.path().to_string_lossy().into_owned(),
+        )
+        .with_peer_tools(std::sync::Arc::new(goat2_host_mcp_dispatch::McpDispatch)),
+        Arc::new(store),
+        Arc::new(FakeEngine::new(FakeScript::default())),
+        StallRecorder::open(dir.path()).unwrap(),
+    )
+    .unwrap();
+    host.set_machine_for_test(MachineRef {
+        node_id: "local-dev-01".into(),
+        name: "Local".into(),
+    });
+    let remote_links = RemoteLinks::new();
+    let _ = host.set_remote_links(remote_links.clone());
+    let bindings = Arc::new(Bindings::in_memory());
+    bindings
+        .check_and_bind(DEVICE, REMOTE, "2026-12-01T00:00:00Z")
+        .unwrap();
+    let sched = host.scheduler().clone();
+    let links = PenLinks::with_on_change(
+        node,
+        "/nonexistent/pen".into(),
+        LOCAL.into(),
+        remote_links,
+        bindings,
+        host.identity_alerts().clone(),
+        Some(Arc::new(move || sched.touch())),
+    );
+    links.sync(&[SnapshotMember {
+        node_id: REMOTE.into(),
+        noise_pub: "x".into(),
+        name: "Remote".into(),
+        online: false,
+    }]);
+    *host.pen_links_slot().lock().unwrap() = Some(links.clone());
+    let ui = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = ui.local_addr().unwrap();
+    let ui_server = tokio::spawn(async move {
+        axum::serve(ui, goat2_host::ws::router(Arc::new(host)))
+            .await
+            .unwrap();
+    });
+    let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/ws?token={TOKEN}"))
+        .await
+        .unwrap();
+    ws.send(Message::text(
+        json!({"type":"subscribe_fleet","subId":"relay"}).to_string(),
+    ))
+    .await
+    .unwrap();
+    let first = until(&mut ws, |f| f["type"] == "fleet").await;
+    assert!(first["snapshot"].get("relay").is_none());
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(10), request_rx)
+            .await
+            .expect("Pen request in time")
+            .unwrap(),
+        "{\"op\":\"ls\"}\n"
+    );
+    answer_tx.send(()).unwrap();
+    let updated = until(&mut ws, |f| {
+        f["type"] == "fleet" && f["snapshot"]["relay"].is_object()
+    })
+    .await;
+    assert_eq!(updated["snapshot"]["relay"]["bytesToday"], 42);
+    assert_eq!(updated["snapshot"]["relay"]["perMachineBytes"][DEVICE], 42);
+    assert_eq!(updated["snapshot"]["relay"]["capBytes"], 30_000_000_000u64);
+    assert_eq!(
+        updated["snapshot"]["relay"]["deviceWarningBytes"],
+        5_000_000_000u64
+    );
+    assert!(!updated.to_string().contains("private.example"));
+    // Relay usage is credited to the bound device, never to its Pen node. The frame itself may name REMOTE: fleet rows
+    // carry the Pen node a remote machine is bound to (FleetMachine.penNodeId, #5676).
+    assert!(!updated["snapshot"]["relay"].to_string().contains(REMOTE));
+    links.stop();
+    ui_server.abort();
+    pen_server.await.unwrap();
 }

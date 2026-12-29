@@ -84,6 +84,7 @@ async fn windows_host_reopens_databases_in_long_data_dirs() {
 #[tokio::test]
 async fn windows_service_keeps_its_registered_long_junction_path() {
     use goat2_engine_api::process::scrub_host_runtime_env;
+    use goat2_engine_api::spawn_guard::NoConsoleWindow;
     use goat2_host::config::HostOwner;
     use goat2_host_service::host_process::service_host;
     use std::os::windows::ffi::OsStrExt;

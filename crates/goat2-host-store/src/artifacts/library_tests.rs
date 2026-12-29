@@ -3,11 +3,11 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use goat2_contracts::{
-    ArtifactPurpose, ArtifactPurposeSource, ArtifactSearchIn, ArtifactSort, ArtifactSourceKind,
-    ArtifactView,
+    ArtifactFacetCount, ArtifactPurpose, ArtifactPurposeSource, ArtifactSearchIn, ArtifactSort,
+    ArtifactSourceKind, ArtifactView,
 };
 
-use super::library_bench_tests::{Mix, reference, seed};
+use super::library_bench_tests::{Mix, Row, matches, reference, seed};
 use super::tests::{config, create_req, open, replace};
 use super::*;
 
@@ -144,6 +144,63 @@ fn a_cursor_works_only_with_its_own_filter_and_sort() {
             store.query(&query).unwrap_err().code,
             ArtifactErrorCode::InvalidRequest
         );
+    }
+}
+
+#[test]
+fn facets_count_what_each_other_value_would_show() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path());
+    let rows = seed(&store, 1_500, Mix::Even);
+    let total = |filter: &LibraryFilter| rows.iter().filter(|r| matches(r, filter)).count() as u64;
+    let brute = |values: Vec<String>, set: &dyn Fn(&str) -> LibraryFilter| {
+        let mut out: Vec<ArtifactFacetCount> = values
+            .into_iter()
+            .map(|value| ArtifactFacetCount {
+                count: total(&set(&value)),
+                value,
+            })
+            .filter(|c| c.count > 0)
+            .collect();
+        out.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.value.cmp(&b.value)));
+        out
+    };
+    let values = |get: &dyn Fn(&Row) -> Option<String>| {
+        let mut all: Vec<String> = rows.iter().filter_map(get).collect();
+        all.sort();
+        all.dedup();
+        all
+    };
+    let enumerated = |v: &str| serde_json::Value::String(v.to_owned());
+    for view in VIEWS {
+        for filter in super::library_bench_tests::filters(&view, true) {
+            let got = store.facets(&filter).unwrap();
+            assert_eq!(got.total, total(&filter), "{filter:?}");
+            for (n, view) in VIEWS.iter().enumerate() {
+                let other = LibraryFilter {
+                    view: view.clone(),
+                    ..filter.clone()
+                };
+                assert_eq!(got.by_view[n].value, view.as_str());
+                assert_eq!(got.by_view[n].count, total(&other), "{filter:?} {view:?}");
+            }
+            let kinds = brute(values(&|r| Some(r.kind.into())), &|v| LibraryFilter {
+                kind: serde_json::from_value(enumerated(v)).ok(),
+                ..filter.clone()
+            });
+            assert_eq!(got.by_kind, kinds, "{filter:?}");
+            let purposes = brute(values(&|r| Some(r.purpose.into())), &|v| LibraryFilter {
+                purpose: serde_json::from_value(enumerated(v)).ok(),
+                ..filter.clone()
+            });
+            assert_eq!(got.by_purpose, purposes, "{filter:?}");
+            let mut projects = brute(values(&|r| r.project.clone()), &|v| LibraryFilter {
+                project_id: Some(v.to_owned()),
+                ..filter.clone()
+            });
+            projects.truncate(50);
+            assert_eq!(got.by_project, projects, "{filter:?}");
+        }
     }
 }
 
@@ -324,6 +381,35 @@ fn a_deleted_thread_leaves_no_source_id_behind() {
     let left = store.get(&made.artifact_id).unwrap();
     assert_eq!(left.source_kind, Some(ArtifactSourceKind::Thread));
     assert_eq!((left.source_id, left.thread_id), (None, None));
+}
+
+#[test]
+fn previews_answer_readable_text_and_leave_unknown_versions_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path());
+    let page = "<style>p{color:red}</style><h1>배포 &amp; plan</h1><script>secret()</script><p>a<b>b</b></p>";
+    let a = store.create(create_req("a", page)).unwrap().artifact;
+    let mut long = create_req("b", &"가나다 😀 ".repeat(1_000));
+    long.kind = ArtifactKind::Markdown;
+    let b = store.create(long).unwrap().artifact;
+    let gone = ArtifactVersionId::new(format!("artv_{}", "0".repeat(32)));
+    let ids = [b.latest_version_id, gone, a.latest_version_id];
+    let got = store.previews(&ids).unwrap().previews;
+    assert_eq!(got.len(), 2);
+    assert_eq!(got[0].artifact_id, b.artifact_id);
+    assert!(got[0].truncated && got[0].text.len() <= 2_048 && got[0].text.len() > 2_030);
+    assert_eq!(got[1].text, "배포 & plan a b");
+    assert!(!got[1].truncated);
+    for bad in [
+        vec![],
+        vec![ids[0].clone(); 41],
+        vec![ArtifactVersionId::new("x")],
+    ] {
+        assert_eq!(
+            store.previews(&bad).unwrap_err().code,
+            ArtifactErrorCode::InvalidRequest
+        );
+    }
 }
 
 /// A schema 4 store with two artifacts, and its database path.

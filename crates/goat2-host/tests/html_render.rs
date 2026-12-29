@@ -304,6 +304,36 @@ async fn inline_html_is_kept_with_the_bootstrap_after_head_and_answers_a_referen
     );
 }
 
+#[tokio::test]
+async fn viewport_heights_and_a_wrong_source_count_are_refused() {
+    let f = Fixture::new().await;
+    let thread = f.thread("refusals", None).await;
+    let me = f.caller(&thread).await;
+    // Part 12 Visualize: a viewport height unit is no longer refused; the bootstrap clamps the
+    // grow-again loop it caused, so the page is published.
+    let out = f
+        .render(
+            &me,
+            json!({"html": "<style>main{min-height:100dvh}</style><main></main>", "title": "t", "height": 400}),
+        )
+        .await;
+    assert_eq!(out["status"], "ok", "{out}");
+    let page = f.write("both.html", b"<!doctype html><p>x</p>");
+    for args in [
+        json!({"title": "t", "height": 400}),
+        json!({"html": "<p>x</p>", "path": page, "title": "t", "height": 400}),
+    ] {
+        assert_eq!(
+            refusal(&f.render(&me, args).await),
+            (
+                "invalid_request",
+                "invalid_request",
+                "Pass exactly one of html or path."
+            )
+        );
+    }
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn a_path_is_read_only_when_it_is_a_plain_local_html_document() {
