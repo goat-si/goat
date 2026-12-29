@@ -170,4 +170,110 @@ struct AsideUxParityTests {
     func percentLeftIsLocalized(locale: String, expected: String) {
         #expect(ComposerPickerL10n.percentLeft(82, Locale(identifier: locale)) == expected)
     }
+
+    @Test("LiveProviderAccountsStore parses shareActiveThreadMcp for Aside only")
+    func providerAccountsStoreParsesShareActiveThreadMcp() throws {
+        let store = LiveProviderAccountsStore()
+        let frame: [String: Any] = [
+            "type": "providers",
+            "providers": [
+                [
+                    "instanceId": "aside",
+                    "driver": "aside",
+                    "enabled": true,
+                    "shareActiveThreadMcp": true,
+                    "probe": ["installed": true, "status": "ready", "auth": ["status": "authenticated"]],
+                ],
+                [
+                    "instanceId": "aside-off",
+                    "driver": "aside",
+                    "enabled": true,
+                    "probe": ["installed": true, "status": "warning", "auth": ["status": "unauthenticated"]],
+                ],
+                [
+                    "instanceId": "codex",
+                    "driver": "codex",
+                    "enabled": true,
+                    "shareActiveThreadMcp": true,
+                    "probe": ["installed": true, "status": "ready", "auth": ["status": "authenticated"]],
+                ],
+            ],
+        ]
+        store.receive(
+            frame,
+            environmentID: "env-1",
+            socketID: "sock-1",
+            label: "Mac Studio",
+            scopes: ["orchestration:read"]
+        )
+        let env = try #require(store.snapshotForTesting("env-1"))
+        let aside = try #require(env.providers.first { $0.instanceID == "aside" })
+        let asideOff = try #require(env.providers.first { $0.instanceID == "aside-off" })
+        let codex = try #require(env.providers.first { $0.instanceID == "codex" })
+        #expect(aside.shareActiveThreadMcp == true)
+        #expect(asideOff.shareActiveThreadMcp == false)
+        #expect(codex.shareActiveThreadMcp == false)
+    }
+
+    @Test("Aside setup guidance deduplicates matching probe.message across locales and keeps distinct details")
+    func asideProbeMessageDeduplication() {
+        let enGuidance = AsideProviderPresentation.setupGuidance(locale: Locale(identifier: "en"))
+        let koGuidance = AsideProviderPresentation.setupGuidance(locale: Locale(identifier: "ko"))
+
+        #expect(AsideProviderPresentation.distinctProbeMessage(enGuidance, comparedTo: enGuidance) == nil)
+        #expect(AsideProviderPresentation.distinctProbeMessage("  \(enGuidance.uppercased())  ", comparedTo: enGuidance) == nil)
+        #expect(AsideProviderPresentation.distinctProbeMessage(enGuidance, comparedTo: koGuidance) == nil)
+        #expect(AsideProviderPresentation.distinctProbeMessage(koGuidance, comparedTo: koGuidance) == nil)
+        #expect(AsideProviderPresentation.distinctProbeMessage("   ", comparedTo: enGuidance) == nil)
+        #expect(
+            AsideProviderPresentation.distinctProbeMessage("  Aside CLI not found on PATH.  ", comparedTo: enGuidance)
+                == "Aside CLI not found on PATH."
+        )
+    }
+
+    @Test("ComposerModelStageView resets scroll target to selected row when present, else top row on providerSource change")
+    func sourceChangeScrollTargetResetsToTopRow() {
+        let models = Self.asideModels()
+        var state = ComposerPickerState(
+            models: models,
+            config: ComposerConfiguration(modelID: "opencodex/gpt-5.4", modelLabel: "GPT-5.4", providerInstanceID: "aside"),
+            stage: .models
+        )
+        let selectedTarget = ComposerModelStageView.sourceChangeScrollTarget(
+            rows: state.visibleModels,
+            selectedKey: state.selectedModel?.selectionKey
+        )
+        #expect(selectedTarget?.id == "aside::opencodex/gpt-5.4")
+        #expect(selectedTarget?.anchor == .center)
+
+        state.selectProviderSource(Self.asideSources()[1])
+        let topTarget = ComposerModelStageView.sourceChangeScrollTarget(
+            rows: state.visibleModels,
+            selectedKey: state.selectedModel?.selectionKey
+        )
+        #expect(topTarget?.id == "aside::aside/normal")
+        #expect(topTarget?.anchor == .top)
+        #expect(ComposerModelStageView.sourceChangeScrollTarget(rows: [], selectedKey: nil) == nil)
+    }
+
+    @Test("Aside shareActiveThreadMcp copy is localized across all 9 locales")
+    func shareActiveThreadMcpCopyIsLocalizedInAllNineLocales() {
+        let en = Locale(identifier: "en")
+        let nonEnglish = ["de", "es", "fr", "ja", "ko", "pt-BR", "ru", "zh"].map(Locale.init(identifier:))
+        let keys: [GoatL10nSourceText] = [
+            "Share active GOAT thread",
+            "While an Aside turn runs, its goat2 MCP server acts as that GOAT thread. Anything else using the same browser or a full-access GOAT token can too.",
+            "Change this in GOAT desktop Settings.",
+            "On",
+            "Off",
+        ]
+        for key in keys {
+            let english = GoatL10n.sourceText(key, locale: en)
+            for locale in nonEnglish {
+                let localized = GoatL10n.sourceText(key, locale: locale)
+                #expect(!localized.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                #expect(localized != english, "Expected \(locale.identifier) translation for \(english)")
+            }
+        }
+    }
 }

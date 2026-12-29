@@ -143,6 +143,18 @@ internal class Beta25TestScreen(content: @Composable () -> Unit) {
 
     fun has(label: String) = nodes().any { it.shows(label) }
 
+    fun stateDescriptionOf(label: String): String? =
+        nodes().firstOrNull { it.shows(label) }?.config?.getOrNull(SemanticsProperties.StateDescription)
+
+    fun progressOf(label: String): Float? =
+        nodes().firstOrNull { it.shows(label) }?.config?.getOrNull(SemanticsProperties.ProgressBarRangeInfo)?.current
+
+    fun setProgress(label: String, value: Float): Boolean {
+        val ok = nodes().first { it.shows(label) }.config[SemanticsActions.SetProgress].action!!.invoke(value)
+        settle()
+        return ok
+    }
+
     private fun control(label: String): SemanticsNode = nodes().filter { it.shows(label) }.firstNotNullOfOrNull { node ->
         generateSequence(node) { it.parent }.firstOrNull { it.config.getOrNull(SemanticsActions.OnClick) != null }
     } ?: error("nothing to tap for $label in ${texts()}")

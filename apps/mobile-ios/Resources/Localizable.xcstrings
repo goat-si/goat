@@ -522149,6 +522149,186 @@
           }
         }
       }
+    },
+    "source:Share active GOAT thread" : {
+      "extractionState" : "manual",
+      "generatesSymbol" : false,
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aktiven GOAT-Thread teilen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Share active GOAT thread"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Compartir el hilo activo de GOAT"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Partager le fil GOAT actif"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "実行中の GOAT スレッドを共有"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "실행 중인 GOAT 스레드 공유"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Compartilhar a thread ativa do GOAT"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Делиться активным тредом GOAT"
+          }
+        },
+        "zh" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "共享当前 GOAT 线程"
+          }
+        }
+      }
+    },
+    "source:While an Aside turn runs, its goat2 MCP server acts as that GOAT thread. Anything else using the same browser or a full-access GOAT token can too." : {
+      "extractionState" : "manual",
+      "generatesSymbol" : false,
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Während ein Aside-Turn läuft, handelt dessen goat2-MCP-Server als dieser GOAT-Thread. Das kann auch alles andere, was denselben Browser oder ein GOAT-Token mit Vollzugriff nutzt."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "While an Aside turn runs, its goat2 MCP server acts as that GOAT thread. Anything else using the same browser or a full-access GOAT token can too."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mientras se ejecuta un turno de Aside, su servidor MCP goat2 actúa como ese hilo de GOAT. También puede hacerlo todo lo que use el mismo navegador o un token de GOAT con acceso completo."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pendant un tour d’Aside, son serveur MCP goat2 agit en tant que ce fil GOAT. Tout ce qui utilise le même navigateur ou un jeton GOAT en accès complet le peut aussi."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aside のターンの実行中、Aside の goat2 MCP サーバーがその GOAT スレッドとして動作します。同じブラウザやフルアクセスの GOAT トークンを使う他のプログラムも同様です。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aside 턴이 실행되는 동안 Aside의 goat2 MCP 서버가 그 GOAT 스레드로 동작해요. 같은 브라우저나 전체 액세스 GOAT 토큰을 쓰는 다른 프로그램도 똑같이 할 수 있어요."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Enquanto um turno do Aside roda, o servidor MCP goat2 dele age como essa thread do GOAT. Qualquer outra coisa que use o mesmo navegador ou um token do GOAT com acesso total também pode."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Пока выполняется ход Aside, его MCP-сервер goat2 действует от имени этого треда GOAT. Это может и всё остальное, что использует тот же браузер или токен GOAT с полным доступом."
+          }
+        },
+        "zh" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aside 回合运行期间，其 goat2 MCP 服务器会以该 GOAT 线程的身份运行。使用同一浏览器或完全访问 GOAT 令牌的其他程序也可以这样做。"
+          }
+        }
+      }
+    },
+    "source:Change this in GOAT desktop Settings." : {
+      "extractionState" : "manual",
+      "generatesSymbol" : false,
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "In den GOAT-Desktop-Einstellungen ändern."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Change this in GOAT desktop Settings."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cámbialo en los ajustes de GOAT en el escritorio."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Modifiez ce réglage dans les réglages de GOAT sur ordinateur."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "GOAT デスクトップの設定で変更できます。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "GOAT 데스크톱 설정에서 변경할 수 있습니다."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Altere isso nas configurações do GOAT no computador."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Измените это в настройках GOAT на компьютере."
+          }
+        },
+        "zh" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "可在 GOAT 桌面端设置中更改。"
+          }
+        }
+      }
     }
   },
   "version" : "1.0"

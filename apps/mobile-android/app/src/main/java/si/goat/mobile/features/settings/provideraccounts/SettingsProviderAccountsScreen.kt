@@ -49,6 +49,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import java.util.Locale
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import si.goat.mobile.designsystem.components.GoatProviderInstanceBadgeGlyph
 import si.goat.mobile.designsystem.components.GoatProviderKind
@@ -350,10 +351,16 @@ private fun ProviderAccountCardRow(
         active || flow.phase == ProviderAuthPhase.FAILED || flow.phase == ProviderAuthPhase.CANCELLED ->
             flow.message?.takeIf { it.isNotBlank() } ?: flow.phase.wire.replaceFirstChar { it.uppercaseChar() }
         signedIn -> "Signed in"
-        isAsideSetupCopyState -> "Uses your Aside CLI sign-in (aside login) or a Remote Control API token in desktop Settings."
+        isAsideSetupCopyState -> ASIDE_SETUP_GUIDANCE_ENGLISH
         !provider.installed -> "Not installed on $environmentLabel"
         needsExternalSetup -> "Follow the provider's docs to finish setup."
         else -> "Not signed in"
+    }
+    val renderedStatusText = localizedSettingsText(statusText)
+    val distinctProbeDetail = if (isAsideSetupCopyState) {
+        distinctAsideProbeMessage(provider.message, renderedStatusText)
+    } else {
+        null
     }
 
     Column(
@@ -377,13 +384,13 @@ private fun ProviderAccountCardRow(
                     color = colors.foreground,
                 )
                 Text(
-                    text = localizedSettingsText(statusText),
+                    text = renderedStatusText,
                     style = MaterialTheme.typography.bodySmall,
                     color = if (flow.phase == ProviderAuthPhase.FAILED) colors.danger else colors.foregroundMuted,
                 )
-                if (isAsideSetupCopyState && !provider.message.isNullOrBlank()) {
+                if (distinctProbeDetail != null) {
                     Text(
-                        text = provider.message,
+                        text = distinctProbeDetail,
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.foregroundMuted,
                     )
@@ -509,6 +516,73 @@ private fun ProviderAccountCardRow(
                 }
             }
         }
+
+        if (provider.driver == "aside") {
+            AsideShareActiveThreadRow(shareActiveThreadMcp = provider.shareActiveThreadMcp)
+        }
+    }
+}
+
+internal const val ASIDE_SETUP_GUIDANCE_ENGLISH: String =
+    "Uses your Aside CLI sign-in (aside login) or a Remote Control API token in desktop Settings."
+
+/** Returns a trimmed `probe.message` only when it adds information beyond the localized setup guidance. */
+internal fun distinctAsideProbeMessage(probeMessage: String?, localizedGuidance: String): String? {
+    val trimmed = probeMessage?.trim().orEmpty()
+    if (trimmed.isEmpty()) return null
+    val normalizedProbe = normalizeAsideCopy(trimmed)
+    if (normalizedProbe == normalizeAsideCopy(localizedGuidance) ||
+        normalizedProbe == normalizeAsideCopy(ASIDE_SETUP_GUIDANCE_ENGLISH)
+    ) {
+        return null
+    }
+    return trimmed
+}
+
+private fun normalizeAsideCopy(text: String): String =
+    text.trim().replace(Regex("\\s+"), " ").lowercase(Locale.ROOT)
+
+@Composable
+private fun AsideShareActiveThreadRow(shareActiveThreadMcp: Boolean) {
+    val colors = GoatTheme.colors
+    val title = localizedSettingsText("Share active GOAT thread")
+    val stateLabel = localizedSettingsText(if (shareActiveThreadMcp) "On" else "Off")
+    val hint = localizedSettingsText(
+        "While an Aside turn runs, its goat2 MCP server acts as that GOAT thread. Anything else using the same browser or a full-access GOAT token can too.",
+    )
+    val desktopNote = localizedSettingsText("Change this in GOAT desktop Settings.")
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .semantics(mergeDescendants = true) {},
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        HorizontalDivider(thickness = 0.5.dp, color = colors.hairline)
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                color = colors.foreground,
+                modifier = Modifier.weight(1f).padding(end = 12.dp),
+            )
+            Text(
+                text = stateLabel,
+                style = MaterialTheme.typography.bodyMedium.copy(
+                    fontWeight = if (shareActiveThreadMcp) FontWeight.SemiBold else FontWeight.Medium,
+                ),
+                color = if (shareActiveThreadMcp) colors.foreground else colors.foregroundMuted,
+            )
+        }
+        Text(
+            text = "$hint $desktopNote",
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.foregroundMuted,
+        )
     }
 }
 

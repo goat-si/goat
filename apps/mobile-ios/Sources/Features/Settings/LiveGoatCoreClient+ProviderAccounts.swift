@@ -81,6 +81,7 @@ private struct ProviderEntry: Decodable {
     let authFlow: ProviderFlow?
     let usage: ProviderUsageWire?
     let usageLimits: ProviderUsageWire?
+    let shareActiveThreadMcp: Bool?
 
     var freshness: String? { capabilityManifest?.catalogFreshness ?? probe.catalogFreshness }
 
@@ -99,7 +100,8 @@ private struct ProviderEntry: Decodable {
             canLogout: allowAuth ? probe.auth.canLogout : false, canAuthenticate: allowAuth ? setup?.canAuthenticate : false,
             documentationURL: setup?.documentationUrl, modelRoute: nil,
             status: probe.status, message: probe.message, freshness: freshness, authSourceInstanceID: authSourceInstanceId, accountName: accountName,
-            accentColor: accent, hasHostAccent: hostAccent != nil, configuredKeys: configuredKeys)
+            accentColor: accent, hasHostAccent: hostAccent != nil, configuredKeys: configuredKeys,
+            shareActiveThreadMcp: driver == "aside" && shareActiveThreadMcp == true)
     }
 
     /// What the host stores, as far as it says. Config values never leave the computer, so none are listed here.
@@ -316,6 +318,10 @@ final class LiveProviderAccountsStore: @unchecked Sendable {
 
     fileprivate func snapshot(_ id: String) -> ProviderSnapshot? {
         lock.withLock { snapshots[id] }
+    }
+
+    func snapshotForTesting(_ id: String) -> SettingsProviderEnvironment? {
+        snapshot(id)?.environment
     }
 
     func usageLimits(for environmentID: String, machineLabel: String) -> [UsageLimitAccount] {

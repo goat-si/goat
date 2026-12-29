@@ -56,19 +56,15 @@ struct SettingsProviderAccountAuthView: View {
             (provider.canAuthenticate == false || ["unauthenticated", "unknown"].contains(provider.authStatus.lowercased()))
     }
     private var asideProbeDetail: String? {
-        guard isAsideSetupCopyState, let raw = provider.message?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
-        return raw
+        guard isAsideSetupCopyState else { return nil }
+        return AsideProviderPresentation.distinctProbeMessage(provider.message, comparedTo: message)
     }
     private var message: String {
         if model.active || model.state?.phase == "failed" || model.state?.phase == "cancelled" { return model.state?.message ?? "" }
         if signedIn { return localized("Signed in.") }
         if discovering { return localized("Discovering sign-in methods…") }
         if isAsideSetupCopyState {
-            return ProviderAccountL10n.text(
-                "Uses your Aside CLI sign-in (aside login) or a Remote Control API token in desktop Settings.",
-                "Aside CLI 로그인(aside login) 또는 데스크톱 설정의 Remote Control API 토큰을 사용합니다.",
-                locale: effectiveLocale
-            )
+            return AsideProviderPresentation.setupGuidance(locale: effectiveLocale)
         }
         if needsExternalSetup { return localized("No in-app sign-in advertised. Follow the provider's docs to finish setup.") }
         return localized("Connect this provider.")
@@ -245,11 +241,7 @@ struct SettingsProviderReadOnlyStatusRow: View {
 
     private var statusText: String {
         if isAsideUnauthenticated {
-            return ProviderAccountL10n.text(
-                "Uses your Aside CLI sign-in (aside login) or a Remote Control API token in desktop Settings.",
-                "Aside CLI 로그인(aside login) 또는 데스크톱 설정의 Remote Control API 토큰을 사용합니다.",
-                locale: effectiveLocale
-            )
+            return AsideProviderPresentation.setupGuidance(locale: effectiveLocale)
         }
         switch provider.authStatus.lowercased() {
         case "authenticated":
@@ -264,13 +256,13 @@ struct SettingsProviderReadOnlyStatusRow: View {
     }
 
     var body: some View {
+        let renderedStatus = statusText
         VStack(alignment: .leading, spacing: 8) {
-            Text(statusText)
+            Text(renderedStatus)
                 .font(.subheadline)
                 .foregroundStyle(palette.foregroundMuted.color)
             if isAsideUnauthenticated,
-               let detail = provider.message?.trimmingCharacters(in: .whitespacesAndNewlines),
-               !detail.isEmpty {
+               let detail = AsideProviderPresentation.distinctProbeMessage(provider.message, comparedTo: renderedStatus) {
                 Text(detail)
                     .font(.footnote)
                     .foregroundStyle(palette.foregroundMuted.color)
@@ -343,5 +335,89 @@ extension View {
         #else
         self.autocorrectionDisabled()
         #endif
+    }
+}
+
+/// Shared copy normalization and live desktop-managed MCP thread-bridge row for Aside provider accounts.
+enum AsideProviderPresentation {
+    static let setupGuidanceSource: GoatL10nSourceText =
+        "Uses your Aside CLI sign-in (aside login) or a Remote Control API token in desktop Settings."
+
+    static var setupGuidanceEnglish: String { setupGuidanceSource.text }
+
+    static func setupGuidance(locale: Locale) -> String {
+        ProviderAccountL10n.text(
+            setupGuidanceSource,
+            "Aside CLI 로그인(aside login) 또는 데스크톱 설정의 Remote Control API 토큰을 사용합니다.",
+            locale: locale
+        )
+    }
+
+    /// Returns a trimmed `probe.message` only when it carries distinct information beyond the setup guidance.
+    static func distinctProbeMessage(_ probeMessage: String?, comparedTo localizedGuidance: String) -> String? {
+        guard let trimmed = probeMessage?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return nil
+        }
+        let normalizedProbe = normalizeCopy(trimmed)
+        if normalizedProbe == normalizeCopy(localizedGuidance)
+            || normalizedProbe == normalizeCopy(setupGuidanceEnglish) {
+            return nil
+        }
+        return trimmed
+    }
+
+    private static func normalizeCopy(_ value: String) -> String {
+        value.split(whereSeparator: \.isWhitespace).joined(separator: " ").lowercased()
+    }
+}
+
+/// Read-only live status row for Aside's `shareActiveThreadMcp` setting (`SetProviderInstance` is `LocalUiOnly`).
+struct SettingsProviderAsideShareThreadRow: View {
+    @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
+    let shareActiveThreadMcp: Bool
+
+    private var effectiveLocale: Locale {
+        GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+    }
+
+    var body: some View {
+        let title = ProviderAccountL10n.text(
+            "Share active GOAT thread",
+            "실행 중인 GOAT 스레드 공유",
+            locale: effectiveLocale
+        )
+        let stateText = GoatL10n.sourceText(shareActiveThreadMcp ? "On" : "Off", locale: effectiveLocale)
+        let hint = ProviderAccountL10n.text(
+            "While an Aside turn runs, its goat2 MCP server acts as that GOAT thread. Anything else using the same browser or a full-access GOAT token can too.",
+            "Aside 턴이 실행되는 동안 Aside의 goat2 MCP 서버가 그 GOAT 스레드로 동작해요. 같은 브라우저나 전체 액세스 GOAT 토큰을 쓰는 다른 프로그램도 똑같이 할 수 있어요.",
+            locale: effectiveLocale
+        )
+        let desktopNote = ProviderAccountL10n.text(
+            "Change this in GOAT desktop Settings.",
+            "GOAT 데스크톱 설정에서 변경할 수 있습니다.",
+            locale: effectiveLocale
+        )
+
+        VStack(alignment: .leading, spacing: 6) {
+            Rectangle()
+                .fill(palette.hairlineColor)
+                .frame(height: GoatTokens.Layout.hairlineWidth)
+                .padding(.bottom, 2)
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                Text(title)
+                    .font(.subheadline.weight(GoatL10n.fontWeight(for: .medium, locale: effectiveLocale)))
+                    .foregroundStyle(palette.foreground.color)
+                Spacer(minLength: 8)
+                Text(stateText)
+                    .font(.subheadline.weight(GoatL10n.fontWeight(for: shareActiveThreadMcp ? .semibold : .medium, locale: effectiveLocale)))
+                    .foregroundStyle(shareActiveThreadMcp ? palette.foreground.color : palette.foregroundMuted.color)
+            }
+            Text("\(hint) \(desktopNote)")
+                .font(.footnote)
+                .foregroundStyle(palette.foregroundMuted.color)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .accessibilityElement(children: .combine)
     }
 }

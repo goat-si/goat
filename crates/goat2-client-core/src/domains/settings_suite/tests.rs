@@ -741,6 +741,50 @@ fn per_environment_hydration_covers_all_settings_suite_domains_and_redacts_webho
 }
 
 #[test]
+fn provider_accounts_hydration_preserves_aside_share_active_thread_mcp() {
+    let mut store = SettingsSuiteStore::new();
+    let payload = json!({
+        "providers": [
+            {
+                "instanceId": "aside",
+                "driver": "aside",
+                "enabled": true,
+                "shareActiveThreadMcp": true,
+                "probe": { "installed": true, "status": "ready", "auth": { "status": "authenticated" } }
+            },
+            {
+                "instanceId": "aside-off",
+                "driver": "aside",
+                "enabled": true,
+                "probe": { "installed": true, "status": "warning", "auth": { "status": "unauthenticated" } }
+            }
+        ]
+    });
+
+    store
+        .hydrate_section_json(
+            "env-aside",
+            SettingsSection::ProviderAccounts,
+            &payload.to_string(),
+        )
+        .expect("hydrate provider accounts");
+
+    let (_, json_str) = store
+        .snapshot_environment_json("env-aside")
+        .expect("snapshot");
+    let snap: Value = serde_json::from_str(&json_str).expect("valid JSON");
+    assert_eq!(
+        snap["providerAccounts"]["accounts"]["aside"]["shareActiveThreadMcp"],
+        json!(true)
+    );
+    assert!(
+        snap["providerAccounts"]["accounts"]["aside-off"]
+            .get("shareActiveThreadMcp")
+            .is_none()
+    );
+}
+
+#[test]
 fn environment_capacity_cap_enforced() {
     let mut store = SettingsSuiteStore::new();
     for i in 0..MAX_ENVIRONMENTS {

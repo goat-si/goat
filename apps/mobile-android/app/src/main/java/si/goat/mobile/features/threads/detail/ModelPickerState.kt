@@ -264,19 +264,20 @@ internal data class ModelPickerState(
         }
     }
 
+    /** Effective effort step shown by both the heading and the effort rail when [draft.effort] is empty or absent from [model]. */
+    fun displayedEffort(model: ComposerModelOption?): String = displayedEffort(draft, model)
+
     /** Header effort title matching RN `effortTitle` (ThreadSettingsControls.tsx:128-135). */
     fun effortTitle(model: ComposerModelOption?): String {
         if (isPersistent(draft)) return PERSISTENT
-        val steps = effortSteps(model)
-        if (steps.isNotEmpty()) return steps.firstOrNull { it == draft.effort } ?: steps.firstOrNull { it == model?.defaultEffort } ?: steps.first()
+        val displayed = displayedEffort(model)
+        if (displayed.isNotEmpty()) return displayed
         return if (model != null || draft.modelLabel.isNotBlank()) STANDARD_REASONING else NO_REASONING
     }
 
     fun isDefaultEffort(model: ComposerModelOption?): Boolean {
         if (model == null || isPersistent(draft)) return false
-        val steps = effortSteps(model)
-        if (steps.isEmpty()) return false
-        val current = steps.firstOrNull { it == draft.effort } ?: return false
+        val current = displayedEffort(model).takeIf { it.isNotEmpty() } ?: return false
         // OpenCode has a level that is itself called Default.
         if (current.equals("Default", ignoreCase = true)) return false
         return model.defaultEffort != null && current.equals(model.defaultEffort, ignoreCase = true)
@@ -454,6 +455,16 @@ internal data class ModelPickerState(
         /** Effort rail steps. Persistent is its own option (infinity), never a rail step. */
         fun effortSteps(model: ComposerModelOption?): List<String> =
             model?.efforts.orEmpty().filterNot { ComposerModeSemantics.isPersistent(it) }
+
+        /** Effective effort step for both title and effort rail: explicit selection, else model default, else first step. */
+        fun displayedEffort(draft: ComposerSelection, model: ComposerModelOption?): String {
+            if (isPersistent(draft)) return ""
+            val steps = effortSteps(model)
+            if (steps.isEmpty()) return ""
+            return steps.firstOrNull { it.equals(draft.effort, ignoreCase = true) }
+                ?: steps.firstOrNull { it.equals(model?.defaultEffort, ignoreCase = true) }
+                ?: steps.first()
+        }
 
         /** The model's default mode: its first mode that is not Persistent. */
         fun defaultMode(model: ComposerModelOption?): String? =

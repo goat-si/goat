@@ -1172,4 +1172,7 @@
     <string name="b23_pair_connection_dropped">기기가 응답하기 전에 연결이 끊겼습니다. 네트워크가 바뀌었다면 다시 스캔하거나 붙여넣어 보세요.</string>
     <string name="b23_state_open">대기 중</string>
     <string name="b23_prov_aside_uses_cli_or_token">Aside CLI 로그인(aside login) 또는 데스크톱 설정의 Remote Control API 토큰을 사용합니다.</string>
+    <string name="b23_prov_aside_share_thread">실행 중인 GOAT 스레드 공유</string>
+    <string name="b23_prov_aside_share_thread_hint">Aside 턴이 실행되는 동안 Aside의 goat2 MCP 서버가 그 GOAT 스레드로 동작해요. 같은 브라우저나 전체 액세스 GOAT 토큰을 쓰는 다른 프로그램도 똑같이 할 수 있어요.</string>
+    <string name="b23_prov_aside_desktop_managed">GOAT 데스크톱 설정에서 변경할 수 있습니다.</string>
 </resources>

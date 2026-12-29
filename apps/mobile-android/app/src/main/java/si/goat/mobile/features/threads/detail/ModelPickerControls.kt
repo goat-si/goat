@@ -168,11 +168,13 @@ internal fun EffortSliderDeckRow(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Box(modifier = Modifier.weight(1f)) {
+            val isOnFallback = !persistentOn && steps.none { it.equals(draft.effort, ignoreCase = true) }
             PickerEffortRail(
                 steps = steps,
-                selected = if (persistentOn) "" else draft.effort,
+                selected = if (persistentOn) "" else ModelPickerState.displayedEffort(draft, model),
                 dimmed = persistentOn,
                 showLabels = showLabels,
+                commitsCurrentStep = isOnFallback,
                 onSelect = onEffort,
             )
         }

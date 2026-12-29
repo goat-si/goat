@@ -24,6 +24,8 @@ public struct SettingsProviderAccount: Identifiable, Equatable, Sendable {
     public let message: String?
     public let freshness: String?
     public let authSourceInstanceID: String?
+    /// Aside only: whether the host lets Aside's goat2 MCP server act as the running GOAT thread.
+    public let shareActiveThreadMcp: Bool
     public var id: String { instanceID }
     public init(instanceID: String, driver: String, displayName: String?, enabled: Bool, installed: Bool,
                 authStatus: String, authType: String?, email: String?, canLogout: Bool?, canAuthenticate: Bool?,
@@ -31,7 +33,8 @@ public struct SettingsProviderAccount: Identifiable, Equatable, Sendable {
                 routeReason: String? = nil, routeEndpoint: String? = nil,
                 status: String? = nil, message: String? = nil, freshness: String? = nil, authSourceInstanceID: String? = nil,
                 accountName: String? = nil,
-                accentColor: String? = nil, hasHostAccent: Bool = false, configuredKeys: [String] = []) {
+                accentColor: String? = nil, hasHostAccent: Bool = false, configuredKeys: [String] = [],
+                shareActiveThreadMcp: Bool = false) {
         self.instanceID = instanceID; self.driver = driver; self.displayName = displayName
         self.accountName = accountName
         self.enabled = enabled; self.installed = installed; self.authStatus = authStatus; self.authType = authType
@@ -41,6 +44,7 @@ public struct SettingsProviderAccount: Identifiable, Equatable, Sendable {
         self.routeReason = routeReason; self.routeEndpoint = routeEndpoint
         self.status = status; self.message = message; self.freshness = freshness; self.authSourceInstanceID = authSourceInstanceID
         self.accentColor = accentColor; self.hasHostAccent = hasHostAccent; self.configuredKeys = configuredKeys
+        self.shareActiveThreadMcp = shareActiveThreadMcp
     }
     /// `#RRGGBB` of the account's dot (`ProviderAccentStore`); nil draws none.
     public var accentColor: String?

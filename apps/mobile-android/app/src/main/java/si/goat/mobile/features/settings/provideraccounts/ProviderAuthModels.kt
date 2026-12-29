@@ -179,6 +179,8 @@ data class ProviderAccountRecord(
     /** The dot shown for the account: the computer's colour, one picked on this phone, or an automatic one. */
     val accentColor: String? = null,
     val hasSiblings: Boolean = false,
+    /** Aside only: whether the host lets Aside's goat2 MCP server act as the running GOAT thread. */
+    val shareActiveThreadMcp: Boolean = false,
 ) {
     val effectiveAuthState: ProviderAuthState
         get() = authFlow ?: ProviderAuthState.idle(instanceId)
@@ -285,6 +287,7 @@ object ProviderAuthWireCodec {
                     wireDisplayName = wireDisplayName,
                     accountName = accountName,
                     wireAccentColor = normalizeProviderAccent(obj.optCleanString("accentColor")),
+                    shareActiveThreadMcp = driver == "aside" && obj.optBoolean("shareActiveThreadMcp", false),
                 ),
             )
         }

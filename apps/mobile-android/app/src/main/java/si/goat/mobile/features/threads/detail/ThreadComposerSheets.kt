@@ -413,8 +413,16 @@ internal fun PickerEffortRail(
     selected: String,
     dimmed: Boolean = false,
     showLabels: Boolean = true,
+    commitsCurrentStep: Boolean = false,
     onSelect: (String) -> Unit,
-) = EffortRail(steps = steps, selected = selected, dimmed = dimmed, showLabels = showLabels, onSelect = onSelect)
+) = EffortRail(
+    steps = steps,
+    selected = selected,
+    dimmed = dimmed,
+    showLabels = showLabels,
+    commitsCurrentStep = commitsCurrentStep,
+    onSelect = onSelect,
+)
 
 /**
  * Full-bodied effort slider (PHIL-03, DESIGN.md §5.1, RN `ReasoningStepSlider.tsx`): a recessed
@@ -427,13 +435,15 @@ private fun EffortRail(
     selected: String,
     dimmed: Boolean = false,
     showLabels: Boolean = true,
+    commitsCurrentStep: Boolean = false,
     onSelect: (String) -> Unit,
 ) {
     val colors = GoatTheme.colors
     val haptics = LocalHapticFeedback.current
     val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
-    val selectedIndex = steps.indexOf(selected)
+    val selectedIndex = if (selected.isBlank()) -1 else steps.indexOfFirst { it.equals(selected, ignoreCase = true) }
     val currentSelectedIndex by rememberUpdatedState(selectedIndex)
+    val currentCommitsCurrentStep by rememberUpdatedState(commitsCurrentStep)
     val currentOnSelect by rememberUpdatedState(onSelect)
     val quiet = steps.isEmpty() || dimmed || selectedIndex < 0
     val targetFraction = if (steps.size <= 1 || selectedIndex <= 0) 0f else selectedIndex.toFloat() / (steps.size - 1).toFloat()
@@ -444,7 +454,7 @@ private fun EffortRail(
     )
 
     fun pick(index: Int) {
-        if (index < 0 || index >= steps.size || (!dimmed && index == currentSelectedIndex)) return
+        if (index < 0 || index >= steps.size || (!dimmed && !currentCommitsCurrentStep && index == currentSelectedIndex)) return
         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         currentOnSelect(steps[index])
     }
@@ -464,7 +474,7 @@ private fun EffortRail(
             )
             setProgress { value ->
                 val index = ModelPickerState.effortIndexForProgress(value, steps.size)
-                if (index >= 0 && index != selectedIndex) currentOnSelect(steps[index])
+                if (index >= 0 && (currentCommitsCurrentStep || index != selectedIndex)) currentOnSelect(steps[index])
                 index >= 0
             }
         }

@@ -200,6 +200,9 @@ struct SettingsProviderAccountsPage: View {
                         onSignInStarted: { if created == account { created = nil } }, onChange: { await model.load() }
                     )
                 }
+                if provider.driver == "aside" {
+                    SettingsProviderAsideShareThreadRow(shareActiveThreadMcp: provider.shareActiveThreadMcp)
+                }
                 if ProviderAccountIdentity.supportsSeparateAccounts(provider.driver) {
                     if environment.canManageProviders && environment.canMutateProviderInstance {
                         SettingsProviderAccountControls(environment: environment, provider: provider, client: client, onChange: { await model.load() })

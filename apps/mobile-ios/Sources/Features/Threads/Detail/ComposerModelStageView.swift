@@ -136,6 +136,17 @@ struct ComposerModelStageView: View {
         return state.visibleModels.filter(isFavorite)
     }
 
+    /// Scroll target when switching the active `providerSources` pill: selected model when present in the new source, else top row.
+    nonisolated static func sourceChangeScrollTarget(
+        rows: [ComposerModelOption],
+        selectedKey: String? = nil
+    ) -> (id: String, anchor: UnitPoint)? {
+        if let selectedKey, rows.contains(where: { $0.selectionKey == selectedKey }) {
+            return (selectedKey, .center)
+        }
+        return rows.first.map { ($0.selectionKey, .top) }
+    }
+
     private var heroCard: some View {
         VStack(spacing: 0) {
             if let account = state.headerAccount {
@@ -174,6 +185,13 @@ struct ComposerModelStageView: View {
                         if let key = state.selectedModel?.selectionKey {
                             proxy.scrollTo(key, anchor: .center)
                         }
+                    }
+                    .onChange(of: state.activeProviderSource?.id) { _, newSourceID in
+                        guard newSourceID != nil,
+                              state.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                              let target = Self.sourceChangeScrollTarget(rows: rows, selectedKey: state.selectedModel?.selectionKey)
+                        else { return }
+                        proxy.scrollTo(target.id, anchor: target.anchor)
                     }
                 }
             }
