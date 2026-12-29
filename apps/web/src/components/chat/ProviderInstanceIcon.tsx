@@ -129,10 +129,7 @@ export function resolveProviderInstanceAcpRegistryIconUrl(input: {
   );
 }
 
-/**
- * A provider's logo as a bare `<svg>` placed at (x, y), for drawing inside another SVG
- * where HTML cannot go. Falls back to a crisp monochrome CPU SVG glyph (never monograms).
- */
+/** Use a bare SVG with a CPU glyph fallback where an enclosing SVG cannot host HTML. */
 export function renderProviderGlyph(input: {
   readonly driverKind: ProviderDriverKind;
   readonly x: number;

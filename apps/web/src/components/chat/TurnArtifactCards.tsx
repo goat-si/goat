@@ -1,8 +1,5 @@
-// GOAT 2 (owner 2026-12-08, lane ART-UX): the artifacts a turn created or updated, one chip each after its answer, drawn
-// like the launched-thread cards (TurnThreadCards.tsx: icon tile, title, a one-line subtitle, a status at the right).
-// A click opens that artifact at that version in the right panel around the timeline (a Side Chat's is its main
-// thread's; the Artifacts page's panel when no thread view holds the timeline). An artifact lives on the machine that runs the thread: this host's own store, or the other
-// machine's through the connected host's Pen 2 forwarding (P1-D), whose text the host checks against its SHA-256.
+// Artifacts live on the thread's machine. The host checks remote text forwarded over Pen 2
+// against the artifact's SHA-256.
 import { turnItemDetailRevision } from "@goat2/client/runtime/work-log/itemDetail";
 import { use, useEffect, useId, useState, useSyncExternalStore } from "react";
 import type { MachineRef } from "@goat2/contracts-rs";
@@ -49,10 +46,7 @@ export function useThreadMachine(client: HostClient | null, threadId: string | n
   return internMachine({ nodeId, name });
 }
 
-/**
- * The chip that shows each artifact: among this turn's chips naming one artifact (the row's own, and those whose kept
- * output named it once read), the one with the newest version; on a tie the row's own.
- */
+/** Keep the newest version per artifact, preferring the row's own chip on ties. */
 export function artifactChipWinners(
   targets: ReadonlyArray<TurnArtifactTarget>,
   resolved: Readonly<Record<string, { readonly artifactId: string; readonly version: number }>>,
@@ -84,8 +78,7 @@ export function TurnArtifactCardsRow({ row }: { readonly row: Extract<MessagesTi
   const onResolved = (key: string, artifactId: string, version: number) => {
     setResolved((current) => (current[key]?.artifactId === artifactId && current[key]?.version === version ? current : { ...current, [key]: { artifactId, version } }));
   };
-  // One chip per artifact before the first three are picked, so a winner is never behind "+N more" while its
-  // duplicate shows, and the count counts artifacts (review r2).
+  // Deduplicate before slicing so an older chip cannot hide the winner or inflate the overflow count.
   const distinct = row.targets.filter((target) => {
     const artifactId = target.artifactId ?? resolved[target.key]?.artifactId ?? null;
     return artifactId === null || (winners.get(artifactId) ?? target.key) === target.key;
@@ -112,7 +105,6 @@ function TurnArtifactCard(props: {
   readonly target: TurnArtifactTarget;
   readonly machine: MachineRef | null;
   readonly panelThreadId: string | null;
-  /** Which chip shows each artifact (artifactChipWinners). */
   readonly winners: ReadonlyMap<string, string>;
   readonly onResolved: (key: string, artifactId: string, version: number) => void;
 }) {
@@ -140,7 +132,6 @@ function TurnArtifactCard(props: {
   useEffect(() => {
     if (result !== null && keptId !== null) onResolved(target.key, keptId, keptVersion);
   }, [result, keptId, keptVersion, target.key]);
-  // Another chip of this turn shows the same artifact at a newer version: one chip per artifact.
   if (artifactId !== null && (props.winners.get(artifactId) ?? target.key) !== target.key) return null;
   return (
     <ArtifactChip
@@ -156,10 +147,7 @@ function TurnArtifactCard(props: {
   );
 }
 
-/**
- * One artifact chip: the artifact's live record (title, kind, newest version) when it is known, what the
- * turn named otherwise. Also drawn under a live visual or page the person saved as an artifact (SavedArtifactChip).
- */
+/** Use the turn's metadata until the live artifact record is available. */
 export function ArtifactChip(props: {
   /** null while the turn names no artifact yet (its kept output is being read, or names none). */
   readonly artifactId: string | null;
@@ -239,7 +227,6 @@ export function ArtifactChip(props: {
   );
 }
 
-/** The panel thread's right panel (that version) when a thread view holds it, else the Artifacts page's panel. */
 export function openArtifactWhereThePersonIs(
   tab: { readonly artifactId: string; readonly machine: MachineRef | null; readonly title: string; readonly version: number | null },
   panelThreadId: string | null,
@@ -252,7 +239,6 @@ export function openArtifactWhereThePersonIs(
   openPanelTab(ref, (store) => store.openArtifact(ref, tab));
 }
 
-/** The chip under a live visual or page the person saved as an artifact (artifacts/savedArtifacts.ts). */
 export function SavedArtifactChip(props: { readonly threadId: string | null; readonly sourceKey: string }) {
   const saved = useSavedArtifact(props.threadId, props.sourceKey);
   const panelThreadId = usePanelThreadId(props.threadId);

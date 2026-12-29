@@ -6,13 +6,6 @@ import type { buildIssueItems } from "./composerIssueItems.ts";
 import { findThreadCard } from "../host/threadIdentity";
 import { remoteSurfaceMessage, useRemoteThreadMachine } from "../remote/RemoteSurfaceNotice";
 import { useNewThreadDraft } from "../newThreadDraft";
-// Live & client-local data sources for GOAT 2 composer triggers (@ / # / $ / /, W5-S2 + Web-S1/S2/S3 + U-23a).
-// - @ Files & folders: pluggable WorkspacePathSearchPort backed by host `workspace_search_entries` RPC
-// - @ Open browser tabs: client-local useGoat2BrowserTabsStore for the active thread key
-// - @ Threads: loaded cards plus host title search for older threads
-// - @ Models: live provider entries (enabled && probe.status !== "disabled" && !m.isLegacy, >= 2 query chars)
-// - $ Skills & / Slash commands: shared reactive globalSkillsFeed + composerSkillSlashSources.ts
-// - # Pull requests: pluggable source slot with honest empty state until P3-G WS frames land
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { effectiveThreadCwd } from "../host/threadCwd.ts";
 import { useWebLocale, webT, type WebLocale } from "../i18n/index.ts";
@@ -212,18 +205,15 @@ export interface UseComposerTriggerSourcesInput {
   readonly canClear?: boolean | undefined;
   readonly boardAvailable?: boolean | undefined;
   readonly interactionModeEnabled?: boolean | undefined;
-  /** Optional active provider driver for `BUILTIN_SKILL_PROVIDER_DRIVERS` gating (Web-S2). */
+  /** The driver gates legacy built-in skills when the unified catalog is unavailable. */
   readonly providerDriver?: string | null | undefined;
-  /** Optional provider-discovered skills (Web-S2, forward-compatible before Lane C/E wires `ProviderProbeResult.skills`). */
   readonly providerSkills?: ReadonlyArray<ServerProviderSkill> | null | undefined;
-  /** Optional provider-discovered slash commands (Web-S2, deduplicated against visible skills & gated to rangeStart === 0). */
+  /** Provider commands are filtered by prompt position and deduplicated against visible skills. */
   readonly providerSlashCommands?: ReadonlyArray<ServerProviderSlashCommand> | null | undefined;
   readonly compactSlashCommandAvailable?: boolean | undefined;
-  /** Optional host-advertised delivered built-in skills (Web-S2). */
   readonly deliveredBuiltInSkills?: ReadonlyArray<string> | null | undefined;
   /** Optional pluggable workspace path search port (defaults to host `workspace_search_entries` RPC). */
   readonly pathSearchPort?: WorkspacePathSearchPort | undefined;
-  /** Optional pluggable pull request suggestions slot (ready for P3-G WS frames). */
   readonly pullRequests?: ReadonlyArray<ComposerPullRequestSuggestion> | null | undefined;
   readonly pullRequestPort?: ComposerPullRequestPort | undefined;
   /** Optional overrides for deterministic unit/component tests. */
@@ -282,7 +272,6 @@ function defaultEmptyMessage(
   }
 }
 
-/** The default host-backed search port wired to client.workspaceSearchEntries. */
 function hostPathSearchPort(
   client: ReturnType<typeof useOptionalHostClient>,
   threadId: string | null | undefined,
@@ -379,7 +368,6 @@ export function useComposerTriggerSources(
 
   const activePort = pathSearchPort ?? defaultPort;
 
-  // `@` workspace files/folders async search state (debounced + cancellable).
   const [pathResult, setPathResult] = useState<{ entries: ReadonlyArray<WorkspacePathEntry>; target: { cwd: string; query: string; scope: string } | null }>({ entries: [], target: null });
   const [pathLoading, setPathLoading] = useState(false);
   const [pathError, setPathError] = useState<string | null>(null);

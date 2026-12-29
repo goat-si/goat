@@ -1,7 +1,6 @@
 // The lazy English strings this screen names (src/i18n/groups, P14-4b): registered before any of its modules render.
 import "../i18n/groups/bot.ts";
 import { useStableCallback } from "../lib/useLatest.ts";
-// The bot chat: the bot's session thread timeline, its composer and model picker.
 import { useWelcomeBotModel } from "../bot-home/useWelcomeBotModel.ts";
 import { Button as ProviderButton } from "../providers/ui.tsx";
 import { effectiveThreadCwd } from "../host/threadCwd.ts";
@@ -88,9 +87,8 @@ import { btn } from "./rail.tsx";
 function BotModelPicker({ bot, running, openRequestNonce, welcome, machineProviders }: { machineProviders: MachineProviders; bot: BotRowData; running: boolean; openRequestNonce?: number; welcome: ReturnType<typeof useWelcomeBotModel> }) {
   const client = useClient();
   const profileSelection = useHostSelector((s) => (bot.poolProfile ?? s.state.bots[bot.botId])?.defaultModelSelection, Object.is);
-  // A bot on another machine (a synced Hub bot): that machine's catalog; every change names it (update_bot via remoteBots,
-  // change_thread/stop_thread via remoteThreadCommands), then the Hub roster (bot.poolProfile) is read again. Locked with
-  // the reason when this host cannot forward it or the machine cannot be reached.
+  // Use the remote bot's catalog and route changes to its machine, then refresh the Hub roster.
+  // Lock changes if forwarding is unavailable or the machine is unreachable.
   const machine = bot.card?.machine ?? null;
   const remoteBots = useHostCapability(client, "remoteBots");
   const remoteThreadCommands = useRemoteThreadCommandsFlag();
@@ -145,8 +143,7 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
   const client = useClient();
   const providerEntries = useProviderEntries();
   const welcome = useWelcomeBotModel(client, bot.botId, bot.role === "main" && !bot.card?.machine);
-  // Another thread's card or send never re-renders this chat (Bot-Perf-UX-2): only this bot's sends are selected, and the
-  // cards map only when a card this bot's derivations read changes (botChatCards.ts, below).
+  // Select just this bot's sends and relevant cards so unrelated activity never redraws the chat.
   const snap = useHostSelector((s) => ({
     connection: s.connection,
     everConnected: s.everConnected,
@@ -159,8 +156,7 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
     shallowEqual,
   );
   const botAgentThreadKey = bot.card ? threadKey(bot.card.id, bot.card.machine) : bot.threadId;
-  // The view of a bot thread on another machine lives under its machine-scoped key (the store keys remote threads so);
-  // commands keep the raw id and name the machine.
+  // Remote views use machine-scoped keys. Commands send the raw id and machine separately.
   const chatKey = bot.threadId && bot.card?.machine ? threadKey(bot.threadId, bot.card.machine) : bot.threadId;
   const agents = useAgents(client, botAgentThreadKey);
   const agentIds = new Set<string>();
@@ -175,11 +171,9 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
   const [stoppingBackgroundWork, setStoppingBackgroundWork] = useState(false);
   const thread = useThread(chatKey);
   const view = useThreadView(chatKey);
-  // Bot entry: the composer below renders on this chat's first commit (the person can type at once); the timeline, whose
-  // rows scale with the loaded history, renders in the deferred render right after, so a bot click paints immediately.
+  // Mount the composer first so rendering a long history never delays typing.
   const timelineMounted = useDeferredMount();
   const inputRef = useRef<V1ComposerEditorHandle | null>(null);
-  // W3-Chat S2g: message Reply (a quote on the composer) and Copy, table copy, the unread jump pill and the document viewer.
   const polish = useBotChatPolish({ threadId: chatKey, lines: view?.lines, resultSeed: view?.botResultSeed, caughtUp: view?.caughtUp === true, onReply: (answer) => { if (editing !== null || dock.active === "question") { toastManager.add({ type: "warning", title: webTForLocale(editing !== null ? "threadView.quoteFinishEdit" : "threadView.answerQuestionFirst", undefined, locale) }); return; } composer.setQuotedMessage(quoteMessage({ markdown: answer.text, messageId: answer.key, authorKind: "bot", authorLabel: bot.name, authorBotId: bot.botId })); inputRef.current?.focusAtEnd(); } });
   const botCardSeq = bot.card?.appliedSeq ?? null;
   const botCardMachine = bot.card?.machine ?? null;
@@ -362,9 +356,7 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
     ...(onOpenComputerUseSettings ? { onOpenComputerUseSettings } : {}),
   });
   useStashMenuYieldsTo(triggers.open, composer.setStashMenuOpen);
-  // Lane C C5-3: the host stopped writing this bot's thread; nothing can be sent until its log is written again.
-  // P0 "A running thread looks finished": the card's run counts while the loaded log has not caught up (cardActiveRun),
-  // as in the bot's timeline, so Stop shows whenever the timeline says Working.
+  // Block sends while the log is unwritable. During catch-up, use the card's run so Stop agrees with the timeline.
   const cardRun = fenced ? null : cardActiveRun(bot.card, view?.lines ?? []);
   const activeRunId = thread.activeRunId ?? cardRun?.runId ?? null;
   const running = !fenced && (thread.activeRunId !== null || cardRun !== null);
@@ -457,7 +449,6 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
     locale,
   });
   const followUpBehavior = useFollowUpBehavior();
-  // S5c-C2: the model/offline dock above the composer and the reply captions (bot-home/BotModelDock.tsx).
   const modelDock = useBotModelDock({ bot, lines: view?.lines, outbox: ownOutbox, locale, mode: followUpModeOf(bot.card, { followUpBehavior, running, canPromoteToSteer: botCanSteer }), onOpenModelPicker: () => setModelPickerNonce((n) => n + 1), onOpenBotSettings, onOpenProviderSettings });
   const remoteThreadContextSupported = useRemoteThreadContextSupported(client);
   const runCommand = async (body: Parameters<typeof client.command>[0]) => {
@@ -495,7 +486,6 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
       setError(unsupportedRemote);
       return;
     }
-    // A question in the dock: Enter answers it (Next question / Submit).
     if (dock.active === "question") { await dock.beforeSend(snapshot.text); return; }
     const target = otherBotTarget(snapshot.botTarget, bot.botId);
     if (target && isSessionCommand(snapshot.text)) return setError(webTForLocale("composer.botTarget.commandRefused", { name: target.name }, locale));
@@ -518,8 +508,7 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
     // While a model change is pending the message stays in the composer (sending would race the change); an open
     // approval is declined only when the message really goes out.
     if ((!outgoingText && sentAttachments.length === 0) || modelChangePending(bot.threadId ?? `bot:${bot.botId}`)) return;
-    // #5628: one send from this draft at a time, also across a remount (another chat opened and this one again). Its
-    // message names the staged uploads, held until it has gone out or been refused; a second Enter meanwhile does nothing.
+    // Keep uploads reserved across remounts until the send settles so a second Enter cannot resend the draft.
     const endSend = uploads.beginSend?.();
     if (endSend === null) return;
     await (async () => {
@@ -550,10 +539,7 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
       if (sentAttachments.length > 0 || snapshot.largePastes.length > 0) uploads.clearSent(sentAttachments.map((a) => a.id), snapshot.largePastes.map((p) => p.id));
     })().finally(() => endSend?.());
   };
-  // A live-html visual's follow-up button (goat-viz followUp) sends its prompt to the bot, as the mobile bot chat does
-  // (GoatBotScreen.tsx onVisualFollowUp). While the bot cannot take a plain message (no model chosen, a model change
-  // pending, the dock holding drafts, a question or approval open in the dock, a queued message being edited) the
-  // prompt joins the composer after any text already there, so neither it nor the person's draft is lost.
+  // If the model, dock or queue edit blocks a normal send, append the visual's prompt without replacing the draft.
   const sendVisualFollowUp = ({ prompt }: { readonly prompt: string }) => {
     const text = prompt.trim();
     if (!text || fenced || !botCanSend(client, bot)) return;
@@ -615,13 +601,9 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
     return <P.Transcript root={{ "data-transcript": "" }}>{items}</P.Transcript>;
   };
 
-  // Worker threads are listed in the right panel (Tasks), not in the chat (owner 2026-11-30).
-  // Cmd+F / Ctrl+F: find in the bot conversation, like a thread (owner 2026-12-10).
   useThreadFindShortcut(chatKey ?? null, botChatOwnsFind);
   const startingTurn = !fenced && (thread.starting.length > 0 || hasActiveOutbox);
-  // Active Work pill: the bot's running workers, unless the composer's background-work banner (same inputs as
-  // V1ThreadComposerBannerStack below) already lists them while the bot is idle: a running worker is a subagent task
-  // there, and subagents hold the idle turn, so "holds" is exactly "the banner shows that work".
+  // Hide the pill when subagents hold an idle turn, since the composer banner already lists those workers.
   const composerShowsBackgroundWork =
     activeWork.length > 0 && bot.card && botAgentThreadKey && view
       ? pendingBackgroundWorkHoldsTurn({ parentThreadId: botAgentThreadKey, cards: effectiveBotCards, parentCard: bot.card, agents: agents.entries, runningItems: fenced ? BOT_NO_RUNNING : view.running, isParentRunning: running, fenced, localNodeId })

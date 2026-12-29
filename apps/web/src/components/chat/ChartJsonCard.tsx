@@ -77,7 +77,6 @@ export const ChartJsonCard = memo(function ChartJsonCard({
 
   const layout = activeSpec ? computeChartLayout(activeSpec, measuredWidth, { hiddenSeries }) : null;
 
-  // Invalid final JSON silently falls back to standard highlighted code block.
   if (!activeSpec || !layout) {
     if (isFinal) {
       return <>{fallback ?? null}</>;

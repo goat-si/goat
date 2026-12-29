@@ -1,18 +1,12 @@
-// The hosted web's blob cache: host-minted asset, Media Studio and avatar paths fetched over the Pen session (through
-// hostedHttp.ts's asset transport) into same-origin `blob:` URLs, with a 4-slot fetch queue, abortable callers, a MIME
-// allowlist, the 64 MiB cap, a bounded LRU and a byte budget for keyed entries. It is loaded on the first blob request
-// (fetchHostedAssetBlobUrl in hostedHttp.ts, or Media Studio's file cache), so none of it is in the web entry.
-// hostedHttp.ts's clear (host change, sign-out) empties it through registerHostedBlobCacheClear.
+// Load outside the web entry and clear on host change or sign-out. Only MIME-checked
+// assets up to 64 MiB fetched over Pen may become same-origin blob URLs.
 import { HOSTED_ASSET_MAX_BYTES, HOSTED_HTTP_ORIGIN, hostedAssetHttp, registerHostedBlobCacheClear } from "./hostedHttp.ts";
 
 /** Bounded blob LRU size (> combined upper cache capacities: assetUrls 256 + longLived 200 + surfaceIcons 256 = 712). */
 const MAX_HOSTED_ASSET_BLOBS = 768;
 
-/**
- * Byte budget for entries stored under a caller's `cacheKey` (Media Studio files, up to 64 MiB each). It evicts only
- * keyed, unpinned entries, so path-keyed chat assets and avatars, whose holders keep URLs without pinning, stay governed
- * by the entry cap above exactly as before.
- */
+// All entries with a cacheKey count toward the byte budget. Only unpinned ones can be evicted.
+// Chat and avatar consumers retain path-based URLs without pinning and rely on the entry cap.
 const MAX_HOSTED_KEYED_BLOB_BYTES = 384 * 1024 * 1024;
 
 /** Client-side concurrency cap ahead of PenFetcher's 16-waiter queue to prevent `fetch-busy` errors under burst loads. */
@@ -63,10 +57,7 @@ export type HostedBlobResult =
   | { readonly status: "cancelled" };
 
 export interface HostedBlobOptions {
-  /**
-   * Cache identity instead of the URL path. Media Studio passes item id, variant and content hash, because the host
-   * mints a new capability URL for the same file on every listing (crates/goat2-host-media-gen/src/file_tokens.rs).
-   */
+  // Media Studio keys by item, variant and content hash because each listing mints a new URL.
   readonly cacheKey?: string | undefined;
   /** Aborting drops this caller. The fetch is skipped only when every caller aborted before it took a slot. */
   readonly signal?: AbortSignal | undefined;
@@ -192,10 +183,7 @@ function evictOverBudget(): void {
   }
 }
 
-/**
- * Registers a callback invoked with the key of each unpinned entry the cache evicts (and revokes) to stay within its
- * entry and byte budgets, so a consumer that remembers the URL can drop it.
- */
+/** Drop remembered URLs when budget eviction revokes them. */
 export function onEvictHostedAssetBlob(listener: (key: string) => void): () => void {
   blobEvictListeners.add(listener);
   return () => {
@@ -216,10 +204,7 @@ function clearBlobCache(): void {
 
 registerHostedBlobCacheClear(clearBlobCache);
 
-/**
- * Keeps a cached entry (or one still loading) out of eviction while a consumer shows its URL. Works before the key is
- * cached. Release once; a clear still revokes pinned entries (host change and sign-out).
- */
+// Pin even before loading finishes. Release once. Host changes and sign-out revoke even pinned URLs.
 export function retainHostedAssetBlob(key: string): () => void {
   pins.set(key, (pins.get(key) ?? 0) + 1);
   let released = false;
@@ -232,7 +217,6 @@ export function retainHostedAssetBlob(key: string): () => void {
   };
 }
 
-/** The cached `blob:` URL for a key (a `cacheKey` or a normalized path), without any network work. */
 export function peekHostedAssetBlob(key: string): string | null {
   const entry = blobCache.get(key);
   if (!entry) return null;
@@ -354,11 +338,8 @@ function startHostedBlobFetch(
   return flight;
 }
 
-/**
- * Loads a host-minted path (one of HOSTED_ASSET_PREFIXES) over the open Pen E2EE session into a same-origin `blob:` URL backed by a bounded LRU cache, and says why when it cannot: offline,
- * unsafe MIME types (e.g. HTML/SVG), oversized payloads (> 64 MiB), an HTTP failure, or a cancel (every caller aborted
- * before the fetch started, or the hosted session epoch changed mid-flight).
- */
+// Fetch host-minted paths over the Pen session. Distinguish offline, unsafe MIME, size and HTTP
+// failures from cancellation when all callers abort before dispatch or the session changes.
 export function loadHostedAssetBlob(relativeUrl: string, options: HostedBlobOptions = {}): Promise<HostedBlobResult> {
   const normalizedPath = normalizeHostedAssetPath(relativeUrl);
   if (!normalizedPath) return Promise.resolve({ status: "failed", reason: "invalid" });

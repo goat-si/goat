@@ -1,6 +1,4 @@
-// External store for ProofTimelineCard (useSyncExternalStore; zero React useEffect hooks).
-// Handles authenticated fetching of `/api/control/proofs/{threadId}` and bounded object-URL
-// frame previews with automatic timer and URL.revokeObjectURL cleanup on last unsubscribe.
+// ProofTimelineCard fetches authenticated proofs and keeps a bounded set of frame preview URLs.
 import { hostAuthToken, hostHttpBase } from "../host/hostHttpBase.ts";
 import { isRecord } from "~/lib/records.ts";
 
@@ -143,11 +141,7 @@ function parseProofList(raw: unknown): ReadonlyArray<ProofTimelineRecord> {
   return out;
 }
 
-/**
- * Create a self-contained proof timeline controller for one `(threadId, cellId)` pair.
- * Starts fetching on the first subscriber and cleans up timers + blob URLs when all
- * subscribers disconnect.
- */
+/** Fetch on first subscription per thread and cell. Release timers and blob URLs on the last unsubscribe. */
 export function createProofTimelineController(
   threadId: string,
   cellId: string,

@@ -1,6 +1,3 @@
-// Active Temporary Web Sessions + Real-Time Alert + Pending Phone Approval-Key Confirmation card,
-// mounted inside existing Settings > Account (keeps Settings IA strictly at 5 groups · 15 pages).
-// Recessed Precision / Layered Neutral tokens, ZERO useEffect hooks, ZERO accent bars.
 import { useState, useSyncExternalStore, type CSSProperties } from "react";
 import {
   useWebSessionsStore,

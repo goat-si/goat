@@ -1,4 +1,3 @@
-// The app root: scene gating, the providers and app-wide mounts around the workspace.
 import { Suspense, useEffect, useState, type ReactNode } from "react";
 import { useClient, useHostSelector } from "../host/HostProvider.tsx";
 import type { StorageCleanupFeed } from "@goat2/client";
@@ -56,12 +55,8 @@ export function App({ ui: store, scene }: { ui: UiStore; scene: string | null })
   const refused = useHostSelector((s) => s.accessRefused, Object.is);
   if (refused && !isHostedBrowserOrigin()) return <Disconnected />;
   if (effectiveScene === "2D0-1") return <div style={{ height: "100%", overflow: "auto" }}><FaceGallery renderFace={(face, size, state) => <GalleryFace face={face} size={size} state={state} />} /></div>;
-  // The inbox bridge stays mounted in every mode: the rail count and the inbox read it (gap G6).
-  // Thread notifications run in every mode too (P5-N; v1 starts them at app start).
-  // Built-in browser tabs are hosted once at the app root (P3-B; v1 mounts ElectronBrowserHost at its root): a tab's
-  // <webview> keeps its page while its panel tab is hidden or another thread is open.
-  // App-root overlays (ToastProvider, AnchoredToastProvider, ConfirmDialogHost) stay mounted across every mode inside
-  // a sibling [data-v1] boundary, while a non-DOM context tells sub-screens on render 1 not to mount duplicate toasts.
+  // Keep inbox counts, notifications and browser pages alive across modes. Mount overlays once inside [data-v1]
+  // and signal their presence through context before child screens can mount duplicate toasts.
   return <WithProviders><V1AppRootOverlay><InboxBridge /><NotificationsMount ui={store} /><ProjectCloneMount /><ComputerUseEmergencyStopCoordinator /><RemoteViewerIndicator /><DeviceSystemCoordinator />
     {/* v1 routes/__root.tsx:273-274: keep disk and cleanup notices mounted in every mode. */}
     <V1Boundary style={{ display: "contents" }}><V1DiskPressureNotificationCoordinator /><V1WorktreeCleanupNotice /><DesktopRestartCoordinator /></V1Boundary>
@@ -76,7 +71,6 @@ function ProjectCloneMount() {
   return <V1Boundary style={{ display: "contents" }}><V1ProjectCloneToastCoordinator /></V1Boundary>;
 }
 
-/** Thread notifications and the dock badge (the count of what waits on the person, PRD part6/health.md 알림). */
 function NotificationsMount({ ui }: { ui: UiStore }) {
   const client = useClient();
   useEffect(() => {
@@ -130,7 +124,6 @@ export function WithProviders({ children }: { children: ReactNode }) {
       watch: (cb) => client.watchStorageCleanup(cb as (feed: StorageCleanupFeed) => void),
       respond: async (input) => { const result = await client.respondWorktreeCleanupPreview(input); if (!result.ok) throw new Error(result.error?.message ?? "Worktree cleanup failed."); },
     });
-    // P5-U: the snooze menu and Settings > General snooze rows read the host's snooze settings (C5-32).
     const stopSnoozeSettings = connectSnoozeSettings(client);
     // Sync appearance theme mode, palettes, and custom/environment themes with host appearance state (localStorage cache fallback).
     const stopAppearanceHost = connectAppearanceHost(client);
@@ -152,7 +145,6 @@ export function WithProviders({ children }: { children: ReactNode }) {
   return <ProvidersProvider port={port}>{children}</ProvidersProvider>;
 }
 
-/** The face gallery's faces (board 2D0-1): v1's face engine in a given state. */
 function GalleryFace({ face, size, state }: { face: Parameters<RenderFace>[0]; size: number; state: Parameters<RenderFace>[2] }) {
   return <V1BotFaceAt shape={face.shape} color={face.color} main={face.main} size={size} place={size === 160 ? "header" : "list"} state={state} />;
 }

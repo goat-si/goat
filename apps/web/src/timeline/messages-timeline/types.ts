@@ -297,10 +297,7 @@ export interface MessagesTimelineRowsProjection {
   readonly rows: MessagesTimelineRow[];
 }
 
-/**
- * Runless (imported V1) turns and work after a steer fold under synthetic
- * keys, so the entry's own run id is not enough to open them.
- */
+/** Imported turns and post-steer segments use synthetic fold keys, so a run id alone cannot open them. */
 export type TimelineFoldInput = Pick<
   MessagesTimelineRowsInput,
   | "timelineEntries"

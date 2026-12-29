@@ -1,5 +1,3 @@
-// Shared per-client fleet feed external store (zero useEffects).
-// Split from useFleetFeed.ts so tests mocking useFleetFeed.ts remain 100% compatible.
 import { useSyncExternalStore } from "react";
 import type { FleetSnapshot } from "@goat2/contracts-rs";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";

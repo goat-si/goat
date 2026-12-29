@@ -1,7 +1,5 @@
-// Settings › Storage › Disk usage › Compact storage, from the host's compact_storage (served when
-// host_status.storageCompact is true; crates/goat2-host-ws/src/ws/storage_compact.rs). The host seals the history and
-// packs the tool output of threads idle for a week; every thread reads the same afterwards. One pass works about ten
-// seconds and says how many idle threads it did not reach.
+// compact_storage seals history and packs tool output for threads idle a week without changing reads.
+// A pass lasts about ten seconds and reports how many eligible threads remain.
 import { useRef, useState, useSyncExternalStore } from "react";
 import type { StorageCompaction } from "@goat2/contracts-rs";
 import type { HostClient } from "../../host/client.ts";

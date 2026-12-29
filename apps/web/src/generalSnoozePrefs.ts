@@ -65,9 +65,7 @@ export const DEFAULT_GENERAL_SNOOZE_SETTINGS: GeneralSnoozeSettings = {
   snoozeLimitedThreads: false,
 };
 
-/** The host's presets narrowed to v1's closed day union for the lifted UI. A preset with a day this build does not know
- * (written by a newer host) is set aside: update_settings refuses unknown days, so it cannot be saved back; Settings says
- * so (unknownPresetCount) before an edit replaces the list. */
+// update_settings rejects unknown days. Warn before an edit replaces the host list and drops those presets.
 export function narrowHostSnoozePresets(presets: ReadonlyArray<HostSnoozePreset>): {
   readonly known: ReadonlyArray<SnoozePresetSetting>;
   readonly unknownCount: number;
@@ -117,7 +115,6 @@ function fromHost(settings: HostSettings): SnoozeStore {
   };
 }
 
-/** Feeds the store from the host's settings and saves through it; returns the disconnect. One caller (App.tsx). */
 export function connectSnoozeSettings(client: HostClient): () => void {
   writer = client;
   const stop = client.watchSettings((settings) => {
@@ -155,9 +152,7 @@ export function subscribeSnoozeSettings(listener: () => void): () => void {
   };
 }
 
-/** Saves a change on the host (update_settings with only the changed fields). The new value shows at once; a refusal
- * puts the host's value back and calls onRefused with the host's message. Returns false when nothing was sent (invalid
- * presets, or the host's settings are not live). */
+/** Optimistic saves roll back on refusal and report the host's message. False means no request was sent. */
 export function updateSnoozeSettings(
   patch: Partial<GeneralSnoozeSettings>,
   onRefused?: (message: string) => void,

@@ -1,13 +1,3 @@
-// The model picker of composer controls v23 (Wave 5E), split out of ModelChip.tsx: one recessed tray with three fixed,
-// full-height columns, so the panel keeps the same size for every model. Left, the provider rail (Favorites, the
-// providers you added with their status dots, + to add one anchored at the bottom) scrolls on its own. In the middle,
-// the only raised card: a borderless search line, the model list (the selected model reads as a tonal row with a heavier
-// name, no check mark; a star shows on hover and stays when starred) and a 36px footer where speed and every other
-// option are dropdowns. Right, on the tray itself, the vertical effort fader with the Persistent (∞) switch on top.
-// A provider with several accounts is one rail icon: the list header switches between them (AccountSwitcher.tsx), and a
-// bar under the footer says when the chosen model runs on another account than the default.
-// A provider that needs you says what is missing above its dimmed list, with one button (ModelPickerSetup.tsx), in its own
-// tab, in search and in Favorites. A provider that is ready but lists no models offers a refresh (NoModelsYet below).
 import "../i18n/groups/providers.ts";
 import { useRef, useState, type ReactNode } from "react";
 import { useWebT } from "../i18n/index.ts";
@@ -49,11 +39,7 @@ import "./composerControls.css";
 /** Default choices whose name says nothing on its own: the footer shows the option's name instead. */
 const GENERIC_DEFAULT = /^(standard|default|normal|none|auto)$/i;
 
-/**
- * The 3-column model picker (v23): provider rail, the raised list card with its dropdown footer, and the effort fader.
- * Opens on the currently selected model's provider tab without auto-focusing Search; picking a model keeps the panel
- * open so effort, speed and options follow it.
- */
+/** Open on the selected provider without focusing search. Keep the picker open after selection for option edits. */
 export function ModelPicker({ entries, loaded = true, selection, activeSelection, width, onPick, onClose, locked = null, switchingStopsTurn = false, remote = false, machine = null, onOpenProviders, persistence, accountScope = "here" }: {
   accountScope?: AccountScope;
   persistence?: PersistenceChoice | undefined;
@@ -83,7 +69,7 @@ export function ModelPicker({ entries, loaded = true, selection, activeSelection
     : t("providers.modelChip.handoffReady");
   const favorites = useFavorites();
   const favoriteSet = new Set(favorites);
-  // goat-si/goat#4257: the rail lists providers in the person's order from Settings > Providers (this machine's).
+  // The rail follows this machine's provider order even when browsing remote models.
   const savedOrder = useProviderOrder({ scoped: false });
   const providerOrder = savedOrder.order;
   // Accounts: one rail icon per driver, numbered and defaulted as the machine that owns them says. When it is not known
@@ -94,7 +80,6 @@ export function ModelPicker({ entries, loaded = true, selection, activeSelection
   const providers = [...added.filter((e) => matchesProviderLock(e, locked)), ...added.filter((e) => !matchesProviderLock(e, locked))];
   const accountName = useAccountName();
   const now = useMinuteNow();
-  // The account whose list shows in each group, once the person switched it here.
   const [viewed, setViewed] = useState<Readonly<Record<string, string>>>({});
   const [accountMenu, setAccountMenu] = useState(false);
   const accountPill = useRef<HTMLButtonElement>(null);
@@ -112,8 +97,7 @@ export function ModelPicker({ entries, loaded = true, selection, activeSelection
   const groupOf = (instanceId: string) => groups.find((g) => g.accounts.some((a) => a.instanceId === instanceId));
   const [query, setQuery] = useState("");
   const q = query.trim().toLowerCase();
-  // #5664: no provider is on, so there is nothing to pick yet: the list says so (ModelPickerNoProviders.tsx). A list that
-  // has not arrived says it is loading instead.
+  // Distinguish an empty provider list from one that has yet to load.
   const noProviders = providers.length === 0 && !q;
   // Default to the currently selected model's provider, falling back to first unlocked provider or Favorites.
   const defaultTab = groups.find((g) => g.accounts.some((a) => a.enabled && a.instanceId === selection.instanceId) && matchesProviderLock(g.shown, locked))?.key
@@ -166,7 +150,6 @@ export function ModelPicker({ entries, loaded = true, selection, activeSelection
 
   const sections: Section[] = [];
   if (q) {
-    // Non-empty search: search across all unlocked providers, grouped cleanly by provider.
     for (const p of providers) {
       if (!matchesProviderLock(p, locked)) continue;
       const matched = p.probe.models.filter((m) => `${m.name} ${m.slug} ${m.subProvider ?? ""} ${title(p)}`.toLowerCase().includes(q));
@@ -177,8 +160,7 @@ export function ModelPicker({ entries, loaded = true, selection, activeSelection
       sections.push({ key: p.instanceId, title: title(p), entry: p, handoffHint: switchesProviderWithHandoff(p), blocks: [{ entry: p, need, rows: sortStarredFirst(p, matched) }] });
     }
   } else if (active === "favorites" && !noProviders) {
-    // Dedicated Favorites tab: always reachable even when empty; lists only starred models from unlocked providers.
-    // The rows keep their order; a provider that needs a step has its strip right above its own dimmed rows.
+    // Keep Favorites reachable when empty and place each setup step above the rows it affects.
     const blocks: Block[] = [];
     for (const p of providers) {
       if (!matchesProviderLock(p, locked)) continue;
@@ -191,7 +173,6 @@ export function ModelPicker({ entries, loaded = true, selection, activeSelection
     }
     sections.push({ key: "favorites", title: t("providers.modelChip.favorites"), entry: null, handoffHint: false, blocks });
   } else {
-    // Per-provider single-tab view: render ONLY the selected provider (never concatenate other providers below it).
     const group = activeGroup;
     const p = group?.shown;
     if (group && p) {
@@ -349,7 +330,6 @@ export function ModelPicker({ entries, loaded = true, selection, activeSelection
                               : rowHandoffHint
                                 ? handoffHintText
                                 : undefined;
-                        // Selection reads as a tonal fill and a heavier name (no check mark), as in the v23 picker.
                         return (
                           <div key={entry.instanceId + "/" + model.slug} role="listitem" data-model-row-item="" data-selected={selected ? "true" : undefined}
                             style={{ opacity: blocked ? 0.5 : 1 }}>
@@ -396,8 +376,7 @@ export function ModelPicker({ entries, loaded = true, selection, activeSelection
           <div data-model-footer-group="end">
             {footerOptions.map((o) => {
               const chosen = o.choices[o.index];
-              // A switch reads "Web search" when on and "Web search: Off" when off; a select shows its choice ("1M",
-              // "Plan"), or its own name while it sits on a generic default ("Cyber Access", not a second "Standard").
+              // Generic values like Standard need the option label to distinguish adjacent controls.
               const shownValue = typeof chosen?.value === "boolean" ? (chosen.value ? o.label : o.label + ": " + chosen.label)
                 : chosen && !(chosen.isDefault && GENERIC_DEFAULT.test(chosen.label)) ? chosen.label : o.label;
               return (
@@ -445,18 +424,13 @@ export function ModelPicker({ entries, loaded = true, selection, activeSelection
 
 type SetupStep = { readonly entry: ServerProviderEntry; readonly need: NeedsYou | null };
 
-/** Two accounts of one provider that both wait for the same program: one install serves both. An account with its own
- * program path is not helped by that install, so it keeps its own strip. */
+/** A shared install cannot repair an account with a custom program path. */
 function sharesInstall(a: SetupStep, b: SetupStep): boolean {
   return a.need === "install" && b.need === "install" && accountGroupKey(a.entry) === accountGroupKey(b.entry)
     && ![a.entry, b.entry].some((e) => e.config?.includes("binaryPath"));
 }
 
-/**
- * A provider that is ready but lists no models: says so, checks it again, or opens its page in Settings > Providers.
- * A picker for another machine (ownMachine false) offers no refresh, because the call may go to this machine's host:
- * ScopedProviderEntries keeps its port.
- */
+/** ScopedProviderEntries can retain the local port, so a remote picker cannot safely offer refresh. */
 function NoModelsYet({ entry, ownMachine, onOpen }: { entry: ServerProviderEntry; ownMachine: boolean; onOpen: (() => void) | null }) {
   const t = useWebT();
   const call = useProviderCall();
@@ -480,11 +454,7 @@ function NoModelsYet({ entry, ownMachine, onOpen }: { entry: ServerProviderEntry
   );
 }
 
-/**
- * The picker's right column: the circular Persistent (∞) switch when the model offers it, the current level, and a
- * full-height vertical fader on the tray (no card around it). A model with a thinking switch gets Off / On; a model with
- * no reasoning keeps the column mounted, dimmed at Off, so the picker never changes width.
- */
+/** Keep the effort column mounted at Off for models without reasoning so the picker width stays fixed. */
 function EffortFaderColumn({ selection, model, persistence, onPick }: { selection: Selection; model: ServerProviderModel | undefined; persistence?: PersistenceChoice | undefined; onPick: (s: Selection) => void }) {
   const t = useWebT();
   const track = resolveEffortTrack(selection, model);
@@ -513,12 +483,7 @@ function Star({ filled, size = 14 }: { filled: boolean; size?: number }) {
   );
 }
 
-/**
- * A rail button (30px). A provider that needs you: icon dimmed (0.55 for crisp contrast on dark surfaces), status dot
- * at full opacity (board 2O3S-0). A provider a started thread's lock rules out: disabled at half opacity (v1
- * ModelPickerSidebar.tsx:139-160), unless it needs you: its tab then opens the sign-in panel (owner 2026-11-30). The
- * chosen tab is a tonal tile, with no side bar and no divider line.
- */
+/** Locked providers still open for sign-in. Dim only the icon in that case so the status dot keeps its contrast. */
 function RailButton({ children, label, active, need = null, underWay = false, lockedOut = false, description, railId, add = false, onClick }: { children: ReactNode; label: string; active: boolean; need?: NeedsYou | null; underWay?: boolean; lockedOut?: boolean; description?: string | undefined; railId?: string; add?: boolean; onClick: () => void }) {
   const needs = need !== null;
   const ring = active ? "var(--surface-row-selected, var(--goat2-popover-selected))" : "var(--surface-bevel-outer, var(--goat2-surface-muted))";

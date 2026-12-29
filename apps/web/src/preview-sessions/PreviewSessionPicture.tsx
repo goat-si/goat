@@ -174,11 +174,7 @@ function scaleClientPoint(
   };
 }
 
-/**
- * `agentCursor`: draw the card's run's app cursor over the live picture (v1 PreviewSessionThumbnail.tsx:262-268).
- * Pairs `frame.cursorState` / `frame.cursor` directly when carried on the frame, or falls back to the window-scoped
- * live cursor stream with `cursorAt < capturedAt` freshness checking so multi-card live frames work accurately.
- */
+/** Prefer the frame's cursor. A live fallback must pass the window and freshness checks in pairLiveFrameCursor. */
 export function PreviewSessionPicture({
   card,
   stopped = false,

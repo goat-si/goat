@@ -95,12 +95,8 @@ export function grantLabel(value: ComputerUsePermissions["accessibility"] | unde
         : "settings.permissions.grant.unknown",
   );
 }
-/**
- * This page runs only in the desktop app, where the renderer's Notification.permission comes from Electron's session
- * permission handler and never from the OS (macOS answers through UNUserNotificationCenter, which Electron 45 does not
- * expose). The row points at the system's settings instead of repeating an answer it cannot read
- * (docs/design/macos-first-run-update.md finding 5; backlog P2 "Notification permission state on macOS").
- */
+/** Electron 45 reports session permissions through Notification.permission and cannot query
+ * macOS UNUserNotificationCenter. Direct the user to OS settings for the actual grant. */
 export function notificationLabel(): string {
   return webT("settings.permissions.notification.system");
 }
@@ -128,7 +124,6 @@ export function watchVisiblePermissions(
   };
 }
 
-/** The permissions are the rows of one card; its hairlines start at the text. */
 const ROWS_CARD = { ...CARD_SURFACE, padding: "4px 16px" } as const;
 
 const rows: ReadonlyArray<{ pane: Pane; titleKey: WebTranslationKey; descriptionKey?: WebTranslationKey }> = [

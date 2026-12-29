@@ -532,11 +532,7 @@ function classifySinglePrStatus(
   };
 }
 
-/**
- * Summarizes the single worst state across all linked PRs for the compact header chip dot.
- * Severity order: failing checks / merge conflict / changes requested -> pending checks ->
- * open/approved/passing -> merged -> draft/closed.
- */
+/** The compact header has one dot, so the most severe linked PR determines its status. */
 export function deriveWorstPullRequestStatus(
   pullRequests: ReadonlyArray<PullRequestSummary>,
   detailsByKey?: Readonly<Record<string, PullRequestDetail>>,

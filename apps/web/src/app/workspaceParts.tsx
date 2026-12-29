@@ -18,9 +18,6 @@ import { useNavigate } from "~/npm-shims/tanstack-react-router.tsx";
 import { BootScreen } from "../shell/BootScreen.tsx";
 import { SidebarResizeHandle, type useThreadSidebarWidth } from "../surfaces.shell.ts";
 
-/** Card-driven workspace effects subscribe to the host directly: thread read baselines (threads/readState.ts), remote threads' read marks sent to the machine that
- * owns them (threads/useRemoteReadSync.ts), and the desktop bridges (deep links, the power-save hold while a local run
- * is active). */
 export function WorkspaceCardSync({ ui, setUi, rows }: { ui: ReturnType<typeof useUi>[0]; setUi: ReturnType<typeof useUi>[1]; rows: BotRowData[] }) {
   const client = useClient();
   useReadBaselines(ui, setUi);
@@ -36,9 +33,7 @@ export function WorkspaceCardSync({ ui, setUi, rows }: { ui: ReturnType<typeof u
     hasRunningLocal, rows: rows.map((row) => ({ botId: row.botId, threadId: botThreadKey(row) })), activeThreadId: ui.mode === "threads" ? ui.threadId : null, setUi,
     ready: cardsCaughtUp, keepAwakeWhileAgentsWork,
   });
-  // Perf-R1: view changes and stream state for the desktop app's idle memory reclaim; P14-6: and for the page's own
-  // (lib/idleMemoryReclaim.ts), which keeps highlighters while a turn streams, in every browser. Scoped to the
-  // currently visible thread(s) so background turns on other machines in a multi-machine fleet never starve reclaim.
+  // Keep highlighters during visible streams. Background turns on other machines must not starve idle memory reclaim.
   const activeBotRow = ui.mode === "bots" ? rows.find((row) => row.botId === ui.botId) : undefined;
   const activeBotThreadId = activeBotRow ? botThreadKey(activeBotRow) : null;
   const streaming = useCardsSelector((s) => hasVisibleRunningThread(s.state.cards, ui, activeBotThreadId), Object.is);
@@ -46,7 +41,6 @@ export function WorkspaceCardSync({ ui, setUi, rows }: { ui: ReturnType<typeof u
   return null;
 }
 
-/** The sidebar in its own column, with the handle at its edge that sets the width. */
 export function DockedSidebar({ size, children }: { readonly size: ReturnType<typeof useThreadSidebarWidth>; readonly children: ReactNode }) {
   return (
     <div data-resizable-sidebar="">
@@ -56,8 +50,6 @@ export function DockedSidebar({ size, children }: { readonly size: ReturnType<ty
   );
 }
 
-/** The cards map for a screen that lists cards (usage, settings, the split pane and its picker): it re-renders with the
- * cards, the workspace around it does not. */
 export function WithHostCards({ render }: { render: (cards: HostState["cards"]) => ReactNode }) {
   const cards = useCardsSelector((s) => s.state.cards, Object.is);
   return <>{render(cards)}</>;
@@ -88,7 +80,6 @@ function hostStartRetryHint(webT: ReturnType<typeof useWebT>): string {
   return webT("app.hostStartMenuHint", { menu: `${webT("desktop.file")} › ${webT("desktop.startHost")}` });
 }
 
-/** The port another server holds when the desktop says the host could not bind it (#5624). */
 function readDesktopBusyPort(): number | null {
   const endpoint = desktopHostEndpoint();
   return endpoint?.status === "down" && endpoint.reasonKind === "port_busy" && endpoint.port !== undefined ? endpoint.port : null;
@@ -97,9 +88,7 @@ function readDesktopBusyPort(): number | null {
 const DOWN_REASON_STYLE: CSSProperties = { maxWidth: 480, padding: "8px 12px", borderRadius: "calc(var(--radius-control) - 2px)", border: "1px solid var(--goat2-border, #ECECEC)", background: "var(--goat2-surface-subtle, #FAFAFA)", color: "var(--goat2-ink, #111215)", fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace", fontSize: 12, lineHeight: "17px", overflowWrap: "anywhere" };
 const DOWN_HINT_STYLE: CSSProperties = { maxWidth: 440, fontSize: 12, lineHeight: "17px", color: "var(--goat2-faint, #8F8F8F)" };
 
-/** Shell-level H-41 reconnect & disk-full banner for screens without ThreadColumn or BotChat. It has its own row below the
- * top bar (Workspace renderTopBar), so it never lies over a page's head, tabs or search. While the host is away the row
- * keeps the height of the tallest text it shows on the way back, so its turns between lost and reconnecting move nothing. */
+/** Screens without a chat reserve a row below the top bar. Keep its tallest height during reconnect to avoid jumps. */
 export function WorkspaceStatusBannerFallback() {
   const client = useClient();
   const locale = useWebLocale();
@@ -133,7 +122,6 @@ export function WorkspaceStatusBannerFallback() {
   );
 }
 
-/** The host refused this device: why that can be, what helps, and Try again. */
 function RefusedDevice() {
   const webT = useWebT();
   const client = useClient();
@@ -162,11 +150,7 @@ export function Disconnected() {
   );
 }
 
-/**
- * Before the first account answer the workspace has nothing to show, so a host that is not reachable keeps the boot
- * screen: it says GOAT is connecting while the socket retries, and why it stopped when the host refused this device or
- * the desktop reported the host down for good (the same diagnostic as Disconnected, without a busy hairline).
- */
+/** Until the first account response, keep the boot screen through retries and explain terminal failures there. */
 export function BootDisconnected() {
   const webT = useWebT();
   const client = useClient();
@@ -189,9 +173,7 @@ export function BootDisconnected() {
   return <BootScreen phase="connecting" retry={bootRetry(client)} />;
 }
 
-/** Why the desktop's host stopped for good and how to retry, while the page is not connected: a port another app holds
- * (#5624) named in the person's language with the raw line under Technical details, else the raw reason. Either way
- * the retry names a control the platform has (#5725, #5906: Windows and Linux hide the File menu). */
+/** Localize busy-port errors and keep the raw reason available in Technical details. */
 function HostDownDiagnostic() {
   const webT = useWebT();
   const connection = useCardsSelector((s) => s.connection, Object.is);
@@ -224,8 +206,7 @@ function HostDownDiagnostic() {
   );
 }
 
-/** #5906: a workspace that already has a bot or threads shows its chat while the host is down, which only said
- * "offline" and hid the cause the desktop had classified. This strip carries the same diagnostic above it. */
+/** Once chat is visible, show the desktop's failure reason above it instead of on the boot screen. */
 export function DesktopHostDownBanner() {
   const connection = useCardsSelector((s) => s.connection, Object.is);
   const refused = useCardsSelector((s) => Boolean(s.accessRefused), Object.is);

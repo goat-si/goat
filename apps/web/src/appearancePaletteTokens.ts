@@ -1,6 +1,4 @@
-// The CSS custom properties a palette paints, in the order the applier sets them (appearanceThemeImport.ts
-// applyThemePaletteToDom). Pure: the applier and the boot cache (appearanceBootCache.ts) both read this list, so the
-// colours theme-boot.js paints before the app loads are the ones the app paints after it.
+// Share declarations with the boot cache so the first paint matches the applied palette.
 import type { ThemeAppearance } from "@goat2/client/theme-palettes";
 import { pickReadableForeground, semanticShellTokens } from "./appearancePaletteScope.ts";
 
@@ -139,10 +137,7 @@ export function toHexColor(rgb: { readonly r: number; readonly g: number; readon
   return `#${channel(rgb.r)}${channel(rgb.g)}${channel(rgb.b)}`;
 }
 
-/**
- * Keeps <meta name="theme-color"> equal to the painted background (null removes it). The Desktop shell reads it
- * through did-change-theme-color to paint its next window in that colour before the page loads.
- */
+/** Desktop uses did-change-theme-color to paint the next window before its page loads. */
 export function syncThemeColorMeta(color: string | null): void {
   if (typeof document === "undefined" || !document.head) return;
   const existing = document.head.querySelector(`meta[name="theme-color"][${THEME_COLOR_META_ATTRIBUTE}]`);

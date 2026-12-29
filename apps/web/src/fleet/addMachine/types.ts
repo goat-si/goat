@@ -1,4 +1,3 @@
-// Shared types, fleet deduplication, join-input classification, and 1.75px monochrome SVGs for Add a machine.
 import type {
   CodeJoinResult,
   CodeJoinStarted,
@@ -18,7 +17,6 @@ export type AddMachineAnswer<T> =
   | { readonly ok: true; readonly value: T }
   | { readonly ok: false; readonly message: string };
 
-/** What Add a machine needs from the host (HostClient in the app; fakes in tests). */
 export interface AddMachinePort {
   readonly listHosts: () => Promise<AddMachineAnswer<SshHostList>>;
   /** Online tailnet computers (tailnet_peers_list). Absent on hosts without host_status.tailnetPeers. */
@@ -43,7 +41,6 @@ export interface AddMachinePort {
   readonly codeJoinFinish?: (joinId: string, confirm: boolean) => Promise<AddMachineAnswer<CodeJoinResult>>;
 }
 
-/** A machine already in this fleet, as Add a machine matches tailnet devices against it. */
 export interface AddMachineFleetMember {
   readonly nodeId: string;
   readonly name: string;
@@ -52,7 +49,6 @@ export interface AddMachineFleetMember {
   readonly penNodeId?: string | null;
 }
 
-/** The fleet Add a machine adds to, and how to open one of its machines (Settings > Machines detail). */
 export interface AddMachineFleet {
   readonly machines: ReadonlyArray<AddMachineFleetMember>;
   readonly open: (nodeId: string) => void;
@@ -124,12 +120,9 @@ function uniqueMemberByKey(key: string, fleet: AddMachineFleet): AddMachineFleet
   return matches.length === 1 ? (matches[0] ?? null) : null;
 }
 
-/** Resolve which tailnet peers are already in this fleet.
- * - Authoritative `peer.fleetNodeId` (produced by the host's fail-closed 1:1 4-tier matcher) is always respected.
- * - When `authoritativeOnly` is true (host advertises `machineInvite`, meaning it already ran the host matcher),
- *   never guess by name on the client so host-cleared collisions/disagreements stay unlinked.
- * - For legacy hosts without `machineInvite`, fall back to strict 1:1 MagicDNS/HostName matching across BOTH
- *   fleet members and tailnet peers (clearing any 2-to-1 peer collision or already-claimed member). */
+// Honor fleetNodeId. Hosts with machineInvite already resolved identities, so authoritativeOnly
+// must preserve their rejected matches. For older hosts, accept only unclaimed one-to-one
+// MagicDNS or hostname matches across both peers and fleet members.
 export function resolveLinkedMembers(
   peers: ReadonlyArray<TailnetPeer>,
   fleet: AddMachineFleet | undefined,
@@ -173,7 +166,6 @@ export type JoinInputKind =
   | { readonly kind: "token"; readonly token: string }
   | { readonly kind: "address"; readonly address: string };
 
-/** Auto-detect whether a pasted/typed value is a Pen 2 invite token or a LAN/Tailscale address. */
 export function classifyJoinInput(raw: string): JoinInputKind {
   const trimmed = raw.trim();
   if (trimmed === "") return { kind: "empty" };

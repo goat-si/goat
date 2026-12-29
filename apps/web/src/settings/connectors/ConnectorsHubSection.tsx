@@ -1,7 +1,4 @@
-// Unified Personal Connectors Hub embedded in Settings -> Skills & MCP (/settings/skills-mcp,
-// permanent alias /settings/connectors).
-// Strictly zero useEffect, zero manual memo hooks, zero raw hex, monochrome ink primary CTAs,
-// IME-safe forms, and Light/Dark semantic token parity.
+// /settings/connectors remains an alias for the hub in Skills & MCP.
 import type {
   BotReadOnlyAllowRecord,
   ConnectorHealthStatus,

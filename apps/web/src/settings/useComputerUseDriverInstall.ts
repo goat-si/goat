@@ -18,10 +18,7 @@ export interface ComputerUseDriverInstallState {
   readonly install: () => void;
 }
 
-/**
- * Runs one install at a time for `machine` (null: this host) and calls `onInstalled` once it is in place, so the
- * page checks the permissions again. A failure keeps the host's own message for the person.
- */
+/** Serialize installs for the selected machine and recheck permissions via onInstalled on success. */
 export function useComputerUseDriverInstall(input: {
   readonly client: { command(body: CommandBody, clientRequestId?: string): Promise<CommandResult> };
   readonly machine: MachineRef | null;

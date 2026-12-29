@@ -1,9 +1,5 @@
-// Non-destructive CSS Custom Highlight (`CSS.highlights`) controller for Screen-Share Privacy Mask mode.
-// Zero React hooks: attaches via mountPrivacyMask(), lazily loads privacyMaskPatterns.ts ONLY when enabled
-// (0 bytes in the entry bundle while OFF), uses StaticRange + WeakMap<Text> cache + rAF coalescing,
-// walks light DOM + open shadow roots (with clean shadow stylesheet teardown), and no-ops cleanly
-// in environments without CSS.highlights (jsdom / older browsers).
-// Note: browser CSS Custom Highlights apply to DOM Text nodes only (not replaced <input>/<textarea> values).
+// Load patterns only when enabled and cache text ranges across frames, including in open shadow roots.
+// CSS highlights cover DOM text only, excluding input and textarea values. Unsupported browsers do nothing.
 import { getPrivacyMaskEnabled, subscribePrivacyMask } from "./privacyMaskStore.ts";
 import type { PrivacyMaskSpan } from "./privacyMaskPatterns.ts";
 
@@ -167,10 +163,7 @@ function clearCssHighlight(trackedShadowRoots: Set<ShadowRoot>): void {
   }
 }
 
-/**
- * Mounts the app-wide Privacy Mask controller (non-React, 0 useEffect).
- * Reacts to preference toggles, cross-tab storage updates, and DOM mutations via rAF coalescing.
- */
+/** Coalesce preference changes, cross-tab updates and DOM mutations into animation frames. */
 export function mountPrivacyMask(root?: Element | null): () => void {
   if (typeof document === "undefined") return () => {};
 

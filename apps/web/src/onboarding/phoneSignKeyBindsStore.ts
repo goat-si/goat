@@ -1,7 +1,5 @@
-// External store for LocalUiOnly pending phone approval signing-key confirmations (C4 T4 zero-TOFU guard).
-// Consumes `host_status.phoneSignKeyBinds` over the existing WebSocket feed (0 HTTP polling when the host advertises
-// `phoneSignKeyBindsPush: true`), falling back to bounded visible-only HTTP polling ONLY when connected to an older
-// host without WS push (or in standalone test subscriptions without a HostClient). Zero useEffect hooks.
+// LocalUiOnly confirmations prevent trusting a phone signing key on first use.
+// Poll only while visible and without phoneSignKeyBindsPush (older hosts or standalone subscriptions).
 import { visibleInterval } from "../lib/visibleInterval.ts";
 import { resolveHostHttpConfig, type FleetHostHttpConfig } from "../fleet/fleetControlClient.ts";
 import {

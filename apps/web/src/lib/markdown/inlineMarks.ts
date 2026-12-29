@@ -1,6 +1,4 @@
-// How `:mark[text]{rank=1 tone=good}` reaches a Markdown tree. @goat2/client finds the marks in the source. Here the Markdown
-// parser skips their syntax at exactly those places, and what a mark covers is wrapped in a `mark` element. The source keeps
-// its offsets, which task edits and file citations rely on.
+// Skip mark syntax in place so task edits and file citations retain their source offsets.
 import {
   type InlineMark,
   type InlineMarkScan,
@@ -80,10 +78,7 @@ export const inlineMarkSyntax: Extension = { text: { [COLON]: skipSyntax, [RIGHT
 
 const AUTOLINKS: ReadonlySet<string | undefined> = new Set(["protocolAutolink", "wwwAutolink"]);
 
-/**
- * A bare address takes every character up to a space, so for it and the constructs it is made of, the text ends where mark
- * syntax starts. The parser itself still has to get the character that is there.
- */
+/** Bare URLs consume text until whitespace. End them at mark syntax but leave the character for the parser. */
 function endAtSyntax(construct: Construct, there: { code: Code } = { code: null }): Construct {
   return {
     ...construct,
@@ -197,10 +192,7 @@ function wrapChildren(node: TreeNode, marks: InlineMarkScan["marks"]): void {
   node.children = children;
 }
 
-/**
- * The parser, told where the mark syntax of its text is. It wraps what each mark covers, before a plugin replaces nodes. A mark
- * that starts inside emphasis and ends after it becomes one per part.
- */
+/** Wrap marks before plugins replace nodes. Split marks that cross emphasis boundaries. */
 export function parseWithInlineMarks<Parse extends (document: string, ...rest: never[]) => unknown>(
   parse: Parse,
   data: { micromarkExtensions?: Extension[] },

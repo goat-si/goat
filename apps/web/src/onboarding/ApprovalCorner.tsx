@@ -1,6 +1,5 @@
-// The corner where a computer or phone asks to join. It hangs below the top bar on the right, so it never lies over the
-// composer or an answer's buttons, and it can be put aside: it folds into a small button in the title bar
-// (joinAsidePlace.tsx) that says how many wait and opens the cards again. A new request opens it too. Inside a dialog that asks for the approval (approvalSlot.ts) it stays open.
+// Keep approvals clear of the composer and answer buttons. New requests reopen a folded corner,
+// and approval dialogs keep it open.
 import { useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { HintTooltip } from "../HintTooltip.tsx";

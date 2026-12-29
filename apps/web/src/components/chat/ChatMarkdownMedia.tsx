@@ -1,11 +1,5 @@
-// Seam (lane F / Wave 2C / goat2_chat_media_parity S2): replaces v1
-// apps/web/src/components/chat/ChatMarkdownMedia.tsx @98ff572b9c2.
-// Resolves workspace/tool-output/offloaded images and videos via GOAT 2's host asset URLs
-// (useAssetUrlState / useAssetUrlRefresh), reserves aspect-ratio frames to prevent layout jump,
-// keys by file identity to prevent flicker on URL refresh, uses lifted MediaVideoPlayer +
-// MediaActions, enforces strict media URL sanitization, and opens ExpandedImageDialog with full
-// turn/message gallery navigation.
-// Listed in docs/PROVENANCE.md (v1 bridge table).
+// Sanitize media URLs. Key frames by file identity so URL refreshes don't remount them.
+// Reserve the aspect ratio to keep the timeline steady while assets load.
 import {
   createContext,
   memo,
@@ -679,8 +673,7 @@ export function ChatMarkdownDirectMedia(props: {
     );
   }
 
-  // Keep directItem shape minimal (src, name, originalUrl) so existing consumers/tests receive the
-  // exact contract; ExpandedImageDialog synthesizes default MediaActions from src/name/originalUrl.
+  // ExpandedImageDialog derives default actions from just src, name and originalUrl.
   const directItem: ExpandedImageItem | null = safeUri
     ? {
         src: safeUri,

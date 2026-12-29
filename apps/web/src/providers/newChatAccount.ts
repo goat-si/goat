@@ -1,6 +1,5 @@
-// Which account a new chat starts on when nobody picks one. The chat names its account, so the host's rules for work that
-// names none (account_health.rs choose) do not protect it: this file applies them, and is stricter about money. The first
-// frame loads it.
+// New chats name an account, bypassing the host's automatic choice. Apply health checks here
+// so a plan limit cannot silently switch a chat to paid credits.
 import { accountFull, accountGroupKey, accountsOf, chosenDefault, heldBack, isPaused, modelLimited, usesApiKey, type AccountView } from "./accounts.ts";
 import { isStartableProviderEntry } from "./defaultSelection.ts";
 import { isProbeChecking } from "./view.ts";

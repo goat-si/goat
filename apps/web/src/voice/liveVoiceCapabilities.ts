@@ -1,5 +1,3 @@
-// External store and preference resolver for `GET /api/speech/live/capabilities`.
-// Separated from `liveVoiceSession.ts` so capability polling and endpoint invalidation stay focused.
 import { useSyncExternalStore } from "react";
 import type { LiveV2Capabilities, LiveVoiceBargeInResponse, LiveVoiceCapabilitiesSnapshot, LiveVoiceTransportKind } from "@goat2/contracts-rs";
 import { subscribeDesktopHostEndpoint } from "../host/desktopHostEndpoint.ts";
@@ -62,7 +60,6 @@ function isLiveCapabilitiesPayload(value: unknown): value is LiveVoiceCapabiliti
   );
 }
 
-/** The descriptor offers a v2 route, and v2 is not switched off in this browser. */
 export function liveV2Usable(descriptor: LiveV2Capabilities | null): boolean {
   return descriptor !== null && descriptor.unavailableReason === undefined && descriptor.transports.length > 0 && isLiveV2Enabled();
 }
@@ -71,21 +68,14 @@ export function getLiveVoiceCapabilitiesSnapshot(): LiveVoiceCapabilitiesStoreSt
   return capSnapshot;
 }
 
-/**
- * The v2 descriptor to act on right now: the loaded one, or the last one while a refresh runs. The rollout
- * switch is read here, where the descriptor is used, so a descriptor that was loaded (or is still loading)
- * while the switch was on cannot start a v2 session or offer a v2 connection once it is off.
- */
+/** Check the switch at use time so cached or refreshing descriptors cannot re-enable v2. */
 export function liveV2DescriptorOf(state: LiveVoiceCapabilitiesStoreState): LiveV2Capabilities | null {
   if (!isLiveV2Enabled()) return null;
   if (state.phase === "loaded") return state.liveV2 ?? null;
   return state.phase === "loading" || state.phase === "error" ? (state.previousLiveV2 ?? null) : null;
 }
 
-/**
- * Live v2 is negotiated on its own route, GET /api/speech/live/v2/capabilities. A host without that route
- * (404), a refusal, a network error or a malformed answer all mean the same thing: this host speaks v1 only.
- */
+/** Treat missing, refused, unreachable or malformed v2 capabilities as a v1-only host. */
 async function fetchLiveV2Descriptor(base: string, headers: Record<string, string>, fetchImpl: typeof fetch): Promise<LiveV2Capabilities | null> {
   try {
     const response = await fetchImpl(`${base}/api/speech/live/v2/capabilities`, { method: "GET", headers });
@@ -108,7 +98,6 @@ export async function fetchLiveVoiceCapabilities(
   if (token) headers["Authorization"] = `Bearer ${token}`;
   const [response, liveV2] = await Promise.all([
     fetchImpl(`${base}/api/speech/live/capabilities`, { method: "GET", headers }),
-    // With the rollout switch off the v2 route is not even asked: the host is a v1 host to this browser.
     isLiveV2Enabled() ? fetchLiveV2Descriptor(base, headers, fetchImpl) : null,
   ]);
   if (!response.ok) {
@@ -198,7 +187,7 @@ export function resolvePreferredLiveTransport(
   preference: LiveVoiceTransportPreference,
   capabilities: LiveVoiceCapabilitiesSnapshot | null,
 ): LiveVoiceTransportKind {
-  // Gemini has no v1 route; the caller refuses it before asking for a v1 transport.
+  // The caller rejects Gemini and Grok before v1 transport selection.
   if (preference !== "auto" && preference !== "gemini_live" && preference !== "grok_live") {
     return preference;
   }
@@ -225,11 +214,7 @@ export function cancelBrowserSpeechPlayback(): void {
   }
 }
 
-/**
- * Client-side monotonic turn-ID guard mirroring the host's `MonotonicTurnGate`.
- * Any delayed audio chunk or transcript delta tagged with `turnId < activeTurnId`
- * is strictly dropped so cancelled responses never leak after barge-in.
- */
+/** Mirror the host's MonotonicTurnGate to drop late audio and text from cancelled turns after barge-in. */
 export class LiveVoiceTurnGuard {
   #activeTurnId = 1;
 
@@ -259,9 +244,7 @@ export class LiveVoiceTurnGuard {
   }
 }
 
-// ---------------------------------------------------------------------------
-// Host HTTP helpers shared by the v1 and v2 Live session paths
-// ---------------------------------------------------------------------------
+// Both Live protocols share the host's microphone lock.
 
 export function liveVoiceAuthHeaders(): Record<string, string> {
   const token = hostAuthToken();
@@ -299,20 +282,12 @@ export function liveVoiceSessionsPath(protocol: 1 | 2): string {
 }
 
 const LIVE_START_BUSY_RETRY_MS = 500;
-/**
- * How long the host may take to let go of a session this page ended. Its teardown is bounded (a pending context
- * update, then the provider bridge: 3 s and 5 s in crates/goat2-host-speech realtime/mod.rs), and no answer
- * marks its end: a stop sent over the socket removes the session first, so the HTTP stop that follows answers
- * "not found" while the microphone is still held.
- */
+// A socket stop removes the session before releasing the mic, so HTTP can return 404 during teardown.
+// Allow for a pending context update (3 s) and provider shutdown (5 s) in goat2-host-speech realtime/mod.rs.
 const LIVE_TEARDOWN_WAIT_MS = 10_000;
 const LIVE_START_BUSY_WAIT_MS = 20_000;
 
-/**
- * Start requests and stops this page is still waiting on. The host keeps one microphone lock: it takes it when a
- * start arrives and lets go when that session has been stopped, which can take seconds (a provider bridge
- * shuts down first). While one of these is pending, a refused start knows what it is waiting for.
- */
+/** Earlier starts and stops on this page may still hold the host's only microphone lock. */
 const pendingHostWork = new Set<Promise<unknown>>();
 function trackHostWork<T>(work: Promise<T>): Promise<T> {
   pendingHostWork.add(work);
@@ -323,7 +298,6 @@ function trackHostWork<T>(work: Promise<T>): Promise<T> {
   return work;
 }
 
-/** Resolves when the work has settled or the time is up, whichever comes first. */
 function settledWithin(work: readonly Promise<unknown>[], ms: number): Promise<void> {
   return new Promise<void>((resolve) => {
     const timer = setTimeout(resolve, Math.max(0, ms));
@@ -336,16 +310,9 @@ function settledWithin(work: readonly Promise<unknown>[], ms: number): Promise<v
   });
 }
 
-/**
- * POSTs a session start. A start is never cancelled: a start the host already admitted must answer, so that
- * its session can be stopped by id. When the host refuses a start as busy (409) while this page is still
- * waiting on an earlier start or on a stop, that is the reason: the start waits for them (their own answers,
- * not a guess at how long they take) and asks again, for as long as it is still wanted and within the bound.
- * With nothing pending, a start keeps asking until the last teardown of this page (releasedAtMs) is as old as
- * a teardown can take on the host, however long the start itself took to get here (opening the microphone and
- * the peer comes first). After that another capture holds the microphone and the refusal is returned as it is,
- * like any other answer.
- */
+// Never abort an admitted start. Its answer supplies the session id needed to stop it.
+// On 409, wait for pending starts or stops. Otherwise retry only within the teardown window
+// measured from release, including time spent opening the mic and peer. Stop on supersession or deadline.
 export async function postLiveVoiceStart(
   url: string,
   headers: Readonly<Record<string, string>>,
@@ -366,10 +333,7 @@ export async function postLiveVoiceStart(
   }
 }
 
-/**
- * Asks the host to stop a session, attached or not. Resolves when the host answered (a v2 host answers once the
- * microphone is free) or could not be reached. keepalive: a page that is going away still gets it out.
- */
+// Use keepalive on v2 across page exit. Stop resolves on a host response or network failure.
 export function postLiveVoiceStop(base: string, sessionId: string, protocol: 1 | 2): Promise<void> {
   return trackHostWork(
     fetch(`${base}${liveVoiceSessionsPath(protocol)}/${encodeURIComponent(sessionId)}/stop`, {
@@ -397,13 +361,9 @@ export async function postLiveVoiceBargeIn(base: string, sessionId: string, expe
   }
 }
 
-/** The host gave no ticket for the call's event socket. */
 export const eventSocketAuthError = () => new LiveVoiceStartError("not_allowed", webT("composerView.liveSocketAuth"));
 
-/**
- * Opens a Live event socket and resolves once it is open. A call is connected only then: a socket that closes,
- * errors or stays connecting past the deadline is a failed attempt, and is closed.
- */
+/** A call connects only on socket open. Close failed or timed-out attempts. */
 export function openLiveVoiceSocket(base: string, path: string, authQuery: string, timeoutMs = 10_000): Promise<WebSocket> {
   const wsUrl = new URL(base);
   wsUrl.protocol = wsUrl.protocol === "https:" ? "wss:" : "ws:";

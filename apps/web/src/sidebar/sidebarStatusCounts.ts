@@ -1,7 +1,5 @@
-// FLEET-WIRE-1 (#4495): the status view's section header counts. A remote machine whose host sends ThreadCounters is
-// counted by its host (running, attention), whatever of its cards are loaded here, so attaching or detaching its link
-// never moves the headers and they match the counts Mobile shows for that machine. This machine and hosts without
-// counters keep counting their loaded rows.
+// Prefer remote host totals so opening or closing a card link cannot change
+// the status counts. Count local rows and peers without counters here.
 import { hostCountedRemoteMachines, type MachineThreadCounts, type FleetFeed } from "@goat2/client";
 import type { FleetSnapshot } from "@goat2/contracts-rs";
 import { useSyncExternalStore } from "react";
@@ -9,11 +7,7 @@ import { findLocalFleetMachine } from "../fleet/localMachine.ts";
 
 const NONE: ReadonlyMap<string, MachineThreadCounts> = new Map();
 
-/**
- * The remote machines a sidebar counts by their host (`hostCountedRemoteMachines`), by node id. None when the snapshot
- * does not say which machine is this one: counting this machine's host counts on top of its loaded rows would count
- * its threads twice.
- */
+/** Until the local machine is known, host totals could double-count its loaded rows. */
 export function hostCountedMachinesOf(snapshot: FleetSnapshot | null): ReadonlyMap<string, MachineThreadCounts> {
   const local = findLocalFleetMachine(snapshot);
   if (snapshot === null || local === null) return NONE;
@@ -67,10 +61,7 @@ function countedStoreOf(client: FleetWatcher): CountedStore {
   return store;
 }
 
-/**
- * The host-counted remote machines of `client`'s fleet feed while a caller passes a client (none for null); a fleet
- * snapshot of new readings only keeps the same map, so it does not re-render.
- */
+/** Preserve map identity across fleet readings that leave counts unchanged. */
 export function useHostCountedMachines(client: FleetWatcher | null): ReadonlyMap<string, MachineThreadCounts> {
   const store = client === null ? NO_STORE : countedStoreOf(client);
   return useSyncExternalStore(store.subscribe, store.get, store.get);
@@ -83,11 +74,7 @@ export interface StatusSectionCounts {
   readonly idle: number | null;
 }
 
-/**
- * Header counts of the status sections: loaded rows of machines that are not host-counted (`machineOf` null for this
- * machine), plus each host-counted machine's attention and running counts, plus the listed live head rows (#4502) of
- * machines that are not host-counted (a host-counted machine's counts already cover its live threads).
- */
+/** Skip both loaded rows and live heads for peers whose totals already include them. */
 export function statusSectionCounts<Row>(
   buckets: {
     readonly needsYou: ReadonlyArray<Row>;

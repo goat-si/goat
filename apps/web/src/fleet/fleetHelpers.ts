@@ -19,11 +19,8 @@ export interface PendingHostControlOverride {
 
 export type PendingHostControlOverrides = Readonly<Record<string, PendingHostControlOverride>>;
 
-/**
- * Drops optimistic overrides once a newer host snapshot confirms `override.mode` or reports any
- * state different from the pre-mutation baseline, so a later external reversion back to the
- * original baseline is never masked by a stale override.
- */
+// Drop an override once a newer snapshot confirms it or departs from the baseline.
+// Otherwise a later return to the baseline could be hidden indefinitely.
 export function pruneReconciledOverrides(
   snapshotDrainStates: ReadonlyMap<string, FleetHostControlMode> | undefined,
   pendingOverrides: PendingHostControlOverrides,
@@ -47,11 +44,7 @@ export function pruneReconciledOverrides(
   return changed ? remaining : pendingOverrides;
 }
 
-/**
- * Hydrates effective per-machine host control modes from the live host snapshot's `drainStates`,
- * overlaying optimistic pending mutations until a newer host snapshot confirms the new mode or
- * transitions away from the pre-mutation baseline (preventing flicker on stale telemetry ticks).
- */
+/** Keep pending modes visible across stale telemetry ticks to avoid flicker. */
 export function reconcileHostControls(
   snapshotDrainStates: ReadonlyMap<string, FleetHostControlMode> | undefined,
   pendingOverrides: PendingHostControlOverrides,
@@ -88,12 +81,8 @@ export function countHostControlModes(controls: FleetHostControlState): {
 
 export const FLEET_VIRTUALIZE_THRESHOLD = 12;
 
-/**
- * The Machines table's order. GOAT 1 lists the machines with work first and the idle ones after them (FleetPage.tsx:87-95,
- * fleetLayout.ts:120-124 fold @ 916b5ccc1b2), each group in the order the machines were added. GOAT 2 has no added
- * order (the host sends this machine, then the remotes by node id), so inside each group this machine leads and the rest
- * go by name.
- */
+// Keep busy machines first as in v1 FleetPage.tsx:87-95. The host supplies no insertion order,
+// so each group starts with this machine and lists the rest by name.
 export function fleetTableOrder(
   machines: ReadonlyArray<FleetMachine>,
   currentMachineId: string | null,

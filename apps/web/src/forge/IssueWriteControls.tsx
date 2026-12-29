@@ -37,12 +37,8 @@ export function IssueCreatedNotice({ issue }: { issue: CreatedIssue }) {
   return <p role="status" className="text-xs text-muted-foreground">{t("pullRequestPanel.issueCreated", { number: issue.number })} {issue.url ? <a className="text-foreground underline" href={issue.url} target="_blank" rel="noopener noreferrer">{t("pullRequestPanel.issueOpenCreated")}</a> : null}</p>;
 }
 
-/**
- * `labelClassName` may hide the visible label (e.g. at narrow widths); a tooltip then names the button.
- * `inlineNotice={false}` leaves the "issue created" notice to the caller (`onCreated` receives the issue), so a
- * toolbar row never grows by the notice. `place` names where the button stands: a half-written issue waits there.
- * `online={false}` keeps an open form and only stops sending.
- */
+// A tooltip names the button when the label is hidden. The toolbar handles notices externally
+// to keep its height fixed. Drafts stay with their place, and going offline only blocks sending.
 export function NewIssueButton({ repositories, execute, onCreated, labelClassName, inlineNotice = true, place = "", online = true }: { repositories: readonly IssueRepository[]; execute: IssueExecute; onCreated?: ((issue: CreatedIssue) => void) | undefined; labelClassName?: string | undefined; inlineNotice?: boolean | undefined; place?: string; online?: boolean }) {
   const t = useWebT();
   const [open, setOpen] = useState(false);
@@ -119,7 +115,6 @@ export function NewIssueButton({ repositories, execute, onCreated, labelClassNam
 }
 
 type IssueFields = { title: string; body: string; labels: string[]; assignees: string[] };
-/** An edit in work and the issue it started from. */
 type IssueEdit = IssueFields & { readonly base: IssueFields };
 const FIELDS = ["title", "body", "labels", "assignees"] as const;
 const sameField = (a: string | string[], b: string | string[]) => typeof a === "string" || typeof b === "string" ? a === b : JSON.stringify([...a].sort()) === JSON.stringify([...b].sort());

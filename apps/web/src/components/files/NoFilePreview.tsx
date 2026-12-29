@@ -1,7 +1,4 @@
-// GOAT 2 seam (lane P3-Close-2): the "no preview" state for files GOAT 2 has no viewer for yet (office documents,
-// archives, SQLite). Same layout and words as v1 AttachmentFilePreview.tsx's fallback for unknown formats, localized;
-// the panel's subheader keeps its Save button, so the person saves the file and opens it in an app that reads it.
-// Listed in docs/PROVENANCE.md (v1 bridge table).
+// The panel header still offers Save so unsupported files can open in another app.
 import { useWebT } from "../../i18n/index.ts";
 
 export function NoFilePreview({ name }: { readonly name: string }) {

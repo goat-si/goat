@@ -1,13 +1,6 @@
-// GOAT 2 seam: a launch group's "+N more" over v1 useLaunchGroups (lifted byte for byte, so it cannot change).
-// Owner rule 2026-12-05: "+N more" lasts for the session while the group stays open, also as launched threads arrive,
-// and collapsing the group resets it, so opening it again lists the short list. GOAT 1 keeps it across a collapse:
-// useLaunchGroups.ts:116-125 (toggle) never touches the session showAll set that 118-119 fills (916b5ccc1b2).
-// This module owns that set instead, and v1's own showAll is never called, so v1's capped list (with the open thread's
-// child kept) is what a group without "+N more" lists.
-// PERF-P1-05: each "+N more" reveals the next LAUNCH_GROUP_PAGE_COUNT launched threads instead of all of them, so a
-// launch with hundreds of finished threads never mounts them in one click. Children arrive sorted needs-you, running,
-// then finished (launchFold.ts). The attention prefix always stays visible. GOAT 1 shows every
-// child at once (useLaunchGroups.ts:118-119 @ 916b5ccc1b2).
+// Page large launch groups instead of mounting every child on one click.
+// Keep the attention prefix and route child visible. New arrivals fill the
+// expanded pages until collapse resets the group to its short list.
 import { shownLaunchChildrenWithAttention } from "./launchFoldFamilies.ts";
 import { useSyncExternalStore } from "react";
 import { LAUNCH_GROUP_CHILD_LIMIT, type LaunchFold, type LaunchFoldThread } from "@goat2/client/runtime/state/launchFold";
@@ -74,10 +67,6 @@ function launchPages<T extends LaunchFoldThread>(
   };
 }
 
-/**
- * v1 useLaunchGroups with "+N more" held here: each press adds a page that lasts while the group stays open (threads
- * that arrive meanwhile fill it), and the collapse that closes it puts it back on the short list.
- */
 export function useLaunchGroupShowMore<T extends LaunchFoldThread>(
   fold: Pick<LaunchFold<T>, "childrenByParentKey" | "parentKeyByKey">,
   routeThreadKey: string | null,
@@ -119,7 +108,6 @@ export function useLaunchGroupShowMore<T extends LaunchFoldThread>(
   };
 }
 
-/** How many launched threads an open group lists: its short list (the open thread's child kept) plus the pages added. */
 export function launchGroupPageLimit(shortListLength: number, extraPages: number, page?: number): number {
   return Math.max(shortListLength, page ?? LAUNCH_GROUP_CHILD_LIMIT) + extraPages * (page ?? LAUNCH_GROUP_PAGE_COUNT);
 }

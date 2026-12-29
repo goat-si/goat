@@ -1,5 +1,4 @@
-// One provider in the welcome's list: its state in words and the one next step for it (welcomeSetupStep). What GOAT cannot
-// do itself shows the command to run, Copy and Check again right here, so no state ends without a way on.
+// For manual setup, keep the command, Copy and Check again together in the provider row.
 import "../i18n/groups/providers.ts";
 import { useState, type MouseEvent, type ReactNode } from "react";
 import { hasDesktopOpener } from "../auth/signInTab.ts";
@@ -35,7 +34,6 @@ const GUIDES: Readonly<Record<string, string>> = {
 const guideOf = (driver: string, entry: ServerProviderEntry | undefined): string | null =>
   GUIDES[driver] ?? safeHttpUrl(entry?.setup?.documentationUrl ?? "") ?? null;
 
-/** The word under the name; an install has its own words. */
 const STEP_WORD: Readonly<Record<Exclude<WelcomeSetupStep, "install" | "install_manual">, WebTranslationKey>> = {
   checking: "welcome.providers.checking",
   turn_on: "providers.state.off",
@@ -113,7 +111,6 @@ export interface WelcomeProviderRowProps {
   readonly named: boolean;
   /** The host's list is here; without it nothing is known about any provider. */
   readonly available: boolean;
-  /** The host's list is on its way. */
   readonly loading: boolean;
   /** Something is running, here or in another row. */
   readonly busy: boolean;
@@ -268,7 +265,6 @@ export function WelcomeProviderRow(props: WelcomeProviderRowProps) {
   );
 }
 
-/** Under the row: why, and what to do where GOAT cannot do it alone. */
 function StepHelp({ driver, entry, error, step, failed, installMessage, label, onRecheck, busy }: WelcomeProviderRowProps & {
   readonly step: WelcomeSetupStep;
   readonly failed: boolean;

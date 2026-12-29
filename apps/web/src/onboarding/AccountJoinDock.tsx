@@ -1,6 +1,4 @@
-// Local desktop dock for approving or denying a new machine signing into the same GOAT account on
-// a locked Pen 2 mesh (`host_status.accountJoinApprovals` -> `account_join_answer`).
-// Zero useEffects: uses `useSyncExternalStore` over `client.watchHostStatus`.
+// On a locked mesh, the local desktop can approve same-account joins via account_join_answer.
 import { useState, useSyncExternalStore } from "react";
 import type { AccountJoinApprovalRequest } from "@goat2/contracts-rs";
 import type { PhoneAccountAdmitRequest } from "../auth/cloudAccountApi.ts";

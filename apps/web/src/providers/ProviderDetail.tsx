@@ -1,6 +1,3 @@
-// One provider, as plain sections (boards 1PBB-2 list+detail, 1Q0P-2 sign-in, 2LET-2 cloud opt-in, 2LEU-2 repair /
-// install / another account). Every action is a provider command on the approved wire (docs/part2/provider-wire.md);
-// what the wire cannot do yet is not offered.
 import "../i18n/groups/providers.ts";
 import { useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
@@ -46,8 +43,7 @@ export interface DetailProps {
   /** Deleted on the host: clears local keptOff/hidden markers without adding to hidden. */
   onDeleted?: (instanceId: string) => void;
   onSelect: (instanceId: string) => void;
-  /** The person's provider order as the page's list holds it, so both show one state; without it accounts keep the
-   * built-in order and cannot be reordered (the welcome screen). */
+  /** Without shared provider order (welcome screen), accounts keep their built-in order and cannot be reordered. */
   providerOrder?: ProviderOrderState;
 }
 
@@ -111,8 +107,7 @@ export function ProviderDetail({ entry: e, now, onKeptOff, onRemoved, onDeleted,
     settleDeleteFocus(page.current, port, latest.current.entries);
     return null;
   };
-  /** Deletes the provider on the page or an account from its card. The question comes before the page turns busy: a busy
-   * page disables the pressed button, and Cancel could not give the focus back to it. */
+  /** Ask before disabling the pressed button so Cancel can restore focus to it. */
   const deleteInstance = async (id: string) => {
     if (asking.current) return;
     asking.current = true;
@@ -182,13 +177,11 @@ export function ProviderDetail({ entry: e, now, onKeptOff, onRemoved, onDeleted,
   const shownEntry = account(e.instanceId) ?? e;
   const cards = several || (kept !== null && accounts.length > 0 && isPaused({ ...shownEntry, enabled: true }, providerOrder));
   const held = heldStatus(tr, shownEntry, providerOrder, now);
-  /** Sends edits to a host that keeps the account settings; the hook shows them at once and takes a refused one back. */
   const patchAccounts = (edits: readonly ProviderAccountEdit[] | null) => {
     if (edits === null || editHost === null) return;
     act.setError(null);
     void editHost(e.driver, edits).then((refused) => { if (refused !== null) act.setError(refused); });
   };
-  /** Sends one account's change; true when the host took it. */
   const editAccount = async (id: string, edit: AccountEdit): Promise<boolean> => {
     const x = account(id);
     if (!x) return false;
@@ -331,13 +324,11 @@ function TrashIcon() {
   );
 }
 
-/** Board 1Q0P-2: one blue line saying why sign-in matters. */
 function Banner({ e }: { e: ServerProviderEntry }) {
   const tr = useWebT();
   const s = providerState(e);
   if (s.need !== "sign-in" || !e.enabled) return null;
-  // A host message that sends the user to provider settings (v1 ACP probes: 'Sign in in provider settings using "…"')
-  // is shown here, on that page, above the Sign in button: it adds nothing, so the board's sentence stands instead.
+  // Omit instructions to visit provider settings because the sign-in button is already here.
   const hostWhy = e.probe.message && e.probe.message !== "Not signed in" && !/provider settings/i.test(e.probe.message) ? e.probe.message : null;
   const why = e.probe.auth.action?.message ?? hostWhy
     ?? tr("providers.banner.signInWhy", { name: titleParts(e).name });
@@ -387,7 +378,6 @@ function ModelsSection({ e }: { e: ServerProviderEntry }) {
   );
 }
 
-/** Board 2LET-2: the cloud counterpart, off; GOAT 2 runs cloud work in a later part. */
 function CloudSection({ cloud }: { cloud: string }) {
   const tr = useWebT();
   const c = CLOUD[cloud]; if (!c) return null;

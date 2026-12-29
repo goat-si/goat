@@ -1,6 +1,5 @@
-// Host adapter for Settings › Channels › Slack: the `slack_channel` command (one tagged op per
-// call) behind the `host_status.slackChannel` capability. Tokens go out only on credential writes and
-// never come back; every answer carries the connection without them.
+// Each slack_channel command carries one tagged operation and requires host_status.slackChannel.
+// Only credential writes send tokens. Replies always omit them.
 import type { HostClient } from "../host/client.ts";
 import type { CommandResult } from "../host/wire.ts";
 import { webT } from "../i18n/index.ts";

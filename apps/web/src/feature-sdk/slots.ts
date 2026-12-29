@@ -1,6 +1,4 @@
-// The public contract between the app shell and its features (P15-10): what each hosted slot hands a feature, and the
-// manifest and module types a feature declares (apps/web/src/slot-features/<name>/manifest.ts). Features import this folder;
-// it imports app code only as types, so it adds nothing to any chunk.
+// Keep app imports type-only so features can share slot definitions without bundling shell code.
 import type { ComponentType, ReactNode } from "react";
 import type { EnvironmentId, ThreadId } from "@goat2/contracts";
 import type { HostFrame } from "@goat2/contracts-rs";
@@ -14,8 +12,7 @@ export type InspectorTab = "activity" | "library" | "settings";
 /** The open tab and the Activity filter of the bot they belong to (its machine-scoped key); another starts on Activity, unfiltered. */
 export interface InspectorView { readonly botId: string | null; readonly tab: InspectorTab; readonly bucket?: BotActivityBucket | null }
 
-/** Opens a task row's context menu where the pointer is (#5893: Open, Archive, Delete), by store key, told whether the
- * task runs (Archive and Delete wait for it). */
+/** Archive and Delete must wait for a running task to finish. */
 export type TaskRowMenu = (threadKey: string, running: boolean, position: { readonly x: number; readonly y: number }) => void;
 
 /** thread.sidePanel: the right panel of a bot chat while it shows no task peek, split thread or turn diff. */
@@ -26,7 +23,6 @@ export interface ThreadSidePanelSlotProps {
   readonly onHideSuggestion: (id: string) => void;
   /** Peeks a task in this panel (the peek has Open in Threads). */
   readonly onOpenTask: (threadId: string) => void;
-  /** A task row's context menu; a list without it offers none. */
   readonly onTaskMenu?: TaskRowMenu | undefined;
   readonly onEdit: () => void;
   readonly onRenameChat?: (() => void) | null | undefined;
@@ -61,11 +57,9 @@ export interface ThreadStageSlotProps {
   readonly openSettings: (path: string) => void;
 }
 
-/** timeline.itemRenderer: one timeline row of the kind the slot context names (`item`). */
 export interface TimelineItemSlotProps {
   readonly row: TimelineRow;
   readonly environmentId: EnvironmentId;
-  /** The conversation the row is shown in, when the timeline knows it. */
   readonly conversationThreadId: ThreadId | undefined;
   readonly awaitingUser: boolean;
   readonly onSendAppMessage: ((text: string) => Promise<void>) | undefined;
@@ -81,12 +75,10 @@ export interface WebSlotProps {
 
 export type HostedSlotId = keyof WebSlotProps;
 
-/** What a web feature's load() resolves: a component for each slot it registers in. */
 export type WebFeatureModule = FeatureModule<{ readonly [S in HostedSlotId]?: ComponentType<WebSlotProps[S]> }>;
 
 type HostStatusFrame = Extract<HostFrame, { type: "host_status" }>;
 
-/** A host_status flag a feature can require: the frame's boolean fields. */
 export type HostCapabilityName = {
   [K in keyof HostStatusFrame]-?: NonNullable<HostStatusFrame[K]> extends boolean ? K : never;
 }[keyof HostStatusFrame];

@@ -1,9 +1,6 @@
 import { effectiveThreadCwd } from "../host/threadCwd.ts";
 import { threadKey, threadKeyParts } from "../host/threadIdentity.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
-// Seam (lane F, wp7 / Wave 2C): replaces v1 apps/web/src/state/assets.ts @916b5cc.
-// Wires assetEnvironment.createUrl through GOAT 2's host asset RPCs (`create_asset_url` / `workspace_asset_url`).
-// Listed in docs/PROVENANCE.md (v1 bridge table).
 import type { AssetCreateUrlResult, AssetResource, EnvironmentId } from "@goat2/contracts";
 import * as Cause from "effect/Cause";
 import { Atom, AsyncResult } from "effect/reactivity";

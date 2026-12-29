@@ -1,32 +1,6 @@
-// P14-6: composer drafts reach storage without synchronous I/O on the typing path.
-//
-// - Typing marks the drafts dirty and keeps one quiet-window timer (re-armed from the last edit, never cleared and set
-//   per keystroke). Once the person paused for the debounce, the write runs in an idle callback (requestIdleCallback
-//   with a bounded timeout; without it, in the timer itself). Discrete changes (a paste chip, a send, a clear) skip the
-//   quiet window and ask for the next idle period. pagehide, beforeunload and visibilitychange(hidden) still write
-//   synchronously, so closing or reloading the tab keeps the last keystroke.
-// - A draft whose JSON is larger than COMPOSER_DRAFT_SPILL_MIN_BYTES (UTF-8) is written to IndexedDB
-//   (composerDraftBlobs.ts, loaded with import()) as a new blob per write, and localStorage keeps a reference naming
-//   that blob: {"spill":{"id","bytes"},"updatedAt"}. A blob is never overwritten, so deleting an old one can never
-//   take a newer one with it.
-// - A reference is written only by an idle write, for a blob that committed. A synchronous lifecycle write keeps every
-//   draft it has inline (what the store did before P14-6); a later idle write moves the big ones back. A draft whose
-//   newest version has no committed blob keeps the newest version storage can name. Without IndexedDB, or after it
-//   refused a write, every draft stays inline.
-// - Loading reads the inline drafts synchronously and the spilled ones afterwards, checked against the index again (a
-//   blob another tab replaced meanwhile is not put back), and never over text typed meanwhile.
-// - P15: windows on this storage (a desktop thread popout and the main window, two tabs) share one map of drafts. A
-//   page owns only the drafts it changed since storage last held its version of them. Another window's index write
-//   (its storage event, or an index in storage other than the one this page last wrote or read, checked before every
-//   write) hands this page every other draft as that window left it (options.adopt): taken inline, its blob read back,
-//   or dropped once sent. A write carries those records forward as they are and writes only the drafts this page owns.
-//   It also stops naming the blobs this page held for them (the other window may delete one once it stops naming it).
-// - A blob is deleted only after this page has seen it unnamed (by itself and by the index in storage) for a grace
-//   period counted from the first time it saw it so: OWN_BLOB_SWEEP_GRACE_MS for a blob it wrote,
-//   FOREIGN_BLOB_SWEEP_GRACE_MS for another page's. An index write naming it again in between keeps it. Sweeps run
-//   after idle writes, after loading and in the page's idle reclaim passes (lib/idleMemoryReclaim.ts): no timer.
-// - Each entry's JSON is computed once per entry object (entries are immutable), so a write re-serializes only the
-//   drafts that changed.
+// Typing shares one debounce timer. Discrete edits skip the delay and request idle time.
+// Lifecycle events flush inline to keep the last edit even during an IndexedDB write.
+// Each window owns only its unsaved keys and reconciles the shared index before writing.
 import { registerIdleReclaimer } from "../lib/idleMemoryReclaim.ts";
 import type { DraftBlobStore } from "./composerDraftBlobs.ts";
 import type { ComposerDraftEntry } from "./composerDraftStore.ts";
@@ -56,10 +30,7 @@ export interface DraftPersistenceOptions {
   readonly sanitize: (raw: unknown) => ComposerDraftEntry | null;
   /** A spilled draft read back, for a key this page did not change since storage last held its version. */
   readonly hydrate: (key: string, entry: ComposerDraftEntry) => void;
-  /**
-   * Another window wrote the index: the drafts are now `stored` (what it holds, read back so far), except the keys in
-   * `keep`, which stay as this page has them (its own changes not written yet, and drafts whose new blob is loading).
-   */
+  /** Keep local edits and drafts awaiting new blobs when adopting another window's index. */
   readonly adopt: (stored: ReadonlyMap<string, ComposerDraftEntry>, keep: ReadonlySet<string>) => void;
 }
 
@@ -72,11 +43,8 @@ export interface DraftPersistence {
   expedite(): void;
   /** Writes a pending change now (lifecycle events, tests). */
   flush(): boolean;
-  /**
-   * A change to this key in this page (`changed`), or a discrete clear that found nothing to change: a spilled draft
-   * not read back yet is replaced, and a key that changed or had one is this page's own until a write holds it. A clear
-   * that changed nothing claims nothing (P15: it must not delete a draft another window typed). True when there was one.
-   */
+  // Return true if a pending read was cancelled. Claim the key only on a change or
+  // cancellation, so an empty clear cannot erase another window's draft.
   supersede(key: string, changed: boolean): boolean;
   /** This key's spilled draft is being read back: what the store holds for it says nothing yet. */
   loading(key: string): boolean;
@@ -99,7 +67,6 @@ interface SpillRef {
   readonly updatedAt: number;
 }
 
-/** What storage holds for one key: the fragment written, and the blob it names. */
 interface Written {
   readonly fragment: string;
   readonly updatedAt: number;
@@ -107,7 +74,8 @@ interface Written {
 }
 
 const entryMeta = new WeakMap<ComposerDraftEntry, EntryMeta>();
-/** Page-local order of draft versions (first seen), to order blobs without the wall clock. */
+// Immutable entries let us cache JSON by identity. Use the order in which this page
+// first saw each version because the wall clock can move backwards.
 const entryOrder = new WeakMap<ComposerDraftEntry, number>();
 let entryOrderSeq = 0;
 
@@ -184,7 +152,7 @@ export function createDraftPersistence(options: DraftPersistenceOptions): DraftP
   const pending = new Map<string, SpillRef>();
   /** What waits for a draft to be read back, in order. */
   let loadWaiters: Array<{ readonly key: string; readonly run: () => void }> = [];
-  /** Drafts this page changed since storage last held its version of them (P15: its own, never taken from others). */
+  /** Ignore changes from other windows for these keys until this page saves them. */
   const unsaved = new Set<string>();
   /** Per key, the newest entry a committed blob holds exactly, and that blob. */
   const committed = new Map<string, { readonly entry: ComposerDraftEntry; readonly ref: SpillRef }>();
@@ -257,10 +225,8 @@ export function createDraftPersistence(options: DraftPersistenceOptions): DraftP
 
   const readStoredIndex = (): Map<string, unknown> | null => parseIndex(readStoredRaw());
 
-  /**
-   * Another window wrote this index: take every draft this page does not own as that window left it, point unread
-   * references where it points, and stop naming the blobs held so far.
-   */
+  // Another window may delete blobs it stopped referencing. Invalidate old references
+  // and follow its index for every key without local edits.
   function adopt(raw: string | null | undefined): void {
     lastPayload = raw;
     for (const kept of committed.values()) untrusted.add(kept.ref.id);
@@ -346,7 +312,6 @@ export function createDraftPersistence(options: DraftPersistenceOptions): DraftP
     for (const [key, ref] of pending) if (!next.has(key)) next.set(key, refWritten(ref));
     // A draft this page deleted (sent, cleared) is saved once the index no longer has it.
     for (const key of unsaved) if (drafts[key] === undefined && !next.has(key)) savedNow.add(key);
-    // A draft that is gone (sent, cleared, pruned) no longer keeps its blob.
     for (const key of [...committed.keys()]) if (!next.has(key)) dropCommitted(key);
     let ok = true;
     let full = false;
@@ -391,13 +356,9 @@ export function createDraftPersistence(options: DraftPersistenceOptions): DraftP
     return '{"version":1,' + (named ? '"blobs":1,' : "") + '"byKey":{' + parts.join(",") + "}}";
   }
 
-  /**
-   * QuotaExceededError: the references of the attempted index (a few bytes each), and for each other draft the blob
-   * this page wrote or read for it, if no other window wrote the index since: its current version, or an older
-   * complete one when the current one is big (a small one never brings back text the person replaced). Then, for the
-   * newest draft, the largest that fits of: the draft whole, its last complete blob (big drafts only), its text without
-   * pastes, nothing. Drafts this page owns that were not written whole stay its own.
-   */
+  // Keep existing references and trusted blobs. For the newest draft, try the whole
+  // entry, a trusted blob, text without pastes, then just the references. Only large
+  // drafts may reuse an older blob, so small edits cannot resurrect replaced text.
   function writeQuotaFallback(storage: Storage, attempted: ReadonlyMap<string, Written>, drafts: Drafts): boolean {
     const before = written;
     const newest = Object.entries(drafts).sort((a, b) => b[1].updatedAt - a[1].updatedAt)[0];
@@ -429,7 +390,6 @@ export function createDraftPersistence(options: DraftPersistenceOptions): DraftP
       try {
         storage.setItem(options.storageKey, payload);
       } catch {
-        // Still over the quota: the next, smaller index.
         continue;
       }
       lastPayload = payload;
@@ -536,7 +496,8 @@ export function createDraftPersistence(options: DraftPersistenceOptions): DraftP
       for (const [key, entry] of Object.entries(options.snapshot())) {
         const meta = metaOf(entry);
         if (meta.bytes <= COMPOSER_DRAFT_SPILL_MIN_BYTES || trustedCommitted(key)?.entry === entry) continue;
-        // A draft this page does not own whose stored record names a blob already stays as it is.
+        // Leave other windows' references intact. Give each new version its own ID
+        // so deleting an old blob can never remove a newer draft.
         const record = written.get(key);
         if (!unsaved.has(key) && record !== undefined && record.ref !== null) continue;
         blobSeq += 1;
@@ -628,7 +589,8 @@ export function createDraftPersistence(options: DraftPersistenceOptions): DraftP
       if (event.storageArea !== null && event.storageArea !== options.storage()) return;
       adopt(readStoredRaw());
     });
-    // A blob past its grace also goes in an idle reclaim pass, so the last draft sent still loses its blob.
+    // Sweep after loading and idle writes, then on idle reclaim without a dedicated timer.
+    // This also collects the final sent draft's blob once its grace period expires.
     registerIdleReclaimer(() => {
       if (known.size > 0) void sweep();
     });

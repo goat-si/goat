@@ -1,6 +1,3 @@
-// Main floating detail well for the selected Inbox item: watches the selected thread for full
-// live request data, renders header with thread/machine/project context + Open thread button,
-// delegates to DecisionCardBody / ApprovalCardBody / QuestionCardBody, and auto-advances on resolve.
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useAtomValue } from "@effect/atom-react";
 import {

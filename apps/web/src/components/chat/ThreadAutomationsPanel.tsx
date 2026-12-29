@@ -1,4 +1,3 @@
-// GOAT 2 seam (lane F, docs/PROVENANCE.md bridge table): v1 components/chat/ThreadAutomationsPanel.tsx @916b5ccc1b2.
 import "../../i18n/groups/automations.ts";
 import { useState, useSyncExternalStore, type Dispatch, type SetStateAction } from "react";
 import type { EnvironmentId, ThreadId } from "@goat2/contracts";
@@ -185,7 +184,6 @@ function taskRecordToItem(
   };
 }
 
-/** Extracts active thread automations from live host schedule.* tool invocations in thread log lines. */
 export function extractThreadAutomationsFromLines(
   lines: ReadonlyArray<LogLine>,
   threadId?: string,
@@ -248,7 +246,6 @@ export function extractThreadAutomationsFromLines(
       continue;
     }
 
-    // create or update
     const taskObj = asRecord(payload?.task) ?? payload ?? {};
     const bound = readString(taskObj.boundThreadId);
     if (threadId && bound && bound !== threadId) continue;
@@ -348,11 +345,7 @@ function resolvedStatus(item: ThreadAutomationItem): ThreadAutomationStatus {
   return item.status ?? "idle";
 }
 
-/**
- * PHIL-02 Default Is Silent: a schedule waiting for its next run (idle) or whose last run went fine (success) shows
- * nothing. Running and paused name themselves in muted ink, a failed run in danger red (PHIL-03, INV-03: no badge
- * border, no colored dot).
- */
+/** Only failures need color. Idle and successful schedules stay silent. */
 function automationStatusTone(status: ThreadAutomationStatus): string | null {
   if (status === "idle" || status === "success") return null;
   return status === "error" ? "text-destructive" : "text-muted-foreground";

@@ -1,15 +1,6 @@
-// GOAT 2: reopen the last closed right-panel tab (Cmd+Shift+T, `view.reopenClosed`), GOAT 1's
-// ReopenClosedViewShortcut.tsx + reopenClosedView.ts @ 916b5ccc1b2. The lifted closedViewStore and rightPanelStore already
-// remember closed panel tabs (rightPanelStore.ts closeRevision subscriber); this module adds what GOAT 2's browser needs
-// and the reopen itself:
-// - rememberClosedBrowserTabs: a Browser tab a person closed is remembered with its page, as v1 closePreviewSession.ts:44
-//   remembers the closed session's snapshot. GOAT 2 keeps a tab's page in previewStateStore (not a server session), so
-//   Goat2BrowserHost calls this before it drops the closed tabs' state.
-// - reopenClosedRightPanelView: v1 planNextReopen (newest first; an entry of another environment is dropped, one whose
-//   thread is not known here is kept and skipped, one already open is dropped) and v1 reopenClosedView (a browser entry
-//   opens a new Browser tab at its page, profile and viewport; a Files / file entry needs the thread's folder, else it
-//   waits at the back of the list, v1 `defer`). Returns the thread whose tab came back, so the caller shows that thread
-//   (v1 navigates to it).
+// Cmd+Shift+T follows GOAT 1 ReopenClosedViewShortcut.tsx and reopenClosedView.ts @916b5ccc1b2.
+// The panel store already records closed tabs. Goat2BrowserHost must capture browser snapshots
+// before previewStateStore drops their page, profile and viewport.
 import { parseScopedThreadKey } from "../scopedThreadKey.ts";
 import type { ScopedThreadRef } from "@goat2/contracts";
 
@@ -26,8 +17,7 @@ import { GOAT2_ENVIRONMENT_ID } from "../environment";
 
 let programmaticClose = 0;
 
-/** Runs a close that no person asked for (an agent closing its tab, the idle-tab sweep): its Browser tabs are not
- * remembered for reopening (v1 remembers only closePreviewSession, a person's close). */
+/** Exclude agent and idle-sweep closes from the user's reopen history. */
 export function closeWithoutReopenRecord(close: () => void): void {
   programmaticClose += 1;
   try {
@@ -37,10 +27,8 @@ export function closeWithoutReopenRecord(close: () => void): void {
   }
 }
 
-/** Remembers the Browser tabs a person closed (closeByPerson: the store counted a close action), each with the page it
- * showed; tabs that never loaded a page are not remembered (v1 remembers a snapshot only when it has one). The tab that
- * was showing comes back first, as rightPanelStore remembers panel tabs (active last): a showing Browser tab is
- * remembered last, and when the showing tab was another kind, its entry is moved back in front of these. */
+// Skip tabs without a page. Record the active tab last so it reopens first, even when
+// the panel store already recorded it as a different kind of tab.
 export function rememberClosedBrowserTabs(
   threadKey: string,
   tabIds: readonly string[],
@@ -147,10 +135,8 @@ function restore(view: ClosedView, hasWorkspace: boolean): boolean {
   }
 }
 
-/**
- * Reopens the most recently closed right-panel tab whose thread is known here, and returns that thread's id (the id
- * the panel is keyed by), or null when nothing could be reopened.
- */
+// Skip unknown threads, discard foreign or open entries and defer workspace files without a folder.
+// Return the restored tab's thread id so the caller can show it.
 export function reopenClosedRightPanelView(facts: (threadId: string) => ReopenThreadFacts): string | null {
   const store = useClosedViewStore.getState();
   for (const entry of [...store.entries]) {

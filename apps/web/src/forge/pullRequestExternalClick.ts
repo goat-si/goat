@@ -1,5 +1,3 @@
-// Cmd+click on macOS, Ctrl+click on Windows and Linux, and middle-click open a pull request card in the system
-// browser; a plain click keeps opening GOAT's built-in PR view (devlog 2026-12-09-pr-card-modifier-click-external-browser).
 // The URL goes through openExternalUrl, which runs safeHttpUrl and refuses unsafe schemes, credentials and control
 // characters before the desktop shell bridge (main process re-checks it) or window.open on the web.
 import type { MouseEvent } from "react";
@@ -16,17 +14,14 @@ export interface PullRequestClickLike {
   readonly ctrlKey: boolean;
 }
 
-/** "system": open the system browser. "ignore": swallow the click. "app": open GOAT's built-in PR view. */
 export type PullRequestClickTarget = "system" | "ignore" | "app";
 
 function currentPlatform(): string {
   return typeof navigator === "undefined" ? "" : navigator.platform;
 }
 
-/**
- * Where a click on a PR card goes. On macOS Chromium still fires a primary click for Ctrl+click while it opens the
- * context menu, so that chord opens nothing. Keyboard activation (detail 0) stays in the app, like the Enter path.
- */
+// Chromium on macOS fires a primary click when Ctrl+click opens the context menu.
+// Ignore it, but keep keyboard activation (detail 0) in the app.
 export function pullRequestClickTarget(
   event: PullRequestClickLike,
   platform: string = currentPlatform(),
@@ -40,12 +35,10 @@ export function pullRequestClickTarget(
   return event.ctrlKey ? "system" : "app";
 }
 
-/** "⌘" on macOS, "Ctrl" on Windows and Linux, for the card tooltip hint; same platform test as the click. */
 export function systemBrowserClickModifier(platform: string = currentPlatform()): string {
   return isMacPlatform(platform) ? "⌘" : "Ctrl";
 }
 
-/** Opens the URL in the system browser; a rejected URL or a failed open shows an error toast. */
 export function openPullRequestInSystemBrowser(url: string): void {
   void openExternalUrl(url).catch((error: unknown) => {
     toastManager.add({
@@ -56,10 +49,7 @@ export function openPullRequestInSystemBrowser(url: string): void {
   });
 }
 
-/**
- * Handles the system-browser and ignored clicks and returns true, so the caller skips the built-in open. The event is
- * consumed first, so neither the built-in view nor a parent row handler also runs.
- */
+/** Consume external and ignored clicks before either the built-in view or a parent row can handle them. */
 export function openPullRequestInSystemBrowserOnClick(
   event: PullRequestClickLike & { preventDefault(): void; stopPropagation(): void },
   url: string,
@@ -76,11 +66,7 @@ export function openPullRequestInSystemBrowserOnClick(
   return true;
 }
 
-/**
- * Click handlers for a PR card: a plain click runs openInApp; Cmd/Ctrl+click and middle-click open the system browser
- * and then run onSystemBrowser (a popover closes itself there). The middle-button mousedown default is prevented so
- * Windows autoscroll and Linux primary-selection paste do not arm under the card.
- */
+/** Suppress middle-button mousedown to prevent Windows autoscroll and Linux primary-selection paste. */
 export function pullRequestCardClickProps<T extends HTMLElement>(
   url: string,
   openInApp: (event: MouseEvent<T>) => void,

@@ -1,5 +1,3 @@
-// Section grouping, type-prefix parser, deduplication, and app-window nesting for unified `@` mentions.
-// Pure module — zero React/DOM dependencies.
 import {
   type ComposerSkillEntry,
   type ComputerUseTargets,
@@ -76,10 +74,7 @@ export function parseMentionQuery(rawQuery: string): ParsedMentionQuery {
   };
 }
 
-/**
- * Bare `@` MUST NOT trigger CUA helper calls.
- * Fetches CUA targets only on `@app:`/`@window:` prefix or a non-empty unprefixed `@q`.
- */
+/** Bare `@` must never start the Computer Use helper. Only app, window or unprefixed text searches need it. */
 export function shouldFetchComputerUseTargets(rawQuery: string): boolean {
   const parsed = parseMentionQuery(rawQuery);
   if (parsed.prefix === "app" || parsed.prefix === "window") {
@@ -210,14 +205,8 @@ export function dedupeCuApps(apps: ReadonlyArray<CuApp>): CuApp[] {
   return [...byBundle.values()];
 }
 
-/**
- * Deduplicates skills WITHOUT collapsing distinct same-named skills across different harnesses.
- * Collapses only:
- *   1. Exact physical symlink duplicates (same non-empty `realpath`)
- *   2. Same source, harness and name (`(source, harnessId, name.toLowerCase())`)
- *   3. Exact identical content across harnesses (same non-empty `(name.toLowerCase(), contentHash)`)
- * The first copy stays, unless a later one is `activeHarness`'s own and the first belongs to another harness.
- */
+// A name alone identifies a skill only within its scope. Across scopes, require a shared real path
+// or the same name and content hash. Prefer the active harness over a copy from another harness.
 export function dedupeComposerSkills(
   skills: ReadonlyArray<ComposerSkillEntry>,
   activeHarness: string | null = null,
@@ -537,17 +526,13 @@ function appCandidatesOf(listing: ReadonlyArray<CuApp>): AppCandidates {
   return kept;
 }
 
-/** The order the merged `@query` list shows its rows in. */
 function compareMergedMentions(a: RankedMention, b: RankedMention): number {
   if (Math.abs(b.score - a.score) > 1e-9) return b.score - a.score;
   if (Math.abs(b.textMatch - a.textMatch) > 1e-9) return b.textMatch - a.textMatch;
   return a.candidate.id.localeCompare(b.candidate.id);
 }
 
-/**
- * The matches the merged `@query` list can show, in rankMentions order. A kind shows MENTION_PER_KIND_CAP rows, so only that
- * many are kept while scoring; every matched app stays, because a matching window is listed under its app.
- */
+/** Limit each kind during scoring, but keep all matching apps until windows have been grouped. */
 export function topOfEachKind<TItem>(scored: ReadonlyArray<RankedMention<TItem>>): RankedMention<TItem>[] {
   const kept: RankedMention<TItem>[] = [];
   const topByKind = new Map<MentionKind, RankedMention<TItem>[]>();
@@ -565,13 +550,8 @@ export function topOfEachKind<TItem>(scored: ReadonlyArray<RankedMention<TItem>>
   return kept.sort(compareRankedMentions);
 }
 
-/**
- * Builds the sectioned `@` mention result:
- * - Bare `@`: `Recent` (<= 5 items by frecency) + `Categories` (`@skill:`, `@app:`, `@file:`, `@thread:`, `@tab:`)
- * - Prefixed `@<kind>:q`: single section narrowed to that kind with cap 20
- * - Typed `@q`: unified ranking, per-kind pre-cap 3, global cap 8 (nested windows <= 3 under their app
- *   do NOT consume the 8-row cap), sections ordered by first appearance (best item's score order).
- */
+// Bare `@` shows recents, bots and categories. A prefix limits results to one kind.
+// An unprefixed search ranks kinds together before grouping rows into sections.
 export function buildMentionSections<TItem = unknown>(
   input: BuildMentionSectionsInput<TItem>,
 ): BuildMentionSectionsResult<TItem> {
@@ -587,7 +567,6 @@ export function buildMentionSections<TItem = unknown>(
   const allAppCandidates = provided.size === 0 ? apps : apps.filter((candidate) => !provided.has(candidate.id));
   const allWindowCandidates = provided.size === 0 ? windows : windows.filter((candidate) => !provided.has(candidate.id));
 
-  // Case 1: Bare `@` (empty query, no prefix)
   if (parsed.prefix === null && parsed.query.trim().length === 0) {
     // Only what was picked before has a frecency: drop the rest (every other thread) before sorting.
     const recentScored = scoreMentions(input.candidates, "", { now, getUsage: input.getUsage })
@@ -661,7 +640,6 @@ export function buildMentionSections<TItem = unknown>(
         }
       : null;
 
-  // Case 2: Type prefix active (`@skill:`, `@app:`, `@window:`, `@file:`, `@thread:`, `@tab:`)
   if (parsed.prefix !== null) {
     const targetKind = prefixToKind(parsed.prefix);
     const sections: MentionSection<UnifiedSectionEntry<TItem>>[] = [];
@@ -783,7 +761,6 @@ export function buildMentionSections<TItem = unknown>(
     };
   }
 
-  // Case 3: Typed unprefixed `@q`
   const query = parsed.query;
   const nonWindowPool: RankingCandidate<TItem>[] = [
     ...input.candidates.filter((c) => c.kind !== "window"),
@@ -799,7 +776,6 @@ export function buildMentionSections<TItem = unknown>(
   const rankedTop = topOfEachKind(scoreMentions(nonWindowPool, query, { now, getUsage: input.getUsage }));
   const rankedWindows = rankMentions(windowPool, query, { now, getUsage: input.getUsage });
 
-  // Group matched windows under their parent app bundleId (<= 3 per app).
   const windowsByBundle = new Map<string, RankedMention<WindowCandidatePayload>[]>();
   for (const rw of rankedWindows) {
     const bKey = rw.candidate.data?.app.bundleId.toLowerCase();
@@ -811,7 +787,6 @@ export function buildMentionSections<TItem = unknown>(
     }
   }
 
-  // Ensure any app with matching windows is present in the top-level pool so windows nest cleanly under it.
   const matchedAppBundles = new Set<string>();
   const mergedTop: Array<{
     readonly ranked: RankedMention<TItem>;
@@ -840,7 +815,7 @@ export function buildMentionSections<TItem = unknown>(
     const bestWin = winList[0];
     if (!app || !bestWin) continue;
     const appCandidate = cuAppToCandidate(app) as unknown as RankingCandidate<TItem>;
-    // Materialize parent app row scored by its best matching child window so Chrome appears with PR #123 nested under it.
+    // If the app itself did not match, rank it by its best matching window.
     mergedTop.push({
       ranked: {
         ...bestWin,
@@ -850,10 +825,9 @@ export function buildMentionSections<TItem = unknown>(
     });
   }
 
-  // Re-sort after materializing parent apps for window hits.
   mergedTop.sort((a, b) => compareMergedMentions(a.ranked, b.ranked));
 
-  // Apply per-kind pre-cap (3) and global cap (8); nested windows do NOT consume the 8-row cap!
+  // Nested windows are selectable but consume no top-level slots.
   const kindCounts = new Map<MentionKind, number>();
   const kept: Array<{
     readonly ranked: RankedMention<TItem>;
@@ -911,8 +885,6 @@ export function buildMentionSections<TItem = unknown>(
     items: sectionBuckets.get(kind) ?? [],
   }));
 
-  // If CUA is unavailable and user typed an unprefixed query, surface a compact notice row under Apps
-  // when Apps isn't already showing results (or append to Apps section).
   if (cuaNotice && foldSearchText(query).length >= 2) {
     const appSection = sections.find((s) => s.kind === "app");
     if (!appSection) {

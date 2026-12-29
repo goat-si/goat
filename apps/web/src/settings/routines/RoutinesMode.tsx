@@ -1,6 +1,4 @@
-// Dedicated top-level Routines rail screen (`mode: "routines"`).
-// Pairs the unified resizable RoutinesSidebar with the synchronized main floating well.
-// The lazy English strings this screen names (src/i18n/groups, P14-4b): registered before any of its modules render.
+// Register lazy English catalogs before the Routines modules render.
 import "../../i18n/groups/settings.ts";
 import { useState, type ReactNode } from "react";
 import type { HostClient } from "../../host/client.ts";

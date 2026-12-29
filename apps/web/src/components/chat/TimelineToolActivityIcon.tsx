@@ -49,10 +49,7 @@ export type WorkLogGlyphKind =
   | "edit"
   | "search";
 
-/**
- * Maps a work-log icon name to one of the 6 canonical Recessed Precision micro-glyph kinds
- * (`INV-09`), or `null` for status/prompt icons that must never collapse into a mid-dot run.
- */
+/** INV-09 reserves null for status and prompt icons that must never collapse into mid-dots. */
 export function workIconNameToGlyphKind(name: WorkEntryIconName): WorkLogGlyphKind | null {
   switch (name) {
     case "terminal":
@@ -159,10 +156,7 @@ function NativeAppToolActivityIcon(props: {
   );
 }
 
-/**
- * A native app's icon as its environment's host draws it, the one timeline rows show; `fallback`
- * until it loads, and when the host has none. `bare` drops the tile behind it.
- */
+/** Use the fallback while the host loads the icon or has none. `bare` removes the tile. */
 export function NativeAppIcon(props: {
   environmentId: EnvironmentId;
   app: ToolActivityNativeAppReference;
@@ -284,16 +278,7 @@ function MicroGlyphSvg({
   );
 }
 
-/**
- * Dedicated 14px / 1.5px stroke work-log micro-glyphs (Phase 09, INV-09):
- * 1. Command (`›_` prompt chevron)
- * 2. Thought (subtle outer ring + center dot)
- * 3. GOAT / MCP orchestration (clean 2-node fan-out)
- * 4. File (minimal folded page)
- * 5. Edit / Diff (`±`)
- * 6. Search / Web (minimal magnifier / globe)
- * Plus minimal 14px / 1.5px status & Needs-you prompt glyphs (`alert`, `prompt`, `info`, `error`).
- */
+/** INV-09 uses 14px glyphs with 1.5px strokes for work, status and prompt icons. */
 function WorkEntryIcon({ name, className }: { name: WorkEntryIconName; className: string }) {
   switch (name) {
     case "terminal":

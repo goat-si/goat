@@ -1,7 +1,4 @@
-// Compact 280px Option D telemetry strip for ThreadDetailsCard: combines Usage limits and Machine load
-// into a single quiet 1-line row (Quota capsule on left, Host 3-ring capsule on right) with rich hover/focus
-// breakdown popovers. Follows /dev-design FE-COLOR-RESTRAINT-01: monochrome ink rings at normal load,
-// semantic warning/destructive color only when a quota or host resource crosses threshold.
+// Keep quota and host rings monochrome until a warning or critical threshold is crossed.
 import { Link } from "~/npm-shims/tanstack-react-router.tsx";
 import { useGT } from "gt-react";
 
@@ -32,7 +29,6 @@ export interface HostLoadMetric {
 
 type Translate = (key: WebTranslationKey, vars?: WebTranslationVars) => string;
 
-/** Formats a quota window reset timestamp using GOAT 2's localized usage.quota.reset* keys (matching QuotaWindowRow.tsx). */
 export function formatLocalizedResetIn(
   resetsAt: string | null | undefined,
   now: number,
@@ -57,7 +53,6 @@ export function formatLocalizedResetIn(
   return t("usage.quota.resetIn", { duration });
 }
 
-/** Shortens a provider usage window label to fit comfortably inside the 280px details capsule. */
 export function shortQuotaWindowLabel(label: string): string {
   const parts = label.split("·");
   const raw = (parts[parts.length - 1] ?? label).trim();
@@ -77,11 +72,7 @@ export function shortQuotaWindowLabel(label: string): string {
   return raw.slice(0, 4);
 }
 
-/**
- * Splits a composite quota window label (e.g. "Claude and GPT models · Weekly") so the
- * model-group prefix truncates cleanly while the cadence suffix ("Weekly" / "5-hour")
- * stays non-shrinking and visible.
- */
+/** Truncate the model group independently so the quota cadence stays visible. */
 export function splitQuotaWindowLabel(label: string): {
   readonly prefix: string;
   readonly suffix: string | null;
@@ -94,13 +85,11 @@ export function splitQuotaWindowLabel(label: string): {
   return { prefix, suffix };
 }
 
-/** Clamps any finite percentage into [0, 100]; returns 0 for non-finite values. */
 export function clampPercent(value: number): number {
   if (!Number.isFinite(value)) return 0;
   return Math.max(0, Math.min(100, Math.round(value)));
 }
 
-/** Semantic tone for remaining quota percentage: neutral above 20%, warning at 11-20%, critical at <=10%. */
 export function quotaTone(remainingPercent: number): LoadTone {
   const clamped = clampPercent(remainingPercent);
   if (clamped <= 10) return "critical";
@@ -108,7 +97,6 @@ export function quotaTone(remainingPercent: number): LoadTone {
   return null;
 }
 
-/** Picks the tightest (lowest finite remaining %) quota window to summarize on the 1-line capsule. */
 export function pickTightestQuotaWindow(windows: readonly QuotaWindowMetric[]): QuotaWindowMetric | null {
   let tightest: QuotaWindowMetric | null = null;
   let tightestValue = Infinity;
@@ -402,7 +390,6 @@ export function MachineLoadCapsule({
   );
 }
 
-/** Single 1-line section combining Quota (left) and Machine Load (right) capsules for the 280px details card. */
 export function ThreadDetailsTelemetryStrip({
   quotaWindows,
   quotaSummary = null,

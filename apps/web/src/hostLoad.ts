@@ -30,7 +30,6 @@ function worse(a: LoadTone, level: string): LoadTone {
   return null;
 }
 
-/** How hard one kind of resource is pressed on a machine, from its pressure reasons (and the disk level). */
 export function kindTone(sample: HostSample, kind: StrainKind): LoadTone {
   let tone: LoadTone = null;
   for (const reason of sample.pressure.reasons) {
@@ -40,7 +39,6 @@ export function kindTone(sample: HostSample, kind: StrainKind): LoadTone {
   return tone;
 }
 
-/** The kinds pressed critically, in a fixed order. */
 export function criticalKinds(sample: HostSample): ReadonlyArray<StrainKind> {
   return KIND_ORDER.filter((kind) => kindTone(sample, kind) === "critical");
 }
@@ -51,7 +49,6 @@ export type StrainedMachine = {
   readonly local: boolean;
   readonly kinds: ReadonlyArray<StrainKind>;
   readonly diskFreeBytes: number;
-  /** The machine's folders that do not answer, with the host's hint for each. */
   readonly folders: ReadonlyArray<HostFolderNotResponding>;
   /** The agents using most there, heaviest first; empty from a host that does not measure them. */
   readonly topAgents: ReadonlyArray<HostAgentLoad>;
@@ -65,7 +62,6 @@ function liveSample(machine: FleetSnapshot["machines"][number]): HostSample | nu
   return machine.sample ?? null;
 }
 
-/** Machines whose memory, disk or CPU is critical right now; none while the connection to the host is down. */
 export function strainedMachines(snapshot: FleetSnapshot | null, connected: boolean): ReadonlyArray<StrainedMachine> {
   if (!connected || snapshot === null) return [];
   const here = findLocalFleetMachine(snapshot);
@@ -134,27 +130,18 @@ function sameFleetMachines(a: FleetSnapshot | null, b: FleetSnapshot | null, inc
   return true;
 }
 
-/**
- * Structural equality for the fleet fields `hostLoad` exposes (`strainedMachines`, `machineSample`, `findLocalFleetMachine`).
- * Returns true when two `FleetSnapshot` objects carry identical load/sample/machine state so unchanged fleet frames
- * preserve snapshot identity and cause zero React re-renders.
- */
+/** Preserve snapshot identity across equivalent load samples so fleet updates skip redundant renders. */
 export function sameFleetLoadSnapshot(a: FleetSnapshot | null, b: FleetSnapshot | null): boolean {
   return sameFleetMachines(a, b, true);
 }
 
-/** Structural equality for compact fleet summary snapshots (local/remote machine identity & online state). */
 function sameFleetSummarySnapshot(a: FleetSnapshot | null, b: FleetSnapshot | null): boolean {
   return sameFleetMachines(a, b, false);
 }
 
-/**
- * The latest fleet feed per client and whether it is current. The client keeps its last snapshot through a dropped
- * connection and replays it (and repeats it with a refusal); a reading from before the drop is stale (review P2), so
- * every drop starts a new generation and only a snapshot the host sent on the open connection belongs to it.
- * A feed replayed to a new watcher was received at an unknown time, so it counts as current only when it is the feed
- * this module already holds as current; otherwise the next snapshot from the host makes the reading current.
- */
+// Clients replay cached samples after disconnects and on refusal. Each drop invalidates the generation.
+// A new watcher can trust a replay only if we already know it came from the current connection.
+// Otherwise wait for a fresh host snapshot.
 type FleetState = {
   generation: number;
   feed: FleetFeedLike | null;
@@ -291,19 +278,12 @@ function useFleetLoadMode(mode: "full" | "summary", enabled: boolean): { readonl
   return { snapshot, connected };
 }
 
-/**
- * The fleet snapshot sent on the current connection and whether that connection is open, watched while the caller is
- * mounted. After a reconnect the snapshot is null until the host sends a new one.
- */
+/** After reconnect, hide stale readings until the host sends a fresh snapshot. */
 export function useFleetLoad(enabled = true): { readonly snapshot: FleetSnapshot | null; readonly connected: boolean } {
   return useFleetLoadMode("full", enabled);
 }
 
-/**
- * Compact fleet summary on the current connection (`subscribe_fleet_summary`, falling back to `subscribe_fleet` on
- * older hosts or test stubs). Identical reconnect-stale guarantees as `useFleetLoad` without subscribing to full
- * per-machine telemetry snapshots.
- */
+/** Same freshness rules as useFleetLoad. Older hosts fall back to the full fleet feed. */
 export function useFleetSummaryLoad(enabled = true): { readonly snapshot: FleetSnapshot | null; readonly connected: boolean } {
   return useFleetLoadMode("summary", enabled);
 }

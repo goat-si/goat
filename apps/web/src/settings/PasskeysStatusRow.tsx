@@ -199,10 +199,7 @@ export interface PasskeysStatusRowProps {
   readonly bridge?: DesktopPasskeysBridge | null;
 }
 
-/**
- * Strictly read-only Settings status row describing the native OS passkey bridge state.
- * Never renders edit controls or raw WebAuthn credential material.
- */
+/** Show only OS bridge status. Never expose credential material or offer edits. */
 export function PasskeysStatusRow({ status, bridge }: PasskeysStatusRowProps = {}) {
   const locale = useWebLocale();
   const webT = useWebT();

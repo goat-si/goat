@@ -1,7 +1,4 @@
-// App-root host for GOAT 2 built-in browser tabs.
-// Renders one HostedBrowserWebview per shown browser tab in a fixed runtime-id order (so Electron
-// never destroys a guest due to DOM reordering), keeps pictureInPicture disabled, forwards chosen
-// per-tab profileId partitions, and owns app-lifetime preview bridge and agent cursor listeners.
+// Keep guests in runtime-id order because Electron destroys webviews on DOM reordering.
 import { scopeThreadRef, scopedThreadKey } from "@goat2/client/scoped-refs";
 import { parseScopedThreadKey } from "../scopedThreadKey.ts";
 import {
@@ -98,7 +95,6 @@ const modShortcut = (key: string): PreviewForwardedShortcut["shortcut"] => ({
   modKey: true,
 });
 
-/** Preview shortcuts forwarded from focused guest webviews back to the desktop host window. */
 export const DEFAULT_PREVIEW_FORWARDED_SHORTCUTS: ReadonlyArray<PreviewForwardedShortcut> = [
   { command: "preview.find", shortcut: modShortcut("f") },
   { command: "preview.focusUrl", shortcut: modShortcut("l") },
@@ -171,13 +167,8 @@ function openLinkInPreview({ tabId, url, background }: DesktopPreviewOpenLinkEve
   }
 }
 
-/**
- * Handles desktop automation requests to open or close an agent browser tab:
- * - Resolves the right-panel room under `GOAT2_ENVIRONMENT_ID` while preserving the exact
- *   `runtimeTabId` derived from `request.threadKey`.
- * - Registers the surface in the background without changing panel visibility or selection.
- * - Marks the tab shown immediately so its guest attaches without waiting for user selection.
- */
+// Keep the runtime id from request.threadKey when mapping to the local panel.
+// Show the guest immediately so automation can use it without changing the person's selection.
 function handleAgentTab(request: Goat2AgentTabRequest): void {
   const rawRef = parseScopedThreadKey(request.threadKey);
   if (!rawRef) return;
@@ -187,10 +178,8 @@ function handleAgentTab(request: Goat2AgentTabRequest): void {
   const store = useRightPanelStore.getState();
   const surfaces = selectThreadRightPanelState(store.byThreadKey, panelRef);
   if (request.action === "wake") {
-    // The agent's next step on a tab that hibernated for idleness (desktop AutomationAgentTabSleep.ts): a new show request
-    // reloads its guest with the kept URL, scroll and zoom (a hibernation still finishing remounts it, HostedBrowserWebview).
-    // A tab this window no longer hosts is closed for the desktop, so the agent hears it is gone instead of waiting.
-    // A tab the person has in the panel but has not looked at since this window started counts as hosted: they may mention it.
+    // Wake even an unseen panel tab, restoring URL, scroll and zoom after hibernation finishes.
+    // Tell the desktop when a tab is gone so the agent doesn't wait for attachment.
     if (useShownBrowserTabs.getState().shown.has(runtimeTabId) || readGoat2ThreadBrowser(panelRef).tabs[request.tabId] !== undefined) {
       if (agentOwnedTabs.has(runtimeTabId)) touchAgentTab(runtimeTabId);
       markShown([runtimeTabId]);
@@ -206,10 +195,8 @@ function handleAgentTab(request: Goat2AgentTabRequest): void {
     return;
   }
   const existing = readGoat2ThreadBrowser(panelRef).tabs[request.tabId];
-  // Browser 4.1: an agent profile tab (profileId, "incognito" for the in-memory profile) opens its guest in that profile;
-  // the desktop reads the partition back before it loads the agent's page.
-  // An agent tab without a profile is pinned to the default profile of its open: a hibernated tab that wakes after the
-  // default changed must reload in the same session (the desktop also closes a woken guest in another partition).
+  // Pin the profile at open so a default change cannot switch sessions on wake.
+  // The desktop verifies the partition before loading and closes a guest in the wrong one.
   openGoat2BrowserTab(panelRef, request.tabId, request.url, runtimeTabId, request.profileId ?? existing?.profileId ?? getBrowserDefaults().profileId);
   if (!existing) setGoat2BrowserTabViewport(panelRef, request.tabId, { _tag: "freeform", width: 1280, height: 800 });
   agentOwnedTabs.add(runtimeTabId);
@@ -247,12 +234,8 @@ interface HostCardLifecycle {
   readonly machine?: unknown;
 }
 
-/**
- * Closes unprotected background agent-owned browser surfaces when a local thread finishes or archives. When a run ends
- * (not an archive), the thread's agent tab the agent opened or woke last is handed to the person instead (#5708): the
- * page an agent leaves "for you to test" stays a Browser tab of the right panel, no agent cleanup closes it again, and it
- * lives like any tab the person opened (idle hibernation drops its guest; the person closes it).
- */
+// When a local run ends, hand its last opened or woken agent tab to the person so cleanup skips it.
+// Archiving closes unprotected agent tabs without a handoff.
 function closeFinishedAgentBrowserTabs(
   before: Readonly<Record<string, HostCardLifecycle>>,
   after: Readonly<Record<string, HostCardLifecycle>>,
@@ -322,7 +305,6 @@ function closeFinishedAgentBrowserTabs(
   }
 }
 
-/** App-lifetime subscriptions: shown tabs, closed tabs, guest links, agent tabs, finished-run cleanup, and host cursor frames. */
 function useBrowserHostLifetime(): void {
   const client = useOptionalHostClient();
 
@@ -332,8 +314,7 @@ function useBrowserHostLifetime(): void {
   // ratchet-allow react-effect-hooks -- wires app-lifetime browser surface, right-panel close, desktop link/agent-tab, forwarded shortcuts, host card-finish cleanup, and host agent_cursor/settings subscriptions
   useEffect(() => {
     let previousCards = (client?.getSnapshot().state.cards ?? NO_CARDS) as Readonly<Record<string, HostCardLifecycle>>;
-    // B-P1-7 + P0-2: maintain per-thread handoff watches ONLY while explicit human takeovers exist, so
-    // Goat2BrowserHost holds 0 coarse thread-streaming listeners at rest while preserving handoff resolution & eviction.
+    // Subscribe to a thread stream only during explicit takeovers to avoid idle listeners.
     const handoffWatches = new Map<string, () => void>();
     const releaseThreadTakeovers = (threadId: string) => {
       for (const tabId of explicitTakeoverTabIdsForThread(threadId)) {
@@ -590,8 +571,7 @@ function Goat2BrowserHostContent() {
   useRightPanelStore(useShallow((state) => openPreviewSurfaceKeys(state.byThreadKey)));
   const defaultProfileId = useBrowserDefaults().profileId;
   const tabs = hostedBrowserTabs(byThreadKey, shown, openBrowserTabIds);
-  // PERF-P0-05: only the cards of threads with a hosted tab decide warmth (idle, no active run, local), so the host
-  // re-renders when one of those changes, not on every card change.
+  // Ignore unrelated card updates when deciding which hosted guests to keep warm.
   const tabCardKey = useSyncExternalStore(client ? cardsSubscribeOf(client) : NOOP_SUBSCRIBE, () => hostedTabCardKey(client?.getSnapshot().state.cards ?? NO_CARDS, tabs), () => "");
   const cards = tabCardKey === "" ? NO_CARDS : client?.getSnapshot().state.cards ?? NO_CARDS;
   const now = Date.now();

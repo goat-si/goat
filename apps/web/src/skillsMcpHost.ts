@@ -1,8 +1,4 @@
-// GOAT 2 seam: host-backed hook for Settings › Skills & MCP (W4-3 Slice 1).
-// Subscribes to HostClient connection + watchSettings and runs live update_settings,
-// upsert_mcp_server, remove_mcp_server, rescan_global_skills, and remove_global_skill commands.
-// On one other machine of the fleet (R2 remote parity S2, host_status remoteSkillsMcp) the same commands run there
-// over Pen 2; MCP secret values stay on that machine (only "keep" crosses).
+// Remote skills and MCP changes run on the selected machine over Pen 2. Stored secrets stay there.
 import { useEffect, useRef, useState } from "react";
 import type {
   AgentToolListing,
@@ -58,17 +54,14 @@ export interface HostSkillsMcpState {
   readonly status: HostGeneralSettingsStatus;
   readonly unavailableReason: string | null;
   readonly isRemoteScope: boolean;
-  /** One other machine whose skills and MCP servers this page manages over Pen 2 (null: this machine, or a home host
-   * that does not forward them, or "All environments"). */
+  /** Null for local settings, all environments or a home host without forwarding. */
   readonly remoteTarget: MachineRef | null;
   /** The home host and that machine add and change whole MCP servers there (command, arguments, URL and secret
    * values sent once and stored only on that machine). False on this machine. */
   readonly remoteMcpEdit: boolean;
   readonly targetLabel: string;
-  /** True once the host advertises W4-3 Slice 2 external MCP & agentToolListing engine wiring. */
   readonly externalMcpInjectionEnabled: boolean;
-  /** What of the target host's settings file was not read (#5720): the servers listed are then not (all) the file's
-   * own and the host refuses every change. Null when it read whole. */
+  /** A partial settings read makes the server list unreliable, so the host refuses edits. */
   readonly settingsReadIssue: HostSettingsReadIssue | null;
   readonly saving: Readonly<Partial<Record<SkillsMcpSettingsField, boolean>>>;
   readonly errors: Readonly<Partial<Record<SkillsMcpSettingsField, string>>>;
@@ -123,7 +116,6 @@ export function useHostSkillsMcpSettings(): HostSkillsMcpState {
   const isRemoteScopeRef = useLatestRef(isRemoteScope);
   // An older home host drops the unknown machine and would act on itself: only a host that forwards them gets these.
   const remoteSkillsMcp = useHostCapability(client, "remoteSkillsMcp") === true;
-  // This host also adds and changes whole MCP servers there (command, arguments, URL, secret values).
   const remoteMcpEdit = useHostCapability(client, "remoteMcpEdit") === true;
   const remoteTarget: MachineRef | null =
     isRemoteScope && !isAllEnvironments && remoteSkillsMcp ? remoteMachine : null;
@@ -172,8 +164,7 @@ export function useHostSkillsMcpSettings(): HostSkillsMcpState {
     return outcome;
   };
 
-  // Automatically load the global skills inventory whenever the host settings feed becomes live,
-  // reusing any in-flight reconnect rescan instead of issuing a duplicate RPC.
+  // Reuse any reconnect rescan already in flight.
   // oxlint-disable-next-line goat/react-effect-budget -- load global skills inventory for local host when settings feed becomes live
   useEffect(() => {
     if (status === "live" && client && !isRemoteScope) {
@@ -319,8 +310,7 @@ export function useHostSkillsMcpSettings(): HostSkillsMcpState {
       };
     }
     const startGen = scopeGenRef.current;
-    // Another machine: only on/off and dropped keys cross (patch_mcp_server); a new server or new command, argument,
-    // URL or secret text is entered on that machine itself.
+    // Without remoteMcpEdit only toggles and key removals can cross machines.
     const patch = target ? mcpPatchFor(liveSettings?.mcpServers[name], server) : null;
     if (target && !patch && remoteMcpEdit) {
       // The whole server goes to that machine once; its secrets are stored only there. The slot name never holds the

@@ -1,9 +1,6 @@
 import { localizeHostError } from "../i18n/hostErrors";
-// GOAT 2 seam: Right panel `Pull Requests` tab (`surface.kind === "pull-requests"`).
-// Bound 1:1 to `@goat2/contracts-rs` `thread_pull_request` (`ThreadPullRequestStatus`).
-// Fetches only while `visible` and host forge capability is advertised (`host_status.forge === true`),
-// honoring TTL caches with a one-shot explicit refresh flag. A moved host pull request refresh epoch (C-4) drops the
-// port's caches and moves `version`, so the tab reads again on a host push with no polling.
+// Read linked PRs only for a visible tab with forge support. Host refreshes invalidate
+// the port's caches and advance its version so the tab updates without polling.
 import { useEffect, useRef, useState } from "react";
 import type { PullRequestState, PullRequestSummary } from "@goat2/contracts-rs";
 import { ArrowUpRightIcon, RefreshCwIcon } from "../components/solar";

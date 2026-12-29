@@ -152,9 +152,7 @@ function RowTooltip({ children, popup, disabled }: {
   );
 }
 
-// The fields thread rows show. Provider status pushes refresh `checkedAt`,
-// status and auth on every provider; leaving those out keeps each
-// environment's map, and every memoized row, stable across them.
+// Exclude volatile provider status, auth and checkedAt so status pushes leave memoized rows stable.
 export type SidebarProviderEntry = Pick<
   ProviderInstanceEntry,
   | "instanceId"
@@ -334,9 +332,7 @@ export const draftPenClassName = "size-3 shrink-0 text-warning-foreground";
 export const SIDEBAR_SORTABLE_DRAG_DISABLED = { draggable: true } as const;
 const SIDEBAR_SORTABLE_DRAG_ENABLED = { draggable: false } as const;
 
-// Takes the row's props rather than a render function: a closure from the
-// sidebar body is new on every sidebar render, which rebuilt the bag and
-// re-rendered every memoized row with it.
+// A fresh render closure would rebuild the sortable bag and invalidate every memoized row.
 export function SortableThreadRow(
   props: Omit<SidebarThreadRowProps, "sortable"> & {
     sortableId: string;
@@ -393,7 +389,6 @@ export function SortableThreadRow(
   return <SidebarThreadRow key={rowProps.variant} {...rowProps} thread={thread} sortable={bag} />;
 }
 export type SidebarSweepAction = "settle" | "unsettle" | "unsnooze";
-// The drop or sweep destination badge: an icon and the verb in the person's language.
 const dropVerbBadge: Record<SidebarDropVerb, { readonly icon: ReactNode; readonly label: WebTranslationKey }> = {
   pin: { icon: <PinIcon aria-hidden className="size-3" />, label: "sidebar.row.pin" },
   unpin: { icon: <PinOffIcon aria-hidden className="size-3" />, label: "sidebar.row.unpin" },
@@ -835,9 +830,8 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     onSnooze(threadRef, preset);
   };
   const [snoozeMenuOpenRaw, setSnoozeMenuOpen] = useState(false);
-  // The React Compiler caches render results on their inputs, so a clock read
-  // here would stay frozen until `thread` changes and a queued-turn gate would
-  // never reopen. The gate's clock is state, reset with the thread.
+  // React Compiler can cache a clock read until the thread changes, leaving queued turns gated.
+  // Keep the clock in state and reset it with the thread.
   const [snoozeGateClock, setSnoozeGateClock] = useState(() => ({
     thread,
     now: new Date().toISOString(),
@@ -948,8 +942,6 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     <span
       className={cn(
         "min-w-0 flex-1 text-start text-sm transition-opacity motion-reduce:transition-none",
-        // Every title is 600. A running one is 400 and muted, and a settled one keeps the weight in muted ink; both
-        // return to full ink under the pointer. Unread is the dot in the status slot (sidebar.css).
         "truncate",
         isRunning ? "font-normal" : "font-semibold",
         (isRunning || variantAction === "unsettle") && !props.isActive && !isRowSelected
@@ -1157,7 +1149,6 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                       />
                     </RowTooltip>
                   ) : topStatus && topStatus.icon !== "woke" ? (
-                    // GOAT 2 (owner 2026-12-04): an icon-only status names itself on hover (v1 ThreadStatusLabel tooltip).
                     <RowTooltip popup={<TooltipPopup side="top">{topStatus.label}</TooltipPopup>}>
                     <TooltipTrigger
                       render={
@@ -1685,9 +1676,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   );
 });
 
-// Attached only to the highlighted result, so React calls it each time the
-// highlight lands on a different row: a new query, late rows replacing the first
-// result, or arrow keys moving past the scrolled edge.
+// Only the highlighted row gets this ref so late results and keyboard navigation both trigger a reveal.
 const scrollHighlightedResultIntoView = (node: HTMLLIElement | null) => {
   node?.scrollIntoView({ block: "nearest" });
 };

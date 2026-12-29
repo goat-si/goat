@@ -2,12 +2,8 @@ import { cardsSubscribeOf } from "../lib/cardsSubscribe.ts";
 import { useLatestRef } from "../lib/useLatest";
 import { workspaceAreaProps } from "../lib/workspaceFocus";
 import { useWebLocale, useWebT } from "../i18n/index";
-// The unified two-row composer drawn from GOAT v1 (docs/DECISIONS.md 2026-12-01 03:15, 3ac19063e90; lane F gap G5/G24).
-// The frame, body, and footer are v1 ChatComposer's own two-row markup at goat 916b5ccc1b2: ComposerSurface.Shell / Host
-// (ChatView.tsx:3672-3679), the form, the surface (ChatComposer.tsx:3491-3512), row 1 body (:3555-3561) with a 1-line
-// resting TipTap editor (`min-h-[22px] leading-[22px] max-h-52`) that grows naturally with content, and row 2 footer
-// controls (:3747-3790) in v1's exact order: +, runtime mode (variant="thread"), flexible spacer, ModelChip +
-// ContextUsageRing, and Send / Stop. No single-row pill mode; no visible stash/bookmark button (42a33f90694).
+// Keep the growing editor above the fixed footer as in GOAT 1 @ 916b5ccc1b2.
+// See ChatView.tsx:3672-3679 and ChatComposer.tsx:3491-3512, 3555-3561, 3747-3790.
 import {
   useRef,
   useState,
@@ -77,9 +73,7 @@ const EMPTY_ENGINE_META: ActiveThreadEngineMeta = {
 
 const GET_EMPTY_ENGINE_META = () => EMPTY_ENGINE_META;
 
-/** Narrow HostClient selector for only the active thread's engine identity (providerInstanceId + modelId + remote).
- * Avoids subscribing V1ThreadComposer to the whole HostSnapshot so 60fps streaming deltas and unrelated card
- * churn never re-render the composer tree. */
+/** Subscribe only to engine identity so streaming deltas and unrelated cards skip the composer tree. */
 function useActiveThreadEngineMeta(threadId: string | null): ActiveThreadEngineMeta {
   const client = useOptionalHostClient();
   const hasStore =
@@ -192,9 +186,8 @@ export function V1ThreadComposer(props: {
   readonly folderDropRemote?: boolean | undefined;
   /** Active thread workspace root for zero-copy local workspace file reference routing. */
   readonly workspaceCwd?: string | null | undefined;
-  /** W5-S3: Target identity key for v1 pointer-based thread context drag-and-drop. */
+  /** Identifies this composer during pointer-based thread drags. */
   readonly dropTargetKey?: string | undefined;
-  /** W5-S3: Called when one or more threads are dropped onto the composer surface. */
   readonly onDropThreadContext?: ((refs: ReadonlyArray<DroppedThreadContextRef>) => void) | null | undefined;
   /** The new thread's v1 BranchToolbar (context strip under the composer, ChatView.tsx:3907-3973). */
   readonly contextStrip?: ReactNode;

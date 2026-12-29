@@ -1,26 +1,6 @@
-// P3-T project script terminals, run side (PRD part3/sidebar.md row "스크립트 실행 터미널 | PersistentThreadTerminals.tsx:30 |
-// 확정: 그대로. 'Add project script'로 만든 스크립트가 서랍 새 탭으로 열림").
-// v1 @916b5ccc1b2 runs a project script in a drawer terminal and types the command into its shell
-// (useChatTerminalActions.ts:194-305 runProjectScript, projectScriptTerminalInput), offers it from ProjectScriptsControl
-// (lifted verbatim) and from script.<id>.run keybindings (ChatView.tsx:2823-2828 fallback, resolveChatShortcutCommand).
-// GOAT 2 differences, each a seam here (docs/PROVENANCE.md "P3-T project scripts"):
-// - The thread's project comes from the host's projects feed (subscribe_projects, decoded with v1's project shell like
-//   the sidebar, sidebarProjects.ts) by the card's projectId; its scripts are the project's own (GOAT 2 has no
-//   settings-level script defaults or overrides, so v1 resolveProjectScripts would return them unchanged).
-// - Every run opens a new drawer terminal. v1 would reuse the active drawer terminal when it is idle: once the thread's
-//   session list is known (ChatView.tsx:987 canReuseTerminal = known sessions not null), findReusableProjectScriptTerminal
-//   picks it unless it runs a subprocess. GOAT 2 cannot tell whether a shell is busy (goat2-host reports no subprocess
-//   state), so it always opens a new tab (PRD "서랍 새 탭으로 열림"; storeNewTerminal, SCRIPT_TERMINAL_COLS x ROWS 120x30).
-// - Runs of one thread queue: a run started while another is still opening its terminal waits for it, so each run gets
-//   its own terminal as in v1 (the registry opens one terminal at a time).
-// - The terminal opens in the thread's folder (card engine.cwd; v1 gitCwd = worktree path or project root), or the
-//   project's workspaceRoot for a thread without one (v1 useChatTerminalActions.ts:212), through the thread's terminal
-//   registry (seam/state/threadTerminals.ts), so it is one host session that the drawer <-> panel move carries like any
-//   other. The host checks the folder (terminal/service.rs check_cwd) and its refusal is reported.
-// - v1 also sets GOAT_PROJECT_ROOT / GOAT_WORKTREE_PATH in the script's shell (projectScriptRuntimeEnv); goat2-host sets
-//   them on every terminal_open from the thread's workspace (terminal/ws.rs), so the client sends no env.
-// - A failed run shows one alert line under the chat (v1 setThreadError shows it in the thread's error banner).
-// - Saving a script uses the project update command in projectScriptActions.ts.
+// The host cannot tell us whether the shell is idle, so reusing a terminal could send a command to a busy process.
+// Each run gets a new tab. The registry opens one terminal at a time, so runs queue per thread.
+// terminal_open validates cwd and sets GOAT_PROJECT_ROOT and GOAT_WORKTREE_PATH on the host.
 import type { KeybindingCommand, ProjectScript, ResolvedKeybindingsConfig } from "@goat2/contracts";
 import { ThreadId } from "@goat2/contracts";
 import { scopeThreadRef } from "@goat2/client/scoped-refs";
@@ -47,8 +27,6 @@ export const CANNOT_CHANGE_PROJECT_ACTIONS = "This connection cannot change proj
 
 export const threadRefOf = (threadId: string) => scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(threadId));
 
-/** The folder a script runs in (v1 useChatTerminalActions.ts:212 targetCwd = gitCwd ?? activeProject.workspaceRoot):
- * the thread's folder, or its project's root for a thread without one. */
 export const scriptRunCwd = (cwd: string | null | undefined, project: Pick<EnvironmentProject, "workspaceRoot">): string =>
   cwd || project.workspaceRoot;
 
@@ -58,7 +36,7 @@ export interface ThreadProjectScripts {
   /** Whether the thread belongs to a project at all (its card names one), served or not. */
   readonly inProject: boolean;
   readonly scripts: ReadonlyArray<ProjectScript>;
-  /** The host's refusal of the projects feed (lane P5-P not landed): null once projects are served. */
+  /** The host's reason for refusing the projects feed, or null once served. */
   readonly unavailable: string | null;
 }
 
@@ -76,7 +54,6 @@ function projectOfCwd(cwd: string | null | undefined, projects: ReadonlyArray<En
   return best;
 }
 
-/** The thread's project and its scripts (v1 ChatView activeProject + activeProjectScripts). */
 export function threadProjectScriptsOf(
   projectId: string | null | undefined,
   feed: { readonly projects: Parameters<typeof environmentProjectsOf>[0]; readonly unavailable: string | null },
@@ -121,12 +98,8 @@ export const projectScriptRunErrors = {
   },
 };
 
-/**
- * Runs script in a new drawer terminal of the thread (v1 runProjectScript; GOAT 2 never reuses a shell, see above):
- * terminal_open in cwd, the terminal placed as a new drawer tab and focused, then the command typed into its shell with
- * v1's leading space (shell history skips it). A run waits for the thread's earlier runs. Resolves the failure message,
- * or null when the command was sent.
- */
+/** Send the command with v1's leading space for shells that omit such lines from history.
+ * Return null once sent, or the failure message. */
 export function runProjectScriptInDrawer(input: {
   readonly client: HostClient;
   readonly threadId: string;

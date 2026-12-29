@@ -40,9 +40,8 @@ function shellQuote(value: string): string {
 
 const CURL_LINE_CONTINUATION = " \u005C";
 
-// The owner dialog's focus: Cancel when it opens (the dialog itself while its buttons are
-// disabled), back to what had it (the toggle) when it closes, and Tab kept inside. Module level, so
-// the ref callback keeps one identity across renders.
+// Keep the ref stable across renders so focus stays trapped without resetting to Cancel.
+// The dialog takes focus while buttons are disabled and returns it to the toggle on close.
 function holdDialogFocus(node: HTMLDivElement | null) {
   if (!node) return;
   const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;

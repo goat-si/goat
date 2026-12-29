@@ -1,6 +1,4 @@
-// GOAT 2 fleet feed -> the shapes Fleet components draw. The host sends whole machine records with its own counters
-// (no thread walk in the client), so this is one pass over machines, cached by the snapshot's identity: an unchanged
-// snapshot returns the same objects and the memoized graph does not redraw.
+// Use host counters to avoid walking threads. Reuse the view for unchanged snapshots to skip graph redraws.
 import type {
   FleetMachine as Goat2FleetMachine,
   FleetSnapshot as Goat2FleetSnapshot,
@@ -32,14 +30,11 @@ export interface Goat2FleetView {
   readonly heat: ReadonlyMap<string, FleetMachineHeat>;
   /** This device (the machine whose host answered this client). */
   readonly currentMachineId: string | null;
-  /** Each machine's last sample, by machine id, for the table and the console. */
   readonly samples: ReadonlyMap<string, HostSample>;
-  /** The host's own record, by machine id (state, version, path). */
   readonly records: ReadonlyMap<string, Goat2FleetMachine>;
   readonly identityBlockedIds: ReadonlySet<string>;
   /** The host turned the feed off after this snapshot: every machine is last known (the connection is still open). */
   readonly refused: boolean;
-  /** Each machine's reading as a host status entry (for heat and Analysis sparklines), by machine id. */
   readonly entries: ReadonlyMap<string, HostStatusEntry>;
   /** When this client received the snapshot (epoch ms). */
   readonly observedAt: number;
@@ -53,16 +48,13 @@ export interface Goat2FleetView {
   readonly runningKnownIds: ReadonlySet<string>;
   /** Host-reported Home machine node id (runs scheduled routines), or null when not reported by the host. */
   readonly homeMachineId: string | null;
-  /** Host-reported Home machine display name, or null when not reported by the host. */
   readonly homeMachineName: string | null;
   /** Host-reported relay bytes transferred today per machine id (only populated for machines reporting bytes). */
   readonly relayBytesByMachine: ReadonlyMap<string, number>;
-  /** Host-reported total relay bytes transferred today across the fleet, or null when not reported. */
   readonly relayTotalBytesToday: number | null;
   readonly relay: HostRelayMetadata | null;
   /** Host-reported drain/cordon state per machine id (only populated for machines reporting a drain state). */
   readonly drainStates: ReadonlyMap<string, HostDrainState>;
-  /** Host-reported Raft / control-plane health metadata, or null when not reported. */
   readonly controlPlane: HostControlPlaneMetadata | null;
 }
 
@@ -131,11 +123,7 @@ function entryOf(sample: HostSample | null | undefined, live: boolean, seenAt: n
 
 type AgentIdentity = Pick<FleetAgent, "label" | "driver">;
 
-/**
- * Instance id -> display name and driver, from the host's providers feed (FleetMachineWork: "labels supplied by the
- * providers feed", crates/goat2-contracts/src/machine.rs). v1 buildFleet's provider lookup (fleetPage.ts:282-289): an
- * instance the list does not name keeps its id as label and no driver, which the graph draws as "?".
- */
+/** As in v1 fleetPage.ts:282-289, unlisted instances keep their id and render with an unknown driver. */
 function providerLookup(providers: ReadonlyArray<ServerProviderEntry> | null): ReadonlyMap<string, AgentIdentity> {
   const byId = new Map<string, AgentIdentity>();
   for (const provider of providers ?? []) {
@@ -149,11 +137,7 @@ function providerLookup(providers: ReadonlyArray<ServerProviderEntry> | null): R
   return byId;
 }
 
-/**
- * A machine the host reaches through the relay says so under its name, as GOAT 1 names a machine it reaches through
- * Pen ("via Pen", fleet.ts:572-573, fleetMachineDescription.ts:63 @ 916b5ccc1b2). A direct link says nothing there,
- * as in GOAT 1; the Machines table names both.
- */
+/** Only relay links get a caption here (v1 fleetMachineDescription.ts:63). The table names both routes. */
 function machineOf(
   record: Goat2FleetMachine,
   providers: ReadonlyMap<string, AgentIdentity>,
@@ -205,9 +189,7 @@ function machineOf(
   };
 }
 
-/**
- * One view per (snapshot, live, refused, providers); the previous heat tiers carry hysteresis across snapshots.
- */
+/** Cache by snapshot, live status, refusal and providers. Carry heat hysteresis across snapshots. */
 export function createGoat2FleetAdapter(now: () => number = Date.now) {
   let lastInput: Goat2FleetSnapshot | null = null;
   let lastLive = false;

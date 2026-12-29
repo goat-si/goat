@@ -1,6 +1,4 @@
-// Local-UI HTTP client & external store for Fleet Routing + Runtime Tiers (`/api/fleet/runtime-status` &
-// `/api/fleet/routing-settings`, frozen contract #264). Strictly enforces managed relay `allowProxy=false`,
-// Tailscale-only opt-in proxy routing, OpenCodex 1st-class env isolation, and fail-closed CLI Proxy validation.
+// The managed relay forbids proxying. Keep OpenCodex isolated and require explicit opt-in for Tailscale routing.
 import { useSyncExternalStore } from "react";
 import { resolveHostHttpConfig, type FleetHostHttpConfig } from "./fleetControlClient.ts";
 import { asRecord, asNonEmptyString as asString } from "~/lib/records.ts";
@@ -327,7 +325,6 @@ export function buildFakeFleetRuntimeStatus(
   };
 }
 
-// ---------- Shared Reactive External Store (zero component useEffects) ----------
 
 const INITIAL_STATE: FleetRuntimeStoreSnapshot = {
   phase: "idle",

@@ -1,6 +1,3 @@
-// Cloud Sign-In Gate — Recessed Precision / Layered Neutral (7d0d8098a72 + goat2_design_prd_20261206.md).
-// Single-layer tactile card (KEYCAP-DEPTH-01), borderless canonical GOAT 2 emblem (ICON-SYSTEM-01),
-// flat borderless quiet escape hatch (NO 4), and WCAG 2.2 AA contrast in OLED Dark + Pure Carbon Light.
 import "../i18n/groups/providers.ts";
 import { useRef, useState, type FormEvent, type KeyboardEvent, type MouseEvent } from "react";
 import "./recessedOnboarding.css";
@@ -68,9 +65,8 @@ import {
   type CloudEarlyAccessInfo,
 } from "./cloudAccountClient.ts";
 
-// The mesh join panel shows only while an account join runs, so it is its own chunk, off every first frame
-// (apps/web/scripts/check-entry-bundle.mjs). Starting a sign-in fetches it ahead of the join; a gate that opens on a join
-// already running fetches it on mount. A chunk that did not load says so in the panel's place, with a retry.
+// Keep the join panel out of the entry bundle. Preload on sign-in or mount during a pending join,
+// and offer a retry in place if the chunk fails to load.
 const AccountMeshJoinPanel = deferredSurface(() => import("./AccountMeshJoinPanel.tsx").then((m) => m.AccountMeshJoinPanel), {
   failed: ({ retry }) => <DeferredLoadFailedNotice retry={retry} />,
 });
@@ -100,7 +96,6 @@ export interface CloudAuthGateProps {
   readonly hideLocalSkip?: boolean;
   /** Optional hosted-web sign-in handler (redirects straight to `/v1/oauth/{provider}/web-start`). */
   readonly onHostedSignIn?: (provider: CloudAuthProvider) => void;
-  /** Optional external URL hook for deterministic tests. */
   readonly onOpenExternalUrl?: (url: string) => void;
   /** Optional callback when waitlist unlock completes and user clicks Continue. */
   readonly onUnlocked?: () => void;
@@ -108,7 +103,6 @@ export interface CloudAuthGateProps {
   readonly snapshotOverride?: CloudAccountStoreSnapshot;
 }
 
-/** Canonical borderless GOAT 2 emblem (direction B2, @goat2/client/goat-mark geometry, ICON-SYSTEM-01). */
 export function GoatEmblem({ size = 28 }: { readonly size?: number }) {
   return (
     <svg

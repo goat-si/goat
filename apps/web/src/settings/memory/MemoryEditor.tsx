@@ -1,7 +1,4 @@
 import { useLatestRef } from "../../lib/useLatest.ts";
-// Settings > Memory Live WYSIWYG document editor powered by @tiptap/react + @tiptap/starter-kit.
-// Open editorial canvas: zero raw <textarea>, zero B/I/H2 Word toolbar, zero WYSIWYG/Markdown mode toggle.
-// Preserves Cmd/Ctrl+S, byte cap checks (evaluateFileSize), shrink confirmation and conflict resolution.
 import { EditorContent, useEditor } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
 import { useEffect, useRef, useState } from "react";

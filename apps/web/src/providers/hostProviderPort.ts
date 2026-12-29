@@ -1,5 +1,4 @@
-// The GOAT 2 side of the provider seam: answers the v1 methods the lifted provider screens call (seam/state/server.ts)
-// with the approved provider frames (docs/part2/provider-wire.md) on a HostClient, real host or fake host alike.
+// Adapt v1 provider calls to the HostClient frames in docs/part2/provider-wire.md.
 import { newId, type ProviderFeedState } from "@goat2/client";
 import type { HostClient } from "../host/client.ts";
 import type { ClientFrame, CommandValue, MachineRef } from "@goat2/contracts-rs";
@@ -71,8 +70,7 @@ export function toCommand(method: HostProviderMethod, payload: unknown): HostPro
     // The address the browser came back to holds the sign-in code: sent once, never stored, like a respond.
     case "providerAuth.complete":
       return { type: "provider_auth_complete", instanceId, flowId: str(p, "flowId") ?? "", callbackUrl: str(p, "callbackUrl") ?? "" };
-    // v1 ServerProviderUpdateInput names the driver and, optionally, the instance (v1 then updates the driver's
-    // default instance, whose id is the driver's); GOAT 2 updates an instance's CLI.
+    // If v1 omits the instance, the driver ID identifies its default instance.
     case "server.updateProvider": return { type: "update_provider", instanceId: str(p, "instanceId") ?? str(p, "provider") ?? "" };
     case "providerInstall.remove": return { type: "provider_install_remove", instanceId };
     case "server.uninstallAcpRegistryManagedBinary":
@@ -141,11 +139,8 @@ function setupActionKey(body: HostProviderCommandBody): string | null {
   }
 }
 
-/** Request keys of provider setup sent to another machine and not yet answered by it, per HostClient (the connection to
- * this host), machine and action. They outlive any one provider port (a page closed, the machine gone offline, the
- * port made again): asking again reuses the key, so the target's request dedupe answers what it already did instead of
- * installing or signing out a second time. A key is reserved before the command leaves and released only by an answer
- * from the target. */
+/** Reserve a key per client, machine and action before sending. Retain unanswered keys across port changes
+ * so the target can deduplicate retries of installs and sign-outs. */
 export const MAX_PENDING_SETUP_KEYS = 128;
 const pendingSetupKeys = new WeakMap<HostClient, Map<string, string>>();
 function setupKeysOf(client: HostClient): Map<string, string> {
@@ -163,21 +158,9 @@ function rememberSetupKey(keys: Map<string, string>, slot: string, clientRequest
   }
 }
 
-/**
- * One providers subscription for the port's life; subscribe and watch streams fan out from it, so no call leaves a
- * subscription behind. A refresh resolves with the list the host sent for it. The wire orders that: every
- * refresh_providers ends with a providers frame on the requesting socket's subscription, sent before the refresh's
- * command_result on the same queue (docs/part2/provider-wire.md; lane E's host). Each frame is the whole current list,
- * so the newest frame received between the request and its result is the refreshed list, or a later one if another
- * change landed in between. A result with no frame since the request breaks that order and is an error; nothing waits
- * past the result, so no later, unrelated frame can answer it. Other commands resolve from their command_result alone.
- *
- * When `machine` is supplied (another machine in the fleet), the subscription and every provider command route to that
- * machine: settings writes over `remote_settings`, and install, sign-in, sign-out and registry steps over
- * `remoteProviderFlows`, which that machine runs with its own CLI and credential store while this window shows the flow
- * (its link, device code, terminal and progress) from the machine's provider feed. A host without remoteProviderFlows
- * refuses those steps in HostClient.command with a sentence naming the update it needs.
- */
+/** Share one subscription. A refresh must receive a full list before command_result on the same queue.
+ * Use the newest intervening frame. Reject a missing frame immediately to avoid accepting unrelated later data.
+ * Remote settings use remote_settings. Setup requires remoteProviderFlows and uses the target's credential store. */
 export function hostProviderPort(client: HostClient, machine?: MachineRef | null): HostProviderPort {
   const targetMachine = machine ?? null;
   let latest: ServerProviderEntry[] | null = null;
@@ -209,7 +192,6 @@ export function hostProviderPort(client: HostClient, machine?: MachineRef | null
     }
     return () => { listeners.delete(listener); };
   };
-  /** The command's result, or a rejection as soon as the port is disposed. */
   const send = (body: HostProviderCommandBody, chosenId?: string) => new Promise<CommandAnswer>((resolve, reject) => {
     const abort = (error: Error) => { inFlight.delete(abort); reject(error); };
     inFlight.add(abort);

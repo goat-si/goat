@@ -62,22 +62,15 @@ export interface AndroidFoldView {
 export const foldAngle = (fold: AndroidFoldState) =>
   fold.hingeAngle ?? (fold.posture === "closed" ? 0 : 180);
 
-/**
- * The fold controls and the 3D phone share one view of a device's fold. Keyed by
- * host and device, not by hub access, so a renewed ticket keeps the known posture.
- */
+/** Key the shared fold view by host and device so renewing hub access preserves posture. */
 export const androidFoldViewAtom = Atom.family((deviceKey: string) =>
   Atom.make<AndroidFoldView>({ fold: null, angle: null }).pipe(
     Atom.withLabel(`android-fold-view:${deviceKey}`),
   ),
 );
 
-/**
- * Reads the fold while mounted and records it in the device's fold view. The
- * screen size is part of the key because folding resizes the screen, so a new
- * size means the posture may have changed. An expired ticket stops retrying:
- * renewed access is a new key and reads again.
- */
+// Screen size changes can signal a fold. Expired tickets stop retries until renewed access
+// changes the read key.
 export const androidFoldReadAtom = Atom.family(
   (input: {
     readonly deviceKey: string;

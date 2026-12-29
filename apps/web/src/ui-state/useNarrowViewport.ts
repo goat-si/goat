@@ -1,8 +1,5 @@
 import { useLatestRef } from "../lib/useLatest.ts";
-// Responsive narrow-viewport sidebar state (G23 Item C / Issue #2):
-// Below 768px (`(max-width: 767px)`), the inline second sidebar auto-collapses without mutating the persisted
-// desktop `ui.sidebarOpen` preference. Toggling the sidebar while narrow opens it as an overlay drawer dismissed
-// by Escape, backdrop click, or toggling again; widening back >= 768px restores desktop `ui.sidebarOpen`.
+// Below the sidebar breakpoint, use a transient drawer so widening restores the desktop preference.
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { isImeComposingEvent } from "./ime.ts";
 
@@ -30,19 +27,14 @@ export function useNarrowViewport(query: string = NARROW_VIEWPORT_QUERY): boolea
 
 export interface ResponsiveSidebarState {
   readonly isNarrow: boolean;
-  /** Desktop inline sidebar is open (`!isNarrow && desktopOpen`). */
   readonly inlineOpen: boolean;
-  /** Narrow-window overlay drawer is open (`isNarrow && overlayOpen`). */
   readonly overlayOpen: boolean;
-  /** Either inline or overlay sidebar is currently visible. */
   readonly effectiveOpen: boolean;
   /** The overlay was opened and not yet closed, including the render in which the window widens past it. */
   readonly overlayHeld: boolean;
   /** Toggles overlay when narrow, or persisted desktop `ui.sidebarOpen` when >= 768px. */
   readonly toggle: () => void;
-  /** Opens the narrow overlay drawer without touching desktop preference. */
   readonly openOverlay: () => void;
-  /** Closes the narrow overlay drawer without touching desktop `ui.sidebarOpen`. */
   readonly closeOverlay: () => void;
 }
 
@@ -54,8 +46,7 @@ export function useResponsiveSidebar(
   options?: {
     /** Media query below which the overlay replaces the inline pane (default: the 768px sidebar breakpoint). */
     readonly query?: string;
-    /** The overlay as a modal sheet (UX audit R13): focus moves into the element this selector finds, Tab stays inside
-     * it, and closing it returns focus to what had it before. */
+    /** Trap focus in the matching modal sheet and restore it on close. */
     readonly sheetSelector?: string;
   },
 ): ResponsiveSidebarState {
@@ -64,15 +55,13 @@ export function useResponsiveSidebar(
   const [overlayOpen, setOverlayOpen] = useState(false);
   const crossing = useLatestRef({ overlayOpen, onWidenFromOverlay });
 
-  // Crossing the 768px threshold in either direction resets transient overlay state while keeping desktopOpen intact.
+  // Crossing the breakpoint resets only the transient overlay.
   useEffect(() => {
     if (!isNarrow && crossing.current.overlayOpen) crossing.current.onWidenFromOverlay?.();
     setOverlayOpen(false);
   }, [isNarrow]);
 
-  // Dismiss open overlay drawer on Escape. A modal sheet (UX audit R13) also takes focus, makes the rest of the app inert
-  // (screen readers and focus cannot reach it; the scrim stays clickable to close), wraps Tab at its ends, and gives
-  // focus back when it closes. Menus and dialogs portalled out of the sheet handle their own Tab and Escape.
+  // A modal sheet owns focus, Tab and Escape unless a portalled menu or dialog takes over.
   useEffect(() => {
     if (!isNarrow || !overlayOpen) return;
     const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -108,8 +97,7 @@ export function useResponsiveSidebar(
         (event.shiftKey ? last : first).focus();
       }
     };
-    // A click on the inert rest of the app lands on an ancestor of the sheet: it closes the sheet, as the panel toggle in
-    // the top bar (now inert) did.
+    // Clicks on inert content land on a sheet ancestor, so treat them as outside clicks.
     const onPointerDown = (event: PointerEvent) => {
       const el = sheet();
       if (el !== null && event.target instanceof Node && event.target !== el && event.target.contains(el)) setOverlayOpen(false);
@@ -163,10 +151,8 @@ function focusablesIn(root: HTMLElement): HTMLElement[] {
   return [...root.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((el) => el.tabIndex >= 0 && el.getClientRects().length > 0 && !el.closest("[inert]"));
 }
 
-/** Makes every element beside the sheet's ancestors inert inside the app root and returns what it changed. Left live: the
- * elements directly under body (the shared popup root `[data-v1-portal]` where menus, confirm dialogs and toasts mount,
- * and other portals), live regions (announcements keep reaching screen readers), the scrim (a click on it closes the
- * sheet) and elements already inert (left to whoever made them so). */
+// Keep body portals, live announcements and the dismissible scrim interactive.
+// Return only newly inert siblings so cleanup preserves any existing inert state.
 function inertAround(sheet: HTMLElement): HTMLElement[] {
   const changed: HTMLElement[] = [];
   for (let node: HTMLElement = sheet; node.parentElement !== null && node.parentElement !== document.body; node = node.parentElement) {

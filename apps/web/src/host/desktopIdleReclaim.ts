@@ -1,8 +1,5 @@
-// Perf-R1: tells the desktop app when this page let go of a view (a thread switch, a closed panel) and whether a turn
-// is streaming, so the app's main process can give the renderer's memory back once the window is quiet
-// (apps/desktop/src/window/idleMemoryReclaim.ts). Signals only: no timer and no polling here. Outside the desktop app
-// (window.goat2Desktop has no noteRendererActivity) nothing is sent to it. P14-6: the same signals start the page's
-// own reclaim pass (lib/idleMemoryReclaim.ts) in every browser.
+// View releases and streaming changes drive idle memory reclaim in the page and desktop main process.
+// Send events only, without polling.
 import { useEffect, useRef } from "react";
 import type { DesktopRendererActivity } from "../env.d.ts";
 import { noteIdleReclaimCandidate, setIdleReclaimBusy } from "../lib/idleMemoryReclaim.ts";
@@ -49,11 +46,7 @@ export function idleReclaimSignals(previous: IdleReclaimView | null, next: IdleR
   return signals;
 }
 
-/**
- * Thread keys currently open/visible in this window. Idle memory reclaim scopes `busy` to these
- * visible threads so background turns running on other threads or on remote machines in a
- * multi-machine fleet never starve full GC/reclaim.
- */
+/** Only visible threads count as busy so background and remote turns cannot indefinitely delay reclaim. */
 export function visibleReclaimThreadIds(ui: ViewUi, activeBotThreadId: string | null = null): ReadonlyArray<string> {
   const ids: string[] = [];
   if (ui.mode === "threads") {

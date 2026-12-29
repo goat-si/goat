@@ -1,5 +1,3 @@
-// One fleet subscription per host client for seam hooks that need the fleet (HostClient.watchFleet shares the host
-// subscription; this keeps its last snapshot readable by useSyncExternalStore), and this machine's own node id from it.
 import { useSyncExternalStore } from "react";
 import type { FleetSnapshot } from "@goat2/contracts-rs";
 import { findLocalFleetMachine } from "./localMachine.ts";
@@ -53,22 +51,16 @@ export function watchFleetSnapshot(client: FleetWatchable): (notify: () => void)
   return sub;
 }
 
-/** The last fleet snapshot a watched client published, or null. */
 export function readFleetSnapshot(client: FleetWatchable): FleetSnapshot | null {
   return fleetSnapshots.get(client) ?? null;
 }
 
-/** This machine's node id from a watched client's last fleet snapshot (readFleetSnapshot), for a reader outside React;
- * null while nothing watches the fleet or it is not known yet (as useLocalNodeId). */
+/** Non-React readers get null until a live watch supplies the local node id. */
 export function readLocalNodeId(client: FleetWatchable | null | undefined): string | null {
   return client ? (findLocalFleetMachine(readFleetSnapshot(client))?.status.machine.nodeId ?? null) : null;
 }
 
-/**
- * This machine's own node id (the fleet's local machine, findLocalFleetMachine), or null while the fleet is not known
- * (no host, no fleet yet, or `enabled` false). Threads on other machines name this one by it, e.g. a launcher's
- * `launchedBy.environmentId` when this machine launched a thread on another (threadIdentity resolveLauncherOwnerNode).
- */
+/** Remote threads launched here identify this machine by this node id in launchedBy.environmentId. */
 export function useLocalNodeId(enabled = true): string | null {
   const client = useOptionalHostClient();
   const watching = enabled && client !== null && fleetSummaryWatcherOf(client) !== null;

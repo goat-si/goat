@@ -1,14 +1,6 @@
-// External store for pending phone account-admit approvals (1-click Approve / Deny cards with 6-digit SAS codes, T6).
-// Consumes `host_status.phoneAccountAdmits` over the existing WebSocket feed (0 HTTP polling when the host advertises
-// `phoneAccountAdmitsPush: true`), falling back to bounded HTTP polling ONLY when connected to an older host without WS
-// push (or in standalone subscriptions without a HostClient). Zero useEffect hooks.
-//
-// Fallback HTTP polling policy:
-// - While visible: polls every 3 s via `visibleInterval`, plus an immediate refresh on window `focus`.
-// - While hidden and NOT signed into a cloud account: holds zero timers and sends zero requests.
-// - While hidden and signed into a cloud account: polls gently every 15 s (single non-overlapping
-//   chained timeout) so phone pairing requests initiated while Desktop is minimized/backgrounded
-//   are already fetched and ready in AccountJoinDock when the user returns.
+// Poll only without phoneAccountAdmitsPush. Refresh every 3 s while visible and on focus.
+// When hidden, stop entirely unless signed in. A single chained 15 s timer keeps pairing
+// requests ready on return without overlapping requests.
 import { visibleInterval } from "../lib/visibleInterval.ts";
 import { resolveHostHttpConfig, type FleetHostHttpConfig } from "../fleet/fleetControlClient.ts";
 import { getCloudAccountHttpBridge } from "../auth/cloudAccountClient.ts";

@@ -35,16 +35,9 @@ function readExplicitLocalFlag(machine: FleetMachine): boolean | null {
   return sawFalse ? false : null;
 }
 
-/**
- * Resolve the local host machine from a FleetSnapshot without blindly assuming index 0.
- *
- * Priority:
- * 1. Snapshot-level explicit local machine ID (`localMachineId` / `localNodeId` / `currentMachineId`).
- * 2. Per-machine explicit local flag (`isLocal === true` / `local === true` on machine, status, or machine ref).
- * 3. A non-cached machine with no remote mesh path (`path == null && directRoute == null`) and not
- *    explicitly marked non-local, preferring entries with `lastSeenAt == null` (matching `goat2_fleet::this_device`).
- * 4. `null` when no machine matches (e.g., remote-only snapshots).
- */
+// Snapshots may contain only remotes. Prefer an explicit local id, then a local flag.
+// Otherwise look for an uncached machine with no remote path or non-local flag,
+// preferring an absent lastSeenAt as in goat2_fleet::this_device.
 export function findLocalFleetMachine(snapshot: FleetSnapshot | null): FleetMachine | null {
   if (!snapshot || snapshot.machines.length === 0) return null;
 

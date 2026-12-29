@@ -33,7 +33,6 @@ const MUTED = "var(--goat2-muted, #5D5D5D)";
 const FAINT = "var(--goat2-faint, #8F8F8F)";
 const UPDATE_INFO = "var(--goat2-status-info)";
 
-/** A machine's decommission progress on its row (#4437): waiting on runs, running, stopped, done or aborted. */
 function DecommissionPillTag({ record }: { readonly record: MachineDecommissionRecord | undefined }) {
   const webT = useWebT();
   const pill = decommissionPill(record);
@@ -113,12 +112,7 @@ const line: CSSProperties = { overflow: "hidden", textOverflow: "ellipsis", whit
 const compactGoatVersion = (version: string) =>
   formatGoatVersion(version.trim().replace(/^goat2-(?=v?\d)/i, ""));
 
-/**
- * How the host reaches a machine right now: "Relay", or "Direct" with its route (GOAT 1 names the same two routes,
- * HubLinkLines.tsx:14-26 @ 916b5ccc1b2), with the relay bytes the host reports. "direct" without a route is the host's
- * fallback, not a measurement (fleet/machinePath.ts), so such a machine reads "Connected". The host sets the path only
- * while a remote is connected, so this machine and a machine that is away show a dash.
- */
+// Only connected remotes have paths. Local and offline machines normally show a dash.
 function ConnectionCell({
   machineId,
   status,
@@ -252,9 +246,7 @@ export interface FleetMachinesTableProps {
   readonly onToggleCordon?: ((machineId: string) => void) | undefined;
   readonly onToggleDrain?: ((machineId: string) => void) | undefined;
   readonly onHideMachine?: ((machineId: string, hidden: boolean) => void) | undefined;
-  /** Decommissions by device id (#4437): a row shows its progress pill. */
   readonly decommissions?: Readonly<Record<string, MachineDecommissionRecord>> | undefined;
-  /** Opens the decommission dialog for a remote machine (#4437). */
   readonly onDecommission?: ((machineId: string) => void) | undefined;
   readonly fallbackNotices?: Readonly<Record<string, string | undefined>> | undefined;
   readonly onFinishDrain?: ((machineId: string) => void) | undefined;

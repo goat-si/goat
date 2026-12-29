@@ -1,6 +1,4 @@
-// App Connections: one dialog to find an app, connect it, sign in again and disconnect it, opened from Bot Home. The list
-// and each app's page share the dialog, so finishing a sign-in in the browser comes back to the same place, updated.
-// Every control calls the host (appConnectionsStore.ts); an app the host cannot connect offers no connect button.
+// Keep the list and app page in one dialog so browser sign-in returns to the same place.
 import { useId, useRef, useState, type ReactNode } from "react";
 import { Button } from "../components/ui/button.tsx";
 import { Dialog, DialogPopup, DialogTitle } from "../components/ui/dialog.tsx";

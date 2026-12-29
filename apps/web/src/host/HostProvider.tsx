@@ -1,7 +1,3 @@
-// React access to the HostClient (useSyncExternalStore). Host choice: preload `window.goat2Host` or
-// `?host=&token=` → real host; `?fake=<scene>` → fake host (verification); otherwise, only in the browser
-// prototype, the fake host in demo mode with a visible "Demo" tag. The fake host lives in ./demoHost.ts and is loaded
-// with a dynamic import only for those last two (loadHostFromLocation), so it stays out of the production entry chunk.
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useSyncExternalStore, type ReactNode } from "react";
 import type { MachineRef } from "@goat2/contracts-rs";
 import { askAccountAgain } from "../auth/askAccountAgain.ts";
@@ -42,9 +38,8 @@ export interface Goat2HostConfig {
   wsUrl: string | null;
   token: string | null;
   build?: { commit: string; branch: string; builtAt: string; dirty?: boolean };
-  /** P4-A desktop preload: the current endpoint (empty until the local host is ready). Absent in older desktop builds. */
+  /** Empty until the local host is ready. Older desktop builds omit this method. */
   getHostEndpoint?: () => DesktopHostEndpoint;
-  /** P4-A desktop preload: every endpoint change (host ready, new server start, host gone); returns an unsubscribe. */
   onHostEndpointChanged?: (listener: (endpoint: DesktopHostEndpoint) => void) => () => void;
 }
 declare global { interface Window { goat2Host?: Goat2HostConfig } }
@@ -148,9 +143,7 @@ function createLocalSession(injected: Goat2HostConfig | undefined, url: string |
   } };
 }
 
-/** The host this location names (desktop preload, `?host=`, or none: offline), or null when it is one whose code
- * loadHostFromLocation loads on demand: the hosted origin's session, or the fake host (`?fake=<scene>`, or the browser
- * prototype's demo). */
+/** Hosted sessions and demo scenes return null for loadHostFromLocation to load on demand. */
 export function createHostFromLocation(loc: Location = window.location): HostContextValue | null {
   const injected = window.goat2Host;
   if (!injected && isHostedBrowserOrigin(loc)) {
@@ -166,24 +159,19 @@ export function createHostFromLocation(loc: Location = window.location): HostCon
   }
   const fakeScene = params.get("fake");
   if (fakeScene === null && import.meta.env.VITE_GOAT2_MODE !== "prototype") {
-    // No host configured (e.g. a desktop build whose preload failed): show the real disconnected
-    // state. An unknown host must not adopt a different session’s data.
+    // An unconfigured host must stay offline and never inherit another session’s data.
     const client = new HostClient(new OfflineTransport(), { outbox: memoryStorage(), cache: null, demo: null, storageScope: `volatile:${newId()}` });
     return { client, now: () => new Date(), desktop: false, build: null };
   }
   return null;
 }
 
-/** The fake scene (`?fake=` value, or null for the prototype demo) when this location asks for the fake host. */
 function fakeSceneFromLocation(loc: Location): string | null {
   return new URLSearchParams(loc.search).get("fake");
 }
 
-/**
- * Hosted browser workspace (`nightly.app.trygoat.ai` / `app.trygoat.ai`): scrub `#web_auth=` immediately (before the
- * first await) and bridge authenticated sessions over Noise_IK E2EE Pen Relay without touching localStorage. A per-host
- * controller isolates each host's HostClient, memory outbox, and asset blobs across host switches.
- */
+/** Scrub #web_auth= before the first await. Use Noise_IK over Pen Relay and keep auth out of localStorage.
+ * The controller isolates each host's client, in-memory outbox and blobs across switches. */
 async function loadHostedHost(loc: Location): Promise<HostContextValue> {
   // Hosted from the first task on, with no connection yet: whatever asks meanwhile gets nothing, never this origin.
   setHostedHttpSource(() => null);
@@ -193,7 +181,7 @@ async function loadHostedHost(loc: Location): Promise<HostContextValue> {
   return { ...hostedSession.getSnapshot(), hostedSession };
 }
 
-/** createHostFromLocation, else the hosted session, else the fake host from ./demoHost.ts, each imported only now. */
+/** Lazy loading keeps the demo host out of the production entry chunk. */
 export async function loadHostFromLocation(loc: Location = window.location): Promise<HostContextValue> {
   const configured = createHostFromLocation(loc);
   if (configured) return configured;
@@ -202,12 +190,8 @@ export async function loadHostFromLocation(loc: Location = window.location): Pro
   return createDemoHost(new URLSearchParams(loc.search), fakeSceneFromLocation(loc));
 }
 
-/**
- * How a boot screen tries again: in place, by reconnecting the socket and reading the account at once. The read keeps its
- * place in Pen's retries (silent), so a retry never makes the wait longer. A ?host= page must not reload, which would drop
- * the token hostHttpBase.ts scrubbed from the address. The desktop's preload tells of a host started again with another
- * port or token (onHostEndpointChanged) and both follow it; only an older preload without that needs the reload (undefined).
- */
+/** Retry in place so ?host= keeps its scrubbed token and the account read keeps its place in Pen's retry queue.
+ * Only older desktop preloads need a reload to discover a new port or token. */
 export function bootRetry(client: HostClient): (() => void) | undefined {
   if (typeof window !== "undefined" && window.goat2Host && !window.goat2Host.onHostEndpointChanged) return undefined;
   return () => {
@@ -269,10 +253,7 @@ export function HostProvider({ value, children, offline }: { value: HostContextV
   </>}</Ctx.Provider>;
 }
 
-/**
- * Hold elevated interest (`"focus"` or `"visible"`) in a remote machine while mounted.
- * Safe outside `HostProvider` (no-op in isolated component tests); `"summary"` or `null` holds nothing.
- */
+/** Only "focus" and "visible" hold interest while mounted. Safe outside HostProvider. */
 export function useMachineInterest(
   machine: MachineRef | null,
   level: "focus" | "visible" | "summary",
@@ -292,10 +273,7 @@ export function useMachineInterest(
 
 const NOOP_SUBSCRIBE = () => () => {};
 
-/**
- * Subscribe to the latest `open_machine` dial outcome for `nodeId`.
- * Safe outside `HostProvider` (returns `{ status: "idle" }`).
- */
+/** Reports the latest open_machine result, or idle outside HostProvider. */
 export function useMachineOpenState(nodeId: string | null): MachineOpenState {
   const client = useOptionalHostClient();
   // One subscribe per (client, nodeId): React Compiler keeps the function while both stay the same.
@@ -307,7 +285,6 @@ export function useMachineOpenState(nodeId: string | null): MachineOpenState {
   return useSyncExternalStore(subscribe, read, () => IDLE_MACHINE_OPEN_STATE);
 }
 
-/** The host client when a HostProvider is mounted, else null (v1 surfaces rendered alone, as in their browser tests). */
 const DEFAULT_HOST_NOW = () => new Date();
 
 export function useOptionalHostClient(): HostClient | null {
@@ -355,10 +332,7 @@ export function shallowEqual(a: unknown, b: unknown): boolean {
   return countA === countB;
 }
 
-/**
- * A slice of the host snapshot: the component re-renders only when the slice changes (shallow compare by default).
- * The client already wakes listeners at most once per animation frame.
- */
+/** Re-render on slice changes (shallow by default). The client batches notifications once per frame. */
 export function useHostSelector<T>(select: (s: HostSnapshot) => T, equal: (a: T, b: T) => boolean = shallowEqual): T {
   const { client } = useHostContext();
   const last = useRef<{ value: T } | null>(null);
@@ -374,7 +348,6 @@ export function useHostSelector<T>(select: (s: HostSnapshot) => T, equal: (a: T,
   return useSyncExternalStore(client.subscribe, read);
 }
 export function useClient(): HostClient { return useHostContext().client; }
-/** Frozen static HostClient action bundle separated from reactive HostSnapshot state (H-21). */
 export function useClientActions(): HostClientActions {
   const client = useHostContext().client;
   return client.actions ?? (client as unknown as HostClientActions);
@@ -435,10 +408,7 @@ export function useCardsSelector<T>(select: (s: HostSnapshot) => T, equal: (a: T
 
 const subscribeWithoutHost = () => () => {};
 
-/**
- * useHostSelector for components that also render without a HostProvider (`client` null gives `fallback`). Reading
- * `client.getSnapshot()` in render instead would let React Compiler keep the first answer for the client's lifetime.
- */
+/** With no client, return fallback. A direct getSnapshot() in render risks React Compiler caching the first result. */
 export function useOptionalHostSelector<T>(
   client: HostClient | null,
   select: (s: HostSnapshot) => T,
@@ -489,9 +459,8 @@ function hasOwnKeys(record: Record<string, unknown>): boolean {
   return false;
 }
 
-// deriveThread folds the finished log lines (and the checkpoint fold), then appends live answer text. The store keeps a
-// thread's lines array while text streams, so the line fold is computed once per new line and cached by that array;
-// each delta only appends the current streaming entries to it (no refold).
+// Streaming preserves the lines array, so cache its checkpoint and log fold by identity.
+// Each delta only needs to append live entries.
 const foldByLines = new WeakMap<object, { fold: ThreadView["checkpointFold"]; base: DerivedThread; live: { streaming: object; streamKinds: object; derived: DerivedThread } | null }>();
 const derivedEmpty = deriveThread(undefined);
 export function deriveThreadCached(view: ThreadView | undefined): DerivedThread {
@@ -538,7 +507,6 @@ export function withThreadMeta(derived: DerivedThread, caughtUp: boolean, hasOld
 }
 
 const watchedSubscribersByClient = new WeakMap<HostClient, Map<string, (listener: () => void) => () => void>>();
-/** threadSubscriberFor that also watches the thread on its host for as long as it is subscribed. */
 function watchedThreadSubscriberFor(client: HostClient, threadId: string | null, owner: MachineRef | undefined): (listener: () => void) => () => void {
   if (!threadId) return NOOP_SUBSCRIBE;
   const byThread = watchedSubscribersByClient.get(client) ?? new Map<string, (listener: () => void) => () => void>();
@@ -564,18 +532,16 @@ function watchedThreadSubscriberFor(client: HostClient, threadId: string | null,
   return subscribe;
 }
 
-/** Subscribe to a thread while mounted; returns its derived view. */
 export function useThread(threadId: string | null, owner?: MachineRef): ThreadResult {
   const { client } = useHostContext();
   const view = useThreadViewFrom(client, threadId, watchedThreadSubscriberFor(client, threadId, owner));
-  // A machine-scoped key whose card has not arrived (a child or link of a thread on another machine) still names its
-  // machine: hold interest in it so the host links that machine and the card can arrive (owner bug 2026-12-04).
+  // Hold interest in the machine named by the key even before its card arrives, or the host may never fetch it.
   const remoteMachine = useCardsSelector(
     (s) => (threadId ? s.state.cards[threadId]?.machine ?? keyMachine(s.state.cards, threadId) : null),
     (a, b) => a?.nodeId === b?.nodeId && a?.name === b?.name,
   );
   useMachineInterest(remoteMachine, "focus", { open: true });
-  // Lane C C5-3: a fenced thread's transcript stops where its log stops (no live run, queue, starting rows or asks).
+  // A fenced transcript ends at its last log line, excluding live runs, queued messages and requests.
   const fencedAt = useCardsSelector((s) => (threadId ? s.state.cards[threadId]?.fenced?.at ?? null : null), Object.is);
   const derived = withFence(deriveThreadCached(view), fencedAt);
   return withThreadMeta(derived, view?.caughtUp ?? false, view?.hasOlder ?? false);

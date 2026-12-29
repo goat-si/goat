@@ -12,34 +12,23 @@ import {
 } from "./timelineEarlierHistory";
 import type { TimelineViewport } from "./timelineViewport";
 
-/** What the top of the list draws: the history controls, and how the slot they sit in behaves. */
 export interface TimelineHistoryChrome extends MessagesTimelineHistoryControls {
   /** The list can scroll, so an upward scroll asks; otherwise the Load earlier button shows. */
   readonly scrollable: boolean;
-  /**
-   * This thread had earlier turns while this list showed it. The slot keeps its height after the last page lands
-   * (and through loading), so the header never changes height above the row being read.
-   */
+  /** Keep the header height stable through loading and after the final page to avoid shifting the reader's row. */
   readonly keepSlot: boolean;
 }
 
-/** A load this timeline started from the top, with the row the reader saw when the page left. */
 interface PendingPrepend {
   readonly oldestEntryId: string | null;
   anchor: TimelineAnchor | null;
   sawLoading: boolean;
 }
 
-/**
- * Loads a timeline's earlier turns as the reader scrolls up (attachEarlierHistoryPrefetch) and keeps the row they
- * read in place when the page lands above it. LegendList's maintainVisibleContentPosition keeps that row by its laid
- * out position; this checks the row's real offset in the DOM once the prepended rows commit and scrolls by what is
- * left (nothing, when the list held it), through the list's own visible-content offset so the two never fight.
- * The scroll node keeps `overflow-anchor: none`, so the browser's scroll anchoring stays out of it.
- */
+// After a prepend, correct only the DOM drift left by LegendList's maintainVisibleContentPosition.
+// Use the list's own offset and keep overflow-anchor disabled so the browser cannot correct it again.
 export function useEarlierHistoryPrefetch(input: {
   readonly history: MessagesTimelineHistoryControls | undefined;
-  /** The thread the list shows. */
   readonly identity: string;
   /** The list opened and settled at its position; nothing else is scrolling it. */
   readonly ready: boolean;
@@ -49,7 +38,6 @@ export function useEarlierHistoryPrefetch(input: {
 }): {
   /** The top of the list: Load earlier and Retry capture the row being read first. */
   readonly history: TimelineHistoryChrome | undefined;
-  /** Called by the list with its viewport when it mounts; returns the detach. */
   readonly attach: (viewport: TimelineViewport) => () => void;
 } {
   const { history, identity, ready, isPostSendGuarded, oldestEntryId, listRef } = input;
@@ -133,9 +121,8 @@ export function useEarlierHistoryPrefetch(input: {
     pendingRef.current = null;
     const anchor = pending.anchor;
     if (!ready || !anchor) return;
-    // LegendList applies its own correction to scrollTop in this commit but moves its rows in a store update that
-    // lands after this effect, so the DOM read here can be one step behind (a 3010 px page read as a -3010 px
-    // drift). The rows have settled by the next animation frame, which still runs before that frame is painted.
+    // LegendList adjusts scrollTop before its store moves the rows. Measuring now can report a full
+    // page of false drift, so wait for the next animation frame before paint.
     cancelVerify();
     verifyFrameRef.current = requestAnimationFrame(() => {
       verifyFrameRef.current = null;

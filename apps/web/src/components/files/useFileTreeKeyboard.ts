@@ -22,7 +22,6 @@ import {
 } from "./fileViewCommands";
 import type { useFileTreeActions } from "./useFileTreeActions";
 
-/** The Files panel's keyboard: tree commands, item actions, type-to-find and Alt-click. */
 export function useFileTreeKeyboard(input: {
   readonly panelRef: RefObject<HTMLDivElement | null>;
   readonly model: FileTree;

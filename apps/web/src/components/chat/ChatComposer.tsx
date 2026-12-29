@@ -1,7 +1,4 @@
-// Seam (P3-T wp5b) for v1 apps/web/src/components/chat/ChatComposer.tsx @916b5ccc1b2: the lifted
-// composerSideChatPresentation.ts reads five of ChatComposerProps' fields, declared here with v1's types
-// (ChatComposer.tsx:336, 364-365, 374-387, 444-447; ComposerForkCommand is hooks/useForkThread.ts:300-303). GOAT 2's
-// composer is seam goat2/composer/V1ThreadComposer.tsx. Listed in docs/PROVENANCE.md (v1 bridge table).
+// Side chat presentation needs only part of the composer API. The UI lives in V1ThreadComposer.
 import type { ChatAttachment as ContractChatAttachment, ModelSelection } from "@goat2/contracts";
 import type { ComposerHandle } from "../../composerHandleContext";
 

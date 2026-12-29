@@ -33,10 +33,7 @@ function parseSource(value: unknown): SecretSourceKind {
   return value === "secret_reference" || value === "reference" ? "secret_reference" : "local_vault";
 }
 
-/**
- * Parses a metadata-only secret record from a host command reply.
- * Explicitly picks non-secret metadata fields so raw values can never enter UI state.
- */
+/** Pick metadata fields explicitly so raw secret values never enter UI state. */
 function parseSecretEntry(raw: unknown): SecretEntry | null {
   if (!isRecord(raw)) return null;
   const id = asOptionalString(raw.id) ?? asOptionalString(raw.name);
@@ -81,12 +78,7 @@ function isDisconnectedResult(result: CommandResult): boolean {
   return reason === "not_connected" || reason === "disconnected";
 }
 
-/**
- * Capability gate: secrets WS commands (`list_secrets`, `create_secret`, `rotate_secret`,
- * `revoke_secret`) are enabled only when the connected host advertises `secrets: true` in
- * `host_status`. Hosts without that capability flag degrade immediately without receiving
- * unsupported frames.
- */
+/** Require host_status.secrets before sending commands that older hosts may never answer. */
 function probeHostSecretsSupport(client: HostClient): Promise<boolean> {
   const maybeWatch = (
     client as unknown as {
@@ -134,12 +126,7 @@ function sendSecretCommand(
   return client.command(payload as unknown as CommandBody);
 }
 
-/**
- * Host-backed SecretsStorePort adapter.
- * Probes host_status capability before dispatching secrets metadata commands so
- * older hosts degrade immediately to an honest unavailable state without sending
- * unsupported frames or hanging.
- */
+/** Report unavailable immediately when the host lacks secrets support. */
 export function createHostSecretsStore(client: HostClient | null): SecretsStorePort {
   return {
     async listSecrets(): Promise<SecretsListResult> {

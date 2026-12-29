@@ -70,10 +70,7 @@ export type ComposerUploads = {
   remove: (id: string) => void;
   removeByPasteChipId?: (pasteChipId: string) => void;
   retry: (id: string) => void;
-  /**
-   * Drops what a send took. Uploads it sent go locally only (the host owns them now); the uploads of the sent pasted-text
-   * chips that went inline instead (failed, not sent) are released.
-   */
+  /** The host owns sent uploads. Release only unused uploads for pasted text sent inline. */
   clearSent: (sentAttachmentIds?: ReadonlyArray<string>, sentPasteChipIds?: ReadonlyArray<string>) => void;
   readyPasteChipIdsFor?: (sentAttachments: ReadonlyArray<ChatAttachmentInput>) => ReadonlySet<string>;
   items: ComposerUploadItem[];
@@ -81,10 +78,7 @@ export type ComposerUploads = {
   pending: boolean;
   /** A failure that blocks sending. A failed pasted-text upload does not: its chip is sent inline (largePaste.ts). */
   hasFailed: boolean;
-  /**
-   * True while a send from this draft is in flight, started here or by a composer that unmounted meanwhile: its message
-   * may already name a staged upload, so none is let go and no second send starts until it settles (#5628).
-   */
+  /** A send may reference staged files even after unmount. Block release and repeat sends until it settles. */
   sendInFlight?: boolean;
   /** Starts a send from this draft: the function that ends it, or null while another send from the draft is in flight. */
   beginSend?: () => (() => void) | null;
@@ -99,20 +93,12 @@ const imageExtensions: Record<string, string> = {
   webp: "image/webp",
 };
 
-/**
- * Every image is prepared before upload as GOAT 1 does (useComposerAttachmentIntake.ts:262-285 @ 916b5ccc1b2): fitted to
- * 2000 px on its longest side (Anthropic refuses larger images once a request holds more than 20, so one Retina
- * screenshot would break later turns, client-runtime imageAttachmentSize.ts) and re-encoded under the image limit; HEIC
- * becomes JPEG. Other image types keep the unsupported-type refusal below.
- */
+// Anthropic rejects images over 2000 px when a request has more than 20, even on later turns.
+// Fit and re-encode before upload, converting HEIC to JPEG (v1 useComposerAttachmentIntake.ts:262-285).
 const preparable = (file: File, mimeType: string) => imageTypes.has(mimeType) || isHeicImageFile(file);
 
-/**
- * The thread an upload is minted for. A thread on another machine (machine set) is not on this host, so its files are
- * minted as drafts here (as a new thread's are); when the message is sent, this host carries their bytes to the
- * thread's machine before the send (crates/goat2-host-core/src/mcp/remote_attachments.rs), and the machine names its own
- * copies in the message. An owner too old to take them refuses that send with its reason, and the files stay here.
- */
+// Remote threads need local draft uploads. Before sending, remote_attachments.rs copies the bytes
+// to the owning host, which supplies its own IDs. If an older host refuses, the local files remain.
 const uploadTarget = (threadId: string | null, machine: MachineRef | null) =>
   threadId && !machine ? { draftTarget: scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(threadId)) } : {};
 
@@ -163,10 +149,7 @@ function createItemsSharer(): (next: ComposerUploadItem[]) => ComposerUploadItem
   };
 }
 
-/**
- * `draftKey` is the key the composer keeps its text under (composerDraftStore.ts) when it is not the thread's own. Staged files
- * are kept with the draft, so leaving the screen and coming back finds them as it finds the text (#4259).
- */
+/** Use the text draft's key so staged files follow it across screens. */
 export function useComposerAttachmentUploads({
   threadId,
   machine = null,
@@ -176,8 +159,7 @@ export function useComposerAttachmentUploads({
   threadId: string | null;
   machine?: MachineRef | null | undefined;
   draftKey?: string | null | undefined;
-  /** The message may go to another thread than `threadId` (a bot picked as its recipient): files are minted unbound, as a
-   * new thread's are, and the host binds them to the thread that takes the message. */
+  /** A bot recipient can change the destination, so defer binding files until send. */
   anyThread?: boolean;
 }): ComposerUploads {
   const client = useClient();
@@ -191,8 +173,7 @@ export function useComposerAttachmentUploads({
   const readTransport = () => client.uploadHttpBase !== null;
   const transport = useSyncExternalStore(client.subscribe, readTransport, readTransport);
   const available = connected && transport && allowed;
-  // The draft's entries live in a module store, not in this component: unmounting the composer (another screen opened)
-  // keeps the files, their previews and their uploads; only remove and send let them go (#4259).
+  // Module storage keeps previews and uploads across unmounts until removal or send.
   const key = composerAttachmentDraftKey(draftKey, threadId, machine?.nodeId ?? null, hostDraftScope(client));
   const read = () => readComposerAttachmentDraft(client, key);
   const write = (next: ReadonlyArray<FileEntry>) => writeComposerAttachmentDraft(client, key, next);
@@ -528,8 +509,7 @@ export function useComposerAttachmentUploads({
     return chipIds;
   };
 
-  // The previous array while no item changed: the column re-renders on every streamed delta, and a fresh items array made
-  // a fresh uploads value that re-rendered the whole composer each time (Perf-R9, timelineStreamingRenders.browser.test.tsx).
+  // Stable items keep streamed deltas from re-rendering the composer (timelineStreamingRenders.browser.test.tsx).
   const [shareItems] = useState(createItemsSharer);
   const items: ComposerUploadItem[] = useRenderPhase(() => shareItems(
     entries.map(({ attachment, previewUrl, error, compressorMissing, snapShotContext, preparing, pasteChipId }) => {

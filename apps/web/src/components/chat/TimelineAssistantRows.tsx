@@ -510,7 +510,6 @@ export function HtmlRenderTimelineRow({
 
 const MCP_APP_ITEM = { item: "mcp-app" };
 
-/** The MCP app frame's own loading look (frame, header, skeleton at its default height) while its chunk loads. */
 function McpAppRowPending() {
   const t = useWebT();
   return (
@@ -553,8 +552,7 @@ export function McpAppTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "
   );
 }
 
-/** Subscribes directly to the UI state store for expand/collapse state,
- *  so toggling re-renders only this component — not the entire list. */
+/** Subscribe here so toggling the section rerenders only this row. */
 export const AssistantChangedFilesSection = memo(function AssistantChangedFilesSection({
   turnSummary,
   routeThreadKey,

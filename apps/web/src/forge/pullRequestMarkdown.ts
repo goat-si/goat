@@ -14,10 +14,7 @@ export type PullRequestBodySegment =
       readonly id: string;
       readonly kind: "markdown";
       readonly text: string;
-      /**
-       * `sourceOffset + i` is where `text[i]` sits in the body, so an edit can be written back.
-       * Holds past the body's reference definitions, which `text` may lead with.
-       */
+      /** After any prepended definitions, text[i] maps to body[sourceOffset + i] for edits. */
       readonly sourceOffset: number;
     }
   | {
@@ -40,10 +37,7 @@ type PullRequestBodyTableCell = {
 // `.` stops at the `\r` of a CRLF body, which is how GitHub stores one written in its web editor.
 // The marker is the whole run, so a line that is no fence is given up on in one pass.
 const FENCE_PATTERN = /^\s{0,3}(`{3,}(?!`)|~{3,}(?!~))(.*)\r?$/u;
-/**
- * How far a `<video>` tag may reach for its closing tag. Real embeds are one to three lines,
- * and the bound keeps an unclosed tag from making each one rescan the rest of the body.
- */
+/** Bound lookahead so unclosed video tags cannot each rescan the rest of the body. */
 const VIDEO_TAG_MAX_LINES = 8;
 
 // A tab after up to three spaces still reaches the fourth column.
@@ -66,10 +60,8 @@ const TABLE_START_PATTERN = /^\s*<table\b/iu;
 const TABLE_END_PATTERN = /<\/table>\s*$/iu;
 const TABLE_OPEN_PATTERN = /<table\b/giu;
 const TABLE_CLOSE_PATTERN = /<\/table\s*>/giu;
-/**
- * Quoted attribute values may hold `>`. The alternatives start on disjoint characters and an
- * unquoted run stops at the next `<`, so a run of unterminated tags stays linear.
- */
+// Quoted attributes can contain >. Disjoint alternatives and stopping unquoted runs at <
+// keep matching linear even for consecutive unterminated tags.
 const TABLE_STRUCTURE_TAG_PATTERN =
   /<(\/?)(table|thead|tbody|tfoot|tr|td|th)\b((?:[^<>"']|"[^"]*"|'[^']*')*)>/giu;
 /** Rows are laid out independently, so a spanning cell would shift the cells after it. */
@@ -102,10 +94,7 @@ function attachmentFromLine(
 
 type TableRows = ReadonlyArray<ReadonlyArray<PullRequestBodyTableCell>>;
 
-/**
- * Cells of a table made only of rows and cells, or null when anything else is in it: a caption,
- * text between cells, a nested table. Cell contents are split on their own, so tables never nest.
- */
+/** Split cells independently only in simple tables without captions, stray text or nested tables. */
 function tableRows(html: string, htmlOffset: number): TableRows | null {
   const rows: PullRequestBodyTableCell[][] = [];
   let row: PullRequestBodyTableCell[] | null = null;
@@ -153,10 +142,7 @@ function tableRows(html: string, htmlOffset: number): TableRows | null {
   return rows.filter((cells) => cells.length > 0);
 }
 
-/**
- * The table opening at `start`, through its matching close. `end` is the last line looked at
- * even when the table is not usable, so the caller never re-reads an inner table on its own.
- */
+/** Even for unusable tables, return the last line scanned so inner tables are never parsed separately. */
 function mediaTableAt(
   lines: ReadonlyArray<string>,
   start: number,
@@ -184,10 +170,7 @@ function mediaTableAt(
 
 const definitionParser = unified().use(remarkParse).use(remarkGfm);
 
-/**
- * The first definition of each label in the body, as authored, each joined onto one line so it
- * stands outside the quote or list it was written in.
- */
+/** Flatten each label's first definition so it works outside its original quote or list. */
 function referenceDefinitions(body: string): string[] {
   // remark-parse omits one initial BOM from its source offsets.
   const source = body.replace(/^\uFEFF/u, "");
@@ -208,10 +191,7 @@ function referenceDefinitions(body: string): string[] {
   return [...definitions.values()];
 }
 
-/**
- * Each markdown segment renders as its own document, so it leads with the body's definitions.
- * Leading, they win over a later redefinition in the segment, as the first one does in the body.
- */
+/** Prepend definitions so independently rendered segments preserve the body's first-definition precedence. */
 function withDefinitions(
   segment: PullRequestBodySegment,
   definitions: string,
@@ -318,10 +298,8 @@ function splitBodyAt(body: string, baseOffset: number): ReadonlyArray<PullReques
       (fenceMatch[2]?.match(/`+/gu) ?? []).some((run) => run.length === fenceMatch[1]?.length);
     const fence = fenceMatch?.[1];
     if (fenceMatch !== null && fence !== undefined && !isInlineCode) {
-      // A fence closes only on the same marker, at least as long as the one that opened it,
-      // and with nothing after it: `~~~` cannot end a ``` block, and ```` ```ts ```` is an
-      // info string opening a nested fence, not a close. Under a fence opened at the margin, an
-      // indented-code line is content too: a tab-indented ``` there is part of the example.
+      // Only a bare marker of the same kind and at least the opening length closes a fence.
+      // An info string or code-block indentation makes the line content instead.
       const closes =
         openFence !== null &&
         fence[0] === openFence.marker[0] &&
@@ -392,10 +370,7 @@ function splitBodyAt(body: string, baseOffset: number): ReadonlyArray<PullReques
   return segments;
 }
 
-/**
- * Finds the references the change request's host links in plain text, resolved against the change
- * request's repository. Null when the host links none.
- */
+/** Resolve plain-text references against the change request's repository using the forge's rules. */
 export function changeRequestReferenceAutolinker(
   changeRequest: { readonly provider: string; readonly url: string } | null | undefined,
 ): ((text: string) => ReadonlyArray<ReferenceAutolink>) | null {
@@ -408,10 +383,7 @@ export function changeRequestReferenceAutolinker(
     : (text) => find(text, repositoryUrl);
 }
 
-/**
- * Forges link uploads root-relative, as GitCafe's `/api/attachments/<id>`. In a change request
- * body that always means the forge's origin, never a path on the machine rendering it.
- */
+/** Root-relative uploads such as /api/attachments/<id> belong to the forge's origin. */
 export function resolveChangeRequestMediaUrl(url: string, changeRequestUrl: string): string {
   if (!/^\/(?![/\\])/u.test(url)) return url;
   try {

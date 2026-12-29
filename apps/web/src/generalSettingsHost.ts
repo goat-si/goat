@@ -1,7 +1,4 @@
 import { useLatestRef } from "./lib/useLatest";
-// GOAT 2 seam: host-backed general settings (crates/goat2-contracts/src/settings.rs HostSettings):
-// newWorktreesStartFromOrigin, textGenerationModelSelection, and threadTitleInstructions over
-// HostClient.watchSettings + update_settings.
 import { useRef, useState } from "react";
 import type { HostSettings, MachineRef, ModelSelection, ProviderOptionSelection } from "@goat2/contracts-rs";
 import type { HostClient } from "./host/client.ts";
@@ -95,7 +92,6 @@ export function validateThreadTitleInstructions(
   return { ok: true, value: trimmed };
 }
 
-/** Sends an update_settings command for General host settings fields, validating bounds first. */
 export async function saveHostGeneralSettings(
   client: HostSettingsCommandClient,
   patch: HostGeneralSettingsPatch,
@@ -117,11 +113,7 @@ export async function saveHostGeneralSettings(
 export interface HostGeneralSettingsState {
   /** Authoritative host settings, or defaults while loading / unavailable. */
   readonly settings: HostSettings;
-  /**
-   * - `"loading"`: client exists, connection is opening or open, and the first `settings` frame has not arrived yet.
-   * - `"unavailable"`: no client, connection is disconnected/offline, or host explicitly refused `subscribe_settings`.
-   * - `"live"`: connection is open and live host settings have been received.
-   */
+  /** Wait for the first settings frame before going live. Disconnect or refusal makes settings unavailable. */
   readonly status: HostGeneralSettingsStatus;
   /** Plain-language reason when the active machine scope is offline, removed, or refused. */
   readonly unavailableReason: string | null;
@@ -129,7 +121,6 @@ export interface HostGeneralSettingsState {
   readonly isAllEnvironments: boolean;
   readonly targetLabel: string;
   readonly remoteMachine: MachineRef | null;
-  /** Per-field in-flight save flags. */
   readonly saving: Readonly<Partial<Record<HostGeneralSettingsField, boolean>>>;
   /** Per-field last save error (cleared on the next save attempt or when a fresh host settings frame arrives). */
   readonly errors: Readonly<Partial<Record<HostGeneralSettingsField, string>>>;
@@ -142,7 +133,6 @@ export interface HostGeneralSettingsState {
   readonly saveRawPatch: (patch: HostSettingsUpdatePatch) => Promise<ScopedHostSettingsSaveOutcome>;
 }
 
-/** Subscribes to HostClient connection state and watchSettings, exposing safe save helpers for GeneralSettingsScreen. */
 export function useHostGeneralSettings(options?: { readonly localOnly?: boolean }): HostGeneralSettingsState {
   const [saving, setSaving] = useState<Partial<Record<HostGeneralSettingsField, boolean>>>({});
   const [errors, setErrors] = useState<Partial<Record<HostGeneralSettingsField, string>>>({});

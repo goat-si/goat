@@ -1,6 +1,3 @@
-// Helper for Appearance settings: built-in palette selection, editor/native theme JSON import,
-// localStorage cache persistence, strict WCAG contrast & alpha checks, and live CSS custom property
-// syncing across both lifted [data-v1] tokens and GOAT 2 --goat2-* shell chrome variables.
 import { clamp01, contrastRatio, parseColorToRgba, type RgbTuple, type RgbaTuple } from "./lib/cssColorParse.ts";
 import { isRecord } from "./lib/records.ts";
 import { relativeLuminanceUnit } from "./lib/colorLuminance.ts";
@@ -239,10 +236,7 @@ function inferAppearance(rawType: unknown, canvasColor: string | undefined): The
   return "dark";
 }
 
-/**
- * A parsed GOAT 2 role JSON theme (a file that is neither a VS Code nor a GOAT 1 theme) as a palette. Reading the file and
- * GOAT 1's converter for VS Code and GOAT 1 files live in themeFileImport.ts (readThemeSource), off the boot path.
- */
+/** themeFileImport.ts handles VS Code and GOAT 1 conversion separately to keep it off the boot path. */
 export function readNativeThemeJson(parsed: Readonly<Record<string, unknown>>, fallbackName?: string): ThemeImportResult {
   const rawColors = parsed["colors"];
   if (!isRecord(rawColors)) {
@@ -532,7 +526,6 @@ export function applyDarkBrightness(root: HTMLElement, dark: boolean): void {
   }
 }
 
-/** Applies (or clears) the selected palette CSS custom properties (both [data-v1] and --goat2-* shell chrome) on documentElement. */
 export function applyThemePaletteToDom(
   requestedPaletteId: string,
   appearance: ThemeAppearance,

@@ -1,8 +1,6 @@
-// Seam (P3-R): replaces v1 apps/web/src/assets/longLivedAssetUrls.ts @916b5ccc1b2 (an asset URL for a document that
-// cannot report a failed load, re-minted before it expires). GOAT 2 mints through the host's create_asset_url for the
-// timeline's thread (seam goat2/timeline/assetUrl.ts); only thread attachments (html-render pages) are served, other
-// resources answer Failure. As in v1: a URL with more than 5 minutes left is reused (rows scrolled back into view mint
-// nothing), it stays Loading until the host connection is open, and a null environment keeps the adopted URL.
+// Documents cannot report a failed load, so refresh thread attachment URLs before expiry.
+// Reuse URLs with over five minutes left, wait for an open connection to mint and keep the
+// adopted URL when the environment is null.
 import type { AssetResource, EnvironmentId } from "@goat2/contracts";
 import { useState, useSyncExternalStore } from "react";
 import type { HostClient } from "../host/client.ts";
@@ -14,7 +12,6 @@ import { useTimelineThreadId } from "../timeline/threadContext.ts";
 
 const LOADING: AssetUrlState = { _tag: "Loading" };
 const FAILURE: AssetUrlState = { _tag: "Failure" };
-/** v1 longLivedAssetUrls minLifeMs. */
 const MIN_LIFE_MS = 5 * 60_000;
 const MAX_CACHED = 200;
 /** A minted URL and the client's disconnect count when it was minted: any later disconnect may be a host restart. */

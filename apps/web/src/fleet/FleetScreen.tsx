@@ -1,6 +1,3 @@
-// GOAT 2 Fleet screen: header, Table | Analysis tabs, fluid summary strip, FleetGraph with legend, and the filterable,
-// virtualized Machines table; plus the Machines sidebar beside it. Data flows through fleetAdapter.ts in one pass over
-// machines using host-maintained counters.
 import { useState, useSyncExternalStore, type ReactNode } from "react";
 import type {
   FleetSnapshot as Goat2FleetSnapshot,
@@ -45,10 +42,7 @@ export type FleetTab = "table" | "devices" | "routing" | "analysis";
 const INK = "var(--goat2-ink, #0D0D0D)";
 const MUTED = "var(--goat2-muted, #5D5D5D)";
 const FAINT = "var(--goat2-faint, #8F8F8F)";
-/**
- * Status dots. Inside the Fleet table, machine health uses semantic telemetry tokens; anything asking for the user
- * (an update or blocked state) uses the needs-you blue accent.
- */
+// Reserve the attention signal for updates and blocked machines, separate from health telemetry.
 const NEEDS_YOU = "var(--signal-needs)";
 const DOT = {
   online: "var(--goat2-fleet-online, #34C759)",
@@ -65,7 +59,6 @@ export function dotOf(view: Goat2FleetView, id: string, live: boolean): string {
   return DOT.off;
 }
 
-/** The sidebar sits outside the Fleet panel: amber for needs-you, grey when away, none when healthy. */
 function sidebarDotOf(view: Goat2FleetView, id: string, live: boolean): string | null {
   const state = fleetMachineState(view.records.get(id)?.status);
   if (!live) return DOT.waiting;
@@ -76,7 +69,6 @@ function sidebarDotOf(view: Goat2FleetView, id: string, live: boolean): string |
 
 type WebTranslate = (key: WebTranslationKey, vars?: WebTranslationVars) => string;
 
-/** Secondary status line for a machine across the table and sidebar. */
 export function machineLine(
   view: Goat2FleetView,
   machine: FleetMachine,
@@ -103,7 +95,6 @@ export function overviewAttention(view: Goat2FleetView | null): number | null {
   return view.snapshot.totals.attention;
 }
 
-/** The header line: "1 online · 2 running · 1 need you". */
 export function summaryLine(view: Goat2FleetView, live: boolean, tr: WebTranslate = webT): string {
   let online = 0;
   let reconnecting = 0;
@@ -139,7 +130,6 @@ export interface FleetScreenProps {
   readonly selectedMachineId: string | null;
   readonly onSelectMachine: (machineId: string | null) => void;
   readonly onOpenSettings: (machineId: string) => void;
-  /** Opens a live session thread from the selected machine's sessions panel. */
   readonly onOpenThread?: ((threadKey: string) => void) | undefined;
   /** Live thread cards from the host store (falls back to optional HostProvider when omitted). */
   readonly cards?: Readonly<Record<string, ThreadCard>> | undefined;
@@ -158,28 +148,18 @@ export interface FleetScreenProps {
     | undefined;
   /** Optional host finish-drain callback (draining -> drained); rejects with the host's reason while runs remain. */
   readonly onCompleteDrainMachine?: ((machineId: string) => void | Promise<void>) | undefined;
-  /** Optional override for host-reported Raft/control-plane health metadata. */
   readonly controlPlane?: HostControlPlaneMetadata | null | undefined;
-  /** Optional retry/refresh action for the Raft control-plane recovery banner. */
   readonly onRetryControlPlane?: (() => void) | undefined;
-  /** Optional details/settings action for the Raft control-plane recovery banner. */
   readonly onOpenControlPlaneDetails?: (() => void) | undefined;
   /** The host's security alerts (identity), drawn by the caller: above the graph, and under the Analysis header. */
   readonly alerts?: ReactNode;
-  /**
-   * The fleet update check whose rows give each machine's versions. Omitted: the host client's shared check (the one
-   * the Update dialog reads, refreshed every 30 minutes). null: no check yet.
-   */
+  /** Omit to share the Update dialog's 30-minute check. Null means no check yet. */
   readonly updateCheck?: FleetUpdateCheckResult | null;
   /** Drawn beside the Table | Devices | Routing | Analysis tabs (Add a machine). */
   readonly headerAction?: ReactNode;
-  /** Compact full-width hairline Control Band beneath the Fleet header. */
   readonly controlBand?: ReactNode;
-  /** Devices tab panel content (Physical iOS/Android + Paired Mobile Devices). */
   readonly devicesPanel?: ReactNode;
-  /** Routing tab panel content (Tailscale Proxy Routing + Runtime Tiers). */
   readonly routingPanel?: ReactNode;
-  /** Compact non-table bottom strip beneath FleetMachinesTable. */
   readonly tableFooter?: ReactNode;
 }
 
@@ -214,7 +194,6 @@ export function useGoat2FleetView(
 ): Goat2FleetView | null {
   const [adapt] = useState(() => createGoat2FleetAdapter());
   const tr = useWebT();
-  // The host's provider list names each agent row's instance (logo and display name), as v1's fleet provider lookup.
   const providers = useProviderEntries();
   return snapshot === null ? null : adapt(snapshot, live, refused, providers, tr("fleet.graph.viaRelay"));
 }
@@ -230,7 +209,6 @@ export function FleetScreen(props: FleetScreenProps) {
   const webT = useWebT();
   const live = props.live && props.unavailable === null;
   const view = useGoat2FleetView(props.snapshot, props.live, props.unavailable !== null);
-  // Hidden machines (#4438) leave the graph and analysis (the React Compiler memoizes this).
   const visibleView = view === null ? null : { ...view, snapshot: { ...view.snapshot, machines: view.snapshot.machines.filter((m) => !view.records.get(m.id)?.status?.hidden) } };
   const hostCards = useOptionalHostCards(props.cards === undefined);
   const cards = props.cards ?? hostCards;
@@ -610,7 +588,6 @@ export interface FleetSidebarProps {
   readonly devicesActive?: boolean | undefined;
 }
 
-/** Machines sidebar: search, Overview with need-you count, This machine, Your machines, Machine settings…. */
 export function FleetSidebar(props: FleetSidebarProps) {
   const tr = useWebT();
   const view = useGoat2FleetView(props.snapshot, props.live, (props.unavailable ?? null) !== null);

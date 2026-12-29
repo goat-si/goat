@@ -4,7 +4,6 @@ import type { ThreadFindMatch } from "./threadFind";
 import { useThreadFindHighlights } from "./threadFindHighlights";
 
 const FIND_MATCH_VIEW_MARGIN = 96;
-/** Jumps after the first when the match's row is still not on screen once one lands. */
 const FIND_JUMP_RETRIES = 2;
 /** Frames after a reveal in which rows that settle late (measured heights, code, images) cannot carry the match away. */
 const FIND_SETTLE_FRAMES = 30;
@@ -26,16 +25,9 @@ interface RevealInputs {
   readonly container: HTMLElement | null;
 }
 
-/**
- * Positioning bookkeeping that outlives a render: the pending jump and the
- * match already brought into view. Older pages that load while find is open
- * keep the reader's place through the list's visible-content anchoring, as
- * they do outside find, so this keeps no paging pin of its own: a second
- * correction on top of the list's moved the view by the page's height again.
- */
+/** LegendList already anchors prepended pages. A second paging correction would scroll by the page height twice. */
 interface RevealState {
   positioning: { key: string; rowIndex: number; entries: FindEntries } | null;
-  /** Jumps issued for the match in `positioning`, to bound retries. */
   jumps: number;
   settledMatch: string | null;
   activeRange: Range | null;
@@ -64,10 +56,7 @@ function matchOffset(
   return { rect, delta: rect.top < top ? rect.top - top : rect.bottom > bottom ? rect.bottom - bottom : 0 };
 }
 
-/**
- * Brings the active match into view. Async continuations re-enter with the
- * inputs current by then, and stop once the match changes or the list unmounts.
- */
+/** Async jumps recheck the current inputs and stop if the match changes or the list unmounts. */
 function revealThreadFindMatch(
   range: Range | null,
   inputs: RevealInputs,
@@ -115,9 +104,7 @@ function revealThreadFindMatch(
       .then(() => {
         if (state.positioning !== request || !stillCurrent()) return;
         state.settledMatch = matchKey;
-        // A page that lands during the jump moves LegendList's anchor with the
-        // jump's stale index, so the jump can end far from the row. Jump again
-        // to where the row is now while its text is still off the DOM.
+        // A prepend can invalidate the jump index. Retry at the new index if the row is still unmounted.
         if (!state.activeRange?.startContainer.isConnected && state.jumps <= FIND_JUMP_RETRIES) {
           state.positioning = { ...request, entries: [] };
           state.settledMatch = null;
@@ -160,10 +147,8 @@ function revealThreadFindMatch(
       correctionsLeft: FIND_SETTLE_CORRECTIONS,
     };
     state.settling = settling;
-    // Rows that measure after the reveal can move the match out of view, and
-    // nothing else re-reads it: place it again whenever it left the band (an
-    // older page landing in the same frame can undo a correction), until the
-    // rows settle or the reader takes over.
+    // Late measurements or a same-frame prepend can undo a correction.
+    // Recheck until rows settle or the reader takes over.
     const watch = () => {
       if (state.settling !== settling || !stillCurrent() || settling.framesLeft-- <= 0) {
         if (state.settling === settling) state.settling = null;
@@ -183,10 +168,8 @@ function revealThreadFindMatch(
   }
   const scrollNode = list?.getScrollableNode();
   if (Math.abs(offset.delta) < 1 || !scrollNode) return;
-  // The match's text is rendered, so its distance is measured: scroll the node
-  // by it. A LegendList scrollTo would leave a pending target that its
-  // visible-content anchoring re-resolves when an older page lands before the
-  // scroll finishes, moving the view by the page's height a second time.
+  // Scroll the DOM node by the measured offset. LegendList would retarget a pending scrollTo
+  // after a prepend and apply the page height twice.
   scrollNode.scrollTop += offset.delta;
 }
 

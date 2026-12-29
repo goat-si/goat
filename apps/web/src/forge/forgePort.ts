@@ -1,15 +1,4 @@
 import { webT } from "../i18n/index";
-// GOAT 2 Forge client port (P3-G / S12 Web UI half).
-// Bound 1:1 to generated `@goat2/contracts-rs` frames and result types:
-//   - `host_status.forge === true` capability gate (PART1.md rule 6: no lying controls)
-//   - `git_status` -> `CommandValue.gitStatus` (`GitStatusResult`)
-//   - `git_run_action` -> `CommandValue.gitAction` (`GitActionResult`)
-//   - `thread_pull_request` -> `CommandValue.threadPullRequest` (`ThreadPullRequestStatus`)
-//   - `pull_request_get` -> `CommandValue.pullRequest` + `CommandValue.pullRequestDetail`
-//   - `subscribe_pull_request` -> `HostFrame` `pull_request_changed` (`PullRequestDetail`)
-//   - `forge_providers` -> `CommandValue.forgeProviders` (`ForgeProviderStatus[]`)
-// Slice 2 operations not yet served by Host Slice 1 (`git_pull`, `pr_list`, `pr_action`) are
-// excluded from the transport so zero unknown frames can ever be sent.
 // Cache TTLs follow v1 PullRequestService.ts:159-173 @ 916b5ccc1b2 (detail 60s / merged 10m,
 // thread PR / checks 15s), with in-flight coalescing and invalidation on git push/PR actions
 // or `pull_request_changed` frames.
@@ -221,7 +210,6 @@ export interface ForgePort extends PrActionsPort {
   listProviders?(cwd?: string, scope?: WorkspaceFileScope): Promise<ReadonlyArray<ForgeProviderStatus>>;
 }
 
-/** Reads the current branch recorded on a thread's workspace card, if available. */
 export function resolveThreadCurrentBranch(
   client: HostClient | null,
   threadId: string | null | undefined,
@@ -235,7 +223,6 @@ function unavailableError(): Error {
   return new Error(webT("pulls.unavailableDescription"));
 }
 
-/** Host-backed ForgePort bound 1:1 to typed `HostClient` commands and `subscribe_pull_request`. */
 export function createHostForgePort(client: HostClient): ForgePort & Required<Pick<ForgePort, "listPullRequests">> {
   let enabled = false;
   let reconnecting = false;
@@ -948,7 +935,6 @@ function subscriberForClient(client: HostClient | null): (onStoreChange: () => v
 }
 
 const NO_FORGE_SUB = () => () => {}, FALSE_FORGE = () => false, NULL_FORGE = () => null;
-/** Reactive boolean: true only when forge capability is advertised by the host (or installed override). */
 export function useForgeCapability(client: HostClient | null, enabled = true): boolean {
   return useSyncExternalStore(enabled ? subscriberForClient(client) : NO_FORGE_SUB, enabled ? () => resolvePort(client).isEnabled() : FALSE_FORGE, FALSE_FORGE);
 }
@@ -957,19 +943,12 @@ export function useEnabledForgePort(client: HostClient | null, enabled = true): 
   return useSyncExternalStore(enabled ? subscriberForClient(client) : NO_FORGE_SUB, enabled ? () => { const p = resolvePort(client); return p.isEnabled() ? p : null; } : NULL_FORGE, NULL_FORGE);
 }
 
-/**
- * A port capability read during render. The port is one long-lived object whose answers change with the host's status;
- * React Compiler caches a call on it by the port's identity, so a compiled component would keep its first answer. This
- * reads it again on every render and on every port change.
- */
+/** Subscribe because React Compiler would cache a direct capability read by the port's stable identity. */
 export function usePortSupport(port: ForgePort, read: (port: ForgePort) => boolean | undefined): boolean {
   return useSyncExternalStore(port.subscribe, () => read(port) === true, () => false);
 }
 
-/** Reactive ForgePort handle and monotonic versions (re-renders on capability or `pull_request_changed` updates);
- * `listVersion` skips pushes and falls back to `version` for ports without getListVersion. */
-/** The port's write capabilities. The port keeps one identity while they change, but useForgePort's version moves on
- * every change, so a caller passes it and React Compiler caches this on (port, version). */
+/** Include the version in React Compiler's cache key because capabilities change on the same port. */
 export function forgeCapabilities(port: ForgePort, _version: number) {
   return {
     prTemplates: port.supportsPrTemplates?.() === true,

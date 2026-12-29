@@ -43,10 +43,7 @@ const NEAR_RTT_MS = 50;
 const SYNCHRONIZED_OUTPUT_MIN_TIMEOUT_MS = 1_000;
 const SYNCHRONIZED_OUTPUT_MAX_TIMEOUT_MS = 20_000;
 
-/**
- * How long a synchronized update (DEC mode 2026) may stay open before the frame is drawn anyway. A distant host needs
- * several round trips to send one whole frame; a near one recovers from a program that never ends its update.
- */
+/** DEC mode 2026 frames may take several round trips. Bound the wait in case the program never ends the update. */
 export function resolveSynchronizedOutputTimeoutMs(srttMs: number | null): number {
   if (srttMs === null || srttMs <= NEAR_RTT_MS) return SYNCHRONIZED_OUTPUT_MIN_TIMEOUT_MS;
   return Math.min(
@@ -73,23 +70,14 @@ export interface GhosttyTerminalSurfaceOptions {
   readonly onLinkActivate: (text: string, event: MouseEvent) => void;
   readonly canActivateLink?: (text: string) => boolean;
   readonly validateLink?: (text: string) => Promise<boolean>;
-  /**
-   * Reports hovered candidates once their rendered text is stable for 250 ms; null cancels.
-   * `fallbackText` is the candidate's shorter reading, used when `text` is no file.
-   */
+  /** Hover fires after 250 ms of stable text. Null cancels it. Try fallbackText if text is not a file. */
   readonly onLinkHover?: (text: string | null, fallbackText?: string) => void;
   /** The host must prevent the default menu; native Paste cannot reach a canvas terminal. */
   readonly onContextMenu?: (event: MouseEvent) => void;
-  /**
-   * Draw typed characters at the cursor before their echo returns while the echo is slow (a terminal on another
-   * machine; Perf-R6c, @goat2/client TerminalPredictiveEcho). Nothing is drawn while an IME composes, on the alternate
-   * screen, or for keys the host has not yet echoed in the current line (a password prompt).
-   */
+  /** To protect passwords, predict input on slow links only once the host has echoed keys on this line.
+   * Suppress predictions during IME composition and on the alternate screen. */
   readonly predictiveEcho?: boolean;
-  /**
-   * Viewer-scoped OSC 52 clipboard write handler; defaults to `navigator.clipboard?.writeText`.
-   * Invoked ONLY when this surface is the active, focused, visible terminal viewer and NOT replaying.
-   */
+  /** OSC 52 requires an active, focused, visible viewer outside replay. Defaults to navigator.clipboard?.writeText. */
   readonly onClipboardWrite?: (text: string) => void | Promise<void>;
   /** The smoothed round trip to the host (ms), null while unknown. */
   readonly getTransportRttMs?: () => number | null;
@@ -97,11 +85,9 @@ export interface GhosttyTerminalSurfaceOptions {
   readonly confirmPaste?: (report: PasteHazardReport) => Promise<PasteChoice>;
 }
 
-/** What the person decided about a hazardous paste. */
 export type PasteChoice = "cancel" | "sanitize" | "paste";
 
-// GOAT 2 adaptation (P3-T TUI hand-off grid, docs/PROVENANCE.md): each live surface by its mount, so the seam can size
-// a terminal it is about to open with the same cell metrics and padding a drawer surface fits with.
+// Size a new terminal with the live drawer's cell metrics and padding.
 const surfacesByMount = new WeakMap<Element, GhosttyTerminalSurface>();
 
 /** The grid a surface with mount's cell metrics fits into width x height (CSS px), or null without a live surface. */
@@ -118,10 +104,7 @@ export class GhosttyTerminalSurface extends SurfacePointer {
   readonly canvas: HTMLCanvasElement;
   readonly input: HTMLTextAreaElement;
   readonly scrollbar: HTMLDivElement;
-  /**
-   * The text of the in-progress IME composition. The grid draws it in the cursor's row, and this element stays hidden. It
-   * shows the text over the cursor cell only while the grid cannot.
-   */
+  /** Show IME text over the cursor only when the grid cannot paint it in the cursor row. */
   readonly preedit: HTMLDivElement;
   /** Typed characters drawn ahead of a slow echo (options.predictiveEcho); null when the option is off. */
   readonly prediction: HTMLDivElement | null;
@@ -271,8 +254,7 @@ export class GhosttyTerminalSurface extends SurfacePointer {
     scrollbarThumb.className =
       "absolute inset-x-px top-0 rounded-[3px] bg-[var(--app-scrollbar-thumb)] transition-[background-color] duration-adjust ease-[ease-out] group-hover:bg-[var(--app-scrollbar-thumb-hover)] group-focus-visible:bg-[var(--app-scrollbar-thumb-hover)]";
     scrollbar.append(scrollbarThumb);
-    // IME composition text (Korean syllables, kana, pinyin) is drawn over the cursor cell until it commits;
-    // the textarea that receives it stays invisible.
+    // The composing textarea stays invisible while the grid or overlay displays the preedit.
     const preedit = document.createElement("div");
     preedit.className = "goat-ghostty-preedit";
     preedit.setAttribute("aria-hidden", "true");
@@ -540,7 +522,6 @@ export class GhosttyTerminalSurface extends SurfacePointer {
     this.fit();
   }
 
-  /** GOAT 2 adaptation: the grid this surface's fit would measure for a width x height mount. */
   gridFor(width: number, height: number): { cols: number; rows: number } {
     return this.presentation.terminalGridSize(width, height, this.metrics, CONTENT_PADDING);
   }
@@ -613,12 +594,8 @@ export class GhosttyTerminalSurface extends SurfacePointer {
     return true;
   }
 
-  /**
-   * Other clients can share this PTY, so the server owns its grid. Drawing that grid
-   * keeps wrapping and cursor positions in step with the PTY. Each axis is clamped to
-   * this surface's own fit: the server's grid lags a local resize, and read-only
-   * observers never constrain it.
-   */
+  /** Follow the shared PTY grid for consistent wrapping and cursor positions. Clamp each axis to the local fit
+   * because the server can lag a resize and read-only viewers never constrain the PTY. */
   setSharedGrid(grid: { readonly cols: number; readonly rows: number } | null): void {
     if (this.disposed) return;
     if (this.sharedGrid?.cols === grid?.cols && this.sharedGrid?.rows === grid?.rows) return;
@@ -643,11 +620,7 @@ export class GhosttyTerminalSurface extends SurfacePointer {
     return true;
   }
 
-  /**
-   * The local grid reflows immediately, but the PTY only hears about settled
-   * dimensions: notifying on every drag step makes the shell reprint its
-   * prompt mid-drag, which reads as jitter.
-   */
+  /** Reflow locally while dragging. Sending every size to the PTY makes the shell redraw its prompt mid-drag. */
   private notifyResize(): void {
     this.veil.clear();
     this.resizeNotified = true;
@@ -674,7 +647,7 @@ export class GhosttyTerminalSurface extends SurfacePointer {
     this.dispatchResize();
   };
 
-  /** MUX-3: runs after each output write is applied (the smart scroll lock reads isAtBottom then). */
+  /** Smart scroll lock reads isAtBottom after each write takes effect. */
   onOutput(listener: () => void): () => void {
     this.outputListeners.add(listener);
     return () => {
@@ -849,10 +822,7 @@ export class GhosttyTerminalSurface extends SurfacePointer {
     this.forceFullRender = false;
   }
 
-  /**
-   * Repaints only the composition, from the last frame: a synchronized update may stay open for seconds, and typing must
-   * neither wait for it nor show half of it.
-   */
+  /** Paint composition over the last frame so typing neither waits for nor reveals a partial synchronized update. */
   protected paintPreedit(): boolean {
     const { snapshot } = this;
     const ready =

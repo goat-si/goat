@@ -1,6 +1,3 @@
-// Seam (lane F, wp7 / message markdown, G20 palette browse): replaces v1 apps/web/src/state/filesystem.ts @916b5ccc1b2.
-// Bridges filesystemEnvironment.browse onto GOAT 2's host browse_directory RPC via the installed PaletteHostPort.
-// Listed in docs/PROVENANCE.md (v1 bridge table).
 import type { EnvironmentId, FilesystemBrowseInput, FilesystemBrowseResult } from "@goat2/contracts";
 import * as Cause from "effect/Cause";
 import { Atom, AsyncResult } from "effect/reactivity";

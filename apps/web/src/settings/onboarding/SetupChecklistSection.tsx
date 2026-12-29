@@ -1,6 +1,4 @@
-// Compact, dismissible & re-openable Setup Checklist inside Settings > General (zero one-way doors).
-// Reflects live account, provider, pairing/connection, notifications, and Computer Use state and
-// reconciles any interrupted onboarding checkpoint without trapping the user.
+// Reconcile interrupted onboarding with live status so users can dismiss and reopen the checklist.
 import { useId, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
 import { useShallow } from "zustand/react/shallow";
 import {

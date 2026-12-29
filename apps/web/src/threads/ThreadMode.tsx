@@ -6,10 +6,6 @@ import { localizeHostError } from "../i18n/hostErrors";
 import { effectiveThreadCwd, effectiveWritableThreadCwd } from "../host/threadCwd.ts";
 import { forgetInferredThreadKey, isInferredThreadKey, markInferredThreadKey } from "./inferredThreadKeys.ts";
 import { useLocalNodeId } from "../fleet/fleetSnapshot.ts";
-// Thread mode (T0 1N65-1, T1 1NEM-1, T4 1OXX-1). The boards were redrawn from GOAT v1 code
-// (origin/dev 916b5ccc: Sidebar Activity view, ChatHeader, MessagesTimeline, TimelineWorkGroupRows, WorkLog,
-// TurnFoldLabel, ChatComposer/ComposerSurface, QueuedRunsControl), so the generated parts carry v1's
-// resolved look; this file maps GOAT 2 data onto them.
 import { Suspense, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useThreadFindShortcut } from "./threadFindShortcut.ts";
 import * as P from "../paper/parts.tsx";
@@ -100,9 +96,7 @@ const btn = (label: string, onClick: () => void, extra: P.El = {}): P.El => ({
   role: "button", tabIndex: 0, "aria-label": label, onClick, onKeyDown: (e) => { if (isImeComposingEvent(e)) return; if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onClick(); } }, ...extra,
 });
 
-// Thread frame geometry lives in shell/TopBar.tsx (RAIL_WIDTH = 44; on macOS the toggle's left edge follows the page
-// zoom and native full screen through useTitlebarLeftLayout, TITLEBAR_CONTROLS_LEFT = 94 at 100% on Tahoe),
-// shared across every screen so sidebar width and collapsed inset never jump between modes.
+// Share shell/TopBar.tsx geometry so zoom and full screen keep the sidebar and collapsed inset aligned across modes.
 
 // Read visits outlive thread mode: a read still in flight when the view unmounts settles against the same generations as
 // reads made after it comes back (readState.ts ReadVisits).
@@ -144,12 +138,8 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
   const effectiveToggleActivity = onToggleActivityProp ?? (() => { void sidebarActivity.toggleActivity(); });
   const effectiveActivityShortcutLabel = activityShortcutLabelProp === undefined ? fallbackActivityShortcutLabel : activityShortcutLabelProp;
   const effectiveSidebarOpen = sidebarOpenProp ?? ui.sidebarOpen;
-  // Only what the sidebar and header read (not streamed text): useHostSelector re-renders on these alone.
-  // Settled, not just caught up (R-D): while a machine's cards are sent again after its reset, an open thread of that
-  // machine is missing for a moment and must show as opening, never as a new-thread draft.
-  // PERF-P0-05: no subscription to the whole cards map here. The open card, the thread-scoped cards (threadScopedCards.ts:
-  // they change only with a card related to the open thread) and the sidebar's own subscription (ThreadSidebarCards)
-  // keep another thread's card frame from re-rendering the open timeline.
+  // During a reset, keep missing threads in the opening state until the machine settles.
+  // Subscribe separately to the open card, related cards and sidebar so unrelated updates never redraw the timeline.
   const snap = useHostSelector((s) => ({ cardsCaughtUp: cardsSettled(s.state), localCardsCaughtUp: s.state.cardsCaughtUp, fromCache: s.fromCache, connection: s.connection }));
   const sidebarSyncStatus = useSidebarSyncStatus({
     connection: snap.connection,
@@ -161,14 +151,11 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
   // A true new-thread draft has no thread relationships to resolve; the sidebar subscribes separately.
   // Keep the full map while an id is pending so remote handoff and selection can resolve as cards arrive.
   const threadCards = useCardsSelector((s) => ui.threadId === null ? EMPTY_CARDS : s.state.cards, threadScopedCardsEqual(selected));
-  // The machine of an open remote thread whose card has not arrived (RemoteThreadPending), by value.
   const pendingMachine = useCardsSelector((s) => ui.threadId === null ? null : keyMachine(s.state.cards, ui.threadId), (a, b) => a?.nodeId === b?.nodeId && a?.name === b?.name);
   const selectedKey = selected ? threadKey(selected.id, selected.machine) : null;
-  // This machine's node id: a launcher another machine names never resolves to a same-id thread here (breadcrumb,
-  // list lineage, shells).
+  // A remote launcher must never resolve to a same-id local thread.
   const localNodeId = useLocalNodeId();
   const localNodeIdRef = useLatestRef(localNodeId);
-  // An open thread on another machine whose card has not arrived: its machine and raw id (RemoteThreadPending).
   const pendingParts = selected === null && ui.threadId !== null ? threadKeyParts(ui.threadId) : null;
   const pendingRemote = pendingParts !== null && pendingMachine !== null ? { machine: pendingMachine, threadId: pendingParts.threadId } : null;
   const manualUnread = useManualUnreadThreads();
@@ -180,10 +167,8 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
   const client = useClient();
   const boardCapable = useBoardCapability(client, Boolean(selected?.machine));
   const [sidebarError, setSidebarError] = useState<string | null>(null);
-  // Reading threads (markThreadsRead.ts): this client's read positions and the host's (mark_read), in one update however
-  // many threads are read. A host without read state refuses as unavailable / not_available and the local position stands;
-  // any other refusal restores the last confirmed position (only the newest visit's refusal does, ReadVisits) and names
-  // the thread as failed, so v1's markPriorityRead brings its row back.
+  // Batch local and host reads. An unavailable or not_available response leaves the local mark intact.
+  // Only the latest visit can roll back other refusals and restore the Priority row.
   const uiRef = useLatestRef(ui);
   const markUnread = (id: string) => {
     if (!id) return;
@@ -197,27 +182,21 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
   const markUnreadRef = useLatestRef(markUnread);
   useWindowListener("goat2-open-find-thread", (event) => setUi({ threadId: (event as CustomEvent<string>).detail }));
   useWindowListener("goat2-mark-thread-unread", (event) => markUnreadRef.current((event as CustomEvent<string>).detail));
-  // Cmd+F / Ctrl+F: find in the open thread, keyed like its timeline (a remote thread's key carries its machine).
   useThreadFindShortcut(selectedKey);
   const markRead = (ids: readonly string[], attended?: boolean) =>
     markThreadsRead({ client, visits, readPositions: uiRef.current.readPositions, setUi }, ids, attended);
-  // The open thread is read whichever way it was opened (sidebar, link, history, worker panel): marked when it opens
-  // (again once its card arrives) and when the person leaves it, so what arrived while it was open is read too.
-  // If the person explicitly marked the open thread unread, leaving it keeps that manual unread mark intact.
+  // Mark on open, card arrival and leave to include new answers. Leaving preserves an explicit unread mark.
   const markReadRef = useLatestRef(markRead);
   const selectedLoaded = selected !== null;
   const lookup = usePendingProjectCard(client, selectedLoaded ? null : ui.threadId, snap.cardsCaughtUp);
   const selectionSettled = snap.cardsCaughtUp && lookup !== "pending";
-  // The open thread went away and the person did not delete it here: ThreadNotFound says so, with their unsent message.
-  // A message left in the composer of a thread that is gone by the time it is opened again counts as well.
+  // ThreadNotFound recovers unsent drafts even if the thread disappeared between visits.
   const [loadedThreadId, setLoadedThreadId] = useState<string | null>(null);
   if (selectedLoaded && loadedThreadId !== ui.threadId) setLoadedThreadId(ui.threadId);
   const leftDraft = useComposerDraft(selectedLoaded || ui.threadId === null ? null : composerDraftKeyForThread(ui.threadId));
   const wasOpen = loadedThreadId === ui.threadId || leftDraft.text !== "" || leftDraft.largePastes.length > 0;
   const gone = ui.threadId !== null && !selectedLoaded && selectionSettled && wasOpen && !wasDeletedHere(ui.threadId);
-  // The open thread id that already showed the new-thread hero (cards caught up, no card for it): a later cards_reset
-  // keeps that draft on screen instead of showing it as opening (opening is only for a card that has not arrived yet).
-  // Cleared once the card is there, so a thread whose card came after its start_thread result is never a draft again.
+  // Keep a visible draft through cards_reset. Once its card arrives, a later reset must show it as opening.
   const [draftThreadId, setDraftThreadId] = useState<string | null>(null);
   // Settled during render, so the frame that loses the card already knows whether it showed the draft.
   if (selectedLoaded) {
@@ -249,22 +228,17 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
       {...(card === null ? { pendingThread: { id: threadKeyParts(key)?.threadId ?? key, machine } } : {})} />,
   });
   const open = (id: string) => { mux.openThread(id); setUi({ threadId: id, nativeAgent: null }); if (sidebarOverlay) onDismissOverlay?.(); };
-  // A thread id opened from the open thread's own surfaces (its timeline, agents panel, right panel, details): on that
-  // thread's machine first, then on the one other machine holding it, else on that machine (a thread on another
-  // machine starts its children there; owner bug 2026-12-04, GOAT 1 resolveThreadLinkRef threadLinks.ts:171).
-  // Two other machines holding the id open neither (fail closed, as GOAT 1's resolver returns null).
+  // Resolve links on the source machine first, then a unique other machine. Ambiguous ids open nothing.
+  // Children may precede their cards, so infer the source machine for unknown ids (v1 threadLinks.ts:171).
   const openFromThread = (id: string) => {
     const resolved = resolveThreadOpenKey(client.getSnapshot().state.cards, id, threadKeyNodeId(ui.threadId));
     if (resolved.ambiguous) { shortcutActionToast("error", THREAD_LINK_AMBIGUOUS); return; }
-    // No card names the id and it opens on the source thread's machine by inference: RemoteThreadPending may move it
-    // to the machine locate_thread names (inferredThreadKeys.ts).
+    // Only inferred keys may move when locate_thread names a different machine.
     if (!resolved.held && threadKeyNodeId(resolved.key) !== null) markInferredThreadKey(resolved.key);
     else forgetInferredThreadKey(resolved.key);
     open(resolved.key);
   };
-  // A store key a surface already resolved (a space's thread, the breadcrumb's launcher, an agents lineage row, a
-  // banner's child): opened as it is. A local thread's key (its raw id) seen from a remote thread stays on this machine,
-  // where openFromThread would place it on the remote one.
+  // Already resolved keys bypass inference so a local id stays local even when opened from a remote thread.
   const openThreadKey = (key: string) => {
     forgetInferredThreadKey(key);
     open(key);
@@ -284,11 +258,9 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
       setUi({ ...(sideThreadId === undefined ? {} : { threadId: sideThreadId }), nativeAgent: { parentThreadId: agent.parentThreadId, key: agent.key } });
     }
   };
-  // Side chats (P3-T, PRD part3/side-chat.md; v1 ChatView.tsx:919-928, 3236-3242): a main thread's side chats are tabs
-  // of its right panel (P3-W), "Side 1", "Side 2", ...; a side chat has none of its own (v1 canOpenSideChat).
+  // Side chats cannot open nested side chats (v1 ChatView.tsx:919-928).
   const sideChatAvailable = selected !== null && !selected.sideChatOf;
-  // By the thread's key (its machine-scoped key on another machine), as the right panel is: a remote thread's side
-  // chats start on its machine (host_status remoteSideChatFork) and are its tabs here.
+  // Scope side chats to the main thread's machine so remote forks open there.
   const sideChats = sideChat.useSideChats(sideChatAvailable ? selectedKey : null, threadCards);
   const sideChatShown = sideChat.useSideChatOpen(selectedKey) && sideChatAvailable;
   const sideChatShortcutLabel = sideChat.useSideChatShortcutLabel();
@@ -312,8 +284,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
       return;
     }
     if (key === "close") {
-      // v1 rightPanel.close (mod+W) on a side chat tab. On any other tab mod+W does nothing yet: the merged P3-W frame
-      // binds no rightPanel.close, and the desktop menu leaves Cmd+W to the renderer.
+      // The desktop menu leaves Cmd+W to the renderer. Only a side chat tab handles it here.
       const id = chats.activeSideChat();
       if (id === null) return;
       event.preventDefault();
@@ -329,10 +300,8 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
   const hostProjects = useHostProjects();
   const peerProjects = useHostProjects(selected?.machine, { enabled: Boolean(selected?.machine && selected.projectId) });
   const sidebarProjects = hostProjects.projects.length ? hostProjects.projects : client.sidebarProjects ?? hostProjects.projects;
-  // P3-W: v1's right panel for the open thread (tab list per thread, kept on this device by v1's rightPanelStore).
-  // An open external job has no thread: threadId is null then, and its own panel shows (external-jobs/).
+  // External jobs and cloud sessions use panel keys without an open thread.
   const jobId = ui.externalJobId ?? null;
-  // Nor has an open cloud session (cloud-agents/).
   const cloudRef = ui.cloudSessionRef ?? null;
   const cloudKey = cloudRef ? panelKeyOf(ui) : null;
   const openCloud = (ref: NonNullable<UiState["cloudSessionRef"]>) => { setUi(cloudSessionPlace(ref)); if (sidebarOverlay) onDismissOverlay?.(); };
@@ -344,8 +313,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
   const boardHere = boardCapable && selected !== null;
   const boardShown = useThreadBoardShown(ui.threadId);
   const nativePlace = ui.nativeAgent?.parentThreadId === ui.threadId ? ui.nativeAgent : null;
-  // Part 3 #4: only what this screen draws from the agents projection (the count, the open native agent), so a thread
-  // with 30 running children does not re-render here with each agents publish (ThreadColumn reads the full list).
+  // ThreadColumn reads the full agent list. Select only visible fields here to avoid rendering on every child update.
   const nativeKey = nativePlace?.key ?? null;
   const panelAgents = useAgentsSelect(client, ui.threadId, (projection) => ({
     total: projection.counts.total,
@@ -368,25 +336,19 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
   }, [nativePlace, ui.threadId]);
   // P3-B: a Browser tab's Ask puts its page into the open thread's composer (published by ThreadColumn); no composer, no Ask.
   const threadComposer = useMainComposer(ui.threadId ?? (isNewChatOpen(ui) ? NEW_THREAD_COMPOSER : null));
-  // P3-T: the header's terminal button is v1's "Toggle terminal drawer" (PanelLayoutControls) on the drawer state the
-  // mod+j binding toggles (V1ThreadTerminal), with v1's shortcut label.
+  // The header toggle shares drawer state with Mod+J.
   const drawerThread = mux.standalone ? null : selectedKey;
   const terminalDrawer = useThreadTerminalDrawer(drawerThread, effectiveWritableThreadCwd(selected).cwd);
   const [workspaceRow, setWorkspaceRow] = useState<HTMLDivElement | null>(null);
   // G34: the open thread's composer area, measured by the terminal drawer for its height cap (v1 composerReservedHeight).
   const [composerArea, setComposerArea] = useState<HTMLDivElement | null>(null);
   const panelInline = rightPanel.open && !rightPanel.sheet;
-  // The list's cards (docs/structure/72): thread cards, not archived ones (bot conversations only when this device opts in),
-  // with unread from readState.ts + manual unread.
   const showBotConversations = useShowBotConversationsInThreads();
-  // The "Bots · N running" fold's membership, read by the fold and the list alike (useBotCodingFoldKeys.ts).
   const botFoldKeys = useBotCodingFoldKeys();
   const botFoldKeysRef = useLatestRef(botFoldKeys);
   const projectNames = projectNamesOf(sidebarProjects);
-  // A hidden window does not render (the store wakes React only on animation frames), so the cards that change while it
-  // is hidden would all be turned into v1 shells in the one draw when it shows again (mesh-30 return phase). While hidden,
-  // a card watcher (HostClient.watchCards, woken without animation frames, at most once a second) prepares the shells of
-  // the cards that changed, as the list will show them (cached per card object; a second of churn is a few ms).
+  // Hidden windows get no animation frames. Prepare changed shells with watchCards (at most once a second)
+  // so restoring the window does not convert the entire backlog in one render.
   useEffect(() => {
     let stop: (() => void) | null = null;
     const sync = () => {
@@ -416,16 +378,14 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
       stop?.();
     };
   }, [client]);
-  // Read baselines (readState.ts) are kept by the workspace in every mode: threads/useReadBaselines.ts.
   // Pin, unpin and rename answer with command_result; a refusal shows under the sidebar's top.
   const refusal = (error: { readonly message?: string | undefined } | undefined): string => (error?.message ? localizeHostError(error.message) : webT("threadView.hostRefusedLower"));
   const command = (body: Parameters<typeof client.command>[0], what: WebTranslationKey) => {
     setSidebarError(null);
     void client.command(body).then((r) => { if (!r.ok) setSidebarError(webT("threadView.withReason", { what: webT(what), reason: refusal(r.error) })); });
   };
-  // Regenerate title (v1 Sidebar.tsx:2620-2629, threadTitleRegenerationToast.ts): the host answers once the request
-  // is recorded and writes the outcome on the card later. Each request watches the store for an outcome newer than the
-  // card's last one and shows v1's failure or "Title kept" message (in the sidebar's message line).
+  // The host acknowledges title regeneration before posting its outcome on the card.
+  // Watch for a newer outcome so a previous refusal or unchanged title cannot trigger another notice.
   const titleWatch = useRef(new Map<string, () => void>());
   const [endTitleWatches] = useState(() => (screen: HTMLElement | null) => (screen ? () => { for (const stop of [...titleWatch.current.values()]) stop(); } : undefined));
   const watchTitle = (threadId: string) => {
@@ -455,8 +415,6 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
       setSidebarError(webT("threadView.titleFailedReason", { reason: refusal(r.error) }));
     });
   };
-  // Unpin, archive, and delete honor ClientSettings confirmThreadUnpin / confirmThreadArchive / confirmThreadDelete
-  // via the themed confirmDialog (v1 useThreadActions.ts:168-186, :945-974; Sidebar.tsx:2307-2312).
   const inFlightConfirmations = useRef(new Set<string>());
   const unpinThread = (threadId: string) => {
     const title = client.getSnapshot().state.cards[threadId]?.title ?? webT("threadView.thisThread");
@@ -571,7 +529,6 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
           onUnpin={unpinThread}
           onReorderPinned={(threadId, orderKey) => {
             setSidebarError(null);
-            // v1's toast title for a refused pinned reorder (Sidebar.tsx:1935).
             return client.command({ type: "reorder_pinned_thread", threadId, orderKey }).then((r) => {
               if (!r.ok) setSidebarError(webT("threadView.withReason", { what: webT("threadView.reorderFailed"), reason: refusal(r.error) }));
               return r.ok;
@@ -656,7 +613,6 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
             return threadId === null ? null : <Suspense fallback={null}><LazyAgentsPanel key={threadId} threadId={threadId} client={client} selectedAgentKey={key} selectionRevision={revision} onOpenThread={openFromThread} onOpenAgent={(agent) => openAgent(agent, sourceThreadId)} /></Suspense>;
           }}
           onAsk={threadComposer && jobId === null && cloudRef === null ? (page) => threadComposer.insert(askText(page)) : undefined}
-          // A side chat tab's page (P3-T; v1 ChatView.tsx:3236-3242): nothing when the thread offers no side chat.
           sideChat={sideChatAvailable ? (id: string) => (
             <V1SideChatSurface key={id} parent={selected} threadId={id} cards={threadCards}
               renderThread={(sideId, empty) => <ThreadColumn key={sideId} card={threadCards[sideId] ?? null} cards={threadCards} onStarted={open} onOpenComputerUseSettings={() => setUi({ mode: "settings", settingsPath: SETTINGS_COMPUTER_USE_PATH, settingsSearch: {} })} sideChatOf={selected} empty={empty} />} />

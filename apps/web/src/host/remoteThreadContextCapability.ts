@@ -14,12 +14,7 @@ const watch = createClientWatch<"remoteThreadContext", boolean | null>();
 const watchable = (client: Watchable | null | undefined): client is Watchable =>
   Boolean(client) && typeof client?.watchRemoteThreadContextCapability === "function";
 
-/**
- * Tracks `host_status.remoteThreadContext` without extra `useEffect` or memo hooks (@goat2/client createClientWatch):
- * - `null`: `host_status` has not arrived yet (do not block sends optimistically).
- * - `true`: host advertises `remoteThreadContext` support.
- * - `false`: host sent `host_status` without `remoteThreadContext: true` (older host would strip `machine`).
- */
+/** Allow sends while host_status is pending (null). Once it arrives, require explicit remoteThreadContext support. */
 export function useRemoteThreadContextSupported(client: Watchable | null | undefined): boolean | null {
   return useSyncExternalStore(
     (onChange) =>
@@ -31,11 +26,7 @@ export function useRemoteThreadContextSupported(client: Watchable | null | undef
   );
 }
 
-/**
- * Returns a localized error notice when the connected host explicitly lacks `remoteThreadContext`
- * (`supported === false`) and the outgoing message includes a remote `@thread` context record.
- * Returning this notice prevents sending a record that an older host would silently strip of `machine`.
- */
+/** Block remote `@thread` references on older hosts because they would silently strip the machine identifier. */
 export function remoteThreadContextUnsupportedError(
   records: ReadonlyArray<ComposerContextRecord>,
   supported: boolean | null,

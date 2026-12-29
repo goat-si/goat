@@ -17,11 +17,7 @@ export type FileContentsRead =
   | { readonly _tag: "Success"; readonly value: ProjectReadFileResult }
   | { readonly _tag: "Failure"; readonly error: unknown };
 
-/**
- * Why a read cannot be copied whole. A truncated read, a binary file and text the
- * server could only decode with replacement characters would all paste something
- * other than the file, so they are refused.
- */
+/** Reject binary, truncated or unsupported text to avoid copying contents that differ from the file. */
 function contentsCopyRefusal(read: FileContentsRead): string | null {
   if (read._tag === "Failure") {
     const { error } = read;

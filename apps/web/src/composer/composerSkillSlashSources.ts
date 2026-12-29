@@ -1,6 +1,5 @@
 import "../i18n/groups/boardSlash.ts";
 import { webT, type WebLocale } from "../i18n/index.ts";
-// Pure skill and slash-command suggestion builders for GOAT 2 composer triggers ($ and /, Web-S2/S3).
 // Adapted from GOAT v1 apps/web/src/components/chat/useComposerMenuItems.ts and
 // composerSlashCommandSearch.ts (@916b5ccc1b2, MIT; docs/PROVENANCE.md).
 import type { BuiltInSkillName, GlobalSkillEntry } from "@goat2/contracts-rs";
@@ -37,7 +36,7 @@ import {
 
 export type ComposerSlashCommandName = "side" | "model" | "fork" | "clear" | "status" | "plan" | "default" | "board" | "secret";
 
-/** A section title: a fixed one ("Pinned", "Skills", "Global & Workspace", "Agents", "Built-in", "Other harnesses", ...), or the thread's harness by name. */
+/** A fixed section title or the name of the thread's harness. */
 export type ComposerSkillCategory = string;
 
 /** Which groups under "Other harnesses" are open, by harness id. */
@@ -98,7 +97,6 @@ export const MESSAGE_INVOCABLE_BUILTIN_SKILLS: ReadonlySet<BuiltInSkillName> = n
   "goat-docs",
 ]);
 
-/** Narrows a built-in skill to one a composer message may invoke as `$<name>`. */
 function isMessageInvocableBuiltInSkill(name: BuiltInSkillName): name is "goat-discipline" | "goat-docs" {
   return MESSAGE_INVOCABLE_BUILTIN_SKILLS.has(name);
 }
@@ -148,9 +146,7 @@ export interface BuildSkillTriggerItemsInput {
   readonly providerDriver?: string | null | undefined;
   /** The thread's harness when the driver alone does not name it (registry agents). */
   readonly activeHarness?: string | null | undefined;
-  /** Optional provider-discovered skills (repo/project/personal/app/system/other); merged & deduped. */
   readonly providerSkills?: ReadonlyArray<ServerProviderSkill> | null | undefined;
-  /** Optional list of built-in skills advertised as delivered by the host environment. */
   readonly deliveredBuiltInSkills?: ReadonlyArray<string> | null | undefined;
   /** When true, formats item `label` as `/skill:<name>` for the `/` slash menu (GOAT 1 useComposerMenuItems.ts:347-357). */
   readonly formatForSlashMenu?: boolean | undefined;
@@ -188,12 +184,7 @@ export function catalogEntryToTriggerItem(
   };
 }
 
-/**
- * Filters, ranks, and formats `$` / `/` skill suggestions.
- * When `catalogSkills` is provided, merges `providerSkills` and partitions into two strict zones:
- * Zone 1 ("Available in this thread") and Zone 2 ("Other harnesses"), never gated by
- * `BUILTIN_SKILL_PROVIDER_DRIVERS`.
- */
+/** A nonempty catalog includes provider discoveries even when the driver excludes legacy built-ins. */
 export function buildSkillTriggerItems(
   input: BuildSkillTriggerItemsInput & {
     readonly catalogSkills: ReadonlyArray<ComposerSkillEntry>;
@@ -229,7 +220,6 @@ export function buildSkillTriggerItems(
   const disabledGlobal = new Set(disabledGlobalSkills);
   const disabledBuiltIn = new Set(disabledBuiltInSkills);
 
-  // Unified catalog path: merges providerSkills + two-zone harness-aware ranking & partitioning.
   if (catalogSkills && catalogSkills.length > 0) {
     const mergedSkills = mergeCatalogAndProviderSkills({
       catalogSkills,
@@ -458,7 +448,6 @@ export function buildSkillTriggerItems(
   ];
 }
 
-/** Builds `/` built-in slash command suggestions (`/side`, `/model`, `/fork`, `/clear`, `/status`). */
 export function buildSlashCommandItems(input: {
   readonly query: string;
   readonly sideChatAvailable: boolean;
@@ -654,11 +643,7 @@ export function buildProviderSlashCommandItems(input: {
   return scored.map((entry) => entry.item);
 }
 
-/**
- * Builds `/` slash menu items: built-in slash commands, optional deduped provider slash commands
- * (enforcing `rangeStart === 0` prompt-position filtering), plus `/skill:<name>` entries when
- * `showSkillsInSlashMenu` is enabled (matching GOAT v1 `useComposerMenuItems.ts` + `composerSlashCommandSearch.ts` @916b5ccc1b2).
- */
+/** Filter provider commands by prompt position and deduplicate them against visible skills. */
 export function buildSlashMenuItems(input: {
   readonly query: string;
   readonly rangeStart?: number | undefined;

@@ -1,8 +1,6 @@
 import { webT, useWebT } from "../i18n/index";
-// S2-15: Browser element picker & page annotation composer chips and legacy send serialization.
-// Mirrors threadReviewComments.tsx: annotations live per thread in composerDraftStore, render as
-// removable chips above the active composer (with sanitized cropped screenshot thumbnails), and
-// serialize into <preview_annotation> blocks when sent to the thread.
+// Store annotations in the thread draft and serialize them as legacy <preview_annotation> blocks.
+// Show only sanitized screenshot thumbnails in the composer.
 import { scopeThreadRef } from "@goat2/client/scoped-refs";
 import { ThreadId, type PreviewAnnotationPayload, type ScopedThreadRef } from "@goat2/contracts";
 
@@ -26,7 +24,6 @@ export function sanitizeAnnotationThumbnailUrl(dataUrl: string | null | undefine
   return SAFE_SCREENSHOT_DATA_URL_RE.test(trimmed) ? trimmed : null;
 }
 
-/** The composer draft target under which a thread's preview annotations are stored. */
 export function threadAnnotationTarget(threadId: string): ScopedThreadRef {
   return scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(threadId));
 }
@@ -140,7 +137,6 @@ export function previewAnnotationsSummary(message: string): string {
   return text === "" ? label : webT("changes.commentSummary", { text, comments: label });
 }
 
-/** Removable preview annotation chips rendered above the thread composer input. */
 export function PreviewAnnotationChips({
   threadId,
   annotations,

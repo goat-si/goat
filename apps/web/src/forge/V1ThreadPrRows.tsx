@@ -1,9 +1,5 @@
-// GOAT 2 seam (lane goat2_pr_presentation_parity S6): the ≡ details card's linked pull requests in GOAT 1's shape
-// (v1 components/chat/ThreadDetailsThreadPrRows.tsx:31,69 -> ThreadDetailsPrRows.tsx -> ThreadDetailsPrRow.tsx:440-505
-// @916b5ccc1b2): the current pull request as a row with its state glyph and a two-line title, under it "#N" and the
-// checks glyph with passed/total, then "Show N more" for the others (each a one-line "#N: title" row). A row opens the
-// pull request. Read-only: GOAT 1's Merge / Ready / Fix row actions wait for the host's pull request writes (lane cc-07);
-// the chevron at the end of the "#N" line opens the existing checks and link menu (checks list, open on host, unlink).
+// Adapted from v1 components/chat/ThreadDetailsThreadPrRows.tsx and ThreadDetailsPrRow.tsx:440-505
+// @916b5ccc1b2. The chevron opens the checks and link menu independently of row navigation.
 import { useState, type ReactNode } from "react";
 import type { PullRequestDetail, PullRequestSummary } from "@goat2/contracts-rs";
 import { ChevronDownIcon, ChevronUpIcon } from "../components/solar";

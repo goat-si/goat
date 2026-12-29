@@ -1,6 +1,3 @@
-// Settings › Account (UX-P10-ACCOUNT): live local machine identity, linked machines & paired devices
-// summary from HostClient, live Cloud sign-in via /api/account/* when cloudAuthEnabled is true,
-// and full Account Management (profile, sign-out, mesh unbind, Danger Zone & Delete Account flow).
 import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
 import { useShallow } from "zustand/react/shallow";
 import type { FleetMachine } from "@goat2/contracts-rs";
@@ -259,9 +256,7 @@ export function AccountSettingsMain({
   const [busyAction, setBusyAction] = useState<BusyAction>(null);
   const [scopedActionError, setScopedActionError] = useState<{ readonly scope: string; readonly message: string } | null>(null);
   const [scopedInlineFlow, setScopedInlineFlow] = useState<{ readonly scope: string; readonly flow: AccountSignInFlow } | null>(null);
-  // The browser (or the desktop app's opener) did not open the sign-in page; the code sheet says so. Each sign-in
-  // start or reopen tap owns a fresh token, and only the latest tap's answer may raise the notice: a slow refusal
-  // from an earlier tap cannot bring it back after a later tap opened the page.
+  // Only the latest tap may report a blocked tab. A slow refusal can arrive after a successful retry.
   const [signInTab, setSignInTab] = useState<{ readonly attempt: symbol | null; readonly blocked: boolean }>({
     attempt: null,
     blocked: false,
@@ -346,9 +341,8 @@ export function AccountSettingsMain({
         ? (cloudAccount.data?.activeRunsCount ?? null)
         : null;
 
-  // Same path as the sign-in gate: a plain browser's tab is reserved inside the tap (phones drop a later window.open),
-  // the desktop app opens the system browser; the account store's pending login then draws the code sheet and its
-  // Open sign-in page button. Call from the tap itself.
+  // Reserve the tab during the tap because mobile browsers block a later window.open.
+  // Desktop uses the system browser. The pending login opens the code sheet.
   const startLiveSignIn = async (provider: CloudAuthProvider) => {
     const attempt = Symbol("sign-in-open");
     setSignInTab({ attempt, blocked: false });

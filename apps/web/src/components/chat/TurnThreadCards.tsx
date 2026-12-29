@@ -65,7 +65,6 @@ function cardStatus(shell: EnvironmentThreadShell): CardStatus {
   return run === undefined ? "idle" : "done";
 }
 
-/** The threads a turn started or messaged, as cards after its answer. */
 export function TurnThreadCardsRow({
   row,
 }: {

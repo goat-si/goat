@@ -1,8 +1,5 @@
 import { webT, type WebLocale } from "../i18n/index";
 import { uiDateTimeFormat } from "../uiDateTime.ts";
-// Silent-until-threshold composer usage derivation (U-17).
-// Pure module shared between StatusBanners and composer chrome: stays silent below 80% used
-// and surfaces calm warning/exhausted state at or above threshold with zero React/DOM dependencies.
 import type { UsageSelection } from "../agents/usageSelection.ts";
 
 export const COMPOSER_USAGE_THRESHOLD_PERCENT = 80;

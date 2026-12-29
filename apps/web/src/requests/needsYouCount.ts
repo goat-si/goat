@@ -1,19 +1,6 @@
-// The needs-you count (bell, docs/structure/71 §5 and owner decisions O-1..O-3): every item waiting on the person across
-// all cards, bot threads and archived threads included (an archived thread's open item stays until closed): open
-// asks (card.openAsks: engine and agent requests, sign-in included) plus open resends (card.openResends, lane C
-// f37c512: an unconfirmed message to resend or drop, O-2, always the person's). Both are omitted when 0; a card that
-// waits on the person without either (an older host, the demo host) counts one, unless what it waits on is a usage
-// limit, which shows in the bot's needs-you strip only and is never counted (docs/structure/71 §1).
-// O-1 (a child's ask goes to its parent first while that parent's wake is live and it may answer, and is not counted
-// then): the card's openAsks still holds such an ask, so the card sum alone over-counts. The host's person inbox
-// (SubscribeInbox) marks each item `counted` (host bot/decisions.rs: open, routed to the person, not a usage limit) and
-// its push badge counts exactly those (push/doorbell.rs). Once that feed has loaded it decides this machine's threads
-// (N-0): every surface that shows the total (rail bell, dock badge, tray) counts its counted local items. The dock badge
-// alone narrows that to the person's own threads with "Only my agents" (notifications/needsYouBadge.ts). Threads it
-// could not read (feed.unreadable; all unlisted ones when that list was cut short) keep their card count, and so does
-// every remote card: the host turns a reachable remote card into one item whatever its openAsks
-// (decisions.rs remote_inbox_items) and knows no routing for it. Before the feed loads, or on a host without it, the
-// card sum stands.
+// Include archived and bot threads. Prefer the loaded inbox's counted local items because openAsks includes
+// requests still routed to a parent agent. Keep card totals for unreadable threads and remote machines,
+// where the inbox collapses multiple requests into one item (decisions.rs remote_inbox_items).
 import type { InboxFeed } from "@goat2/client";
 import type { ThreadCard } from "../host/wire.ts";
 import { isFailedStartHold } from "../host/cardSelectors.ts";
@@ -26,7 +13,6 @@ export function cardNeedsYouCount(c: Pick<ThreadCard, "openAsks" | "openResends"
   return (c.needsYou || c.status === "needs_you") && c.needsYou?.kind !== "usage_limit" ? 1 : 0;
 }
 
-/** What the host's loaded person inbox says: its counted items and the threads it lists. Null before it loads. */
 export interface InboxTally {
   readonly counted: number;
   readonly listed: ReadonlySet<string>;
@@ -51,15 +37,13 @@ export function inboxTally(feed: CountableInbox): InboxTally | null {
   return { counted, listed, unreadable: new Set(ids), unreadableCut: (feed.unreadable?.total ?? 0) > ids.length };
 }
 
-/** One card's share of the total: all of cardNeedsYouCount without a loaded inbox; with one, a remote card or a local
- * one the inbox could not read (a local card it read is counted from its items instead). */
+/** Use card counts before the inbox loads and for any threads it cannot count reliably. */
 export function cardTotalShare(card: ThreadCard, tally: InboxTally | null): number {
   if (tally === null || card.machine != null) return cardNeedsYouCount(card);
   if (tally.unreadable.has(card.id) || (tally.unreadableCut && !tally.listed.has(card.id))) return cardNeedsYouCount(card);
   return 0;
 }
 
-/** The needs-you total (bell, dock badge, tray). */
 export function needsYouCount(cards: Iterable<ThreadCard>, feed?: CountableInbox): number {
   const tally = inboxTally(feed);
   let n = tally?.counted ?? 0;

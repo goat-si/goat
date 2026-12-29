@@ -13,10 +13,7 @@ import { FileSurfaceAction } from "./fileSurfaceChrome";
 import "../../i18n/groups/fileView.ts";
 import { useWebT, webT } from "../../i18n/index.ts";
 
-/**
- * HTML runs in a sandboxed frame with an opaque origin, so a page cannot reach
- * the app's session or storage.
- */
+/** The sandbox's opaque origin keeps HTML out of the app's session and storage. */
 export function WorkspaceBrowserPreview(props: {
   readonly environmentId: EnvironmentId;
   readonly threadRef: ScopedThreadRef;
