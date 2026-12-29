@@ -5,8 +5,6 @@ use flate2::{Decompress, FlushDecompress, Status};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-/// The whole file: the worker takes no more than this (the copy in goat2-host-screen reads 4 MiB downloads).
-pub(super) const MAX_INPUT_BYTES: usize = crate::search::documents::MAX_INPUT_BYTES;
 pub(super) const MAX_OBJECTS: usize = 20_000;
 pub(super) const MAX_PAGES: usize = 1_000;
 pub(super) const MAX_STREAM_BYTES: usize = 4 * 1024 * 1024;
@@ -51,6 +49,10 @@ impl Dict {
     }
     pub(super) fn has(&self, key: &str) -> bool {
         self.0.contains_key(key)
+    }
+    #[cfg(test)]
+    pub(super) fn values(&self) -> impl Iterator<Item = &Pv> {
+        self.0.values()
     }
 }
 

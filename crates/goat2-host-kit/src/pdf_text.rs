@@ -1,4 +1,4 @@
-//! Bounded PDF text extraction for tab.fetch() and tab.read() of PDF documents on the direct backend.
+//! Bounded PDF text extraction.
 //!
 //! The Rust copy of apps/desktop/src/screen/PdfText.ts, decision for decision: the page tree (catalog -> pages,
 //! inherited resources), each page's content streams and the Form XObjects they draw, strings decoded with each
@@ -14,18 +14,16 @@ mod fonts;
 mod parse;
 
 use fonts::{Font, FontKind, Shown, make_font};
-use parse::{
-    Budget, Dict, Doc, Lexer, MAX_INPUT_BYTES, Pv, Tok, find, is_ws, name_of, parse_value,
-};
+use parse::{Budget, Dict, Doc, Lexer, Pv, Tok, find, is_ws, name_of, parse_value};
 
 const MAX_OPERATORS: usize = 2_000_000;
 const MAX_FORM_DEPTH: usize = 4;
 /// Most characters (UTF-16 units, as in the TypeScript copy) of text one document answers.
-pub(crate) const MAX_TEXT_CHARS: usize = 512 * 1024;
+pub const MAX_TEXT_CHARS: usize = 512 * 1024;
 
 /// What came out of a PDF.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum PdfStatus {
+pub enum PdfStatus {
     /// Readable text came out.
     Text,
     /// The document is encrypted.
@@ -37,7 +35,7 @@ pub(crate) enum PdfStatus {
 }
 
 impl PdfStatus {
-    pub(crate) fn as_str(self) -> &'static str {
+    fn as_str(self) -> &'static str {
         match self {
             Self::Text => "text",
             Self::Encrypted => "encrypted",
@@ -49,16 +47,16 @@ impl PdfStatus {
 
 /// The text of a PDF and how it was read.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct PdfText {
-    pub(crate) status: PdfStatus,
-    pub(crate) text: String,
-    pub(crate) pages: usize,
-    pub(crate) truncated: bool,
+pub struct PdfText {
+    pub status: PdfStatus,
+    pub text: String,
+    pub pages: usize,
+    pub truncated: bool,
 }
 
 impl PdfText {
     /// The one-line note an agent reads with the text, or in its place; None when the whole text came out.
-    pub(crate) fn note(&self) -> Option<&'static str> {
+    pub fn note(&self) -> Option<&'static str> {
         match self.status {
             PdfStatus::Text => self.truncated.then_some(
                 "The PDF was cut at a size limit; this is the text of the part that was read.",
@@ -78,7 +76,7 @@ impl PdfText {
     }
 
     /// The `pdf` object of a fetch or read reply: status, pages and the note when there is one.
-    pub(crate) fn info(&self) -> Value {
+    pub fn info(&self) -> Value {
         let mut info = json!({"status": self.status.as_str(), "pages": self.pages});
         if let Some(note) = self.note() {
             info["note"] = json!(note);
@@ -443,15 +441,19 @@ fn tidy(text: &str) -> String {
 }
 
 /// Extracts the text of a PDF; never panics, bounded in time and memory by the limits above.
-pub(crate) fn extract(input: &[u8], input_truncated: bool) -> PdfText {
-    extract_inner(input, input_truncated).0
+pub fn extract(input: &[u8], input_truncated: bool, max_input_bytes: usize) -> PdfText {
+    extract_inner(input, input_truncated, max_input_bytes).0
 }
 
-fn extract_inner(input: &[u8], input_truncated: bool) -> (PdfText, Budget, usize) {
+fn extract_inner(
+    input: &[u8],
+    input_truncated: bool,
+    max_input_bytes: usize,
+) -> (PdfText, Budget, usize) {
     let mut bytes = input;
     let mut cut = input_truncated;
-    if bytes.len() > MAX_INPUT_BYTES {
-        bytes = &bytes[..MAX_INPUT_BYTES];
+    if bytes.len() > max_input_bytes {
+        bytes = &bytes[..max_input_bytes];
         cut = true;
     }
     let head = &bytes[..bytes.len().min(1024)];
@@ -552,10 +554,6 @@ fn extract_inner(input: &[u8], input_truncated: bool) -> (PdfText, Budget, usize
     };
     (result, doc.budget, pages_visited)
 }
-
-#[cfg(test)]
-#[path = "pdf_text_tests.rs"]
-mod tests;
 
 #[cfg(test)]
 #[path = "pdf_text_bounds_tests.rs"]

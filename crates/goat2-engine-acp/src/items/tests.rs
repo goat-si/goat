@@ -1432,7 +1432,10 @@ fn file_change_patch_redacts_ruleset_and_session_secrets() {
         "goat-mcp-TOKEN-1234",
         Some(std::path::Path::new("/nonexistent/instance-home")),
     )
-    .with_extra_secrets(["sk-session-overlap-0123456789.SECRET_TAIL"]);
+    .with_extra_secrets([
+        "sk-session-overlap-0123456789.SECRET_TAIL",
+        "first-part\nsecond-part",
+    ]);
     let mut p = projector().with_redaction(Arc::new(redaction));
     let mut out = Vec::new();
     let gh_token = format!("ghp_{}", "A".repeat(36));
@@ -1442,7 +1445,7 @@ fn file_change_patch_redacts_ruleset_and_session_secrets() {
     );
     let deleted_sk = format!("sk-{}", "C".repeat(24));
     let deleted_jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJl".to_owned();
-    let old_text = format!("{deleted_sk}\n{deleted_jwt}\nconst a = 1;\n");
+    let old_text = format!("{deleted_sk}\n{deleted_jwt}\nfirst-part\nsecond-part\nconst a = 1;\n");
     p.apply(
         &json!({
             "sessionUpdate": "tool_call",
@@ -1471,6 +1474,8 @@ fn file_change_patch_redacts_ruleset_and_session_secrets() {
                 sk_token.as_str(),
                 deleted_sk.as_str(),
                 deleted_jwt.as_str(),
+                "first-part",
+                "second-part",
                 "goat-mcp-TOKEN-1234",
                 "sk-session-overlap-0123456789",
                 "SECRET_TAIL",

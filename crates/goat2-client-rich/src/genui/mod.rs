@@ -4,11 +4,17 @@
 //! top-level `null` normalization for optional collections, JS whitespace trimming,
 //! streaming incomplete-JSON detection, and the per-message 8-card / 256 KiB GenUI budget.
 
-mod types;
-mod validate;
+#[path = "../../../goat2-contracts/src/genui/mod.rs"]
+mod protocol;
 
-pub use types::*;
-pub use validate::{validate_genui_card, validate_relative_path};
+pub use protocol::{
+    GENUI_CARD_PROTOCOL_VERSION, GenUiAlign, GenUiButtonVariant, GenUiCardSpec, GenUiComputedOp,
+    GenUiConditionOp, GenUiDirection, GenUiIntent, GenUiJustify, GenUiKeyValueItem, GenUiListItem,
+    GenUiListStyle, GenUiNode, GenUiSelectOption, GenUiSpacing, GenUiStateBinding, GenUiStateValue,
+    GenUiTabItem, GenUiTableColumn, GenUiTextStyle, GenUiTone, MAX_GENUI_BINDINGS,
+    MAX_GENUI_CARD_BYTES, MAX_GENUI_COLLECTION_ITEMS, MAX_GENUI_DEPTH, MAX_GENUI_INTENTS,
+    MAX_GENUI_NODES, MAX_GENUI_STATE_ENTRIES, MAX_GENUI_STRING_CHARS,
+};
 
 use crate::detector::{DetectedRichBlock, RichBlockKind, js_trim};
 use serde::de::{self, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
@@ -48,6 +54,20 @@ impl GenUiParseFailure {
             incomplete,
         }
     }
+}
+
+impl From<protocol::GenUiValidationError> for GenUiParseFailure {
+    fn from(err: protocol::GenUiValidationError) -> Self {
+        Self::reject(err.code, err.message)
+    }
+}
+
+pub fn validate_genui_card(spec: &GenUiCardSpec) -> Result<(), GenUiParseFailure> {
+    protocol::validate_genui_card(spec).map_err(Into::into)
+}
+
+pub fn validate_relative_path(path: &str) -> Result<(), GenUiParseFailure> {
+    protocol::validate_genui_relative_path(path).map_err(Into::into)
 }
 
 /// Remaining GenUI card & byte budget across a single assistant message.

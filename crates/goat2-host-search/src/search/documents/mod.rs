@@ -10,7 +10,6 @@
 
 mod helper;
 mod ooxml;
-mod pdf;
 pub(super) mod queue;
 pub(super) mod source;
 #[cfg(test)]
@@ -18,6 +17,7 @@ mod tests;
 pub mod worker;
 mod xml;
 
+use goat2_host_kit::pdf_text as pdf;
 use std::io;
 
 pub use helper::{WorkerCommand, install_self_exec_worker, installed_worker_command};
@@ -161,7 +161,7 @@ fn extract(bytes: &[u8], format: DocumentFormat) -> Result<Extracted, ReadError>
     if format != DocumentFormat::Pdf {
         return ooxml::extract(bytes, format);
     }
-    let read = pdf::extract(bytes, false);
+    let read = pdf::extract(bytes, false, MAX_INPUT_BYTES);
     match read.status {
         pdf::PdfStatus::Text => {
             let mut sink = TextSink::default();

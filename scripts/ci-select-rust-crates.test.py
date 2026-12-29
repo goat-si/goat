@@ -117,6 +117,10 @@ class CiSelectRustCratesTests(unittest.TestCase):
         # crates/goat2-host-cli/src/cli/domains/doctor_audits.rs embeds it, and Cargo.toml does not say so.
         self.assertIn("goat2-host-cli", json.loads(proc.stdout)["crates"])
 
+    def test_genui_changes_also_select_the_rich_client(self) -> None:
+        proc = self.run_cached("--changed-stdin", stdin_text="crates/goat2-contracts/src/genui/validate.rs\n")
+        self.assertEqual(json.loads(proc.stdout)["touched"], ["goat2-client-rich", "goat2-contracts"])
+
     def test_core_contract_crate_includes_wide_reverse_dep_closure(self) -> None:
         proc = self.run_cached(
             "--changed-stdin",

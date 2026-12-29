@@ -27,7 +27,7 @@ goat2-repo-map.workspace = true
 goat2-thread-store.workspace = true
 async-trait.workspace = true
 chrono.workspace = true
-# Unpacks PDF streams; also the deflate backend zip needs (as goat2-host-assets does).
+# Deflate backend for zip.
 flate2 = "1"
 futures-util.workspace = true
 rusqlite = { workspace = true, features = ["hooks"] }

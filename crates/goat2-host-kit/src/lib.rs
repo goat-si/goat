@@ -60,6 +60,7 @@ pub mod remote_audit;
 #[cfg(windows)]
 pub use goat2_engine_api::owner_acl;
 pub mod notification_dismiss;
+pub mod pdf_text;
 pub mod pid_wake_guard;
 pub mod power;
 pub mod presence;

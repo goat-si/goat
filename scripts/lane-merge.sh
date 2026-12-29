@@ -398,6 +398,7 @@ for c in changed:
     for n, d in pk.items():
         if c == d or c.startswith(d + "/"): hit.add(n); owned = True
     if c.startswith("packages/contracts-rs/") and "goat2-contracts" in pk: hit.add("goat2-contracts")
+    if c.startswith("crates/goat2-contracts/src/genui/") and "goat2-client-rich" in pk: hit.add("goat2-client-rich")
     if c.startswith("crates/") and not owned: unowned = True
 # PART_HOT split (2026-12-03): the goat2-host-* crates hold code moved out of goat2-host and goat2-host re-exports
 # them, so a change in one also tests goat2-host (and so parity, below) until Wave 2 is done.
