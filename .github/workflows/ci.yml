@@ -854,13 +854,25 @@ jobs:
           persist-credentials: false
 
       - name: Verify pinned merge parents
+        id: merge_parents
         shell: bash
+        env:
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
         run: |
           set -euo pipefail
-          if [[ "$(git rev-list --parents -n 1 HEAD)" != "$GITHUB_SHA $BASE_SHA $HEAD_SHA" ]]; then
-            echo "Expected the event merge commit with the exact PR base and head as parents" >&2
+          read -r commit parent1 parent2 extra <<< "$(git rev-list --parents -n 1 HEAD)"
+          if [[ -n "${extra:-}" || "$commit" != "$GITHUB_SHA" || "$parent2" != "$HEAD_SHA" ]]; then
+            echo "Expected the event merge commit with the exact PR head as second parent" >&2
             exit 1
           fi
+          if [[ "$parent1" != "$BASE_SHA" ]]; then
+            git fetch --no-tags origin "refs/heads/$BASE_REF"
+            if ! git merge-base --is-ancestor "$parent1" FETCH_HEAD; then
+              echo "Expected merge commit first parent ($parent1) to belong to base branch $BASE_REF" >&2
+              exit 1
+            fi
+          fi
+          echo "base_sha=$parent1" >> "$GITHUB_OUTPUT"
 
       # Fork commits may be reachable only through pull refs after the train squashes them.
       - name: Resolve constituent commits for the combined diff
@@ -881,6 +893,8 @@ jobs:
       - name: Read base pnpm version
         id: base_pnpm
         shell: python3 -I {0}
+        env:
+          BASE_SHA: ${{ steps.merge_parents.outputs.base_sha }}
         run: |
           import json, os, re, subprocess
 
@@ -902,6 +916,7 @@ jobs:
       - name: Run repository policy
         shell: bash
         env:
+          BASE_SHA: ${{ steps.merge_parents.outputs.base_sha }}
           TRAIN_VERIFIED: ${{ steps.train.outcome == 'success' }}
           VERIFIED_MANIFEST: ${{ steps.train.outputs.manifest }}
         run: |
