@@ -32,7 +32,8 @@ pub(crate) fn append_line(text: &mut String, id: &str) {
     text.push_str("[GOAT] goatTurn for this message: ");
     text.push_str(id);
     text.push_str(
-        "\nPass it unchanged as the top-level goatTurn argument of every goat2 tool call you make for this message.",
+        "\nPass it unchanged as the top-level goatTurn argument of every goat2 tool call you make for this message. \
+         When you delegate work to a subagent that will call goat2 tools, pass this goatTurn value along with the task.",
     );
 }
 
@@ -270,6 +271,22 @@ mod tests {
             .collect();
         out.extend(scrubber.rest());
         out
+    }
+
+    #[test]
+    fn aside_is_told_to_send_the_id_and_to_hand_it_to_subagents() {
+        let id = new_goat_turn();
+        let lines = format!(
+            "[GOAT] goatTurn for this message: {id}\nPass it unchanged as the top-level goatTurn argument of every goat2 \
+             tool call you make for this message. When you delegate work to a subagent that will call goat2 tools, pass \
+             this goatTurn value along with the task."
+        );
+        let mut text = "count".to_owned();
+        append_line(&mut text, &id);
+        assert_eq!(text, format!("count\n\n{lines}"));
+        let mut empty = String::new();
+        append_line(&mut empty, &id);
+        assert_eq!(empty, lines);
     }
 
     #[test]
