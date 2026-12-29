@@ -662,8 +662,23 @@ impl McpHost for McpSurface {
         None
     }
 
-    fn aside_turn_grant(&self, client: &crate::auth::ClientTokenGrant) -> Option<McpGrant> {
-        self.running_aside_grant(client)
+    fn aside_turn_grant(
+        &self,
+        client: &crate::auth::ClientTokenGrant,
+        goat_turn: &str,
+    ) -> goat2_host_ports::api::AsideTurnMatch {
+        self.named_aside_turn(client, goat_turn)
+    }
+
+    fn aside_turn_open_to(&self, client: &crate::auth::ClientTokenGrant) -> bool {
+        self.has_aside_turn_for(client)
+    }
+
+    fn aside_tool_list(
+        &self,
+        client: &crate::auth::ClientTokenGrant,
+    ) -> Option<goat2_host_ports::api::AsideToolList> {
+        self.aside_tools(client)
     }
 
     async fn caller(&self, grant: &McpGrant) -> Result<Caller, SurfaceError> {

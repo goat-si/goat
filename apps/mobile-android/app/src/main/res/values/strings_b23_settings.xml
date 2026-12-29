@@ -1173,6 +1173,6 @@
     <string name="b23_state_open">Open</string>
     <string name="b23_prov_aside_uses_cli_or_token">Uses your Aside CLI sign-in (aside login) or a Remote Control API token in desktop Settings.</string>
     <string name="b23_prov_aside_share_thread">Share active GOAT thread</string>
-    <string name="b23_prov_aside_share_thread_hint">While an Aside turn runs, its goat2 MCP server acts as that GOAT thread. Anything else using the same browser or a full-access GOAT token can too.</string>
+    <string name="b23_prov_aside_share_thread_hint">While an Aside turn runs, its goat2 MCP server acts as that GOAT thread. Each turn has its own ID, so other conversations and programs cannot act as the thread.</string>
     <string name="b23_prov_aside_desktop_managed">Change this in GOAT desktop Settings.</string>
 </resources>

@@ -222,7 +222,7 @@ impl RemoteControlClient {
                         "mode": "steer",
                         "message": {
                             "role": "user",
-                            "content": remote_content(&steer.text, &steer.images),
+                            "content": remote_content(&steer.for_remote(), &steer.images),
                             "timestamp": crate::state::now_epoch_ms(),
                             "metadata": { "steer": true }
                         }

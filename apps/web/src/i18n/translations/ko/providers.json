@@ -59,7 +59,7 @@
   "providers.aside.host": "호스트",
   "providers.aside.profile": "프로필",
   "providers.aside.shareThread": "실행 중인 GOAT 스레드 공유",
-  "providers.aside.shareThreadHint": "Aside 턴이 실행되는 동안 Aside의 goat2 MCP 서버가 그 GOAT 스레드로 동작해요. 같은 브라우저나 전체 액세스 GOAT 토큰을 쓰는 다른 프로그램도 똑같이 할 수 있어요.",
+  "providers.aside.shareThreadHint": "Aside 턴이 실행되는 동안 Aside의 goat2 MCP 서버가 그 GOAT 스레드로 동작해요. 턴마다 고유 ID가 있어서 다른 대화나 프로그램은 그 스레드로 동작할 수 없어요.",
   "providers.aside.summaryToken": "API 토큰",
   "providers.aside.usesCliOrToken": "Aside CLI 로그인(aside login) 또는 아래 세부 정보의 Remote Control API 토큰을 사용해요.",
   "providers.badge.added": "추가됨",

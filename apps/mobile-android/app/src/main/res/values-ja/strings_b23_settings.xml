@@ -1173,6 +1173,6 @@
     <string name="b23_state_open">未対応</string>
     <string name="b23_prov_aside_uses_cli_or_token">Aside CLIのサインイン（aside login）またはデスクトップ設定のRemote Control APIトークンを使用します。</string>
     <string name="b23_prov_aside_share_thread">実行中の GOAT スレッドを共有</string>
-    <string name="b23_prov_aside_share_thread_hint">Aside のターンの実行中、Aside の goat2 MCP サーバーがその GOAT スレッドとして動作します。同じブラウザやフルアクセスの GOAT トークンを使う他のプログラムも同様です。</string>
+    <string name="b23_prov_aside_share_thread_hint">Aside のターンの実行中、Aside の goat2 MCP サーバーがその GOAT スレッドとして動作します。ターンごとに固有の ID があるため、他の会話やプログラムがそのスレッドとして動作することはできません。</string>
     <string name="b23_prov_aside_desktop_managed">GOAT デスクトップの設定で変更できます。</string>
 </resources>

@@ -36,7 +36,9 @@ fn input(id: &str, text: &str) -> Vec<EngineInput> {
 async fn aside_steers_with_a_prompt_when_the_bridge_advertises_it() {
     for (meta, steers) in [(r#"{"steerWithPrompt":true}"#, true), ("{}", false)] {
         let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("requests.log");
         let env = [
+            ("GOAT_ACP_REQUEST_LOG_PATH", log.to_str().unwrap()),
             ("GOAT_ACP_CAPABILITIES_META_JSON", meta),
             ("GOAT_ACP_STEERS_WITH_PROMPT", "1"),
             ("GOAT_ACP_HANG_PROMPT_FOREVER", "1"),
@@ -83,6 +85,7 @@ async fn aside_steers_with_a_prompt_when_the_bridge_advertises_it() {
         assert_eq!(turns.supports_active_steering, steers, "{meta}");
 
         let settings = TurnSettings::new(model(), RuntimeMode::FullAccess);
+        handle.session.set_goat_turn(Some("goat-turn-1".into()));
         handle
             .session
             .start_turn(input("first", "start"), &settings)
@@ -125,6 +128,13 @@ async fn aside_steers_with_a_prompt_when_the_bridge_advertises_it() {
         .await
         .unwrap();
         assert!(read, "the steer was read");
+        // Both messages belong to the same GOAT turn, and Aside has to know which.
+        let log = std::fs::read_to_string(&log).unwrap();
+        let named = (log.lines())
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .filter(|request| request["method"] == "session/prompt")
+            .map(|request| request["params"]["_meta"]["goatTurn"].clone());
+        assert_eq!(named.collect::<Vec<_>>(), ["goat-turn-1", "goat-turn-1"]);
         handle.session.shutdown().await;
     }
 }

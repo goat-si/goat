@@ -40,6 +40,23 @@ pub struct AsideTurnRef {
     pub client_token_id: String,
 }
 
+/// What a call that named an Aside turn may act as.
+#[derive(Debug)]
+pub enum AsideTurnMatch {
+    /// The turn's thread.
+    Thread(Box<McpGrant>),
+    /// The turn runs, but this client may not act as its thread. It stays an outside client.
+    NotAllowed,
+    /// No turn with this id runs now.
+    NotRunning,
+}
+
+/// The cells `tools/list` shows Aside. The rest of its list is the one of every outside client.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AsideToolList {
+    pub code_mode: bool,
+}
+
 impl McpGrant {
     /// Build an MCP grant for an authenticated external client token outside any GOAT thread.
     pub fn outside_client(client: crate::auth::ClientTokenGrant) -> Self {
