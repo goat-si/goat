@@ -96,6 +96,8 @@ export class HostSupervisor {
   readonly #ownerId: string;
   /** An update stopped the host and the app is about to quit; resumeAfterUpdateStop() takes it back. */
   #stoppedForUpdate = false;
+  /** Optional readiness gate awaited only before spawning a new host (never blocks attaching to a live host). */
+  #spawnReady: Promise<unknown> | null = null;
 
   constructor(options: HostSupervisorOptions) {
     this.#opts = options;
@@ -111,6 +113,11 @@ export class HostSupervisor {
 
   get state(): HostState {
     return this.#state;
+  }
+
+  /** Sets a readiness gate awaited only on the spawn path, so attaching to a running host never stalls. */
+  setSpawnReady(ready: Promise<unknown> | null): void {
+    this.#spawnReady = ready;
   }
 
   /** Starts the host; also ends a crash-loop pause (the "Start Host" menu item). */
@@ -144,7 +151,7 @@ export class HostSupervisor {
   #attachOrSpawn(): void {
     this.#clearBlocked();
     const dataDir = this.#opts.dataDir;
-    if (dataDir === undefined) {
+    if (dataDir === undefined && this.#spawnReady === null) {
       this.#spawn();
       return;
     }
@@ -153,45 +160,51 @@ export class HostSupervisor {
     this.#set({ ...NO_HOST, phase: "starting" });
     void (async () => {
       try {
-        const probe = await probeHost(dataDir);
-        if (lookup !== this.#lookup || this.#stopping) return;
-        if (probe.kind === "live") {
-          const expected = this.#opts.expectedVersion ?? null;
-          const mismatch = expected !== null && probe.record.version !== expected;
-          if (probe.record.token === null) {
+        if (dataDir !== undefined) {
+          const probe = await probeHost(dataDir);
+          if (lookup !== this.#lookup || this.#stopping) return;
+          if (probe.kind === "live") {
+            const expected = this.#opts.expectedVersion ?? null;
+            const mismatch = expected !== null && probe.record.version !== expected;
+            if (probe.record.token === null) {
+              this.#looking = false;
+              // Answers as itself but gives no token: it cannot be used, and it holds the data dir.
+              this.#waitBlocked(`host pid ${probe.record.pid} answers but its host.json has no token`);
+              return;
+            }
+            const { canReplaceHost, hostReleaseChannel } = await import("./hostReleaseOrder.ts");
+            if (lookup !== this.#lookup || this.#stopping) return;
             this.#looking = false;
-            // Answers as itself but gives no token: it cannot be used, and it holds the data dir.
-            this.#waitBlocked(`host pid ${probe.record.pid} answers but its host.json has no token`);
+            if (expected && hostReleaseChannel(probe.record.version) !== null &&
+                (!this.#observedRelease || canReplaceHost(this.#observedRelease, probe.record.version))) {
+              this.#observedRelease = probe.record.version;
+              this.#observedReleaseBlocked = !canReplaceHost(this.#observedRelease, expected);
+            }
+            const stale = mismatch && canReplaceHost(probe.record.version, expected);
+            this.#attach(probe.record, mismatch, stale ? { running: probe.record.version, shipped: expected } : null);
+            if (stale && this.#ownerId && !this.#stopping && this.#state.mode === "attached") {
+              // Slice 2: replaced without asking once proven ours and idle; both ends are logged so a
+              // restart seen in host.log can be traced to this app start (lane G P3 on 1f87891225).
+              this.#log(`automatic replacement of host pid=${probe.record.pid} version=${probe.record.version} queued (replaced only when proven ours and idle)`);
+              void this.replaceAttachedWhenIdle(this.#ownerId, false).then((outcome) => {
+                const why = outcome.kind === "refused" ? `: ${outcome.reason}` : "";
+                this.#log(`automatic replacement of host pid=${probe.record.pid}: ${outcome.kind}${why}`);
+              });
+            }
             return;
           }
-          const { canReplaceHost, hostReleaseChannel } = await import("./hostReleaseOrder.ts");
+          if (probe.kind === "legacy") {
+            // An older goat2-host may have been started by hand: never signalled by the app. A start
+            // below finds out whether it still holds the data dir (exit 75 -> blocked, named).
+            this.#log(`host.json is from an older goat2-host (pid ${probe.record.pid}); starting a host to see whether it still holds the data dir`);
+          }
+          if (probe.kind === "silent") {
+            this.#log(`host.json names pid ${probe.record.pid}, which does not answer on port ${probe.record.port}; starting a host`);
+          }
+        }
+        if (this.#spawnReady !== null) {
+          try { await this.#spawnReady; } catch (error) { this.#log(`host spawn gate rejected; continuing: ${String(error)}`); }
           if (lookup !== this.#lookup || this.#stopping) return;
-          this.#looking = false;
-          if (expected && hostReleaseChannel(probe.record.version) !== null &&
-              (!this.#observedRelease || canReplaceHost(this.#observedRelease, probe.record.version))) {
-            this.#observedRelease = probe.record.version;
-            this.#observedReleaseBlocked = !canReplaceHost(this.#observedRelease, expected);
-          }
-          const stale = mismatch && canReplaceHost(probe.record.version, expected);
-          this.#attach(probe.record, mismatch, stale ? { running: probe.record.version, shipped: expected } : null);
-          if (stale && this.#ownerId && !this.#stopping && this.#state.mode === "attached") {
-            // Slice 2: replaced without asking once proven ours and idle; both ends are logged so a
-            // restart seen in host.log can be traced to this app start (lane G P3 on 1f87891225).
-            this.#log(`automatic replacement of host pid=${probe.record.pid} version=${probe.record.version} queued (replaced only when proven ours and idle)`);
-            void this.replaceAttachedWhenIdle(this.#ownerId, false).then((outcome) => {
-              const why = outcome.kind === "refused" ? `: ${outcome.reason}` : "";
-              this.#log(`automatic replacement of host pid=${probe.record.pid}: ${outcome.kind}${why}`);
-            });
-          }
-          return;
-        }
-        if (probe.kind === "legacy") {
-          // An older goat2-host may have been started by hand: never signalled by the app. A start
-          // below finds out whether it still holds the data dir (exit 75 -> blocked, named).
-          this.#log(`host.json is from an older goat2-host (pid ${probe.record.pid}); starting a host to see whether it still holds the data dir`);
-        }
-        if (probe.kind === "silent") {
-          this.#log(`host.json names pid ${probe.record.pid}, which does not answer on port ${probe.record.port}; starting a host`);
         }
         this.#looking = false;
         this.#spawn();

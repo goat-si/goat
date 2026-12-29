@@ -239,7 +239,9 @@ fn main() {
     // Before the login shell runs.
     let accounts = goat2_host::server::vault_fence_accounts(&cfg, &cfg.data_dir);
     goat2_host_projects::vault_fence::start_early(&cfg.data_dir, cfg.port, accounts);
-    shell_environment::hydrate();
+    // Cache-first single-threaded hydration (<1 ms on warm boots; probes once on cold headless
+    // miss and caches for future starts, strictly before Tokio threads start).
+    shell_environment::hydrate_cached(&cfg.data_dir);
     #[cfg(unix)]
     // SAFETY: setpgid(0, 0) puts this process in its own group so the shell can stop the whole
     // host tree with one signal; no memory is touched.

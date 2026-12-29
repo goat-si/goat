@@ -340,7 +340,7 @@ pub(super) fn native_agents_at_seq(
     epoch: &Epoch,
     upto: u64,
 ) -> Result<NativeAgents, StoreError> {
-    const NATIVE_PAGE: usize = 256;
+    const NATIVE_PAGE: usize = 512;
     if upto == 0 {
         return Ok(NativeAgents::default());
     }

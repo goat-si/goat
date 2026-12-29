@@ -1,5 +1,8 @@
 //! Reads: cards, folds, subscriptions, pages and raw reads.
 
+use std::collections::VecDeque;
+
+use super::lifecycle::{LoadedSegment, load_segment_snapshot};
 use super::*;
 
 impl Store {
@@ -595,86 +598,116 @@ impl Store {
                 if full || seg.first >= before {
                     continue;
                 }
-                let budget = REPLAY_MAX_BYTES.saturating_sub(page_bytes);
-                let room = limit as usize - taken;
-                let mut window: std::collections::VecDeque<Vec<u8>> = Default::default();
-                let mut window_bytes = 0usize;
-                let mut trimmed = false;
-                // Segment lines are contiguous from seg.first: a line's seq is its position, so only
-                // the lines that end up on the page are decoded.
-                let mut seq = seg.first;
-                let max_records = seg.last.saturating_sub(seg.first).saturating_add(1);
-                let seg_total_cap = segment_read_decompressed_cap(seg.first, seg.last);
-                let mut seen_lines = 0u64;
                 let segment_error = |detail: String| StoreError::CorruptLog {
                     thread: id_text.clone(),
                     detail: format!("segment {}-{}: {detail}", seg.first, seg.last),
                 };
-                segment::for_each_line_bounded(
-                    seg,
-                    Some(MAX_RECOVERY_LINE_BYTES),
-                    seg_total_cap,
-                    segment_error,
-                    |raw| -> Result<bool> {
-                        seen_lines += 1;
-                        if seen_lines > max_records {
-                            return Err(segment_error(
-                                "segment has more lines than declared range".into(),
-                            ));
+                match load_segment_snapshot(&id_text, seg)? {
+                    LoadedSegment::Snapshot(snapshot) => {
+                        let last_seq = before.saturating_sub(1).min(seg.last);
+                        let start_idx = (last_seq - seg.first) as usize;
+                        for idx in (0..=start_idx).rev() {
+                            let raw = snapshot.line(idx);
+                            let raw_len = raw.len() + 1;
+                            if taken > 0 && page_bytes + raw_len > REPLAY_MAX_BYTES {
+                                full = true;
+                                break;
+                            }
+                            let expected_seq = seg.first + idx as u64;
+                            let parsed =
+                                line::decode(raw).map_err(|detail| StoreError::CorruptLog {
+                                    thread: id_text.clone(),
+                                    detail,
+                                })?;
+                            if parsed.seq() != expected_seq {
+                                return Err(segment_error(format!(
+                                    "expected seq {expected_seq}, found {}",
+                                    parsed.seq()
+                                )));
+                            }
+                            page_bytes += raw_len;
+                            taken += 1;
+                            first_seq = Some(expected_seq);
+                            if let Parsed::Event(line) = parsed {
+                                out.push(*line);
+                                line_bytes.push(raw_len);
+                            }
+                            if taken >= limit as usize {
+                                full = true;
+                                break;
+                            }
                         }
-                        if seq >= before {
-                            return Ok(false);
-                        }
-                        if seq > seg.last {
-                            return Err(segment_error(format!("more lines than seq {}", seg.last)));
-                        }
-                        seq += 1;
-                        window_bytes += raw.len() + 1;
-                        window.push_back(raw.to_vec());
-                        while (window.len() > room
-                            || (window_bytes > budget && (window.len() > 1 || taken > 0)))
-                            && let Some(dropped) = window.pop_front()
-                        {
-                            window_bytes -= dropped.len() + 1;
-                            trimmed = true;
-                        }
-                        Ok(true)
-                    },
-                )?;
-                if seq < before.min(seg.last + 1) {
-                    return Err(segment_error(format!(
-                        "ends at seq {} instead of {}",
-                        seq - 1,
-                        seg.last
-                    )));
-                }
-                let newest = seq - 1;
-                for (i, raw) in window.iter().rev().enumerate() {
-                    let parsed = line::decode(raw).map_err(|detail| StoreError::CorruptLog {
-                        thread: id_text.clone(),
-                        detail,
-                    })?;
-                    if parsed.seq() != newest - i as u64 {
-                        return Err(StoreError::CorruptLog {
-                            thread: id_text.clone(),
-                            detail: format!(
-                                "segment {}-{}: expected seq {}, found {}",
-                                seg.first,
-                                seg.last,
-                                newest - i as u64,
-                                parsed.seq()
-                            ),
-                        });
                     }
-                    first_seq = Some(parsed.seq());
-                    if let Parsed::Event(line) = parsed {
-                        out.push(*line);
-                        line_bytes.push(raw.len() + 1);
+                    LoadedSegment::TooLarge => {
+                        let budget = REPLAY_MAX_BYTES.saturating_sub(page_bytes);
+                        let room = limit as usize - taken;
+                        let mut window: VecDeque<Vec<u8>> = Default::default();
+                        let mut window_bytes = 0usize;
+                        let mut trimmed = false;
+                        let mut seq = seg.first;
+                        let max_records = seg.last.saturating_sub(seg.first).saturating_add(1);
+                        let seg_total_cap = segment_read_decompressed_cap(seg.first, seg.last);
+                        let mut seen_lines = 0u64;
+                        segment::for_each_line_bounded(
+                            seg,
+                            Some(MAX_RECOVERY_LINE_BYTES),
+                            seg_total_cap,
+                            segment_error,
+                            |raw| -> Result<bool> {
+                                seen_lines += 1;
+                                if seen_lines > max_records {
+                                    return Err(segment_error(
+                                        "segment has more lines than declared range".into(),
+                                    ));
+                                }
+                                if seq >= before {
+                                    return Ok(false);
+                                }
+                                seq += 1;
+                                window_bytes += raw.len() + 1;
+                                window.push_back(raw.to_vec());
+                                while (window.len() > room
+                                    || (window_bytes > budget && (window.len() > 1 || taken > 0)))
+                                    && let Some(dropped) = window.pop_front()
+                                {
+                                    window_bytes -= dropped.len() + 1;
+                                    trimmed = true;
+                                }
+                                Ok(true)
+                            },
+                        )?;
+                        if seq < before.min(seg.last + 1) {
+                            return Err(segment_error(format!(
+                                "ends at seq {} instead of {}",
+                                seq - 1,
+                                seg.last
+                            )));
+                        }
+                        let newest = seq - 1;
+                        for (i, raw) in window.iter().rev().enumerate() {
+                            let parsed =
+                                line::decode(raw).map_err(|detail| StoreError::CorruptLog {
+                                    thread: id_text.clone(),
+                                    detail,
+                                })?;
+                            if parsed.seq() != newest - i as u64 {
+                                return Err(segment_error(format!(
+                                    "expected seq {}, found {}",
+                                    newest - i as u64,
+                                    parsed.seq()
+                                )));
+                            }
+                            first_seq = Some(parsed.seq());
+                            if let Parsed::Event(line) = parsed {
+                                out.push(*line);
+                                line_bytes.push(raw.len() + 1);
+                            }
+                        }
+                        taken += window.len();
+                        page_bytes += window_bytes;
+                        full = trimmed || taken >= limit as usize;
                     }
                 }
-                taken += window.len();
-                page_bytes += window_bytes;
-                full = trimmed || taken >= limit as usize;
             }
         }
         out.reverse();
@@ -739,44 +772,59 @@ impl Store {
         // A compacted log's older lines come first, from its sealed segments.
         let (hot_first, _, _) = self.hot_lines(&slot.dir, &slot.id, None)?;
         if hot_first > 1 {
+            let id_text = slot.id.to_string();
             for seg in self.segments_for_read(&slot, hot_first)? {
                 let max_records = seg.last.saturating_sub(seg.first).saturating_add(1);
-                if index + max_records <= after {
-                    index += max_records;
+                if index.saturating_add(max_records) <= after {
+                    index = index.saturating_add(max_records);
                     continue;
                 }
-                let seg_total_cap = segment_read_decompressed_cap(seg.first, seg.last);
-                let corrupt = |detail: String| StoreError::CorruptLog {
-                    thread: slot.id.to_string(),
-                    detail: format!("segment {}-{}: {detail}", seg.first, seg.last),
-                };
-                let mut seen_lines = 0u64;
-                segment::for_each_line_bounded(
-                    &seg,
-                    Some(MAX_RECOVERY_LINE_BYTES),
-                    seg_total_cap,
-                    corrupt,
-                    |raw| -> Result<bool> {
-                        seen_lines += 1;
-                        if seen_lines > max_records {
-                            return Err(corrupt(
-                                "segment has more lines than declared range".into(),
-                            ));
+                match load_segment_snapshot(&id_text, &seg)? {
+                    LoadedSegment::Snapshot(snapshot) => {
+                        let skip = after.saturating_sub(index) as usize;
+                        for idx in skip..snapshot.len() {
+                            out.push(String::from_utf8_lossy(snapshot.line(idx)).into_owned());
+                            if out.len() >= limit as usize {
+                                return Ok(out);
+                            }
                         }
-                        index += 1;
-                        if index > after {
-                            out.push(String::from_utf8_lossy(raw).into_owned());
+                        index += snapshot.len() as u64;
+                    }
+                    LoadedSegment::TooLarge => {
+                        let seg_total_cap = segment_read_decompressed_cap(seg.first, seg.last);
+                        let corrupt = |detail: String| StoreError::CorruptLog {
+                            thread: id_text.clone(),
+                            detail: format!("segment {}-{}: {detail}", seg.first, seg.last),
+                        };
+                        let mut seen_lines = 0u64;
+                        segment::for_each_line_bounded(
+                            &seg,
+                            Some(MAX_RECOVERY_LINE_BYTES),
+                            seg_total_cap,
+                            corrupt,
+                            |raw| -> Result<bool> {
+                                seen_lines += 1;
+                                if seen_lines > max_records {
+                                    return Err(corrupt(
+                                        "segment has more lines than declared range".into(),
+                                    ));
+                                }
+                                index += 1;
+                                if index > after {
+                                    out.push(String::from_utf8_lossy(raw).into_owned());
+                                }
+                                Ok(out.len() < limit as usize)
+                            },
+                        )?;
+                        if out.len() >= limit as usize {
+                            return Ok(out);
                         }
-                        Ok(out.len() < limit as usize)
-                    },
-                )?;
-                if out.len() >= limit as usize {
-                    return Ok(out);
-                }
-                if seen_lines != max_records {
-                    return Err(corrupt(format!(
-                        "{seen_lines} lines instead of {max_records}"
-                    )));
+                        if seen_lines != max_records {
+                            return Err(corrupt(format!(
+                                "{seen_lines} lines instead of {max_records}"
+                            )));
+                        }
+                    }
                 }
             }
         }
