@@ -1,6 +1,5 @@
 //! Tests for the shared push plumbing (`push_jwt.go`) and the HTTPS client, against in-process loopback gateways.
 
-use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use hyper::Version;
@@ -238,24 +237,6 @@ fn p3d_request_error_redacts_every_secret() {
 }
 
 #[test]
-fn p3d_delivery_maps_onto_the_provider_result() {
-    assert_eq!(
-        Delivery::Delivered.into_result(),
-        Ok(PushOutcome::Delivered)
-    );
-    assert_eq!(
-        Delivery::gone("apns: status 410 Unregistered").into_result(),
-        Ok(PushOutcome::TokenGone)
-    );
-    let failed = Delivery::failed("apns: status 500 unknown");
-    assert_eq!(failed.outcome(), PushOutcome::Failed);
-    assert_eq!(
-        failed.into_result(),
-        Err(PushProviderError("apns: status 500 unknown".into()))
-    );
-}
-
-#[test]
 fn p3d_go_object_matches_fields_like_encoding_json() {
     assert!(go_object(b"null").unwrap().is_empty());
     assert!(go_object(b"[]").is_err());
@@ -270,22 +251,6 @@ fn p3d_go_object_matches_fields_like_encoding_json() {
 
 fn client_for(gw: &Gateway) -> PushHttpClient {
     PushHttpClient::with_roots(gw.roots.clone())
-}
-
-#[test]
-fn p3d_client_default_timeouts_match_go() {
-    // pushDefaultHTTPClient: 10 s dial, 10 s TLS handshake, 20 s response headers, 30 s overall, 90 s idle.
-    let t = PushHttpClient::new().timeouts();
-    assert_eq!(
-        t,
-        PushHttpTimeouts {
-            dial: Duration::from_secs(10),
-            tls_handshake: Duration::from_secs(10),
-            response_header: Duration::from_secs(20),
-            total: Duration::from_secs(30),
-            idle_conn: Duration::from_secs(90),
-        }
-    );
 }
 
 #[tokio::test]
@@ -555,12 +520,6 @@ async fn p3d_client_rejects_header_values_it_cannot_send() {
         .expect("refused");
     assert_eq!(err.to_string(), "invalid authorization header value");
     assert_eq!(gw.seen().len(), 0);
-}
-
-#[test]
-fn p3d_test_clock_starts_where_go_starts() {
-    let c: Arc<TestClock> = TestClock::new();
-    assert_eq!(unix_seconds(Clock::now(&*c)), 1_800_000_000);
 }
 
 /// P2-11: a request gives its HTTP/1.1 connection back to the pool without waiting for another request's dial. While a

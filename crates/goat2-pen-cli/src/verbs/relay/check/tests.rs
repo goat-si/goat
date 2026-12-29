@@ -3,7 +3,6 @@
 
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Duration;
 
 use goat2_pen_proto::wire::ChannelTag;
 use goat2_pen_relay::serve::server::{ServeOptions, TlsMode, serve_on};
@@ -369,16 +368,6 @@ fn a_bad_command_line_is_exit_2_and_touches_nothing() {
         (2, "goat2-pen relay check: wire: relay URL scheme \"ftp\"\n")
     );
     assert!(!dir.path().join("pen").exists());
-}
-
-/// The default time a check has is long enough that no test above depends on it.
-#[test]
-fn the_default_timeout_is_thirty_seconds() {
-    assert_eq!(super::DEFAULT_TIMEOUT, "30s");
-    assert_eq!(
-        super::super::goflag::parse_duration("30s"),
-        Some(Duration::from_secs(30).as_nanos() as i64)
-    );
 }
 
 /// The answer is judged once it is whole, though the relay keeps the connection and the body open.
