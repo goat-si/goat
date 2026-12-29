@@ -44,7 +44,7 @@ describe("readHostStatusFlags", () => {
       vcsLiveStatusSupported: null, remoteSettings: false, remoteSettingsSupported: null, remoteProviderSetup: false,
       remoteProviderFlowsSupported: null, remoteStorageSupported: null, remoteSkillsMcp: false, remoteMcpEdit: false,
       remoteSourceControl: false, remoteComputerUse: false, remoteDevices: false, remoteBoard: false, remoteMemory: false, remoteSecrets: false,
-      remoteArtifacts: false, remoteBots: false, remoteFleetRouting: false, cloudAgents: false, projectServers: false, remoteThreadContextSupported: null,
+      remoteArtifacts: false, remoteBots: false, remoteFleetRouting: false, remoteRoutines: false, cloudAgents: false, projectServers: false, remoteThreadContextSupported: null,
       botModelPolicySupported: null, quotedReplySupported: null, remoteMarkReadSupported: null, remoteThreadCommandsSupported: null,
       remoteDeleteArchiveSupported: null, softDeleteReceipts: null, botChatTabs: false, remoteSecretAnswersSupported: null,
       remoteAssetsSupported: null, remoteSkillsSupported: null, remoteSideChatForkSupported: null,
