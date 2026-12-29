@@ -31,6 +31,7 @@ const args = new Set(process.argv.slice(2));
 const initMode = args.has("--init");
 const lowerMode = args.has("--lower");
 const verboseMode = args.has("--verbose");
+if (initMode && NodeFS.existsSync(configPath)) throw Error("Refusing to overwrite existing ceilings. Use --lower.");
 
 function currentHeadSha(): string {
   return NodeChildProcess.execFileSync("git", ["rev-parse", "--short=11", "HEAD"], {

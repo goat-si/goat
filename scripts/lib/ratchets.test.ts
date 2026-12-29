@@ -654,6 +654,7 @@ test('test-bloat & comment-diet ratchets classify authored tests, count comments
   const badNext = { baselineCommit: 'a', ratchets: { 'test-files-total': { max: 11, description: '' }, 'test-lines-total': { max: 100, description: '' }, 'test-files-over-1000': { max: 1, description: '' }, 'comment-lines-total': { max: 51, description: '' } } } as never;
   assert.deepEqual(checkDownwardOnlyCeilings(base, okNext), []);
   assert.equal(checkDownwardOnlyCeilings(base, badNext).length, 2);
+  assert.equal(checkDownwardOnlyCeilings({ratchets: {...base.ratchets, previous: {max: 1}}}, okNext).length, 1);
   for (const max of [undefined, null, -1, 1.5, '5', NaN, Infinity]) {
     const invalid = {ratchets: {...base.ratchets, 'test-lines-total': {max}}} as never;
     assert.equal(checkDownwardOnlyCeilings(invalid, okNext).length, 1);

@@ -298,7 +298,7 @@ type Limits = { ratchets?: Readonly<Record<string, { max?: number }>> };
 
 export function checkDownwardOnlyCeilings(base: Limits, next: Limits): string[] {
   const errors: string[] = [];
-  for (const id of TEST_BLOAT_RATCHET_IDS) {
+  for (const id of new Set([...TEST_BLOAT_RATCHET_IDS, ...Object.keys(base?.ratchets ?? {})])) {
     const before = base?.ratchets?.[id]?.max, after = next?.ratchets?.[id]?.max;
     if (before == null || after == null || !Number.isSafeInteger(before) || !Number.isSafeInteger(after) || before < 0 || after < 0) {
       errors.push(`missing or invalid non-negative integer ceiling for ${id}`);

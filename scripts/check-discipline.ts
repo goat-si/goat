@@ -199,7 +199,8 @@ function checkLimits(before, after) {
   const base = JSON.parse(before), next = JSON.parse(after);
   if (!base?.ratchets || !next?.ratchets) throw Error('missing ratchets');
   if (TEST_BLOAT_RATCHET_IDS.every(id => !Object.hasOwn(base.ratchets, id)) && base.baselineCommit) {
-    return checkDownwardOnlyCeilings(next, next);
+    if (!Object.keys(base.ratchets).length) throw Error('empty base ratchets');
+    for (const id of TEST_BLOAT_RATCHET_IDS) base.ratchets[id] = next.ratchets[id];
   }
   return checkDownwardOnlyCeilings(base, next);
 }
