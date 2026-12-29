@@ -114,6 +114,9 @@ impl PenLinks {
             matched
         };
         if changed {
+            if let Some(device_id) = self.bindings.device_of(pen_node_id) {
+                self.links.hub().clear_unlinked_inbox(&device_id);
+            }
             self.notify_change();
         }
     }
@@ -176,6 +179,55 @@ impl PenLinks {
             }
         };
         if changed {
+            self.links.hub().clear_unlinked_inbox(device_id);
+            self.notify_change();
+        }
+    }
+
+    /// A planned replay (refill/opened) kept `m.connected == true` across the old connection's
+    /// drop to avoid an Online -> Offline flash; if the replacement dial fails or times out,
+    /// settle the connection cleanly to disconnected/unreachable.
+    pub(super) fn on_replacing_open_failed(
+        &self,
+        pen_node_id: &str,
+        device_id: &str,
+        link_gen: u64,
+    ) {
+        let (changed, became_unreachable) = {
+            let _reconcile = self
+                .reconcile_lock
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            if self.stopped.load(Ordering::SeqCst) {
+                return;
+            }
+            let (changed, was_connected, became_unreachable) = {
+                let mut held = self.members.lock().unwrap_or_else(|p| p.into_inner());
+                if let Some(m) = held.get_mut(pen_node_id)
+                    && m.link_gen == link_gen
+                    && self.bindings.node_of(device_id).as_deref() == Some(pen_node_id)
+                {
+                    let was_connected = std::mem::replace(&mut m.connected, false);
+                    m.reachability_seq = self.next_gen();
+                    let became_unreachable = !std::mem::replace(&mut m.host_unreachable, true);
+                    (
+                        was_connected || became_unreachable,
+                        was_connected,
+                        became_unreachable,
+                    )
+                } else {
+                    (false, false, false)
+                }
+            };
+            if was_connected {
+                self.record_connection_disconnected(pen_node_id);
+            }
+            (changed, became_unreachable)
+        };
+        if became_unreachable {
+            self.links.hub().clear_unlinked_inbox(device_id);
+        }
+        if changed {
             self.notify_change();
         }
     }
@@ -213,6 +265,7 @@ impl PenLinks {
             }
         };
         if changed {
+            self.links.hub().clear_unlinked_inbox(device_id);
             self.notify_change();
         }
     }

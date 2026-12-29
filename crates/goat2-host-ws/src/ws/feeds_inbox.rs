@@ -488,3 +488,108 @@ pub(super) async fn inbox_with_remote(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use goat2_contracts::{Epoch, MachineRef, NeedsYou, RequestKind, ThreadCard, ThreadId};
+    use std::num::NonZeroUsize;
+
+    const CARD_JSON: &str =
+        include_str!("../../../goat2-contracts/tests/fixtures/thread_card/example.json");
+
+    fn remote_card(id: &str, seq: u64, at: &str) -> ThreadCard {
+        let mut c: ThreadCard = serde_json::from_str(CARD_JSON).unwrap();
+        c.id = ThreadId::new(id);
+        c.title = format!("Title {id}");
+        c.card_seq = seq;
+        c.updated_at = at.into();
+        c.status = goat2_contracts::ThreadStatus::NeedsYou;
+        c.needs_you = Some(NeedsYou {
+            kind: RequestKind::Approval,
+            summary: format!("Approve {id}"),
+            request_id: None,
+        });
+        c.needs_you_at = Some(at.into());
+        c.open_asks = 1;
+        c
+    }
+
+    fn peer(node: &str) -> MachineRef {
+        MachineRef {
+            node_id: node.into(),
+            name: node.into(),
+        }
+    }
+
+    fn decode_inbox(out: &Outgoing) -> serde_json::Value {
+        let Body::Inbox { head, items, tail } = &out.body else {
+            panic!("expected inbox body");
+        };
+        serde_json::from_str(&format!("{head}{items}{tail}")).unwrap()
+    }
+
+    #[tokio::test]
+    async fn inbox_feed_retains_remote_items_across_unlinked_detached_and_reattaching_peers() {
+        let hub = RemoteCards::new(NonZeroUsize::new(10).unwrap());
+        let (_local_tx, local_rx) =
+            tokio::sync::watch::channel(Ok(Arc::new(crate::core::inbox_feed::InboxList {
+                items: Vec::new(),
+                unreadable: None,
+            })));
+        let (out_tx, mut out_rx) = mpsc::unbounded_channel();
+        let tx = Tx::new(out_tx, 1024 * 1024).for_subscription();
+        let task = tokio::spawn(inbox_with_remote(
+            local_rx,
+            Some(hub.clone()),
+            tx,
+            "sub-1".into(),
+            false,
+            Arc::default(),
+        ));
+
+        // Initial empty inbox frame.
+        let initial = decode_inbox(&out_rx.recv().await.unwrap());
+        assert_eq!(initial["items"].as_array().unwrap().len(), 0);
+
+        // 1. Unlinked peer publishes a Plane-1 live-head needs_you -> appears immediately.
+        hub.set_unlinked_inbox(
+            peer("unlinked-a"),
+            vec![Arc::new(remote_card("thr-u1", 0, "2026-12-29T00:01:00Z"))],
+            0,
+        );
+        let frame1 = decode_inbox(&out_rx.recv().await.unwrap());
+        let items1 = frame1["items"].as_array().unwrap();
+        assert_eq!(items1.len(), 1, "{frame1}");
+        assert_eq!(items1[0]["machine"]["nodeId"], "unlinked-a");
+
+        // 2. Linked peer with needs_you is policy-detached and then re-attached -> ZERO vanish!
+        let mut feed_b = hub.attach(peer("linked-b")).unwrap();
+        feed_b.apply(|p| {
+            let mut out = p.changed(remote_card("thr-b1", 1, "2026-12-29T00:02:00Z"));
+            out.extend(p.caught_up(Epoch::new("ep-b"), 1));
+            (out, ())
+        });
+        let frame2 = decode_inbox(&out_rx.recv().await.unwrap());
+        assert_eq!(frame2["items"].as_array().unwrap().len(), 2, "{frame2}");
+
+        assert!(hub.detach("linked-b"));
+        let _reattached_b = hub.attach(peer("linked-b")).unwrap();
+        // Neither detach nor reattach may emit a frame dropping linked-b's inbox item.
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(40), out_rx.recv())
+                .await
+                .is_err(),
+            "detach/reattach must not emit a vanish frame"
+        );
+
+        // 3. Clearing unlinked peer (e.g. offline/unreachable) removes only unlinked-a.
+        hub.clear_unlinked_inbox("unlinked-a");
+        let frame3 = decode_inbox(&out_rx.recv().await.unwrap());
+        let items3 = frame3["items"].as_array().unwrap();
+        assert_eq!(items3.len(), 1, "{frame3}");
+        assert_eq!(items3[0]["machine"]["nodeId"], "linked-b");
+
+        task.abort();
+    }
+}
