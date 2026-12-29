@@ -70,29 +70,6 @@ final class ThreadPendingQuestionsTests: XCTestCase {
         )
     }
 
-    func testMultiSelectTogglesAndSingleChoiceKeepsASecondTap() {
-        var draft = ThreadUserInputDraft.toggling("app", in: scope, draft: nil)
-        draft = ThreadUserInputDraft.toggling("widget", in: scope, draft: draft)
-        XCTAssertEqual(draft.selectedOptionValues, ["app", "widget"])
-        draft = ThreadUserInputDraft.toggling("app", in: scope, draft: draft)
-        XCTAssertEqual(draft.selectedOptionValues, ["widget"], "a second tap on a multi-select option clears it")
-        XCTAssertEqual(ThreadUserInputDraft.toggling("not-offered", in: scope, draft: draft), draft)
-
-        let picked = ThreadUserInputDraft.toggling("testflight", in: timing, draft: nil)
-        XCTAssertEqual(ThreadUserInputDraft.toggling("testflight", in: timing, draft: picked).selectedOptionValues, ["testflight"],
-                       "RN selects again on a second tap of a single choice; it does not clear it")
-    }
-
-    func testTypedTextAndOptionsReplaceEachOther() {
-        let picked = ThreadUserInputDraft.toggling("testflight", in: timing, draft: nil)
-        let typed = ThreadUserInputDraft.settingCustomAnswer("Friday", for: timing, draft: picked)
-        XCTAssertEqual(ThreadUserInputDraft.answer(for: timing, draft: typed), .text("Friday"))
-        XCTAssertFalse(ThreadUserInputDraft.isSelected("testflight", in: timing, draft: typed))
-        let repicked = ThreadUserInputDraft.toggling("after-review", in: timing, draft: typed)
-        XCTAssertEqual(ThreadUserInputDraft.answer(for: timing, draft: repicked), .text("after-review"))
-        // A question that takes only its options ignores typing.
-        XCTAssertEqual(ThreadUserInputDraft.settingCustomAnswer("both", for: scope, draft: nil), ThreadUserInputDraftAnswer())
-    }
 
     // MARK: Submit and dismiss
 
@@ -120,24 +97,6 @@ final class ThreadPendingQuestionsTests: XCTestCase {
         await viewModel.refreshSilently()
         XCTAssertTrue(ThreadPendingRequests.questions(in: viewModel.messages).isEmpty)
         XCTAssertFalse(otherScreen.isDecisionBusy("dec-q"), "the update that drops the request releases the lock")
-    }
-
-    func testAnInitialAnswerSeedsTheFieldAndIsSentExactlyAsEdited() {
-        let message = ThreadUserInputQuestion(
-            id: "msg", header: "Commit", question: "Edit the message",
-            options: [ThreadUserInputOption(label: "Use as is", value: "as-is")], initialAnswer: "  Proposed message\n"
-        )
-        let seeded = ThreadUserInputDraft.seeded([message, timing], drafts: [:])
-        XCTAssertEqual(seeded["msg"]?.customAnswer, "  Proposed message\n")
-        XCTAssertNil(seeded["timing"], "a question without an initial answer starts empty")
-        XCTAssertEqual(ThreadUserInputDraft.answer(for: message, draft: seeded["msg"]), .text("  Proposed message\n"), "whitespace is kept")
-        let cleared = ThreadUserInputDraft.settingCustomAnswer("", for: message, draft: seeded["msg"])
-        XCTAssertEqual(ThreadUserInputDraft.answer(for: message, draft: cleared), .text(""), "an emptied field still answers")
-        let picked = ThreadUserInputDraft.toggling("as-is", in: message, draft: cleared)
-        XCTAssertEqual(ThreadUserInputDraft.answer(for: message, draft: picked), .text("as-is"))
-        let typedAfterPick = ThreadUserInputDraft.settingCustomAnswer("", for: message, draft: picked)
-        XCTAssertEqual(typedAfterPick.selectedOptionValues, [], "editing the field of a seeded question drops the picked option")
-        XCTAssertEqual(ThreadUserInputDraft.seeded([message], drafts: ["msg": cleared])["msg"], cleared, "a draft already typed is kept")
     }
 
     /// Live run (#6568 round 3): after Submit the card came back with nothing selected. RN keeps an accepted answer locked

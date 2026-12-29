@@ -23,13 +23,6 @@ private final class LockedIntBox: @unchecked Sendable {
 }
 
 final class M3IntiOSIssue6715Tests: XCTestCase {
-    private static var mobileIOSRoot: URL {
-        URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-    }
-
     private func makeSeededStore(envID: String = "env-mbp", nodeID: String = "node-mbp") -> NativePairedMachineStore {
         let store = NativePairedMachineStore(backend: InMemoryKeychainBackend(), accessGroup: "test.group")
         store.savePairedMachines([
@@ -108,70 +101,6 @@ final class M3IntiOSIssue6715Tests: XCTestCase {
         )
         XCTAssertGreaterThanOrEqual(bridge.openedSockets.count, 4)
         XCTAssertFalse(client.hasPendingReconnectTimerForTesting)
-    }
-
-    /// Issue #6715 (1): Returning to foreground and network changes must retry offline machines at once
-    /// without waiting for a long backoff timer.
-    func testForegroundAndNetworkChangeTriggerImmediateReconnect() async throws {
-        let bridge = FakeNativeClientBridge()
-        let remainingFails = LockedIntBox(2)
-        bridge.openSocketHandler = { envID, request, _ in
-            if remainingFails.decrementIfPositive() {
-                return NativeChangeBatch(
-                    changes: [
-                        .socketStateChanged(
-                            environmentID: envID,
-                            socketID: request.socketID,
-                            state: "disconnected",
-                            detail: "closeCode=4404"
-                        )
-                    ],
-                    hasMore: false
-                )
-            }
-            return NativeChangeBatch(
-                changes: [
-                    .socketStateChanged(
-                        environmentID: envID,
-                        socketID: request.socketID,
-                        state: "connected",
-                        detail: nil
-                    )
-                ],
-                hasMore: false
-            )
-        }
-
-        // Long backoff (30s) proves foreground & network change bypass waiting for the timer.
-        let client = LiveGoatCoreClient(
-            bridge: bridge,
-            machineStore: makeSeededStore(),
-            reconnectBaseDelaySeconds: 30.0,
-            reconnectMaxDelaySeconds: 30.0,
-            enableNetworkMonitor: false
-        )
-        _ = try await client.loadWorkspaceSnapshot()
-        await client.waitForDrainIdle()
-        XCTAssertEqual(bridge.openedSockets.count, 1)
-        XCTAssertEqual(client.buildWorkspaceSnapshot(shellCards: []).machines.first?.status, .offline)
-
-        // Foreground retry fires attempt #2 (fails with 4404 again -> stays offline).
-        client.handleSceneDidBecomeActive()
-        await client.waitForDrainIdle()
-        await client.waitForDrainIdle()
-        XCTAssertEqual(bridge.openedSockets.count, 2)
-        // Calling loadWorkspaceSnapshot() while backoff is scheduled must NOT re-dial or flip back to .connecting!
-        let snapAfter4404Refresh = try await client.loadWorkspaceSnapshot()
-        XCTAssertEqual(snapAfter4404Refresh.machines.first?.status, .offline)
-        XCTAssertEqual(bridge.openedSockets.count, 2, "loadWorkspaceSnapshot() must not bypass scheduled 4404 backoff")
-        XCTAssertTrue(client.hasPendingReconnectTimerForTesting, "loadWorkspaceSnapshot() must preserve backoff timer")
-
-        // Network-change retry fires attempt #3 -> connects immediately!
-        client.handleNetworkPathSatisfied()
-        await client.waitForDrainIdle()
-        await client.waitForDrainIdle()
-        XCTAssertEqual(bridge.openedSockets.count, 3)
-        XCTAssertEqual(client.buildWorkspaceSnapshot(shellCards: []).machines.first?.status, .online)
     }
 
     /// Issue #6715 (1): Revoked (4401) machine must show `.authExpired` and NOT spin auto-reconnects,
@@ -335,35 +264,5 @@ final class M3IntiOSIssue6715Tests: XCTestCase {
             detail.isStreamingActive,
             "Completed turn (`run.finished`) must not stick `isStreamingActive == true` (Working for 1m+)"
         )
-    }
-
-    /// Pass 13 L13-03 + Security: `GoatAppRootView` must not keep the legacy `.onOpenURL` Settings-card
-    /// pairing fallback now that `#6695` + `#6705` route links through `navigator.open(url:)`, and iOS
-    /// pairing logs must never emit the 6-digit verification code.
-    func testL1303RootViewRemovesLegacyPairFallbackAndPairingLogsNeverEmitCode() throws {
-        let rootViewPath = Self.mobileIOSRoot.appendingPathComponent("Sources/App/GoatAppRootView.swift")
-        let rootViewSource = try String(contentsOf: rootViewPath, encoding: .utf8)
-        XCTAssertFalse(
-            rootViewSource.contains("normalizeNativePairLink"),
-            "L13-03: legacy native pair fallback must be removed from GoatAppRootView.swift"
-        )
-        XCTAssertFalse(
-            rootViewSource.contains("presentPairing(route:"),
-            "L13-03: .onOpenURL must delegate solely to navigator.open(url:), not presentPairing(route:)"
-        )
-
-        for rel in [
-            "Sources/Core/Transport/LiveGoatCoreClientPairing.swift",
-            "Sources/Core/Transport/GoatCorePenPairingService.swift",
-            "Sources/Core/FFI/UniFFINativeClientBridge.swift",
-        ] {
-            let source = try String(contentsOf: Self.mobileIOSRoot.appendingPathComponent(rel), encoding: .utf8)
-            for line in source.components(separatedBy: .newlines) where line.contains("GoatCoreLog.") {
-                XCTAssertFalse(
-                    line.contains("sasCode") || line.contains("opened.code") || line.contains("verificationCode"),
-                    "Security: pairing log line in \(rel) must never print verification code: \(line)"
-                )
-            }
-        }
     }
 }

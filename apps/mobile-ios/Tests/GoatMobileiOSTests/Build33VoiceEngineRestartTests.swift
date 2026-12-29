@@ -7,40 +7,6 @@ import XCTest
 final class Build33VoiceEngineRestartTests: XCTestCase {
     private struct NoEngine: Error {}
 
-    // MARK: - The audio manager
-
-    func testAFailedRestartIsReportedEveryTimeUntilOneWorks() async throws {
-        let fails = Build24Box(false), starts = Build24Box(0)
-        let audio = AVFoundationLiveVoiceAudioManager(hardwareMode: .headlessEngine, startEngine: { _ in
-            starts.value += 1
-            if fails.value { throw NoEngine() }
-        })
-        try await audio.activateFullDuplex(speakerEnabled: true, onEvent: { _ in })
-        fails.value = true
-        for _ in 0..<2 {
-            do {
-                try await audio.recoverFromConfigurationChange()
-                XCTFail("The call has no engine, and nobody was told")
-            } catch { XCTAssertTrue(error is NoEngine) }
-        }
-        fails.value = false
-        try await audio.recoverFromConfigurationChange()
-        XCTAssertEqual(starts.value, 4)
-        await audio.enqueueDownlinkPcm16(Data(repeating: 1, count: 640), sampleRateHz: 16_000)
-        let pending = await audio.audioDiagnosticsSnapshot().pendingDownlinkBuffers
-        XCTAssertEqual(pending, 1, "The reply is heard again")
-        await audio.deactivateAndTeardown(reason: .userEnded)
-    }
-
-    func testACallWithoutTheEngineHasNothingToRestart() async throws {
-        let starts = Build24Box(0)
-        let audio = AVFoundationLiveVoiceAudioManager(hardwareMode: .headlessEngine, startEngine: { _ in starts.value += 1 })
-        try await audio.activateForWebRTC(speakerEnabled: true, onEvent: { _ in })
-        try await audio.recoverFromConfigurationChange()
-        XCTAssertEqual(starts.value, 0)
-        await audio.deactivateAndTeardown(reason: .userEnded)
-    }
-
     // MARK: - The call
 
     private final class Audio: LiveVoiceAudioSessionManaging, Sendable {

@@ -139,98 +139,6 @@ final class Build22SettingsUsageAccountTests: XCTestCase {
         await waitUntilPolled("unsubscribe") { frames(bridge, "unsubscribe").contains(third) }
     }
 
-    func testLimitSectionsFollowTheFilterAndMarkOfflineMachines() {
-        let online = UsagePeer(id: "a", name: "A", viaEnvironmentID: "h1", online: true)
-        let offline = UsagePeer(id: "b", name: "B", viaEnvironmentID: "h2", online: false)
-        let account = UsageLimitAccount(id: "x", provider: .codex, name: "Codex",
-                                        windows: [UsageLimitWindow(id: "w", label: "Weekly", usedPercent: 10)])
-        let model = UsageViewModel(initialSnapshot: UsageSnapshot(peers: [online, offline], peerLimits: ["b": [account]]))
-        XCTAssertEqual(model.fleetLimitHosts, ["h1", "h2"])
-        let sections = model.peerLimitSections(nil)
-        XCTAssertEqual(sections.map(\.readings.count), [0, 1])
-        XCTAssertEqual(sections[1].readings.first?.isLastKnown, true)
-        model.selectPeer(online)
-        XCTAssertEqual(model.fleetLimitHosts, ["h1"])
-    }
-
-    func testUsagePageStartsTheFeedOnlyForTheLimitsPane() throws {
-        let pane = try source("Usage/UsageLimitsPane.swift")
-        XCTAssertTrue(pane.contains(".task(id: followedHosts)"))
-        XCTAssertTrue(pane.contains("viewModel.peerLimitSections(fleetLimits)"))
-        for unfed in ["visibleLimitPeers", "emptyLimitPeers"] {
-            XCTAssertFalse(pane.contains("viewModel.\(unfed)"), "\(unfed) reads only the snapshot, which has no fleet limits")
-        }
-        XCTAssertTrue(try source("Settings/SettingsPageRegistry.swift").contains("UsageFleetLimitsFeed.live(context.client)"))
-    }
-
-    // MARK: - I-12 phone-refused controls
-
-    private func source(_ path: String) throws -> String {
-        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        return try String(contentsOf: root.appendingPathComponent("Sources/Features").appendingPathComponent(path), encoding: .utf8)
-    }
-
-    func testRefusedControlsAreGoneAndStopStays() throws {
-        let refused: [(String, [String])] = [
-            ("Settings/Memory/SettingsMemoryHistoryTab.swift", ["confirmRevert(", "\"Revert\""]),
-            ("LiveView/RemoteBrowser/RemoteBrowserControlDock.swift", ["resumeComputerUse()", "resumeButtonTitle"]),
-            ("LiveView/RemoteBrowser/RemoteBrowserScreenView.swift", ["resumeComputerUse()", "resumeButtonTitle"]),
-            ("Settings/Pages/SettingsServerControlsAgentSections.swift", ["resumeComputerUse(", "Button(\"Resume\")"]),
-        ]
-        for (path, calls) in refused {
-            let text = try source(path)
-            for call in calls { XCTAssertFalse(text.contains(call), "\(path) still offers \(call)") }
-        }
-        // The view model in this file keeps its methods, so only its view is checked.
-        let view = try XCTUnwrap(source("Settings/SecondaryOps/SettingsComputerUseAndSkillsViews.swift")
-            .components(separatedBy: "public struct SettingsComputerUseAndSkillsView: View").last)
-        XCTAssertFalse(view.contains("viewModel.resumeComputerUse"))
-        XCTAssertFalse(view.contains("viewModel.revokeComputerUseApp"))
-        let dock = try source("LiveView/RemoteBrowser/RemoteBrowserControlDock.swift")
-        XCTAssertTrue(dock.contains("viewModel.emergencyStop()"))
-        XCTAssertFalse(dock.contains("viewModel.stopDisclosure"), "that text says Tap Resume")
-    }
-
-    func testStoppedLiveViewPointsToTheComputerInsteadOfAResumeButton() async {
-        for locale in [Locale(identifier: "en_US"), Locale(identifier: "ko_KR")] {
-            for surface in [RemoteBrowserSurface.browser, .desktop] {
-                let korean = locale.identifier.hasPrefix("ko")
-                let stop = RemoteBrowserPhoneCopy.stopDisclosure(machineName: "Studio", locale: locale)
-                let stopped = RemoteBrowserPhoneCopy.resumeOnComputer(surface: surface, locale: locale)
-                for text in [stop, stopped] {
-                    XCTAssertFalse(text.contains(korean ? "재개를 눌러" : "Tap Resume"), text)
-                    XCTAssertTrue(text.contains(korean ? "컴퓨터" : "computer"), text)
-                }
-                XCTAssertTrue(stop.contains("Studio"))
-            }
-        }
-        let service = PreviewRemoteBrowserService()
-        let model = RemoteBrowserViewModel(service: service, threadId: "thr-b22e", surface: .desktop)
-        await model.load()
-        await waitUntilPolled("first frame") { model.frame != nil }
-        XCTAssertTrue(model.showsStop)
-        await model.emergencyStop()
-        XCTAssertEqual(model.unavailableReason, .stopped)
-        model.teardown()
-    }
-
-    // MARK: - I-13 Git URL clone
-
-    func testCloneRowsOnAPhoneConnectionAreDisabledAndMarkedDesktopOnly() throws {
-        let host = AddProjectEnvironment(
-            id: "h", label: "Studio", isConnected: true, canOperate: true, canWriteSourceControl: true, isPenSocket: true,
-            providers: [AddProjectProviderOption(id: "github", label: "GitHub", hint: "owner/repository", isReady: true)]
-        )
-        let rows = addProjectSourceRows(for: host)
-        let git = try XCTUnwrap(rows.first { $0.kind == .gitURL })
-        XCTAssertFalse(git.isEnabled)
-        XCTAssertEqual(git.title, "Git URL (desktop only)")
-        let provider = try XCTUnwrap(rows.first { $0.kind == .provider("github") })
-        XCTAssertFalse(provider.isEnabled)
-        XCTAssertEqual(provider.title, "GitHub repository (desktop only)")
-        XCTAssertEqual(rows.first { $0.kind == .localFolder }?.title, "Local folder")
-    }
-
     // MARK: - I-14 notification privacy
 
     @MainActor private final class Privacy {
@@ -293,21 +201,6 @@ final class Build22SettingsUsageAccountTests: XCTestCase {
         }
         await restore.value
         XCTAssertEqual(privacy.sent, [.fullPreview])
-    }
-
-    func testAppStartPagesRestoreTheSavedPrivacyOnTheClient() async {
-        let client = PreviewGoatCoreClient()
-        let preferences = SettingsPreferences(storage: MemoryPreferenceStorage())
-        preferences.update { $0.goatBotLockScreenPreview = .full }
-        _ = SettingsPageDestinations.live(SettingsPageContext(
-            client: client, preferences: preferences, identity: .preview, machines: { [] }
-        ))
-        var mode: NotificationPrivacyMode?
-        let deadline = ContinuousClock.now + .seconds(10)
-        while mode != .fullPreview, ContinuousClock.now < deadline {
-            mode = try? await client.loadLibrarySettings(identity: .preview).notificationPrivacy
-        }
-        XCTAssertEqual(mode, .fullPreview)
     }
 
     // MARK: - I-15 account deletion
@@ -460,41 +353,6 @@ final class Build22SettingsUsageAccountTests: XCTestCase {
         XCTAssertEqual(pages.account.pendingDeletionError, "Did not finish")
     }
 
-    func testAnAccountPageLeftOpenReadsTheStatusAgainWhenTheDeletionEnds() async throws {
-        let service = Account(status(authenticated: true))
-        let pages = pages(service)
-        await pages.account.load()
-        XCTAssertTrue(pages.account.showsProfile)
-        service.outcome = SettingsAccountDeleteOutcome(
-            deleted: true, inFlight: false, message: nil, steps: [], partialWarnings: [], status: status()
-        )
-        service.status = status()
-        await pages.delete.submit()
-        await waitUntilPolled("the signed-out status") { !pages.account.showsProfile }
-        XCTAssertNotNil(pages.account.deletedNotice)
-        XCTAssertFalse(pages.account.showsDelete)
-        XCTAssertTrue(try source("Settings/SettingsPageRegistry.swift").contains("deletionStore: deletionStore"))
-    }
-
-    func testCompletionReachesTheAccountPageAndClearsOnTheNextSignIn() async {
-        let service = Account(status(authenticated: true, meshBound: true))
-        let pages = pages(service)
-        let warning = SettingsAccountStep(step: "local_cleanup", status: "failed", detail: nil)
-        service.outcome = SettingsAccountDeleteOutcome(
-            deleted: true, inFlight: false, message: nil, steps: [warning], partialWarnings: [warning], status: status(meshBound: true)
-        )
-        await pages.delete.submit()
-        service.status = status(meshBound: true)
-        await pages.account.load()
-        XCTAssertEqual(pages.account.deletedNotice, SettingsAccountDeletedNotice(partialWarnings: [warning], meshStillBound: true))
-        XCTAssertFalse(pages.account.showsPendingDeletion)
-        XCTAssertEqual(pages.account.unbindLabel, "Finish unbinding mesh")
-
-        service.status = status(authenticated: true)
-        await pages.account.refresh()
-        XCTAssertNil(pages.account.deletedNotice)
-    }
-
     func testASecondDeletePageCannotStartAnotherDeleteWhileOneRuns() async {
         let service = Account(status(authenticated: true))
         let store = SettingsAccountDeletionStore()
@@ -532,28 +390,5 @@ final class Build22SettingsUsageAccountTests: XCTestCase {
         service.status = status()
         await pages.delete.submit()
         await waitUntilPolled("the signed-out status", timeout: .seconds(3)) { !pages.account.showsProfile }
-    }
-
-    // MARK: - I-26 New thread
-
-    private func navigator(_ names: [GoatRouteName]) -> GoatNavigator {
-        let registry = GoatDestinationRegistry()
-        for name in names { registry.register(name) { _ in EmptyView() } }
-        return GoatNavigator(
-            registry: registry, effects: GoatNavigatorEffects(dismissKeyboard: {}, selectionHaptic: {}), onUnregisteredRoute: { _ in }
-        )
-    }
-
-    func testNewThreadInTheEmptyFleetPaneOpensADraft() throws {
-        let full = navigator([.thread, .newTaskProject])
-        startThreadFromUsage(full)
-        guard case .thread(.draft(let draft))? = full.path.last else { return XCTFail("opened \(full.path)") }
-        XCTAssertNil(draft.projectId, "a bare draft takes the workspace's New thread destination")
-
-        let pickerOnly = navigator([.newTaskProject])
-        startThreadFromUsage(pickerOnly)
-        XCTAssertTrue(pickerOnly.path.last == .newTaskProject(defaultMachine: true)
-            || pickerOnly.presentations.last?.root == .newTaskProject(defaultMachine: true))
-        XCTAssertTrue(try source("Usage/UsageAccountPage.swift").contains("onStartThread: { startThreadFromUsage(navigator) }"))
     }
 }

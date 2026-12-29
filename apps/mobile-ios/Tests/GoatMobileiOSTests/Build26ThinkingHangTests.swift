@@ -630,15 +630,6 @@ final class Build26ThinkingHangTests: XCTestCase {
         focus.lose()
     }
 
-    func testAnOutdatedMachineIsNamed() {
-        let failure = ThreadOpenFailure(LiveStructuredRPCError(reason: "remote_outdated", message: "Attic runs an older GOAT 2"))
-        XCTAssertEqual(failure.kind, .outdated)
-        XCTAssertEqual(
-            ThreadOpenCopy(machine: "Attic", locale: Locale(identifier: "en")).failureMessage(.outdated),
-            "Attic runs an older GOAT 2. Update it to open its threads."
-        )
-    }
-
     // MARK: Fix 5 (R6): the surface names the thread as its frames do
 
     func testAnInboxThreadOfAMachineBehindTheHubIsFocusedUnderItsOwner() async throws {

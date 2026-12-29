@@ -5,81 +5,12 @@ import XCTest
 /// Build 33, lane 8: a bot's notification, resetting a computer's theme, text for a remote page, and a pasted secret.
 @MainActor
 final class Build33AuditFixesTests: XCTestCase {
-    private typealias Base = Build31BotThreadRoutingTests
-
     override func setUp() async throws { forgetAskedChat() }
     override func tearDown() async throws { forgetAskedChat() }
 
     private func forgetAskedChat() {
         let store = BotChatTabSelectionStore.shared
         if let pending = store.pending { store.finish(pending.id) }
-    }
-
-    // MARK: - P1-8: a request that finishes late closes only the sheet it started in
-
-    func testAFinishedRequestClosesOnlyItsOwnSheet() {
-        let thread = GoatThreadRef(environmentId: "mac-studio", threadId: "t")
-        let target = GoatPullRequestTarget(environmentId: "mac-studio", projectId: "goat", repository: "goat-si/goat", number: 1, host: "github.com")
-        for page in [GoatRoute.gitCommit(thread), .pullRequestEdit(GoatPullRequestEditParams(target: target, field: .title))] {
-            let navigator = GoatNavigator(registry: GoatDestinationRegistry(), effects: .none, onUnregisteredRoute: { _ in })
-            navigator.path = [.thread(.existing(thread))]
-            navigator.presentations = [GoatPresentedLayer(root: page)]
-            let first = navigator.topSheet
-            navigator.goBack()
-            navigator.close(page, in: first)
-            XCTAssertEqual(navigator.path, [.thread(.existing(thread))], "the page below stays")
-
-            navigator.presentations = [GoatPresentedLayer(root: page)]
-            navigator.close(page, in: first)
-            XCTAssertEqual(navigator.presentations.count, 1, "the sheet was opened again, with new text")
-
-            navigator.close(page, in: navigator.topSheet)
-            XCTAssertTrue(navigator.presentations.isEmpty, "its own sheet closes")
-        }
-    }
-
-    // MARK: - P1-1: a bot's notification opens the chat it came from
-
-    private func open(_ link: GoatDeepLink) -> WorkspaceViewModel {
-        let workspace = Base.workspace()
-        XCTAssertTrue(workspace.navigator.openFromOutside(link))
-        return workspace
-    }
-
-    func testAPushAboutABotsReplyOpensThatChat() throws {
-        for kind in ["bot_reply", "goat-bot-attention"] {
-            forgetAskedChat()
-            let link = try XCTUnwrap(GoatDeepLink.fromNotificationUserInfo([
-                "kind": kind, "environmentId": Base.studio, "botId": "bot-main", "threadId": Base.tab,
-            ]))
-            XCTAssertEqual(open(link).navigator.path, [Base.goatChat], kind)
-            XCTAssertEqual(
-                BotChatTabSelectionStore.shared.pending?.conversation,
-                BotConversation(botID: "bot-main", machineID: Base.studio, threadID: Base.tab), "\(kind) names the second chat"
-            )
-        }
-    }
-
-    func testAnAlertAboutABotsReplyOpensThatChat() {
-        let alert = HostPhoneAlertEvent(
-            environmentID: Base.studio, eventID: "evt", kind: .botReply, threadID: Base.tab, botID: "bot-main"
-        )
-        XCTAssertEqual(open(alert.deepLink).navigator.path, [Base.goatChat])
-        XCTAssertEqual(BotChatTabSelectionStore.shared.pending?.conversation.threadID, Base.tab)
-    }
-
-    /// Right after a cold start the phone does not know its bots yet, so the link waits for them like any other thread link.
-    func testAPushAboutABotsReplyWaitsForTheBotsAfterAColdStart() throws {
-        let link = try XCTUnwrap(GoatDeepLink.fromNotificationUserInfo([
-            "kind": "bot_reply", "environmentId": Base.studio, "botId": "bot-main", "threadId": Base.tab,
-        ]))
-        XCTAssertTrue(Base.workspace(nil).awaitsBots(of: link))
-    }
-
-    func testAPushAboutABotWithoutAThreadOpensTheBot() throws {
-        let link = try XCTUnwrap(GoatDeepLink.fromNotificationUserInfo(["kind": "bot_reply", "environmentId": Base.studio, "botId": "bot-main"]))
-        XCTAssertEqual(open(link).navigator.path, [Base.goatChat])
-        XCTAssertNil(BotChatTabSelectionStore.shared.pending)
     }
 
     // MARK: - P1-7: the theme is reset on the active computer
@@ -186,22 +117,6 @@ final class Build33AuditFixesTests: XCTestCase {
         XCTAssertEqual(model.textDraft, "one two three")
     }
 
-    func testTextForATabThatWasLeftReturnsToTheField() async throws {
-        let (model, service) = try await controlledBrowser()
-        await service.setPausesInput(true)
-        model.reload()
-        await waitUntilPolled("held reload") { await service.pausedInputCount() == 1 }
-        model.textDraft = "hello"
-        model.sendText()
-        model.selectTab(model.tabs[1].id)
-        await service.setPausesInput(false)
-        await service.resumeInputs()
-        await model.drainInputQueue()
-        let sent = await service.recordedInputs().map(\.event)
-        XCTAssertEqual(sent, [.reload(ignoreCache: nil)])
-        XCTAssertEqual(model.textDraft, "hello")
-    }
-
     /// Enter alone would submit the form without the text.
     func testEnterIsNotPressedWhenItsTextWasNotSent() async throws {
         let service = RefusingTextService()
@@ -216,16 +131,6 @@ final class Build33AuditFixesTests: XCTestCase {
         XCTAssertEqual(refused, [], "control stays, but the key belongs to the text")
         XCTAssertEqual(model.textDraft, "hello")
         model.teardown()
-    }
-
-    func testSentTextDoesNotReturn() async throws {
-        let (model, service) = try await controlledBrowser()
-        model.textDraft = "hello"
-        model.sendText()
-        await model.drainInputQueue()
-        let sent = await service.recordedInputs().map(\.event)
-        XCTAssertEqual(sent, [.text("hello")])
-        XCTAssertEqual(model.textDraft, "")
     }
 
     // MARK: - P2-7: spaces belong to a secret

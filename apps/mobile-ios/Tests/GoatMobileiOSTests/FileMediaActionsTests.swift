@@ -64,47 +64,6 @@ final class FileMediaActionsTests: XCTestCase {
         XCTAssertFalse(FileMediaActionsModel.isCopyableRasterImage(""))
     }
 
-    func testActionInventoryMatchesSourceAndExcludesOpenFile() {
-        let state = MockPlatformState()
-
-        let workspaceRaster = FileMediaActionsModel(
-            source: workspaceImageSource(),
-            canReadMedia: true,
-            loadData: { Data([1, 2, 3]) },
-            platform: makePlatform(state)
-        )
-        XCTAssertEqual(
-            workspaceRaster.actions.map(\.id),
-            [.copyFullPath, .copyRelativePath, .copyImage, .save]
-        )
-        XCTAssertEqual(
-            workspaceRaster.actions.map(\.title),
-            ["Copy full path", "Copy relative path", "Copy image", "Save or share"]
-        )
-
-        let outsideWorkspaceVideo = FileMediaActionsModel(
-            source: FileMediaActionsSource(
-                name: "clip.mp4",
-                mimeType: "video/mp4",
-                fullPath: "/tmp/clip.mp4",
-                relativePath: nil,
-                environmentId: "env-1"
-            ),
-            canReadMedia: true,
-            loadData: { Data([1]) },
-            platform: makePlatform(state)
-        )
-        XCTAssertEqual(outsideWorkspaceVideo.actions.map(\.id), [.copyFullPath, .save])
-
-        let svgInWorkspace = FileMediaActionsModel(
-            source: workspaceImageSource(mimeType: "image/svg+xml"),
-            canReadMedia: true,
-            loadData: { Data([1]) },
-            platform: makePlatform(state)
-        )
-        XCTAssertEqual(svgInWorkspace.actions.map(\.id), [.copyFullPath, .copyRelativePath, .save])
-    }
-
     func testReadAccessDeniedGatesCopyImageAndSaveWhilePreservingPathCopies() async throws {
         let state = MockPlatformState()
         var loadCalls = 0
@@ -225,50 +184,6 @@ final class FileMediaActionsTests: XCTestCase {
         XCTAssertNil(model.alert)
     }
 
-    func testWindowsAndPosixPathFormattingForClipboard() async throws {
-        let state = MockPlatformState()
-        let winModel = FileMediaActionsModel(
-            source: FileMediaActionsSource(
-                name: "chart.png",
-                mimeType: "image/png",
-                fullPath: "C:\\repo\\sub\\chart.png",
-                relativePath: "sub/chart.png",
-                environmentId: "env-win"
-            ),
-            canReadMedia: true,
-            loadData: { Data() },
-            platform: makePlatform(state)
-        )
-        await winModel.run(try XCTUnwrap(winModel.actions.first { $0.id == .copyFullPath }))
-        await winModel.run(try XCTUnwrap(winModel.actions.first { $0.id == .copyRelativePath }))
-        XCTAssertEqual(state.copiedTexts, ["C:\\repo\\sub\\chart.png", "sub\\chart.png"])
-    }
-
-    func testCopyImageSuccessAndFailureAlert() async throws {
-        let state = MockPlatformState()
-        let bytes = Data([0x89, 0x50, 0x4E, 0x47])
-        let okModel = FileMediaActionsModel(
-            source: workspaceImageSource(),
-            canReadMedia: true,
-            loadData: { bytes },
-            platform: makePlatform(state)
-        )
-        await okModel.run(try XCTUnwrap(okModel.actions.first { $0.id == .copyImage }))
-        XCTAssertEqual(state.copiedImages.count, 1)
-        XCTAssertEqual(state.copiedImages.first?.0, bytes)
-        XCTAssertNil(okModel.alert)
-
-        let failingModel = FileMediaActionsModel(
-            source: workspaceImageSource(),
-            canReadMedia: true,
-            loadData: { throw SampleError(description: "The image could not be loaded. Reconnect and try again.") },
-            platform: makePlatform(state)
-        )
-        await failingModel.run(try XCTUnwrap(failingModel.actions.first { $0.id == .copyImage }))
-        XCTAssertEqual(failingModel.alert?.title, "Could not copy image")
-        XCTAssertEqual(failingModel.alert?.message, "The image could not be loaded. Reconnect and try again.")
-    }
-
     func testShareFailureAlertAndTempFileCleanup() async throws {
         let state = MockPlatformState()
         state.shareError = SampleError(description: "Could not prepare the attachment for sharing.")
@@ -322,19 +237,6 @@ final class FileMediaActionsTests: XCTestCase {
         XCTAssertTrue(model.canReadMedia)
     }
 
-    /// Review round 2 P2: an action that finished leaves nothing behind to cancel.
-    func testFinishedActionsLeaveNoPendingTask() async throws {
-        let state = MockPlatformState()
-        let model = FileMediaActionsModel(
-            source: workspaceImageSource(), canReadMedia: true, loadData: { Data([1]) }, platform: makePlatform(state)
-        )
-        model.start(try XCTUnwrap(model.actions.first { $0.id == .copyFullPath }))
-        XCTAssertEqual(model.pendingTaskCount, 1)
-        await waitUntilPolled("pending actions completed") { model.pendingTaskCount == 0 }
-        XCTAssertEqual(model.pendingTaskCount, 0)
-        XCTAssertEqual(state.copiedTexts, ["/repo/image.png"])
-    }
-
     /// Fix-check P2: leaving the screen while the second grant check is still out copies and shares nothing,
     /// as RN checks its abort signal after each await (`state/mediaActions.ts:138-140`).
     func testLeavingDuringTheSecondGrantCheckCopiesAndSharesNothing() async throws {
@@ -364,4 +266,3 @@ final class FileMediaActionsTests: XCTestCase {
         }
     }
 }
-

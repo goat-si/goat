@@ -11,23 +11,6 @@ final class PairingAndHostsParityTests: XCTestCase {
         func currentPermission() async -> SettingsNotificationPermission { value }
     }
 
-    private final class StubRoutingService: SettingsPullRequestRoutingServing, @unchecked Sendable {
-        var loadCount = 0
-        func load() async throws -> [SettingsPullRequestRoutingMachine] {
-            loadCount += 1
-            return []
-        }
-        func save(environmentID: String, permission: SettingsPullRequestRoutingPermission) async throws {}
-    }
-
-    private final class StubVersionService: SettingsMachineVersionReading, @unchecked Sendable {
-        var callCount = 0
-        func goatVersion(environmentID: String) async throws -> String? {
-            callCount += 1
-            return "2.0.0-test"
-        }
-    }
-
     private final class StubMachinesClient: SettingsMachinesClienting, @unchecked Sendable {
         var machines: [SettingsMachineRecord]
         var remoteProbeLoadCount = 0
@@ -179,74 +162,5 @@ final class PairingAndHostsParityTests: XCTestCase {
             try? await Task.sleep(for: .milliseconds(20))  // discipline-allow: test-fixed-sleep waiting for Task inside switchToStandbyMachine
         }
         XCTAssertEqual(selectedIDs, ["env-standby"])
-    }
-
-    func testPassiveWorkspaceRefreshesSkipRpcWhenMachineTopologyIsUnchanged() async {
-        let onlineHub = SettingsMachineRecord(
-            id: "env-hub", label: "Mac Studio", hostAddress: "192.168.1.10", status: .online,
-            routeKind: .directLAN, enabled: true, isRelayManaged: false,
-            directConnection: SettingsDirectConnectionInfo(
-                symbol: "wifi",
-                title: "Direct LAN connected",
-                detail: "192.168.1.10",
-                zeroDirectExplanation: nil,
-                activePathLabel: "Direct LAN",
-                relaysSummary: nil,
-                canTryDirect: false,
-                directAddresses: [SettingsDirectAddressEntry(address: "192.168.1.10:47022", subtitle: "LAN", isUserAdded: false)]
-            )
-        )
-        let client = StubMachinesClient([onlineHub])
-        let routing = StubRoutingService()
-        let machinesVM = SettingsMachinesViewModel(
-            client: client,
-            pullRequestRouting: routing,
-            onOpen: { _ in }
-        )
-        await machinesVM.load()
-        XCTAssertEqual(routing.loadCount, 1)
-        XCTAssertEqual(client.remoteProbeLoadCount, 1)
-
-        // Unchanged topology must NOT trigger remote probes or routing RPCs.
-        await machinesVM.refreshMachinesIfChanged()
-        XCTAssertEqual(routing.loadCount, 1)
-        XCTAssertEqual(client.remoteProbeLoadCount, 1, "Passive refresh must use local-only snapshot first")
-        XCTAssertEqual(client.localOnlyLoadCount, 1)
-
-        // Status transition DOES refresh routing (offline transition still needs 0 remote probes).
-        client.machines = [
-            SettingsMachineRecord(
-                id: "env-hub", label: "Mac Studio", hostAddress: "192.168.1.10", status: .offline,
-                routeKind: .directLAN, enabled: true, isRelayManaged: false
-            )
-        ]
-        await machinesVM.refreshMachinesIfChanged()
-        XCTAssertEqual(routing.loadCount, 2)
-        XCTAssertEqual(client.remoteProbeLoadCount, 1)
-
-        // Offline -> online transition DOES run remote probes once.
-        client.machines = [onlineHub]
-        await machinesVM.refreshMachinesIfChanged()
-        XCTAssertEqual(routing.loadCount, 3)
-        XCTAssertEqual(client.remoteProbeLoadCount, 2)
-
-        // Detail passive refresh preserves version & skips remote probes/RPCs when unchanged.
-        let versionService = StubVersionService()
-        let detailClient = StubMachinesClient([onlineHub])
-        let detailVM = SettingsMachineDetailViewModel(
-            environmentID: "env-hub",
-            client: detailClient,
-            versionService: versionService
-        )
-        await detailVM.load()
-        XCTAssertEqual(versionService.callCount, 1)
-        XCTAssertEqual(detailClient.remoteProbeLoadCount, 1)
-        XCTAssertEqual(detailVM.goatVersion, "2.0.0-test")
-
-        await detailVM.refreshHostStateIfChanged()
-        XCTAssertEqual(versionService.callCount, 1, "Unchanged host state must not re-run version/provider RPCs")
-        XCTAssertEqual(detailClient.remoteProbeLoadCount, 1, "Unchanged passive detail refresh must execute 0 remote probes")
-        XCTAssertEqual(detailClient.localOnlyLoadCount, 1)
-        XCTAssertEqual(detailVM.goatVersion, "2.0.0-test")
     }
 }

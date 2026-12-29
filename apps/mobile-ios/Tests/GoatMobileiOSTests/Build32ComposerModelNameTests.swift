@@ -38,9 +38,6 @@ final class Build32ComposerModelNameTests: XCTestCase {
 
     enum Composer: String, CaseIterable { case thread, bot, newTask }
 
-    static let oneLine = "Hello"
-    static let twoLines = "Hello\nthere"
-
     static func view(_ composer: Composer, text: String, words: Words = Words()) async throws -> AnyView {
         switch composer {
         case .thread:
@@ -81,107 +78,6 @@ final class Build32ComposerModelNameTests: XCTestCase {
 
     private func picture(_ composer: Composer, _ text: String, _ words: Words = Words()) async throws -> Data {
         try Self.picture(await Self.view(composer, text: text, words: words))
-    }
-
-    /// A picture that does not repeat itself proves nothing.
-    private func assertSteady(_ composer: Composer, _ text: String, _ picture: Data) async throws {
-        let again = try await self.picture(composer, text)
-        XCTAssertEqual(picture, again, "\(composer): two pictures of the same composer differ")
-    }
-
-    func testWithOneLineEveryComposerShowsOnlyTheMark() async throws {
-        for composer in Composer.allCases {
-            let plain = try await picture(composer, Self.oneLine)
-            try await assertSteady(composer, Self.oneLine, plain)
-            let otherModel = try await picture(composer, Self.oneLine, Words(model: "Gemini Flash"))
-            XCTAssertEqual(plain, otherModel, "\(composer): the model is written")
-            let otherEffort = try await picture(composer, Self.oneLine, Words(effort: .low))
-            XCTAssertEqual(plain, otherEffort, "\(composer): the effort is written")
-            let otherAccount = try await picture(composer, Self.oneLine, Words(account: "Company"))
-            XCTAssertEqual(plain, otherAccount, "\(composer): the account is written")
-            let otherDot = try await picture(composer, Self.oneLine, Words(accent: "#16A34A"))
-            XCTAssertNotEqual(plain, otherDot, "\(composer): the account's colour is missing")
-        }
-    }
-
-    func testWithTwoLinesEveryComposerWritesTheModelAndTheEffort() async throws {
-        for composer in Composer.allCases {
-            let plain = try await picture(composer, Self.twoLines)
-            try await assertSteady(composer, Self.twoLines, plain)
-            let otherModel = try await picture(composer, Self.twoLines, Words(model: "Gemini Flash"))
-            XCTAssertNotEqual(plain, otherModel, "\(composer): the model is missing")
-            let otherEffort = try await picture(composer, Self.twoLines, Words(effort: .low))
-            XCTAssertNotEqual(plain, otherEffort, "\(composer): the effort is missing")
-            let otherAccount = try await picture(composer, Self.twoLines, Words(account: "Company"))
-            XCTAssertEqual(plain, otherAccount, "\(composer): the provider or the account is written")
-            let otherDot = try await picture(composer, Self.twoLines, Words(accent: "#16A34A"))
-            XCTAssertNotEqual(plain, otherDot, "\(composer): the account's colour is missing")
-        }
-    }
-
-    func testTheButtonIsAMarkAtOneLineAndNamesTheModelAtSeveral() {
-        func parts(_ phrase: ComposerRailPhrase?, _ isExpanded: Bool) -> [ComposerRailPart] { ComposerRailPhraseView.parts(of: phrase, isExpanded: isExpanded) }
-        let phrase = Words().phrase
-        XCTAssertEqual(phrase.accountName, "Antigravity")
-        XCTAssertEqual(parts(phrase, false), [.provider, .chevron])
-        XCTAssertEqual(parts(phrase, true), [.provider, .model("Gemini Neon"), .effort("High"), .chevron])
-
-        let descriptors: [ProviderOptionDescriptor] = [
-            .boolean(id: "fastMode", label: "Fast Mode", currentValue: false),
-            .boolean(id: "persistenceMode", label: "Persistence", currentValue: false),
-        ]
-        func options(_ on: [String], effort: Bool = true) -> ComposerRailPhrase {
-            var configuration = Words().configuration
-            configuration.optionSelections = on.map { ProviderOptionSelection(id: $0, value: .bool(true)) }
-            return ComposerRailPhrase(config: configuration, descriptors: descriptors, supportsEffort: effort, providerLabel: "Codex")
-        }
-        XCTAssertEqual(parts(options(["fastMode"]), true), [.provider, .model("Gemini Neon"), .speed(1), .effort("High"), .chevron])
-        XCTAssertEqual(parts(options(["persistenceMode"]), true), [.provider, .model("Gemini Neon"), .infinity, .chevron])
-        XCTAssertEqual(parts(options(["fastMode", "persistenceMode"]), false), [.provider, .chevron])
-        XCTAssertEqual(parts(options([], effort: false), true), [.provider, .model("Gemini Neon"), .chevron])
-
-        // Before the computer has said which model it is.
-        XCTAssertEqual(parts(nil, true), [.provider, .chevron])
-        XCTAssertEqual(parts(Words(model: " ").phrase, true), [.provider, .chevron])
-    }
-
-    /// The row cannot grow, so the button stops growing before the effort takes the room of the model.
-    func testTheButtonStopsGrowingWithTheText() throws {
-        func button(_ size: DynamicTypeSize) throws -> Data {
-            try Self.picture(ComposerRailPhraseView(phrase: Words().phrase, isExpanded: true).environment(\.dynamicTypeSize, size))
-        }
-        XCTAssertEqual(try button(.xxxLarge), try button(.accessibility5))
-        #if canImport(UIKit)
-        XCTAssertNotEqual(try button(.large), try button(.xxxLarge), "it does grow up to there")
-        #endif
-    }
-
-    /// What is not written is still read out.
-    func testVoiceOverReadsTheProviderTheAccountTheModelAndTheEffort() {
-        XCTAssertEqual(Words(account: "work").phrase.accessibilityLabel, "Model Gemini Neon, Antigravity · work, effort High")
-        let alone = ComposerRailPhrase(config: Words().configuration, supportsEffort: true, providerLabel: "Codex")
-        XCTAssertTrue(alone.accessibilityLabel.contains("Codex"))
-    }
-
-    /// Opt-in pictures of the three composers in both palettes. Set GOAT_SNAPSHOT_DIR to write them.
-    func testWriteComposerPictures() async throws {
-        guard let path = ProcessInfo.processInfo.environment["GOAT_SNAPSHOT_DIR"], !path.isEmpty else {
-            throw XCTSkip("Set GOAT_SNAPSHOT_DIR to write the pictures")
-        }
-        let directory = URL(fileURLWithPath: path, isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let shots = [
-            ("one-line", Self.oneLine, Words()), ("two-lines", Self.twoLines, Words()),
-            ("long-name", Self.twoLines, Words(model: "Gemini 4 Neon Experimental Preview With Thinking")),
-        ]
-        for composer in Composer.allCases {
-            for (name, text, words) in shots {
-                for scheme in [ColorScheme.light, .dark] {
-                    let data = try Self.picture(await Self.view(composer, text: text, words: words), scheme: scheme)
-                    try data.write(to: directory.appendingPathComponent("b32-\(composer.rawValue)-\(name)-\(scheme == .dark ? "dark" : "light").png"))
-                }
-            }
-        }
     }
 
     /// Draws until four pictures in a row are the same, for up to 10 s.

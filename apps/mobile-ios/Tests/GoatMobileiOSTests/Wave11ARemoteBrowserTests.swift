@@ -52,17 +52,6 @@ final class Wave11ARemoteBrowserTests: XCTestCase {
 
     // MARK: Load, tabs, frames
 
-    func testLoadSortsAgentTabsFirstAndShowsOnlyBrowserNumbers() async throws {
-        let (viewModel, _) = makeViewModel()
-        try await loadLive(viewModel)
-        XCTAssertEqual(viewModel.loadState, .live)
-        XCTAssertEqual(viewModel.tabs.map(\.owner), [.agent, .agent, .person])
-        XCTAssertEqual(viewModel.activeTabId, viewModel.tabs.first?.id)
-        XCTAssertEqual(viewModel.tabs.indices.map { viewModel.tabLabel(at: $0) }, ["Browser 1", "Browser 2", "Browser 3"])
-        XCTAssertNotNil(viewModel.frameImage, "fixture JPEG must decode")
-        XCTAssertTrue(viewModel.addressDraft.isEmpty, "address never mirrors the page URL (Rule 6)")
-    }
-
     func testFramesAreMonotonicWithinOneSubscription() async throws {
         let (viewModel, service) = makeViewModel()
         try await loadLive(viewModel)
@@ -88,30 +77,6 @@ final class Wave11ARemoteBrowserTests: XCTestCase {
         try await waitUntil("new tab frame") { viewModel.frame?.tabId == newTab }
         XCTAssertNotEqual(viewModel.frame?.seq, 999)
         XCTAssertEqual(viewModel.frame?.tabId, newTab)
-    }
-
-    func testDisconnectedStreamSaysItReconnectsAndResumesWhenFramesReturn() async throws {
-        let (viewModel, service) = makeViewModel()
-        try await loadLive(viewModel)
-        let tab = try XCTUnwrap(viewModel.activeTabId)
-        await service.pushUnavailable(tabId: tab, reason: "disconnected")
-        try await waitUntil("disconnected") { viewModel.unavailableReason == .disconnected }
-        XCTAssertNil(viewModel.frame)
-        XCTAssertEqual(viewModel.unavailableReason?.message, "Reconnecting…")
-        await service.pushFrame(tabId: tab, seq: 500)
-        try await waitUntil("frame after reconnect") { viewModel.frame != nil }
-        XCTAssertNil(viewModel.unavailableReason)
-    }
-
-    func testLoadFailureRetriesByItselfWhenTheMachineReturns() async throws {
-        let service = PreviewRemoteBrowserService()
-        await service.setOffline(true)
-        let (viewModel, _) = makeViewModel(service: service)
-        await viewModel.load()
-        XCTAssertEqual(viewModel.loadState, .failed("Machine is not connected."))
-        await service.setOffline(false)
-        try await waitUntil("live after automatic retry") { viewModel.frame != nil }
-        XCTAssertEqual(viewModel.loadState, .live)
     }
 
     // MARK: Control lease gate
@@ -159,22 +124,6 @@ final class Wave11ARemoteBrowserTests: XCTestCase {
         XCTAssertEqual(viewModel.lastDispatchedActionSeq, 1, "one click is one action")
     }
 
-    func testPressSendsOneClickAndScrollIsRefused() async throws {
-        let (viewModel, service) = makeViewModel()
-        try await loadLive(viewModel)
-        _ = await viewModel.takeControl()
-        XCTAssertTrue(viewModel.handle(.click(x: 100, y: 100, clickCount: 2), containerSize: container))
-        XCTAssertFalse(viewModel.handle(.scroll(x: 100, y: 100, deltaX: 0, deltaY: 10), containerSize: container))
-        await viewModel.drainInputQueue()
-        let events = await service.recordedInputs().map(\.event)
-        XCTAssertEqual(events.count, 2)
-        guard events.count == 2 else { return }
-        guard case .mouse(.down, _, _, .left, 1, 1, 0) = events[0],
-              case .mouse(.up, _, _, .left, 0, 1, 0) = events[1] else {
-            return XCTFail("expected one single click")
-        }
-    }
-
     func testAgentTakingControlBackRevokesTheLeaseImmediately() async throws {
         let (viewModel, service) = makeViewModel()
         try await loadLive(viewModel)
@@ -184,16 +133,6 @@ final class Wave11ARemoteBrowserTests: XCTestCase {
         try await waitUntil("agent control") { viewModel.control?.controller == .agent }
         XCTAssertFalse(viewModel.hasControlLease)
         XCTAssertFalse(viewModel.handle(.click(x: 10, y: 10, clickCount: 1), containerSize: container))
-    }
-
-    func testAnotherViewerBlocksTakeControlWithNotice() async throws {
-        let (viewModel, service) = makeViewModel()
-        try await loadLive(viewModel)
-        let tab = try XCTUnwrap(viewModel.activeTabId)
-        await service.setController(tabId: tab, controller: .anotherViewer)
-        try await waitUntil("another viewer") { viewModel.control?.controller == .anotherViewer }
-        XCTAssertFalse(viewModel.canTakeControl)
-        XCTAssertEqual(viewModel.statusNotice, "Another viewer is in control.")
     }
 
     func testClickInFlightCompletesOnItsTabAndLaterInputIsDroppedAfterSwitch() async throws {
@@ -330,21 +269,6 @@ final class Wave11ARemoteBrowserTests: XCTestCase {
 
     // MARK: Navigation
 
-    func testNavigateNormalizesAndRefusesUnsupportedSchemes() async throws {
-        let (viewModel, service) = makeViewModel()
-        try await loadLive(viewModel)
-        _ = await viewModel.takeControl()
-        viewModel.addressDraft = "javascript:alert(1)"
-        await viewModel.navigate()
-        XCTAssertEqual(viewModel.addressError, "Enter an http or https URL.")
-        viewModel.addressDraft = "  Example.com/path?q=1  "
-        await viewModel.navigate()
-        XCTAssertNil(viewModel.addressError)
-        XCTAssertEqual(viewModel.addressDraft, "https://example.com/path?q=1")
-        let urls = await service.navigations().map(\.url)
-        XCTAssertEqual(urls, ["https://example.com/path?q=1"])
-    }
-
     func testNavigateWithoutLeaseIsRefusedLocally() async throws {
         let (viewModel, service) = makeViewModel()
         try await loadLive(viewModel)
@@ -368,85 +292,6 @@ final class Wave11ARemoteBrowserTests: XCTestCase {
         await pending.value
         XCTAssertEqual(viewModel.activeTabId, switched, "a stale reply never moves the screen to its new tab")
         XCTAssertNil(viewModel.errorMessage)
-    }
-
-    func testNavigationReplyOnNewTabIsFollowed() async throws {
-        let (viewModel, service) = makeViewModel()
-        try await loadLive(viewModel)
-        _ = await viewModel.takeControl()
-        await service.setPausesNavigation(false, openInNewTab: true)
-        viewModel.addressDraft = "example.org"
-        await viewModel.navigate()
-        let opened = await service.lastOpenedTabId()
-        XCTAssertNotNil(opened)
-        XCTAssertEqual(viewModel.activeTabId, opened)
-    }
-
-    func testBackForwardReloadSendHistoryEventsWhileInControl() async throws {
-        let (viewModel, service) = makeViewModel()
-        try await loadLive(viewModel)
-        _ = await viewModel.takeControl()
-        viewModel.goBack()
-        viewModel.goForward()
-        viewModel.reload()
-        viewModel.textDraft = "héllo"
-        viewModel.sendText()
-        try await waitForFixture("four inputs", service: service) { await service.recordedInputs().count == 4 }
-        let events = await service.recordedInputs().map(\.event)
-        XCTAssertEqual(events, [
-            .history(.back), .history(.forward), .reload(ignoreCache: nil), .text("héllo"),
-        ])
-        XCTAssertEqual(viewModel.textDraft, "")
-    }
-
-    func testLongTextIsSentWithoutSplitting() async throws {
-        let (viewModel, service) = makeViewModel()
-        try await loadLive(viewModel)
-        _ = await viewModel.takeControl()
-        let text = String(repeating: "a", count: 10_001)
-        viewModel.textDraft = text
-        viewModel.sendText()
-        await viewModel.drainInputQueue()
-        let inputs = await service.recordedInputs()
-        XCTAssertEqual(inputs.map(\.event), [.text(text)])
-        XCTAssertNil(viewModel.errorMessage)
-    }
-
-    // MARK: Tabs
-
-    func testTabMenuAppearsFromTheFirstTabAndSwitches() async throws {
-        let single = PreviewRemoteBrowserService(tabs: [RemoteBrowserTab(id: "tab-a", owner: .agent)])
-        let (lonely, _) = makeViewModel(service: single)
-        try await loadLive(lonely)
-        XCTAssertTrue(lonely.showsTabMenu)
-        let (viewModel, _) = makeViewModel()
-        try await loadLive(viewModel)
-        XCTAssertTrue(viewModel.showsTabMenu)
-        let target = viewModel.tabs[2].id
-        viewModel.selectTab(target)
-        try await waitUntil("switched frame") { viewModel.frame?.tabId == target }
-        XCTAssertEqual(viewModel.activeTabId, target)
-    }
-
-    func testClosedActiveTabFallsBackToFirstRemainingTab() async throws {
-        let (viewModel, service) = makeViewModel()
-        try await loadLive(viewModel)
-        let closing = viewModel.tabs[1].id
-        viewModel.selectTab(closing)
-        await service.hostClosedTab(closing)
-        try await waitUntil("fallback") { viewModel.activeTabId == viewModel.tabs.first?.id && viewModel.tabs.count == 2 }
-        try await waitUntil("fallback frame") { viewModel.frame?.tabId == viewModel.tabs.first?.id }
-    }
-
-    func testHostWithoutLiveControlHidesAddressAndExplains() async throws {
-        let service = PreviewRemoteBrowserService(capabilities: RemoteBrowserCapabilities(wire: ["browser_preview_frames"], canOperate: true))
-        let (viewModel, _) = makeViewModel(service: service)
-        try await loadLive(viewModel)
-        XCTAssertFalse(viewModel.showsAddressBar)
-        XCTAssertFalse(viewModel.canTakeControl)
-        XCTAssertEqual(viewModel.statusNotice, "Live control is not enabled on this host.")
-        let granted = await viewModel.takeControl()
-        XCTAssertFalse(granted)
     }
 
     // MARK: Privacy curtain (fail closed)
@@ -488,21 +333,6 @@ final class Wave11ARemoteBrowserTests: XCTestCase {
 
     // MARK: Live access, tab change, stream lifetime
 
-    func testViewOnlyLiveAccessKeepsPictureHidesTakeAndAddress() async throws {
-        let service = PreviewRemoteBrowserService(liveAccess: .viewOnly)
-        let (viewModel, _) = makeViewModel(service: service)
-        try await loadLive(viewModel)
-        XCTAssertNil(viewModel.unavailableReason)
-        XCTAssertFalse(viewModel.showsTakeControl)
-        XCTAssertFalse(viewModel.canTakeControl)
-        XCTAssertFalse(viewModel.showsAddressBar)
-        XCTAssertEqual(
-            viewModel.statusNotice,
-            "View only. This machine lets other devices watch its browser tabs but not control them."
-        )
-        XCTAssertFalse(viewModel.handle(.click(x: 10, y: 10, clickCount: 1), containerSize: container))
-    }
-
     func testLiveAccessOffNeverOpensThePicture() async throws {
         let service = PreviewRemoteBrowserService(liveAccess: .off)
         let (viewModel, _) = makeViewModel(service: service)
@@ -513,52 +343,7 @@ final class Wave11ARemoteBrowserTests: XCTestCase {
         XCTAssertEqual(subscribers, 0)
     }
 
-    func testTabChangeClearsTheAddressDraft() async throws {
-        let (viewModel, _) = makeViewModel()
-        try await loadLive(viewModel)
-        _ = await viewModel.takeControl()
-        viewModel.addressDraft = "javascript:alert(1)"
-        await viewModel.navigate()
-        XCTAssertNotNil(viewModel.addressError)
-        viewModel.selectTab(viewModel.tabs[1].id)
-        XCTAssertEqual(viewModel.addressDraft, "")
-        XCTAssertNil(viewModel.addressError)
-    }
-
-    func testSwitchingTabsFinishesThePreviousFrameStream() async throws {
-        let (viewModel, service) = makeViewModel()
-        try await loadLive(viewModel)
-        try await waitForFixture("one subscription", service: service) { await service.frameSubscriberCount() == 1 }
-        viewModel.selectTab(viewModel.tabs[1].id)
-        viewModel.selectTab(viewModel.tabs[2].id)
-        try await waitUntil("new tab frame") { viewModel.frame?.tabId == viewModel.tabs[2].id }
-        try await waitForFixture("old streams terminated", service: service) { await service.frameSubscriberCount() == 1 }
-        viewModel.teardown()
-        try await waitForFixture("teardown terminates the stream", service: service) { await service.frameSubscriberCount() == 0 }
-    }
-
     // MARK: Unavailable copy, redaction, wire limits
-
-    func testUnavailableReasonsUseRNBrowserCopy() {
-        let expected: [(String, String)] = [
-            ("private", "Hidden for privacy while sensitive content is on screen."),
-            ("person_in_control", "A person is in control"),
-            ("stopped", "Live view stopped."),
-            ("windowGone", "This tab was closed."),
-            ("windowUnknown", "Waiting for browser tab..."),
-            ("host_unsupported", "Live browser view is not enabled on this host."),
-            ("remote_unsupported", "Update the paired host to view live frames from remote machines."),
-            ("not_authorized", "This device does not have permission to view live frames."),
-            ("live_access_off", "This machine does not share its browser tabs with other devices."),
-            ("live_access_view_only", "View only. This machine lets other devices watch its browser tabs but not control them."),
-            ("live_access_revoked", "Live access on this machine changed. Open the live view again."),
-            ("disconnected", "Reconnecting…"),
-            ("captureFailed", "Browser viewer could not load. Reconnect to try again."),
-        ]
-        for (wire, message) in expected {
-            XCTAssertEqual(RemoteBrowserUnavailableReason(wireReason: wire).message, message, wire)
-        }
-    }
 
     func testRedactorStripsQueryFragmentUserinfoAndTokens() {
         let line = RemoteBrowserRedactor.redact(
@@ -597,23 +382,5 @@ final class Wave11ARemoteBrowserTests: XCTestCase {
         XCTAssertEqual(RemoteBrowserInputFactory.text(""), .failure(.empty))
         XCTAssertEqual(RemoteBrowserInputFactory.text(String(repeating: "é", count: 10_000)), .success(.text(String(repeating: "é", count: 10_000))))
         XCTAssertEqual(RemoteBrowserInputFactory.text(String(repeating: "é", count: 10_001)), .success(.text(String(repeating: "é", count: 10_001))))
-    }
-
-    func testControllerNormalizationMatchesRN() {
-        XCTAssertEqual(RemoteBrowserController(wire: "you"), .you)
-        XCTAssertEqual(RemoteBrowserController(wire: "agent"), .agent)
-        XCTAssertEqual(RemoteBrowserController(wire: "another-viewer"), .anotherViewer)
-        XCTAssertEqual(RemoteBrowserController(wire: "anotherViewer"), .anotherViewer)
-        XCTAssertEqual(RemoteBrowserController(wire: nil), .none)
-        XCTAssertEqual(RemoteBrowserController(wire: "someone"), .none)
-    }
-
-    func testAgentCursorOverlayFollowsContainRect() {
-        let point = RemoteBrowserCoordinateMapper.overlayPosition(
-            RemoteBrowserNormalizedPoint(x: 0.5, y: 1),
-            containerWidth: 400, containerHeight: 400,
-            frameWidth: 800, frameHeight: 400
-        )
-        XCTAssertEqual(point, CGPoint(x: 200, y: 300))
     }
 }

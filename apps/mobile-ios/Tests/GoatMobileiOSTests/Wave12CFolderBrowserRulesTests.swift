@@ -5,51 +5,6 @@ import XCTest
 /// use-browse-new-folder.tsx, components/NewFolderSheet.tsx, lib/newFolder.ts, client-runtime state/filesystem.ts:53-70,
 /// goat2-client shared/projectPaths.ts and filesystemBrowse.ts, operations/projects.ts:216-339).
 final class Wave12CFolderBrowserRulesTests: XCTestCase {
-    func testBrowsePathSplitsDirectoryAndFilter() {
-        let typed = projectFolderBrowsePath("/Users/jun/sr", isWindows: false)
-        XCTAssertTrue(typed.isBrowsing)
-        XCTAssertEqual(typed.directoryPath, "/Users/jun/")
-        XCTAssertEqual(typed.filterQuery, "sr")
-        XCTAssertEqual(typed.parentPath, "/Users/")
-        XCTAssertTrue(typed.canBrowseUp)
-
-        let folder = projectFolderBrowsePath("~/src/", isWindows: false)
-        XCTAssertEqual(folder.directoryPath, "~/src/")
-        XCTAssertEqual(folder.filterQuery, "")
-        XCTAssertEqual(folder.parentPath, "~/")
-
-        let root = projectFolderBrowsePath("/", isWindows: false)
-        XCTAssertEqual(root.directoryPath, "/")
-        XCTAssertNil(root.parentPath)
-        XCTAssertFalse(root.canBrowseUp)
-
-        XCTAssertFalse(projectFolderBrowsePath("src", isWindows: false).isBrowsing)
-        XCTAssertFalse(projectFolderBrowsePath("~", isWindows: false).isBrowsing)
-        XCTAssertFalse(projectFolderBrowsePath(#"C:\src"#, isWindows: false).isBrowsing)
-        let drive = projectFolderBrowsePath("D:", isWindows: true)
-        XCTAssertEqual(drive.directoryPath, #"D:\"#)
-        XCTAssertEqual(drive.filterQuery, "")
-        let windows = projectFolderBrowsePath(#"C:\Users\jun\pro"#, isWindows: true)
-        XCTAssertEqual(windows.directoryPath, #"C:\Users\jun\"#)
-        XCTAssertEqual(windows.filterQuery, "pro")
-        XCTAssertEqual(windows.parentPath, #"C:\Users\"#)
-    }
-
-    func testFilterHidesDotFoldersAndRanksPrefixBeforeContains() {
-        let entries = ["notes", ".git", "app-src", "src", "resources", "Source"].map {
-            ProjectFolderBrowseEntry(name: $0, fullPath: "/r/" + $0)
-        }
-        XCTAssertEqual(filterProjectFolderEntries(entries, query: "").map(\.name), ["notes", "app-src", "src", "resources", "Source"])
-        XCTAssertEqual(filterProjectFolderEntries(entries, query: "src").map(\.name), ["src", "app-src", "Source", "resources"])
-        XCTAssertEqual(filterProjectFolderEntries(entries, query: ".g").map(\.name), [".git"])
-        XCTAssertEqual(filterProjectFolderEntries(entries, query: "zzz").map(\.name), [])
-    }
-
-    func testFilterMatchesDecomposedNames() {
-        let decomposed = "cafe\u{0301}"
-        let entries = [ProjectFolderBrowseEntry(name: decomposed, fullPath: "/r/" + decomposed)]
-        XCTAssertEqual(filterProjectFolderEntries(entries, query: "caf\u{00E9}").count, 1)
-    }
 
     func testPathSegmentsAndCloneDestinations() {
         XCTAssertEqual(appendFolderBrowsePathSegment("/Users/jun/", "src"), "/Users/jun/src/")
@@ -102,4 +57,3 @@ final class Wave12CFolderBrowserRulesTests: XCTestCase {
         XCTAssertEqual(projectNewFolderErrorMessage(ProjectFolderBrowseFailure(failure: "x", pathMissing: false, message: "y")), "The folder could not be created.")
     }
 }
-

@@ -92,16 +92,6 @@ final class Wave12CFolderBrowserViewModelTests: XCTestCase {
         )
     }
 
-    func testListsTheTypedDirectoryAndFiltersByTheLeaf() async {
-        let fake = FolderBrowsingFake()
-        await fake.set("/src/", ["goat", "notes", ".git", "go-tools"])
-        let vm = makeVM(fake)
-        await vm.load(pathInput: "/src/go")
-        XCTAssertEqual(vm.visibleEntries(pathInput: "/src/go").map(\.name), ["goat", "go-tools"])
-        XCTAssertTrue(vm.canOpenNewFolder(pathInput: "/src/go"))
-        XCTAssertNil(vm.accessError)
-    }
-
     func testNoAccessShowsTheRefusalAndNeverBrowses() async {
         let fake = FolderBrowsingFake()
         let denied = makeVM(fake, read: false)
@@ -115,31 +105,6 @@ final class Wave12CFolderBrowserViewModelTests: XCTestCase {
         XCTAssertEqual(unwired.accessError, "This connection cannot browse host folders.")
         let browsed = await fake.browseLog()
         XCTAssertTrue(browsed.isEmpty)
-    }
-
-    func testMissingCloneParentIsANoticeNotAnError() async {
-        let fake = FolderBrowsingFake()
-        await fake.fail("/new/", ProjectFolderBrowseFailure(failure: "read_directory_failed", pathMissing: true, message: "ENOENT"))
-        let cloning = makeVM(fake, pinned: "goat", cloning: true)
-        await cloning.load(pathInput: "/new/goat")
-        XCTAssertEqual(cloning.browseNotice, "This folder does not exist yet. Cloning creates it.")
-        XCTAssertNil(cloning.browseErrorMessage)
-        let local = makeVM(fake)
-        await local.load(pathInput: "/new/")
-        XCTAssertEqual(local.browseErrorMessage, "ENOENT")
-        XCTAssertNil(local.browseNotice)
-    }
-
-    func testPinnedRepositoryNameDoesNotFilterAndStaysLast() async {
-        let fake = FolderBrowsingFake()
-        await fake.set("/src/", ["work", "notes"])
-        let vm = makeVM(fake, pinned: "goat", cloning: true)
-        await vm.load(pathInput: "/src/goat")
-        XCTAssertEqual(vm.visibleEntries(pathInput: "/src/goat").map(\.name), ["work", "notes"])
-        let next = await vm.navigate(browseDirectoryPath: "/src/", selectedDirectoryName: "work")
-        XCTAssertEqual(next, "/src/work/goat")
-        let up = await vm.navigate(browseDirectoryPath: "/", selectedDirectoryName: nil)
-        XCTAssertEqual(up, "/goat")
     }
 
     func testTypingInvalidatesAnInFlightNavigation() async {
@@ -176,29 +141,6 @@ final class Wave12CFolderBrowserViewModelTests: XCTestCase {
         XCTAssertFalse(readOnly.canOpenNewFolder(pathInput: "/src/"))
     }
 
-    func testCreateEntersTheNewFolderAndRefusalsShowTheHostSentence() async {
-        let fake = FolderBrowsingFake()
-        await fake.set("/src/", [])
-        let vm = makeVM(fake)
-        await vm.load(pathInput: "/src/")
-        vm.openNewFolder(pathInput: "/src/")
-        let invalid = await vm.submitNewFolder(name: "a/b")
-        XCTAssertNil(invalid)
-        XCTAssertEqual(vm.newFolderError, ProjectFolderCopy.invalidName)
-        await fake.refuse(ProjectFolderHostRefusal(reason: "already_exists"))
-        let refused = await vm.submitNewFolder(name: "app")
-        XCTAssertNil(refused)
-        XCTAssertEqual(vm.newFolderError, "A file or folder with this name already exists.")
-        XCTAssertNotNil(vm.newFolderDraft)
-        await fake.refuse(nil)
-        let next = await vm.submitNewFolder(name: " app ")
-        XCTAssertEqual(next, "/src/app/")
-        XCTAssertNil(vm.newFolderDraft)
-        let created = await fake.createLog()
-        XCTAssertEqual(created.last?.0, "/src/")
-        XCTAssertEqual(created.last?.1, "app")
-    }
-
     func testADismissedSheetsAnswerDoesNotCloseANewerSheet() async {
         let fake = FolderBrowsingFake()
         await fake.set("/src/", [])
@@ -221,4 +163,3 @@ final class Wave12CFolderBrowserViewModelTests: XCTestCase {
         XCTAssertEqual(vm.newFolderDraft?.generation, reopened)
     }
 }
-

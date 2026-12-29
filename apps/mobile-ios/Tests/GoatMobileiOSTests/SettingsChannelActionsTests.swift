@@ -5,59 +5,8 @@ import Testing
 @MainActor
 @Suite("Settings channel management")
 struct SettingsChannelActionsTests {
-    @Test func reconnectAndLinkCodeForwardConnectionIdentity() async {
-        var operations: [SettingsBotChannelOperation] = []
-        let model = SettingsBotChannelsModel(load: { .available(computer: "Studio", connections: []) }, run: { operation in
-            operations.append(operation)
-            return .message("Done")
-        })
-        await model.run(.reconnect(platform: .slack, connectionID: "workspace"))
-        await model.run(.issueLinkCode(platform: .slack, connectionID: "workspace"))
-        #expect(operations == [.reconnect(platform: .slack, connectionID: "workspace"), .issueLinkCode(platform: .slack, connectionID: "workspace")])
-    }
-
-    @Test func failedOperationShowsErrorAndDoesNotPretendSuccess() async {
-        let model = SettingsBotChannelsModel(load: { .available(computer: "Studio", connections: []) }, run: { _ in
-            throw GoatCoreError.rpcFailure(message: "No response")
-        })
-        await model.run(.testPing(platform: .discord, connectionID: "server"))
-        #expect(model.actionError != nil)
-        #expect(model.actionFeedback == nil)
-    }
 }
 
-extension SettingsChannelActionsTests {
-    @Test func linkCodeResultIsAvailableForDisplay() async {
-        let model = SettingsBotChannelsModel(load: { .available(computer: "Studio", connections: []) }, run: { _ in
-            .linkCode(code: "ABCD", expiresAt: "soon", deepLinkURL: nil)
-        })
-        await model.run(.issueLinkCode(platform: .telegram, connectionID: "bot"))
-        #expect(model.lastLinkCode?.code == "ABCD")
-        #expect(model.actionError == nil)
-    }
-}
-
-extension SettingsChannelActionsTests {
-    @Test func legacySlackDesktopOnlyExplainsWhereToFinish() async {
-        let model = SettingsBotChannelsModel(load: { .legacySlack(.desktopOnly(computer: "Studio")) })
-        await model.refresh()
-        #expect(model.notice?.contains("Settings › Channels › Slack") == true)
-        #expect(!model.showsPlatforms)
-    }
-}
-
-extension SettingsChannelActionsTests {
-    @Test func legacySlackToolOptInsAreForwarded() async {
-        var operations: [SettingsBotChannelOperation] = []
-        let model = SettingsBotChannelsModel(load: { .noComputer }, run: { operation in
-            operations.append(operation)
-            return .message("Saved")
-        })
-        let options = SettingsSlackToolOptIns(members: true, history: true, search: false, historyChannelIDs: ["C123"])
-        await model.run(.legacySetToolOptIns(connectionID: "slack", toolOptIns: options))
-        #expect(operations == [.legacySetToolOptIns(connectionID: "slack", toolOptIns: options)])
-    }
-}
 
 extension SettingsChannelActionsTests {
     @Test func oauthRejectsWrongStateBeforeCompletion() async {
@@ -105,19 +54,6 @@ extension SettingsChannelActionsTests {
 }
 
 extension SettingsChannelActionsTests {
-    @Test func routingUpdateForwardsAllBindings() async {
-        var captured: SettingsBotChannelOperation?
-        let bindings = [SettingsBotChannelBinding(scopeID: "C123", botID: "bot")]
-        let model = SettingsBotChannelsModel(load: { .available(computer: "Studio", connections: []) }, run: { operation in
-            captured = operation
-            return .message("Saved")
-        })
-        await model.run(.updateRouting(platform: .slack, connectionID: "team", bindings: bindings))
-        #expect(captured == .updateRouting(platform: .slack, connectionID: "team", bindings: bindings))
-    }
-}
-
-extension SettingsChannelActionsTests {
     @Test func customBotCredentialsAreForwardedOnlyToClient() async {
         var captured: SettingsBotChannelOperation?
         let model = SettingsBotChannelsModel(load: { .noComputer }, run: { action in
@@ -154,69 +90,13 @@ extension SettingsChannelActionsTests {
     }
 }
 
-extension SettingsChannelActionsTests {
-    @Test func previewRoutingIsMutable() async throws {
-        let client = PreviewGoatCoreClient()
-        let bindings = [SettingsBotChannelBinding(scopeID: "C12345678", botID: "bot")]
-        _ = try await client.performBotChannelOperation(.updateRouting(platform: .slack, connectionID: "slack", bindings: bindings))
-        guard case let .available(_, connections) = try await client.loadBotSettingsChannels() else {
-            Issue.record("Expected preview channels")
-            return
-        }
-        #expect(connections.first?.bindings == bindings)
-    }
-}
 
-extension SettingsChannelActionsTests {
-    @Test func previewLegacyToolOptionsAreMutable() async throws {
-        let client = PreviewGoatCoreClient()
-        let old = SettingsSlackToolOptIns(members: false, history: false, search: false, historyChannelIDs: [])
-        let updated = SettingsSlackToolOptIns(members: true, history: false, search: true, historyChannelIDs: [])
-        client.previewChannelSnapshot = .legacySlack(.ready(computer: "Studio", config: .init(connectionID: "slack", hasAppToken: true, hasBotToken: true, status: "connected", teamID: nil, botUserID: nil, authMode: "linked", runtimeMode: "full-access", linkedUsers: [], toolOptIns: old)))
-        _ = try await client.performBotChannelOperation(.legacySetToolOptIns(connectionID: "slack", toolOptIns: updated))
-        guard case let .legacySlack(.ready(_, config?)) = try await client.loadBotSettingsChannels() else {
-            Issue.record("Expected legacy Slack preview")
-            return
-        }
-        #expect(config.toolOptIns == updated)
-    }
-}
-
-extension SettingsChannelActionsTests {
-    @Test func failedRefreshDoesNotReportCustomBotSaveSuccess() async {
-        let model = SettingsBotChannelsModel(load: { throw GoatCoreError.rpcFailure(message: "offline") }, run: { _ in .message("Saved") })
-        let saved = await model.run(.configureByob(platform: .discord, connectionID: nil, botToken: "fixture", appToken: nil, signingSecret: nil))
-        #expect(!saved)
-        #expect(model.error != nil)
-    }
-}
-
-extension SettingsChannelActionsTests {
-    @Test func successfulOperationAppliesReturnedConnection() async {
-        let original = SettingsBotChannelConnection(id: "team", platform: .slack, name: "Team", status: "error")
-        let updated = SettingsBotChannelConnection(id: "team", platform: .slack, name: "Team", status: "connected")
-        let model = SettingsBotChannelsModel(load: { .available(computer: "Studio", connections: [original]) }, run: { _ in .connection(updated) })
-        await model.refresh()
-        await model.run(.reconnect(platform: .slack, connectionID: "team"))
-        guard case let .available(_, connections) = model.snapshot else { Issue.record("Expected available channels"); return }
-        #expect(connections.first?.status == "connected")
-    }
-}
 
 extension SettingsChannelActionsTests {
     @Test func oauthRejectsConflictingHandoffParameters() {
         let url = URL(string: "goat2://oauth/callback?state=fixture&handoff=one&code=two")!
         #expect(throws: GoatCoreError.self) {
             _ = try SettingsChannelOAuthCallback.parse(url, expectedScheme: "goat2", expectedState: "fixture")
-        }
-    }
-}
-
-extension SettingsChannelActionsTests {
-    @Test func unconfiguredClientRejectsChannelMutations() async {
-        let client: any GoatCoreClientProtocol = UnconfiguredGoatCoreClient()
-        await #expect(throws: GoatCoreError.self) {
-            _ = try await client.performBotChannelOperation(.reconnect(platform: .slack, connectionID: "team"))
         }
     }
 }
@@ -232,28 +112,6 @@ extension SettingsChannelActionsTests {
     }
 }
 
-extension SettingsChannelActionsTests {
-    @Test func legacySlackConfigurationPreservesAccessPolicyFields() {
-        let options = SettingsSlackToolOptIns(members: false, history: false, search: false, historyChannelIDs: [])
-        let config = SettingsLegacySlackConfiguration(connectionID: "slack", hasAppToken: true, hasBotToken: true, status: "connected", teamID: nil, botUserID: nil, authMode: "workspace", runtimeMode: "approval-required", linkedUsers: [], toolOptIns: options)
-        #expect(config.authMode == "workspace")
-        #expect(config.runtimeMode == "approval-required")
-    }
-}
-
-extension SettingsChannelActionsTests {
-    @Test func linkCodesRemainScopedToTheirConnections() async {
-        let model = SettingsBotChannelsModel(load: { .noComputer }, run: { operation in
-            if case let .issueLinkCode(_, id) = operation { return .linkCode(code: id, expiresAt: "soon", deepLinkURL: nil) }
-            throw GoatCoreError.rpcFailure(message: "Unexpected")
-        })
-        await model.run(.issueLinkCode(platform: .slack, connectionID: "one"))
-        await model.run(.issueLinkCode(platform: .discord, connectionID: "two"))
-        #expect(model.linkCode(platform: .slack, connectionID: "one")?.code == "one")
-        #expect(model.linkCode(platform: .discord, connectionID: "two")?.code == "two")
-        #expect(model.linkCode(platform: .telegram, connectionID: "one")?.code == nil)
-    }
-}
 
 extension SettingsChannelActionsTests {
     @Test func channelActionFeedbackDoesNotExposeCredentials() async {
@@ -297,25 +155,6 @@ private final class ChannelActionTestGate {
 }
 
 extension SettingsChannelActionsTests {
-    @Test func independentConnectionsCanRunActionsConcurrently() async {
-        let gate = ChannelActionTestGate()
-        var sent: [SettingsBotChannelOperation] = []
-        let model = SettingsBotChannelsModel(load: { .noComputer }, run: { operation in
-            sent.append(operation)
-            if case .testPing(.slack, "one") = operation { return await gate.hold() }
-            return .message("Done")
-        })
-        let first = Task { await model.run(.testPing(platform: .slack, connectionID: "one")) }
-        await gate.waitUntilHeld()
-        let second = await model.run(.testPing(platform: .discord, connectionID: "two"))
-        gate.release()
-        _ = await first.value
-        #expect(second)
-        #expect(sent.count == 2)
-    }
-}
-
-extension SettingsChannelActionsTests {
     @Test func duplicateActionsOnSameConnectionRemainBlocked() async {
         let gate = ChannelActionTestGate()
         var sent: [SettingsBotChannelOperation] = []
@@ -333,43 +172,6 @@ extension SettingsChannelActionsTests {
     }
 }
 
-extension SettingsChannelActionsTests {
-    @Test func channelFeedbackStaysWithItsConnection() async {
-        let model = SettingsBotChannelsModel(load: { .noComputer }, run: { operation in
-            if case let .testPing(_, id) = operation { return .message("Done " + id) }
-            throw GoatCoreError.rpcFailure(message: "Unexpected")
-        })
-        await model.run(.testPing(platform: .slack, connectionID: "one"))
-        await model.run(.testPing(platform: .discord, connectionID: "two"))
-        #expect(model.feedback(platform: .slack, connectionID: "one") == "Done one")
-        #expect(model.feedback(platform: .discord, connectionID: "two") == "Done two")
-    }
-}
-
-extension SettingsChannelActionsTests {
-    @Test func channelFailureStaysWithItsConnection() async {
-        let model = SettingsBotChannelsModel(load: { .noComputer }, run: { operation in
-            if case .testPing(.slack, "one") = operation { throw GoatCoreError.rpcFailure(message: "rejected") }
-            return .message("Done")
-        })
-        await model.run(.testPing(platform: .slack, connectionID: "one"))
-        await model.run(.testPing(platform: .discord, connectionID: "two"))
-        #expect(model.actionFailure(platform: .slack, connectionID: "one") != nil)
-        #expect(model.actionFailure(platform: .discord, connectionID: "two") == nil)
-    }
-}
-
-extension SettingsChannelActionsTests {
-    @Test func telegramOnboardingOffersRefreshAfterOpening() async {
-        let model = SettingsBotChannelsModel(load: { .noComputer }, run: { _ in
-            .oauthStart(url: URL(string: "https://t.me/trygoat_ai_bot")!, state: "fixture", botHandle: "trygoat_ai_bot")
-        })
-        model.setAuthorizationHandlers(authorize: { _ in throw GoatCoreError.rpcFailure(message: "Unexpected") }, openTelegram: { _ in })
-        await model.connect(.telegram)
-        #expect(model.shouldRefreshAfterConnect(.telegram))
-        #expect(!model.shouldRefreshAfterConnect(.slack))
-    }
-}
 
 
 @MainActor

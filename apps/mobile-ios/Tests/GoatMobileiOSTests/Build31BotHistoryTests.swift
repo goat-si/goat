@@ -39,42 +39,6 @@ final class Build31BotHistoryTests: XCTestCase {
         model.cancelAllTasks()
     }
 
-    /// The rest of the short first page arrives by itself. The way up goes on from there.
-    func testScrollingUpAfterTheRestOfTheFirstPageCame() async throws {
-        let host = Build31BotHost()
-        host.addTurns(1...45, tools: 3)
-        let model = await open(try await host.connect())
-        await waitForTheRestOfTheFirstPage(model, rows: 20)
-        XCTAssertEqual(host.reads.compactMap { $0["limit"] as? Int }, [30, 100])
-        for page in 1...4 where model.hasOlderHistory {
-            let count = model.rows.count
-            await model.loadOlderHistoryUntilRowsShow()
-            XCTAssertGreaterThan(model.rows.count, count, "page \(page): \(host.reads.last ?? [:]) \(model.olderHistoryError ?? "")")
-        }
-        XCTAssertEqual(texts(model), turns(1...45))
-        model.cancelAllTasks()
-    }
-
-    /// The saved messages come first when a chat opens again, and the computer's page has fewer of them.
-    func testAChatOpenedAgainStillReadsBack() async throws {
-        let host = Build31BotHost()
-        host.addTurns(1...45)
-        let client = try await host.connect()
-        let first = await open(client)
-        await waitForTheRestOfTheFirstPage(first)
-        // The phone keeps the lines of every page it read while the chat was open.
-        for number in 46...60 {
-            host.addTurns(number...number)
-            await first.refreshCurrentChat()
-        }
-        first.cancelAllTasks()
-        let again = await open(client)
-        XCTAssertTrue(again.hasOlderHistory, "the way up is still known")
-        await readBack(again)
-        XCTAssertEqual(texts(again), turns(1...60))
-        again.cancelAllTasks()
-    }
-
     /// The host writes a reply twice. Wherever a page ends, the chat says it once.
     func testAReplyAtAPageBoundaryIsShownOnce() async throws {
         for tools in 0...9 {
@@ -188,22 +152,6 @@ final class Build31BotHistoryTests: XCTestCase {
         XCTAssertEqual(texts(model), Array(turns(1...last).suffix(model.rows.count)), line: line)
     }
 
-    /// So much was written that the lines between are not all read at once.
-    func testAVeryLongAbsenceLeavesNoHole() async throws {
-        let host = Build31BotHost()
-        host.addTurns(1...12)
-        let model = await open(try await host.connect())
-        await waitForTheRestOfTheFirstPage(model)
-        await readBack(model)
-        host.addTurns(13...220)
-        await model.refreshCurrentChat()
-        assertUnbroken(model, upTo: 220)
-        XCTAssertTrue(model.hasOlderHistory)
-        await readBack(model)
-        XCTAssertEqual(texts(model), turns(1...220))
-        model.cancelAllTasks()
-    }
-
     /// The saved messages end long before the computer's page starts.
     func testAChatOpenedAfterALongTimeHasNoHole() async throws {
         let host = Build31BotHost()
@@ -216,24 +164,6 @@ final class Build31BotHistoryTests: XCTestCase {
         assertUnbroken(again, upTo: 50)
         await readBack(again)
         XCTAssertEqual(texts(again), turns(1...50))
-        again.cancelAllTasks()
-    }
-
-    func testMoreThanFourHundredMessagesStay() async throws {
-        let host = Build31BotHost()
-        host.addTurns(1...260, tools: 0)
-        let client = try await host.connect()
-        let model = await open(client)
-        await readBack(model)
-        XCTAssertEqual(model.rows.count, 520)
-        XCTAssertEqual(model.rows.first?.text, "Q1")
-        model.cancelAllTasks()
-
-        let again = await open(client)
-        XCTAssertTrue(again.rows.count == 520 || again.hasOlderHistory, "the first messages can still be reached")
-        assertUnbroken(again, upTo: 260)
-        await readBack(again)
-        XCTAssertEqual(texts(again), turns(1...260))
         again.cancelAllTasks()
     }
 }

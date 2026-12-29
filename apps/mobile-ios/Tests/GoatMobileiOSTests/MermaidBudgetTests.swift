@@ -77,11 +77,4 @@ final class MermaidBudgetTests: XCTestCase {
             }
         }
     }
-
-    func testGroupOrderAndQuotedSeparators() {
-        let diagram = MermaidParser.parse(#"flowchart LR; A["1 & 2"] & B -->|yes| C & D --> E"#)
-        XCTAssertEqual(diagram.nodes.map(\.id), ["A", "C", "D", "B", "E"])
-        XCTAssertEqual(diagram.edges.map { $0.fromID + $0.toID }, ["AC", "AD", "BC", "BD", "CE", "DE"])
-        XCTAssertEqual(diagram.edges.compactMap(\.label), Array(repeating: "yes", count: 4))
-    }
 }

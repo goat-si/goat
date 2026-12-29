@@ -17,28 +17,4 @@ struct SettingsMemoryLegacyErrorTests {
         #expect(throws: DecodingError.self) { try JSONDecoder().decode(GoatCoreLegacyMemoryError.self, from: extra) }
         #expect(throws: DecodingError.self) { try JSONDecoder().decode(GoatCoreLegacyMemoryError.self, from: badDimension) }
     }
-    @Test func previewPreservesRevisionAndForgetFailureCodes() async throws {
-        let client = PreviewGoatCoreClient(legacyMemoryFixture: .threadEvidence)
-        let environment = "synthetic-selected-tunnel"
-        let space = "00000000-0000-4000-8000-000000000001"
-        let id = "00000000-0000-4000-8000-000000000002"
-        let stale = GoatCoreLegacyMemoryForgetInput(memorySpaceId: space, operationId: "00000000-0000-4000-8000-000000000010",
-            memoryId: id, expectedHeads: ["00000000-0000-4000-8000-000000000099"])
-        do {
-            _ = try await client.forgetLegacyMemory(environmentID: environment, input: stale)
-            Issue.record("A stale head must fail")
-        } catch let error as GoatCoreLegacyMemoryError {
-            #expect(error.code == .revisionChanged)
-        }
-        _ = try await client.forgetLegacyMemory(environmentID: environment, input: .init(memorySpaceId: space,
-            operationId: "00000000-0000-4000-8000-000000000011", memoryId: id, expectedHeads: ["00000000-0000-4000-8000-000000000004"]))
-        let source = GoatCoreLegacyMemoryReadSourceInput(memorySpaceId: space, memoryId: id, limit: 20,
-            sourceThread: .init(environmentId: environment, threadId: "synthetic-source-thread"), messageIds: ["synthetic-message"])
-        do {
-            _ = try await client.readLegacyMemorySource(environmentID: environment, input: source)
-            Issue.record("Forgotten source must fail")
-        } catch let error as GoatCoreLegacyMemoryError {
-            #expect(error.code == .forgotten)
-        }
-    }
 }

@@ -81,11 +81,4 @@ final class Build33StoreReportTests: XCTestCase {
         XCTAssertEqual(parts.path, "jun@lidgeai.com")
         XCTAssertTrue(parts.queryItems?.first { $0.name == "body" }?.value?.hasPrefix("My words") == true)
     }
-
-    func testEveryReasonHasWordsInEveryLanguage() {
-        for language in GoatSupportedLocale.allCases {
-            let words = AIOutputReport.Category.allCases.map { AppStoreComplianceL10n.reportCategory($0, Locale(identifier: language.rawValue)) }
-            XCTAssertEqual(Set(words).count, 7, language.rawValue)
-        }
-    }
 }

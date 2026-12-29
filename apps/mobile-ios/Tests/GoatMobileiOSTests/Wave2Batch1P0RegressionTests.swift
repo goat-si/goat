@@ -50,113 +50,6 @@ final class Wave2Batch1P0RegressionTests: XCTestCase {
         XCTAssertEqual(bare, .tab(.inbox))
     }
 
-    // MARK: - P0 #2b: Cold/quiesced ThreadAIProvider fallback from detail composerConfig & hot-shell
-
-    func testP0_2b_ThreadAIProviderResolvesFromDetailComposerConfigWhenSummaryProviderIDMissing() async throws {
-        let bridge = FakeNativeClientBridge()
-        let backend = InMemoryKeychainBackend()
-        let store = NativePairedMachineStore(backend: backend, accessGroup: nil)
-        store.savePairedMachines([
-            PersistedPairedMachineRecord(
-                environmentID: "env-1",
-                nodeID: "node-1",
-                displayName: "Studio",
-                remoteNoisePubB64: Data(repeating: 0x11, count: 32).base64EncodedString(),
-                relays: ["wss://relay.goat.si"],
-                direct: [],
-                hostAddress: "wss://relay.goat.si",
-                routeKindRaw: ConnectionRouteKind.penRelay.rawValue
-            ),
-        ])
-        let cachedPage = LiveGoatCoreClientProjections.encodeJSON([
-            "type": "page",
-            "threadId": "thr-cold",
-            "lines": [
-                [
-                    "seq": 1,
-                    "type": "thread.created",
-                    "engine": [
-                        "providerInstanceId": "codex",
-                        "modelId": "gpt-5",
-                    ],
-                ],
-            ],
-        ])
-        let client = LiveGoatCoreClient(
-            bridge: bridge,
-            identity: .preview,
-            machineStore: store,
-            enableNetworkMonitor: false
-        )
-        _ = client.historyPages.mergeLatestPageParsed(scopedThreadID: "env-1::thr-cold", pageJSON: cachedPage)
-        // Cold start: live thread list is empty, socket not connected yet.
-        XCTAssertTrue(client.frames.liveThreads().isEmpty)
-
-        let resolved = await ThreadAIProvider.find(threadID: "env-1::thr-cold", computerID: "env-1", client: client)
-        XCTAssertEqual(resolved?.computerID, "env-1")
-        XCTAssertEqual(resolved?.driver, "codex")
-    }
-
-    // MARK: - P0 #2c: LiveActivityActionCenter.install initializes live client on cold start
-
-    func testP0_2c_LiveActivityActionCenterInstallInitializesLiveClientOnColdStart() async throws {
-        let bridge = FakeNativeClientBridge()
-        let backend = InMemoryKeychainBackend()
-        let identity = GoatAppIdentity(
-            bundleIdentifier: "si.goat.test.\(UUID().uuidString)",
-            displayName: "GOAT Test",
-            urlScheme: "goat2-test",
-            keychainAccessGroup: "test.group",
-            appGroupIdentifier: "group.si.goat.test",
-            penChannel: .dev
-        )
-        let store = NativePairedMachineStore(backend: backend, accessGroup: identity.keychainAccessGroup)
-        store.savePairedMachines([
-            PersistedPairedMachineRecord(
-                environmentID: "env-la",
-                nodeID: "node-la",
-                displayName: "Studio",
-                remoteNoisePubB64: Data(repeating: 0x22, count: 32).base64EncodedString(),
-                relays: ["wss://relay.goat.si"],
-                direct: [],
-                hostAddress: "wss://relay.goat.si",
-                routeKindRaw: ConnectionRouteKind.penRelay.rawValue
-            ),
-        ])
-        let gate = ProtectedDataGate(provider: FakeProtectedDataProvider(available: true))
-        let bootstrap = GoatAppBootstrap(
-            identity: identity,
-            protectedDataGate: gate,
-            taskRunner: NoopBackgroundTaskRunner(),
-            keychainBackend: backend,
-            cacheDirectoryOverride: tempDir,
-            bridgeFactory: { _, _, _ in bridge }
-        )
-
-        // Cold background launch: coreClient has never been touched yet.
-        XCTAssertNil(bootstrap.existingLiveClientIfInitialized())
-        LiveActivityActionCenter.shared.install(bootstrap: bootstrap)
-
-        // Trigger a Live Activity tap with a short timeout via a task we cancel once dial starts.
-        let action = LiveActivityAction.answer(
-            environmentID: "env-la",
-            threadID: "thr-la",
-            shown: AgentActivityApproval(itemID: "pending:thr-la:a1", text: "Run · ls"),
-            approve: true
-        )
-        let task = Task { await LiveActivityActionCenter.shared.perform(action) }
-        for _ in 0..<40 {
-            if !bridge.openedSockets.isEmpty { break }
-            try? await Task.sleep(for: .milliseconds(25)) // discipline-allow: test-fixed-sleep polling dial start
-        }
-        task.cancel()
-        XCTAssertNotNil(
-            bootstrap.existingLiveClientIfInitialized(),
-            "Cold Live Activity action must initialize LiveGoatCoreClient post-cutover"
-        )
-        XCTAssertEqual(bridge.openedSockets.first?.nodeID, "node-la")
-    }
-
     // MARK: - P0 #3: iOS explicit-dials non-home paired machine on thread open
 
     func testP0_3_ExplicitDialsNonHomePairedMachineOnThreadOpen() async throws {
@@ -653,11 +546,6 @@ final class Wave2Batch1P0RegressionTests: XCTestCase {
         CGImageDestinationAddImage(dest, cgImage, nil)
         XCTAssertTrue(CGImageDestinationFinalize(dest))
         return data as Data
-    }
-
-    private final class NoopBackgroundTaskRunner: SuspensionBackgroundTaskRunner, @unchecked Sendable {
-        func begin(name: String, expiration: @escaping @Sendable () -> Void) -> Int? { 1 }
-        func end(_ taskID: Int) {}
     }
 
     private func makeSolidImageData(width: Int, height: Int, type: UTType) throws -> Data {

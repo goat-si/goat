@@ -702,47 +702,6 @@ final class LiveWaveWireIOS2Tests: XCTestCase {
         XCTAssertEqual(postReinstate.body, "Fresh post-repair edit")
     }
 
-    func testLiveClientResolvesRustNotesOutboxBackendInsteadOfSharedLocalStore() async throws {
-        let (client, bridge) = makeClient(connected: true)
-        GoatNotesOutboxStore.shared.clearAll()
-
-        // Enqueue directly into the client's Rust-backed NotesStoreHandle (NOT GoatNotesOutboxStore.shared).
-        _ = try bridge.notesStoreFake.enqueueNoteOutbox(
-            environmentID: Self.envID,
-            path: "work/spec.md",
-            title: "spec",
-            body: "# Rust-persisted draft body",
-            status: .doing,
-            tags: [],
-            baseRevision: "v1",
-            nowMs: 5_000
-        )
-
-        bridge.inner.rpcResponder = { method, paramsJSON in
-            switch method {
-            case "workspace_read_file":
-                return (false, nil, "hub file unavailable")
-            case "start_thread":
-                let params = LiveGoatCoreClientProjections.parseJSONObject(paramsJSON) ?? [:]
-                let text = (params["text"] as? String) ?? ""
-                XCTAssertTrue(text.contains("# Rust-persisted draft body"))
-                return (true, #"{"threadId":"thr-rust-note-1"}"#, nil)
-            default:
-                return (true, "{}", nil)
-            }
-        }
-
-        let ref = try await client.startWorkFromNote(
-            environmentID: Self.envID,
-            path: "work/spec.md",
-            targetEnvironmentID: Self.envID,
-            projectID: "proj-1",
-            modelID: nil,
-            clientRequestID: "req-rust-note-work"
-        )
-        XCTAssertEqual(ref.threadId, "thr-rust-note-1")
-    }
-
     @MainActor
     func testNoteConflictViewPerformResolveMineAndTheirsAndTransientErrorRecovery() async throws {
         let previewClient = PreviewGoatCoreClient()

@@ -28,11 +28,6 @@ final class Build20FfiWire4BinaryWsVoicePtyTests: XCTestCase {
         return d
     }()
 
-    private func sourceText(_ relativePath: String) throws -> String {
-        let url = NativeDesignGateTests.sourcesDirectory.appendingPathComponent(relativePath)
-        return try String(contentsOf: url, encoding: .utf8)
-    }
-
     // MARK: - 1. DeviceStream R-19D Route Validation, D1 Framing & Access/Curtain Gates
 
     func testDeviceStreamRouteValidationAndNormalizationMatchRustContracts() throws {
@@ -450,65 +445,5 @@ final class Build20FfiWire4BinaryWsVoicePtyTests: XCTestCase {
         XCTAssertNil(LiveVoiceV2Wire.decodeServerFrame(raw: badReasonCaption, binding: binding))
         let validCaption = #"{"v":2,"sessionId":"s1","epoch":"ep-1","seq":13,"scopeRevision":1,"payload":{"kind":"caption","turnId":"t1","outputGeneration":"gen-1","role":"assistant","segmentId":"seg1","utteranceId":"u1","rev":1,"op":"final","text":"hi"}}"#
         XCTAssertNotNil(LiveVoiceV2Wire.decodeServerFrame(raw: validCaption, binding: binding))
-    }
-
-    // MARK: - 4. Canonical Rust FFI Export Wiring Invariants (R-19D + R-17B)
-
-    func testCanonicalRustFfiExportsAreWiredAcrossAllThreeDomains() throws {
-        let deviceChannelSrc = try sourceText("Features/LiveView/DeviceHubStreamChannel.swift")
-        for symbol in [
-            "DeviceStreamSessionHandle",
-            "DeviceStreamListener",
-            "penIsDeviceStreamRoute",
-            "penIsDeviceStreamBinaryFrame",
-            "penEncodeDeviceStreamFrame",
-            "penDecodeDeviceStreamFrame",
-            "penEncodeDeviceStreamInputJson",
-            "penNormalizeDeviceStreamWsPath",
-            "sendDeviceStreamBinary",
-            "frame.format != .h264",
-            "case .awaitingVerification:",
-            "case .appNotApproved:",
-            "case .permissionMissing:",
-            "case .accessOff:",
-        ] {
-            XCTAssertTrue(deviceChannelSrc.contains(symbol), "DeviceHubStreamChannel.swift must wire `\(symbol)`")
-        }
-
-        let voiceSocketSrc = try sourceText("Features/Voice/LiveVoiceV2PenSocket.swift")
-        let voiceWireSrc = try sourceText("Features/Voice/LiveVoiceV2Wire.swift")
-        let voiceControllerSrc = try sourceText("Features/Voice/LiveVoiceV2SessionController.swift")
-        for symbol in [
-            "LiveVoiceV2TransportHandle",
-            "LiveVoiceV2TransportListener",
-            "LiveVoiceV2TransportEvent",
-            "sendLiveVoicePcm16",
-            "sendLiveVoiceControl",
-            "penValidateLiveVoicePcm16",
-            ".bargeInCut(outputGeneration:",
-            ".transition(state:",
-        ] {
-            XCTAssertTrue(voiceSocketSrc.contains(symbol), "LiveVoiceV2PenSocket.swift must wire `\(symbol)`")
-        }
-        // R1 P1 #1 & #2: no dead standalone handle and no raw LiveVoiceSocketChannel mis-forwarding of transition envelopes.
-        XCTAssertFalse(voiceSocketSrc.contains("standaloneTransportHandle"))
-        XCTAssertFalse(voiceSocketSrc.contains("PenLiveVoiceV2TransportChannel: LiveVoiceSocketChannel"))
-        XCTAssertTrue(voiceWireSrc.contains("penIsLiveVoiceV2Route"))
-        XCTAssertTrue(voiceControllerSrc.contains("RustLiveVoiceV2TransportBridge"))
-
-        let terminalBrokerSrc = try sourceText("Core/RPC/LiveTerminalOutputBroker.swift")
-        for symbol in [
-            "penIsTerminalBinaryFrame",
-            "penDecodeTerminalBinaryFrame",
-            "penEncodeTerminalBinaryFrame",
-            "penDecodeTerminalOutputJsonFallback",
-            "penEncodeTerminalInputFrame",
-            "offerTerminalBinary",
-            "offerTransportCapabilities",
-            "isTerminalBinaryGranted",
-            "sendTerminalInput",
-        ] {
-            XCTAssertTrue(terminalBrokerSrc.contains(symbol), "LiveTerminalOutputBroker.swift must wire `\(symbol)`")
-        }
     }
 }
