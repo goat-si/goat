@@ -247,7 +247,7 @@ impl AcpSession {
         settings: &TurnSettings,
         gate: Option<Arc<dyn SendGate>>,
     ) -> TurnStartResult {
-        self.start_turn_stoppable(inputs, settings, gate, None)
+        self.start_turn_stoppable(inputs, settings, gate, None, None)
             .await
     }
 
@@ -255,12 +255,15 @@ impl AcpSession {
     /// that records the host's stop during the start in `stop`. It is read when this start marks
     /// itself in flight, under the state lock: a stop recorded before then stops it here, and a
     /// later one reaches it through [EngineSession::interrupt].
+    /// When `goat_turn_override` is `Some(turn_id)`, it is installed atomically only after this
+    /// start acquires `state.starting` and cleared automatically if the start does not succeed.
     pub(super) async fn start_turn_stoppable(
         &self,
         inputs: Vec<EngineInput>,
         settings: &TurnSettings,
         gate: Option<Arc<dyn SendGate>>,
         stop: Option<&AtomicBool>,
+        goat_turn_override: Option<Option<String>>,
     ) -> TurnStartResult {
         let shared = &self.shared;
         if shared.exited.load(Ordering::SeqCst) || shared.closing.load(Ordering::SeqCst) {
@@ -278,7 +281,18 @@ impl AcpSession {
             state.starting = true;
             state.starting_stopped = stop.is_some_and(|stop| stop.load(Ordering::SeqCst));
         }
-        let _starting = StartInFlight(shared);
+        let owns_goat_turn = goat_turn_override.is_some();
+        if let Some(goat_turn) = goat_turn_override {
+            *shared
+                .goat_turn
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = goat_turn;
+        }
+        let mut starting_guard = StartInFlight {
+            shared,
+            owns_goat_turn,
+            committed: false,
+        };
         if let Err(reason) = shared.apply_settings(settings).await {
             return TurnStartResult::Declined { reason };
         }
@@ -448,6 +462,7 @@ impl AcpSession {
             .await
         {
             Ok(()) => {
+                starting_guard.committed = true;
                 shared.rearm_idle_settlement();
                 shared.rearm_transcript_settlement();
                 TurnStartResult::Accepted { turn_id }
@@ -493,13 +508,25 @@ impl AcpSession {
     }
 }
 
-/// Clears [State::starting] when the start ends, whichever way it ends.
-struct StartInFlight<'a>(&'a Shared);
+/// Clears [State::starting] when the start ends, whichever way it ends, and clears an owned
+/// `goat_turn` override if the start was not accepted.
+struct StartInFlight<'a> {
+    shared: &'a Shared,
+    owns_goat_turn: bool,
+    committed: bool,
+}
 
 impl Drop for StartInFlight<'_> {
     fn drop(&mut self) {
+        if self.owns_goat_turn && !self.committed {
+            *self
+                .shared
+                .goat_turn
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        }
         let mut state = self
-            .0
+            .shared
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);

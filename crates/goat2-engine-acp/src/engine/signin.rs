@@ -81,6 +81,12 @@ impl SigninPending {
         gate: Option<Arc<dyn SendGate>>,
     ) -> TurnStartResult {
         let starting = self.starting.lock().await;
+        // Consume this turn's goatTurn so a declined/stopped start never leaks it to a later turn.
+        let goat_turn = self
+            .goat_turn
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
         if self.stopped.load(Ordering::SeqCst) {
             return TurnStartResult::Declined {
                 reason: "the agent process has ended".into(),
@@ -88,12 +94,16 @@ impl SigninPending {
         }
         // A new start: a stop sent before it belongs to an earlier start.
         self.start_stopped.store(false, Ordering::SeqCst);
-        let goat_turn = self.goat_turn.lock().expect("goat turn").clone();
         if let Some(live) = self.live() {
             drop(starting);
-            live.set_goat_turn(goat_turn);
             return live
-                .start_turn_stoppable(inputs, settings, gate, Some(&self.start_stopped))
+                .start_turn_stoppable(
+                    inputs,
+                    settings,
+                    gate,
+                    Some(&self.start_stopped),
+                    Some(goat_turn),
+                )
                 .await;
         }
         if let Some(reason) = self
@@ -122,9 +132,14 @@ impl SigninPending {
                     }
                 });
                 drop(starting);
-                live.set_goat_turn(goat_turn);
-                live.start_turn_stoppable(inputs, settings, gate, Some(&self.start_stopped))
-                    .await
+                live.start_turn_stoppable(
+                    inputs,
+                    settings,
+                    gate,
+                    Some(&self.start_stopped),
+                    Some(goat_turn),
+                )
+                .await
             }
             Err(failure) if is_refusal(&failure.error) => TurnStartResult::Declined {
                 reason: SEND_REFUSED_MEMORY_WITHDRAWN.into(),
@@ -139,6 +154,36 @@ impl SigninPending {
             }
         }
     }
+
+    async fn start_continuation_with(
+        &self,
+        key: &str,
+        inputs: Vec<EngineInput>,
+        settings: &TurnSettings,
+        gate: Option<Arc<dyn SendGate>>,
+    ) -> TurnStartResult {
+        let goat_turn = self
+            .goat_turn
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        let Some(live) = self.live() else {
+            return TurnStartResult::Declined {
+                reason: "the agent has not started".into(),
+            };
+        };
+        let res = match gate {
+            Some(gate) => {
+                live.start_continuation_gated(key, inputs, settings, Some(gate))
+                    .await
+            }
+            None => live.start_continuation(key, inputs, settings).await,
+        };
+        if matches!(res, TurnStartResult::Accepted { .. }) {
+            live.set_goat_turn(goat_turn);
+        }
+        res
+    }
 }
 
 #[async_trait]
@@ -147,7 +192,15 @@ impl EngineSession for SigninPending {
         true
     }
     fn set_goat_turn(&self, goat_turn: Option<String>) {
-        *self.goat_turn.lock().expect("goat turn") = goat_turn;
+        if goat_turn.is_none()
+            && let Some(live) = self.live()
+        {
+            live.set_goat_turn(None);
+        }
+        *self
+            .goat_turn
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = goat_turn;
     }
     fn live_capabilities(&self) -> Option<ProviderCapabilities> {
         self.live()?.live_capabilities()
@@ -214,12 +267,8 @@ impl EngineSession for SigninPending {
         inputs: Vec<EngineInput>,
         settings: &TurnSettings,
     ) -> TurnStartResult {
-        match self.live() {
-            Some(live) => live.start_continuation(key, inputs, settings).await,
-            None => TurnStartResult::Declined {
-                reason: "the agent has not started".into(),
-            },
-        }
+        self.start_continuation_with(key, inputs, settings, None)
+            .await
     }
 
     async fn start_continuation_gated(
@@ -229,15 +278,8 @@ impl EngineSession for SigninPending {
         settings: &TurnSettings,
         gate: Option<Arc<dyn SendGate>>,
     ) -> TurnStartResult {
-        match self.live() {
-            Some(live) => {
-                live.start_continuation_gated(key, inputs, settings, gate)
-                    .await
-            }
-            None => TurnStartResult::Declined {
-                reason: "the agent has not started".into(),
-            },
-        }
+        self.start_continuation_with(key, inputs, settings, gate)
+            .await
     }
 
     async fn withdraw_memory(
@@ -338,11 +380,18 @@ impl EngineSession for SigninPending {
 
     async fn shutdown(&self) {
         let _starting = self.starting.lock().await;
+        *self
+            .goat_turn
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = None;
         if self.stopped.swap(true, Ordering::SeqCst) {
             return;
         }
         match self.live() {
-            Some(live) => live.shutdown().await,
+            Some(live) => {
+                live.set_goat_turn(None);
+                live.shutdown().await;
+            }
             None => {
                 let _ = self.events.send(EngineEvent::Exited {
                     reason: "shutdown".into(),
@@ -353,11 +402,18 @@ impl EngineSession for SigninPending {
 
     async fn shutdown_for_idle_reclaim(&self) {
         let _starting = self.starting.lock().await;
+        *self
+            .goat_turn
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = None;
         if self.stopped.swap(true, Ordering::SeqCst) {
             return;
         }
         match self.live() {
-            Some(live) => live.shutdown_for_idle_reclaim().await,
+            Some(live) => {
+                live.set_goat_turn(None);
+                live.shutdown_for_idle_reclaim().await;
+            }
             None => {
                 let _ = self.events.send(EngineEvent::Exited {
                     reason: "idle".into(),
@@ -368,9 +424,14 @@ impl EngineSession for SigninPending {
 
     /// The live session's hard teardown; before the agent started, the same as [Self::shutdown].
     async fn force_shutdown(&self, reason: &str) {
+        *self
+            .goat_turn
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = None;
         match self.live() {
             Some(live) => {
                 self.stopped.store(true, Ordering::SeqCst);
+                live.set_goat_turn(None);
                 live.force_shutdown(reason).await
             }
             None => self.shutdown().await,

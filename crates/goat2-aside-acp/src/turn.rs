@@ -345,6 +345,10 @@ async fn run_remote_turn(
         })
         .map_err(|e| AsideError::internal(format!("failed writing active session journal: {e}")))?;
 
+    let confirmed_local = tokio::select! {
+        () = raised(&mut cancel_rx) => return Ok((String::new(), CANCELLED.to_owned())),
+        confirmed = remote.is_host_confirmed_local(host_id) => confirmed,
+    };
     let effective_prompt = if snap.committed_selection.is_none()
         && snap.project_id.is_none()
         && !snap.working_dirs.is_empty()
@@ -352,10 +356,10 @@ async fn run_remote_turn(
         format!(
             "{}\n\n{}",
             format_workspace_context(&snap.cwd, &snap.working_dirs),
-            prompt.for_remote()
+            prompt.for_remote(confirmed_local)
         )
     } else {
-        prompt.for_remote()
+        prompt.for_remote(confirmed_local)
     };
 
     // Only Aside itself knows the windows of its models. The CLI's catalog has built-in numbers.
@@ -422,6 +426,7 @@ async fn run_remote_turn(
                         ready,
                         prompts: Arc::clone(prompts),
                     },
+                    confirmed_local,
                 },
                 socket,
             )
