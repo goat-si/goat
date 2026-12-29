@@ -1,8 +1,7 @@
-//! Shared ACP behavior against a live agent process: additional workspace folders, permissions of
-//! a background subagent between turns, which messages count as slash commands, and account
-//! signals of a failure the stop reason hid.
 #![cfg(unix)]
 
+use std::fs;
+use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -16,34 +15,30 @@ use goat2_engine_acp::items::ToolState;
 use goat2_engine_acp::{AcpEngineFactory, AcpFlavor, LaunchCommand, McpBridgeCommand};
 use goat2_engine_api::{
     AccountErrorCode, EngineError, EngineEvent, EngineFactory, EngineHandle, EngineInput,
-    EngineInputKind, Instructions, McpEndpoint, RequestAnswer, SessionSpec, TurnOutcome,
-    TurnSettings, TurnStartResult,
+    EngineInputKind, Instructions, McpEndpoint, SessionSpec, TurnOutcome, TurnSettings,
+    TurnStartResult,
 };
 use serde_json::{Value, json};
 
+#[path = "support/scripted_agent.rs"]
+mod sa;
 #[path = "support/script.rs"]
 mod script;
-use script::write_script;
 
-const MOCK: &str = env!("CARGO_BIN_EXE_goat2-acp-mock-agent");
+const AGENT_NAME: &str = "agent-named-by-itself";
 
-/// The mock agent, or any program, with the hooks these tests need.
 #[derive(Default)]
 struct TestFlavor {
     program: Option<PathBuf>,
     env: Vec<(String, String)>,
-    /// What the outcome watch reports for a prompt answered `end_turn`.
     hidden_failure: Option<String>,
-    /// [AcpFlavor::is_prompt_auth_error] reads "please sign in" as a refused sign-in.
     reads_sign_in: bool,
-    /// [AcpFlavor::reads_account_failures].
     reads_failures: bool,
 }
 
 struct Reported(String);
-
 impl PromptOutcomeCheck for Reported {
-    fn check(self: Box<Self>, _response: &Value) -> Option<String> {
+    fn check(self: Box<Self>, _: &Value) -> Option<String> {
         Some(self.0)
     }
 }
@@ -57,82 +52,66 @@ impl AcpFlavor for TestFlavor {
             agent_id: "mock".into(),
         }
     }
-    fn launch(&self, _spec: &SessionSpec) -> Result<LaunchCommand, EngineError> {
-        let program = self.program.clone().unwrap_or_else(|| MOCK.into());
-        let mut command = LaunchCommand::new(program, Vec::<String>::new());
-        command.env = self.env.clone();
-        Ok(command)
+    fn launch(&self, _: &SessionSpec) -> Result<LaunchCommand, EngineError> {
+        let prog = self.program.clone().unwrap_or_else(|| sa::MOCK.into());
+        let mut cmd = LaunchCommand::new(prog, [""; 0]);
+        cmd.env = self.env.clone();
+        Ok(cmd)
     }
     fn extract_subagent(&self, tool: &ToolState) -> Option<SubagentUpdate> {
         let child = tool.raw_input.as_ref()?.get("child")?.as_str()?.to_owned();
+        let status = if tool.status.as_deref() == Some("completed") {
+            TurnItemStatus::Completed
+        } else {
+            TurnItemStatus::Running
+        };
         Some(SubagentUpdate {
             native_task_id: tool.tool_call_id.clone(),
             child_session_id: Some(child),
             prompt: "look around".into(),
             title: Some("scout".into()),
             model: None,
-            status: match tool.status.as_deref() {
-                Some("completed") => TurnItemStatus::Completed,
-                _ => TurnItemStatus::Running,
-            },
+            status,
             result: None,
         })
     }
-    fn watch_prompt_outcome(
-        &self,
-        _session_id: &str,
-        _env: &AgentEnv,
-    ) -> Option<Box<dyn PromptOutcomeCheck>> {
-        let message = self.hidden_failure.clone()?;
-        Some(Box::new(Reported(message)))
+    fn watch_prompt_outcome(&self, _: &str, _: &AgentEnv) -> Option<Box<dyn PromptOutcomeCheck>> {
+        Some(Box::new(Reported(self.hidden_failure.clone()?)))
     }
-    fn is_prompt_auth_error(&self, error: &PromptError) -> Option<String> {
-        (self.reads_sign_in && error.message.contains("please sign in"))
-            .then(|| "Sign in to Mock to continue.".to_owned())
+    fn is_prompt_auth_error(&self, err: &PromptError) -> Option<String> {
+        let hit = self.reads_sign_in && err.message.contains("please sign in");
+        hit.then(|| "Sign in to Mock to continue.".into())
     }
     fn reads_account_failures(&self) -> bool {
         self.reads_failures
     }
 }
 
-fn selection() -> ModelSelection {
+fn sel() -> ModelSelection {
     ModelSelection {
         instance_id: ProviderInstanceId::new("mock"),
         model: "mock-default".into(),
         options: None,
     }
 }
-
 fn spec(cwd: &Path, mode: RuntimeMode, roots: &[&Path]) -> SessionSpec {
-    SessionSpec::new(
-        ThreadId::new("thread-1"),
-        EngineConfig {
-            additional_workspace_roots: (!roots.is_empty())
-                .then(|| roots.iter().map(|r| r.display().to_string()).collect()),
-            interaction_mode: None,
-            provider_instance_id: ProviderInstanceId::new("mock"),
-            model_selection: selection(),
-            runtime_mode: mode,
-            cwd: cwd.display().to_string(),
-        },
-        McpEndpoint {
-            url: "http://127.0.0.1:9/mcp".into(),
-            bearer_token: "test-token".into(),
-        },
-    )
+    let mut cfg = EngineConfig::new(sel(), mode, cwd.display().to_string());
+    let extra: Vec<_> = roots.iter().map(|r| r.display().to_string()).collect();
+    cfg.additional_workspace_roots = (!extra.is_empty()).then_some(extra);
+    let mcp = McpEndpoint {
+        url: "http://127.0.0.1:9/mcp".into(),
+        bearer_token: "test-token".into(),
+    };
+    SessionSpec::new(ThreadId::new("thread-1"), cfg, mcp)
 }
-
-async fn try_start(flavor: TestFlavor, spec: SessionSpec) -> Result<EngineHandle, EngineError> {
+async fn try_start(flavor: TestFlavor, s: SessionSpec) -> Result<EngineHandle, EngineError> {
+    let bridge = McpBridgeCommand::new("/goat2-test/bin/goat2-acp-mcp-bridge", [""; 0]);
     AcpEngineFactory::new(Arc::new(flavor))
-        .with_mcp_bridge(McpBridgeCommand::new(
-            "/goat2-test/bin/goat2-acp-mcp-bridge",
-            Vec::<String>::new(),
-        ))
-        .start(spec)
+        .with_mcp_bridge(bridge)
+        .start(s)
         .await
 }
-
-async fn send(handle: &EngineHandle, text: &str, mode: RuntimeMode) {
+async fn send(h: &EngineHandle, text: &str, mode: RuntimeMode) {
     let input = EngineInput {
         authored_text: None,
         authored_range: None,
@@ -143,45 +122,24 @@ async fn send(handle: &EngineHandle, text: &str, mode: RuntimeMode) {
         text: text.into(),
         attachments: vec![],
     };
-    let started = handle
-        .session
-        .start_turn(vec![input], &TurnSettings::new(selection(), mode))
-        .await;
-    assert!(
-        matches!(started, TurnStartResult::Accepted { .. }),
-        "{started:?}"
-    );
+    let ts = TurnSettings::new(sel(), mode);
+    let res = h.session.start_turn(vec![input], &ts).await;
+    assert!(matches!(res, TurnStartResult::Accepted { .. }), "{res:?}");
 }
-
-async fn next(handle: &mut EngineHandle) -> EngineEvent {
-    tokio::time::timeout(Duration::from_secs(10), handle.events.recv())
-        .await
-        .expect("event in time")
-        .expect("event")
+fn write_steps(dir: &Path, steps: &[Value]) -> PathBuf {
+    let p = dir.join("steps.jsonl");
+    let body: Vec<_> = steps.iter().map(Value::to_string).collect();
+    fs::write(&p, body.join("\n")).unwrap();
+    p
 }
-
-async fn until_finished(handle: &mut EngineHandle) -> (Vec<EngineEvent>, TurnOutcome) {
-    let mut events = Vec::new();
-    loop {
-        let event = next(handle).await;
-        if let EngineEvent::TurnFinished { outcome, .. } = &event {
-            let outcome = outcome.clone();
-            return (events, outcome);
-        }
-        events.push(event);
-    }
-}
-
 fn lines(path: &Path) -> Vec<Value> {
-    std::fs::read_to_string(path)
-        .unwrap_or_default()
-        .lines()
-        .filter_map(|line| serde_json::from_str(line).ok())
+    let raw = fs::read_to_string(path).unwrap_or_default();
+    raw.lines()
+        .filter_map(|l| serde_json::from_str(l).ok())
         .collect()
 }
-
 async fn wait_for_line(path: &Path) -> Value {
-    let logged = async {
+    tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             if let Some(line) = lines(path).pop() {
                 return line;
@@ -189,49 +147,94 @@ async fn wait_for_line(path: &Path) -> Value {
             // discipline-allow: test-fixed-sleep bounded poll for the agent's log line, not a fixed wait
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
+    })
+    .await
+    .expect("answer logged")
+}
+fn mkdirs<const N: usize>(root: &Path, names: [&str; N]) -> [PathBuf; N] {
+    names.map(|n| {
+        let p = root.join(n);
+        fs::create_dir(&p).unwrap();
+        p
+    })
+}
+fn err(code: i64, msg: &str) -> Value {
+    json!({"code": code, "message": msg})
+}
+fn err_data(code: i64, msg: &str, data: Value) -> Value {
+    json!({"code": code, "message": msg, "data": data})
+}
+
+struct Sigs {
+    auth: Vec<String>,
+    limits: Vec<(String, Option<String>)>,
+    codes: Vec<Option<AccountErrorCode>>,
+}
+impl Sigs {
+    fn from(ev: &[EngineEvent]) -> Self {
+        let mut s = Self {
+            auth: vec![],
+            limits: vec![],
+            codes: vec![],
+        };
+        for e in ev {
+            match e {
+                EngineEvent::AuthRequired { message, .. } => s.auth.push(message.clone()),
+                EngineEvent::UsageLimited {
+                    message, reset_at, ..
+                } => {
+                    s.limits.push((message.clone(), reset_at.clone()));
+                }
+                EngineEvent::AccountSignal { signal } => s.codes.push(signal.code),
+                _ => {}
+            }
+        }
+        s
+    }
+    fn is_empty(&self) -> bool {
+        self.auth.is_empty() && self.limits.is_empty() && self.codes.is_empty()
+    }
+}
+
+fn logging_agent(dir: &Path, caps: &str) -> (PathBuf, PathBuf) {
+    let (log, prog) = (dir.join("requests.jsonl"), dir.join("agent"));
+    let load = if caps.contains("resume") {
+        "false"
+    } else {
+        "true"
     };
-    tokio::time::timeout(Duration::from_secs(10), logged)
-        .await
-        .expect("the answer is logged")
-}
-
-/// An agent that logs every line it reads and opens sessions, with these session capabilities.
-fn logging_agent(dir: &Path, session_capabilities: &str) -> (PathBuf, PathBuf) {
-    let log = dir.join("requests.jsonl");
-    let program = dir.join("agent");
-    write_script(
-        &program,
-        &format!(
-            r#"#!/bin/sh
-while IFS= read -r line; do
-    printf '%s\n' "$line" >> '{log}'
-    id=$(printf '%s' "$line" | sed -n 's/.*"id":\([^,}}]*\).*/\1/p')
-    case "$line" in
-        *'"initialize"'*) answer='{{"protocolVersion":1,"agentCapabilities":{{"loadSession":LOAD,"sessionCapabilities":{session_capabilities}}}}}' ;;
-        *'"session/new"'*) answer='{{"sessionId":"s-1","modes":{{"currentModeId":"ask","availableModes":[{{"id":"ask","name":"Ask"}}]}}}}' ;;
-        *) answer='{{}}' ;;
-    esac
-    printf '{{"jsonrpc":"2.0","id":%s,"result":%s}}\n' "$id" "$answer"
-done
-"#,
-            log = log.display(),
-        )
-        .replace(
-            "LOAD",
-            if session_capabilities.contains("resume") {
-                "false"
-            } else {
-                "true"
-            },
-        ),
+    let body = format!(
+        "#!/bin/sh\nwhile IFS= read -r l; do printf '%s\\n' \"$l\" >> '{log}'; id=$(printf '%s' \"$l\" | sed -n 's/.*\"id\":\\([^,}}]*\\).*/\\1/p'); case \"$l\" in *'\"initialize\"'*) a='{{\"protocolVersion\":1,\"agentCapabilities\":{{\"loadSession\":{load},\"sessionCapabilities\":{caps}}}}}';; *'\"session/new\"'*) a='{{\"sessionId\":\"s-1\",\"modes\":{{\"currentModeId\":\"ask\",\"availableModes\":[{{\"id\":\"ask\",\"name\":\"Ask\"}}]}}}}';; *) a='{{}}';; esac; printf '{{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":%s}}\\n' \"$id\" \"$a\"; done\n",
+        log = log.display(),
     );
-    (program, log)
+    script::write_script(&prog, &body);
+    (prog, log)
 }
 
-/// Additional workspace folders reach the agent on every way a session opens.
+async fn open_logged(
+    dir: &Path,
+    prog: &Path,
+    roots: &[&Path],
+    resume: bool,
+) -> Result<EngineHandle, EngineError> {
+    let mut s = spec(dir, RuntimeMode::FullAccess, roots);
+    let driver = EngineDriver::AcpRegistry {
+        agent_id: "mock".into(),
+    };
+    s.resume = resume.then(|| EngineRef {
+        driver,
+        id: "s-0".into(),
+    });
+    let f = TestFlavor {
+        program: Some(prog.to_path_buf()),
+        ..Default::default()
+    };
+    try_start(f, s).await
+}
+
 #[tokio::test]
 async fn additional_folders_are_sent_on_new_load_and_resume() {
-    for (method, capabilities, resume) in [
+    for (method, caps, resume) in [
         ("session/new", r#"{"additionalDirectories":{}}"#, false),
         ("session/load", r#"{"additionalDirectories":{}}"#, true),
         (
@@ -241,378 +244,283 @@ async fn additional_folders_are_sent_on_new_load_and_resume() {
         ),
     ] {
         let dir = tempfile::tempdir().unwrap();
-        let extra = dir.path().join("extra");
-        std::fs::create_dir(&extra).unwrap();
-        let (program, log) = logging_agent(dir.path(), capabilities);
-        let mut spec = spec(dir.path(), RuntimeMode::FullAccess, &[&extra]);
-        spec.resume = resume.then(|| EngineRef {
-            driver: EngineDriver::AcpRegistry {
-                agent_id: "mock".into(),
-            },
-            id: "s-0".into(),
-        });
-        let flavor = TestFlavor {
-            program: Some(program),
-            ..Default::default()
-        };
-        let handle = try_start(flavor, spec).await.expect("start");
-        handle.session.shutdown().await;
+        let [extra] = mkdirs(dir.path(), ["extra"]);
+        let (prog, log) = logging_agent(dir.path(), caps);
+        let h = open_logged(dir.path(), &prog, &[&extra], resume)
+            .await
+            .expect("start");
+        h.session.shutdown().await;
         let opened = lines(&log)
             .into_iter()
-            .find(|line| line["method"] == method)
-            .unwrap_or_else(|| panic!("no {method}"));
-        assert_eq!(
-            opened["params"]["additionalDirectories"],
-            json!([extra.display().to_string()]),
-            "{method}"
-        );
+            .find(|l| l["method"] == method)
+            .expect(method);
+        let want = json!([extra.display().to_string()]);
+        assert_eq!(opened["params"]["additionalDirectories"], want, "{method}");
     }
 }
 
-/// An agent that does not advertise them must not open a session that silently lacks the folders.
 #[tokio::test]
 async fn additional_folders_are_refused_when_the_agent_does_not_take_them() {
-    for capabilities in ["{}", r#"{"additionalDirectories":null}"#] {
+    for caps in ["{}", r#"{"additionalDirectories":null}"#] {
         let dir = tempfile::tempdir().unwrap();
-        let extra = dir.path().join("extra");
-        std::fs::create_dir(&extra).unwrap();
-        let (program, log) = logging_agent(dir.path(), capabilities);
-        let start = |roots: &[&Path]| {
-            let flavor = TestFlavor {
-                program: Some(program.clone()),
-                ..Default::default()
-            };
-            try_start(flavor, spec(dir.path(), RuntimeMode::FullAccess, roots))
-        };
-        let error = match start(&[&extra]).await {
-            Ok(_) => panic!("the session must not open"),
-            Err(error) => error.to_string(),
-        };
-        assert!(error.contains("additional workspace folders"), "{error}");
-        assert!(
-            !lines(&log).iter().any(|l| l["method"] == "session/new"),
-            "no session is opened"
-        );
-        // Without extra folders the same agent works, and is sent no empty list.
-        let handle = start(&[]).await.expect("start");
-        handle.session.shutdown().await;
+        let [extra] = mkdirs(dir.path(), ["extra"]);
+        let (prog, log) = logging_agent(dir.path(), caps);
+        let res = open_logged(dir.path(), &prog, &[&extra], false).await;
+        let msg = res.expect_err("refuse").to_string();
+        assert!(msg.contains("additional workspace folders"), "{msg}");
+        assert!(!lines(&log).iter().any(|l| l["method"] == "session/new"));
+
+        open_logged(dir.path(), &prog, &[], false)
+            .await
+            .expect("start")
+            .session
+            .shutdown()
+            .await;
         let opened = lines(&log)
             .into_iter()
-            .find(|line| line["method"] == "session/new")
+            .find(|l| l["method"] == "session/new")
             .unwrap();
         assert!(opened["params"].get("additionalDirectories").is_none());
     }
 }
 
-/// Auto-accept edits covers the additional folders, and nothing a link inside them leads to.
+fn edit_perm(id: &str, path: &Path) -> Value {
+    json!({"request": sa::PERMISSION, "params": {
+        "sessionId": "$SESSION",
+        "toolCall": {"toolCallId": id, "title": id, "kind": "edit", "locations": [{"path": path.display().to_string()}]},
+        "options": [{"optionId": "yes", "name": "Allow", "kind": "allow_once"}, {"optionId": "no", "name": "Reject", "kind": "reject_once"}]
+    }})
+}
+
+async fn start_auto_accept(
+    root: &Path,
+    cwd: &Path,
+    roots: &[&Path],
+    steps: &[Value],
+) -> EngineHandle {
+    let wrapper = root.join("agent");
+    let body = format!(
+        "#!/bin/sh\n'{}' | while IFS= read -r l; do printf '%s\\n' \"$l\" | sed 's/\"sessionCapabilities\":{{/\"sessionCapabilities\":{{\"additionalDirectories\":{{}}/'; done\n",
+        sa::MOCK
+    );
+    script::write_script(&wrapper, &body);
+    let script = write_steps(root, steps).display().to_string();
+    let f = TestFlavor {
+        program: Some(wrapper),
+        env: vec![("GOAT_ACP_SCRIPT".into(), script)],
+        ..Default::default()
+    };
+    let h = try_start(f, spec(cwd, RuntimeMode::AutoAcceptEdits, roots))
+        .await
+        .expect("start");
+    send(&h, "go", RuntimeMode::AutoAcceptEdits).await;
+    h
+}
+
 #[tokio::test]
 async fn auto_accept_edits_covers_additional_folders_but_not_links_out_of_them() {
     let dir = tempfile::tempdir().unwrap();
-    let [cwd, extra, outside] = ["cwd", "extra", "outside"].map(|name| {
-        let path = dir.path().join(name);
-        std::fs::create_dir(&path).unwrap();
-        path
-    });
-    // The folder is granted through a link, and holds a link that leads out of it.
+    let [cwd, extra, outside] = mkdirs(dir.path(), ["cwd", "extra", "outside"]);
     let link = dir.path().join("link");
-    std::os::unix::fs::symlink(&extra, &link).unwrap();
-    std::os::unix::fs::symlink(&outside, extra.join("escape")).unwrap();
-    let edit = |id: &str, path: PathBuf| {
-        json!({"request": "session/request_permission", "params": {
-        "sessionId": "$SESSION",
-        "toolCall": {"toolCallId": id, "title": "Edit", "kind": "edit",
-            "locations": [{"path": path.display().to_string()}]},
-        "options": [
-            {"optionId": "yes", "name": "Allow", "kind": "allow_once"},
-            {"optionId": "no", "name": "Reject", "kind": "reject_once"}
-        ]}})
-    };
-    let steps = dir.path().join("steps.jsonl");
-    std::fs::write(
-        &steps,
-        [
-            edit("in", extra.join("a.rs")),
-            edit("out", extra.join("escape/b.rs")),
-        ]
-        .map(|step| step.to_string())
-        .join("\n"),
-    )
-    .unwrap();
-    let flavor = TestFlavor {
-        program: Some(advertising_agent(dir.path())),
-        env: vec![("GOAT_ACP_SCRIPT".into(), steps.display().to_string())],
-        ..Default::default()
-    };
-    let mode = RuntimeMode::AutoAcceptEdits;
-    let mut handle = try_start(flavor, spec(&cwd, mode.clone(), &[&link]))
-        .await
-        .expect("start");
-    send(&handle, "go", mode).await;
+    symlink(&extra, &link).unwrap();
+    symlink(&outside, extra.join("escape")).unwrap();
+    let steps = [
+        edit_perm("in", &extra.join("a.rs")),
+        edit_perm("out", &extra.join("escape/b.rs")),
+    ];
+    let mut h = start_auto_accept(dir.path(), &cwd, &[&link], &steps).await;
     let mut asked = Vec::new();
     loop {
-        match next(&mut handle).await {
+        match sa::next(&mut h).await {
             EngineEvent::RequestOpened { key, item, .. } => {
                 asked.push(item);
-                handle
-                    .session
-                    .answer_request(
-                        &key,
-                        RequestAnswer {
-                            outcome: RequestOutcome::Decline,
-                            text: None,
-                            answers: None,
-                        },
-                    )
-                    .await
-                    .unwrap();
+                let ans = sa::answer(RequestOutcome::Decline);
+                h.session.answer_request(&key, ans).await.unwrap();
             }
             EngineEvent::TurnFinished { .. } => break,
             _ => {}
         }
     }
-    handle.session.shutdown().await;
-    assert_eq!(asked.len(), 1, "only the edit that leaves the folder asks");
-    assert!(format!("{asked:?}").contains("escape"), "{asked:?}");
+    h.session.shutdown().await;
+    assert!(
+        asked.len() == 1 && format!("{asked:?}").contains("escape"),
+        "{asked:?}"
+    );
 }
 
-/// A granted folder that is replaced by a link while the session runs does not take the grant along.
 #[tokio::test]
 async fn auto_accept_edits_ends_for_a_folder_replaced_by_a_link() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
-    let [cwd, extra, outside] = ["cwd", "extra", "outside"].map(|name| {
-        let path = root.join(name);
-        std::fs::create_dir(&path).unwrap();
-        path
-    });
+    let [cwd, extra, outside] = mkdirs(&root, ["cwd", "extra", "outside"]);
     let go = root.join("go");
-    let edit = |id: &str| {
-        json!({"request": "session/request_permission", "params": {
-        "sessionId": "$SESSION",
-        "toolCall": {"toolCallId": id, "title": id, "kind": "edit",
-            "locations": [{"path": extra.join("a.rs").display().to_string()}]},
-        "options": [
-            {"optionId": "yes", "name": "Allow", "kind": "allow_once"},
-            {"optionId": "no", "name": "Reject", "kind": "reject_once"}
-        ]}})
-    };
-    let steps = root.join("steps.jsonl");
-    let body = [
-        edit("before"),
+    let steps = [
+        edit_perm("before", &extra.join("a.rs")),
         json!({"waitFor": go.display().to_string()}),
-        edit("after"),
+        edit_perm("after", &extra.join("a.rs")),
     ];
-    std::fs::write(&steps, body.map(|step| step.to_string()).join("\n")).unwrap();
-    let flavor = TestFlavor {
-        program: Some(advertising_agent(&root)),
-        env: vec![("GOAT_ACP_SCRIPT".into(), steps.display().to_string())],
-        ..Default::default()
-    };
-    let mode = RuntimeMode::AutoAcceptEdits;
-    let mut handle = try_start(flavor, spec(&cwd, mode.clone(), &[&extra]))
-        .await
-        .expect("start");
-    send(&handle, "go", mode).await;
-    // The first edit is answered without asking, and the mock echoes that answer.
-    loop {
-        match next(&mut handle).await {
-            EngineEvent::TextDelta { text, .. } if text.contains("\"yes\"") => break,
-            EngineEvent::RequestOpened { .. } => panic!("an edit in the folder asks"),
-            _ => {}
-        }
-    }
-    std::fs::remove_dir(&extra).unwrap();
-    std::os::unix::fs::symlink(&outside, &extra).unwrap();
-    std::fs::write(&go, "").unwrap();
-    loop {
-        match next(&mut handle).await {
-            EngineEvent::RequestOpened { .. } => break,
-            EngineEvent::TurnFinished { .. } => panic!("the edit through the link did not ask"),
-            _ => {}
-        }
-    }
-    handle.session.shutdown().await;
+    let mut h = start_auto_accept(&root, &cwd, &[&extra], &steps).await;
+    sa::until(&mut h, |e| match e {
+        EngineEvent::TextDelta { text, .. } if text.contains("\"yes\"") => Some(()),
+        EngineEvent::RequestOpened { .. } => panic!("edit inside granted folder asked"),
+        _ => None,
+    })
+    .await;
+    fs::remove_dir(&extra).unwrap();
+    symlink(&outside, &extra).unwrap();
+    fs::write(&go, "").unwrap();
+    sa::until(&mut h, |e| match e {
+        EngineEvent::RequestOpened { .. } => Some(()),
+        EngineEvent::TurnFinished { .. } => panic!("edit through replaced link did not ask"),
+        _ => None,
+    })
+    .await;
+    h.session.shutdown().await;
 }
 
-/// The mock agent, advertising that it takes additional folders.
-fn advertising_agent(dir: &Path) -> PathBuf {
-    let wrapper = dir.join("agent");
-    write_script(
-        &wrapper,
-        &format!(
-            "#!/bin/sh\n'{MOCK}' | while IFS= read -r line; do printf '%s\\n' \"$line\" | sed 's/\"sessionCapabilities\":{{/\"sessionCapabilities\":{{\"additionalDirectories\":{{}}/'; done\n"
-        ),
-    );
-    wrapper
-}
-
-/// Plays a turn that starts a background subagent and ends, then a permission request from
-/// `from` while no turn runs. Returns the session, and where the agent logs the answer.
 async fn ask_between_turns(dir: &Path, from: &str, subagent_ends: bool) -> (EngineHandle, PathBuf) {
-    let answer = dir.join("answer.jsonl");
-    let go = dir.join("go");
+    let (answer, go) = (dir.join("answer.jsonl"), dir.join("go"));
+    let mut req = sa::command_request("c-1", "make test");
+    req["sessionId"] = json!(from);
     let mut steps = vec![json!({"update": {
         "sessionUpdate": "tool_call", "toolCallId": "task-1", "title": "Task", "kind": "other",
         "status": "in_progress", "rawInput": {"child": "child-1"}
     }})];
     if subagent_ends {
-        steps.push(json!({"update": {
-            "sessionUpdate": "tool_call_update", "toolCallId": "task-1", "status": "completed"
-        }}));
+        steps.push(json!({"update": {"sessionUpdate": "tool_call_update", "toolCallId": "task-1", "status": "completed"}}));
     }
     steps.extend([
-        json!({"update": {"sessionUpdate": "agent_message_chunk",
-            "content": {"type": "text", "text": "Started it."}}}),
+        json!({"update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Started it."}}}),
         json!({"respond": {"stopReason": "end_turn"}}),
         json!({"waitFor": go.display().to_string()}),
-        json!({"request": "session/request_permission", "silent": true,
-        "log": answer.display().to_string(),
-        "params": {
-            "sessionId": from,
-            "toolCall": {"toolCallId": "c-1", "title": "Run tests", "kind": "execute",
-                "rawInput": {"command": "make test"}},
-            "options": [
-                {"optionId": "yes", "name": "Allow", "kind": "allow_once"},
-                {"optionId": "no", "name": "Reject", "kind": "reject_once"}
-            ]
-        }}),
+        json!({"request": sa::PERMISSION, "silent": true, "log": answer.display().to_string(), "params": req}),
     ]);
-    let script = dir.join("steps.jsonl");
-    let body: Vec<String> = steps.iter().map(Value::to_string).collect();
-    std::fs::write(&script, body.join("\n")).unwrap();
-    let flavor = TestFlavor {
-        env: vec![("GOAT_ACP_SCRIPT".into(), script.display().to_string())],
+    let env = vec![(
+        "GOAT_ACP_SCRIPT".into(),
+        write_steps(dir, &steps).display().to_string(),
+    )];
+    let f = TestFlavor {
+        env,
         ..Default::default()
     };
-    let mode = RuntimeMode::ApprovalRequired;
-    let mut handle = try_start(flavor, spec(dir, mode.clone(), &[]))
+    let mut h = try_start(f, spec(dir, RuntimeMode::ApprovalRequired, &[]))
         .await
         .expect("start");
-    send(&handle, "go", mode).await;
-    let (_, outcome) = until_finished(&mut handle).await;
-    assert_eq!(outcome, TurnOutcome::Done);
-    std::fs::write(&go, "").unwrap();
-    (handle, answer)
+    send(&h, "go", RuntimeMode::ApprovalRequired).await;
+    assert_eq!(sa::rest(&mut h).await.1, TurnOutcome::Done);
+    fs::write(&go, "").unwrap();
+    (h, answer)
 }
 
-/// A subagent that outlives its turn may ask while no turn runs: the person gets the request.
 #[tokio::test]
 async fn a_background_subagent_asks_the_person_between_turns() {
-    for (outcome, option) in [
+    for (outcome, opt) in [
         (RequestOutcome::Accept, "yes"),
         (RequestOutcome::Decline, "no"),
     ] {
         let dir = tempfile::tempdir().unwrap();
-        let (mut handle, answer) = ask_between_turns(dir.path(), "child-1", false).await;
-        let key = loop {
-            match next(&mut handle).await {
-                EngineEvent::SessionRequestOpened {
-                    key,
-                    kind,
-                    summary,
-                    item,
-                    ..
-                } => {
-                    assert_eq!(kind, RequestKind::Approval);
-                    assert!(summary.contains("make test"), "{summary}");
-                    let item = item.expect("the card");
-                    assert_eq!(item.status, TurnItemStatus::Waiting);
-                    let TurnItemBody::ApprovalRequest { options, .. } = item.body else {
-                        panic!("an approval card");
-                    };
-                    assert!(options.is_some_and(|options| !options.is_empty()));
-                    break key;
-                }
-                EngineEvent::RequestOpened { .. } => panic!("no turn runs"),
-                _ => {}
+        let (mut h, answer) = ask_between_turns(dir.path(), "child-1", false).await;
+        let key = sa::until(&mut h, |e| match e {
+            EngineEvent::SessionRequestOpened {
+                key,
+                kind,
+                summary,
+                item,
+                ..
+            } => {
+                assert!(
+                    *kind == RequestKind::Approval && summary.contains("make test"),
+                    "{summary}"
+                );
+                let item = item.as_ref().expect("card");
+                assert_eq!(item.status, TurnItemStatus::Waiting);
+                let TurnItemBody::ApprovalRequest { options, .. } = &item.body else {
+                    panic!("ApprovalRequest");
+                };
+                assert!(options.as_ref().is_some_and(|o| !o.is_empty()));
+                Some(key.clone())
             }
-        };
-        assert!(lines(&answer).is_empty(), "nothing is answered for them");
-        assert!(handle.session.has_pending_background_work());
-        handle
-            .session
-            .answer_request(
-                &key,
-                RequestAnswer {
-                    outcome,
-                    text: None,
-                    answers: None,
-                },
-            )
+            EngineEvent::RequestOpened { .. } => panic!("unexpected turn-scoped request"),
+            _ => None,
+        })
+        .await;
+        assert!(lines(&answer).is_empty() && h.session.has_pending_background_work());
+        h.session
+            .answer_request(&key, sa::answer(outcome))
             .await
             .unwrap();
-        let logged = wait_for_line(&answer).await;
+        let logged = wait_for_line(&answer).await.to_string();
         assert!(
-            logged
-                .to_string()
-                .contains(&format!("\"optionId\":\"{option}\"")),
+            logged.contains(&format!("\"optionId\":\"{opt}\"")),
             "{logged}"
         );
-        handle.session.shutdown().await;
+        h.session.shutdown().await;
     }
 }
 
-/// Only a subagent known to be running may ask then; everything else is still cancelled.
 #[tokio::test]
 async fn other_requests_between_turns_are_still_cancelled() {
-    for (from, subagent_ends) in [("$SESSION", false), ("stranger", false), ("child-1", true)] {
+    for (from, ends) in [("$SESSION", false), ("stranger", false), ("child-1", true)] {
         let dir = tempfile::tempdir().unwrap();
-        let (mut handle, answer) = ask_between_turns(dir.path(), from, subagent_ends).await;
-        let logged = wait_for_line(&answer).await;
-        assert!(logged.to_string().contains("cancelled"), "{from}: {logged}");
-        handle.session.shutdown().await;
-        while let Ok(event) = handle.events.try_recv() {
+        let (mut h, answer) = ask_between_turns(dir.path(), from, ends).await;
+        let logged = wait_for_line(&answer).await.to_string();
+        assert!(logged.contains("cancelled"), "{from}: {logged}");
+        h.session.shutdown().await;
+        while let Ok(e) = h.events.try_recv() {
             assert!(
-                !matches!(event, EngineEvent::SessionRequestOpened { .. }),
-                "{from}: {event:?}"
+                !matches!(e, EngineEvent::SessionRequestOpened { .. }),
+                "{from}: {e:?}"
             );
         }
     }
 }
 
-/// The texts of each prompt the agent got, when the session has a preamble.
-async fn prompts(messages: &[&str], env: Vec<(String, String)>) -> Vec<Vec<String>> {
+async fn prompts(messages: &[&str], mut env: Vec<(String, String)>) -> Vec<Vec<String>> {
     let dir = tempfile::tempdir().unwrap();
     let log = dir.path().join("log.jsonl");
-    let mut flavor = TestFlavor {
-        env,
-        ..Default::default()
-    };
-    flavor.env.push((
+    env.push((
         "GOAT_ACP_REQUEST_LOG_PATH".into(),
         log.display().to_string(),
     ));
-    let mut spec = spec(dir.path(), RuntimeMode::FullAccess, &[]);
-    spec.instructions = Some(Instructions {
+    let mut s = spec(dir.path(), RuntimeMode::FullAccess, &[]);
+    s.instructions = Some(Instructions {
         append_system_prompt: None,
         first_message_preamble: Some("BRIEF".into()),
     });
-    let mut handle = try_start(flavor, spec).await.expect("start");
-    for message in messages {
-        send(&handle, message, RuntimeMode::FullAccess).await;
-        until_finished(&mut handle).await;
+    let mut h = try_start(
+        TestFlavor {
+            env,
+            ..Default::default()
+        },
+        s,
+    )
+    .await
+    .expect("start");
+    for m in messages {
+        send(&h, m, RuntimeMode::FullAccess).await;
+        sa::rest(&mut h).await;
     }
-    handle.session.shutdown().await;
-    lines(&log)
-        .iter()
-        .filter(|line| line["method"] == "session/prompt")
-        .map(|line| {
-            line["params"]["prompt"]
-                .as_array()
-                .unwrap()
+    h.session.shutdown().await;
+    let mut out = Vec::new();
+    for l in lines(&log)
+        .into_iter()
+        .filter(|l| l["method"] == "session/prompt")
+    {
+        let blocks = l["params"]["prompt"].as_array().unwrap();
+        out.push(
+            blocks
                 .iter()
-                .map(|block| block["text"].as_str().unwrap_or_default().to_owned())
-                .collect()
-        })
-        .collect()
+                .map(|b| b["text"].as_str().unwrap_or_default().to_owned())
+                .collect(),
+        );
+    }
+    out
 }
 
-/// Only `/name` is a command. A path or other text that starts with a slash gets the session's
-/// instructions like any message.
 #[tokio::test]
 async fn a_leading_path_is_a_message_and_gets_the_instructions() {
-    let section = "<goat_session_instructions>\nBRIEF\n</goat_session_instructions>";
-    for message in [
+    let sec = "<goat_session_instructions>\nBRIEF\n</goat_session_instructions>";
+    for m in [
         "/Users/sam/project/src/lib.rs fails to build",
         "/etc/hosts",
         "/ is full",
@@ -621,44 +529,40 @@ async fn a_leading_path_is_a_message_and_gets_the_instructions() {
         "//comment",
         " /review is what I ran",
     ] {
-        let sent = prompts(&[message], vec![]).await;
-        assert_eq!(sent, [vec![section.to_owned(), message.to_owned()]]);
-    }
-    for command in ["/review", "/plugin:cmd arg", "/goal\nship it", "/a_b-c"] {
-        let sent = prompts(&[command, "hello"], vec![]).await;
         assert_eq!(
-            sent,
+            prompts(&[m], vec![]).await,
+            [vec![sec.to_owned(), m.to_owned()]]
+        );
+    }
+    for cmd in ["/review", "/plugin:cmd arg", "/goal\nship it", "/a_b-c"] {
+        let got = prompts(&[cmd, "hello"], vec![]).await;
+        assert_eq!(
+            got,
             [
-                vec![command.to_owned()],
-                vec![section.to_owned(), "hello".to_owned()]
+                vec![cmd.to_owned()],
+                vec![sec.to_owned(), "hello".to_owned()]
             ]
         );
     }
 }
 
-/// A skill the agent lists as a tagged command is shown as `$name`, and still runs as `/name`.
 #[tokio::test]
 async fn a_picked_tagged_skill_is_sent_as_the_agents_command() {
     let dir = tempfile::tempdir().unwrap();
-    let script = dir.path().join("steps.jsonl");
-    let commands = json!({"update": {"sessionUpdate": "available_commands_update", "availableCommands": [
+    let cmd = json!({"update": {"sessionUpdate": "available_commands_update", "availableCommands": [
         {"name": "deploy", "description": "Ship it (project skill)"},
         {"name": "$native", "description": "Own spelling"},
         {"name": "review", "description": "Review"}
     ]}});
-    std::fs::write(&script, commands.to_string()).unwrap();
-    let env = vec![("GOAT_ACP_SCRIPT".to_owned(), script.display().to_string())];
-    let sent = prompts(
-        &[
-            "hello",
-            "$deploy now",
-            "$native x",
-            "$review x",
-            "$deployment x",
-        ],
-        env,
-    )
-    .await;
+    let script = write_steps(dir.path(), &[cmd]).display().to_string();
+    let msgs = [
+        "hello",
+        "$deploy now",
+        "$native x",
+        "$review x",
+        "$deployment x",
+    ];
+    let sent = prompts(&msgs, vec![("GOAT_ACP_SCRIPT".into(), script)]).await;
     let texts: Vec<&str> = sent.iter().map(|p| p.last().unwrap().as_str()).collect();
     assert_eq!(
         texts,
@@ -672,297 +576,223 @@ async fn a_picked_tagged_skill_is_sent_as_the_agents_command() {
     );
 }
 
-async fn hidden_failure(flavor: TestFlavor) -> (Vec<EngineEvent>, TurnOutcome) {
+async fn run_turn(flavor: TestFlavor) -> (Vec<EngineEvent>, TurnOutcome) {
     let dir = tempfile::tempdir().unwrap();
-    let mode = RuntimeMode::FullAccess;
-    let mut handle = try_start(flavor, spec(dir.path(), mode.clone(), &[]))
-        .await
-        .expect("start");
-    send(&handle, "go", mode).await;
-    let result = until_finished(&mut handle).await;
-    handle.session.shutdown().await;
-    result
+    let s = spec(dir.path(), RuntimeMode::FullAccess, &[]);
+    let mut h = try_start(flavor, s).await.expect("start");
+    send(&h, "go", RuntimeMode::FullAccess).await;
+    let res = sa::rest(&mut h).await;
+    h.session.shutdown().await;
+    res
 }
-
-/// What the mock agent calls itself: its own words, which no message about the account repeats.
-const AGENT_NAME: &str = "agent-named-by-itself";
-
-fn named_agent() -> Vec<(String, String)> {
-    vec![("GOAT_ACP_AGENT_NAME".into(), AGENT_NAME.into())]
-}
-
-fn account_codes(events: &[EngineEvent]) -> Vec<(Option<u16>, Option<AccountErrorCode>)> {
-    events
-        .iter()
-        .filter_map(|event| match event {
-            EngineEvent::AccountSignal { signal } => Some((signal.http_status, signal.code)),
-            _ => None,
-        })
-        .collect()
-}
-
-/// A used-up quota the agent answered `end_turn` for is a usage limit like any other.
-#[tokio::test]
-async fn a_hidden_quota_failure_reports_the_usage_limit() {
-    let (events, outcome) = hidden_failure(TestFlavor {
-        hidden_failure: Some("Quota exceeded, resets at 2030-01-02T03:04:05Z.".into()),
-        env: named_agent(),
+async fn run_hidden(
+    text: &str,
+    reads_sign_in: bool,
+    named: bool,
+) -> (Vec<EngineEvent>, TurnOutcome) {
+    let env = if named {
+        vec![("GOAT_ACP_AGENT_NAME".into(), AGENT_NAME.into())]
+    } else {
+        Vec::new()
+    };
+    let f = TestFlavor {
+        hidden_failure: Some(text.into()),
+        reads_sign_in,
+        env,
         ..Default::default()
-    })
-    .await;
-    assert!(!format!("{events:?}").contains(AGENT_NAME), "{events:?}");
-    assert!(matches!(outcome, TurnOutcome::Failed { .. }), "{outcome:?}");
-    let limits: Vec<_> = events
-        .iter()
-        .filter_map(|event| match event {
-            EngineEvent::UsageLimited { reset_at, .. } => Some(reset_at.as_deref()),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(limits, [Some("2030-01-02T03:04:05Z")]);
-    assert_eq!(account_codes(&events).len(), 1, "{events:?}");
-    assert!(account_codes(&events)[0].1.is_some());
+    };
+    run_turn(f).await
+}
+async fn prompt_error(mut flavor: TestFlavor, error: Value) -> (Vec<EngineEvent>, TurnOutcome) {
+    let dir = tempfile::tempdir().unwrap();
+    let script = write_steps(dir.path(), &[json!({"error": error})])
+        .display()
+        .to_string();
+    flavor.env = vec![
+        ("GOAT_ACP_AGENT_NAME".into(), AGENT_NAME.into()),
+        ("GOAT_ACP_SCRIPT".into(), script),
+    ];
+    run_turn(flavor).await
 }
 
-/// A refused sign-in it answered `end_turn` for asks the person to sign in, whether the flavor
-/// reads it or the text itself says nothing else.
 #[tokio::test]
-async fn a_hidden_sign_in_failure_asks_for_the_sign_in() {
+async fn hidden_failures_classify_account_signals_and_redact_secrets() {
+    let (ev, out) = run_hidden(
+        "Quota exceeded, resets at 2030-01-02T03:04:05Z.",
+        false,
+        true,
+    )
+    .await;
+    let sig = Sigs::from(&ev);
+    assert!(!format!("{ev:?}").contains(AGENT_NAME) && matches!(out, TurnOutcome::Failed { .. }));
+    assert!(sig.limits.len() == 1 && sig.limits[0].1.as_deref() == Some("2030-01-02T03:04:05Z"));
+    assert!(sig.codes.len() == 1 && sig.codes[0].is_some(), "{ev:?}");
+
     for (text, reads_sign_in) in [("please sign in again", true), ("Not logged in.", false)] {
-        let (events, outcome) = hidden_failure(TestFlavor {
-            hidden_failure: Some(text.into()),
-            reads_sign_in,
-            env: named_agent(),
-            ..Default::default()
-        })
-        .await;
-        assert!(!format!("{events:?}").contains(AGENT_NAME), "{events:?}");
-        assert!(matches!(outcome, TurnOutcome::Failed { .. }), "{outcome:?}");
-        assert_eq!(
-            events
-                .iter()
-                .filter(|e| matches!(e, EngineEvent::AuthRequired { .. }))
-                .count(),
-            1,
-            "{text}: {events:?}"
+        let (ev, out) = run_hidden(text, reads_sign_in, true).await;
+        assert!(
+            !format!("{ev:?}").contains(AGENT_NAME) && matches!(out, TurnOutcome::Failed { .. })
         );
+        assert_eq!(Sigs::from(&ev).auth.len(), 1, "{text}: {ev:?}");
     }
-}
 
-/// What the agent wrote about a failure is cleaned like any other prompt error before it is shown.
-#[tokio::test]
-async fn a_hidden_failure_has_no_session_secrets() {
-    let (events, outcome) = hidden_failure(TestFlavor {
-        hidden_failure: Some("The model stopped, key test-token was refused.".into()),
-        ..Default::default()
-    })
+    let (ev, out) = run_hidden(
+        "The model stopped, key test-token was refused.",
+        false,
+        false,
+    )
     .await;
-    let shown = format!("{outcome:?} {events:?}");
-    assert!(
-        shown.contains("The model stopped, key [redacted]"),
-        "{shown}"
-    );
-    assert!(!shown.contains("test-token"), "{shown}");
-}
+    let shown = format!("{out:?} {ev:?}");
+    assert!(shown.contains("The model stopped, key [redacted]") && !shown.contains("test-token"));
 
-/// Any other failure stays a failed turn and says nothing about the account, also when it only
-/// quotes a refusal some tool met.
-#[tokio::test]
-async fn other_hidden_failures_say_nothing_about_the_account() {
     for text in [
         "The model stopped early.",
         "tool web_fetch failed: HTTP 401 Unauthorized",
     ] {
-        let (events, outcome) = hidden_failure(TestFlavor {
-            hidden_failure: Some(text.into()),
-            ..Default::default()
-        })
-        .await;
+        let (ev, out) = run_hidden(text, false, false).await;
         assert_eq!(
-            outcome,
+            out,
             TurnOutcome::Failed {
                 reason: text.into()
             }
         );
-        assert!(
-            !events.iter().any(|event| matches!(
-                event,
-                EngineEvent::AuthRequired { .. }
-                    | EngineEvent::UsageLimited { .. }
-                    | EngineEvent::AccountSignal { .. }
-            )),
-            "{text}: {events:?}"
-        );
+        assert!(Sigs::from(&ev).is_empty(), "{text}: {ev:?}");
     }
 }
 
-/// A turn whose `session/prompt` the agent answers with this error.
-async fn prompt_error(mut flavor: TestFlavor, error: Value) -> (Vec<EngineEvent>, TurnOutcome) {
-    let dir = tempfile::tempdir().unwrap();
-    let steps = dir.path().join("steps.jsonl");
-    std::fs::write(&steps, json!({ "error": error }).to_string()).unwrap();
-    flavor.env = named_agent();
-    flavor
-        .env
-        .push(("GOAT_ACP_SCRIPT".into(), steps.display().to_string()));
-    hidden_failure(flavor).await
-}
-
-fn sign_ins(events: &[EngineEvent]) -> Vec<&str> {
-    events
-        .iter()
-        .filter_map(|event| match event {
-            EngineEvent::AuthRequired { message, .. } => Some(message.as_str()),
-            _ => None,
-        })
-        .collect()
-}
-
-fn usage_limits(events: &[EngineEvent]) -> Vec<(&str, Option<&str>)> {
-    events
-        .iter()
-        .filter_map(|event| match event {
-            EngineEvent::UsageLimited {
-                message, reset_at, ..
-            } => Some((message.as_str(), reset_at.as_deref())),
-            _ => None,
-        })
-        .collect()
-}
-
-/// A prompt an agent without its own reading refuses for the sign-in asks the person to sign in, and
-/// the turn fails with the agent's own words.
 #[tokio::test]
 async fn a_prompt_refused_for_the_sign_in_asks_for_it() {
-    for (code, message) in [
-        (-32000, "Authentication required"),
-        (-32000, "Authentication required: invalid_grant"),
-        (401, "The request was refused"),
-        (-32603, "Not logged in. Run the login command."),
-        (-32603, "Not logged in. Verify your account."),
-        (401, "Unauthorized: check your plan limit"),
-        (-32603, "Could not refresh the session: invalid_grant"),
-    ] {
-        let error = json!({"code": code, "message": message});
-        let (events, outcome) = prompt_error(TestFlavor::default(), error).await;
+    let cases = [
+        err(-32000, "Authentication required"),
+        err(-32000, "Authentication required: invalid_grant"),
+        err(401, "The request was refused"),
+        err(-32603, "Not logged in. Run the login command."),
+        err(-32603, "Not logged in. Verify your account."),
+        err(401, "Unauthorized: check your plan limit"),
+        err(-32603, "Could not refresh the session: invalid_grant"),
+        err_data(
+            -32603,
+            "Not logged in.",
+            json!({"hint": "Sign in with the CLI tool"}),
+        ),
+    ];
+    for e in cases {
+        let msg = e["message"].as_str().unwrap();
+        let (ev, out) = prompt_error(TestFlavor::default(), e.clone()).await;
+        let sig = Sigs::from(&ev);
         assert_eq!(
-            sign_ins(&events),
+            sig.auth,
             ["Sign in to the agent to continue."],
-            "{code} {message}: {events:?}"
+            "{e}: {ev:?}"
         );
-        assert!(usage_limits(&events).is_empty(), "{events:?}");
-        assert_eq!(account_codes(&events).len(), 1, "{events:?}");
-        assert!(!format!("{events:?}").contains(AGENT_NAME), "{events:?}");
-        match outcome {
-            TurnOutcome::Failed { reason } => assert!(reason.contains(message), "{reason}"),
-            other => panic!("{other:?}"),
-        }
+        assert!(sig.limits.is_empty() && sig.codes.len() == 1, "{e}: {ev:?}");
+        assert!(!format!("{ev:?}").contains(AGENT_NAME), "{ev:?}");
+        assert!(
+            matches!(out, TurnOutcome::Failed { ref reason } if reason.contains(msg)),
+            "{out:?}"
+        );
     }
 }
 
-/// HTTP 429 and quota words of such an agent are a usage limit, with the reset it named. The words
-/// win over ACP's sign-in code, which other servers use for any error.
 #[tokio::test]
 async fn a_prompt_refused_for_the_quota_reports_the_usage_limit() {
     let reset = "2030-01-02T03:04:05Z";
-    for (error, reset_at) in [
-        (json!({"code": 429, "message": "slow down"}), None),
+    let cases = [
+        (err(429, "slow down"), None),
         (
-            json!({"code": -32603, "message": "Internal error",
-                "data": {"details": format!("429 Too Many Requests, resets at {reset}")}}),
+            err_data(
+                -32603,
+                "Internal error",
+                json!({"details": format!("429 Too Many Requests, resets at {reset}")}),
+            ),
             Some(reset),
         ),
         (
-            json!({"code": -32603, "message": "You exceeded your quota", "data": {"reason": "QUOTA_EXHAUSTED"}}),
+            err_data(
+                -32603,
+                "You exceeded your quota",
+                json!({"reason": "QUOTA_EXHAUSTED"}),
+            ),
             None,
         ),
-        (
-            json!({"code": -32000, "message": "Rate limit exceeded"}),
-            None,
-        ),
-    ] {
-        let (events, outcome) = prompt_error(TestFlavor::default(), error.clone()).await;
-        let limits = usage_limits(&events);
-        assert_eq!(limits.len(), 1, "{error}: {events:?}");
+        (err(-32000, "Rate limit exceeded"), None),
+    ];
+    for (e, reset_at) in cases {
+        let (ev, out) = prompt_error(TestFlavor::default(), e.clone()).await;
+        let sig = Sigs::from(&ev);
+        assert_eq!(sig.limits.len(), 1, "{e}: {ev:?}");
         assert!(
-            limits[0].0.starts_with("ACP agent usage limit reached"),
-            "{limits:?}"
+            sig.limits[0].0.starts_with("ACP agent usage limit reached"),
+            "{e}"
         );
-        assert_eq!(limits[0].1, reset_at, "{error}");
-        assert!(sign_ins(&events).is_empty(), "{error}: {events:?}");
-        assert_eq!(account_codes(&events).len(), 1, "{events:?}");
-        assert!(matches!(outcome, TurnOutcome::Failed { .. }), "{outcome:?}");
+        assert_eq!(sig.limits[0].1.as_deref(), reset_at, "{e}");
+        assert!(sig.auth.is_empty() && sig.codes.len() == 1, "{e}: {ev:?}");
+        assert!(matches!(out, TurnOutcome::Failed { .. }), "{out:?}");
     }
 }
 
-/// A hint in the error's data does not hide what its message says.
-#[tokio::test]
-async fn a_hint_beside_a_refused_sign_in_does_not_hide_it() {
-    let error = json!({"code": -32603, "message": "Not logged in.", "data": {"hint": "Sign in with the CLI tool"}});
-    let (events, _) = prompt_error(TestFlavor::default(), error).await;
-    assert_eq!(sign_ins(&events).len(), 1, "{events:?}");
-}
-
-/// Another failure, or one that repeats what a tool or an MCP server met, asks for nothing and says
-/// nothing about the account, which the host would otherwise stop using.
 #[tokio::test]
 async fn other_prompt_errors_say_nothing_about_the_account() {
-    for error in [
-        json!({"code": -32603, "message": "The model stopped early."}),
-        json!({"code": -32603, "message": "tool web_fetch failed: HTTP 429 Too Many Requests"}),
-        json!({"code": -32603, "message": "MCP server github: invalid_grant"}),
-        json!({"code": -32603, "message": "Internal error", "data": {"details": "the search tool answered: quota exceeded"}}),
-        json!({"code": -32603, "message": "Internal error",
-            "data": {"error": {"cause": "the search tool answered: HTTP 429 Too Many Requests"}}}),
-    ] {
-        let (events, outcome) = prompt_error(TestFlavor::default(), error.clone()).await;
-        assert!(sign_ins(&events).is_empty(), "{error}: {events:?}");
-        assert!(usage_limits(&events).is_empty(), "{error}: {events:?}");
-        assert!(account_codes(&events).is_empty(), "{error}: {events:?}");
-        assert!(matches!(outcome, TurnOutcome::Failed { .. }), "{outcome:?}");
+    let cases = [
+        err(-32603, "The model stopped early."),
+        err(-32603, "tool web_fetch failed: HTTP 429 Too Many Requests"),
+        err(-32603, "MCP server github: invalid_grant"),
+        err_data(
+            -32603,
+            "Internal error",
+            json!({"details": "the search tool answered: quota exceeded"}),
+        ),
+        err_data(
+            -32603,
+            "Internal error",
+            json!({"error": {"cause": "the search tool answered: HTTP 429 Too Many Requests"}}),
+        ),
+    ];
+    for e in cases {
+        let (ev, out) = prompt_error(TestFlavor::default(), e.clone()).await;
+        assert!(Sigs::from(&ev).is_empty(), "{e}: {ev:?}");
+        assert!(matches!(out, TurnOutcome::Failed { .. }), "{out:?}");
     }
-    // A bare status in the data can be that of any request: it asks for no sign-in.
-    let error =
-        json!({"code": -32603, "message": "Internal error", "data": {"response": {"status": 401}}});
-    let (events, _) = prompt_error(TestFlavor::default(), error).await;
-    assert!(sign_ins(&events).is_empty(), "{events:?}");
-    // Nor does a failure the stop reason hid.
-    let (events, _) = hidden_failure(TestFlavor {
-        hidden_failure: Some("MCP server github: invalid_grant".into()),
-        ..Default::default()
-    })
-    .await;
-    assert!(sign_ins(&events).is_empty(), "{events:?}");
-    assert!(account_codes(&events).is_empty(), "{events:?}");
+    let bare_401 = err_data(
+        -32603,
+        "Internal error",
+        json!({"response": {"status": 401}}),
+    );
+    assert!(
+        Sigs::from(&prompt_error(TestFlavor::default(), bare_401).await.0)
+            .auth
+            .is_empty()
+    );
+
+    let sig = Sigs::from(
+        &run_hidden("MCP server github: invalid_grant", false, false)
+            .await
+            .0,
+    );
+    assert!(sig.auth.is_empty() && sig.codes.is_empty());
 }
 
-/// A flavor that knows its agent's errors is not second-guessed, for an error or a hidden failure.
 #[tokio::test]
 async fn a_flavor_that_reads_its_failures_has_the_last_word() {
-    let flavor = || TestFlavor {
+    let f = || TestFlavor {
         reads_failures: true,
         ..Default::default()
     };
-    for (code, message) in [
+    for (code, msg) in [
         (-32000, "Authentication required"),
         (429, "Quota exceeded"),
         (-32603, "Not logged in"),
     ] {
-        let error = json!({"code": code, "message": message});
-        let (events, _) = prompt_error(flavor(), error).await;
-        assert!(sign_ins(&events).is_empty(), "{message}: {events:?}");
-        assert!(usage_limits(&events).is_empty(), "{message}: {events:?}");
+        let sig = Sigs::from(&prompt_error(f(), err(code, msg)).await.0);
+        assert!(sig.auth.is_empty() && sig.limits.is_empty(), "{msg}");
     }
-    let (events, _) = hidden_failure(TestFlavor {
+    let hidden = TestFlavor {
         hidden_failure: Some("Quota exceeded".into()),
-        ..flavor()
-    })
-    .await;
-    assert!(usage_limits(&events).is_empty(), "{events:?}");
+        ..f()
+    };
+    assert!(Sigs::from(&run_turn(hidden).await.0).limits.is_empty());
 }
 
-/// Grok and Antigravity read their own errors: a full model or a passing 401 of Antigravity must not
-/// pause the account or ask for a sign-in.
 #[test]
 fn grok_and_antigravity_read_their_own_failures() {
     use goat2_engine_acp::agents::{antigravity::Antigravity, grok::Grok};
