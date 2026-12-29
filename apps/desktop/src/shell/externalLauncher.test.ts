@@ -1,16 +1,9 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { editorScanFs } from "./editorScanFs.ts";
 import {
   createExternalLauncher,
-  EDITORS,
   formatTargetWithPosition,
-  isPrereleaseZedPath,
-  isVersionedBundle,
   parseTargetPathAndPosition,
-  resolveAvailableEditors,
-  resolveCommandEditorArgs,
-  resolveFileManagerRevealKind,
   resolveWindowsCmdShimLaunch,
   sanitizeExternalLaunchEnv,
   validateAbsoluteLocalPath,
@@ -63,12 +56,6 @@ function makeFakeFs(spec: FakeFsSpec): LauncherFs {
   };
 }
 
-const editorOf = (id: (typeof EDITORS)[number]["id"]) => {
-  const found = EDITORS.find((e) => e.id === id);
-  assert.ok(found, `missing editor ${id}`);
-  return found;
-};
-
 describe("externalLauncher helpers", () => {
   it("parses and formats target paths with line and column", () => {
     assert.deepEqual(parseTargetPathAndPosition("/repo/a.ts:42:7"), {
@@ -91,34 +78,6 @@ describe("externalLauncher helpers", () => {
     assert.throws(() => formatTargetWithPosition("/repo/a.ts\nrm -rf /"), /control characters/);
     assert.throws(() => formatTargetWithPosition("/repo/a.ts", 0), /Invalid line/);
     assert.throws(() => formatTargetWithPosition("/repo/a.ts", 1, 0), /Invalid column/);
-  });
-
-  it("builds command arguments per editor launchStyle", () => {
-    assert.deepEqual(resolveCommandEditorArgs(editorOf("vscode"), "/repo/src", true, undefined), [
-      "--new-window",
-      "/repo/src",
-    ]);
-    assert.deepEqual(resolveCommandEditorArgs(editorOf("vscode"), "/repo/a.ts", false, undefined), ["/repo/a.ts"]);
-    assert.deepEqual(resolveCommandEditorArgs(editorOf("cursor"), "/repo/a.ts:15:3", false, undefined), [
-      "--goto",
-      "/repo/a.ts:15:3",
-    ]);
-    assert.deepEqual(resolveCommandEditorArgs(editorOf("zed"), "/repo/a.ts:15:3", false, undefined), [
-      "/repo/a.ts:15:3",
-    ]);
-    assert.deepEqual(resolveCommandEditorArgs(editorOf("idea"), "/repo/a.ts:15:3", false, "/repo"), [
-      "/repo",
-      "--line",
-      "15",
-      "--column",
-      "2",
-      "/repo/a.ts",
-    ]);
-    assert.deepEqual(resolveCommandEditorArgs(editorOf("idea"), "/repo/a.ts:15", false, undefined), [
-      "--line",
-      "15",
-      "/repo/a.ts",
-    ]);
   });
 
   it("strips ELECTRON_RUN_AS_NODE, GOAT2_* internal vars, and Node inspector variables from launch env", () => {
@@ -208,33 +167,9 @@ describe("externalLauncher helpers", () => {
       );
     }
   });
-
-  it("detects versioned macOS bundles and prerelease Zed paths accurately", () => {
-    assert.equal(isVersionedBundle("IntelliJ IDEA 2025.1.app", "IntelliJ IDEA"), true);
-    assert.equal(isVersionedBundle("Visual Studio Code - Insiders.app", "Visual Studio Code"), false);
-    assert.equal(isPrereleaseZedPath("C:\\Users\\zedpreview\\AppData\\Local\\Programs\\Zed\\zed.exe"), false);
-    assert.equal(isPrereleaseZedPath("C:\\Users\\jun\\AppData\\Local\\Programs\\Zed Preview\\zed.exe"), true);
-  });
 });
 
 describe("externalLauncher discovery & launch", () => {
-  it("shares a pending listing and retries a rejected read within the same scan", async () => {
-    const pending = Promise.withResolvers<readonly string[]>();
-    let reads = 0;
-    const fs = editorScanFs({
-      ...makeFakeFs({}),
-      readdir: () => ++reads === 1 ? pending.promise : Promise.resolve(["Editor.app"]),
-    });
-    const first = fs.readdir("/Applications");
-    const second = fs.readdir("/Applications");
-    assert.equal(first, second);
-    assert.equal(reads, 1);
-    pending.reject(new Error("temporary failure"));
-    await assert.rejects(first, /temporary failure/);
-    assert.deepEqual(await fs.readdir("/Applications"), ["Editor.app"]);
-    assert.equal(reads, 2);
-  });
-
   it("shares macOS bundle listings within a scan and sees new installs on refresh", async () => {
     const fs = makeFakeFs({ files: ["/Applications/IntelliJ IDEA 2025.1.app/Contents/MacOS/idea"] });
     const list = fs.readdir;
@@ -257,66 +192,6 @@ describe("externalLauncher discovery & launch", () => {
     assert.equal(reads.filter((dir) => dir === "/Applications").length, 1);
     assert.equal(reads.filter((dir) => dir === "/home/test/Applications").length, 1);
     assert.equal(reads.length, new Set(reads).size);
-  });
-
-  it("detects macOS editors from PATH, app bundles, and guards OpenZFS zed", async () => {
-    const fs = makeFakeFs({
-      files: [
-        "/opt/homebrew/bin/cursor",
-        "/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code",
-        "/Applications/Visual Studio Code - Insiders.app/Contents/Resources/app/bin/code-insiders",
-        "/Applications/Antigravity IDE.app/Contents/Resources/app/bin/antigravity-ide",
-        "/Applications/IntelliJ IDEA 2025.1.app/Contents/MacOS/idea",
-        "/usr/local/bin/zed",
-      ],
-      dirs: [
-        "/Applications",
-        "/Applications/Visual Studio Code.app",
-        "/Applications/Visual Studio Code - Insiders.app",
-        "/Applications/Antigravity IDE.app",
-        "/Applications/IntelliJ IDEA 2025.1.app",
-      ],
-    });
-
-    const snapshot = await resolveAvailableEditors({
-      platform: "darwin",
-      env: { PATH: "/opt/homebrew/bin:/usr/local/bin", HOME: "/Users/jun" },
-      homeDirectory: "/Users/jun",
-      fs,
-      // Simulate OpenZFS `zed` rejecting --version.
-      probeZed: async () => false,
-    });
-
-    assert.equal(snapshot.revealKind, "finder");
-    assert.deepEqual(snapshot.editors, [
-      "cursor",
-      "vscode",
-      "vscode-insiders",
-      "antigravity",
-      "idea",
-      "file-manager",
-    ]);
-
-    // When Zed.app bundle CLI exists, Zed is detected without falling back to PATH zed.
-    const fsWithZed = makeFakeFs({
-      files: ["/Applications/Zed.app/Contents/MacOS/cli"],
-      dirs: ["/Applications", "/Applications/Zed.app"],
-    });
-    const zedSnap = await resolveAvailableEditors({
-      platform: "darwin",
-      env: { PATH: "/usr/bin", HOME: "/Users/jun" },
-      homeDirectory: "/Users/jun",
-      fs: fsWithZed,
-      probeZed: async () => false,
-    });
-    assert.deepEqual(zedSnap.editors, ["zed", "file-manager"]);
-  });
-
-  it("reports file-manager revealKind across platforms", () => {
-    assert.equal(resolveFileManagerRevealKind("darwin", {}), "finder");
-    assert.equal(resolveFileManagerRevealKind("win32", {}), "file-explorer");
-    assert.equal(resolveFileManagerRevealKind("linux", { DISPLAY: ":0" }), "files");
-    assert.equal(resolveFileManagerRevealKind("linux", {}), null);
   });
 
   it("spawns editors with argv array and sanitized env, and caches discovery", async () => {

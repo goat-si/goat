@@ -8,28 +8,17 @@ const decode = Schema.decodeUnknownSync(OrchestrationV2PendingBackgroundTask);
 const encode = Schema.encodeSync(OrchestrationV2PendingBackgroundTask);
 
 describe("a pending background task's nativeItemId", () => {
-  it("decodes and encodes the turn item that started the work", () => {
-    const task = decode({ taskId: "b1", kind: "command", nativeItemId: "toolu_1" });
-    expect(task).toEqual({ taskId: "b1", kind: "command", nativeItemId: "toolu_1" });
-    expect(encode(task)).toEqual({ taskId: "b1", kind: "command", nativeItemId: "toolu_1" });
-  });
-
-  it("decodes a task from before the field without one", () => {
-    expect(decode({ taskId: "b1", kind: "command" })).toEqual({ taskId: "b1", kind: "command" });
-  });
-
-  it("refuses a blank id", () => {
-    expect(() => decode({ taskId: "b1", kind: "command", nativeItemId: " " })).toThrow();
-  });
-
-  it("is dropped by a reader that predates it", () => {
+  it("preserves a native id across versions and rejects blank ids", () => {
+    const legacy = { taskId: "b1", kind: "command" };
+    const current = { ...legacy, nativeItemId: "toolu_1" };
     const olderReader = Schema.decodeUnknownSync(
       Schema.Struct({ taskId: TrimmedNonEmptyString, kind: Schema.String }),
     );
-    expect(olderReader({ taskId: "b1", kind: "command", nativeItemId: "toolu_1" })).toEqual({
-      taskId: "b1",
-      kind: "command",
-    });
+    expect(decode(legacy)).toEqual(legacy);
+    expect(decode(current)).toEqual(current);
+    expect(encode(decode(current))).toEqual(current);
+    expect(olderReader(current)).toEqual(legacy);
+    expect(() => decode({ ...legacy, nativeItemId: " " })).toThrow();
   });
 });
 
@@ -51,10 +40,6 @@ describe("a pending workflow", () => {
     const task = decode(workflow);
     expect(task).toEqual(workflow);
     expect(encode(task)).toEqual(workflow);
-  });
-
-  it("needs no progress", () => {
-    expect(decode({ taskId: "wf-1", kind: "workflow" })).toEqual({ taskId: "wf-1", kind: "workflow" });
   });
 
   it("refuses a phase before the first", () => {

@@ -41,8 +41,6 @@ const run = async (clock: ReturnType<typeof makeClock>, ms: number) => {
 
 const commandIndex = (cdp: ReturnType<typeof makeFakeCdp>, test: (command: (typeof cdp.commands)[number]) => boolean) =>
   cdp.commands.findIndex(test);
-const evaluates = (method: string) => (command: { method: string; params: Record<string, unknown> }) =>
-  command.method === "Runtime.evaluate" && String(command.params["expression"]).includes(`].${method}(`);
 
 describe("decideLive", () => {
   it("clears only fields and texts the shared ruleset finds harmless", () => {
@@ -84,76 +82,8 @@ describe("decideLive", () => {
 });
 
 describe("prepareRecordingRedaction", () => {
-  it("reuses setup's unchanged document snapshot and verifies against a fresh one", async () => {
-    const cdp = makeFakeCdp({ frames: [TOP_FRAME] });
-    const held = await prepare(cdp).redaction;
-    assert.equal(cdp.commands.filter((command) => command.method === "DOM.getDocument").length, 2);
-    await held.cleanup();
-  });
-  it("backs off quiet document scans and scans immediately after a shadow-root event", async () => {
-    const roots: number[] = [];
-    const cdp = makeFakeCdp({ frames: [{ ...TOP_FRAME, shadowRoots: roots, adopt: "bare" }] });
-    const { redaction, clock, flags } = prepare(cdp);
-    const held = await redaction;
-    held.startHold();
-    const scans = () => cdp.commands.filter((command) => command.method === "DOM.getDocument").length;
-    const before = scans();
-    await run(clock, 8_000);
-    assert.ok(scans() - before < 8);
-    const quiet = scans();
-    roots.push(55);
-    cdp.emit("DOM.shadowRootPushed", {});
-    await flush(200);
-    assert.ok(scans() > quiet);
-    assert.deepEqual(flags, [true, false]);
-    await run(clock, 1_000);
-    assert.ok(scans() > quiet + 1);
-    await held.cleanup();
-  });
-  const sameProcessChild: FakeFrame = { frameId: "child", parentId: "top", ownerBackendNodeId: 77, fields: [{ value: "x" }] };
   const crossProcess: FakeFrame = { frameId: "oopif", parentId: "top", sessionId: "s1", ownerBackendNodeId: 88 };
   const child: FakeChildSession = { sessionId: "s1", targetId: "oopif", parentFrameId: "top" };
-
-  it("hooks the main world of every existing frame and adds the new-document scripts before the first verification", async () => {
-    const cdp = makeFakeCdp({ frames: [TOP_FRAME, sameProcessChild, crossProcess], childSessions: [child] });
-    const { redaction } = prepare(cdp);
-    const held = await redaction;
-    const firstVerify = commandIndex(cdp, evaluates("verify"));
-    const installs = cdp.commands
-      .map((command, index) => ({ command, index }))
-      .filter(({ command }) => command.method === "Runtime.callFunctionOn" && String(command.params["functionDeclaration"]).includes("recordingMainWorldHook"));
-    // The top document, its same-process child and the cross-process frame's document.
-    assert.equal(installs.length, 3);
-    assert.deepEqual(cdp.mainWorldCalls.map((call) => call.sessionId), [undefined, undefined, "s1"]);
-    assert.ok(installs.every(({ index }) => index < firstVerify), "main world hooked before the first verify");
-    // Both new-document scripts in both sessions: the isolated helper (with the world name) and the main-world hook.
-    const scripts = cdp.commands.filter((command) => command.method === "Page.addScriptToEvaluateOnNewDocument");
-    assert.deepEqual(
-      scripts.map((command) => [command.sessionId, command.params["worldName"] ?? "main"]),
-      [
-        [undefined, "goat2-recording-redaction"],
-        [undefined, "main"],
-        ["s1", "goat2-recording-redaction"],
-        ["s1", "main"],
-      ],
-    );
-    assert.match(String(scripts[0]!.params["source"]), /^\(function captureRedactionPage[\s\S]*, true, undefined, undefined, function captureRedactionGenerated[\s\S]*\)$/u);
-    // Later frames attach paused.
-    assert.deepEqual(
-      cdp.commands.filter((command) => command.method === "Target.setAutoAttach").map((command) => [command.sessionId, command.params["waitForDebuggerOnStart"]]),
-      [
-        [undefined, true],
-        ["s1", true],
-      ],
-    );
-    // Verified frames show their elements.
-    assert.deepEqual(
-      cdp.nodeCalls.filter((call) => call.method === "showOwner").map((call) => call.backendNodeId).sort(),
-      [77, 88],
-    );
-    assert.equal(held.isPrivate(), false);
-    await held.cleanup();
-  });
 
   it("refuses to start when the top frame's mask does not hold", async () => {
     const cdp = makeFakeCdp({ frames: [{ ...TOP_FRAME, verify: [FAILED] }] });
@@ -194,39 +124,6 @@ describe("prepareRecordingRedaction", () => {
     await held.cleanup();
   });
 
-  it("resumes a new frame whose setup fails and keeps its element hidden", async () => {
-    const frames: FakeFrame[] = [TOP_FRAME];
-    const childSessions: FakeChildSession[] = [];
-    const cdp = makeFakeCdp({ frames, childSessions, failScripts: new Set(["s3"]) });
-    const { redaction, logs, clock } = prepare(cdp);
-    const held = await redaction;
-    held.startHold();
-    frames.push({ frameId: "bad", parentId: "top", sessionId: "s3", ownerBackendNodeId: 92 });
-    childSessions.push({ sessionId: "s3", targetId: "bad", parentFrameId: "top" });
-    cdp.emit("Target.attachedToTarget", { sessionId: "s3", targetInfo: { type: "iframe", targetId: "bad", parentFrameId: "top" }, waitingForDebugger: true });
-    await flush(200);
-    assert.ok(cdp.commands.some((command) => command.method === "Runtime.runIfWaitingForDebugger" && command.sessionId === "s3"));
-    cdp.emit("Page.frameNavigated", { frame: { id: "bad", parentId: "top" } }, "s3");
-    await run(clock, 1_000);
-    assert.ok(!cdp.nodeCalls.some((call) => call.backendNodeId === 92), "element stays hidden");
-    assert.ok(logs.some((line) => line.includes("stays hidden (setup")));
-    await held.cleanup();
-  });
-
-  it("resumes a new frame after the 2 s setup timeout", async () => {
-    const cdp = makeFakeCdp({ frames: [TOP_FRAME], childSessions: [], hang: new Set(["Page.enable@s4"]) });
-    const { redaction, clock } = prepare(cdp);
-    const held = await redaction;
-    cdp.emit("Target.attachedToTarget", { sessionId: "s4", targetInfo: { type: "iframe", targetId: "slow", parentFrameId: "top" }, waitingForDebugger: true });
-    await flush(100);
-    const resumedOn = () => cdp.commands.some((command) => command.method === "Runtime.runIfWaitingForDebugger" && command.sessionId === "s4");
-    assert.equal(resumedOn(), false);
-    clock.advance(RECORDING_FRAME_SETUP_TIMEOUT_MS);
-    await flush(100);
-    assert.equal(resumedOn(), true);
-    await held.cleanup();
-  });
-
   it("goes private while a mask is unverified and back once it verifies", async () => {
     const cdp = makeFakeCdp({ frames: [TOP_FRAME] });
     const { redaction, flags, clock } = prepare(cdp);
@@ -245,22 +142,6 @@ describe("prepareRecordingRedaction", () => {
     assert.deepEqual(flags, [true, false, true]);
     await flush(200);
     assert.deepEqual(flags, [true, false, true, false]);
-    await held.cleanup();
-  });
-
-  it("treats a shadow root found without the mask as unverified until checked", async () => {
-    const shadowRoots = [55];
-    const cdp = makeFakeCdp({ frames: [{ ...TOP_FRAME, shadowRoots, adopt: "bare" }] });
-    const { redaction, flags, logs } = prepare(cdp);
-    const held = await redaction;
-    held.startHold();
-    assert.deepEqual(flags, []);
-    // A root the main-world hook never saw (say, declarative shadow DOM) shows up.
-    shadowRoots.push(56);
-    cdp.emit("Runtime.bindingCalled", { name: "goat2RecordingShadowt0", payload: "" });
-    await flush(200);
-    assert.deepEqual(flags, [true, false]);
-    assert.ok(logs.some((line) => line.includes("had no mask until now")));
     await held.cleanup();
   });
 

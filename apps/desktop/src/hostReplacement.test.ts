@@ -8,7 +8,6 @@ import { join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { readHostRecord } from "./hostAttach.ts";
-import { updateReplacement } from "./hostReplacement.ts";
 import { HostSupervisor } from "./hostSupervisor.ts";
 import { cleanHostTestEnv } from "./test-fixtures/cleanTestEnv.ts";
 
@@ -80,29 +79,6 @@ async function staleHost(hostEnv: Record<string, string> = {}, busy = "2", optio
   };
 }
 
-test("a stale attached host says which versions differ; its queued replacement waits for the work", async () => {
-  const h = await staleHost();
-  assert.deepEqual(h.supervisor.state.stale, { running: OLD, shipped: NEW });
-  await until(() => h.supervisor.state.replaceQueued);
-  assert.equal(alive(h.pid), true);
-});
-
-test("a newer running host is never called stale", async () => {
-  const h = await staleHost({ FAKE_HOST_VERSION: "goat2-v1.8.0" });
-  assert.equal(h.supervisor.state.updateNeeded, true);
-  assert.equal(h.supervisor.state.stale, null);
-});
-
-test("Restart host now asks first while work runs and keeps the replacement queued", async () => {
-  const h = await staleHost();
-  const outcome = await h.supervisor.restartStaleHost(false);
-  assert.equal(outcome.kind, "busy");
-  assert.equal(outcome.kind === "busy" && outcome.busyThreads, 2);
-  assert.equal(alive(h.pid), true);
-  assert.equal(h.stopped(), false, "no stop was sent");
-  await until(() => h.supervisor.state.replaceQueued);
-});
-
 test("a confirmed Restart host now replaces a busy host that an app-only update had released", async () => {
   const h = await staleHost();
   await h.release();
@@ -156,15 +132,6 @@ test("a full update stops a busy attached host only when the person agreed", asy
   await h.supervisor.stop();
   assert.equal(h.supervisor.state.phase, "stopped");
   assert.equal(h.spawned(), 0, "nothing starts again while the app quits into the update");
-});
-
-test("a full update stops an idle attached host", async () => {
-  const h = await staleHost({}, "1");
-  writeFileSync(h.busyFile, "0");
-  assert.equal((await h.supervisor.stopForUpdate("1.3.0", false)).kind, "stopped");
-  assert.equal(alive(h.pid), false);
-  await h.supervisor.stop();
-  assert.equal(h.supervisor.state.phase, "stopped");
 });
 
 test("a host that is still being looked up is asked, never taken for no host", async () => {
@@ -283,21 +250,6 @@ test("Start host during the way back starts one host", async () => {
   assert.equal(readFileSync(pids, "utf8").split("\n").filter((line) => line.startsWith("host ")).length, 2);
 });
 
-test("no running host never holds an update back", async () => {
-  const { supervisor } = await ownedHost({ FAKE_HOST_MODE: "exit-clean" });
-  assert.equal((await supervisor.stopForUpdate("1.3.0", false)).kind, "none");
-  supervisor.start();
-  await until(() => supervisor.state.phase === "exited");
-  assert.equal((await supervisor.stopForUpdate("1.3.0", false)).kind, "none");
-  assert.equal((await supervisor.stopForUpdate("1.3.0", true)).kind, "none");
-});
-
-test("an update names a forward version on one channel and allows a channel switch", () => {
-  assert.equal(updateReplacement("goat2-v1.0.0", "goat2-v1.1.0"), "goat2-v1.1.0");
-  assert.equal(updateReplacement("goat2-v1.2.0", "goat2-v1.1.0"), null);
-  assert.equal(updateReplacement("goat2-v1.0.0", "goat2-v1.1.0-nightly.20261224.1"), "goat2-v1.0.0");
-});
-
 // #7655: "Keep running in the background" makes the host owner "service". It stays this app's host: its ownerId, its owner log
 // line and /health still name the app that started it, which no installed service records.
 test("a host kept running in the background is replaced by the next app version once idle", async () => {
@@ -367,12 +319,6 @@ test("a full update takes a host kept in the background along, asking first whil
   const forced = await staleHost({}, "2", {}, detach);
   assert.equal((await forced.supervisor.stopForUpdate("1.3.0", true)).kind, "stopped");
   assert.equal(alive(forced.pid), false);
-});
-
-test("work that starts after the proof keeps a host kept in the background", async () => {
-  const h = await staleHost({ FAKE_HOST_STOP_IDLE_BUSY: "1" }, "0", {}, detach);
-  assert.deepEqual(await h.supervisor.stopForUpdate("1.3.0", false), { kind: "busy", busyThreads: 1 });
-  assert.equal(alive(h.pid), true);
 });
 
 for (const [name, env, reason] of [

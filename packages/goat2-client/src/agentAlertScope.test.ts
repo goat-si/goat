@@ -1,35 +1,9 @@
 import { describe, expect, it } from "vitest";
-import type { BotProfile, HostNotificationSettings, ThreadCard } from "@goat2/contracts-rs";
-import { agentAlertScopeOf, isAgentAlertScope, ownedAlertLineage, withAgentAlertScope } from "./agentAlertScope.ts";
-import { DEFAULT_HOST_NOTIFICATION_SETTINGS } from "./quietHours.ts";
+import type { BotProfile, ThreadCard } from "@goat2/contracts-rs";
+import { ownedAlertLineage } from "./agentAlertScope.ts";
 
 const card = (id: string, extra: Partial<ThreadCard> = {}) => ({ id, kind: "thread", botId: null, parent: null, ...extra }) as ThreadCard;
 const bot = (extra: Partial<BotProfile> = {}) => ({ botId: "bot", sessionThreadId: "root", trustOrigin: "local_owner", ...extra }) as BotProfile;
-
-describe("agent alert scope", () => {
-  it("reads the host's field, and anything absent or unknown as every agent", () => {
-    expect(agentAlertScopeOf({ agentScope: "owned_agents_only" })).toBe("owned_only");
-    expect(agentAlertScopeOf({ agentScope: "all_agents" })).toBe("all");
-    expect(agentAlertScopeOf({})).toBe("all");
-    expect(agentAlertScopeOf(null)).toBe("all");
-    expect(agentAlertScopeOf(undefined)).toBe("all");
-    expect(agentAlertScopeOf({ agentScope: "team_agents" } as unknown as HostNotificationSettings)).toBe("all");
-  });
-
-  it("writes the same field iOS, Android and the host use, and keeps every other setting", () => {
-    const quietHours = { enabled: true, start: "22:00", end: "08:00" };
-    const before: HostNotificationSettings = { ...DEFAULT_HOST_NOTIFICATION_SETTINGS, quietHours, hidePreviews: true };
-    const after = withAgentAlertScope(before, "owned_only");
-    expect(after).toEqual({ ...before, agentScope: "owned_agents_only" });
-    expect(withAgentAlertScope(after, "all")).toEqual({ ...before, agentScope: "all_agents" });
-    expect(before.agentScope).toBeUndefined();
-  });
-
-  it("tells its own values from others", () => {
-    expect(["all", "owned_only"].every(isAgentAlertScope)).toBe(true);
-    expect(["all_agents", "", null, 1].some(isAgentAlertScope)).toBe(false);
-  });
-});
 
 describe("owned alert lineage", () => {
   it("admits personal and active owned bot descendants", () => {

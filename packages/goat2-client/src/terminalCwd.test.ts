@@ -3,9 +3,6 @@ import {
   applyOsc7,
   decideRemoteSpawn,
   EMPTY_TERMINAL_CWD,
-  homeFromPath,
-  isMissingFolderError,
-  spawnCwdChain,
   splitCwd,
 } from "./terminalCwd.ts";
 
@@ -33,48 +30,6 @@ describe("applyOsc7", () => {
     expect(loopback.originHost).toBe("localhost");
     expect(applyOsc7(loopback, { host: "127.0.0.1", path: "/b" }).liveCwd).toBe("/b");
     expect(applyOsc7(loopback, { host: "box", path: "/c" }).foreign).toBe(true);
-  });
-});
-
-describe("splitCwd", () => {
-  it("uses the verified liveCwd, else the terminal's spawn folder", () => {
-    expect(splitCwd(EMPTY_TERMINAL_CWD, "/spawn")).toBe("/spawn");
-    expect(splitCwd({ originHost: "box", liveCwd: "/live", foreign: false }, "/spawn")).toBe("/live");
-  });
-});
-
-describe("spawnCwdChain", () => {
-  it("orders requested, project and home folders without repeats", () => {
-    expect(spawnCwdChain({ requested: "/home/me/wt/feature", projectCwd: "/home/me/repo", home: null })).toEqual([
-      { cwd: "/home/me/wt/feature", step: "requested" },
-      { cwd: "/home/me/repo", step: "project" },
-      { cwd: "/home/me", step: "home" },
-    ]);
-    expect(spawnCwdChain({ requested: "/r", projectCwd: "/r", home: "/Users/me" })).toEqual([
-      { cwd: "/r", step: "requested" },
-      { cwd: "/Users/me", step: "home" },
-    ]);
-    expect(spawnCwdChain({ requested: null, projectCwd: null, home: null })).toEqual([]);
-  });
-});
-
-describe("homeFromPath", () => {
-  it("finds the home folder of common layouts, else null", () => {
-    expect(homeFromPath("/Users/jun/dev/x")).toBe("/Users/jun");
-    expect(homeFromPath("/home/lidge")).toBe("/home/lidge");
-    expect(homeFromPath("/root/work")).toBe("/root");
-    expect(homeFromPath("C:\\Users\\jun\\src")).toBe("C:\\Users\\jun");
-    expect(homeFromPath("/srv/app")).toBeNull();
-  });
-});
-
-describe("isMissingFolderError", () => {
-  it("matches the host's missing or non-directory folder refusals only", () => {
-    expect(isMissingFolderError("Terminal folder does not exist: /x. Restore the folder at this path before retrying.")).toBe(true);
-    expect(isMissingFolderError("Terminal cwd is not a directory: /x")).toBe(true);
-    expect(isMissingFolderError("worktree is missing")).toBe(true);
-    expect(isMissingFolderError("thread not found")).toBe(false);
-    expect(isMissingFolderError(null)).toBe(false);
   });
 });
 

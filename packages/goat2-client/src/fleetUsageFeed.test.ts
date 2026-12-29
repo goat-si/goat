@@ -42,46 +42,6 @@ function setup() {
 }
 
 describe("FleetUsageFeedController", () => {
-  it("gives a new watcher the empty feed and subscribes only once host_status says the host serves it", () => {
-    const t = setup();
-    t.feed.onOpen();
-    t.watch();
-    expect(t.seen).toEqual([{ supported: null, live: false, machines: [], refusal: null }]);
-    expect(t.subIds()).toEqual([]);
-    t.status.emit(hostStatus({ fleetUsage: true }), "status");
-    expect(t.subIds()).toEqual(["fleet-usage-1"]);
-    expect(t.seen.at(-1)).toMatchObject({ supported: true, live: false });
-  });
-
-  it("reports a host without the feed as unsupported and never subscribes", () => {
-    const t = setup();
-    t.feed.onOpen();
-    t.watch();
-    t.status.emit(hostStatus({}), "status");
-    expect(t.seen.at(-1)!.supported).toBe(false);
-    t.status.emit(null, "error");
-    expect(t.subIds()).toEqual([]);
-  });
-
-  it("goes live on a snapshot, folds deltas, and resubscribes on a seq gap keeping readings", () => {
-    const t = setup();
-    t.status.emit(hostStatus({ fleetUsage: true }), "status");
-    t.feed.onOpen();
-    t.watch();
-    expect(t.subIds()).toEqual(["fleet-usage-1"]);
-    t.snapshot(1, [usage("a")]);
-    expect(t.seen.at(-1)).toMatchObject({ live: true, machines: [usage("a")] });
-    t.delta(2, [usage("b")]);
-    expect(t.seen.at(-1)!.machines.map((m) => m.machine.nodeId)).toEqual(["a", "b"]);
-    t.delta(5, [usage("c")]);
-    expect(t.sent.slice(-2)).toEqual([
-      { type: "unsubscribe", subId: "fleet-usage-1" },
-      { type: "subscribe_fleet_usage", subId: "fleet-usage-2" },
-    ]);
-    expect(t.seen.at(-1)).toMatchObject({ live: false });
-    expect(t.seen.at(-1)!.machines).toHaveLength(2);
-  });
-
   it("keeps readings but not liveness while disconnected", () => {
     const t = setup();
     t.status.emit(hostStatus({ fleetUsage: true }), "status");

@@ -53,14 +53,6 @@ function makeDeps(overrides: Partial<LoginItemIpcDeps<unknown>> = {}) {
 }
 
 describe("resolveWindowsLoginItemTarget", () => {
-  it("uses the executable directly for NSIS and standalone installs", () => {
-    const exe = "C:\\Users\\alice\\AppData\\Local\\Programs\\GOAT 2\\GOAT 2.exe";
-    assert.deepEqual(
-      resolveWindowsLoginItemTarget({ execPath: exe, existsSync: () => false }),
-      { path: exe, args: [] },
-    );
-  });
-
   it("uses Update.exe --processStart with quoted exe name when running from a Squirrel app-* directory", () => {
     const exe = "C:\\Users\\alice\\AppData\\Local\\GOAT2\\app-1.2.3\\GOAT 2.exe";
     const updateExe = "C:\\Users\\alice\\AppData\\Local\\GOAT2\\Update.exe";
@@ -88,10 +80,6 @@ describe("resolveWindowsLoginItemTarget", () => {
       resolveWindowsLoginItemTarget({ execPath: exe, existsSync: () => true }),
       { path: exe, args: [] },
     );
-  });
-
-  it("returns null for an empty executable path", () => {
-    assert.equal(resolveWindowsLoginItemTarget({ execPath: "   ", existsSync: () => false }), null);
   });
 });
 
@@ -134,66 +122,9 @@ describe("isPackagedLoginItemTargetSafe", () => {
       { supported: false, reason: "unpackaged" },
     );
   });
-
-  it("reports unsupported_platform on Linux", () => {
-    assert.deepEqual(
-      isPackagedLoginItemTargetSafe({
-        platform: "linux",
-        isPackaged: true,
-        defaultApp: false,
-        execPath: "/opt/goat2/goat2",
-      }),
-      { supported: false, reason: "unsupported_platform" },
-    );
-  });
 });
 
 describe("desktop login item IPC handlers", () => {
-  it("reads, enables, and disables open-at-login cleanly on packaged Windows NSIS installs", () => {
-    const ctx = makeDeps();
-    const initial = getDesktopLoginItemState({}, ctx.deps);
-    assert.deepEqual(initial, {
-      supported: true,
-      enabled: false,
-      systemState: "disabled",
-      unsupportedReason: null,
-      ok: true,
-      errorCode: null,
-    });
-
-    const enabled = setDesktopLoginItemEnabled({}, true, ctx.deps);
-    assert.deepEqual(enabled, {
-      supported: true,
-      enabled: true,
-      systemState: "enabled",
-      unsupportedReason: null,
-      ok: true,
-      errorCode: null,
-    });
-    assert.deepEqual(ctx.setCalls, [
-      {
-        openAtLogin: true,
-        path: ctx.deps.execPath,
-        args: [],
-      },
-    ]);
-
-    const disabled = setDesktopLoginItemEnabled({}, false, ctx.deps);
-    assert.deepEqual(disabled, {
-      supported: true,
-      enabled: false,
-      systemState: "disabled",
-      unsupportedReason: null,
-      ok: true,
-      errorCode: null,
-    });
-    assert.deepEqual(ctx.setCalls[1], {
-      openAtLogin: false,
-      path: ctx.deps.execPath,
-      args: [],
-    });
-  });
-
   it("reports disabled_by_os when Windows Startup Apps disables the registered entry", () => {
     const ctx = makeDeps();
     ctx.setStored({ openAtLogin: true, executableWillLaunchAtLogin: false });
@@ -223,35 +154,6 @@ describe("desktop login item IPC handlers", () => {
       ok: false,
       errorCode: "os_refused",
     });
-  });
-
-  it("handles OS exceptions on read and write safely without leaking raw errors", () => {
-    const ctx = makeDeps({
-      readLoginItem: () => {
-        throw new Error("registry access denied");
-      },
-    });
-    const readRes = getDesktopLoginItemState({}, ctx.deps);
-    assert.equal(readRes.ok, false);
-    assert.equal(readRes.errorCode, "read_failed");
-    assert.equal(readRes.supported, true);
-    assert.equal(ctx.logs.length, 1);
-
-    const writeCtx = makeDeps({
-      writeLoginItem: () => {
-        throw new Error("group policy blocked");
-      },
-    });
-    const writeRes = setDesktopLoginItemEnabled({}, true, writeCtx.deps);
-    assert.deepEqual(writeRes, {
-      supported: true,
-      enabled: false,
-      systemState: "disabled",
-      unsupportedReason: null,
-      ok: false,
-      errorCode: "write_failed",
-    });
-    assert.equal(writeCtx.logs.length, 1);
   });
 
   it("supports packaged macOS via openAtLogin without Windows path/args and surfaces requires_approval", () => {

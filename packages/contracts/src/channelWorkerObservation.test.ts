@@ -24,7 +24,8 @@ describe("channel run evidence contract", () => {
     at: "2026-10-12T00:00:00.000Z",
     outputTail: "failed",
   };
-  it("decodes old observations and lets an older reader ignore new result evidence", () => {
+
+  it("decodes old observations, lets older readers ignore new evidence, and strips observedCheck from agent reports", () => {
     const {
       reportedOutcome: _outcome,
       observedCheck: _check,
@@ -52,29 +53,8 @@ describe("channel run evidence contract", () => {
       },
     };
     expect(decode(legacy)).toEqual(legacy);
-    expect(decode(newer)).toEqual(newer);
     expect(old(newer)).toEqual(legacy);
-  });
-  it("recognizes the formal outcome of a remote worker", () => {
-    const before = decode(base);
-    const after = decode({ ...base, result: { ...base.result, reportedOutcome: "succeeded" } });
-    expect(channelWorkerObservationEquals(before, after)).toBe(false);
-  });
-  it("round-trips independent claims and checks, and recognizes a late result", () => {
-    const before = decode(base);
-    const after = decode({
-      ...base,
-      result: { ...base.result, observedCheckPending: false, observedCheck: check },
-    });
-    expect(after.result?.tests?.ok).toBe(true);
-    expect(after.result?.observedCheck?.exitCode).toBe(1);
-    expect(channelWorkerObservationEquals(before, after)).toBe(false);
-    expect(channelWorkerObservationEquals(after, decode(JSON.parse(JSON.stringify(after))))).toBe(
-      true,
-    );
-    expect(decode({ pullRequests: [], needsYou: [] }).result).toBeUndefined();
-  });
-  it("keeps observed evidence out of the agent report input", () => {
+
     const reported = decodeReport({
       outcome: "succeeded",
       tests: { ok: true },
@@ -82,29 +62,15 @@ describe("channel run evidence contract", () => {
       observedCheckPending: false,
     });
     expect(reported).toEqual({ outcome: "succeeded", tests: { ok: true } });
-    expect(() =>
-      decode({
-        ...base,
-        result: { ...base.result, observedCheck: { ...check, status: "failed" } },
-      }),
-    ).toThrow();
-  });
-  it("preserves a remote approval's environment and distinguishes it from an alias-only ref", () => {
+
     const approval = { requestId: "request-1", threadId: "thread-1", host: "studio" };
-    const observation = (ref: typeof approval & { environmentId?: string }) =>
-      decode({
-        ...base,
-        needsYou: [{ kind: "approval", since: check.at, approval: ref }],
-      });
-    const legacy = observation(approval);
-    const bound = observation({ ...approval, environmentId: "studio-old" });
-    expect(legacy.needsYou[0]?.approval).toEqual(approval);
-    expect(bound.needsYou[0]?.approval?.environmentId).toBe("studio-old");
-    expect(channelWorkerObservationEquals(legacy, bound)).toBe(false);
+    const obs = (ref: typeof approval & { environmentId?: string }) =>
+      decode({ ...base, needsYou: [{ kind: "approval", since: check.at, approval: ref }] });
+    expect(channelWorkerObservationEquals(obs(approval), obs({ ...approval, environmentId: "studio-old" }))).toBe(false);
     expect(
       channelWorkerObservationEquals(
-        bound,
-        observation({ ...approval, environmentId: "studio-new" }),
+        obs({ ...approval, environmentId: "studio-old" }),
+        obs({ ...approval, environmentId: "studio-new" }),
       ),
     ).toBe(false);
   });

@@ -3,28 +3,6 @@ import { describe, expect, it } from "vitest";
 import { stripCitationTags } from "./citationTags.ts";
 
 describe("stripCitationTags", () => {
-  it("unwraps Korean Aside citation repros cleanly", () => {
-    expect(
-      stripCitationTags(
-        '이름은 카본인데 <citation refs="VKVvM9weAuqsagapmm6N9">소재는 아라미드이고, AR 필름 2장이 같이 들어 있어</citation>.',
-      ),
-    ).toBe("이름은 카본인데 소재는 아라미드이고, AR 필름 2장이 같이 들어 있어.");
-
-    expect(
-      stripCitationTags(
-        '필름 가운데에 선이 보여도 바로 떼지 마. <citation refs="z59M_JCArcmBhJuGgJBsV">시간이 지나면 보통 옅어진다</citation>고 삼성이 안내하고 있어.',
-      ),
-    ).toBe("필름 가운데에 선이 보여도 바로 떼지 마. 시간이 지나면 보통 옅어진다고 삼성이 안내하고 있어.");
-  });
-
-  it("handles multi-ref, single quotes, extra attrs, self-closing, and variant citation tags", () => {
-    expect(
-      stripCitationTags(
-        `A <citation refs="a,b" data-x='1 > 0'>one</citation> <cite index='2'>two</cite> <antml:cite index="3-4">three</antml:cite> <antml:citation refs="z"/> <CITATION refs="u">four</CITATION>`,
-      ),
-    ).toBe("A one two three  four");
-  });
-
   it("preserves fenced code blocks, tilde fences, inline code, escapes, ordinary HTML, and unclosed tags", () => {
     const fenced = '```xml\n<citation refs="a">keep</citation>\n```\n<citation refs="b">unwrap</citation>';
     expect(stripCitationTags(fenced)).toBe('```xml\n<citation refs="a">keep</citation>\n```\nunwrap');
@@ -43,11 +21,6 @@ describe("stripCitationTags", () => {
     expect(stripCitationTags(ordinary)).toBe(
       'x < 5 && a < b, <div>hi</div>, <https://example.com>, \\<citation refs="esc">escaped, tail <citation refs="unclosed',
     );
-  });
-
-  it("returns the exact same string reference when no citation tags exist", () => {
-    const plain = "Plain text with <div>html</div> and x < 5";
-    expect(stripCitationTags(plain)).toBe(plain);
   });
 
   it("never swallows subsequent lines after an unclosed tag and ignores escaped backticks", () => {

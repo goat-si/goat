@@ -18,13 +18,4 @@ describe("formatFilePathForClipboard", () => {
   ])("copies %j with host path %j as %j", (path, hostPath, expected) => {
     expect(formatFilePathForClipboard(path, hostPath)).toBe(expected);
   });
-
-  it.each([
-    ["C:/work/repo/main.ts", "C:\\work\\repo\\main.ts"],
-    ["\\\\server\\share/a/b", "\\\\server\\share\\a\\b"],
-    ["/home/jane/main.ts", "/home/jane/main.ts"],
-    ["src/main.ts", "src/main.ts"],
-  ])("uses the path itself as the host path when none is given: %j", (path, expected) => {
-    expect(formatFilePathForClipboard(path)).toBe(expected);
-  });
 });

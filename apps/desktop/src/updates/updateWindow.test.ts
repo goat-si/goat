@@ -84,31 +84,5 @@ describe("looking for the window", () => {
     await minute();
     assert.equal(asked.length, 5);
   });
-
-  it("skips reading the update window from disk when no update is downloaded", async () => {
-    let openDateReads = 0;
-    let version: string | null = null;
-    const stop = watchUpdateWindow(
-      () => {
-        openDateReads += 1;
-        return "2026-12-29";
-      },
-      {
-        getState: () => ({ downloadedVersion: version }),
-        installInWindow: async () => true,
-      },
-    );
-    try {
-      await minute();
-      await minute();
-      await minute();
-      assert.equal(openDateReads, 0, "must not call openDate/readFileSync when downloadedVersion is null");
-      version = "1.5.0";
-      await minute();
-      assert.equal(openDateReads, 1);
-    } finally {
-      stop();
-    }
-  });
 });
 

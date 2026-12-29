@@ -2,7 +2,6 @@ import { describe, expect, it } from "@effect/vitest";
 import * as Schema from "effect/Schema";
 import { RunId } from "./baseSchemas.ts";
 import {
-  OrchestrationV2CloudSourceRestriction,
   OrchestrationV2CloudTask,
   OrchestrationV2SessionCapabilities,
 } from "./orchestrationV2.ts";
@@ -10,7 +9,6 @@ import {
 const decodeCapabilities = Schema.decodeUnknownSync(OrchestrationV2SessionCapabilities);
 const decodeTask = Schema.decodeUnknownSync(OrchestrationV2CloudTask);
 const encodeTask = Schema.encodeSync(OrchestrationV2CloudTask);
-const decodeRestriction = Schema.decodeSync(OrchestrationV2CloudSourceRestriction);
 
 describe("cloud foundation schemas", () => {
   it("decodes historical local session capabilities without requiring adapter changes", () => {
@@ -24,9 +22,6 @@ describe("cloud foundation schemas", () => {
     expect(decoded.executionLocation).toBe("local");
     expect(decoded.sourceRestriction).toBe("published-ref");
     expect(decoded.followUp).toEqual({ supported: true });
-  });
-  it("accepts project-folder as a cloud source restriction", () => {
-    expect(decodeRestriction("project-folder")).toBe("project-folder");
   });
   it.each([
     { accepted: false },

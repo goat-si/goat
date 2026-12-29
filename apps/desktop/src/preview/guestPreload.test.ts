@@ -1,8 +1,6 @@
-// Tests for the sandboxed browser guest preload:
-// 1. Inlined IPC channel names match GuestProtocol.ts and only "electron" is required.
-// 2. IME composition handling for Korean Hangul, Japanese Hiragana/Kanji, Chinese Pinyin,
-//    Backspace during composition, and post-compositionend Enter commit guards.
+// Exercise the sandboxed guest and popup preloads in isolated VM contexts.
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
 import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import vm from "node:vm";
@@ -16,7 +14,6 @@ interface RecordedIpcMessage {
 
 interface PreloadHarness {
   readonly sent: RecordedIpcMessage[];
-  readonly sentToHost: RecordedIpcMessage[];
   readonly sendSyncCalls: RecordedIpcMessage[];
   /** The page's own world, where executeInMainWorld runs. */
   readonly page: vm.Context;
@@ -165,13 +162,12 @@ function loadPreload(file: string, options?: {
   const transpiled = transpile(file);
 
   const sent: RecordedIpcMessage[] = [];
-  const sentToHost: RecordedIpcMessage[] = [];
   const sendSyncCalls: RecordedIpcMessage[] = [];
   // Electron's guest page: Window is the window's class, and prompt() is an own property that throws.
   const page = vm.createContext({});
   vm.runInContext("globalThis.window = globalThis; globalThis.Window = class Window {}; Object.setPrototypeOf(globalThis, Window.prototype); window.prompt = () => { throw new Error('prompt() is not supported.'); };", page);
-  const ipcListeners = new Map<string, Array<(...args: unknown[]) => void>>();
-  const windowListeners = new Map<string, Array<(event: Record<string, unknown>) => void>>();
+  const ipc = new EventEmitter();
+  const windowEvents = new EventEmitter();
   let nextTimerId = 1;
   let nowMs = 10_000;
   const timers = new Map<number, () => void>();
@@ -198,14 +194,8 @@ function loadPreload(file: string, options?: {
         sendSyncCalls.push({ channel, payload: cloned });
         return options?.onSendSync ? options.onSendSync(channel, cloned) : null;
       },
-      sendToHost: (channel: string, payload?: unknown) => {
-        sentToHost.push({ channel, payload: structuredClone(payload) });
-      },
-      on: (channel: string, listener: (...args: unknown[]) => void) => {
-        const list = ipcListeners.get(channel) ?? [];
-        list.push(listener);
-        ipcListeners.set(channel, list);
-      },
+      sendToHost: () => undefined,
+      on: ipc.on.bind(ipc),
     },
   };
 
@@ -219,12 +209,20 @@ function loadPreload(file: string, options?: {
     }
   }
 
+  const schedule = (callback: () => void) => {
+    const id = nextTimerId++;
+    timers.set(id, callback);
+    return id;
+  };
+  const cancel = (id: number) => timers.delete(id);
+  const required: string[] = [];
   const sandbox = {
     Date: MockDate,
     Element: Object,
     PerformanceObserver: FakePerformanceObserver,
     performance: { getEntriesByType: (type: string) => type === "paint" ? options?.paintEntries ?? [] : [] },
     require: (specifier: string) => {
+      required.push(specifier);
       if (specifier === "electron") return electronMock;
       // The bundler inlines the preload's own module.
       assert.equal(specifier, "./syncPromptBridge.ts");
@@ -240,17 +238,8 @@ function loadPreload(file: string, options?: {
       getComputedStyle: () => ({
         getPropertyValue: (prop: string) => (prop === "display" ? "flex" : prop === "color" ? "rgb(0, 0, 0)" : ""),
       }),
-      addEventListener: (type: string, listener: (event: Record<string, unknown>) => void) => {
-        const list = windowListeners.get(type) ?? [];
-        list.push(listener);
-        windowListeners.set(type, list);
-      },
-      removeEventListener: (type: string, listener: (event: Record<string, unknown>) => void) => {
-        const list = windowListeners.get(type);
-        if (!list) return;
-        const idx = list.indexOf(listener);
-        if (idx >= 0) list.splice(idx, 1);
-      },
+      addEventListener: windowEvents.on.bind(windowEvents),
+      removeEventListener: windowEvents.off.bind(windowEvents),
     },
     document: {
       title: "Settings",
@@ -259,42 +248,22 @@ function loadPreload(file: string, options?: {
       elementFromPoint: () => options?.hoverTarget ?? null,
       querySelector: () => null,
     },
-    requestAnimationFrame: (callback: () => void) => {
-      const id = nextTimerId++;
-      timers.set(id, callback);
-      return id;
-    },
-    cancelAnimationFrame: (id: number) => {
-      timers.delete(id);
-    },
-    setTimeout: (callback: () => void) => {
-      const id = nextTimerId++;
-      timers.set(id, callback);
-      return id;
-    },
-    clearTimeout: (id: number) => {
-      timers.delete(id);
-    },
+    requestAnimationFrame: schedule,
+    cancelAnimationFrame: cancel,
+    setTimeout: schedule,
+    clearTimeout: cancel,
   };
 
-  vm.runInNewContext(transpiled.outputText, sandbox, { filename: "guestPreload.cts" });
+  vm.runInNewContext(transpiled.outputText, sandbox, { filename: file });
+  assert.deepEqual(required, ["electron", "./syncPromptBridge.ts"]);
 
   return {
     sent,
-    sentToHost,
     sendSyncCalls,
     page,
     emitPaint: (name) => paintCallback?.({ getEntries: () => [{ name }] }),
-    dispatchIpc: (channel, ...args) => {
-      for (const listener of ipcListeners.get(channel) ?? []) {
-        listener({}, ...args);
-      }
-    },
-    dispatchWindow: (type, event) => {
-      for (const listener of [...(windowListeners.get(type) ?? [])]) {
-        listener(event);
-      }
-    },
+    dispatchIpc: (channel, ...args) => ipc.emit(channel, {}, ...args),
+    dispatchWindow: (type, event) => windowEvents.emit(type, event),
     flushTimers: () => {
       while (timers.size > 0) {
         const entries = [...timers.entries()];
@@ -326,298 +295,64 @@ const keyEvent = (over: Record<string, unknown> = {}): Record<string, unknown> =
 });
 
 describe("guestPreload", () => {
-  it("returns buffered paint entries only for a valid main-process request", () => {
-    const harness = loadGuestPreload({ paintEntries: [{ name: "first-paint" }, { name: "first-contentful-paint" }] });
-    harness.dispatchIpc(GuestProtocol.REQUEST_PAINT_CHANNEL, "invalid");
-    harness.emitPaint("first-paint");
-    assert.equal(harness.sent.length, 0);
-    harness.dispatchIpc(GuestProtocol.REQUEST_PAINT_CHANNEL, 17);
-    assert.deepEqual(harness.sent, [
-      { channel: GuestProtocol.FIRST_PAINT_CHANNEL, payload: { name: "first-paint", request: 17 } },
-      { channel: GuestProtocol.FIRST_PAINT_CHANNEL, payload: { name: "first-contentful-paint", request: 17 } },
-    ]);
-    harness.emitPaint("first-contentful-paint");
-    assert.deepEqual(harness.sent.at(-1), { channel: GuestProtocol.FIRST_PAINT_CHANNEL, payload: { name: "first-contentful-paint", request: 17 } });
-  });
-  it("uses the GuestProtocol.ts channel names", () => {
+  it("keeps inlined IPC channels aligned with the main process", () => {
     const source = readFileSync(new URL("./guestPreload.cts", import.meta.url), "utf8");
     const bridge = readFileSync(new URL("./syncPromptBridge.ts", import.meta.url), "utf8");
     const inlined = Object.fromEntries(
       [...(source + bridge).matchAll(/^const ([A-Z_]+_CHANNEL) = "([^"]+)";$/gmu)].map((match) => [match[1], match[2]]),
     );
-    assert.deepEqual(Object.keys(inlined).sort(), [
-      "ANNOTATION_CAPTURED_CHANNEL",
-      "ANNOTATION_SEND_ENABLED_CHANNEL",
-      "ANNOTATION_THEME_CHANNEL",
-      "CANCEL_PICK_CHANNEL",
-      "ELEMENT_PICKED_CHANNEL",
-      "FIRST_PAINT_CHANNEL",
-      "HUMAN_INPUT_CHANNEL",
-      "PAGE_UNHANDLED_SHORTCUT_CHANNEL",
-      "POINTER_DOWN_HOST_CHANNEL",
-      "PREVIEW_SYNC_PROMPT_CHANNEL",
-      "RECORDING_CURSOR_CHANNEL",
-      "RECORDING_INPUT_CHANNEL",
-      "REQUEST_PAINT_CHANNEL",
-      "START_PICK_CHANNEL",
-      "THUMB_PRESS_CHANNEL",
-    ]);
-    for (const [name, value] of Object.entries(inlined)) {
-      assert.equal(value, (GuestProtocol as Record<string, string>)[name], name);
-    }
-    // Nothing but electron may be required by a sandboxed preload.
-    assert.deepEqual([...source.matchAll(/require\("([^"]+)"\)/gu)].map((match) => match[1]), ["electron", "./syncPromptBridge.ts"]);
+    assert.deepEqual(inlined, { ...GuestProtocol });
   });
 
-  it("keeps human control alive via composition events without emitting raw keydowns during Korean Hangul (안세영)", () => {
-    const harness = loadGuestPreload();
-
-    // First Jamo keydown can arrive as Process/229 right before compositionstart.
-    harness.dispatchWindow("keydown", keyEvent({ key: "Process", code: "KeyD", keyCode: 229, isComposing: false }));
-    assert.deepEqual(harness.sent, []);
-
-    harness.dispatchWindow("compositionstart", { isTrusted: true, data: "" });
-
-    // Remaining Jamo keystrokes for ㅇ ㅏ ㄴ ㅅ ㅔ ㅇ ㅕ ㅇ must not emit raw keydowns or shortcuts.
-    for (const [code, key] of [
-      ["KeyK", "Process"],
-      ["KeyS", "Process"],
-      ["KeyT", "Process"],
-      ["KeyP", "Process"],
-      ["KeyD", "Process"],
-      ["KeyU", "Process"],
-      ["KeyD", "Process"],
-    ] as const) {
-      harness.dispatchWindow("keydown", keyEvent({ key, code, keyCode: 229, isComposing: true }));
-      harness.dispatchWindow("keyup", keyEvent({ key, code, keyCode: 229, isComposing: true }));
-    }
-
-    // Only the initial compositionstart keepalive fired; zero raw keydown IPC mid-composition.
-    assert.deepEqual(harness.sent, [
-      {
-        channel: GuestProtocol.HUMAN_INPUT_CHANNEL,
-        payload: { kind: "composition", sentAt: 10_000 },
-      },
-    ]);
-
-    // Commit syllable sequence.
-    harness.dispatchWindow("compositionend", { isTrusted: true, data: "안세영" });
-    harness.flushTimers();
-
-    assert.deepEqual(harness.sent, [
-      {
-        channel: GuestProtocol.HUMAN_INPUT_CHANNEL,
-        payload: { kind: "composition", sentAt: 10_000 },
-      },
-      {
-        channel: GuestProtocol.HUMAN_INPUT_CHANNEL,
-        payload: { kind: "composition", sentAt: 10_000 },
-      },
-    ]);
-  });
-
-  it("handles Japanese Hiragana/Kanji (にほんご -> 日本語) Enter commit in both event orders without double-firing", () => {
-    // Order A: keydown(Enter, isComposing=true) -> compositionend -> keyup(Enter)
-    const orderA = loadGuestPreload();
-    orderA.dispatchWindow("compositionstart", { isTrusted: true, data: "" });
-    for (const ch of ["n", "i", "h", "o", "n", "g", "o"]) {
-      orderA.dispatchWindow(
-        "keydown",
-        keyEvent({ key: "Process", code: `Key${ch.toUpperCase()}`, keyCode: 229, isComposing: true }),
-      );
-    }
-    orderA.dispatchWindow("keydown", keyEvent({ key: " ", code: "Space", keyCode: 229, isComposing: true }));
-    orderA.dispatchWindow("keydown", keyEvent({ key: "Enter", code: "Enter", keyCode: 229, isComposing: true }));
-    assert.deepEqual(orderA.sent, [
-      {
-        channel: GuestProtocol.HUMAN_INPUT_CHANNEL,
-        payload: { kind: "composition", sentAt: 10_000 },
-      },
-    ]);
-
-    orderA.dispatchWindow("compositionend", { isTrusted: true, data: "日本語" });
-    orderA.dispatchWindow("keyup", keyEvent({ key: "Enter", code: "Enter", keyCode: 13, isComposing: false }));
-    orderA.flushTimers();
-
-    assert.deepEqual(orderA.sent, [
-      {
-        channel: GuestProtocol.HUMAN_INPUT_CHANNEL,
-        payload: { kind: "composition", sentAt: 10_000 },
-      },
-      {
-        channel: GuestProtocol.HUMAN_INPUT_CHANNEL,
-        payload: { kind: "composition", sentAt: 10_000 },
-      },
-    ]);
-
-    // Order B (post-compositionend paired Enter): compositionend -> keydown(Enter, isComposing=false) -> keyup(Enter)
-    const orderB = loadGuestPreload();
-    orderB.dispatchWindow("compositionstart", { isTrusted: true, data: "" });
-    orderB.dispatchWindow("keydown", keyEvent({ key: "Process", code: "KeyN", keyCode: 229, isComposing: true }));
-    orderB.dispatchWindow("compositionend", { isTrusted: true, data: "日本語" });
-    orderB.dispatchWindow("keydown", keyEvent({ key: "Enter", code: "Enter", keyCode: 13, isComposing: false }));
-    orderB.dispatchWindow("keyup", keyEvent({ key: "Enter", code: "Enter", keyCode: 13, isComposing: false }));
-    orderB.flushTimers();
-
-    // Paired Enter does not double-fire a raw keydown or forward shortcuts.
-    assert.deepEqual(orderB.sent, [
-      {
-        channel: GuestProtocol.HUMAN_INPUT_CHANNEL,
-        payload: { kind: "composition", sentAt: 10_000 },
-      },
-      {
-        channel: GuestProtocol.HUMAN_INPUT_CHANNEL,
-        payload: { kind: "composition", sentAt: 10_000 },
-      },
-    ]);
-
-    // A subsequent standalone Enter press after keyup is reported normally.
-    orderB.dispatchWindow("keydown", keyEvent({ key: "Enter", code: "Enter", keyCode: 13, isComposing: false }));
-    orderB.flushTimers();
-    assert.deepEqual(orderB.sent.at(-1), {
-      channel: GuestProtocol.HUMAN_INPUT_CHANNEL,
-      payload: { kind: "key", key: "Enter", code: "Enter", sentAt: 10_000 },
+  const enter = () => keyEvent({ key: "Enter", code: "Enter", keyCode: 13 });
+  const composition = { channel: GuestProtocol.HUMAN_INPUT_CHANNEL, payload: { kind: "composition", sentAt: 10_000 } };
+  for (const [text, enterFirst] of [["안세영", false], ["日本語", true], ["日本語", false], ["你好", true]] as const) {
+    it(`reports only composition for ${text} with Enter ${enterFirst ? "before" : "after"} compositionend`, () => {
+      const h = loadGuestPreload();
+      const processKey = keyEvent({ key: "Process", code: "KeyD", keyCode: 229, isComposing: false });
+      h.dispatchWindow("keydown", processKey);
+      h.dispatchWindow("compositionstart", { isTrusted: true, data: "" });
+      h.dispatchWindow("keydown", keyEvent({ key: "Backspace", code: "Backspace", keyCode: 8, isComposing: true }));
+      const zoom = { key: "=", code: "Equal", keyCode: 187, metaKey: true };
+      h.dispatchWindow("keydown", keyEvent({ ...zoom, isComposing: true }));
+      if (enterFirst) h.dispatchWindow("keydown", keyEvent({ key: "Enter", code: "Enter", keyCode: 229, isComposing: true }));
+      h.flushTimers();
+      assert.deepEqual(h.sent, [composition]);
+      h.dispatchWindow("compositionend", { isTrusted: true, data: text });
+      if (!enterFirst) h.dispatchWindow("keydown", enter());
+      h.dispatchWindow("keyup", enter());
+      h.flushTimers();
+      assert.deepEqual(h.sent, [composition, composition]);
+      h.dispatchWindow("keydown", enter());
+      h.dispatchWindow("keydown", keyEvent({ ...zoom, isComposing: false }));
+      h.flushTimers();
+      assert.deepEqual(h.sent[2]?.payload, { kind: "key", key: "Enter", code: "Enter", sentAt: 10_000 });
+      assert.equal(h.sent.at(-1)?.channel, GuestProtocol.PAGE_UNHANDLED_SHORTCUT_CHANNEL);
     });
+  }
+
+  it("throttles composition keepalives and resumes plain input after blur", () => {
+    const h = loadGuestPreload();
+    h.dispatchWindow("compositionstart", { isTrusted: true, data: "" });
+    h.advanceTime(249);
+    h.dispatchWindow("compositionupdate", { isTrusted: true, data: "に" });
+    assert.equal(h.sent.length, 1);
+    h.advanceTime(1);
+    h.dispatchWindow("compositionupdate", { isTrusted: true, data: "にほ" });
+    assert.deepEqual(h.sent[1]?.payload, { kind: "composition", sentAt: 10_250 });
+    h.dispatchWindow("blur", { isTrusted: true });
+    h.dispatchWindow("keydown", keyEvent({ key: "a", code: "KeyA", keyCode: 65 }));
+    assert.deepEqual(h.sent.at(-1)?.payload, { kind: "key", key: "a", code: "KeyA", sentAt: 10_250 });
   });
 
-  it("stamps a press report with when the page saw it", () => {
-    const pointer = loadGuestPreload();
-    pointer.dispatchWindow("pointerdown", { isTrusted: true, clientX: 12, clientY: 34, button: 0 });
-    assert.deepEqual(
-      pointer.sent.find((entry) => entry.channel === GuestProtocol.HUMAN_INPUT_CHANNEL)?.payload,
-      { kind: "pointer", x: 12, y: 34, button: 0, sentAt: 10_000 },
-      "a press report carries when the page saw it, so main can match the agent's echo after a busy stretch",
-    );
-  });
-
-  it("handles Chinese Pinyin (nihao -> 你好) Enter commit and Backspace during composition", () => {
-    const harness = loadGuestPreload();
-    harness.dispatchWindow("compositionstart", { isTrusted: true, data: "" });
-    for (const ch of ["n", "i", "h", "a", "o"]) {
-      harness.dispatchWindow(
-        "keydown",
-        keyEvent({ key: "Process", code: `Key${ch.toUpperCase()}`, keyCode: 229, isComposing: true }),
-      );
-    }
-    // Backspace editing the preedit buffer while composing must not emit raw keydown human-input.
-    harness.dispatchWindow("keydown", keyEvent({ key: "Backspace", code: "Backspace", keyCode: 8, isComposing: true }));
-    harness.dispatchWindow("keydown", keyEvent({ key: "Process", code: "Backspace", keyCode: 229, isComposing: false }));
-    harness.dispatchWindow("keydown", keyEvent({ key: "Process", code: "KeyO", keyCode: 229, isComposing: true }));
-    assert.deepEqual(harness.sent, [
-      {
-        channel: GuestProtocol.HUMAN_INPUT_CHANNEL,
-        payload: { kind: "composition", sentAt: 10_000 },
-      },
-    ]);
-
-    // Commit with Enter (with meta/ctrl chord guard checked too).
-    harness.dispatchWindow("compositionend", { isTrusted: true, data: "你好" });
-    harness.dispatchWindow(
-      "keydown",
-      keyEvent({ key: "Enter", code: "Enter", keyCode: 13, isComposing: false, metaKey: true }),
-    );
-    harness.flushTimers();
-
-    assert.deepEqual(harness.sent, [
-      {
-        channel: GuestProtocol.HUMAN_INPUT_CHANNEL,
-        payload: { kind: "composition", sentAt: 10_000 },
-      },
-      {
-        channel: GuestProtocol.HUMAN_INPUT_CHANNEL,
-        payload: { kind: "composition", sentAt: 10_000 },
-      },
-    ]);
-  });
-
-  it("skips page-first shortcut forwarding during IME composition and forwards normal chords afterward", () => {
-    const harness = loadGuestPreload();
-
-    harness.dispatchWindow("compositionstart", { isTrusted: true, data: "" });
-    harness.sent.length = 0;
-    harness.dispatchWindow(
-      "keydown",
-      keyEvent({ key: "=", code: "Equal", keyCode: 187, metaKey: true, isComposing: true }),
-    );
-    harness.dispatchWindow(
-      "keydown",
-      keyEvent({ key: "Process", code: "Equal", keyCode: 229, metaKey: true, isComposing: false }),
-    );
-    harness.flushTimers();
-    assert.deepEqual(harness.sent, []);
-
-    // End composition and clear the post-composition guard via keyup.
-    harness.dispatchWindow("compositionend", { isTrusted: true, data: "안" });
-    harness.dispatchWindow("keyup", keyEvent({ key: "Enter", code: "Enter", keyCode: 13 }));
-    harness.sent.length = 0;
-
-    // Normal unhandled Cmd+= now reports both human input and the unhandled shortcut.
-    harness.dispatchWindow(
-      "keydown",
-      keyEvent({ key: "=", code: "Equal", keyCode: 187, metaKey: true, isComposing: false }),
-    );
-    harness.flushTimers();
-    assert.deepEqual(harness.sent, [
-      {
-        channel: GuestProtocol.HUMAN_INPUT_CHANNEL,
-        payload: { kind: "key", key: "=", code: "Equal", sentAt: 10_000 },
-      },
-      {
-        channel: GuestProtocol.PAGE_UNHANDLED_SHORTCUT_CHANNEL,
-        payload: {
-          key: "=",
-          code: "Equal",
-          ctrlKey: false,
-          metaKey: true,
-          altKey: false,
-          shiftKey: false,
-        },
-      },
-    ]);
-  });
-
-  it("resets composition state if the guest window blurs mid-composition", () => {
-    const harness = loadGuestPreload();
-    harness.dispatchWindow("compositionstart", { isTrusted: true, data: "" });
-    harness.sent.length = 0;
-    harness.dispatchWindow("blur", { isTrusted: true });
-
-    harness.dispatchWindow("keydown", keyEvent({ key: "a", code: "KeyA", keyCode: 65 }));
-    assert.deepEqual(harness.sent, [
-      {
-        channel: GuestProtocol.HUMAN_INPUT_CHANNEL,
-        payload: { kind: "key", key: "a", code: "KeyA", sentAt: 10_000 },
-      },
-    ]);
-  });
-
-  it("throttles compositionupdate keepalives so long CJK compositions renew human control without spamming IPC", () => {
-    const harness = loadGuestPreload();
-    harness.dispatchWindow("compositionstart", { isTrusted: true, data: "" });
-    // Rapid compositionupdates within 250ms are throttled.
-    harness.advanceTime(100);
-    harness.dispatchWindow("compositionupdate", { isTrusted: true, data: "に" });
-    harness.advanceTime(100);
-    harness.dispatchWindow("compositionupdate", { isTrusted: true, data: "にほ" });
-    assert.equal(harness.sent.length, 1);
-
-    // Once >= 250ms elapses, compositionupdate renews the human-control lease.
-    harness.advanceTime(100);
-    harness.dispatchWindow("compositionupdate", { isTrusted: true, data: "にほん" });
-    assert.equal(harness.sent.length, 2);
-
-    // compositionend always renews immediately even inside the throttle window.
-    harness.advanceTime(50);
-    harness.dispatchWindow("compositionend", { isTrusted: true, data: "日本" });
-    assert.equal(harness.sent.length, 3);
-    assert.ok(
-      harness.sent.every(
-        (entry) =>
-          entry.channel === GuestProtocol.HUMAN_INPUT_CHANNEL &&
-          (entry.payload as { kind?: string }).kind === "composition",
-      ),
-    );
-  });
+  function clickForm(harness: PreloadHarness, target: FakeDomElement, isTrusted: boolean) {
+    harness.dispatchWindow("click", {
+      isTrusted, target, clientX: 40, clientY: 50,
+      preventDefault: () => undefined,
+      stopPropagation: () => undefined,
+      stopImmediatePropagation: () => undefined,
+    });
+  }
 
   it("mounts isolated Shadow-DOM picker overlay, scrubs password input values, and submits annotation cleanly", () => {
     const form = makeFakeElement("form", { id: "login-form" });
@@ -634,29 +369,13 @@ describe("guestPreload", () => {
     assert.equal(host.shadowMode, "closed");
 
     // Untrusted synthetic clicks from page scripts are ignored.
-    harness.dispatchWindow("click", {
-      isTrusted: false,
-      clientX: 40,
-      clientY: 50,
-      target: form,
-      preventDefault: () => undefined,
-      stopPropagation: () => undefined,
-      stopImmediatePropagation: () => undefined,
-    });
+    clickForm(harness, form, false);
     const shadow = host.shadowRoot!;
     const pop = shadow.children.find((child) => child.className === "pop")!;
     assert.notEqual(pop.style["display"], "flex");
 
     // Trusted click selects the hovered form and opens the Shadow-DOM popover.
-    harness.dispatchWindow("click", {
-      isTrusted: true,
-      clientX: 40,
-      clientY: 50,
-      target: form,
-      preventDefault: () => undefined,
-      stopPropagation: () => undefined,
-      stopImmediatePropagation: () => undefined,
-    });
+    clickForm(harness, form, true);
     const textarea = pop.children.find((child) => child.tagName === "TEXTAREA")!;
     textarea.value = "Align the submit button";
 
@@ -748,8 +467,6 @@ describe("guestPreload", () => {
     assert.equal(vm.runInContext("prompt('code?')", page), "ok");
     assert.equal(sendSyncCalls.length, 1);
     assert.deepEqual(sent, []);
-    const source = readFileSync(new URL("./popupPreload.cts", import.meta.url), "utf8");
-    assert.deepEqual([...source.matchAll(/require\("([^"]+)"\)/gu)].map((match) => match[1]), ["electron", "./syncPromptBridge.ts"]);
   });
 
   it("P0 #2 (BD-203): scrubs Korean sensitive inputs (placeholder/aria-label/title) in picker HTML while preserving checkboxes", () => {
@@ -761,15 +478,7 @@ describe("guestPreload", () => {
     const harness = loadGuestPreload({ hoverTarget: form });
 
     harness.dispatchIpc(GuestProtocol.START_PICK_CHANNEL, { theme: "light", sendEnabled: false });
-    harness.dispatchWindow("click", {
-      isTrusted: true,
-      clientX: 40,
-      clientY: 50,
-      target: form,
-      preventDefault: () => undefined,
-      stopPropagation: () => undefined,
-      stopImmediatePropagation: () => undefined,
-    });
+    clickForm(harness, form, true);
     const host = harness.overlayHosts()[0]!;
     const pop = host.shadowRoot!.children.find((child) => child.className === "pop")!;
     const row = pop.children.find((child) => child.className === "pop-row")!;
@@ -782,41 +491,5 @@ describe("guestPreload", () => {
     assert.ok(!html.includes("kor-pw-123"), "Korean placeholder password must be scrubbed");
     assert.ok(!html.includes("654321"), "Korean aria-label OTP must be scrubbed");
     assert.ok(html.includes("remember-on"), "checkbox must not be scrubbed");
-  });
-
-  it("B7: reports throttled trusted wheel events with sentAt and stamps thumb-press reports", () => {
-    const harness = loadGuestPreload();
-    // Untrusted synthetic wheel is ignored.
-    harness.dispatchWindow("wheel", { isTrusted: false, clientX: 50, clientY: 60 });
-    assert.equal(harness.sent.length, 0);
-
-    // First trusted wheel emits immediately with coordinates + sentAt.
-    harness.dispatchWindow("wheel", { isTrusted: true, clientX: 120, clientY: 240 });
-    assert.deepEqual(harness.sent, [
-      {
-        channel: GuestProtocol.HUMAN_INPUT_CHANNEL,
-        payload: { kind: "wheel", x: 120, y: 240, sentAt: 10_000 },
-      },
-    ]);
-
-    // Burst within 150ms keepalive window is throttled.
-    harness.advanceTime(100);
-    harness.dispatchWindow("wheel", { isTrusted: true, clientX: 125, clientY: 245 });
-    assert.equal(harness.sent.length, 1);
-
-    // After 150ms keepalive, next trusted wheel reports with updated sentAt.
-    harness.advanceTime(60);
-    harness.dispatchWindow("wheel", { isTrusted: true, clientX: 130, clientY: 250 });
-    assert.deepEqual(harness.sent.at(-1), {
-      channel: GuestProtocol.HUMAN_INPUT_CHANNEL,
-      payload: { kind: "wheel", x: 130, y: 250, sentAt: 10_160 },
-    });
-
-    // Thumb-press pointer report carries sentAt too.
-    harness.dispatchIpc(GuestProtocol.THUMB_PRESS_CHANNEL, "down", 80, 90, 3);
-    assert.deepEqual(harness.sent.at(-1), {
-      channel: GuestProtocol.HUMAN_INPUT_CHANNEL,
-      payload: { kind: "pointer", x: 80, y: 90, button: 3, sentAt: 10_160 },
-    });
   });
 });

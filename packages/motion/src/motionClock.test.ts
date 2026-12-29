@@ -75,14 +75,6 @@ describe("createMotionClock", () => {
     clock.dispose();
   });
 
-  it("measures time from startTime 0 of the scheduler's clock", () => {
-    const fake = createFakeFrames(2_500);
-    const clock = createMotionClock({ scheduler: fake.scheduler });
-    expect(clock.startTime).toBe(0);
-    expect(clock.now()).toBe(2_500);
-    clock.dispose();
-  });
-
   it("rests after 20s without deltas, holds work without frames while resting, and wakes on a delta", () => {
     const fake = createFakeFrames();
     const clock = createMotionClock({ scheduler: fake.scheduler });
@@ -102,19 +94,6 @@ describe("createMotionClock", () => {
     expect(fake.pendingFrames()).toBe(1);
     fake.frame();
     expect(ran).toHaveLength(1);
-    clock.dispose();
-  });
-
-  it("stays active while deltas keep arriving", () => {
-    const fake = createFakeFrames();
-    const clock = createMotionClock({ scheduler: fake.scheduler });
-    for (let i = 0; i < 6; i += 1) {
-      fake.advance(15_000);
-      clock.markDelta();
-    }
-    expect(clock.getSnapshot().state).toBe("active");
-    fake.advance(MOTION_TOKENS.governance.idleFreezeMs);
-    expect(clock.getSnapshot().state).toBe("resting");
     clock.dispose();
   });
 

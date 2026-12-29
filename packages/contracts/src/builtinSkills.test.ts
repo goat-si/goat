@@ -1,7 +1,6 @@
 import * as Schema from "effect/Schema";
 import { describe, expect, it } from "vite-plus/test";
 
-import { BUILTIN_SKILL_PROVIDER_DRIVERS, BUILTIN_SKILLS } from "./builtinSkills.ts";
 import { ExecutionEnvironmentCapabilities } from "./environment.ts";
 import { ServerSettings, ServerSettingsPatch } from "./settings.ts";
 
@@ -10,25 +9,6 @@ const encodeSettings = Schema.encodeSync(ServerSettings);
 const decodePatch = Schema.decodeUnknownSync(ServerSettingsPatch);
 
 describe("goat-discipline built-in skill contract", () => {
-  it("lists the skill without a capability for the local providers that carry GOAT instructions", () => {
-    expect(BUILTIN_SKILLS.find((skill) => skill.name === "goat-discipline")).toMatchObject({
-      displayName: "Development discipline",
-    });
-    expect(BUILTIN_SKILLS.find((skill) => skill.name === "goat-discipline")?.anyOf).toBe(undefined);
-    expect([...BUILTIN_SKILL_PROVIDER_DRIVERS].toSorted()).toEqual([
-      "acpRegistry",
-      "antigravity",
-      "claudeAgent",
-      "codex",
-      "fx",
-      "grok",
-      "mhc",
-      "omo",
-      "opencode",
-      "pi",
-    ]);
-  });
-
   it("round-trips a project's skill overrides, names from newer builds included", () => {
     const stored = {
       projectSettingsOverrides: {

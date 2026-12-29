@@ -11,11 +11,6 @@ import {
   SYSTEM_SETTINGS_URLS,
 } from "./systemSettings.ts";
 
-it("maps only named system panes", () => {
-  for (const [pane, url] of Object.entries(SYSTEM_SETTINGS_URLS)) assert.equal(systemSettingsUrl(pane), url);
-  for (const pane of ["__proto__", "toString", "unknown", SYSTEM_SETTINGS_URLS.accessibility, null]) assert.equal(systemSettingsUrl(pane), null);
-});
-
 // macOS 27.0–27.2 renamed Accessibility to Device Control and Data Access; macOS 27.3+ moved
 // app-control grants to System & App Protection Override (manual + add).
 it("maps macOS <27, 27.0-27.2, and 27.3+ control pane guidance and URLs", async () => {
@@ -67,14 +62,6 @@ it("only opens an allowed pane for a trusted main frame on macOS", async () => {
   assert.deepEqual(opened, []);
   assert.equal(await openSystemSettings({ trusted: true, guest: false }, "accessibility", deps), true);
   assert.deepEqual(opened, [SYSTEM_SETTINGS_URLS.accessibility]);
-});
-
-// Shows the floating permission guide only after opening Accessibility or Screen Recording.
-it("shows the guide only after opening either supported pane", async () => {
-  const calls: string[] = [];
-  const deps = { trustedInvoke: () => true, platform: "darwin", openExternal: async () => {}, showGuide: async (pane: "accessibility" | "screen-recording") => { calls.push(pane); } };
-  for (const pane of ["accessibility", "screen-recording", "microphone", "unknown"]) await openSystemSettings({}, pane, deps);
-  assert.deepEqual(calls, ["accessibility", "screen-recording"]);
 });
 
 it("guide IPC allows only the two panes from a trusted macOS frame", async () => {

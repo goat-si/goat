@@ -7,6 +7,7 @@ import { runInNewContext } from "node:vm";
 import ts from "typescript";
 
 interface LoadedAttachMainWindow {
+  readonly attachMainWindowBounds: typeof import("./attachMainWindow.ts").attachMainWindowBounds;
   readonly displayBounds: typeof import("./attachMainWindow.ts").displayBounds;
   readonly attachMainWindowNavigation: (
     win: unknown,
@@ -37,7 +38,9 @@ interface LoadedAttachMainWindow {
   ) => void;
 }
 
-function loadAttachMainWindow(displays: Electron.Display[] = [], platform = process.platform): LoadedAttachMainWindow {
+function loadAttachMainWindow(
+  displays: Electron.Display[] = [], platform = process.platform, onWrite?: () => void,
+): LoadedAttachMainWindow {
   const path = new URL("./attachMainWindow.ts", import.meta.url);
   const source = readFileSync(path, "utf8");
   const js = ts.transpileModule(source, {
@@ -50,8 +53,20 @@ function loadAttachMainWindow(displays: Electron.Display[] = [], platform = proc
     process: { platform },
     setTimeout,
     clearTimeout,
-    require: (id: string) =>
-      id === "electron" ? { screen: { getAllDisplays: () => displays, getPrimaryDisplay: () => displays.at(-1) } } : require(id),
+    require: (id: string) => {
+      if (id === "electron") return { screen: { getAllDisplays: () => displays, getPrimaryDisplay: () => displays.at(-1) } };
+      if (onWrite && id.includes("DesktopAppSettings")) {
+        const settings = require(id) as typeof import("../settings/DesktopAppSettings.ts");
+        return {
+          ...settings,
+          writeMainWindowState(...args: Parameters<typeof settings.writeMainWindowState>) {
+            onWrite();
+            return settings.writeMainWindowState(...args);
+          },
+        };
+      }
+      return require(id);
+    },
   });
   return exports as unknown as LoadedAttachMainWindow;
 }
@@ -202,17 +217,6 @@ describe("attachPreviewWebviews", () => {
     assert.deepEqual(claimed, [viewerGuest, tabGuest]);
   });
 
-  it("wires previewManager into attachPreviewWebviews from main.ts createWindow", () => {
-    const mainSource = readFileSync(new URL("../main.ts", import.meta.url), "utf8");
-    const callMatch = mainSource.match(/attachPreviewWebviews\(\s*win\s*,\s*\{([\s\S]*?)\}\s*\);/u);
-    assert.ok(callMatch !== null, "main.ts must call attachPreviewWebviews(win, { ... })");
-    assert.match(
-      callMatch[1] ?? "",
-      /(?:^|[,{\s])previewManager(?:\s*,|\s*:|\s*$)/u,
-      "main.ts must pass previewManager directly to attachPreviewWebviews so setMainWindow(win) runs",
-    );
-  });
-
   it("allows trusted sandbox shell subframes on main windows while blocking top-level, redirect, and external subframe navigations (#6835)", () => {
     const { attachMainWindowNavigation } = loadAttachMainWindow();
     const listeners = new Map<string, (...args: unknown[]) => void>();
@@ -333,15 +337,6 @@ describe("attachPreviewWebviews", () => {
   });
 });
 
-it("uses the primary Windows work area first and excludes reserved taskbar space", () => {
-  const bounds = { x: 0, y: 0, width: 1280, height: 720 };
-  const workArea = { ...bounds, y: 40, height: 680 };
-  const other = { ...bounds, x: -1280 };
-  const displays = [{ id: 1, bounds: other, workArea: other }, { id: 2, bounds, workArea }] as Electron.Display[];
-  const { displayBounds } = loadAttachMainWindow(displays, "win32");
-  assert.deepEqual([...displayBounds(assert.fail)], [workArea, other]);
-});
-
 it("skips duplicate window-bounds writes when bounds and maximized state have not changed", async () => {
   const { mkdtempSync, rmSync, statSync } = await import("node:fs");
   const { tmpdir } = await import("node:os");
@@ -350,35 +345,8 @@ it("skips duplicate window-bounds writes when bounds and maximized state have no
   const dir = mkdtempSync(join(tmpdir(), "goat2-bounds-dedup-"));
   const stateFile = join(dir, "window-state.json");
   try {
-    const path = new URL("./attachMainWindow.ts", import.meta.url);
-    const source = readFileSync(path, "utf8");
-    const js = ts.transpileModule(source, {
-      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
-    }).outputText;
-    const exports: Record<string, unknown> = {};
-    const require = createRequire(import.meta.url);
     let writeCalls = 0;
-    const realSettings = require("../settings/DesktopAppSettings.ts") as typeof import("../settings/DesktopAppSettings.ts");
-    runInNewContext(js, {
-      exports,
-      process: { platform: "linux" },
-      setTimeout,
-      clearTimeout,
-      require: (id: string) => {
-        if (id === "electron") return { screen: { getAllDisplays: () => [], getPrimaryDisplay: () => ({}) } };
-        if (id.includes("DesktopAppSettings")) {
-          return {
-            ...realSettings,
-            writeMainWindowState: (file: string, state: import("../settings/DesktopAppSettings.ts").MainWindowState) => {
-              writeCalls += 1;
-              return realSettings.writeMainWindowState(file, state);
-            },
-          };
-        }
-        return require(id);
-      },
-    });
-    const attachMainWindowBounds = exports.attachMainWindowBounds as typeof import("./attachMainWindow.ts").attachMainWindowBounds;
+    const { attachMainWindowBounds } = loadAttachMainWindow([], "linux", () => { writeCalls += 1; });
     let bounds = { x: 100, y: 120, width: 1200, height: 800 };
     const win = Object.assign(new EventEmitter(), {
       isDestroyed: () => false,

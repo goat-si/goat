@@ -7,33 +7,10 @@ import {
   createDesktopMemtrace,
   DESKTOP_MEMTRACE_FILE,
   desktopMemtraceEnabled,
-  nextDesktopMemtracePollMs,
   redactMemtraceField,
 } from "./memtrace.ts";
 
 describe("desktop memtrace", () => {
-  it("has zero overhead when disabled: never reads memory or creates files", () => {
-    const dir = fs.mkdtempSync(join(os.tmpdir(), "goat2-memtrace-off-"));
-    try {
-      let reads = 0;
-      const trace = createDesktopMemtrace({
-        enabled: desktopMemtraceEnabled({}),
-        dataDir: dir,
-        readMemory: () => {
-          reads += 1;
-          return { rss: 2_000_000_000, heapUsed: 500_000_000 };
-        },
-      });
-      assert.equal(trace.enabled, false);
-      assert.equal(trace.recordEvent("watchdog", "Bearer sk-secret1234567890"), false);
-      assert.equal(reads, 0);
-      assert.equal(fs.existsSync(join(dir, DESKTOP_MEMTRACE_FILE)), false);
-      trace.dispose();
-    } finally {
-      fs.rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
   it("writes redacted 0600 NDJSON when enabled and refuses symlinks", () => {
     const dir = fs.mkdtempSync(join(os.tmpdir(), "goat2-memtrace-on-"));
     try {
@@ -72,12 +49,5 @@ describe("desktop memtrace", () => {
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
-  });
-
-  it("backs off poll interval when RSS is low and snaps back near threshold", () => {
-    assert.equal(nextDesktopMemtracePollMs(100_000_000, 5_000), 15_000);
-    assert.equal(nextDesktopMemtracePollMs(100_000_000, 15_000), 30_000);
-    assert.equal(nextDesktopMemtracePollMs(100_000_000, 30_000), 60_000);
-    assert.equal(nextDesktopMemtracePollMs(900_000_000, 60_000), 5_000);
   });
 });

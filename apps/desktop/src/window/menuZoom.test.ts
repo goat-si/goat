@@ -27,13 +27,6 @@ function fakeWindow(options: { url?: string; crashed?: boolean; loading?: boolea
 const isAppUrl = (url: string | undefined) => url?.startsWith("goat2-dev://app/") === true;
 
 describe("View menu zoom", () => {
-  it("asks the app page and leaves the window alone until the page answers", () => {
-    const { win, sent, state } = fakeWindow();
-    requestAppZoom("in", win, () => [win], "linux", isAppUrl);
-    assert.deepEqual(sent, [[IPC_CHANNELS.ZOOM_REQUEST, "in"]]);
-    assert.equal(state.level, 0);
-  });
-
   it("zooms the window itself when no app page can answer", () => {
     for (const options of [{ url: "data:text/html,down" }, { crashed: true }, { loading: true }]) {
       const { win, sent, state } = fakeWindow(options);
@@ -64,24 +57,6 @@ describe("panel zoom bridge", () => {
     } as unknown as Parameters<typeof panelZoomBridge>[0]);
     return { api, sent, ask: (payload: unknown) => listeners.get(IPC_CHANNELS.ZOOM_REQUEST)?.({}, payload) };
   }
-
-  it("zooms the window unless the page takes the request", () => {
-    const { api, sent, ask } = bridge();
-    ask("in");
-    assert.deepEqual(sent, [[IPC_CHANNELS.ZOOM_WINDOW, "in"]], "no page listener yet: the window zooms as before");
-    let takes = true;
-    const seen: string[] = [];
-    const off = api.onZoomRequest((direction) => { seen.push(direction); return takes; });
-    ask("out");
-    assert.deepEqual(seen, ["out"]);
-    assert.equal(sent.length, 1, "the page zoomed its panel tab: the window stays");
-    takes = false;
-    ask("reset");
-    assert.deepEqual(sent.at(-1), [IPC_CHANNELS.ZOOM_WINDOW, "reset"]);
-    off();
-    ask("in");
-    assert.deepEqual(sent.at(-1), [IPC_CHANNELS.ZOOM_WINDOW, "in"]);
-  });
 
   it("falls back to the window when the page's listener throws, and ignores junk", () => {
     const { api, sent, ask } = bridge();

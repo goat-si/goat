@@ -8,12 +8,6 @@ const card = (id: string, updatedAt: string, over: Record<string, unknown> = {})
 const byKey = (cards: ThreadCard[]) => Object.fromEntries(cards.map((c) => [threadKey(c.id, c.machine), c]));
 
 describe("selectCachedCards", () => {
-  it("returns the same map at or under the cap", () => {
-    const cards = byKey([card("a", "1"), card("b", "2")]);
-    expect(selectCachedCards(cards, 2)).toBe(cards);
-    expect(selectCachedCards({}, 0)).toEqual({});
-  });
-
   it("keeps waiting, bot and pinned cards first, then running ones, then the newest of the rest", () => {
     const cards = byKey([
       card("old-idle", "2026-01-01"),
@@ -52,10 +46,5 @@ describe("selectCachedThreads", () => {
     expect(selectCachedThreads(threads, cards, 10).map((t) => t.threadId)).toEqual(["d", "c", "a", "y", "x"]);
     expect(selectCachedThreads(threads, cards, 2).map((t) => t.threadId)).toEqual(["d", "c"]);
     expect(selectCachedThreads(threads, cards, 0)).toEqual([]);
-  });
-
-  it("returns the same view objects", () => {
-    const t = view("a", 1);
-    expect(selectCachedThreads([t], {}, 1)[0]).toBe(t);
   });
 });

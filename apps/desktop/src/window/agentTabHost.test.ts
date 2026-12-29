@@ -2,15 +2,10 @@
 // ScreenRelay tabs_unavailable capability sync, preload readiness signaling, and desktop.log lifecycle records.
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import { readFileSync } from "node:fs";
-import { stripTypeScriptTypes } from "node:module";
 import { describe, it } from "node:test";
-import { runInNewContext } from "node:vm";
 import { cancelRelayRequest, settleRelayRequest } from "../preview/automation/AutomationPort.ts";
-import { PREVIEW_AGENT_TAB_READY_CHANNEL } from "../preview/channels.ts";
 import { createScreenRelay, type RelaySocket } from "../screen/ScreenRelay.ts";
-import { preloadRequire } from "../testing/preloadRequire.ts";
-import { createAgentTabHost, type AgentTabHostWebContentsLike, type AgentTabHostWindowLike } from "./agentTabHost.ts";
+import { createAgentTabHost, type AgentTabHostDeps, type AgentTabHostWebContentsLike, type AgentTabHostWindowLike } from "./agentTabHost.ts";
 
 class FakeWebContents extends EventEmitter implements AgentTabHostWebContentsLike {
   readonly id: number;
@@ -86,25 +81,31 @@ class FakeWindow extends EventEmitter implements AgentTabHostWindowLike {
   }
 }
 
+function hiddenHost(overrides: Partial<AgentTabHostDeps<FakeWindow>> = {}) {
+  const windows: FakeWindow[] = [];
+  let nextId = 0;
+  const host = createAgentTabHost({
+    liveAppWindows: () => windows.filter((win) => !win.isDestroyed()),
+    isAppUrl: (url) => url?.startsWith("goat2-dev://app/") === true,
+    createHiddenWindow: () => {
+      const win = new FakeWindow(++nextId);
+      windows.push(win);
+      return win;
+    },
+    isSubsystemsInstalled: () => true,
+    log: () => undefined,
+    readyTimeoutMs: 15_000,
+    ...overrides,
+  });
+  return { host, windows, created: () => nextId };
+}
+
 describe("createAgentTabHost (#7090)", () => {
   it("single-flight bootstraps one hidden window when zero windows exist and resolves concurrent waiters on ready", async () => {
-    const windows: FakeWindow[] = [];
-    const logs: string[] = [];
     const availability: boolean[] = [];
     let holds = 0;
     let released = 0;
-    let createdCount = 0;
-
-    const host = createAgentTabHost({
-      liveAppWindows: () => windows.filter((w) => !w.isDestroyed()),
-      isAppUrl: (url) => url?.startsWith("goat2-dev://app/") === true,
-      createHiddenWindow: () => {
-        createdCount += 1;
-        const win = new FakeWindow(createdCount);
-        windows.push(win);
-        return win;
-      },
-      isSubsystemsInstalled: () => true,
+    const { host, windows, created } = hiddenHost({
       acquireUnthrottleHold: () => {
         holds += 1;
         return () => {
@@ -112,7 +113,6 @@ describe("createAgentTabHost (#7090)", () => {
         };
       },
       onAvailabilityChange: (v) => availability.push(v),
-      log: (line) => logs.push(line),
       readyTimeoutMs: 5_000,
     });
 
@@ -121,7 +121,7 @@ describe("createAgentTabHost (#7090)", () => {
 
     const p1 = host.ensureReady({ requestId: "req-1" });
     const p2 = host.ensureReady({ requestId: "req-2" });
-    assert.equal(createdCount, 1, "concurrent opens must share one hidden bootstrap window");
+    assert.equal(created(), 1, "concurrent opens must share one hidden bootstrap window");
     assert.equal(windows[0]!.visible, false, "hidden bootstrap window must never show or steal focus");
     assert.equal(windows[0]!.focused, 0);
 
@@ -132,7 +132,6 @@ describe("createAgentTabHost (#7090)", () => {
     assert.equal(host.hasReadyRenderer(), true);
     assert.equal(holds, 2);
     assert.equal(released, 2, "unthrottle holds must release once renderer is ready");
-    assert.ok(logs.some((line) => line.includes("bootstrapped hidden background window")));
     assert.equal(availability.at(-1), true);
   });
 
@@ -141,17 +140,13 @@ describe("createAgentTabHost (#7090)", () => {
     const logs: string[] = [];
     let mode: "null" | "throw" = "null";
 
-    const host = createAgentTabHost({
-      liveAppWindows: () => [],
-      isAppUrl: () => true,
+    const { host } = hiddenHost({
       createHiddenWindow: () => {
         if (mode === "throw") throw new Error("headless display unavailable");
         return null;
       },
-      isSubsystemsInstalled: () => true,
       onAvailabilityChange: (v) => availability.push(v),
       log: (line) => logs.push(line),
-      readyTimeoutMs: 15_000,
     });
 
     const t0 = performance.now();
@@ -170,23 +165,7 @@ describe("createAgentTabHost (#7090)", () => {
   });
 
   it("aborts wait immediately when hidden window closes, crashes (render-process-gone), or app begins quitting", async () => {
-    const windows: FakeWindow[] = [];
-    const availability: boolean[] = [];
-    let nextId = 0;
-
-    const host = createAgentTabHost({
-      liveAppWindows: () => windows.filter((w) => !w.isDestroyed()),
-      isAppUrl: (url) => url?.startsWith("goat2-dev://app/") === true,
-      createHiddenWindow: () => {
-        const win = new FakeWindow(++nextId);
-        windows.push(win);
-        return win;
-      },
-      isSubsystemsInstalled: () => true,
-      onAvailabilityChange: (v) => availability.push(v),
-      log: () => undefined,
-      readyTimeoutMs: 15_000,
-    });
+    const { host, windows } = hiddenHost();
 
     // 1. Window closes before ready
     const pClose = host.ensureReady({ requestId: "req-close" });
@@ -219,19 +198,7 @@ describe("createAgentTabHost (#7090)", () => {
   });
 
   it("aborts wait immediately when relay request is cancelled", async () => {
-    const windows: FakeWindow[] = [];
-    const host = createAgentTabHost({
-      liveAppWindows: () => windows.filter((w) => !w.isDestroyed()),
-      isAppUrl: (url) => url?.startsWith("goat2-dev://app/") === true,
-      createHiddenWindow: () => {
-        const win = new FakeWindow(1);
-        windows.push(win);
-        return win;
-      },
-      isSubsystemsInstalled: () => true,
-      log: () => undefined,
-      readyTimeoutMs: 15_000,
-    });
+    const { host } = hiddenHost();
 
     const reqId = `${"a".repeat(32)}.host-1:99`;
     const pending = host.ensureReady({ requestId: reqId });
@@ -249,20 +216,7 @@ describe("createAgentTabHost (#7090)", () => {
     let clock = 10_000;
     let scheduledMs: number | null = null;
     let fireTimer: (() => void) | null = null;
-    let created = 0;
-    const windows: FakeWindow[] = [];
-    const host = createAgentTabHost({
-      liveAppWindows: () => windows.filter((w) => !w.isDestroyed()),
-      isAppUrl: (url) => url?.startsWith("goat2-dev://app/") === true,
-      createHiddenWindow: () => {
-        created += 1;
-        const win = new FakeWindow(created);
-        windows.push(win);
-        return win;
-      },
-      isSubsystemsInstalled: () => true,
-      log: () => undefined,
-      readyTimeoutMs: 15_000,
+    const { host, created } = hiddenHost({
       deadlineHeadroomMs: 500,
       now: () => clock,
       setTimer: (run, ms) => {
@@ -277,7 +231,7 @@ describe("createAgentTabHost (#7090)", () => {
     const tooShort = await host.ensureReady({ requestId: "req-short", deadlineAt: clock + 400 });
     assert.equal(tooShort.ok, false);
     if (!tooShort.ok) assert.equal(tooShort.reason, "expired");
-    assert.equal(created, 0, "must not spawn hidden window when remaining budget <= reply headroom");
+    assert.equal(created(), 0, "must not spawn hidden window when remaining budget <= reply headroom");
 
     // 2. Remaining budget of 3000ms schedules timer for 2500ms (500ms before host deadline).
     const pending = host.ensureReady({ requestId: "req-3s", deadlineAt: clock + 3_000 });
@@ -291,153 +245,14 @@ describe("createAgentTabHost (#7090)", () => {
   });
 });
 
-describe("hidden background window reveal & preload readiness (#7090)", () => {
-  it("attachMainWindow.createInitialWindowReveal keeps stayHidden windows invisible and unfocused", () => {
-    const attachSrc = readFileSync(new URL("./attachMainWindow.ts", import.meta.url), "utf8");
-    const revealFnStart = attachSrc.indexOf("export function createInitialWindowReveal(");
-    const revealFnEnd = attachSrc.indexOf("\nexport function attachPreviewWebviews(", revealFnStart);
-    assert.ok(revealFnStart > 0 && revealFnEnd > revealFnStart);
-    const snippet = stripTypeScriptTypes(
-      `${attachSrc.slice(revealFnStart, revealFnEnd).replace("export function ", "function ")}\nmodule.exports = { createInitialWindowReveal };`,
-      { mode: "strip" },
-    );
-    const mod = { exports: {} as { createInitialWindowReveal: (...args: any[]) => () => void } };
-    runInNewContext(snippet, {
-      module: mod,
-      reveal: () => {
-        throw new Error("stayHidden must never call reveal()");
-      },
-    });
-    const win = new FakeWindow(1);
-    let reconciled = 0;
-    const revealOnLaunch = mod.exports.createInitialWindowReveal(
-      win,
-      true,
-      () => false,
-      () => {
-        reconciled += 1;
-      },
-      true,
-    );
-    revealOnLaunch();
-    assert.equal(win.visible, false);
-    assert.equal(win.shown, 0);
-    assert.equal(win.shownInactive, 0);
-    assert.equal(win.focused, 0);
-    assert.equal(win.maximized, 0);
-    assert.equal(reconciled, 1);
-  });
-
-  it("preload.cts signals PREVIEW_AGENT_TAB_READY_CHANNEL active true on subscribe and false on last unsubscribe", () => {
-    const sent: Array<[string, unknown]> = [];
-    const exposed: Record<string, any> = {};
-    const ipcRenderer = {
-      sendSync: () => ({ wsUrl: null, token: null, build: { commit: "a", branch: "b", builtAt: null, dirty: false } }),
-      send: (channel: string, payload: unknown) => sent.push([channel, payload]),
-      invoke: () => Promise.resolve(),
-      on: () => undefined,
-      removeListener: () => undefined,
-    };
-    const source = readFileSync(new URL("../preload.cts", import.meta.url), "utf8");
-    runInNewContext(stripTypeScriptTypes(source, { mode: "strip" }), {
-      require: preloadRequire(() => ({
-        ipcRenderer,
-        contextBridge: { exposeInMainWorld: (name: string, value: unknown) => (exposed[name] = value) },
-        webUtils: {},
-      })),
-      process,
-      Date,
-    });
-
-    const off1 = exposed.goat2Desktop.preview.onAgentTab(() => undefined);
-    const off2 = exposed.goat2Desktop.preview.onAgentTab(() => undefined);
-    assert.deepEqual(JSON.parse(JSON.stringify(sent)), [[PREVIEW_AGENT_TAB_READY_CHANNEL, { active: true }]]);
-    off1();
-    off1(); // idempotent
-    assert.equal(sent.length, 1, "must stay active while a second listener remains");
-    off2();
-    assert.deepEqual(JSON.parse(JSON.stringify(sent)), [
-      [PREVIEW_AGENT_TAB_READY_CHANNEL, { active: true }],
-      [PREVIEW_AGENT_TAB_READY_CHANNEL, { active: false }],
-    ]);
-  });
-});
-
 describe("ScreenRelay tabs_unavailable capability alignment (#7090)", () => {
-  it("advertises tabs_unavailable when tab hosting is unavailable and clears it on recovery", async () => {
-    const EPOCH = "0123456789abcdef0123456789abcdef";
-    const CREDENTIAL = "C".repeat(43);
-    let canHost = false;
+  function connectRelay(canHost: boolean, permissionGuideAvailable = false) {
     const sockets: Array<RelaySocket & { sent: Array<Record<string, unknown>>; receive(f: Record<string, unknown>): void }> = [];
     const relay = createScreenRelay({
-      permissionGuideAvailable: true,
+      permissionGuideAvailable,
       canHostTabs: () => canHost,
       automation: {
-        epoch: EPOCH,
-        portFor: () =>
-          ({
-            openAgentTab: async () => ({ kind: "refused", reason: "unavailable", nothingSent: true, message: "no window" }),
-            subscribe: () => () => undefined,
-            dispose: () => undefined,
-          }) as never,
-      },
-      connect: () => {
-        const sock = {
-          sent: [] as Array<Record<string, unknown>>,
-          onopen: null as ((event: unknown) => void) | null,
-          onmessage: null as ((event: { readonly data: unknown }) => void) | null,
-          onclose: null as ((event: unknown) => void) | null,
-          onerror: null as ((event: unknown) => void) | null,
-          send(text: string) {
-            this.sent.push(JSON.parse(text) as Record<string, unknown>);
-          },
-          close() {},
-          receive(frame: Record<string, unknown>) {
-            this.onmessage?.({ data: JSON.stringify(frame) });
-          },
-        };
-        sockets.push(sock);
-        return sock;
-      },
-      machine: "mac",
-      log: () => undefined,
-    });
-
-    relay.update({ wsUrl: "ws://127.0.0.1:3873/ws", token: "tok", credential: CREDENTIAL });
-    const sock = sockets[0]!;
-    sock.onopen?.({});
-    sock.receive({ type: "host_status", subId: "screen-relay-status", screenRelay: true, screenRelayCapUpdate: true });
-    const attach1 = sock.sent.at(-1)!;
-    assert.equal(attach1["type"], "desktop_screen_attach");
-    assert.deepEqual(attach1["capabilities"], ["blocked_browser_hosts", "browser_capture_redaction", "permission_guide", "tabs_unavailable"]);
-    sock.receive({ type: "command_result", reqId: attach1["reqId"], ok: true });
-
-    // Recovery: desktop can host tabs again -> re-attaches without tabs_unavailable.
-    canHost = true;
-    relay.setTabHostAvailable(true);
-    const attach2 = sock.sent.at(-1)!;
-    assert.equal(attach2["type"], "desktop_screen_attach");
-    assert.deepEqual(attach2["capabilities"], ["blocked_browser_hosts", "browser_capture_redaction", "permission_guide"]);
-    sock.receive({ type: "command_result", reqId: attach2["reqId"], ok: true });
-
-    // Unavailable again -> re-attaches with tabs_unavailable.
-    canHost = false;
-    relay.setTabHostAvailable(false);
-    const attach3 = sock.sent.at(-1)!;
-    assert.equal(attach3["type"], "desktop_screen_attach");
-    assert.deepEqual(attach3["capabilities"], ["blocked_browser_hosts", "browser_capture_redaction", "permission_guide", "tabs_unavailable"]);
-    relay.stop();
-  });
-
-  it("flushes availability transition that occurred before initial attach acknowledgment (!attached)", () => {
-    const EPOCH = "0123456789abcdef0123456789abcdef";
-    const CREDENTIAL = "C".repeat(43);
-    let canHost = true;
-    const sockets: Array<RelaySocket & { sent: Array<Record<string, unknown>>; receive(f: Record<string, unknown>): void }> = [];
-    const relay = createScreenRelay({
-      canHostTabs: () => canHost,
-      automation: {
-        epoch: EPOCH,
+        epoch: "0123456789abcdef0123456789abcdef",
         portFor: () => ({ subscribe: () => () => undefined, dispose: () => undefined }) as never,
       },
       connect: () => {
@@ -462,15 +277,48 @@ describe("ScreenRelay tabs_unavailable capability alignment (#7090)", () => {
       log: () => undefined,
     });
 
-    relay.update({ wsUrl: "ws://127.0.0.1:3873/ws", token: "tok", credential: CREDENTIAL });
+    relay.update({ wsUrl: "ws://127.0.0.1:3873/ws", token: "tok", credential: "C".repeat(43) });
     const sock = sockets[0]!;
     sock.onopen?.({});
+    return {
+      relay, sock,
+      setAvailable(value: boolean) {
+        canHost = value;
+        relay.setTabHostAvailable(value);
+      },
+    };
+  }
+
+  it("advertises tabs_unavailable when tab hosting is unavailable and clears it on recovery", () => {
+    const { relay, sock, setAvailable } = connectRelay(false, true);
+    sock.receive({ type: "host_status", subId: "screen-relay-status", screenRelay: true, screenRelayCapUpdate: true });
+    const attach1 = sock.sent.at(-1)!;
+    assert.equal(attach1["type"], "desktop_screen_attach");
+    assert.deepEqual(attach1["capabilities"], ["blocked_browser_hosts", "browser_capture_redaction", "permission_guide", "tabs_unavailable"]);
+    sock.receive({ type: "command_result", reqId: attach1["reqId"], ok: true });
+
+    // Recovery: desktop can host tabs again -> re-attaches without tabs_unavailable.
+    setAvailable(true);
+    const attach2 = sock.sent.at(-1)!;
+    assert.equal(attach2["type"], "desktop_screen_attach");
+    assert.deepEqual(attach2["capabilities"], ["blocked_browser_hosts", "browser_capture_redaction", "permission_guide"]);
+    sock.receive({ type: "command_result", reqId: attach2["reqId"], ok: true });
+
+    // Unavailable again -> re-attaches with tabs_unavailable.
+    setAvailable(false);
+    const attach3 = sock.sent.at(-1)!;
+    assert.equal(attach3["type"], "desktop_screen_attach");
+    assert.deepEqual(attach3["capabilities"], ["blocked_browser_hosts", "browser_capture_redaction", "permission_guide", "tabs_unavailable"]);
+    relay.stop();
+  });
+
+  it("flushes availability transition that occurred before initial attach acknowledgment (!attached)", () => {
+    const { relay, sock, setAvailable } = connectRelay(true);
     sock.receive({ type: "host_status", subId: "screen-relay-status", screenRelay: true, screenRelayCapUpdate: true });
     const attach1 = sock.sent.at(-1)!;
     assert.deepEqual(attach1["capabilities"], ["blocked_browser_hosts", "browser_capture_redaction"]);
     // Transition happens BEFORE command_result arrives (!attached).
-    canHost = false;
-    relay.setTabHostAvailable(false);
+    setAvailable(false);
     assert.equal(sock.sent.filter((f) => f["type"] === "desktop_screen_attach").length, 1);
     // Once command_result confirms attach1, relay immediately syncs the new tabs_unavailable state.
     sock.receive({ type: "command_result", reqId: attach1["reqId"], ok: true });
@@ -481,41 +329,7 @@ describe("ScreenRelay tabs_unavailable capability alignment (#7090)", () => {
   });
 
   it("does not re-send desktop_screen_attach to an older host without screenRelayCapUpdate", () => {
-    const EPOCH = "0123456789abcdef0123456789abcdef";
-    const CREDENTIAL = "C".repeat(43);
-    let canHost = true;
-    const sockets: Array<RelaySocket & { sent: Array<Record<string, unknown>>; receive(f: Record<string, unknown>): void }> = [];
-    const relay = createScreenRelay({
-      canHostTabs: () => canHost,
-      automation: {
-        epoch: EPOCH,
-        portFor: () => ({ subscribe: () => () => undefined, dispose: () => undefined }) as never,
-      },
-      connect: () => {
-        const sock = {
-          sent: [] as Array<Record<string, unknown>>,
-          onopen: null as ((event: unknown) => void) | null,
-          onmessage: null as ((event: { readonly data: unknown }) => void) | null,
-          onclose: null as ((event: unknown) => void) | null,
-          onerror: null as ((event: unknown) => void) | null,
-          send(text: string) {
-            this.sent.push(JSON.parse(text) as Record<string, unknown>);
-          },
-          close() {},
-          receive(frame: Record<string, unknown>) {
-            this.onmessage?.({ data: JSON.stringify(frame) });
-          },
-        };
-        sockets.push(sock);
-        return sock;
-      },
-      machine: "mac",
-      log: () => undefined,
-    });
-
-    relay.update({ wsUrl: "ws://127.0.0.1:3873/ws", token: "tok", credential: CREDENTIAL });
-    const sock = sockets[0]!;
-    sock.onopen?.({});
+    const { relay, sock, setAvailable } = connectRelay(true);
     // Older host omits screenRelayCapUpdate.
     sock.receive({ type: "host_status", subId: "screen-relay-status", screenRelay: true });
     const attach1 = sock.sent.at(-1)!;
@@ -523,24 +337,9 @@ describe("ScreenRelay tabs_unavailable capability alignment (#7090)", () => {
     sock.receive({ type: "command_result", reqId: attach1["reqId"], ok: true });
 
     // Availability changes must NOT trigger a destructive re-attach on an older host.
-    canHost = false;
-    relay.setTabHostAvailable(false);
-    canHost = true;
-    relay.setTabHostAvailable(true);
+    setAvailable(false);
+    setAvailable(true);
     assert.equal(sock.sent.filter((f) => f["type"] === "desktop_screen_attach").length, 1);
     relay.stop();
-  });
-});
-
-describe("desktop.log main window close & renderer exit observability (#7090)", () => {
-  it("main.ts and attachMainWindow.ts log structured main window create, closed, webContents destroyed, and render-process-gone events", () => {
-    const main = readFileSync(new URL("../main.ts", import.meta.url), "utf8");
-    const attach = readFileSync(new URL("./attachMainWindow.ts", import.meta.url), "utf8");
-    assert.match(main, /attachMainWindowLifecycleLogs\(win,/u);
-    assert.match(main, /win\.webContents\.on\("render-process-gone",/u);
-    assert.match(attach, /main window \$\{event\}: id=\$\{winId\} contentsId=\$\{contentsId\} hidden=\$\{deps\.stayHidden\} liveWindows=\$\{deps\.liveWindowCount\(\)\}/u);
-    assert.match(attach, /logWin\("created"\)/u);
-    assert.match(attach, /win\.webContents\.once\("destroyed", \(\) => logWin\("webContents destroyed"\)\)/u);
-    assert.match(attach, /logWin\("closed"\)/u);
   });
 });

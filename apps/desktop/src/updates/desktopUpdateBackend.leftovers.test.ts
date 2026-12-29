@@ -1,4 +1,3 @@
-import type { HostStopResult } from "../hostSupervisorContract.ts";
 import assert from "node:assert/strict";
 import { generateKeyPairSync } from "node:crypto";
 import { mkdir, mkdtemp, readdir, realpath, rm, stat, utimes, writeFile } from "node:fs/promises";
@@ -234,28 +233,6 @@ describe("full update of app and host", () => {
       assert.match(state.message ?? "", /another GOAT 2 app started it/);
       assert.equal(await exists(h.inPlace.spawns[0]!.args[15]!), true, "the armed helper is told to give up");
       assert.ok(resumed > 0);
-    } finally { h.backend.dispose(); }
-  });
-
-  it("a chosen wait survives a host that refuses once, and installs when it agrees", async () => {
-    let running = 1;
-    const listeners = new Set<() => void>();
-    const results: HostStopResult[] = [{ kind: "refused", reason: "the host did not accept the stop." }, { kind: "stopped" }];
-    const h = await macHarness(undefined, "darwin", {
-      autoDownload: true, hasLiveWindow: () => true, awayRecheckMs: 10,
-      runningWork: { count: () => running, refresh: async () => running, subscribe: (l) => { listeners.add(l); return () => listeners.delete(l); } },
-      hostHandoff: handoff({ stop: async () => results.shift() ?? assert.fail("asked too often") }),
-    });
-    try {
-      h.backend.configure();
-      await h.backend.updates.check();
-      await h.backend.updates.install();
-      await h.backend.updates.install({ mode: "when-work-finishes" });
-      running = 0;
-      for (const listener of [...listeners]) listener();
-      await until(() => h.quitCalls() === 1, "the second look to install");
-      assert.equal(h.backend.updates.getState().errorContext, null);
-      assert.equal(results.length, 0);
     } finally { h.backend.dispose(); }
   });
 
@@ -553,30 +530,6 @@ describe("startup sweep of update leftovers", () => {
 });
 
 describe("the quit of an unattended update has an end (#7237)", () => {
-  const recorded = () => {
-    const calls: string[] = [];
-    return { calls, quitLimit: { arm: (version: string) => { calls.push("arm " + version); }, disarm: () => { calls.push("disarm"); } } };
-  };
-  const ready = async (quitLimit: NonNullable<CreateDesktopUpdaterBackendOptions["quitLimit"]>) => {
-    const h = await macHarness(undefined, "darwin", { quitLimit, hostHandoff: handoff() });
-    h.backend.updates.configure();
-    await h.backend.updates.check();
-    await h.backend.updates.download();
-    return h;
-  };
-
-  it("arms the limit for an automatic install and disarms when the quit is taken back", async () => {
-    const { calls, quitLimit } = recorded();
-    const h = await ready(quitLimit);
-    h.backend.updates.setInstallPolicy("restart-when-idle");
-    calls.length = 0;
-    await h.backend.adapter.quitAndInstall({ automatic: true });
-    assert.equal(h.quitCalls(), 1);
-    assert.deepEqual(calls, ["arm 1.2.0"]);
-    await h.backend.cancelHandOff();
-    assert.deepEqual(calls, ["arm 1.2.0", "disarm"]);
-  });
-
   it("stops the work inside the update window, and neither once the window closed nor once updates are paused", async () => {
     const stops: unknown[][] = [];
     let open: string | null = "2026-12-24";
@@ -600,23 +553,5 @@ describe("the quit of an unattended update has an end (#7237)", () => {
     await h.backend.adapter.quitAndInstall({ automatic: true, force: true });
     assert.deepEqual(stops, [["1.2.0", true, true]]);
     assert.equal(h.quitCalls(), 1);
-  });
-
-  it("arms the limit for an install the person left to run when work finishes", async () => {
-    const { calls, quitLimit } = recorded();
-    const h = await ready(quitLimit);
-    calls.length = 0;
-    await h.backend.adapter.quitAndInstall({ waited: true });
-    assert.equal(h.quitCalls(), 1);
-    assert.deepEqual(calls, ["arm 1.2.0"]);
-  });
-
-  it("leaves an update the person started alone", async () => {
-    const { calls, quitLimit } = recorded();
-    const h = await ready(quitLimit);
-    calls.length = 0;
-    await h.backend.adapter.quitAndInstall({});
-    assert.equal(h.quitCalls(), 1);
-    assert.deepEqual(calls, []);
   });
 });

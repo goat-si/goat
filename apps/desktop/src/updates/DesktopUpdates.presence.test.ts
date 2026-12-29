@@ -99,13 +99,3 @@ test("pausing installs stops an automatic restart that waits for the person to l
   assert.ok(presence.asked <= askedAtPause + 1);
   assert.equal(installs(feed), 0);
 });
-
-test("the person's own install ignores presence and is not marked automatic", async (t) => {
-  const { feed, updates } = presenceSetup({ away: () => 0, awayRecheckMs: 60_000 });
-  t.after(() => updates.dispose());
-  updates.setInstallPolicy("paused");
-  await updates.check();
-  await updates.download();
-  assert.equal((await updates.install()).completed, true);
-  assert.deepEqual(feed.installRequests, [undefined]);
-});

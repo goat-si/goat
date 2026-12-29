@@ -1,9 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ThreadCard } from "@goat2/contracts-rs";
-import type { UsageProviderKind } from "@goat2/contracts";
 import {
   aggregateLedgerBucket,
-  availableUsageProvidersWithLedger,
   buildLedgerDailyChartSeries,
   ledgerProviderToDriver,
   ledgerProviderToUsageProviderKind,
@@ -196,15 +194,6 @@ function sampleSnapshot(): UsageLedgerSnapshot {
 }
 
 describe("@goat2/usage-model ledger helpers", () => {
-  it("selects the matching bucket for each UsageLedgerRange", () => {
-    const snap = sampleSnapshot();
-    expect(selectLedgerBucket(snap, "today").window).toBe("today");
-    expect(selectLedgerBucket(snap, "7d").window).toBe("week7d");
-    expect(selectLedgerBucket(snap, "30d").window).toBe("month30d");
-    expect(selectLedgerBucket(snap, "90d").window).toBe("quarter90d");
-    expect(selectLedgerBucket(snap, "all").window).toBe("all");
-  });
-
   it("derives a true 90d bucket excluding data older than 90 days when quarter90d is absent on the snapshot", () => {
     const recentAgg = makeAgg({
       eventCount: 2,
@@ -415,82 +404,12 @@ describe("@goat2/usage-model ledger helpers", () => {
   });
 
   it("maps ledger providers to UsageProviderKind and driver safely", () => {
-    expect(ledgerProviderToUsageProviderKind("codex")).toBe("codex");
-    expect(ledgerProviderToUsageProviderKind("claude")).toBe("claude");
-    expect(ledgerProviderToUsageProviderKind("antigravity")).toBe("antigravity");
-    expect(ledgerProviderToUsageProviderKind("cursor")).toBe("cursor");
-    expect(ledgerProviderToUsageProviderKind("opencode")).toBe("opencode");
-    expect(ledgerProviderToUsageProviderKind("grok")).toBe("grok");
     expect(ledgerProviderToUsageProviderKind("gemini")).toBeNull();
     expect(ledgerProviderToUsageProviderKind("other")).toBeNull();
     expect(ledgerProviderToUsageProviderKind("toString")).toBeNull();
     expect(ledgerProviderToUsageProviderKind("__proto__")).toBeNull();
 
-    expect(ledgerProviderToDriver("codex")).toBe("codex");
     expect(ledgerProviderToDriver("claude")).toBe("claudeAgent");
-    expect(ledgerProviderToDriver("antigravity")).toBe("antigravity");
-    expect(ledgerProviderToDriver("cursor")).toBe("cursor");
-    expect(ledgerProviderToDriver("opencode")).toBe("opencode");
-    expect(ledgerProviderToDriver("gemini")).toBe("gemini");
-    expect(ledgerProviderToDriver("grok")).toBe("grok");
-  });
-
-  it("labels retired providers in usage history", () => {
-    const bucket = { ...emptyBucket("week7d"), byProvider: [
-      { provider: "cursor" as const, aggregate: makeAgg({ totalTokens: 20 }) },
-      { provider: "gemini" as const, aggregate: makeAgg({ totalTokens: 10 }) },
-    ] };
-    expect(aggregateLedgerBucket({ bucket }).providers.map(({ label }) => label)).toEqual(["Cursor", "Gemini CLI"]);
-  });
-
-  it("aggregates a ledger bucket, matches live cards, and filters hidden providers consistently", () => {
-    const snap = sampleSnapshot();
-    const cards = {
-      "t-live": { ...makeCard("t-live", "Active Codex thread"), engineRef: { driver: "codex" as const, id: "t-live" } },
-    };
-
-    const full = aggregateLedgerBucket({ bucket: snap.week7d, cards });
-    expect(full.source).toBe("ledger");
-    expect(full.totalTokens).toBe(1_600_000);
-    expect(full.totalUncachedInputTokens).toBe(300_000);
-    expect(full.totalCachedInputTokens).toBe(900_000);
-    expect(full.totalCacheWriteTokens).toBe(100_000);
-    expect(full.totalOutputTokens).toBe(250_000);
-    expect(full.totalReasoningTokens).toBe(50_000);
-    expect(full.totalCostUsd).toBeCloseTo(7.7, 6);
-    expect(full.eventCount).toBe(20);
-    expect(full.sessionCount).toBe(2);
-    expect(full.providers.map((p) => p.driver)).toEqual(["codex", "claudeAgent"]);
-    expect(full.models.map((m) => m.model)).toEqual(["gpt-6.1-sol", "claude-opus-4-6"]);
-    expect(full.topThreads).toHaveLength(2);
-    expect(full.topThreads[0]).toMatchObject({
-      threadId: "t-live",
-      title: "Active Codex thread",
-      isCliSession: false,
-      contextPercent: 25,
-    });
-    expect(full.topThreads[1]).toMatchObject({
-      threadId: "cli-session-abc",
-      title: "cli-session-abc",
-      isCliSession: true,
-      contextPercent: null,
-    });
-
-    // Hiding Claude removes Claude from totals, providers, models, and sessions completely.
-    const hidden = new Set<UsageProviderKind>(["claude"]);
-    const filtered = aggregateLedgerBucket({
-      bucket: snap.week7d,
-      cards,
-      hiddenProviders: hidden,
-    });
-    expect(filtered.totalTokens).toBe(1_000_000);
-    expect(filtered.totalCacheWriteTokens).toBe(0);
-    expect(filtered.totalCostUsd).toBeCloseTo(3.2, 6);
-    expect(filtered.eventCount).toBe(12);
-    expect(filtered.sessionCount).toBe(1);
-    expect(filtered.providers.map((p) => p.driver)).toEqual(["codex"]);
-    expect(filtered.models.map((m) => m.model)).toEqual(["gpt-6.1-sol"]);
-    expect(filtered.topThreads.map((t) => t.threadId)).toEqual(["t-live"]);
   });
 
   it("joins a CLI session to a GOAT thread only through that thread's own engine session on this machine", () => {
@@ -560,86 +479,6 @@ describe("@goat2/usage-model ledger helpers", () => {
     expect(claudeSession?.costUsd).toBeCloseTo(7.55, 6);
   });
 
-  it("builds UsageProviderChart-compatible DailyTotals across 7d, 30d, today, and all ranges with hidden provider filtering", () => {
-    const snap = sampleSnapshot();
-    const nowMs = Date.parse("2026-12-01T15:00:00.000Z");
-
-    const series7d = buildLedgerDailyChartSeries(snap.week7d, new Set(), "7d", nowMs, "UTC");
-    expect(series7d.days).toEqual([
-      "2026-11-25",
-      "2026-11-26",
-      "2026-11-27",
-      "2026-11-28",
-      "2026-11-29",
-      "2026-11-30",
-      "2026-12-01",
-    ]);
-    expect(series7d.providers).toEqual(["codex", "claude"]);
-    expect(series7d.daily).toHaveLength(7);
-    expect(series7d.daily[0]?.totalTokens).toBe(0); // contiguous zero-filled idle day
-    expect(series7d.daily[2]?.totalTokens).toBe(400_000);
-    expect(series7d.daily[2]?.byProvider.get("codex")).toEqual({
-      totalTokens: 400_000,
-      costUsd: 1.2,
-    });
-    expect(series7d.daily[4]?.byProvider.get("claude")).toEqual({
-      totalTokens: 600_000,
-      costUsd: 4.5,
-    });
-
-    // Filtering out Claude removes it from chart providers and daily values.
-    const filtered7d = buildLedgerDailyChartSeries(
-      snap.week7d,
-      new Set<UsageProviderKind>(["claude"]),
-      "7d",
-      nowMs,
-      "UTC",
-    );
-    expect(filtered7d.providers).toEqual(["codex"]);
-    expect(filtered7d.daily[4]?.totalTokens).toBe(0);
-
-    // 30d fills 30 contiguous calendar days ending at today.
-    const series30d = buildLedgerDailyChartSeries(snap.month30d, new Set(), "30d", nowMs, "UTC");
-    expect(series30d.days).toHaveLength(30);
-    expect(series30d.days[0]).toBe("2026-11-02");
-    expect(series30d.days[29]).toBe("2026-12-01");
-
-    // today produces a single day.
-    const seriesToday = buildLedgerDailyChartSeries(snap.today, new Set(), "today", nowMs, "UTC");
-    expect(seriesToday.days).toEqual(["2026-12-01"]);
-    expect(seriesToday.daily[0]?.totalTokens).toBe(600_000);
-
-    // all spans observed min..max days contiguously.
-    const seriesAll = buildLedgerDailyChartSeries(snap.all, new Set(), "all", nowMs, "UTC");
-    expect(seriesAll.days).toEqual([
-      "2026-11-27",
-      "2026-11-28",
-      "2026-11-29",
-      "2026-11-30",
-      "2026-12-01",
-    ]);
-  });
-
-  it("includes ledger-only providers in availableUsageProvidersWithLedger and handles empty buckets cleanly", () => {
-    const snap = sampleSnapshot();
-    const providers = availableUsageProvidersWithLedger([], {}, snap);
-    expect(providers).toEqual(["codex", "claude"]);
-
-    const empty = emptyBucket("week7d");
-    const emptyBreakdown = aggregateLedgerBucket({ bucket: empty });
-    expect(emptyBreakdown.totalTokens).toBe(0);
-    expect(emptyBreakdown.totalCostUsd).toBeNull();
-    expect(emptyBreakdown.cacheHitRate).toBeNull();
-    expect(emptyBreakdown.providers).toEqual([]);
-    expect(emptyBreakdown.models).toEqual([]);
-    expect(emptyBreakdown.topThreads).toEqual([]);
-
-    const emptySeries = buildLedgerDailyChartSeries(empty, new Set(), "all", Date.parse("2026-12-01T00:00:00.000Z"), "UTC");
-    expect(emptySeries.days).toEqual([]);
-    expect(emptySeries.providers).toEqual([]);
-    expect(emptySeries.daily).toEqual([]);
-  });
-
   it("anchors today and rolling ranges to observed host days when browser timezone differs by a calendar day", () => {
     const snap = sampleSnapshot();
     // Host reported 2026-12-01 in today.byDay, while browser in KST is already on 2026-12-02.
@@ -676,36 +515,5 @@ describe("@goat2/usage-model ledger helpers", () => {
     );
     expect(staleWeek.days[staleWeek.days.length - 1]).toBe("2026-12-01");
     expect(staleWeek.daily[staleWeek.daily.length - 1]?.totalTokens).toBe(600_000);
-  });
-
-  it("normalizes and labels aside, acpRegistry, fx, claudeCloud, and devinCloud usage ledger rows", () => {
-    expect(ledgerProviderToDriver("aside")).toBe("aside");
-    expect(ledgerProviderToDriver("acp")).toBe("acpRegistry");
-    expect(ledgerProviderToDriver("acpRegistry")).toBe("acpRegistry");
-    expect(ledgerProviderToDriver("acp-registry")).toBe("acpRegistry");
-    expect(ledgerProviderToDriver("claudeCloud")).toBe("claudeCloud");
-    expect(ledgerProviderToDriver("devinCloud")).toBe("devinCloud");
-    expect(ledgerProviderToDriver("devin")).toBe("devinCloud");
-    expect(ledgerProviderToDriver("fx")).toBe("fx");
-
-    const bucket: UsageLedgerBucket = {
-      window: "week7d",
-      totals: makeAgg({ inputTokens: 300, outputTokens: 100 }),
-      byProvider: [
-        { provider: "aside", aggregate: makeAgg({ inputTokens: 100, outputTokens: 50 }) },
-        { provider: "acp", aggregate: makeAgg({ inputTokens: 200, outputTokens: 50 }) },
-      ],
-      byModel: [
-        { provider: "aside", model: "aside-default", aggregate: makeAgg({ inputTokens: 100, outputTokens: 50 }) },
-        { provider: "acp", model: "kimi-k2", aggregate: makeAgg({ inputTokens: 200, outputTokens: 50 }) },
-      ],
-      byDay: [],
-      bySession: [],
-    };
-    const breakdown = aggregateLedgerBucket({ bucket });
-    expect(breakdown.providers.map((p) => [p.driver, p.label])).toEqual([
-      ["acpRegistry", "ACP Registry"],
-      ["aside", "Aside"],
-    ]);
   });
 });

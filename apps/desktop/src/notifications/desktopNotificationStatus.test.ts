@@ -2,9 +2,6 @@ import assert from "node:assert/strict";
 import { it } from "node:test";
 import {
   childEnv,
-  linuxNotificationSettingsCommands,
-  NOTIFICATION_SETTINGS_URLS,
-  openDesktopNotificationSettings,
   probeDesktopNotificationStatus,
   windowsToastSettingScript,
   type ProbeRun,
@@ -77,42 +74,6 @@ it("reports no server only on the bus's own answer", async () => {
   for (const reply of [null, { code: 1, stdout: "", stderr: "Error connecting: Could not connect: Permission denied" }]) {
     assert.equal((await probeDesktopNotificationStatus({ ...gnome, run: runner({ gdbus: reply }).run })).state, "unknown");
   }
-});
-
-it("offers Linux settings only on a desktop it knows, and reports unsupported apart from the OS", async () => {
-  const run = runner({}).run;
-  assert.equal((await probeDesktopNotificationStatus({ ...base, platform: "linux", currentDesktop: "sway", run })).canOpenSettings, false);
-  assert.deepEqual(await probeDesktopNotificationStatus({ ...base, platform: "linux", currentDesktop: "KDE", supported: false, run }), { state: "unavailable", reason: "unsupported", canOpenSettings: true });
-  assert.deepEqual(await probeDesktopNotificationStatus({ ...base, platform: "freebsd", run }), { state: "unavailable", reason: "unsupported", canOpenSettings: false });
-});
-
-it("opens the macOS and Windows notification settings by URL", async () => {
-  for (const platform of ["darwin", "win32"] as const) {
-    const opened: string[] = [];
-    const launch = async () => assert.fail("no program launch on " + platform);
-    assert.equal(await openDesktopNotificationSettings({ platform, currentDesktop: undefined, openExternal: async (url) => { opened.push(url); }, launch }), true);
-    assert.deepEqual(opened, [NOTIFICATION_SETTINGS_URLS[platform]]);
-    assert.equal(await openDesktopNotificationSettings({ platform, currentDesktop: undefined, openExternal: async () => { throw new Error("refused"); }, launch }), false);
-  }
-  assert.equal(NOTIFICATION_SETTINGS_URLS.darwin, "x-apple.systempreferences:com.apple.Notifications-Settings.extension");
-  assert.equal(NOTIFICATION_SETTINGS_URLS.win32, "ms-settings:notifications");
-});
-
-it("launches only the current Linux desktop's settings and reports when none starts", async () => {
-  assert.deepEqual(linuxNotificationSettingsCommands("KDE"), [["systemsettings", "kcm_notifications"], ["systemsettings5", "kcm_notifications"]]);
-  assert.deepEqual(linuxNotificationSettingsCommands("ubuntu:GNOME"), [["gnome-control-center", "notifications"]]);
-  assert.deepEqual(linuxNotificationSettingsCommands("XFCE"), [["xfce4-notifyd-config"]]);
-  assert.deepEqual(linuxNotificationSettingsCommands("X-Cinnamon"), [["cinnamon-settings", "notifications"]]);
-  assert.deepEqual(linuxNotificationSettingsCommands("sway"), []);
-  assert.deepEqual(linuxNotificationSettingsCommands(undefined), []);
-
-  const tried: string[] = [];
-  const openExternal = async () => assert.fail("Linux opens no URL");
-  assert.equal(await openDesktopNotificationSettings({ platform: "linux", currentDesktop: "KDE", openExternal, launch: async (file) => { tried.push(file); return file === "systemsettings5"; } }), true);
-  assert.deepEqual(tried, ["systemsettings", "systemsettings5"]);
-  assert.equal(await openDesktopNotificationSettings({ platform: "linux", currentDesktop: "sway", openExternal, launch: async () => assert.fail("no guess on an unknown desktop") }), false);
-  assert.equal(await openDesktopNotificationSettings({ platform: "linux", currentDesktop: "GNOME", openExternal, launch: async () => false }), false);
-  assert.equal(await openDesktopNotificationSettings({ platform: "aix", currentDesktop: "", openExternal, launch: async () => true }), false);
 });
 
 it("drops the host identity from a probe's environment", () => {

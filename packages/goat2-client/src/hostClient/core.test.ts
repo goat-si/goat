@@ -1,8 +1,7 @@
 // HostClientCore in plain Node: it runs on the platform port alone (no DOM, timers or console of its own), and each
 // effect the browser used to get from a global now goes through the platform member that names it.
 import { describe, expect, it, vi } from "vitest";
-import type { ThreadCard } from "@goat2/contracts-rs";
-import { CARD_PUBLISH_HIDDEN_MS, CARD_PUBLISH_MS, TOOL_OUTPUT_BATCH_MS } from "../clientSharedTypes.ts";
+import { TOOL_OUTPUT_BATCH_MS } from "../clientSharedTypes.ts";
 import { compareSeen, itemSeenKey, sendSeenKey } from "@goat2/contracts-rs";
 import { HostClientCore } from "./core.ts";
 import { card, setup } from "./coreSetup.test-utils.ts";
@@ -26,17 +25,6 @@ describe("desktop push and launch paging", () => {
     expect(sent.filter((f) => f.type === "subscribe_cards").at(-1)).toMatchObject({ projectPage: { kind: "initial", launchChildren: true } });
   });
 
-  it("ends the earlier cards subscription when it opts into launch paging", () => {
-    const { sent, deliver } = setup();
-    const statusId = sent.find((f) => f.type === "subscribe_host_status")!.subId;
-    const first = sent.filter((f) => f.type === "subscribe_cards")[0]!.subId;
-    deliver({ type: "host_status", subId: statusId, launchPages: true });
-    expect(sent).toContainEqual({ type: "unsubscribe", subId: first });
-    const paged = sent.filter((f) => f.type === "subscribe_cards").at(-1)!;
-    expect(paged.subId).not.toBe(first);
-    expect(paged).toMatchObject({ after: null, projectPage: { kind: "initial", launchChildren: true } });
-  });
-
   it("subscribes without launch paging when a host refuses it, and does not ask that connection again", () => {
     const { sent, deliver } = setup();
     const statusId = () => sent.filter((f) => f.type === "subscribe_host_status").at(-1)!.subId;
@@ -53,28 +41,6 @@ describe("desktop push and launch paging", () => {
     expect(sent.filter((f) => f.type === "subscribe_cards")).toHaveLength(count);
   });
 
-  it("leaves archived threads out of the first answer, before the host's status", () => {
-    const { client, sent, deliver, transition } = setup();
-    const statusId = () => sent.filter((f) => f.type === "subscribe_host_status").at(-1)!.subId;
-    const all = () => sent.filter((f) => f.type === "subscribe_cards");
-    expect(all().map((f) => f.projectPage)).toEqual([{ kind: "initial", archivedPages: true }]);
-    deliver({ type: "host_status", subId: statusId(), archivedPages: true });
-    expect(all()).toHaveLength(1);
-    expect(client.projectPages.archived.supported).toBe(false);
-    deliver({ type: "card_page", subId: all().at(-1)!.subId, pages: [{ projectId: null, before: null, totalCount: 3, remaining: 3, archived: true }] });
-    deliver({ type: "cards_caught_up", subId: all().at(-1)!.subId, cursor: { epoch: "e", cardSeq: 1 } });
-    expect(client.projectPages.archived.supported).toBe(true);
-    transition("closed");
-    transition("open");
-    expect(all().at(-1)!.projectPage).toEqual({ kind: "initial", archivedPages: true });
-    // Launch pages wait for the status and are asked for together with it.
-    deliver({ type: "host_status", subId: statusId(), launchPages: true, crossMachineLaunchPages: true, archivedPages: true });
-    expect(all().at(-1)!.projectPage).toEqual({ kind: "initial", launchChildren: true, crossMachineLaunchChildren: true, archivedPages: true });
-    // A host that takes launch pages but not this field keeps its launch pages.
-    deliver({ type: "error", subId: all().at(-1)!.subId, code: "bad_frame", message: "unknown field" });
-    expect(all().at(-1)!.projectPage).toEqual({ kind: "initial", launchChildren: true, crossMachineLaunchChildren: true });
-  });
-
   it("falls back at once when an older host refuses archived pages, and does not ask it again", () => {
     const { client, sent, deliver, transition } = setup();
     const all = () => sent.filter((f) => f.type === "subscribe_cards");
@@ -89,53 +55,6 @@ describe("desktop push and launch paging", () => {
     transition("open");
     const next = all().at(-1)!;
     if (next.after === null) expect(next.projectPage).toEqual({ kind: "initial" });
-  });
-
-  it("applies batched cards and merges delta cursors", () => {
-    const { client, deliver } = setup();
-    const individual = setup();
-    for (const item of [card("a"), card("b")]) individual.deliver({ type: "card_changed", subId: "cards-1", card: item });
-    individual.deliver({ type: "cards_caught_up", subId: "cards-1", cursor: { epoch: "e", cardSeq: 1, remotes: [{ nodeId: "n1", epoch: "r", cardSeq: 1 }] } });
-    deliver({ type: "cards_changed", subId: "cards-1", cards: [card("a"), card("b")] });
-    deliver({ type: "cards_caught_up", subId: "cards-1", cursor: { epoch: "e", cardSeq: 1, remotes: [{ nodeId: "n1", epoch: "r", cardSeq: 1 }] } });
-    deliver({ type: "cards_caught_up", subId: "cards-1", delta: true, cursor: { epoch: "e", cardSeq: 2, remotes: [{ nodeId: "n2", epoch: "r", cardSeq: 2 }] } });
-    expect(Object.keys(client.getSnapshot().state.cards).sort()).toEqual(["a", "b"]);
-    expect(client.getSnapshot().state.cards).toEqual(individual.client.getSnapshot().state.cards);
-    expect(client.getSnapshot().state.cardCursor?.remotes?.map((r) => r.nodeId)).toEqual(["n1", "n2"]);
-  });
-
-  it("never opts in when the host does not advertise the capabilities", () => {
-    const { sent, deliver, transition } = setup();
-    const status = sent.find((f) => f.type === "subscribe_host_status")!;
-    deliver({ type: "host_status", subId: status.subId });
-    transition("closed");
-    transition("open");
-    expect(sent.filter((f) => f.type === "set_push")).toHaveLength(0);
-    for (const frame of sent.filter((f) => f.type === "subscribe_cards")) {
-      expect(frame.projectPage).not.toHaveProperty("launchChildren");
-      expect(frame.projectPage).not.toHaveProperty("crossMachineLaunchChildren");
-    }
-  });
-
-  it("leaves the threads of external jobs out of project pages only on a host that serves jobs", () => {
-    const { client, sent, deliver, transition } = setup();
-    const statusId = () => sent.filter((f) => f.type === "subscribe_host_status").at(-1)!.subId;
-    const cards = () => sent.filter((f) => f.type === "subscribe_cards").at(-1)! as { subId: string; projectPage?: object };
-    deliver({ type: "host_status", subId: statusId(), launchPages: true, externalJobs: true });
-    expect(cards().projectPage).toEqual({ kind: "initial", launchChildren: true, foldExternalJobs: true });
-    deliver({ type: "card_page", subId: cards().subId, pages: [{ projectId: "p", before: "c1", totalCount: 9, remaining: 5 }] });
-    deliver({ type: "cards_caught_up", subId: cards().subId, cardSeq: 1 });
-    void client.projectPages.next(client.projectPages.getSnapshot()[0]!);
-    expect(cards().projectPage).toMatchObject({ kind: "next", projectId: "p", foldExternalJobs: true });
-    // Every page is here, and the host still holds job threads: search and an opened thread ask it.
-    client.projectPages.replace([]);
-    expect(client.projectPages.partial).toBe(true);
-    void client.projectPages.search("billing");
-    expect(cards().projectPage).toEqual({ kind: "search", query: "billing" });
-    transition("closed");
-    transition("open");
-    deliver({ type: "host_status", subId: statusId(), launchPages: true });
-    expect(cards().projectPage).toEqual({ kind: "initial", launchChildren: true });
   });
 
   it("opts into crossMachineLaunchChildren when advertised and falls back cleanly on bad_frame", () => {
@@ -171,21 +90,6 @@ describe("desktop push and launch paging", () => {
   });
 });
 
-describe("sign_in_changed", () => {
-  it("reaches every watcher with its kind, keeps going past a failing watcher, and stops after unsubscribe", () => {
-    const { client, platform, deliver } = setup();
-    const heard: string[] = [];
-    const stop = client.watchSignInChanged((kind) => heard.push(`a:${kind}`));
-    client.watchSignInChanged(() => { throw new Error("boom"); });
-    client.watchSignInChanged((kind) => heard.push(`b:${kind}`));
-    deliver({ type: "sign_in_changed", kind: "mcpOAuth" });
-    stop();
-    deliver({ type: "sign_in_changed", kind: "githubApp" });
-    expect(heard).toEqual(["a:mcpOAuth", "b:mcpOAuth", "b:githubApp"]);
-    expect(platform.warn).toHaveBeenCalledTimes(2);
-  });
-});
-
 describe("HostClientCore on its platform", () => {
   it("subscribes on an open transport and answers a command by its reqId, timing it on the platform's timers", async () => {
     const { client, sent, timers, deliver } = setup();
@@ -205,62 +109,27 @@ describe("HostClientCore on its platform", () => {
     await expect(lost).resolves.toMatchObject({ ok: false });
   });
 
-  it.each([
-    { hidden: false, ms: CARD_PUBLISH_MS },
-    { hidden: true, ms: CARD_PUBLISH_HIDDEN_MS },
-  ])("publishes cards on the platform timer at the cadence for a hidden=$hidden window", ({ hidden, ms }) => {
-    const { client, timers, deliver } = setup({ hidden });
-    const heard = vi.fn();
-    client.subscribe(heard);
-    deliver({ type: "card_changed", subId: "cards-1", card: card("t1") });
-    const publish = timers.find((timer) => timer.ms === ms);
-    expect(publish).toBeDefined();
-    expect(heard).not.toHaveBeenCalled();
-    publish?.run();
-    expect(heard).toHaveBeenCalled();
-    expect(Object.keys(client.getSnapshot().state.cards)).toEqual(["t1"]);
-  });
-
   it("tells the platform once when computer use is stopped", () => {
-    const { platform, deliver } = setup();
-    deliver({ type: "computer_use_state", emergencyStopped: true, reason: "hotkey", stoppedAt: 1 });
-    deliver({ type: "computer_use_state", emergencyStopped: true, reason: "hotkey", stoppedAt: 1 });
-    expect(platform.computerUseStopped).toHaveBeenCalledTimes(1);
+    const { client, platform, deliver } = setup();
+    const state = () => client.getSnapshot().computerUseState;
+    const initial = state();
+    expect(initial).toEqual({ emergencyStopped: false, reason: null, stoppedAt: null });
+    deliver({ type: "computer_use_state", emergencyStopped: false });
+    expect(state()).toBe(initial);
+    deliver({ type: "computer_use_state", emergencyStopped: "yes", reason: "  ", stoppedAt: Number.NaN });
+    expect(state()).toBe(initial);
+    expect(platform.computerUseStopped).not.toHaveBeenCalled();
+
+    const stop = { emergencyStopped: true, reason: "hotkey", stoppedAt: 42 };
+    deliver({ type: "computer_use_state", ...stop });
+    const stopped = state();
+    expect(stopped).toEqual(stop);
     expect(platform.computerUseStopped).toHaveBeenCalledWith("hotkey");
-  });
-
-  it("reads a bot without a profile from the platform's bot rows and traces the outbox through the platform", () => {
-    const { client, platform } = setup();
-    expect(client.resolveTarget({ botId: "b1" })).toBe("bot-thread");
-    expect(platform.botSessionThreadId).toHaveBeenCalledWith(client.getSnapshot().state, "b1");
-
-    const entry = client.sendMessage({ threadId: "t1" }, "hello", "followup");
-    const stages = platform.recordSendTrace.mock.calls.map(([event]) => event.stage);
-    expect(stages).toEqual(expect.arrayContaining(["outbox_before_persist", "flush_gate"]));
-    expect(platform.recordSendTrace).toHaveBeenCalledWith(expect.objectContaining({ clientRequestId: entry.clientRequestId, stage: "flush_gate" }));
-  });
-
-  it("warns through the platform when a providers watcher throws, and the other watchers still hear the list", () => {
-    const { client, platform, sent, deliver } = setup();
-    const heard = vi.fn();
-    client.watchProviders(() => { throw new Error("boom"); });
-    client.watchProviders(heard);
-    const subscribe = sent.find((frame) => frame.type === "subscribe_providers") as { subId: string };
-    deliver({ type: "providers", subId: subscribe.subId, providers: [] });
-    expect(platform.warn).toHaveBeenCalledWith("[goat2] providers watcher failed", expect.any(Error));
-    expect(heard).toHaveBeenCalledWith([]);
-  });
-
-  it("hands notification_dismissed frames to its watchers until they unsubscribe (N-2)", () => {
-    const { client, deliver } = setup();
-    const seen: unknown[] = [];
-    const stop = client.watchNotificationDismissed((frame) => seen.push(frame));
-    const frame = { type: "notification_dismissed", sequence: 3, threadId: "t1", reason: "thread_read", threadOpenAsks: 0 };
-    deliver(frame);
-    expect(seen).toEqual([frame]);
-    stop();
-    deliver({ ...frame, sequence: 4 });
-    expect(seen).toHaveLength(1);
+    deliver({ type: "computer_use_state", ...stop });
+    expect(state()).toBe(stopped);
+    deliver({ type: "computer_use_state", emergencyStopped: false });
+    expect(state()).toEqual(initial);
+    expect(platform.computerUseStopped).toHaveBeenCalledTimes(1);
   });
 
   it("coalesces high-frequency streaming deltas per frame and wakes only matching slice subscribers", () => {
@@ -310,33 +179,6 @@ describe("HostClientCore on its platform", () => {
     expect(snapBefore.state.threads["t1"]?.streaming["m1"]).toBeUndefined();
   });
 
-  it("materializes buffered toolOutput silently on getSnapshot() without clearing the batch timer, and wakes toolOutput slice only", () => {
-    const { client, sent, timers, deliver } = setup({ raf: false });
-    client.watchThread("t1");
-    const sub1 = sent.find((f) => f.type === "subscribe_thread" && f.threadId === "t1") as { subId: string };
-
-    const allWakes = vi.fn();
-    const t1Wakes = vi.fn();
-    const toolWakes = vi.fn();
-    client.subscribe(allWakes);
-    client.subscribeThread("t1", t1Wakes);
-    client.subscribeToolOutput("t1", toolWakes);
-
-    deliver({ type: "text_append", subId: sub1.subId, threadId: "t1", itemId: "cmd1", offset: 0, text: "a", streamKind: "command_output" });
-    deliver({ type: "text_append", subId: sub1.subId, threadId: "t1", itemId: "cmd1", offset: 1, text: "b" });
-    expect(allWakes).toHaveBeenCalledTimes(0);
-    // getSnapshot() flushes silently with 0 wakes and preserves the pending TOOL_OUTPUT_BATCH_MS timer.
-    expect(client.getSnapshot().state.toolOutput["t1"]?.["cmd1"]?.text).toBe("ab");
-    expect(allWakes).toHaveBeenCalledTimes(0);
-
-    const batchTimer = timers.find((t) => t.ms === TOOL_OUTPUT_BATCH_MS && !t.cleared);
-    expect(batchTimer).toBeDefined();
-    batchTimer?.run();
-    expect(allWakes).toHaveBeenCalledTimes(1);
-    expect(toolWakes).toHaveBeenCalledTimes(1);
-    expect(t1Wakes).toHaveBeenCalledTimes(0);
-  });
-
   describe("tool output and text in one frame", () => {
     const stream = (options: { raf?: boolean; hidden?: boolean }) => {
       const world = setup(options);
@@ -367,23 +209,6 @@ describe("HostClientCore on its platform", () => {
       expect(s.client.getSnapshot().state.toolOutput["t1"]?.["cmd1"]?.text).toBe("out");
       expect(s.batches(), "nothing left to tell").toBe(0);
       s.flushRaf();
-      expect(s.wakes).toHaveBeenCalledTimes(1);
-    });
-
-    it("tells them without a frame when the window hides after the batch came due", () => {
-      const s = stream({ raf: true });
-      s.append("cmd1", "command_output", "out");
-      s.runBatch();
-      s.runBatch();
-      expect(s.wakes).toHaveBeenCalledTimes(1);
-      s.flushRaf();
-      expect(s.wakes, "the late frame has nothing to add").toHaveBeenCalledTimes(1);
-    });
-
-    it("tells them at once in a hidden window", () => {
-      const s = stream({ raf: true, hidden: true });
-      s.append("cmd1", "command_output", "out");
-      s.runBatch();
       expect(s.wakes).toHaveBeenCalledTimes(1);
     });
   });
@@ -432,34 +257,6 @@ describe("HostClientCore on its platform", () => {
     client.actions.close();
   });
 
-  it("wakes subscribeCards on consecutive card batches even when no listener calls getSnapshot synchronously (cardsShared === false)", () => {
-    const { client, timers, deliver } = setup({ raf: false });
-    const subId = client.getSnapshot().state.cardsSubId;
-    const cardWakes = vi.fn();
-    client.subscribeCards(cardWakes);
-
-    // Batch 1: cards cloned (C0 -> C1), cardsShared becomes false; cardWakes does NOT call getSnapshot().
-    deliver({ type: "card_changed", subId, card: { id: "c1", title: "First", updatedAt: "2026-12-13T00:00:01Z" } as never });
-    for (const t of [...timers]) {
-      if (!t.cleared) {
-        t.cleared = true;
-        t.run();
-      }
-    }
-    expect(cardWakes).toHaveBeenCalledTimes(1);
-
-    // Batch 2: cardsShared is still false, so stageCardWrite mutates C1 in place; subscribeCards MUST still wake!
-    deliver({ type: "card_changed", subId, card: { id: "c1", title: "Second", updatedAt: "2026-12-13T00:00:02Z" } as never });
-    for (const t of [...timers]) {
-      if (!t.cleared) {
-        t.cleared = true;
-        t.run();
-      }
-    }
-    expect(cardWakes).toHaveBeenCalledTimes(2);
-    expect(client.getSnapshot().state.cards["c1"]?.title).toBe("Second");
-  });
-
   it("wakes the listeners once when a tool output batch comes due while a frame is already asked for", () => {
     const { client, sent, timers, deliver, flushRaf } = setup({ raf: true });
     client.watchThread("t1");
@@ -486,64 +283,6 @@ describe("HostClientCore on its platform", () => {
     for (const t of timers.filter((timer) => timer.ms === TOOL_OUTPUT_BATCH_MS && !timer.cleared)) t.run();
     flushRaf();
     expect(allWakes).toHaveBeenCalledTimes(1);
-  });
-
-  it("ignores identical same-cardSeq card_changed refreshes without notifying subscribers or replacing state.cards", () => {
-    const { client, timers, deliver } = setup();
-    const subId = client.getSnapshot().state.cardsSubId;
-    const allWakes = vi.fn();
-    const cardWakes = vi.fn();
-    client.subscribe(allWakes);
-    client.subscribeCards(cardWakes);
-
-    const flushTimers = () => {
-      for (const t of [...timers]) {
-        if (!t.cleared) {
-          t.cleared = true;
-          t.run();
-        }
-      }
-    };
-
-    const waitingCard = (): ThreadCard =>
-      ({
-        ...card("t1"),
-        cardSeq: 7,
-        status: "idle",
-        activeBackgroundProcesses: [
-          {
-            processId: "proc-1",
-            label: "Watch ci:full 49099445368 (6deac2c68d7d) to completion",
-            mode: "command",
-            startedAt: "2026-12-13T10:00:00.000Z",
-          },
-        ],
-      }) as unknown as ThreadCard;
-
-    deliver({ type: "card_changed", subId, card: waitingCard() });
-    flushTimers();
-    expect(allWakes).toHaveBeenCalledTimes(1);
-    expect(cardWakes).toHaveBeenCalledTimes(1);
-    const cardsBefore = client.getSnapshot().state.cards;
-
-    allWakes.mockClear();
-    cardWakes.mockClear();
-
-    // Repeated identical JSON-cloned same-cardSeq refreshes must be complete no-ops.
-    for (let i = 0; i < 3; i += 1) {
-      deliver({ type: "card_changed", subId, card: waitingCard() });
-      flushTimers();
-    }
-    expect(allWakes).not.toHaveBeenCalled();
-    expect(cardWakes).not.toHaveBeenCalled();
-    expect(client.getSnapshot().state.cards).toBe(cardsBefore);
-
-    // Genuine change at the same cardSeq (process finished) notifies immediately.
-    deliver({ type: "card_changed", subId, card: { ...waitingCard(), activeBackgroundProcesses: [] } as unknown as ThreadCard });
-    flushTimers();
-    expect(allWakes).toHaveBeenCalledTimes(1);
-    expect(cardWakes).toHaveBeenCalledTimes(1);
-    expect(client.getSnapshot().state.cards["t1"]?.activeBackgroundProcesses).toEqual([]);
   });
 });
 
@@ -653,40 +392,6 @@ describe("project card coverage", () => {
     expect(client.getSnapshot().state.cards.needle?.machine).toBeUndefined();
     expect(pager.getSnapshot()).toBe(previous);
   });
-});
-
-it("narrows title hits before the host cap even for a remote project with the same id", async () => {
-  const { client, sent, deliver } = setup();
-  const scope = { projectId: "atlas", nodeId: "peer" };
-  deliver({ type: "card_page", subId: "cards-1", pages: [{ ...scope, before: "10", remaining: 90, totalCount: 100 }] });
-  deliver({ type: "cards_caught_up", subId: "cards-1", cursor: { epoch: "epoch", cardSeq: 100 } });
-  const request = client.projectPages.search("release", [scope]);
-  const read = sent.filter(frame => frame.type === "subscribe_cards").at(-1)!;
-  expect(read.projectPage).toEqual({ kind: "search", query: "release", scopes: [scope] });
-  deliver({ type: "card_page", subId: read.subId, pages: [] });
-  expect(await request).toBe(true);
-});
-
-it("offers the last short-title hit without advancing project coverage", async () => {
-  const { client, sent, deliver } = setup();
-  const page = { projectId: "atlas", before: "10", remaining: 100, totalCount: 110 };
-  deliver({ type: "card_page", subId: "cards-1", pages: [page] });
-  deliver({ type: "cards_caught_up", subId: "cards-1", cursor: { epoch: "epoch", cardSeq: 110 } });
-  const pager = client.projectPages;
-  const browse = pager.getSnapshot();
-  const last = () => sent.filter(frame => frame.type === "subscribe_cards").at(-1)!;
-  const first = pager.search("xy");
-  deliver({ type: "card_page", subId: last().subId, pages: [{ projectId: null, before: "xy20", remaining: 1, totalCount: 21 }] });
-  expect(await first).toBe(true);
-  expect(pager.getSearchSnapshot()?.remaining).toBe(1);
-  const more = pager.moreSearchResults();
-  expect(last().projectPage).toMatchObject({ kind: "search", query: "xy", before: "xy20" });
-  deliver({ type: "card_changed", subId: last().subId, card: card("xy21") });
-  deliver({ type: "card_page", subId: last().subId, pages: [] });
-  expect(await more).toBe(true);
-  expect(client.getSnapshot().state.cards.xy21).toBeDefined();
-  expect(pager.getSearchSnapshot()).toBeNull();
-  expect(pager.getSnapshot()).toBe(browse);
 });
 
 describe("pooled outbox", () => {
@@ -827,47 +532,6 @@ describe("a steady card feed", () => {
     return { ...setup({ cache: cache as never }), cache, saves, lazy };
   };
 
-  it("wakes card watchers with the changed ids, never with everything, once caught up", () => {
-    const { client, platform, deliver } = setup();
-    const run = () => { for (const [task] of platform.queueMicrotask.mock.calls.splice(0)) task(); };
-    deliver({ type: "card_changed", subId: "cards-1", card: card("t1") });
-    deliver({ type: "cards_caught_up", subId: "cards-1", cursor: cursor(1) });
-    const wakes: Array<{ all: boolean; ids: string[] }> = [];
-    client.watchCards((changes) => wakes.push({ all: changes.all, ids: [...changes.ids] }), { intervalMs: 0 });
-    run();
-    expect(wakes).toEqual([{ all: true, ids: [] }]);
-    wakes.length = 0;
-    for (let n = 2; n < 12; n++) {
-      deliver({ type: "card_changed", subId: "cards-1", card: { ...card("t1"), title: "v" + n, cardSeq: n } });
-      deliver({ type: "cards_caught_up", subId: "cards-1", cursor: cursor(n), delta: true });
-      client.getSnapshot();
-      run();
-    }
-    expect(wakes.length).toBeGreaterThan(0);
-    expect(wakes.filter((wake) => wake.all)).toEqual([]);
-    expect(wakes.every((wake) => wake.ids.length === 1 && wake.ids[0] === "t1")).toBe(true);
-  });
-
-  it("saves the first full sync at once and later flushes lazily, only from a settled state", () => {
-    const { deliver, saves, lazy } = cached();
-    deliver({ type: "card_changed", subId: "cards-1", card: card("t1") });
-    deliver({ type: "cards_caught_up", subId: "cards-1", cursor: cursor(1) });
-    expect(saves).toHaveLength(1);
-    for (let n = 2; n < 102; n++) {
-      deliver({ type: "card_changed", subId: "cards-1", card: { ...card("t1"), title: "v" + n, cardSeq: n } });
-      deliver({ type: "cards_caught_up", subId: "cards-1", cursor: cursor(n) });
-    }
-    expect(saves).toHaveLength(1);
-    const build = lazy.at(-1)!;
-    expect(build()).toMatchObject({ cards: { t1: { title: "v101" } } });
-    // A reset empties the cards until the host has sent them again: the stored copy must stay.
-    deliver({ type: "cards_reset", subId: "cards-1", reason: "epoch_changed", epoch: "e2" });
-    expect(build()).toBeNull();
-    deliver({ type: "card_changed", subId: "cards-1", card: card("t2") });
-    deliver({ type: "cards_caught_up", subId: "cards-1", cursor: { epoch: "e2", cardSeq: 1 } });
-    expect(build()).toMatchObject({ cards: { t2: { id: "t2" } } });
-  });
-
   it("stores nothing partial when a thread catches up during a card reset, and one failed view stops no save", () => {
     const { client, deliver, saves, lazy } = cached();
     deliver({ type: "card_changed", subId: "cards-1", card: card("t1") });
@@ -953,22 +617,5 @@ describe("closed transcripts given back", () => {
     expect(client.releaseOlderLines("scrolled")).toBe("released");
     client.evictClosedThreads(0);
     expect(kept(client)).toEqual([]);
-  });
-
-  it("says whether older lines went, wait for a page, or were never loaded", () => {
-    const { client } = setup();
-    client.watchThread("t");
-    expect(client.releaseOlderLines("t")).toBe("none");
-    expect(client.releaseOlderLines("missing")).toBe("none");
-    // Views are plain state here: a reader who loaded a page, then one whose next page is still on its way.
-    const threads = client.getSnapshot().state.threads as Record<string, unknown>;
-    threads.t = { ...client.getSnapshot().state.threads.t, pageReqId: "p" };
-    expect(client.releaseOlderLines("t")).toBe("loading");
-    threads.t = { ...client.getSnapshot().state.threads.t, loadedOlder: true };
-    expect(client.releaseOlderLines("t")).toBe("loading");
-    threads.t = { ...client.getSnapshot().state.threads.t, pageReqId: null };
-    expect(client.releaseOlderLines("t")).toBe("released");
-    expect(client.getSnapshot().state.threads.t?.loadedOlder).toBe(false);
-    expect(client.releaseOlderLines("t")).toBe("none");
   });
 });

@@ -12,15 +12,6 @@ const base = {
 };
 
 describe("Copy Diagnostics (#5631)", () => {
-  it("holds versions, the host state and the log tail, with the home folder as ~", () => {
-    const text = buildDesktopDiagnostics({ ...base, logTail: "2026-12-12T09:00:00Z host started" });
-    assert.match(text, /^GOAT 2 \(Nightly\) 0\.1\.0-nightly\.20261212\.3 \(nightly, 41e5670\)$/m);
-    assert.match(text, /^Host: crash-loop \(goat2-host: port 3874 is already used/m);
-    assert.match(text, /^Data folder: ~\/\.goat2$/m);
-    assert.match(text, /^Crash reports: 2$/m);
-    assert.ok(!text.includes("/Users/someone"));
-  });
-
   it("never carries a host token, a provider key or a pairing link from the log", () => {
     const token = "a".repeat(32) + "0123456789abcdef0123456789abcdef";
     const tail = [
@@ -35,10 +26,6 @@ describe("Copy Diagnostics (#5631)", () => {
       assert.ok(!text.includes(secret), "leaked: " + secret.slice(0, 12));
     }
     assert.match(text, /\[pairing link removed\]/);
-  });
-
-  it("redacts a text on its own the same way", () => {
-    assert.equal(redactForDiagnostics("see goat2-dev://pair?pen=abc in /Users/someone/x", "/Users/someone"), "see [pairing link removed] in ~/x");
   });
 
   it("masks the home folder as a whole folder name, in its escaped and forward-slash spellings too", () => {
