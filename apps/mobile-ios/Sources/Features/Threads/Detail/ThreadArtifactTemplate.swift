@@ -104,7 +104,7 @@ public struct ThreadArtifactTemplate: Equatable, Sendable {
     }
 
     static func segments(in paragraph: String) -> [Segment]? {
-        guard paragraph.contains("::artifact-template") else { return nil }
+        guard MarkdownQuickLook.mayContain("::", in: paragraph), paragraph.contains("::artifact-template") else { return nil }
         var segments: [Segment] = []
         var buffer: [Substring] = []
         func flush() {

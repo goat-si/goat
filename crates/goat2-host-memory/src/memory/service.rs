@@ -45,7 +45,7 @@ use super::extract::{
     TurnDigest,
 };
 use super::model_manager::BekkoModelManager;
-use super::receipts::TurnMemoryReceiptStore;
+use super::receipts::{ForgottenItems, TurnMemoryReceiptStore};
 use super::search_embed::{PrecomputedQueryEmbedder, precompute_query_vectors};
 use super::watcher::{
     ExternalMemoryChange, MemoryWatcherConfig, MemoryWatcherHandle, spawn_memory_watcher,
@@ -64,6 +64,8 @@ mod scope_versions_tests;
 mod semantic;
 mod store_ops;
 mod sync;
+#[cfg(test)]
+mod sync_cost_tests;
 mod thread_purge;
 mod vector_build;
 
@@ -395,6 +397,8 @@ pub struct MemoryService {
     vector_sync_dirty: Arc<Notify>,
     /// Counts outside edits and the shutdown; see [background::retry_while_index_locked].
     outside_edits: std::sync::atomic::AtomicU64,
+    /// The one task that refreshes the indexes after outside edits runs.
+    outside_edit_worker: AtomicBool,
     vector_sync_debounce_ms: std::sync::atomic::AtomicU64,
     sync_triggers: broadcast::Sender<SyncTrigger>,
     background_started: AtomicBool,
@@ -406,6 +410,12 @@ pub struct MemoryService {
     label_resolver: std::sync::RwLock<Option<Arc<dyn super::labels::MemoryLabelResolver>>>,
     #[cfg(test)]
     after_blocking_hook: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+    /// Writes of `.sync/tombstone_acks.json`.
+    #[cfg(test)]
+    tombstone_ack_saves: std::sync::atomic::AtomicUsize,
+    /// Index refreshes started by outside edits.
+    #[cfg(test)]
+    outside_refreshes: std::sync::atomic::AtomicUsize,
     /// Weak handle to this service, for background work started from `&self` methods.
     self_weak: std::sync::Weak<MemoryService>,
     /// A Pressure Dream check is wanted ([Self::maybe_trigger_pressure_dream]).
@@ -552,6 +562,7 @@ impl MemoryService {
             status_dirty: Arc::new(Notify::new()),
             vector_sync_dirty: Arc::new(Notify::new()),
             outside_edits: std::sync::atomic::AtomicU64::new(0),
+            outside_edit_worker: AtomicBool::new(false),
             vector_sync_debounce_ms: std::sync::atomic::AtomicU64::new(2_000),
             sync_triggers,
             background_started: AtomicBool::new(false),
@@ -562,6 +573,10 @@ impl MemoryService {
             label_resolver: std::sync::RwLock::new(None),
             #[cfg(test)]
             after_blocking_hook: Mutex::new(None),
+            #[cfg(test)]
+            tombstone_ack_saves: std::sync::atomic::AtomicUsize::new(0),
+            #[cfg(test)]
+            outside_refreshes: std::sync::atomic::AtomicUsize::new(0),
             self_weak: self_weak.clone(),
             pressure_pending: AtomicBool::new(false),
             pressure_worker: AtomicBool::new(false),

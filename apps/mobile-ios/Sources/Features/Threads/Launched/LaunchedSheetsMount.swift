@@ -153,7 +153,8 @@ struct LaunchedSheetContent: View {
         return ThreadRowView(
             row: row, swipe: isHeld ? ThreadRowActionResolver.swipe(context) : ThreadRowSwipe(primary: nil, snooze: nil),
             menu: isHeld ? ThreadRowActionResolver.menu(context) : [], showsPreview: false,
-            snoozeWakeLabel: nil, showsMachineLabel: workspace.machines.count > 1, canDismissWoke: isHeld && context.canDismissWoke,
+            snoozeWakeLabel: nil, showsMachineLabel: workspace.machines.count > 1,
+            isMachineOnline: ThreadRowView.isMachineOnline(thread.thread.machineID, in: workspace.machines), canDismissWoke: isHeld && context.canDismissWoke,
             showsTrailingDivider: isDivided, onOpen: { onOpenThread(thread.thread) },
             onAction: { action in
                 Task {

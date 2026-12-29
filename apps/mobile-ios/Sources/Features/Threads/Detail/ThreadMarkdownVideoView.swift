@@ -60,6 +60,11 @@ enum ThreadMarkdownStandaloneVideoParser {
     /// or bare/angle-bracketed video URL (`https://.../clip.mp4` / `<https://.../clip.mp4>`).
     /// Links carrying a `#L<n>` line anchor stay file links, matching RN `markdownMedia.ts:57`.
     static func video(in paragraph: String) -> ThreadMarkdownImage? {
+        MarkdownQuickLook.mayBeLoneLink(paragraph) ? uncheckedVideo(in: paragraph) : nil
+    }
+
+    /// Without the quick look, for the test that it refuses nothing.
+    static func uncheckedVideo(in paragraph: String) -> ThreadMarkdownImage? {
         let trimmed = paragraph.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !trimmed.contains("\n") else { return nil }
 

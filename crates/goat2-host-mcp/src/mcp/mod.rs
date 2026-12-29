@@ -26,6 +26,7 @@ use tokio::sync::{Mutex, watch};
 #[cfg(test)]
 use goat2_host_mcp_catalog::catalog;
 pub mod artifacts;
+pub mod asked_items;
 pub use goat2_host_ports::mcp::cell_recover;
 pub mod circuit_breaker;
 pub use goat2_host_ports::mcp::code_mode;
@@ -40,6 +41,7 @@ pub mod exec_approval_gate;
 // `host_status`) stay in goat2-host (PART_HOT Wave 2 W2-mcp).
 use goat2_host_ports::mcp::{docs, environment};
 pub mod extra_dispatch;
+pub mod launch_lines;
 pub mod media_gen;
 pub(crate) use goat2_host_ports::mcp::outbound;
 pub mod outbound_upload_guard;

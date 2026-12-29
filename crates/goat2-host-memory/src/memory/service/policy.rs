@@ -40,6 +40,10 @@ impl MemoryService {
         }
         if prev_en != memory_enabled || prev_sync != memory_sync_enabled {
             self.mark_status_dirty();
+            if !prev_en {
+                // Outside edits made while memory was off are not embedded yet.
+                self.schedule_vector_sync();
+            }
             if !prev_sync && memory_sync_enabled {
                 self.request_sync(None, SyncOrigin::Person);
             }

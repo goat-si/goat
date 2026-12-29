@@ -74,7 +74,8 @@ struct BotDrawnFace: View {
                     id: id,
                     face: .init(
                         rig: drawing.rig, seed: seed, size: size, state: shown,
-                        paint: .paint(drawing, size: size, isDark: RNWorkspaceSurfaces.isDark(palette))
+                        paint: .paint(drawing, size: size, isDark: RNWorkspaceSurfaces.isDark(palette)),
+                        facts: request.facts
                     ),
                     cues: cues ?? ownCues,
                     hasShaken: hasShaken,
