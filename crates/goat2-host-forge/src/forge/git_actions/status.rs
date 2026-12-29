@@ -204,7 +204,7 @@ impl WorktreeSlot {
         let global = READS
             .acquire()
             .await
-            .expect("static status semaphore stays open");
+            .map_err(|_| GitActionError::Unavailable("Git status worker stopped.".into()))?;
         let permit = Arc::new(ReadPermit {
             _slot: Arc::clone(self),
             _worktree: lock,
@@ -245,10 +245,9 @@ impl WorktreeSlot {
             {
                 // In the background, under the same two-read limit as status scans.
                 tokio::spawn(async move {
-                    let _global = READS
-                        .acquire()
-                        .await
-                        .expect("static status semaphore stays open");
+                    let Ok(_global) = READS.acquire().await else {
+                        return;
+                    };
                     if let Err(reason) = restat_index::refresh(&git, &root, &index).await {
                         tracing::debug!(reason, "status index copy not refreshed");
                     }

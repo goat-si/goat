@@ -89,13 +89,13 @@ impl std::fmt::Debug for Fingerprint {
     }
 }
 fn fingerprint(value: &SecretValue) -> Fingerprint {
-    static KEY: OnceLock<[u8; 32]> = OnceLock::new();
+    static KEY: OnceLock<[u8; 64]> = OnceLock::new();
     let key = KEY.get_or_init(|| {
-        let mut key = [0; 32];
-        rand::rng().fill_bytes(&mut key);
+        let mut key = [0; 64];
+        rand::rng().fill_bytes(&mut key[..32]);
         key
     });
-    let mut mac = Hmac::<Sha256>::new_from_slice(key).expect("HMAC accepts any key length");
+    let mut mac = Hmac::<Sha256>::new(&(*key).into());
     mac.update(value.expose().as_bytes());
     Fingerprint(mac.finalize().into_bytes().into())
 }
@@ -128,20 +128,36 @@ impl CredentialIdentity {
     /// Opaque, process-scoped key for a watch fingerprint; no credential or account is persisted.
     pub(crate) fn watch_scope_key(&self) -> String {
         use sha2::Digest;
-        let configured = self
-            .configured
-            .as_ref()
-            .map(|(id, generation)| (id.as_str(), *generation));
-        let encoded = serde_json::to_vec(&(
-            self.provider.as_str(),
-            self.origin.as_str(),
-            self.account.as_deref(),
-            self.source_fingerprint(),
-            configured,
-            self.secret_kind,
-        ))
-        .expect("credential identity is serializable");
-        format!("{:x}", Sha256::digest(encoded))
+        let mut hasher = Sha256::new();
+        let hash_str = |h: &mut Sha256, value: &str| {
+            h.update((value.len() as u64).to_be_bytes());
+            h.update(value.as_bytes());
+        };
+        let hash_opt_str = |h: &mut Sha256, value: Option<&str>| match value {
+            Some(v) => {
+                h.update([1u8]);
+                hash_str(h, v);
+            }
+            None => h.update([0u8]),
+        };
+        hash_str(&mut hasher, self.provider.as_str());
+        hash_str(&mut hasher, self.origin.as_str());
+        hash_opt_str(&mut hasher, self.account.as_deref());
+        hash_str(&mut hasher, &self.source_fingerprint());
+        match &self.configured {
+            Some((id, generation)) => {
+                hasher.update([1u8]);
+                hash_str(&mut hasher, id.as_str());
+                hasher.update(generation.to_be_bytes());
+            }
+            None => hasher.update([0u8]),
+        }
+        hasher.update([match self.secret_kind {
+            None => 0u8,
+            Some(SecretKind::AccessToken) => 1u8,
+            Some(SecretKind::ApiToken) => 2u8,
+        }]);
+        format!("{:x}", hasher.finalize())
     }
     pub fn provider(&self) -> &str {
         &self.provider

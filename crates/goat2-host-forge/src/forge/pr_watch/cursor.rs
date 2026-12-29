@@ -170,13 +170,12 @@ pub fn approval_check_states(detail: &PullRequestDetail) -> Option<Vec<String>> 
     if checks.iter().any(|check| check.placeholder == Some(true)) {
         return None;
     }
-    let mut states: Vec<_> = checks
+    let mut states: Vec<String> = checks
         .iter()
         .map(|check| {
-            serde_json::to_string(&(&check.name, &check.status, &check.required, &check.url))
-                .expect("check fields are serializable")
+            serde_json::to_string(&(&check.name, &check.status, &check.required, &check.url)).ok()
         })
-        .collect();
+        .collect::<Option<Vec<_>>>()?;
     states.sort();
     Some(states)
 }

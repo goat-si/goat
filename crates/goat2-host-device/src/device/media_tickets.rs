@@ -383,8 +383,9 @@ impl MediaTicketStore {
     }
 
     fn digest(&self, raw: &[u8]) -> [u8; 32] {
-        let mut mac =
-            HmacSha256::new_from_slice(&self.inner.hmac_key).expect("HMAC accepts 32-byte key");
+        let mut key_block = [0u8; 64];
+        key_block[..self.inner.hmac_key.len()].copy_from_slice(&self.inner.hmac_key);
+        let mut mac = HmacSha256::new(&key_block.into());
         mac.update(MEDIA_TICKET_DOMAIN);
         mac.update(raw);
         mac.finalize().into_bytes().into()

@@ -573,30 +573,23 @@ impl ForgeService {
         ))
     }
     fn open(&self, request: RequestKey, scope: SurfaceScope) -> SurfaceId {
-        let id = SurfaceId(
-            NEXT_SURFACE_ID
-                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
-                .expect("surface ID space exhausted"),
-        );
         let (closed, _) = watch::channel(false);
-        self.state
-            .lock()
-            .expect("forge state poisoned")
-            .surfaces
-            .insert(
-                id,
-                Surface {
-                    request,
-                    scope,
-                    closed,
-                },
-            );
+        let mut state = lock_state(&self.state);
+        let id = next_surface_id(&state.surfaces);
+        state.surfaces.insert(
+            id,
+            Surface {
+                request,
+                scope,
+                closed,
+            },
+        );
         id
     }
     /// Closing a lease cancels only its waiters; a shared call survives while another lease waits.
     pub fn close_surface(&self, id: SurfaceId) -> bool {
         let cancelled = {
-            let mut state = self.state.lock().expect("forge state poisoned");
+            let mut state = lock_state(&self.state);
             let Some(surface) = state.surfaces.remove(&id) else {
                 return false;
             };
@@ -815,7 +808,7 @@ impl ForgeService {
         scope: SurfaceScope,
     ) -> Result<FreshLease, ForgeError> {
         let admission = {
-            let mut state = self.state.lock().expect("forge state poisoned");
+            let mut state = lock_state(&self.state);
             if state.fresh_flights >= MAX_FLIGHTS {
                 return Err(ForgeError::Busy);
             }
@@ -885,8 +878,25 @@ fn contains_value<T: serde::Serialize>(summary: &T, value: &SecretValue) -> bool
     serde_json::to_value(summary)
         .map_or(true, |result| json_contains_secret(&result, value.expose()))
 }
+fn lock_state(state: &Mutex<State>) -> std::sync::MutexGuard<'_, State> {
+    state
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+fn next_surface_id(surfaces: &HashMap<SurfaceId, Surface>) -> SurfaceId {
+    loop {
+        let raw = NEXT_SURFACE_ID.fetch_add(1, Ordering::Relaxed);
+        if raw == 0 {
+            continue;
+        }
+        let id = SurfaceId(raw);
+        if !surfaces.contains_key(&id) {
+            return id;
+        }
+    }
+}
 fn invalidate_matching(state: &Arc<Mutex<State>>, matches: impl Fn(&ReadKey) -> bool) {
-    let mut state = state.lock().expect("forge state poisoned");
+    let mut state = lock_state(state);
     invalidate_locked(&mut state, matches);
 }
 fn invalidate_locked(state: &mut State, matches: impl Fn(&ReadKey) -> bool) {
@@ -932,10 +942,7 @@ struct FreshAdmission {
 }
 impl Drop for FreshAdmission {
     fn drop(&mut self) {
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut state = lock_state(&self.state);
         state.fresh_flights = state.fresh_flights.saturating_sub(1);
     }
 }
