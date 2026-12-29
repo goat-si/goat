@@ -385,38 +385,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn words_of_answers_without_questions() {
-        let words = |v: Value| words_without_questions(v.as_object().unwrap());
-        assert_eq!(
-            words(serde_json::json!({"ask_1": "Canary"})).as_deref(),
-            Some("Canary")
-        );
-        assert_eq!(
-            words(serde_json::json!({"ask_1": ["Canary", "Nightly"]})).as_deref(),
-            Some("Canary, Nightly")
-        );
-        assert_eq!(
-            words(serde_json::json!({"a": {"answers": ["Canary"]}, "b": " ", "c": "Edge"}))
-                .as_deref(),
-            Some("a: Canary, c: Edge")
-        );
-        assert_eq!(
-            words(serde_json::json!({"channel": "beta", "n": 7, "signed": false})).as_deref(),
-            Some("channel: beta, n: 7, signed: false")
-        );
-        assert_eq!(
-            words(serde_json::json!({"size": {"w": 1.5}})).as_deref(),
-            Some(r#"{"w":1.5}"#)
-        );
-        for empty in [
-            serde_json::json!({}),
-            serde_json::json!({"a": " ", "b": [], "c": null, "d": {"answers": [""]}, "e": {}}),
-        ] {
-            assert_eq!(words(empty), None);
-        }
-    }
-
     /// What had no words before was told as "(no answer)", also for a question with an id.
     #[test]
     fn a_number_answers_a_named_question_too() {

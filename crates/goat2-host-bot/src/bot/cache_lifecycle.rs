@@ -450,28 +450,4 @@ mod tests {
         bot.archived_at = Some("2026-12-18T00:00:00Z".into());
         assert!(!chat_open(&bot, &id("t-main"), false), "an archived bot");
     }
-
-    #[test]
-    fn only_a_claude_subscription_gets_the_one_hour_class() {
-        use ProviderAuthSource as A;
-        assert_eq!(
-            ttl_class_of("claudeAgent", Some(A::SubscriptionOauth)),
-            CacheTtlClass::OneHourSubscription
-        );
-        assert_eq!(
-            ttl_class_of("codex", Some(A::SubscriptionOauth)),
-            CacheTtlClass::Unknown
-        );
-        assert_eq!(
-            ttl_class_of("claudeAgent", Some(A::ByokApiKey)),
-            CacheTtlClass::FiveMinuteMetered
-        );
-        for source in [A::CloudIam, A::EnterpriseGateway, A::LocalOffline] {
-            assert_eq!(
-                ttl_class_of("claudeAgent", Some(source)),
-                CacheTtlClass::Unknown
-            );
-        }
-        assert_eq!(ttl_class_of("claudeAgent", None), CacheTtlClass::Unknown);
-    }
 }

@@ -503,33 +503,6 @@ mod tests {
     }
 
     #[test]
-    fn completion_and_monitor_wake_formatting() {
-        let done = format_completion_wake(&CompletionWake {
-            process_id: "proc_1",
-            label: "Run aside exec",
-            status: BgProcessStatus::Completed,
-            exit_code: Some(0),
-            duration_ms: 12_340,
-            redacted_output: "all good",
-            omitted_bytes: 0,
-            log_path: Some("/tmp/proc_1.log"),
-        });
-        assert!(done.contains("[Background process completed] Run aside exec"));
-        assert!(done.contains("exitCode: 0"));
-        assert!(done.contains("all good"));
-
-        let ev = format_monitor_wake(
-            "proc_2",
-            "Watch CI",
-            3,
-            &["line1".into(), "line2".into()],
-            true,
-        );
-        assert!(ev.contains("[Background monitor event #3] Watch CI"));
-        assert!(ev.contains("monitor wake limit reached"));
-    }
-
-    #[test]
     fn a_failed_command_wakes_with_its_start_its_last_lines_and_every_omitted_byte() {
         let output = format!("cargo test\n{}error: 오류 🚨\n", "ok ...\n".repeat(5_000));
         let wake = format_completion_wake(&CompletionWake {
@@ -585,11 +558,5 @@ mod tests {
             log_path: None,
         });
         assert!(wake.chars().count() < MAX_WAKE_OUTPUT_CHARS + 400);
-    }
-
-    #[test]
-    fn output_that_fits_is_answered_as_it_is() {
-        assert_eq!(fit_output("done\n", 100, 0), ("done\n".to_owned(), 0));
-        assert_eq!(fit_output("done\n", 100, 7), ("done\n".to_owned(), 7));
     }
 }

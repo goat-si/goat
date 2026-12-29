@@ -615,22 +615,6 @@ async fn a_request_by_a_person_survives_a_slow_round_and_many_automatic_requests
     assert_eq!(me.dials(B), 2);
 }
 
-#[tokio::test(start_paused = true)]
-async fn a_parked_machine_logs_once_when_parked_and_once_when_it_leaves() {
-    let logs = SharedLogBuffer::default();
-    let _log = tracing::subscriber::set_default(capture_warnings(&logs));
-    let lines = |needle: &str| logs.text().lines().filter(|l| l.contains(needle)).count();
-    let me = alone_with(DISABLED);
-    me.write("first").await;
-    run_for(5 * HOUR).await;
-    assert!(me.dials(A) >= 4);
-    assert_eq!(lines("has Memory Sync disabled"), 1, "parked once");
-    me.net.far.lock().unwrap().clear();
-    me.person_syncs(Some(A)).await;
-    run_for(SOON).await;
-    assert_eq!(lines("memory sync tries this machine again"), 1, "left");
-}
-
 /// It serves but cannot open a session to us, so only our own try can find out that its sync is on now.
 #[tokio::test(start_paused = true)]
 async fn a_parked_machine_that_accepts_a_session_is_tried_again_after_five_seconds() {

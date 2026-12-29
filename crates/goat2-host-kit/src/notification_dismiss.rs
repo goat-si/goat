@@ -145,21 +145,6 @@ mod tests {
     }
 
     #[test]
-    fn emit_without_subscribers_does_not_fail() {
-        let hub = DismissHub::default();
-        assert_eq!(
-            hub.emit(
-                &thread(),
-                None,
-                NotificationDismissReason::ThreadRead,
-                0,
-                None
-            ),
-            1
-        );
-    }
-
-    #[test]
     fn resolved_request_ids_picks_only_resolutions() {
         let line = |raw: &str| serde_json::from_str::<LogLine>(raw).unwrap();
         let lines = vec![

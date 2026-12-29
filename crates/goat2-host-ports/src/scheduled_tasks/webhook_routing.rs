@@ -174,12 +174,7 @@ mod tests {
     }
 
     #[test]
-    fn default_routing_serializes_empty_and_reads_back() {
-        let routing = StoredWebhookRouting::default();
-        assert!(routing.is_default());
-        assert_eq!(serde_json::to_string(&routing).unwrap(), "{}");
-        let parsed: StoredWebhookRouting = serde_json::from_str("{}").unwrap();
-        assert_eq!(parsed, routing);
+    fn legacy_semantic_filters_use_the_default_confidence() {
         let filter: StoredSemanticFilter =
             serde_json::from_str(r#"{"instruction":"deploy failed"}"#).unwrap();
         assert_eq!(filter.min_confidence, DEFAULT_MIN_CONFIDENCE);

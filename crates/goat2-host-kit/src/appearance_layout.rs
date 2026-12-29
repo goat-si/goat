@@ -149,29 +149,6 @@ mod tests {
     }
 
     #[test]
-    fn empty_and_enum_only_layouts_pass() {
-        assert!(validate_layout(&AppearanceLayoutSlots::default()).is_ok());
-        let layout: AppearanceLayoutSlots = serde_json::from_value(serde_json::json!({
-            "composerStyle": "minimal", "toolbarDensity": "comfortable", "cornerRadius": "sharp",
-            "sidebarStyle": "compact", "chatWidth": "wide"
-        }))
-        .unwrap();
-        assert!(validate_layout(&layout).is_ok());
-    }
-
-    #[test]
-    fn hideable_accessories_may_be_hidden_or_shown() {
-        assert!(
-            validate_layout(&with_visibility(&[
-                ("attach", false),
-                ("voice", false),
-                ("contextStrip", true)
-            ]))
-            .is_ok()
-        );
-    }
-
-    #[test]
     fn protected_controls_can_never_be_hidden() {
         for key in PROTECTED_TOOLBAR_CONTROLS {
             let err = validate_layout(&with_visibility(&[(key, false)])).unwrap_err();

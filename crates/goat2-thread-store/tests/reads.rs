@@ -25,11 +25,11 @@ fn fold_suffix(read: &ThreadRead) -> (ThreadCard, Fold) {
 }
 
 #[test]
-fn initial_read_of_a_short_thread_returns_every_line() {
+fn cursor_reads_follow_the_contract() {
     let dir = tempfile::tempdir().unwrap();
     let (store, _) = open(dir.path());
     let t = tid("t");
-    store
+    let card = store
         .create_thread(Some(t.clone()), created("r", "/w"))
         .unwrap();
     renames(&store, &t, 5);
@@ -38,17 +38,7 @@ fn initial_read_of_a_short_thread_returns_every_line() {
     assert_eq!(read.lines.first().unwrap().seq, 1);
     assert_eq!(read.lines.last().unwrap().seq, 6);
     assert_eq!(read.cursor.unwrap().seq, 6);
-}
-
-#[test]
-fn cursor_reads_follow_the_contract() {
-    let dir = tempfile::tempdir().unwrap();
-    let (store, _) = open(dir.path());
-    let t = tid("t");
-    let card = store
-        .create_thread(Some(t.clone()), created("r", "/w"))
-        .unwrap();
-    renames(&store, &t, 300);
+    renames(&store, &t, 295);
     let head = 301;
     let at = |seq| ThreadCursor {
         epoch: card.epoch.clone(),

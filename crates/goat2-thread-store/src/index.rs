@@ -737,63 +737,6 @@ mod tests {
         assert!(rows[0].dirty);
     }
 
-    /// Times card-row upserts with and without the old secondary indexes:
-    /// `cargo test -p goat2-thread-store --lib index::tests::card_upsert_cost -- --ignored --nocapture`.
-    #[test]
-    #[ignore = "timing benchmark, run by hand"]
-    fn card_upsert_cost_with_and_without_the_old_secondary_indexes() {
-        const ROWS: usize = 20_000;
-        let doc = "x".repeat(2_048);
-        for with_old_indexes in [true, false] {
-            let dir = tempfile::tempdir().unwrap();
-            let (mut index, _) = Index::open(&dir.path().join(INDEX_FILE), false).unwrap();
-            if with_old_indexes {
-                index.conn.execute_batch(OLD_CARD_INDEXES).unwrap();
-            }
-            let started = std::time::Instant::now();
-            for round in 0..2 {
-                let tx = index.conn.transaction().unwrap();
-                {
-                    let mut stmt = tx
-                        .prepare(
-                            "INSERT INTO cards (id, card_seq, kind, status, parent_thread_id, bot_id,
-                               project_id, cwd, archived, updated_at, dirty, creating, active_run, doc)
-                             VALUES (?1, ?2, 'user', ?3, ?4, ?5, ?6, ?7, 0, ?8, 0, 0, ?9, ?10)
-                             ON CONFLICT(id) DO UPDATE SET card_seq = excluded.card_seq,
-                               status = excluded.status, updated_at = excluded.updated_at,
-                               active_run = excluded.active_run, doc = excluded.doc",
-                        )
-                        .unwrap();
-                    for i in 0..ROWS {
-                        stmt.execute(params![
-                            format!("thread-{i:08}"),
-                            (round * ROWS + i) as i64,
-                            if (i + round) % 3 == 0 {
-                                "running"
-                            } else {
-                                "idle"
-                            },
-                            format!("parent-{}", i % 97),
-                            format!("bot-{}", i % 11),
-                            format!("project-{}", i % 23),
-                            format!("/work/project-{}/{}", i % 23, i % 7),
-                            format!("2026-12-11T00:00:{:02}.{round}Z", i % 60),
-                            ((i + round) % 5 == 0) as i64,
-                            doc,
-                        ])
-                        .unwrap();
-                    }
-                }
-                tx.commit().unwrap();
-            }
-            println!(
-                "{} upserts, old indexes {with_old_indexes}: {:?}",
-                ROWS * 2,
-                started.elapsed()
-            );
-        }
-    }
-
     #[test]
     fn new_index_enables_incremental_auto_vacuum_wal_and_journal_size_limit() {
         let dir = tempfile::tempdir().unwrap();
