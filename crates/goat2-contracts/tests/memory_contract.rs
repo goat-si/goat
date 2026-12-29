@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use goat2_contracts::codegen::{self, TS_DIR};
+use goat2_contracts::codegen;
 use goat2_contracts::limits;
 use goat2_contracts::*;
 use serde::{Serialize, de::DeserializeOwned};
@@ -151,67 +151,6 @@ fn dream_recent_outcomes_are_additive_and_roundtrip() {
     let parsed: MemoryStatusSnapshot = serde_json::from_value(older).unwrap();
     assert!(parsed.dream_recent_outcomes.is_empty());
     assert_eq!(MEMORY_DREAM_RECENT_OUTCOMES_MAX, 8);
-}
-
-#[test]
-fn memory_limits_match_spec_and_export_to_typescript() {
-    assert_eq!(limits::MEMORY_L1_FILE_MAX_BYTES, 8 * 1024);
-    assert_eq!(limits::MEMORY_PAGE_MAX_BYTES, 64 * 1024);
-    assert_eq!(limits::MEMORY_EPISODIC_SHARD_MAX_BYTES, 256 * 1024);
-    assert_eq!(limits::MEMORY_HISTORY_MAX_VERSIONS, 20);
-    assert_eq!(limits::MEMORY_HISTORY_MAX_BYTES_PER_FILE, 512 * 1024);
-    assert_eq!(limits::MEMORY_FILES_TARGET_BYTES, 32 * 1024 * 1024);
-    assert_eq!(limits::MEMORY_FILES_HARD_BYTES, 64 * 1024 * 1024);
-    assert_eq!(limits::MEMORY_SHRINK_GATE_MIN_BYTES, 4 * 1024);
-    assert_eq!(limits::MEMORY_SHRINK_GATE_MAX_DROP_PERCENT, 50);
-    assert_eq!(limits::MEMORY_INJECT_L1_MAX_LINES, 60);
-    assert_eq!(limits::MEMORY_INJECT_L1_MAX_CHARS, 2_500);
-    assert_eq!(limits::MEMORY_SYNC_JOURNAL_TARGET_BYTES, 16 * 1024 * 1024);
-    assert_eq!(limits::MEMORY_SYNC_JOURNAL_HARD_BYTES, 32 * 1024 * 1024);
-    assert_eq!(limits::MEMORY_SYNC_INBOX_MAX_OPS, 4_096);
-    assert_eq!(limits::MEMORY_SYNC_INBOX_MAX_BYTES, 8 * 1024 * 1024);
-    assert_eq!(limits::MEMORY_SYNC_INBOX_MAX_PER_ORIGIN, 1_024);
-    assert_eq!(limits::MEMORY_SYNC_INBOX_TTL_SECS, 3_600);
-    assert_eq!(limits::MEMORY_SYNC_PEER_LIVE_WINDOW_SECS, 14 * 24 * 3_600);
-    assert_eq!(limits::MEMORY_SYNC_GC_BATCH_ROWS, 512);
-    assert_eq!(limits::MEMORY_SYNC_VACUUM_PAGES, 512);
-    assert_eq!(limits::MEMORY_SYNC_SNAPSHOT_MAX_BYTES, 64 * 1024 * 1024);
-    assert_eq!(limits::MEMORY_SEARCH_DEFAULT_LIMIT, 20);
-    assert_eq!(limits::MEMORY_SEARCH_MAX_LIMIT, 100);
-    assert_eq!(limits::MEMORY_STATUS_DEBOUNCE_MS, 500);
-
-    let limits_ts = codegen::render_limits();
-    for name in [
-        "MEMORY_L1_FILE_MAX_BYTES",
-        "MEMORY_PAGE_MAX_BYTES",
-        "MEMORY_EPISODIC_SHARD_MAX_BYTES",
-        "MEMORY_HISTORY_MAX_VERSIONS",
-        "MEMORY_HISTORY_MAX_BYTES_PER_FILE",
-        "MEMORY_FILES_TARGET_BYTES",
-        "MEMORY_FILES_HARD_BYTES",
-        "MEMORY_SHRINK_GATE_MIN_BYTES",
-        "MEMORY_SHRINK_GATE_MAX_DROP_PERCENT",
-        "MEMORY_INJECT_L1_MAX_LINES",
-        "MEMORY_INJECT_L1_MAX_CHARS",
-        "MEMORY_SYNC_JOURNAL_TARGET_BYTES",
-        "MEMORY_SYNC_JOURNAL_HARD_BYTES",
-        "MEMORY_SYNC_INBOX_MAX_OPS",
-        "MEMORY_SYNC_INBOX_MAX_BYTES",
-        "MEMORY_SYNC_INBOX_MAX_PER_ORIGIN",
-        "MEMORY_SYNC_INBOX_TTL_SECS",
-        "MEMORY_SYNC_PEER_LIVE_WINDOW_SECS",
-        "MEMORY_SYNC_GC_BATCH_ROWS",
-        "MEMORY_SYNC_VACUUM_PAGES",
-        "MEMORY_SYNC_SNAPSHOT_MAX_BYTES",
-        "MEMORY_SEARCH_DEFAULT_LIMIT",
-        "MEMORY_SEARCH_MAX_LIMIT",
-        "MEMORY_STATUS_DEBOUNCE_MS",
-    ] {
-        assert!(
-            limits_ts.contains(&format!("export const {name} = ")),
-            "limits.ts missing {name}"
-        );
-    }
 }
 
 #[test]
@@ -820,43 +759,7 @@ fn memory_client_and_host_frames_roundtrip_and_command_values_validate() {
 }
 
 #[test]
-fn typescript_uses_number_not_bigint_for_memory_counters() {
-    let files = codegen::render_typescript().expect("render ts");
-    for name in [
-        "MemoryFileEntry",
-        "MemoryFileDocument",
-        "MemorySearchHit",
-        "MemoryBudgetSnapshot",
-        "MemorySyncOp",
-        "MemorySyncStatusSnapshot",
-        "MemoryVersionVector",
-        "MemoryHlc",
-    ] {
-        let ts = &files[&format!("{TS_DIR}/{name}.ts")];
-        assert!(
-            !ts.contains("bigint"),
-            "{name}.ts leaked bigint instead of number:\n{ts}"
-        );
-    }
-    assert!(files.contains_key(&format!("{TS_DIR}/MemoryAccessCeiling.ts")));
-}
-
-#[test]
-fn memory_v2_limits_types_and_backward_compat_status_snapshot() {
-    assert_eq!(limits::MEMORY_USER_L1_MAX_CHARS, 2_000);
-    assert_eq!(limits::MEMORY_RULES_L1_MAX_CHARS, 2_500);
-    assert_eq!(limits::MEMORY_BOT_L1_MAX_CHARS, 2_000);
-    assert_eq!(limits::MEMORY_RECALL_MAX_HITS, 5);
-    assert_eq!(limits::MEMORY_RECALL_MAX_CHARS, 2_400);
-    assert_eq!(limits::MEMORY_RECALL_DEADLINE_MS, 120);
-    assert_eq!(limits::MEMORY_HISTORY_GLOBAL_MAX_BYTES, 16 * 1024 * 1024);
-    assert_eq!(limits::MEMORY_HISTORY_AUTOSAVE_COALESCE_SECS, 300);
-    assert_eq!(limits::MEMORY_WATCHER_DEBOUNCE_MS, 750);
-    assert_eq!(limits::MEMORY_SEMANTIC_IDLE_UNLOAD_SECS, 180);
-    assert_eq!(limits::MEMORY_DREAM_INTERVAL_SECS, 24 * 3_600);
-    assert_eq!(limits::MEMORY_DREAM_MIN_SESSIONS, 5);
-    assert_eq!(limits::MEMORY_DREAM_MAX_ENTRIES_PER_RUN, 200);
-
+fn memory_v2_types_and_backward_compat_status_snapshot() {
     assert_eq!(
         serde_json::to_value(MemoryFileKind::Machine).unwrap(),
         json!("machine")

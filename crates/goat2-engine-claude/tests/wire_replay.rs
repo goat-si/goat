@@ -8,26 +8,13 @@ use goat2_contracts::{
     AssistantMessagePhase, RequestKind, RequestOutcome, RuntimeMode, TurnItemBody, TurnItemStatus,
 };
 use goat2_engine_api::{
-    EngineEvent, EngineHandle, EngineInput, RequestAnswer, SteerResult, SteerStatus, TurnOutcome,
+    EngineEvent, EngineHandle, RequestAnswer, SteerResult, SteerStatus, TurnOutcome,
     TurnStartResult,
 };
 use serde_json::{Map, Value, json};
 use support::*;
 
 const MODEL: &str = "claude-sonnet-5-5";
-
-fn input(text: &str) -> Vec<EngineInput> {
-    vec![EngineInput {
-        authored_text: None,
-        authored_range: None,
-        source_range: None,
-        native_skills: None,
-        kind: goat2_engine_api::EngineInputKind::Prompt,
-        input_id: goat2_contracts::InputId::from("input-1"),
-        text: text.to_string(),
-        attachments: Vec::new(),
-    }]
-}
 
 async fn turn(handle: &EngineHandle, text: &str, model: &str, mode: RuntimeMode) -> String {
     match handle
@@ -747,17 +734,14 @@ async fn a_steer_held_result_waits_for_the_interrupt_answer() {
     run.assert_replayed(1);
 }
 
-fn input_as(id: &str, text: &str) -> Vec<EngineInput> {
-    vec![EngineInput {
-        authored_text: None,
-        authored_range: None,
-        source_range: None,
-        native_skills: None,
-        kind: goat2_engine_api::EngineInputKind::Prompt,
-        input_id: goat2_contracts::InputId::from(id),
-        text: text.to_string(),
-        attachments: Vec::new(),
-    }]
+async fn accepted_steer(handle: &EngineHandle) -> String {
+    let turn_id = turn(handle, "Count to three.", MODEL, RuntimeMode::FullAccess).await;
+    let steer = handle
+        .session
+        .steer(&turn_id, input_as("steer-a", "Also say done."))
+        .await;
+    assert_eq!(steer, SteerResult::Accepted);
+    turn_id
 }
 
 fn steer_updates(events: &[EngineEvent]) -> Vec<(String, Vec<String>, SteerStatus)> {
@@ -876,12 +860,7 @@ async fn only_the_started_steer_of_two_is_reported_completed() {
 async fn a_discard_after_start_does_not_cancel_a_read_steer() {
     let run = Run::new("wire/steer_started_then_discarded.ndjson");
     let mut handle = run.start(MODEL, RuntimeMode::FullAccess, None).await;
-    let turn_id = turn(&handle, "Count to three.", MODEL, RuntimeMode::FullAccess).await;
-    let steer = handle
-        .session
-        .steer(&turn_id, input_as("steer-a", "Also say done."))
-        .await;
-    assert_eq!(steer, SteerResult::Accepted);
+    let turn_id = accepted_steer(&handle).await;
     let events = until_finished(&mut handle).await;
     assert_eq!(
         steer_updates(&events),
@@ -901,12 +880,7 @@ async fn a_discard_after_start_does_not_cancel_a_read_steer() {
 async fn a_steer_read_before_steer_returns_reports_before_the_turn_ends() {
     let run = Run::new("wire/steer_burst_finishes_turn.ndjson");
     let mut handle = run.start(MODEL, RuntimeMode::FullAccess, None).await;
-    let turn_id = turn(&handle, "Count to three.", MODEL, RuntimeMode::FullAccess).await;
-    let steer = handle
-        .session
-        .steer(&turn_id, input_as("steer-a", "Also say done."))
-        .await;
-    assert_eq!(steer, SteerResult::Accepted);
+    accepted_steer(&handle).await;
     let events = until_finished(&mut handle).await;
     let completed_at = events.iter().position(|e| {
         matches!(
@@ -959,16 +933,20 @@ async fn a_stale_eof_does_not_settle_the_reopened_session() {
 #[tokio::test]
 async fn a_large_steer_on_a_cli_without_lifecycle_is_declined_unwritten() {
     let run = Run::new("wire/steer_write_blocked_turn_ends.ndjson");
-    let mut handle = run.start(MODEL, RuntimeMode::FullAccess, None).await;
+    let handle = run.start(MODEL, RuntimeMode::FullAccess, None).await;
     let turn_id = turn(&handle, "Work.", MODEL, RuntimeMode::FullAccess).await;
     // system:init arrives first, so the driver knows this CLI sends no lifecycle frames.
     tokio::time::sleep(std::time::Duration::from_millis(150)).await;
     // Larger than a pipe buffer: the write blocks while the CLI is not reading.
+    assert_large_steer_unwritten(&run, handle, &turn_id).await;
+}
+
+async fn assert_large_steer_unwritten(run: &Run, mut handle: EngineHandle, turn_id: &str) {
     let big = "x".repeat(512 * 1024);
     let EngineHandle {
         session, events, ..
     } = &mut handle;
-    let steer = session.steer(&turn_id, input_as("steer-big", &big));
+    let steer = session.steer(turn_id, input_as("steer-big", &big));
     let collect = async {
         let mut seen = Vec::new();
         loop {
@@ -994,7 +972,7 @@ async fn a_large_steer_on_a_cli_without_lifecycle_is_declined_unwritten() {
         steer_updates(&seen)
     );
     handle.session.shutdown().await;
-    assert_no_steer_written(&run);
+    assert_no_steer_written(run);
 }
 
 /// Review round 6 finding 3: a lifecycle CLI queued the steer and finished the turn without
@@ -1003,12 +981,7 @@ async fn a_large_steer_on_a_cli_without_lifecycle_is_declined_unwritten() {
 async fn a_queued_steer_left_unstarted_by_a_successful_turn_is_cancelled() {
     let run = Run::new("wire/steer_queued_success_without_start.ndjson");
     let mut handle = run.start(MODEL, RuntimeMode::FullAccess, None).await;
-    let turn_id = turn(&handle, "Count to three.", MODEL, RuntimeMode::FullAccess).await;
-    let steer = handle
-        .session
-        .steer(&turn_id, input_as("steer-a", "Also say done."))
-        .await;
-    assert_eq!(steer, SteerResult::Accepted);
+    accepted_steer(&handle).await;
     let events = until_finished(&mut handle).await;
     assert_eq!(finished(&events), TurnOutcome::Done);
     let updates = steer_updates(&events);
@@ -1027,39 +1000,9 @@ async fn a_queued_steer_left_unstarted_by_a_successful_turn_is_cancelled() {
 #[tokio::test]
 async fn a_steer_before_the_first_frame_of_a_cli_without_lifecycle_is_declined_unwritten() {
     let run = Run::new("wire/steer_blocked_before_first_frame.ndjson");
-    let mut handle = run.start(MODEL, RuntimeMode::FullAccess, None).await;
+    let handle = run.start(MODEL, RuntimeMode::FullAccess, None).await;
     let turn_id = turn(&handle, "Work.", MODEL, RuntimeMode::FullAccess).await;
-    let big = "x".repeat(512 * 1024);
-    let EngineHandle {
-        session, events, ..
-    } = &mut handle;
-    let steer = session.steer(&turn_id, input_as("steer-big", &big));
-    let collect = async {
-        let mut seen = Vec::new();
-        loop {
-            let event = tokio::time::timeout(std::time::Duration::from_secs(10), events.recv())
-                .await
-                .expect("event within 10 s")
-                .expect("events open");
-            let exited = matches!(event, EngineEvent::Exited { .. });
-            seen.push(event);
-            if exited {
-                return seen;
-            }
-        }
-    };
-    let (steered, seen) = tokio::join!(steer, collect);
-    assert!(
-        matches!(steered, SteerResult::Declined { .. }),
-        "{steered:?}"
-    );
-    assert!(
-        steer_updates(&seen).is_empty(),
-        "an unwritten steer was reported: {:?}",
-        steer_updates(&seen)
-    );
-    handle.session.shutdown().await;
-    assert_no_steer_written(&run);
+    assert_large_steer_unwritten(&run, handle, &turn_id).await;
 }
 
 /// Review round 7 finding 2: a frame the old process sent is received, then held (frame hook)
@@ -1124,12 +1067,7 @@ async fn an_old_frame_held_across_a_reopen_is_dropped() {
 async fn a_steer_echoed_by_the_result_before_its_lifecycle_is_accepted() {
     let run = Run::new("wire/steer_echoed_before_lifecycle.ndjson");
     let mut handle = run.start(MODEL, RuntimeMode::FullAccess, None).await;
-    let turn_id = turn(&handle, "Count to three.", MODEL, RuntimeMode::FullAccess).await;
-    let steer = handle
-        .session
-        .steer(&turn_id, input_as("steer-a", "Also say done."))
-        .await;
-    assert_eq!(steer, SteerResult::Accepted);
+    let turn_id = accepted_steer(&handle).await;
     let events = until_finished(&mut handle).await;
     assert_eq!(finished(&events), TurnOutcome::Done);
     assert_eq!(
@@ -1498,10 +1436,7 @@ async fn an_exit_during_mcp_registration_fails_the_start() {
     }
 }
 
-/// Final review 4 finding 2 (v1 `ClaudeAgentSdkQueryRunner.ts:609-625`): MCP servers Claude could
-/// not attach are logged by name only (errors can echo headers), and the session carries on.
-#[tokio::test]
-async fn mcp_registration_errors_are_logged_by_server_name_only() {
+async fn assert_mcp_warning_redacted(fixture: &str) {
     #[derive(Clone, Default)]
     struct Capture(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
     impl std::io::Write for Capture {
@@ -1520,7 +1455,7 @@ async fn mcp_registration_errors_are_logged_by_server_name_only() {
         .with_ansi(false)
         .finish();
     let _guard = tracing::subscriber::set_default(subscriber);
-    let run = Run::new("wire/mcp_registration_errors.ndjson");
+    let run = Run::new(fixture);
     let handle = run.start(MODEL, RuntimeMode::ApprovalRequired, None).await;
     let logged = String::from_utf8(capture.0.lock().unwrap().clone()).unwrap();
     assert!(
@@ -1533,6 +1468,13 @@ async fn mcp_registration_errors_are_logged_by_server_name_only() {
         "{logged}"
     );
     handle.session.shutdown().await;
+}
+
+/// Final review 4 finding 2 (v1 `ClaudeAgentSdkQueryRunner.ts:609-625`): MCP servers Claude could
+/// not attach are logged by name only (errors can echo headers), and the session carries on.
+#[tokio::test]
+async fn mcp_registration_errors_are_logged_by_server_name_only() {
+    assert_mcp_warning_redacted("wire/mcp_registration_errors.ndjson").await;
 }
 
 /// Final review 5 finding 1: Claude's last stderr line goes into exit and failure reasons the host
@@ -1660,37 +1602,7 @@ async fn an_unconfirmed_settings_change_ends_the_session() {
 /// Claude adds (which could hold a header) is counted, never printed.
 #[tokio::test]
 async fn mcp_error_keys_outside_the_request_are_never_logged() {
-    #[derive(Clone, Default)]
-    struct Capture(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
-    impl std::io::Write for Capture {
-        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().unwrap().extend_from_slice(buf);
-            Ok(buf.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-    let capture = Capture::default();
-    let writer = capture.clone();
-    let subscriber = tracing_subscriber::fmt()
-        .with_writer(move || writer.clone())
-        .with_ansi(false)
-        .finish();
-    let _guard = tracing::subscriber::set_default(subscriber);
-    let run = Run::new("wire/mcp_errors_odd_keys.ndjson");
-    let handle = run.start(MODEL, RuntimeMode::ApprovalRequired, None).await;
-    let logged = String::from_utf8(capture.0.lock().unwrap().clone()).unwrap();
-    assert!(
-        logged.contains("claude-mcp-servers-unavailable"),
-        "{logged}"
-    );
-    assert!(logged.contains("goat"), "{logged}");
-    assert!(
-        !logged.contains(MCP_TOKEN) && !logged.contains("Bearer"),
-        "{logged}"
-    );
-    handle.session.shutdown().await;
+    assert_mcp_warning_redacted("wire/mcp_errors_odd_keys.ndjson").await;
 }
 
 /// Final review 8 finding 1 (v1 `ClaudeAdapterV2.test.ts:12230-12253`): a subagent Claude reports
@@ -2006,12 +1918,7 @@ async fn a_prompt_completed_without_starting_fails_the_turn() {
     handle.session.shutdown().await;
 }
 
-/// A held wake counts as background work: a settings change that needs a new process is
-/// declined with v1's text instead of killing the wake; the wake then runs as a continuation and
-/// the next prompt runs normally.
-#[tokio::test]
-async fn a_held_wake_blocks_a_reopen() {
-    let run = Run::new("wire/wake_blocks_reopen.ndjson");
+async fn held_wake(run: &Run) -> (EngineHandle, String) {
     let mut handle = run.start(MODEL, RuntimeMode::ApprovalRequired, None).await;
     turn(
         &handle,
@@ -2031,6 +1938,16 @@ async fn a_held_wake_blocks_a_reopen() {
     let Some(EngineEvent::ContinuationRequested { key, .. }) = events.last().cloned() else {
         unreachable!()
     };
+    (handle, key)
+}
+
+/// A held wake counts as background work: a settings change that needs a new process is
+/// declined with v1's text instead of killing the wake; the wake then runs as a continuation and
+/// the next prompt runs normally.
+#[tokio::test]
+async fn a_held_wake_blocks_a_reopen() {
+    let run = Run::new("wire/wake_blocks_reopen.ndjson");
+    let (mut handle, key) = held_wake(&run).await;
     let declined = handle
         .session
         .start_turn(input("Next."), &settings(MODEL, RuntimeMode::FullAccess))
@@ -2158,25 +2075,7 @@ async fn a_turn_without_a_run_is_not_announced() {
 #[tokio::test]
 async fn a_continuation_with_a_run_is_announced_before_its_replay() {
     let run = Run::new("wire/wake_blocks_reopen.ndjson");
-    let mut handle = run.start(MODEL, RuntimeMode::ApprovalRequired, None).await;
-    turn(
-        &handle,
-        "Start the work.",
-        MODEL,
-        RuntimeMode::ApprovalRequired,
-    )
-    .await;
-    assert_eq!(
-        finished(&until_finished(&mut handle).await),
-        TurnOutcome::Done
-    );
-    let events = until(&mut handle, |e| {
-        matches!(e, EngineEvent::ContinuationRequested { .. })
-    })
-    .await;
-    let Some(EngineEvent::ContinuationRequested { key, .. }) = events.last().cloned() else {
-        unreachable!()
-    };
+    let (mut handle, key) = held_wake(&run).await;
     let mut with_run = settings(MODEL, RuntimeMode::ApprovalRequired);
     with_run.run_id = Some(goat2_contracts::RunId::from("run-wake"));
     let wake_turn = match handle

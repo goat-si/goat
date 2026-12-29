@@ -1,5 +1,5 @@
 use super::*;
-use goat2_contracts::{InputAccepted, InputMode, InputSource};
+use goat2_contracts::InputSource;
 
 fn result(input: &str, run: Option<(&str, u64)>) -> HeldResult {
     HeldResult {
@@ -37,25 +37,7 @@ fn said(run: &str, kind: NotifyKind) -> LogEvent {
 }
 
 fn accepted(key: &str, input: &str) -> LogEvent {
-    LogEvent::InputAccepted(InputAccepted {
-        input_id: InputId::new(input),
-        from: InputSource::System,
-        mode: InputMode::Followup,
-        text: "wake".into(),
-        attachments: vec![],
-        context_records: vec![],
-        client_request_id: key.into(),
-        created_by: None,
-        sender_thread_id: None,
-        creation_source: None,
-        kind: None,
-        source: None,
-        request_hash: None,
-        starts_run: true,
-        model_override: None,
-        quoted_message: None,
-        trigger: None,
-    })
+    super::super::tests::followup(&InputId::new(input), InputSource::System, "wake", key, true)
 }
 
 #[test]

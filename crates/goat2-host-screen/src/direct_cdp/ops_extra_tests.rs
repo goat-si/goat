@@ -199,18 +199,17 @@ async fn dialog_event_observe_and_dialog_op_preserve_sanitized_origin_and_url() 
         lifecycle::{HeadlessChromiumLifecycle, TabLifecycleAdapter},
         ops,
         socks::{EgressProxy, ProxyConfig},
-        tab::{Controller, TabEntry, TabHandle, TabLifecycleState},
+        tab::{TabEntry, TabHandle},
         transport::{CdpError, CdpTarget, CdpTransport, TransportEvent},
     };
     use async_trait::async_trait;
     use serde_json::{Map, Value};
-    use std::collections::{HashMap, HashSet};
     use std::sync::{
         Arc, OnceLock, Weak,
         atomic::{AtomicBool, Ordering},
     };
     use std::time::Duration;
-    use tokio::sync::{Notify, mpsc};
+    use tokio::sync::mpsc;
     use tokio::time::Instant;
 
     struct DialogMockTransport {
@@ -347,49 +346,13 @@ async fn dialog_event_observe_and_dialog_op_preserve_sanitized_origin_and_url() 
             "tab-dlg-1".to_owned(),
             TabEntry {
                 tab_id: "tab-dlg-1".to_owned(),
-                thread_key: "thr-dlg".to_owned(),
-                generation: 1,
                 target_id: "target-1".to_owned(),
-                session_id: "sess-main".to_owned(),
                 external_tab_id: Some(77),
-                agent_owned: true,
-                lifecycle_state: TabLifecycleState::Attached,
-                must_look_again: false,
-                frame_sessions: HashMap::new(),
                 main_frame_id: "main".to_owned(),
-                context: ctx,
                 url: "https://top.example/start".to_owned(),
                 title: "Start".to_owned(),
-                loader_id: None,
-                nav_phase: "loaded",
-                surface_generation: 1,
-                doc_generation: 1,
-                controller: Controller::Agent,
-                live: Default::default(),
-                logs: Default::default(),
-                network: Default::default(),
-                routes: Default::default(),
-                downloads: Default::default(),
-                uploads: Default::default(),
-                popup: None,
                 seen_secrets: vec!["SeenFieldSecret88".to_owned()],
-                seen_overflow: false,
-                sweep: (false, false),
-                needs_fresh_observe: false,
-                unknown_effect: false,
-                kept: None,
-                dialog: None,
-                dialog_seq: 0,
-                emulation: None,
-                world: None,
-                op_lock: Arc::new(tokio::sync::Mutex::new(())),
-                paint_state: Default::default(),
-                changed: Arc::new(Notify::new()),
-                load_fired: true,
-                pierced_closed_nodes: HashSet::new(),
-                pending_file_chooser: None,
-                screenshot_scale: None,
-                oopif: Default::default(),
+                ..crate::direct_cdp::stability_transport_tests::attached_tab(ctx, "sess-main")
             },
         );
     }

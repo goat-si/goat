@@ -3,7 +3,7 @@
 // module to goat2-host-gateway (`src/gateway/tests.rs`).
 mod tests {
     use crate::runner::ServiceRunnerTestExt as _;
-    use std::sync::Arc;
+    use crate::tests::{gateway_host, serve_gateway, serve_router};
 
     use goat2_contracts::{ThreadId, WebhookIngressConfig, WebhookSignatureEncoding};
 
@@ -12,26 +12,9 @@ mod tests {
     #[tokio::test]
     async fn production_http_signed_hook_reaches_scheduler_and_share_route() {
         use crate::scheduled_tasks::{CreateTaskRequest, StoredNotificationPolicy, StoredSchedule};
-        use goat2_contracts::WebhookSignatureEncoding;
         use std::time::{Duration, Instant};
         let dir = tempfile::tempdir().unwrap();
-        let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
-        let host = crate::core::Host::open(
-            crate::core::HostOptions::new(
-                dir.path().to_path_buf(),
-                1,
-                "test-token".into(),
-                dir.path().display().to_string(),
-            ),
-            Arc::new(store),
-            Arc::new(crate::engine::fake::FakeEngine::new(
-                crate::engine::fake::FakeScript::default(),
-            )),
-            crate::stall::StallRecorder::open(dir.path()).unwrap(),
-        )
-        .unwrap();
-        host.set_mcp_url("http://127.0.0.1:1/mcp".into());
-        host.start(&[]).await.unwrap();
+        let host = gateway_host(dir.path()).await;
         let task = host
             .scheduled_tasks()
             .create_task(CreateTaskRequest {
@@ -58,23 +41,10 @@ mod tests {
                 ..Default::default()
             })
             .unwrap();
-        let (router, gateway) = crate::gateway::production(&host, "test-token".into()).unwrap();
-        host.scheduled_tasks()
-            .start_webhook_consumer(&host, gateway);
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move {
-            axum::serve(
-                listener,
-                router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
-            )
-            .await
-            .unwrap();
-        });
+        let (base, server) = serve_gateway(&host).await;
         let client = reqwest::Client::new();
         let cfg = default_webhook_config(&task.scheduled_task_id);
         let registration = serde_json::json!({"config": cfg, "secret": "http-signing-secret"});
-        let base = format!("http://{addr}");
         assert_eq!(
             client
                 .post(format!("{base}/api/gateway/webhooks"))
@@ -386,23 +356,7 @@ mod tests {
     #[tokio::test]
     async fn gateway_share_security_headers_and_admin_auth_before_json_parsing() {
         let dir = tempfile::tempdir().unwrap();
-        let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
-        let host = crate::core::Host::open(
-            crate::core::HostOptions::new(
-                dir.path().to_path_buf(),
-                1,
-                "test-token".into(),
-                dir.path().display().to_string(),
-            ),
-            Arc::new(store),
-            Arc::new(crate::engine::fake::FakeEngine::new(
-                crate::engine::fake::FakeScript::default(),
-            )),
-            crate::stall::StallRecorder::open(dir.path()).unwrap(),
-        )
-        .unwrap();
-        host.set_mcp_url("http://127.0.0.1:1/mcp".into());
-        host.start(&[]).await.unwrap();
+        let host = gateway_host(dir.path()).await;
 
         let thread_id = ThreadId::new("thr-gateway-sec");
         let engine: goat2_contracts::EngineConfig = serde_json::from_value(serde_json::json!({
@@ -430,18 +384,8 @@ mod tests {
         .unwrap();
 
         let (router, _gateway) = crate::gateway::production(&host, "test-token".into()).unwrap();
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move {
-            axum::serve(
-                listener,
-                router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
-            )
-            .await
-            .unwrap();
-        });
+        let (base, server) = serve_router(router).await;
         let client = reqwest::Client::new();
-        let base = format!("http://{addr}");
 
         // 1. Unauthenticated callers to register / issue_share must ALWAYS receive 401 BEFORE
         //    JSON deserialization or Content-Type checks (no 400/415/422 oracle).
@@ -589,23 +533,7 @@ mod tests {
         use crate::scheduled_tasks::{CreateTaskRequest, StoredNotificationPolicy, StoredSchedule};
         use std::time::{Duration, Instant};
         let dir = tempfile::tempdir().unwrap();
-        let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
-        let host = crate::core::Host::open(
-            crate::core::HostOptions::new(
-                dir.path().to_path_buf(),
-                1,
-                "test-token".into(),
-                dir.path().display().to_string(),
-            ),
-            Arc::new(store),
-            Arc::new(crate::engine::fake::FakeEngine::new(
-                crate::engine::fake::FakeScript::default(),
-            )),
-            crate::stall::StallRecorder::open(dir.path()).unwrap(),
-        )
-        .unwrap();
-        host.set_mcp_url("http://127.0.0.1:1/mcp".into());
-        host.start(&[]).await.unwrap();
+        let host = gateway_host(dir.path()).await;
         let task = host
             .scheduled_tasks()
             .create_task(CreateTaskRequest {
@@ -632,21 +560,8 @@ mod tests {
             .unwrap()
             .webhook_token
             .expect("a webhook routine has a URL token");
-        let (router, gateway) = crate::gateway::production(&host, "test-token".into()).unwrap();
-        host.scheduled_tasks()
-            .start_webhook_consumer(&host, gateway);
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move {
-            axum::serve(
-                listener,
-                router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
-            )
-            .await
-            .unwrap();
-        });
+        let (base, server) = serve_gateway(&host).await;
         let client = reqwest::Client::new();
-        let base = format!("http://{addr}");
         let id = &task.scheduled_task_id;
         let post = |url: String, body: &'static str| {
             client

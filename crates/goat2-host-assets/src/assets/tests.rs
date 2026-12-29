@@ -150,30 +150,20 @@ fn content_type_for_path_covers_media_and_images() {
 #[test]
 fn sniff_and_detect_safe_media_mime_preserve_security_invariants() {
     // Declared safe media types (including aliases and parameters) are normalized.
-    assert_eq!(
-        detect_safe_media_mime("video/mp4; codecs=avc1", None, None),
-        "video/mp4"
-    );
-    assert_eq!(
-        detect_safe_media_mime("audio/x-m4a", None, None),
-        "audio/mp4"
-    );
-    assert_eq!(
-        detect_safe_media_mime("audio/x-wav", None, None),
-        "audio/wav"
-    );
-    assert_eq!(
-        detect_safe_media_mime("audio/opus", None, None),
-        "audio/opus"
-    );
-    assert_eq!(
-        detect_safe_media_mime("image/avif", None, None),
-        "image/avif"
-    );
-    assert_eq!(
-        detect_safe_media_mime("image/heic", None, None),
-        "image/heic"
-    );
+    for (declared, expected) in [
+        ("video/mp4; codecs=avc1", "video/mp4"),
+        ("audio/x-m4a", "audio/mp4"),
+        ("audio/x-wav", "audio/wav"),
+        ("audio/opus", "audio/opus"),
+        ("image/avif", "image/avif"),
+        ("image/heic", "image/heic"),
+    ] {
+        assert_eq!(
+            detect_safe_media_mime(declared, None, None),
+            expected,
+            "{declared}"
+        );
+    }
 
     // Security invariants: HTML, SVG, JS, XML, PDF never become inline types via upload detection.
     for bad in [
@@ -192,22 +182,17 @@ fn sniff_and_detect_safe_media_mime_preserve_security_invariants() {
         );
     }
     // Generic MIME with .html or .svg filename never promotes even if bytes look like PNG.
-    assert_eq!(
-        detect_safe_media_mime(
+    for name in ["evil.html", "icon.svg"] {
+        assert_eq!(
+            detect_safe_media_mime(
+                "application/octet-stream",
+                Some(name),
+                Some(b"\x89PNG\r\n\x1a\n")
+            ),
             "application/octet-stream",
-            Some("evil.html"),
-            Some(b"\x89PNG\r\n\x1a\n")
-        ),
-        "application/octet-stream"
-    );
-    assert_eq!(
-        detect_safe_media_mime(
-            "application/octet-stream",
-            Some("icon.svg"),
-            Some(b"\x89PNG\r\n\x1a\n")
-        ),
-        "application/octet-stream"
-    );
+            "{name}"
+        );
+    }
 
     // Generic/empty MIME falls back to safe media extension.
     assert_eq!(
@@ -224,142 +209,38 @@ fn sniff_and_detect_safe_media_mime_preserve_security_invariants() {
     );
 
     // Generic MIME with unknown extension sniffs magic bytes accurately.
-    assert_eq!(
-        detect_safe_media_mime(
-            "application/octet-stream",
-            Some("blob.bin"),
-            Some(b"\x00\x00\x00\x18ftypisom\x00\x00\x02\x00")
+    let signatures: &[(&[u8], &str)] = &[
+        (b"\x00\x00\x00\x18ftypisom\x00\x00\x02\x00", "video/mp4"),
+        (
+            b"\x00\x00\x00\x14ftypqt  \x00\x00\x00\x00",
+            "video/quicktime",
         ),
-        "video/mp4"
-    );
-    assert_eq!(
-        detect_safe_media_mime(
-            "application/octet-stream",
-            Some("blob.bin"),
-            Some(b"\x00\x00\x00\x14ftypqt  \x00\x00\x00\x00")
+        (b"\x00\x00\x00\x18ftypM4A \x00\x00\x00\x00", "audio/mp4"),
+        (b"\x1a\x45\xdf\xa3\x93\x42\x82\x84webm", "video/webm"),
+        (
+            b"\x1a\x45\xdf\xa3\x93\x42\x82\x88matroska",
+            "video/x-matroska",
         ),
-        "video/quicktime"
-    );
-    assert_eq!(
-        detect_safe_media_mime(
-            "application/octet-stream",
-            Some("blob.bin"),
-            Some(b"\x00\x00\x00\x18ftypM4A \x00\x00\x00\x00")
-        ),
-        "audio/mp4"
-    );
-    assert_eq!(
-        detect_safe_media_mime(
-            "application/octet-stream",
-            Some("blob.bin"),
-            Some(b"\x1a\x45\xdf\xa3\x93\x42\x82\x84webm")
-        ),
-        "video/webm"
-    );
-    assert_eq!(
-        detect_safe_media_mime(
-            "application/octet-stream",
-            Some("blob.bin"),
-            Some(b"\x1a\x45\xdf\xa3\x93\x42\x82\x88matroska")
-        ),
-        "video/x-matroska"
-    );
-    assert_eq!(
-        detect_safe_media_mime(
-            "application/octet-stream",
-            Some("blob.bin"),
-            Some(b"RIFF\x24\x00\x00\x00WAVEfmt ")
-        ),
-        "audio/wav"
-    );
-    assert_eq!(
-        detect_safe_media_mime(
-            "application/octet-stream",
-            Some("blob.bin"),
-            Some(b"RIFF\x24\x00\x00\x00WEBPVP8 ")
-        ),
-        "image/webp"
-    );
-    assert_eq!(
-        detect_safe_media_mime(
-            "application/octet-stream",
-            Some("blob.bin"),
-            Some(b"OggS\x00\x02\x00\x00")
-        ),
-        "audio/ogg"
-    );
-    assert_eq!(
-        detect_safe_media_mime(
-            "application/octet-stream",
-            Some("blob.bin"),
-            Some(b"OggS\x00\x02\x80theora")
-        ),
-        "video/ogg"
-    );
-    assert_eq!(
-        detect_safe_media_mime(
-            "application/octet-stream",
-            Some("blob.bin"),
-            Some(b"fLaC\x00\x00\x00\x22")
-        ),
-        "audio/flac"
-    );
-    assert_eq!(
-        detect_safe_media_mime(
-            "application/octet-stream",
-            Some("blob.bin"),
-            Some(b"ID3\x04\x00\x00\x00")
-        ),
-        "audio/mpeg"
-    );
-    assert_eq!(
-        detect_safe_media_mime(
-            "application/octet-stream",
-            Some("blob.bin"),
-            Some(&[0xFF, 0xFB, 0x90, 0x00])
-        ),
-        "audio/mpeg"
-    );
-    assert_eq!(
-        detect_safe_media_mime(
-            "application/octet-stream",
-            Some("blob.bin"),
-            Some(&[0xFF, 0xF1, 0x50, 0x80])
-        ),
-        "audio/aac"
-    );
-    assert_eq!(
-        detect_safe_media_mime(
-            "application/octet-stream",
-            Some("blob.bin"),
-            Some(b"\x89PNG\r\n\x1a\n")
-        ),
-        "image/png"
-    );
-    assert_eq!(
-        detect_safe_media_mime(
-            "application/octet-stream",
-            Some("blob.bin"),
-            Some(&[0xFF, 0xD8, 0xFF, 0xE0])
-        ),
-        "image/jpeg"
-    );
-    assert_eq!(
-        detect_safe_media_mime(
-            "application/octet-stream",
-            Some("blob.bin"),
-            Some(b"GIF89a\x01\x00")
-        ),
-        "image/gif"
-    );
-    assert_eq!(
-        detect_safe_media_mime(
-            "application/octet-stream",
-            Some("blob.bin"),
-            Some(b"plain text bytes")
-        ),
-        "application/octet-stream"
-    );
+        (b"RIFF\x24\x00\x00\x00WAVEfmt ", "audio/wav"),
+        (b"RIFF\x24\x00\x00\x00WEBPVP8 ", "image/webp"),
+        (b"OggS\x00\x02\x00\x00", "audio/ogg"),
+        (b"OggS\x00\x02\x80theora", "video/ogg"),
+        (b"fLaC\x00\x00\x00\x22", "audio/flac"),
+        (b"ID3\x04\x00\x00\x00", "audio/mpeg"),
+        (&[0xFF, 0xFB, 0x90, 0x00], "audio/mpeg"),
+        (&[0xFF, 0xF1, 0x50, 0x80], "audio/aac"),
+        (b"\x89PNG\r\n\x1a\n", "image/png"),
+        (&[0xFF, 0xD8, 0xFF, 0xE0], "image/jpeg"),
+        (b"GIF89a\x01\x00", "image/gif"),
+        (b"plain text bytes", "application/octet-stream"),
+    ];
+    for &(bytes, expected) in signatures {
+        assert_eq!(
+            detect_safe_media_mime("application/octet-stream", Some("blob.bin"), Some(bytes)),
+            expected,
+            "{bytes:?}"
+        );
+    }
 }
 
 #[tokio::test]

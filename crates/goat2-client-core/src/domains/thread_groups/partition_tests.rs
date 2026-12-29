@@ -44,6 +44,16 @@ fn row_ids(items: &[PartitionListItem]) -> Vec<String> {
         .collect()
 }
 
+fn launch_on_m1(parent: &str) -> BotLaunchOrigin {
+    BotLaunchOrigin {
+        kind: "launch".to_owned(),
+        thread_id: parent.to_owned(),
+        environment_id: Some("m1".to_owned()),
+        via: None,
+        work_kind: None,
+    }
+}
+
 #[test]
 fn priority_rank_respects_holds_releases_and_remote_delegated_exemption() {
     let mut remote = base_thread("m2::task1", "m2");
@@ -156,48 +166,24 @@ fn launch_fold_handles_cycles_snoozed_escape_rollup_lift_and_cross_machine_join(
     // 1. Cycle A <-> B keeps both as top-level roots.
     let mut cyc_a = base_thread("m1::cyc_a", "m1");
     cyc_a.is_kept_active = true;
-    cyc_a.launch_origin = Some(BotLaunchOrigin {
-        kind: "launch".to_owned(),
-        thread_id: "cyc_b".to_owned(),
-        environment_id: Some("m1".to_owned()),
-        via: None,
-        work_kind: None,
-    });
+    cyc_a.launch_origin = Some(launch_on_m1("cyc_b"));
     let mut cyc_b = base_thread("m1::cyc_b", "m1");
     cyc_b.is_kept_active = true;
-    cyc_b.launch_origin = Some(BotLaunchOrigin {
-        kind: "launch".to_owned(),
-        thread_id: "cyc_a".to_owned(),
-        environment_id: Some("m1".to_owned()),
-        via: None,
-        work_kind: None,
-    });
+    cyc_b.launch_origin = Some(launch_on_m1("cyc_a"));
 
     // 2. Snoozed launcher: running child escapes to top-level Priority.
     let mut snoozed_parent = base_thread("m1::snoozed_p", "m1");
     snoozed_parent.snoozed_until_ms = Some(50_000);
     let mut live_child = base_thread("m1::live_c", "m1");
     live_child.status = PartitionThreadStatus::Working;
-    live_child.launch_origin = Some(BotLaunchOrigin {
-        kind: "launch".to_owned(),
-        thread_id: "snoozed_p".to_owned(),
-        environment_id: Some("m1".to_owned()),
-        via: None,
-        work_kind: None,
-    });
+    live_child.launch_origin = Some(launch_on_m1("snoozed_p"));
 
     // 3. Coordinator on m1 with a folded child on m2 joined across machine filter!
     let mut coord = base_thread("m1::coord", "m1");
     coord.is_kept_active = true;
     let mut remote_kid = base_thread("m2::kid", "m2");
     remote_kid.unread_count = 1;
-    remote_kid.launch_origin = Some(BotLaunchOrigin {
-        kind: "launch".to_owned(),
-        thread_id: "coord".to_owned(),
-        environment_id: Some("m1".to_owned()),
-        via: None,
-        work_kind: None,
-    });
+    remote_kid.launch_origin = Some(launch_on_m1("coord"));
 
     // 4. Rollup lift promotes quiet parent into Priority when unloaded child needs attention.
     let mut quiet_rollup = base_thread("m1::rollup_p", "m1");
@@ -291,13 +277,7 @@ fn external_job_hides_job_root_and_promotes_non_job_child_unless_on_screen() {
 
     let mut non_job_child = base_thread("m1::child_t", "m1");
     non_job_child.is_kept_active = true;
-    non_job_child.launch_origin = Some(BotLaunchOrigin {
-        kind: "launch".to_owned(),
-        thread_id: "job_t".to_owned(),
-        environment_id: Some("m1".to_owned()),
-        via: None,
-        work_kind: None,
-    });
+    non_job_child.launch_origin = Some(launch_on_m1("job_t"));
 
     let input = PartitionInput {
         threads: vec![job_root.clone(), non_job_child.clone()],
@@ -359,13 +339,7 @@ fn selected_folded_child_keeps_outermost_root_visible_on_closed_shelves() {
 
     let mut settled_child = base_thread("m1::c", "m1");
     settled_child.settled = true;
-    settled_child.launch_origin = Some(BotLaunchOrigin {
-        kind: "launch".to_owned(),
-        thread_id: "p".to_owned(),
-        environment_id: Some("m1".to_owned()),
-        via: None,
-        work_kind: None,
-    });
+    settled_child.launch_origin = Some(launch_on_m1("p"));
 
     let input = PartitionInput {
         threads: vec![settled_parent, settled_child],
@@ -556,13 +530,7 @@ fn pinned_active_sort_and_priority_read_plans_and_fold_helpers() {
     });
     let mut child = base_thread("m1::c1", "m1");
     child.unread_count = 1;
-    child.launch_origin = Some(BotLaunchOrigin {
-        kind: "launch".to_owned(),
-        thread_id: "r1".to_owned(),
-        environment_id: Some("m1".to_owned()),
-        via: None,
-        work_kind: None,
-    });
+    child.launch_origin = Some(launch_on_m1("r1"));
 
     // Descendant & ancestor helper smoke tests.
     assert_eq!(
@@ -610,13 +578,7 @@ fn pinned_active_sort_and_priority_read_plans_and_fold_helpers() {
     let mut detached = base_thread("m1::det", "m1");
     detached.is_kept_active = true;
     detached.organized_parent_mode = OrganizedParentMode::Detached;
-    detached.launch_origin = Some(BotLaunchOrigin {
-        kind: "launch".to_owned(),
-        thread_id: "r1".to_owned(),
-        environment_id: Some("m1".to_owned()),
-        via: None,
-        work_kind: None,
-    });
+    detached.launch_origin = Some(launch_on_m1("r1"));
     let det_layout = partition_thread_list_v2(&PartitionInput {
         threads: vec![base_thread("m1::r1", "m1"), detached],
         ..PartitionInput::default()
@@ -684,24 +646,12 @@ fn streaming_updated_at_does_not_move_priority_siblings_or_active_rows() {
     let mut sib_older = base_thread("m1::so", "m1");
     sib_older.created_at_ms = Some(1_000);
     sib_older.updated_at_ms = Some(99_999);
-    sib_older.launch_origin = Some(BotLaunchOrigin {
-        kind: "launch".to_owned(),
-        thread_id: "coord".to_owned(),
-        environment_id: Some("m1".to_owned()),
-        via: None,
-        work_kind: None,
-    });
+    sib_older.launch_origin = Some(launch_on_m1("coord"));
 
     let mut sib_newer = base_thread("m1::sn", "m1");
     sib_newer.created_at_ms = Some(2_000);
     sib_newer.updated_at_ms = Some(2_000);
-    sib_newer.launch_origin = Some(BotLaunchOrigin {
-        kind: "launch".to_owned(),
-        thread_id: "coord".to_owned(),
-        environment_id: Some("m1".to_owned()),
-        via: None,
-        work_kind: None,
-    });
+    sib_newer.launch_origin = Some(launch_on_m1("coord"));
 
     let layout = partition_thread_list_v2(&PartitionInput {
         threads: vec![
@@ -784,13 +734,7 @@ fn host_child_counts_do_not_lift_folded_launchers_and_lineage_subagent_bridges()
     quiet_parent.is_kept_active = true;
     let mut quiet_child = base_thread("m1::qc", "m1");
     quiet_child.host_children_running = 1;
-    quiet_child.launch_origin = Some(BotLaunchOrigin {
-        kind: "launch".to_owned(),
-        thread_id: "qp".to_owned(),
-        environment_id: Some("m1".to_owned()),
-        via: None,
-        work_kind: None,
-    });
+    quiet_child.launch_origin = Some(launch_on_m1("qp"));
 
     // P2-7 regression: hidden subagent with only `lineage_parent_thread_id` (no `parent_thread_id`
     // and no `launch_origin`) still bridges its launched thread under the visible root.
@@ -800,13 +744,7 @@ fn host_child_counts_do_not_lift_folded_launchers_and_lineage_subagent_bridges()
     hidden_sub.lineage_relationship = Some("subagent".to_owned());
     hidden_sub.lineage_parent_thread_id = Some("m1::vr".to_owned());
     let mut bridged_launch = base_thread("m1::bl", "m1");
-    bridged_launch.launch_origin = Some(BotLaunchOrigin {
-        kind: "launch".to_owned(),
-        thread_id: "hs".to_owned(),
-        environment_id: Some("m1".to_owned()),
-        via: None,
-        work_kind: None,
-    });
+    bridged_launch.launch_origin = Some(launch_on_m1("hs"));
 
     // P2-9 regression: legacy `launched_by` + `launched_by_via = "delegate_task"` + `launched_by_environment_id`
     // classifies as remote delegated and does not claim a Priority slot for working.
@@ -893,13 +831,7 @@ fn promoted_job_child_respects_machine_filter_and_unlisted_coding_subagent_bridg
 
     let mut m2_child = base_thread("m2::job_child", "m2");
     m2_child.is_kept_active = true;
-    m2_child.launch_origin = Some(BotLaunchOrigin {
-        kind: "launch".to_owned(),
-        thread_id: "job_root".to_owned(),
-        environment_id: Some("m1".to_owned()),
-        via: None,
-        work_kind: None,
-    });
+    m2_child.launch_origin = Some(launch_on_m1("job_root"));
 
     let m1_layout = partition_thread_list_v2(&PartitionInput {
         threads: vec![m1_job, m2_child],
@@ -923,13 +855,7 @@ fn promoted_job_child_respects_machine_filter_and_unlisted_coding_subagent_bridg
 
     let mut launched_by_sub = base_thread("m1::launched_child", "m1");
     launched_by_sub.is_kept_active = true;
-    launched_by_sub.launch_origin = Some(BotLaunchOrigin {
-        kind: "launch".to_owned(),
-        thread_id: "coding_sub".to_owned(),
-        environment_id: Some("m1".to_owned()),
-        via: None,
-        work_kind: None,
-    });
+    launched_by_sub.launch_origin = Some(launch_on_m1("coding_sub"));
 
     let bridge_layout = partition_thread_list_v2(&PartitionInput {
         threads: vec![visible_root, running_coding_sub, launched_by_sub],

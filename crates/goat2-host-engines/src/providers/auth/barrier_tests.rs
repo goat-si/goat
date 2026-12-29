@@ -63,9 +63,10 @@ impl ProvidersHost for StalledTransitionHost {
     }
 }
 
-#[tokio::test]
-async fn concurrent_auth_responses_wait_for_in_progress_barrier_acquisition() {
-    let dir = tempfile::tempdir().unwrap();
+fn waiting_host(
+    dir: &std::path::Path,
+    flow: &str,
+) -> (Arc<StalledTransitionHost>, FakeEngine, ProviderAuthMethod) {
     let fake = FakeEngine::new(FakeScript::default());
     let method: ProviderAuthMethod = serde_json::from_value(serde_json::json!({
         "id": "oauth-personal", "name": "Log in with Google", "description": null, "type": "agent"
@@ -74,7 +75,7 @@ async fn concurrent_auth_responses_wait_for_in_progress_barrier_acquisition() {
     let waiting = ProviderAuthState {
         instance_id: ProviderInstanceId::new("antigravity"),
         phase: ProviderAuthPhase::Waiting,
-        flow_id: Some("flow-1".into()),
+        flow_id: Some(flow.into()),
         authorization_url: None,
         expires_at: None,
         message: None,
@@ -90,53 +91,61 @@ async fn concurrent_auth_responses_wait_for_in_progress_barrier_acquisition() {
         crate::engine::acp::ANTIGRAVITY.to_owned(),
         Arc::new(fake.clone()),
     );
-    let providers = Arc::new(Providers::open(dir.path(), factories));
-    let (store, _) = LaneAStore::open(dir.path()).unwrap();
-    let hold_entered = Arc::new(tokio::sync::Notify::new());
-    let release_hold = Arc::new(tokio::sync::Notify::new());
-    let hold_calls = Arc::new(AtomicUsize::new(0));
+    let providers = Arc::new(Providers::open(dir, factories));
+    let (store, _) = LaneAStore::open(dir).unwrap();
     let host = Arc::new(StalledTransitionHost {
-        providers: Arc::clone(&providers),
+        providers,
         store: Arc::new(store),
-        hold_entered: Arc::clone(&hold_entered),
-        release_hold: Arc::clone(&release_hold),
-        hold_calls: Arc::clone(&hold_calls),
+        hold_entered: Arc::new(tokio::sync::Notify::new()),
+        release_hold: Arc::new(tokio::sync::Notify::new()),
+        hold_calls: Arc::new(AtomicUsize::new(0)),
     });
+    (host, fake, method)
+}
+
+fn credentials() -> ProviderAuthResponse {
+    ProviderAuthResponse::Credentials {
+        values: [("code".to_owned(), "oauth-code-1".to_owned())].into(),
+    }
+}
+
+#[tokio::test]
+async fn concurrent_auth_responses_wait_for_in_progress_barrier_acquisition() {
+    let dir = tempfile::tempdir().unwrap();
+    let (host, fake, _) = waiting_host(dir.path(), "flow-1");
+    let providers = &host.providers;
 
     providers
         .auth_start(&*host, "antigravity", Some("oauth-personal".into()))
         .await
         .unwrap();
 
-    let resp = || ProviderAuthResponse::Credentials {
-        values: [("code".to_owned(), "oauth-code-1".to_owned())].into(),
-    };
     let h1 = Arc::clone(&host);
-    let p1 = Arc::clone(&providers);
+    let p1 = Arc::clone(providers);
     let t1 = tokio::spawn(async move {
-        p1.auth_respond(&*h1, "antigravity", "flow-1", "int-1", resp())
+        p1.auth_respond(&*h1, "antigravity", "flow-1", "int-1", credentials())
             .await
     });
     // Wait until first response is stalled inside `auth_transition_sessions(Hold)`.
-    hold_entered.notified().await;
+    host.hold_entered.notified().await;
 
     let h2 = Arc::clone(&host);
-    let p2 = Arc::clone(&providers);
+    let p2 = Arc::clone(providers);
     let t2 = tokio::spawn(async move {
-        p2.auth_respond(&*h2, "antigravity", "flow-1", "int-1", resp())
+        p2.auth_respond(&*h2, "antigravity", "flow-1", "int-1", credentials())
             .await
     });
     // Second response must NOT bypass the in-progress barrier acquisition to call the driver.
     // discipline-allow: test-fixed-sleep negative quiet window confirming second response does not bypass stalled Hold barrier
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert_eq!(fake.auth_responses().len(), 0);
-    assert_eq!(hold_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(host.hold_calls.load(Ordering::SeqCst), 1);
 
     // Once the stalled stop finishes, both responses complete without duplicating Hold.
-    release_hold.notify_one();
+    host.release_hold.notify_one();
     t1.await.unwrap().unwrap();
     t2.await.unwrap().unwrap();
-    assert_eq!(hold_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(host.hold_calls.load(Ordering::SeqCst), 1);
     assert_eq!(fake.auth_responses().len(), 2);
 
     // Cleanup barrier on flow cancel.
@@ -150,39 +159,8 @@ async fn concurrent_auth_responses_wait_for_in_progress_barrier_acquisition() {
 #[tokio::test]
 async fn duplicate_rejected_auth_response_does_not_release_verifying_barrier() {
     let dir = tempfile::tempdir().unwrap();
-    let fake = FakeEngine::new(FakeScript::default());
-    let method: ProviderAuthMethod = serde_json::from_value(serde_json::json!({
-        "id": "oauth-personal", "name": "Log in with Google", "description": null, "type": "agent"
-    }))
-    .unwrap();
-    let waiting = ProviderAuthState {
-        instance_id: ProviderInstanceId::new("antigravity"),
-        phase: ProviderAuthPhase::Waiting,
-        flow_id: Some("flow-1".into()),
-        authorization_url: None,
-        expires_at: None,
-        message: None,
-        methods: Some(vec![method.clone()]),
-        interaction: None,
-        credential_owner: None,
-        loopback_relay: None,
-        failure: None,
-    };
-    fake.set_provider_setup(Some((vec![method.clone()], waiting)), None);
-    let mut factories: BTreeMap<String, Arc<dyn EngineFactory>> = BTreeMap::new();
-    factories.insert(
-        crate::engine::acp::ANTIGRAVITY.to_owned(),
-        Arc::new(fake.clone()),
-    );
-    let providers = Arc::new(Providers::open(dir.path(), factories));
-    let (store, _) = LaneAStore::open(dir.path()).unwrap();
-    let host = Arc::new(StalledTransitionHost {
-        providers: Arc::clone(&providers),
-        store: Arc::new(store),
-        hold_entered: Arc::new(tokio::sync::Notify::new()),
-        release_hold: Arc::new(tokio::sync::Notify::new()),
-        hold_calls: Arc::new(AtomicUsize::new(0)),
-    });
+    let (host, fake, method) = waiting_host(dir.path(), "flow-1");
+    let providers = &host.providers;
     // Pre-notify release_hold so the first Hold does not stall.
     host.release_hold.notify_one();
     providers
@@ -190,12 +168,9 @@ async fn duplicate_rejected_auth_response_does_not_release_verifying_barrier() {
         .await
         .unwrap();
 
-    let resp = || ProviderAuthResponse::Credentials {
-        values: [("code".to_owned(), "oauth-code-1".to_owned())].into(),
-    };
     // First response succeeds and enters Verifying, owning the flow barrier.
     let verifying = providers
-        .auth_respond(&*host, "antigravity", "flow-1", "int-1", resp())
+        .auth_respond(&*host, "antigravity", "flow-1", "int-1", credentials())
         .await
         .unwrap();
     assert_eq!(verifying.phase, ProviderAuthPhase::Verifying);
@@ -205,7 +180,7 @@ async fn duplicate_rejected_auth_response_does_not_release_verifying_barrier() {
     // the barrier MUST stay active.
     fake.set_provider_setup(None, None);
     let dup_err = providers
-        .auth_respond(&*host, "antigravity", "flow-1", "int-1", resp())
+        .auth_respond(&*host, "antigravity", "flow-1", "int-1", credentials())
         .await;
     assert!(dup_err.is_err());
     assert!(providers.is_auth_transition_active("antigravity"));
@@ -555,40 +530,8 @@ fn store_sign_in_environment_refuses_to_overwrite_user_configured_env_and_recove
 #[tokio::test]
 async fn auth_complete_enforces_antigravity_session_barrier_and_rejects_duplicate() {
     let dir = tempfile::tempdir().unwrap();
-    let fake = FakeEngine::new(FakeScript::default());
-    let method: ProviderAuthMethod = serde_json::from_value(serde_json::json!({
-        "id": "oauth-personal", "name": "Log in with Google", "description": null, "type": "agent"
-    }))
-    .unwrap();
-    let waiting = ProviderAuthState {
-        instance_id: ProviderInstanceId::new("antigravity"),
-        phase: ProviderAuthPhase::Waiting,
-        flow_id: Some("flow-cb-1".into()),
-        authorization_url: None,
-        expires_at: None,
-        message: None,
-        methods: Some(vec![method.clone()]),
-        interaction: None,
-        credential_owner: None,
-        loopback_relay: None,
-        failure: None,
-    };
-    fake.set_provider_setup(Some((vec![method], waiting)), None);
-    let mut factories: BTreeMap<String, Arc<dyn EngineFactory>> = BTreeMap::new();
-    factories.insert(
-        crate::engine::acp::ANTIGRAVITY.to_owned(),
-        Arc::new(fake.clone()),
-    );
-    let providers = Arc::new(Providers::open(dir.path(), factories));
-    let (store, _) = LaneAStore::open(dir.path()).unwrap();
-    let hold_calls = Arc::new(AtomicUsize::new(0));
-    let host = Arc::new(StalledTransitionHost {
-        providers: Arc::clone(&providers),
-        store: Arc::new(store),
-        hold_entered: Arc::new(tokio::sync::Notify::new()),
-        release_hold: Arc::new(tokio::sync::Notify::new()),
-        hold_calls: Arc::clone(&hold_calls),
-    });
+    let (host, fake, _) = waiting_host(dir.path(), "flow-cb-1");
+    let providers = &host.providers;
     host.release_hold.notify_one();
 
     let (_, created) = providers
@@ -608,7 +551,7 @@ async fn auth_complete_enforces_antigravity_session_barrier_and_rejects_duplicat
         .await
         .unwrap();
     assert_eq!(res.phase, ProviderAuthPhase::Verifying);
-    assert_eq!(hold_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(host.hold_calls.load(Ordering::SeqCst), 1);
     assert!(providers.is_auth_transition_active("antigravity"));
 
     // Second auth_complete on the same flow while Verifying is rejected without hitting driver.

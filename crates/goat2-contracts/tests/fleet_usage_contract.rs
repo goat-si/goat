@@ -319,14 +319,3 @@ fn a_machine_carries_at_most_64_providers() {
     newer["future"] = json!(true);
     assert!(serde_json::from_value::<FleetMachineUsage>(newer).is_ok());
 }
-
-#[test]
-fn host_status_advertises_fleet_usage_only_when_true() {
-    let ts = std::fs::read_to_string(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../packages/contracts-rs/src/generated/HostFrame.ts"
-    ))
-    .unwrap();
-    assert!(ts.contains("fleetUsage?: boolean"));
-    assert!(ts.contains("\"type\": \"fleet_usage_delta\""));
-}

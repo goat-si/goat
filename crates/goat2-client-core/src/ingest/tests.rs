@@ -285,42 +285,23 @@ fn a_tab_list_marker_keeps_whether_the_list_is_complete() {
 
 #[test]
 fn display_provider_driver_resolves_remote_numbered_accounts_and_models() {
-    assert_eq!(
-        infer_provider_driver_from_instance_id("antigravity-3"),
-        Some("antigravity")
-    );
-    assert_eq!(
-        infer_provider_driver_from_instance_id("antigravity_2"),
-        Some("antigravity")
-    );
-    assert_eq!(
-        infer_provider_driver_from_instance_id("antigravity3"),
-        Some("antigravity")
-    );
-    assert_eq!(
-        infer_provider_driver_from_instance_id("codex-2"),
-        Some("codex")
-    );
-    assert_eq!(
-        infer_provider_driver_from_instance_id("claude-2"),
-        Some("claudeAgent")
-    );
-    assert_eq!(
-        infer_provider_driver_from_instance_id("claudeAgent-2"),
-        Some("claudeAgent")
-    );
-    assert_eq!(
-        infer_provider_driver_from_instance_id("grok-2"),
-        Some("grok")
-    );
-    assert_eq!(
-        infer_provider_driver_from_instance_id("opencode-2"),
-        Some("opencode")
-    );
-    assert_eq!(
-        infer_provider_driver_from_instance_id("aside-2"),
-        Some("aside")
-    );
+    for (instance, driver) in [
+        ("antigravity-3", "antigravity"),
+        ("antigravity_2", "antigravity"),
+        ("antigravity3", "antigravity"),
+        ("codex-2", "codex"),
+        ("claude-2", "claudeAgent"),
+        ("claudeAgent-2", "claudeAgent"),
+        ("grok-2", "grok"),
+        ("opencode-2", "opencode"),
+        ("aside-2", "aside"),
+    ] {
+        assert_eq!(
+            infer_provider_driver_from_instance_id(instance),
+            Some(driver),
+            "{instance}"
+        );
+    }
     assert_eq!(infer_provider_driver_from_instance_id("codexx"), None);
 
     assert_eq!(

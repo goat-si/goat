@@ -87,17 +87,7 @@ impl WsHost for TestControlMediaHost {
         (self.thread_tx.subscribe(), Vec::new())
     }
 
-    fn live_streams(&self, _: &ThreadId, _: &[u64]) -> std::collections::HashSet<u64> {
-        std::collections::HashSet::new()
-    }
-
-    fn running_items(&self, _: &ThreadId) -> Vec<Arc<goat2_contracts::TurnItem>> {
-        Vec::new()
-    }
-
-    fn item_is_running(&self, _: &ThreadId, _: &Arc<goat2_contracts::TurnItem>) -> bool {
-        false
-    }
+    crate::no_running_items!();
 
     async fn command(
         &self,

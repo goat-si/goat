@@ -226,10 +226,7 @@ async fn diagnose_reports_not_running_unconnected_ready_and_multiprofile_selecti
     broker.shutdown().await;
 }
 
-#[tokio::test]
-async fn explicit_chrome_engine_never_silently_falls_back_to_builtin() {
-    let tmp = short_temp_dir();
-    let broker = ChromeBridgeBroker::start(tmp.path(), "2.0.0").expect("start broker");
+fn chrome_router(broker: &ChromeBridgeBroker) -> (RoutingTabPort, Arc<SpyBuiltinPort>) {
     let builtin = SpyBuiltinPort::new();
     let chrome = Arc::new(ChromeExtensionEngine::new(
         "mac",
@@ -245,6 +242,40 @@ async fn explicit_chrome_engine_never_silently_falls_back_to_builtin() {
     router.set_chrome_authorizer(Arc::new(
         crate::screen::engines::chrome_authorizer::TestChromeAuthorizer,
     ));
+    (router, builtin)
+}
+
+fn claim(id: &str, origin: Option<&str>) -> ScreenTabRequest {
+    ScreenTabRequest::ClaimExternalTab {
+        engine: BrowserEngine::Chrome,
+        tab_id: ScreenRelayTabId::new(id).expect("id"),
+        profile: None,
+        expected_origin: origin.map(|url| ScreenRelayUrl::new(url).expect("url")),
+        expected_url: None,
+        mention_id: None,
+    }
+}
+
+fn click_button(tab_ref: goat2_contracts::screen_relay::ScreenTabRef) -> ScreenTabRequest {
+    ScreenTabRequest::Click {
+        tab_ref,
+        target: ScreenTabTarget::Selector {
+            selector: goat2_contracts::screen_relay::ScreenRelaySelector::new("button")
+                .expect("sel"),
+        },
+        button: None,
+        count: None,
+        modifiers: None,
+        timeout_ms: None,
+        checked: None,
+    }
+}
+
+#[tokio::test]
+async fn explicit_chrome_engine_never_silently_falls_back_to_builtin() {
+    let tmp = short_temp_dir();
+    let broker = ChromeBridgeBroker::start(tmp.path(), "2.0.0").expect("start broker");
+    let (router, builtin) = chrome_router(&broker);
 
     let thread = ThreadId::new("thr-strict");
     let deadline = Instant::now() + Duration::from_secs(2);
@@ -420,21 +451,7 @@ async fn chrome_engine_open_list_claim_turn_ended_and_disconnect_pinning() {
         }
     });
 
-    let builtin = SpyBuiltinPort::new();
-    let chrome = Arc::new(ChromeExtensionEngine::new(
-        "mac",
-        Some(broker.handle()),
-        None,
-    ));
-    let router = RoutingTabPort::new(
-        builtin.clone(),
-        vec![chrome],
-        EngineSelection::Default,
-        "mac",
-    );
-    router.set_chrome_authorizer(Arc::new(
-        crate::screen::engines::chrome_authorizer::TestChromeAuthorizer,
-    ));
+    let (router, builtin) = chrome_router(&broker);
     let thread = ThreadId::new("thr-e4");
     let deadline = Instant::now() + Duration::from_secs(3);
 
@@ -489,18 +506,7 @@ async fn chrome_engine_open_list_claim_turn_ended_and_disconnect_pinning() {
 
     // 3) Claim user tab with mismatched origin -> fails closed with stale_tab_mention.
     let stale_res = router
-        .send(
-            &thread,
-            ScreenTabRequest::ClaimExternalTab {
-                engine: BrowserEngine::Chrome,
-                tab_id: ScreenRelayTabId::new("202").expect("id"),
-                profile: None,
-                expected_origin: Some(ScreenRelayUrl::new("https://wrong.test").expect("url")),
-                expected_url: None,
-                mention_id: None,
-            },
-            deadline,
-        )
+        .send(&thread, claim("202", Some("https://wrong.test")), deadline)
         .await;
     assert!(matches!(
         stale_res,
@@ -512,18 +518,7 @@ async fn chrome_engine_open_list_claim_turn_ended_and_disconnect_pinning() {
 
     // 4) Claim user tab with matching origin -> succeeds (agentOwned: false); close refused with UserOwnedTab.
     let claim_res = router
-        .send(
-            &thread,
-            ScreenTabRequest::ClaimExternalTab {
-                engine: BrowserEngine::Chrome,
-                tab_id: ScreenRelayTabId::new("202").expect("id"),
-                profile: None,
-                expected_origin: Some(ScreenRelayUrl::new("https://portal.test").expect("url")),
-                expected_url: None,
-                mention_id: None,
-            },
-            deadline,
-        )
+        .send(&thread, claim("202", Some("https://portal.test")), deadline)
         .await;
     let claimed_ref = match claim_res {
         TabSend::Answered(ScreenTabOutcome::Ok {
@@ -592,18 +587,7 @@ async fn chrome_engine_open_list_claim_turn_ended_and_disconnect_pinning() {
     let write_after_dc = router
         .send(
             &thread,
-            ScreenTabRequest::Click {
-                tab_ref: opened_ref,
-                target: ScreenTabTarget::Selector {
-                    selector: goat2_contracts::screen_relay::ScreenRelaySelector::new("button")
-                        .expect("sel"),
-                },
-                button: None,
-                count: None,
-                modifiers: None,
-                timeout_ms: None,
-                checked: None,
-            },
+            click_button(opened_ref),
             Instant::now() + Duration::from_secs(2),
         )
         .await;
@@ -744,20 +728,7 @@ async fn review_r1_p1_1_policy_syncs_blocks_claim_without_url_and_detaches_user_
 
     // 2) Claim user tab 404 WITHOUT expectedUrl/expectedOrigin -> live URL is bank.example ->
     //    MUST refuse BlockedHost, detach_tab(404), and NEVER close_tab(404).
-    let blocked_claim = chrome
-        .send(
-            &thread_key,
-            ScreenTabRequest::ClaimExternalTab {
-                engine: BrowserEngine::Chrome,
-                tab_id: ScreenRelayTabId::new("404").expect("id"),
-                profile: None,
-                expected_origin: None,
-                expected_url: None,
-                mention_id: None,
-            },
-            deadline,
-        )
-        .await;
+    let blocked_claim = chrome.send(&thread_key, claim("404", None), deadline).await;
     assert!(matches!(
         blocked_claim,
         TabSend::Answered(ScreenTabOutcome::Refused {
@@ -790,20 +761,7 @@ async fn review_r1_p1_1_policy_syncs_blocks_claim_without_url_and_detaches_user_
         TabSend::Answered(ScreenTabOutcome::Ok { .. })
     ));
 
-    let claimed = chrome
-        .send(
-            &thread_key,
-            ScreenTabRequest::ClaimExternalTab {
-                engine: BrowserEngine::Chrome,
-                tab_id: ScreenRelayTabId::new("302").expect("id"),
-                profile: None,
-                expected_origin: None,
-                expected_url: None,
-                mention_id: None,
-            },
-            deadline,
-        )
-        .await;
+    let claimed = chrome.send(&thread_key, claim("302", None), deadline).await;
     assert!(matches!(
         claimed,
         TabSend::Answered(ScreenTabOutcome::Ok { .. })
@@ -903,18 +861,7 @@ async fn review_r1_p1_2_external_only_direct_cdp_port_never_launches_headless_on
     let write_res = port
         .send(
             &tk,
-            ScreenTabRequest::Click {
-                tab_ref,
-                target: ScreenTabTarget::Selector {
-                    selector: goat2_contracts::screen_relay::ScreenRelaySelector::new("button")
-                        .expect("sel"),
-                },
-                button: None,
-                count: None,
-                modifiers: None,
-                timeout_ms: None,
-                checked: None,
-            },
+            click_button(tab_ref),
             Instant::now() + Duration::from_secs(2),
             &[],
         )

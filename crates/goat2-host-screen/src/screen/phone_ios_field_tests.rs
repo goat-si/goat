@@ -177,18 +177,22 @@ fn ctx(call_id: u64, bound: bool, left: std::time::Duration) -> PhoneCallCtx {
 
 const PLENTY: std::time::Duration = std::time::Duration::from_secs(60);
 
+fn connected_phone() -> Fake {
+    spawn(FakeState {
+        connected: true,
+        lease_owner: "screen-cell:t-field",
+        hung: false,
+        refresh_fails: false,
+    })
+}
+
 fn engine(fake: &Fake) -> Goat2PhoneEngine {
     Goat2PhoneEngine::with_access_policy(Arc::clone(&fake.adapter), Arc::new(AllowAllPhonePolicy))
 }
 
 #[tokio::test]
 async fn observe_reports_the_host_curtain_that_refuses_input() {
-    let fake = spawn(FakeState {
-        connected: true,
-        lease_owner: "screen-cell:t-field",
-        hung: false,
-        refresh_fails: false,
-    });
+    let fake = connected_phone();
     let engine = engine(&fake);
     fake.adapter
         .privacy_curtain()
@@ -290,12 +294,7 @@ async fn binding_an_unplugged_phone_leaves_another_threads_lease_alone() {
 
 #[tokio::test]
 async fn input_on_a_physical_phone_needs_cell_budget_to_see_its_outcome() {
-    let fake = spawn(FakeState {
-        connected: true,
-        lease_owner: "screen-cell:t-field",
-        hung: false,
-        refresh_fails: false,
-    });
+    let fake = connected_phone();
     let engine = engine(&fake);
     engine
         .call(ctx(1, true, PLENTY), PhoneMethod::PhoneObserve, json!({}))
@@ -348,12 +347,7 @@ async fn input_on_a_physical_phone_needs_cell_budget_to_see_its_outcome() {
 /// step keeps batch rules and sends nothing.
 #[tokio::test]
 async fn hung_app_home_escape_is_single_press_only() {
-    let fake = spawn(FakeState {
-        connected: true,
-        lease_owner: "screen-cell:t-field",
-        hung: false,
-        refresh_fails: false,
-    });
+    let fake = connected_phone();
     let engine = engine(&fake);
     engine
         .call(ctx(1, true, PLENTY), PhoneMethod::PhoneObserve, json!({}))
@@ -432,12 +426,7 @@ async fn an_incomplete_discovery_never_releases_the_lease() {
 /// input goes on the wire with too little time left to observe its outcome.
 #[tokio::test(start_paused = true)]
 async fn slow_foreground_read_refuses_input_when_budget_is_burned_before_write() {
-    let fake = spawn(FakeState {
-        connected: true,
-        lease_owner: "screen-cell:t-field",
-        hung: false,
-        refresh_fails: false,
-    });
+    let fake = connected_phone();
     let engine = engine(&fake);
     engine
         .call(ctx(1, true, PLENTY), PhoneMethod::PhoneObserve, json!({}))
@@ -512,12 +501,7 @@ async fn slow_policy_check_refuses_input_when_budget_is_burned_before_dispatch()
         }
     }
 
-    let fake = spawn(FakeState {
-        connected: true,
-        lease_owner: "screen-cell:t-field",
-        hung: false,
-        refresh_fails: false,
-    });
+    let fake = connected_phone();
     let policy = Arc::new(GatedPolicy {
         gate: Mutex::new(None),
     });

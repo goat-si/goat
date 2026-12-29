@@ -209,8 +209,8 @@ async fn board_status_and_wake_roundtrip_over_ws_contract() {
     server.abort();
 }
 
-#[tokio::test]
-async fn board_watch_streams_initial_status_live_event_and_refreshed_status_ndjson() {
+async fn watch_board(burst: bool) -> (HostClient, tokio::task::JoinHandle<()>, Vec<Value>) {
+    let last_seq = if burst { 85 } else { 83 };
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().expect("addr");
 
@@ -229,12 +229,12 @@ async fn board_watch_streams_initial_status_live_event_and_refreshed_status_ndjs
                     ..
                 } => {
                     status_calls += 1;
-                    let hw = if status_calls == 1 { 82 } else { 83 };
+                    let hw = if status_calls == 1 { 82 } else { last_seq };
                     let reply = HostFrame::command_ok(
                         req_id,
                         CommandValue {
                             board_action: Some(Box::new(BoardWsActionResult::Status {
-                                result: Box::new(sample_status(hw, hw == 82)),
+                                result: Box::new(sample_status(hw, !burst && hw == 82)),
                             })),
                             ..CommandValue::default()
                         },
@@ -260,137 +260,8 @@ async fn board_watch_streams_initial_status_live_event_and_refreshed_status_ndjs
                     ws.send(Message::text(serde_json::to_string(&reply).unwrap()))
                         .await
                         .unwrap();
-                    let event = BoardEvent {
-                        board_id: board_id.clone(),
-                        epoch: BoardEpoch::new("ep_1"),
-                        seq: 83,
-                        event_id: BoardEventId::new("bev_83"),
-                        author: BoardPrincipal::Member {
-                            member_id: BoardMemberId::new("bmb_w1"),
-                        },
-                        kind: BoardEventKind::Done,
-                        text: "finished".into(),
-                        to: Vec::new(),
-                        broadcast: false,
-                        reply_to: None,
-                        root_event_id: BoardEventId::new("bev_83"),
-                        hop: 0,
-                        membership_generation: 1,
-                        urgent: false,
-                        attachment_ids: Vec::new(),
-                        provenance: BoardProvenance::Trusted,
-                        created_at: "2026-12-20T00:01:00Z".into(),
-                        client_request_id: Some("r83".into()),
-                        system: None,
-                        channel: None,
-                        outcome_id: None,
-                    };
-                    let update = HostFrame::BoardUpdate {
-                        machine: None,
-                        board_id,
-                        update: BoardUpdate::Event {
-                            event: Box::new(event),
-                        },
-                    };
-                    ws.send(Message::text(serde_json::to_string(&update).unwrap()))
-                        .await
-                        .unwrap();
-                }
-                ClientFrame::UnsubscribeBoard { .. } => break,
-                _ => {}
-            }
-        }
-    });
-
-    let mut client = HostClient::connect_ws_url(&format!("ws://{addr}/ws"), "test-token")
-        .await
-        .expect("connect");
-    let mut buf = Vec::new();
-    let out = execute_watch_with_client_and_writer(
-        &mut client,
-        "brd_thr_owner",
-        None,
-        None,
-        Some(1),
-        true,
-        &mut buf,
-    )
-    .await;
-    assert_eq!(out.exit_code, EXIT_OK);
-    let text = String::from_utf8(buf).expect("utf8");
-    let lines: Vec<Value> = text
-        .lines()
-        .map(|l| serde_json::from_str(l).expect("ndjson line"))
-        .collect();
-    assert!(
-        lines.len() >= 4,
-        "expected status, update, refreshed status, watch_done: {lines:#?}"
-    );
-    assert_eq!(lines[0]["type"], "status");
-    assert_eq!(lines[0]["stall"]["stalled"], true);
-    assert_eq!(lines[1]["type"], "board_update");
-    assert_eq!(lines[1]["update"]["event"]["seq"], 83);
-    assert_eq!(lines[2]["type"], "status");
-    assert_eq!(lines[2]["summary"]["highWater"], 83);
-    assert_eq!(lines.last().unwrap()["type"], "watch_done");
-
-    client.send_close().await;
-    let _ = server.await;
-}
-
-#[tokio::test]
-async fn board_watch_never_drops_burst_updates_while_status_refresh_is_in_flight() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-    let addr = listener.local_addr().expect("addr");
-
-    let server = tokio::spawn(async move {
-        let (stream, _) = listener.accept().await.expect("accept");
-        let mut ws = tokio_tungstenite::accept_async(stream)
-            .await
-            .expect("ws accept");
-        let mut status_calls = 0u64;
-        while let Some(Ok(Message::Text(raw))) = ws.next().await {
-            let frame: ClientFrame = serde_json::from_str(&raw).expect("decode client frame");
-            match frame {
-                ClientFrame::BoardAction {
-                    req_id,
-                    action: BoardWsAction::Status { .. },
-                    ..
-                } => {
-                    status_calls += 1;
-                    let hw = if status_calls == 1 { 82 } else { 85 };
-                    let reply = HostFrame::command_ok(
-                        req_id,
-                        CommandValue {
-                            board_action: Some(Box::new(BoardWsActionResult::Status {
-                                result: Box::new(sample_status(hw, false)),
-                            })),
-                            ..CommandValue::default()
-                        },
-                    );
-                    ws.send(Message::text(serde_json::to_string(&reply).unwrap()))
-                        .await
-                        .unwrap();
-                }
-                ClientFrame::SubscribeBoard {
-                    req_id, board_id, ..
-                } => {
-                    let reply = HostFrame::command_ok(
-                        req_id,
-                        CommandValue {
-                            board_subscription: Some(Box::new(BoardSubscription {
-                                board_id: board_id.clone(),
-                                summary: Some(sample_status(82, true).summary),
-                                after_seq: 82,
-                            })),
-                            ..CommandValue::default()
-                        },
-                    );
-                    ws.send(Message::text(serde_json::to_string(&reply).unwrap()))
-                        .await
-                        .unwrap();
-                    // Send a burst of 3 events back-to-back before reading any status refresh!
-                    for seq in 83..=85 {
+                    // Send all events before reading any status refresh.
+                    for seq in 83..=last_seq {
                         let event = BoardEvent {
                             board_id: board_id.clone(),
                             epoch: BoardEpoch::new("ep_1"),
@@ -399,8 +270,16 @@ async fn board_watch_never_drops_burst_updates_while_status_refresh_is_in_flight
                             author: BoardPrincipal::Member {
                                 member_id: BoardMemberId::new("bmb_w1"),
                             },
-                            kind: BoardEventKind::Progress,
-                            text: format!("burst-{seq}"),
+                            kind: if burst {
+                                BoardEventKind::Progress
+                            } else {
+                                BoardEventKind::Done
+                            },
+                            text: if burst {
+                                format!("burst-{seq}")
+                            } else {
+                                "finished".into()
+                            },
                             to: Vec::new(),
                             broadcast: false,
                             reply_to: None,
@@ -454,6 +333,31 @@ async fn board_watch_never_drops_burst_updates_while_status_refresh_is_in_flight
         .lines()
         .map(|l| serde_json::from_str(l).expect("ndjson line"))
         .collect();
+    (client, server, lines)
+}
+
+#[tokio::test]
+async fn board_watch_streams_initial_status_live_event_and_refreshed_status_ndjson() {
+    let (mut client, server, lines) = watch_board(false).await;
+    assert!(
+        lines.len() >= 4,
+        "expected status, update, refreshed status, watch_done: {lines:#?}"
+    );
+    assert_eq!(lines[0]["type"], "status");
+    assert_eq!(lines[0]["stall"]["stalled"], true);
+    assert_eq!(lines[1]["type"], "board_update");
+    assert_eq!(lines[1]["update"]["event"]["seq"], 83);
+    assert_eq!(lines[2]["type"], "status");
+    assert_eq!(lines[2]["summary"]["highWater"], 83);
+    assert_eq!(lines.last().unwrap()["type"], "watch_done");
+
+    client.send_close().await;
+    let _ = server.await;
+}
+
+#[tokio::test]
+async fn board_watch_never_drops_burst_updates_while_status_refresh_is_in_flight() {
+    let (mut client, server, lines) = watch_board(true).await;
     let seqs: Vec<u64> = lines
         .iter()
         .filter(|l| l["type"] == "board_update")

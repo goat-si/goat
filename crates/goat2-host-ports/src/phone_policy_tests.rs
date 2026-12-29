@@ -390,6 +390,25 @@ impl PhoneEngine for SpyPhoneEngine {
     }
 }
 
+fn devices_with_physical_ios(
+    dir: &std::path::Path,
+    fake_host: Arc<FakeDeviceHost>,
+) -> (Arc<DeviceService>, Arc<PhysicalIosService>) {
+    let phys_service = Arc::new(PhysicalIosService::new(Arc::new(StubPhysicalIosBackend)));
+    let factory: PhysicalIosFactory = {
+        let phys = Arc::clone(&phys_service);
+        Arc::new(move || Ok(Arc::clone(&phys)))
+    };
+    let devices = DeviceService::with_host_and_physical_ios(
+        dir.to_path_buf(),
+        "test-token".into(),
+        fake_host,
+        DeviceIdleConfig::default(),
+        factory,
+    );
+    (devices, phys_service)
+}
+
 fn configure_input(
     enabled: Option<bool>,
     agent_access_enabled: Option<bool>,
@@ -408,19 +427,8 @@ async fn host_phone_access_policy_enforces_device_support_project_access_and_phy
     let tmp = tempfile::tempdir().unwrap();
     // A person's per-phone grant is the subject: start without the USB default (plan 2026-12-09 S12).
     crate::device::test_support::usb_control_default_off(tmp.path());
-    let phys_service = Arc::new(PhysicalIosService::new(Arc::new(StubPhysicalIosBackend)));
-    let factory: PhysicalIosFactory = {
-        let phys = Arc::clone(&phys_service);
-        Arc::new(move || Ok(Arc::clone(&phys)))
-    };
     let fake_host = FakeDeviceHost::new(vec![FakeHubDevice::ios("sim-01", "iPhone Sim").booted()]);
-    let devices = DeviceService::with_host_and_physical_ios(
-        tmp.path().to_path_buf(),
-        "test-token".into(),
-        fake_host,
-        DeviceIdleConfig::default(),
-        factory,
-    );
+    let (devices, phys_service) = devices_with_physical_ios(tmp.path(), fake_host);
     let (cua_tx, cua_rx) = watch::channel(ComputerUseControlState::default());
     let policy = HostPhoneAccessPolicy::new(
         Arc::clone(&devices),
@@ -542,11 +550,6 @@ async fn host_phone_access_policy_enforces_device_support_project_access_and_phy
 async fn fresh_default_config_readies_virtual_devices_and_usb_physical_phones() {
     const SERIAL: &str = "R5CT1ABC";
     let tmp = tempfile::tempdir().unwrap();
-    let phys_service = Arc::new(PhysicalIosService::new(Arc::new(StubPhysicalIosBackend)));
-    let factory: PhysicalIosFactory = {
-        let phys = Arc::clone(&phys_service);
-        Arc::new(move || Ok(Arc::clone(&phys)))
-    };
     let fake_host = FakeDeviceHost::with_android(vec![
         FakeHubDevice::ios("sim-01", "iPhone Sim").booted(),
         FakeHubDevice::android("emulator-5554", "goat-dev").booted(),
@@ -554,13 +557,7 @@ async fn fresh_default_config_readies_virtual_devices_and_usb_physical_phones() 
             .booted()
             .physical(),
     ]);
-    let devices = DeviceService::with_host_and_physical_ios(
-        tmp.path().to_path_buf(),
-        "test-token".into(),
-        fake_host,
-        DeviceIdleConfig::default(),
-        factory,
-    );
+    let (devices, _phys_service) = devices_with_physical_ios(tmp.path(), fake_host);
     // adb reads the phone's hardware serial; an automatic USB grant needs it (plan 2026-12-09 S12).
     devices.set_android_adb_probe_for_test(Arc::new(|serial: &str, read| {
         (read == goat2_host_device::AndroidRead::HardwareSerial && serial == SERIAL)
@@ -598,19 +595,8 @@ async fn fresh_default_config_readies_virtual_devices_and_usb_physical_phones() 
 async fn device_service_watcher_propagates_pause_control_disabled_disable_and_shutdown() {
     let tmp = tempfile::tempdir().unwrap();
     crate::device::test_support::usb_control_default_off(tmp.path());
-    let phys_service = Arc::new(PhysicalIosService::new(Arc::new(StubPhysicalIosBackend)));
-    let factory: PhysicalIosFactory = {
-        let phys = Arc::clone(&phys_service);
-        Arc::new(move || Ok(Arc::clone(&phys)))
-    };
     let fake_host = FakeDeviceHost::new(vec![FakeHubDevice::ios("sim-01", "iPhone Sim").booted()]);
-    let devices = DeviceService::with_host_and_physical_ios(
-        tmp.path().to_path_buf(),
-        "test-token".into(),
-        fake_host,
-        DeviceIdleConfig::default(),
-        factory,
-    );
+    let (devices, phys_service) = devices_with_physical_ios(tmp.path(), fake_host);
 
     let spy = Arc::new(SpyPhoneEngine::new());
     let engine: Arc<dyn PhoneEngine> = spy.clone();
@@ -663,19 +649,8 @@ async fn device_service_watcher_propagates_pause_control_disabled_disable_and_sh
 #[tokio::test]
 async fn sim14_watcher_bridge_propagates_resume_device_and_resume_all_on_reenable() {
     let tmp = tempfile::tempdir().unwrap();
-    let phys_service = Arc::new(PhysicalIosService::new(Arc::new(StubPhysicalIosBackend)));
-    let factory: PhysicalIosFactory = {
-        let phys = Arc::clone(&phys_service);
-        Arc::new(move || Ok(Arc::clone(&phys)))
-    };
     let fake_host = FakeDeviceHost::new(vec![FakeHubDevice::ios("sim-01", "iPhone Sim").booted()]);
-    let devices = DeviceService::with_host_and_physical_ios(
-        tmp.path().to_path_buf(),
-        "test-token".into(),
-        fake_host,
-        DeviceIdleConfig::default(),
-        factory,
-    );
+    let (devices, phys_service) = devices_with_physical_ios(tmp.path(), fake_host);
 
     let spy = Arc::new(SpyPhoneEngine::new());
     let engine: Arc<dyn PhoneEngine> = spy.clone();
@@ -904,20 +879,9 @@ async fn host_phone_access_policy_gates_physical_android_on_operator_grant() {
 async fn engine_originated_stop_notifies_device_service_sse_and_is_resumable_from_devices_panel() {
     const EMU: &str = "emulator-5554";
     let tmp = tempfile::tempdir().unwrap();
-    let phys_service = Arc::new(PhysicalIosService::new(Arc::new(StubPhysicalIosBackend)));
-    let factory: PhysicalIosFactory = {
-        let phys = Arc::clone(&phys_service);
-        Arc::new(move || Ok(Arc::clone(&phys)))
-    };
     let fake_host =
         FakeDeviceHost::with_android(vec![FakeHubDevice::android(EMU, "goat-dev").booted()]);
-    let devices = DeviceService::with_host_and_physical_ios(
-        tmp.path().to_path_buf(),
-        "test-token".into(),
-        fake_host,
-        DeviceIdleConfig::default(),
-        factory,
-    );
+    let (devices, _phys_service) = devices_with_physical_ios(tmp.path(), fake_host);
     let (_cua_tx, cua_rx) = watch::channel(ComputerUseControlState::default());
     let policy = Arc::new(HostPhoneAccessPolicy::new(
         Arc::clone(&devices),
@@ -987,19 +951,8 @@ async fn engine_originated_stop_notifies_device_service_sse_and_is_resumable_fro
 #[tokio::test]
 async fn device_close_releases_thread_control_and_policy_tracks_open_sessions_for_reclaim() {
     let tmp = tempfile::tempdir().unwrap();
-    let phys_service = Arc::new(PhysicalIosService::new(Arc::new(StubPhysicalIosBackend)));
-    let factory: PhysicalIosFactory = {
-        let phys = Arc::clone(&phys_service);
-        Arc::new(move || Ok(Arc::clone(&phys)))
-    };
     let fake_host = FakeDeviceHost::new(vec![FakeHubDevice::ios("sim-01", "iPhone Sim").booted()]);
-    let devices = DeviceService::with_host_and_physical_ios(
-        tmp.path().to_path_buf(),
-        "test-token".into(),
-        fake_host,
-        DeviceIdleConfig::default(),
-        factory,
-    );
+    let (devices, _phys_service) = devices_with_physical_ios(tmp.path(), fake_host);
     let (_cua_tx, cua_rx) = watch::channel(ComputerUseControlState::default());
     let policy = HostPhoneAccessPolicy::new(Arc::clone(&devices), cua_rx, Arc::new(|_| None));
     let spy = Arc::new(SpyPhoneEngine::new());

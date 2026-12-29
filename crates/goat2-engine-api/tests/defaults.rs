@@ -56,17 +56,21 @@ impl EngineSession for MinimalSession {
     async fn shutdown(&self) {}
 }
 
-/// A driver has to say itself that it can start behind the fence, and a session has no fence unless the host asks.
-#[test]
-fn nothing_is_fenced_by_default() {
-    let target = ProviderTarget {
-        instance_id: ProviderInstanceId::from("codex"),
+fn provider(id: &str) -> ProviderTarget {
+    ProviderTarget {
+        instance_id: ProviderInstanceId::from(id),
         launch: None,
         home: None,
         shared_home: None,
         server_url: None,
         server_password: None,
-    };
+    }
+}
+
+/// A driver has to say itself that it can start behind the fence, and a session has no fence unless the host asks.
+#[test]
+fn nothing_is_fenced_by_default() {
+    let target = provider("codex");
     assert_eq!(
         MinimalFactory.vault_fence_support(&target),
         VaultFenceSupport::Unsupported
@@ -168,14 +172,7 @@ async fn probe_instance_with_defaults_to_probe_instance() {
     let reload = ProbeOptions::default().with_refresh_models(true);
     assert!(reload.refresh_models);
     assert!(!reload.clone().with_refresh_models(false).refresh_models);
-    let target = ProviderTarget {
-        instance_id: ProviderInstanceId::from("codex-2"),
-        launch: None,
-        home: None,
-        shared_home: None,
-        server_url: None,
-        server_password: None,
-    };
+    let target = provider("codex-2");
     for options in [ProbeOptions::default(), reload] {
         match InstanceProbeFactory
             .probe_instance_with(&target, &options)
@@ -198,12 +195,8 @@ async fn probe_instance_with_defaults_to_probe_instance() {
 #[test]
 fn a_driver_does_not_claim_a_credential_home_by_default() {
     let target = ProviderTarget {
-        instance_id: ProviderInstanceId::from("cursor-2"),
-        launch: None,
         home: Some("/home/of/cursor-2".into()),
-        shared_home: None,
-        server_url: None,
-        server_password: None,
+        ..provider("cursor-2")
     };
     assert_eq!(InstanceProbeFactory.credential_home(&target), None);
 }
@@ -236,14 +229,7 @@ impl EngineFactory for OkProbeFactory {
 
 #[tokio::test]
 async fn probe_instance_full_defaults_to_unchanged_usage() {
-    let target = ProviderTarget {
-        instance_id: ProviderInstanceId::from("codex"),
-        launch: None,
-        home: None,
-        shared_home: None,
-        server_url: None,
-        server_password: None,
-    };
+    let target = provider("codex");
     let outcome = OkProbeFactory
         .probe_instance_full(&target, &ProbeOptions::default())
         .await

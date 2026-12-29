@@ -10,8 +10,8 @@ use goat2_contracts::{
     ThreadId,
 };
 use goat2_engine_api::{
-    EngineEvent, EngineFactory, EngineHandle, Instructions, LaunchSpec, McpEndpoint, SessionSpec,
-    TurnSettings,
+    EngineEvent, EngineFactory, EngineHandle, EngineInput, Instructions, LaunchSpec, McpEndpoint,
+    SessionSpec, TurnSettings,
 };
 use goat2_engine_claude::{ClaudeEngineFactory, ClaudeEngineOptions};
 use serde_json::Value;
@@ -208,6 +208,23 @@ impl Drop for Run {
             let _ = std::fs::remove_dir_all(&self.dir);
         }
     }
+}
+
+pub fn input(text: &str) -> Vec<EngineInput> {
+    input_as("input-1", text)
+}
+
+pub fn input_as(id: &str, text: &str) -> Vec<EngineInput> {
+    vec![EngineInput {
+        authored_text: None,
+        authored_range: None,
+        source_range: None,
+        native_skills: None,
+        kind: goat2_engine_api::EngineInputKind::Prompt,
+        input_id: goat2_contracts::InputId::from(id),
+        text: text.to_string(),
+        attachments: Vec::new(),
+    }]
 }
 
 pub fn selection(model: &str) -> ModelSelection {

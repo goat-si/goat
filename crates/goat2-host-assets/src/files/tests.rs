@@ -3435,113 +3435,26 @@ mod s4b_host_cross_platform_tests {
         // Positive reads: in-workspace `.env`, `.gestalt/doc.md`, sibling doc, `.env.example`,
         // external file symlink, global user-readable internal (`skills/`, `memory/`),
         // and requesting thread's own `artifacts/`.
-        assert_eq!(
-            file_io::read_with_scope(cwd, ".env", false, None, Some(&internal), Some(&scope_a), B)
-                .unwrap()
-                .contents,
-            "LOCAL_DEV=1"
-        );
-        assert_eq!(
-            file_io::read_with_scope(
-                cwd,
-                gestalt.join("doc.md").to_str().unwrap(),
-                false,
-                None,
-                Some(&internal),
-                Some(&scope_a),
-                B
-            )
-            .unwrap()
-            .contents,
-            "# Gestalt Doc"
-        );
-        assert_eq!(
-            file_io::read_with_scope(
-                cwd,
-                sibling.join("notes.md").to_str().unwrap(),
-                false,
-                None,
-                Some(&internal),
-                Some(&scope_a),
-                B
-            )
-            .unwrap()
-            .contents,
-            "# Sibling Doc"
-        );
-        assert_eq!(
-            file_io::read_with_scope(
-                cwd,
-                sibling.join(".env.example").to_str().unwrap(),
-                false,
-                None,
-                Some(&internal),
-                Some(&scope_a),
-                B
-            )
-            .unwrap()
-            .contents,
-            "EXAMPLE=1"
-        );
-        assert_eq!(
-            file_io::read_with_scope(
-                cwd,
-                "ext-doc.md",
-                false,
-                None,
-                Some(&internal),
-                Some(&scope_a),
-                B
-            )
-            .unwrap()
-            .contents,
-            "# Sibling Doc"
-        );
-        assert_eq!(
-            file_io::read_with_scope(
-                cwd,
-                internal.join("skills/dev/SKILL.md").to_str().unwrap(),
-                false,
-                None,
-                Some(&internal),
-                Some(&scope_a),
-                B
-            )
-            .unwrap()
-            .contents,
-            "# Skill"
-        );
-        assert_eq!(
-            file_io::read_with_scope(
-                cwd,
-                internal.join("memory/USER.md").to_str().unwrap(),
-                false,
-                None,
-                Some(&internal),
-                Some(&scope_a),
-                B
-            )
-            .unwrap()
-            .contents,
-            "# Memory"
-        );
-        assert_eq!(
-            file_io::read_with_scope(
-                cwd,
-                internal
-                    .join("threads/thr-a/artifacts/plan.md")
-                    .to_str()
-                    .unwrap(),
-                false,
-                None,
-                Some(&internal),
-                Some(&scope_a),
-                B
-            )
-            .unwrap()
-            .contents,
-            "# Plan A"
-        );
+        let read = |path: &str| {
+            file_io::read_with_scope(cwd, path, false, None, Some(&internal), Some(&scope_a), B)
+        };
+        for (path, expected) in [
+            (std::path::PathBuf::from(".env"), "LOCAL_DEV=1"),
+            (gestalt.join("doc.md"), "# Gestalt Doc"),
+            (sibling.join("notes.md"), "# Sibling Doc"),
+            (sibling.join(".env.example"), "EXAMPLE=1"),
+            ("ext-doc.md".into(), "# Sibling Doc"),
+            (internal.join("skills/dev/SKILL.md"), "# Skill"),
+            (internal.join("memory/USER.md"), "# Memory"),
+            (internal.join("threads/thr-a/artifacts/plan.md"), "# Plan A"),
+        ] {
+            assert_eq!(
+                read(path.to_str().unwrap()).unwrap().contents,
+                expected,
+                "{}",
+                path.display()
+            );
+        }
 
         // Security negatives: `.ssh`, `.aws`, external `.env`, symlink-to-secret, `/etc/shadow`
         // ALL fail with `SensitivePathBlocked` (same error whether existing or missing).
@@ -3554,16 +3467,7 @@ mod s4b_host_cross_platform_tests {
             "/etc/shadow".to_owned(),
         ] {
             assert_eq!(
-                file_io::read_with_scope(
-                    cwd,
-                    &secret,
-                    false,
-                    None,
-                    Some(&internal),
-                    Some(&scope_a),
-                    B
-                )
-                .unwrap_err(),
+                read(&secret).unwrap_err(),
                 FileFailure::SensitivePathBlocked,
                 "must fail closed as SensitivePathBlocked: {secret}"
             );
@@ -3577,16 +3481,7 @@ mod s4b_host_cross_platform_tests {
             internal.join("threads/thr-a/artifacts/../card.json"),
         ] {
             assert_eq!(
-                file_io::read_with_scope(
-                    cwd,
-                    blocked_internal.to_str().unwrap(),
-                    false,
-                    None,
-                    Some(&internal),
-                    Some(&scope_a),
-                    B
-                )
-                .unwrap_err(),
+                read(blocked_internal.to_str().unwrap()).unwrap_err(),
                 FileFailure::WorkspacePathOutsideRoot,
                 "must fail closed as WorkspacePathOutsideRoot: {}",
                 blocked_internal.display()

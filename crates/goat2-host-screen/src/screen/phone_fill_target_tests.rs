@@ -10,7 +10,6 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixListener;
 
 use super::*;
-use crate::screen::child::CellRequest;
 use crate::screen::supervisor::Supervisor;
 
 const DEVICE: &str = "sim-fill-target";
@@ -79,25 +78,16 @@ impl PhoneEngine for RecordingEngine {
 }
 
 async fn run_cell(supervisor: &Supervisor, code: &str) -> Value {
-    let request = CellRequest {
-        run_id: "run-1",
-        turn_id: "turn-1",
-        cell_id: "cell-fill-target",
+    super::tests::run_cell(
+        supervisor,
+        "t-fill-target",
+        "turn-1",
+        "cell-fill-target",
         code,
-        reset: false,
-        limits: json!({}),
-        wall_ms: 30_000,
-        mode: crate::screen::goat_port::CellMode::Screen,
-        code_ctx: None,
-        binding_hints: crate::screen::ScreenBindingHints::empty(),
-        upload_roots: &[],
-        brain_deadline: None,
-    };
-    supervisor
-        .run(supervisor.admit("t-fill-target").unwrap(), request)
-        .await
-        .unwrap()
-        .frame
+        json!({}),
+    )
+    .await
+    .frame
 }
 
 #[tokio::test]

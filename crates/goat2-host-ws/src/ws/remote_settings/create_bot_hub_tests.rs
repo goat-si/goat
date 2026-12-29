@@ -2,18 +2,18 @@
 //! auto-forwards to the ready Fleet Hub for local UI connections only (never for paired phones,
 //! never silently redirecting an explicit `machine: Some(...)`, and staying local on the Hub or
 //! standalone hosts).
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use goat2_contracts::{
     BotFace, BotId, BotProfile, ClientFrame, CommandError, FleetSnapshot, HostFrame, MachineRef,
-    ModelSelection, PoolMainBot, PoolOwner, PoolOwnerPhase, ThreadCard, ThreadId, TurnItem,
+    ModelSelection, PoolMainBot, PoolOwner, PoolOwnerPhase, ThreadCard,
 };
 use serde_json::{Value, json};
-use tokio::sync::{broadcast, mpsc};
+use tokio::sync::mpsc;
 
 use super::*;
-use crate::api::{CardUpdate, Command, CommandReply, HostStatusValue, StreamingItem, ThreadLive};
+use crate::api::{Command, CommandReply, HostStatusValue};
 use crate::provider_oauth_relay::ProviderOAuthRelay;
 use crate::ws::{Body, Tx};
 
@@ -28,24 +28,9 @@ struct HubForwardTestHost {
 
 #[async_trait::async_trait]
 impl WsHost for HubForwardTestHost {
-    fn watch_attention(&self) -> tokio::sync::watch::Receiver<u64> {
-        tokio::sync::watch::channel(0).1
-    }
-    fn watch_host_status(&self) -> tokio::sync::watch::Receiver<u64> {
-        tokio::sync::watch::channel(0).1
-    }
+    crate::empty_status_feeds!();
     fn watch_settings(&self) -> tokio::sync::watch::Receiver<goat2_contracts::HostSettings> {
         tokio::sync::watch::channel(goat2_contracts::HostSettings::default()).1
-    }
-    fn watch_project_clones(
-        &self,
-    ) -> tokio::sync::watch::Receiver<Vec<goat2_contracts::ProjectCloneSnapshot>> {
-        tokio::sync::watch::channel(Vec::new()).1
-    }
-    fn watch_projects(
-        &self,
-    ) -> Result<tokio::sync::watch::Receiver<Vec<goat2_contracts::Project>>, String> {
-        Ok(tokio::sync::watch::channel(Vec::new()).1)
     }
     fn ui_token(&self) -> String {
         "tok".into()
@@ -56,24 +41,8 @@ impl WsHost for HubForwardTestHost {
     fn bots(&self) -> Vec<BotProfile> {
         Vec::new()
     }
-    fn watch_cards(&self) -> broadcast::Receiver<CardUpdate> {
-        broadcast::channel(1).1
-    }
-    fn watch_thread(
-        &self,
-        _thread_id: &ThreadId,
-    ) -> (broadcast::Receiver<ThreadLive>, Vec<StreamingItem>) {
-        (broadcast::channel(1).1, Vec::new())
-    }
-    fn live_streams(&self, _thread_id: &ThreadId, _streams: &[u64]) -> HashSet<u64> {
-        HashSet::new()
-    }
-    fn running_items(&self, _thread_id: &ThreadId) -> Vec<Arc<TurnItem>> {
-        Vec::new()
-    }
-    fn item_is_running(&self, _thread_id: &ThreadId, _item: &Arc<TurnItem>) -> bool {
-        false
-    }
+    crate::empty_thread_feeds!();
+    crate::no_running_items!();
     async fn command(&self, _command: Command) -> CommandReply {
         unimplemented!("not used")
     }

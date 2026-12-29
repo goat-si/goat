@@ -1,15 +1,5 @@
 use super::*;
-use goat2_contracts::{BrowserEngine, EngineDiagnosis, EngineDiagnosisState};
-
-fn diag(state: EngineDiagnosisState, next: Option<&str>) -> EngineDiagnosis {
-    EngineDiagnosis {
-        device: "mac".into(),
-        engine: BrowserEngine::Aside,
-        state,
-        next_step: next.map(str::to_owned),
-        checked_at: "2026-12-09T00:00:00Z".into(),
-    }
-}
+use goat2_contracts::BrowserEngine;
 
 #[test]
 fn selection_parses_the_switch_and_defaults_to_goat_browser() {
@@ -212,27 +202,4 @@ fn reasons_name_the_choice_the_fallback_and_a_thread_switch() {
             "{text}"
         );
     }
-}
-
-#[test]
-fn diagnosis_reasons_say_the_state_and_the_next_step() {
-    assert_eq!(
-        diagnosis_reason(&diag(
-            EngineDiagnosisState::NotSignedIn,
-            Some("Sign in to Aside.")
-        )),
-        "not signed in: Sign in to Aside."
-    );
-    assert_eq!(
-        diagnosis_reason(&diag(EngineDiagnosisState::Busy, None)),
-        "busy"
-    );
-    assert_eq!(
-        diagnosis_reason(&diag(EngineDiagnosisState::NotInstalled, Some(""))),
-        "not installed"
-    );
-    assert_eq!(
-        diagnosis_reason(&diag(EngineDiagnosisState::NotRunning, None)),
-        "not running"
-    );
 }

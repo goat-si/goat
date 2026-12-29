@@ -496,6 +496,76 @@ async fn toctou_parent_swapped_for_symlink_outside_root_is_refused_without_write
     assert!(projects.list(false).is_empty());
 }
 
+#[cfg(unix)]
+impl Scratch {
+    fn policy(&self) -> ClonePathPolicy {
+        let data = self.0.join("data");
+        let named = data.join("projects");
+        ClonePathPolicy::new(None, vec![self.0.join("allowed")], data, named, Vec::new())
+    }
+
+    async fn race_clone<T>(
+        &self,
+        dest: &Path,
+        url: &str,
+        git: Option<PathBuf>,
+        stage: &'static str,
+        race: impl FnOnce() -> T,
+    ) -> (clone::CloneError, bool, T) {
+        let policy = self.policy();
+        let permit =
+            clone::admit_clone_with_policy(&clone_input(url, dest), policy.clone()).unwrap();
+        let (arrived, release) = hook(dest, stage);
+        let (_cancel, rx) = tokio::sync::watch::channel(false);
+        let run = tokio::spawn(clone::execute_ws_clone_with_cleanup(
+            permit,
+            CloneOptions {
+                git,
+                ..Default::default()
+            },
+            rx,
+            policy.allowed_roots,
+            policy.data_dir,
+            policy.named_projects_root,
+        ));
+        arrived.recv_timeout(Duration::from_secs(10)).unwrap();
+        let result = race();
+        release.send(()).unwrap();
+        let (err, created) = run.await.unwrap().unwrap_err();
+        (err, created, result)
+    }
+
+    async fn failed_http_clone(
+        &self,
+        dest: &Path,
+        on_connect: impl FnOnce(),
+    ) -> (clone::CloneError, bool) {
+        let (url, connected_rx, release_tx, server) = spawn_failing_git_http_server();
+        let policy = self.policy();
+        let permit =
+            clone::admit_clone_with_policy(&clone_input(&url, dest), policy.clone()).unwrap();
+        let (_cancel, rx) = tokio::sync::watch::channel(false);
+        let run = tokio::spawn(clone::execute_ws_clone_with_cleanup(
+            permit,
+            CloneOptions::default(),
+            rx,
+            policy.allowed_roots,
+            policy.data_dir,
+            policy.named_projects_root,
+        ));
+        // Wait boundedly for REAL `git` to prove it started and contacted the server.
+        tokio::time::timeout(Duration::from_secs(10), connected_rx)
+            .await
+            .expect("real git should contact local HTTP server")
+            .unwrap();
+        on_connect();
+        release_tx.send(()).unwrap();
+        let failure = run.await.unwrap().unwrap_err();
+        server.await.unwrap();
+        failure
+    }
+}
+
 /// Security regression: final destination component swapped for a symlink pointing outside the
 /// allowed root between validation and creation MUST be refused by `openat(O_NOFOLLOW | O_DIRECTORY)`.
 #[cfg(unix)]
@@ -522,39 +592,18 @@ async fn toctou_final_component_swapped_for_symlink_is_refused_without_writes() 
     std::fs::set_permissions(&fake_git, std::fs::Permissions::from_mode(0o755)).unwrap();
 
     let dest = root.join("repo");
-    let policy = ClonePathPolicy::new(
-        None,
-        vec![root.clone()],
-        data.clone(),
-        named.clone(),
-        Vec::new(),
-    );
-    let permit = clone::admit_clone_with_policy(
-        &clone_input("https://example.invalid/o/r.git", &dest),
-        policy,
-    )
-    .unwrap();
-    let (arrived, release) = hook(&dest, "before_create");
-    let (_cancel, rx) = tokio::sync::watch::channel(false);
-
-    let run = tokio::spawn(clone::execute_ws_clone_with_cleanup(
-        permit,
-        CloneOptions {
-            git: Some(fake_git),
-            ..Default::default()
-        },
-        rx,
-        vec![root.clone()],
-        data,
-        named,
-    ));
-
-    arrived.recv_timeout(Duration::from_secs(10)).unwrap();
-    // Attacker places a symlink as the final destination component pointing outside the root!
-    symlink(&outside_target, &dest).unwrap();
-    release.send(()).unwrap();
-
-    let (err, created) = run.await.unwrap().unwrap_err();
+    let (err, created, ()) = tmp
+        .race_clone(
+            &dest,
+            "https://example.invalid/o/r.git",
+            Some(fake_git),
+            "before_create",
+            || {
+                // Attacker places a symlink as the final destination component pointing outside the root!
+                symlink(&outside_target, &dest).unwrap();
+            },
+        )
+        .await;
     assert_eq!(err.reason, Reason::DestinationOutsideAllowedRoots);
     assert_eq!(err.effect, CloneEffect::None);
     assert!(!created);
@@ -618,52 +667,32 @@ async fn toctou_after_staging_mkdir_parent_swapped_to_victim_git_repo_leaves_vic
     std::fs::set_permissions(&fake_git, std::fs::Permissions::from_mode(0o755)).unwrap();
 
     let dest = shared_x.join("foo");
-    let policy = ClonePathPolicy::new(
-        None,
-        vec![root.clone()],
-        data.clone(),
-        named.clone(),
-        Vec::new(),
-    );
-    let permit = clone::admit_clone_with_policy(
-        &clone_input("https://example.invalid/o/r.git", &dest),
-        policy,
-    )
-    .unwrap();
-    let (arrived, release) = hook(&dest, "after_staging_mkdir");
-    let (_cancel, rx) = tokio::sync::watch::channel(false);
-
-    let run = tokio::spawn(clone::execute_ws_clone_with_cleanup(
-        permit,
-        CloneOptions {
-            git: Some(fake_git),
-            ..Default::default()
-        },
-        rx,
-        vec![root.clone()],
-        data,
-        named,
-    ));
-
-    arrived.recv_timeout(Duration::from_secs(10)).unwrap();
-    // 1. Find the freshly created staging dir and drop a file into it so the empty check fails.
-    let staging = std::fs::read_dir(&shared_x)
-        .unwrap()
-        .map(|e| e.unwrap().path())
-        .find(|p| {
-            p.file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| n.starts_with(super::clone_cleanup::CLONE_STAGING_PREFIX))
-        })
-        .expect("staging dir should exist");
-    std::fs::write(staging.join("racer.txt"), "concurrent file\n").unwrap();
-    let staging_name = staging.file_name().unwrap().to_os_string();
-    // 2. Racing writer swaps `shared/x` for a symlink to `code` (which contains a real `.git` repo `foo`).
-    std::fs::rename(&shared_x, &shared_x_old).unwrap();
-    symlink(&victim_parent, &shared_x).unwrap();
-    release.send(()).unwrap();
-
-    let (err, created) = run.await.unwrap().unwrap_err();
+    let (err, created, staging_name) = tmp
+        .race_clone(
+            &dest,
+            "https://example.invalid/o/r.git",
+            Some(fake_git),
+            "after_staging_mkdir",
+            || {
+                // 1. Find the freshly created staging dir and drop a file into it so the empty check fails.
+                let staging = std::fs::read_dir(&shared_x)
+                    .unwrap()
+                    .map(|e| e.unwrap().path())
+                    .find(|p| {
+                        p.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+                            n.starts_with(super::clone_cleanup::CLONE_STAGING_PREFIX)
+                        })
+                    })
+                    .expect("staging dir should exist");
+                std::fs::write(staging.join("racer.txt"), "concurrent file\n").unwrap();
+                let staging_name = staging.file_name().unwrap().to_os_string();
+                // 2. Racing writer swaps `shared/x` for a symlink to `code` (which contains a real `.git` repo `foo`).
+                std::fs::rename(&shared_x, &shared_x_old).unwrap();
+                symlink(&victim_parent, &shared_x).unwrap();
+                staging_name
+            },
+        )
+        .await;
     assert_eq!(err.reason, Reason::DestinationNotEmpty);
     assert_eq!(err.effect, CloneEffect::None);
     assert!(!created);
@@ -711,40 +740,19 @@ async fn toctou_before_cleanup_parent_swapped_to_victim_git_repo_deletes_only_pi
     std::fs::set_permissions(&fake_git, std::fs::Permissions::from_mode(0o755)).unwrap();
 
     let dest = shared_x.join("foo");
-    let policy = ClonePathPolicy::new(
-        None,
-        vec![root.clone()],
-        data.clone(),
-        named.clone(),
-        Vec::new(),
-    );
-    let permit = clone::admit_clone_with_policy(
-        &clone_input("https://example.invalid/o/r.git", &dest),
-        policy,
-    )
-    .unwrap();
-    let (arrived, release) = hook(&dest, "before_cleanup");
-    let (_cancel, rx) = tokio::sync::watch::channel(false);
-
-    let run = tokio::spawn(clone::execute_ws_clone_with_cleanup(
-        permit,
-        CloneOptions {
-            git: Some(fake_git),
-            ..Default::default()
-        },
-        rx,
-        vec![root.clone()],
-        data,
-        named,
-    ));
-
-    arrived.recv_timeout(Duration::from_secs(10)).unwrap();
-    // Swap `shared/x` for a symlink to `code` (containing real `.git` repo `foo`) right before cleanup!
-    std::fs::rename(&shared_x, &shared_x_old).unwrap();
-    symlink(&victim_parent, &shared_x).unwrap();
-    release.send(()).unwrap();
-
-    let (err, created) = run.await.unwrap().unwrap_err();
+    let (err, created, ()) = tmp
+        .race_clone(
+            &dest,
+            "https://example.invalid/o/r.git",
+            Some(fake_git),
+            "before_cleanup",
+            || {
+                // Swap `shared/x` for a symlink to `code` (containing real `.git` repo `foo`) right before cleanup!
+                std::fs::rename(&shared_x, &shared_x_old).unwrap();
+                symlink(&victim_parent, &shared_x).unwrap();
+            },
+        )
+        .await;
     assert_eq!(err.effect, CloneEffect::Unknown);
     assert!(created);
     assert_eq!(
@@ -962,42 +970,16 @@ async fn real_git_pre_checkout_failure_preserves_stray_files_and_unrelated_git_i
     std::fs::create_dir_all(&dest).unwrap();
     std::fs::create_dir_all(&named).unwrap();
 
-    let (url, connected_rx, release_tx, server) = spawn_failing_git_http_server();
-    let policy = ClonePathPolicy::new(
-        None,
-        vec![root.clone()],
-        data.clone(),
-        named.clone(),
-        Vec::new(),
-    );
-    let permit = clone::admit_clone_with_policy(&clone_input(&url, &dest), policy).unwrap();
-    let (_cancel, rx) = tokio::sync::watch::channel(false);
-
-    let run = tokio::spawn(clone::execute_ws_clone_with_cleanup(
-        permit,
-        CloneOptions::default(),
-        rx,
-        vec![root.clone()],
-        data,
-        named,
-    ));
-
-    // Wait boundedly for REAL `git` to prove it started and contacted the server.
-    tokio::time::timeout(Duration::from_secs(10), connected_rx)
-        .await
-        .expect("real git should contact local HTTP server")
-        .unwrap();
-
-    // Another process drops unrelated files, a subfolder, AND an unrelated `.git` into `dest`.
-    std::fs::write(dest.join("user-notes.txt"), "precious user data\n").unwrap();
-    std::fs::create_dir_all(dest.join("user-work")).unwrap();
-    std::fs::write(dest.join("user-work/secret.txt"), "keep me\n").unwrap();
-    std::fs::create_dir_all(dest.join(".git")).unwrap();
-    std::fs::write(dest.join(".git/HEAD"), "ref: refs/heads/user-branch\n").unwrap();
-
-    let _ = release_tx.send(());
-    let (err, created) = run.await.unwrap().unwrap_err();
-    let _ = server.await;
+    let (err, created) = tmp
+        .failed_http_clone(&dest, || {
+            // Another process drops unrelated files, a subfolder, AND an unrelated `.git` into `dest`.
+            std::fs::write(dest.join("user-notes.txt"), "precious user data\n").unwrap();
+            std::fs::create_dir_all(dest.join("user-work")).unwrap();
+            std::fs::write(dest.join("user-work/secret.txt"), "keep me\n").unwrap();
+            std::fs::create_dir_all(dest.join(".git")).unwrap();
+            std::fs::write(dest.join(".git/HEAD"), "ref: refs/heads/user-branch\n").unwrap();
+        })
+        .await;
 
     assert!(!created, "destination pre-existed as empty");
     assert_eq!(err.effect, CloneEffect::Unknown);
@@ -1035,35 +1017,8 @@ async fn real_git_clean_failure_removes_staging_and_leaves_no_destination() {
     std::fs::create_dir_all(&root).unwrap();
     std::fs::create_dir_all(&named).unwrap();
 
-    let (url, connected_rx, release_tx, server) = spawn_failing_git_http_server();
     let dest = root.join("clean-fail-real");
-    let policy = ClonePathPolicy::new(
-        None,
-        vec![root.clone()],
-        data.clone(),
-        named.clone(),
-        Vec::new(),
-    );
-    let permit = clone::admit_clone_with_policy(&clone_input(&url, &dest), policy).unwrap();
-    let (_cancel, rx) = tokio::sync::watch::channel(false);
-
-    let run = tokio::spawn(clone::execute_ws_clone_with_cleanup(
-        permit,
-        CloneOptions::default(),
-        rx,
-        vec![root.clone()],
-        data,
-        named,
-    ));
-
-    tokio::time::timeout(Duration::from_secs(10), connected_rx)
-        .await
-        .expect("real git should contact local HTTP server")
-        .unwrap();
-    let _ = release_tx.send(());
-
-    let (err, created) = run.await.unwrap().unwrap_err();
-    let _ = server.await;
+    let (err, created) = tmp.failed_http_clone(&dest, || {}).await;
 
     assert!(created);
     assert!(
@@ -1108,35 +1063,16 @@ async fn real_git_atomic_publish_preserves_concurrent_stray_files_and_refuses_sy
 
     let bare = init_real_bare_repo(&tmp.0, "src-publish");
     let url = format!("file://{}", bare.display());
-    let policy = ClonePathPolicy::new(
-        None,
-        vec![root.clone()],
-        data.clone(),
-        named.clone(),
-        Vec::new(),
-    );
 
     // Subcase A: pre-existing empty destination gets a stray file before publish.
     {
         let dest = root.join("preexisting-empty");
         std::fs::create_dir_all(&dest).unwrap();
-        let permit =
-            clone::admit_clone_with_policy(&clone_input(&url, &dest), policy.clone()).unwrap();
-        let (arrived, release) = hook(&dest, "before_publish");
-        let (_cancel, rx) = tokio::sync::watch::channel(false);
-        let run = tokio::spawn(clone::execute_ws_clone_with_cleanup(
-            permit,
-            CloneOptions::default(),
-            rx,
-            vec![root.clone()],
-            data.clone(),
-            named.clone(),
-        ));
-        arrived.recv_timeout(Duration::from_secs(10)).unwrap();
-        std::fs::write(dest.join("stray.txt"), "do not overwrite\n").unwrap();
-        release.send(()).unwrap();
-
-        let (err, created) = run.await.unwrap().unwrap_err();
+        let (err, created, ()) = tmp
+            .race_clone(&dest, &url, None, "before_publish", || {
+                std::fs::write(dest.join("stray.txt"), "do not overwrite\n").unwrap();
+            })
+            .await;
         assert!(!created);
         assert_eq!(err.reason, Reason::DestinationNotEmpty, "{}", err.detail);
         assert!(
@@ -1156,24 +1092,12 @@ async fn real_git_atomic_publish_preserves_concurrent_stray_files_and_refuses_sy
     // Subcase B: absent destination is created concurrently with files before publish.
     {
         let dest = root.join("concurrent-create");
-        let permit =
-            clone::admit_clone_with_policy(&clone_input(&url, &dest), policy.clone()).unwrap();
-        let (arrived, release) = hook(&dest, "before_publish");
-        let (_cancel, rx) = tokio::sync::watch::channel(false);
-        let run = tokio::spawn(clone::execute_ws_clone_with_cleanup(
-            permit,
-            CloneOptions::default(),
-            rx,
-            vec![root.clone()],
-            data.clone(),
-            named.clone(),
-        ));
-        arrived.recv_timeout(Duration::from_secs(10)).unwrap();
-        std::fs::create_dir_all(dest.join(".git")).unwrap();
-        std::fs::write(dest.join("concurrent.txt"), "keep concurrent\n").unwrap();
-        release.send(()).unwrap();
-
-        let (err, created) = run.await.unwrap().unwrap_err();
+        let (err, created, ()) = tmp
+            .race_clone(&dest, &url, None, "before_publish", || {
+                std::fs::create_dir_all(dest.join(".git")).unwrap();
+                std::fs::write(dest.join("concurrent.txt"), "keep concurrent\n").unwrap();
+            })
+            .await;
         assert!(created);
         assert_eq!(err.reason, Reason::DestinationNotEmpty, "{}", err.detail);
         assert!(
@@ -1193,23 +1117,11 @@ async fn real_git_atomic_publish_preserves_concurrent_stray_files_and_refuses_sy
     // Subcase C: symlink to victim repo placed at destination before publish.
     {
         let dest = root.join("symlink-publish");
-        let permit =
-            clone::admit_clone_with_policy(&clone_input(&url, &dest), policy.clone()).unwrap();
-        let (arrived, release) = hook(&dest, "before_publish");
-        let (_cancel, rx) = tokio::sync::watch::channel(false);
-        let run = tokio::spawn(clone::execute_ws_clone_with_cleanup(
-            permit,
-            CloneOptions::default(),
-            rx,
-            vec![root.clone()],
-            data,
-            named,
-        ));
-        arrived.recv_timeout(Duration::from_secs(10)).unwrap();
-        symlink(&victim, &dest).unwrap();
-        release.send(()).unwrap();
-
-        let (err, _created) = run.await.unwrap().unwrap_err();
+        let (err, _created, ()) = tmp
+            .race_clone(&dest, &url, None, "before_publish", || {
+                symlink(&victim, &dest).unwrap();
+            })
+            .await;
         assert_eq!(
             err.reason,
             Reason::DestinationOutsideAllowedRoots,

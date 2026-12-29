@@ -9,23 +9,9 @@ use goat2_contracts::{
     RuntimeMode, TurnItemBody, TurnItemStatus,
 };
 use goat2_engine_api::{
-    EngineEvent, EngineHandle, EngineInput, RequestAnswer, SteerResult, TurnOutcome,
-    TurnStartResult,
+    EngineEvent, EngineHandle, RequestAnswer, SteerResult, TurnOutcome, TurnStartResult,
 };
 use support::*;
-
-fn input(text: &str) -> Vec<EngineInput> {
-    vec![EngineInput {
-        authored_text: None,
-        authored_range: None,
-        source_range: None,
-        native_skills: None,
-        kind: goat2_engine_api::EngineInputKind::Prompt,
-        input_id: goat2_contracts::InputId::from("input-1"),
-        text: text.to_string(),
-        attachments: Vec::new(),
-    }]
-}
 
 fn final_answers(events: &[EngineEvent]) -> Vec<String> {
     events

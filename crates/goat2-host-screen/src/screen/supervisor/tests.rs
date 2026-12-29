@@ -20,7 +20,6 @@ fn write_script(path: &std::path::Path, body: &str) {
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn text_busy_spawn_is_retried_but_other_errors_are_not() {
-    use std::sync::atomic::{AtomicUsize, Ordering};
     let scratch = std::env::home_dir()
         .expect("home dir")
         .join(".cache/goat2/scratch/screen_run_1c");
@@ -443,42 +442,38 @@ async fn reuses_resets_and_expires_once() {
     assert!(!cell(&s, "t", "h", "return 1", false).await.context_reset);
 }
 
-#[tokio::test]
-async fn cancellation_drops_waiter_and_kills_running_child() {
-    use std::sync::atomic::{AtomicUsize, Ordering};
+use crate::screen::app_port::{AppCallCtx, AppEngine, AppError, AppMethod, AppReadiness, AppReply};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use crate::screen::app_port::{
-        AppCallCtx, AppEngine, AppError, AppMethod, AppReadiness, AppReply,
-    };
+// Block each running cell on an awaited host call rather than a synchronous
+// `while(true) {}` spin loop: `goat2-screen-cell` intentionally enforces
+// `SYNC_CPU_SLICE` (60 ms thread CPU) on synchronous JS, which races with
+// spawning `next` under CPU load, whereas an awaited host call disarms the
+// sync CPU slice while keeping the child process genuinely in-flight.
+struct BlockingApp {
+    entered: AtomicUsize,
+    entered_notify: Notify,
+}
 
-    // Block each running cell on an awaited host call rather than a synchronous
-    // `while(true) {}` spin loop: `goat2-screen-cell` intentionally enforces
-    // `SYNC_CPU_SLICE` (60 ms thread CPU) on synchronous JS, which races with
-    // spawning `next` under CPU load, whereas an awaited host call disarms the
-    // sync CPU slice while keeping the child process genuinely in-flight.
-    struct BlockingApp {
-        entered: AtomicUsize,
-        entered_notify: Notify,
+#[async_trait::async_trait]
+impl AppEngine for BlockingApp {
+    async fn readiness(&self, _thread: &goat2_contracts::ThreadId) -> AppReadiness {
+        AppReadiness::Ready
     }
 
-    #[async_trait::async_trait]
-    impl AppEngine for BlockingApp {
-        async fn readiness(&self, _thread: &goat2_contracts::ThreadId) -> AppReadiness {
-            AppReadiness::Ready
-        }
-
-        async fn call(
-            &self,
-            _ctx: AppCallCtx,
-            _method: AppMethod,
-            _args: Value,
-        ) -> Result<AppReply, AppError> {
-            self.entered.fetch_add(1, Ordering::SeqCst);
-            self.entered_notify.notify_waiters();
-            std::future::pending().await
-        }
+    async fn call(
+        &self,
+        _ctx: AppCallCtx,
+        _method: AppMethod,
+        _args: Value,
+    ) -> Result<AppReply, AppError> {
+        self.entered.fetch_add(1, Ordering::SeqCst);
+        self.entered_notify.notify_waiters();
+        std::future::pending().await
     }
+}
 
+fn blocking_supervisor() -> (Arc<Supervisor>, Arc<BlockingApp>) {
     let blocking_app = Arc::new(BlockingApp {
         entered: AtomicUsize::new(0),
         entered_notify: Notify::new(),
@@ -487,6 +482,12 @@ async fn cancellation_drops_waiter_and_kills_running_child() {
         Supervisor::with_app_engine(path(), Some(blocking_app.clone()))
             .with_single_screen_exclusion(false),
     );
+    (s, blocking_app)
+}
+
+#[tokio::test]
+async fn cancellation_drops_waiter_and_kills_running_child() {
+    let (s, blocking_app) = blocking_supervisor();
     // Boot each child before testing the running-cell cancellation.
     for thread in ["a", "b", "c", "d"] {
         cell(&s, thread, "ready", "1", false).await;
@@ -1193,42 +1194,7 @@ mod lane_tests;
 /// `goat2-screen-cell` children, return all `live_slots` permits, and reject new admissions.
 #[tokio::test]
 async fn shutdown_kills_idle_and_active_cells_and_rejects_new_admissions() {
-    use crate::screen::app_port::{
-        AppCallCtx, AppEngine, AppError, AppMethod, AppReadiness, AppReply,
-    };
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    struct BlockingApp {
-        entered: AtomicUsize,
-        entered_notify: Notify,
-    }
-
-    #[async_trait::async_trait]
-    impl AppEngine for BlockingApp {
-        async fn readiness(&self, _thread: &goat2_contracts::ThreadId) -> AppReadiness {
-            AppReadiness::Ready
-        }
-
-        async fn call(
-            &self,
-            _ctx: AppCallCtx,
-            _method: AppMethod,
-            _args: Value,
-        ) -> Result<AppReply, AppError> {
-            self.entered.fetch_add(1, Ordering::SeqCst);
-            self.entered_notify.notify_waiters();
-            std::future::pending().await
-        }
-    }
-
-    let blocking_app = Arc::new(BlockingApp {
-        entered: AtomicUsize::new(0),
-        entered_notify: Notify::new(),
-    });
-    let s = Arc::new(
-        Supervisor::with_app_engine(path(), Some(blocking_app.clone()))
-            .with_single_screen_exclusion(false),
-    );
+    let (s, blocking_app) = blocking_supervisor();
     // Leave one live screen-cell process cached as idle.
     let idle_res = cell(&s, "idle-thread", "c1", "return 42", false).await;
     assert_eq!(idle_res.frame["value"], 42);

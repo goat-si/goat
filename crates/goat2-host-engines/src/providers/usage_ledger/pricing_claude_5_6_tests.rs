@@ -2,12 +2,7 @@
 
 use super::*;
 
-fn assert_approx(actual: f64, expected: f64) {
-    assert!(
-        (actual - expected).abs() < 1e-9,
-        "expected {expected}, got {actual}"
-    );
-}
+use super::tests::assert_approx;
 
 /// (input, output, reasoning, cache read, 5 minute write, 1 hour write) per million tokens.
 fn rates(model: &str) -> [f64; 6] {

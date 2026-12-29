@@ -96,13 +96,102 @@ fn wait_conversation_write_stuck(handle: &NativeClientHandle) -> bool {
     })
 }
 
-fn make_test_handle(dir: &tempfile::TempDir) -> Arc<NativeClientHandle> {
-    let conv_path = dir.path().join("conversations.sqlite");
-    let mut cfg: FfiNativeClientConfig =
-        default_native_client_config(conv_path.to_string_lossy().into_owned());
+fn test_config(conv_path: &std::path::Path) -> FfiNativeClientConfig {
+    let mut cfg = default_native_client_config(conv_path.to_string_lossy().into_owned());
     cfg.conversation_cache = default_conversation_cache_config();
     cfg.shell_cache = default_cache_shell_config();
-    NativeClientHandle::new(cfg).expect("construct NativeClientHandle")
+    cfg
+}
+
+fn make_test_handle(dir: &tempfile::TempDir) -> Arc<NativeClientHandle> {
+    NativeClientHandle::new(test_config(&dir.path().join("conversations.sqlite")))
+        .expect("construct NativeClientHandle")
+}
+
+fn attach_thread(handle: &NativeClientHandle, env: &str, socket: &str, thread: &str) -> u64 {
+    let attach = handle
+        .attach_socket(env.into(), socket.into(), 100)
+        .expect("attach");
+    handle
+        .set_active_surface(
+            FfiClientSurface::Thread {
+                environment_id: env.into(),
+                thread_id: thread.into(),
+            },
+            105,
+        )
+        .expect("focus thread");
+    attach.attachment_epoch
+}
+
+fn seed_thread(
+    handle: &NativeClientHandle,
+    env: &str,
+    socket: &str,
+    thread: &str,
+    item: &str,
+    title: Option<&str>,
+) -> u64 {
+    let epoch = attach_thread(handle, env, socket, thread);
+    save_thread_page(handle, env, thread, 1, "seed");
+    let mut seed = serde_json::json!({
+        "type": "text_append",
+        "threadId": thread,
+        "itemId": item,
+        "offset": 0,
+        "text": "seed",
+        "isFinal": true
+    });
+    if let Some(title) = title {
+        seed["title"] = title.into();
+    }
+    handle
+        .ingest_raw_frame(env.into(), socket.into(), epoch, seed.to_string(), 110)
+        .expect("seed");
+    epoch
+}
+
+fn prelock(path: &std::path::Path) -> rusqlite::Connection {
+    let blocker = rusqlite::Connection::open(path).expect("open external sqlite");
+    blocker
+        .execute_batch(
+            "CREATE TABLE IF NOT EXISTS prelock (id INTEGER PRIMARY KEY); BEGIN EXCLUSIVE;",
+        )
+        .expect("begin exclusive");
+    blocker
+}
+
+fn spawn_baseline_writer(
+    handle: &Arc<NativeClientHandle>,
+    scope: &'static str,
+    seq: u64,
+    payload: &'static [u8],
+) -> std::thread::JoinHandle<()> {
+    let handle = Arc::clone(handle);
+    std::thread::spawn(move || {
+        let generation = handle.conversation_cache().generation();
+        let _ = handle.conversation_cache().write(
+            generation,
+            goat2_client_ffi::CacheWriteClass::Essential,
+            goat2_client_ffi::CacheWriteOp::ReplaceBaseline {
+                scope: scope.into(),
+                seq,
+                payload: payload.to_vec(),
+            },
+        );
+    })
+}
+
+fn conversation_handle(path: &std::path::Path) -> Arc<NativeClientHandle> {
+    let mut cfg = test_config(path);
+    cfg.conversation_cache.busy_timeout_ms = 1_000;
+    NativeClientHandle::new(cfg).expect("handle")
+}
+
+fn shell_handle(path: &std::path::Path) -> Arc<NativeClientHandle> {
+    let mut cfg = test_config(path);
+    cfg.shell_cache.busy_timeout_ms = 1_000;
+    NativeClientHandle::new(cfg).expect("handle")
 }
 
 /// The `thread.read_page` JSON shape both native apps save and later parse as a whole page.
@@ -392,18 +481,7 @@ fn background_time_expiring_from_active_and_zero_deadline_quiesce_close_both_poo
 
     let env_id = "env-exp".to_owned();
     let socket_id = "sock-exp".to_owned();
-    let attach = handle
-        .attach_socket(env_id.clone(), socket_id.clone(), 100)
-        .expect("attach");
-    handle
-        .set_active_surface(
-            FfiClientSurface::Thread {
-                environment_id: env_id.clone(),
-                thread_id: "thr-exp".into(),
-            },
-            105,
-        )
-        .expect("surface");
+    let epoch = attach_thread(&handle, &env_id, &socket_id, "thr-exp");
 
     save_thread_page(&handle, &env_id, "thr-exp", 1, "open");
     let frame = serde_json::json!({
@@ -416,13 +494,7 @@ fn background_time_expiring_from_active_and_zero_deadline_quiesce_close_both_poo
     })
     .to_string();
     handle
-        .ingest_raw_frame(
-            env_id.clone(),
-            socket_id.clone(),
-            attach.attachment_epoch,
-            frame,
-            110,
-        )
+        .ingest_raw_frame(env_id.clone(), socket_id.clone(), epoch, frame, 110)
         .expect("ingest");
     assert!(wait_both_pools_committed(&handle, 1, 1));
 
@@ -450,7 +522,7 @@ fn background_time_expiring_from_active_and_zero_deadline_quiesce_close_both_poo
     })
     .to_string();
     handle
-        .ingest_raw_frame(env_id, socket_id, attach.attachment_epoch, frame2, 210)
+        .ingest_raw_frame(env_id, socket_id, epoch, frame2, 210)
         .expect("ingest2");
     assert!(wait_both_pools_committed(&handle, 2, 2));
 
@@ -763,18 +835,7 @@ fn background_time_expiring_does_not_block_behind_quiesce_lifecycle_lock() {
 
     // Open conversations.sqlite via a page save.
     save_thread_page(&handle, "env-bg", "thr-bg", 1, "open");
-    let attach = handle
-        .attach_socket("env-bg".into(), "sock-bg".into(), 100)
-        .expect("attach");
-    handle
-        .set_active_surface(
-            FfiClientSurface::Thread {
-                environment_id: "env-bg".into(),
-                thread_id: "thr-bg".into(),
-            },
-            105,
-        )
-        .expect("surface");
+    let epoch = attach_thread(&handle, "env-bg", "sock-bg", "thr-bg");
     let frame = serde_json::json!({
         "type": "text_append",
         "threadId": "thr-bg",
@@ -785,13 +846,7 @@ fn background_time_expiring_does_not_block_behind_quiesce_lifecycle_lock() {
     })
     .to_string();
     handle
-        .ingest_raw_frame(
-            "env-bg".into(),
-            "sock-bg".into(),
-            attach.attachment_epoch,
-            frame,
-            110,
-        )
+        .ingest_raw_frame("env-bg".into(), "sock-bg".into(), epoch, frame, 110)
         .expect("ingest");
     assert!(wait_until(std::time::Duration::from_secs(2), || {
         let conv = handle.conversation_cache().stats();
@@ -878,38 +933,14 @@ fn ingest_from_tokio_worker_offloads_sqlite_writes_without_stalling_runtime() {
     let shell_path = dir.path().join("shell-store.sqlite");
 
     // Seed both DBs so WAL files exist.
-    let attach = handle
-        .attach_socket("env-off".into(), "sock-off".into(), 100)
-        .expect("attach");
-    handle
-        .set_active_surface(
-            FfiClientSurface::Thread {
-                environment_id: "env-off".into(),
-                thread_id: "thr-off".into(),
-            },
-            105,
-        )
-        .expect("surface");
-    save_thread_page(&handle, "env-off", "thr-off", 1, "seed");
-    let seed = serde_json::json!({
-        "type": "text_append",
-        "threadId": "thr-off",
-        "itemId": "item-seed",
-        "offset": 0,
-        "text": "seed",
-        "isFinal": true,
-        "title": "Offload Test"
-    })
-    .to_string();
-    handle
-        .ingest_raw_frame(
-            "env-off".into(),
-            "sock-off".into(),
-            attach.attachment_epoch,
-            seed,
-            110,
-        )
-        .expect("seed ingest");
+    let epoch = seed_thread(
+        &handle,
+        "env-off",
+        "sock-off",
+        "thr-off",
+        "item-seed",
+        Some("Offload Test"),
+    );
 
     // Lock BOTH SQLite databases from external connections so any synchronous write on the Tokio
     // worker thread would stall for at least SQLite's 50ms busy timeout per DB (>= 100ms total).
@@ -929,7 +960,7 @@ fn ingest_from_tokio_worker_offloads_sqlite_writes_without_stalling_runtime() {
         .expect("tokio rt");
 
     let h = Arc::clone(&handle);
-    let epoch = attach.attachment_epoch;
+
     let elapsed = rt.block_on(async move {
         let start = Instant::now();
         let frame = serde_json::json!({
@@ -1201,62 +1232,16 @@ fn background_time_expiring_with_long_busy_timeout_bounds_wait_and_returns_unsaf
 
     let dir = tempfile::tempdir().expect("tempdir");
     let conv_path = dir.path().join("conversations.sqlite");
-    let mut cfg = default_native_client_config(conv_path.to_string_lossy().into_owned());
-    cfg.conversation_cache = default_conversation_cache_config();
-    cfg.conversation_cache.busy_timeout_ms = 1_000;
-    cfg.shell_cache = default_cache_shell_config();
-    let handle = NativeClientHandle::new(cfg).expect("handle");
+    let handle = conversation_handle(&conv_path);
 
-    let attach = handle
-        .attach_socket("env-bt".into(), "sock-bt".into(), 100)
-        .expect("attach");
-    handle
-        .set_active_surface(
-            FfiClientSurface::Thread {
-                environment_id: "env-bt".into(),
-                thread_id: "thr-bt".into(),
-            },
-            105,
-        )
-        .expect("surface");
-    save_thread_page(&handle, "env-bt", "thr-bt", 1, "seed");
-    let seed = serde_json::json!({
-        "type": "text_append",
-        "threadId": "thr-bt",
-        "itemId": "item-bt",
-        "offset": 0,
-        "text": "seed",
-        "isFinal": true
-    })
-    .to_string();
-    handle
-        .ingest_raw_frame(
-            "env-bt".into(),
-            "sock-bt".into(),
-            attach.attachment_epoch,
-            seed,
-            110,
-        )
-        .expect("seed");
+    seed_thread(&handle, "env-bt", "sock-bt", "thr-bt", "item-bt", None);
 
     let blocker = rusqlite::Connection::open(&conv_path).expect("open external sqlite");
     blocker
         .execute_batch("BEGIN IMMEDIATE;")
         .expect("lock conv");
 
-    let h_writer = Arc::clone(&handle);
-    let writer = std::thread::spawn(move || {
-        let g = h_writer.conversation_cache().generation();
-        let _ = h_writer.conversation_cache().write(
-            g,
-            goat2_client_ffi::CacheWriteClass::Essential,
-            goat2_client_ffi::CacheWriteOp::ReplaceBaseline {
-                scope: "env-bt::thr-bt".into(),
-                seq: 7,
-                payload: b"{\"stuck\":true}".to_vec(),
-            },
-        );
-    });
+    let writer = spawn_baseline_writer(&handle, "env-bt::thr-bt", 7, b"{\"stuck\":true}");
     assert!(
         wait_conversation_write_stuck(&handle),
         "writer never entered active transaction"
@@ -1291,19 +1276,7 @@ fn streaming_text_append_never_overwrites_saved_thread_page() {
     let handle = make_test_handle(&dir);
     let saved_page = save_thread_page(&handle, &env_id, &thread_id, 42, "saved answer");
 
-    let epoch = handle
-        .attach_socket(env_id.clone(), "sock-page".into(), 100)
-        .expect("attach")
-        .attachment_epoch;
-    handle
-        .set_active_surface(
-            FfiClientSurface::Thread {
-                environment_id: env_id.clone(),
-                thread_id: thread_id.clone(),
-            },
-            105,
-        )
-        .expect("focus thread");
+    let epoch = attach_thread(&handle, &env_id, "sock-page", &thread_id);
     let _ = handle.drain_changes(0).expect("drain setup");
 
     for (offset, text, is_final, now_ms) in [
@@ -1355,31 +1328,10 @@ fn delayed_offloaded_writes_never_regress_newer_saved_page_or_card() {
     use std::time::Duration;
 
     let dir = tempfile::tempdir().expect("tempdir");
-    let mut cfg = default_native_client_config(
-        dir.path()
-            .join("conversations.sqlite")
-            .to_string_lossy()
-            .into_owned(),
-    );
-    cfg.conversation_cache = default_conversation_cache_config();
-    cfg.shell_cache = default_cache_shell_config();
-    // Long enough for the offloaded card write to still be pending when the newer writes arrive.
-    cfg.shell_cache.busy_timeout_ms = 1_000;
-    let handle = NativeClientHandle::new(cfg).expect("handle");
+    // Keep the offloaded card write pending when the newer writes arrive.
+    let handle = shell_handle(&dir.path().join("conversations.sqlite"));
 
-    let epoch = handle
-        .attach_socket("env-ord".into(), "sock-ord".into(), 100)
-        .expect("attach")
-        .attachment_epoch;
-    handle
-        .set_active_surface(
-            FfiClientSurface::Thread {
-                environment_id: "env-ord".into(),
-                thread_id: "thr-ord".into(),
-            },
-            105,
-        )
-        .expect("surface");
+    let epoch = attach_thread(&handle, "env-ord", "sock-ord", "thr-ord");
     let frame = |offset: u64, text: &str, title: &str| {
         serde_json::json!({
             "type": "text_append",
@@ -1476,62 +1428,21 @@ fn background_time_expiring_during_blocked_shutdown_reports_unsafe_until_closed(
 
     let dir = tempfile::tempdir().expect("tempdir");
     let conv_path = dir.path().join("conversations.sqlite");
-    let mut cfg = default_native_client_config(conv_path.to_string_lossy().into_owned());
-    cfg.conversation_cache = default_conversation_cache_config();
-    cfg.conversation_cache.busy_timeout_ms = 1_000;
-    cfg.shell_cache = default_cache_shell_config();
-    let handle = NativeClientHandle::new(cfg).expect("handle");
+    let handle = conversation_handle(&conv_path);
 
-    let attach = handle
-        .attach_socket("env-sd".into(), "sock-sd".into(), 100)
-        .expect("attach");
-    handle
-        .set_active_surface(
-            FfiClientSurface::Thread {
-                environment_id: "env-sd".into(),
-                thread_id: "thr-sd".into(),
-            },
-            105,
-        )
-        .expect("surface");
-    save_thread_page(&handle, "env-sd", "thr-sd", 1, "seed");
-    let seed = serde_json::json!({
-        "type": "text_append",
-        "threadId": "thr-sd",
-        "itemId": "item-sd",
-        "offset": 0,
-        "text": "seed",
-        "isFinal": true
-    })
-    .to_string();
-    handle
-        .ingest_raw_frame(
-            "env-sd".into(),
-            "sock-sd".into(),
-            attach.attachment_epoch,
-            seed,
-            110,
-        )
-        .expect("seed");
+    seed_thread(&handle, "env-sd", "sock-sd", "thr-sd", "item-sd", None);
 
     let blocker = rusqlite::Connection::open(&conv_path).expect("open external sqlite");
     blocker
         .execute_batch("BEGIN IMMEDIATE;")
         .expect("lock conv");
 
-    let h_writer = Arc::clone(&handle);
-    let writer = std::thread::spawn(move || {
-        let g = h_writer.conversation_cache().generation();
-        let _ = h_writer.conversation_cache().write(
-            g,
-            goat2_client_ffi::CacheWriteClass::Essential,
-            goat2_client_ffi::CacheWriteOp::ReplaceBaseline {
-                scope: "env-sd::thr-sd".into(),
-                seq: 11,
-                payload: b"{\"blocking_shutdown\":true}".to_vec(),
-            },
-        );
-    });
+    let writer = spawn_baseline_writer(
+        &handle,
+        "env-sd::thr-sd",
+        11,
+        b"{\"blocking_shutdown\":true}",
+    );
     assert!(
         wait_conversation_write_stuck(&handle),
         "writer never entered active transaction before shutdown"
@@ -1580,32 +1491,11 @@ fn background_time_expiring_does_not_block_behind_first_open_under_exclusive_loc
     let dir = tempfile::tempdir().expect("tempdir");
     let conv_path = dir.path().join("conversations.sqlite");
     // Pre-create and hold BEGIN EXCLUSIVE before NativeClientHandle ever opens the file.
-    let blocker = rusqlite::Connection::open(&conv_path).expect("open external sqlite");
-    blocker
-        .execute_batch(
-            "CREATE TABLE IF NOT EXISTS prelock (id INTEGER PRIMARY KEY); BEGIN EXCLUSIVE;",
-        )
-        .expect("begin exclusive");
+    let blocker = prelock(&conv_path);
 
-    let mut cfg = default_native_client_config(conv_path.to_string_lossy().into_owned());
-    cfg.conversation_cache = default_conversation_cache_config();
-    cfg.conversation_cache.busy_timeout_ms = 1_000;
-    cfg.shell_cache = default_cache_shell_config();
-    let handle = NativeClientHandle::new(cfg).expect("handle");
+    let handle = conversation_handle(&conv_path);
 
-    let h_writer = Arc::clone(&handle);
-    let writer = std::thread::spawn(move || {
-        let g = h_writer.conversation_cache().generation();
-        let _ = h_writer.conversation_cache().write(
-            g,
-            goat2_client_ffi::CacheWriteClass::Essential,
-            goat2_client_ffi::CacheWriteOp::ReplaceBaseline {
-                scope: "env-ex::thr-ex".into(),
-                seq: 1,
-                payload: b"{\"open_blocked\":true}".to_vec(),
-            },
-        );
-    });
+    let writer = spawn_baseline_writer(&handle, "env-ex::thr-ex", 1, b"{\"open_blocked\":true}");
 
     // Wait deterministically until cache_for() increments opening_count and enters ClientCache::open.
     assert!(
@@ -1642,44 +1532,16 @@ fn quiesce_shares_single_deadline_across_shell_writer_and_pool_drain() {
     let dir = tempfile::tempdir().expect("tempdir");
     let conv_path = dir.path().join("conversations.sqlite");
     let shell_path = dir.path().join("shell-store.sqlite");
-    let mut cfg = default_native_client_config(conv_path.to_string_lossy().into_owned());
-    cfg.conversation_cache = default_conversation_cache_config();
-    cfg.shell_cache = default_cache_shell_config();
-    cfg.shell_cache.busy_timeout_ms = 1_000;
-    let handle = NativeClientHandle::new(cfg).expect("handle");
+    let handle = shell_handle(&conv_path);
 
-    let attach = handle
-        .attach_socket("env-dl".into(), "sock-dl".into(), 100)
-        .expect("attach");
-    handle
-        .set_active_surface(
-            FfiClientSurface::Thread {
-                environment_id: "env-dl".into(),
-                thread_id: "thr-dl".into(),
-            },
-            105,
-        )
-        .expect("surface");
-    save_thread_page(&handle, "env-dl", "thr-dl", 1, "seed");
-    let seed = serde_json::json!({
-        "type": "text_append",
-        "threadId": "thr-dl",
-        "itemId": "item-dl",
-        "offset": 0,
-        "text": "seed",
-        "isFinal": true,
-        "title": "seed"
-    })
-    .to_string();
-    handle
-        .ingest_raw_frame(
-            "env-dl".into(),
-            "sock-dl".into(),
-            attach.attachment_epoch,
-            seed,
-            110,
-        )
-        .expect("seed");
+    let epoch = seed_thread(
+        &handle,
+        "env-dl",
+        "sock-dl",
+        "thr-dl",
+        "item-dl",
+        Some("seed"),
+    );
     assert!(
         wait_both_pools_committed(&handle, 1, 1),
         "seed writes must initialize both SQLite files before external lock"
@@ -1696,7 +1558,7 @@ fn quiesce_shares_single_deadline_across_shell_writer_and_pool_drain() {
         .build()
         .expect("rt");
     let h = Arc::clone(&handle);
-    let epoch = attach.attachment_epoch;
+
     rt.block_on(async move {
         let f2 = serde_json::json!({
             "type": "text_append",
@@ -1798,18 +1660,9 @@ fn background_time_expiring_does_not_block_behind_shell_first_open_under_exclusi
     let dir = tempfile::tempdir().expect("tempdir");
     let conv_path = dir.path().join("conversations.sqlite");
     let shell_path = dir.path().join("shell-store.sqlite");
-    let blocker = rusqlite::Connection::open(&shell_path).expect("open external shell");
-    blocker
-        .execute_batch(
-            "CREATE TABLE IF NOT EXISTS prelock (id INTEGER PRIMARY KEY); BEGIN EXCLUSIVE;",
-        )
-        .expect("begin exclusive");
+    let blocker = prelock(&shell_path);
 
-    let mut cfg = default_native_client_config(conv_path.to_string_lossy().into_owned());
-    cfg.conversation_cache = default_conversation_cache_config();
-    cfg.shell_cache = default_cache_shell_config();
-    cfg.shell_cache.busy_timeout_ms = 1_000;
-    let handle = NativeClientHandle::new(cfg).expect("handle");
+    let handle = shell_handle(&conv_path);
 
     let h_writer = Arc::clone(&handle);
     let writer = std::thread::spawn(move || {
@@ -1856,11 +1709,7 @@ fn background_time_expiring_does_not_block_behind_conversation_reopen_under_excl
 
     let dir = tempfile::tempdir().expect("tempdir");
     let conv_path = dir.path().join("conversations.sqlite");
-    let mut cfg = default_native_client_config(conv_path.to_string_lossy().into_owned());
-    cfg.conversation_cache = default_conversation_cache_config();
-    cfg.conversation_cache.busy_timeout_ms = 1_000;
-    cfg.shell_cache = default_cache_shell_config();
-    let handle = NativeClientHandle::new(cfg).expect("handle");
+    let handle = conversation_handle(&conv_path);
 
     // Seed conversations.sqlite, quiesce to close all handles, then resume so next write triggers
     // a core-mutex writer reopen inside goat2-client-cache.
@@ -1886,19 +1735,7 @@ fn background_time_expiring_does_not_block_behind_conversation_reopen_under_excl
         .execute_batch("PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE;")
         .expect("begin exclusive");
 
-    let h_writer = Arc::clone(&handle);
-    let writer = std::thread::spawn(move || {
-        let g = h_writer.conversation_cache().generation();
-        let _ = h_writer.conversation_cache().write(
-            g,
-            goat2_client_ffi::CacheWriteClass::Essential,
-            goat2_client_ffi::CacheWriteOp::ReplaceBaseline {
-                scope: "env-reopen::thr".into(),
-                seq: 2,
-                payload: b"{\"v\":2}".to_vec(),
-            },
-        );
-    });
+    let writer = spawn_baseline_writer(&handle, "env-reopen::thr", 2, b"{\"v\":2}");
     assert!(
         wait_until(Duration::from_secs(2), || {
             handle.conversation_cache().open_connection_count() > 0
@@ -1934,32 +1771,11 @@ fn background_time_expiring_recovers_to_safe_after_initial_open_during_shutdown_
 
     let dir = tempfile::tempdir().expect("tempdir");
     let conv_path = dir.path().join("conversations.sqlite");
-    let blocker = rusqlite::Connection::open(&conv_path).expect("open external sqlite");
-    blocker
-        .execute_batch(
-            "CREATE TABLE IF NOT EXISTS prelock (id INTEGER PRIMARY KEY); BEGIN EXCLUSIVE;",
-        )
-        .expect("begin exclusive");
+    let blocker = prelock(&conv_path);
 
-    let mut cfg = default_native_client_config(conv_path.to_string_lossy().into_owned());
-    cfg.conversation_cache = default_conversation_cache_config();
-    cfg.conversation_cache.busy_timeout_ms = 1_000;
-    cfg.shell_cache = default_cache_shell_config();
-    let handle = NativeClientHandle::new(cfg).expect("handle");
+    let handle = conversation_handle(&conv_path);
 
-    let h_writer = Arc::clone(&handle);
-    let writer = std::thread::spawn(move || {
-        let g = h_writer.conversation_cache().generation();
-        let _ = h_writer.conversation_cache().write(
-            g,
-            goat2_client_ffi::CacheWriteClass::Essential,
-            goat2_client_ffi::CacheWriteOp::ReplaceBaseline {
-                scope: "env-sd2::thr".into(),
-                seq: 1,
-                payload: b"{\"v\":1}".to_vec(),
-            },
-        );
-    });
+    let writer = spawn_baseline_writer(&handle, "env-sd2::thr", 1, b"{\"v\":1}");
     assert!(
         wait_until(Duration::from_secs(2), || {
             handle.conversation_cache().open_connection_count() > 0
@@ -2001,18 +1817,9 @@ fn background_time_expiring_ignores_concurrent_phase_and_preceding_resign_under_
         let dir = tempfile::tempdir().expect("tempdir");
         let conv_path = dir.path().join("conversations.sqlite");
         let shell_path = dir.path().join("shell-store.sqlite");
-        let blocker = rusqlite::Connection::open(&shell_path).expect("open shell");
-        blocker
-            .execute_batch(
-                "CREATE TABLE IF NOT EXISTS prelock (id INTEGER PRIMARY KEY); BEGIN EXCLUSIVE;",
-            )
-            .expect("begin exclusive");
+        let blocker = prelock(&shell_path);
 
-        let mut cfg = default_native_client_config(conv_path.to_string_lossy().into_owned());
-        cfg.conversation_cache = default_conversation_cache_config();
-        cfg.shell_cache = default_cache_shell_config();
-        cfg.shell_cache.busy_timeout_ms = 1_000;
-        let handle = NativeClientHandle::new(cfg).expect("handle");
+        let handle = shell_handle(&conv_path);
 
         let h_writer = Arc::clone(&handle);
         let writer = std::thread::spawn(move || {
@@ -2081,11 +1888,7 @@ fn background_time_expiring_ignores_concurrent_phase_and_preceding_resign_under_
     {
         let dir = tempfile::tempdir().expect("tempdir");
         let conv_path = dir.path().join("conversations.sqlite");
-        let mut cfg = default_native_client_config(conv_path.to_string_lossy().into_owned());
-        cfg.conversation_cache = default_conversation_cache_config();
-        cfg.conversation_cache.busy_timeout_ms = 1_000;
-        cfg.shell_cache = default_cache_shell_config();
-        let handle = NativeClientHandle::new(cfg).expect("handle");
+        let handle = conversation_handle(&conv_path);
 
         let g1 = handle.conversation_cache().generation();
         handle
@@ -2113,19 +1916,7 @@ fn background_time_expiring_ignores_concurrent_phase_and_preceding_resign_under_
             .execute_batch("PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE;")
             .expect("begin exclusive");
 
-        let h_writer = Arc::clone(&handle);
-        let writer = std::thread::spawn(move || {
-            let g = h_writer.conversation_cache().generation();
-            let _ = h_writer.conversation_cache().write(
-                g,
-                goat2_client_ffi::CacheWriteClass::Essential,
-                goat2_client_ffi::CacheWriteOp::ReplaceBaseline {
-                    scope: "env-r4c::thr".into(),
-                    seq: 2,
-                    payload: b"{\"v\":2}".to_vec(),
-                },
-            );
-        });
+        let writer = spawn_baseline_writer(&handle, "env-r4c::thr", 2, b"{\"v\":2}");
         assert!(
             wait_until(Duration::from_secs(2), || {
                 handle.conversation_cache().open_connection_count() > 0

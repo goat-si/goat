@@ -1,7 +1,6 @@
 //! End-to-end deterministic unit tests for `BrowserPresenceLeaseRegistry` and the Unpainted-Tab
 //! Guard wired into `DirectCdpTabPort`, `ops`, `ops_screenshot`, `ops_live`, and `events_transport`.
 
-use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -12,7 +11,7 @@ use goat2_contracts::{
     screen_relay::ScreenBrowserPolicy,
 };
 use serde_json::{Map, Value, json};
-use tokio::sync::{Notify, mpsc};
+use tokio::sync::mpsc;
 use tokio::time::Instant;
 
 use super::browser::{Browser, SessionRole};
@@ -24,7 +23,7 @@ use super::paint_guard::{PaintReadiness, TabPaintState, UNPAINTED_TAB_CODE};
 use super::port::{DirectCdpConfig, DirectCdpTabPort};
 use super::presence_lease::{LeaseOwnerKind, PRESENCE_LEASE_CONFLICT_CODE};
 use super::socks::{EgressProxy, ProxyConfig};
-use super::tab::{Context, Controller, PendingDialog, TabEntry, TabLifecycleState};
+use super::tab::{Context, Controller, PendingDialog, TabEntry};
 use super::transport::{CdpError, CdpTarget, CdpTransport, TransportEvent};
 
 struct RecordingTransport {
@@ -140,54 +139,21 @@ async fn make_port_with_tab(
         st.tabs.insert(
             "tab-1".to_owned(),
             TabEntry {
-                tab_id: "tab-1".to_owned(),
-                thread_key: "thr-1".to_owned(),
-                generation: 1,
                 target_id: "ext:77".to_owned(),
-                session_id: "ext:77".to_owned(),
                 external_tab_id: Some(77),
-                agent_owned: true,
-                lifecycle_state: TabLifecycleState::Attached,
-                must_look_again: false,
-                frame_sessions: HashMap::new(),
                 main_frame_id: "main".to_owned(),
-                context: ctx,
                 url: "https://example.test".to_owned(),
                 title: "Example".to_owned(),
-                loader_id: None,
                 nav_phase,
-                surface_generation: 1,
-                doc_generation: 1,
                 controller: if live_active {
                     Controller::Human
                 } else {
                     Controller::Agent
                 },
                 live,
-                logs: Default::default(),
-                network: Default::default(),
-                routes: Default::default(),
-                downloads: Default::default(),
-                uploads: Default::default(),
-                popup: None,
-                seen_secrets: Vec::new(),
-                seen_overflow: false,
-                sweep: (false, false),
-                needs_fresh_observe: false,
-                unknown_effect: false,
-                kept: None,
-                dialog: None,
-                dialog_seq: 0,
-                emulation: None,
-                world: None,
-                pierced_closed_nodes: Default::default(),
-                oopif: Default::default(),
-                pending_file_chooser: None,
-                screenshot_scale: None,
-                op_lock: Arc::new(tokio::sync::Mutex::new(())),
                 paint_state,
-                changed: Arc::new(Notify::new()),
                 load_fired: nav_phase != "loading",
+                ..super::stability_transport_tests::attached_tab(ctx, "ext:77")
             },
         );
     }
@@ -203,6 +169,17 @@ async fn make_port_with_tab(
     )
     .await;
     (port, browser, tab_ref)
+}
+
+async fn live_frame(
+    port: &DirectCdpTabPort,
+    tab_ref: &Value,
+    id: &str,
+    deadline: Instant,
+) -> Value {
+    let body = req_map(json!({"tabRef": tab_ref, "maxWidth": 640, "quality": 70}));
+    port.dispatch_for_test("thr-1", "live_frame", id, &body, deadline)
+        .await
 }
 
 fn req_map(v: Value) -> Map<String, Value> {
@@ -348,15 +325,7 @@ async fn unpainted_tab_guard_rejects_unpainted_hidden_discarded_and_zero_viewpor
         t.nav_phase = "loaded";
         t.paint_state.mark_painted();
     });
-    let frame_ok = port
-        .dispatch_for_test(
-            "thr-1",
-            "live_frame",
-            "req-painted",
-            &req_map(json!({"tabRef": tab_ref, "maxWidth": 640, "quality": 70})),
-            deadline,
-        )
-        .await;
+    let frame_ok = live_frame(&port, &tab_ref, "req-painted", deadline).await;
     assert_eq!(frame_ok["kind"], "ok", "{frame_ok}");
 
     // 3. Live TabUpdated marking minimized -> fails closed with unpainted_tab!
@@ -371,15 +340,7 @@ async fn unpainted_tab_guard_rejects_unpainted_hidden_discarded_and_zero_viewpor
             minimized: true,
         },
     );
-    let min_refused = port
-        .dispatch_for_test(
-            "thr-1",
-            "live_frame",
-            "req-min",
-            &req_map(json!({"tabRef": tab_ref, "maxWidth": 640, "quality": 70})),
-            deadline,
-        )
-        .await;
+    let min_refused = live_frame(&port, &tab_ref, "req-min", deadline).await;
     assert_eq!(min_refused["kind"], "refused");
     assert_eq!(min_refused["reason"], UNPAINTED_TAB_CODE);
 
@@ -396,29 +357,13 @@ async fn unpainted_tab_guard_rejects_unpainted_hidden_discarded_and_zero_viewpor
         },
     );
     *transport.layout_viewport.lock().expect("viewport") = (0, 720);
-    let zero_vp = port
-        .dispatch_for_test(
-            "thr-1",
-            "live_frame",
-            "req-zero-vp",
-            &req_map(json!({"tabRef": tab_ref, "maxWidth": 640, "quality": 70})),
-            deadline,
-        )
-        .await;
+    let zero_vp = live_frame(&port, &tab_ref, "req-zero-vp", deadline).await;
     assert_eq!(zero_vp["kind"], "refused");
     assert_eq!(zero_vp["reason"], UNPAINTED_TAB_CODE);
 
     // 5. Recovering viewport to non-zero unblocks live_frame cleanly (transient 0x0 does not brick tab).
     *transport.layout_viewport.lock().expect("viewport") = (1280, 720);
-    let recovered_vp = port
-        .dispatch_for_test(
-            "thr-1",
-            "live_frame",
-            "req-recovered-vp",
-            &req_map(json!({"tabRef": tab_ref, "maxWidth": 640, "quality": 70})),
-            deadline,
-        )
-        .await;
+    let recovered_vp = live_frame(&port, &tab_ref, "req-recovered-vp", deadline).await;
     assert_eq!(recovered_vp["kind"], "ok", "{recovered_vp}");
 
     // 6. A hidden document that is still loading fails closed, then recovers once it is visible. (A
@@ -434,15 +379,7 @@ async fn unpainted_tab_guard_rejects_unpainted_hidden_discarded_and_zero_viewpor
         "paintEntries": 1,
         "hasBody": true
     }));
-    let still_hidden = port
-        .dispatch_for_test(
-            "thr-1",
-            "live_frame",
-            "req-dom-hidden",
-            &req_map(json!({"tabRef": tab_ref, "maxWidth": 640, "quality": 70})),
-            deadline,
-        )
-        .await;
+    let still_hidden = live_frame(&port, &tab_ref, "req-dom-hidden", deadline).await;
     assert_eq!(still_hidden["kind"], "refused");
     assert_eq!(still_hidden["reason"], UNPAINTED_TAB_CODE);
 
@@ -454,15 +391,7 @@ async fn unpainted_tab_guard_rejects_unpainted_hidden_discarded_and_zero_viewpor
         "paintEntries": 1,
         "hasBody": true
     }));
-    let recovered_vis = port
-        .dispatch_for_test(
-            "thr-1",
-            "live_frame",
-            "req-dom-visible",
-            &req_map(json!({"tabRef": tab_ref, "maxWidth": 640, "quality": 70})),
-            deadline,
-        )
-        .await;
+    let recovered_vis = live_frame(&port, &tab_ref, "req-dom-visible", deadline).await;
     assert_eq!(recovered_vis["kind"], "ok", "{recovered_vis}");
 }
 
@@ -486,6 +415,12 @@ async fn human_input_allows_recovery_reload_and_key_release_on_discarded_tab_but
         make_port_with_tab(transport.clone(), discarded, "loaded", true).await;
     let deadline = Instant::now() + Duration::from_secs(5);
 
+    let human_input = async |id: &str, event: Value, deadline: Instant| {
+        let body = req_map(json!({ "tabRef": tab_ref, "event": event }));
+        port.dispatch_for_test("thr-1", "human_input", id, &body, deadline)
+            .await
+    };
+
     // Interactive mouse down on discarded tab is rejected with unpainted_tab.
     let down_ev = serde_json::to_value(LiveViewInputEvent::Mouse {
         action: LiveViewMouseAction::Down,
@@ -497,15 +432,7 @@ async fn human_input_allows_recovery_reload_and_key_release_on_discarded_tab_but
         modifiers: 0,
     })
     .expect("serialize mouse down");
-    let down = port
-        .dispatch_for_test(
-            "thr-1",
-            "human_input",
-            "req-down",
-            &req_map(json!({ "tabRef": tab_ref, "event": down_ev })),
-            deadline,
-        )
-        .await;
+    let down = human_input("req-down", down_ev, deadline).await;
     assert_eq!(down["kind"], "refused", "{down}");
     assert_eq!(down["reason"], UNPAINTED_TAB_CODE);
 
@@ -519,15 +446,7 @@ async fn human_input_allows_recovery_reload_and_key_release_on_discarded_tab_but
         modifiers: 0,
     })
     .expect("serialize key up");
-    let key_up = port
-        .dispatch_for_test(
-            "thr-1",
-            "human_input",
-            "req-up",
-            &req_map(json!({ "tabRef": tab_ref, "event": key_up_ev })),
-            deadline,
-        )
-        .await;
+    let key_up = human_input("req-up", key_up_ev, deadline).await;
     assert_eq!(key_up["kind"], "ok", "{key_up}");
 
     // History navigation is exempt so the user can navigate back out of an unpainted/discarded tab.
@@ -535,15 +454,7 @@ async fn human_input_allows_recovery_reload_and_key_release_on_discarded_tab_but
         direction: goat2_contracts::LiveViewHistoryDirection::Back,
     })
     .expect("serialize history");
-    let history = port
-        .dispatch_for_test(
-            "thr-1",
-            "human_input",
-            "req-history",
-            &req_map(json!({ "tabRef": tab_ref, "event": history_ev })),
-            deadline,
-        )
-        .await;
+    let history = human_input("req-history", history_ev, deadline).await;
     assert_eq!(history["kind"], "ok", "{history}");
 
     // Reload is exempt so the user can recover a discarded/unpainted tab (passes guard & dispatches Page.reload).
@@ -551,15 +462,12 @@ async fn human_input_allows_recovery_reload_and_key_release_on_discarded_tab_but
         ignore_cache: Some(false),
     })
     .expect("serialize reload");
-    let reload = port
-        .dispatch_for_test(
-            "thr-1",
-            "human_input",
-            "req-reload",
-            &req_map(json!({ "tabRef": tab_ref, "event": reload_ev })),
-            Instant::now() + Duration::from_millis(300),
-        )
-        .await;
+    let reload = human_input(
+        "req-reload",
+        reload_ev,
+        Instant::now() + Duration::from_millis(300),
+    )
+    .await;
     assert_ne!(
         reload.get("reason").and_then(Value::as_str),
         Some(UNPAINTED_TAB_CODE),
@@ -629,15 +537,7 @@ async fn unpainted_loaded_tab_promotes_via_probe_when_actually_painted() {
     let (port, browser, tab_ref) = make_port_with_tab(transport, state, "loaded", false).await;
 
     let deadline = Instant::now() + Duration::from_secs(5);
-    let out = port
-        .dispatch_for_test(
-            "thr-1",
-            "live_frame",
-            "req-probe-pass",
-            &req_map(json!({"tabRef": tab_ref, "maxWidth": 640, "quality": 70})),
-            deadline,
-        )
-        .await;
+    let out = live_frame(&port, &tab_ref, "req-probe-pass", deadline).await;
     assert_eq!(out["kind"], "ok", "{out}");
     assert_eq!(
         browser.with_tab("tab-1", |t| t.paint_state.readiness),

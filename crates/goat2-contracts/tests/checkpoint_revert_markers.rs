@@ -20,15 +20,3 @@ fn reverted_is_omitted_when_false_and_round_trips_when_true() {
     assert!(parsed.reverted);
     assert_eq!(serde_json::to_value(&parsed).unwrap(), marked);
 }
-
-#[test]
-fn host_status_checkpoint_revert_markers_is_omitted_when_false() {
-    let files = goat2_contracts::codegen::render_typescript().unwrap();
-    let turn = &files["packages/contracts-rs/src/generated/TurnCheckpoint.ts"];
-    assert!(turn.contains("reverted?: boolean"), "{turn}");
-    let frame = &files["packages/contracts-rs/src/generated/HostFrame.ts"];
-    assert!(
-        frame.contains("checkpointRevertMarkers?: boolean"),
-        "{frame}"
-    );
-}

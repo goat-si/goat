@@ -4,26 +4,16 @@
 //! 2. Cold-start `CardIndexes` hydration across handle restart before network sync.
 //! 3. Unbounded SQLite `card_sync_cursor` KV (10,000-card / >512 KiB / >1 MiB cursor round-trip).
 
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::json;
 
-use crate::cache::{CacheReadClass, CacheWriteClass, default_conversation_cache_config};
+use crate::cache::{CacheReadClass, CacheWriteClass};
 use crate::cache_shell_ffi::{CacheShellHandle, FfiShellCard, default_cache_shell_config};
-use crate::native_client_ffi::{
-    FfiNativeClientConfig, FfiRootCardsPageQuery, NativeClientHandle, default_native_client_config,
-    default_root_cards_page_query,
-};
+use crate::native_client_ffi::{FfiRootCardsPageQuery, default_root_cards_page_query};
 use crate::shell_store_ffi::FfiCardQueryFilter;
 
-fn test_handle_at(conv_path: &std::path::Path) -> Arc<NativeClientHandle> {
-    let mut cfg: FfiNativeClientConfig =
-        default_native_client_config(conv_path.to_string_lossy().into_owned());
-    cfg.conversation_cache = default_conversation_cache_config();
-    cfg.shell_cache = default_cache_shell_config();
-    NativeClientHandle::new(cfg).expect("new handle")
-}
+use super::tests::test_handle_at;
 
 #[test]
 fn r18a_v3_shell_store_indexed_root_priority_search_materialized_counts_and_zero_dual_write() {

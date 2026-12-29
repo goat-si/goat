@@ -2,7 +2,6 @@
 
 mod support;
 
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -250,36 +249,7 @@ async fn remote_control_dynamic_catalog_cwd_binding_suspension_and_mid_session_u
         project_path: proj_dir.to_string_lossy().into_owned(),
         ..Default::default()
     });
-    let app = Router::new()
-        .route("/remote/hosts", get(mock_hosts))
-        .route("/billing/v2/subscription", get(mock_subscription))
-        .route("/remote/hosts/{host_id}/trpc/{proc}", post(mock_trpc))
-        .route(
-            "/remote/hosts/{host_id}/bayside/sessions/{session_id}",
-            get(mock_bayside_ws),
-        )
-        .with_state(Arc::clone(&state));
-
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-    let addr = listener.local_addr().expect("addr");
-    let srv = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
-
-    let cfg = AsideAcpConfig {
-        aside_bin: PathBuf::from("nonexistent-aside-cli"),
-        api_token: Some("test-rc-token".to_owned()),
-        api_url: format!("http://{addr}"),
-        account: None,
-        profile: None,
-        host: None,
-        caller_agent: "other".to_owned(),
-        state_dir: dir.path().join("state"),
-        models_config_path: dir.path().join("missing-models.toml"),
-        aside_home: None,
-    };
-
-    let mut client = TestClient::start(cfg);
+    let (mut client, srv) = remote_client(dir.path(), &state).await;
     let _ = client
         .call("initialize", json!({ "protocolVersion": 1 }))
         .await;
@@ -386,26 +356,7 @@ async fn remote_control_payment_required_falls_back_gracefully_to_cli() {
     let app = Router::new()
         .route("/remote/hosts", get(mock_hosts))
         .with_state(state);
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-    let addr = listener.local_addr().expect("addr");
-    let srv = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
-
-    let cfg = AsideAcpConfig {
-        aside_bin: PathBuf::from("nonexistent-aside-cli"),
-        api_token: Some("test-rc-token".to_owned()),
-        api_url: format!("http://{addr}"),
-        account: None,
-        profile: None,
-        host: None,
-        caller_agent: "other".to_owned(),
-        state_dir: dir.path().join("state"),
-        models_config_path: dir.path().join("missing-models.toml"),
-        aside_home: None,
-    };
-
-    let mut client = TestClient::start(cfg);
+    let (mut client, srv) = client_for_app(dir.path(), app).await;
     let _ = client
         .call("initialize", json!({ "protocolVersion": 1 }))
         .await;
@@ -416,9 +367,6 @@ async fn remote_control_payment_required_falls_back_gracefully_to_cli() {
         .and_then(|a| a.iter().find(|o| o["id"] == "model"))
         .expect("model opt");
     assert_eq!(model_opt["_meta"]["transport"], "cli_fallback");
-
-    // Verify no HashMap unused import warning by referencing it cleanly.
-    let _: HashMap<String, String> = HashMap::new();
 
     // Unknown session/resume must error instead of silently creating an empty session.
     let (unknown_resume, _) = client
@@ -552,26 +500,7 @@ async fn remote_control_cancel_during_suspension_and_premature_close_error() {
             }),
         );
 
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-    let addr = listener.local_addr().expect("addr");
-    let srv = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
-
-    let cfg = AsideAcpConfig {
-        aside_bin: PathBuf::from("nonexistent-aside-cli"),
-        api_token: Some("test-rc-token".to_owned()),
-        api_url: format!("http://{addr}"),
-        account: None,
-        profile: None,
-        host: None,
-        caller_agent: "other".to_owned(),
-        state_dir: dir.path().join("state"),
-        models_config_path: dir.path().join("missing-models.toml"),
-        aside_home: None,
-    };
-
-    let mut client = TestClient::start(cfg);
+    let (mut client, srv) = client_for_app(dir.path(), app).await;
     let _ = client
         .call("initialize", json!({ "protocolVersion": 1 }))
         .await;
@@ -776,6 +705,13 @@ async fn remote_client(
             get(mock_bayside_ws),
         )
         .with_state(Arc::clone(state));
+    client_for_app(dir, app).await
+}
+
+async fn client_for_app(
+    dir: &std::path::Path,
+    app: Router,
+) -> (TestClient, tokio::task::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().expect("addr");
     let srv = tokio::spawn(async move {

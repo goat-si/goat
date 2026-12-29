@@ -27,20 +27,27 @@ fn factory(profile: PiProfile) -> PiFactory {
 fn settings() -> TurnSettings {
     TurnSettings::new(model(), RuntimeMode::FullAccess)
 }
+fn fake_target(id: &str, env: &[(&str, String)]) -> goat2_engine_api::ProviderTarget {
+    goat2_engine_api::ProviderTarget {
+        instance_id: id.into(),
+        launch: Some(LaunchSpec {
+            binary: Some(env!("CARGO_BIN_EXE_goat2-fake-pi").into()),
+            args: vec![],
+            env: env
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), v.clone()))
+                .collect(),
+        }),
+        home: None,
+        shared_home: None,
+        server_url: None,
+        server_password: None,
+    }
+}
+
 fn spec(id: &str) -> SessionSpec {
     SessionSpec {
-        instance: Some(goat2_engine_api::ProviderTarget {
-            instance_id: "pi".into(),
-            launch: Some(LaunchSpec {
-                binary: Some(env!("CARGO_BIN_EXE_goat2-fake-pi").into()),
-                args: vec![],
-                env: Default::default(),
-            }),
-            home: None,
-            shared_home: None,
-            server_url: None,
-            server_password: None,
-        }),
+        instance: Some(fake_target("pi", &[])),
         ..SessionSpec::new(
             ThreadId::from(id),
             EngineConfig {
@@ -132,13 +139,7 @@ async fn compact_start_and_steer_use_rpc_and_complete() {
         accepted(h.session.start_turn(input(command), &settings()).await);
         let events = finished(&mut h).await;
         assert!(events.iter().any(|e| matches!(e, EngineEvent::ItemCompleted { item, .. } if matches!(&item.body, TurnItemBody::Compaction { summary: Some(value), .. } if value == summary))));
-        assert!(matches!(
-            events.last(),
-            Some(EngineEvent::TurnFinished {
-                outcome: TurnOutcome::Done,
-                ..
-            })
-        ));
+        assert_outcome(&events, TurnOutcome::Done);
     }
     let turn = accepted(h.session.start_turn(input("hang"), &settings()).await);
     assert_eq!(
@@ -147,13 +148,7 @@ async fn compact_start_and_steer_use_rpc_and_complete() {
     );
     let events = finished(&mut h).await;
     assert!(events.iter().any(|e| matches!(e, EngineEvent::ItemCompleted { item, .. } if matches!(&item.body, TurnItemBody::Compaction { summary: Some(value), .. } if value == "steer notes"))));
-    assert!(matches!(
-        events.last(),
-        Some(EngineEvent::TurnFinished {
-            outcome: TurnOutcome::Done,
-            ..
-        })
-    ));
+    assert_outcome(&events, TurnOutcome::Done);
     h.session.shutdown().await;
 }
 
@@ -196,13 +191,7 @@ async fn compact_rejection_and_interrupt_are_visible() {
     }
     assert!(!format!("{seen:?}").contains("compact rejected"));
     h.session.interrupt(&turn).await.unwrap();
-    assert!(matches!(
-        finished(&mut h).await.last(),
-        Some(EngineEvent::TurnFinished {
-            outcome: TurnOutcome::Interrupted,
-            ..
-        })
-    ));
+    assert_outcome(&finished(&mut h).await, TurnOutcome::Interrupted);
     h.session.shutdown().await;
 
     let mut h = start("pi-compact-interrupt").await;
@@ -212,13 +201,7 @@ async fn compact_rejection_and_interrupt_are_visible() {
             .await,
     );
     h.session.interrupt(&turn).await.unwrap();
-    assert!(matches!(
-        finished(&mut h).await.last(),
-        Some(EngineEvent::TurnFinished {
-            outcome: TurnOutcome::Interrupted,
-            ..
-        })
-    ));
+    assert_outcome(&finished(&mut h).await, TurnOutcome::Interrupted);
     h.session.shutdown().await;
 }
 
@@ -245,13 +228,7 @@ async fn interrupt_compact_steer_while_ack_pending() {
         }
         session.interrupt(&turn).await.unwrap();
     }
-    assert!(matches!(
-        finished(&mut h).await.last(),
-        Some(EngineEvent::TurnFinished {
-            outcome: TurnOutcome::Interrupted,
-            ..
-        })
-    ));
+    assert_outcome(&finished(&mut h).await, TurnOutcome::Interrupted);
     h.session.shutdown().await;
 }
 
@@ -266,13 +243,7 @@ async fn compact_waits_for_ack_after_settlement_and_dialog() {
     assert_eq!(opened(&mut h).await, "compact-ack");
     assert!(h.events.try_recv().is_err());
     reply(&h, "compact-ack", "ok").await.unwrap();
-    assert!(matches!(
-        finished(&mut h).await.last(),
-        Some(EngineEvent::TurnFinished {
-            outcome: TurnOutcome::Done,
-            ..
-        })
-    ));
+    assert_outcome(&finished(&mut h).await, TurnOutcome::Done);
 
     let turn = accepted(h.session.start_turn(input("hang"), &settings()).await);
     {
@@ -304,13 +275,7 @@ async fn compact_waits_for_ack_after_settlement_and_dialog() {
             .await
             .unwrap();
     }
-    assert!(matches!(
-        finished(&mut h).await.last(),
-        Some(EngineEvent::TurnFinished {
-            outcome: TurnOutcome::Done,
-            ..
-        })
-    ));
+    assert_outcome(&finished(&mut h).await, TurnOutcome::Done);
     h.session.shutdown().await;
 }
 
@@ -403,13 +368,7 @@ async fn malformed_usage_does_not_fail_turn() {
             .iter()
             .any(|event| matches!(event, EngineEvent::TokenUsage { .. }))
     );
-    assert!(matches!(
-        events.last(),
-        Some(EngineEvent::TurnFinished {
-            outcome: TurnOutcome::Done,
-            ..
-        })
-    ));
+    assert_outcome(&events, TurnOutcome::Done);
     h.session.shutdown().await;
 }
 async fn next(h: &mut EngineHandle) -> EngineEvent {
@@ -418,6 +377,14 @@ async fn next(h: &mut EngineHandle) -> EngineEvent {
         .expect("event timeout")
         .expect("event stream closed")
 }
+#[track_caller]
+fn assert_outcome(events: &[EngineEvent], expected: TurnOutcome) {
+    let Some(EngineEvent::TurnFinished { outcome, .. }) = events.last() else {
+        panic!("expected TurnFinished as the last event");
+    };
+    assert_eq!(outcome, &expected);
+}
+
 async fn finished(h: &mut EngineHandle) -> Vec<EngineEvent> {
     let mut events = vec![];
     loop {
@@ -656,13 +623,7 @@ async fn plain_turn_streams_and_finishes() {
             .iter()
             .any(|e| matches!(e, EngineEvent::TextDelta { text, .. } if text == "echo: hello"))
     );
-    assert!(matches!(
-        events.last(),
-        Some(EngineEvent::TurnFinished {
-            outcome: TurnOutcome::Done,
-            ..
-        })
-    ));
+    assert_outcome(&events, TurnOutcome::Done);
     h.session.shutdown().await;
 }
 
@@ -972,13 +933,7 @@ async fn steer_and_abort() {
         SteerResult::Declined { .. }
     ));
     h.session.interrupt(&turn).await.expect("abort");
-    assert!(matches!(
-        finished(&mut h).await.last(),
-        Some(EngineEvent::TurnFinished {
-            outcome: TurnOutcome::Interrupted,
-            ..
-        })
-    ));
+    assert_outcome(&finished(&mut h).await, TurnOutcome::Interrupted);
     h.session.shutdown().await;
 }
 
@@ -1060,19 +1015,6 @@ async fn crash_is_isolated() {
     live.session.shutdown().await;
 }
 
-#[test]
-fn fake_version_probe() {
-    let output = std::process::Command::new(env!("CARGO_BIN_EXE_goat2-fake-pi"))
-        .arg("--version")
-        .output()
-        .unwrap();
-    assert!(output.status.success());
-    assert_eq!(
-        String::from_utf8(output.stdout).unwrap().trim(),
-        "0.0.0-fake"
-    );
-}
-
 #[tokio::test]
 async fn factory_probe_uses_fake_binary() {
     let factory = PiFactory::new(PiProfile::Pi).with_binary(env!("CARGO_BIN_EXE_goat2-fake-pi"));
@@ -1089,18 +1031,7 @@ async fn factory_probe_uses_fake_binary() {
 async fn probe_instance_uses_the_instance_binary() {
     let factory = PiFactory::new(PiProfile::Pi).with_binary("/nonexistent/goat2-test/pi");
     assert!(!factory.probe().await.expect("probe").installed);
-    let instance = goat2_engine_api::ProviderTarget {
-        instance_id: "pi_work".into(),
-        launch: Some(LaunchSpec {
-            binary: Some(env!("CARGO_BIN_EXE_goat2-fake-pi").into()),
-            args: vec![],
-            env: Default::default(),
-        }),
-        home: None,
-        shared_home: None,
-        server_url: None,
-        server_password: None,
-    };
+    let instance = fake_target("pi_work", &[]);
     let probe = factory.probe_instance(&instance).await.expect("probe");
     assert!(probe.installed);
     assert_eq!(probe.version.as_deref(), Some("0.0.0-fake"));
@@ -1189,13 +1120,7 @@ async fn command_only_and_late_ack_both_settle_once() {
             .start_turn(input("command-only"), &settings())
             .await,
     );
-    assert!(matches!(
-        finished(&mut h).await.last(),
-        Some(EngineEvent::TurnFinished {
-            outcome: TurnOutcome::Done,
-            ..
-        })
-    ));
+    assert_outcome(&finished(&mut h).await, TurnOutcome::Done);
     accepted(h.session.start_turn(input("late-ack"), &settings()).await);
     let events = finished(&mut h).await;
     assert_eq!(text(&events), "late");
@@ -1218,13 +1143,7 @@ async fn slash_command_without_disposition_settles() {
             .await,
     );
     let events = finished(&mut h).await;
-    assert!(matches!(
-        events.last(),
-        Some(EngineEvent::TurnFinished {
-            outcome: TurnOutcome::Done,
-            ..
-        })
-    ));
+    assert_outcome(&events, TurnOutcome::Done);
     h.session.shutdown().await;
 }
 
@@ -1240,13 +1159,7 @@ async fn settled_before_compaction_recovery_keeps_turn_open() {
         accepted(h.session.start_turn(input(scenario), &settings()).await);
         let events = finished(&mut h).await;
         assert_eq!(text(&events), "recovered", "{scenario}");
-        assert!(matches!(
-            events.last(),
-            Some(EngineEvent::TurnFinished {
-                outcome: TurnOutcome::Done,
-                ..
-            })
-        ));
+        assert_outcome(&events, TurnOutcome::Done);
         h.session.shutdown().await;
     }
 }
@@ -1301,13 +1214,7 @@ async fn rejected_abort_does_not_claim_interruption() {
             .await,
     );
     assert!(h.session.interrupt(&turn).await.is_err());
-    assert!(matches!(
-        finished(&mut h).await.last(),
-        Some(EngineEvent::TurnFinished {
-            outcome: TurnOutcome::Done,
-            ..
-        })
-    ));
+    assert_outcome(&finished(&mut h).await, TurnOutcome::Done);
     h.session.shutdown().await;
 }
 
@@ -1641,21 +1548,7 @@ async fn failed_startup_and_probe_calls_never_pass_pi_error_text() {
 #[tokio::test]
 async fn probe_catalog_lists_pi_commands_and_skills_for_the_machine_and_a_folder() {
     use goat2_engine_sdk::catalog::ProbeCatalogUpdate;
-    let target = |env: &[(&str, String)]| goat2_engine_api::ProviderTarget {
-        instance_id: "pi".into(),
-        launch: Some(LaunchSpec {
-            binary: Some(env!("CARGO_BIN_EXE_goat2-fake-pi").into()),
-            args: vec![],
-            env: env
-                .iter()
-                .map(|(k, v)| ((*k).to_owned(), v.clone()))
-                .collect(),
-        }),
-        home: None,
-        shared_home: None,
-        server_url: None,
-        server_password: None,
-    };
+    let target = |env: &[(&str, String)]| fake_target("pi", env);
     let compact = serde_json::json!({"name":"compact","description":"Summarize the conversation and reduce context usage","input":{"hint":"Optional instructions"}});
     let commands = serde_json::json!({"commands":[
         {"name":"review","description":" Review "},
@@ -1938,18 +1831,7 @@ async fn external_mcp_config_file_is_private_filtered_redacted_and_cleaned_up() 
 #[tokio::test]
 async fn probe_catalog_discovery_never_passes_caller_goat_names() {
     use goat2_engine_sdk::catalog::ProbeCatalogUpdate;
-    let target = goat2_engine_api::ProviderTarget {
-        instance_id: "pi".into(),
-        launch: Some(LaunchSpec {
-            binary: Some(env!("CARGO_BIN_EXE_goat2-fake-pi").into()),
-            args: vec![],
-            env: [("GOAT_MCP_URL".to_owned(), "http://caller".to_owned())].into(),
-        }),
-        home: None,
-        shared_home: None,
-        server_url: None,
-        server_password: None,
-    };
+    let target = fake_target("pi", &[("GOAT_MCP_URL", "http://caller".into())]);
     let folder =
         std::env::temp_dir().join(format!("goat2-pi-discovery-env-{}", std::process::id()));
     std::fs::create_dir_all(&folder).expect("folder");
@@ -1969,18 +1851,7 @@ async fn probe_catalog_discovery_never_passes_caller_goat_names() {
 
 #[tokio::test]
 async fn probe_reads_version_from_stderr_when_stdout_is_empty() {
-    let target = goat2_engine_api::ProviderTarget {
-        instance_id: "pi".into(),
-        launch: Some(LaunchSpec {
-            binary: Some(env!("CARGO_BIN_EXE_goat2-fake-pi").into()),
-            args: vec![],
-            env: [("FAKE_PI_VERSION_STDERR".to_owned(), "  0.73.1  ".to_owned())].into(),
-        }),
-        home: None,
-        shared_home: None,
-        server_url: None,
-        server_password: None,
-    };
+    let target = fake_target("pi", &[("FAKE_PI_VERSION_STDERR", "  0.73.1  ".into())]);
     let probe = factory(PiProfile::Pi)
         .probe_instance(&target)
         .await
@@ -1992,18 +1863,7 @@ async fn probe_reads_version_from_stderr_when_stdout_is_empty() {
 #[tokio::test]
 async fn probe_returns_none_when_version_output_is_empty_or_whitespace() {
     for env_key in ["FAKE_PI_VERSION_EMPTY", "FAKE_PI_VERSION_WHITESPACE"] {
-        let target = goat2_engine_api::ProviderTarget {
-            instance_id: "pi".into(),
-            launch: Some(LaunchSpec {
-                binary: Some(env!("CARGO_BIN_EXE_goat2-fake-pi").into()),
-                args: vec![],
-                env: [(env_key.to_owned(), "1".to_owned())].into(),
-            }),
-            home: None,
-            shared_home: None,
-            server_url: None,
-            server_password: None,
-        };
+        let target = fake_target("pi", &[(env_key, "1".into())]);
         let probe = factory(PiProfile::Pi)
             .probe_instance(&target)
             .await
@@ -2013,22 +1873,13 @@ async fn probe_returns_none_when_version_output_is_empty_or_whitespace() {
     }
 
     // Raw diagnostic / secret stderr without a version token must never leak into probe.version.
-    let target = goat2_engine_api::ProviderTarget {
-        instance_id: "pi".into(),
-        launch: Some(LaunchSpec {
-            binary: Some(env!("CARGO_BIN_EXE_goat2-fake-pi").into()),
-            args: vec![],
-            env: [(
-                "FAKE_PI_VERSION_STDERR".to_owned(),
-                "WARN: Bearer sk-secret-value".to_owned(),
-            )]
-            .into(),
-        }),
-        home: None,
-        shared_home: None,
-        server_url: None,
-        server_password: None,
-    };
+    let target = fake_target(
+        "pi",
+        &[(
+            "FAKE_PI_VERSION_STDERR",
+            "WARN: Bearer sk-secret-value".into(),
+        )],
+    );
     let probe = factory(PiProfile::Pi)
         .probe_instance(&target)
         .await
@@ -2115,13 +1966,7 @@ async fn image_recovery_exhaustion_has_a_nonretryable_code() {
             .start_turn(input("inspect-attachments"), &settings())
             .await,
     );
-    assert!(matches!(
-        finished(&mut h).await.last(),
-        Some(EngineEvent::TurnFinished {
-            outcome: TurnOutcome::Done,
-            ..
-        })
-    ));
+    assert_outcome(&finished(&mut h).await, TurnOutcome::Done);
     h.session.shutdown().await;
 }
 

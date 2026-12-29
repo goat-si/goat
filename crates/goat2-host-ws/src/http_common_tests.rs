@@ -14,6 +14,72 @@ use tower_service::Service;
 
 use super::*;
 
+#[macro_export]
+macro_rules! empty_status_feeds {
+    () => {
+        fn watch_attention(&self) -> tokio::sync::watch::Receiver<u64> {
+            tokio::sync::watch::channel(0).1
+        }
+        fn watch_host_status(&self) -> tokio::sync::watch::Receiver<u64> {
+            tokio::sync::watch::channel(0).1
+        }
+        fn watch_projects(
+            &self,
+        ) -> Result<tokio::sync::watch::Receiver<Vec<goat2_contracts::Project>>, String> {
+            Ok(tokio::sync::watch::channel(Vec::new()).1)
+        }
+        fn watch_project_clones(
+            &self,
+        ) -> tokio::sync::watch::Receiver<Vec<goat2_contracts::ProjectCloneSnapshot>> {
+            tokio::sync::watch::channel(Vec::new()).1
+        }
+    };
+}
+
+#[macro_export]
+macro_rules! empty_thread_feeds {
+    () => {
+        fn watch_cards(&self) -> tokio::sync::broadcast::Receiver<$crate::api::CardUpdate> {
+            tokio::sync::broadcast::channel(1).1
+        }
+        fn watch_thread(
+            &self,
+            _: &goat2_contracts::ThreadId,
+        ) -> (
+            tokio::sync::broadcast::Receiver<$crate::api::ThreadLive>,
+            Vec<$crate::api::StreamingItem>,
+        ) {
+            (tokio::sync::broadcast::channel(1).1, Vec::new())
+        }
+    };
+}
+
+#[macro_export]
+macro_rules! no_running_items {
+    () => {
+        fn live_streams(
+            &self,
+            _: &goat2_contracts::ThreadId,
+            _: &[u64],
+        ) -> std::collections::HashSet<u64> {
+            std::collections::HashSet::new()
+        }
+        fn running_items(
+            &self,
+            _: &goat2_contracts::ThreadId,
+        ) -> Vec<std::sync::Arc<goat2_contracts::TurnItem>> {
+            Vec::new()
+        }
+        fn item_is_running(
+            &self,
+            _: &goat2_contracts::ThreadId,
+            _: &std::sync::Arc<goat2_contracts::TurnItem>,
+        ) -> bool {
+            false
+        }
+    };
+}
+
 const PORT: u16 = 4123;
 const HERE: &str = "http://127.0.0.1:4123";
 const ELSEWHERE: &str = "https://evil.example";

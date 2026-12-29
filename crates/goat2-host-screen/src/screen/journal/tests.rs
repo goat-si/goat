@@ -18,6 +18,17 @@ fn kv_result(
     }
 }
 
+fn store_initial_value(store: &CellJournalStore, thread: &str, value: i32) -> Value {
+    kv_result(
+        store,
+        thread,
+        "l",
+        0,
+        "goat.store",
+        json!({"key":"k","value":value}),
+    )
+}
+
 #[test]
 fn kv_replay_null_missing_and_thread_isolation() {
     let store = CellJournalStore::new();
@@ -88,14 +99,7 @@ fn kv_atomic_failure_rolls_back_mutation_and_step() {
 #[test]
 fn kv_fence_preserves_on_rollback_and_purges_pinned_replay() {
     let store = CellJournalStore::new();
-    kv_result(
-        &store,
-        "t",
-        "l",
-        0,
-        "goat.store",
-        json!({"key":"k","value":1}),
-    );
+    store_initial_value(&store, "t", 1);
     store.pin_for_request("t", "l", "request", None);
     store.fence_thread("t").unwrap();
     assert_eq!(
@@ -221,14 +225,7 @@ fn kv_restart_replays_committed_result_and_retry_purge() {
     let path = dir.path().join("journal.sqlite");
     {
         let store = CellJournalStore::open(&path).unwrap();
-        kv_result(
-            &store,
-            "t",
-            "l",
-            0,
-            "goat.store",
-            json!({"key":"k","value":7}),
-        );
+        store_initial_value(&store, "t", 7);
         store.fence_thread("t").unwrap();
         store.conn.lock().unwrap().execute_batch("CREATE TRIGGER fail_purge BEFORE DELETE ON code_cell_kv BEGIN SELECT RAISE(ABORT, 'injected'); END;").unwrap();
         assert!(store.purge_fenced_thread("t").is_err());
@@ -242,17 +239,7 @@ fn kv_restart_replays_committed_result_and_retry_purge() {
     let store = CellJournalStore::open(&path).unwrap();
     assert_eq!(store.fenced_threads().unwrap(), vec!["t"]);
     store.unfence_thread("t").unwrap();
-    assert_eq!(
-        kv_result(
-            &store,
-            "t",
-            "l",
-            0,
-            "goat.store",
-            json!({"key":"k","value":7})
-        ),
-        json!({"stored":true})
-    );
+    assert_eq!(store_initial_value(&store, "t", 7), json!({"stored":true}));
     store.fence_thread("t").unwrap();
     store.purge_fenced_thread("t").unwrap();
     store.unfence_thread("t").unwrap();
@@ -291,14 +278,7 @@ fn kv_store_racing_delete_cannot_survive_purge() {
 fn startup_reconcile_preserves_live_and_purges_deleted() {
     let store = CellJournalStore::new();
     for thread in ["live", "deleted"] {
-        kv_result(
-            &store,
-            thread,
-            "l",
-            0,
-            "goat.store",
-            json!({"key":"k","value":1}),
-        );
+        store_initial_value(&store, thread, 1);
         store.begin_thread_delete(thread).unwrap();
     }
     store.reconcile_fences(|thread| thread == "live").unwrap();
@@ -317,14 +297,7 @@ fn startup_reconcile_preserves_live_and_purges_deleted() {
 #[test]
 fn failed_purge_keeps_fence_until_retry_before_restore() {
     let store = CellJournalStore::new();
-    kv_result(
-        &store,
-        "t",
-        "l",
-        0,
-        "goat.store",
-        json!({"key":"k","value":1}),
-    );
+    store_initial_value(&store, "t", 1);
     store.begin_thread_delete("t").unwrap();
     store.conn.lock().unwrap().execute_batch("CREATE TRIGGER fail_delete BEFORE DELETE ON code_cell_kv BEGIN SELECT RAISE(ABORT, 'injected'); END;").unwrap();
     assert!(store.purge_fenced_thread("t").is_err());
@@ -354,14 +327,7 @@ fn kv_oldest_thread_is_evicted_at_global_limit() {
     let store = CellJournalStore::new();
     for i in 0..256 {
         let thread = format!("t{i:03}");
-        kv_result(
-            &store,
-            &thread,
-            "l",
-            0,
-            "goat.store",
-            json!({"key":"k","value":i}),
-        );
+        store_initial_value(&store, &thread, i);
         store
             .conn
             .lock()
@@ -372,14 +338,7 @@ fn kv_oldest_thread_is_evicted_at_global_limit() {
             )
             .unwrap();
     }
-    kv_result(
-        &store,
-        "new",
-        "l",
-        0,
-        "goat.store",
-        json!({"key":"k","value":0}),
-    );
+    store_initial_value(&store, "new", 0);
     assert_eq!(
         kv_result(&store, "t000", "fresh", 0, "goat.load", json!({"key":"k"})),
         json!({"found":false})
