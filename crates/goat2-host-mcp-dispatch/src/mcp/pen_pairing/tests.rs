@@ -27,7 +27,9 @@ use goat2_mesh::pen::{PenChannel, ServiceKey, ServiceTarget, SnapshotMember, reg
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 
-use crate::api::{Caller, ErrorCode, SurfaceResult};
+#[cfg(unix)]
+use crate::api::ErrorCode;
+use crate::api::{Caller, SurfaceResult};
 use crate::core::Host;
 use crate::mcp::extra_dispatch::handle_host;
 use crate::mcp::extra_dispatch::test_support::{make_host, start_thread_with_mode};
