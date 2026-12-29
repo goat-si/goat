@@ -194,3 +194,37 @@ fn project_command_values_are_absent_only() {
     assert!(opened.created);
     assert_eq!(opened.project.title.as_str(), "notes");
 }
+
+#[test]
+fn project_files_limit_receipts_and_scripts_on_read() {
+    use goat2_contracts::{GoatProjectFile, ProjectsFile, codegen::schema_value};
+
+    let mut file = read(&fixtures().join("projects_file/receipts.json"));
+    let receipt = &file["receipts"][0];
+    file["receipts"] = Value::Array(
+        (0..201)
+            .map(|i| {
+                let mut r = receipt.clone();
+                r["clientRequestId"] = json!(format!("k{i}"));
+                r
+            })
+            .collect(),
+    );
+    let schema = jsonschema::validator_for(&schema_value::<ProjectsFile>()).unwrap();
+    assert!(!schema.is_valid(&file));
+    assert!(serde_json::from_value::<ProjectsFile>(file.clone()).is_err());
+    file["receipts"].as_array_mut().unwrap().pop();
+    assert!(schema.is_valid(&file));
+    assert!(serde_json::from_value::<ProjectsFile>(file).is_ok());
+
+    let scripts = (0..51)
+        .map(|i| json!({"name":format!("S{i}"),"command":"c"}))
+        .collect::<Vec<_>>();
+    let mut config = json!({"scripts":scripts});
+    let schema = jsonschema::validator_for(&schema_value::<GoatProjectFile>()).unwrap();
+    assert!(!schema.is_valid(&config));
+    assert!(serde_json::from_value::<GoatProjectFile>(config.clone()).is_err());
+    config["scripts"].as_array_mut().unwrap().pop();
+    assert!(schema.is_valid(&config));
+    assert!(serde_json::from_value::<GoatProjectFile>(config).is_ok());
+}

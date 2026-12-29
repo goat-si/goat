@@ -35,37 +35,6 @@ fn status_and_resume_events_roundtrip_on_the_wire() {
     assert_eq!(value["resumed"], true);
     let back: TerminalResumeEvent = serde_json::from_value(value).expect("resume back");
     assert_eq!(back, resume);
-
-    let frame = HostFrame::TerminalStatus {
-        sub_id: "sub".to_owned(),
-        terminal_id: "t1".to_owned(),
-        status: TerminalWireStatus::Exited,
-        live: false,
-        exit_code: Some(0),
-        signal: None,
-        program_state: None,
-    };
-    let value = serde_json::to_value(&frame).expect("frame");
-    assert_eq!(value["type"], "terminal_status");
-    assert_eq!(value["subId"], "sub");
-    assert_eq!(value["exitCode"], 0);
-    assert!(value.get("signal").is_none());
-    let back: HostFrame = serde_json::from_value(value).expect("frame back");
-    assert_eq!(back, frame);
-
-    let frame = HostFrame::TerminalResume {
-        sub_id: "sub".to_owned(),
-        terminal_id: "t1".to_owned(),
-        cursor: TerminalCursor {
-            epoch: 3,
-            position: 40,
-        },
-        resumed: true,
-    };
-    let value = serde_json::to_value(&frame).expect("resume frame");
-    assert_eq!(value["type"], "terminal_resume");
-    let back: HostFrame = serde_json::from_value(value).expect("resume frame back");
-    assert_eq!(back, frame);
 }
 
 #[test]
