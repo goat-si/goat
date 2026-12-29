@@ -289,22 +289,6 @@ fn a_card_alone_does_not_read_as_a_starting_run() {
 
 // ---- Follow-up mode ---------------------------------------------------------------------------
 
-fn follow_up(
-    card: Option<&str>,
-    setting: Option<FollowUpBehavior>,
-    running: bool,
-    alternate: bool,
-) -> FollowUpMode {
-    resolve_follow_up_mode(&FollowUpModeInput {
-        card_follow_up_mode: card.map(str::to_owned),
-        follow_up_behavior: setting,
-        running,
-        alternate_modifier: alternate,
-        ..FollowUpModeInput::default()
-    })
-    .mode
-}
-
 #[test]
 fn a_steer_that_cannot_land_is_queued_and_an_approval_redirect_steers() {
     let steer = FollowUpModeInput {
