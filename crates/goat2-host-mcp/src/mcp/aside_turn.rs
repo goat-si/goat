@@ -36,13 +36,13 @@ pub(super) struct CallAs {
     pub(super) note: Option<&'static str>,
 }
 
-fn not_running(message: &str) -> SurfaceResult {
-    SurfaceResult::err(
+fn not_running(message: &str) -> Box<SurfaceResult> {
+    Box::new(SurfaceResult::err(
         ErrorCode::InvalidRequest,
         "goat_turn_invalid",
         message,
         false,
-    )
+    ))
 }
 
 /// Takes `goatTurn` out of the arguments and answers who the call acts as. Err: the call runs nothing.
@@ -52,7 +52,7 @@ pub(super) fn call_as(
     tool: &str,
     args: &mut Map<String, Value>,
     headers: &HeaderMap,
-) -> Result<CallAs, SurfaceResult> {
+) -> Result<CallAs, Box<SurfaceResult>> {
     let named = args.remove(GOAT_TURN_KEY);
     // A thread's own token says who calls.
     let Some(client) = grant.client.clone() else {

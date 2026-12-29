@@ -19,7 +19,7 @@ const CALLS_AT_ONCE: usize = 48;
 /// parent and starts no children. A thread of its own starts some and has nobody to report to.
 async fn calls_of(rig: &Rig, token: &str, thread: &ThreadId, n: usize) {
     let id = rig.goat_turn(thread);
-    let is_worker = n % 2 == 0;
+    let is_worker = n.is_multiple_of(2);
     let ok = |answer: Answer, path: &str| {
         assert!(answer.notes.is_empty(), "{n} {path}: {:?}", answer.notes);
         assert_eq!(answer.value["status"], "ok", "{n} {path}: {}", answer.value);
@@ -89,33 +89,33 @@ async fn each_turn_calls_as_its_own_thread(turns: usize, accounts: &[&str]) {
         rig.set_account(account, "shareActiveThreadMcp", Some("true"))
             .await;
     }
-    let started = std::time::Instant::now();
-    let mut threads = Vec::new();
-    let mut parent = None;
-    for n in 0..turns {
-        if n % WORKERS_PER_PARENT == 0 {
-            parent = Some(rig.start("codex", &format!("parent-{n}")).await);
-        }
-        let account = accounts[n % accounts.len()];
-        let key = format!("turn-{n}");
-        let thread = if n % 2 == 0 {
-            rig.worker_of(parent.as_ref().unwrap(), account, &key).await
+    let mut parents = Vec::new();
+    for n in 0..turns.div_ceil(WORKERS_PER_PARENT) {
+        parents.push(rig.start("codex", &format!("parent-{n}")).await);
+    }
+    let start = async |n: usize| {
+        let (account, key) = (accounts[n % accounts.len()], format!("turn-{n}"));
+        let thread = if n.is_multiple_of(2) {
+            let parent = &parents[n / WORKERS_PER_PARENT];
+            rig.worker_of(parent, account, &key).await
         } else {
             rig.start(account, &key).await
         };
         let card = rig.host.store().card(&thread).unwrap();
         assert_eq!(card.engine.provider_instance_id.as_str(), account);
-        threads.push(thread);
-    }
+        thread
+    };
+    let threads: Vec<ThreadId> = (futures_util::stream::iter(0..turns).map(start))
+        .buffered(CALLS_AT_ONCE)
+        .collect()
+        .await;
     let running = threads.iter().filter(|id| rig.active_run(id).is_some());
     assert_eq!(running.count(), turns, "all turns run at once");
-    eprintln!("{turns} turns run after {:?}", started.elapsed());
     futures_util::stream::iter(threads.iter().enumerate())
         .for_each_concurrent(CALLS_AT_ONCE, |(n, thread)| {
             calls_of(&rig, &token, thread, n)
         })
         .await;
-    eprintln!("all calls answered after {:?}", started.elapsed());
     for (n, thread) in threads.iter().enumerate().step_by(2) {
         assert_eq!(rig.reported(thread), Some(format!("turn {n}")));
     }
@@ -137,11 +137,13 @@ async fn eight_turns_of_three_accounts() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "takes minutes: run it with -- --ignored thousand"]
 async fn a_thousand_turns_of_one_account() {
     each_turn_calls_as_its_own_thread(1000, &["aside"]).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "takes minutes: run it with -- --ignored thousand"]
 async fn a_thousand_turns_of_three_accounts() {
     each_turn_calls_as_its_own_thread(1000, &["aside", "aside-2", "aside-3"]).await;
 }

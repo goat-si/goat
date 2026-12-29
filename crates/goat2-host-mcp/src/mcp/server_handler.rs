@@ -369,7 +369,7 @@ impl ServerHandler for CircuitGuardedService {
         let called = aside_turn::call_as(host, grant, &req.name, &mut args, headers);
         let aside_turn::CallAs { grant, note } = match called {
             Ok(called) => called,
-            Err(refused) => return Ok(outbound::tool_result(refused)?.into()),
+            Err(refused) => return Ok(outbound::tool_result(*refused)?.into()),
         };
         let args = Value::Object(args);
         let headers = grant.client.as_ref().and_then(|_| {
