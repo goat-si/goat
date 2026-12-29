@@ -21,11 +21,6 @@ function visit(meter: LinearScanMeter | undefined): void {
   if (meter) meter.steps += 1;
 }
 
-interface TrailingContent {
-  readonly value: string;
-  readonly fullEnd: number;
-}
-
 // Replaces the trailing \s+(.*)$ shared by the task, list and heading matchers. The whitespace
 // run is greedy, so content starts at its first non-whitespace character. Without the m flag,
 // JavaScript's $ is the absolute end here, so a line terminator in the dot capture rejects it.
@@ -33,23 +28,21 @@ function matchTrailingContent(
   text: string,
   whitespaceStart: number,
   meter: LinearScanMeter | undefined,
-): TrailingContent | null {
+): string | null {
   const contentStart = leadingRunEnd(text, isJsWhitespace, whitespaceStart, meter);
   if (contentStart === whitespaceStart) return null;
-  if (contentStart === text.length) return { value: "", fullEnd: text.length };
   for (let i = contentStart; i < text.length; i += 1) {
     visit(meter);
     if (isLineTerminator(text.charAt(i))) return null;
   }
-  return { value: text.slice(contentStart), fullEnd: text.length };
+  return text.slice(contentStart);
 }
 
 function anchoredMatch(
   text: string,
-  fullEnd: number,
   captures: ReadonlyArray<string | undefined>,
 ): LinearMarkdownMatch {
-  return { full: text.slice(0, fullEnd), captures, index: 0 };
+  return { full: text, captures, index: 0 };
 }
 
 /** Linear replacement for /^(\s*)[-*+]\s+\[([ xX])\]\s+(.*)$/. */
@@ -64,8 +57,8 @@ export function matchTaskItemLine(
   const check = text.charAt(bracket + 1);
   if (!" xX".includes(check) || text.charAt(bracket + 2) !== "]") return null;
   const content = matchTrailingContent(text, bracket + 3, meter);
-  if (!content) return null;
-  return anchoredMatch(text, content.fullEnd, [text.slice(0, indentEnd), check, content.value]);
+  if (content === null) return null;
+  return anchoredMatch(text, [text.slice(0, indentEnd), check, content]);
 }
 
 /** Linear replacement for /^(\s*)(?:([-*+])|(\d+)\.)\s+(.*)$/. */
@@ -93,12 +86,12 @@ export function matchListItemLine(
     afterMarker = digitEnd + 1;
   }
   const content = matchTrailingContent(text, afterMarker, meter);
-  if (!content) return null;
-  return anchoredMatch(text, content.fullEnd, [
+  if (content === null) return null;
+  return anchoredMatch(text, [
     text.slice(0, indentEnd),
     unordered,
     ordered,
-    content.value,
+    content,
   ]);
 }
 
@@ -115,8 +108,8 @@ export function matchHeadingLine(
   }
   if (hashEnd === 0 || text.charAt(hashEnd) === "#") return null;
   const content = matchTrailingContent(text, hashEnd, meter);
-  if (!content) return null;
-  return anchoredMatch(text, content.fullEnd, [text.slice(0, hashEnd), content.value]);
+  if (content === null) return null;
+  return anchoredMatch(text, [text.slice(0, hashEnd), content]);
 }
 
 function isTableCell(text: string, from: number, to: number, meter: LinearScanMeter | undefined): boolean {
@@ -185,18 +178,9 @@ class NextWhitespaceIndex {
   }
 }
 
-interface Delimiters {
-  readonly closeBracket: NextCharIndex;
-  readonly closeParen: NextCharIndex;
-  readonly newline: NextCharIndex;
-  readonly whitespace: NextWhitespaceIndex;
-}
-
-function delimiters(text: string, meter: LinearScanMeter | undefined): Delimiters {
+function delimiters(text: string, meter: LinearScanMeter | undefined) {
   return {
-    closeBracket: new NextCharIndex(text, meter),
-    closeParen: new NextCharIndex(text, meter),
-    newline: new NextCharIndex(text, meter),
+    chars: new NextCharIndex(text, meter),
     whitespace: new NextWhitespaceIndex(text, meter),
   };
 }
@@ -207,15 +191,12 @@ function replaceMatches(
   replacer: LinearMarkdownReplacer,
 ): string {
   let cursor = 0;
-  let from = 0;
   const output: string[] = [];
-  while (from < text.length) {
-    const match = findFrom(from);
+  while (cursor < text.length) {
+    const match = findFrom(cursor);
     if (!match) break;
     output.push(text.slice(cursor, match.index) + replacer(match));
-    const end = match.index + match.full.length;
-    cursor = end;
-    from = end;
+    cursor = match.index + match.full.length;
   }
   return cursor === 0 ? text : output.join("") + text.slice(cursor);
 }
@@ -237,21 +218,21 @@ export function replaceLinkedImages(
 ): string {
   const next = delimiters(text, meter);
   const at: MatchAt = (start) => {
-    const altEnd = next.closeBracket.next("]", start + 3);
+    const altEnd = next.chars.next("]", start + 3);
     if (altEnd === -1 || text.charAt(altEnd + 1) !== "(") return null;
     const imageHrefStart = altEnd + 2;
-    const imageHrefEnd = next.closeParen.next(")", imageHrefStart);
+    const imageHrefEnd = next.chars.next(")", imageHrefStart);
     if (imageHrefEnd === -1) return null;
     if (
       imageHrefEnd === imageHrefStart ||
-      hasBefore(next.newline.next("\n", imageHrefStart), imageHrefEnd) ||
+      hasBefore(next.chars.next("\n", imageHrefStart), imageHrefEnd) ||
       text.charAt(imageHrefEnd + 1) !== "]" ||
       text.charAt(imageHrefEnd + 2) !== "("
     ) {
       return null;
     }
     const hrefStart = imageHrefEnd + 3;
-    const hrefEnd = next.closeParen.next(")", hrefStart);
+    const hrefEnd = next.chars.next(")", hrefStart);
     if (hrefEnd === -1) return null;
     if (hrefEnd === hrefStart || hasBefore(next.whitespace.next(hrefStart), hrefEnd)) return null;
     return hrefEnd + 1;
@@ -264,7 +245,7 @@ export function replaceLinkedImages(
         if (text.startsWith("[![", start)) {
           const end = at(start);
           if (end !== null) return foundMatch(text, start, end);
-          if (next.closeBracket.next("]", start + 3) === -1 || next.closeParen.next(")", start + 3) === -1) {
+          if (next.chars.next("]", start + 3) === -1 || next.chars.next(")", start + 3) === -1) {
             return null;
           }
         }
@@ -275,26 +256,37 @@ export function replaceLinkedImages(
   );
 }
 
-/** Linear replacement for global /!\[[^\]]*\]\([^)\n]+\)/g. */
-export function replaceImages(
+// Memory keeps images as literal text and accepts empty destinations, but only on a single line.
+export function replaceMemoryImages(text: string, replacer: LinearMarkdownReplacer, meter?: LinearScanMeter): string {
+  return scanImages(text, "memory", replacer, meter);
+}
+
+export function replaceImages(text: string, replacer: LinearMarkdownReplacer, meter?: LinearScanMeter): string {
+  return scanImages(text, "files", replacer, meter);
+}
+
+function scanImages(
   text: string,
+  editor: "files" | "memory",
   replacer: LinearMarkdownReplacer,
   meter?: LinearScanMeter,
 ): string {
-  const next = delimiters(text, meter);
+  const chars = new NextCharIndex(text, meter);
   return replaceMatches(
     text,
     (from) => {
       for (let start = from; start < text.length; start += 1) {
         visit(meter);
         if (!text.startsWith("![", start)) continue;
-        const altEnd = next.closeBracket.next("]", start + 2);
+        const altEnd = chars.next("]", start + 2);
         if (altEnd === -1) return null;
         if (text.charAt(altEnd + 1) !== "(") continue;
+        if (editor === "memory" && hasBefore(chars.next("\n", start + 2), altEnd)) continue;
         const hrefStart = altEnd + 2;
-        const hrefEnd = next.closeParen.next(")", hrefStart);
+        const hrefEnd = chars.next(")", hrefStart);
         if (hrefEnd === -1) return null;
-        if (hrefEnd === hrefStart || hasBefore(next.newline.next("\n", hrefStart), hrefEnd)) continue;
+        if (editor === "files" && hrefEnd === hrefStart) continue;
+        if (hasBefore(chars.next("\n", hrefStart), hrefEnd)) continue;
         return foundMatch(text, start, hrefEnd + 1);
       }
       return null;
@@ -316,7 +308,7 @@ export function replaceFootnotes(
       for (let start = from; start < text.length; start += 1) {
         visit(meter);
         if (!text.startsWith("[^", start)) continue;
-        const end = next.closeBracket.next("]", start + 2);
+        const end = next.chars.next("]", start + 2);
         if (end === -1) return null;
         if (end === start + 2 || hasBefore(next.whitespace.next(start + 2), end)) continue;
         return foundMatch(text, start, end + 1);
@@ -340,17 +332,17 @@ export function replaceMarkdownLinks(
       for (let start = from; start < text.length; start += 1) {
         visit(meter);
         if (text.charAt(start) !== "[") continue;
-        const labelEnd = next.closeBracket.next("]", start + 1);
+        const labelEnd = next.chars.next("]", start + 1);
         if (labelEnd === -1) return null;
         if (
           labelEnd === start + 1 ||
-          hasBefore(next.newline.next("\n", start + 1), labelEnd) ||
+          hasBefore(next.chars.next("\n", start + 1), labelEnd) ||
           text.charAt(labelEnd + 1) !== "("
         ) {
           continue;
         }
         const hrefStart = labelEnd + 2;
-        const hrefEnd = next.closeParen.next(")", hrefStart);
+        const hrefEnd = next.chars.next(")", hrefStart);
         if (hrefEnd === -1) return null;
         if (hrefEnd === hrefStart || hasBefore(next.whitespace.next(hrefStart), hrefEnd)) continue;
         return foundMatch(text, start, hrefEnd + 1, [

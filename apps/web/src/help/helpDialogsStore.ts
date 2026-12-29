@@ -1,3 +1,4 @@
+import { subscribeToSet } from "../lib/subscribeToSet.ts";
 import { useSyncExternalStore } from "react";
 
 export type HelpTopicId =
@@ -49,12 +50,7 @@ export function closeHelpDialogs(): void {
   emit();
 }
 
-export function subscribeHelpDialogs(listener: () => void): () => void {
-  listeners.add(listener);
-  return () => {
-    listeners.delete(listener);
-  };
-}
+export const subscribeHelpDialogs = subscribeToSet(listeners);
 
 export function readHelpDialogsState(): HelpDialogsState {
   return state;

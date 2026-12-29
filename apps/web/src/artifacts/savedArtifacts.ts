@@ -1,4 +1,5 @@
 // UI saves leave no tool row, so this browser keeps the newest links by thread and source in localStorage.
+import { subscribeToSet } from "../lib/subscribeToSet.ts";
 import { useSyncExternalStore } from "react";
 import type { MachineRef } from "@goat2/contracts-rs";
 
@@ -58,10 +59,7 @@ export function rememberSavedArtifact(threadId: string, sourceKey: string, saved
   for (const listener of listeners) listener();
 }
 
-function subscribe(listener: () => void) {
-  listeners.add(listener);
-  return () => { listeners.delete(listener); };
-}
+const subscribe = subscribeToSet(listeners);
 
 export function useSavedArtifact(threadId: string | null, sourceKey: string | null): SavedArtifact | null {
   return useSyncExternalStore(

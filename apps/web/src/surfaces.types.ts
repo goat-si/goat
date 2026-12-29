@@ -50,8 +50,6 @@ export declare const V1Boundary: ComponentType<HTMLAttributes<HTMLDivElement>>;
 export declare const V1AppRootOverlay: ComponentType<{ readonly children?: ReactNode }>;
 /** Slice U1: App-root restart dialog, progress overlay, recovery banner, and post-update toast helper. */
 export declare const DesktopRestartCoordinator: ComponentType<{ readonly store?: import("./desktop/desktopUpdates.ts").DesktopUpdatesStore }>;
-export declare const RestartActiveWorkDialog: ComponentType<{ readonly store?: import("./desktop/desktopUpdates.ts").DesktopUpdatesStore }>;
-export declare const RestartProgressOverlay: ComponentType<{ readonly store?: import("./desktop/desktopUpdates.ts").DesktopUpdatesStore; readonly nowMs?: () => number }>;
 export declare const UpdateReadyBanner: ComponentType<{ readonly store?: import("./desktop/desktopUpdates.ts").DesktopUpdatesStore; readonly nowMs?: () => number }>;
 export declare const UpdateRecoveryBanner: ComponentType<{ readonly store?: import("./desktop/desktopUpdates.ts").DesktopUpdatesStore; readonly nowMs?: () => number }>;
 export declare function showUpdateAppliedToast(applied: import("./env.d.ts").AppliedDesktopUpdateInfo, onWhatsChanged?: () => void): void;

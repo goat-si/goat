@@ -3,6 +3,7 @@
 // first (tearing down Host A's tunnel, revoking Host A's asset blobs, and discarding Host A's memory outbox,
 // threads, cards, and feeds) and mounts a clean `HostClient` for Host B so cross-host state/outbox leakage is
 // impossible. Subscribed via `useSyncExternalStore` in `HostProvider` (zero React `useEffect` hooks).
+import { subscribeToSet } from "../lib/subscribeToSet.ts";
 import { HostClient } from "../host/client.ts";
 import { memoryStorage } from "../host/outbox.ts";
 import {
@@ -109,12 +110,7 @@ export function createHostedSessionController(
   const unsubscribeAuth = subscribeHostedAuth(syncWithAuth);
 
   return {
-    subscribe(listener) {
-      listeners.add(listener);
-      return () => {
-        listeners.delete(listener);
-      };
-    },
+    subscribe: subscribeToSet(listeners),
     getSnapshot: () => currentEntry,
     dispose() {
       if (disposed) return;

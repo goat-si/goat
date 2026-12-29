@@ -4,6 +4,7 @@
 // and subscriber notifications so Retry updates rendered media immediately without disconnect races.
 // P3-F: a Files tab's viewer mints its images, PDFs and large-file pages here, with the tab's folder.
 // Listed in docs/PROVENANCE.md (v1 bridge table).
+import { subscribeToSet } from "../lib/subscribeToSet.ts";
 import type { AssetResource, EnvironmentId } from "@goat2/contracts";
 import { useEffect, useSyncExternalStore } from "react";
 import type { HostClient } from "../host/client.ts";
@@ -67,12 +68,7 @@ function emitCacheChange(): void {
   for (const listener of cacheListeners) listener();
 }
 
-function subscribeCache(listener: () => void): () => void {
-  cacheListeners.add(listener);
-  return () => {
-    cacheListeners.delete(listener);
-  };
-}
+const subscribeCache = subscribeToSet(cacheListeners);
 
 function getCacheVersion(): number {
   return cacheVersion;

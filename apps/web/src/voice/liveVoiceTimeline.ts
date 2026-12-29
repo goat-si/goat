@@ -1,6 +1,7 @@
 // The Live transcript as an external store: the shared reducer (@goat2/client/live-transcript) holds the live
 // session, and finished sessions of the same call (before a reconnect or a target change) stay on screen as
 // history. Rows subscribe by id, so one delta re-renders one row. Lazy: reached only from the Live chunk.
+import { subscribeToSet } from "../lib/subscribeToSet.ts";
 import { useSyncExternalStore } from "react";
 import {
   createLiveTimeline,
@@ -344,12 +345,7 @@ export function endLiveTimeline(): void {
   publish();
 }
 
-function subscribe(listener: () => void): () => void {
-  listeners.add(listener);
-  return () => {
-    listeners.delete(listener);
-  };
-}
+const subscribe = subscribeToSet(listeners);
 
 export function useLiveTimelineItem(id: string): LiveTimelineItem | undefined {
   return useSyncExternalStore(subscribe, () => publishedById.get(id), () => undefined);

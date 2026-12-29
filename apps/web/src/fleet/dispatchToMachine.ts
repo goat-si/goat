@@ -1,3 +1,4 @@
+import { subscribeToSet } from "../lib/subscribeToSet.ts";
 import { useSyncExternalStore } from "react";
 import type { MachineRef, Project as WireProject } from "@goat2/contracts-rs";
 import type { HostClient } from "../host/client.ts";
@@ -43,12 +44,7 @@ export function clearMachineDispatchHighlight(): void {
   emitHighlight();
 }
 
-function subscribeHighlight(listener: () => void): () => void {
-  highlightListeners.add(listener);
-  return () => {
-    highlightListeners.delete(listener);
-  };
-}
+const subscribeHighlight = subscribeToSet(highlightListeners);
 
 function readHighlight(): MachineDispatchHighlight | null {
   return highlight;

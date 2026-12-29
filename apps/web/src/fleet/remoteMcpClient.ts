@@ -1,6 +1,7 @@
 // Never persists minted g2mcp_ tokens to disk, localStorage, or URLs.
+import { authHeaders } from "../host/authHeaders.ts";
 import { useSyncExternalStore } from "react";
-import { resolveHostHttpConfig, type FleetHostHttpConfig } from "./fleetControlClient.ts";
+import { createHostHttpSource, type FleetHostHttpConfig, type HostHttpTarget } from "./fleetControlClient.ts";
 import { asRecord, asNonEmptyString as asString } from "~/lib/records.ts";
 
 export type RemoteMcpScope = "mcp:read" | "mcp:read mcp:act" | "mcp:full";
@@ -102,12 +103,6 @@ export function parseRemoteMcpStatus(raw: unknown): RemoteMcpStatusPayload | nul
   };
 }
 
-function authHeaders(token: string, json = false): Record<string, string> {
-  const headers: Record<string, string> = { Authorization: `Bearer ${token}` };
-  if (json) headers["Content-Type"] = "application/json";
-  return headers;
-}
-
 async function readError(res: Response, fallback: string): Promise<string> {
   try {
     const body = asRecord(await res.json());
@@ -126,7 +121,7 @@ export async function fetchRemoteMcpStatus(
   const res = await fetchImpl(`${config.baseUrl}/api/fleet/remote-mcp/status`, {
     method: "GET",
     cache: "no-store",
-    headers: authHeaders(config.token),
+    headers: authHeaders(config.token, false, "include"),
   });
   if (!res.ok) throw new Error(await readError(res, `remote mcp status failed (${res.status})`));
   const parsed = parseRemoteMcpStatus(await res.json());
@@ -142,7 +137,7 @@ export async function saveRemoteMcpSettings(
   const res = await fetchImpl(`${config.baseUrl}/api/fleet/remote-mcp/settings`, {
     method: "POST",
     cache: "no-store",
-    headers: authHeaders(config.token, true),
+    headers: authHeaders(config.token, true, "include"),
     body: JSON.stringify(update),
   });
   if (!res.ok) throw new Error(await readError(res, `remote mcp settings failed (${res.status})`));
@@ -164,7 +159,7 @@ export async function mintRemoteMcpGrant(
   const res = await fetchImpl(`${config.baseUrl}/api/fleet/remote-mcp/grants`, {
     method: "POST",
     cache: "no-store",
-    headers: authHeaders(config.token, true),
+    headers: authHeaders(config.token, true, "include"),
     body: JSON.stringify(input),
   });
   if (!res.ok) throw new Error(await readError(res, `client token creation failed (${res.status})`));
@@ -183,7 +178,7 @@ export async function revokeRemoteMcpGrant(
   const res = await fetchImpl(`${config.baseUrl}/api/fleet/remote-mcp/revoke`, {
     method: "POST",
     cache: "no-store",
-    headers: authHeaders(config.token, true),
+    headers: authHeaders(config.token, true, "include"),
     body: JSON.stringify({ grantId }),
   });
   if (!res.ok) throw new Error(await readError(res, `revoke failed (${res.status})`));
@@ -196,7 +191,7 @@ export async function revokeAllRemoteMcpGrants(
   const res = await fetchImpl(`${config.baseUrl}/api/fleet/remote-mcp/revoke-all`, {
     method: "POST",
     cache: "no-store",
-    headers: authHeaders(config.token, true),
+    headers: authHeaders(config.token, true, "include"),
     body: JSON.stringify({}),
   });
   if (!res.ok) throw new Error(await readError(res, `revoke-all failed (${res.status})`));
@@ -278,10 +273,9 @@ const INITIAL_SNAPSHOT: RemoteMcpStoreSnapshot = {
 let storeState: RemoteMcpStoreSnapshot = INITIAL_SNAPSHOT;
 const listeners = new Set<() => void>();
 let hydratedBase: string | null = null;
-let testConfigOverride: FleetHostHttpConfig | null | undefined;
-let testFetchOverride: FetchLike | undefined;
+const { activeConfig, activeFetch, resetHttpForTests } = createHostHttpSource(() => targetOverride);
 /** Another machine whose Remote MCP Connect this store reads and changes (Fleet > Routing scoped to it); null: this host. */
-let targetOverride: { readonly config: FleetHostHttpConfig; readonly fetchImpl: FetchLike } | null = null;
+let targetOverride: HostHttpTarget | null = null;
 /** Bumped on every target switch: an answer from an earlier target never lands in the current view. */
 let targetGeneration = 0;
 
@@ -291,7 +285,7 @@ export function remoteMcpTargetGeneration(): number {
 }
 
 /** Point the store at another machine (or back at this host with null); the next read starts fresh. */
-export function setRemoteMcpTarget(target: { readonly config: FleetHostHttpConfig; readonly fetchImpl: FetchLike } | null): void {
+export function setRemoteMcpTarget(target: HostHttpTarget | null): void {
   if ((target?.config.baseUrl ?? null) === (targetOverride?.config.baseUrl ?? null)) return;
   targetOverride = target;
   targetGeneration += 1;
@@ -304,16 +298,6 @@ export function setRemoteMcpTarget(target: { readonly config: FleetHostHttpConfi
 function emit(next: RemoteMcpStoreSnapshot): void {
   storeState = next;
   for (const listener of listeners) listener();
-}
-
-function activeConfig(): FleetHostHttpConfig | null {
-  if (targetOverride) return targetOverride.config;
-  if (testConfigOverride !== undefined) return testConfigOverride;
-  return resolveHostHttpConfig();
-}
-
-function activeFetch(): FetchLike {
-  return targetOverride?.fetchImpl ?? testFetchOverride ?? globalThis.fetch;
 }
 
 export function configureRemoteMcpFakeMode(enabled: boolean, variant: RemoteMcpFakeVariant = "active"): void {
@@ -540,7 +524,6 @@ export function __resetRemoteMcpStoreForTests(opts?: {
   readonly fetchImpl?: FetchLike;
 }): void {
   hydratedBase = null;
-  testConfigOverride = opts?.config;
-  testFetchOverride = opts?.fetchImpl;
+  resetHttpForTests(opts);
   emit(opts?.snapshot ?? INITIAL_SNAPSHOT);
 }

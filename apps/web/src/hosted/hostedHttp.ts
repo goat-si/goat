@@ -1,5 +1,6 @@
 // Hosted windows use the connected host's E2EE Pen session. Other windows use hostHttpBase.
 // Keep the blob cache out of the web entry and preload it when HostProvider registers a source.
+import { subscribeToSet } from "../lib/subscribeToSet.ts";
 
 /** The Pen service origin requests to the host are made against (hostedPenTransport.ts PEN_SERVICE_HTTP_ORIGIN). */
 export const HOSTED_HTTP_ORIGIN = "http://goat2.pen";
@@ -27,20 +28,10 @@ export function registerHostedBlobCacheClear(clear: () => void): void {
 }
 
 /** Registers a callback invoked whenever hosted asset blobs are revoked (host switch, sign-out, disconnect). */
-export function onClearHostedAssetBlobs(listener: () => void): () => void {
-  blobClearListeners.add(listener);
-  return () => {
-    blobClearListeners.delete(listener);
-  };
-}
+export const onClearHostedAssetBlobs = subscribeToSet(blobClearListeners);
 
 /** Registers a callback invoked whenever the hosted Pen HTTP transport becomes open/ready after connect or reconnect. */
-export function onHostedHttpReady(listener: () => void): () => void {
-  httpReadyListeners.add(listener);
-  return () => {
-    httpReadyListeners.delete(listener);
-  };
-}
+export const onHostedHttpReady = subscribeToSet(httpReadyListeners);
 
 export function notifyHostedHttpReady(): void {
   for (const listener of httpReadyListeners) {

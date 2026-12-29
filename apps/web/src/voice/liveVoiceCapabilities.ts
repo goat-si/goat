@@ -1,3 +1,4 @@
+import { subscribeToSet } from "../lib/subscribeToSet.ts";
 import { useSyncExternalStore } from "react";
 import type { LiveV2Capabilities, LiveVoiceBargeInResponse, LiveVoiceCapabilitiesSnapshot, LiveVoiceTransportKind } from "@goat2/contracts-rs";
 import { subscribeDesktopHostEndpoint } from "../host/desktopHostEndpoint.ts";
@@ -32,12 +33,7 @@ const capListeners = new Set<() => void>();
 let stopCapEndpointWatch: (() => void) | null = null;
 const endpointResetHooks = new Set<() => void>();
 
-export function registerLiveVoiceEndpointResetHook(hook: () => void): () => void {
-  endpointResetHooks.add(hook);
-  return () => {
-    endpointResetHooks.delete(hook);
-  };
-}
+export const registerLiveVoiceEndpointResetHook = subscribeToSet(endpointResetHooks);
 
 function notifyCapListeners(): void {
   // A host that offers Live only on the v2 wire still has a way to start a call.

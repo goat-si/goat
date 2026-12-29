@@ -1,4 +1,5 @@
 // Combine client fonts and layout with the host palette and device-local motion and typography preferences.
+import { subscribeToSet } from "../lib/subscribeToSet.ts";
 import {
   DEFAULT_LAYOUT,
   applyLayoutToDom,
@@ -102,12 +103,7 @@ export function setReducedMotion(enabled: boolean): boolean {
   return persisted;
 }
 
-export function subscribeReducedMotion(listener: () => void): () => void {
-  reducedMotionListeners.add(listener);
-  return () => {
-    reducedMotionListeners.delete(listener);
-  };
-}
+export const subscribeReducedMotion = subscribeToSet(reducedMotionListeners);
 
 export function useReducedMotion(): boolean {
   return useSyncExternalStore(subscribeReducedMotion, getReducedMotion, () => false);

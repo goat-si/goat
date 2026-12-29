@@ -1,3 +1,4 @@
+import { subscribeToSet } from "../lib/subscribeToSet.ts";
 import { useSyncExternalStore } from "react";
 
 // The section selected by + is local to this window and independent of the project and folder.
@@ -20,10 +21,7 @@ export function setPendingTopSection(section: { readonly id: string; readonly ti
   pending = section === null ? null : { id: section.id, title: section.title };
   for (const listener of listeners) listener();
 }
-function subscribe(listener: () => void) {
-  listeners.add(listener);
-  return () => { listeners.delete(listener); };
-}
+const subscribe = subscribeToSet(listeners);
 // The sections store (topSections.ts, loaded with the sidebar that sets every pick) registers how a started thread joins
 // its section, so the thread view that starts it never loads that store.
 let join: ((sectionId: string, key: string) => void) | null = null;

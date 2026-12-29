@@ -12,7 +12,7 @@ import {
   replaceRawInlineHtml,
   type LinearMarkdownMatch,
   type LinearMarkdownReplacer,
-} from "./markdownWysiwygLinear";
+} from "~/lib/markdownLinear.ts";
 
 const TABLE_SEPARATOR_RE = /^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)*\|?\s*$/;
 const TASK_ITEM_RE = /^(\s*)[-*+]\s+\[([ xX])\]\s+(.*)$/;

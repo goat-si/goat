@@ -1,5 +1,6 @@
 // Microphone capture through an AudioWorklet. Constraints, the cold-microphone zero skip and the recording cap follow
 // GOAT 1 apps/web/src/lib/voiceRecorder.ts:231-233,289-290,331-338 @ 916b5ccc1b2.
+import { subscribeToSet } from "../lib/subscribeToSet.ts";
 import workletUrl from "./pcmCaptureWorkletUrl.ts";
 
 export interface VoiceCaptureOptions {
@@ -37,12 +38,7 @@ export function isVoiceActive(): boolean {
   return activeVoiceCaptures > 0;
 }
 
-export function subscribeVoiceActivity(listener: () => void): () => void {
-  voiceActivityListeners.add(listener);
-  return () => {
-    voiceActivityListeners.delete(listener);
-  };
-}
+export const subscribeVoiceActivity = subscribeToSet(voiceActivityListeners);
 
 function noteVoiceCaptureDelta(delta: 1 | -1): void {
   const prev = activeVoiceCaptures > 0;

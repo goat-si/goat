@@ -1,3 +1,4 @@
+import { subscribeToSet } from "../lib/subscribeToSet.ts";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { AcpRegistrySearchAgent, AcpRegistrySearchResult, ServerProviderEntry } from "./wire.ts";
 import { useProviderCall } from "./context.tsx";
@@ -24,12 +25,7 @@ function setAction(next: CatalogActionState) {
   for (const listener of actionListeners) listener();
 }
 
-const subscribeAction = (listener: () => void) => {
-  actionListeners.add(listener);
-  return () => {
-    actionListeners.delete(listener);
-  };
-};
+const subscribeAction = subscribeToSet(actionListeners);
 
 export const useCatalogAction = (): CatalogActionState =>
   useSyncExternalStore(subscribeAction, () => action);

@@ -1,5 +1,6 @@
 // The one in-memory draft store for secret request cards. The composer writes a pasted key into it when the
 // person chooses to fill an open card, and the card reads it. Nothing here is saved or synced.
+import { subscribeToSet } from "../lib/subscribeToSet.ts";
 import { useSyncExternalStore } from "react";
 import {
   createSecretRequestDraftStore,
@@ -74,12 +75,7 @@ export function registerVisibleSecretCard(card: VisibleSecretCard): () => void {
   };
 }
 
-function subscribeVisible(listener: () => void): () => void {
-  visibleListeners.add(listener);
-  return () => {
-    visibleListeners.delete(listener);
-  };
-}
+const subscribeVisible = subscribeToSet(visibleListeners);
 
 function onlyVisibleCard(threadId: string | null): VisibleSecretCard | null {
   if (threadId === null) return null;

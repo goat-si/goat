@@ -1,3 +1,4 @@
+import { subscribeToSet } from "../lib/subscribeToSet.ts";
 import type { useWebT } from "../i18n/index.ts";
 import { type SnapshotSource, useSelectedSnapshot } from "../lib/selectedSnapshot.ts";
 
@@ -496,12 +497,7 @@ export function toggleHostedFleetPause(nodeId: string): void {
   });
 }
 
-function subscribeHosted(listener: () => void): () => void {
-  hostedListeners.add(listener);
-  return () => {
-    hostedListeners.delete(listener);
-  };
-}
+const subscribeHosted = subscribeToSet(hostedListeners);
 
 export function getHostedWorkspaceSnapshot(): HostedWorkspaceSnapshot {
   return hostedState;

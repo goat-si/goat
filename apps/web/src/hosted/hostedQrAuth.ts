@@ -4,6 +4,7 @@
 // `@goat2/shared/qrApproval`, displays a 60s QR URI (`goat2-approve:web/v1?...`, NEVER containing
 // the 2-digit numberMatch), polls `/v1/web/qr/poll` with an Ed25519 PoP signature, and wipes
 // private key material best-effort on pagehide / beforeunload / bfcache restore / expiry / cancel.
+import { subscribeToSet } from "../lib/subscribeToSet.ts";
 import { type SnapshotSource, useSelectedSnapshot } from "../lib/selectedSnapshot.ts";
 import { toBase64Url } from "@goat2/pen-protocol/client/bytes";
 import { generateEd25519, generateX25519, KEY_LENGTH, type KeyPair } from "@goat2/pen-protocol/client/crypto";
@@ -671,12 +672,7 @@ export function getHostedQrLoginSnapshot(): HostedQrLoginSnapshot {
   return qrState;
 }
 
-export function subscribeHostedQrLogin(listener: () => void): () => void {
-  qrListeners.add(listener);
-  return () => {
-    qrListeners.delete(listener);
-  };
-}
+export const subscribeHostedQrLogin = subscribeToSet(qrListeners);
 
 const HOSTED_QR_LOGIN_STORE: SnapshotSource<HostedQrLoginSnapshot> = { subscribe: subscribeHostedQrLogin, getSnapshot: getHostedQrLoginSnapshot };
 

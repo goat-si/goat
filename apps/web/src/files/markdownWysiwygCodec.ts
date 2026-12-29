@@ -11,7 +11,7 @@ import {
   replaceLinkedImages,
   replaceMarkdownLinks,
   replaceRawInlineHtml,
-} from "./markdownWysiwygLinear";
+} from "~/lib/markdownLinear.ts";
 import { escapeHtml } from "~/lib/markdownScan.ts";
 
 export type RawMarkdownBlockKind = "table" | "mermaid" | "html" | "math" | "callout" | "raw";

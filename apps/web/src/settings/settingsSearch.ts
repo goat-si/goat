@@ -51,7 +51,7 @@ export type SettingsPagePath =
   | "/settings/about"
   | "/settings/security-system";
 
-export type SettingsSearchScope = "host" | "device" | "page";
+type SettingsSearchScope = "host" | "device" | "page";
 
 export interface SettingsSearchEntry {
   readonly id: string;
@@ -72,7 +72,7 @@ export interface SettingsSearchEntry {
   readonly openAtLoginOnly?: boolean;
 }
 
-export interface GeneralSectionAnchor {
+interface GeneralSectionAnchor {
   readonly id: string;
   readonly label: string;
 }

@@ -258,7 +258,11 @@ const GOAT_LIVE_VISUAL_BOOTSTRAP_SCRIPT = [
   "})();",
 ].join("\n");
 
-export const GOAT_LIVE_VISUAL_BOOTSTRAP_HTML = `<style id="goat-theme">${DEFAULT_THEME_VARS_CSS}</style><style id="goat-live-visual-kit">${GOAT_LIVE_VISUAL_KIT_CSS}</style><script>${GOAT_LIVE_VISUAL_BOOTSTRAP_SCRIPT}</script>`;
+function bootstrapHtml(themeVarsCss: string): string {
+  return `<style id="goat-theme">${themeVarsCss}</style><style id="goat-live-visual-kit">${GOAT_LIVE_VISUAL_KIT_CSS}</style><script>${GOAT_LIVE_VISUAL_BOOTSTRAP_SCRIPT}</script>`;
+}
+
+export const GOAT_LIVE_VISUAL_BOOTSTRAP_HTML = bootstrapHtml(DEFAULT_THEME_VARS_CSS);
 
 /**
  * Builds the 1-time opaque-origin `srcdoc` HTML shell exclusively for live visuals (the dialogs' fallback, "Save as artifact", the built shell file).
@@ -272,8 +276,6 @@ export function buildLiveVisualShellHtml(
   const hcAttr = initialTheme?.highContrast === true ? ' data-high-contrast="true"' : "";
   const rmAttr = initialTheme?.reducedMotion === true ? ' data-reduced-motion="true"' : "";
   const densityAttr = options?.compact === true ? ' data-density="compact"' : "";
-  const themeVarsCss = initialTheme ? rootRule(initialTheme) : DEFAULT_THEME_VARS_CSS;
-  const initialStyle = `<style id="goat-theme">${themeVarsCss}</style><style id="goat-live-visual-kit">${GOAT_LIVE_VISUAL_KIT_CSS}</style><script>${GOAT_LIVE_VISUAL_BOOTSTRAP_SCRIPT}</script>`;
   return [
     "<!doctype html>",
     `<html class="${mode}" data-theme="${mode}" data-goat-live-visual="1"${hcAttr}${rmAttr}>`,
@@ -282,7 +284,7 @@ export function buildLiveVisualShellHtml(
     '<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">',
     '<meta http-equiv="x-dns-prefetch-control" content="off">',
     `<meta http-equiv="Content-Security-Policy" content="${GOAT_VIZ_CSP}">`,
-    initialStyle,
+    initialTheme ? bootstrapHtml(rootRule(initialTheme)) : GOAT_LIVE_VISUAL_BOOTSTRAP_HTML,
     "</head>",
     `<body><div id="goat-viz-root"${densityAttr}></div></body>`,
     "</html>",

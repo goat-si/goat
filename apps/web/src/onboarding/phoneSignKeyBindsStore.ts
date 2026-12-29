@@ -1,7 +1,7 @@
 // LocalUiOnly confirmations prevent trusting a phone signing key on first use.
 // Poll only while visible and without phoneSignKeyBindsPush (older hosts or standalone subscriptions).
 import { visibleInterval } from "../lib/visibleInterval.ts";
-import { resolveHostHttpConfig, type FleetHostHttpConfig } from "../fleet/fleetControlClient.ts";
+import { createHostHttpSource, type FleetHostHttpConfig } from "../fleet/fleetControlClient.ts";
 import {
   answerPendingPhoneSignKeyBind,
   fetchPendingPhoneSignKeyBinds,
@@ -21,17 +21,7 @@ let requests: ReadonlyArray<PendingPhoneSignKeyBind> = EMPTY;
 const listeners = new Set<() => void>();
 let stopPolling: (() => void) | null = null;
 let inFlight = false;
-let testConfigOverride: FleetHostHttpConfig | null | undefined;
-let testFetchOverride: FetchLike | undefined;
-
-function activeConfig(): FleetHostHttpConfig | null {
-  if (testConfigOverride !== undefined) return testConfigOverride;
-  return resolveHostHttpConfig();
-}
-
-function activeFetch(): FetchLike {
-  return testFetchOverride ?? globalThis.fetch;
-}
+const { activeConfig, activeFetch, resetHttpForTests } = createHostHttpSource();
 
 function emitStandalone(next: ReadonlyArray<PendingPhoneSignKeyBind>): void {
   if (sameJsonList(next, requests)) return;
@@ -66,11 +56,11 @@ export const phoneSignKeyBindsStoreFor = createClientPhoneStoreFactory<PendingPh
   empty: EMPTY,
   pollMs: FALLBACK_POLL_INTERVAL_MS,
   getConfig: activeConfig,
-  getFetch: () => activeFetch(),
+  getFetch: activeFetch,
   pushKey: "phoneSignKeyBindsPush",
   listKey: "phoneSignKeyBinds",
-  fetchFallback: (c, f) => fetchPendingPhoneSignKeyBinds(c, f ?? globalThis.fetch),
-  answerRemote: (c, id, accept, f) => answerPendingPhoneSignKeyBind(c, id, accept, f ?? globalThis.fetch),
+  fetchFallback: fetchPendingPhoneSignKeyBinds,
+  answerRemote: answerPendingPhoneSignKeyBind,
   answerNoop: (bindId, accept) => phoneSignKeyBindsStore.answer(bindId, accept),
   idOf: (e) => e.bindId,
 });
@@ -124,8 +114,7 @@ export const phoneSignKeyBindsStore = {
     stopPolling?.();
     stopPolling = null;
     inFlight = false;
-    testConfigOverride = opts?.config;
-    testFetchOverride = opts?.fetchImpl;
+    resetHttpForTests(opts);
     requests = opts?.requests && opts.requests.length > 0 ? opts.requests : EMPTY;
     for (const listener of listeners) listener();
   },

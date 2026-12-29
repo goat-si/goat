@@ -2,7 +2,7 @@
 // When hidden, stop entirely unless signed in. A single chained 15 s timer keeps pairing
 // requests ready on return without overlapping requests.
 import { visibleInterval } from "../lib/visibleInterval.ts";
-import { resolveHostHttpConfig, type FleetHostHttpConfig } from "../fleet/fleetControlClient.ts";
+import { createHostHttpSource, type FleetHostHttpConfig } from "../fleet/fleetControlClient.ts";
 import { getCloudAccountHttpBridge } from "../auth/cloudAccountClient.ts";
 import {
   answerPhoneAccountAdmit,
@@ -29,17 +29,7 @@ let stopLifecycleWatchers: (() => void) | null = null;
 let inFlight = false;
 let pollGeneration = 0;
 let lastAccountId: string | null = null;
-let testConfigOverride: FleetHostHttpConfig | null | undefined;
-let testFetchOverride: FetchLike | undefined;
-
-function activeConfig(): FleetHostHttpConfig | null {
-  if (testConfigOverride !== undefined) return testConfigOverride;
-  return resolveHostHttpConfig();
-}
-
-function activeFetch(): FetchLike | undefined {
-  return testFetchOverride;
-}
+const { activeConfig, activeFetch, resetHttpForTests } = createHostHttpSource();
 
 function isPageHidden(): boolean {
   return typeof document !== "undefined" && document.visibilityState === "hidden";
@@ -94,10 +84,7 @@ async function pollStandaloneOnce(): Promise<void> {
   const gen = pollGeneration;
   inFlight = true;
   try {
-    const fetchImpl = activeFetch();
-    const next = fetchImpl
-      ? await fetchPhoneAccountAdmits(config, fetchImpl)
-      : await fetchPhoneAccountAdmits(config);
+    const next = await fetchPhoneAccountAdmits(config, activeFetch());
     if (gen !== pollGeneration || listeners.size === 0) return;
     emitStandalone(next);
   } catch {
@@ -182,8 +169,8 @@ export const phoneAccountAdmitsStoreFor = createClientPhoneStoreFactory<PhoneAcc
   getFetch: activeFetch,
   pushKey: "phoneAccountAdmitsPush",
   listKey: "phoneAccountAdmits",
-  fetchFallback: (c, f) => (f ? fetchPhoneAccountAdmits(c, f) : fetchPhoneAccountAdmits(c)),
-  answerRemote: (c, id, accept, f) => (f ? answerPhoneAccountAdmit(c, id, accept, f) : answerPhoneAccountAdmit(c, id, accept)),
+  fetchFallback: fetchPhoneAccountAdmits,
+  answerRemote: answerPhoneAccountAdmit,
   answerNoop: (id, accept) => phoneAccountAdmitsStore.answer(id, accept),
   idOf: (r) => r.id,
 });
@@ -207,10 +194,7 @@ export const phoneAccountAdmitsStore = {
   async answer(id: string, accept: boolean): Promise<{ readonly ok: true; readonly state: string } | { readonly ok: false; readonly message: string }> {
     const config = activeConfig();
     if (!config) return { ok: false, message: "Local host unavailable." };
-    const fetchImpl = activeFetch();
-    const result = fetchImpl
-      ? await answerPhoneAccountAdmit(config, id, accept, fetchImpl)
-      : await answerPhoneAccountAdmit(config, id, accept);
+    const result = await answerPhoneAccountAdmit(config, id, accept, activeFetch());
     if (result.ok) {
       emitStandalone(requests.filter((r) => r.id !== id));
     }
@@ -222,8 +206,7 @@ export const phoneAccountAdmitsStore = {
     readonly fetchImpl?: FetchLike;
   }): void {
     stopAllStandalonePolling();
-    testConfigOverride = opts?.config;
-    testFetchOverride = opts?.fetchImpl;
+    resetHttpForTests(opts);
     requests = opts?.requests && opts.requests.length > 0 ? opts.requests : EMPTY;
     for (const listener of listeners) listener();
   },

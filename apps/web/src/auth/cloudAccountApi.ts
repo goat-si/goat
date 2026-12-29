@@ -1,4 +1,5 @@
 // Pure HTTP client helpers for GOAT 2 local host `/api/account/*` routes (Bearer ui_token).
+import { authHeaders } from "../host/authHeaders.ts";
 import type { FleetHostHttpConfig } from "../fleet/fleetControlClient.ts";
 import { asNonEmptyString as asString, asRecord } from "~/lib/records.ts";
 import {
@@ -13,13 +14,6 @@ import {
 import { webT } from "../i18n/index.ts";
 
 export type FetchLike = typeof fetch;
-
-export function authHeaders(token: string, jsonBody = false): Record<string, string> {
-  const headers: Record<string, string> = {};
-  if (token.length > 0) headers.Authorization = `Bearer ${token}`;
-  if (jsonBody) headers["Content-Type"] = "application/json";
-  return headers;
-}
 
 export class AccountHttpError extends Error {
   readonly status: number;

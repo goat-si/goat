@@ -1,3 +1,4 @@
+import { subscribeToSet } from "../lib/subscribeToSet.ts";
 import { resolveLocale } from "@goat2/client/locales";
 import { getTranslationsSnapshot } from "gt-react";
 
@@ -94,12 +95,7 @@ export function whenLocaleReady(): Promise<void> {
   return loadLocale(locale).then(() => activateLocale(locale));
 }
 
-export function subscribeI18n(listener: () => void): () => void {
-  listeners.add(listener);
-  return () => {
-    listeners.delete(listener);
-  };
-}
+export const subscribeI18n = subscribeToSet(listeners);
 
 export function getI18nSnapshot(): I18nSnapshot {
   return snapshot;

@@ -1,5 +1,6 @@
 // Leaf VCS client/ref state and Git branch command helpers shared by `state/vcs.ts` and UI seams
 // (keeps `state/vcs.ts` <-> `palette/branchDelete.tsx` acyclic).
+import { subscribeToSet } from "../lib/subscribeToSet.ts";
 import type { EnvironmentId, VcsListRefsInput, VcsListRefsResult, VcsRef } from "@goat2/contracts";
 import type {
   GitCheckoutBranchResult,
@@ -49,12 +50,7 @@ export function bumpGoat2Refs(): void {
   refsRevision++;
   for (const listener of refsListeners) listener();
 }
-export function subscribeGoat2Refs(listener: () => void): () => void {
-  refsListeners.add(listener);
-  return () => {
-    refsListeners.delete(listener);
-  };
-}
+export const subscribeGoat2Refs = subscribeToSet(refsListeners);
 export function goat2RefsRevision(): number {
   return refsRevision;
 }

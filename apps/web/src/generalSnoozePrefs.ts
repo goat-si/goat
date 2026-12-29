@@ -3,6 +3,7 @@
 // apps/web/src/components/useSnoozePresetLabel.ts (@916b5ccc1b2, MIT; docs/PROVENANCE.md).
 // Host-backed (C5-32, goat2 c710ca5002b): the values are the host's HostSettings.snoozePresets /
 // snoozeLimitedThreads / autoResumeLimitedThreads, fed by connectSnoozeSettings (App.tsx) and saved with update_settings.
+import { subscribeToSet } from "./lib/subscribeToSet.ts";
 import { useSyncExternalStore } from "react";
 import { type SnapshotSource, useSelectedSnapshot } from "./lib/selectedSnapshot.ts";
 import { webT, type WebTranslationKey } from "./i18n/index.ts";
@@ -145,12 +146,7 @@ export function getSnoozeSettingsStore(): SnoozeStore {
   return store;
 }
 
-export function subscribeSnoozeSettings(listener: () => void): () => void {
-  listeners.add(listener);
-  return () => {
-    listeners.delete(listener);
-  };
-}
+export const subscribeSnoozeSettings = subscribeToSet(listeners);
 
 /** Optimistic saves roll back on refusal and report the host's message. False means no request was sent. */
 export function updateSnoozeSettings(

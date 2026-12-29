@@ -1,3 +1,4 @@
+import { subscribeToSet } from "./lib/subscribeToSet.ts";
 import {
   KeybindingRule,
   type KeybindingCommand,
@@ -30,17 +31,17 @@ export const KEYBINDINGS_STORAGE_KEY = "goat2:keybindings.v1";
 export const KEYBINDINGS_HOST_MOVED_KEY = "goat2:keybindings.hostMoved.v1";
 export const DEFAULT_HOST_KEYBINDINGS_CONFIG_PATH = "~/.goat2/keybindings.json";
 
-export type KeybindingMutationResult =
+type KeybindingMutationResult =
   | { readonly ok: true; readonly keybindings: ResolvedKeybindingsConfig }
   | { readonly ok: false; readonly error: string };
 
-export interface HostKeybindingsLoadResult {
+interface HostKeybindingsLoadResult {
   readonly rules: ReadonlyArray<KeybindingRule>;
   readonly configPath?: string | null | undefined;
   readonly supported?: boolean | undefined;
 }
 
-export interface HostKeybindingsSaveResult {
+interface HostKeybindingsSaveResult {
   readonly ok: boolean;
   readonly configPath?: string | null | undefined;
   readonly error?: string | undefined;
@@ -53,7 +54,7 @@ export interface HostKeybindingsBridge {
   save(rules: ReadonlyArray<KeybindingRule>): Promise<HostKeybindingsSaveResult>;
 }
 
-export interface KeybindingsHostCommandResult {
+interface KeybindingsHostCommandResult {
   readonly ok: boolean;
   readonly value?: unknown;
   readonly error?: {
@@ -67,7 +68,7 @@ export interface KeybindingsHostClientLike {
   getSnapshot?: () => { readonly connection?: string | undefined } | undefined;
 }
 
-export interface CreateHostKeybindingsBridgeOptions {
+interface CreateHostKeybindingsBridgeOptions {
   readonly configPath?: string | undefined;
   readonly dataDir?: string | undefined;
 }
@@ -108,7 +109,7 @@ function encodeWhenAst(node: KeybindingWhenNode): string {
   }
 }
 
-export function keybindingRuleIdentity(rule: KeybindingRule): string {
+function keybindingRuleIdentity(rule: KeybindingRule): string {
   const shortcut = parseKeybindingShortcut(rule.key);
   const key = (shortcut && encodeShortcut(shortcut)) ?? rule.key;
   if (rule.when === undefined) return JSON.stringify([rule.command, key, null]);
@@ -116,7 +117,7 @@ export function keybindingRuleIdentity(rule: KeybindingRule): string {
   return JSON.stringify([rule.command, key, whenAst ? encodeWhenAst(whenAst) : rule.when]);
 }
 
-export function isSameKeybindingRule(left: KeybindingRule, right: KeybindingRule): boolean {
+function isSameKeybindingRule(left: KeybindingRule, right: KeybindingRule): boolean {
   return keybindingRuleIdentity(left) === keybindingRuleIdentity(right);
 }
 
@@ -421,14 +422,7 @@ export function getKeybindingsConfigPath(): string | null {
   return keybindingsConfigPathCache;
 }
 
-export function subscribeKeybindingsConfigPath(
-  listener: (next: string | null) => void,
-): () => void {
-  configPathListeners.add(listener);
-  return () => {
-    configPathListeners.delete(listener);
-  };
-}
+export const subscribeKeybindingsConfigPath = subscribeToSet(configPathListeners);
 
 export function isKeybindingsHostMoved(): boolean {
   if (typeof localStorage === "undefined") return true;

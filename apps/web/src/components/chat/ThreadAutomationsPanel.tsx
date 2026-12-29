@@ -1,3 +1,4 @@
+import { subscribeToSet } from "../../lib/subscribeToSet.ts";
 import "../../i18n/groups/automations.ts";
 import { useState, useSyncExternalStore, type Dispatch, type SetStateAction } from "react";
 import type { EnvironmentId, ThreadId } from "@goat2/contracts";
@@ -315,12 +316,7 @@ export function clearThreadAutomations(threadId?: string): void {
   notifyListeners();
 }
 
-function subscribeAutomations(listener: () => void): () => void {
-  listeners.add(listener);
-  return () => {
-    listeners.delete(listener);
-  };
-}
+const subscribeAutomations = subscribeToSet(listeners);
 
 function useStoredThreadAutomations(
   threadId: string | undefined,

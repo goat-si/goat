@@ -1,3 +1,4 @@
+import { subscribeToSet } from "./lib/subscribeToSet.ts";
 import { useSyncExternalStore } from "react";
 
 let shortcutsHelpOpen = false;
@@ -30,12 +31,7 @@ export function readShortcutsHelpOpen(): boolean {
   return shortcutsHelpOpen;
 }
 
-export function subscribeShortcutsHelp(listener: () => void): () => void {
-  listeners.add(listener);
-  return () => {
-    listeners.delete(listener);
-  };
-}
+export const subscribeShortcutsHelp = subscribeToSet(listeners);
 
 export function useShortcutsHelpOpen(): boolean {
   return useSyncExternalStore(

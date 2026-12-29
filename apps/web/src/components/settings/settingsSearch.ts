@@ -46,7 +46,7 @@ export type SettingsPath =
   | "/settings/about"
   | "/settings/security-system";
 
-export type SettingsSearchScope =
+type SettingsSearchScope =
   | "environment"
   | "environment-defaults"
   | "project-defaults"
@@ -54,7 +54,7 @@ export type SettingsSearchScope =
   | "checkout"
   | "connections";
 
-export interface SettingsSearchItem {
+interface SettingsSearchItem {
   readonly id: string;
   readonly title: string;
   readonly to: SettingsPath;
@@ -237,7 +237,7 @@ export function searchableSetting(id: SettingsSearchItemId): { readonly id: stri
   return row === undefined ? { id, title: id } : withCatalogTitle(row);
 }
 
-export const PROVIDER_SEARCH_ITEMS: ReadonlyArray<SettingsSearchItem> = Object.values(PROVIDER_ROWS).map(
+const PROVIDER_SEARCH_ITEMS: ReadonlyArray<SettingsSearchItem> = Object.values(PROVIDER_ROWS).map(
   (row) => withCatalogTitle({
     ...row,
     to: "/settings/providers" as const,

@@ -2,10 +2,10 @@
 // Preserve YAML frontmatter, metadata comments above bullets and every unchanged block byte for byte.
 import type { JSONContent } from "@tiptap/core";
 import {
-  matchMemoryHeading,
-  matchMemoryListItem,
+  matchHeadingLine,
+  matchListItemLine,
   replaceMemoryImages,
-} from "./memoryMarkdownLinear.ts";
+} from "~/lib/markdownLinear.ts";
 import { escapeHtml } from "~/lib/markdownScan.ts";
 
 export const FRONTMATTER_LANGUAGE = "frontmatter";
@@ -94,7 +94,7 @@ function parseSourceBlocks(lines: readonly string[], allowFrontmatter: boolean):
       continue;
     }
 
-    const headingMatch = matchMemoryHeading(line);
+    const headingMatch = matchHeadingLine(line);
     if (headingMatch) {
       const level = headingMatch.captures[0]?.length ?? 1;
       const body = headingMatch.captures[1] ?? "";
@@ -121,12 +121,12 @@ function parseSourceBlocks(lines: readonly string[], allowFrontmatter: boolean):
     }
 
     // Unordered / Ordered list (supports nested lists via 2-space indentation)
-    if (matchMemoryListItem(line)) {
+    if (matchListItemLine(line)) {
       const stack: ListFrame[] = [];
       const out: string[] = [];
       while (i < lines.length) {
         const current = lines[i] ?? "";
-        const m = matchMemoryListItem(current);
+        const m = matchListItemLine(current);
         if (!m) break;
         const indent = m.captures[0]?.length ?? 0;
         const kind: "ul" | "ol" = m.captures[1] ? "ul" : "ol";
@@ -180,7 +180,7 @@ function parseSourceBlocks(lines: readonly string[], allowFrontmatter: boolean):
         /^#{1,6}\s+/.test(next) ||
         /^\s*(?:---+|\*\*\*+|___+)\s*$/.test(next) ||
         /^\s*>\s?/.test(next) ||
-        matchMemoryListItem(next)
+        matchListItemLine(next)
       ) {
         break;
       }
@@ -295,7 +295,7 @@ function isCommentOnly(block: string): boolean {
 
 /** Keep host metadata adjacent to its list and any preceding heading without blank lines. */
 function blockSeparator(previous: string, next: string): string {
-  if (isCommentOnly(previous) && (matchMemoryListItem(next.split("\n")[0] ?? "") || isCommentOnly(next))) {
+  if (isCommentOnly(previous) && (matchListItemLine(next.split("\n")[0] ?? "") || isCommentOnly(next))) {
     return "\n";
   }
   if (/^#{1,6} [^\n]*$/.test(previous) && isCommentOnly(next)) return "\n";
@@ -417,7 +417,7 @@ function splitChildLists(lines: readonly string[], from: number, to: number): { 
   let kind: "ul" | "ol" | null = null;
   for (let index = from; index <= to; index++) {
     const line = lines[index] ?? "";
-    const m = matchMemoryListItem(line);
+    const m = matchListItemLine(line);
     if (!m || leadingIndent(line) > levelIndent) continue;
     const lineKind = m.captures[1] ? "ul" : "ol";
     if (kind !== lineKind) ranges.push({ from: index, to: index });

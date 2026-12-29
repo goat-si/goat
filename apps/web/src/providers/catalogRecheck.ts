@@ -1,4 +1,5 @@
 // Check for newly installed CLIs once per machine at a time so one machine never delays another or shares its status.
+import { subscribeToSet } from "../lib/subscribeToSet.ts";
 import { useSyncExternalStore } from "react";
 import { useProviderPort } from "./context.tsx";
 import type { HostProviderPort } from "./hostProviderPort.ts";
@@ -28,12 +29,7 @@ class Rechecks {
 
   readonly snapshot = () => this.state;
 
-  readonly listen = (listener: () => void) => {
-    this.listeners.add(listener);
-    return () => {
-      this.listeners.delete(listener);
-    };
-  };
+  readonly listen = subscribeToSet(this.listeners);
 
   /** Listens, and watches the window: subscribing checks once, and so does every return to it while subscribed. */
   readonly watch = (listener: () => void) => {

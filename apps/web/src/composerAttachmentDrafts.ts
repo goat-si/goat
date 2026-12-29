@@ -5,6 +5,7 @@
 // #5686: the same staged files are written to IndexedDB (structured-cloned File/Blob data, not expiring object URLs),
 // so a desktop quit and relaunch finds them with the persisted text draft. Persistence is best-effort and local to the
 // browser profile; removal and send write an empty draft, which deletes the record.
+import { subscribeToSet } from "./lib/subscribeToSet.ts";
 import { setUpdateDraftBlocker } from "./desktop/updateDraftGuard";
 import type { DesktopSnapShotContext } from "./env.d.ts";
 import type { HostClient } from "./host/client.ts";
@@ -189,12 +190,7 @@ export function composerAttachmentSendInFlight(client: HostClient, key: string):
   return sendingByClient.get(client)?.has(key) ?? false;
 }
 
-export function subscribeComposerAttachmentDrafts(listener: () => void): () => void {
-  listeners.add(listener);
-  return () => {
-    listeners.delete(listener);
-  };
-}
+export const subscribeComposerAttachmentDrafts = subscribeToSet(listeners);
 
 /**
  * Tests: a test's staged uploads would otherwise keep running into the next test's host client. The one export also

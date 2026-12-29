@@ -1,3 +1,4 @@
+import { subscribeToSet } from "../../lib/subscribeToSet.ts";
 import type { AtomCommandResult } from "~/lib/atomCommands.ts";
 
 export interface FileSaveCoordinatorOptions<A, E> {
@@ -207,12 +208,7 @@ export class FileSaveSession {
     };
   }
 
-  readonly subscribe = (listener: () => void) => {
-    this.listeners.add(listener);
-    return () => {
-      this.listeners.delete(listener);
-    };
-  };
+  readonly subscribe = subscribeToSet(this.listeners);
   readonly getStatus = () => this.status;
 
   get blocked() {

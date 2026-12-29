@@ -2,6 +2,7 @@
 // Mounts ToastProvider + AnchoredToastProvider + ConfirmDialogHost once inside a sibling [data-v1] boundary so v1 CSS
 // never leaks onto Paper surfaces, while wrapping children in a non-DOM context provider so sub-screens see
 // useHasAppRootToastProvider() === true on render 1 with zero fallback-provider remount flicker.
+import { subscribeToSet } from "./lib/subscribeToSet.ts";
 import { createContext, useContext, useSyncExternalStore, type ReactNode } from "react";
 import { toastManager } from "./components/ui/toast";
 import { AppAnchoredToastProvider, AppToastProvider } from "./popup/AppToasts.tsx";
@@ -58,12 +59,7 @@ export function hasAppRootToastProvider(): boolean {
   return mountedRootToastProviders > 0;
 }
 
-export function subscribeAppRootToastProvider(listener: () => void): () => void {
-  rootOverlayListeners.add(listener);
-  return () => {
-    rootOverlayListeners.delete(listener);
-  };
-}
+export const subscribeAppRootToastProvider = subscribeToSet(rootOverlayListeners);
 
 /** True on render 1 when inside V1AppRootOverlay (prevents duplicate ToastProviders and frame-1 remount flicker). */
 export function useHasAppRootToastProvider(): boolean {

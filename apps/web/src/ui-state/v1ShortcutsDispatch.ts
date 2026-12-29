@@ -1,3 +1,4 @@
+import { subscribeToSet } from "../lib/subscribeToSet.ts";
 import { beginNewThreadDraft } from "../newThreadDraft.ts";
 import { effectiveThreadCwd, isWorktreeCardNotReady } from "../host/threadCwd.ts";
 // References GOAT 1 @916b5ccc1b2: apps/web/src/components/ChatView.tsx, Sidebar.tsx,
@@ -65,12 +66,7 @@ type ModelPickerToggleListener = (detail: ModelPickerToggleRequest) => boolean |
 const modelPickerListeners = new Set<ModelPickerToggleListener>();
 
 /** Registers an active ThreadColumn or BotChat to open its ModelChip via openRequestNonce on modelPicker.toggle. */
-export function subscribeModelPickerToggle(listener: ModelPickerToggleListener): () => void {
-  modelPickerListeners.add(listener);
-  return () => {
-    modelPickerListeners.delete(listener);
-  };
-}
+export const subscribeModelPickerToggle = subscribeToSet(modelPickerListeners);
 
 /** Close via the expanded trigger or ask the active composer to open its picker. Claim only handled toggles. */
 export function requestToggleModelPicker(options?: {

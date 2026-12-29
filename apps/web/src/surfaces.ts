@@ -11,7 +11,7 @@ export {
   openPathInFavoriteEditor, openShortcutsHelp, preloadDeferredSurfaces, ProviderUpdatesSidebarAction, RailAccountMenu,
   RailDestinationTooltip, RailHostPressureWarning, RailMorePopover, RemoteViewerIndicator, remoteReadToast,
   reopenClosedRightPanelView, requestThreadRename, resolveGoat2RailDestinations, resolveHostThreadSearcher,
-  resolveKeybindingCommand, RestartActiveWorkDialog, RestartProgressOverlay, setGoat2InboxSource, setHostProjectClones,
+  resolveKeybindingCommand, setGoat2InboxSource, setHostProjectClones,
   setV1Location, setV1Navigator, shortcutActionToast, showUpdateAppliedToast, SidebarResizeHandle, startWorkspaceFocus,
   StorageSettingsScreen, ThreadTitlebarControls, toggleShortcutsHelp, toggleThreadBrowser, toggleThreadDiffPanel,
   toggleThreadRightPanel, toggleThreadRightPanelMaximized, unmodifiedKeybindingCommands, UpdateReadyBanner, UpdateRecoveryBanner,

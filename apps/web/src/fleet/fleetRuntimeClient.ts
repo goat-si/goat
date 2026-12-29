@@ -1,6 +1,7 @@
 // The managed relay forbids proxying. Keep OpenCodex isolated and require explicit opt-in for Tailscale routing.
+import { authHeaders } from "../host/authHeaders.ts";
 import { useSyncExternalStore } from "react";
-import { resolveHostHttpConfig, type FleetHostHttpConfig } from "./fleetControlClient.ts";
+import { createHostHttpSource, type FleetHostHttpConfig, type HostHttpTarget } from "./fleetControlClient.ts";
 import { asRecord, asNonEmptyString as asString } from "~/lib/records.ts";
 
 export type TailscaleProbeState = "running" | "stopped" | "missing";
@@ -140,13 +141,6 @@ export function validateCliProxyEndpoint(
     return { ok: true, normalized: parsed.toString().replace(/\/+$/, ""), routeClass: "tailnet" };
   }
   return { ok: false, reason: "host_not_allowed" };
-}
-
-function authHeaders(token: string, jsonBody = false): Record<string, string> {
-  const headers: Record<string, string> = {};
-  if (token.length > 0) headers.Authorization = `Bearer ${token}`;
-  if (jsonBody) headers["Content-Type"] = "application/json";
-  return headers;
 }
 
 export function parseFleetRuntimeStatus(raw: unknown): FleetRuntimeStatusPayload | null {
@@ -337,8 +331,7 @@ const INITIAL_STATE: FleetRuntimeStoreSnapshot = {
 let storeState: FleetRuntimeStoreSnapshot = INITIAL_STATE;
 const storeListeners = new Set<() => void>();
 let hydratedBase: string | null = null;
-let testConfigOverride: FleetHostHttpConfig | null | undefined;
-let testFetchOverride: FetchLike | undefined;
+const { activeConfig, activeFetch, resetHttpForTests } = createHostHttpSource(() => targetOverride);
 
 function emit(next: FleetRuntimeStoreSnapshot): void {
   storeState = next;
@@ -346,28 +339,18 @@ function emit(next: FleetRuntimeStoreSnapshot): void {
 }
 
 /** Another machine whose routing this store reads and changes (Fleet > Routing scoped to it); null: this host. */
-let targetOverride: { readonly config: FleetHostHttpConfig; readonly fetchImpl: FetchLike } | null = null;
+let targetOverride: HostHttpTarget | null = null;
 /** Bumped on every target switch: an answer from an earlier target never lands in the current view. */
 let targetGeneration = 0;
 
 /** Point the store at another machine (or back at this host with null); the next read starts fresh. */
-export function setFleetRuntimeTarget(target: { readonly config: FleetHostHttpConfig; readonly fetchImpl: FetchLike } | null): void {
+export function setFleetRuntimeTarget(target: HostHttpTarget | null): void {
   if ((target?.config.baseUrl ?? null) === (targetOverride?.config.baseUrl ?? null)) return;
   targetOverride = target;
   targetGeneration += 1;
   hydratedBase = null;
   emit(INITIAL_STATE);
   if (storeListeners.size > 0) void refreshFleetRuntimeStatus();
-}
-
-function activeConfig(): FleetHostHttpConfig | null {
-  if (targetOverride) return targetOverride.config;
-  if (testConfigOverride !== undefined) return testConfigOverride;
-  return resolveHostHttpConfig();
-}
-
-function activeFetch(): FetchLike {
-  return targetOverride?.fetchImpl ?? testFetchOverride ?? globalThis.fetch;
 }
 
 export function configureFleetRuntimeFakeMode(enabled: boolean, variant: "ready" | "unavailable" | "blocked" = "ready"): void {
@@ -490,7 +473,6 @@ export function __resetFleetRuntimeStoreForTests(opts?: {
   readonly fetchImpl?: FetchLike;
 }): void {
   hydratedBase = null;
-  testConfigOverride = opts?.config;
-  testFetchOverride = opts?.fetchImpl;
+  resetHttpForTests(opts);
   emit(opts?.snapshot ?? INITIAL_STATE);
 }

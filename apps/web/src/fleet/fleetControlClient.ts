@@ -1,3 +1,4 @@
+import { authHeaders } from "../host/authHeaders.ts";
 import { useEffect, useState } from "react";
 import type { FleetMachine, FleetSnapshot, MachineDecommissionOptions, MachineDecommissionRecord } from "@goat2/contracts-rs";
 import { visibleInterval } from "../lib/visibleInterval.ts";
@@ -68,15 +69,24 @@ export function resolveHostHttpConfig(
   return { baseUrl, token };
 }
 
-function authHeaders(token: string, jsonBody = false): Record<string, string> {
-  const headers: Record<string, string> = {};
-  if (token.length > 0) {
-    headers.Authorization = `Bearer ${token}`;
-  }
-  if (jsonBody) {
-    headers["Content-Type"] = "application/json";
-  }
-  return headers;
+export interface HostHttpTarget {
+  readonly config: FleetHostHttpConfig;
+  readonly fetchImpl: FetchLike;
+}
+
+/** Resolve the endpoint on each request. An explicit null config disables the host. */
+export function createHostHttpSource(target?: () => HostHttpTarget | null) {
+  let config: FleetHostHttpConfig | null | undefined;
+  let fetchImpl: FetchLike | undefined;
+  return {
+    activeConfig: () => target?.()?.config ?? (config === undefined ? resolveHostHttpConfig() : config),
+    activeFetch: () => target?.()?.fetchImpl ?? fetchImpl ?? globalThis.fetch,
+    hasConfigOverride: () => config !== undefined,
+    resetHttpForTests(options?: { readonly config?: FleetHostHttpConfig | null; readonly fetchImpl?: FetchLike }) {
+      config = options?.config;
+      fetchImpl = options?.fetchImpl;
+    },
+  };
 }
 
 /** Fetches authoritative per-node drain states from `GET /api/fleet/drain-state`. Returns null on network/auth failure. */

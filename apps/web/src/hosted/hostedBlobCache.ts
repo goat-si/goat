@@ -1,5 +1,6 @@
 // Load outside the web entry and clear on host change or sign-out. Only MIME-checked
 // assets up to 64 MiB fetched over Pen may become same-origin blob URLs.
+import { subscribeToSet } from "../lib/subscribeToSet.ts";
 import { HOSTED_ASSET_MAX_BYTES, HOSTED_HTTP_ORIGIN, hostedAssetHttp, registerHostedBlobCacheClear } from "./hostedHttp.ts";
 
 /** Bounded blob LRU size (> combined upper cache capacities: assetUrls 256 + longLived 200 + surfaceIcons 256 = 712). */
@@ -184,12 +185,7 @@ function evictOverBudget(): void {
 }
 
 /** Drop remembered URLs when budget eviction revokes them. */
-export function onEvictHostedAssetBlob(listener: (key: string) => void): () => void {
-  blobEvictListeners.add(listener);
-  return () => {
-    blobEvictListeners.delete(listener);
-  };
-}
+export const onEvictHostedAssetBlob = subscribeToSet(blobEvictListeners);
 
 /** Revokes every cached `blob:` URL and advances the epoch so stale in-flight fetches cannot populate the cache. */
 function clearBlobCache(): void {

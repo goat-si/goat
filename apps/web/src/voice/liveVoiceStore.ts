@@ -1,6 +1,7 @@
 // Ultra-thin Live Voice external state store for the entry chunk & composers.
 // Keeps WebRTC, AudioWorklet, BYOK DataChannel, context extraction, IDLE snapshot shape,
 // and Canvas Orb completely out of the entry and first-frame route bundles until Live Voice is activated.
+import { subscribeToSet } from "../lib/subscribeToSet.ts";
 import { useSyncExternalStore } from "react";
 import type {
   LiveV2InputPhase,
@@ -110,12 +111,7 @@ function isLiveVoiceHostMounted(): boolean {
   return liveSnapshot !== null && liveSnapshot.state !== "idle" && (liveSnapshot.state !== "closed" || liveSnapshot.endedAtMs !== null);
 }
 
-export function subscribeLiveVoiceSnapshot(listener: () => void): () => void {
-  liveListeners.add(listener);
-  return () => {
-    liveListeners.delete(listener);
-  };
-}
+export const subscribeLiveVoiceSnapshot = subscribeToSet(liveListeners);
 
 export function useLiveVoiceHostMounted(): boolean {
   return useSyncExternalStore(subscribeLiveVoiceSnapshot, isLiveVoiceHostMounted, () => false);
@@ -158,12 +154,7 @@ export function readLiveVoiceShellContext(): LiveVoiceShellContext | null {
   return shellContextGetter?.() ?? null;
 }
 
-export function registerDictationCanceller(cancel: () => void): () => void {
-  dictationCancellers.add(cancel);
-  return () => {
-    dictationCancellers.delete(cancel);
-  };
-}
+export const registerDictationCanceller = subscribeToSet(dictationCancellers);
 
 export function cancelActiveDictation(): void {
   for (const cancel of dictationCancellers) {

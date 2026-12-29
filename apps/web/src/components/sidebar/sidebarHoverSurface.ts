@@ -4,6 +4,7 @@
 // soon as the pointer or keyboard focus reaches any other sidebar hover target (a control tooltip in the row, another
 // row), a scroller holding the row scrolls, or the window loses focus, so a card never lingers next to a tooltip or a
 // row it no longer fits.
+import { subscribeToSet } from "../../lib/subscribeToSet.ts";
 import { useSyncExternalStore } from "react";
 
 export interface SidebarHoverPreviewClaim {
@@ -17,10 +18,7 @@ export interface SidebarHoverPreviewClaim {
 let owner: SidebarHoverPreviewClaim | null = null;
 const listeners = new Set<() => void>();
 
-function subscribe(listener: () => void): () => void {
-  listeners.add(listener);
-  return () => listeners.delete(listener);
-}
+const subscribe = subscribeToSet(listeners);
 
 function emit(): void {
   for (const listener of listeners) listener();

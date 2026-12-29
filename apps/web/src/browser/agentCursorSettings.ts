@@ -1,5 +1,6 @@
 // Unified cursor overlay preferences backed by HostSettings when connected to a HostClient,
 // with safe local defaults when disconnected or rendered in isolation without a HostProvider.
+import { subscribeToSet } from "../lib/subscribeToSet.ts";
 import type { HostSettings } from "@goat2/contracts-rs";
 import { useSyncExternalStore } from "react";
 import type { HostClient } from "../host/client";
@@ -241,12 +242,7 @@ export function resetAgentCursorSettingsForTests(): void {
   for (const listener of localListeners) listener();
 }
 
-function subscribeLocal(listener: () => void): () => void {
-  localListeners.add(listener);
-  return () => {
-    localListeners.delete(listener);
-  };
-}
+const subscribeLocal = subscribeToSet(localListeners);
 
 function getServerSnapshot(): AgentCursorSettings {
   return DEFAULT_AGENT_CURSOR_SETTINGS;

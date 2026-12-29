@@ -1,11 +1,11 @@
 // Local host routes for recovering an account on a new computer (issue #7089): denied computers, replacing a computer in
 // one step and resetting the account's fleet. Every refusal is an AccountHttpError with the host's status and code. An
 // older host answers 404 (isRouteMissing), and each caller then hides what it cannot offer.
+import { authHeaders } from "../host/authHeaders.ts";
 import type { FleetHostHttpConfig } from "../fleet/fleetControlClient.ts";
 import { asNonEmptyString as asString, asRecord } from "~/lib/records.ts";
 import {
   AccountHttpError,
-  authHeaders,
   parseLoginStart,
   readErrorDetails,
   type FetchLike,

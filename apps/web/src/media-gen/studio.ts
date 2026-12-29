@@ -1,5 +1,6 @@
 // Media Studio (web): the one studio store and prompt draft every studio surface shares (the full page, the chat's
 // right-panel inspector, the lightbox), plus "open the studio with this" from anywhere in the tree.
+import { subscribeToSet } from "../lib/subscribeToSet.ts";
 import { useSyncExternalStore } from "react";
 import {
   createMediaStudioStore,
@@ -93,12 +94,7 @@ function emitDraft(): void {
   for (const listener of draftListeners) listener();
 }
 
-function subscribeDraft(listener: () => void): () => void {
-  draftListeners.add(listener);
-  return () => {
-    draftListeners.delete(listener);
-  };
-}
+const subscribeDraft = subscribeToSet(draftListeners);
 
 export function getMediaStudioDraft(): MediaStudioDraft {
   return draft;
@@ -168,12 +164,7 @@ export function openMediaStudio(request: OpenMediaStudioRequest = {}): void {
   for (const listener of openListeners) listener(request);
 }
 
-export function onOpenMediaStudio(listener: (request: OpenMediaStudioRequest) => void): () => void {
-  openListeners.add(listener);
-  return () => {
-    openListeners.delete(listener);
-  };
-}
+export const onOpenMediaStudio = subscribeToSet(openListeners);
 
 /** The item a caller asked the page to show in the lightbox (read once). */
 export function takePendingMediaView(): string | null {

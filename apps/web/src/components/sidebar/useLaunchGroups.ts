@@ -1,3 +1,4 @@
+import { subscribeToSet } from "../../lib/subscribeToSet.ts";
 import { scopeThreadRef, scopedThreadKey } from "@goat2/client/scoped-refs";
 import * as Schema from "effect/Schema";
 import { useEffect, useSyncExternalStore } from "react";
@@ -28,12 +29,7 @@ function setSession(next: LaunchGroupSession) {
   session = next;
   for (const listener of sessionListeners) listener();
 }
-const subscribeSession = (listener: () => void) => {
-  sessionListeners.add(listener);
-  return () => {
-    sessionListeners.delete(listener);
-  };
-};
+const subscribeSession = subscribeToSet(sessionListeners);
 const readSession = () => session;
 
 /** Tests start each case from a fresh session. */

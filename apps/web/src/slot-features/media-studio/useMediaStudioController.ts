@@ -1,6 +1,7 @@
 // Media Studio controller (web): the draft, the resolved configured model, the option rules from @goat2/client
 // (expected size, tiers, quality, format, model-switch carry-over), and the actions every studio surface calls. The
 // Providers panel's own actions are in mediaProviderActions.ts.
+import { subscribeToSet } from "../../lib/subscribeToSet.ts";
 import { useSyncExternalStore } from "react";
 import {
   buildMediaStudioRequest,
@@ -51,12 +52,7 @@ function setSwitchNotice(next: MediaStudioSwitchNotice | null): void {
   switchNotice = next;
   for (const listener of noticeListeners) listener();
 }
-function subscribeNotice(listener: () => void): () => void {
-  noticeListeners.add(listener);
-  return () => {
-    noticeListeners.delete(listener);
-  };
-}
+const subscribeNotice = subscribeToSet(noticeListeners);
 const getNotice = () => switchNotice;
 
 export interface MediaStudioController {

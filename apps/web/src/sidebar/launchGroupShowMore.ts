@@ -1,6 +1,7 @@
 // Page large launch groups instead of mounting every child on one click.
 // Keep the attention prefix and route child visible. New arrivals fill the
 // expanded pages until collapse resets the group to its short list.
+import { subscribeToSet } from "../lib/subscribeToSet.ts";
 import { shownLaunchChildrenWithAttention } from "./launchFoldFamilies.ts";
 import { useSyncExternalStore } from "react";
 import { LAUNCH_GROUP_CHILD_LIMIT, type LaunchFold, type LaunchFoldThread } from "@goat2/client/runtime/state/launchFold";
@@ -20,12 +21,7 @@ function setPagesShown(next: ReadonlyMap<string, number>) {
   for (const listener of listeners) listener();
 }
 
-const subscribe = (listener: () => void) => {
-  listeners.add(listener);
-  return () => {
-    listeners.delete(listener);
-  };
-};
+const subscribe = subscribeToSet(listeners);
 const read = () => pagesShown;
 
 /** Tests start each case with every group back on its short list. */

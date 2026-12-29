@@ -1,5 +1,6 @@
 // Small in-memory state for the composer's secret surfaces: which draft has the Add secret dialog open, and which draft
 // just sent a message that contained a key. It holds names of providers only, never a value.
+import { subscribeToSet } from "../lib/subscribeToSet.ts";
 import { useSyncExternalStore } from "react";
 import { secretScopeForRawDraftKey } from "./composerSecretStore.ts";
 
@@ -16,12 +17,7 @@ function emit(): void {
   for (const listener of listeners) listener();
 }
 
-function subscribe(listener: () => void): () => void {
-  listeners.add(listener);
-  return () => {
-    listeners.delete(listener);
-  };
-}
+const subscribe = subscribeToSet(listeners);
 
 /** `onClosed` gives focus back to where the person was. */
 export function openAddSecretDialog(scopeKey: string, onClosed: (() => void) | null = null): void {
