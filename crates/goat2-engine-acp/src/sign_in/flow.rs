@@ -350,7 +350,10 @@ impl SignInFlows {
 
     /// End the instance's running flow, cancelled (v1 logout, providerAuthFlow.ts:488-505).
     pub fn end(&self, instance_id: &str) {
-        if let Some(flow) = self.lock().remove(instance_id) {
+        // Release the flows lock before aborting work or killing a terminal (in Rust 2024, an
+        // inline `if let Some(flow) = self.lock().remove(..)` would hold the guard across the body).
+        let flow = self.lock().remove(instance_id);
+        if let Some(flow) = flow {
             flow.abort_cancelled();
         }
     }
