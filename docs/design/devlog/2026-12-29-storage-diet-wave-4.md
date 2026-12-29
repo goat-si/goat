@@ -104,8 +104,9 @@ Its findings were fixed after that verdict, each with a test that failed before.
 
 - Red on 3c6c14ae: the layout and provider tests failed, each for its finding, except the one that guards a Swift release. The
   tests for the review findings failed before their fixes, except guards for behaviour that was already right.
-- macOS 26.6 with Cargo 1.95 and kache, on the first commit: the build output tests pass there, the one for APFS copies
-  included. The host tests need TMPDIR outside /private/var, where a project folder is refused (older behaviour of the fixture).
+- macOS 26.6 with Cargo 1.95 and kache, on e912d3e8 (merged with goat2 at 0b50a9fc): 59 provider and 55 build output tests
+  pass, the ones for APFS copies and for debug info in object files included. Clippy and the ratchets pass. The host tests
+  need TMPDIR outside /private/var, where a project folder is refused; they fail the same way without this change.
 - Green: see the pull request text for the exact counts of the final head.
 - A project built by real Cargo on Linux: 101,576,704 bytes before, 663,552 after, 100,720,640 reported. Its release build stays,
   git status is the same, and "cargo run" builds again.
