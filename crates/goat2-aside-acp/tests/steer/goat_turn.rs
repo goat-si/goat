@@ -142,6 +142,68 @@ async fn what_aside_says_and_calls_comes_back_without_the_id() {
     );
 }
 
+/// Aside's own `subagent` tool: the message asks for the id in the task, so its input and answers have it.
+#[tokio::test]
+async fn a_task_for_a_subagent_comes_back_without_the_id() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut remote = Remote::start().await;
+    let config = config(dir.path(), "no-aside-cli".into(), Some(remote.url.clone()));
+    let mut client = TestClient::start(config);
+    let session = open_session(&mut client).await;
+    let id = new_goat_turn();
+    let turn = prompt_in(&mut client, &session, "delegate", &id).await;
+    let submit = remote.submitted().await;
+    assert!(told(&submit).contains("pass this goatTurn value along with the task"));
+    remote.ack(&submit);
+    let call = |prompt: String| {
+        json!({ "type": "toolCall", "id": "spawn-1", "name": "subagent", "arguments": {
+            "action": "spawn", "description": "Check the queue", "run_in_background": true, "prompt": prompt } })
+    };
+    // The input grows while Aside writes it, and text after it has the client told what is there so far.
+    remote.frame(
+        json!({ "t": "draft", "key": "m1", "channel": "block:1:toolCall", "op": "replace",
+        "value": call(format!("Check it. goatTurn: {}", &id[..20])) }),
+    );
+    remote.draft("Asking a subagent.");
+    let task = format!("Check it. goatTurn: {id}. Pass {{\"goatTurn\":\"{id}\"}} to goat_call.");
+    remote.frame(json!({ "t": "event", "event": { "kind": "message", "message": {
+        "role": "assistant", "content": [{ "type": "text", "text": "Asking a subagent." }, call(task)] } } }));
+    remote.frame(
+        json!({ "t": "draft", "key": "call:spawn-1", "channel": "output", "op": "replace",
+        "value": { "content": [{ "type": "text", "text": format!("child works with {id}") }] } }),
+    );
+    remote.frame(
+        json!({ "t": "event", "event": { "kind": "message", "message": {
+        "role": "toolResult", "toolCallId": "spawn-1",
+        "content": [{ "type": "text", "text": format!("child used {id}") }] } } }),
+    );
+    remote.now("idle");
+    remote.turn_end("completed");
+    let read = until_answered(&mut client, turn).await;
+    let all = serde_json::to_string(&read).unwrap();
+    assert!(!all.contains(GOAT_TURN_PREFIX), "{all}");
+    assert!(!all.contains(&id[GOAT_TURN_PREFIX.len()..]), "{all}");
+    let inputs: Vec<&Value> = (read.iter())
+        .map(|m| &m["params"]["update"]["rawInput"])
+        .filter(|input| input["action"] == "spawn")
+        .map(|input| &input["prompt"])
+        .collect();
+    assert_eq!(
+        inputs,
+        [
+            "Check it. goatTurn: [goatTurn]",
+            "Check it. goatTurn: [goatTurn]. Pass {\"goatTurn\":\"[goatTurn]\"} to goat_call.",
+        ]
+    );
+    for said in ["child works with [goatTurn]", "child used [goatTurn]"] {
+        assert!(all.contains(said), "{said}: {all}");
+    }
+    client.shutdown().await;
+    remote.server.abort();
+    let saved = std::fs::read_to_string(dir.path().join("state/sessions.json")).expect("saved");
+    assert!(!saved.contains(GOAT_TURN_PREFIX), "{saved}");
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn the_cli_gets_it_too_but_not_an_aside_on_another_machine() {

@@ -102,19 +102,24 @@ Aside pauses. If an id follows, only those letters of it were shown.
 | A server, address or token for each turn | Aside has these per account only. It would rewrite the person's settings and disturb open conversations |
 | Header or `_meta` from Aside | Needs a change in Aside. It would be the better way if Aside adds one |
 
-## Release note
+## Release notes
 
-After the update, refresh the `goat2` tools once in Aside's MCP settings. Until then Aside uses its saved list, which has no
-`goatTurn`, and its calls run as an outside client's. The same is needed after thread sharing is turned on for the first time.
+- **Refresh the `goat2` tools once in Aside's MCP settings after the update.** Until then Aside uses its saved list, which has no
+  `goatTurn`, and Aside threads run as outside clients. The same is needed after thread sharing is turned on for the first time.
+- **Aside Remote Control without a chosen host may pick another online machine.** The GOAT on that machine does not know the turn id
+  and refuses each call that has it. No call goes to a wrong thread, but GOAT tools do not work in that turn. Choosing this machine as the
+  host avoids it. A follow-up will send `goatTurn` only when the selected host is confirmed to be this machine.
 
 ## Antigravity and Aside
 
-Both columns were read from code and tests. Neither was run against the real agents for this table.
+Both columns were read from code and tests. Neither was run against the real agents for this table. The count of
+sessions in the row on native subagents is from the transcripts Antigravity saved on that Mac, read on 2026-12-29.
 
 | Capability | Antigravity | Aside | Gap |
 |---|---|---|---|
 | Dispatch | The thread's own token in an MCP server of the session, `goat2-engine-acp/src/mcp.rs:288`. `a_codex_parent_starts_an_antigravity_child_with_a_live_transcript` | Client token and `goatTurn`, `goat2-host-mcp/src/mcp/aside_turn.rs:49`. `concurrent::eight_turns_of_three_accounts` | Aside limit: no MCP server per session. The model has to copy the id |
 | Children | At most 32 running for each parent, `goat2-host-core/src/core/mod.rs:133` | The same limit. `a_call_that_names_its_turn_is_the_thread_until_the_turn_ends` | None |
+| Native subagent GOAT calls | Nothing to hand on: the token is in the session's MCP server (`goat2-engine-acp/src/mcp.rs:288`) and in the agent's environment (`goat2-engine-acp/src/engine/factory_start.rs:486`), so a call over either counts as the thread's, whoever makes it. `acp_tool_fallback_hint_and_env_follow_active_mcp_session` covers the environment for ACP agents. No test has a native subagent make the call. Observed on one Mac: 0 of 119 recorded subagents used a GOAT tool, and 297 of 620 other sessions did | The message tells the agent to pass `goatTurn` on with the task, `goat2-aside-acp/src/turn_id.rs:28`. Without it the subagent's call is an outside client's. `aside_is_told_to_send_the_id_and_to_hand_it_to_subagents`, `a_task_for_a_subagent_comes_back_without_the_id` | Aside limit: a subagent is a conversation of its own and does not get the id by itself. The model has to hand it on. For both agents, a live subagent call is not shown |
 | Report and wake | `goat2-host-mcp-dispatch/src/core/mcp_ops/schedules.rs:9`, the same code for every engine. `local_thread_launch_creates_starts_and_wakes_launcher` | `an_aside_worker_reports_its_own_result`, `turns::a_finished_child_wakes_its_aside_parent` | None |
 | Steer | A prompt into the running turn from version 1.5.0, `goat2-engine-acp/src/agents/antigravity_flavor.rs:431` | `goat2-engine-acp/src/agents/aside.rs:103`. `a_remote_steer_goes_into_the_open_socket_and_the_turn_goes_on_under_it`, `a_steer_reaches_the_attached_cli_which_prints_its_answer` | Aside limit: `aside session steer` refuses other machines over the CLI |
 | Stop | `goat2-engine-acp/src/engine/session_engine.rs:361`. `wedged_antigravity_prompt_stops_fast_and_respawned_session_succeeds` | The same call, then `goat2-aside-acp/src/remote.rs:597` or `src/cli.rs:197`. `a_cancel_answers_the_turn_and_a_steer_on_its_way` | None |
@@ -139,7 +144,8 @@ saved. That costs time with many sessions and limits nothing.
 ## Verification Proofs
 
 Run on a Mac (macOS, arm64) on 2026-12-29. `6922174a3d` is the first complete version. `37e4b0e084` has the review fixes, and after it
-only one line of a test and this file changed.
+only one line of a test and this file changed. A later commit adds the sentence on subagents in
+`append_line`, its two tests and the notes here. The bridge tests with 2 and 8 turns and all of `goat2-aside-acp` ran again with it.
 
 | Check | Result |
 |---|---|
@@ -147,7 +153,7 @@ only one line of a test and this file changed.
 | `mcp_aside_thread_bridge` at `37e4b0e084`: 2 and 8 turns, one and three accounts, wrong and old ids, restart, steer, wake | 22 passed |
 | The same with 1000 turns, one account and three accounts, at `37e4b0e084` (`--ignored thousand`) | 2 passed, 638 s together |
 | The MCP client code of the installed Aside, two turns and one outside conversation (`--ignored installed_aside`), before the merge of `goat2` | 1 passed |
-| `goat2-aside-acp`, all tests, after the review fixes | 162 passed |
+| `goat2-aside-acp`, all tests, with the sentence on subagents | 164 passed |
 | `goat2-host-mcp` library tests, after the review fixes | 616 passed, 10 failed (1) |
 | `goat2-engine-acp`, `goat2-engine-api`, `goat2-host-api`, `goat2-host-ports`, all tests at `6922174a3d` | 4 failed (2), the others passed |
 | `goat2-host-core`, `goat2-host-engines`, `goat2-host-mcp-dispatch`, all tests at `6922174a3d` | 1 failed (1), 2 failed (2), the others passed |
@@ -168,6 +174,8 @@ Review: Gemini 4 Hydrogen, independent. The first round found one P1. The answer
 start of an id out, and the rest of the id followed in the next chunk.
 `the_answer_to_another_prompt_of_a_running_turn_lets_no_id_out` failed on that code and passes now.
 The second round approved the change, with no P0 or P1. Its P2 is the last entry but one under Open Gaps.
+The parity reviewer then approved the decisions with no P0 or P1 and asked for the sentence on subagents, its tests, the table row and
+the release notes. The test on the task for a subagent fails when the removal of ids from tool inputs is switched off.
 
 - NOT RUN: two Aside threads at once in the packaged app. The parity reviewer does it on a signed-in Mac after the Nightly.
 - NOT RUN: real Aside turns of any kind, Linux and Windows, the full workspace suite, a simulator or an emulator.
@@ -177,11 +185,13 @@ The second round approved the change, with no P0 or P1. Its P2 is the last entry
 - The model has to copy the id. Tests with a fake Aside show what happens when it is sent back. Only a live run shows how often a
   model leaves it out or gets it wrong, for example after Aside compacts a long turn. Then nothing goes to a wrong thread.
 - An Aside that GOAT drives on another machine gets no id, also when the person names this machine by its device name. A Remote
-  Control account without a chosen host uses the first one online. If that is another machine, its GOAT refuses the id.
+  Control account without a chosen host uses the first one online. If that is another machine, its GOAT refuses the id (see Release notes).
 - The id is visible in Aside's own transcript, and in the arguments of the `aside` process while a CLI turn runs. It selects a turn
   and stops working when the turn ends.
 - `provider.list` answers `thread_not_found` to every outside client, although the list of allowed tools has it. This is older than this
   work and not changed here.
+- No live run shows a native subagent of Aside or Antigravity calling a GOAT tool. An Aside subagent that works on after the turn
+  has an id that no longer counts, and its calls are refused.
 - No test covers the id of a start that waits for a sign-in link (`SigninPending`), or a call that comes while the start is still open.
 - `aside-acp` follows open prompts by request id. A client that sends prompts without an id, or uses one id twice at once, could
   still see a split turn id. GOAT's own client does neither.
