@@ -12,6 +12,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
+use goat2_secret_redaction::{redact_exact_needles, replacement};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use tokio::sync::{mpsc, oneshot, watch};
@@ -211,17 +212,13 @@ impl RemoteControlClient {
         })
     }
 
-    fn scrub_token(&self, text: &str) -> String {
-        if self.token.is_empty() {
-            text.to_owned()
-        } else {
-            text.replace(self.token.as_str(), "[REDACTED]")
-        }
-    }
-
     fn build_api_url(&self, segments: &[&str]) -> Result<Url, AsideError> {
         let mut parsed = Url::parse(&self.api_url).map_err(|e| {
-            AsideError::internal(self.scrub_token(&format!("invalid ASIDE_API_URL: {e}")))
+            AsideError::internal(redact_exact_needles(
+                &format!("invalid ASIDE_API_URL: {e}"),
+                &[self.token.as_str()],
+                replacement(),
+            ))
         })?;
         {
             let mut path = parsed
@@ -264,7 +261,10 @@ impl RemoteControlClient {
             .send()
             .await
             .map_err(|e| {
-                AsideError::remote_unavailable("NETWORK", self.scrub_token(&e.to_string()))
+                AsideError::remote_unavailable(
+                    "NETWORK",
+                    redact_exact_needles(&e.to_string(), &[self.token.as_str()], replacement()),
+                )
             })?;
         let status = resp.status();
         let body: Value = resp.json().await.unwrap_or(Value::Null);
@@ -282,7 +282,10 @@ impl RemoteControlClient {
                 .or_else(|| body.get("message"))
                 .and_then(Value::as_str)
                 .unwrap_or("Failed to list Aside remote hosts");
-            return Err(AsideError::remote_unavailable(code, self.scrub_token(msg)));
+            return Err(AsideError::remote_unavailable(
+                code,
+                redact_exact_needles(msg, &[self.token.as_str()], replacement()),
+            ));
         }
         let hosts: Vec<RemoteHostInfo> = body
             .get("hosts")
@@ -368,7 +371,10 @@ impl RemoteControlClient {
             .send()
             .await
             .map_err(|e| {
-                AsideError::remote_unavailable("NETWORK", self.scrub_token(&e.to_string()))
+                AsideError::remote_unavailable(
+                    "NETWORK",
+                    redact_exact_needles(&e.to_string(), &[self.token.as_str()], replacement()),
+                )
             })?;
         let status = resp.status();
         let body: Value = resp.json().await.unwrap_or(Value::Null);
@@ -382,7 +388,7 @@ impl RemoteControlClient {
                 .or_else(|| body.get("message"))
                 .and_then(Value::as_str)
                 .unwrap_or("Remote Control RPC error");
-            let scrubbed = self.scrub_token(msg);
+            let scrubbed = redact_exact_needles(msg, &[self.token.as_str()], replacement());
             if matches!(
                 code,
                 "PAYMENT_REQUIRED"
@@ -427,7 +433,7 @@ impl RemoteControlClient {
         let reply = self
             .trpc_call(host_id, "settings.revokeFolderGrant", Value::Object(body))
             .await?;
-        check_revoke_reply(&reply, &|text| self.scrub_token(text))
+        check_revoke_reply(&reply, self.token.as_str())
     }
 
     /// Probe live dynamic models and billing usage over official Remote Control.
@@ -704,7 +710,7 @@ fn clean_opt_str(val: Option<&Value>, max_len: usize) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn check_revoke_reply(reply: &Value, scrub: &dyn Fn(&str) -> String) -> Result<(), AsideError> {
+fn check_revoke_reply(reply: &Value, token: &str) -> Result<(), AsideError> {
     if reply.is_null() {
         return Err(AsideError::remote_unavailable(
             "INVALID_REVOKE_RESPONSE",
@@ -723,7 +729,11 @@ fn check_revoke_reply(reply: &Value, scrub: &dyn Fn(&str) -> String) -> Result<(
                 .as_str()
                 .or_else(|| err_val.get("message").and_then(Value::as_str))
                 .unwrap_or("Aside Remote Control refused folder grant revocation.");
-            return Err(AsideError::classify(&scrub(msg)));
+            return Err(AsideError::classify(&redact_exact_needles(
+                msg,
+                &[token],
+                replacement(),
+            )));
         }
         for flag in ["revoked", "ok", "success"] {
             if obj.get(flag).and_then(Value::as_bool) == Some(false) {
@@ -846,5 +856,21 @@ mod tests {
         assert_eq!(wire["modelId"], "gpt-6.1-terra");
         assert_eq!(wire["thinkingLevel"], "max");
         assert_eq!(wire["speed"], "ultrafast");
+    }
+
+    #[test]
+    fn check_revoke_reply_scrubs_opaque_token_and_diagnostic_secrets() {
+        let token = "opaque_revoke_tok_4455";
+        let reply = json!({
+            "error": format!("401 Unauthorized for {token} with Bearer abcdefgh12345678")
+        });
+        let err = check_revoke_reply(&reply, token).unwrap_err();
+        let msg = err.to_string();
+        assert!(!msg.contains(token), "{msg}");
+        assert!(!msg.contains("abcdefgh12345678"), "{msg}");
+        assert_eq!(
+            msg,
+            "401 Unauthorized for [REDACTED] with Bearer [REDACTED]"
+        );
     }
 }

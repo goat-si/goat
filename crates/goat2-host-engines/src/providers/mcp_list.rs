@@ -207,15 +207,14 @@ fn closed_text(provider: &ServerProviderEntry) -> Option<String> {
     ))
 }
 
-/// Redact any substring matching a stored provider secret (>= `MIN_SECRET_CHARS`) in `text`.
+/// Redact any substring matching a stored provider secret (>= `MIN_SECRET_CHARS`) in `text`
+/// in a single longest-first pass (replacement markers are never re-scanned).
 pub fn redact_provider_text(text: &str, secrets: &[String]) -> String {
-    let mut out = text.to_owned();
-    for secret in secrets {
-        if !secret.is_empty() && out.contains(secret.as_str()) {
-            out = out.replace(secret.as_str(), "[REDACTED]");
-        }
-    }
-    out
+    goat2_secret_redaction::redact_exact_needles(
+        text,
+        secrets,
+        goat2_secret_redaction::replacement(),
+    )
 }
 
 /// Recursively redact stored provider secrets and pattern-matched credentials from a JSON value.
@@ -247,11 +246,10 @@ pub fn build_mcp_provider_list(
     input: McpProviderListInput<'_>,
     redact_log: impl Fn(&str) -> String,
 ) -> Value {
-    let (mut secrets, short): (Vec<_>, Vec<_>) = input
+    let (secrets, short): (Vec<_>, Vec<_>) = input
         .redaction_values
         .into_iter()
         .partition(|value| value.chars().count() >= MIN_SECRET_CHARS);
-    secrets.sort_unstable_by_key(|value| std::cmp::Reverse(value.len()));
     let redact_text = |value: &str| redact_log(&redact_provider_text(value, &secrets));
     let safe = |value: &str| !short.iter().any(|s| s == value) && redact_text(value) == value;
     let safe_opt = |value: Option<&str>| -> Option<String> {
@@ -837,5 +835,18 @@ fn a_closed_account_shows_its_reason_credits_and_still_runs_named_work() {
     assert_eq!(
         (&row["isDriverDefault"], &row["paused"]),
         (&Value::Null, &Value::Null)
+    );
+}
+
+#[test]
+fn redact_provider_text_is_single_pass_longest_first_and_never_rescans_markers() {
+    let secrets = vec![
+        "secret".to_owned(),
+        "secret-longer-value".to_owned(),
+        "REDACTED".to_owned(),
+    ];
+    assert_eq!(
+        redact_provider_text("prefix secret-longer-value and secret end", &secrets),
+        "prefix [REDACTED] and [REDACTED] end"
     );
 }

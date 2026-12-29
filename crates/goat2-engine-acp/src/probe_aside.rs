@@ -19,7 +19,7 @@ use goat2_contracts::{
     ServerProviderState, UsageWindowKind,
 };
 use goat2_engine_api::{ProbeOutcome, ProbeUsageUpdate};
-use goat2_secret_redaction::redact_diagnostic;
+use goat2_secret_redaction::{redact_diagnostic, redact_exact_needles, replacement};
 use serde_json::Value;
 
 use super::models::{
@@ -85,15 +85,6 @@ fn configured_aside_api_token(
                 .filter(|v| !v.is_empty())
                 .map(str::to_owned)
         })
-}
-
-/// Scrub exact configured token value first (handles opaque tokens) before pattern redaction.
-fn redact_aside_text(raw: &str, token: Option<&str>) -> String {
-    let scrubbed = match token.filter(|t| !t.is_empty()) {
-        Some(secret) => raw.replace(secret, "[REDACTED]"),
-        None => raw.to_owned(),
-    };
-    redact_diagnostic(&scrubbed)
 }
 
 /// "Aside Pro · 12.5 add-on credits": the account's label with the credits the bridge read.
@@ -338,7 +329,11 @@ pub async fn check_aside_provider_status_with_usage(
                 "Timed out while querying Aside. Make sure Aside is running or check your Remote Control token."
                     .to_owned()
             } else {
-                redact_aside_text(&failure.message, configured_token.as_deref())
+                redact_diagnostic(&redact_exact_needles(
+                    &failure.message,
+                    configured_token.as_slice(),
+                    replacement(),
+                ))
             };
             let usage = if failure.timed_out {
                 ProbeUsageUpdate::Unchanged
@@ -397,7 +392,13 @@ pub async fn check_aside_provider_status_with_usage(
     let remote_error = model_meta
         .and_then(|m| m.get("remoteError"))
         .and_then(Value::as_str)
-        .map(|s| redact_aside_text(s, configured_token.as_deref()));
+        .map(|s| {
+            redact_diagnostic(&redact_exact_needles(
+                s,
+                configured_token.as_slice(),
+                replacement(),
+            ))
+        });
 
     let diagnostic = model_meta
         .and_then(|m| m.pointer("/diagnostic/kind"))

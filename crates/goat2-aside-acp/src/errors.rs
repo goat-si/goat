@@ -190,22 +190,10 @@ impl AsideError {
     }
 }
 
-/// Scrub secrets and `?token=...` query strings from error strings before returning over RPC.
+/// Scrub secrets (including `?token=...`, `&token=...`, and bare `token=...`) from error strings
+/// before returning over RPC.
 pub fn sanitize_error_text(raw: &str) -> String {
-    let redacted = redact_diagnostic(raw);
-    let mut out = String::with_capacity(redacted.len());
-    let mut rest = redacted.as_str();
-    while let Some(idx) = rest.find("token=") {
-        out.push_str(&rest[..idx + 6]);
-        let after = &rest[idx + 6..];
-        let end = after
-            .find(['&', ' ', '\n', '\r', '"', '\'', ')'])
-            .unwrap_or(after.len());
-        out.push_str("[REDACTED]");
-        rest = &after[end..];
-    }
-    out.push_str(rest);
-    out.trim().to_owned()
+    redact_diagnostic(raw).trim().to_owned()
 }
 
 #[cfg(test)]
@@ -214,9 +202,36 @@ mod tests {
 
     #[test]
     fn redacts_query_tokens_in_errors() {
-        let err = sanitize_error_text("ws failed: wss://api.aside.com/x?token=tok_live_12345&a=1");
-        assert!(!err.contains("tok_live_12345"));
-        assert!(err.contains("token=[REDACTED]&a=1"));
+        for (input, expected) in [
+            (
+                "ws failed: wss://api.aside.com/x?token=tok_live_12345&a=1",
+                "ws failed: wss://api.aside.com/x?token=[REDACTED]&a=1",
+            ),
+            (
+                "ws failed: wss://api.aside.com/x?a=1&token=tok_live_12345&b=2",
+                "ws failed: wss://api.aside.com/x?a=1&token=[REDACTED]&b=2",
+            ),
+            (
+                "ws failed: wss://api.aside.com/x?token=short&a=1",
+                "ws failed: wss://api.aside.com/x?token=[REDACTED]&a=1",
+            ),
+            (
+                "ws failed: wss://api.aside.com/x?a=1&token=short",
+                "ws failed: wss://api.aside.com/x?a=1&token=[REDACTED]",
+            ),
+            (
+                "  rejected token=tok_live_12345 on wire  ",
+                "rejected token=[REDACTED] on wire",
+            ),
+            (
+                "rejected token=abc on wire",
+                "rejected token=[REDACTED] on wire",
+            ),
+        ] {
+            let err = sanitize_error_text(input);
+            assert_eq!(err, expected, "{input}");
+            assert_eq!(sanitize_error_text(&err), err, "idempotent: {err}");
+        }
     }
 
     #[test]

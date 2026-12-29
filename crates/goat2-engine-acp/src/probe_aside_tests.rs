@@ -10,15 +10,46 @@ use goat2_engine_api::LaunchSpec;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-#[test]
-fn redact_aside_text_scrubs_opaque_token_exact_value() {
+#[cfg(unix)]
+#[tokio::test]
+async fn probe_failure_scrubs_opaque_token_exact_value_from_initialize_error() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
     let opaque = "opaque_custom_value_99887766";
-    let scrubbed = redact_aside_text(
-        &format!("remote error echoing {opaque} on stderr"),
-        Some(opaque),
+    let failing_bridge = dir.path().join("aside-acp-fail");
+    let script = format!(
+        r#"#!/bin/sh
+while IFS= read -r line; do
+  id=$(printf '%s\n' "$line" | /usr/bin/awk -F'"id":' '{{split($2,a,/[,}}]/); gsub(/^[[:space:]]+|[[:space:]]+$/,"",a[1]); print a[1]}}')
+  [ -n "$id" ] || continue
+  printf '{{"jsonrpc":"2.0","id":%s,"error":{{"code":-32000,"message":"remote error echoing {opaque}"}}}}\n' "$id"
+  exit 0
+done
+"#
     );
-    assert!(!scrubbed.contains(opaque));
-    assert!(scrubbed.contains("[REDACTED]"));
+    std::fs::write(&failing_bridge, script).unwrap();
+    std::fs::set_permissions(&failing_bridge, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let factory = AcpEngineFactory::new(Arc::new(Aside {
+        binary_path: Some(failing_bridge),
+        ..Aside::default()
+    }));
+    let config = ProbeConfig {
+        launch: Some(LaunchSpec {
+            binary: None,
+            args: Vec::new(),
+            env: BTreeMap::from([("ASIDE_API_TOKEN".into(), opaque.into())]),
+        }),
+        ..ProbeConfig::default()
+    };
+    let res = check_aside_provider_status(&factory, &config).await;
+    assert_eq!(res.status, ServerProviderState::Warning);
+    let msg = res.message.unwrap_or_default();
+    assert!(!msg.contains(opaque), "opaque token leaked: {msg}");
+    assert!(
+        msg.to_ascii_lowercase().contains("[redacted]"),
+        "expected redaction marker: {msg}"
+    );
 }
 
 #[tokio::test]
