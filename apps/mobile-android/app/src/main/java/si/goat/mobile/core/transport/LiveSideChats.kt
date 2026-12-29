@@ -65,9 +65,13 @@ internal class LiveSideChats(private val runtime: LiveGoatCoreClientRuntime) {
         val socketId = host?.let { runtime.attachedSockets[it]?.socketId } ?: return
         if (!runtime.firstCards.sendsOnlyActive(host) || runtime.frames.groupsAndJobs.groupsOf(main.compositeId).none { it.group.counts.total > 0 }) return
         val once = Read("$socketId#${runtime.firstCards.listVersion(host)}", Long.MAX_VALUE)
-        val before = reads[main.compositeId]
-        if (before?.list == once.list && runtime.clockMs() < before.retryAtMs) return
-        reads[main.compositeId] = once
+        // The header and the status line both follow this flow, so only one of them starts the read.
+        var isFirst = false
+        reads.compute(main.compositeId) { _, before ->
+            isFirst = before?.list != once.list || runtime.clockMs() >= before.retryAtMs
+            if (isFirst) once else before
+        }
+        if (!isFirst) return
         runtime.scope.launch {
             val failure = read(main, host, machine?.optString("nodeId")?.ifBlank { null }, pages = SHOWN_PAGES) as? CoreValueResult.Failure
             // A machine that is too old stays so on this connection.
