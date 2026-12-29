@@ -118,13 +118,12 @@ export function beginDesktopHostStart(input: {
   });
   void discovery.first.then((answered) => {
     if (answered) void externalLauncher.getAvailableEditors({ forceRefresh: true }).catch(() => undefined);
-    const lateCold = answered && !cached && spawnGateSettled;
     log(
-      `shell environment: ${lateCold ? "login shell answered after host spawn; Restart Host… applies its full environment" : answered ? "login shell answered" : "login shell did not answer (retrying)"}`,
+      `shell environment: ${answered && !cached && spawnGateSettled ? "login shell answered late (Restart Host applies it)" : answered ? "login shell answered" : "no answer (retrying)"}`,
     );
   });
   log(
-    `shell environment: ${cached ? (shellEnvironment.needsLiveAnswer ? "cached answer applied, waiting on spawn for the login shell's uncached settings" : "cached answer applied; refreshing login shell in background") : "no cached answer; bounded cold-launch wait while warming login shell"}`,
+    `shell environment: ${cached ? (shellEnvironment.needsLiveAnswer ? "cached, waiting for uncached settings" : "cached, refreshing in background") : "uncached, bounded wait"}`,
   );
   const passkeyBridgeReady: Promise<unknown> =
     process.platform === "darwin"
@@ -142,10 +141,7 @@ export function beginDesktopHostStart(input: {
     spawnGateSettled = true;
   });
   supervisor.setSpawnReady(hostSpawnReady);
-  const hostEnvironmentReady: Promise<unknown> = Promise.all([
-    shippedHostVersionReady,
-  ]);
-  const startHost = () => void hostEnvironmentReady.then(() => supervisor.start());
+  const startHost = () => void shippedHostVersionReady.then(() => supervisor.start());
   const restartHost = () => {
     const win = mainWindow();
     if (supervisor.state.mode === "attached") {
@@ -164,7 +160,7 @@ export function beginDesktopHostStart(input: {
       cancelId: 1,
     };
     void (win ? dialog.showMessageBox(win, options) : dialog.showMessageBox(options)).then(({ response }) => {
-      if (response === 0) void hostEnvironmentReady.then(() => supervisor.restart());
+      if (response === 0) void shippedHostVersionReady.then(() => supervisor.restart());
     });
   };
   return { startHost, restartHost };
