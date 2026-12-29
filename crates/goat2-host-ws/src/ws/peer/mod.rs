@@ -41,6 +41,10 @@ use panel::*;
 use panel_stream::*;
 use preview_viewers::*;
 use rpc::*;
+pub(crate) use rpc::{
+    PEER_RPC_WRITE_TIMEOUT, close_peer_socket_bounded, write_peer_frame_bounded,
+    write_peer_pong_bounded, write_peer_text_bounded,
+};
 use thread::*;
 pub use thread::{MESH_CAP_UI_THREAD_FIND, MESH_CAP_UI_THREAD_HISTORY_BACKFILL, thread_hello};
 

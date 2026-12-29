@@ -41,6 +41,12 @@ fn simple_rpc_meta(action: &str) -> goat2_host_peer::audit::PeerRpcAuditMeta {
     }
 }
 
+fn peer_may_rpc(access: &PeerAccess, node_id: &str) -> bool {
+    access.peer_may(node_id, PeerCapability::RemoteDispatch)
+        || access.peer_may(node_id, PeerCapability::ControlThreads)
+        || access.peer_may(node_id, PeerCapability::ManageSettings)
+}
+
 pub(super) async fn upgrade_rpc(
     State(app): State<PeerApp>,
     ConnectInfo(PeerConnection {
@@ -50,25 +56,24 @@ pub(super) async fn upgrade_rpc(
     headers: axum::http::HeaderMap,
     ws: WebSocketUpgrade,
 ) -> Response {
-    if !app
-        .access
-        .peer_may(&peer.node_id, PeerCapability::RemoteDispatch)
-        && !app
-            .access
-            .peer_may(&peer.node_id, PeerCapability::ControlThreads)
-        && !app
-            .access
-            .peer_may(&peer.node_id, PeerCapability::ManageSettings)
-    {
+    let reject = |action, outcome, code, status: axum::http::StatusCode| {
         audit_rpc_event(
             app.host.as_ref(),
             &app.access,
             &peer.node_id,
-            simple_rpc_meta("rpc_upgrade"),
-            RemoteAuditOutcome::Denied,
-            Some("capability_denied"),
+            simple_rpc_meta(action),
+            outcome,
+            Some(code),
         );
-        return axum::http::StatusCode::FORBIDDEN.into_response();
+        status.into_response()
+    };
+    if !peer_may_rpc(&app.access, &peer.node_id) {
+        return reject(
+            "rpc_upgrade",
+            RemoteAuditOutcome::Denied,
+            "capability_denied",
+            axum::http::StatusCode::FORBIDDEN,
+        );
     }
     // The Noise key the Pen session proved for this caller (a member's delivery of this host's own service only):
     // `opencodex_child_link` binds its forward to exactly that identity.
@@ -85,39 +90,30 @@ pub(super) async fn upgrade_rpc(
             .and_then(|h| h.to_str().ok())
             .filter(|s| s.len() == 64 && values.next().is_none())
         else {
-            audit_rpc_event(
-                app.host.as_ref(),
-                &app.access,
-                &peer.node_id,
-                simple_rpc_meta("fleet_hub_upgrade"),
+            return reject(
+                "fleet_hub_upgrade",
                 RemoteAuditOutcome::Error,
-                Some("invalid_hub_header"),
+                "invalid_hub_header",
+                axum::http::StatusCode::BAD_REQUEST,
             );
-            return axum::http::StatusCode::BAD_REQUEST.into_response();
         };
         let Some(delivery) = delivery else {
-            audit_rpc_event(
-                app.host.as_ref(),
-                &app.access,
-                &peer.node_id,
-                simple_rpc_meta("fleet_hub_upgrade"),
+            return reject(
+                "fleet_hub_upgrade",
                 RemoteAuditOutcome::Denied,
-                Some("missing_delivery"),
+                "missing_delivery",
+                axum::http::StatusCode::FORBIDDEN,
             );
-            return axum::http::StatusCode::FORBIDDEN.into_response();
         };
         let Some(grant) =
             FleetHubGrant::negotiate(app.host.as_ref(), &app.access, &peer, &delivery, scope).await
         else {
-            audit_rpc_event(
-                app.host.as_ref(),
-                &app.access,
-                &peer.node_id,
-                simple_rpc_meta("fleet_hub_upgrade"),
+            return reject(
+                "fleet_hub_upgrade",
                 RemoteAuditOutcome::Denied,
-                Some("hub_negotiation_denied"),
+                "hub_negotiation_denied",
+                axum::http::StatusCode::FORBIDDEN,
             );
-            return axum::http::StatusCode::FORBIDDEN.into_response();
         };
         Some(grant)
     } else {
@@ -135,7 +131,130 @@ pub(super) async fn upgrade_rpc(
 }
 
 /// Maximum time a `/mesh/rpc` socket write may block before closing the stalled peer stream.
-pub(super) const PEER_RPC_WRITE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+pub(crate) const PEER_RPC_WRITE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Bounded WebSocket close timeout for peer stream teardown so a stalled peer cannot hang cleanup.
+pub(crate) const PEER_SOCKET_CLOSE_TIMEOUT: std::time::Duration =
+    std::time::Duration::from_millis(500);
+
+/// Sends one peer WebSocket frame bounded by `timeout`, returning `true` iff the frame was written
+/// before the timeout elapsed.
+pub(crate) async fn write_peer_frame_bounded<S, M, E>(
+    socket: &mut S,
+    msg: M,
+    timeout: std::time::Duration,
+) -> bool
+where
+    S: futures_util::Sink<M, Error = E> + Unpin,
+{
+    matches!(
+        tokio::time::timeout(timeout, socket.send(msg)).await,
+        Ok(Ok(()))
+    )
+}
+
+/// Sends a text frame on a client peer stream bounded by [`PEER_RPC_WRITE_TIMEOUT`].
+pub(crate) async fn write_peer_text_bounded(
+    socket: &mut tokio_tungstenite::WebSocketStream<PeerIo>,
+    text: String,
+) -> bool {
+    write_peer_frame_bounded(
+        socket,
+        tokio_tungstenite::tungstenite::Message::Text(text.into()),
+        PEER_RPC_WRITE_TIMEOUT,
+    )
+    .await
+}
+
+/// Sends a JSON `pong` reply on a client peer stream bounded by [`PEER_RPC_WRITE_TIMEOUT`].
+pub(crate) async fn write_peer_pong_bounded(
+    socket: &mut tokio_tungstenite::WebSocketStream<PeerIo>,
+    at: &str,
+) -> bool {
+    write_peer_text_bounded(
+        socket,
+        serde_json::json!({"type": "pong", "at": at}).to_string(),
+    )
+    .await
+}
+
+/// Sends a WebSocket close frame on a client peer stream bounded by [`PEER_SOCKET_CLOSE_TIMEOUT`]
+/// so a stalled peer never hangs refusal or teardown cleanup.
+pub(crate) async fn close_peer_socket_bounded(
+    socket: &mut tokio_tungstenite::WebSocketStream<PeerIo>,
+) {
+    let _ = tokio::time::timeout(PEER_SOCKET_CLOSE_TIMEOUT, socket.close(None)).await;
+}
+
+fn try_send_rpc_err(
+    out_tx: &mpsc::Sender<String>,
+    req_id: String,
+    code: crate::api::ErrorCode,
+    reason: &str,
+    message: &str,
+    retryable: bool,
+) -> bool {
+    let resp =
+        crate::mcp::remote_dispatch::PeerRpcResponse::err(req_id, code, reason, message, retryable);
+    serde_json::to_string(&resp).is_ok_and(|encoded| out_tx.try_send(encoded).is_ok())
+}
+
+/// For peer RPC frames that should receive a definite `not_allowed` reply on an admitted stream
+/// instead of closing the stream (which would make the sender report `unknown_outcome`), returns
+/// the refusal message.
+fn definite_denial_message(
+    body: &crate::mcp::remote_dispatch::PeerRpcBody,
+    access: &PeerAccess,
+    node_id: &str,
+) -> Option<&'static str> {
+    use crate::mcp::remote_dispatch::PeerRpcBody;
+    match body {
+        PeerRpcBody::UiThreadControl { frame, .. }
+            if goat2_host_peer::thread_commands::requires_manage_threads(frame)
+                && access.peer_may(node_id, PeerCapability::RemoteDispatch) =>
+        {
+            Some(goat2_host_peer::thread_commands::MANAGE_THREADS_DENIED)
+        }
+        PeerRpcBody::MachineDrain { .. } => {
+            Some("Only a full peer may change this machine's drain state")
+        }
+        PeerRpcBody::OpencodexChildLink { .. } => {
+            Some("Only a full peer may link this machine to its OpenCodex Home")
+        }
+        PeerRpcBody::MachineDecommission { .. } | PeerRpcBody::MachineForget { .. } => {
+            Some("Only a full peer may decommission this machine or change its fleet")
+        }
+        PeerRpcBody::RemoteApp { .. } => {
+            Some("Only a full peer may drive this machine's desktop apps")
+        }
+        PeerRpcBody::BoardCall { .. } | PeerRpcBody::BoardPushWake { .. } => {
+            Some("Peer may not use this machine's boards")
+        }
+        PeerRpcBody::OpenProviderSecret { .. } | PeerRpcBody::AnswerProviderSecret { .. } => {
+            Some("Only a full peer may deliver sealed secrets to this machine")
+        }
+        _ => None,
+    }
+}
+
+fn audit_simple_rpc_response(
+    host: &dyn WsHost,
+    access: &PeerAccess,
+    node_id: &str,
+    action: &str,
+    resp: &crate::mcp::remote_dispatch::PeerRpcResponse,
+) {
+    if let Some(data_dir) = host.audit_data_dir() {
+        let meta = simple_rpc_meta(action);
+        goat2_host_peer::audit::record_peer_rpc_audit(
+            &data_dir,
+            node_id,
+            access.member_role(node_id),
+            &meta,
+            resp,
+        );
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct BadPeerRpcDiagnostic {
@@ -456,16 +575,7 @@ pub(super) async fn rpc_connection(
     let (mut sink, mut stream) = socket.split();
     // Subscribe BEFORE checking membership so a revocation between upgrade and hello cannot be missed.
     let mut members = app.access.subscribe_members();
-    if !app
-        .access
-        .peer_may(&peer.node_id, PeerCapability::RemoteDispatch)
-        && !app
-            .access
-            .peer_may(&peer.node_id, PeerCapability::ControlThreads)
-        && !app
-            .access
-            .peer_may(&peer.node_id, PeerCapability::ManageSettings)
-    {
+    if !peer_may_rpc(&app.access, &peer.node_id) {
         let _ = tokio::time::timeout(PEER_RPC_WRITE_TIMEOUT, sink.close()).await;
         return;
     }
@@ -503,14 +613,14 @@ pub(super) async fn rpc_connection(
             {
                 break;
             }
-            match tokio::time::timeout(
+            if !write_peer_frame_bounded(
+                &mut sink,
+                Message::Text(text.into()),
                 PEER_RPC_WRITE_TIMEOUT,
-                sink.send(Message::Text(text.into())),
             )
             .await
             {
-                Ok(Ok(())) => {}
-                Ok(Err(_)) | Err(_) => break,
+                break;
             }
         }
         let _ = tokio::time::timeout(std::time::Duration::from_secs(1), sink.close()).await;
@@ -563,16 +673,14 @@ pub(super) async fn rpc_connection(
                                     RemoteAuditOutcome::Error,
                                     Some("bad_frame"),
                                 );
-                                let resp = PeerRpcResponse::err(
+                                if !try_send_rpc_err(
+                                    &out_tx,
                                     diag.req_id.unwrap_or_default(),
                                     crate::api::ErrorCode::InvalidRequest,
                                     "bad_frame",
                                     "Invalid peer RPC request",
                                     false,
-                                );
-                                if let Ok(encoded) = serde_json::to_string(&resp)
-                                    && out_tx.try_send(encoded).is_err()
-                                {
+                                ) {
                                     break;
                                 }
                                 continue;
@@ -612,63 +720,19 @@ pub(super) async fn rpc_connection(
                                 RemoteAuditOutcome::Denied,
                                 Some("not_allowed"),
                             );
-                            // A worker still admitted to this RPC stream can receive a definite
-                            // refusal. Dropping the stream makes the sender report unknown_outcome.
-                            if let crate::mcp::remote_dispatch::PeerRpcBody::UiThreadControl { frame, .. } = &req.body
-                                && goat2_host_peer::thread_commands::requires_manage_threads(frame)
-                                && app.access.peer_may(&peer.node_id, PeerCapability::RemoteDispatch)
+                            if let Some(message) =
+                                definite_denial_message(&req.body, &app.access, &peer.node_id)
                             {
-                                let denied = PeerRpcResponse::err(req.req_id, crate::api::ErrorCode::PermissionDenied,
-                                    "not_allowed", goat2_host_peer::thread_commands::MANAGE_THREADS_DENIED, false);
-                                let Ok(encoded) = serde_json::to_string(&denied) else { break };
-                                if out_tx.try_send(encoded).is_err() { break; }
-                                continue;
-                            }
-                            // Likewise a drain change from a peer this machine does not trust with its settings
-                            // (#4438): a definite refusal, so the sender reports it instead of an unknown outcome.
-                            // The same for a decommission or forget request (#4437).
-                            if matches!(req.body, crate::mcp::remote_dispatch::PeerRpcBody::MachineDrain { .. }
-                                | crate::mcp::remote_dispatch::PeerRpcBody::MachineDecommission { .. }
-                                | crate::mcp::remote_dispatch::PeerRpcBody::MachineForget { .. }
-                                | crate::mcp::remote_dispatch::PeerRpcBody::OpencodexChildLink { .. }) {
-                                let message = if matches!(req.body, crate::mcp::remote_dispatch::PeerRpcBody::MachineDrain { .. }) {
-                                    "Only a full peer may change this machine's drain state"
-                                } else if matches!(req.body, crate::mcp::remote_dispatch::PeerRpcBody::OpencodexChildLink { .. }) {
-                                    "Only a full peer may link this machine to its OpenCodex Home"
-                                } else {
-                                    "Only a full peer may decommission this machine or change its fleet"
-                                };
-                                let denied = PeerRpcResponse::err(req.req_id, crate::api::ErrorCode::PermissionDenied,
-                                    "not_allowed", message, false);
-                                let Ok(encoded) = serde_json::to_string(&denied) else { break };
-                                if out_tx.try_send(encoded).is_err() { break; }
-                                continue;
-                            }
-                            // A desktop call from a peer this machine does not trust with live control (a worker):
-                            // a definite refusal, so the caller reports it instead of an unknown outcome.
-                            if matches!(req.body, crate::mcp::remote_dispatch::PeerRpcBody::RemoteApp { .. }) {
-                                let denied = PeerRpcResponse::err(req.req_id, crate::api::ErrorCode::PermissionDenied,
-                                    "not_allowed", "Only a full peer may drive this machine's desktop apps", false);
-                                let Ok(encoded) = serde_json::to_string(&denied) else { break };
-                                if out_tx.try_send(encoded).is_err() { break; }
-                                continue;
-                            }
-                            // Board frames from a peer without dispatch trust: a definite refusal, so the
-                            // sender dead-letters the wake or reports the call instead of an unknown outcome.
-                            if matches!(req.body, crate::mcp::remote_dispatch::PeerRpcBody::BoardCall { .. }
-                                | crate::mcp::remote_dispatch::PeerRpcBody::BoardPushWake { .. }) {
-                                let denied = PeerRpcResponse::err(req.req_id, crate::api::ErrorCode::PermissionDenied,
-                                    "not_allowed", "Peer may not use this machine's boards", false);
-                                let Ok(encoded) = serde_json::to_string(&denied) else { break };
-                                if out_tx.try_send(encoded).is_err() { break; }
-                                continue;
-                            }
-                            if matches!(req.body, crate::mcp::remote_dispatch::PeerRpcBody::OpenProviderSecret { .. }
-                                | crate::mcp::remote_dispatch::PeerRpcBody::AnswerProviderSecret { .. }) {
-                                let denied = PeerRpcResponse::err(req.req_id, crate::api::ErrorCode::PermissionDenied,
-                                    "not_allowed", "Only a full peer may deliver sealed secrets to this machine", false);
-                                let Ok(encoded) = serde_json::to_string(&denied) else { break };
-                                if out_tx.try_send(encoded).is_err() { break; }
+                                if !try_send_rpc_err(
+                                    &out_tx,
+                                    req.req_id,
+                                    crate::api::ErrorCode::PermissionDenied,
+                                    "not_allowed",
+                                    message,
+                                    false,
+                                ) {
+                                    break;
+                                }
                                 continue;
                             }
                             tracing::info!(target: "goat2_host_ws::ws::peer",
@@ -688,16 +752,14 @@ pub(super) async fn rpc_connection(
                                 RemoteAuditOutcome::Error,
                                 Some("too_many_requests"),
                             );
-                            let resp = PeerRpcResponse::err(
+                            if !try_send_rpc_err(
+                                &out_tx,
                                 req.req_id,
                                 crate::api::ErrorCode::ResourceExhausted,
                                 "too_many_requests",
                                 "Too many in-flight peer RPC requests on this stream",
                                 true,
-                            );
-                            if let Ok(encoded) = serde_json::to_string(&resp)
-                                && out_tx.try_send(encoded).is_err()
-                            {
+                            ) {
                                 break;
                             }
                             continue;
@@ -722,21 +784,7 @@ pub(super) async fn rpc_connection(
                                 // Served with the caller key this Pen session proved (the forward is bound to it).
                                 crate::mcp::remote_dispatch::PeerRpcBody::OpencodexChildLink { request } => {
                                     let resp = Box::pin(goat2_host_ports::opencodex_child_link::serve_rpc(host.clone(), &peer, proven_noise.as_deref(), &access, req.req_id, request)).await;
-                                    if let Some(data_dir) = host.audit_data_dir() {
-                                        let meta = goat2_host_peer::audit::PeerRpcAuditMeta {
-                                            surface: RemoteAuditSurface::PeerRpc,
-                                            action: "opencodex_child_link".to_owned(),
-                                            target_thread_id: None,
-                                            target_project_id: None,
-                                        };
-                                        goat2_host_peer::audit::record_peer_rpc_audit(
-                                            &data_dir,
-                                            &peer.node_id,
-                                            access.member_role(&peer.node_id),
-                                            &meta,
-                                            &resp,
-                                        );
-                                    }
+                                    audit_simple_rpc_response(host.as_ref(), &access, &peer.node_id, "opencodex_child_link", &resp);
                                     resp
                                 }
                                 crate::mcp::remote_dispatch::PeerRpcBody::RemoteApp { command } => {
@@ -746,21 +794,7 @@ pub(super) async fn rpc_connection(
                                         Err(_) => PeerRpcResponse::err(req.req_id, crate::api::ErrorCode::Internal,
                                             "internal", "Could not encode the remote app outcome", false),
                                     };
-                                    if let Some(data_dir) = host.audit_data_dir() {
-                                        let meta = goat2_host_peer::audit::PeerRpcAuditMeta {
-                                            surface: RemoteAuditSurface::PeerRpc,
-                                            action: "remote_app".to_owned(),
-                                            target_thread_id: None,
-                                            target_project_id: None,
-                                        };
-                                        goat2_host_peer::audit::record_peer_rpc_audit(
-                                            &data_dir,
-                                            &peer.node_id,
-                                            access.member_role(&peer.node_id),
-                                            &meta,
-                                            &resp,
-                                        );
-                                    }
+                                    audit_simple_rpc_response(host.as_ref(), &access, &peer.node_id, "remote_app", &resp);
                                     resp
                                 }
                                 body => {
@@ -796,11 +830,7 @@ pub(super) async fn rpc_connection(
                 }
             }
             changed = members.changed() => {
-                if changed.is_err()
-                    || (!app.access.peer_may(&peer.node_id, PeerCapability::RemoteDispatch)
-                        && !app.access.peer_may(&peer.node_id, PeerCapability::ControlThreads)
-                        && !app.access.peer_may(&peer.node_id, PeerCapability::ManageSettings))
-                {
+                if changed.is_err() || !peer_may_rpc(&app.access, &peer.node_id) {
                     tracing::info!(target: "goat2_host_ws::ws::peer", node = %peer.node_id, "peer left the mesh: its rpc stream is closed");
                     break;
                 }
