@@ -24,6 +24,9 @@ data class ThreadListV2Input(
     val projectGrouping: ThreadProjectGrouping = ThreadProjectGrouping.Default,
     val hostLabelsById: Map<String, String> = emptyMap(),
     val hostCount: Int = hostLabelsById.size,
+    val onlineHostIds: Set<String> = emptySet(),
+    val offlineHostIds: Set<String> = emptySet(),
+    val hasHostCatalog: Boolean = false,
     val searchQuery: String = "",
     val messageMatchesByThreadId: Map<String, ThreadMessageSearchMatch> = emptyMap(),
     val nowEpochMs: Long = Long.MAX_VALUE / 2,
@@ -693,6 +696,12 @@ internal fun buildThreadRowEntry(
     val rawStatus = resolveRawStatus(thread, meta)
     val status = liftStatus(rawStatus, lift)
     val statusWord = if (variant == ThreadListV2RowVariant.CARD) resolveThreadStatusWord(status) else null
+    val reachability = resolveThreadMachineReachability(
+        environmentId = thread.environmentId,
+        onlineHostIds = input.onlineHostIds,
+        offlineHostIds = input.offlineHostIds,
+        hasHostCatalog = input.hasHostCatalog,
+    )
     val isUnread = isThreadUnread(thread, meta) || lift == ThreadListV2LaunchLift.UNSEEN
     val isWoke = variant == ThreadListV2RowVariant.CARD && isThreadWoke(meta)
     val snoozeWakeLabel = if (snoozedRow) meta?.snoozedUntilLabel else null
@@ -748,5 +757,6 @@ internal fun buildThreadRowEntry(
         canMoveDown = canMoveDown,
         childKind = null,
         autoReviewActive = thread.autoReviewActive,
+        machineReachability = reachability,
     )
 }

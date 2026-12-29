@@ -81,7 +81,7 @@ extension LiveGoatCoreClient {
         guard state.consumeHeartbeat(generation: generation), !isEffectivelyBackgrounded() else { return }
         let nowMs = UInt64(max(0, Date().timeIntervalSince1970 * 1000.0))
         let evicted = evictStalledPendingDials(nowMs: nowMs)
-        if !evicted.isEmpty { resetPenPathsForRoaming(reason: "stalled-dial") }
+        if !evicted.isEmpty, lock.withLock({ socketIDByEnv.isEmpty }) { resetPenPathsForRoaming(reason: "stalled-dial") }
         for entry in evicted where entry.wasGoverned { scheduleReconnectBackoff(for: entry.environmentID) }
         // Only returns the home machine when it has no socket, dial or timer left to bring it back.
         connectMachinesWithStagger(governedHomeMachineForAutoConnect(), immediateWaveSize: 1)

@@ -20,6 +20,7 @@ import androidx.compose.material.icons.automirrored.outlined.MergeType
 import androidx.compose.material.icons.automirrored.outlined.ScheduleSend
 import androidx.compose.material.icons.outlined.AccountTree
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
+import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.Computer
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.EditNote
@@ -76,15 +77,26 @@ internal fun StatusWordBadge(
     word: ThreadStatusWord,
     durationLabel: String?,
     colors: GoatColorTokens,
+    machineReachability: ThreadMachineReachability = ThreadMachineReachability.ONLINE,
 ) {
-    val tint = when (word.tone) {
-        ThreadStatusTone.WARNING -> colors.warning
-        ThreadStatusTone.FOCUS -> colors.focus
-        ThreadStatusTone.MUTED -> colors.foregroundMuted
-        ThreadStatusTone.DANGER -> colors.danger
+    val isOfflineWorking = word.status == ThreadListStatus.WORKING && machineReachability == ThreadMachineReachability.OFFLINE
+    val tint = if (isOfflineWorking) {
+        colors.foregroundMuted
+    } else {
+        when (word.tone) {
+            ThreadStatusTone.WARNING -> colors.warning
+            ThreadStatusTone.FOCUS -> colors.focus
+            ThreadStatusTone.MUTED -> colors.foregroundMuted
+            ThreadStatusTone.DANGER -> colors.danger
+        }
     }
-    val label = stringResource(word.labelRes)
-    val text = if (!durationLabel.isNullOrBlank()) "$label $durationLabel" else label
+    val label = if (isOfflineWorking) {
+        stringResource(R.string.common_offline)
+    } else {
+        stringResource(word.labelRes)
+    }
+    val showLiveSpinner = word.showsSpinner && machineReachability == ThreadMachineReachability.ONLINE
+    val text = if (!isOfflineWorking && !durationLabel.isNullOrBlank()) "$label $durationLabel" else label
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -98,19 +110,20 @@ internal fun StatusWordBadge(
             color = tint,
             maxLines = 1,
         )
-        if (word.showsSpinner) {
+        if (showLiveSpinner) {
             GoatSpinner(
                 modifier = Modifier.size(12.dp),
                 strokeWidth = 1.5.dp,
                 color = tint,
             )
         } else {
-            val icon = when (word.status) {
-                ThreadListStatus.APPROVAL -> Icons.Outlined.GppMaybe
-                ThreadListStatus.INPUT -> Icons.Outlined.ChatBubbleOutline
-                ThreadListStatus.REQUEST -> Icons.Outlined.PersonOutline
-                ThreadListStatus.WAITING -> Icons.Outlined.HourglassTop
-                ThreadListStatus.FAILED, ThreadListStatus.LIMITED -> Icons.Outlined.ErrorOutline
+            val icon = when {
+                isOfflineWorking -> Icons.Outlined.CloudOff
+                word.status == ThreadListStatus.APPROVAL -> Icons.Outlined.GppMaybe
+                word.status == ThreadListStatus.INPUT -> Icons.Outlined.ChatBubbleOutline
+                word.status == ThreadListStatus.REQUEST -> Icons.Outlined.PersonOutline
+                word.status == ThreadListStatus.WAITING -> Icons.Outlined.HourglassTop
+                word.status == ThreadListStatus.FAILED || word.status == ThreadListStatus.LIMITED -> Icons.Outlined.ErrorOutline
                 else -> Icons.Outlined.HourglassTop
             }
             Icon(

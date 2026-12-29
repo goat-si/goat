@@ -42,6 +42,15 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.map
+import si.goat.mobile.designsystem.l10n.appCopy
+import si.goat.mobile.features.settings.AttachedLiveSettings
+import si.goat.mobile.features.settings.dependentFleetLabelsForHub
+import si.goat.mobile.features.settings.workspaceHostSignal
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -190,6 +199,13 @@ internal fun SettingsEnvironmentDetailContent(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val colors = GoatTheme.colors
     LaunchedEffect(viewModel) { if (!state.loaded && !state.loading) viewModel.load() }
+    LaunchedEffect(viewModel) {
+        val wsFlow = AttachedLiveSettings.service?.runtime?.workspaceFlow ?: return@LaunchedEffect
+        wsFlow.map(::workspaceHostSignal).distinctUntilChanged().drop(1).collectLatest {
+            delay(150L)
+            if (viewModel.uiState.value.loaded && !viewModel.uiState.value.loading) viewModel.load()
+        }
+    }
     LaunchedEffect(state.removed) { if (state.removed) actions.machineRemoved() }
     // Asked on opening and again on every reconnect: a restarted machine may have changed its answer.
     val canAskReadiness = state.isConnected && state.detail?.canRead == true
@@ -399,10 +415,22 @@ internal fun SettingsEnvironmentDetailContent(
     }
 
     if (state.pendingRemoveConfirm) {
+        val copy = appCopy()
+        val dependentLabels = remember(state.detail?.environmentId, state.pendingRemoveConfirm) {
+            val envId = state.detail?.environmentId ?: return@remember emptyList()
+            AttachedLiveSettings.service?.dependentFleetLabelsForHub(envId).orEmpty()
+        }
+        val baseRemoveBody = localizedSettingsText("This removes the saved connection from this device. Files on that machine are not affected.")
+        val removeBody = if (dependentLabels.isEmpty()) baseRemoveBody else {
+            val joined = if (dependentLabels.size <= 1) dependentLabels.first() else "${dependentLabels.dropLast(1).joinToString(", ")} and ${dependentLabels.last()}"
+            val one = dependentLabels.size == 1
+            val depNotice = copy("$joined ${if (one) "is" else "are"} reached only through ${state.title}, so ${if (one) "it goes" else "they go"} too, with ${if (one) "its" else "their"} drafts and unsent messages.")
+            "$baseRemoveBody\n\n$depNotice"
+        }
         AlertDialog(
             onDismissRequest = viewModel::dismissRemoveConfirm,
             title = { Text(localizedSettingsText("Remove ${state.title}?")) },
-            text = { Text(localizedSettingsText("This removes the saved connection from this device. Files on that machine are not affected.")) },
+            text = { Text(removeBody) },
             confirmButton = {
                 TextButton(onClick = viewModel::confirmRemove) { Text(localizedSettingsText("Remove"), color = colors.danger) }
             },
@@ -428,7 +456,7 @@ private fun EnvironmentConnectionSection(
     val dotColor = when {
         !detail.enabled -> colors.foregroundTertiary
         detail.connected -> colors.statusOnline
-        else -> colors.danger
+        else -> colors.foregroundTertiary
     }
     val machineIcon = when (classifyMachineFormFactor(detail.label, detail.machineKind)) {
         MachineFormFactor.LAPTOP -> Icons.Outlined.LaptopMac

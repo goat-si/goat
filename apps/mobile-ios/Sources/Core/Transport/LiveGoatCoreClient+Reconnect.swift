@@ -260,6 +260,12 @@ extension LiveGoatCoreClient: LiveReconnectLifecycleClient {
     var hasActiveForegroundProbeForTesting: Bool { roamingState.hasActiveProbes }
     var hasActiveForegroundWatchdogForTesting: Bool { roamingState.hasActiveWatchdog }
     var hasPendingReconnectTimerForTesting: Bool { lock.withLock { !reconnectWorkItemByEnv.isEmpty } }
+    func runForegroundReconnectWatchdogTickForTesting(now: Date = Date()) {
+        var capturedGen: UInt64?
+        _ = roamingState.disarmWatchdog()
+        _ = roamingState.armWatchdogIfNeeded(presenceVisible: true) { gen, _ in capturedGen = gen; return DispatchWorkItem {} }
+        if let gen = capturedGen { runForegroundReconnectWatchdogTick(generation: gen, now: now) }
+    }
 
     func recordPendingDialTimestamp(environmentID: String, socketID: String) {
         roamingState.recordPendingDial(environmentID: environmentID, socketID: socketID)
@@ -372,25 +378,34 @@ extension LiveGoatCoreClient: LiveReconnectLifecycleClient {
         return evicted
     }
 
-    private func runForegroundReconnectWatchdogTick(generation: UInt64) {
+    func runForegroundReconnectWatchdogTick(generation: UInt64, now: Date = Date()) {
         guard roamingState.consumeWatchdogTick(generation: generation), !isEffectivelyBackgrounded() else { return }
-        let nowMs = UInt64(max(0, Date().timeIntervalSince1970 * 1000.0))
+        let nowMs = UInt64(max(0, now.timeIntervalSince1970 * 1000.0))
         guard lock.withLock({ socketIDByEnv.isEmpty }) else { return }
 
-        // 1. Evict wedged pending dials.
-        let evictedAnyStale = !evictStalledPendingDials(nowMs: nowMs).isEmpty
+        // 1. Evict wedged pending dials and schedule backoff immediately so hung hosts do not
+        //    look stranded and trigger an immediate backoff-resetting redial storm.
+        let evicted = evictStalledPendingDials(nowMs: nowMs, now: now)
+        if !evicted.isEmpty {
+            if lock.withLock({ socketIDByEnv.isEmpty }) {
+                resetPenPathsForRoaming(reason: "foreground-watchdog-stalled")
+            }
+            for entry in evicted where entry.wasGoverned {
+                scheduleReconnectBackoff(for: entry.environmentID)
+            }
+        }
 
         // 2. Pump R-17D supervisor tick & promote standby Hub if grace elapsed.
         bridge.syncSupervisorTick(nowMs: nowMs)
         let promotedStandby = socketGovernor.hasSupervisorBridge
             && promoteFailoverActiveHubIfNeeded(socketGovernor.hubFailoverState(), dialIfDisconnected: false)
 
-        // 3. Only intervene when stranded (no live socket, no pending dial, AND no healthy backoff timer)
-        //    or after cancelling a wedged pending dial / promoting a standby Hub — preserving backoff!
-        let strandedOffline = lock.withLock {
+        // 3. Only reset backoff when genuinely stranded (no live socket, no pending dial, AND no
+        //    healthy backoff timer, and not just evicted) or when promoting a standby Hub.
+        let strandedOffline = evicted.isEmpty && lock.withLock {
             socketIDByEnv.isEmpty && pendingSocketIDByEnv.isEmpty && reconnectWorkItemByEnv.isEmpty
         }
-        if strandedOffline || evictedAnyStale || promotedStandby {
+        if strandedOffline || promotedStandby {
             resetPenPathsForRoaming(reason: "foreground-watchdog")
             let targets = governedHomeMachineForAutoConnect()
             for target in targets {
@@ -670,7 +685,7 @@ extension LiveGoatCoreClient: LiveReconnectLifecycleClient {
             return (pairedMachines[environmentID], socketIDByEnv.isEmpty)
         }
         guard let record else { return }
-        if attempt >= 2 || allSocketsDown { resetPenPathsForRoaming(reason: "reconnect-backoff") }
+        if allSocketsDown { resetPenPathsForRoaming(reason: "reconnect-backoff") }
         _ = try? connectMachineSocket(record)
     }
 

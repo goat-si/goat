@@ -96,15 +96,10 @@ public final class SettingsHubViewModel {
     }
 
     public func load() async {
-        // A slow permission prompt or Bot Home read must not block the Memory rows.
+        // A slow permission prompt must not block host/Memory/Bot Home refreshes, and refreshHosts owns
+        // probeBotHome + loadProjectGroups so they are never invoked twice in parallel.
         let hosts = refreshHosts()
         notificationPermission = await permissionReader.currentPermission()
-        if let probeBotHome {
-            botHomeSupported = try? await probeBotHome()
-        }
-        if let loadProjectGroups, let groups = try? await loadProjectGroups() {
-            loadedProjectGroups = groups
-        }
         await hosts.value
     }
 
@@ -132,22 +127,32 @@ public final class SettingsHubViewModel {
         if probeMemoryReachability != nil { memoryReachable = [] }
     }
 
+    public func refreshNotificationPermission() async {
+        notificationPermission = await permissionReader.currentPermission()
+    }
+
     @discardableResult
     private func refreshHosts(invalidating id: String? = nil) -> Task<Void, Never> {
         hostGeneration += 1
         let generation = hostGeneration
         hostRefresh?.cancel()
         if let id { memoryReachable?.remove(id) }
-        let task = Task { [weak self, loadMachines, probeMemoryReachability, loadProjectGroups] in
+        let task = Task { [weak self, loadMachines, probeMemoryReachability, loadProjectGroups, probeBotHome] in
             guard !Task.isCancelled else { return }
             async let snapshot = try? loadMachines()
             async let groups = try? loadProjectGroups?()
+            async let botHome = try? probeBotHome?()
             let reachable = try? await probeMemoryReachability?()
             let loaded = await snapshot
             let refreshedGroups = await groups
+            let refreshedBotHome = await botHome
             guard let self, !Task.isCancelled, hostGeneration == generation else { return }
             // Keep the last paired list on error, but never use it to authorize a Memory row.
-            if let loaded { machines = loaded }
+            if let loaded {
+                machines = loaded
+                if loaded.isEmpty { botHomeSupported = false }
+            }
+            if let refreshedBotHome { botHomeSupported = refreshedBotHome }
             if let refreshedGroups { loadedProjectGroups = refreshedGroups }
             if probeMemoryReachability != nil {
                 memoryReachable = loaded == nil ? [] : Set((reachable ?? [:]).filter(\.value).keys)
@@ -189,7 +194,7 @@ public final class SettingsHubViewModel {
 
     public var checklist: SettingsChecklist {
         SettingsChecklistModel.derive(SettingsChecklistInput(
-            pairedCount: machines.count,
+            pairedCount: machines.filter(\.isDirectPaired).count,
             onlineCount: machines.filter(\.isOnline).count,
             hasErroredMachine: machines.contains(where: \.hasConnectionError),
             notificationPermission: notificationPermission,

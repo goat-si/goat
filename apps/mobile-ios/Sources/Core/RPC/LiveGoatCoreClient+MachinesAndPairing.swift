@@ -70,6 +70,11 @@ extension LiveGoatCoreClient {
             throw GoatCoreError.rpcFailure(message: SecretVaultL10n.pick("이 컴퓨터를 지우지 못했어요. 폰 잠금을 풀고 다시 시도해 주세요.",
                                                                         "This computer could not be removed. Unlock the phone and try again."))
         }
+        let overrides = machineStore.currentOverrides()
+        let firstEnabledMachine: () -> String? = {
+            self.machineOrder.first { self.pairedMachines[$0] != nil && !overrides.isDisabled($0) && !self.revokedEnvIDs.contains($0) }
+                ?? self.machineOrder.first
+        }
         let oldSockets: [String] = lock.withLock {
             pairedMachines.removeValue(forKey: id)
             machineOrder.removeAll { $0 == id }
@@ -89,7 +94,7 @@ extension LiveGoatCoreClient {
             outboxGenerationByEnv[id] = (outboxGenerationByEnv[id] ?? 0) &+ 1
             lastDrainedSocketIDByEnv.removeValue(forKey: id)
             invalidateOfflineShellSummaryLocked()
-            if activeMachineID == id { activeMachineID = machineOrder.first }
+            if activeMachineID == id { activeMachineID = firstEnabledMachine() }
             if lastConnectorsEnvironmentID == id { lastConnectorsEnvironmentID = nil }
             var socks: [String] = []
             if let activeSock = socketIDByEnv.removeValue(forKey: id) {
@@ -119,10 +124,10 @@ extension LiveGoatCoreClient {
             // If activeMachineID pointed to a fleet peer whose only transport was the removed hub, reset it.
             if let active = activeMachineID, pairedMachines[active] == nil,
                frames.catalog.fleetPeer(nodeID: active, connectedTransports: Set(socketIDByEnv.keys)) == nil {
-                activeMachineID = machineOrder.first
+                activeMachineID = firstEnabledMachine()
             }
             workspaceStateGeneration &+= 1
-            let candidate = activeMachineID.flatMap { pairedMachines[$0] != nil ? $0 : nil } ?? machineOrder.first
+            let candidate = activeMachineID.flatMap { pairedMachines[$0] != nil && !overrides.isDisabled($0) ? $0 : nil } ?? firstEnabledMachine()
             return candidate
         }
         if socketGovernor.currentHomeEnvironmentID == nil, let nextHome = replacementHomeID {
@@ -289,6 +294,7 @@ extension LiveGoatCoreClient {
                 var evictedEnvIDs: [String] = []
                 var evictedSockets: [String] = []
                 var isNewMachine = false
+                var committedRecord: PersistedPairedMachineRecord?
             }
             let evictions = CommitEvictions()
             let record = try await withTaskCancellationHandler {
@@ -335,9 +341,10 @@ extension LiveGoatCoreClient {
                                             self.activePairingHandleGeneration = 0
                                         }
                                         var closedSockets: [String] = []
-                                        let stale = self.pairedMachines.values
+                                        let staleRecords = self.pairedMachines.values
                                             .filter { $0.nodeID == record.nodeID && $0.environmentID != record.environmentID }
-                                            .map(\.environmentID)
+                                        let stale = staleRecords.map(\.environmentID)
+                                        let staleDirect = staleRecords.flatMap(\.direct)
                                         for oldEnv in stale {
                                             self.pairedMachines.removeValue(forKey: oldEnv)
                                             self.machineOrder.removeAll { $0 == oldEnv }
@@ -355,8 +362,41 @@ extension LiveGoatCoreClient {
                                             if let oldActive = self.socketIDByEnv.removeValue(forKey: record.environmentID) { closedSockets.append(oldActive) }
                                             if let oldPending = self.pendingSocketIDByEnv.removeValue(forKey: record.environmentID) { closedSockets.append(oldPending) }
                                         }
+                                        let priorDirect: [String] = {
+                                            var seen = Set<String>()
+                                            var merged: [String] = []
+                                            let existingDirect = (self.pairedMachines[record.environmentID]?.direct ?? []) + staleDirect
+                                            for addr in record.direct + existingDirect {
+                                                let trimmed = addr.trimmingCharacters(in: .whitespacesAndNewlines)
+                                                if !trimmed.isEmpty, seen.insert(trimmed).inserted { merged.append(trimmed) }
+                                            }
+                                            return merged
+                                        }()
+                                        let mergedRouteKind: ConnectionRouteKind = {
+                                            if priorDirect.contains(where: {
+                                                let lower = $0.lowercased()
+                                                return lower.hasPrefix("100.") || lower.hasPrefix("[fd7a:") || lower.hasPrefix("fd7a:") || lower.contains(".ts.net")
+                                            }) {
+                                                return .tailscaleDirect
+                                            }
+                                            if !priorDirect.isEmpty { return .directLAN }
+                                            return ConnectionRouteKind(rawValue: record.routeKindRaw) ?? .penRelay
+                                        }()
+                                        let mergedHostAddress = priorDirect.first ?? record.hostAddress
+                                        let mergedRecord = PersistedPairedMachineRecord(
+                                            environmentID: record.environmentID,
+                                            nodeID: record.nodeID,
+                                            displayName: record.displayName,
+                                            remoteNoisePubB64: record.remoteNoisePubB64,
+                                            relays: record.relays,
+                                            direct: priorDirect,
+                                            hostAddress: mergedHostAddress,
+                                            routeKindRaw: mergedRouteKind.rawValue,
+                                            phoneKeyRef: record.phoneKeyRef
+                                        )
                                         evictions.isNewMachine = self.pairedMachines[record.environmentID] == nil
-                                        self.pairedMachines[record.environmentID] = record
+                                        evictions.committedRecord = mergedRecord
+                                        self.pairedMachines[record.environmentID] = mergedRecord
                                         if !self.machineOrder.contains(record.environmentID) {
                                             self.machineOrder.append(record.environmentID)
                                         }
@@ -385,7 +425,8 @@ extension LiveGoatCoreClient {
             } onCancel: {
                 self.cancelPairingAttemptIfCurrent(attemptGen)
             }
-            notePairing(record, source: context.source)
+            let committed = evictions.committedRecord ?? record
+            notePairing(committed, source: context.source)
             let evictedEnvIDs = evictions.evictedEnvIDs
             let evictedSockets = evictions.evictedSockets
             await waitForPendingPairingCancels()
@@ -396,19 +437,19 @@ extension LiveGoatCoreClient {
                 frames.clearEnvironment(oldEnv)
             }
             // This computer may have removed the phone moments ago.
-            await LiveRevokedMachinePurges.shared.wait(client: self, environmentID: record.environmentID)
-            let lostEarlierPairing = LiveRemovedMachines.shared.contains(client: self, environmentID: record.environmentID)
-            LiveRemovedMachines.shared.forget(client: self, environmentID: record.environmentID)
+            await LiveRevokedMachinePurges.shared.wait(client: self, environmentID: committed.environmentID)
+            let lostEarlierPairing = LiveRemovedMachines.shared.contains(client: self, environmentID: committed.environmentID)
+            LiveRemovedMachines.shared.forget(client: self, environmentID: committed.environmentID)
             // Messages from an earlier pairing: Build 23 kept them, and the app can stop before a removal is done.
-            if (evictions.isNewMachine && knowsSavedMachines) || lostEarlierPairing { discardOutbox(environmentID: record.environmentID) }
+            if (evictions.isNewMachine && knowsSavedMachines) || lostEarlierPairing { discardOutbox(environmentID: committed.environmentID) }
             persistMachinesSnapshot()
-            machineStore.saveActiveMachineID(record.environmentID)
+            machineStore.saveActiveMachineID(committed.environmentID)
             lock.withLock { workspaceStateGeneration &+= 1 }
-            makeHomeAfterPairing(record.environmentID)
-            try connectMachineSocket(record, demand: .explicitDirect)
+            makeHomeAfterPairing(committed.environmentID)
+            try connectMachineSocket(committed, demand: .explicitDirect)
             notifyWorkspaceChangedCoalesced(urgent: true)
-            let liveStatus = lock.withLock { connectionStatusByEnv[record.environmentID] ?? .connecting }
-            return record.toMachineSummary(status: liveStatus, activeThreadCount: 0)
+            let liveStatus = lock.withLock { connectionStatusByEnv[committed.environmentID] ?? .connecting }
+            return committed.toMachineSummary(status: liveStatus, activeThreadCount: 0)
 
         case .pairingURI(_, _), .manualCode(_):
             throw GoatCoreError.invalidPairingInput(

@@ -623,6 +623,9 @@ extension LiveGoatCoreClient {
             return machineStore.resolvePreferredHubID(among: eligible, activeMachineID: activeMachineID, overrides: overrides)
         }
         updateHomeSelection(nextHomeID, overrides: overrides)
+        if changeKind == .selectedHub {
+            machineStore.saveActiveMachineID(nextHomeID)
+        }
         if changeKind == .directAddresses, let targetEnv = affectedEnvironmentID, !overrides.isDisabled(targetEnv) {
             let redial: (PersistedPairedMachineRecord, [(String, Bool)], LiveMobileSocketGovernor.Demand)? = lock.withLock {
                 guard let rec = pairedMachines[targetEnv], !revokedEnvIDs.contains(targetEnv) else { return nil }

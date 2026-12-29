@@ -766,7 +766,7 @@ internal class LiveGoatCoreClientReconnect(
         const val WS_CLOSE_OVER_CAP: Int = 4430
         const val OVER_CAP_FLOOR_MS: Long = 60_000L
         const val DEFAULT_CIRCUIT_FAILURE_THRESHOLD: Int = 5
-        const val DEFAULT_CIRCUIT_COOLDOWN_MS: Long = 8_000L
+        const val DEFAULT_CIRCUIT_COOLDOWN_MS: Long = 60_000L
         const val DEFAULT_KEEPALIVE_INTERVAL_MS: Long = 8_000L
         const val DEFAULT_KEEPALIVE_PONG_TIMEOUT_MS: Long = 3_000L
         const val QUIET_RESUME_MS: Long = 5_000L
@@ -780,8 +780,8 @@ internal class LiveGoatCoreClientReconnect(
         private const val OVERDUE_LINK_TICK_MS: Long = 1_000L
         const val DEFAULT_PENDING_DIAL_TIMEOUT_MS: Long = 8_000L
         const val DEFAULT_OFFLINE_WATCHDOG_INTERVAL_MS: Long = 8_000L
-        /** The longest pause between two dials while the app is in front. In the background nothing dials. */
-        const val FOREGROUND_RETRY_CAP_MS: Long = 8_000L
+        /** Matches Rust supervisor RECONNECT_MAX_DELAY_MS while the app is in front. In the background nothing dials. */
+        const val FOREGROUND_RETRY_CAP_MS: Long = 30_000L
         private const val MAX_TEST_DISPATCHER_WATCHDOG_PASSES: Int = 6
         const val DEFAULT_STAGGER_WAVE_SIZE: Int = 4
         const val DEFAULT_STAGGER_WAVE_DELAY_MS: Long = 120L
