@@ -44,7 +44,7 @@ fn rule(path: &str) -> Option<Rule> {
             Allow
         }
         ("machine", "color_set" | "hide" | "unhide") => Allow,
-        ("machine" | "ssh", _) => Refuse(MACHINES),
+        ("machine" | "pen" | "ssh", _) => Refuse(MACHINES),
         ("cloud", "stop") => Allow,
         ("cloud", _) => Refuse(MACHINES),
         ("schedule", "delete") => Allow,

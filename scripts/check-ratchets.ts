@@ -38,70 +38,99 @@ function currentHeadSha(): string {
   }).trim();
 }
 
+interface SubCheckSpec {
+  readonly args: readonly string[];
+  readonly failureMessage: string;
+}
+
+interface SubCheckResult {
+  readonly spec: SubCheckSpec;
+  readonly status: number;
+  readonly stdout: string;
+  readonly stderr: string;
+}
+
+function startSubCheck(spec: SubCheckSpec): Promise<SubCheckResult> {
+  return new Promise((resolve) => {
+    const child = NodeChildProcess.spawn(process.execPath, [...spec.args], {
+      cwd: repoRoot,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    const stdoutChunks: string[] = [];
+    const stderrChunks: string[] = [];
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
+    child.stdout.on("data", (chunk: string) => {
+      stdoutChunks.push(chunk);
+    });
+    child.stderr.on("data", (chunk: string) => {
+      stderrChunks.push(chunk);
+    });
+    child.on("error", (err) => {
+      stderrChunks.push(String(err), "\n");
+      resolve({ spec, status: 1, stdout: stdoutChunks.join(""), stderr: stderrChunks.join("") });
+    });
+    child.on("close", (code) => {
+      resolve({ spec, status: code ?? 1, stdout: stdoutChunks.join(""), stderr: stderrChunks.join("") });
+    });
+  });
+}
+
+// The script tests under scripts/lib (the ratchet analyzers' fixtures among them) and the companion static
+// audits run concurrently on other cores while measureRepoRatchets scans the repo on the main thread, then
+// their buffered outputs print in deterministic order.
+const subChecks: readonly SubCheckSpec[] = initMode
+  ? []
+  : [
+      {
+        args: ["--test", "--test-reporter=dot", "scripts/lib/**/*.test.ts"],
+        failureMessage: "check:ratchets: the scripts/lib tests failed (node --test scripts/lib/**/*.test.ts)",
+      },
+      // P5-16: the MCP catalog's generated allowlists, catalog.rs SOURCES and instructions_catalog_groups_tests.rs MCP_CATALOG_GROUPS must match the
+      // catalog JSON (scripts/lib/mcp-catalog-codegen.ts); Repo Hygiene runs the same check on every push and PR.
+      {
+        args: ["scripts/mcp-catalog-codegen.ts", "--check"],
+        failureMessage: "check:ratchets: MCP catalog drift (node scripts/mcp-catalog-codegen.ts --check); fix it with --write",
+      },
+      // P15-10: apps/web/src/feature-slots/featureIndex.gen.ts must match the feature manifests (scripts/lib/feature-index-codegen.ts).
+      {
+        args: ["scripts/generate-feature-index.ts", "--check"],
+        failureMessage:
+          "check:ratchets: feature index drift or an invalid manifest (node scripts/generate-feature-index.ts --check); fix it with --write",
+      },
+      // T0-1: the unwired seams (phone commands, built-in skill cores, device actions and frames, TS stubs and unreached TS
+      // modules) only go down against scripts/unwired-seams-baseline.json (scripts/lib/unwired-seams.ts).
+      {
+        args: ["scripts/audit-unwired-seams.ts"],
+        failureMessage: "check:ratchets: a seam gained unwired items (node scripts/audit-unwired-seams.ts --verbose lists them)",
+      },
+      {
+        args: ["scripts/check-perf-guards.ts"],
+        failureMessage:
+          "check:ratchets: performance regression guard failed (node scripts/check-perf-guards.ts --verbose lists details)",
+      },
+      // Rule 3 of the rich-content regex audit: no new super-linear regex in rich-content text code, by file and pattern
+      // against scripts/regex-linear-baseline.json (static only; scripts/regex-linear-probe.ts is the manual timing probe).
+      {
+        args: ["scripts/check-regex-linear.ts"],
+        failureMessage: "check:ratchets: a super-linear regex in rich-content text code (node scripts/check-regex-linear.ts lists it)",
+      },
+    ];
+
+const pendingSubChecks = subChecks.map(startSubCheck);
+
 const files = listBudgetedRepoFiles(repoRoot);
 const measured = measureRepoRatchets(repoRoot, files);
 
-// The script tests under scripts/lib (the ratchet analyzers' fixtures among them) run with every check, so the
-// lane-merge gate and CI, which both run pnpm check:ratchets, fail on a broken fixture (coordinator 2026-12-04: a
-// spawn_cloexec slice broke ratchets.test.ts and no gate noticed).
-if (!initMode) {
-  const libTests = NodeChildProcess.spawnSync(
-    process.execPath,
-    ["--test", "--test-reporter=dot", "scripts/lib/**/*.test.ts"],
-    { cwd: repoRoot, stdio: "inherit" },
-  );
-  if (libTests.status !== 0) {
-    console.error("check:ratchets: the scripts/lib tests failed (node --test scripts/lib/**/*.test.ts)");
-    process.exit(1);
-  }
-  // P5-16: the MCP catalog's generated allowlists, catalog.rs SOURCES and instructions_catalog_groups_tests.rs MCP_CATALOG_GROUPS must match the
-  // catalog JSON (scripts/lib/mcp-catalog-codegen.ts); Repo Hygiene runs the same check on every push and PR.
-  const catalogCodegen = NodeChildProcess.spawnSync(process.execPath, ["scripts/mcp-catalog-codegen.ts", "--check"], {
-    cwd: repoRoot,
-    stdio: "inherit",
-  });
-  if (catalogCodegen.status !== 0) {
-    console.error("check:ratchets: MCP catalog drift (node scripts/mcp-catalog-codegen.ts --check); fix it with --write");
-    process.exit(1);
-  }
-  // P15-10: apps/web/src/feature-slots/featureIndex.gen.ts must match the feature manifests (scripts/lib/feature-index-codegen.ts).
-  const featureIndex = NodeChildProcess.spawnSync(process.execPath, ["scripts/generate-feature-index.ts", "--check"], {
-    cwd: repoRoot,
-    stdio: "inherit",
-  });
-  if (featureIndex.status !== 0) {
-    console.error("check:ratchets: feature index drift or an invalid manifest (node scripts/generate-feature-index.ts --check); fix it with --write");
-    process.exit(1);
-  }
-  // T0-1: the unwired seams (phone commands, built-in skill cores, device actions and frames, TS stubs and unreached TS
-  // modules) only go down against scripts/unwired-seams-baseline.json (scripts/lib/unwired-seams.ts).
-  const unwiredSeams = NodeChildProcess.spawnSync(process.execPath, ["scripts/audit-unwired-seams.ts"], {
-    cwd: repoRoot,
-    stdio: "inherit",
-  });
-  if (unwiredSeams.status !== 0) {
-    console.error("check:ratchets: a seam gained unwired items (node scripts/audit-unwired-seams.ts --verbose lists them)");
-    process.exit(1);
-  }
-  const perfGuards = NodeChildProcess.spawnSync(process.execPath, ["scripts/check-perf-guards.ts"], {
-    cwd: repoRoot,
-    stdio: "inherit",
-  });
-  if (perfGuards.status !== 0) {
-    console.error(
-      "check:ratchets: performance regression guard failed (node scripts/check-perf-guards.ts --verbose lists details)",
-    );
-    process.exit(1);
-  }
-  // Rule 3 of the rich-content regex audit: no new super-linear regex in rich-content text code, by file and pattern
-  // against scripts/regex-linear-baseline.json (static only; scripts/regex-linear-probe.ts is the manual timing probe).
-  const regexLinear = NodeChildProcess.spawnSync(process.execPath, ["scripts/check-regex-linear.ts"], {
-    cwd: repoRoot,
-    stdio: "inherit",
-  });
-  if (regexLinear.status !== 0) {
-    console.error("check:ratchets: a super-linear regex in rich-content text code (node scripts/check-regex-linear.ts lists it)");
-    process.exit(1);
+if (pendingSubChecks.length > 0) {
+  const results = await Promise.all(pendingSubChecks);
+  for (const result of results) {
+    if (result.stdout) process.stdout.write(result.stdout);
+    if (result.stderr) process.stderr.write(result.stderr);
+    if (result.status !== 0) {
+      console.error(result.spec.failureMessage);
+      process.exit(1);
+    }
   }
 }
 

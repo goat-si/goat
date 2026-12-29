@@ -122,37 +122,106 @@ export function scriptKindFor(filePath: string): ts.ScriptKind {
 
 // Mask Rust comments and literals without changing offsets or line numbers. Nested block
 // comments and raw strings are common in Rust source and must not look like macros.
-function maskRust(text: string, keepStrings = false): string {
-  const out = text.split("");
-  const blank = (a: number, b: number) => { for (let k = a; k < b; k++) if (text[k] !== "\n") out[k] = " "; };
-  for (let i = 0; i < text.length;) {
+interface RustSourceCache {
+  readonly text: string;
+  masked?: string;
+  maskedKeepStrings?: string;
+  testSpans?: Array<[number, number]>;
+  prodMask?: string;
+  prodMaskKeepStrings?: string;
+  prodCode?: string;
+}
+
+let cachedRustSource: RustSourceCache | undefined;
+
+function rustCacheFor(text: string): RustSourceCache {
+  if (cachedRustSource?.text === text) return cachedRustSource;
+  cachedRustSource = { text };
+  return cachedRustSource;
+}
+
+const CHAR_LITERAL_HEAD = /^(?:b)?'(?:\\.|[^'\\\n])'/u;
+
+function maskRustUncached(text: string, keepStrings: boolean): string {
+  const len = text.length;
+  const parts: string[] = [];
+  let copied = 0;
+  const blank = (a: number, b: number) => {
+    if (a > copied) parts.push(text.slice(copied, a));
+    const seg = text.slice(a, b);
+    parts.push(seg.includes("\n") ? seg.replace(/[^\n]/g, " ") : " ".repeat(b - a));
+    copied = b;
+  };
+  for (let i = 0; i < len;) {
     const start = i;
-    if (text.startsWith("//", i)) { i = text.indexOf("\n", i); if (i < 0) i = text.length; blank(start, i); continue; }
-    if (text.startsWith("/*", i)) {
-      i += 2; let depth = 1;
-      while (i < text.length && depth) { if (text.startsWith("/*", i)) { depth++; i += 2; } else if (text.startsWith("*/", i)) { depth--; i += 2; } else i++; }
-      if (depth) throw new Error("unterminated Rust block comment");
-      blank(start, i); continue;
+    const c = text.charCodeAt(i);
+    if (c === 47 /* / */) {
+      const next = text.charCodeAt(i + 1);
+      if (next === 47 /* / */) {
+        i = text.indexOf("\n", i + 2);
+        if (i < 0) i = len;
+        blank(start, i);
+        continue;
+      }
+      if (next === 42 /* * */) {
+        i += 2;
+        let depth = 1;
+        while (i < len && depth) {
+          const ch = text.charCodeAt(i);
+          if (ch === 47 && text.charCodeAt(i + 1) === 42) { depth++; i += 2; }
+          else if (ch === 42 && text.charCodeAt(i + 1) === 47) { depth--; i += 2; }
+          else i++;
+        }
+        if (depth) throw new Error("unterminated Rust block comment");
+        blank(start, i);
+        continue;
+      }
+    } else if (c === 114 /* r */ || ((c === 98 /* b */ || c === 99 /* c */) && text.charCodeAt(i + 1) === 114)) {
+      let j = c === 114 ? i + 1 : i + 2;
+      const hashStart = j;
+      while (j < len && j - hashStart < 255 && text.charCodeAt(j) === 35 /* # */) j++;
+      if (j < len && text.charCodeAt(j) === 34 /* " */) {
+        const hashes = j - hashStart;
+        const end = hashes === 0 ? '"' : '"' + "#".repeat(hashes);
+        const close = text.indexOf(end, j + 1);
+        if (close < 0) throw new Error("unterminated Rust raw string");
+        i = close + end.length;
+        if (!keepStrings) blank(start, i);
+        continue;
+      }
     }
-    const raw = /^(?:b|c)?r(#{0,255})"/u.exec(text.slice(i));
-    if (raw) {
-      const end = '"' + raw[1]; const close = text.indexOf(end, i + raw[0].length);
-      if (close < 0) throw new Error("unterminated Rust raw string");
-      i = close + end.length; if (!keepStrings) blank(start, i); continue;
-    }
-    if (text[i] === '"' || ((text[i] === 'b' || text[i] === 'c') && text[i + 1] === '"')) {
-      if (text[i] !== '"') i++;
-      i++; let closed = false;
-      while (i < text.length) { if (text[i] === "\\") i += 2; else if (text[i++] === '"') { closed = true; break; } }
+    if (c === 34 /* " */ || ((c === 98 /* b */ || c === 99 /* c */) && text.charCodeAt(i + 1) === 34)) {
+      if (c !== 34) i++;
+      i++;
+      let closed = false;
+      while (i < len) {
+        const ch = text.charCodeAt(i);
+        if (ch === 92 /* \ */) i += 2;
+        else if (ch === 34 /* " */) { i++; closed = true; break; }
+        else i++;
+      }
       if (!closed) throw new Error("unterminated Rust string");
-      if (!keepStrings) blank(start, i); continue;
+      if (!keepStrings) blank(start, i);
+      continue;
     }
     // A character literal, unlike a lifetime, has a closing apostrophe.
-    const ch = /^(?:b)?'(?:\\.|[^'\\\n])'/u.exec(text.slice(i));
-    if (ch) { i += ch[0].length; blank(start, i); continue; }
+    if (c === 39 /* ' */ || (c === 98 /* b */ && text.charCodeAt(i + 1) === 39)) {
+      const ch = CHAR_LITERAL_HEAD.exec(text.slice(i, i + 8));
+      if (ch) { i += ch[0].length; blank(start, i); continue; }
+    }
     i++;
   }
-  return out.join("");
+  if (copied === 0) return text;
+  if (copied < len) parts.push(text.slice(copied));
+  return parts.join("");
+}
+
+function maskRust(text: string, keepStrings = false): string {
+  const cache = rustCacheFor(text);
+  if (keepStrings) {
+    return (cache.maskedKeepStrings ??= maskRustUncached(text, true));
+  }
+  return (cache.masked ??= maskRustUncached(text, false));
 }
 
 /**
@@ -164,6 +233,8 @@ const CFG_ALL_TEST = String.raw`all\s*\((?:(?:[^()]|\([^()]*\))*,)?\s*test\s*(?:
 
 /** [start, end) offsets of each #[cfg(test)] / #[test] mod or fn item, found with comments and literals masked. */
 export function rustTestItemSpans(text: string): Array<[number, number]> {
+  const cache = rustCacheFor(text);
+  if (cache.testSpans !== undefined) return cache.testSpans.slice();
   const code = maskRust(text);
   const cfg = new RegExp(
     String.raw`#\s*\[\s*(?:cfg\s*\(\s*(?:test|${CFG_ALL_TEST})\s*\)|(?:\w+::)*test)\s*\]\s*(?:(?:#\s*\[[^\]]*\]\s*)*)(?:(?:pub(?:\s*\([^)]*\))?\s+)?(?:async\s+)?(?:mod|fn)\s+\w+[^;{]*)([;{])`,
@@ -175,15 +246,27 @@ export function rustTestItemSpans(text: string): Array<[number, number]> {
     if (m[1] === "{") { let depth = 1; while (end < code.length && depth) { if (code[end] === "{") depth++; else if (code[end] === "}") depth--; end++; } if (depth) throw new Error("unterminated Rust test item"); }
     spans.push([m.index ?? 0, end]);
   }
-  return spans;
+  cache.testSpans = spans;
+  return spans.slice();
 }
 
 export function rustProductionMask(text: string, keepStrings = false): string {
-  const out = maskRust(text, keepStrings).split("");
-  for (const [start, end] of rustTestItemSpans(text)) {
-    for (let i = start; i < end; i++) if (text[i] !== "\n") out[i] = " ";
+  const cache = rustCacheFor(text);
+  const existing = keepStrings ? cache.prodMaskKeepStrings : cache.prodMask;
+  if (existing !== undefined) return existing;
+  const base = maskRust(text, keepStrings);
+  const spans = rustTestItemSpans(text);
+  let result = base;
+  if (spans.length > 0) {
+    const out = base.split("");
+    for (const [start, end] of spans) {
+      for (let i = start; i < end; i++) if (text[i] !== "\n") out[i] = " ";
+    }
+    result = out.join("");
   }
-  return out.join("");
+  if (keepStrings) cache.prodMaskKeepStrings = result;
+  else cache.prodMask = result;
+  return result;
 }
 
 const CFG_TEST = String.raw`#\s*\[\s*cfg\s*\(\s*(?:test|${CFG_ALL_TEST})\s*\)\s*\]`;
@@ -202,7 +285,11 @@ function rustCfgTestRegionEnd(code: string, start: number): number {
     else if (c === ")" || c === "]" || c === "}") {
       if (depth === 0) return i;
       depth--;
-      if (depth === 0 && c === "}" && !/^(?:else\b|[.?;,])/u.test(code.slice(i + 1).trimStart())) return i + 1;
+      if (depth === 0 && c === "}") {
+        let next = i + 1;
+        while (next < code.length && /\s/u.test(code[next] ?? "")) next++;
+        if (!/^(?:else\b|[.?;,])/u.test(code.slice(next, next + 8))) return i + 1;
+      }
     } else if (depth === 0 && (c === ";" || (c === "," && angles === 0))) return i + 1;
   }
   return code.length;
@@ -210,12 +297,20 @@ function rustCfgTestRegionEnd(code: string, start: number): number {
 
 /** Production Rust code with every #[cfg(test)] region blanked as well (rustProductionMask keeps those beside mod and fn). */
 export function rustProductionCode(text: string): string {
+  const cache = rustCacheFor(text);
+  if (cache.prodCode !== undefined) return cache.prodCode;
   const code = rustProductionMask(text);
+  const matches = [...code.matchAll(new RegExp(CFG_TEST + String.raw`(?:\s*#\s*\[[^\]]*\])*`, "gu"))];
+  if (matches.length === 0) {
+    cache.prodCode = code;
+    return code;
+  }
   const out = code.split("");
-  for (const m of code.matchAll(new RegExp(CFG_TEST + String.raw`(?:\s*#\s*\[[^\]]*\])*`, "gu"))) {
+  for (const m of matches) {
     for (let i = m.index ?? 0, end = rustCfgTestRegionEnd(code, i + m[0].length); i < end; i++) if (out[i] !== "\n") out[i] = " ";
   }
-  return out.join("");
+  cache.prodCode = out.join("");
+  return cache.prodCode;
 }
 
 /** `.unwrap()` and `.expect(` calls: `unwrap_or`, `unwrap_or_else`, `unwrap_or_default`, `expect_err` are other methods. */
@@ -575,12 +670,12 @@ export function isProductionRust(file: string): boolean {
 export function isProductionApp(file: string): boolean {
   return /^(?:apps|crates)\//u.test(file) && CODE_FILE_PATTERN.test(file) && !DECLARATION_FILE_PATTERN.test(file) && !isTestCode(file) && !IGNORED_DIRS_PATTERN.test(file) && !GENERATED_PATTERN.test(file);
 }
-export function analyzePlaceholderSource(file: string, text: string): RatchetFinding[] {
-  return exemptWaitStates(file, placeholderHits(file, text));
+export function analyzePlaceholderSource(file: string, text: string, existingSource?: ts.SourceFile): RatchetFinding[] {
+  return exemptWaitStates(file, placeholderHits(file, text, existingSource));
 }
-function placeholderHits(file: string, text: string): PlaceholderHit[] {
+function placeholderHits(file: string, text: string, existingSource?: ts.SourceFile): PlaceholderHit[] {
   if (!isProductionApp(file)) return [];
-  const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, scriptKindFor(file));
+  const source = existingSource ?? ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, scriptKindFor(file));
   const diagnostics = (source as ts.SourceFile & { parseDiagnostics: readonly ts.Diagnostic[] }).parseDiagnostics;
   const diagnostic = diagnostics[0];
   if (diagnostic) throw new Error(`${file}: parse error: ${ts.flattenDiagnosticMessageText(diagnostic.messageText, " ")}`);

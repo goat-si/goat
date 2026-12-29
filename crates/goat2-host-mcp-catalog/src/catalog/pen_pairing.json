@@ -30,7 +30,7 @@
     "path": "pen.pair_machine",
     "name": "goat_pen_pair_machine",
     "summary": "Guided R4 single-use human-confirmed VM/machine Pen attach, reattach, re-trust, or invite.",
-    "description": "Attach or reattach a VM/machine over Pen 2 (`enable` a disabled bound machine, `retrust` a changed Pen node identity, or create a 10-minute `invite` for a new VM). Always RiskClass R4: never auto-approved in FullAccess or Auto, never leasable via ScopedTaskLease, and never approvable by DeviceKey. Without humanApproval, returns a signed single-use R4 confirmation offer in needs_human showing exact target identity, fingerprint, and reversibility.",
+    "description": "Attach or reattach a VM/machine over Pen 2 (`enable` a disabled machine, `retrust` a changed node identity, or open a 10-minute `invite`). RiskClass R4: never auto-approved or leasable. Without humanApproval, returns a signed single-use confirmation offer in needs_human with target identity, fingerprint, and reversibility.",
     "guide": "First call without humanApproval to receive a signed R4 human_approval/1 offer showing the exact VM/machine identity, Pen node fingerprint, and action summary. A person confirms with 1 click in-app on desktop or a paired phone (no biometric prompt required); submit the signed offer and approval in humanApproval to execute once. Raw private keys and invite secrets never appear in logs or unapproved responses. Reconcile with machine.status.",
     "effect": "destructive",
     "capability": "settings.write",

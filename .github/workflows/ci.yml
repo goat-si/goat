@@ -1,15 +1,17 @@
 # CI policy (owner, 2026-12-05; modelled on lidge-jun/opencodex + Rust monorepo PR compression):
-# * Owner and contributor pull requests run only the fast subset by default: Repo Hygiene,
-#   plus path-filtered "Fast TypeScript checks" (pnpm -r typecheck, check:ratchets, pnpm lint:oxlint with the
-#   @goat2/oxlint-plugin tests, the @goat2/client suite and the web core parity gate) and changed-crate-scoped
-#   "Fast Rust check" (cargo fmt --check, and cargo check of every target of the affected crates + reverse dependents
-#   via scripts/ci-select-rust-crates.py; falls back fail-open to every crate on root manifest/lockfile/toolchain/CI
-#   changes) with its "Fast Windows Rust check" twin (cargo xwin check for x86_64-pc-windows-msvc, same crates, same
-#   hosted runner), each as four parallel jobs (five when goat2-contracts changed), "Fast Rust golden vectors" when goat2-contracts or the vectors changed,
-#   and the wire budget (wire-budget.yml) when a path it measures changed. Docs/governance-only changes
-#   and native iOS/Android app changes (apps/mobile-ios/, apps/mobile-android/, unless touching JS/TS, SQL, or
-#   package.json) skip both fast code checks (native-ios.yml and native-android.yml own those apps); Rust-free UI/v1
-#   changes skip Rust.
+# * Owner and contributor pull requests run only the fast subset by default: Repo Hygiene (with heavy installer/release/bench
+#   script self-tests path-gated on Stage 1 PRs and always-on for pushes/ci:train), plus path-filtered "Fast TypeScript checks"
+#   (always running check:ratchets, verify-electron-fuses, and oxlint on 1 hosted runner, and running @goat2/web typecheck in
+#   parallel with non-web typechecks, @goat2/client/motion/features, web core parity, and web entry bundle checks when TS/Web
+#   code is touched) and changed-crate-scoped "Fast Rust check" (on Stage 1 PRs: 1 hosted runner running cargo fmt --check and
+#   cargo check --lib --bins on the affected crate closure; on Stage 2 ci:train, ci:rust-full, ci:full, pushes, and manual
+#   lane=fast: 4–5 parallel runners checking --all-targets including all integration test targets). "Fast Windows Rust check"
+#   runs on Stage 1 PRs only when Windows/platform paths, platform cfg/OS APIs, or Rust manifests/deps change (1 runner,
+#   --lib --bins) and ALWAYS runs full --all-targets (4–5 runners) on Stage 2 ci:train, ci:rust-full, ci:full, pushes, and
+#   manual lane=fast. "Fast Rust golden vectors" runs when goat2-contracts or the vectors changed, and the wire budget
+#   (wire-budget.yml) runs when a path it measures changed. Docs/governance-only changes and native iOS/Android app changes
+#   (apps/mobile-ios/, apps/mobile-android/, unless touching JS/TS, SQL, or package.json) skip both fast code checks
+#   (native-ios.yml and native-android.yml own those apps); Rust-free UI/v1 changes skip Rust.
 # * Draft PRs (owner or contributor) skip expensive TS/Rust compiles (running only Repo Hygiene + Detect changed areas)
 #   until marked Ready for review (`ready_for_review`) or explicitly opted in via maintainer PR labels (`ci:run`,
 #   `ci:train`, `ci:rust-test`, `ci:rust-full`, `ci:web`, `ci:full`; `ci:mobile` starts only native-ios.yml and native-android.yml).
@@ -852,16 +854,66 @@ jobs:
         with:
           node-version: "26.12.1"
 
+      # Path-gate the three heavy script self-test suites (~139 s combined on ubuntu-latest: installer-ed25519 88 s,
+      # release preflight 33 s, ademark/compile-cache 18 s) on Stage 1 PRs when none of their scripts/workflows changed.
+      # Live repo scanners (host-size diff, testkit links, surface parity, frontend layers, web-flat, diff discipline,
+      # workflow pins, CI policy tests) stay 100% always-on, and pushes / ci:train / ci:full / diff errors fail open.
+      - name: Classify Repo Hygiene self-test scope
+        id: hygiene_scope
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          HAS_CI_TRAIN: ${{ github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ci:train') }}
+          HAS_CI_FULL: ${{ github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ci:full') }}
+        run: |
+          set -euo pipefail
+          emit() {
+            {
+              echo "release_tests=$1"
+              echo "ademark_tests=$2"
+              echo "installer_tests=$3"
+            } >> "$GITHUB_OUTPUT"
+            echo "hygiene_scope: release_tests=$1 ademark_tests=$2 installer_tests=$3 ($4)"
+          }
+          if [ "$EVENT_NAME" != "pull_request" ] || [ "${HAS_CI_TRAIN:-false}" = "true" ] || [ "${HAS_CI_FULL:-false}" = "true" ]; then
+            emit true true true "non-stage1-pr"
+            exit 0
+          fi
+          if ! git rev-parse --verify -q 'HEAD^1' >/dev/null; then
+            emit true true true "missing-head-parent"
+            exit 0
+          fi
+          diff_files="$(git -c core.quotepath=false diff --name-only HEAD^1 HEAD || true)"
+          if [ -z "$diff_files" ]; then
+            emit true true true "empty-diff"
+            exit 0
+          fi
+          release_re='^(scripts/release/|scripts/goat2-release|\.github/workflows/(ci|goat2-release|goat2-windows-release|goat2-promote|goat2-rollback|mobile-.*-release)\.yml$|Cargo\.toml$|package\.json$)'
+          ademark_re='^(scripts/bench/ademark/|apps/desktop/scripts/|apps/desktop/src/runtime/compileCache|apps/desktop/src/bench/benchSink\.ts$|apps/desktop/src/test-fixtures/cleanTestEnv\.ts$|\.github/workflows/ci\.yml$)'
+          installer_re='^(scripts/install-goat2-server\.|scripts/test-install-goat2-server\.sh$|scripts/release/(installer-ed25519|pen-install-trust)|pen/install/|apps/desktop/resources/release-public-key\.pem$|\.github/workflows/(ci|goat2-release|goat2-promote|goat2-rollback)\.yml$)'
+          run_release=false
+          run_ademark=false
+          run_installer=false
+          while IFS= read -r path; do
+            [ -n "$path" ] || continue
+            [[ "$path" =~ $release_re ]] && run_release=true
+            [[ "$path" =~ $ademark_re ]] && run_ademark=true
+            [[ "$path" =~ $installer_re ]] && run_installer=true
+          done <<< "$diff_files"
+          emit "$run_release" "$run_ademark" "$run_installer" "stage1-diff"
+
       # Which pull requests run the wire budget, and that PR Fast Gate waits for it (bash, git and Node built-ins only).
       - name: Test the wire budget's place in PR Fast Gate
         shell: bash
         run: node --test scripts/ci-wire-budget-gate.test.ts scripts/goat2-release.test.ts
 
-      # Stage 2 `ci:train` changed-area routing and bounded Web unit/browser test selection (Python stdlib + Node built-ins only).
+      # Stage 2 `ci:train` changed-area routing, incremental slice reuse, and bounded Web test selection (Python stdlib + Node built-ins only).
       - name: Test ci:train changed-area routing and web test selection
         shell: bash
         run: |
           python3 scripts/ci-select-web-tests.test.py
+          python3 scripts/ci-slice-fingerprint.test.py
+          python3 scripts/ci-slice-reuse.test.py
           node --test scripts/ci-train-routing.test.ts
 
       # The release input preflight, the memory gate of the macOS host build (with fake tools, so it builds nothing) and the
@@ -875,10 +927,15 @@ jobs:
           BEFORE_SHA: ${{ github.event.before }}
           HOST_SIZE_PR_BODY: ${{ github.event.pull_request.body }}
           PR_COMMITS: ${{ github.event.pull_request.commits }}
+          RUN_RELEASE_TESTS: ${{ steps.hygiene_scope.outputs.release_tests }}
         run: |
           set -euo pipefail
-          node --test scripts/release/release-input-preflight.test.ts scripts/release/host-size.test.ts \
-            scripts/release/build-mac-host.test.ts scripts/release/build-linux-host.test.ts
+          if [ "${RUN_RELEASE_TESTS:-true}" = "true" ]; then
+            node --test scripts/release/release-input-preflight.test.ts scripts/release/host-size.test.ts \
+              scripts/release/build-mac-host.test.ts scripts/release/build-linux-host.test.ts
+          else
+            echo "Skipping release script self-tests on Stage 1 PR (no release/workflow/manifest paths changed)"
+          fi
           base='HEAD^1'
           if [ "$EVENT_NAME" = "push" ] && [[ "${BEFORE_SHA:-}" =~ ^[0-9a-f]{40}$ ]] \
             && { git cat-file -e "${BEFORE_SHA}^{commit}" 2>/dev/null || git fetch --no-tags --quiet --depth=1 origin "$BEFORE_SHA"; }; then
@@ -926,6 +983,7 @@ jobs:
       # build-info.json writer that stamps hostVersion for every desktop packager, and the prepared compile cache
       # packaging hook (P14-7) with a fake app run.
       - name: Test the ademark bench harness, build-info writer and compile cache hook
+        if: ${{ steps.hygiene_scope.outputs.ademark_tests != 'false' }}
         shell: bash
         run: node --test scripts/bench/ademark/*.test.ts apps/desktop/scripts/write-build-info.test.ts apps/desktop/src/runtime/compileCache.test.ts apps/desktop/scripts/prepare-compile-cache.test.ts
 
@@ -957,6 +1015,7 @@ jobs:
       # locally signed release with PATH=/usr/bin:/bin:/usr/sbin:/sbin. Ubuntu's own OpenSSL 3 is covered
       # too; the macOS jobs run the same three on LibreSSL.
       - name: Test the installers' signature check on the system PATH
+        if: ${{ steps.hygiene_scope.outputs.installer_tests != 'false' }}
         shell: bash
         run: |
           node --test scripts/release/installer-ed25519.test.ts scripts/release/pen-install-trust.test.ts
@@ -1072,23 +1131,39 @@ jobs:
     if: "${{ github.event_name != 'workflow_dispatch' && (github.event_name != 'push' || github.event.forced == true || (!contains(github.event.head_commit.message, '(#') && !startsWith(github.event.head_commit.message, 'Merge pull request #'))) && !(github.event_name == 'pull_request' && github.event.pull_request.user.login == 'dependabot[bot]' && (vars.DEPENDABOT_PAUSED == 'true' || (!contains(github.event.pull_request.labels.*.name, 'ci:run') && !contains(github.event.pull_request.labels.*.name, 'ci:full')))) }}"
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
     outputs:
       mode: ${{ steps.detect.outputs.mode }}
       train: ${{ steps.detect.outputs.train }}
       train_escalated: ${{ steps.detect.outputs.train_escalated }}
       ts: ${{ steps.detect.outputs.ts }}
+      ts_code: ${{ steps.detect.outputs.ts_code }}
+      ts_web: ${{ steps.detect.outputs.ts_web }}
       rust: ${{ steps.detect.outputs.rust }}
       rust_full: ${{ steps.detect.outputs.rust_full }}
+      rust_target_scope: ${{ steps.detect.outputs.rust_target_scope }}
+      rust_more: ${{ steps.detect.outputs.rust_more }}
+      rust_ci_meta: ${{ steps.detect.outputs.rust_ci_meta }}
+      windows_rust: ${{ steps.detect.outputs.windows_rust }}
+      windows_rust_more: ${{ steps.detect.outputs.windows_rust_more }}
       rust_deps_changed: ${{ steps.detect.outputs.rust_deps_changed }}
-      pr_rust_test: ${{ steps.detect.outputs.pr_rust_test }}
-      pr_rust_shards: ${{ steps.pr_rust.outputs.shards || '["smoke"]' }}
-      pr_rust_clippy: ${{ steps.detect.outputs.pr_rust_clippy }}
-      pr_macos: ${{ steps.detect.outputs.pr_macos }}
-      pr_web: ${{ steps.detect.outputs.pr_web }}
+      pr_rust_test: ${{ steps.reuse.outputs.pr_rust_test || steps.detect.outputs.pr_rust_test }}
+      pr_rust_shards: ${{ steps.reuse.outputs.pr_rust_shards || steps.pr_rust.outputs.shards || '["smoke"]' }}
+      pr_rust_clippy: ${{ steps.reuse.outputs.pr_rust_clippy || steps.detect.outputs.pr_rust_clippy }}
+      pr_macos: ${{ steps.reuse.outputs.pr_macos || steps.detect.outputs.pr_macos }}
+      pr_web: ${{ steps.reuse.outputs.pr_web || steps.detect.outputs.pr_web }}
       pr_web_full: ${{ steps.detect.outputs.pr_web_full }}
-      pr_web_shards: ${{ steps.pr_web.outputs.shards || '["build-desktop"]' }}
-      pr_web_browser: ${{ steps.pr_web.outputs.pr_web_browser || 'false' }}
+      pr_web_shards: ${{ steps.reuse.outputs.pr_web_shards || steps.pr_web.outputs.shards || '["build-desktop"]' }}
+      pr_web_browser: ${{ steps.reuse.outputs.pr_web_browser || steps.pr_web.outputs.pr_web_browser || 'false' }}
       pr_web_browser_mode: ${{ steps.pr_web.outputs.pr_web_browser_mode || 'changed' }}
+      reuse_enabled: ${{ steps.reuse.outputs.reuse_enabled || 'false' }}
+      slice_fingerprints: ${{ steps.reuse.outputs.slice_fingerprints || '{}' }}
+      fp_pr_rust_clippy: ${{ steps.reuse.outputs.fp_pr_rust_clippy || '' }}
+      fp_pr_macos: ${{ steps.reuse.outputs.fp_pr_macos || '' }}
+      fp_pr_web_browser: ${{ steps.reuse.outputs.fp_pr_web_browser || '' }}
+      reused_summary: ${{ steps.reuse.outputs.reused_summary || 'none' }}
       wire: ${{ steps.detect.outputs.wire }}
       golden: ${{ steps.rust_parts.outputs.golden }}
       rust_parts: ${{ steps.rust_parts.outputs.parts }}
@@ -1122,6 +1197,13 @@ jobs:
           eff_pr_web="$HAS_CI_WEB"
           eff_pr_web_full="$HAS_CI_WEB"
           train_escalated="false"
+          need_ts_code="false"
+          need_ts_web="false"
+          rust_target_scope="lib-bins"
+          rust_more="false"
+          rust_ci_meta="false"
+          windows_rust="false"
+          windows_rust_more="false"
 
           emit_outputs() {
             {
@@ -1129,8 +1211,15 @@ jobs:
               echo "train=$has_ci_train"
               echo "train_escalated=$train_escalated"
               echo "ts=$2"
+              echo "ts_code=$need_ts_code"
+              echo "ts_web=$need_ts_web"
               echo "rust=$3"
               echo "rust_full=$eff_rust_full"
+              echo "rust_target_scope=$rust_target_scope"
+              echo "rust_more=$rust_more"
+              echo "rust_ci_meta=$rust_ci_meta"
+              echo "windows_rust=$windows_rust"
+              echo "windows_rust_more=$windows_rust_more"
               echo "rust_deps_changed=$4"
               echo "pr_rust_test=$eff_pr_rust_test"
               echo "pr_rust_clippy=$eff_pr_rust_clippy"
@@ -1140,11 +1229,18 @@ jobs:
               echo "wire=$5"
               echo "vectors=$6"
             } >> "$GITHUB_OUTPUT"
-            echo "changes: mode=$1 train=$has_ci_train escalated=$train_escalated ts=$2 rust=$3 rust_full=$eff_rust_full rust_deps=$4 wire=$5 vectors=$6 opt-in(rust_test=$eff_pr_rust_test clippy=$eff_pr_rust_clippy macos=$eff_pr_macos web=$eff_pr_web web_full=$eff_pr_web_full)"
+            echo "changes: mode=$1 train=$has_ci_train escalated=$train_escalated ts=$2(code=$need_ts_code web=$need_ts_web) rust=$3(scope=$rust_target_scope more=$rust_more win=$windows_rust win_more=$windows_rust_more ci_meta=$rust_ci_meta) rust_full=$eff_rust_full rust_deps=$4 wire=$5 vectors=$6 opt-in(rust_test=$eff_pr_rust_test clippy=$eff_pr_rust_clippy macos=$eff_pr_macos web=$eff_pr_web web_full=$eff_pr_web_full)"
           }
 
           fail_open() {
             echo "changes: $1 -> running both fast checks and the wire budget (fail-open)"
+            need_ts_code="true"
+            need_ts_web="true"
+            rust_target_scope="all-targets"
+            rust_more="true"
+            rust_ci_meta="true"
+            windows_rust="true"
+            windows_rust_more="true"
             if [ "$EVENT_NAME" = "pull_request" ] && [ "$has_ci_train" = "true" ]; then
               train_escalated="true"
               eff_rust_full="true"
@@ -1233,6 +1329,35 @@ jobs:
             need_rust="true"
           fi
 
+          # Stage 1 TS/Web scoping (1 hosted runner): pure-Rust / scripts / native-mobile-asset PRs still run
+          # check:ratchets + verify-electron-fuses + oxlint (ts=true) while skipping unrelated workspace typechecks
+          # and the 140s @goat2/web tsc / entry-bundle steps. Non-web packages (chrome-extension, channels-bridge,
+          # browser-core, oxlint-plugin) typecheck non-web packages without @goat2/web. Fail-open on unknown paths,
+          # root configs, ci:train, ci:web, ci:full, and pushes.
+          ts_code_skip_re='^(crates/|pen/|native/|apps/server/|Cargo\.toml$|Cargo\.lock$|rust-toolchain(\.toml)?$|\.cargo/|scripts/|docs/|assets/|LICENSES/|\.github/PULL_REQUEST_TEMPLATE\.md$|[^/]+\.md$|LICENSE$|NOTICE$)'
+          ts_web_script_re='^scripts/lib/(ratchet-recessed-precision|feature-index-codegen|third-party-licenses)\.ts$'
+          ts_non_web_only_re='^(apps/chrome-extension/|packages/(channels-bridge|browser-core)/|tools/oxlint-plugin-goat2/)'
+          rust_ci_meta_re='^(Cargo\.toml$|crates/[^/]+/Cargo\.toml$|scripts/ci-.*\.(py|sh)$|\.github/workflows/ci\.yml$)'
+          win_path_re='((^|[/_.-])(win|windows|win32|msvc|dacl|powershell|xwin)([/_.-]|$)|\.ps1$|^pen/install/|^scripts/ci-|^scripts/release/windows-|^\.github/workflows/ci\.yml$|^\.github/actions/setup-cargo-xwin/)'
+          win_diff_re='^[+-].*(cfg(_attr|!)?\([^)]*(target_os|target_family|unix|windows|not\()|(target_os|target_family)[[:space:]]*=|std::os::(unix|windows)|libc::|windows_sys|winapi|CommandExt|OpenOptionsExt|PermissionsExt|MetadataExt|FileExt|nix::|rustix::)'
+
+          need_win_by_path="false"
+          while IFS= read -r path; do
+            [ -n "$path" ] || continue
+            if [[ "$path" =~ $ts_web_script_re ]] || { ! [[ "$path" =~ $ts_code_skip_re ]] && ! [[ "$path" =~ $native_mobile_re ]]; }; then
+              need_ts_code="true"
+              if [[ "$path" =~ $ts_web_script_re ]] || ! [[ "$path" =~ $ts_non_web_only_re ]]; then
+                need_ts_web="true"
+              fi
+            fi
+            if [[ "$path" =~ $rust_ci_meta_re ]]; then
+              rust_ci_meta="true"
+            fi
+            if [[ "$path" =~ $win_path_re ]]; then
+              need_win_by_path="true"
+            fi
+          done <<< "$diff_files"
+
           # Stage 2 Batch/Train PR routing (label `ci:train`): activate ONLY changed-area test slices,
           # and escalate shared core/contract/lockfile/CI changes to the full PR test matrix (`ci:full` equivalent).
           if [ "$EVENT_NAME" = "pull_request" ] && [ "$has_ci_train" = "true" ]; then
@@ -1264,6 +1389,8 @@ jobs:
 
             if [ "$train_escalated" = "true" ]; then
               need_ts="true"
+              need_ts_code="true"
+              need_ts_web="true"
               need_rust="true"
               eff_rust_full="true"
               eff_pr_rust_test="true"
@@ -1275,6 +1402,35 @@ jobs:
               if [ "$need_rust" = "true" ]; then eff_pr_rust_test="true"; fi
               if [ "$train_need_web" = "true" ]; then eff_pr_web="true"; fi
               if [ "$train_need_macos" = "true" ]; then eff_pr_macos="true"; fi
+            fi
+          fi
+
+          # Pushes, ci:train, ci:web, ci:full always run full TS/Web checks when ts=true.
+          if [ "$need_ts" = "true" ] && { [ "$EVENT_NAME" != "pull_request" ] || [ "$has_ci_train" = "true" ] || [ "$eff_pr_web" = "true" ] || [ "$HAS_CI_FULL" = "true" ]; }; then
+            need_ts_code="true"
+            need_ts_web="true"
+          fi
+
+          # Stage 1 vs Stage 2 Rust target scope & Windows cross-check gating:
+          # - Stage 1 normal PR: 1 runner (--lib --bins, rust_more=false); Windows cross-check runs (1 runner, --lib --bins)
+          #   only when Windows/platform paths, platform cfg/OS APIs in crates/, or Rust manifests/deps change.
+          # - Stage 2 ci:train, ci:rust-full, ci:full, and pushes: full multi-part --all-targets on BOTH Linux and Windows.
+          if [ "$need_rust" = "true" ]; then
+            if [ "$EVENT_NAME" != "pull_request" ] || [ "$has_ci_train" = "true" ] || [ "$eff_rust_full" = "true" ]; then
+              rust_target_scope="all-targets"
+              rust_more="true"
+              windows_rust="true"
+              windows_rust_more="true"
+            else
+              rust_target_scope="lib-bins"
+              rust_more="false"
+              if [ "$rust_deps_changed" = "true" ] || [ "$need_win_by_path" = "true" ]; then
+                windows_rust="true"
+              elif git rev-parse --verify -q 'HEAD^1' >/dev/null && \
+                   git -c core.quotepath=false diff -U0 'HEAD^1' HEAD -- crates/ | grep -E "$win_diff_re" >/dev/null; then
+                windows_rust="true"
+              fi
+              windows_rust_more="false"
             fi
           fi
 
@@ -1296,7 +1452,7 @@ jobs:
           set -euo pipefail
           args=(--git-diff --event "$EVENT_NAME" --before-sha "$BEFORE_SHA")
           if [ "$RUST_FULL" = "true" ]; then args+=(--force-workspace); fi
-          parts="$(python3 scripts/ci-select-rust-crates.py --check-parts "${args[@]}")"
+          parts="$(python3 -I scripts/ci-select-rust-crates.py --check-parts "${args[@]}")"
           echo "fast rust parts: crates $parts"
           echo "parts=$parts" >> "$GITHUB_OUTPUT"
           # fast-rust-golden: the part "contracts" is planned when goat2-contracts or the whole workspace is selected.
@@ -1323,7 +1479,7 @@ jobs:
           if [ "$RUST_FULL" = "true" ]; then
             extra_args+=(--include-host-it)
           fi
-          shards="$(python3 scripts/ci-select-rust-crates.py --git-diff --event pull_request --pr-shards "${extra_args[@]}")"
+          shards="$(python3 -I scripts/ci-select-rust-crates.py --git-diff --event pull_request --pr-shards "${extra_args[@]}")"
           echo "pr-rust-test shards: $shards"
           echo "shards=$shards" >> "$GITHUB_OUTPUT"
 
@@ -1366,13 +1522,47 @@ jobs:
             echo "pr-web plan: ci:web full unit/desktop shards"
             exit 0
           fi
-          out="$(python3 scripts/ci-select-web-tests.py --git-diff --event pull_request --format github-output)"
+          out="$(python3 -I scripts/ci-select-web-tests.py --git-diff --event pull_request --format github-output)"
           printf '%s\n' "$out"
           if [ "${PR_WEB_FULL:-false}" = "true" ]; then
             printf '%s\n' "$out" | sed 's/^shards=.*/shards=["build-desktop","unit-1-of-3","unit-2-of-3","unit-3-of-3"]/' >> "$GITHUB_OUTPUT"
           else
             printf '%s\n' "$out" >> "$GITHUB_OUTPUT"
           fi
+
+      # Opt-in incremental slice reuse for same-repo PRs (0 runner seconds for unchanged passing slices).
+      # Fork PRs, Dependabot PRs, and PRs with `ci:no-reuse` receive no token and always run fresh.
+      - name: Resolve incremental slice reuse proofs
+        id: reuse
+        if: >-
+          ${{ github.event_name == 'pull_request' &&
+          (steps.detect.outputs.pr_rust_test == 'true' ||
+           steps.detect.outputs.pr_rust_clippy == 'true' ||
+           steps.detect.outputs.pr_macos == 'true' ||
+           steps.detect.outputs.pr_web == 'true' ||
+           steps.pr_web.outputs.pr_web_browser == 'true') }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]' && !contains(github.event.pull_request.labels.*.name, 'ci:no-reuse') && github.token || '' }}
+          REUSE_DISABLED_REASON: ${{ github.event.pull_request.head.repo.full_name != github.repository && 'fork' || github.event.pull_request.user.login == 'dependabot[bot]' && 'dependabot' || contains(github.event.pull_request.labels.*.name, 'ci:no-reuse') && 'ci:no-reuse' || '' }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_BASE_REF: ${{ github.base_ref }}
+          PR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_CREATED_AT: ${{ github.event.pull_request.created_at }}
+          PR_COMMITS: ${{ github.event.pull_request.commits }}
+          LIDGE_RUNNERS: ${{ vars.LIDGE_RUNNERS }}
+          MAC_STUDIO_RUNNERS: ${{ vars.MAC_STUDIO_RUNNERS }}
+          PR_RUST_TEST: ${{ steps.detect.outputs.pr_rust_test }}
+          PR_RUST_SHARDS: ${{ steps.pr_rust.outputs.shards || '["smoke"]' }}
+          RUST_FULL: ${{ steps.detect.outputs.rust_full }}
+          PR_RUST_CLIPPY: ${{ steps.detect.outputs.pr_rust_clippy }}
+          PR_MACOS: ${{ steps.detect.outputs.pr_macos }}
+          PR_WEB: ${{ steps.detect.outputs.pr_web }}
+          PR_WEB_SHARDS: ${{ steps.pr_web.outputs.shards || '["build-desktop"]' }}
+          PR_WEB_BROWSER: ${{ steps.pr_web.outputs.pr_web_browser || 'false' }}
+          PR_WEB_BROWSER_MODE: ${{ steps.pr_web.outputs.pr_web_browser_mode || 'changed' }}
+        run: python3 -I scripts/ci-slice-reuse.py
 
   # Fast subset (push and pull_request, path-filtered via `changes`; see the CI policy at the top). Names differ from
   # every REQUIRED_CI_JOBS entry on purpose: a run with only these jobs never satisfies the release gate.
@@ -1402,60 +1592,105 @@ jobs:
         id: install
         run: pnpm install --frozen-lockfile
 
-      # Every workspace package (web, desktop, packages/*), as lane-merge.sh gates TS.
-      - name: Typecheck every package
-        run: pnpm -r --workspace-concurrency 4 typecheck
-
-      - name: Check static quality ratchets
+      # Single-runner concurrent Stage 1 TypeScript & ratchet suite:
+      # - Pure-Rust / scripts / mobile-asset PRs (TS_CODE=false): runs check:ratchets, verify-electron-fuses, and oxlint only.
+      # - Non-web TS packages (TS_CODE=true, TS_WEB=false): runs non-web package typechecks concurrently with ratchets/fuses/oxlint/features.
+      # - Web / shared packages / ci:train / push / dispatch (TS_CODE=true, TS_WEB=true): starts @goat2/web tsc immediately on Track A
+      #   while Track B runs non-web typechecks, ratchets, fuses, oxlint, @goat2/features, @goat2/client + motion + web core parity,
+      #   and the web entry bundle check in parallel on the remaining cores of the same single hosted runner.
+      - name: Run Fast TypeScript, ratchet, lint and web parity checks
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        run: pnpm check:ratchets
-
-      # Part 10-01 Desktop binary integrity: 5-plist minimal macOS entitlements (0% disable-library-validation),
-      # 6 @electron/fuses security locks + Decision B1 RunAsNode, and ASAR integrity verifier (~0.3 s).
-      - name: Verify Electron fuses and macOS entitlements (scripts/verify-electron-fuses.ts)
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        shell: bash
+        env:
+          TS_CODE: ${{ github.event_name == 'workflow_dispatch' && 'true' || needs.changes.outputs.ts_code || 'true' }}
+          TS_WEB: ${{ github.event_name == 'workflow_dispatch' && 'true' || needs.changes.outputs.ts_web || 'true' }}
         run: |
-          node --test scripts/verify-electron-fuses.test.ts
-          node scripts/verify-electron-fuses.ts
+          set -euo pipefail
+          scratch="$(mktemp -d)"
+          trap 'rm -rf "$scratch"' EXIT
+          echo "fast-typescript scope: TS_CODE=$TS_CODE TS_WEB=$TS_WEB"
 
-      # The seven goat2 oxlint rules (tools/oxlint-plugin-goat2 and .oxlintrc.json, P13-PR3): the plugin's RuleTester
-      # suite, then the rules over the repository. Code that broke a rule before the plugin landed is a per-file warn
-      # override in .oxlintrc.json that only shrinks; any new finding is an error and fails the step (~4 s together).
-      - name: Test @goat2/oxlint-plugin and run pnpm lint:oxlint
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        run: |
-          pnpm --filter @goat2/oxlint-plugin test
-          pnpm lint:oxlint
+          run_logged() {
+            local log="$1" label="$2"
+            shift 2
+            {
+              echo "=== $label ==="
+              "$@"
+            } >"$log" 2>&1
+          }
 
-      # @goat2/client's and @goat2/motion's own suites (no other job runs them), then the Part 3 parity gate: the shared scenarios
-      # (@goat2/client/testing/coreParity and embeddedScriptTokens) through the web's own folds, so a change to the client
-      # core, the contracts or the web that splits them fails here (~5 s). motionCoreParity pins the @goat2/client/motion
-      # subset to @goat2/motion; the two motion tests are the MotionClock delta and grapheme-safe reveal proofs (PRD Part 5-02 §2.5). motionCss, visibleInterval
-      # and idleWork fail on work that goes on while the page is hidden or at rest, or on every streamed frame.
-      - name: Test @goat2/client and web core parity
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        run: |
-          pnpm --filter @goat2/client test
-          pnpm --filter @goat2/motion test
-          pnpm --filter @goat2/web exec vitest run --project unit src/coreParity.test.ts src/timeline/embeddedScriptTokens.test.ts src/motion/motionCoreParity.test.ts src/motion/motionClockDeltas.test.ts src/motion/streamingWordRevealGraphemes.test.tsx src/motion/motionCss.test.ts src/lib/visibleInterval.test.ts src/perf/idleWork.test.tsx
+          run_common_static() {
+            pnpm check:ratchets
+            node --test scripts/verify-electron-fuses.test.ts
+            node scripts/verify-electron-fuses.ts
+            pnpm --filter @goat2/oxlint-plugin test
+            pnpm lint:oxlint
+          }
 
-      # P14-4b: what the web app parses before its first frame. Builds apps/web and fails on a module the entry must not
-      # hold (apps/web/entryIsolation.ts, with its import chain) or on entry and first-frame JS over the budgets in
-      # apps/web/scripts/check-entry-bundle.mjs; node:test proves the script's rules on hand-made bundles first, and the two
-      # source-graph tests prove the entry's static imports and that every lazy English group loads before its keys are named
-      # (the web unit suite runs them too, but only in full CI, so this job runs them on purpose).
-      - name: Check the web entry bundle
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        run: |
-          node --test apps/web/scripts/check-entry-bundle.test.mjs
-          node apps/web/scripts/check-entry-bundle.mjs
-          pnpm --filter @goat2/web exec vitest run --project unit src/test/entryIsolation.test.ts src/i18n/catalogGroups.test.ts
+          if [ "$TS_CODE" != "true" ]; then
+            run_common_static
+            exit 0
+          fi
 
-      # @goat2/features (P15-10): the feature manifest contract's own suite (node --test, ~1 s). The feature index codegen
-      # check and the two feature boundary ratchets run inside check:ratchets above.
-      - name: Test @goat2/features
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        run: pnpm --filter @goat2/features test
+          rc=0
+          if [ "$TS_WEB" = "true" ]; then
+            run_logged "$scratch/web-typecheck.log" "Typecheck @goat2/web" \
+              pnpm --filter @goat2/web typecheck &
+            pid_a=$!
+
+            run_logged "$scratch/track-b.log" "Non-web typechecks, ratchets, lint, client/motion/features, web parity & entry bundle" bash -euo pipefail -c '
+              pnpm -r --filter "!@goat2/web" --workspace-concurrency 2 typecheck
+              pnpm check:ratchets
+              node --test scripts/verify-electron-fuses.test.ts
+              node scripts/verify-electron-fuses.ts
+              pnpm --filter @goat2/oxlint-plugin test
+              pnpm lint:oxlint
+              pnpm --filter @goat2/features test
+              pnpm --filter @goat2/client test
+              pnpm --filter @goat2/motion test
+              pnpm --filter @goat2/web exec vitest run --project unit \
+                src/coreParity.test.ts \
+                src/timeline/embeddedScriptTokens.test.ts \
+                src/motion/motionCoreParity.test.ts \
+                src/motion/motionClockDeltas.test.ts \
+                src/motion/streamingWordRevealGraphemes.test.tsx \
+                src/motion/motionCss.test.ts \
+                src/lib/visibleInterval.test.ts \
+                src/perf/idleWork.test.tsx
+              node --test apps/web/scripts/check-entry-bundle.test.mjs
+              node apps/web/scripts/check-entry-bundle.mjs
+              pnpm --filter @goat2/web exec vitest run --project unit \
+                src/test/entryIsolation.test.ts \
+                src/i18n/catalogGroups.test.ts
+            ' &
+            pid_b=$!
+
+            wait "$pid_a" || rc=1
+            wait "$pid_b" || rc=1
+            cat "$scratch/web-typecheck.log"
+            cat "$scratch/track-b.log"
+            exit "$rc"
+          else
+            run_logged "$scratch/nonweb-typecheck.log" "Typecheck non-web packages" \
+              pnpm -r --filter "!@goat2/web" --workspace-concurrency 2 typecheck &
+            pid_a=$!
+
+            run_logged "$scratch/static.log" "Ratchets, fuses, oxlint & features" bash -euo pipefail -c '
+              pnpm check:ratchets
+              node --test scripts/verify-electron-fuses.test.ts
+              node scripts/verify-electron-fuses.ts
+              pnpm --filter @goat2/oxlint-plugin test
+              pnpm lint:oxlint
+              pnpm --filter @goat2/features test
+            ' &
+            pid_b=$!
+
+            wait "$pid_a" || rc=1
+            wait "$pid_b" || rc=1
+            cat "$scratch/nonweb-typecheck.log"
+            cat "$scratch/static.log"
+            exit "$rc"
+          fi
 
   # The two Rust checks each run as parallel jobs: this one (part "crates") and fast-rust-more, and fast-windows with
   # fast-windows-more. One job took 13 to 17 minutes with a warm cache: rust-cache keeps dependencies only, and four large
@@ -1480,6 +1715,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, resolved 2026-12-10
         with:
           toolchain: "1.95"
+          components: rustfmt
       # See rust-lint: keep only the pinned toolchain on hosted images so the cache key stays stable.
       - name: Remove toolchains other than the pinned 1.95
         run: rustup toolchain list | awk '{print $1}' | grep -v '^1\.95' | xargs -r -n1 rustup toolchain uninstall
@@ -1498,19 +1734,31 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           BEFORE_SHA: ${{ github.event.before }}
           FORCE_WORKSPACE: ${{ github.event_name == 'pull_request' && needs.changes.outputs.rust_full }}
+          TARGET_SCOPE: ${{ github.event_name == 'workflow_dispatch' && 'all-targets' || needs.changes.outputs.rust_target_scope || 'all-targets' }}
           INPUT_CRATES: ${{ github.event_name == 'workflow_dispatch' && inputs.crates || '' }}
         run: scripts/ci-fast-check.sh select crates | tee -a "$GITHUB_OUTPUT"
+
+      # On Stage 1 single-runner PRs (fast-rust-more skipped), run shard coverage + selector tests whenever
+      # Cargo.toml or Rust CI scripts change; Stage 2 ci:train / push / dispatch run them in fast-rust-more (host-1).
+      - name: Check Rust test shard coverage and crate selection
+        if: ${{ github.event_name != 'workflow_dispatch' && needs.changes.outputs.rust_more != 'true' && needs.changes.outputs.rust_ci_meta == 'true' }}
+        run: |
+          scripts/ci-rust-tests.sh coverage
+          python3 scripts/ci-rust-tests.test.py
+          python3 scripts/ci-select-rust-crates.test.py
+          python3 scripts/ci-fast-check.test.py
 
       - name: Check affected Rust targets
         env:
           FIRST_ARGS: ${{ steps.select.outputs.first_args }}
           SECOND_ARGS: ${{ steps.select.outputs.second_args }}
+          CHECK_FORMAT: ${{ github.event_name != 'workflow_dispatch' && needs.changes.outputs.rust_more != 'true' }}
         run: scripts/ci-fast-check.sh linux
 
   fast-rust-more:
     name: Fast Rust check (${{ matrix.part }})
     needs: [changes]
-    if: ${{ !failure() && !cancelled() && ((github.event_name == 'workflow_dispatch' && inputs.lane == 'fast') || (github.event_name != 'workflow_dispatch' && needs.changes.outputs.rust == 'true')) }}
+    if: ${{ !failure() && !cancelled() && ((github.event_name == 'workflow_dispatch' && inputs.lane == 'fast') || (github.event_name != 'workflow_dispatch' && needs.changes.outputs.rust == 'true' && needs.changes.outputs.rust_more == 'true')) }}
     strategy:
       fail-fast: false
       matrix:
@@ -1605,11 +1853,13 @@ jobs:
         run: cargo test --locked -p goat2-contracts --test golden_fixtures
 
   # Windows twin of Fast Rust check on the same hosted runner (never lidge): cargo xwin check of the affected crates for
-  # x86_64-pc-windows-msvc, so #[cfg(windows)] breakage shows up on the pull request instead of in the release build.
+  # x86_64-pc-windows-msvc. On Stage 1 PRs this runs (1 runner, --lib --bins) only when Windows/platform paths, platform
+  # cfg/OS APIs in crates/, or Rust manifests/deps change; on Stage 2 ci:train, ci:rust-full, ci:full, pushes, and manual
+  # lane=fast it runs full --all-targets alongside fast-windows-more so no #[cfg(windows)] breakage lands on goat2.
   fast-windows:
     name: Fast Windows Rust check
     needs: [changes]
-    if: ${{ !failure() && !cancelled() && ((github.event_name == 'workflow_dispatch' && inputs.lane == 'fast') || (github.event_name != 'workflow_dispatch' && needs.changes.outputs.rust == 'true')) }}
+    if: ${{ !failure() && !cancelled() && ((github.event_name == 'workflow_dispatch' && inputs.lane == 'fast') || (github.event_name != 'workflow_dispatch' && needs.changes.outputs.windows_rust == 'true')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
@@ -1647,6 +1897,7 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           BEFORE_SHA: ${{ github.event.before }}
           FORCE_WORKSPACE: ${{ github.event_name == 'pull_request' && needs.changes.outputs.rust_full }}
+          TARGET_SCOPE: ${{ github.event_name == 'workflow_dispatch' && 'all-targets' || needs.changes.outputs.rust_target_scope || 'all-targets' }}
           INPUT_CRATES: ${{ github.event_name == 'workflow_dispatch' && inputs.crates || '' }}
         run: scripts/ci-fast-check.sh select crates | tee -a "$GITHUB_OUTPUT"
 
@@ -1660,7 +1911,7 @@ jobs:
   fast-windows-more:
     name: Fast Windows Rust check (${{ matrix.part }})
     needs: [changes]
-    if: ${{ !failure() && !cancelled() && ((github.event_name == 'workflow_dispatch' && inputs.lane == 'fast') || (github.event_name != 'workflow_dispatch' && needs.changes.outputs.rust == 'true')) }}
+    if: ${{ !failure() && !cancelled() && ((github.event_name == 'workflow_dispatch' && inputs.lane == 'fast') || (github.event_name != 'workflow_dispatch' && needs.changes.outputs.windows_rust == 'true' && needs.changes.outputs.windows_rust_more == 'true')) }}
     strategy:
       fail-fast: false
       matrix:
@@ -2208,6 +2459,14 @@ jobs:
           done <<< "$cmds"
           exit "$rc"
 
+      - name: Slice proof [v1 pr-rust-test:${{ matrix.shard }} ${{ fromJSON(needs.changes.outputs.slice_fingerprints || '{}')[format('pr-rust-test:{0}', matrix.shard)] }}]
+        if: ${{ success() && needs.changes.outputs.reuse_enabled == 'true' && (fromJSON(needs.changes.outputs.slice_fingerprints || '{}')[format('pr-rust-test:{0}', matrix.shard)] || '') != '' }}
+        shell: bash
+        env:
+          SLICE_SHARD: ${{ matrix.shard }}
+          SLICE_FP: ${{ fromJSON(needs.changes.outputs.slice_fingerprints || '{}')[format('pr-rust-test:{0}', matrix.shard)] }}
+        run: echo "slice_proof=pr-rust-test:${SLICE_SHARD}@${SLICE_FP}"
+
   pr-rust-clippy:
     name: PR Rust clippy (opt-in)
     needs: [changes]
@@ -2262,6 +2521,13 @@ jobs:
 
       - name: Check and lint workspace targets (Clippy)
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Slice proof [v1 pr-rust-clippy ${{ needs.changes.outputs.fp_pr_rust_clippy }}]
+        if: ${{ success() && needs.changes.outputs.reuse_enabled == 'true' && needs.changes.outputs.fp_pr_rust_clippy != '' }}
+        shell: bash
+        env:
+          SLICE_FP: ${{ needs.changes.outputs.fp_pr_rust_clippy }}
+        run: echo "slice_proof=pr-rust-clippy@${SLICE_FP}"
 
   pr-macos:
     name: PR macOS lint & tests (opt-in)
@@ -2346,6 +2612,13 @@ jobs:
           for crate in "${crates[@]}"; do args+=(-p "$crate"); done
           echo "+ cargo test --locked --no-fail-fast --lib ${args[*]}"
           cargo test --locked --no-fail-fast --lib "${args[@]}"
+
+      - name: Slice proof [v1 pr-macos ${{ needs.changes.outputs.fp_pr_macos }}]
+        if: ${{ success() && needs.changes.outputs.reuse_enabled == 'true' && needs.changes.outputs.fp_pr_macos != '' }}
+        shell: bash
+        env:
+          SLICE_FP: ${{ needs.changes.outputs.fp_pr_macos }}
+        run: echo "slice_proof=pr-macos@${SLICE_FP}"
 
   pr-web:
     name: PR Web & Desktop (opt-in)
@@ -2436,6 +2709,14 @@ jobs:
           part="${SHARD#unit-}"
           pnpm --filter @goat2/web test --shard="${part/-of-//}"
 
+      - name: Slice proof [v1 pr-web:${{ matrix.shard }} ${{ fromJSON(needs.changes.outputs.slice_fingerprints || '{}')[format('pr-web:{0}', matrix.shard)] }}]
+        if: ${{ success() && needs.changes.outputs.reuse_enabled == 'true' && (fromJSON(needs.changes.outputs.slice_fingerprints || '{}')[format('pr-web:{0}', matrix.shard)] || '') != '' }}
+        shell: bash
+        env:
+          SLICE_SHARD: ${{ matrix.shard }}
+          SLICE_FP: ${{ fromJSON(needs.changes.outputs.slice_fingerprints || '{}')[format('pr-web:{0}', matrix.shard)] }}
+        run: echo "slice_proof=pr-web:${SLICE_SHARD}@${SLICE_FP}"
+
   # Changed or full Chromium/Playwright browser tests for Stage 2 `ci:train` (and `ci:full`) PRs.
   # Distinct name from `Web browser` (REQUIRED_CI_JOBS) so PR runs never satisfy release gates.
   # Intentionally excludes `browser-perf` so train runs stay fast and deterministic; Stage 3 `lane=full` runs it.
@@ -2505,6 +2786,13 @@ jobs:
           echo "Running ${#files[@]} changed web browser test file(s) (excluding browser-perf)"
           printf '  %s\n' "${files[@]}"
           pnpm --filter @goat2/web exec vitest run --project browser --passWithNoTests "${files[@]}"
+
+      - name: Slice proof [v1 pr-web-browser ${{ needs.changes.outputs.fp_pr_web_browser }}]
+        if: ${{ success() && needs.changes.outputs.reuse_enabled == 'true' && needs.changes.outputs.fp_pr_web_browser != '' }}
+        shell: bash
+        env:
+          SLICE_FP: ${{ needs.changes.outputs.fp_pr_web_browser }}
+        run: echo "slice_proof=pr-web-browser@${SLICE_FP}"
 
       - name: Upload failure screenshots
         if: ${{ failure() }}
@@ -2660,6 +2948,9 @@ jobs:
           R_PR_WEB_BROWSER: ${{ needs.pr-web-browser.result }}
           TS_NEEDED: ${{ needs.changes.outputs.ts }}
           RUST_NEEDED: ${{ needs.changes.outputs.rust }}
+          RUST_MORE_NEEDED: ${{ needs.changes.outputs.rust_more }}
+          WINDOWS_RUST_NEEDED: ${{ needs.changes.outputs.windows_rust }}
+          WINDOWS_RUST_MORE_NEEDED: ${{ needs.changes.outputs.windows_rust_more }}
           GOLDEN_NEEDED: ${{ needs.changes.outputs.golden }}
           WIRE_NEEDED: ${{ needs.changes.outputs.wire }}
           PR_RUST_TEST_NEEDED: ${{ needs.changes.outputs.pr_rust_test }}
@@ -2667,10 +2958,11 @@ jobs:
           PR_MACOS_NEEDED: ${{ needs.changes.outputs.pr_macos }}
           PR_WEB_NEEDED: ${{ needs.changes.outputs.pr_web }}
           PR_WEB_BROWSER_NEEDED: ${{ needs.changes.outputs.pr_web_browser }}
+          REUSED_SUMMARY: ${{ needs.changes.outputs.reused_summary }}
           R_WIRE_BUDGET: ${{ needs.wire-budget.result }}
         run: |
           set -euo pipefail
-          echo "PR Fast Gate (mode=${PR_MODE:-unknown}): hygiene=$R_HYGIENE changes=$R_CHANGES fast-ts=$R_FAST_TS fast-rust=$R_FAST_RUST fast-rust-more=$R_FAST_RUST_MORE fast-rust-golden=$R_FAST_RUST_GOLDEN fast-windows=$R_FAST_WINDOWS fast-windows-more=$R_FAST_WINDOWS_MORE pr-rust-test=$R_PR_RUST_TEST pr-rust-clippy=$R_PR_RUST_CLIPPY pr-macos=$R_PR_MACOS pr-web=$R_PR_WEB pr-web-browser=$R_PR_WEB_BROWSER wire-budget=$R_WIRE_BUDGET (needed=${WIRE_NEEDED:-false})"
+          echo "PR Fast Gate (mode=${PR_MODE:-unknown}): hygiene=$R_HYGIENE changes=$R_CHANGES fast-ts=$R_FAST_TS fast-rust=$R_FAST_RUST fast-rust-more=$R_FAST_RUST_MORE(needed=${RUST_MORE_NEEDED:-false}) fast-rust-golden=$R_FAST_RUST_GOLDEN fast-windows=$R_FAST_WINDOWS(needed=${WINDOWS_RUST_NEEDED:-false}) fast-windows-more=$R_FAST_WINDOWS_MORE(needed=${WINDOWS_RUST_MORE_NEEDED:-false}) pr-rust-test=$R_PR_RUST_TEST pr-rust-clippy=$R_PR_RUST_CLIPPY pr-macos=$R_PR_MACOS pr-web=$R_PR_WEB pr-web-browser=$R_PR_WEB_BROWSER wire-budget=$R_WIRE_BUDGET (needed=${WIRE_NEEDED:-false}) reused=${REUSED_SUMMARY:-none}"
           if [ "$R_HYGIENE" != "success" ] || [ "$R_CHANGES" != "success" ]; then
             echo "ERROR: mandatory PR gate job failed (hygiene=$R_HYGIENE, changes=$R_CHANGES)"
             exit 1
@@ -2688,13 +2980,21 @@ jobs:
             echo "ERROR: this pull request needs Fast TypeScript checks, and they did not run (result=$R_FAST_TS)"
             exit 1
           fi
-          if [ "${RUST_NEEDED:-false}" = "true" ]; then
-            for res in "$R_FAST_RUST" "$R_FAST_RUST_MORE" "$R_FAST_WINDOWS" "$R_FAST_WINDOWS_MORE"; do
-              if [ "$res" != "success" ]; then
-                echo "ERROR: this pull request needs every Fast Rust and Fast Windows Rust check, and one did not run (result=$res)"
-                exit 1
-              fi
-            done
+          if [ "${RUST_NEEDED:-false}" = "true" ] && [ "$R_FAST_RUST" != "success" ]; then
+            echo "ERROR: this pull request needs Fast Rust check, and it did not run (result=$R_FAST_RUST)"
+            exit 1
+          fi
+          if [ "${RUST_MORE_NEEDED:-false}" = "true" ] && [ "$R_FAST_RUST_MORE" != "success" ]; then
+            echo "ERROR: this pull request needs every Fast Rust check part, and fast-rust-more did not run (result=$R_FAST_RUST_MORE)"
+            exit 1
+          fi
+          if [ "${WINDOWS_RUST_NEEDED:-false}" = "true" ] && [ "$R_FAST_WINDOWS" != "success" ]; then
+            echo "ERROR: this pull request needs Fast Windows Rust check, and it did not run (result=$R_FAST_WINDOWS)"
+            exit 1
+          fi
+          if [ "${WINDOWS_RUST_MORE_NEEDED:-false}" = "true" ] && [ "$R_FAST_WINDOWS_MORE" != "success" ]; then
+            echo "ERROR: this pull request needs every Fast Windows Rust check part, and fast-windows-more did not run (result=$R_FAST_WINDOWS_MORE)"
+            exit 1
           fi
           if [ "${GOLDEN_NEEDED:-false}" = "true" ] && [ "$R_FAST_RUST_GOLDEN" != "success" ]; then
             echo "ERROR: this pull request needs the golden vectors, and they did not run (result=$R_FAST_RUST_GOLDEN)"

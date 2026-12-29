@@ -430,6 +430,8 @@ function scanComments(sourceFile: ts.SourceFile, text: string): ScannedComment[]
   return comments;
 }
 
+const MAY_HAVE_SUPPRESSION_DIRECTIVE = /@ts-(?:expect-error|ignore|nocheck)|(?:oxlint|eslint)-disable/u;
+
 function collectSuppressionFindings(
   file: string,
   sourceFile: ts.SourceFile,
@@ -437,6 +439,7 @@ function collectSuppressionFindings(
   lines: readonly string[],
   findings: RatchetFinding[],
 ): void {
+  if (!MAY_HAVE_SUPPRESSION_DIRECTIVE.test(text)) return;
   const comments = scanComments(sourceFile, text);
   const ownLineCommentsByEndLine = new Map<number, ScannedComment>();
   for (const comment of comments) {
@@ -487,7 +490,7 @@ function collectSuppressionFindings(
   }
 }
 
-export function analyzeSource(filePath: string, text: string): RatchetFinding[] {
+export function analyzeSource(filePath: string, text: string, existingSourceFile?: ts.SourceFile): RatchetFinding[] {
   const file = normalizeRepoPath(filePath);
   const findings: RatchetFinding[] = [];
   const lineCount = countLines(text);
@@ -500,7 +503,7 @@ export function analyzeSource(filePath: string, text: string): RatchetFinding[] 
     });
   }
 
-  const sourceFile = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, scriptKindFor(file));
+  const sourceFile = existingSourceFile ?? ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, scriptKindFor(file));
   const lines = text.split("\n");
   const testFile = isTestCode(file);
   const webFile = isWebCode(file);
@@ -655,9 +658,11 @@ export function measureRepoRatchets(
   const rustModules = new Map<string, ReturnType<typeof rustModuleDeclarations>>();
   for (const file of files) {
     const text = NodeFS.readFileSync(NodePath.join(repoRoot, file), "utf8");
+    const budgeted = !file.endsWith(".rs") && !file.endsWith(".go") && isBudgetedFile(file);
+    const shared = budgeted && isProductionApp(file) ? ts.createSourceFile(normalizeRepoPath(file), text, ts.ScriptTarget.Latest, true, scriptKindFor(file)) : undefined;
     const findings = file.endsWith(".rs") ? analyzeRustSource(file, text) : file.endsWith(".go") ? [] : [
-      ...(isBudgetedFile(file) ? analyzeSource(file, text) : []),
-      ...analyzePlaceholderSource(file, text),
+      ...(budgeted ? analyzeSource(file, text, shared) : []),
+      ...analyzePlaceholderSource(file, text, shared),
     ];
     findings.push(...windowsSpawnFindings(file, text));
     if (file.endsWith(".rs")) {
