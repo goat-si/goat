@@ -4,6 +4,7 @@ import si.goat.mobile.features.liveview.overlay.Wave11FBrowserTab
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.EmptyCoroutineContext
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -15,6 +16,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -59,6 +61,7 @@ class ThreadViewModel(
     private val stopUnresponsiveDelayMs: Long = DEFAULT_STOP_UNRESPONSIVE_DELAY_MS,
     private val forceStopAdvertised: () -> Boolean = { threadForceStopAdvertised(coreClient, threadId) },
     clockMs: () -> Long = System::currentTimeMillis,
+    private val projectionDispatcher: CoroutineDispatcher? = null,
 ) {
     private val store: ThreadDraftStore = draftStore ?: ThreadDraftStore()
     private val triggerCoordinator = ThreadComposerTriggerCoordinator(threadId, coreClient, scope, clockMs)
@@ -84,6 +87,9 @@ class ThreadViewModel(
 
     internal var combineEvalCountForTests: Int = 0
         private set
+    @Volatile
+    internal var lastProjectionThreadForTests: Thread? = null
+        private set
     internal val presentationProjectionCountForTests: Int get() = legacyRows.projectionCount
 
     private val chrome = MutableStateFlow(ThreadChromeUiState())
@@ -96,7 +102,7 @@ class ThreadViewModel(
         scope.launch { ThreadSyncStore.observe(threadId).collect { syncing -> chrome.update { it.copy(isSyncing = syncing) } } }
     }
     fun refreshPreferences() { scope.launch { ThreadPreferencesStore.of(coreClient).refresh() } }
-    private var stopEscalationJob: Job? = null
+    @Volatile private var stopEscalationJob: Job? = null
     private var queuedNoticeJob: Job? = null
     @Volatile private var wasStreaming: Boolean = false; @Volatile private var lastStreamingRunId: String? = null
     @Volatile private var streamingTurnEpoch: Long = 0L; @Volatile private var stopPhaseTurnEpoch: Long = 0L
@@ -134,6 +140,7 @@ class ThreadViewModel(
         val (liveSnapshot, invalidationEvent, connectionState) = threadTuple
         val liveTriggerData = signalTuple.first
         combineEvalCountForTests += 1
+        lastProjectionThreadForTests = Thread.currentThread()
         if (invalidationEvent != null && invalidationEvent.seq != lastProcessedInvalidationSeq) {
             lastProcessedInvalidationSeq = invalidationEvent.seq
             retainedSnapshot = null
@@ -227,10 +234,8 @@ class ThreadViewModel(
             isSyncing = chromeState.isSyncing,
             canSendCold = isColdSendAllowed && effectiveSnapshot == null && !cacheInvalidated,
         )
-    }.stateIn(
-        scope = scope,
-        started = SharingStarted.Eagerly,
-        initialValue = run {
+    }.let { if (projectionDispatcher != null) it.flowOn(projectionDispatcher) else it }
+        .stateIn(scope = scope, started = SharingStarted.Eagerly, initialValue = run {
         val initial = store.get(threadId)
         ThreadUiState(
             threadId = threadId, isSending = initial.isSending, draftText = initial.draftText, attachments = initial.attachments, quote = initial.quote,
@@ -239,8 +244,7 @@ class ThreadViewModel(
             inFlightActionIds = initial.inFlightActionIds, actionErrors = initial.actionErrors,
             feedLoadState = resolveThreadFeedLoadState(null, null, coreClient.workspace.value.connectionState, false, null),
         )
-        },
-    )
+    })
 
     /** Reactively clears the retained snapshot on confirmed thread deletion or host switch. */
     fun invalidateCachedSnapshot(reason: String = say(ThreadNotice.THREAD_GONE)) {
@@ -255,6 +259,8 @@ class ThreadViewModel(
 
     /** Puts a quote on the message that is being written, or takes it off. The text stays as it is. */
     fun setQuote(quote: QuotedMessage?) { store.mutate(threadId) { it.copy(quote = quote) } }
+
+    internal fun currentDraft(): ThreadDraftEntry = store.get(threadId)
 
     /** Typing goes on at the end of the text. The threads a message refers to come after it. */
     fun updateDraftText(value: String) = updateDraftText(value, cursor = ThreadMentionDraft.of(value).body.length)

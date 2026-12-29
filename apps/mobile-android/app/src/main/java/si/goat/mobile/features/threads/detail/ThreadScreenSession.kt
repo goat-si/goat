@@ -9,8 +9,10 @@ import androidx.compose.runtime.remember
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import si.goat.mobile.core.models.GoatCoreClient
@@ -24,6 +26,8 @@ internal class ThreadScreenSession(
     val threadKey: String,
     draftStore: ThreadDraftStore?,
     @Volatile var resources: Resources,
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val projectionDispatcher: CoroutineDispatcher = Dispatchers.Default.limitedParallelism(1),
 ) {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     val viewModel = ThreadViewModel(
@@ -33,8 +37,15 @@ internal class ThreadScreenSession(
         draftStore = draftStore,
         resolveComposerText = { it.resolve(resources) },
         includeLegacyPresentationRows = false,
+        projectionDispatcher = projectionDispatcher,
     )
-    val feedController = ThreadFeedController(threadKey, coreClient, scope) { it.resolve(resources) }
+    val feedController = ThreadFeedController(
+        threadId = threadKey,
+        coreClient = coreClient,
+        scope = scope,
+        resolveComposerText = { it.resolve(resources) },
+        projectionDispatcher = projectionDispatcher,
+    )
     val feedAnchor = ThreadFeedAnchor()
     private var scrollIndex = 0
     private var scrollOffset = 0

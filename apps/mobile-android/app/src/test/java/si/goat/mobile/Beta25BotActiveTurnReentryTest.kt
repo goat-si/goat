@@ -96,6 +96,8 @@ class Beta25BotActiveTurnReentryTest {
         pc.text("a1", "Here is")
         assertEquals(listOf("Hello", "Here is"), chat.texts())
         pc.text("a1", " the answer")
+        testScheduler.advanceTimeBy(si.goat.mobile.features.bots.LiveGoatBotFullSupport.BOT_STREAMING_TAIL_THROTTLE_MS + 1L)
+        testScheduler.runCurrent()
         assertEquals(listOf("Hello", "Here is the answer"), chat.texts())
         pc.hold("read_page")
         chat.pullRefresh()
@@ -781,11 +783,16 @@ class Beta25BotActiveTurnReentryTest {
     private fun GoatBotFullViewModel.resetOffline() = renameChatTab(THREAD, "Plans")
     private fun GoatBotFullViewModel.snapshot(): GoatBotFullSnapshot = requireNotNull(uiState.value.snapshot) { "${uiState.value.loadState}" }
     private fun GoatBotFullViewModel.phase(): GoatBotLivePhase? = (GoatBotLiveStatusResolver.deriveStatus(uiState.value) as? GoatBotLiveStatus.Phase)?.phase
-    private fun GoatBotFullViewModel.texts(): List<String> = snapshot().entries.mapNotNull {
-        when (it) {
-            is GoatBotEntry.User -> it.text
-            is GoatBotEntry.Bot -> it.text
-            else -> null
+    private fun GoatBotFullViewModel.texts(): List<String> {
+        val entries = snapshot().entries
+        val tail = streamingEntry.value
+        val all = if (tail != null && entries.none { it.id == tail.id }) entries + tail else entries
+        return all.mapNotNull {
+            when (it) {
+                is GoatBotEntry.User -> it.text
+                is GoatBotEntry.Bot -> it.text
+                else -> null
+            }
         }
     }
 

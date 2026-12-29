@@ -125,13 +125,13 @@ internal class ThreadComposerPasteController(
         }
         val texts = drop.result.accepted.filterIsInstance<AdaptiveDropPayload.TextSnippet>().map { it.text }
         if (texts.isNotEmpty()) {
-            viewModel.updateDraftText((listOf(viewModel.uiState.value.draftText.trimEnd()) + texts).filter { it.isNotBlank() }.joinToString("\n"))
+            viewModel.updateDraftText((listOf(viewModel.currentDraft().draftText.trimEnd()) + texts).filter { it.isNotBlank() }.joinToString("\n"))
         }
         val (images, others) = copies.partition { it.isImage }
         var error = if (drop.result.hasRejected) context.getString(R.string.b25_drop_refused, drop.result.rejected.joinToString { it.label }) else null
         for ((group, isFiles) in listOf(images to false, others to true)) {
             if (group.isEmpty()) continue
-            val existing = viewModel.uiState.value.attachments.size
+            val existing = viewModel.currentDraft().attachments.size
             val outcome = if (isFiles) validatePickedFileCandidates(existing, maxFileBytes, group) else validatePickedMediaCandidates(existing, null, group)
             val overflow = if (outcome.accepted.isEmpty()) 0 else viewModel.addAttachments(outcome.accepted)
             val kept = outcome.accepted.dropLast(overflow).mapTo(HashSet()) { it.uriString }

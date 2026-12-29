@@ -68,8 +68,10 @@ class BotCleanChatTest {
             ThreadDetailSnapshot(threadId = key, title = "GOAT", environmentName = "Mac", modelLabel = "", isStreaming = true, items = items),
         )
         client.runtime.streamingDeltaFlows[key] = MutableStateFlow(streaming)
-        return LiveGoatBotFullSupport.projectEntries(key, "thr", client.runtime, mutableListOf())
+        val base = LiveGoatBotFullSupport.projectEntries(key, "thr", client.runtime, mutableListOf())
             .filterIsInstance<GoatBotEntry.Bot>()
+        val tail = LiveGoatBotFullSupport.buildStreamingBotEntry("thr", streaming, 1_000L)
+        return if (tail != null) base + tail else base
     }
 
     /** Owner report 2026-12-26: files such as docx and hwp did not show under the bot's message. */

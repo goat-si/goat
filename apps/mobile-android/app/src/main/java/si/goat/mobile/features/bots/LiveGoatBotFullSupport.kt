@@ -6,6 +6,19 @@ import si.goat.mobile.features.threads.shownAnswer
 import si.goat.mobile.features.threads.optionAt
 import si.goat.mobile.features.threads.answerValue
 import si.goat.mobile.features.threads.asRequest
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import org.json.JSONArray
 import org.json.JSONObject
 import si.goat.mobile.core.ffi.QuotedMessage
@@ -14,8 +27,12 @@ import si.goat.mobile.features.bots.chat.GoatBotApprovalKind
 import si.goat.mobile.features.bots.chat.GoatBotApprovalOption
 import si.goat.mobile.features.bots.chat.GoatBotApprovalRequest
 import si.goat.mobile.features.bots.chat.GoatBotBotTone
+import si.goat.mobile.features.bots.chat.GoatBotChatRow
+import si.goat.mobile.features.bots.chat.GoatBotCleanView
 import si.goat.mobile.features.bots.chat.GoatBotDelivery
 import si.goat.mobile.features.bots.chat.GoatBotEntry
+import si.goat.mobile.features.bots.chat.GoatBotFullSnapshot
+import si.goat.mobile.features.bots.chat.GoatBotGroupPosition
 import si.goat.mobile.features.bots.chat.GoatBotMemoryNote
 import si.goat.mobile.features.bots.chat.GoatBotPeekActivityItem
 import si.goat.mobile.features.bots.chat.GoatBotPeekStep
@@ -32,6 +49,8 @@ import si.goat.mobile.features.bots.chat.GoatBotReplyText
 import si.goat.mobile.features.bots.chat.GoatBotRoutine
 import si.goat.mobile.features.bots.chat.GoatBotRoutineSchedule
 import si.goat.mobile.features.bots.chat.GoatBotSessionCleared
+import si.goat.mobile.features.bots.chat.GoatBotTimeline
+import si.goat.mobile.features.bots.chat.GoatBotTranscriptState
 import si.goat.mobile.features.bots.chat.GoatBotUserAttachment
 import si.goat.mobile.features.bots.chat.GoatBotWorkKind
 import si.goat.mobile.features.bots.chat.GoatBotWorkSection
@@ -39,6 +58,7 @@ import si.goat.mobile.features.bots.chat.GoatBotUserText
 import si.goat.mobile.features.bots.chat.GoatBotWorkTask
 import si.goat.mobile.features.bots.chat.GoatBotWorkThreadRef
 import si.goat.mobile.features.bots.chat.formatBotMessageClock
+import si.goat.mobile.features.bots.chat.localDayEpoch
 import si.goat.mobile.features.threads.board.decodeRemoteMachineThreadId
 import si.goat.mobile.features.threads.detail.ThreadInternalDeliveryClassifier
 import si.goat.mobile.features.threads.detail.ThreadInternalDeliveryKind
@@ -66,6 +86,11 @@ import si.goat.mobile.features.threads.ToolCallStatus
 import si.goat.mobile.features.threads.resolveApprovalPresentation
 import si.goat.mobile.core.rpc.itemsWithGaps
 import si.goat.mobile.core.rpc.isHistoryGapId
+
+internal interface GoatBotStreamingTailSource {
+    val projectionDispatcher: CoroutineDispatcher
+    fun observeStreamingEntry(): Flow<GoatBotEntry.Bot?>
+}
 
 internal data class BotTargetRoute(
     val transportEnvId: String?,
@@ -493,24 +518,87 @@ internal object LiveGoatBotFullSupport {
                 ),
             )
         }
-        val streamingDelta = scopedKey?.takeUnless { rawTid != null && BotAnsweredRuns.isLiveRunAnswered(rawTid) }
-            ?.let { runtime.streamingDeltaFlows[it]?.value }
-            ?.let { GoatBotReplyText.shown(it, streaming = true) }
         val waiting = scopedKey?.let { LiveGoatBotOutbox.waiting(it, threadSnap) }.orEmpty()
         LiveGoatBotOutbox.project(projected, waiting, maxOf(lastTs + 1L, runtime.clockMs()))
         reconcileOptimisticMessages(projected, optimisticMessages)
-        // Last and newest, so a waiting message never takes the place of the reply that is being written.
-        if (streamingDelta != null && rawTid != null) {
-            projected.add(
-                GoatBotEntry.Bot(
-                    id = "streaming-$rawTid",
-                    text = streamingDelta,
-                    createdAtMillis = maxOf(projected.maxOfOrNull { it.createdAtMillis } ?: 0L, runtime.clockMs()) + 1L,
-                    tone = GoatBotBotTone.REPLY,
-                ),
-            )
-        }
         return projected
+    }
+
+    internal const val BOT_STREAMING_TAIL_THROTTLE_MS = 48L
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun observeStreamingTail(
+        activeScopedThreadFlow: StateFlow<String?>,
+        runtime: LiveGoatCoreClientRuntime,
+        dispatcher: CoroutineDispatcher,
+    ): Flow<GoatBotEntry.Bot?> = activeScopedThreadFlow.flatMapLatest { scopedKey ->
+        if (scopedKey == null) return@flatMapLatest flowOf(null)
+        val rawTid = stripRawThreadId(scopedKey)
+        val deltaFlow = runtime.streamingDeltaFlows.getOrPut(scopedKey) { MutableStateFlow("") }
+        val threadFlow = runtime.threadFlows.getOrPut(scopedKey) { MutableStateFlow(runtime.defaultThreadSnapshot(scopedKey)) }
+        val settledSignal = threadFlow.map { snap -> snap?.items?.size to snap?.isStreaming }.distinctUntilChanged()
+        combine(throttleStreamingTail(deltaFlow), settledSignal) { delta, _ ->
+            buildStreamingBotEntry(rawTid, delta, runtime.clockMs())
+        }
+            .distinctUntilChanged()
+            .flowOn(dispatcher)
+    }
+
+    private fun throttleStreamingTail(
+        source: StateFlow<String>,
+        minIntervalMs: Long = BOT_STREAMING_TAIL_THROTTLE_MS,
+    ): Flow<String> = flow {
+        var lastSent = ""
+        var lastSentAtNs = Long.MIN_VALUE
+        source.collect {
+            var current = source.value
+            if (current == lastSent && lastSentAtNs != Long.MIN_VALUE) return@collect
+            val isAppend = current.isNotEmpty() && lastSent.isNotEmpty() && current.startsWith(lastSent)
+            if (isAppend && minIntervalMs > 0L && lastSentAtNs != Long.MIN_VALUE) {
+                val elapsedMs = (System.nanoTime() - lastSentAtNs) / 1_000_000L
+                if (elapsedMs in 0L until minIntervalMs) delay(minIntervalMs - elapsedMs)
+                current = source.value
+            }
+            if (current != lastSent || lastSentAtNs == Long.MIN_VALUE) {
+                lastSent = current
+                lastSentAtNs = System.nanoTime()
+                emit(current)
+            }
+        }
+    }
+
+    fun buildStreamingBotEntry(rawTid: String, delta: String, nowMs: Long): GoatBotEntry.Bot? {
+        if (delta.isEmpty() || BotAnsweredRuns.isLiveRunAnswered(rawTid)) return null
+        val shown = GoatBotReplyText.shown(delta, streaming = true) ?: return null
+        return GoatBotEntry.Bot("streaming-$rawTid", shown, nowMs + 1L, tone = GoatBotBotTone.REPLY)
+    }
+
+    fun withStreamingTail(state: GoatBotTranscriptState, tail: GoatBotEntry.Bot?): GoatBotTranscriptState {
+        if (tail == null) return if (!state.hasStreaming) state else state.copy(hasStreaming = false, streamingId = null, streamingPosition = GoatBotGroupPosition.SINGLE)
+        val prev = (state.settledRows.lastOrNull() as? GoatBotChatRow.Item)?.entry
+        val grouped = prev is GoatBotEntry.Bot && !prev.proactive && (tail.createdAtMillis - prev.createdAtMillis) <= GoatBotTimeline.GROUP_GAP_MS
+        val pos = if (grouped) GoatBotGroupPosition.LAST else GoatBotGroupPosition.SINGLE
+        return if (state.hasStreaming && state.streamingId == tail.id && state.streamingPosition == pos) state else state.copy(hasStreaming = true, streamingId = tail.id, streamingPosition = pos)
+    }
+
+    data class PrebuiltTimeline(
+        val sourceEntries: List<GoatBotEntry>,
+        val discarded: Set<String>,
+        val dayEpoch: Long,
+        val showsTaskSteps: Boolean,
+        val rows: List<GoatBotChatRow>,
+    )
+
+    fun buildTimelineOffMain(
+        snap: GoatBotFullSnapshot,
+        discarded: Set<String>,
+        zone: java.time.ZoneId,
+        nowMs: Long,
+        locale: java.util.Locale,
+    ): PrebuiltTimeline {
+        val filtered = if (discarded.isNotEmpty()) snap.entries.filterNot { it.id in discarded } else snap.entries
+        val rows = GoatBotTimeline.build(GoatBotCleanView.filterEntries(snap.copy(entries = filtered)), zone, nowMs, locale)
+        return PrebuiltTimeline(snap.entries, discarded, localDayEpoch(nowMs, zone), snap.showsTaskSteps, rows)
     }
 
     fun parseNotes(rawJson: String): List<GoatBotMemoryNote> {
@@ -519,43 +607,21 @@ internal object LiveGoatBotFullSupport {
         return buildList(arr.length()) {
             for (i in 0 until arr.length()) {
                 val n = arr.optJSONObject(i) ?: continue
-                add(
-                    GoatBotMemoryNote(
-                        id = n.optString("id").ifBlank { "note-${n.optInt("index", i)}" },
-                        text = n.optString("text"),
-                        dateLabel = n.optString("dateLabel").ifBlank { n.optString("date") },
-                    ),
-                )
+                add(GoatBotMemoryNote(n.optString("id").ifBlank { "note-${n.optInt("index", i)}" }, n.optString("text"), n.optString("dateLabel").ifBlank { n.optString("date") }))
             }
         }
     }
 
-    fun buildActiveWork(
-        workTasks: List<GoatBotWorkTask>,
-        workspaceThreads: List<si.goat.mobile.core.models.ThreadSummary>,
-        botKey: String,
-        activeRawThreadId: String?,
-        effectiveEnvId: String?,
-    ): List<GoatBotActiveWorkItem> = LiveGoatBotActiveWorkAndRoutines.buildActiveWork(
-        workTasks, workspaceThreads, botKey, activeRawThreadId, effectiveEnvId,
-    )
+    fun buildActiveWork(workTasks: List<GoatBotWorkTask>, workspaceThreads: List<si.goat.mobile.core.models.ThreadSummary>, botKey: String, activeRawThreadId: String?, effectiveEnvId: String?): List<GoatBotActiveWorkItem> =
+        LiveGoatBotActiveWorkAndRoutines.buildActiveWork(workTasks, workspaceThreads, botKey, activeRawThreadId, effectiveEnvId)
 
-    fun activeWorkSignature(
-        workspaceThreads: List<si.goat.mobile.core.models.ThreadSummary>,
-        botKey: String,
-        activeRawThreadId: String?,
-        effectiveEnvId: String?,
-    ): List<String> = LiveGoatBotActiveWorkAndRoutines.activeWorkSignature(
-        workspaceThreads, botKey, activeRawThreadId, effectiveEnvId,
-    )
+    fun activeWorkSignature(workspaceThreads: List<si.goat.mobile.core.models.ThreadSummary>, botKey: String, activeRawThreadId: String?, effectiveEnvId: String?): List<String> =
+        LiveGoatBotActiveWorkAndRoutines.activeWorkSignature(workspaceThreads, botKey, activeRawThreadId, effectiveEnvId)
 
     fun parseWorkTasks(rawJson: String, environmentId: String? = null): List<GoatBotWorkTask> {
         val root = runCatching { JSONObject(rawJson) }.getOrNull() ?: return emptyList()
         val botWorkObj = root.optJSONObject("botWork") ?: root.optJSONObject("value")?.optJSONObject("botWork")
-        val arr = botWorkObj?.optJSONArray("rows")
-            ?: root.optJSONArray("rows")
-            ?: root.optJSONArray("tasks")
-            ?: return emptyList()
+        val arr = botWorkObj?.optJSONArray("rows") ?: root.optJSONArray("rows") ?: root.optJSONArray("tasks") ?: return emptyList()
         return buildList(arr.length()) {
             for (i in 0 until arr.length()) {
                 val t = arr.optJSONObject(i) ?: continue
@@ -569,82 +635,39 @@ internal object LiveGoatBotFullSupport {
                     else -> if (done) GoatBotWorkSection.FINISHED else GoatBotWorkSection.RUNNING
                 }
                 val statusLabel = t.string("statusLabel") ?: when (stateStr) {
-                    "working", "running" -> "Working"
-                    "queued" -> "Queued"
-                    "waiting_user", "waiting" -> "Waiting"
-                    "waiting_reset" -> "Waiting for reset"
-                    "no_progress" -> "Stalled"
-                    "done", "completed", "finished" -> "Done"
-                    "failed" -> "Failed"
-                    "cancelled", "stopped" -> "Stopped"
-                    else -> if (done) "Done" else "Running"
+                    "working", "running" -> "Working"; "queued" -> "Queued"; "waiting_user", "waiting" -> "Waiting"
+                    "waiting_reset" -> "Waiting for reset"; "no_progress" -> "Stalled"; "done", "completed", "finished" -> "Done"
+                    "failed" -> "Failed"; "cancelled", "stopped" -> "Stopped"; else -> if (done) "Done" else "Running"
                 }
                 val machineName = t.string("machine")
                 val remoteHosts = buildList {
                     machineName?.let(::add)
                     val hostsArr = t.optJSONArray("remoteHosts")
-                    if (hostsArr != null) {
-                        for (h in 0 until hostsArr.length()) {
-                            hostsArr.optString(h).trim().takeIf { it.isNotEmpty() && it !in this }?.let(::add)
-                        }
-                    }
+                    if (hostsArr != null) for (h in 0 until hostsArr.length()) hostsArr.optString(h).trim().takeIf { it.isNotEmpty() && it !in this }?.let(::add)
                 }
                 val threads = buildList {
-                    val threadId = t.string("threadId")
-                    if (threadId != null) {
-                        add(
-                            GoatBotWorkThreadRef(
-                                environmentId = environmentId ?: "",
-                                threadId = stripRawThreadId(threadId),
-                                title = t.string("title"),
-                            ),
-                        )
-                    }
+                    t.string("threadId")?.let { add(GoatBotWorkThreadRef(environmentId ?: "", stripRawThreadId(it), t.string("title"))) }
                     val arrThreads = t.optJSONArray("threads")
-                    if (arrThreads != null) {
-                        for (k in 0 until arrThreads.length()) {
-                            val ref = arrThreads.optJSONObject(k) ?: continue
-                            val refTid = ref.string("threadId") ?: continue
-                            val refEnv = ref.string("environmentId") ?: environmentId.orEmpty()
-                            if (none { it.threadId == refTid }) {
-                                add(GoatBotWorkThreadRef(refEnv, stripRawThreadId(refTid), ref.string("title")))
-                            }
-                        }
+                    if (arrThreads != null) for (k in 0 until arrThreads.length()) {
+                        val ref = arrThreads.optJSONObject(k) ?: continue
+                        val refTid = ref.string("threadId") ?: continue
+                        if (none { it.threadId == refTid }) add(GoatBotWorkThreadRef(ref.string("environmentId") ?: environmentId.orEmpty(), stripRawThreadId(refTid), ref.string("title")))
                     }
                 }
                 val activityPreview = parsePeekActivity(t.optJSONArray("activityPreview"))
                 val delivObj = t.optJSONObject("deliverables")
-                val attemptLabel = if (delivObj != null && delivObj.optInt("total", 0) > 0) {
-                    "${delivObj.optInt("done", 0)}/${delivObj.optInt("total", 0)} done"
-                } else {
-                    t.string("attemptLabel")
-                }
-                add(
-                    GoatBotWorkTask(
-                        taskId = id,
-                        title = t.optString("title", id),
-                        section = section,
-                        state = stateStr.takeIf { it.isNotEmpty() && t.string("statusLabel") == null },
-                        statusLabel = statusLabel,
-                        lastActivityLabel = t.string("lastActivityLabel") ?: t.string("since").orEmpty(),
-                        startedLabel = t.string("startedLabel"),
-                        unread = t.optBoolean("unread", false),
-                        pinned = t.optBoolean("pinned", false),
-                        done = done,
-                        attemptLabel = attemptLabel,
-                        workKind = when (t.string("workKind")) {
-                            "coding" -> GoatBotWorkKind.CODING
-                            "general", "chore" -> GoatBotWorkKind.CHORE
-                            else -> null
-                        },
-                        remoteHosts = remoteHosts,
-                        threads = threads,
-                        ownThread = threads.firstOrNull(),
-                        activityPreview = activityPreview,
-                        summary = t.string("summary"),
-                        snoozed = t.optBoolean("snoozed", false) || stateStr == "snoozed",
-                    ),
-                )
+                val attemptLabel = if (delivObj != null && delivObj.optInt("total", 0) > 0) "${delivObj.optInt("done", 0)}/${delivObj.optInt("total", 0)} done" else t.string("attemptLabel")
+                add(GoatBotWorkTask(
+                    taskId = id, title = t.optString("title", id), section = section,
+                    state = stateStr.takeIf { it.isNotEmpty() && t.string("statusLabel") == null }, statusLabel = statusLabel,
+                    lastActivityLabel = t.string("lastActivityLabel") ?: t.string("since").orEmpty(),
+                    startedLabel = t.string("startedLabel"), unread = t.optBoolean("unread", false),
+                    pinned = t.optBoolean("pinned", false), done = done, attemptLabel = attemptLabel,
+                    workKind = when (t.string("workKind")) { "coding" -> GoatBotWorkKind.CODING; "general", "chore" -> GoatBotWorkKind.CHORE; else -> null },
+                    remoteHosts = remoteHosts, threads = threads, ownThread = threads.firstOrNull(),
+                    activityPreview = activityPreview, summary = t.string("summary"),
+                    snoozed = t.optBoolean("snoozed", false) || stateStr == "snoozed",
+                ))
             }
         }
     }

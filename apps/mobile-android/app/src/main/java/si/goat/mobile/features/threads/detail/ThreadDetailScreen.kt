@@ -35,6 +35,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -450,14 +451,14 @@ private fun ThreadFeedPane(
                 val now = feedController.uiState.value
                 // An open request is answered first, so the words wait in the composer (web ThreadColumn.tsx:358-373).
                 if (now.approval != null || now.question != null) {
-                    viewModel.updateDraftText(listOf(viewModel.uiState.value.draftText.trimEnd(), text.trim()).filter(String::isNotEmpty).joinToString("\n"))
+                    viewModel.updateDraftText(listOf(viewModel.currentDraft().draftText.trimEnd(), text.trim()).filter(String::isNotEmpty).joinToString("\n"))
                     viewModel.showFeedback(resources.getString(R.string.b24f_follow_up_waits))
                 } else feedController.extras.sendFollowUp(text, onResult = { actionResultFeedback(it)?.let(viewModel::showFeedback) }) {
                     feedController.sendPlanDecision(it, viewModel.uiState.value.composerSelection)
                 }
             },
             onComposerPrefill = { draft ->
-                val current = viewModel.uiState.value
+                val current = viewModel.currentDraft()
                 val isFree = current.draftText.isBlank() && current.attachments.isEmpty()
                 if (isFree) viewModel.updateDraftText(draft) else viewModel.showFeedback(resources.getString(R.string.b24f_draft_first))
                 isFree
@@ -551,18 +552,27 @@ private fun ThreadRequestsSlot(feedController: ThreadFeedController, viewModel: 
 }
 
 /**
- * Batches rapid streaming token updates to Choreographer frame boundaries (`withFrameNanos`) so
- * multi-token bursts commit at most once per display refresh.
+ * Batches rapid streaming token updates to Choreographer frame boundaries (`withFrameNanos`) and
+ * coalesces bursts to at most once per [minIntervalMs] (48ms default, leading + trailing) so
+ * high-frequency deltas never drive 120Hz Rust/Markdown recomposition.
  */
 @Composable
-fun rememberFramePacedStreamingText(source: StateFlow<String>): State<String> {
+fun rememberFramePacedStreamingText(
+    source: StateFlow<String>,
+    minIntervalMs: Long = 48L,
+): State<String> {
     val rendered = remember(source) { mutableStateOf(source.value) }
-    LaunchedEffect(source) {
+    LaunchedEffect(source, minIntervalMs) {
+        var lastCommitAtMs = Long.MIN_VALUE
         source.collect { latest ->
-            if (rendered.value != latest) {
-                withFrameNanos {
-                    rendered.value = source.value
-                }
+            if (rendered.value == latest) return@collect
+            if (latest.isNotEmpty() && minIntervalMs > 0L && lastCommitAtMs != Long.MIN_VALUE && latest.startsWith(rendered.value)) {
+                val elapsed = (System.nanoTime() / 1_000_000L) - lastCommitAtMs
+                if (elapsed in 0L until minIntervalMs) delay(minIntervalMs - elapsed)
+            }
+            withFrameNanos {
+                rendered.value = source.value
+                lastCommitAtMs = System.nanoTime() / 1_000_000L
             }
         }
     }

@@ -720,15 +720,11 @@ class Beta17BotChatCleanViewTest {
             "빌드 확인 완료했습니다.\nuser\n<USER_REQUEST>\n[GOAT watchdog: STALLED]\n</USER_REQUEST>\n<A",
             "빌드 확인 완료했습니다.\nuser\n<U",
         )) {
-            client.runtime.streamingDeltaFlows[scopedKey] = MutableStateFlow(rawStream)
-            val projectedStream = LiveGoatBotFullSupport.projectEntries(
-                scopedKey = scopedKey,
+            val streamEntry = LiveGoatBotFullSupport.buildStreamingBotEntry(
                 rawTid = "thr-bot-live",
-                runtime = client.runtime,
-                optimisticMessages = mutableListOf(),
+                delta = rawStream,
+                nowMs = 1_000L,
             )
-            val streamEntry = projectedStream.filterIsInstance<GoatBotEntry.Bot>()
-                .firstOrNull { it.id == "streaming-thr-bot-live" }
             assertEquals("빌드 확인 완료했습니다.", streamEntry?.text)
         }
     }

@@ -14,15 +14,26 @@ import si.goat.mobile.features.richcontent.TurnArtifactChips
 import si.goat.mobile.features.richcontent.LocalRichContentScope
 import si.goat.mobile.features.richcontent.ProvideRichContent
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.width
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.withContext
 import si.goat.mobile.designsystem.components.GoatConfirmDialog
 import si.goat.mobile.features.richcontent.markdown.LocalInsideSelectionContainer
+import si.goat.mobile.features.richcontent.markdown.LocalStreamingMarkdownDispatcher
 import si.goat.mobile.features.richcontent.markdown.RichMarkdownDocument
+import si.goat.mobile.features.richcontent.markdown.RichMarkdownDocumentContent
+import si.goat.mobile.features.richcontent.markdown.StreamingReplyProjection
+import si.goat.mobile.features.richcontent.markdown.StreamingRichMarkdownParser
 import si.goat.mobile.features.richcontent.marks.InlineMarkScanner
 import si.goat.mobile.features.richcontent.media.MessageAttachmentList
 import si.goat.mobile.features.richcontent.selection.LocalMessageQuote
@@ -341,21 +352,66 @@ private fun ThreadReplyBody(item: ThreadFeedItem, delta: State<String>?) {
     if (words.isNotEmpty()) lastWords[0] = words
     // The finished text reaches the row a moment after the live words went. The row must not be empty in between.
     val raw = item.body + words.ifEmpty { if (item.isStreaming && item.body.isEmpty()) lastWords[0] else "" }
-    val suppressed = remember(raw, item.isStreaming) {
-        if (item.isStreaming) {
-            Beta18NoReplySuppression.isSuppressedStreamingAssistant(raw)
-        } else {
-            Beta18NoReplySuppression.isSuppressedSettledAssistant(raw)
+    if (!item.isStreaming) {
+        val suppressed = remember(raw) { Beta18NoReplySuppression.isSuppressedSettledAssistant(raw) }
+        if (suppressed) return
+        val markdown = remember(raw) { ThreadRemoteReportsParser.visibleAssistantReply(raw, streaming = false) }
+        if (markdown.isNotBlank()) {
+            val parent = checkNotNull(LocalRichContentScope.current)
+            val scope = remember(parent) { parent.forReply(streaming = false) }
+            ProvideRichContent(scope) {
+                RichMarkdownDocument(markdown = markdown, streaming = false, visualScopeId = item.id)
+            }
+        }
+        return
+    }
+
+    val parseDispatcher = LocalStreamingMarkdownDispatcher.current
+    val streamingParser = remember(item.id) { StreamingRichMarkdownParser() }
+    val latestRaw by rememberUpdatedState(raw)
+    DisposableEffect(streamingParser) { onDispose { streamingParser.close() } }
+    // Seed synchronously once when already populated (e.g. static fixtures or scrolling back into view);
+    // live deltas coalesce 48ms before Rust FFI and run off-Main without cancelling in-flight parses.
+    var projection by remember(streamingParser) {
+        mutableStateOf(
+            if (raw.isNotEmpty()) {
+                streamingParser.projectStreamingReply(
+                    raw = raw,
+                    isStreaming = true,
+                    checkSuppressed = { text, _ -> Beta18NoReplySuppression.isSuppressedStreamingAssistant(text) },
+                    sanitizeVisible = ThreadRemoteReportsParser::visibleAssistantReply,
+                )
+            } else {
+                StreamingReplyProjection.EMPTY
+            },
+        )
+    }
+    LaunchedEffect(streamingParser, parseDispatcher) {
+        snapshotFlow { latestRaw }.conflate().collect { incoming ->
+            if (projection.raw == incoming) return@collect
+            val waitMs = streamingParser.throttleRemainingMs(incoming)
+            if (waitMs > 0L) delay(waitMs)
+            val target = latestRaw
+            if (projection.raw == target) return@collect
+            projection = withContext(parseDispatcher) {
+                streamingParser.projectStreamingReply(
+                    raw = target,
+                    isStreaming = true,
+                    checkSuppressed = { text, _ -> Beta18NoReplySuppression.isSuppressedStreamingAssistant(text) },
+                    sanitizeVisible = ThreadRemoteReportsParser::visibleAssistantReply,
+                )
+            }
         }
     }
-    if (suppressed) return
-    val markdown = remember(raw, item.isStreaming) { ThreadRemoteReportsParser.visibleAssistantReply(raw, item.isStreaming) }
-    if (markdown.isNotBlank()) {
-        val parent = checkNotNull(LocalRichContentScope.current)
-        val scope = remember(parent, item.isStreaming) { parent.forReply(item.isStreaming) }
-        ProvideRichContent(scope) {
-            RichMarkdownDocument(markdown = markdown, streaming = item.isStreaming, visualScopeId = item.id)
-        }
+    if (projection.suppressed || projection.visibleMarkdown.isBlank()) return
+    val parent = checkNotNull(LocalRichContentScope.current)
+    val scope = remember(parent) { parent.forReply(streaming = true) }
+    ProvideRichContent(scope) {
+        RichMarkdownDocumentContent(
+            document = projection.document,
+            streaming = true,
+            visualScopeId = item.id,
+        )
     }
 }
 

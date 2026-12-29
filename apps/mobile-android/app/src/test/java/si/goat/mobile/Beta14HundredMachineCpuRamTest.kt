@@ -584,12 +584,19 @@ class Beta14HundredMachineCpuRamTest {
         var nowMs = 1_000L
         val parser = StreamingRichMarkdownParser(clockMs = { nowMs })
         val sb = StringBuilder()
+        var pendingText: String? = null
 
         // 20 deltas arriving every 8ms (~120Hz = 152ms total span).
         for (i in 0 until 20) {
             if (i > 0) sb.append(' ')
             sb.append("tok$i")
-            parser.updateThrottled(sb.toString(), nowMs = nowMs)
+            val text = sb.toString()
+            if (parser.throttleRemainingMs(text, nowMs = nowMs) == 0L) {
+                pendingText = null
+                parser.updateWithLiveScan(text, nowMs = nowMs)
+            } else {
+                pendingText = text
+            }
             nowMs += 8L
         }
 
@@ -598,10 +605,9 @@ class Beta14HundredMachineCpuRamTest {
             "120Hz streaming deltas over 152ms must coalesce to <= 5 AST re-projections (got ${parser.reprojectCountForTests})",
             parser.reprojectCountForTests in 1L..5L,
         )
-        assertTrue("Trailing tokens within final 48ms window must remain pending for flush", parser.hasPendingProjection)
+        assertTrue("Trailing tokens within final 48ms window must remain pending for flush", pendingText != null)
 
-        val flushed = parser.flushPending(nowMs = nowMs + 48L)
-        assertFalse(parser.hasPendingProjection)
+        val flushed = parser.updateWithLiveScan(pendingText!!, nowMs = nowMs + 48L)
         assertEquals(listOf(RichBlock.Paragraph(sb.toString(), 0)), flushed.blocks)
         parser.close()
     }
@@ -923,7 +929,10 @@ class Beta14HundredMachineCpuRamTest {
         val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
         controller.get().setContent {
             GoatNativeTheme {
-                CompositionLocalProvider(LocalGoatNavigator provides navigator) {
+                CompositionLocalProvider(
+                    LocalGoatNavigator provides navigator,
+                    si.goat.mobile.features.richcontent.markdown.LocalStreamingMarkdownDispatcher provides kotlinx.coroutines.Dispatchers.Main.immediate,
+                ) {
                     RichMarkdownDocument(markdown = mdState.value, streaming = true, visualScopeId = "beta14-stream")
                 }
             }

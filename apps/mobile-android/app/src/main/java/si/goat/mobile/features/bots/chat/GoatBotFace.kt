@@ -25,7 +25,7 @@ internal fun GoatBotFullUiState.faceInput(): BotFaceInput {
     val turn = GoatBotLiveStatusResolver.deriveStatus(this) as? GoatBotLiveStatus.Phase ?: return cards
     // Until the first step of the answer, the bot reads what the person wrote.
     val question = chat.entries.lastOrNull { it is GoatBotEntry.User }
-    val isReading = turn.phase == GoatBotLivePhase.THINKING && question != null && question === chat.entries.last()
+    val isReading = turn.phase == GoatBotLivePhase.THINKING && !hasStreamingTail && question != null && question === chat.entries.last()
     return cards.copy(
         unansweredSinceMs = if (isReading) question?.createdAtMillis else null,
         shell = (cards.shell ?: BotFaceShell(ThreadFaceFacts.RUNNING)).copy(
@@ -36,7 +36,7 @@ internal fun GoatBotFullUiState.faceInput(): BotFaceInput {
 
 @Composable
 internal fun rememberFaceInput(state: GoatBotFullUiState): BotFaceInput =
-    remember(state.snapshot, state.closedApprovalIds, state.rows) { state.faceInput() }
+    remember(state.snapshot, state.closedApprovalIds, state.rows, state.hasStreamingTail) { state.faceInput() }
 
 /** The face over an empty chat looks down at what the person types and nods when it is sent. */
 @Composable

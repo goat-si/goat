@@ -13,7 +13,9 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.TextStyle
@@ -21,7 +23,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.withContext
 import si.goat.mobile.designsystem.theme.GoatTextAppearance
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
@@ -47,6 +54,15 @@ import si.goat.mobile.navigation.open
  */
 internal val LocalInsideSelectionContainer = staticCompositionLocalOf { false }
 
+/** Single-concurrency off-Main worker for streaming Markdown parsing. */
+@OptIn(ExperimentalCoroutinesApi::class)
+internal val DefaultStreamingMarkdownDispatcher: CoroutineDispatcher = Dispatchers.Default.limitedParallelism(1)
+
+/** Dispatcher for streaming Markdown sanitization & parsing; defaults to single-concurrency background worker. */
+internal val LocalStreamingMarkdownDispatcher = staticCompositionLocalOf<CoroutineDispatcher> {
+    DefaultStreamingMarkdownDispatcher
+}
+
 /**
  * A whole Markdown document drawn natively: the artifact viewer's markdown body (RN `GoatBotMarkdown`,
  * `ArtifactsBrowser.tsx:682-688`), assistant markdown (`AssistantMarkdownBlocks.tsx`), and attachment
@@ -65,6 +81,7 @@ fun RichMarkdownDocument(
     onUseArtifactTemplate: ((CodexArtifactTemplate) -> Unit)? = LocalRichContentScope.current?.onUseArtifactTemplate,
     genUiBudget: GenUiBudget = GENUI_MESSAGE_BUDGET,
 ) {
+    val parseDispatcher = LocalStreamingMarkdownDispatcher.current
     val streamingParser = remember(visualScopeId, genUiBudget) {
         StreamingRichMarkdownParser(initialBudget = genUiBudget)
     }
@@ -72,21 +89,47 @@ fun RichMarkdownDocument(
         onDispose { streamingParser.close() }
     }
     val document = if (streaming) {
-        var flushed by remember(streamingParser) { mutableStateOf<Pair<String, ParsedRichDocument>?>(null) }
-        val written = remember(markdown) { InlineMarkScanner.live(markdown) }
-        val immediateDoc = remember(written, streamingParser) {
-            streamingParser.updateThrottled(written)
+        val latestMarkdown by rememberUpdatedState(markdown)
+        var rendered by remember(streamingParser) {
+            mutableStateOf(
+                if (markdown.isEmpty()) "" to ParsedRichDocument(emptyList(), emptyList())
+                else markdown to streamingParser.updateWithLiveScan(markdown),
+            )
         }
-        LaunchedEffect(written, streamingParser) {
-            if (streamingParser.hasPendingProjection) {
-                delay(StreamingRichMarkdownParser.STREAMING_REPROJECT_THROTTLE_MS)
-                flushed = written to streamingParser.flushPending()
+        LaunchedEffect(streamingParser, parseDispatcher) {
+            snapshotFlow { latestMarkdown }.conflate().collect { incoming ->
+                if (rendered.first == incoming) return@collect
+                val waitMs = streamingParser.throttleRemainingMs(incoming)
+                if (waitMs > 0L) delay(waitMs)
+                val target = latestMarkdown
+                if (rendered.first == target) return@collect
+                val parsed = withContext(parseDispatcher) { streamingParser.updateWithLiveScan(target) }
+                rendered = target to parsed
             }
         }
-        flushed?.takeIf { it.first == written }?.second ?: immediateDoc
+        rendered.second
     } else {
         remember(markdown, genUiBudget) { RichMarkdownBlockCache.getOrParse(markdown, genUiBudget) }
     }
+    RichMarkdownDocumentContent(
+        document = document,
+        modifier = modifier,
+        streaming = streaming,
+        visualScopeId = visualScopeId,
+        mathRenderingEnabled = mathRenderingEnabled,
+        onUseArtifactTemplate = onUseArtifactTemplate,
+    )
+}
+
+@Composable
+internal fun RichMarkdownDocumentContent(
+    document: ParsedRichDocument,
+    modifier: Modifier = Modifier,
+    streaming: Boolean = false,
+    visualScopeId: String? = null,
+    mathRenderingEnabled: Boolean = LocalRichContentScope.current?.mathRenderingEnabled ?: true,
+    onUseArtifactTemplate: ((CodexArtifactTemplate) -> Unit)? = LocalRichContentScope.current?.onUseArtifactTemplate,
+) {
     val blocks = document.blocks
     val images = document.images
     val alreadySelectable = LocalInsideSelectionContainer.current

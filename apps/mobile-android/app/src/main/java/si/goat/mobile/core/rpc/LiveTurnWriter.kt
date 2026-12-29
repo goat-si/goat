@@ -86,13 +86,22 @@ internal class LiveTurnWriter(
             val isTaken = runId == null && threadFlows[scopedId]?.value?.items?.any { it.id == row && !it.isUnlogged } == true
             if (isTaken) "$itemId@${runId.orEmpty()}" else row
         } ?: return
-        val hasRow = itemId.isNotEmpty() && entry.text.isNotBlank() && !(isAnswer && Beta18NoReplySuppression.isSuppressedStreamingAssistant(entry.text))
+        val shownSnapshot = threadFlows[scopedId]?.value
+        val existingVisibleRow = isAnswer &&
+            step !is TextAppendStep.Replace &&
+            shownSnapshot != null &&
+            shownSnapshot.isStreaming &&
+            shownSnapshot.items.any { it.id == entry.rowId && it.isUnlogged && it.body.isEmpty() } &&
+            text.heldAnswers(scopedId).isEmpty()
+        val hasRow = itemId.isNotEmpty() &&
+            entry.isNotBlank &&
+            (existingVisibleRow || !(isAnswer && Beta18NoReplySuppression.isSuppressedStreamingAssistant(entry.text)))
         if (hasRow && !isAnswer) {
             // A new row shows at once, so that rows stay in the order in which they began. So does a piece that says the turn goes on.
-            val shown = threadFlows[scopedId]?.value
-            val isUrgent = shown != null && (!shown.isStreaming || shown.items.none { it.id == entry.rowId })
+            val isUrgent = shownSnapshot != null && (!shownSnapshot.isStreaming || shownSnapshot.items.none { it.id == entry.rowId })
             return pace(scopedId, isUrgent) { it.thoughts += itemId }
         }
+        if (existingVisibleRow && hasRow) return
         threadFlows[scopedId]?.update { current ->
             val base = current?.let { it.forLiveItem() ?: it }
             when {
