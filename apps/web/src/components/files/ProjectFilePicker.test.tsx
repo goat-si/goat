@@ -4,7 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { scopeThreadRef, scopedThreadKey } from "@goat2/client/scoped-refs";
 import { ThreadId } from "@goat2/contracts";
-import type { ProjectSearchEntriesInput } from "@goat2/contracts-rs";
+import type { ProjectSearchEntriesInput, ProjectSearchEntriesResult } from "@goat2/contracts-rs";
 
 import { demoWorld } from "../../host/demoWorld.ts";
 import { threadKey } from "../../host/threadIdentity.ts";
@@ -23,20 +23,17 @@ import { ProjectFilePicker } from "./ProjectFilePicker.tsx";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
-interface SearchEntriesResponse {
-  readonly ok: boolean;
-  readonly value?: {
-    readonly workspaceSearchEntries?: {
-      readonly entries: Array<{ readonly path: string; readonly kind: "file" | "directory" }>;
-      readonly truncated: boolean;
-    };
-  };
-  readonly error?: { readonly message?: string };
+type SearchEntriesResponse =
+  | { ok: true; value: { workspaceSearchEntries: ProjectSearchEntriesResult } }
+  | { ok: false; error: { message: string } };
+type SearchEntries = (input: ProjectSearchEntriesInput) => Promise<SearchEntriesResponse>;
+
+function fileResults(paths: string[], truncated = false): SearchEntriesResponse {
+  const entries = paths.map((path) => ({ path, kind: "file" as const }));
+  return { ok: true, value: { workspaceSearchEntries: { entries, truncated } } };
 }
 
-function makeFakeHostClient(
-  workspaceSearchEntries: (input: ProjectSearchEntriesInput) => Promise<SearchEntriesResponse>,
-): HostClient {
+function makeFakeHostClient(workspaceSearchEntries: SearchEntries): HostClient {
   return {
     workspaceSearchEntries,
     setDocumentHidden: () => {},
@@ -84,14 +81,18 @@ describe("ProjectFilePicker", () => {
   let container: HTMLDivElement;
   let root: Root;
 
-  beforeEach(() => {
-    vi.useFakeTimers();
+  const threadRef = scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make("t-active"));
+
+  function resetWorkspace() {
     clearPalettePortStateForTests();
     setGoat2FilesClient(null);
     setGoat2HostProjects([], null);
-    useRightPanelStore
-      .getState()
-      .removeThread(scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make("t-active")));
+    useRightPanelStore.getState().removeThread(threadRef);
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    resetWorkspace();
     container = document.createElement("div");
     document.body.appendChild(container);
     root = createRoot(container);
@@ -100,47 +101,48 @@ describe("ProjectFilePicker", () => {
   afterEach(() => {
     act(() => root.unmount());
     container.remove();
-    clearPalettePortStateForTests();
-    setGoat2FilesClient(null);
-    setGoat2HostProjects([], null);
-    useRightPanelStore
-      .getState()
-      .removeThread(scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make("t-active")));
+    resetWorkspace();
     vi.useRealTimers();
   });
 
-  function renderPicker(
-    client: HostClient | null,
-    setOpen: (open: boolean) => void = vi.fn(),
-  ) {
-    const node =
-      client === null
-        ? createElement(ProjectFilePicker, { setOpen })
-        : createElement(
-            HostProvider,
-            {
-              value: {
-                client,
-                now: () => new Date(),
-                desktop: false,
-                build: null,
-              } satisfies HostContextValue,
-              children: createElement(ProjectFilePicker, { setOpen }),
-            },
-          );
-    act(() => root.render(node));
-    return { setOpen };
+  function renderPicker(search: SearchEntries | null) {
+    const setOpen = vi.fn();
+    const picker = createElement(ProjectFilePicker, { setOpen });
+    if (search === null) {
+      act(() => root.render(picker));
+      return setOpen;
+    }
+    const value: HostContextValue = {
+      client: makeFakeHostClient(search),
+      now: () => new Date(),
+      desktop: false,
+      build: null,
+    };
+    act(() => root.render(createElement(HostProvider, { value, children: picker })));
+    return setOpen;
+  }
+
+  function searchInput() {
+    const input = container.querySelector<HTMLInputElement>("input[aria-label='Search files']");
+    expect(input).not.toBeNull();
+    return input!;
+  }
+
+  function advanceDebounce() {
+    return act(async () => {
+      await vi.advanceTimersByTimeAsync(120);
+    });
   }
 
   it("routes workspace_search_entries with threadId and machine for a remote thread and surfaces offline errors", async () => {
     const machine = { nodeId: "remote-node", name: "mac-studio" };
-    const card = { ...Object.values(demoWorld().threads)[0]!.card, id: "t-active", machine, engine: { ...Object.values(demoWorld().threads)[0]!.card.engine, cwd: "/repo/goat-app" } };
-    installPalettePort(makePalettePort({ cards: () => ({ [threadKey(card.id, machine)]: card }) }));
-    const search = vi.fn(async (): Promise<SearchEntriesResponse> => ({
-      ok: true,
-      value: { workspaceSearchEntries: { entries: [{ path: "remote/file.ts", kind: "file" }], truncated: false } },
-    }));
-    renderPicker(makeFakeHostClient(search));
+    const demo = Object.values(demoWorld().threads)[0]!.card;
+    const card = { ...demo, id: "t-active", machine, engine: { ...demo.engine, cwd: "/repo/goat-app" } };
+    const remotePort = (overrides: Partial<PaletteHostPort> = {}) =>
+      makePalettePort({ cards: () => ({ [threadKey(card.id, machine)]: card }), ...overrides });
+    installPalettePort(remotePort());
+    const search = vi.fn(async () => fileResults(["remote/file.ts"]));
+    renderPicker(search);
     await flushMicrotasks();
     expect(search).toHaveBeenCalledWith(
       { cwd: "/repo/goat-app", query: "", limit: 80, kind: "file" },
@@ -152,42 +154,22 @@ describe("ProjectFilePicker", () => {
       ok: false,
       error: { message: "mac-studio is offline or unreachable" },
     }));
-    installPalettePort(makePalettePort({ cwd: "/repo/other", cards: () => ({ [threadKey(card.id, machine)]: card }) }));
-    renderPicker(makeFakeHostClient(offlineSearch));
-    await act(async () => { await vi.advanceTimersByTimeAsync(120); });
+    installPalettePort(remotePort({ cwd: "/repo/other" }));
+    renderPicker(offlineSearch);
+    await advanceDebounce();
     await flushMicrotasks();
     expect(container.querySelector('[role="alert"]')?.textContent).toContain("mac-studio is offline or unreachable");
   });
 
   it("loads initial files immediately and sends debounced workspace_search_entries on typing", async () => {
     installPalettePort(makePalettePort());
-    const searchMock = vi.fn(async (input: ProjectSearchEntriesInput): Promise<SearchEntriesResponse> => {
-      if (input.query === "") {
-        return {
-          ok: true,
-          value: {
-            workspaceSearchEntries: {
-              entries: [
-                { path: "README.md", kind: "file" },
-                { path: "src/App.tsx", kind: "file" },
-              ],
-              truncated: false,
-            },
-          },
-        };
-      }
-      return {
-        ok: true,
-        value: {
-          workspaceSearchEntries: {
-            entries: [{ path: "src/components/Button.tsx", kind: "file" }],
-            truncated: true,
-          },
-        },
-      };
-    });
+    const searchMock = vi.fn(async (input: ProjectSearchEntriesInput) =>
+      input.query === ""
+        ? fileResults(["README.md", "src/App.tsx"])
+        : fileResults(["src/components/Button.tsx"], true),
+    );
 
-    renderPicker(makeFakeHostClient(searchMock));
+    renderPicker(searchMock);
     await flushMicrotasks();
 
     expect(searchMock).toHaveBeenCalledTimes(1);
@@ -200,17 +182,13 @@ describe("ProjectFilePicker", () => {
     expect(container.textContent).toContain("README.md");
     expect(container.textContent).toContain("App.tsx");
 
-    const input = container.querySelector<HTMLInputElement>("input[aria-label='Search files']");
-    expect(input).not.toBeNull();
-    if (!input) return;
+    const input = searchInput();
 
     act(() => setInputValue(input, "Button"));
     // Still debouncing before 120ms.
     expect(searchMock).toHaveBeenCalledTimes(1);
 
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(120);
-    });
+    await advanceDebounce();
     await flushMicrotasks();
 
     expect(searchMock).toHaveBeenCalledTimes(2);
@@ -227,27 +205,11 @@ describe("ProjectFilePicker", () => {
 
   it("navigates with ArrowDown/ArrowUp and opens the selected file on Enter", async () => {
     installPalettePort(makePalettePort());
-    const searchMock = vi.fn(async (): Promise<SearchEntriesResponse> => ({
-      ok: true,
-      value: {
-        workspaceSearchEntries: {
-          entries: [
-            { path: "src/first.ts", kind: "file" },
-            { path: "src/second.ts", kind: "file" },
-            { path: "src/third.ts", kind: "file" },
-          ],
-          truncated: false,
-        },
-      },
-    }));
-
-    const setOpen = vi.fn();
-    renderPicker(makeFakeHostClient(searchMock), setOpen);
+    const searchMock = vi.fn(async () => fileResults(["src/first.ts", "src/second.ts", "src/third.ts"]));
+    const setOpen = renderPicker(searchMock);
     await flushMicrotasks();
 
-    const input = container.querySelector<HTMLInputElement>("input[aria-label='Search files']");
-    expect(input).not.toBeNull();
-    if (!input) return;
+    const input = searchInput();
 
     act(() => {
       dispatchKey(input, "ArrowDown");
@@ -262,7 +224,6 @@ describe("ProjectFilePicker", () => {
       dispatchKey(input, "Enter");
     });
 
-    const threadRef = scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make("t-active"));
     const panelState = useRightPanelStore.getState().byThreadKey[scopedThreadKey(threadRef)];
     expect(panelState?.isOpen).toBe(true);
     expect(panelState?.activeSurfaceId).toBe("file:src/second.ts");
@@ -271,21 +232,8 @@ describe("ProjectFilePicker", () => {
 
   it("opens clicked file and closes on Escape", async () => {
     installPalettePort(makePalettePort());
-    const searchMock = vi.fn(async (): Promise<SearchEntriesResponse> => ({
-      ok: true,
-      value: {
-        workspaceSearchEntries: {
-          entries: [
-            { path: "src/alpha.ts", kind: "file" },
-            { path: "src/beta.ts", kind: "file" },
-          ],
-          truncated: false,
-        },
-      },
-    }));
-
-    const setOpen = vi.fn();
-    renderPicker(makeFakeHostClient(searchMock), setOpen);
+    const searchMock = vi.fn(async () => fileResults(["src/alpha.ts", "src/beta.ts"]));
+    const setOpen = renderPicker(searchMock);
     await flushMicrotasks();
 
     const options = container.querySelectorAll<HTMLButtonElement>("[role='option']");
@@ -293,15 +241,12 @@ describe("ProjectFilePicker", () => {
       options[1]?.click();
     });
 
-    const threadRef = scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make("t-active"));
     const panelState = useRightPanelStore.getState().byThreadKey[scopedThreadKey(threadRef)];
     expect(panelState?.activeSurfaceId).toBe("file:src/beta.ts");
     expect(setOpen).toHaveBeenCalledWith(false);
 
     setOpen.mockClear();
-    const input = container.querySelector<HTMLInputElement>("input[aria-label='Search files']");
-    expect(input).not.toBeNull();
-    if (!input) return;
+    const input = searchInput();
     act(() => {
       dispatchKey(input, "Escape");
     });
@@ -324,47 +269,27 @@ describe("ProjectFilePicker", () => {
         }),
     );
 
-    renderPicker(makeFakeHostClient(searchMock));
+    renderPicker(searchMock);
     await flushMicrotasks();
 
-    const input = container.querySelector<HTMLInputElement>("input[aria-label='Search files']");
-    expect(input).not.toBeNull();
-    if (!input) return;
+    const input = searchInput();
 
     act(() => setInputValue(input, "newer"));
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(120);
-    });
+    await advanceDebounce();
 
     expect(resolveFirst).not.toBeNull();
     expect(resolveSecond).not.toBeNull();
 
     // Newer response arrives first.
     await act(async () => {
-      resolveSecond?.({
-        ok: true,
-        value: {
-          workspaceSearchEntries: {
-            entries: [{ path: "src/newer.ts", kind: "file" }],
-            truncated: false,
-          },
-        },
-      });
+      resolveSecond?.(fileResults(["src/newer.ts"]));
       await Promise.resolve();
     });
     expect(container.textContent).toContain("newer.ts");
 
     // Stale first response arrives late and must be ignored.
     await act(async () => {
-      resolveFirst?.({
-        ok: true,
-        value: {
-          workspaceSearchEntries: {
-            entries: [{ path: "src/stale.ts", kind: "file" }],
-            truncated: false,
-          },
-        },
-      });
+      resolveFirst?.(fileResults(["src/stale.ts"]));
       await Promise.resolve();
     });
     expect(container.textContent).toContain("newer.ts");
@@ -374,7 +299,7 @@ describe("ProjectFilePicker", () => {
   it("renders honest empty, error, offline, and no-workspace states", async () => {
     // 1. No workspace folder
     act(() => installPalettePort(makePalettePort({ cwd: null, activeThreadId: null })));
-    renderPicker(makeFakeHostClient(vi.fn()));
+    renderPicker(vi.fn());
     expect(container.textContent).toContain("Open a thread with a workspace folder to search files.");
 
     // 2. Offline
@@ -384,26 +309,17 @@ describe("ProjectFilePicker", () => {
 
     // 3. Empty results
     act(() => installPalettePort(makePalettePort()));
-    renderPicker(
-      makeFakeHostClient(async () => ({
-        ok: true,
-        value: { workspaceSearchEntries: { entries: [], truncated: false } },
-      })),
-    );
+    renderPicker(async () => fileResults([]));
     await flushMicrotasks();
     expect(container.textContent).toContain("No matching files found.");
 
     // 4. Host error
     act(() => installPalettePort(makePalettePort({ cwd: "/repo/other" })));
-    renderPicker(
-      makeFakeHostClient(async () => ({
-        ok: false,
-        error: { message: "Workspace root not found." },
-      })),
-    );
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(120);
-    });
+    renderPicker(async (): Promise<SearchEntriesResponse> => ({
+      ok: false,
+      error: { message: "Workspace root not found." },
+    }));
+    await advanceDebounce();
     await flushMicrotasks();
     expect(container.textContent).toContain("Workspace root not found.");
   });

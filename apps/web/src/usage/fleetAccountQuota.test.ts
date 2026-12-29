@@ -78,6 +78,26 @@ function makeEntry(input: {
   };
 }
 
+function source(
+  nodeId: string,
+  entries: FleetMachineProviderSource["entries"],
+  { name = nodeId, ...overrides }: Omit<Partial<FleetMachineProviderSource>, "machine" | "entries"> & { name?: string } = {},
+): FleetMachineProviderSource {
+  return {
+    machine: { nodeId, name },
+    isLocal: false,
+    state: "online",
+    lastSeenAt: null,
+    feedStatus: "live",
+    entries,
+    ...overrides,
+  };
+}
+
+function quota(...sources: FleetMachineProviderSource[]) {
+  return buildFleetAccountQuotaView({ sources, now: NOW });
+}
+
 describe("buildFleetAccountQuotaView", () => {
   it("deduplicates 4 Antigravity accounts distributed across 20 machines, keeps freshest reading, and preserves machine membership", () => {
     const accounts = [
@@ -99,28 +119,20 @@ describe("buildFleetAccountQuotaView", () => {
       const minute = 55 + groupSlot; // 11:55 .. 11:59
       const checkedAt = `2026-12-07T11:${String(minute).padStart(2, "0")}:00.000Z`;
       const usedPercent = 10 + (i % 4) * 15 + groupSlot * 2;
-      sources.push({
-        machine: { nodeId, name },
-        isLocal,
-        state: "online",
-        lastSeenAt: isLocal ? null : checkedAt,
-        feedStatus: "live",
-        entries: [
-          makeEntry({
-            instanceId: "antigravity",
-            driver: "antigravity",
-            ...(isLocal ? { email: account.email } : {}),
-            accountKey: account.key,
-            accountLabel: account.label,
-            label: "Pro",
-            checkedAt,
-            usedPercent,
-          }),
-        ],
+      const entry = makeEntry({
+        instanceId: "antigravity",
+        driver: "antigravity",
+        ...(isLocal ? { email: account.email } : {}),
+        accountKey: account.key,
+        accountLabel: account.label,
+        label: "Pro",
+        checkedAt,
+        usedPercent,
       });
+      sources.push(source(nodeId, [entry], { name, isLocal, lastSeenAt: isLocal ? null : checkedAt }));
     }
 
-    const view = buildFleetAccountQuotaView({ sources, now: NOW });
+    const view = quota(...sources);
 
     expect(view.reporting).toEqual({
       totalMachines: 20,
@@ -158,82 +170,59 @@ describe("buildFleetAccountQuotaView", () => {
 
   it("handles mixed providers, keeps unattributed and custom-endpoint accounts isolated per machine, and reports offline/loading machines honestly", () => {
     const sources: FleetMachineProviderSource[] = [
-      {
-        machine: { nodeId: "m-local", name: "MacBook Pro" },
-        isLocal: true,
-        state: "online",
-        lastSeenAt: null,
-        feedStatus: "live",
-        entries: [
-          makeEntry({
-            instanceId: "codex-work",
-            driver: "codex",
-            email: "work@company.com",
-            label: "Team",
-            checkedAt: "2026-12-07T11:59:00.000Z",
-            usedPercent: 40,
-          }),
-          makeEntry({
-            instanceId: "grok-local",
-            driver: "grok",
-            // No email, no accountKey -> honest "local" attribution; resets differ from the remote grok's, so the
-            // two are not merged as likely the same account.
-            checkedAt: "2026-12-07T11:58:00.000Z",
-            usedPercent: 30,
-            resetsAt: "2026-12-07T14:12:07.000Z",
-          }),
-        ],
-      },
-      {
-        machine: { nodeId: "m-cc01", name: "cc-01" },
-        isLocal: false,
-        state: "online",
-        lastSeenAt: "2026-12-07T11:58:00.000Z",
-        feedStatus: "live",
-        entries: [
-          makeEntry({
-            instanceId: "codex-remote",
-            driver: "codex",
-            email: "WORK@company.com",
-            label: "Team",
-            checkedAt: "2026-12-07T11:56:00.000Z",
-            usedPercent: 55,
-          }),
-          makeEntry({
-            instanceId: "grok-remote",
-            driver: "grok",
-            checkedAt: "2026-12-07T11:57:00.000Z",
-            usedPercent: 80,
-          }),
-          makeEntry({
-            instanceId: "claude-custom",
-            driver: "claudeAgent",
-            email: "work@company.com",
-            endpoint: "https://proxy.internal.example",
-            checkedAt: "2026-12-07T11:57:00.000Z",
-            usedPercent: 20,
-          }),
-        ],
-      },
-      {
-        machine: { nodeId: "m-cc02", name: "cc-02" },
-        isLocal: false,
-        state: "online",
-        lastSeenAt: "2026-12-07T11:58:00.000Z",
-        feedStatus: "loading",
-        entries: null,
-      },
-      {
-        machine: { nodeId: "m-cc03", name: "cc-03" },
-        isLocal: false,
+      source("m-local", [
+        makeEntry({
+          instanceId: "codex-work",
+          driver: "codex",
+          email: "work@company.com",
+          label: "Team",
+          checkedAt: "2026-12-07T11:59:00.000Z",
+          usedPercent: 40,
+        }),
+        makeEntry({
+          instanceId: "grok-local",
+          driver: "grok",
+          // No email, no accountKey -> honest "local" attribution; resets differ from the remote grok's, so the
+          // two are not merged as likely the same account.
+          checkedAt: "2026-12-07T11:58:00.000Z",
+          usedPercent: 30,
+          resetsAt: "2026-12-07T14:12:07.000Z",
+        }),
+      ], { name: "MacBook Pro", isLocal: true }),
+      source("m-cc01", [
+        makeEntry({
+          instanceId: "codex-remote",
+          driver: "codex",
+          email: "WORK@company.com",
+          label: "Team",
+          checkedAt: "2026-12-07T11:56:00.000Z",
+          usedPercent: 55,
+        }),
+        makeEntry({
+          instanceId: "grok-remote",
+          driver: "grok",
+          checkedAt: "2026-12-07T11:57:00.000Z",
+          usedPercent: 80,
+        }),
+        makeEntry({
+          instanceId: "claude-custom",
+          driver: "claudeAgent",
+          email: "work@company.com",
+          endpoint: "https://proxy.internal.example",
+          checkedAt: "2026-12-07T11:57:00.000Z",
+          usedPercent: 20,
+        }),
+      ], { name: "cc-01", lastSeenAt: "2026-12-07T11:58:00.000Z" }),
+      source("m-cc02", null, { name: "cc-02", lastSeenAt: "2026-12-07T11:58:00.000Z", feedStatus: "loading" }),
+      source("m-cc03", null, {
+        name: "cc-03",
         state: "offline",
         lastSeenAt: "2026-12-07T08:00:00.000Z",
         feedStatus: "offline",
-        entries: null,
-      },
+      }),
     ];
 
-    const view = buildFleetAccountQuotaView({ sources, now: NOW });
+    const view = quota(...sources);
 
     expect(view.reporting).toEqual({
       totalMachines: 4,
@@ -271,83 +260,42 @@ describe("buildFleetAccountQuotaView", () => {
   });
 
   it("never merges two distinct accountKeys even if they share the same masked label", () => {
-    const a = resolveEntryAccountIdentity(
-      makeEntry({
-        instanceId: "ag-1",
-        driver: "antigravity",
-        accountKey: "acct1_11111111111111111111111111111111",
-        accountLabel: "j•••@gmail.com",
-      }),
-      { nodeId: "n1", name: "cc-01" },
-      false,
-    );
-    const b = resolveEntryAccountIdentity(
-      makeEntry({
-        instanceId: "ag-2",
-        driver: "antigravity",
-        accountKey: "acct1_22222222222222222222222222222222",
-        accountLabel: "j•••@gmail.com",
-      }),
-      { nodeId: "n2", name: "cc-02" },
-      false,
-    );
+    const identity = (n: number, accountKey: string) =>
+      resolveEntryAccountIdentity(
+        makeEntry({ instanceId: "ag-" + n, driver: "antigravity", accountKey, accountLabel: "j•••@gmail.com" }),
+        { nodeId: "n" + n, name: "cc-0" + n },
+        false,
+      );
+    const a = identity(1, "acct1_11111111111111111111111111111111");
+    const b = identity(2, "acct1_22222222222222222222222222222222");
     expect(a.dedupeKey).not.toBe(b.dedupeKey);
   });
 
   it("attaches quiet entries regardless of machine order and merges keyed with email-only entries", () => {
-    const quietFirst: FleetMachineProviderSource = {
-      machine: { nodeId: "m-quiet", name: "Quiet Box" },
-      isLocal: true,
-      state: "online",
-      lastSeenAt: "2026-12-07T11:59:00Z",
-      feedStatus: "live",
-      entries: [
-        makeEntry({
-          instanceId: "codex-quiet",
-          driver: "codex",
-          email: "Alice@Example.com",
-          withWindows: false,
-        }),
-      ],
-    };
-    const emailLive: FleetMachineProviderSource = {
-      machine: { nodeId: "m-email", name: "Email Box" },
-      isLocal: false,
-      state: "online",
-      lastSeenAt: "2026-12-07T11:59:00Z",
-      feedStatus: "live",
-      entries: [
-        makeEntry({
-          instanceId: "codex-email",
-          driver: "codex",
-          email: "alice@example.com",
-          checkedAt: "2026-12-07T11:55:00Z",
-          usedPercent: 50,
-        }),
-      ],
-    };
-    const keyedLive: FleetMachineProviderSource = {
-      machine: { nodeId: "m-keyed", name: "Keyed Box" },
-      isLocal: false,
-      state: "online",
-      lastSeenAt: "2026-12-07T11:59:00Z",
-      feedStatus: "live",
-      entries: [
-        makeEntry({
-          instanceId: "codex-keyed",
-          driver: "codex",
-          email: "alice@example.com",
-          accountKey: "acct1_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-          checkedAt: "2026-12-07T11:58:00Z",
-          usedPercent: 28,
-        }),
-      ],
-    };
-
-    const view = buildFleetAccountQuotaView({
-      sources: [quietFirst, emailLive, keyedLive],
-      now: NOW,
-    });
+    const lastSeenAt = "2026-12-07T11:59:00Z";
+    const quietFirst = source("m-quiet", [
+      makeEntry({ instanceId: "codex-quiet", driver: "codex", email: "Alice@Example.com", withWindows: false }),
+    ], { name: "Quiet Box", isLocal: true, lastSeenAt });
+    const emailLive = source("m-email", [
+      makeEntry({
+        instanceId: "codex-email",
+        driver: "codex",
+        email: "alice@example.com",
+        checkedAt: "2026-12-07T11:55:00Z",
+        usedPercent: 50,
+      }),
+    ], { name: "Email Box", lastSeenAt });
+    const keyedLive = source("m-keyed", [
+      makeEntry({
+        instanceId: "codex-keyed",
+        driver: "codex",
+        email: "alice@example.com",
+        accountKey: "acct1_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        checkedAt: "2026-12-07T11:58:00Z",
+        usedPercent: 28,
+      }),
+    ], { name: "Keyed Box", lastSeenAt });
+    const view = quota(quietFirst, emailLive, keyedLive);
 
     const codexGroup = view.providers.find((p) => p.driver === "codex");
     expect(codexGroup?.accounts).toHaveLength(1);
@@ -362,49 +310,38 @@ describe("buildFleetAccountQuotaView", () => {
   });
 });
 
+const SESSION_RESET = "2026-12-07T14:36:12.000Z";
+const CODEX_WEEKLY_RESET = "2026-12-12T23:01:45.000Z";
+
+/** Codex through OpenCodex: no email, no account key, a custom endpoint. */
+function opencodex(input: {
+  readonly checkedAt?: string;
+  readonly usedPercent?: number;
+  readonly resetsAt?: string;
+  readonly weeklyResetsAt?: string;
+  readonly instanceId?: string;
+  readonly label?: string;
+  readonly endpoint?: string | null;
+} = {}): ServerProviderEntry {
+  return makeEntry({
+    instanceId: input.instanceId ?? "codex",
+    driver: "codex",
+    ...(input.endpoint === null ? {} : { endpoint: input.endpoint ?? "http://127.0.0.1:10100" }),
+    ...(input.label ? { label: input.label } : {}),
+    checkedAt: input.checkedAt ?? "2026-12-07T11:59:00.000Z",
+    usedPercent: input.usedPercent ?? 33,
+    resetsAt: input.resetsAt ?? SESSION_RESET,
+    weeklyResetsAt: input.weeklyResetsAt ?? CODEX_WEEKLY_RESET,
+  });
+}
+
 describe("likely the same account (unattributed readings with the same reset seconds)", () => {
-  const SESSION_RESET = "2026-12-07T14:36:12.000Z";
-  const WEEKLY_RESET = "2026-12-12T23:01:45.000Z";
-
-  function source(
-    nodeId: string,
-    entries: ReadonlyArray<ServerProviderEntry>,
-    isLocal = false,
-  ): FleetMachineProviderSource {
-    return { machine: { nodeId, name: nodeId }, isLocal, state: "online", lastSeenAt: null, feedStatus: "live", entries };
-  }
-
-  /** Codex through OpenCodex: no email, no account key, a custom endpoint. */
-  function opencodex(input: {
-    readonly checkedAt: string;
-    readonly usedPercent: number;
-    readonly resetsAt?: string;
-    readonly weeklyResetsAt?: string;
-    readonly instanceId?: string;
-    readonly label?: string;
-    readonly endpoint?: string | null;
-  }): ServerProviderEntry {
-    return makeEntry({
-      instanceId: input.instanceId ?? "codex",
-      driver: "codex",
-      ...(input.endpoint === null ? {} : { endpoint: input.endpoint ?? "http://127.0.0.1:10100" }),
-      ...(input.label ? { label: input.label } : {}),
-      checkedAt: input.checkedAt,
-      usedPercent: input.usedPercent,
-      resetsAt: input.resetsAt ?? SESSION_RESET,
-      weeklyResetsAt: input.weeklyResetsAt ?? WEEKLY_RESET,
-    });
-  }
-
   it("folds three machines on one OpenCodex account into one card with the freshest reading and every machine", () => {
-    const view = buildFleetAccountQuotaView({
-      sources: [
-        source("cc-01", [opencodex({ checkedAt: "2026-12-07T11:59:00.000Z", usedPercent: 33 })], true),
-        source("cc-07", [opencodex({ checkedAt: "2026-12-07T11:20:00.000Z", usedPercent: 30 })]),
-        source("cc-08", [opencodex({ checkedAt: "2026-12-07T10:00:00.000Z", usedPercent: 12 })]),
-      ],
-      now: NOW,
-    });
+    const view = quota(
+      source("cc-01", [opencodex()], { isLocal: true }),
+      source("cc-07", [opencodex({ checkedAt: "2026-12-07T11:20:00.000Z", usedPercent: 30 })]),
+      source("cc-08", [opencodex({ checkedAt: "2026-12-07T10:00:00.000Z", usedPercent: 12 })]),
+    );
 
     expect(view.providers[0]?.accounts).toHaveLength(1);
     const card = view.providers[0]?.accounts[0];
@@ -420,16 +357,13 @@ describe("likely the same account (unattributed readings with the same reset sec
   });
 
   it("keeps readings apart when any window resets at another second", () => {
-    const view = buildFleetAccountQuotaView({
-      sources: [
-        source("cc-01", [opencodex({ checkedAt: "2026-12-07T11:59:00.000Z", usedPercent: 33 })]),
-        // Same session reset, weekly one second later: two accounts.
-        source("cc-03", [opencodex({ checkedAt: "2026-12-07T11:58:00.000Z", usedPercent: 33, weeklyResetsAt: "2026-12-12T23:01:46.000Z" })]),
-        // Same second written with other milliseconds is the same second.
-        source("cc-04", [opencodex({ checkedAt: "2026-12-07T11:57:00.000Z", usedPercent: 33, resetsAt: "2026-12-07T14:36:12.400Z" })]),
-      ],
-      now: NOW,
-    });
+    const view = quota(
+      source("cc-01", [opencodex()]),
+      // Same session reset, weekly one second later: two accounts.
+      source("cc-03", [opencodex({ checkedAt: "2026-12-07T11:58:00.000Z", weeklyResetsAt: "2026-12-12T23:01:46.000Z" })]),
+      // Same second written with other milliseconds is the same second.
+      source("cc-04", [opencodex({ checkedAt: "2026-12-07T11:57:00.000Z", resetsAt: "2026-12-07T14:36:12.400Z" })]),
+    );
 
     const cards = view.providers[0]?.accounts ?? [];
     expect(cards).toHaveLength(2);
@@ -439,27 +373,24 @@ describe("likely the same account (unattributed readings with the same reset sec
   });
 
   it("never mixes a custom endpoint with a native login, another plan, or an attributed account", () => {
-    const view = buildFleetAccountQuotaView({
-      sources: [
-        source("cc-01", [opencodex({ checkedAt: "2026-12-07T11:59:00.000Z", usedPercent: 33 })]),
-        // Native route, no email or key yet (same resets): not merged with the OpenCodex reading.
-        source("mac-1", [opencodex({ checkedAt: "2026-12-07T11:59:00.000Z", usedPercent: 33, endpoint: null })]),
-        // Another plan label (same resets): not merged.
-        source("cc-02", [opencodex({ checkedAt: "2026-12-07T11:59:00.000Z", usedPercent: 33, label: "ChatGPT Pro" })]),
-        // A keyed direct login with the same resets stays its own keyed card.
-        source("mac-2", [
-          makeEntry({
-            instanceId: "codex",
-            driver: "codex",
-            email: "owner@example.com",
-            accountKey: "acct1_0123456789abcdef0123456789abcdef",
-            resetsAt: SESSION_RESET,
-            weeklyResetsAt: WEEKLY_RESET,
-          }),
-        ]),
-      ],
-      now: NOW,
-    });
+    const view = quota(
+      source("cc-01", [opencodex()]),
+      // Native route, no email or key yet (same resets): not merged with the OpenCodex reading.
+      source("mac-1", [opencodex({ endpoint: null })]),
+      // Another plan label (same resets): not merged.
+      source("cc-02", [opencodex({ label: "ChatGPT Pro" })]),
+      // A keyed direct login with the same resets stays its own keyed card.
+      source("mac-2", [
+        makeEntry({
+          instanceId: "codex",
+          driver: "codex",
+          email: "owner@example.com",
+          accountKey: "acct1_0123456789abcdef0123456789abcdef",
+          resetsAt: SESSION_RESET,
+          weeklyResetsAt: CODEX_WEEKLY_RESET,
+        }),
+      ]),
+    );
 
     const cards = view.providers[0]?.accounts ?? [];
     expect(cards).toHaveLength(4);
@@ -467,22 +398,19 @@ describe("likely the same account (unattributed readings with the same reset sec
   });
 
   it("does not fold two instances on one machine, or readings without any reset time", () => {
-    const noReset = (nodeId: string): ServerProviderEntry => {
-      const entry = opencodex({ checkedAt: "2026-12-07T11:59:00.000Z", usedPercent: 33 });
+    const noReset = (): ServerProviderEntry => {
+      const entry = opencodex();
       const usage = entry.usage!;
       return { ...entry, usage: { ...usage, windows: usage.windows.map(({ resetsAt: _r, ...w }) => w) } };
     };
-    const view = buildFleetAccountQuotaView({
-      sources: [
-        source("cc-01", [
-          opencodex({ checkedAt: "2026-12-07T11:59:00.000Z", usedPercent: 33 }),
-          opencodex({ checkedAt: "2026-12-07T11:58:00.000Z", usedPercent: 33, instanceId: "codex-2" }),
-        ]),
-        source("cc-05", [noReset("cc-05")]),
-        source("cc-06", [noReset("cc-06")]),
-      ],
-      now: NOW,
-    });
+    const view = quota(
+      source("cc-01", [
+        opencodex(),
+        opencodex({ checkedAt: "2026-12-07T11:58:00.000Z", instanceId: "codex-2" }),
+      ]),
+      source("cc-05", [noReset()]),
+      source("cc-06", [noReset()]),
+    );
 
     const cards = view.providers[0]?.accounts ?? [];
     expect(cards).toHaveLength(4);
@@ -490,18 +418,15 @@ describe("likely the same account (unattributed readings with the same reset sec
   });
 
   it("marks a provider set up only where a machine has it installed and usable", () => {
-    const missing = (instanceId: string, driver: string, auth: "unknown" | "unauthenticated" = "unknown"): ServerProviderEntry => {
-      const entry = makeEntry({ instanceId, driver, withWindows: false });
+    const missing = (driver: string, auth: "unknown" | "unauthenticated" = "unknown"): ServerProviderEntry => {
+      const entry = makeEntry({ instanceId: driver, driver, withWindows: false });
       return { ...entry, probe: { ...entry.probe, installed: driver === "cursor", status: "error", auth: { status: auth } } };
     };
     const grokReady = makeEntry({ instanceId: "grok", driver: "grok", withWindows: false });
-    const view = buildFleetAccountQuotaView({
-      sources: [
-        source("cc-01", [opencodex({ checkedAt: "2026-12-07T11:59:00.000Z", usedPercent: 33 }), missing("claudeAgent", "claudeAgent"), missing("cursor", "cursor", "unauthenticated")]),
-        source("cc-02", [missing("claudeAgent", "claudeAgent"), grokReady]),
-      ],
-      now: NOW,
-    });
+    const view = quota(
+      source("cc-01", [opencodex(), missing("claudeAgent"), missing("cursor", "unauthenticated")]),
+      source("cc-02", [missing("claudeAgent"), grokReady]),
+    );
 
     const byKind = new Map(view.sidebarProviders.map((p) => [p.kind, p]));
     expect(byKind.get("codex")).toMatchObject({ accountCount: 1, setUp: true });
@@ -514,46 +439,27 @@ describe("likely the same account (unattributed readings with the same reset sec
 });
 
 describe("likely the same account: review round 1 bounds", () => {
-  function source(nodeId: string, entries: ReadonlyArray<ServerProviderEntry>): FleetMachineProviderSource {
-    return { machine: { nodeId, name: nodeId }, isLocal: false, state: "online", lastSeenAt: null, feedStatus: "live", entries };
-  }
-  const reading = (input: { resetsAt: string; weeklyResetsAt: string; instanceId?: string; checkedAt?: string }) =>
-    makeEntry({
-      instanceId: input.instanceId ?? "codex",
-      driver: "codex",
-      endpoint: "http://127.0.0.1:10100",
-      checkedAt: input.checkedAt ?? "2026-12-07T11:59:00.000Z",
-      usedPercent: 20,
-      resetsAt: input.resetsAt,
-      weeklyResetsAt: input.weeklyResetsAt,
-    });
+  const reading = (overrides: Parameters<typeof opencodex>[0] = {}) =>
+    opencodex({ usedPercent: 20, ...overrides });
 
   it("never treats calendar resets (whole minutes) as evidence of one account", () => {
     const calendar = { resetsAt: "2026-12-08T00:00:00.000Z", weeklyResetsAt: "2027-01-01T00:00:00.000Z" };
-    const view = buildFleetAccountQuotaView({
-      sources: [source("cc-01", [reading(calendar)]), source("cc-02", [reading(calendar)])],
-      now: NOW,
-    });
+    const view = quota(source("cc-01", [reading(calendar)]), source("cc-02", [reading(calendar)]));
     expect(view.providers[0]?.accounts.map((c) => c.attribution)).toEqual(["unattributed", "unattributed"]);
   });
 
   it("leaves a group alone when one machine has two matching instances", () => {
-    const rolling = { resetsAt: "2026-12-07T14:36:12.000Z", weeklyResetsAt: "2026-12-12T23:01:45.000Z" };
-    const view = buildFleetAccountQuotaView({
-      sources: [
-        source("cc-01", [reading(rolling), reading({ ...rolling, instanceId: "codex-2" })]),
-        source("cc-02", [reading(rolling)]),
-      ],
-      now: NOW,
-    });
+    const view = quota(
+      source("cc-01", [reading(), reading({ instanceId: "codex-2" })]),
+      source("cc-02", [reading()]),
+    );
     expect(view.providers[0]?.accounts).toHaveLength(3);
     expect(view.providers[0]?.accounts.every((c) => c.attribution === "unattributed")).toBe(true);
   });
 
   it("keeps the inferred card id while machines join or leave", () => {
-    const rolling = { resetsAt: "2026-12-07T14:36:12.000Z", weeklyResetsAt: "2026-12-12T23:01:45.000Z" };
     const ids = [["cc-01", "cc-02"], ["cc-02", "cc-03"], ["cc-00", "cc-01", "cc-02"]].map((nodes) => {
-      const view = buildFleetAccountQuotaView({ sources: nodes.map((n) => source(n, [reading(rolling)])), now: NOW });
+      const view = quota(...nodes.map((n) => source(n, [reading()])));
       const card = view.providers[0]?.accounts[0];
       expect(card?.attribution).toBe("inferred");
       return card?.id;
@@ -568,7 +474,7 @@ describe("likely the same account: review round 1 bounds", () => {
       ...missing,
       probe: { ...missing.probe, installed: false, status: "error", auth: { status: "unauthenticated" } },
     };
-    const view = buildFleetAccountQuotaView({ sources: [source("cc-01", [signedOut])], now: NOW });
+    const view = quota(source("cc-01", [signedOut]));
     expect(view.quiet).toHaveLength(0);
   });
 });
@@ -587,31 +493,16 @@ describe("Antigravity 0% left unattributed fleet deduplication (ToS-safe rolling
     readonly fiveHourWindow?: "untouched-null" | "untouched-epoch" | "omitted" | { usedPercent: number; resetsAt: string };
   }): ServerProviderEntry {
     const windows: NonNullable<ServerProviderEntry["usage"]>["windows"] = [];
-    if (input.fiveHourWindow === "untouched-null" || input.fiveHourWindow === undefined) {
+    const fiveHour = input.fiveHourWindow;
+    if (fiveHour !== "omitted") {
       windows.push({
         id: "gemini-5h",
         kind: "session",
         label: "Gemini Models · 5-hour",
+        windowDurationMins: 300,
         usedPercent: 0,
-        windowDurationMins: 300,
-      });
-    } else if (input.fiveHourWindow === "untouched-epoch") {
-      windows.push({
-        id: "gemini-5h",
-        kind: "session",
-        label: "Gemini Models · 5-hour",
-        usedPercent: 0,
-        resetsAt: "1970-01-01T00:00:00.000Z",
-        windowDurationMins: 300,
-      });
-    } else if (input.fiveHourWindow !== "omitted") {
-      windows.push({
-        id: "gemini-5h",
-        kind: "session",
-        label: "Gemini Models · 5-hour",
-        usedPercent: input.fiveHourWindow.usedPercent,
-        resetsAt: input.fiveHourWindow.resetsAt,
-        windowDurationMins: 300,
+        ...(fiveHour === "untouched-epoch" ? { resetsAt: "1970-01-01T00:00:00.000Z" } : {}),
+        ...(typeof fiveHour === "object" ? fiveHour : {}),
       });
     }
     windows.push({
@@ -622,25 +513,14 @@ describe("Antigravity 0% left unattributed fleet deduplication (ToS-safe rolling
       resetsAt: input.weeklyResetsAt ?? WEEKLY_RESET,
       windowDurationMins: 10080,
     });
+    const instanceId = input.instanceId ?? "antigravity";
+    const entry = makeEntry({ ...input, instanceId, driver: "antigravity", withWindows: false });
+    const auth = entry.probe.auth;
     return {
-      instanceId: input.instanceId ?? "antigravity",
-      driver: "antigravity",
-      enabled: true,
-      capabilities: EMPTY_CAPS,
-      probe: {
-        installed: true,
-        version: "1.0.0",
-        status: "ready",
-        auth: {
-          status: input.route !== undefined ? "unknown" : "authenticated",
-          ...(input.label ? { label: input.label } : {}),
-          ...(input.endpoint ? { endpoint: input.endpoint } : {}),
-        },
-        models: [],
-        checkedAt: input.checkedAt,
-      },
+      ...entry,
+      probe: { ...entry.probe, auth: { ...auth, status: input.route !== undefined ? "unknown" : "authenticated" } },
       usage: {
-        providerInstanceId: input.instanceId ?? "antigravity",
+        providerInstanceId: instanceId,
         checkedAt: input.checkedAt,
         ...(input.route !== undefined ? { route: input.route } : {}),
         windows,
@@ -650,41 +530,31 @@ describe("Antigravity 0% left unattributed fleet deduplication (ToS-safe rolling
 
   it("folds 9 machines signed into the same Antigravity account at 0% weekly left (untouched 5h, ±2s rolling jitter) into 1 inferred card", () => {
     const sources: FleetMachineProviderSource[] = [
-      {
-        machine: { nodeId: "node-local", name: "MacBook Pro" },
-        isLocal: true,
-        state: "online",
-        lastSeenAt: null,
-        feedStatus: "live",
-        entries: [
-          makeAntigravityEntry({
-            checkedAt: "2026-12-07T11:59:00.000Z",
-            label: "Google Sign-In",
-            weeklyResetsAt: "2026-12-13T08:17:43.000Z",
-            fiveHourWindow: "untouched-null",
-          }),
-        ],
-      },
-      ...Array.from({ length: 8 }, (_, idx): FleetMachineProviderSource => ({
-        machine: { nodeId: `node-cc-${idx + 1}`, name: `cc-0${idx + 1}` },
-        isLocal: false,
-        state: "online",
-        lastSeenAt: "2026-12-07T11:58:00.000Z",
-        feedStatus: "live",
-        entriesFrom: "fleetUsage",
-        entries: [
-          makeAntigravityEntry({
-            checkedAt: `2026-12-07T11:5${idx}:00.000Z`,
-            route: "native",
-            // Slight ±1s timestamp jitter across machines and mixed untouched 5h representations.
-            weeklyResetsAt: idx % 3 === 0 ? "2026-12-13T08:17:43.000Z" : idx % 3 === 1 ? "2026-12-13T08:17:44.000Z" : "2026-12-13T08:17:45.000Z",
-            fiveHourWindow: idx % 3 === 0 ? "untouched-null" : idx % 3 === 1 ? "untouched-epoch" : "omitted",
-          }),
-        ],
-      })),
+      source("node-local", [
+        makeAntigravityEntry({
+          checkedAt: "2026-12-07T11:59:00.000Z",
+          label: "Google Sign-In",
+          weeklyResetsAt: WEEKLY_RESET,
+          fiveHourWindow: "untouched-null",
+        }),
+      ], { name: "MacBook Pro", isLocal: true }),
+      ...Array.from({ length: 8 }, (_, idx) => {
+        // Slight timestamp jitter across machines and mixed untouched 5h representations.
+        const entry = makeAntigravityEntry({
+          checkedAt: `2026-12-07T11:5${idx}:00.000Z`,
+          route: "native",
+          weeklyResetsAt: `2026-12-13T08:17:${43 + idx % 3}.000Z`,
+          fiveHourWindow: idx % 3 === 0 ? "untouched-null" : idx % 3 === 1 ? "untouched-epoch" : "omitted",
+        });
+        return source(`node-cc-${idx + 1}`, [entry], {
+          name: `cc-0${idx + 1}`,
+          lastSeenAt: "2026-12-07T11:58:00.000Z",
+          entriesFrom: "fleetUsage",
+        });
+      }),
     ];
 
-    const view = buildFleetAccountQuotaView({ sources, now: NOW });
+    const view = quota(...sources);
     const ag = view.providers.find((p) => p.driver === "antigravity");
     expect(ag?.accounts).toHaveLength(1);
     const card = ag?.accounts[0];
@@ -697,17 +567,15 @@ describe("Antigravity 0% left unattributed fleet deduplication (ToS-safe rolling
   });
 
   it("still knows one account on two machines by its Claude and GPT reset, which no card shows", () => {
-    const source = (nodeId: string, claudeResetsAt: string): FleetMachineProviderSource => {
+    const withClaude = (nodeId: string, claudeResetsAt: string): FleetMachineProviderSource => {
       const entry = makeAntigravityEntry({ checkedAt: "2026-12-07T11:59:00.000Z", route: "native", weeklyUsedPercent: 0, weeklyResetsAt: "1970-01-01T00:00:00.000Z" });
       const usage = entry.usage!;
       const claude = { id: "3p-weekly", kind: "weekly" as const, label: "Claude and GPT models · Weekly", usedPercent: 96, resetsAt: claudeResetsAt, windowDurationMins: 10080 };
-      return {
-        machine: { nodeId, name: nodeId }, isLocal: false, state: "online", lastSeenAt: "2026-12-07T11:59:00.000Z", feedStatus: "live", entriesFrom: "fleetUsage",
-        entries: [{ ...entry, usage: { ...usage, windows: [...usage.windows, claude, claude] } }],
-      };
+      const entries = [{ ...entry, usage: { ...usage, windows: [...usage.windows, claude, claude] } }];
+      return source(nodeId, entries, { lastSeenAt: "2026-12-07T11:59:00.000Z", entriesFrom: "fleetUsage" });
     };
     const accounts = (second: string) =>
-      buildFleetAccountQuotaView({ sources: [source("cc-01", "2026-12-13T08:17:43.000Z"), source("cc-02", second)], now: NOW })
+      quota(withClaude("cc-01", WEEKLY_RESET), withClaude("cc-02", second))
         .providers.find((p) => p.driver === "antigravity")?.accounts;
     const same = accounts("2026-12-13T08:17:44.000Z");
     expect(same).toHaveLength(1);
@@ -718,46 +586,19 @@ describe("Antigravity 0% left unattributed fleet deduplication (ToS-safe rolling
   });
 
   it("keeps distinct Antigravity accounts apart when rolling weekly resets differ beyond 2s, and never mixes native with custom or route-less", () => {
-    const sources: FleetMachineProviderSource[] = [
-      {
-        machine: { nodeId: "m1", name: "cc-01" },
-        isLocal: false,
-        state: "online",
-        lastSeenAt: "2026-12-07T11:59:00.000Z",
-        feedStatus: "live",
+    const remote = (n: number, input: Parameters<typeof makeAntigravityEntry>[0]) =>
+      source("m" + n, [makeAntigravityEntry(input)], {
+        name: "cc-0" + n,
+        lastSeenAt: input.checkedAt,
         entriesFrom: "fleetUsage",
-        entries: [makeAntigravityEntry({ checkedAt: "2026-12-07T11:59:00.000Z", route: "native", weeklyResetsAt: "2026-12-13T08:17:43.000Z" })],
-      },
-      {
-        machine: { nodeId: "m2", name: "cc-02" },
-        isLocal: false,
-        state: "online",
-        lastSeenAt: "2026-12-07T11:58:00.000Z",
-        feedStatus: "live",
-        entriesFrom: "fleetUsage",
-        entries: [makeAntigravityEntry({ checkedAt: "2026-12-07T11:58:00.000Z", route: "native", weeklyResetsAt: "2026-12-13T08:17:55.000Z" })],
-      },
-      {
-        machine: { nodeId: "m3", name: "cc-03" },
-        isLocal: false,
-        state: "online",
-        lastSeenAt: "2026-12-07T11:58:00.000Z",
-        feedStatus: "live",
-        entriesFrom: "fleetUsage",
-        entries: [makeAntigravityEntry({ checkedAt: "2026-12-07T11:58:00.000Z", route: "custom", weeklyResetsAt: "2026-12-13T08:17:43.000Z" })],
-      },
-      {
-        machine: { nodeId: "m4", name: "cc-04" },
-        isLocal: false,
-        state: "online",
-        lastSeenAt: "2026-12-07T11:58:00.000Z",
-        feedStatus: "live",
-        entriesFrom: "fleetUsage",
-        entries: [makeAntigravityEntry({ checkedAt: "2026-12-07T11:58:00.000Z", weeklyResetsAt: "2026-12-13T08:17:43.000Z" })],
-      },
-    ];
-
-    const view = buildFleetAccountQuotaView({ sources, now: NOW });
+      });
+    const checkedAt = "2026-12-07T11:58:00.000Z";
+    const view = quota(
+      remote(1, { checkedAt: "2026-12-07T11:59:00.000Z", route: "native", weeklyResetsAt: WEEKLY_RESET }),
+      remote(2, { checkedAt, route: "native", weeklyResetsAt: "2026-12-13T08:17:55.000Z" }),
+      remote(3, { checkedAt, route: "custom", weeklyResetsAt: WEEKLY_RESET }),
+      remote(4, { checkedAt, weeklyResetsAt: WEEKLY_RESET }),
+    );
     const ag = view.providers.find((p) => p.driver === "antigravity");
     expect(ag?.accounts).toHaveLength(4);
     expect(ag?.accounts.every((a) => a.attribution === "unattributed")).toBe(true);

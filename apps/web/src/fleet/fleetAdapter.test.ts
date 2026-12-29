@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { FleetSnapshot, HostSample } from "@goat2/contracts-rs";
+import type { FleetMachine, FleetSnapshot, HostSample } from "@goat2/contracts-rs";
 import { createGoat2FleetAdapter } from "./fleetAdapter";
 import { machineMatchesStatusFilter, reconcileHostControls } from "./fleetHelpers";
 
@@ -13,6 +13,22 @@ const sample = (cpuPercent: number): HostSample => ({
 const snapshot = (cpu: number): FleetSnapshot => ({
   machines: [{ status: { machine: { nodeId: "dev-1", name: "Box" }, state: "online", version: "1" }, sample: sample(cpu) }],
 });
+
+function machine(
+  nodeId: string,
+  data: Omit<FleetMachine, "status"> = {},
+  status: Partial<Pick<FleetMachine["status"], "state" | "enabled">> = {},
+): FleetMachine {
+  return { status: { machine: { nodeId, name: nodeId }, state: "online", ...status }, ...data };
+}
+
+function counts(running: number, attention: number) {
+  return { work: { running, attention, agents: [] } };
+}
+
+function liveView(...machines: FleetMachine[]) {
+  return createGoat2FleetAdapter(() => 1)({ machines }, true);
+}
 
 describe("GOAT 2 fleet adapter (lane R-E)", () => {
   it("returns the same view for the same snapshot, so the memoized graph does not redraw", () => {
@@ -28,7 +44,7 @@ describe("GOAT 2 fleet adapter (lane R-E)", () => {
     // No need-you counts from the host yet (lane C's FleetMachine.work, R-C3).
     expect(first.attentionKnown).toBe(false);
     const counted = snapshot(10);
-    (counted.machines[0] as unknown as { work: unknown }).work = { running: 3, attention: 2, agents: [] };
+    counted.machines[0]!.work = { running: 3, attention: 2, agents: [] };
     const known = adapt(counted, true);
     expect(known.attentionKnown).toBe(true);
     expect(known.snapshot.totals.attention).toBe(2);
@@ -75,84 +91,66 @@ describe("GOAT 2 fleet adapter (lane R-E)", () => {
 });
 
 describe("GOAT 2 fleet adapter: known and unknown counts (lane R-E slice F)", () => {
-  const since = "2026-11-29T00:00:00.000Z";
-  const sample = { cpuPercent: 1, memoryUsedBytes: 1, memoryTotalBytes: 2, loadPerCore: 0.1,
+  const sample: HostSample = {
+    cpuPercent: 1, memoryUsedBytes: 1, memoryTotalBytes: 2, loadPerCore: 0.1,
     disk: { level: "ok", since, availableBytes: 1, totalBytes: 2 }, maxThreads: null, heavySlots: 0,
     pressure: { level: "ok", since, reasons: [], loadPerCore: 0.1, eventLoopDelayMs: null },
-    admission: { running: 0, waiting: 0, waitingThreadIds: [], maxRuns: null } } as const;
-  const machine = (id: string, extra: Record<string, unknown> = {}) =>
-    ({ status: { machine: { nodeId: id, name: id }, state: "online" }, ...extra }) as unknown as import("@goat2/contracts-rs").FleetMachine;
+    admission: { running: 0, waiting: 0, waitingThreadIds: [], maxRuns: null },
+  };
   it("a machine with neither counters nor a sample has an unknown running count", () => {
-    const view = createGoat2FleetAdapter(() => 1)({ machines: [machine("a")] }, true);
+    const view = liveView(machine("a"));
     expect(view.runningKnown).toBe(false);
     expect(view.runningKnownIds.has("a")).toBe(false);
     expect(view.attentionKnown).toBe(false);
   });
   it("known zero counts are known", () => {
-    const view = createGoat2FleetAdapter(() => 1)({ machines: [machine("a", { work: { running: 0, attention: 0, agents: [] } })] }, true);
+    const view = liveView(machine("a", counts(0, 0)));
     expect(view.runningKnown).toBe(true);
     expect(view.attentionKnown).toBe(true);
     expect(view.snapshot.totals).toMatchObject({ running: 0, attention: 0 });
   });
   it("totals are known only when every counted machine reports them", () => {
-    const view = createGoat2FleetAdapter(() => 1)({ machines: [
-      machine("a", { work: { running: 1, attention: 1, agents: [] } }),
-      machine("b", { sample }),
-    ] }, true);
+    const view = liveView(machine("a", counts(1, 1)), machine("b", { sample }));
     // b reports running through its sample but no need-you counts: the need-you total would be partial.
     expect(view.runningKnown).toBe(true);
     expect(view.attentionKnown).toBe(false);
     // Counts from a machine that is not counted (offline) do not make the totals known.
-    const offline = createGoat2FleetAdapter(() => 1)({ machines: [
-      machine("a"),
-      { ...machine("c", { work: { running: 0, attention: 0, agents: [] } }), status: { machine: { nodeId: "c", name: "c" }, state: "offline" } } as never,
-    ] }, true);
+    const offline = liveView(machine("a"), machine("c", counts(0, 0), { state: "offline" }));
     expect(offline.attentionKnown).toBe(false);
     expect(offline.runningKnown).toBe(false);
   });
 });
 
 describe("Fleet screen text with unknown counts (lane R-E slice F review)", () => {
-  const machine = (id: string, state: string, extra: Record<string, unknown> = {}) =>
-    ({ status: { machine: { nodeId: id, name: id }, state }, ...extra }) as unknown as import("@goat2/contracts-rs").FleetMachine;
   it("a machine without counters or a sample reads 'Syncing…', not 0 running", async () => {
     const { machineLine } = await import("./FleetScreen");
-    const view = createGoat2FleetAdapter(() => 1)({ machines: [machine("a", "online")] }, true);
+    const view = liveView(machine("a"));
     expect(machineLine(view, view.snapshot.machines[0]!, true)).toBe("Syncing…");
-    const known = createGoat2FleetAdapter(() => 1)({ machines: [machine("a", "online", { work: { running: 0, attention: 0, agents: [] } })] }, true);
+    const known = liveView(machine("a", counts(0, 0)));
     expect(machineLine(known, known.snapshot.machines[0]!, true)).toBe("0 running");
   });
   it("the Overview badge shows a need-you total only when it is complete", async () => {
     const { overviewAttention } = await import("./FleetScreen");
-    const mixed = createGoat2FleetAdapter(() => 1)({ machines: [
-      machine("a", "online", { work: { running: 1, attention: 2, agents: [] } }),
-      machine("b", "online"),
-    ] }, true);
+    const reporting = () => machine("a", counts(1, 2));
+    const mixed = liveView(reporting(), machine("b"));
     expect(overviewAttention(mixed)).toBeNull();
-    const complete = createGoat2FleetAdapter(() => 1)({ machines: [machine("a", "online", { work: { running: 1, attention: 2, agents: [] } })] }, true);
+    const complete = liveView(reporting());
     expect(overviewAttention(complete)).toBe(2);
     // An offline machine is outside the totals, as in v1 (only answering GOAT servers are counted; its shells are
     // too stale to count, packages/client-runtime/src/state/fleet.ts:445-447, 609-612 @916b5ccc1b2).
-    const withOffline = createGoat2FleetAdapter(() => 1)({ machines: [
-      machine("a", "online", { work: { running: 1, attention: 2, agents: [] } }),
-      machine("b", "offline"),
-    ] }, true);
+    const withOffline = liveView(reporting(), machine("b", {}, { state: "offline" }));
     expect(overviewAttention(withOffline)).toBe(2);
     expect(withOffline.snapshot.totals.machines).toBe(1);
   });
 });
 
 describe("GOAT 2 fleet adapter: host-reported Home and relay metadata (zero fabrication)", () => {
-  const machine = (id: string, name: string, extra: Record<string, unknown> = {}) =>
-    ({
-      status: { machine: { nodeId: id, name }, state: "online", version: "1" },
-      ...extra,
-    }) as unknown as import("@goat2/contracts-rs").FleetMachine;
+  function reported(nodeId: string, name: string, extra: { relayBytesToday?: number; drainState?: string } = {}) {
+    return { status: { machine: { nodeId, name }, state: "online" as const, version: "1" }, ...extra };
+  }
 
   it("returns null Home and null relay bytes when host has not reported metadata (never fabricates)", () => {
-    const view = createGoat2FleetAdapter(() => 1)({
-      machines: [machine("dev-1", "Studio"), machine("dev-2", "Worker")],
-    }, true);
+    const view = liveView(reported("dev-1", "Studio"), reported("dev-2", "Worker"));
     expect(view.homeMachineId).toBeNull();
     expect(view.homeMachineName).toBeNull();
     expect(view.relayBytesByMachine.size).toBe(0);
@@ -164,8 +162,8 @@ describe("GOAT 2 fleet adapter: host-reported Home and relay metadata (zero fabr
     const snapshot = {
       home: { nodeId: "dev-2", name: "Home Server", voterCount: 3, healthy: true },
       machines: [
-        machine("dev-1", "Studio", { relayBytesToday: 1024 * 512 }),
-        machine("dev-2", "Home Server", { relayBytesToday: 1024 * 1024 * 3 }),
+        reported("dev-1", "Studio", { relayBytesToday: 1024 * 512 }),
+        reported("dev-2", "Home Server", { relayBytesToday: 1024 * 1024 * 3 }),
       ],
     } as unknown as FleetSnapshot;
     const view = createGoat2FleetAdapter(() => 1)(snapshot, true);
@@ -183,8 +181,8 @@ describe("GOAT 2 fleet adapter: host-reported Home and relay metadata (zero fabr
         perMachineBytes: { "dev-1": 1_000_000 },
       },
       machines: [
-        machine("dev-1", "Studio"),
-        machine("dev-2", "Home Server"),
+        reported("dev-1", "Studio"),
+        reported("dev-2", "Home Server"),
       ],
     } as unknown as FleetSnapshot;
     const explicitView = createGoat2FleetAdapter(() => 2)(explicitTotal, true);
@@ -196,7 +194,7 @@ describe("GOAT 2 fleet adapter: host-reported Home and relay metadata (zero fabr
   });
 
   it("handles an empty machine list with null Home and null relay total", () => {
-    const view = createGoat2FleetAdapter(() => 1)({ machines: [] }, true);
+    const view = liveView();
     expect(view.homeMachineId).toBeNull();
     expect(view.homeMachineName).toBeNull();
     expect(view.relayTotalBytesToday).toBeNull();
@@ -209,12 +207,12 @@ describe("GOAT 2 fleet adapter: host-reported Home and relay metadata (zero fabr
     const withDrainStates = {
       drainStates: { "dev-3": "drained", "dev-4": "invalid_value" },
       machines: [
-        machine("dev-1", "Studio", { drainState: "cordoned" }),
+        reported("dev-1", "Studio", { drainState: "cordoned" }),
         {
           status: { machine: { nodeId: "dev-2", name: "Worker" }, state: "online", version: "1", drainState: "draining" },
         },
-        machine("dev-3", "Drained Node"),
-        machine("dev-4", "Plain Node"),
+        reported("dev-3", "Drained Node"),
+        reported("dev-4", "Plain Node"),
       ],
     } as unknown as FleetSnapshot;
 
@@ -235,7 +233,7 @@ describe("GOAT 2 fleet adapter: host-reported Home and relay metadata (zero fabr
         raftServiceHealthy: false,
         error: "2 of 3 voters unreachable",
       },
-      machines: [machine("dev-1", "Studio Home")],
+      machines: [reported("dev-1", "Studio Home")],
     } as unknown as FleetSnapshot;
     const lostView = createGoat2FleetAdapter(() => 1)(quorumLost, true);
     expect(lostView.controlPlane).toMatchObject({
@@ -249,11 +247,11 @@ describe("GOAT 2 fleet adapter: host-reported Home and relay metadata (zero fabr
       error: "2 of 3 voters unreachable",
     });
 
-    const homeUnhealthy = {
-      home: { nodeId: "dev-1", name: "Studio Home", voterCount: 3, healthy: false },
-      machines: [machine("dev-1", "Studio Home")],
-    } as unknown as FleetSnapshot;
-    const degradedView = createGoat2FleetAdapter(() => 2)(homeUnhealthy, true);
+    const homeSnapshot = (healthy: boolean) => ({
+      home: { nodeId: "dev-1", name: "Studio Home", voterCount: 3, healthy },
+      machines: [reported("dev-1", "Studio Home")],
+    });
+    const degradedView = createGoat2FleetAdapter(() => 2)(homeSnapshot(false), true);
     expect(degradedView.controlPlane).toMatchObject({
       state: "degraded",
       hasQuorum: false,
@@ -262,11 +260,7 @@ describe("GOAT 2 fleet adapter: host-reported Home and relay metadata (zero fabr
       voterCount: 3,
     });
 
-    const homeHealthy = {
-      home: { nodeId: "dev-1", name: "Studio Home", voterCount: 3, healthy: true },
-      machines: [machine("dev-1", "Studio Home")],
-    } as unknown as FleetSnapshot;
-    const healthyView = createGoat2FleetAdapter(() => 3)(homeHealthy, true);
+    const healthyView = createGoat2FleetAdapter(() => 3)(homeSnapshot(true), true);
     expect(healthyView.controlPlane?.state).toBe("healthy");
     expect(healthyView.controlPlane?.hasQuorum).toBe(true);
   });
@@ -307,14 +301,12 @@ it("blocks the refused identity, not the holder of its claimed device", () => {
 });
 
 describe("Fleet: a machine switched Off (#4778)", () => {
-  const machine = (id: string, extra: Record<string, unknown> = {}, status: Record<string, unknown> = {}) =>
-    ({ status: { machine: { nodeId: id, name: id }, state: "online", ...status }, ...extra }) as unknown as import("@goat2/contracts-rs").FleetMachine;
-  const on = () => machine("on", { work: { running: 2, attention: 1, agents: [] } }, { enabled: true });
+  const on = () => machine("on", counts(2, 1), { enabled: true });
   // Pen still sees the machine, so an Off machine arrives as state "online" with no sample or work (fleet_rows.rs).
-  const off = (extra: Record<string, unknown> = {}) => machine("off", extra, { enabled: false });
+  const off = (extra: Omit<FleetMachine, "status"> = {}) => machine("off", extra, { enabled: false });
 
   it("is not answering, so it stays out of the totals and does not hold runningKnown back", () => {
-    const view = createGoat2FleetAdapter(() => 1)({ machines: [on(), off()] }, true);
+    const view = liveView(on(), off());
     expect(view.snapshot.machines.find((m) => m.id === "off")?.answering).toBe(false);
     expect(view.snapshot.totals).toMatchObject({ running: 2, attention: 1, machines: 1 });
     expect(view.runningKnown).toBe(true);
@@ -326,7 +318,7 @@ describe("Fleet: a machine switched Off (#4778)", () => {
   it("a stale cached reading from before it was switched off counts for nothing", () => {
     const hot = { ...sample(99), admission: { running: 4, waiting: 0, waitingThreadIds: [], maxRuns: null } };
     const stale = { cached: true, sample: hot, work: { running: 5, attention: 3, agents: [{ instanceId: "codex", running: 5, attention: 3 }] } };
-    const view = createGoat2FleetAdapter(() => 1)({ machines: [on(), off(stale)] }, true);
+    const view = liveView(on(), off(stale));
     expect(view.snapshot.totals).toMatchObject({ running: 2, attention: 1, machines: 1 });
     expect(view.snapshot.machines.find((m) => m.id === "off")).toMatchObject({ running: 0, attention: 0, agents: [] });
     // No reading for the table bars, Analysis or heat, and no known run count.
@@ -345,7 +337,7 @@ describe("Fleet: a machine switched Off (#4778)", () => {
 
   it("reads 'Switched off' with a grey dot, counts as off and filters as Offline", async () => {
     const { machineLine, summaryLine, dotOf } = await import("./FleetScreen");
-    const view = createGoat2FleetAdapter(() => 1)({ machines: [on(), off()] }, true);
+    const view = liveView(on(), off());
     const offMachine = view.snapshot.machines.find((m) => m.id === "off")!;
     expect(machineLine(view, offMachine, true)).toBe("Switched off");
     expect(dotOf(view, "off", true)).toBe(dotOf(view, "missing", true));
@@ -361,39 +353,24 @@ describe("Fleet: a machine switched Off (#4778)", () => {
     adapt({ machines: [off()] }, true);
     const syncing = adapt({ machines: [machine("off", {}, { enabled: true })] }, true);
     expect(machineLine(syncing, syncing.snapshot.machines[0]!, true)).toBe("Syncing…");
-    const live = adapt({ machines: [machine("off", { work: { running: 1, attention: 0, agents: [] } }, { enabled: true })] }, true);
+    const live = adapt({ machines: [machine("off", counts(1, 0), { enabled: true })] }, true);
     expect(machineLine(live, live.snapshot.machines[0]!, true)).toBe("1 running");
     expect(live.snapshot.machines[0]!.answering).toBe(true);
   });
 
   it("an older host that sends no switch keeps today's reading", async () => {
     const { machineLine } = await import("./FleetScreen");
-    const view = createGoat2FleetAdapter(() => 1)({ machines: [machine("old")] }, true);
+    const view = liveView(machine("old"));
     expect(view.snapshot.machines[0]!.answering).toBe(true);
     expect(machineLine(view, view.snapshot.machines[0]!, true)).toBe("Syncing…");
   });
 
   it("infers provider drivers for remote numbered accounts (antigravity-3, codex-2, claude-2) missing from local catalog", () => {
-    const view = createGoat2FleetAdapter(() => 1)(
-      {
-        machines: [
-          machine("lidge", {
-            work: {
-              running: 3,
-              attention: 0,
-              agents: [
-                { instanceId: "antigravity-3", running: 1, attention: 0 },
-                { instanceId: "codex-2", running: 1, attention: 0 },
-                { instanceId: "claude-2", running: 1, attention: 0 },
-              ],
-            },
-          }),
-        ],
-      },
-      true,
-      false,
-      [],
-    );
+    const agents = ["antigravity-3", "codex-2", "claude-2"].map((instanceId) => ({
+      instanceId, running: 1, attention: 0,
+    }));
+    const remote = machine("lidge", { work: { running: 3, attention: 0, agents } });
+    const view = createGoat2FleetAdapter(() => 1)({ machines: [remote] }, true, false, []);
     expect(view.snapshot.machines[0]!.agents.map((a) => [a.key, a.driver])).toEqual([
       ["antigravity-3", "antigravity"],
       ["codex-2", "codex"],

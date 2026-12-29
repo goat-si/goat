@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, createElement } from "react";
+import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ThreadCard } from "@goat2/contracts-rs";
@@ -9,7 +9,7 @@ import { HostClient } from "../host/client.ts";
 import { memoryStorage } from "../host/outbox.ts";
 import { OfflineTransport } from "../host/transport.ts";
 import { knowLocalNode } from "../test/localFleet.ts";
-import { blankCard, FakeHost, item, line } from "../host/fakeHost.ts";
+import { blankCard, FakeHost, type FakeWorld, item, line } from "../host/fakeHost.ts";
 import { selectThreadRightPanelState, useRightPanelStore } from "../rightPanelStore.ts";
 import { rightPanelThreadRef } from "../rightPanel/V1ThreadRightPanel.tsx";
 import { V1AgentsDetailsSection } from "./V1AgentsDetailsSection.tsx";
@@ -49,61 +49,150 @@ function makeCard(id: string, overrides: Record<string, unknown> = {}): ThreadCa
   } as unknown as ThreadCard;
 }
 
+function parentThread(id: string, title: string) {
+  return blankCard(id, "user", title, AT, {
+    model: "gpt-5",
+    cwd: "/repo",
+  } as unknown as Parameters<typeof blankCard>[4]);
+}
+
+function created(card: ThreadCard) {
+  return line(1, AT, {
+    type: "thread.created",
+    kind: card.kind,
+    title: card.title,
+    projectId: null,
+    botId: null,
+    parent: null,
+    engine: card.engine,
+    followUpMode: card.followUpMode,
+  });
+}
+
+function runStarted() {
+  return line(2, AT, { type: "run.started", runId: "run-1", inputIds: [], generation: 1, engineRef: null });
+}
+
+function nativeAgentLine(threadId: string, seq: number, itemId: string, agent: {
+  subagentId: string;
+  title: string;
+  prompt: string;
+  progress?: string;
+  result: string | null;
+  status: "running" | "completed" | "failed" | "cancelled";
+}) {
+  return line(seq, AT, {
+    type: "item.completed",
+    runId: "run-1",
+    engineLocator: null,
+    item: item(threadId, "run-1", itemId, AT, {
+      type: "subagent",
+      origin: "provider_native",
+      driver: "codex",
+      providerInstanceId: "codex",
+      childThreadId: null,
+      ...agent,
+    }),
+  });
+}
+
+function remoteLaunch(
+  id: string,
+  kind: "worker" | "user",
+  title: string,
+  via: "delegate_task" | "thread_launch",
+  machine: NonNullable<ThreadCard["machine"]>,
+): ThreadCard {
+  return {
+    ...blankCard(id, kind, title, AT, { botId: null, parent: null, model: "gpt-5", cwd: "/repo" }),
+    epoch: "epoch-remote",
+    machine,
+    launchedBy: {
+      kind: "launch",
+      threadId: "t-origin",
+      environmentId: "peer-a",
+      environmentLabel: "Origin MacBook",
+      threadTitle: "Local coordinator",
+      via,
+    },
+  };
+}
+
+function mountLineage(
+  threadId: string,
+  initialCards: Record<string, ThreadCard>,
+  client?: HostClient,
+  unwatch?: () => void,
+) {
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  const onOpenThread = vi.fn();
+  const onClose = vi.fn();
+  const renderCards = (cards: Record<string, ThreadCard>) => {
+    const section = (
+      <V1AgentsDetailsSection
+        threadId={threadId}
+        card={cards[threadId]!}
+        cards={cards}
+        onOpenThread={onOpenThread}
+        onClose={onClose}
+      />
+    );
+    const view = client
+      ? <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>{section}</HostProvider>
+      : section;
+    act(() => root.render(view));
+  };
+  renderCards(initialCards);
+  cleanup = () => {
+    unwatch?.();
+    act(() => root.unmount());
+    client?.close();
+    container.remove();
+  };
+  return { container, onOpenThread, onClose, renderCards };
+}
+
+function mountWatchedLineage(threadId: string, world: FakeWorld, localNode?: string) {
+  const fake = new FakeHost(world, { runStepMs: 60_000 });
+  const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: "test" });
+  const unwatch = client.watchThread(threadId);
+  if (localNode) knowLocalNode(client, localNode);
+  const cards: Record<string, ThreadCard> = {};
+  for (const [id, entry] of Object.entries(world.threads)) cards[id] = entry.card;
+  return mountLineage(threadId, cards, client, unwatch);
+}
+
+function rightPanel(threadId: string) {
+  return selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, rightPanelThreadRef(threadId));
+}
+
+function selectedAgent(panel: ReturnType<typeof rightPanel>) {
+  const surface = panel.surfaces.find((entry) => entry.kind === "agents");
+  return surface?.kind === "agents" ? surface.selectedAgentKey : null;
+}
+
+function click(button: HTMLButtonElement | null | undefined) {
+  act(() => button?.click());
+}
+
 describe("V1AgentsDetailsSection (Lineage)", () => {
   it("renders Lineage · N running, active running agents, Previous agents with failed count, and closes popover on click", async () => {
-    const parentCard = blankCard("t-main", "user", "Main thread", AT, { model: "gpt-5", cwd: "/repo" } as unknown as Parameters<typeof blankCard>[4]);
-    const nativeRunning = item("t-main", "run-1", "sa-live", AT, {
-      type: "subagent",
-      origin: "provider_native",
-      driver: "codex",
-      subagentId: "sub-live",
-      providerInstanceId: "codex",
-      childThreadId: null,
-      title: "Galileo",
-      prompt: "Inspect tests",
-      progress: "Reading files",
-      result: null,
-      status: "running",
-    } as never);
-    const nativeDone = item("t-main", "run-1", "sa-done", AT, {
-      type: "subagent",
-      origin: "provider_native",
-      driver: "codex",
-      subagentId: "sub-done",
-      providerInstanceId: "codex",
-      childThreadId: null,
-      title: "Kepler",
-      prompt: "Audit CSS",
-      result: "All clean",
-      status: "completed",
-    } as never);
-    const nativeFailed = item("t-main", "run-1", "sa-fail", AT, {
-      type: "subagent",
-      origin: "provider_native",
-      driver: "codex",
-      subagentId: "sub-fail",
-      providerInstanceId: "codex",
-      childThreadId: null,
-      title: "Tycho",
-      prompt: "Run bench",
-      result: "Timed out",
-      status: "failed",
-    } as never);
+    const parentCard = parentThread("t-main", "Main thread");
     const lines = [
-      line(1, AT, {
-        type: "thread.created",
-        kind: parentCard.kind,
-        title: parentCard.title,
-        projectId: null,
-        botId: null,
-        parent: null,
-        engine: parentCard.engine,
-        followUpMode: parentCard.followUpMode,
+      created(parentCard),
+      runStarted(),
+      nativeAgentLine("t-main", 3, "sa-live", {
+        subagentId: "sub-live", title: "Galileo", prompt: "Inspect tests", progress: "Reading files",
+        status: "running", result: null,
       }),
-      line(2, AT, { type: "run.started", runId: "run-1", inputIds: [], generation: 1, engineRef: null }),
-      line(3, AT, { type: "item.completed", runId: "run-1", engineLocator: null, item: { ...nativeRunning, status: "running" } as never }),
-      line(4, AT, { type: "item.completed", runId: "run-1", engineLocator: null, item: { ...nativeDone, status: "completed" } as never }),
-      line(5, AT, { type: "item.completed", runId: "run-1", engineLocator: null, item: { ...nativeFailed, status: "failed" } as never }),
+      nativeAgentLine("t-main", 4, "sa-done", {
+        subagentId: "sub-done", title: "Kepler", prompt: "Audit CSS", status: "completed", result: "All clean",
+      }),
+      nativeAgentLine("t-main", 5, "sa-fail", {
+        subagentId: "sub-fail", title: "Tycho", prompt: "Run bench", status: "failed", result: "Timed out",
+      }),
     ];
     const world = {
       epoch: "epoch-test-1",
@@ -117,37 +206,7 @@ describe("V1AgentsDetailsSection (Lineage)", () => {
       bots: [],
       projects: [],
     };
-    const fake = new FakeHost(world, { runStepMs: 60_000 });
-    const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: "test" });
-    const unwatch = client.watchThread("t-main");
-
-    const container = document.createElement("div");
-    document.body.appendChild(container);
-    const root = createRoot(container);
-    const onOpenThread = vi.fn();
-    const onClose = vi.fn();
-
-    act(() => {
-      root.render(
-        createElement(
-          HostProvider as import("react").ComponentType<Omit<import("react").ComponentProps<typeof HostProvider>, "children"> & { children?: import("react").ReactNode }>,
-          { value: { client, now: () => new Date(), desktop: false, build: null } },
-          createElement(V1AgentsDetailsSection, {
-            threadId: "t-main",
-            card: world.threads["t-main"].card,
-            cards: { "t-main": world.threads["t-main"].card },
-            onOpenThread,
-            onClose,
-          }),
-        ),
-      );
-    });
-    cleanup = () => {
-      unwatch();
-      act(() => root.unmount());
-      client.close();
-      container.remove();
-    };
+    const { container, onClose } = mountWatchedLineage("t-main", world);
 
     await vi.waitFor(() => {
       expect(container.querySelector("#thread-details-lineage-heading")?.textContent).toBe("Lineage · 1 running");
@@ -176,25 +235,15 @@ describe("V1AgentsDetailsSection (Lineage)", () => {
     expect(container.querySelector('[data-lineage-previous-agents=""]')).toBeNull();
 
     // Clicking the active running agent focuses that exact agent in the right panel and closes the popover.
-    act(() => {
-      runningBtn?.click();
-    });
+    click(runningBtn);
     expect(onClose).toHaveBeenCalledTimes(1);
-    const panelState = selectThreadRightPanelState(
-      useRightPanelStore.getState().byThreadKey,
-      rightPanelThreadRef("t-main"),
-    );
+    const panelState = rightPanel("t-main");
     expect(panelState.isOpen).toBe(true);
     expect(panelState.activeSurfaceId).toBe("agents");
-    const agentsSurface = panelState.surfaces.find((surface) => surface.kind === "agents");
-    expect(agentsSurface && agentsSurface.kind === "agents" ? agentsSurface.selectedAgentKey : null).toBe(
-      "native:t-main:codex:sub-live",
-    );
+    expect(selectedAgent(panelState)).toBe("native:t-main:codex:sub-live");
 
     // Clicking the right count + chevron button expands the inline previous agents list WITHOUT closing the popover.
-    act(() => {
-      prevToggleBtn?.click();
-    });
+    click(prevToggleBtn);
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(prevToggleBtn?.getAttribute("aria-expanded")).toBe("true");
     expect(prevToggleBtn?.getAttribute("aria-label")).toBe("Collapse previous agents list");
@@ -213,89 +262,33 @@ describe("V1AgentsDetailsSection (Lineage)", () => {
       '[aria-label="Open previous agent: Kepler"]',
     );
     expect(keplerBtn).not.toBeNull();
-    act(() => {
-      keplerBtn?.click();
-    });
+    click(keplerBtn);
     expect(onClose).toHaveBeenCalledTimes(2);
-    const focusedPrevPanel = selectThreadRightPanelState(
-      useRightPanelStore.getState().byThreadKey,
-      rightPanelThreadRef("t-main"),
-    );
-    const focusedPrevSurface = focusedPrevPanel.surfaces.find((surface) => surface.kind === "agents");
-    expect(
-      focusedPrevSurface && focusedPrevSurface.kind === "agents"
-        ? focusedPrevSurface.selectedAgentKey
-        : null,
-    ).toBe("native:t-main:codex:sub-done");
+    expect(selectedAgent(rightPanel("t-main"))).toBe("native:t-main:codex:sub-done");
 
     // Clicking the right toggle again collapses the inline list WITHOUT closing the popover.
-    act(() => {
-      prevToggleBtn?.click();
-    });
+    click(prevToggleBtn);
     expect(onClose).toHaveBeenCalledTimes(2);
     expect(prevToggleBtn?.getAttribute("aria-expanded")).toBe("false");
     expect(container.querySelector('[data-lineage-previous-agents=""]')).toBeNull();
 
     // Clicking the left Previous agents button opens the Agents list (no selected key) and closes the popover.
-    act(() => {
-      prevOpenBtn?.click();
-    });
+    click(prevOpenBtn);
     expect(onClose).toHaveBeenCalledTimes(3);
-    const updatedPanel = selectThreadRightPanelState(
-      useRightPanelStore.getState().byThreadKey,
-      rightPanelThreadRef("t-main"),
-    );
-    const updatedAgentsSurface = updatedPanel.surfaces.find((surface) => surface.kind === "agents");
-    expect(
-      updatedAgentsSurface && updatedAgentsSurface.kind === "agents"
-        ? updatedAgentsSurface.selectedAgentKey
-        : "unexpected",
-    ).toBeUndefined();
+    expect(selectedAgent(rightPanel("t-main"))).toBeUndefined();
   });
 
   it("keeps previousCount, failed/needs-you badges, and paginated inline list 100% consistent across native + delegated children", async () => {
-    const parentCard = blankCard("t-mix", "user", "Mixed lineage thread", AT, {
-      model: "gpt-5",
-      cwd: "/repo",
-    } as unknown as Parameters<typeof blankCard>[4]);
-    const threads: Record<string, { card: ThreadCard; lines: ReturnType<typeof line>[] }> = {};
+    const parentCard = parentThread("t-mix", "Mixed lineage thread");
+    const threads: FakeWorld["threads"] = {};
     const parentLines = [
-      line(1, AT, {
-        type: "thread.created",
-        kind: parentCard.kind,
-        title: parentCard.title,
-        projectId: null,
-        botId: null,
-        parent: null,
-        engine: parentCard.engine,
-        followUpMode: parentCard.followUpMode,
+      created(parentCard),
+      runStarted(),
+      // The running native subagent stays in Running agents, never Previous agents.
+      nativeAgentLine("t-mix", 3, "sa-active", {
+        subagentId: "sub-active", title: "Active scout", prompt: "Scan", status: "running", result: null,
       }),
-      line(2, AT, { type: "run.started", runId: "run-1", inputIds: [], generation: 1, engineRef: null }),
     ];
-
-    // 1 running native subagent (should stay in Running agents, not Previous agents).
-    parentLines.push(
-      line(3, AT, {
-        type: "item.completed",
-        runId: "run-1",
-        engineLocator: null,
-        item: {
-          ...item("t-mix", "run-1", "sa-active", AT, {
-            type: "subagent",
-            origin: "provider_native",
-            driver: "codex",
-            subagentId: "sub-active",
-            providerInstanceId: "codex",
-            childThreadId: null,
-            title: "Active scout",
-            prompt: "Scan",
-            result: null,
-            status: "running",
-          } as never),
-          status: "running",
-        } as never,
-      }),
-    );
 
     // 5 finished native subagents (3 done, 1 failed, 1 interrupted).
     const nativeSpecs = [
@@ -304,30 +297,11 @@ describe("V1AgentsDetailsSection (Lineage)", () => {
       { id: "n3", title: "Native done 3", status: "completed" },
       { id: "n4", title: "Native fail 4", status: "failed" },
       { id: "n5", title: "Native stop 5", status: "cancelled" },
-    ];
+    ] as const;
     for (const [idx, spec] of nativeSpecs.entries()) {
-      parentLines.push(
-        line(4 + idx, AT, {
-          type: "item.completed",
-          runId: "run-1",
-          engineLocator: null,
-          item: {
-            ...item("t-mix", "run-1", `sa-${spec.id}`, AT, {
-              type: "subagent",
-              origin: "provider_native",
-              driver: "codex",
-              subagentId: spec.id,
-              providerInstanceId: "codex",
-              childThreadId: null,
-              title: spec.title,
-              prompt: spec.title,
-              result: "Done",
-              status: spec.status,
-            } as never),
-            status: spec.status,
-          } as never,
-        }),
-      );
+      parentLines.push(nativeAgentLine("t-mix", 4 + idx, `sa-${spec.id}`, {
+        subagentId: spec.id, title: spec.title, prompt: spec.title, result: "Done", status: spec.status,
+      }));
     }
 
     // 5 finished delegated app-owned children (botId set so they are subagents, not Launched threads):
@@ -400,43 +374,9 @@ describe("V1AgentsDetailsSection (Lineage)", () => {
       lines: parentLines,
     };
 
-    const fake = new FakeHost(
-      { epoch: "epoch-mix", threads, bots: [], projects: [] },
-      { runStepMs: 60_000 },
-    );
-    const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: "test" });
-    const unwatch = client.watchThread("t-mix");
-
-    const cards: Record<string, ThreadCard> = {};
-    for (const [id, entry] of Object.entries(threads)) cards[id] = entry.card;
-
-    const container = document.createElement("div");
-    document.body.appendChild(container);
-    const root = createRoot(container);
-    const onOpenThread = vi.fn();
-    const onClose = vi.fn();
-
-    act(() => {
-      root.render(
-        createElement(
-          HostProvider as import("react").ComponentType<Omit<import("react").ComponentProps<typeof HostProvider>, "children"> & { children?: import("react").ReactNode }>,
-          { value: { client, now: () => new Date(), desktop: false, build: null } },
-          createElement(V1AgentsDetailsSection, {
-            threadId: "t-mix",
-            card: threads["t-mix"]!.card,
-            cards,
-            onOpenThread,
-            onClose,
-          }),
-        ),
-      );
+    const { container, onClose } = mountWatchedLineage("t-mix", {
+      epoch: "epoch-mix", threads, bots: [], projects: [],
     });
-    cleanup = () => {
-      unwatch();
-      act(() => root.unmount());
-      client.close();
-      container.remove();
-    };
 
     await vi.waitFor(() => {
       expect(container.querySelector('[data-lineage-previous-toggle=""]')?.textContent).toBe("10");
@@ -449,9 +389,7 @@ describe("V1AgentsDetailsSection (Lineage)", () => {
 
     // Expand inline: initial 6 rows + "Show 4 more" (without closing popover).
     const toggleBtn = container.querySelector<HTMLButtonElement>('[data-lineage-previous-toggle=""]');
-    act(() => {
-      toggleBtn?.click();
-    });
+    click(toggleBtn);
     expect(onClose).not.toHaveBeenCalled();
     const listBox = container.querySelector('[data-lineage-previous-agents=""]');
     expect(listBox?.querySelectorAll("li")).toHaveLength(6);
@@ -460,9 +398,7 @@ describe("V1AgentsDetailsSection (Lineage)", () => {
       btn.textContent?.includes("Show 4 more"),
     );
     expect(showMoreBtn).toBeDefined();
-    act(() => {
-      showMoreBtn?.click();
-    });
+    click(showMoreBtn);
     expect(onClose).not.toHaveBeenCalled();
     expect(listBox?.querySelectorAll("li")).toHaveLength(10);
     // Launched worker must not appear in Previous agents list.
@@ -473,18 +409,9 @@ describe("V1AgentsDetailsSection (Lineage)", () => {
       '[aria-label="Open previous agent: Child done 1"]',
     );
     expect(childBtn).not.toBeNull();
-    act(() => {
-      childBtn?.click();
-    });
+    click(childBtn);
     expect(onClose).toHaveBeenCalledTimes(1);
-    const panelState = selectThreadRightPanelState(
-      useRightPanelStore.getState().byThreadKey,
-      rightPanelThreadRef("t-mix"),
-    );
-    const agentsSurface = panelState.surfaces.find((surface) => surface.kind === "agents");
-    expect(agentsSurface && agentsSurface.kind === "agents" ? agentsSurface.selectedAgentKey : null).toBe(
-      "thread:c1",
-    );
+    expect(selectedAgent(rightPanel("t-mix"))).toBe("thread:c1");
   });
 
   it("hides empty lineage and supports fallback children without HostProvider", () => {
@@ -497,64 +424,23 @@ describe("V1AgentsDetailsSection (Lineage)", () => {
       latestRunOutcome: "completed",
     });
 
-    const container = document.createElement("div");
-    document.body.appendChild(container);
-    const root = createRoot(container);
-    const onOpenThread = vi.fn();
-    const onClose = vi.fn();
-
-    // First render with 0 previous agents.
-    act(() => {
-      root.render(
-        createElement(V1AgentsDetailsSection, {
-          threadId: "t-fallback",
-          card: parentCard,
-          cards: { "t-fallback": parentCard },
-          onOpenThread,
-          onClose,
-        }),
-      );
-    });
-    cleanup = () => {
-      act(() => root.unmount());
-      container.remove();
-    };
-
+    const { container, onClose, renderCards } = mountLineage("t-fallback", { "t-fallback": parentCard });
     expect(container.querySelector('[data-thread-relationships-panel]')).toBeNull();
     expect(container.textContent).not.toContain("Previous agents");
 
     // Re-render with a finished delegated child card (still without HostProvider): count and list stay in sync.
-    act(() => {
-      root.render(
-        createElement(V1AgentsDetailsSection, {
-          threadId: "t-fallback",
-          card: parentCard,
-          cards: { "t-fallback": parentCard, "t-child-done": finishedChild },
-          onOpenThread,
-          onClose,
-        }),
-      );
-    });
+    renderCards({ "t-fallback": parentCard, "t-child-done": finishedChild });
     const toggleBtn = container.querySelector<HTMLButtonElement>('[data-lineage-previous-toggle=""]');
     expect(toggleBtn?.textContent).toBe("1");
-    act(() => { toggleBtn?.click(); });
+    click(toggleBtn);
     expect(container.querySelectorAll('[data-lineage-previous-agents=""] li')).toHaveLength(1);
     const childBtn = container.querySelector<HTMLButtonElement>(
       '[aria-label="Open previous agent: Fallback child"]',
     );
     expect(childBtn).not.toBeNull();
-    act(() => {
-      childBtn?.click();
-    });
+    click(childBtn);
     expect(onClose).toHaveBeenCalledTimes(1);
-    const panelState = selectThreadRightPanelState(
-      useRightPanelStore.getState().byThreadKey,
-      rightPanelThreadRef("t-fallback"),
-    );
-    const agentsSurface = panelState.surfaces.find((surface) => surface.kind === "agents");
-    expect(agentsSurface && agentsSurface.kind === "agents" ? agentsSurface.selectedAgentKey : null).toBe(
-      "thread:t-child-done",
-    );
+    expect(selectedAgent(rightPanel("t-fallback"))).toBe("thread:t-child-done");
   });
 
   it("renders defensive launchedBy, parent link, and collapsible Launched dropdown with pagination and click-to-navigate", () => {
@@ -604,43 +490,19 @@ describe("V1AgentsDetailsSection (Lineage)", () => {
       latestRunOutcome: "completed",
     });
 
-    const container = document.createElement("div");
-    document.body.appendChild(container);
-    const root = createRoot(container);
-    const onOpenThread = vi.fn();
-    const onClose = vi.fn();
-
-    act(() => {
-      root.render(
-        createElement(V1AgentsDetailsSection, {
-          threadId: "t-current",
-          card: currentCard,
-          cards,
-          onOpenThread,
-          onClose,
-        }),
-      );
-    });
-    cleanup = () => {
-      act(() => root.unmount());
-      container.remove();
-    };
+    const { container, onOpenThread, onClose } = mountLineage("t-current", cards);
 
     // Defensive launchedBy row and parent row both render and close popover on click.
     const launcherBtn = container.querySelector<HTMLButtonElement>('[aria-label="Launched by: Release coordinator"]');
     expect(launcherBtn).not.toBeNull();
     expect(launcherBtn?.textContent).toContain("Mac Studio");
-    act(() => {
-      launcherBtn?.click();
-    });
+    click(launcherBtn);
     expect(onOpenThread).toHaveBeenCalledWith(':remote:["node","t-launcher"]');
     expect(onClose).toHaveBeenCalledTimes(1);
 
     const parentBtn = container.querySelector<HTMLButtonElement>('[aria-label="Open parent thread: Epic parent"]');
     expect(parentBtn).not.toBeNull();
-    act(() => {
-      parentBtn?.click();
-    });
+    click(parentBtn);
     expect(onOpenThread).toHaveBeenCalledWith("t-parent");
     expect(onClose).toHaveBeenCalledTimes(2);
 
@@ -657,9 +519,7 @@ describe("V1AgentsDetailsSection (Lineage)", () => {
     expect(launchedToggle?.querySelector('[data-lineage-status-dot="running"]')).not.toBeNull();
 
     // Expanding shows initial 6 items (with running + failed pinned above the fold) + "Show 2 more".
-    act(() => {
-      launchedToggle?.click();
-    });
+    click(launchedToggle);
     expect(launchedToggle?.getAttribute("aria-expanded")).toBe("true");
     expect(launchedGroup?.querySelectorAll("li")).toHaveLength(6);
     expect(launchedGroup?.querySelectorAll("li")[0]?.textContent).toContain("Launched lane 0");
@@ -667,9 +527,7 @@ describe("V1AgentsDetailsSection (Lineage)", () => {
       btn.textContent?.includes("Show 2 more"),
     );
     expect(showMoreBtn).toBeDefined();
-    act(() => {
-      showMoreBtn?.click();
-    });
+    click(showMoreBtn);
     expect(launchedGroup?.querySelectorAll("li")).toHaveLength(8);
     expect(launchedGroup?.querySelector('[aria-label="Open launched thread: Subagent worker"]')).toBeNull();
 
@@ -688,16 +546,12 @@ describe("V1AgentsDetailsSection (Lineage)", () => {
     expect(doneLaunched?.textContent).toContain("Done");
 
     // Clicking a launched thread navigates and closes the popover.
-    act(() => {
-      doneLaunched?.click();
-    });
+    click(doneLaunched);
     expect(onOpenThread).toHaveBeenCalledWith("t-launched-7");
     expect(onClose).toHaveBeenCalledTimes(3);
 
     // Toggling the Launched row again collapses the list back to one row.
-    act(() => {
-      launchedToggle?.click();
-    });
+    click(launchedToggle);
     expect(launchedToggle?.getAttribute("aria-expanded")).toBe("false");
     expect(launchedGroup?.querySelectorAll("li")).toHaveLength(0);
   });
@@ -723,35 +577,11 @@ describe("V1AgentsDetailsSection (Lineage)", () => {
     const localHost = new HostClient(new OfflineTransport(), { outbox: memoryStorage(), cache: null, demo: null });
     knowLocalNode(localHost, "node-a");
 
-    const container = document.createElement("div");
-    document.body.appendChild(container);
-    const root = createRoot(container);
-    const onOpenThread = vi.fn();
-    const onClose = vi.fn();
-
-    act(() => {
-      root.render(
-        createElement(
-          HostProvider as import("react").ComponentType<Omit<import("react").ComponentProps<typeof HostProvider>, "children"> & { children?: import("react").ReactNode }>,
-          { value: { client: localHost, now: () => new Date(), desktop: false, build: null } },
-          createElement(V1AgentsDetailsSection, {
-            threadId: "t-root",
-            card: currentCard,
-            cards: {
-              "t-root": currentCard,
-              "t-remote-launched": remoteLaunched,
-              "t-sub-both": subagentWithLauncher,
-            },
-            onOpenThread,
-            onClose,
-          }),
-        ),
-      );
-    });
-    cleanup = () => {
-      act(() => root.unmount());
-      container.remove();
-    };
+    const { container } = mountLineage("t-root", {
+      "t-root": currentCard,
+      "t-remote-launched": remoteLaunched,
+      "t-sub-both": subagentWithLauncher,
+    }, localHost);
 
     const launchedGroup = container.querySelector('[data-lineage-launched-group=""]');
     expect(launchedGroup).not.toBeNull();
@@ -759,9 +589,7 @@ describe("V1AgentsDetailsSection (Lineage)", () => {
     expect(launchedToggle?.getAttribute("aria-expanded")).toBe("false");
     expect(launchedToggle?.textContent).toContain("1 running");
     expect(launchedGroup?.querySelectorAll("li")).toHaveLength(0);
-    act(() => {
-      launchedToggle?.click();
-    });
+    click(launchedToggle);
     expect(launchedGroup?.querySelectorAll("li")).toHaveLength(1);
     expect(launchedGroup?.querySelector('[aria-label="Open launched thread: Studio launched lane"]')).not.toBeNull();
     expect(launchedGroup?.querySelector('[aria-label="Open launched thread: Subagent with launchedBy"]')).toBeNull();
@@ -772,86 +600,33 @@ describe("V1AgentsDetailsSection (Lineage)", () => {
   });
 
   it("shows remote task.create delegated workers in Running / Previous agents with peer pills and keeps them out of Launched", async () => {
-    const parentCard = blankCard("t-origin", "user", "Local coordinator", AT, {
-      model: "gpt-5",
-      cwd: "/repo",
-    } as unknown as Parameters<typeof blankCard>[4]);
+    const parentCard = parentThread("t-origin", "Local coordinator");
     const remoteRunning = {
-      ...blankCard("t-remote-run", "worker", "Studio build check", AT, {
-        botId: null,
-        parent: null,
-        model: "gpt-5",
-        cwd: "/repo",
+      ...remoteLaunch("t-remote-run", "worker", "Studio build check", "delegate_task", {
+        nodeId: "peer-b", name: "Mac Studio",
       }),
-      epoch: "epoch-remote",
-      machine: { nodeId: "peer-b", name: "Mac Studio" },
-      launchedBy: {
-        kind: "launch" as const,
-        threadId: "t-origin",
-        environmentId: "peer-a",
-        environmentLabel: "Origin MacBook",
-        threadTitle: "Local coordinator",
-        via: "delegate_task" as const,
-      },
-      status: "running" as const,
+      status: "running",
       activeRunId: "run-remote-1",
-    } as unknown as ThreadCard;
+    };
     const remoteDone = {
-      ...blankCard("t-remote-done", "worker", "Linux bench audit", AT, {
-        botId: null,
-        parent: null,
-        model: "gpt-5",
-        cwd: "/repo",
+      ...remoteLaunch("t-remote-done", "worker", "Linux bench audit", "delegate_task", {
+        nodeId: "peer-c", name: "Linux Runner",
       }),
-      epoch: "epoch-remote",
-      machine: { nodeId: "peer-c", name: "Linux Runner" },
-      launchedBy: {
-        kind: "launch" as const,
-        threadId: "t-origin",
-        environmentId: "peer-a",
-        environmentLabel: "Origin MacBook",
-        threadTitle: "Local coordinator",
-        via: "delegate_task" as const,
-      },
-      status: "failed" as const,
+      status: "failed",
       activeRunId: undefined,
       latestRunOutcome: "failed" as const,
       unread: true,
     } as unknown as ThreadCard;
     const regularLaunched = {
-      ...blankCard("t-launch-lane", "user", "Feature thread launch", AT, {
-        botId: null,
-        parent: null,
-        model: "gpt-5",
-        cwd: "/repo",
+      ...remoteLaunch("t-launch-lane", "user", "Feature thread launch", "thread_launch", {
+        nodeId: "peer-b", name: "Mac Studio",
       }),
-      epoch: "epoch-remote",
-      machine: { nodeId: "peer-b", name: "Mac Studio" },
-      launchedBy: {
-        kind: "launch" as const,
-        threadId: "t-origin",
-        environmentId: "peer-a",
-        environmentLabel: "Origin MacBook",
-        threadTitle: "Local coordinator",
-        via: "thread_launch" as const,
-      },
-      status: "idle" as const,
+      status: "idle",
       latestRunOutcome: "completed" as const,
-    } as unknown as ThreadCard;
+    };
 
-    const parentLines = [
-      line(1, AT, {
-        type: "thread.created",
-        kind: parentCard.kind,
-        title: parentCard.title,
-        projectId: null,
-        botId: null,
-        parent: null,
-        engine: parentCard.engine,
-        followUpMode: parentCard.followUpMode,
-      }),
-    ];
-    const threads: Record<string, { card: ThreadCard; lines: ReturnType<typeof line>[] }> = {
+    const parentLines = [created(parentCard)];
+    const threads: FakeWorld["threads"] = {
       "t-origin": {
         card: {
           ...parentCard,
@@ -866,45 +641,10 @@ describe("V1AgentsDetailsSection (Lineage)", () => {
       "t-remote-done": { card: remoteDone, lines: [] },
       "t-launch-lane": { card: regularLaunched, lines: [] },
     };
-    const fake = new FakeHost(
-      { epoch: "epoch-remote", threads, bots: [], projects: [] },
-      { runStepMs: 60_000 },
-    );
-    const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: "test" });
-    const unwatch = client.watchThread("t-origin");
     // "peer-a" (Origin MacBook) is this machine: the remote children name it as their launcher's machine.
-    knowLocalNode(client, "peer-a");
-
-    const cards: Record<string, ThreadCard> = {};
-    for (const [id, entry] of Object.entries(threads)) cards[id] = entry.card;
-
-    const container = document.createElement("div");
-    document.body.appendChild(container);
-    const root = createRoot(container);
-    const onOpenThread = vi.fn();
-    const onClose = vi.fn();
-
-    act(() => {
-      root.render(
-        createElement(
-          HostProvider as import("react").ComponentType<Omit<import("react").ComponentProps<typeof HostProvider>, "children"> & { children?: import("react").ReactNode }>,
-          { value: { client, now: () => new Date(), desktop: false, build: null } },
-          createElement(V1AgentsDetailsSection, {
-            threadId: "t-origin",
-            card: threads["t-origin"]!.card,
-            cards,
-            onOpenThread,
-            onClose,
-          }),
-        ),
-      );
-    });
-    cleanup = () => {
-      unwatch();
-      act(() => root.unmount());
-      client.close();
-      container.remove();
-    };
+    const { container } = mountWatchedLineage("t-origin", {
+      epoch: "epoch-remote", threads, bots: [], projects: [],
+    }, "peer-a");
 
     await vi.waitFor(() => {
       expect(container.querySelector("#thread-details-lineage-heading")?.textContent).toBe(
@@ -921,9 +661,7 @@ describe("V1AgentsDetailsSection (Lineage)", () => {
     const prevToggle = container.querySelector<HTMLButtonElement>('[data-lineage-previous-toggle=""]');
     expect(prevToggle?.textContent).toBe("1");
     expect(container.querySelector('[data-lineage-previous-open=""]')?.textContent).toContain("1 failed");
-    act(() => {
-      prevToggle?.click();
-    });
+    click(prevToggle);
     const prevRow = Array.from(container.querySelectorAll<HTMLElement>('[data-lineage-previous-agent]')).find(row => row.dataset.lineagePreviousAgent === `thread::remote:${JSON.stringify(["peer-c", "t-remote-done"])}`);
     expect(prevRow).not.toBeNull();
     expect(prevRow?.querySelector('[data-agent-peer-pill=""]')?.textContent).toBe("Linux Runner");
@@ -932,9 +670,7 @@ describe("V1AgentsDetailsSection (Lineage)", () => {
     const launchedGroup = container.querySelector('[data-lineage-launched-group=""]');
     const launchedToggle = launchedGroup?.querySelector<HTMLButtonElement>('[data-lineage-launched-toggle=""]');
     expect(launchedToggle?.textContent).toContain("1 done");
-    act(() => {
-      launchedToggle?.click();
-    });
+    click(launchedToggle);
     expect(launchedGroup?.querySelectorAll("li")).toHaveLength(1);
     expect(launchedGroup?.textContent).toContain("Feature thread launch");
     expect(launchedGroup?.textContent).not.toContain("Studio build check");
@@ -955,27 +691,9 @@ describe("V1AgentsDetailsSection (Lineage)", () => {
         via: "delegate_task",
       },
     });
-    const container = document.createElement("div");
-    document.body.appendChild(container);
-    const root = createRoot(container);
-    const onOpenThread = vi.fn();
-    const onClose = vi.fn();
-
-    act(() => {
-      root.render(
-        createElement(V1AgentsDetailsSection, {
-          threadId: "t-worker-remote",
-          card: remoteWorker,
-          cards: { "t-worker-remote": remoteWorker },
-          onOpenThread,
-          onClose,
-        }),
-      );
+    const { container, onOpenThread, onClose } = mountLineage("t-worker-remote", {
+      "t-worker-remote": remoteWorker,
     });
-    cleanup = () => {
-      act(() => root.unmount());
-      container.remove();
-    };
 
     const delegatedSection = container.querySelector('[data-lineage-delegated-from=""]');
     expect(delegatedSection).not.toBeNull();
@@ -990,7 +708,7 @@ describe("V1AgentsDetailsSection (Lineage)", () => {
     );
     expect(delegatedBtn?.disabled).toBe(true);
     expect(delegatedBtn?.title).toContain("unavailable");
-    act(() => { delegatedBtn?.click(); });
+    click(delegatedBtn);
     expect(onOpenThread).not.toHaveBeenCalled();
     expect(onClose).not.toHaveBeenCalled();
   });

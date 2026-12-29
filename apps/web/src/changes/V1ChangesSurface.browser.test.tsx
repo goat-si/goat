@@ -191,18 +191,38 @@ function mount(
       </V1Boundary>
     </HostProvider>,
   );
-  return { host, row };
+  const shown = () => [...row.querySelectorAll("diffs-container")]
+    .map((container) => container.shadowRoot?.textContent ?? "")
+    .join(" ");
+  return { host, row, shown };
 }
 
 const diffs = (host: VcsHost) => host.sent.filter((f): f is Extract<ClientFrame, { type: "vcs_diff" }> => f.type === "vcs_diff");
 const patches = (host: VcsHost) => host.sent.filter((f): f is Extract<ClientFrame, { type: "vcs_patch" }> => f.type === "vcs_patch");
 
+const scopeButton = (row: HTMLElement) => row.querySelector<HTMLElement>('[aria-label^="Diff scope:"]');
+const scopeItems = () => [...document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')];
+
+async function scopeTrigger(row: HTMLElement) {
+  await expect.poll(() => scopeButton(row)).not.toBeNull();
+  return scopeButton(row)!;
+}
+
+async function scopeOption(label: "This turn" | "Branch vs base" | "Pull request") {
+  const find = () => scopeItems().find((node) => {
+    const text = node.textContent?.trim();
+    return label === "Pull request" ? text?.startsWith(label) : text === label;
+  });
+  await expect.poll(find).toBeDefined();
+  return find()!;
+}
+
 it("defaults human coding threads to Branch vs base and reads each file's patch on its own", async () => {
-  const { host, row } = mount("t-changes-human", "open", { kind: "user", parent: null });
+  const { host, row, shown } = mount("t-changes-human", "open", { kind: "user", parent: null });
   // The panel is a lazy import: its first read waits for the chunk (review r2 P2).
   await expect.poll(() => diffs(host).length).toBeGreaterThan(0);
   expect(diffs(host)[0]).toMatchObject({ scope: "branch", threadId: "t-changes-human", ignoreWhitespace: true });
-  await expect.poll(() => row.querySelector('[aria-label^="Diff scope:"]')?.textContent).toBe("Branch vs base");
+  await expect.poll(() => scopeButton(row)?.textContent).toBe("Branch vs base");
   await expect.poll(() => row.querySelector('[aria-label="Comparing feature against origin/main"]') !== null).toBe(true);
   // Every patch read names one file of the listed range.
   await expect.poll(() => patches(host).length).toBe(3);
@@ -212,7 +232,6 @@ it("defaults human coding threads to Branch vs base and reads each file's patch 
   }
   expect(new Set(patches(host).map((f) => f.paths[0]))).toEqual(new Set(FILES.map((f) => f.path)));
   // File headers live in the diff view's shadow root.
-  const shown = () => [...row.querySelectorAll("diffs-container")].map((c) => c.shadowRoot?.textContent ?? "").join(" ");
   await expect.poll(shown).toContain("src/new.ts");
   expect(shown()).toContain("old.md");
   // Three files: the file tree starts open (PRD diff.md decision 8), on the panel's right edge.
@@ -231,19 +250,16 @@ it("defaults worker/bot threads to This turn, and keeps sticky user scope on hum
   await expect.poll(() => diffs(worker.host).length).toBeGreaterThan(0);
   expect(diffs(worker.host)[0]).toMatchObject({ scope: "turn", threadId: "t-changes-worker", ignoreWhitespace: true });
   expect(diffs(worker.host)[0]!.runId).toBeUndefined();
-  await expect.poll(() => worker.row.querySelector('[aria-label^="Diff scope:"]')?.textContent).toBe("This turn");
+  await expect.poll(() => scopeButton(worker.row)?.textContent).toBe("This turn");
 
   // Switching a human coding thread to "This turn" sticks in useDiffPanelStore instead of reverting to Branch vs base.
   const human = mount("t-changes-sticky", "open", { kind: "user", parent: null });
-  const trigger = await expect.poll(() => human.row.querySelector<HTMLElement>('[aria-label^="Diff scope:"]')).not.toBeNull()
-    .then(() => human.row.querySelector<HTMLElement>('[aria-label^="Diff scope:"]')!);
+  const trigger = await scopeTrigger(human.row);
   await expect.poll(() => trigger.textContent).toBe("Branch vs base");
   await userEvent.click(trigger);
-  const thisTurn = await expect.poll(() => [...document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')].find((n) => n.textContent?.trim() === "This turn"))
-    .toBeDefined().then(() => [...document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')].find((n) => n.textContent?.trim() === "This turn")!);
-  await userEvent.click(thisTurn);
+  await userEvent.click(await scopeOption("This turn"));
   await expect.poll(() => diffs(human.host).some((f) => f.scope === "turn")).toBe(true);
-  await expect.poll(() => human.row.querySelector('[aria-label^="Diff scope:"]')?.textContent).toBe("This turn");
+  await expect.poll(() => scopeButton(human.row)?.textContent).toBe("This turn");
 });
 
 it("keeps the finder on one row at 520px and exposes status filters by keyboard", async () => {
@@ -263,9 +279,8 @@ it("keeps the finder on one row at 520px and exposes status filters by keyboard"
 });
 
 it("ChangesFilterToolbar actually filters rendered DiffPanel files, shows cyan modified badge, and handles empty filter state", async () => {
-  const { host, row } = mount("t-changes-filter-live", "open", { kind: "user", parent: null });
+  const { host, row, shown } = mount("t-changes-filter-live", "open", { kind: "user", parent: null });
   await expect.poll(() => patches(host).length).toBe(3);
-  const shown = () => [...row.querySelectorAll("diffs-container")].map((c) => c.shadowRoot?.textContent ?? "").join(" ");
   await expect.poll(shown).toContain("src/a.ts");
   await expect.poll(shown).toContain("src/new.ts");
   await expect.poll(shown).toContain("old.md");
@@ -301,19 +316,18 @@ it("ChangesFilterToolbar actually filters rendered DiffPanel files, shows cyan m
 
 it("offers This turn, Thread and Uncommitted, and Thread reads the thread scope", async () => {
   const { host, row } = mount();
-  const trigger = await expect.poll(() => row.querySelector<HTMLElement>('[aria-label^="Diff scope:"]')).not.toBeNull()
-    .then(() => row.querySelector<HTMLElement>('[aria-label^="Diff scope:"]')!);
+  const trigger = await scopeTrigger(row);
   await userEvent.click(trigger);
-  const items = await expect.poll(() => [...document.querySelectorAll('[role="menuitemradio"]')].map((n) => n.textContent?.trim()))
-    .toEqual(expect.arrayContaining(["This turn", "Thread", "Uncommitted", "Staged", "Unstaged", "Branch vs base"]))
-    .then(() => [...document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')]);
-  expect(items.map((n) => n.textContent?.trim()).slice(0, 6)).toEqual(["This turn", "Thread", "Uncommitted", "Staged", "Unstaged", "Branch vs base"]);
+  const labels = ["This turn", "Thread", "Uncommitted", "Staged", "Unstaged", "Branch vs base"];
+  await expect.poll(() => scopeItems().map((n) => n.textContent?.trim())).toEqual(expect.arrayContaining(labels));
+  const items = scopeItems();
+  expect(items.map((n) => n.textContent?.trim()).slice(0, 6)).toEqual(labels);
   await userEvent.click(items.find((n) => n.textContent?.trim() === "Thread")!);
   await expect.poll(() => diffs(host).some((f) => f.scope === "thread")).toBe(true);
-  await expect.poll(() => row.querySelector('[aria-label^="Diff scope:"]')?.textContent).toBe("Thread");
+  await expect.poll(() => scopeButton(row)?.textContent).toBe("Thread");
   for (const [label, scope] of [["Staged", "staged"], ["Unstaged", "unstaged"]] as const) {
     await userEvent.click(trigger);
-    const item = [...document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')].find((n) => n.textContent?.trim() === label);
+    const item = scopeItems().find((n) => n.textContent?.trim() === label);
     expect(item).toBeDefined();
     await userEvent.click(item!);
     await expect.poll(() => diffs(host).some((f) => f.scope === scope)).toBe(true);
@@ -322,13 +336,12 @@ it("offers This turn, Thread and Uncommitted, and Thread reads the thread scope"
   }
   expect(localStorage.getItem("goat:diff-panel-state:v1")).toContain("unstaged");
   const other = mount("t-changes-other");
-  const otherTrigger = await expect.poll(() => other.row.querySelector<HTMLElement>('[aria-label^="Diff scope:"]')).not.toBeNull()
-    .then(() => other.row.querySelector<HTMLElement>('[aria-label^="Diff scope:"]')!);
+  const otherTrigger = await scopeTrigger(other.row);
   await userEvent.click(otherTrigger);
-  await userEvent.click([...document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')].find((n) => n.textContent?.trim() === "Staged")!);
+  await userEvent.click(scopeItems().find((n) => n.textContent?.trim() === "Staged")!);
   await expect.poll(() => otherTrigger.textContent).toBe("Staged");
   const remount = mount();
-  await expect.poll(() => remount.row.querySelector('[aria-label^="Diff scope:"]')?.textContent).toBe("Unstaged");
+  await expect.poll(() => scopeButton(remount.row)?.textContent).toBe("Unstaged");
 });
 
 it("reads loaded patches again when a refreshed list names another commit range", async () => {
@@ -360,23 +373,21 @@ it("reads the list once the connection opens, without a click", async () => {
 
 it("Branch vs base reads the branch scope, names its base, and reads again with a picked base", async () => {
   const { host, row } = mount("t-changes-branch");
-  const trigger = await expect.poll(() => row.querySelector<HTMLElement>('[aria-label^="Diff scope:"]')).not.toBeNull()
-    .then(() => row.querySelector<HTMLElement>('[aria-label^="Diff scope:"]')!);
+  const trigger = await scopeTrigger(row);
   await userEvent.click(trigger);
-  const item = await expect.poll(() => [...document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')].find((n) => n.textContent?.trim() === "Branch vs base"))
-    .toBeDefined().then(() => [...document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')].find((n) => n.textContent?.trim() === "Branch vs base")!);
-  await userEvent.click(item);
+  await userEvent.click(await scopeOption("Branch vs base"));
   await expect.poll(() => diffs(host).some((f) => f.scope === "branch" && f.baseRef === undefined)).toBe(true);
-  await expect.poll(() => row.querySelector('[aria-label^="Diff scope:"]')?.textContent).toBe("Branch vs base");
+  await expect.poll(() => scopeButton(row)?.textContent).toBe("Branch vs base");
   // The header names the comparison as v1 does: the branch against its base.
   await expect.poll(() => row.querySelector('[aria-label="Comparing feature against origin/main"]') !== null).toBe(true);
   // The base picker lists the folder's branches (list_refs) and a pick reads the list again with that base.
   const picker = row.querySelector<HTMLElement>('[aria-label^="Change comparison target."]');
   expect(picker).not.toBeNull();
   await userEvent.click(picker!);
-  const release = await expect.poll(() => [...document.querySelectorAll<HTMLElement>('[role="option"]')].find((n) => n.textContent?.includes("release")))
-    .toBeDefined().then(() => [...document.querySelectorAll<HTMLElement>('[role="option"]')].find((n) => n.textContent?.includes("release"))!);
-  await userEvent.click(release);
+  const release = () => [...document.querySelectorAll<HTMLElement>('[role="option"]')]
+    .find((n) => n.textContent?.includes("release"));
+  await expect.poll(release).toBeDefined();
+  await userEvent.click(release()!);
   await expect.poll(() => diffs(host).some((f) => f.scope === "branch" && typeof f.baseRef === "string" && f.baseRef.includes("release"))).toBe(true);
   expect(host.sent.some((f) => f.type === "list_refs")).toBe(true);
 });
@@ -401,7 +412,7 @@ it("expands unchanged context lines in DiffPanel via vcs_diff_file_contents", as
     "",
   ].join("\n");
 
-  const { host, row } = mount("t-changes-expand-context", "open", { kind: "user", parent: null }, (h) => {
+  const { host, row, shown } = mount("t-changes-expand-context", "open", { kind: "user", parent: null }, (h) => {
     h.patchOverride = (p) => (p === "src/a.ts" ? partialPatch : undefined);
     h.fileContentsOverride = (f) =>
       f.newPath === "src/a.ts"
@@ -409,25 +420,12 @@ it("expands unchanged context lines in DiffPanel via vcs_diff_file_contents", as
         : undefined;
   });
 
-  const shown = () => [...row.querySelectorAll("diffs-container")].map((c) => c.shadowRoot?.textContent ?? "").join(" ");
   await expect.poll(shown).toContain("src/a.ts");
 
   // Files start collapsed; expand src/a.ts first.
-  const toggleBtn = await expect
-    .poll(() => {
-      for (const btn of row.querySelectorAll<HTMLButtonElement>('button[aria-expanded="false"]')) {
-        if (btn.getAttribute("aria-label")?.includes("src/a.ts")) return btn;
-      }
-      return null;
-    })
-    .not.toBeNull()
-    .then(() => {
-      for (const btn of row.querySelectorAll<HTMLButtonElement>('button[aria-expanded="false"]')) {
-        if (btn.getAttribute("aria-label")?.includes("src/a.ts")) return btn;
-      }
-      return null;
-    });
-  await userEvent.click(toggleBtn!);
+  const toggle = () => row.querySelector<HTMLButtonElement>('button[aria-expanded="false"][aria-label*="src/a.ts"]');
+  await expect.poll(toggle).not.toBeNull();
+  await userEvent.click(toggle()!);
 
   await expect.poll(shown).toContain("context-line-30-changed");
   expect(shown()).not.toContain("context-line-20");
@@ -451,19 +449,16 @@ const LINKED_PR = {
   host: "github.com", repository: "goat-si/goat", number: 4630, url: "https://github.com/goat-si/goat/pull/4630",
   state: "open", title: "C-3b UI", headBranch: "feature", baseBranch: "main", isDraft: false,
 } as NonNullable<ThreadCard["pullRequests"]>[number];
-const scopeItem = (label: string) =>
-  [...document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')].find((n) => n.textContent?.trim().startsWith(label));
 
 it("Pull request reads the pr scope of the linked pull request and reads it again when the host's refresh epoch moves", async () => {
-  const { host, row } = mount("t-changes-pr", "open", { pullRequests: [LINKED_PR] }, (h) => { h.prTracking = true; });
-  const trigger = await expect.poll(() => row.querySelector<HTMLElement>('[aria-label^="Diff scope:"]')).not.toBeNull()
-    .then(() => row.querySelector<HTMLElement>('[aria-label^="Diff scope:"]')!);
+  const { host, row, shown } = mount("t-changes-pr", "open", { pullRequests: [LINKED_PR] }, (h) => { h.prTracking = true; });
+  const trigger = await scopeTrigger(row);
   await expect.poll(() => trigger.textContent).toBe("Branch vs base");
   await userEvent.click(trigger);
-  const item = await expect.poll(() => scopeItem("Pull request")).toBeDefined().then(() => scopeItem("Pull request")!);
+  const item = await scopeOption("Pull request");
   expect(item.getAttribute("aria-disabled")).not.toBe("true");
   // The menu keeps v1's order and adds the pull request after Branch vs base.
-  expect([...document.querySelectorAll('[role="menuitemradio"]')].map((n) => n.textContent?.trim()).slice(0, 7))
+  expect(scopeItems().map((n) => n.textContent?.trim()).slice(0, 7))
     .toEqual(["This turn", "Thread", "Uncommitted", "Staged", "Unstaged", "Branch vs base", "Pull request #4630"]);
   await userEvent.click(item);
   await expect.poll(() => diffs(host).some((f) => f.scope === "pr" && f.threadId === "t-changes-pr")).toBe(true);
@@ -475,7 +470,6 @@ it("Pull request reads the pr scope of the linked pull request and reads it agai
   // Each file's patch is its own read over the listed commit range.
   await expect.poll(() => new Set(patches(host).filter((f) => f.from === FROM && f.to === TO).map((f) => f.paths[0])))
     .toEqual(new Set(FILES.map((f) => f.path)));
-  const shown = () => [...row.querySelectorAll("diffs-container")].map((c) => c.shadowRoot?.textContent ?? "").join(" ");
   await expect.poll(shown).toContain("src/new.ts");
   expect(localStorage.getItem("goat:diff-panel-state:v1")).toContain('"pr"');
 
@@ -493,10 +487,9 @@ it("Pull request reads the pr scope of the linked pull request and reads it agai
 
 it("Pull request is disabled with its reason when the thread has no linked pull request", async () => {
   const { host, row } = mount("t-changes-pr-none");
-  const trigger = await expect.poll(() => row.querySelector<HTMLElement>('[aria-label^="Diff scope:"]')).not.toBeNull()
-    .then(() => row.querySelector<HTMLElement>('[aria-label^="Diff scope:"]')!);
+  const trigger = await scopeTrigger(row);
   await userEvent.click(trigger);
-  const item = await expect.poll(() => scopeItem("Pull request")).toBeDefined().then(() => scopeItem("Pull request")!);
+  const item = await scopeOption("Pull request");
   expect(item.getAttribute("aria-disabled")).toBe("true");
   expect(item.textContent).toContain("No linked pull request");
   await userEvent.click(item, { force: true });
@@ -605,7 +598,7 @@ it("keeps every tool in place at the default width in a scope without branch nam
   const { row } = mount("t-worker-tools", "open", { kind: "worker" });
   row.style.width = "540px";
   await expect.poll(() => row.querySelectorAll("diffs-container").length).toBeGreaterThan(0);
-  expect(row.querySelector('[aria-label^="Diff scope:"]')?.textContent).toBe("This turn");
+  expect(scopeButton(row)?.textContent).toBe("This turn");
   expect(stripTools(row)).toEqual(ALL_TOOLS);
   expect(moreTools(row)).toBeNull();
 });

@@ -3,16 +3,14 @@ import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
-  ClientFrame,
   GitStatusResult,
   HostFrame,
   PullRequestDetail,
   PullRequestSummary,
 } from "@goat2/contracts-rs";
-import { HostClient } from "../host/client.ts";
+import type { HostClient } from "../host/client.ts";
 import { HostProvider } from "../host/HostProvider.tsx";
-import { memoryStorage } from "../host/outbox.ts";
-import type { ConnectionState, Transport } from "../host/transport.ts";
+import { makeHarness } from "./testing/forgePortTestHarness.ts";
 import { V1Boundary } from "../V1Boundary.tsx";
 import {
   installForgePort,
@@ -90,144 +88,138 @@ function GenerationReady({ children }: { readonly children: ReactNode }) {
   return <HostProvider value={{ client: generationReadyClient, now: () => new Date(), desktop: false, build: null }}>{children}</HostProvider>;
 }
 
+async function renderAndFlush(ui: ReactNode) {
+  await act(async () => root.render(ui));
+  await flush();
+}
+
+async function clickAndFlush(target: HTMLElement | null | undefined) {
+  if (!target) throw new Error("Missing Forge click target");
+  await act(async () => target.click());
+  await flush();
+}
+
+async function renderGitToolbar(options: {
+  gitStatus?: GitStatusResult;
+  onOpenPullRequest?: (pr: PullRequestSummary) => void;
+} = {}) {
+  const { gitStatus, ...controlProps } = options;
+  const actions: ForgeGitActionInput[] = [];
+  installForgePort(
+    createTestForgePort({
+      enabled: true,
+      ...(gitStatus ? { gitStatus } : {}),
+      onGitAction: (input) => actions.push(input),
+    }),
+  );
+  await renderAndFlush(
+    <GenerationReady>
+      <V1Boundary>
+        <V1GitActionsControl threadId="t1" gitCwd="/repo" displayMode="toolbar" {...controlProps} />
+      </V1Boundary>
+    </GenerationReady>,
+  );
+  return actions;
+}
+
+function openGitMenu() {
+  return clickAndFlush(container.querySelector<HTMLButtonElement>('[aria-label="Git action options"]'));
+}
+
+function dialogButton(label: string) {
+  return [...document.body.querySelectorAll("button")].find((button) => button.textContent?.trim() === label);
+}
+
+function prSummary(number: number) {
+  return (
+    <V1Boundary>
+      <V1PullRequestDetailSurface
+        threadId="t1"
+        cwd="/repo"
+        reference={{ host: "github.com", repository: "goat-si/goat", number }}
+        detailTab="summary"
+        visible
+        onChangeDetailTab={() => {}}
+        onBackToList={() => {}}
+      />
+    </V1Boundary>
+  );
+}
+
 describe("S12 Forge UI components (bound to @goat2/contracts-rs)", () => {
   it("hides GitActionsControl and ThreadPrChip when host forge capability is disabled", async () => {
     installForgePort(createTestForgePort({ enabled: false }));
-    await act(async () => {
-      root.render(
-        <V1Boundary>
-          <V1GitActionsControl threadId="t1" gitCwd="/repo" displayMode="toolbar" />
-          <V1ThreadPrChip threadId="t1" cwd="/repo" onOpenPullRequest={() => {}} />
-        </V1Boundary>,
-      );
-    });
-    await flush();
+    await renderAndFlush(
+      <V1Boundary>
+        <V1GitActionsControl threadId="t1" gitCwd="/repo" displayMode="toolbar" />
+        <V1ThreadPrChip threadId="t1" cwd="/repo" onOpenPullRequest={() => {}} />
+      </V1Boundary>,
+    );
     expect(container.querySelector("[data-git-actions-control]")).toBeNull();
     expect(container.querySelector("[data-thread-pr-chip]")).toBeNull();
   });
 
   it("renders GitActionsControl, executes commit_push_pr, and notifies onOpenPullRequest", async () => {
-    const actions: ForgeGitActionInput[] = [];
     const openedPrs: PullRequestSummary[] = [];
-    installForgePort(createTestForgePort({ enabled: true, onGitAction: (input) => actions.push(input) }));
-
-    await act(async () => {
-      root.render(
-        <GenerationReady><V1Boundary>
-          <V1GitActionsControl
-            threadId="t1"
-            gitCwd="/repo"
-            displayMode="toolbar"
-            onOpenPullRequest={(pr) => openedPrs.push(pr)}
-          />
-        </V1Boundary></GenerationReady>,
-      );
-    });
-    await flush();
+    const actions = await renderGitToolbar({ onOpenPullRequest: (pr) => openedPrs.push(pr) });
 
     const control = container.querySelector("[data-git-actions-control]");
     expect(control).not.toBeNull();
     expect(control?.textContent).toContain("Commit, push & PR");
 
     const primary = control?.querySelector("button");
-    await act(async () => {
-      primary?.click();
-    });
-    await flush();
+    await clickAndFlush(primary);
     expect(actions).toHaveLength(1);
     expect(actions[0]?.action).toBe("commit_push_pr");
     expect(openedPrs.map((pr) => pr.number)).toEqual([7712]);
   });
 
   it("prompts for confirmation before pushing on the default branch", async () => {
-    const actions: ForgeGitActionInput[] = [];
-    installForgePort(
-      createTestForgePort({
-        enabled: true,
-        gitStatus: {
-          isRepo: true,
-          refName: "main",
-          isDefaultRef: true,
-          hasUpstream: true,
-          hasPrimaryRemote: true,
-          aheadCount: 1,
-          behindCount: 0,
-          aheadOfDefaultCount: 0,
-          hasWorkingTreeChanges: true,
-          workingTree: {
-            rootPath: "/repo",
-            files: [{ path: "README.md", insertions: 2, deletions: 0 }],
-            insertions: 2,
-            deletions: 0,
-          },
-          pr: null,
+    const actions = await renderGitToolbar({
+      gitStatus: {
+        isRepo: true,
+        refName: "main",
+        isDefaultRef: true,
+        hasUpstream: true,
+        hasPrimaryRemote: true,
+        aheadCount: 1,
+        behindCount: 0,
+        aheadOfDefaultCount: 0,
+        hasWorkingTreeChanges: true,
+        workingTree: {
+          rootPath: "/repo",
+          files: [{ path: "README.md", insertions: 2, deletions: 0 }],
+          insertions: 2,
+          deletions: 0,
         },
-        onGitAction: (input) => actions.push(input),
-      }),
-    );
-
-    await act(async () => {
-      root.render(
-        <GenerationReady><V1Boundary>
-          <V1GitActionsControl threadId="t1" gitCwd="/repo" displayMode="toolbar" />
-        </V1Boundary></GenerationReady>,
-      );
+        pr: null,
+      },
     });
-    await flush();
 
     const primary = container.querySelector<HTMLButtonElement>("[data-git-actions-control] button");
-    await act(async () => {
-      primary?.click();
-    });
-    await flush();
+    await clickAndFlush(primary);
 
     expect(actions).toHaveLength(0);
     expect(document.body.textContent).toContain("Commit & push to default ref?");
   });
 
   it("sends prDraft: true (NOT draft) when creating a draft PR from the Create PR modal", async () => {
-    const actions: ForgeGitActionInput[] = [];
-    installForgePort(createTestForgePort({ enabled: true, onGitAction: (input) => actions.push(input) }));
-
-    await act(async () => {
-      root.render(
-        <GenerationReady><V1Boundary>
-          <V1GitActionsControl threadId="t1" gitCwd="/repo" displayMode="toolbar" />
-        </V1Boundary></GenerationReady>,
-      );
-    });
-    await flush();
-
-    const menuTrigger = container.querySelector<HTMLButtonElement>('[aria-label="Git action options"]');
-    await act(async () => {
-      menuTrigger?.click();
-    });
-    await flush();
+    const actions = await renderGitToolbar();
+    await openGitMenu();
 
     const createPrItem = [...document.body.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
       (item) => item.textContent?.trim() === "Create PR",
     );
     expect(createPrItem).not.toBeNull();
-    await act(async () => {
-      createPrItem?.click();
-    });
-    await flush();
+    await clickAndFlush(createPrItem);
 
     const draftCheckbox = document.body.querySelector<HTMLElement>('[aria-label="Create as draft"]');
     expect(draftCheckbox).not.toBeNull();
-    await act(async () => {
-      draftCheckbox?.click();
-    });
-    await flush();
+    await clickAndFlush(draftCheckbox);
 
-    const submitBtn = [...document.body.querySelectorAll<HTMLButtonElement>("button")].find(
-      (btn) => btn.textContent?.trim() === "Create draft PR",
-    );
+    const submitBtn = dialogButton("Create draft PR");
     expect(submitBtn).not.toBeNull();
-    await act(async () => {
-      submitBtn?.click();
-    });
-    await flush();
+    await clickAndFlush(submitBtn);
 
     expect(actions).toHaveLength(1);
     expect(actions[0]).toMatchObject({ action: "create_pr", prDraft: true });
@@ -248,22 +240,18 @@ describe("S12 Forge UI components (bound to @goat2/contracts-rs)", () => {
       },
     });
 
-    await act(async () => {
-      root.render(
-        <V1Boundary>
-          <V1ThreadPrChip threadId="t1" cwd="/repo" onOpenPullRequest={(pr) => opened.push(pr)} />
-        </V1Boundary>,
-      );
-    });
-    await flush();
+    await renderAndFlush(
+      <V1Boundary>
+        <V1ThreadPrChip threadId="t1" cwd="/repo" onOpenPullRequest={(pr) => opened.push(pr)} />
+      </V1Boundary>,
+    );
 
     const chip = container.querySelector("[data-thread-pr-chip]");
     expect(chip?.textContent).toContain("#7712");
     expect(chip?.textContent).toContain("Checks failing");
 
     const checksTrigger = container.querySelector<HTMLButtonElement>("[data-thread-pr-checks-trigger]");
-    await act(async () => { checksTrigger?.click(); });
-    await flush();
+    await clickAndFlush(checksTrigger);
     // Live pull_request_changed frames update the open checks popover.
     const passingDetail: PullRequestDetail = {
       ...PR_DETAIL,
@@ -294,19 +282,16 @@ describe("S12 Forge UI components (bound to @goat2/contracts-rs)", () => {
     const openDiff = vi.fn();
     installForgePort(createTestForgePort({ enabled: true }));
 
-    await act(async () => {
-      root.render(
-        <V1Boundary>
-          <V1PullRequestsSurface
-            threadId="t1"
-            cwd="/repo"
-            visible
-            onSelectPullRequest={(pr) => selected.push(pr)}
-          />
-        </V1Boundary>,
-      );
-    });
-    await flush();
+    await renderAndFlush(
+      <V1Boundary>
+        <V1PullRequestsSurface
+          threadId="t1"
+          cwd="/repo"
+          visible
+          onSelectPullRequest={(pr) => selected.push(pr)}
+        />
+      </V1Boundary>,
+    );
 
     expect(container.textContent).toContain("Linked to this thread");
     expect(container.textContent).toContain("#7712");
@@ -340,10 +325,7 @@ describe("S12 Forge UI components (bound to @goat2/contracts-rs)", () => {
       </V1Boundary>
     );
 
-    await act(async () => {
-      root.render(renderDetail());
-    });
-    await flush();
+    await renderAndFlush(renderDetail());
 
     expect(container.textContent).toContain("Lifts GitActionsControl, PR chip, and Pull Requests tab.");
     expect(container.textContent).toContain("unit-tests");
@@ -358,17 +340,11 @@ describe("S12 Forge UI components (bound to @goat2/contracts-rs)", () => {
 
     // Legacy "guide" tab selection falls back cleanly to Summary instead of rendering a dead-end view.
     activeTab = "guide";
-    await act(async () => {
-      root.render(renderDetail());
-    });
-    await flush();
+    await renderAndFlush(renderDetail());
     expect(container.textContent).toContain("Lifts GitActionsControl, PR chip, and Pull Requests tab.");
 
     activeTab = "code";
-    await act(async () => {
-      root.render(renderDetail());
-    });
-    await flush();
+    await renderAndFlush(renderDetail());
     expect(container.textContent).toContain("8 changed file(s)");
     const openChangesBtn = [...container.querySelectorAll("button")].find((btn) =>
       btn.textContent?.includes("Open in Changes tab"),
@@ -380,53 +356,22 @@ describe("S12 Forge UI components (bound to @goat2/contracts-rs)", () => {
   });
 
   it("opens Commit modal from dropdown, edits file selection, and submits commit", async () => {
-    const actions: ForgeGitActionInput[] = [];
-    installForgePort(createTestForgePort({ enabled: true, onGitAction: (input) => actions.push(input) }));
-
-    await act(async () => {
-      root.render(
-        <GenerationReady><V1Boundary>
-          <V1GitActionsControl threadId="t1" gitCwd="/repo" displayMode="toolbar" />
-        </V1Boundary></GenerationReady>,
-      );
-    });
-    await flush();
-
-    const menuTrigger = container.querySelector<HTMLButtonElement>('[aria-label="Git action options"]');
-    await act(async () => {
-      menuTrigger?.click();
-    });
-    await flush();
+    const actions = await renderGitToolbar();
+    await openGitMenu();
 
     const commitItem = [...document.body.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
       (item) => item.textContent?.trim() === "Commit",
     );
-    await act(async () => {
-      commitItem?.click();
-    });
-    await flush();
+    await clickAndFlush(commitItem);
 
-    const editBtn = [...document.body.querySelectorAll<HTMLButtonElement>("button")].find(
-      (btn) => btn.textContent?.trim() === "Edit",
-    );
-    await act(async () => {
-      editBtn?.click();
-    });
-    await flush();
+    const editBtn = dialogButton("Edit");
+    await clickAndFlush(editBtn);
 
     const fileCheckbox = document.body.querySelector<HTMLElement>('[aria-label="Include apps/web/src/forge.ts"]');
-    await act(async () => {
-      fileCheckbox?.click();
-    });
-    await flush();
+    await clickAndFlush(fileCheckbox);
 
-    const submitBtn = [...document.body.querySelectorAll<HTMLButtonElement>("button")].find(
-      (btn) => btn.textContent?.trim() === "Commit",
-    );
-    await act(async () => {
-      submitBtn?.click();
-    });
-    await flush();
+    const submitBtn = dialogButton("Commit");
+    await clickAndFlush(submitBtn);
 
     expect(actions).toHaveLength(1);
     expect(actions[0]?.action).toBe("commit");
@@ -438,14 +383,11 @@ describe("S12 Forge UI components (bound to @goat2/contracts-rs)", () => {
     openThreadPullRequestsList(threadId);
 
     installForgePort(createTestForgePort({ enabled: false }));
-    await act(async () => {
-      root.render(
-        <V1Boundary>
-          <V1ThreadRightPanel threadId={threadId} cwd="/repo" container={container} />
-        </V1Boundary>,
-      );
-    });
-    await flush();
+    await renderAndFlush(
+      <V1Boundary>
+        <V1ThreadRightPanel threadId={threadId} cwd="/repo" container={container} />
+      </V1Boundary>,
+    );
     expect(container.querySelector("[data-planned-surface], [data-planned-tag]")).toBeNull();
     expect(container.querySelector('[data-unavailable-surface="pull-requests"]')?.textContent).toBe("Forge integration is not enabled on this host.");
     expect(container.querySelector('[data-right-panel="pull-requests"]')).toBeNull();
@@ -482,30 +424,21 @@ describe("S12 Forge UI components (bound to @goat2/contracts-rs)", () => {
       },
     });
 
-    await act(async () => {
-      root.render(
-        <V1Boundary>
-          <V1ThreadPrChip threadId="thread-a" cwd="/repo-a" onOpenPullRequest={() => {}} />
-        </V1Boundary>,
-      );
-    });
-    await flush();
+    await renderAndFlush(
+      <V1Boundary>
+        <V1ThreadPrChip threadId="thread-a" cwd="/repo-a" onOpenPullRequest={() => {}} />
+      </V1Boundary>,
+    );
 
     const triggerA = container.querySelector<HTMLButtonElement>("[data-thread-pr-checks-trigger]");
-    await act(async () => {
-      triggerA?.click();
-    });
-    await flush();
+    await clickAndFlush(triggerA);
     expect(document.body.textContent).toContain("unit-tests");
 
-    await act(async () => {
-      root.render(
-        <V1Boundary>
-          <V1ThreadPrChip threadId="thread-b" cwd="/repo-b" onOpenPullRequest={() => {}} />
-        </V1Boundary>,
-      );
-    });
-    await flush();
+    await renderAndFlush(
+      <V1Boundary>
+        <V1ThreadPrChip threadId="thread-b" cwd="/repo-b" onOpenPullRequest={() => {}} />
+      </V1Boundary>,
+    );
 
     expect(document.body.querySelector("[data-thread-pr-popover]")).toBeNull();
     const chipB = container.querySelector("[data-thread-pr-chip]");
@@ -514,10 +447,7 @@ describe("S12 Forge UI components (bound to @goat2/contracts-rs)", () => {
     expect(chipB?.textContent).not.toContain("#7712");
 
     const triggerB = container.querySelector<HTMLButtonElement>("[data-thread-pr-checks-trigger]");
-    await act(async () => {
-      triggerB?.click();
-    });
-    await flush();
+    await clickAndFlush(triggerB);
     expect(document.body.textContent).toContain("Loading checks…");
     expect(document.body.textContent).not.toContain("unit-tests");
 
@@ -540,40 +470,10 @@ describe("S12 Forge UI components (bound to @goat2/contracts-rs)", () => {
       },
     });
 
-    await act(async () => {
-      root.render(
-        <V1Boundary>
-          <V1PullRequestDetailSurface
-            threadId="t1"
-            cwd="/repo"
-            reference={{ host: "github.com", repository: "goat-si/goat", number: 7712 }}
-            detailTab="summary"
-            visible
-            onChangeDetailTab={() => {}}
-            onBackToList={() => {}}
-          />
-        </V1Boundary>,
-      );
-    });
-    await flush();
+    await renderAndFlush(prSummary(7712));
     expect(container.textContent).toContain("S12 forge UI slice");
 
-    await act(async () => {
-      root.render(
-        <V1Boundary>
-          <V1PullRequestDetailSurface
-            threadId="t1"
-            cwd="/repo"
-            reference={{ host: "github.com", repository: "goat-si/goat", number: 7799 }}
-            detailTab="summary"
-            visible
-            onChangeDetailTab={() => {}}
-            onBackToList={() => {}}
-          />
-        </V1Boundary>,
-      );
-    });
-    await flush();
+    await renderAndFlush(prSummary(7799));
 
     expect(container.textContent).toContain("Loading pull request…");
     expect(container.textContent).not.toContain("S12 forge UI slice");
@@ -607,87 +507,36 @@ describe("S12 Forge UI components (bound to @goat2/contracts-rs)", () => {
     });
 
     // 1. V1PullRequestsSurface: initial (undefined) -> explicit refresh (true) -> thread re-read (undefined)
-    await act(async () => {
-      root.render(
-        <V1Boundary>
-          <V1PullRequestsSurface threadId="t1" cwd="/repo" visible onSelectPullRequest={() => {}} />
-        </V1Boundary>,
-      );
-    });
-    await flush();
+    await renderAndFlush(
+      <V1Boundary>
+        <V1PullRequestsSurface threadId="t1" cwd="/repo" visible onSelectPullRequest={() => {}} />
+      </V1Boundary>,
+    );
 
     const listRefreshBtn = container.querySelector<HTMLButtonElement>('[aria-label="Refresh pull requests"]');
-    await act(async () => {
-      listRefreshBtn?.click();
-    });
-    await flush();
+    await clickAndFlush(listRefreshBtn);
 
-    await act(async () => {
-      root.render(
-        <V1Boundary>
-          <V1PullRequestsSurface threadId="t2" cwd="/repo" visible onSelectPullRequest={() => {}} />
-        </V1Boundary>,
-      );
-    });
-    await flush();
+    await renderAndFlush(
+      <V1Boundary>
+        <V1PullRequestsSurface threadId="t2" cwd="/repo" visible onSelectPullRequest={() => {}} />
+      </V1Boundary>,
+    );
     expect(threadRefreshFlags).toEqual([undefined, true, undefined]);
 
     // 2. V1PullRequestDetailSurface: initial (undefined) -> explicit refresh (true) -> reference switch (undefined)
-    await act(async () => {
-      root.render(
-        <V1Boundary>
-          <V1PullRequestDetailSurface
-            threadId="t1"
-            cwd="/repo"
-            reference={{ host: "github.com", repository: "goat-si/goat", number: 7712 }}
-            detailTab="summary"
-            visible
-            onChangeDetailTab={() => {}}
-            onBackToList={() => {}}
-          />
-        </V1Boundary>,
-      );
-    });
-    await flush();
+    await renderAndFlush(prSummary(7712));
 
     const detailRefreshBtn = container.querySelector<HTMLButtonElement>('[aria-label="Refresh pull request"]');
-    await act(async () => {
-      detailRefreshBtn?.click();
-    });
-    await flush();
+    await clickAndFlush(detailRefreshBtn);
 
-    await act(async () => {
-      root.render(
-        <V1Boundary>
-          <V1PullRequestDetailSurface
-            threadId="t1"
-            cwd="/repo"
-            reference={{ host: "github.com", repository: "goat-si/goat", number: 7799 }}
-            detailTab="summary"
-            visible
-            onChangeDetailTab={() => {}}
-            onBackToList={() => {}}
-          />
-        </V1Boundary>,
-      );
-    });
-    await flush();
+    await renderAndFlush(prSummary(7799));
     expect(detailRefreshFlags).toEqual([undefined, true, undefined]);
   });
 
   it("keeps useForgeCapability and useForgePort subscribed stably across re-renders without subscribe_host_status thrashing", async () => {
     installForgePort(null);
-    const sent: ClientFrame[] = [];
-    let frameCb: ((frame: HostFrame) => void) | null = null;
-    let stateCb: ((state: ConnectionState) => void) | null = null;
-    const transport: Transport = {
-      send(frame) { sent.push(frame); },
-      onFrame(cb) { frameCb = cb; return () => { frameCb = null; }; },
-      onState(cb) { stateCb = cb; return () => { stateCb = null; }; },
-      close() {},
-    } as Omit<Transport, "state"> as Transport;
-    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null } as unknown as ConstructorParameters<typeof HostClient>[1]);
-    (stateCb as ((state: ConnectionState) => void) | null)?.("open");
+    const { sent, client, open, emit } = makeHarness();
+    open();
 
     function Probe({ tick }: { readonly tick: number }) {
       const cap = useForgeCapability(client);
@@ -702,10 +551,10 @@ describe("S12 Forge UI components (bound to @goat2/contracts-rs)", () => {
 
     const subFrames = sent.filter((f) => f.type === "subscribe_host_status");
     expect(subFrames).toHaveLength(1);
-    const subId = (subFrames[0] as Extract<ClientFrame, { type: "subscribe_host_status" }>).subId;
+    const subId = subFrames[0]!.subId;
 
     await act(async () => {
-      frameCb?.({ type: "host_status", subId, forge: true } as unknown as HostFrame);
+      emit({ type: "host_status", subId, forge: true } as unknown as HostFrame);
     });
     await flush();
     expect(container.querySelector("[data-probe]")?.getAttribute("data-probe")).toMatch(/^1:1:1:/);
@@ -750,30 +599,24 @@ describe("S12 Forge UI components (bound to @goat2/contracts-rs)", () => {
       },
     });
 
-    await act(async () => {
-      root.render(
-        <V1Boundary>
-          <V1ThreadPrChip threadId="t1" cwd="/repo-a" onOpenPullRequest={() => {}} />
-          <V1GitActionsControl threadId="t1" gitCwd="/repo-a" />
-        </V1Boundary>,
-      );
-    });
-    await flush();
+    await renderAndFlush(
+      <V1Boundary>
+        <V1ThreadPrChip threadId="t1" cwd="/repo-a" onOpenPullRequest={() => {}} />
+        <V1GitActionsControl threadId="t1" gitCwd="/repo-a" />
+      </V1Boundary>,
+    );
     await act(async () => { container.querySelector<HTMLButtonElement>("[data-thread-pr-checks-trigger]")?.click(); });
     expect(subCalls).toEqual([{ cwd: "/repo-a", number: 7712 }]);
     expect(container.querySelector("[data-git-actions-control]")?.textContent).toContain("Commit");
 
     // Switch to t2 / /repo-b in place while new requests are still pending:
     // Chip must NEVER subscribe with old #7712 + /repo-b, and GitActionsControl must clear old status immediately.
-    await act(async () => {
-      root.render(
-        <V1Boundary>
-          <V1ThreadPrChip threadId="t2" cwd="/repo-b" onOpenPullRequest={() => {}} />
-          <V1GitActionsControl threadId="t2" gitCwd="/repo-b" />
-        </V1Boundary>,
-      );
-    });
-    await flush();
+    await renderAndFlush(
+      <V1Boundary>
+        <V1ThreadPrChip threadId="t2" cwd="/repo-b" onOpenPullRequest={() => {}} />
+        <V1GitActionsControl threadId="t2" gitCwd="/repo-b" />
+      </V1Boundary>,
+    );
 
     expect(subCalls).toEqual([{ cwd: "/repo-a", number: 7712 }]);
     expect(container.querySelector("[data-thread-pr-chip]")).toBeNull();
@@ -825,24 +668,7 @@ describe("S12 Forge UI components (bound to @goat2/contracts-rs)", () => {
       }),
     );
 
-    const renderPr = (prNumber: number) => (
-      <V1Boundary>
-        <V1PullRequestDetailSurface
-          threadId="t1"
-          cwd="/repo"
-          reference={{ host: "github.com", repository: "goat-si/goat", number: prNumber }}
-          detailTab="summary"
-          visible
-          onChangeDetailTab={() => {}}
-          onBackToList={() => {}}
-        />
-      </V1Boundary>
-    );
-
-    await act(async () => {
-      root.render(renderPr(7712));
-    });
-    await flush();
+    await renderAndFlush(prSummary(7712));
 
     const bodyEl = container.querySelector("[data-pr-detail-body]");
     expect(bodyEl).not.toBeNull();
@@ -870,7 +696,7 @@ describe("S12 Forge UI components (bound to @goat2/contracts-rs)", () => {
           },
         }),
       );
-      root.render(renderPr(7713));
+      root.render(prSummary(7713));
     });
     await flush();
 
@@ -900,16 +726,13 @@ describe("S12 Forge UI components (bound to @goat2/contracts-rs)", () => {
       },
     });
 
-    await act(async () => {
-      root.render(
-        <V1Boundary>
-          <V1ThreadPrChip threadId="t-multi" cwd="/repo" currentBranch="feat/current" onOpenPullRequest={(pr) => opened.push(pr)} />
-          <V1PullRequestsSurface threadId="t-multi" cwd="/repo" visible onSelectPullRequest={(pr) => opened.push(pr)} />
-          <ThreadDetailsPrRows threadRef={{ environmentId: EnvironmentId.make("goat2"), threadId: ThreadId.make("t-multi") }} currentBranch="feat/current" />
-        </V1Boundary>,
-      );
-    });
-    await flush();
+    await renderAndFlush(
+      <V1Boundary>
+        <V1ThreadPrChip threadId="t-multi" cwd="/repo" currentBranch="feat/current" onOpenPullRequest={(pr) => opened.push(pr)} />
+        <V1PullRequestsSurface threadId="t-multi" cwd="/repo" visible onSelectPullRequest={(pr) => opened.push(pr)} />
+        <ThreadDetailsPrRows threadRef={{ environmentId: EnvironmentId.make("goat2"), threadId: ThreadId.make("t-multi") }} currentBranch="feat/current" />
+      </V1Boundary>,
+    );
 
     // Chip renders current-branch PR #123 first with `· +2`, single worst-state dot (`destructive` from #125), and descriptive aria-label.
     const chip = container.querySelector("[data-thread-pr-chip]");
@@ -922,10 +745,7 @@ describe("S12 Forge UI components (bound to @goat2/contracts-rs)", () => {
     expect(checksTrigger?.getAttribute("aria-label")).toContain("Checks failing");
 
     // Popover switcher lists all 3 linked PRs, previews checks on hover/focus, and opens PR detail directly on click.
-    await act(async () => {
-      checksTrigger?.click();
-    });
-    await flush();
+    await clickAndFlush(checksTrigger);
     expect(document.body.querySelector("[data-thread-pr-switcher]")).not.toBeNull();
     expect(document.body.textContent).toContain("check-123");
 

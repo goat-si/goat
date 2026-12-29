@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, createElement } from "react";
+import { act, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EnvironmentId, ProjectId, type ProjectEntry } from "@goat2/contracts";
@@ -17,6 +17,7 @@ import { clearPalettePortStateForTests, installPalettePort } from "../palette/pa
 import type {
   HostThreadSearcher,
   PaletteThreadSearchRequest,
+  PaletteThreadSearchMatch,
 } from "../palette/search.ts";
 import {
   useProjectPathSearch,
@@ -28,13 +29,29 @@ import {
 
 const ENVS = [GOAT2_ENVIRONMENT_ID] as const;
 
-type SearchOutput = ReturnType<typeof useThreadSearch>;
+function renderSearch(root: Root, client: HostClient | null, probe: ReactElement) {
+  return act(async () => {
+    root.render(client ? (
+      <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
+        {probe}
+      </HostProvider>
+    ) : probe);
+  });
+}
+
+function advance(ms: number) {
+  return act(async () => {
+    await vi.advanceTimersByTimeAsync(ms);
+  });
+}
 
 describe("useThreadSearch seam (queries.ts)", () => {
   let container: HTMLDivElement;
   let root: Root;
+  let latest: ReturnType<typeof useThreadSearch> | null;
 
   beforeEach(() => {
+    latest = null;
     vi.useFakeTimers();
     clearPalettePortStateForTests();
     container = document.createElement("div");
@@ -62,13 +79,46 @@ describe("useThreadSearch seam (queries.ts)", () => {
     return client;
   }
 
-  async function renderAndSettle(element: ReturnType<typeof createElement>): Promise<void> {
-    await act(async () => {
-      root.render(element);
+  type Scope = ThreadSearchScope | (() => ThreadSearchScope);
+
+  function ThreadSearch({ query, options }: { query: string; options: Scope | undefined }) {
+    latest = useThreadSearch(ENVS, query, typeof options === "function" ? options() : options);
+    return null;
+  }
+
+  async function renderQuery(client: HostClient | null, query: string, options?: Scope) {
+    await renderSearch(root, client, <ThreadSearch query={query} options={options} />);
+    await advance(250);
+  }
+
+  function offlineClient() {
+    return new HostClient(new OfflineTransport(), { outbox: memoryStorage(), cache: null, demo: null });
+  }
+
+  function installSearcher(connected: boolean, searcher: HostThreadSearcher) {
+    installPalettePort({
+      browse: async () => ({ error: { message: "unused" } }),
+      openProjectFolder: async () => ({ error: "unused" }),
+      cards: () => ({}),
+      openThread: () => {},
+      openNewThread: () => {},
+      openBot: () => {},
+      projectsUnavailable: () => null,
+      connected,
+      bots: [],
+      searcher,
     });
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(250);
-    });
+  }
+
+  function hit(threadId: string, title: string, snippet: string, fields: Partial<PaletteThreadSearchMatch>) {
+    return {
+      threadId,
+      title,
+      snippet,
+      updatedAt: "2026-11-30T12:00:00.000Z",
+      source: "assistant_message",
+      ...fields,
+    } satisfies PaletteThreadSearchMatch;
   }
 
   it("works directly via HostClient even when V1CommandPalette is unmounted (palettePort is null)", async () => {
@@ -76,32 +126,15 @@ describe("useThreadSearch seam (queries.ts)", () => {
     const client = await makeConnectedClient(async (request) => {
       requests.push(request);
       return {
-        matches: [
-          {
-            threadId: "t-host-1",
-            projectId: "proj-alpha",
-            title: "Alpha thread",
-            updatedAt: "2026-11-30T12:00:00.000Z",
-            source: "user_message",
-            snippet: "Matched via direct host client",
-            messageId: "m-1",
-          },
-        ],
+        matches: [hit("t-host-1", "Alpha thread", "Matched via direct host client", {
+          projectId: "proj-alpha",
+          source: "user_message",
+          messageId: "m-1",
+        })],
       };
     });
 
-    let latest: SearchOutput | null = null as SearchOutput | null;
-    function Harness({ query, options }: { query: string; options?: ThreadSearchScope }) {
-      latest = useThreadSearch(ENVS, query, options);
-      return null;
-    }
-
-    await renderAndSettle(
-      createElement(HostProvider, {
-        value: { client, now: () => new Date(), desktop: false, build: null },
-        children: createElement(Harness, { query: "direct" }),
-      }),
-    );
+    await renderQuery(client, "direct");
 
     expect(requests).toHaveLength(1);
     expect(requests[0]?.query).toBe("direct");
@@ -119,57 +152,18 @@ describe("useThreadSearch seam (queries.ts)", () => {
       requests.push(request);
       return {
         matches: [
-          {
-            threadId: "t-p1",
-            projectId: "proj-1",
-            title: "Project 1",
-            updatedAt: "2026-11-30T12:00:00.000Z",
-            source: "assistant_message",
-            snippet: "Billing match in proj-1",
-          },
-          {
-            threadId: "t-p2",
-            projectId: "proj-2",
-            title: "Project 2",
-            updatedAt: "2026-11-30T12:00:00.000Z",
-            source: "assistant_message",
-            snippet: "Billing match in proj-2",
-          },
-          {
-            threadId: "t-p3",
-            projectId: "proj-3",
-            title: "Project 3",
-            updatedAt: "2026-11-30T12:00:00.000Z",
-            source: "assistant_message",
-            snippet: "Billing match in proj-3",
-          },
-          {
-            threadId: "t-ungrouped",
-            title: "Ungrouped",
+          ...[1, 2, 3].map((n) =>
+            hit(`t-p${n}`, `Project ${n}`, `Billing match in proj-${n}`, { projectId: `proj-${n}` }),
+          ),
+          hit("t-ungrouped", "Ungrouped", "Billing match without projectId", {
             updatedAt: "2026-11-30T12:01:00.000Z",
-            source: "assistant_message",
-            snippet: "Billing match without projectId",
-          },
+          }),
         ],
       };
     });
 
-    let latest: SearchOutput | null = null as SearchOutput | null;
-    function Harness({ query, options }: { query: string; options?: ThreadSearchScope }) {
-      latest = useThreadSearch(ENVS, query, options);
-      return null;
-    }
-
     // 1. Single project scope forwards wire projectIds: ["proj-1"], drops ungrouped & other projects.
-    await renderAndSettle(
-      createElement(HostProvider, {
-        value: { client, now: () => new Date(), desktop: false, build: null },
-        children: createElement(Harness, {
-          query: "billing",
-          options: { projectIds: [ProjectId.make("proj-1")] },
-        }),
-      }),
-    );
+    await renderQuery(client, "billing", { projectIds: [ProjectId.make("proj-1")] });
 
     expect(requests).toHaveLength(1);
     expect(requests[0]?.projectIds).toEqual(["proj-1"]);
@@ -177,15 +171,9 @@ describe("useThreadSearch seam (queries.ts)", () => {
     expect(latest?.matches.map((m) => m.threadId)).toEqual(["t-p1"]);
 
     // 2. Multi-project scope forwards all projectIds on the wire and keeps only scoped matches.
-    await renderAndSettle(
-      createElement(HostProvider, {
-        value: { client, now: () => new Date(), desktop: false, build: null },
-        children: createElement(Harness, {
-          query: "billing",
-          options: { projectIds: [ProjectId.make("proj-2"), ProjectId.make("proj-1")] },
-        }),
-      }),
-    );
+    await renderQuery(client, "billing", {
+      projectIds: [ProjectId.make("proj-2"), ProjectId.make("proj-1")],
+    });
 
     expect(requests).toHaveLength(2);
     expect(requests[1]?.projectIds).toEqual(["proj-1", "proj-2"]);
@@ -252,18 +240,7 @@ describe("useThreadSearch seam (queries.ts)", () => {
     const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: null });
     await vi.advanceTimersByTimeAsync(20);
 
-    let latest: SearchOutput | null = null as SearchOutput | null;
-    function Harness() {
-      latest = useThreadSearch(ENVS, "sentinel", { projectIds: [ProjectId.make("proj-target")] });
-      return null;
-    }
-
-    await renderAndSettle(
-      createElement(HostProvider, {
-        value: { client, now: () => new Date(), desktop: false, build: null },
-        children: createElement(Harness),
-      }),
-    );
+    await renderQuery(client, "sentinel", () => ({ projectIds: [ProjectId.make("proj-target")] }));
 
     const sent = fake.received.filter((f) => (f as { type?: string }).type === "search_threads");
     expect(sent).toHaveLength(1);
@@ -281,37 +258,12 @@ describe("useThreadSearch seam (queries.ts)", () => {
   it("filters out source === 'title' instead of coercing it into 'assistant'", async () => {
     const client = await makeConnectedClient(async () => ({
       matches: [
-        {
-          threadId: "t-title-only",
-          projectId: "proj-1",
-          title: "Billing",
-          updatedAt: "2026-11-30T12:00:00.000Z",
-          source: "title",
-          snippet: "Billing",
-        },
-        {
-          threadId: "t-msg",
-          projectId: "proj-1",
-          title: "Ops",
-          updatedAt: "2026-11-30T12:00:00.000Z",
-          source: "assistant_message",
-          snippet: "Billing webhook verified",
-        },
+        hit("t-title-only", "Billing", "Billing", { projectId: "proj-1", source: "title" }),
+        hit("t-msg", "Ops", "Billing webhook verified", { projectId: "proj-1" }),
       ],
     }));
 
-    let latest: SearchOutput | null = null as SearchOutput | null;
-    function Harness({ query }: { query: string }) {
-      latest = useThreadSearch(ENVS, query);
-      return null;
-    }
-
-    await renderAndSettle(
-      createElement(HostProvider, {
-        value: { client, now: () => new Date(), desktop: false, build: null },
-        children: createElement(Harness, { query: "billing" }),
-      }),
-    );
+    await renderQuery(client, "billing");
 
     expect(latest?.matches.map((m) => [m.threadId, m.source])).toEqual([["t-msg", "assistant"]]);
   });
@@ -321,96 +273,39 @@ describe("useThreadSearch seam (queries.ts)", () => {
     const client = await makeConnectedClient(async (request) => {
       queries.push(request.query);
       return {
-        matches: [
-          {
-            threadId: "t-cjk",
-            projectId: "proj-1",
-            title: "CJK thread",
-            updatedAt: "2026-11-30T12:00:00.000Z",
-            source: "user_message",
-            snippet: `Hit for ${request.query}`,
-          },
-        ],
+        matches: [hit("t-cjk", "CJK thread", `Hit for ${request.query}`, {
+          projectId: "proj-1",
+          source: "user_message",
+        })],
       };
     });
 
-    let latest: SearchOutput | null = null as SearchOutput | null;
-    function Harness({ query }: { query: string }) {
-      latest = useThreadSearch(ENVS, query);
-      return null;
-    }
-
-    const renderQuery = async (query: string) => {
-      await renderAndSettle(
-        createElement(HostProvider, {
-          value: { client, now: () => new Date(), desktop: false, build: null },
-          children: createElement(Harness, { query }),
-        }),
-      );
-    };
-
     // 2-char Latin -> skipped (no host RPC spam)
-    await renderQuery("ab");
+    await renderQuery(client, "ab");
     expect(queries).toEqual([]);
     expect(latest?.matches).toEqual([]);
     expect(latest?.isPending).toBe(false);
 
     // 2-char Korean -> triggers remote search
-    await renderQuery("검색");
+    await renderQuery(client, "검색");
     expect(queries).toEqual(["검색"]);
     expect(latest?.matches).toHaveLength(1);
     expect(latest?.matches[0]?.snippet).toBe("Hit for 검색");
 
     // 3-char Latin -> triggers remote search
-    await renderQuery("abc");
+    await renderQuery(client, "abc");
     expect(queries).toEqual(["검색", "abc"]);
     expect(latest?.matches[0]?.snippet).toBe("Hit for abc");
   });
 
   it("still honors an explicit palettePort.searcher override in tests", async () => {
-    const offlineClient = new HostClient(new OfflineTransport(), {
-      outbox: memoryStorage(),
-      cache: null,
-      demo: null,
-    });
+    const client = offlineClient();
     const overrideSearcher = vi.fn<HostThreadSearcher>(async () => ({
-      matches: [
-        {
-          threadId: "t-override",
-          projectId: "proj-1",
-          title: "Override",
-          updatedAt: "2026-11-30T12:00:00.000Z",
-          source: "assistant_message",
-          snippet: "Served by palettePort override",
-        },
-      ],
+      matches: [hit("t-override", "Override", "Served by palettePort override", { projectId: "proj-1" })],
     }));
 
-    installPalettePort({
-      browse: async () => ({ error: { message: "unused" } }),
-      openProjectFolder: async () => ({ error: "unused" }),
-      cards: () => ({}),
-      openThread: () => {},
-      openNewThread: () => {},
-      openBot: () => {},
-      projectsUnavailable: () => null,
-      connected: true,
-      bots: [],
-      searcher: overrideSearcher,
-    });
-
-    let latest: SearchOutput | null = null as SearchOutput | null;
-    function Harness() {
-      latest = useThreadSearch(ENVS, "override");
-      return null;
-    }
-
-    await renderAndSettle(
-      createElement(HostProvider, {
-        value: { client: offlineClient, now: () => new Date(), desktop: false, build: null },
-        children: createElement(Harness),
-      }),
-    );
+    installSearcher(true, overrideSearcher);
+    await renderQuery(client, "override");
 
     expect(overrideSearcher).toHaveBeenCalledTimes(1);
     expect(latest?.matches[0]?.threadId).toBe("t-override");
@@ -418,31 +313,11 @@ describe("useThreadSearch seam (queries.ts)", () => {
 
   it("treats explicit empty projectIds: [] as an empty scope and fires zero remote RPCs", async () => {
     const searcher = vi.fn<HostThreadSearcher>(async () => ({
-      matches: [
-        {
-          threadId: "t-should-not-search",
-          projectId: "proj-1",
-          title: "Unscoped",
-          updatedAt: "2026-11-30T12:00:00.000Z",
-          source: "assistant_message",
-          snippet: "Should never be returned",
-        },
-      ],
+      matches: [hit("t-should-not-search", "Unscoped", "Should never be returned", { projectId: "proj-1" })],
     }));
     const client = await makeConnectedClient(searcher);
 
-    let latest: SearchOutput | null = null as SearchOutput | null;
-    function Harness() {
-      latest = useThreadSearch(ENVS, "billing", { projectIds: [] });
-      return null;
-    }
-
-    await renderAndSettle(
-      createElement(HostProvider, {
-        value: { client, now: () => new Date(), desktop: false, build: null },
-        children: createElement(Harness),
-      }),
-    );
+    await renderQuery(client, "billing", () => ({ projectIds: [] }));
 
     expect(searcher).not.toHaveBeenCalled();
     expect(latest?.matches).toEqual([]);
@@ -452,65 +327,18 @@ describe("useThreadSearch seam (queries.ts)", () => {
   });
 
   it("never treats offline results as settled on reconnect (connected: false -> true) and clears stale hits on searcher swap", async () => {
-    const offlineClient = new HostClient(new OfflineTransport(), {
-      outbox: memoryStorage(),
-      cache: null,
-      demo: null,
-    });
-    const searcherA = vi.fn<HostThreadSearcher>(async (req) => ({
-      matches: [
-        {
-          threadId: "t-from-a",
-          projectId: "proj-1",
-          title: "From A",
-          updatedAt: "2026-11-30T12:00:00.000Z",
-          source: "assistant_message",
-          snippet: `A hit for ${req.query}`,
-        },
-      ],
+    const client = offlineClient();
+    const searcher = (label: "A" | "B") => vi.fn<HostThreadSearcher>(async (req) => ({
+      matches: [hit(`t-from-${label.toLowerCase()}`, `From ${label}`, `${label} hit for ${req.query}`, {
+        projectId: "proj-1",
+      })],
     }));
-    const searcherB = vi.fn<HostThreadSearcher>(async (req) => ({
-      matches: [
-        {
-          threadId: "t-from-b",
-          projectId: "proj-1",
-          title: "From B",
-          updatedAt: "2026-11-30T12:00:00.000Z",
-          source: "assistant_message",
-          snippet: `B hit for ${req.query}`,
-        },
-      ],
-    }));
-
-    const install = (connected: boolean, searcher: HostThreadSearcher) => {
-      installPalettePort({
-        browse: async () => ({ error: { message: "unused" } }),
-        openProjectFolder: async () => ({ error: "unused" }),
-        cards: () => ({}),
-        openThread: () => {},
-        openNewThread: () => {},
-        openBot: () => {},
-        projectsUnavailable: () => null,
-        connected,
-        bots: [],
-        searcher,
-      });
-    };
-
-    let latest: SearchOutput | null = null as SearchOutput | null;
-    function Harness() {
-      latest = useThreadSearch(ENVS, "billing");
-      return null;
-    }
+    const searcherA = searcher("A");
+    const searcherB = searcher("B");
 
     // 1. Start offline -> no RPC, not pending, empty matches.
-    install(false, searcherA);
-    await renderAndSettle(
-      createElement(HostProvider, {
-        value: { client: offlineClient, now: () => new Date(), desktop: false, build: null },
-        children: createElement(Harness),
-      }),
-    );
+    installSearcher(false, searcherA);
+    await renderQuery(client, "billing");
     expect(searcherA).not.toHaveBeenCalled();
     expect(latest?.matches).toEqual([]);
     expect(latest?.isPending).toBe(false);
@@ -519,29 +347,25 @@ describe("useThreadSearch seam (queries.ts)", () => {
 
     // 2. Reconnect (false -> true): render-1 must immediately enter pending (NOT settled empty!).
     await act(async () => {
-      install(true, searcherA);
+      installSearcher(true, searcherA);
     });
     expect(latest?.isPending).toBe(true);
     expect(latest?.allHostsFailed).toBe(false);
     expect(latest?.matches).toEqual([]);
 
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(250);
-    });
+    await advance(250);
     expect(searcherA).toHaveBeenCalledTimes(1);
     expect(latest?.isPending).toBe(false);
     expect(latest?.matches.map((m) => m.threadId)).toEqual(["t-from-a"]);
 
     // 3. Swap searcher (A -> B): render-1 immediately drops stale matches from A and enters pending.
     await act(async () => {
-      install(true, searcherB);
+      installSearcher(true, searcherB);
     });
     expect(latest?.isPending).toBe(true);
     expect(latest?.matches).toEqual([]);
 
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(250);
-    });
+    await advance(250);
     expect(searcherB).toHaveBeenCalledTimes(1);
     expect(latest?.isPending).toBe(false);
     expect(latest?.matches.map((m) => m.threadId)).toEqual(["t-from-b"]);
@@ -550,67 +374,20 @@ describe("useThreadSearch seam (queries.ts)", () => {
   it("requests user non-side-chat hits, filters bot/worker/sideChat defensively, and preserves peer host as environmentId", async () => {
     const searcher = vi.fn<HostThreadSearcher>(async () => ({
       matches: [
-        {
-          threadId: "t-remote",
+        hit("t-remote", "Remote hit", "Peer answer matched billing query", {
           host: "m2",
           hostName: "Mac Studio",
           kind: "user",
-          title: "Remote hit",
-          updatedAt: "2026-11-30T12:00:00.000Z",
-          source: "assistant_message",
-          snippet: "Peer answer matched billing query",
-        },
-        {
-          threadId: "t-bot",
-          kind: "bot",
-          title: "Bot hit",
-          updatedAt: "2026-11-30T12:00:00.000Z",
-          source: "assistant_message",
-          snippet: "Bot billing reply",
-        },
-        {
-          threadId: "t-worker",
-          kind: "worker",
-          title: "Worker hit",
-          updatedAt: "2026-11-30T12:00:00.000Z",
-          source: "assistant_message",
-          snippet: "Worker billing reply",
-        },
-        {
-          threadId: "t-side",
-          kind: "user",
-          sideChat: true,
-          title: "Side hit",
-          updatedAt: "2026-11-30T12:00:00.000Z",
-          source: "assistant_message",
-          snippet: "Side chat billing reply",
-        },
+        }),
+        hit("t-bot", "Bot hit", "Bot billing reply", { kind: "bot" }),
+        hit("t-worker", "Worker hit", "Worker billing reply", { kind: "worker" }),
+        hit("t-side", "Side hit", "Side chat billing reply", { kind: "user", sideChat: true }),
       ],
     }));
 
-    installPalettePort({
-      browse: async () => ({ error: { message: "unused" } }),
-      openProjectFolder: async () => ({ error: "unused" }),
-      cards: () => ({}),
-      openThread: () => {},
-      openNewThread: () => {},
-      openBot: () => {},
-      projectsUnavailable: () => null,
-      connected: true,
-      bots: [],
-      searcher,
-    });
-
-    let latest: SearchOutput | null = null as SearchOutput | null;
-    function Harness() {
-      latest = useThreadSearch(ENVS, "billing");
-      return null;
-    }
-
-    await renderAndSettle(createElement(Harness));
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(250);
-    });
+    installSearcher(true, searcher);
+    await renderQuery(null, "billing");
+    await advance(250);
     expect(searcher).toHaveBeenCalledWith(
       expect.objectContaining({ query: "billing", kinds: ["user"], excludeSideChats: true }),
       expect.any(AbortSignal),
@@ -624,13 +401,18 @@ describe("useThreadSearch seam (queries.ts)", () => {
   });
 });
 
-type PathSearchOutput = ReturnType<typeof useProjectPathSearch>;
+function fileResult(path: string, truncated = false) {
+  const entries: ProjectEntry[] = [{ path, kind: "file" }];
+  return { ok: true, value: { workspaceSearchEntries: { entries, truncated } } } as const;
+}
 
 describe("useProjectPathSearch seam (queries.ts)", () => {
   let container: HTMLDivElement;
   let root: Root;
+  let latest: ReturnType<typeof useProjectPathSearch> | null;
 
   beforeEach(() => {
+    latest = null;
     vi.useFakeTimers();
     clearPalettePortStateForTests();
     setGoat2FilesClient(null);
@@ -669,61 +451,40 @@ describe("useProjectPathSearch seam (queries.ts)", () => {
     };
   }
 
-  it("skips RPC on empty/whitespace queries by default and supports allowEmptyQuery with kind/imageOnly", async () => {
-    const { client, workspaceSearchEntries } = makeFakeSearchClient(async (input) => ({
-      ok: true,
-      value: {
-        workspaceSearchEntries: {
-          entries: [{ path: `match/${input.query || "recent"}.png`, kind: "file" }],
-          truncated: false,
-        },
-      },
-    }));
+  type PathQuery = {
+    target: ProjectPathSearchTarget | string;
+    limit: number;
+    allowEmptyQuery?: boolean | undefined;
+  };
 
-    let latest: PathSearchOutput | null = null as PathSearchOutput | null;
-    function Harness({
-      target,
+  function PathSearch({ target, limit, allowEmptyQuery }: PathQuery) {
+    latest = useProjectPathSearch(
+      typeof target === "string" ? { environmentId: GOAT2_ENVIRONMENT_ID, cwd: "/repo", query: target } : target,
       limit,
-      allowEmptyQuery,
-    }: {
-      target: ProjectPathSearchTarget;
-      limit: number;
-      allowEmptyQuery?: boolean | undefined;
-    }) {
-      latest = useProjectPathSearch(
-        target,
-        limit,
-        allowEmptyQuery !== undefined ? { allowEmptyQuery } : undefined,
-      );
-      return null;
-    }
+      allowEmptyQuery === undefined ? undefined : { allowEmptyQuery },
+    );
+    return null;
+  }
 
-    const renderWith = async (
-      target: ProjectPathSearchTarget,
-      limit = 200,
-      allowEmptyQuery?: boolean,
-    ) => {
-      await act(async () => {
-        root.render(
-          createElement(HostProvider, {
-            value: { client, now: () => new Date(), desktop: false, build: null },
-            children: createElement(Harness, { target, limit, allowEmptyQuery }),
-          }),
-        );
-      });
-    };
+  function renderPath(client: HostClient | null, target: PathQuery["target"], limit = 200, allowEmptyQuery?: boolean) {
+    return renderSearch(root, client, <PathSearch target={target} limit={limit} allowEmptyQuery={allowEmptyQuery} />);
+  }
 
-    await renderWith({ environmentId: GOAT2_ENVIRONMENT_ID, cwd: "/repo", query: "   " });
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(200);
-    });
+  it("skips RPC on empty/whitespace queries by default and supports allowEmptyQuery with kind/imageOnly", async () => {
+    const { client, workspaceSearchEntries } = makeFakeSearchClient(async (input) =>
+      fileResult(`match/${input.query || "recent"}.png`),
+    );
+
+    await renderPath(client, { environmentId: GOAT2_ENVIRONMENT_ID, cwd: "/repo", query: "   " });
+    await advance(200);
     expect(workspaceSearchEntries).not.toHaveBeenCalled();
     expect(latest?.entries).toEqual([]);
     expect(latest?.error).toBeNull();
     expect(latest?.isPending).toBe(false);
     expect(latest?.truncated).toBe(false);
 
-    await renderWith(
+    await renderPath(
+      client,
       {
         environmentId: GOAT2_ENVIRONMENT_ID,
         cwd: "/repo",
@@ -735,9 +496,7 @@ describe("useProjectPathSearch seam (queries.ts)", () => {
       true,
     );
     expect(latest?.isPending).toBe(true);
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(150);
-    });
+    await advance(150);
     expect(workspaceSearchEntries).toHaveBeenCalledTimes(1);
     expect(workspaceSearchEntries).toHaveBeenCalledWith({
       cwd: "/repo",
@@ -752,18 +511,7 @@ describe("useProjectPathSearch seam (queries.ts)", () => {
   });
 
   it("debounces rapid queries, discards stale out-of-order responses, and cancels when cleared", async () => {
-    const resolvers = new Map<
-      string,
-      (value: {
-        readonly ok: true;
-        readonly value: {
-          readonly workspaceSearchEntries: {
-            readonly entries: ReadonlyArray<ProjectEntry>;
-            readonly truncated: boolean;
-          };
-        };
-      }) => void
-    >();
+    const resolvers = new Map<string, (value: ReturnType<typeof fileResult>) => void>();
     const { client, workspaceSearchEntries } = makeFakeSearchClient(
       (input) =>
         new Promise((resolve) => {
@@ -771,38 +519,22 @@ describe("useProjectPathSearch seam (queries.ts)", () => {
         }),
     );
 
-    let latest: PathSearchOutput | null = null as PathSearchOutput | null;
-    function Harness({ query }: { query: string }) {
-      latest = useProjectPathSearch({ environmentId: GOAT2_ENVIRONMENT_ID, cwd: "/repo", query }, 200);
-      return null;
-    }
-    const renderQuery = async (query: string) => {
-      await act(async () => {
-        root.render(
-          createElement(HostProvider, {
-            value: { client, now: () => new Date(), desktop: false, build: null },
-            children: createElement(Harness, { query }),
-          }),
-        );
+    const renderQuery = (query: string) => renderPath(client, query);
+    const resolveQuery = (query: string, path: string, truncated = false) =>
+      act(async () => {
+        resolvers.get(query)?.(fileResult(path, truncated));
       });
-    };
 
     // Rapid typing within 120ms only sends the final query.
     await renderQuery("a");
     expect(latest?.isPending).toBe(true);
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(50);
-    });
+    await advance(50);
     await renderQuery("ap");
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(50);
-    });
+    await advance(50);
     await renderQuery("app");
     expect(workspaceSearchEntries).not.toHaveBeenCalled();
 
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(120);
-    });
+    await advance(120);
     expect(workspaceSearchEntries).toHaveBeenCalledTimes(1);
     expect(workspaceSearchEntries).toHaveBeenLastCalledWith({
       cwd: "/repo",
@@ -813,63 +545,29 @@ describe("useProjectPathSearch seam (queries.ts)", () => {
 
     // Start a second query while "app" is still in flight.
     await renderQuery("button");
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(120);
-    });
+    await advance(120);
     expect(workspaceSearchEntries).toHaveBeenCalledTimes(2);
 
     // Resolve the newer "button" query first, then the stale "app" query.
-    await act(async () => {
-      resolvers.get("button")?.({
-        ok: true,
-        value: {
-          workspaceSearchEntries: {
-            entries: [{ path: "src/Button.tsx", kind: "file" }],
-            truncated: true,
-          },
-        },
-      });
-    });
+    await resolveQuery("button", "src/Button.tsx", true);
     expect(latest?.isPending).toBe(false);
     expect(latest?.entries).toEqual([{ path: "src/Button.tsx", kind: "file" }]);
     expect(latest?.truncated).toBe(true);
     expect(latest?.searchedQuery).toBe("button");
 
-    await act(async () => {
-      resolvers.get("app")?.({
-        ok: true,
-        value: {
-          workspaceSearchEntries: {
-            entries: [{ path: "src/App.tsx", kind: "file" }],
-            truncated: false,
-          },
-        },
-      });
-    });
+    await resolveQuery("app", "src/App.tsx");
     // Stale "app" result must NOT overwrite "button".
     expect(latest?.entries).toEqual([{ path: "src/Button.tsx", kind: "file" }]);
     expect(latest?.searchedQuery).toBe("button");
 
     // Start a third query and clear it before it resolves.
     await renderQuery("ghost");
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(120);
-    });
+    await advance(120);
     await renderQuery("");
     expect(latest?.isPending).toBe(false);
     expect(latest?.entries).toEqual([]);
     expect(latest?.error).toBeNull();
-    await act(async () => {
-      resolvers.get("ghost")?.({
-        ok: true,
-        value: {
-          workspaceSearchEntries: {
-            entries: [{ path: "src/Ghost.tsx", kind: "file" }],
-            truncated: false,
-          },
-        },
-      });
-    });
+    await resolveQuery("ghost", "src/Ghost.tsx");
     expect(latest?.entries).toEqual([]);
   });
 
@@ -878,51 +576,19 @@ describe("useProjectPathSearch seam (queries.ts)", () => {
     const { client, workspaceSearchEntries } = makeFakeSearchClient(async () =>
       shouldFail
         ? { ok: false, error: { message: "Index busy" } }
-        : {
-            ok: true,
-            value: {
-              workspaceSearchEntries: {
-                entries: [{ path: "src/index.ts", kind: "file" }],
-                truncated: false,
-              },
-            },
-          },
+        : fileResult("src/index.ts"),
     );
 
-    let latest: PathSearchOutput | null = null as PathSearchOutput | null;
-    function Harness({ envId, query }: { envId: EnvironmentId; query: string }) {
-      latest = useProjectPathSearch({ environmentId: envId, cwd: "/repo", query }, 200);
-      return null;
-    }
-
     // Unknown environment returns access error without firing RPC.
-    await act(async () => {
-      root.render(
-        createElement(HostProvider, {
-          value: { client, now: () => new Date(), desktop: false, build: null },
-          children: createElement(Harness, { envId: EnvironmentId.make("other-env"), query: "index" }),
-        }),
-      );
-    });
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(200);
-    });
+    await renderPath(client, { environmentId: EnvironmentId.make("other-env"), cwd: "/repo", query: "index" });
+    await advance(200);
     expect(workspaceSearchEntries).not.toHaveBeenCalled();
     expect(latest?.error).toBe("This environment is not connected.");
     expect(latest?.isPending).toBe(false);
 
     // Live environment surfaces error, then refresh() retries immediately without waiting for debounce.
-    await act(async () => {
-      root.render(
-        createElement(HostProvider, {
-          value: { client, now: () => new Date(), desktop: false, build: null },
-          children: createElement(Harness, { envId: GOAT2_ENVIRONMENT_ID, query: "index" }),
-        }),
-      );
-    });
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(120);
-    });
+    await renderPath(client, "index");
+    await advance(120);
     expect(latest?.error).toBe("Index busy");
     expect(latest?.entries).toEqual([]);
     expect(latest?.isPending).toBe(false);
@@ -949,18 +615,8 @@ describe("useProjectPathSearch seam (queries.ts)", () => {
     // 255 'a' + 2-code-unit emoji = 257 UTF-16 code units; slice(0, 256) ends on high surrogate.
     const longQuery = `${"a".repeat(255)}🚀`;
 
-    let latest: PathSearchOutput | null = null as PathSearchOutput | null;
-    function Harness() {
-      latest = useProjectPathSearch({ environmentId: GOAT2_ENVIRONMENT_ID, cwd: "/repo", query: longQuery }, 100);
-      return null;
-    }
-
-    await act(async () => {
-      root.render(createElement(Harness));
-    });
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(120);
-    });
+    await renderPath(null, longQuery, 100);
+    await advance(120);
     expect(workspaceSearchEntries).toHaveBeenCalledWith({
       cwd: "/repo",
       query: "a".repeat(255),

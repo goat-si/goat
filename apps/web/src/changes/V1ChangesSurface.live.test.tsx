@@ -26,20 +26,16 @@ type CapturedFileFilter = (file: {
   readonly changeType?: string | null;
 }) => boolean;
 
-const capturedProps: Array<{
+type CapturedProps = {
   readonly workspaceMutationId: string | null;
   readonly revealFileRequest?: { readonly filePath: string; readonly requestId: number } | null;
   readonly defaultSelection?: DiffPanelSelection | undefined;
   readonly fileFilter?: CapturedFileFilter | null | undefined;
-}> = [];
+};
+const capturedProps: CapturedProps[] = [];
 
 vi.mock("../components/DiffPanel", () => ({
-  default: (props: {
-    readonly workspaceMutationId: string | null;
-    readonly revealFileRequest?: { readonly filePath: string; readonly requestId: number } | null;
-    readonly defaultSelection?: DiffPanelSelection | undefined;
-    readonly fileFilter?: CapturedFileFilter | null | undefined;
-  }) => {
+  default: (props: CapturedProps) => {
     capturedProps.push({
       workspaceMutationId: props.workspaceMutationId,
       revealFileRequest: props.revealFileRequest ?? null,
@@ -130,6 +126,66 @@ async function flush() {
   });
 }
 
+type Harness = ReturnType<typeof makeHarness>;
+
+async function renderChanges(client: HostClient, threadId: string, cwd: string) {
+  await act(async () => {
+    root.render(
+      <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
+        <V1ChangesSurface threadId={threadId} cwd={cwd} visible />
+      </HostProvider>,
+    );
+  });
+  await flush();
+}
+
+async function reviewPreview(h: Harness, threadId: string, cwd: string) {
+  const { installReviewHost, goat2DiffPreviewInput, reviewEnvironment } = await import("../state/review.ts");
+  const { appAtomRegistry } = await import("../rpc/atomRegistry.ts");
+  function mountPreview(scope: DiffList["scope"]) {
+    const input = goat2DiffPreviewInput({ cwd, threadId, scope, ignoreWhitespace: true });
+    const atom = reviewEnvironment.diffPreview({ environmentId: GOAT2_ENVIRONMENT_ID, input });
+    const unmountAtom = appAtomRegistry.mount(atom);
+    const diffReq = h.sent.findLast((f) => f.type === "vcs_diff" && f.scope === scope);
+    return { unmountAtom, diffReq };
+  }
+  return { installReviewHost, mountPreview };
+}
+
+function readyDiff(scope: DiffList["scope"], overrides: Partial<DiffList> = {}): DiffList {
+  return {
+    scope,
+    state: "ready",
+    from: "1".repeat(40),
+    to: "2".repeat(40),
+    files: FILES,
+    totals: { count: 2, additions: 19, deletions: 2 },
+    turns: [],
+    ...overrides,
+  };
+}
+
+const externalEdit = () => ({ externalEditCount: 1, externalEditPaths: ["src/a.ts"], truncated: false });
+
+function replyDiff(h: Harness, threadId: string, request: ClientFrame | undefined, diff: DiffList) {
+  if (request?.type !== "vcs_diff") throw new Error("Missing vcs_diff request");
+  return act(async () => {
+    h.emit({ type: "vcs_diff", reqId: request.reqId, threadId, diff });
+  });
+}
+
+function publishCard(h: Harness, sub: ClientFrame | undefined, card: ThreadCard) {
+  if (sub?.type !== "subscribe_cards") throw new Error("Missing cards subscription");
+  return act(async () => {
+    h.emit({ type: "card_changed", subId: sub.subId, card });
+    h.emit({
+      type: "cards_caught_up",
+      subId: sub.subId,
+      cursor: { epoch: 1, cardSeq: card.cardSeq },
+    } as unknown as HostFrame);
+  });
+}
+
 describe("V1ChangesSurface live invalidation & all-scope file-jump routing", () => {
   it("routes file-jump chip clicks through DiffPanel revealFileRequest across uncommitted, thread, branch, and turn scopes", async () => {
     const h = makeHarness();
@@ -139,107 +195,29 @@ describe("V1ChangesSurface live invalidation & all-scope file-jump routing", () 
     const threadKey = scopedThreadKey(threadRef);
 
     // Pre-populate the host list cache for each scope via reviewEnvironment.diffPreview through the seam.
-    const { installReviewHost, goat2DiffPreviewInput, reviewEnvironment } = await import("../state/review.ts");
-    const { appAtomRegistry } = await import("../rpc/atomRegistry.ts");
+    const { installReviewHost, mountPreview } = await reviewPreview(h, threadId, cwd);
     const stopHost = installReviewHost(h.client);
 
-    const scopes: Array<{
-      readonly label: string;
-      readonly activate: () => void;
-      readonly scope: "uncommitted" | "staged" | "unstaged" | "thread" | "branch" | "turn";
-    }> = [
-      ...(["staged", "unstaged"] as const).map((scope) => ({
-        label: scope,
-        scope,
-        activate: () => {
-          useChangesScopeStore.getState().setThreadScope(threadKey, false);
-          useDiffPanelStore.getState().selectGitScope(threadRef, scope);
-        },
-      })),
-      {
-        label: "uncommitted",
-        scope: "uncommitted",
-        activate: () => {
-          useChangesScopeStore.getState().setThreadScope(threadKey, false);
-          useDiffPanelStore.getState().selectGitScope(threadRef, "uncommitted");
-        },
-      },
-      {
-        label: "thread",
-        scope: "thread",
-        activate: () => {
-          useChangesScopeStore.getState().setThreadScope(threadKey, true);
-        },
-      },
-      {
-        label: "branch",
-        scope: "branch",
-        activate: () => {
-          useChangesScopeStore.getState().setThreadScope(threadKey, false);
-          useDiffPanelStore.getState().selectGitScope(threadRef, "branch");
-        },
-      },
-      {
-        label: "turn",
-        scope: "turn",
-        activate: () => {
-          useChangesScopeStore.getState().setThreadScope(threadKey, false);
-          useDiffPanelStore.getState().selectTurn(threadRef, LATEST_TURN);
-        },
-      },
-    ];
+    const scopes = ["staged", "unstaged", "uncommitted", "thread", "branch", "turn"] as const;
 
     try {
-      await act(async () => {
-        root.render(
-          <HostProvider value={{ client: h.client, now: () => new Date(), desktop: false, build: null }}>
-            <V1ChangesSurface threadId={threadId} cwd={cwd} visible />
-          </HostProvider>,
-        );
-      });
-      await flush();
+      await renderChanges(h.client, threadId, cwd);
 
       let expectedRequestId = 0;
-      for (const entry of scopes) {
+      for (const scope of scopes) {
         act(() => {
-          entry.activate();
+          useChangesScopeStore.getState().setThreadScope(threadKey, scope === "thread");
+          if (scope === "turn") useDiffPanelStore.getState().selectTurn(threadRef, LATEST_TURN);
+          else if (scope !== "thread") useDiffPanelStore.getState().selectGitScope(threadRef, scope);
           useChangesFilterStore.getState().setQuery(threadId, "z-deferred");
         });
-        const input = goat2DiffPreviewInput({
-          cwd,
-          threadId,
-          scope: entry.scope,
-          ignoreWhitespace: true,
-        });
-        const atom = reviewEnvironment.diffPreview({
-          environmentId: GOAT2_ENVIRONMENT_ID,
-          input,
-        });
-        const unmountAtom = appAtomRegistry.mount(atom);
-        const diffReq = [...h.sent].reverse().find((f) => f.type === "vcs_diff" && f.scope === entry.scope);
-        expect(diffReq, `expected vcs_diff for ${entry.label}`).toBeDefined();
-        if (diffReq?.type === "vcs_diff") {
-          await act(async () => {
-            h.emit({
-              type: "vcs_diff",
-              reqId: diffReq.reqId,
-              threadId,
-              diff: {
-                scope: entry.scope,
-                state: "ready",
-                from: "1".repeat(40),
-                to: "2".repeat(40),
-                files: FILES,
-                totals: { count: 2, additions: 19, deletions: 2 },
-                turns: [],
-              },
-            });
-          });
-        }
+        const { unmountAtom, diffReq } = mountPreview(scope);
+        expect(diffReq, `expected vcs_diff for ${scope}`).toBeDefined();
+        await replyDiff(h, threadId, diffReq, readyDiff(scope));
         await flush();
 
         const jumpChip = container.querySelector<HTMLButtonElement>('[data-changes-file-jump="src/z-deferred.ts"]');
-        expect(jumpChip, `chip missing for ${entry.label}`).not.toBeNull();
+        expect(jumpChip, `chip missing for ${scope}`).not.toBeNull();
         await act(async () => {
           jumpChip?.click();
         });
@@ -247,8 +225,8 @@ describe("V1ChangesSurface live invalidation & all-scope file-jump routing", () 
 
         expectedRequestId += 1;
         const panel = container.querySelector("[data-mock-diff-panel]");
-        expect(panel?.getAttribute("data-reveal-path"), `revealPath for ${entry.label}`).toBe("src/z-deferred.ts");
-        expect(panel?.getAttribute("data-reveal-id"), `revealId for ${entry.label}`).toBe(String(expectedRequestId));
+        expect(panel?.getAttribute("data-reveal-path"), `revealPath for ${scope}`).toBe("src/z-deferred.ts");
+        expect(panel?.getAttribute("data-reveal-id"), `revealId for ${scope}`).toBe(String(expectedRequestId));
         unmountAtom();
       }
     } finally {
@@ -263,14 +241,7 @@ describe("V1ChangesSurface live invalidation & all-scope file-jump routing", () 
     const threadId = "t-live-invalidation";
     const cwd = "/repo-live-changes-surface";
 
-    await act(async () => {
-      root.render(
-        <HostProvider value={{ client: h.client, now: () => new Date(), desktop: false, build: null }}>
-          <V1ChangesSurface threadId={threadId} cwd={cwd} visible />
-        </HostProvider>,
-      );
-    });
-    await flush();
+    await renderChanges(h.client, threadId, cwd);
 
     const mutationOf = () => container.querySelector("[data-mock-diff-panel]")?.getAttribute("data-mutation-id") ?? "";
     const initialMutation = mutationOf();
@@ -375,16 +346,7 @@ describe("V1ChangesSurface live invalidation & all-scope file-jump routing", () 
       }),
     });
 
-    const renderFor = async (threadId: string) => {
-      await act(async () => {
-        root.render(
-          <HostProvider value={{ client: h.client, now: () => new Date(), desktop: false, build: null }}>
-            <V1ChangesSurface threadId={threadId} cwd="/repo-default-kind" visible />
-          </HostProvider>,
-        );
-      });
-      await flush();
-    };
+    const renderFor = (threadId: string) => renderChanges(h.client, threadId, "/repo-default-kind");
 
     await renderFor("t-human");
     expect(container.querySelector("[data-mock-diff-panel]")?.getAttribute("data-default-scope")).toBe("branch");
@@ -407,20 +369,17 @@ describe("V1ChangesSurface live invalidation & all-scope file-jump routing", () 
     expect(capturedProps.at(-1)?.fileFilter).toBeNull();
 
     // Bot, worker, and delegated child threads default to This turn
-    await renderFor("t-worker");
-    expect(container.querySelector("[data-mock-diff-panel]")?.getAttribute("data-default-scope")).toBe("turn");
-    await renderFor("t-bot");
-    expect(container.querySelector("[data-mock-diff-panel]")?.getAttribute("data-default-scope")).toBe("turn");
-    await renderFor("t-child");
-    expect(container.querySelector("[data-mock-diff-panel]")?.getAttribute("data-default-scope")).toBe("turn");
+    for (const thread of ["t-worker", "t-bot", "t-child"]) {
+      await renderFor(thread);
+      expect(container.querySelector("[data-mock-diff-panel]")?.getAttribute("data-default-scope")).toBe("turn");
+    }
   });
 
   it("shows Live/Sealed tags, accessible aria-disabled Restore button with tooltip, no duplicate Undo banner, and external-edit warning", async () => {
     const h = makeHarness();
     const threadId = "t-live-sealed-restore";
     const cwd = "/repo-live-sealed";
-    const { installReviewHost, goat2DiffPreviewInput, reviewEnvironment } = await import("../state/review.ts");
-    const { appAtomRegistry } = await import("../rpc/atomRegistry.ts");
+    const { installReviewHost, mountPreview } = await reviewPreview(h, threadId, cwd);
     const { useCheckpointRollbackStore } = await import("../state/checkpointRollback.ts");
     const { demoWorld } = await import("../host/demoWorld.ts");
 
@@ -446,70 +405,26 @@ describe("V1ChangesSurface live invalidation & all-scope file-jump routing", () 
         runMarker: "|r-0|",
       });
 
-      await act(async () => {
-        root.render(
-          <HostProvider value={{ client: h.client, now: () => new Date(), desktop: false, build: null }}>
-            <V1ChangesSurface threadId={threadId} cwd={cwd} visible />
-          </HostProvider>,
-        );
-      });
-      await flush();
+      await renderChanges(h.client, threadId, cwd);
 
       // Emit active card with running turn
       const cardSub = h.sent.find((f) => f.type === "subscribe_cards");
       const baseCardSeq = activeCard.cardSeq ?? 1;
-      const emitCard = async (nextCard: ThreadCard) => {
-        if (cardSub?.type !== "subscribe_cards") return;
-        await act(async () => {
-          h.emit({ type: "card_changed", subId: cardSub.subId, card: nextCard });
-          h.emit({
-            type: "cards_caught_up",
-            subId: cardSub.subId,
-            cursor: { epoch: 1, cardSeq: nextCard.cardSeq },
-          } as unknown as HostFrame);
-          await new Promise((r) => setTimeout(r, 25));
-        });
+      const emitCard = async (card: ThreadCard) => {
+        await publishCard(h, cardSub, card);
+        await vi.waitFor(() => expect(Object.values(h.client.getSnapshot().state.cards)).toContainEqual(
+          expect.objectContaining({ id: card.id, cardSeq: card.cardSeq, status: card.status }),
+        ));
       };
       await emitCard({ ...activeCard, cardSeq: baseCardSeq + 1 } as unknown as ThreadCard);
 
-      const input = goat2DiffPreviewInput({
-        cwd,
-        threadId,
-        scope: "turn",
-        ignoreWhitespace: true,
-      });
-      const atom = reviewEnvironment.diffPreview({
-        environmentId: GOAT2_ENVIRONMENT_ID,
-        input,
-      });
-      const unmountAtom = appAtomRegistry.mount(atom);
-      const diffReq = [...h.sent].reverse().find((f) => f.type === "vcs_diff" && f.scope === "turn");
+      const { unmountAtom, diffReq } = mountPreview("turn");
       expect(diffReq).toBeDefined();
-      if (diffReq?.type === "vcs_diff") {
-        await act(async () => {
-          h.emit({
-            type: "vcs_diff",
-            reqId: diffReq.reqId,
-            threadId,
-            diff: {
-              scope: "turn",
-              state: "ready",
-              turn: 2,
-              runId: "r-live-1",
-              from: "1".repeat(40),
-              to: "2".repeat(40),
-              files: FILES,
-              totals: { count: 2, additions: 19, deletions: 2 },
-              turns: [],
-              restoreSafety: {
-                externalEditCount: 1,
-                externalEditPaths: ["src/a.ts"],
-                truncated: false,
-              },
-            },
-          });
-        });
-      }
+      await replyDiff(h, threadId, diffReq, readyDiff("turn", {
+        turn: 2,
+        runId: "r-live-1",
+        restoreSafety: externalEdit(),
+      }));
       await flush();
 
       // 1. Live tag has NO aria-live; persistent sr-only polite live region is quiet while live; no duplicate Undo banner
@@ -539,7 +454,7 @@ describe("V1ChangesSurface live invalidation & all-scope file-jump routing", () 
       await emitCard({ ...activeCard, cardSeq: baseCardSeq + 2, status: "idle", activeRunId: undefined } as unknown as ThreadCard);
       await flush();
 
-      const sealedTag = container.querySelector('[data-changes-turn-status="sealed"]');
+      const sealedTag = await vi.waitUntil(() => container.querySelector('[data-changes-turn-status="sealed"]'));
       expect(sealedTag).not.toBeNull();
       expect(sealedTag?.textContent).toBe("Sealed");
       expect(liveRegion?.textContent).toBe("Changes sealed");
@@ -553,25 +468,15 @@ describe("V1ChangesSurface live invalidation & all-scope file-jump routing", () 
       // The dialog reads restoreSafety afresh and shows the warning only from that answer.
       const freshReq = [...h.sent].reverse().find((f) => f.type === "vcs_diff" && f.scope === "turn" && f !== diffReq);
       expect(freshReq).toBeDefined();
-      if (freshReq?.type === "vcs_diff") {
-        await act(async () => {
-          h.emit({
-            type: "vcs_diff",
-            reqId: freshReq.reqId,
-            threadId,
-            diff: {
-              scope: "turn",
-              state: "ready",
-              files: FILES,
-              totals: { count: 2, additions: 19, deletions: 2 },
-              turns: [],
-              restoreSafety: { externalEditCount: 1, externalEditPaths: ["src/a.ts"], truncated: false },
-            },
-          });
-          await new Promise((r) => setTimeout(r, 25));
-        });
-      }
-      const dialog = document.querySelector("[data-checkpoint-rollback-dialog]");
+      await replyDiff(h, threadId, freshReq, {
+        scope: "turn",
+        state: "ready",
+        files: FILES,
+        totals: { count: 2, additions: 19, deletions: 2 },
+        turns: [],
+        restoreSafety: externalEdit(),
+      });
+      const dialog = await vi.waitUntil(() => document.querySelector("[data-checkpoint-rollback-dialog]"));
       expect(dialog).not.toBeNull();
       expect(dialog?.textContent).toContain("1 file edited outside GOAT will be overwritten · Show");
 
@@ -591,7 +496,7 @@ describe("V1ChangesSurface live invalidation & all-scope file-jump routing", () 
         machine: { nodeId: "node-remote", name: "Remote Box" },
       } as unknown as ThreadCard);
       await flush();
-      expect(container.querySelector("[data-changes-rollback-turn]")).toBeNull();
+      await vi.waitFor(() => expect(container.querySelector("[data-changes-rollback-turn]")).toBeNull());
 
       // 5. A host that forwards the thread's panels and thread commands to its machine (host status remotePanels and
       // remoteThreadCommands; revert_checkpoint is in REMOTE_THREAD_OPS) offers Restore on the remote thread too.
@@ -614,8 +519,7 @@ describe("V1ChangesSurface live invalidation & all-scope file-jump routing", () 
     const h = makeHarness();
     const threadId = "t-changes-plan-restore";
     const cwd = "/wt/changes-plan-1";
-    const { installReviewHost, goat2DiffPreviewInput, reviewEnvironment } = await import("../state/review.ts");
-    const { appAtomRegistry } = await import("../rpc/atomRegistry.ts");
+    const { installReviewHost, mountPreview } = await reviewPreview(h, threadId, cwd);
     const { useCheckpointRollbackStore } = await import("../state/checkpointRollback.ts");
     const { demoWorld } = await import("../host/demoWorld.ts");
 
@@ -636,14 +540,7 @@ describe("V1ChangesSurface live invalidation & all-scope file-jump routing", () 
         .getState()
         .selectTurn(scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(threadId)), LATEST_TURN);
 
-      await act(async () => {
-        root.render(
-          <HostProvider value={{ client: h.client, now: () => new Date(), desktop: false, build: null }}>
-            <V1ChangesSurface threadId={threadId} cwd={cwd} visible />
-          </HostProvider>,
-        );
-      });
-      await flush();
+      await renderChanges(h.client, threadId, cwd);
 
       const statusSub = h.sent.find((f) => f.type === "subscribe_host_status");
       expect(statusSub?.type).toBe("subscribe_host_status");
@@ -653,43 +550,18 @@ describe("V1ChangesSurface live invalidation & all-scope file-jump routing", () 
       const cardSub = h.sent.find((f) => f.type === "subscribe_cards");
       const baseCardSeq = idleCard.cardSeq ?? 1;
       if (cardSub?.type === "subscribe_cards") {
-        await act(async () => {
-          h.emit({ type: "card_changed", subId: cardSub.subId, card: { ...idleCard, cardSeq: baseCardSeq + 1 } as unknown as ThreadCard });
-          h.emit({
-            type: "cards_caught_up",
-            subId: cardSub.subId,
-            cursor: { epoch: 1, cardSeq: baseCardSeq + 1 },
-          } as unknown as HostFrame);
-        });
+        await publishCard(h, cardSub, { ...idleCard, cardSeq: baseCardSeq + 1 } as unknown as ThreadCard);
         await flush();
       }
 
-      const input = goat2DiffPreviewInput({ cwd, threadId, scope: "turn", ignoreWhitespace: true });
-      const atom = reviewEnvironment.diffPreview({ environmentId: GOAT2_ENVIRONMENT_ID, input });
-      const unmountAtom = appAtomRegistry.mount(atom);
-      const diffReq = [...h.sent].reverse().find((f) => f.type === "vcs_diff" && f.scope === "turn");
+      const { unmountAtom, diffReq } = mountPreview("turn");
       expect(diffReq?.type).toBe("vcs_diff");
-      if (diffReq?.type === "vcs_diff") {
-        await act(async () => {
-          h.emit({
-            type: "vcs_diff",
-            reqId: diffReq.reqId,
-            threadId,
-            diff: {
-              scope: "turn",
-              state: "ready",
-              turn: 2,
-              runId: "r-plan-2",
-              from: "1".repeat(40),
-              to: "2".repeat(40),
-              files: FILES,
-              totals: { count: 2, additions: 19, deletions: 2 },
-              turns: [{ turn: 2, runId: "r-plan-2", status: "ready", capturedAt: "2026-12-13T00:00:00Z" }],
-              restoreSafety: { externalEditCount: 0, externalEditPaths: [], truncated: false },
-            },
-          });
-        });
-      }
+      await replyDiff(h, threadId, diffReq, readyDiff("turn", {
+        turn: 2,
+        runId: "r-plan-2",
+        turns: [{ turn: 2, runId: "r-plan-2", status: "ready", capturedAt: "2026-12-13T00:00:00Z" }],
+        restoreSafety: { externalEditCount: 0, externalEditPaths: [], truncated: false },
+      }));
       await flush();
 
       const restoreBtn = container.querySelector<HTMLButtonElement>('[data-changes-rollback-turn="2"]');

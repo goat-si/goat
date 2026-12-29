@@ -105,25 +105,70 @@ afterEach(() => {
 // The Pull Requests route (PullsMode) and its list (V1PullRequestsScreen) are lazy chunks: the first visit after a rail
 // click waits for both, which a loaded CI Chromium served after expect.poll's 1 s default (ci:full 49018194842).
 const LAZY_ROUTE = { timeout: 15_000 };
+const FIXED_SIZE = "width:1440px;height:900px;";
+const PREFERENCES = "goat2.pullRequests.preferences";
+const RAIL_BUTTON = '[data-rail-dest="pullRequests"] [role="button"]';
+const ROW = '[data-pulls-row="github.com/goat-si/goat#901"]';
+const ROW_SELECT = ROW + " button[data-pulls-row-select]";
+
+function pullsWorld() {
+  const world = demoWorld();
+  world.projects = [PROJECT_GOAT];
+  return world;
+}
+
+async function withPulls(
+  { world = pullsWorld(), threadId = null, css, clearPreferences }: {
+    world?: ReturnType<typeof demoWorld>;
+    threadId?: string | null;
+    css?: string;
+    clearPreferences?: boolean;
+  },
+  run: (app: { mount: HTMLDivElement; store: UiStore }) => Promise<void>,
+) {
+  const fakeHost = new FakeHost(world);
+  const client = new HostClient(fakeHost, { outbox: memoryStorage(), cache: null, demo: null });
+  const store = new UiStore({ mode: "bots", botId: "main", threadId, sidebarOpen: true }, null);
+  const mount = document.createElement("div");
+  if (css) mount.style.cssText = css;
+  document.body.append(mount);
+  const root = createRoot(mount);
+  try {
+    flushSync(() => root.render(
+      <HostProvider value={{ client, desktop: false, build: null, now: () => new Date("2026-12-03T12:05:00Z") }}>
+        <App ui={store} scene={null} />
+      </HostProvider>,
+    ));
+    await expect.poll(() => mount.querySelector(RAIL_BUTTON)).not.toBeNull();
+    mount.querySelector<HTMLElement>(RAIL_BUTTON)!.click();
+    await run({ mount, store });
+  } finally {
+    root.unmount();
+    client.close();
+    fakeHost.close();
+    mount.remove();
+    if (clearPreferences) window.localStorage.removeItem(PREFERENCES);
+  }
+}
+
+function centerY(element: HTMLElement) {
+  const box = element.getBoundingClientRect();
+  return box.top + box.height / 2;
+}
+
+async function selectFilter(name: string, option: string) {
+  await page.getByRole("combobox", { name }).click();
+  await page.getByRole("option", { name: option }).click();
+}
 
 describe("PullsScreen (Chromium browser)", () => {
   it("keeps the view switch, New issue and the detail pane controls on one aligned top row", async () => {
     await page.viewport(1440, 900);
     installForgePort({ ...makeBrowserForgePort(), supportsIssueWrite: () => true, issueWrite: async () => ({ kind: "capabilities" as const, accountId: "viewer", create: true, comment: true, update: true, close: true, reopen: true, metadata: true }) });
-    const world = demoWorld(); world.projects = [PROJECT_GOAT];
-    const fakeHost = new FakeHost(world);
-    const client = new HostClient(fakeHost, { outbox: memoryStorage(), cache: null, demo: null });
-    const store = new UiStore({ mode: "bots", botId: "main", threadId: null, sidebarOpen: true }, null);
-    const mount = document.createElement("div"); mount.style.cssText = "width:1440px;height:900px;"; document.body.append(mount);
-    const root = createRoot(mount);
-    const rect = (selector: string) => mount.querySelector(selector)!.getBoundingClientRect();
-    try {
-      flushSync(() => root.render(<HostProvider value={{ client, desktop: false, build: null, now: () => new Date("2026-12-03T12:05:00Z") }}><App ui={store} scene={null} /></HostProvider>));
-      await expect.poll(() => mount.querySelector('[data-rail-dest="pullRequests"] [role="button"]')).not.toBeNull();
-      mount.querySelector<HTMLElement>('[data-rail-dest="pullRequests"] [role="button"]')!.click();
-      const rowSelect = '[data-pulls-row="github.com/goat-si/goat#901"] button[data-pulls-row-select]';
-      await expect.poll(() => mount.querySelector(rowSelect), LAZY_ROUTE).not.toBeNull();
-      if (!mount.querySelector("[data-pulls-detail-pane]")) mount.querySelector<HTMLButtonElement>(rowSelect)!.click();
+    await withPulls({ css: FIXED_SIZE }, async ({ mount }) => {
+      const rect = (selector: string) => mount.querySelector(selector)!.getBoundingClientRect();
+      await expect.poll(() => mount.querySelector(ROW_SELECT), LAZY_ROUTE).not.toBeNull();
+      if (!mount.querySelector("[data-pulls-detail-pane]")) mount.querySelector<HTMLButtonElement>(ROW_SELECT)!.click();
       await expect.poll(() => mount.querySelector('[data-pulls-detail-pane] [aria-label="Close pull request detail"]')).not.toBeNull();
 
       const top = mount.querySelector<HTMLElement>("[data-pulls-toolbar-top]")!;
@@ -131,14 +176,13 @@ describe("PullsScreen (Chromium browser)", () => {
       const names = topButtons.map((button) => button.textContent?.trim() || button.getAttribute("aria-label"));
       expect(names).toEqual(expect.arrayContaining(["Pull requests", "Issues", "New issue", "Refresh pull requests"]));
       // Beside the open detail pane every top-row control still shares one line.
-      const centers = topButtons.map((button) => { const box = button.getBoundingClientRect(); return box.top + box.height / 2; });
+      const centers = topButtons.map(centerY);
       expect(Math.max(...centers) - Math.min(...centers)).toBeLessThanOrEqual(1);
       // Maximize and close live in the detail header row, centred on the list toolbar's top row.
       const headerRow = mount.querySelector<HTMLElement>("[data-pulls-detail-pane] [data-pr-detail-header-row]")!;
       expect(headerRow.querySelector('[aria-label="Close pull request detail"]')).not.toBeNull();
       expect(headerRow.querySelector('[aria-label="Maximize pull request detail"], [aria-label="Restore split view"]')).not.toBeNull();
-      const headerBox = headerRow.getBoundingClientRect(), topBox = top.getBoundingClientRect();
-      expect(Math.abs(headerBox.top + headerBox.height / 2 - (topBox.top + topBox.height / 2))).toBeLessThanOrEqual(1);
+      expect(Math.abs(centerY(headerRow) - centerY(top))).toBeLessThanOrEqual(1);
 
       // Switching to Issues keeps the switch where it was.
       const switchBefore = rect('[data-forge-list-view="pulls"]');
@@ -149,32 +193,23 @@ describe("PullsScreen (Chromium browser)", () => {
       expect(Math.abs(switchAfter.left - switchBefore.left)).toBeLessThanOrEqual(1);
       mount.querySelector<HTMLButtonElement>('[data-forge-list-view-option="pulls"]')!.click();
       await expect.poll(() => mount.querySelector('[data-forge-list-view="pulls"]')).not.toBeNull();
-    } finally {
-      root.unmount(); client.close(); fakeHost.close(); mount.remove();
-    }
+    });
   });
 
   it("keeps the toolbar on two rows, and the view menu owns the keyboard while it is open", async () => {
     await page.viewport(1440, 900);
-    window.localStorage.removeItem("goat2.pullRequests.preferences");
+    window.localStorage.removeItem(PREFERENCES);
     const base = makeBrowserForgePort();
     const second = { ...PR_BROWSER, number: 902, title: "Second pull request", url: "https://github.com/goat-si/goat/pull/902" };
     installForgePort({ ...base, supportsPullRequestListInvolvement: () => true,
       listPullRequests: async (input) => ({ ...(await base.listPullRequests!(input)), items: [PR_BROWSER, second] }),
       searchPullRequests: async () => ({ scopeId: "browser:search", host: "github.com", query: "", items: [], truncated: false }) });
-    const world = demoWorld(); world.projects = [PROJECT_GOAT];
-    const fakeHost = new FakeHost(world);
-    const client = new HostClient(fakeHost, { outbox: memoryStorage(), cache: null, demo: null });
-    const store = new UiStore({ mode: "bots", botId: "main", threadId: null, sidebarOpen: true }, null);
-    const mount = document.createElement("div"); mount.style.cssText = "width:100vw;height:100vh;"; document.body.append(mount);
-    const root = createRoot(mount);
-    const rows = () => new Set([...mount.querySelectorAll<HTMLElement>("[data-pulls-toolbar] button")].filter((button) => button.offsetWidth > 0)
-      .map((button) => { const box = button.getBoundingClientRect(); return Math.round(box.top + box.height / 2); })).size;
-    const selected = () => mount.querySelector('[data-pulls-row-select][aria-current="true"]')?.closest("[data-pulls-row]")?.getAttribute("data-pulls-row");
-    try {
-      flushSync(() => root.render(<HostProvider value={{ client, desktop: false, build: null, now: () => new Date("2026-12-03T12:05:00Z") }}><App ui={store} scene={null} /></HostProvider>));
-      await expect.poll(() => mount.querySelector('[data-rail-dest="pullRequests"] [role="button"]')).not.toBeNull();
-      mount.querySelector<HTMLElement>('[data-rail-dest="pullRequests"] [role="button"]')!.click();
+    await withPulls({ css: "width:100vw;height:100vh;", clearPreferences: true }, async ({ mount }) => {
+      const rows = () => new Set([...mount.querySelectorAll<HTMLElement>("[data-pulls-toolbar] button")]
+        .filter((button) => button.offsetWidth > 0)
+        .map((button) => Math.round(centerY(button)))).size;
+      const selected = () => mount.querySelector('[data-pulls-row-select][aria-current="true"]')
+        ?.closest("[data-pulls-row]")?.getAttribute("data-pulls-row");
       await expect.poll(() => mount.querySelector("[data-pulls-detail-pane]"), LAZY_ROUTE).not.toBeNull();
       const before = selected();
       expect(before).toBeTruthy();
@@ -202,10 +237,7 @@ describe("PullsScreen (Chromium browser)", () => {
       // With the whole width the involvement choice is a segmented control again.
       await expect.element(page.getByRole("tab", { name: "Assigned to me" })).toBeVisible();
       expect(rows()).toBe(2);
-    } finally {
-      root.unmount(); client.close(); fakeHost.close(); mount.remove();
-      window.localStorage.removeItem("goat2.pullRequests.preferences");
-    }
+    });
   });
 
   it.each([
@@ -219,31 +251,19 @@ describe("PullsScreen (Chromium browser)", () => {
     const base = makeBrowserForgePort();
     installForgePort({ ...base, ...(initialSupport === undefined ? {} : { supportsPullRequestListInvolvement: () => supported === true }),
       listPullRequests: async (input) => { requests.push(input.involvement); if (!supported && (input.involvement === "assigned" || input.involvement === "mentions")) throw new Error("unsupported involvement"); return base.listPullRequests!(input); } });
-    window.localStorage.setItem("goat2.pullRequests.preferences", JSON.stringify({ involvement }));
-    const world = demoWorld(); world.projects = [PROJECT_GOAT];
-    const fakeHost = new FakeHost(world);
-    const client = new HostClient(fakeHost, { outbox: memoryStorage(), cache: null, demo: null });
-    const store = new UiStore({ mode: "bots", botId: "main", threadId: null, sidebarOpen: true }, null);
-    const mount = document.createElement("div"); document.body.append(mount);
-    const root = createRoot(mount);
-    try {
-      flushSync(() => root.render(<HostProvider value={{ client, desktop: false, build: null, now: () => new Date("2026-12-03T12:05:00Z") }}><App ui={store} scene={null} /></HostProvider>));
-      await expect.poll(() => mount.querySelector('[data-rail-dest="pullRequests"] [role="button"]')).not.toBeNull();
-      mount.querySelector<HTMLElement>('[data-rail-dest="pullRequests"] [role="button"]')!.click();
+    window.localStorage.setItem(PREFERENCES, JSON.stringify({ involvement }));
+    await withPulls({ clearPreferences: true }, async ({ mount }) => {
       if (initialSupport) {
         await expect.poll(() => requests.includes(involvement), LAZY_ROUTE).toBe(true);
         supported = false;
         await page.getByRole("button", { name: "Refresh pull requests" }).click();
       }
       await expect.poll(() => mount.querySelector('[aria-label="Filter by involvement"] [role="tab"][aria-selected="true"]')?.textContent ?? "", LAZY_ROUTE).toContain("All");
-      await expect.poll(() => JSON.parse(window.localStorage.getItem("goat2.pullRequests.preferences") ?? "{}").involvement).toBe("all");
-      await expect.poll(() => mount.querySelector('[data-pulls-row="github.com/goat-si/goat#901"]')).not.toBeNull();
+      await expect.poll(() => JSON.parse(window.localStorage.getItem(PREFERENCES) ?? "{}").involvement).toBe("all");
+      await expect.poll(() => mount.querySelector(ROW)).not.toBeNull();
       expect(requests.filter((value) => value === involvement)).toHaveLength(initialSupport ? 1 : 0);
       expect(mount.querySelector('[data-pulls-error]')).toBeNull();
-    } finally {
-      root.unmount(); client.close(); fakeHost.close(); mount.remove();
-      window.localStorage.removeItem("goat2.pullRequests.preferences");
-    }
+    });
   });
 
   it.each(["old GitHub host", "non-GitHub provider"])("shows unavailable label filtering for %s when summaries omit labels", async (kind) => {
@@ -254,25 +274,11 @@ describe("PullsScreen (Chromium browser)", () => {
     installForgePort({ ...base, supportsPullRequestAdvancedListFilters: () => kind !== "old GitHub host", listPullRequests: async () => ({
       scopeId: "browser:scope", host: item.host, repository: item.repository, items: [item], truncated: false, continues: false,
     }) });
-    window.localStorage.setItem("goat2.pullRequests.preferences", JSON.stringify({ label: "bug" }));
-    const world = demoWorld();
-    world.projects = [PROJECT_GOAT];
-    const fakeHost = new FakeHost(world);
-    const client = new HostClient(fakeHost, { outbox: memoryStorage(), cache: null, demo: null });
-    const store = new UiStore({ mode: "bots", botId: "main", threadId: null, sidebarOpen: true }, null);
-    const mount = document.createElement("div");
-    document.body.append(mount);
-    const root = createRoot(mount);
-    try {
-      flushSync(() => root.render(<HostProvider value={{ client, desktop: false, build: null, now: () => new Date("2026-12-03T12:05:00Z") }}><App ui={store} scene={null} /></HostProvider>));
-      await expect.poll(() => mount.querySelector('[data-rail-dest="pullRequests"] [role="button"]')).not.toBeNull();
-      mount.querySelector<HTMLElement>('[data-rail-dest="pullRequests"] [role="button"]')!.click();
+    window.localStorage.setItem(PREFERENCES, JSON.stringify({ label: "bug" }));
+    await withPulls({ clearPreferences: true }, async ({ mount }) => {
       await expect.poll(() => mount.querySelector('[data-pulls-label-unavailable]')?.textContent ?? "", LAZY_ROUTE).toContain("Label filtering is unavailable");
       expect(mount.querySelector('[data-pulls-empty]')).toBeNull();
-    } finally {
-      root.unmount(); client.close(); fakeHost.close(); mount.remove();
-      window.localStorage.removeItem("goat2.pullRequests.preferences");
-    }
+    });
   });
 
   it("opens Pulls in the full main area from the rail, opens inline PR detail on row click, and leaves cleanly via Escape/Back", async () => {
@@ -285,8 +291,7 @@ describe("PullsScreen (Chromium browser)", () => {
       listPullRequests: async (input) => { requests.push(input); const page = await base.listPullRequests!(input); const serverFilteredFields = (["review", "checks", "labels"] as const).filter((field) => input[field] !== undefined); return { ...page, ...(serverFilteredFields.length ? { serverFilteredFields } : {}) }; },
       searchPullRequests: async () => ({ scopeId: "browser:search", host: "github.com", query: "", items: [], truncated: false }),
       listPullRequestLabels: async () => { labelReads++; return []; } });
-    const world = demoWorld();
-    world.projects = [PROJECT_GOAT];
+    const world = pullsWorld();
     world.forgePullRequests = {
       host: "github.com",
       repository: "goat-si/goat",
@@ -300,56 +305,15 @@ describe("PullsScreen (Chromium browser)", () => {
     });
     world.threads["t-browser"] = { card, lines: [] };
 
-    const fakeHost = new FakeHost(world);
-    const client = new HostClient(fakeHost, { outbox: memoryStorage(), cache: null, demo: null });
-    const store = new UiStore(
-      { mode: "bots", botId: "main", threadId: "t-browser", sidebarOpen: true },
-      null,
-    );
-
-    const mount = document.createElement("div");
-    mount.style.cssText = "width:1440px;height:900px;";
-    document.body.append(mount);
-    const root = createRoot(mount);
-
-    try {
-      flushSync(() =>
-        root.render(
-          <HostProvider
-            value={{
-              client,
-              desktop: false,
-              build: null,
-              now: () => new Date("2026-12-03T12:05:00Z"),
-            }}
-          >
-            <App ui={store} scene={null} />
-          </HostProvider>,
-        ),
-      );
-
-      await expect
-        .poll(() => mount.querySelector('[data-rail-dest="pullRequests"] [role="button"]'))
-        .not.toBeNull();
-
-      const pullsBtn = mount.querySelector<HTMLElement>(
-        '[data-rail-dest="pullRequests"] [role="button"]',
-      )!;
-      pullsBtn.click();
-
-      await expect
-        .poll(() => mount.querySelector('[data-pulls-row="github.com/goat-si/goat#901"] button[data-pulls-row-select]'), LAZY_ROUTE)
-        .not.toBeNull();
+    await withPulls({ world, threadId: "t-browser", css: FIXED_SIZE }, async ({ mount, store }) => {
+      await expect.poll(() => mount.querySelector(ROW_SELECT), LAZY_ROUTE).not.toBeNull();
 
       expect(store.get().mode).toBe("pulls");
       expect(mount.querySelector('[data-right-panel="pull-requests"]')).toBeNull();
       expect(mount.querySelector("[data-pulls-main]")).not.toBeNull();
-      expect(mount.querySelector('[data-pulls-row="github.com/goat-si/goat#901"]')?.textContent).toContain("bug");
+      expect(mount.querySelector(ROW)?.textContent).toContain("bug");
 
-      const rowButton = mount.querySelector<HTMLButtonElement>(
-        '[data-pulls-row="github.com/goat-si/goat#901"] button[data-pulls-row-select]',
-      )!;
-      rowButton.click();
+      mount.querySelector<HTMLButtonElement>(ROW_SELECT)!.click();
 
       await expect
         .poll(() => mount.querySelector("[data-pulls-detail-pane]")?.textContent ?? "")
@@ -365,16 +329,12 @@ describe("PullsScreen (Chromium browser)", () => {
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
       await expect.poll(() => store.get().mode).toBe("bots");
       await expect.poll(() => mount.querySelector('[data-tile="main"], [data-bot-row="main"]')).not.toBeNull();
-      mount.querySelector<HTMLElement>('[data-rail-dest="pullRequests"] [role="button"]')!.click();
+      mount.querySelector<HTMLElement>(RAIL_BUTTON)!.click();
       await page.getByRole("button", { name: "Filter pull requests" }).click();
-      await page.getByRole("combobox", { name: "Author" }).click();
-      await page.getByRole("option", { name: "@jun" }).click();
-      await page.getByRole("combobox", { name: "Draft status" }).click();
-      await page.getByRole("option", { name: "Hide drafts" }).click();
-      await page.getByRole("combobox", { name: "Review status" }).click();
-      await page.getByRole("option", { name: "Approved" }).click();
-      await page.getByRole("combobox", { name: "Checks" }).click();
-      await page.getByRole("option", { name: "Passing" }).click();
+      await selectFilter("Author", "@jun");
+      await selectFilter("Draft status", "Hide drafts");
+      await selectFilter("Review status", "Approved");
+      await selectFilter("Checks", "Passing");
       await page.getByRole("textbox", { name: "Labels" }).fill('bug" is:open');
       await expect.poll(() => document.body.textContent ?? "").toContain("without quotes or backslashes");
       await page.getByRole("textbox", { name: "Labels" }).fill("bug\nneeds review");
@@ -382,29 +342,21 @@ describe("PullsScreen (Chromium browser)", () => {
       supportsFilters = true;
       await page.getByRole("button", { name: "Refresh pull requests" }).click();
       await expect.poll(() => requests.some((request) => request.author === "jun" && request.draft === false && request.review === "approved" && request.checks === "passing" && request.labels?.join("|") === "bug|needs review")).toBe(true);
-      await expect.poll(() => mount.querySelector('[data-pulls-row="github.com/goat-si/goat#901"]')).not.toBeNull();
+      await expect.poll(() => mount.querySelector(ROW)).not.toBeNull();
       await page.getByRole("button", { name: "Filter pull requests" }).click();
-      await page.getByRole("combobox", { name: "Checks" }).click();
-      await page.getByRole("option", { name: "Pending" }).click();
+      await selectFilter("Checks", "Pending");
       await expect.poll(() => requests.some((request) => request.checks === "pending")).toBe(true);
       await page.getByRole("button", { name: "Filter pull requests" }).click();
       // Beside the open detail pane the involvement choice is a select.
-      await page.getByRole("combobox", { name: "Filter by involvement" }).click();
-      await page.getByRole("option", { name: "Assigned to me" }).click();
+      await selectFilter("Filter by involvement", "Assigned to me");
       await expect.poll(() => requests.some((request) => request.involvement === "assigned")).toBe(true);
-      await page.getByRole("combobox", { name: "Filter by involvement" }).click();
-      await page.getByRole("option", { name: "Mentions me" }).click();
+      await selectFilter("Filter by involvement", "Mentions me");
       await expect.poll(() => requests.some((request) => request.involvement === "mentions")).toBe(true);
       await page.getByRole("button", { name: "View options" }).click();
       await page.getByRole("menuitemradio", { name: "All of GitHub" }).click();
       await expect.poll(() => [...mount.querySelectorAll('[role="tab"]')].some((tab) => tab.textContent?.includes("Mentions me"))).toBe(false);
       await expect.poll(() => mount.querySelector('[aria-label="Filter by involvement"] [role="tab"][aria-selected="true"]')?.textContent ?? "").toContain("All");
-      await expect.poll(() => JSON.parse(window.localStorage.getItem("goat2.pullRequests.preferences") ?? "{}").involvement).toBe("all");
-    } finally {
-      root.unmount();
-      client.close();
-      fakeHost.close();
-      mount.remove();
-    }
+      await expect.poll(() => JSON.parse(window.localStorage.getItem(PREFERENCES) ?? "{}").involvement).toBe("all");
+    });
   });
 });

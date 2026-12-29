@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createDeviceStreamClient, raiseWebRtcH264OfferLevel } from "./stream.ts";
+import { createDeviceStreamClient, raiseWebRtcH264OfferLevel, type DeviceStreamTarget } from "./stream.ts";
 import { avccStreamResponse, packAvcc } from "./stream.testkit.ts";
 
 describe("raiseWebRtcH264OfferLevel", () => {
@@ -16,6 +16,106 @@ describe("raiseWebRtcH264OfferLevel", () => {
   });
 });
 
+type FrameOutput = (frame: { displayWidth: number; displayHeight: number; close: () => void }) => void;
+type ChunkInit = { type: string; timestamp: number; data: Uint8Array };
+
+function installDecoder(options: {
+  probe?: () => Promise<{ supported: boolean }>;
+  decode?: (output: FrameOutput, index: number) => void;
+} = {}) {
+  const decoders: FakeDecoder[] = [];
+  class FakeChunk {
+    readonly init: ChunkInit;
+    constructor(init: ChunkInit) { this.init = init; }
+  }
+  class FakeDecoder {
+    static isConfigSupported = vi.fn(options.probe ?? (async () => ({ supported: true })));
+    state = "unconfigured";
+    decodeQueueSize = 0;
+    chunks: FakeChunk[] = [];
+    readonly error: (error: DOMException) => void;
+    readonly output: FrameOutput;
+    constructor(init: { error: (error: DOMException) => void; output: FrameOutput }) {
+      this.error = init.error;
+      this.output = init.output;
+      decoders.push(this);
+    }
+    configure() { this.state = "configured"; }
+    decode(chunk: FakeChunk) {
+      if (options.decode) options.decode(this.output, decoders.indexOf(this));
+      else this.chunks.push(chunk);
+    }
+    close() { this.state = "closed"; }
+  }
+  globalThis.VideoDecoder = FakeDecoder as unknown as typeof VideoDecoder;
+  globalThis.EncodedVideoChunk = FakeChunk as unknown as typeof EncodedVideoChunk;
+  return decoders;
+}
+
+function outputPortrait(output: FrameOutput) {
+  output({ displayWidth: 390, displayHeight: 844, close: () => {} });
+}
+
+function streamEvents(onMjpegFallback = () => {}) {
+  return {
+    onStatus: () => {},
+    onScreen: () => {},
+    onUnauthorized: () => {},
+    onMjpegFallback,
+    onInputConnected: () => {},
+  };
+}
+
+function localClient(
+  target: Pick<DeviceStreamTarget, "platform" | "deviceId" | "videoOnly">,
+  onMjpegFallback?: () => void,
+) {
+  const access = { httpBase: "http://localhost", wsBase: "ws://localhost", query: {}, credentials: false };
+  return createDeviceStreamClient({ ...target, access }, { present: () => true }, streamEvents(onMjpegFallback));
+}
+
+const iosVideo = (deviceId: string, fallback?: () => void) =>
+  localClient({ platform: "ios", deviceId, videoOnly: true }, fallback);
+
+type Packet = Parameters<typeof packAvcc>[0][number];
+function descriptionAndKey(key = 1, level = 51): Packet[] {
+  return [
+    { type: 1, payload: new Uint8Array([1, 100, 0, level]) },
+    { type: 2, payload: new Uint8Array([key]) },
+  ];
+}
+
+function serveAvcc(frames: () => Packet[] = descriptionAndKey) {
+  const fetchMock = vi.fn(async () => avccStreamResponse([packAvcc(frames())]));
+  globalThis.fetch = fetchMock;
+  return fetchMock;
+}
+
+function controlledFeed() {
+  let streamController!: ReadableStreamDefaultController<Uint8Array>;
+  const body = new ReadableStream<Uint8Array>({ start(c) { streamController = c; } });
+  const fetchMock = vi.fn(async () => new Response(body, { status: 200 }));
+  globalThis.fetch = fetchMock;
+  return { streamController, fetchMock };
+}
+
+function stubVisibility() {
+  let hidden = false;
+  const listeners = new Set<() => void>();
+  vi.stubGlobal("document", {
+    get hidden() { return hidden; },
+    addEventListener: (_name: string, cb: () => void) => listeners.add(cb),
+    removeEventListener: (_name: string, cb: () => void) => listeners.delete(cb),
+  });
+  return {
+    listeners,
+    setHidden(value: boolean) {
+      hidden = value;
+      listeners.forEach((cb) => cb());
+    },
+  };
+}
+
 describe("iOS WebCodecs latency, transient recovery, and backpressure", () => {
   const originalFetch = globalThis.fetch;
   const originalVideoDecoder = globalThis.VideoDecoder;
@@ -30,39 +130,13 @@ describe("iOS WebCodecs latency, transient recovery, and backpressure", () => {
 
   it("replays the current GOP when hardware is reclaimed", async () => {
     vi.useFakeTimers();
-    const decoders: FakeDecoder[] = [];
-    class FakeChunk {
-      public init: { type: string; timestamp: number; data: Uint8Array };
-
-      constructor(init: { type: string; timestamp: number; data: Uint8Array }) {
-        this.init = init;
-      }
-    }
-    class FakeDecoder {
-      static isConfigSupported = vi.fn(async () => ({ supported: true }));
-      state = "unconfigured";
-      decodeQueueSize = 0;
-      chunks: FakeChunk[] = [];
-      error: (error: DOMException) => void;
-      constructor(init: { error: (error: DOMException) => void }) { this.error = init.error; decoders.push(this); }
-      configure() { this.state = "configured"; }
-      decode(chunk: FakeChunk) { this.chunks.push(chunk); }
-      close() { this.state = "closed"; }
-    }
-    globalThis.VideoDecoder = FakeDecoder as unknown as typeof VideoDecoder;
-    globalThis.EncodedVideoChunk = FakeChunk as unknown as typeof EncodedVideoChunk;
-    const fetchMock = vi.fn(async () => avccStreamResponse([packAvcc([
-      { type: 1, payload: new Uint8Array([1, 100, 0, 51]) },
-      { type: 2, payload: new Uint8Array([7]) },
+    const decoders = installDecoder();
+    const fetchMock = serveAvcc(() => [
+      ...descriptionAndKey(7),
       { type: 3, payload: new Uint8Array([8]) },
-    ])]));
-    globalThis.fetch = fetchMock as typeof fetch;
+    ]);
     const fallback = vi.fn();
-    const client = createDeviceStreamClient(
-      { platform: "ios", deviceId: "replay", access: { httpBase: "http://localhost", wsBase: "ws://localhost", query: {}, credentials: false }, videoOnly: true },
-      { present: () => true },
-      { onStatus: () => {}, onScreen: () => {}, onUnauthorized: () => {}, onMjpegFallback: fallback, onInputConnected: () => {} },
-    );
+    const client = iosVideo("replay", fallback);
     try {
       client.start();
       await vi.advanceTimersByTimeAsync(10);
@@ -80,35 +154,15 @@ describe("iOS WebCodecs latency, transient recovery, and backpressure", () => {
 
   it.each([121, 0])("does not replay an overflowed GOP (chunk count %s)", async (count) => {
     vi.useFakeTimers();
-    const decoders: FakeDecoder[] = [];
-    class FakeChunk { public init: unknown; constructor(init: unknown) { this.init = init; } }
-    class FakeDecoder {
-      static isConfigSupported = vi.fn(async () => ({ supported: true }));
-      state = "unconfigured";
-      decodeQueueSize = 0;
-      error: (err: DOMException) => void;
-      constructor(init: { error: (err: DOMException) => void }) { this.error = init.error; decoders.push(this); }
-      configure() { this.state = "configured"; }
-      decode() {}
-      close() { this.state = "closed"; }
-    }
-    globalThis.VideoDecoder = FakeDecoder as unknown as typeof VideoDecoder;
-    globalThis.EncodedVideoChunk = FakeChunk as unknown as typeof EncodedVideoChunk;
-    const frames: Array<{ type: 1 | 2 | 3; payload: Uint8Array }> = [
-      { type: 1, payload: new Uint8Array([1, 100, 0, 51]) },
-      { type: 2, payload: new Uint8Array([1]) },
-    ];
+    const decoders = installDecoder({ decode: () => {} });
+    const frames = descriptionAndKey();
     if (count) for (let i = 1; i < count; i++) frames.push({ type: 3, payload: new Uint8Array([2]) });
     else frames.push({ type: 3, payload: new Uint8Array(8 * 1024 * 1024) });
-    const fetchMock = vi.fn(async () => avccStreamResponse([packAvcc(frames)]));
-    globalThis.fetch = fetchMock as typeof fetch;
-    const client = createDeviceStreamClient(
-      { platform: "ios", deviceId: "cap", access: { httpBase: "http://localhost", wsBase: "ws://localhost", query: {}, credentials: false }, videoOnly: true },
-      { present: () => true },
-      { onStatus: () => {}, onScreen: () => {}, onUnauthorized: () => {}, onMjpegFallback: () => {}, onInputConnected: () => {} },
-    );
+    const fetchMock = serveAvcc(() => frames);
+    const client = iosVideo("cap");
     try {
-      client.start(); await vi.advanceTimersByTimeAsync(10);
+      client.start();
+      await vi.advanceTimersByTimeAsync(10);
       decoders[0]!.error(new DOMException("reclaimed", "QuotaExceededError"));
       await vi.advanceTimersByTimeAsync(120);
       expect(fetchMock).toHaveBeenCalledTimes(2);
@@ -117,48 +171,26 @@ describe("iOS WebCodecs latency, transient recovery, and backpressure", () => {
 
   it("closes hidden frames, cancels the mailbox, and replays on visibility resume", async () => {
     vi.useFakeTimers();
-    let hidden = false;
-    const listeners = new Set<() => void>();
-    vi.stubGlobal("document", {
-      get hidden() { return hidden; },
-      addEventListener: (_name: string, cb: () => void) => listeners.add(cb),
-      removeEventListener: (_name: string, cb: () => void) => listeners.delete(cb),
-    });
+    const { listeners, setHidden } = stubVisibility();
     const cancel = vi.fn();
     vi.stubGlobal("requestAnimationFrame", vi.fn(() => 1));
     vi.stubGlobal("cancelAnimationFrame", cancel);
-    const decoders: FakeDecoder[] = [];
     const closed = vi.fn();
-    class FakeChunk { public init: unknown; constructor(init: unknown) { this.init = init; } }
-    class FakeDecoder {
-      static isConfigSupported = vi.fn(async () => ({ supported: true }));
-      state = "unconfigured"; decodeQueueSize = 0;
-      output: (frame: unknown) => void;
-      constructor(init: { output: (frame: unknown) => void }) { this.output = init.output; decoders.push(this); }
-      configure() { this.state = "configured"; }
-      decode() { this.output({ displayWidth: 1, displayHeight: 1, close: closed }); }
-      close() { this.state = "closed"; }
-    }
-    globalThis.VideoDecoder = FakeDecoder as unknown as typeof VideoDecoder;
-    globalThis.EncodedVideoChunk = FakeChunk as unknown as typeof EncodedVideoChunk;
-    globalThis.fetch = vi.fn(async () => avccStreamResponse([packAvcc([
-      { type: 1, payload: new Uint8Array([1, 100, 0, 51]) },
-      { type: 2, payload: new Uint8Array([1]) },
-    ])])) as typeof fetch;
-    const client = createDeviceStreamClient(
-      { platform: "ios", deviceId: "hidden", access: { httpBase: "http://localhost", wsBase: "ws://localhost", query: {}, credentials: false }, videoOnly: true },
-      { present: () => true },
-      { onStatus: () => {}, onScreen: () => {}, onUnauthorized: () => {}, onMjpegFallback: () => {}, onInputConnected: () => {} },
-    );
+    const decoders = installDecoder({
+      decode: (output) => output({ displayWidth: 1, displayHeight: 1, close: closed }),
+    });
+    serveAvcc();
+    const client = iosVideo("hidden");
     try {
-      client.start(); await vi.advanceTimersByTimeAsync(10);
-      hidden = true; listeners.forEach((cb) => cb());
+      client.start();
+      await vi.advanceTimersByTimeAsync(10);
+      setHidden(true);
       expect(cancel).toHaveBeenCalledWith(1);
       expect(closed).toHaveBeenCalledTimes(1);
       decoders[0]!.output({ displayWidth: 1, displayHeight: 1, close: closed });
       expect(closed).toHaveBeenCalledTimes(2);
       decoders[0]!.state = "closed";
-      hidden = false; listeners.forEach((cb) => cb());
+      setHidden(false);
       await vi.advanceTimersByTimeAsync(10);
       expect(decoders).toHaveLength(2);
       client.stop();
@@ -169,31 +201,16 @@ describe("iOS WebCodecs latency, transient recovery, and backpressure", () => {
 
   it("falls back to normal reconnect if replay decoding throws", async () => {
     vi.useFakeTimers();
-    const decoders: FakeDecoder[] = [];
-    class FakeChunk { public init: unknown; constructor(init: unknown) { this.init = init; } }
-    class FakeDecoder {
-      static isConfigSupported = vi.fn(async () => ({ supported: true }));
-      state = "unconfigured"; decodeQueueSize = 0;
-      error: (error: DOMException) => void;
-      constructor(init: { error: (error: DOMException) => void }) { this.error = init.error; decoders.push(this); }
-      configure() { this.state = "configured"; }
-      decode() { if (decoders[1] === this) throw new Error("replay failed"); }
-      close() { this.state = "closed"; }
-    }
-    globalThis.VideoDecoder = FakeDecoder as unknown as typeof VideoDecoder;
-    globalThis.EncodedVideoChunk = FakeChunk as unknown as typeof EncodedVideoChunk;
-    const fetchMock = vi.fn(async () => avccStreamResponse([packAvcc([
-      { type: 1, payload: new Uint8Array([1, 100, 0, 51]) },
-      { type: 2, payload: new Uint8Array([1]) },
-    ])]));
-    globalThis.fetch = fetchMock as typeof fetch;
-    const client = createDeviceStreamClient(
-      { platform: "ios", deviceId: "failed-replay", access: { httpBase: "http://localhost", wsBase: "ws://localhost", query: {}, credentials: false }, videoOnly: true },
-      { present: () => true },
-      { onStatus: () => {}, onScreen: () => {}, onUnauthorized: () => {}, onMjpegFallback: () => {}, onInputConnected: () => {} },
-    );
+    const decoders = installDecoder({
+      decode(_output, index) {
+        if (index === 1) throw new Error("replay failed");
+      },
+    });
+    const fetchMock = serveAvcc();
+    const client = iosVideo("failed-replay");
     try {
-      client.start(); await vi.advanceTimersByTimeAsync(10);
+      client.start();
+      await vi.advanceTimersByTimeAsync(10);
       decoders[0]!.error(new DOMException("reclaimed", "QuotaExceededError"));
       await vi.advanceTimersByTimeAsync(120);
       expect(fetchMock).toHaveBeenCalledTimes(2);
@@ -203,52 +220,24 @@ describe("iOS WebCodecs latency, transient recovery, and backpressure", () => {
 
   it("replays GOP when decoder is closed on an incoming delta and skips stale GOP if a new keyframe arrives during async replay", async () => {
     vi.useFakeTimers();
-    const decoders: FakeDecoder[] = [];
     let releaseSecondProbe: (() => void) | null = null;
     let probeCalls = 0;
 
-    class FakeChunk {
-      public readonly init: { type: string; timestamp: number; data: Uint8Array };
-
-      constructor(init: { type: string; timestamp: number; data: Uint8Array }) {
-        this.init = init;
-      }
-    }
-    class FakeDecoder {
-      static isConfigSupported = vi.fn(async () => {
+    const decoders = installDecoder({
+      async probe() {
         probeCalls++;
         if (probeCalls === 2) {
           await new Promise<void>((resolve) => { releaseSecondProbe = resolve; });
         }
         return { supported: true };
-      });
-      state = "unconfigured";
-      decodeQueueSize = 0;
-      chunks: FakeChunk[] = [];
-      configure() { this.state = "configured"; }
-      decode(chunk: FakeChunk) { this.chunks.push(chunk); }
-      close() { this.state = "closed"; }
-      constructor() { decoders.push(this); }
-    }
-    globalThis.VideoDecoder = FakeDecoder as unknown as typeof VideoDecoder;
-    globalThis.EncodedVideoChunk = FakeChunk as unknown as typeof EncodedVideoChunk;
-
-    let streamController!: ReadableStreamDefaultController<Uint8Array>;
-    const body = new ReadableStream<Uint8Array>({
-      start(c) { streamController = c; },
+      },
     });
-    globalThis.fetch = vi.fn(async () => new Response(body, { status: 200 })) as typeof fetch;
-
-    const client = createDeviceStreamClient(
-      { platform: "ios", deviceId: "closed-race", access: { httpBase: "http://localhost", wsBase: "ws://localhost", query: {}, credentials: false }, videoOnly: true },
-      { present: () => true },
-      { onStatus: () => {}, onScreen: () => {}, onUnauthorized: () => {}, onMjpegFallback: () => {}, onInputConnected: () => {} },
-    );
+    const { streamController } = controlledFeed();
+    const client = iosVideo("closed-race");
     try {
       client.start();
       streamController.enqueue(packAvcc([
-        { type: 1, payload: new Uint8Array([1, 100, 0, 51]) },
-        { type: 2, payload: new Uint8Array([0x10]) },
+        ...descriptionAndKey(0x10),
         { type: 3, payload: new Uint8Array([0x11]) },
       ]));
       await vi.advanceTimersByTimeAsync(10);
@@ -283,75 +272,40 @@ describe("iOS WebCodecs latency, transient recovery, and backpressure", () => {
 
   it("ignores stale replay continuation when a new description clears and starts a newer replay", async () => {
     vi.useFakeTimers();
-    const decoders: FakeDecoder[] = [];
     const deferredProbes: Array<() => void> = [];
     let probeCall = 0;
 
-    class FakeChunk {
-      public readonly init: { type: string; timestamp: number; data: Uint8Array };
-
-      constructor(init: { type: string; timestamp: number; data: Uint8Array }) {
-        this.init = init;
-      }
-    }
-    class FakeDecoder {
-      static isConfigSupported = vi.fn(async () => {
+    const decoders = installDecoder({
+      async probe() {
         probeCall++;
         if (probeCall === 2 || probeCall === 4) {
           await new Promise<void>((resolve) => { deferredProbes.push(resolve); });
         }
         return { supported: true };
-      });
-      state = "unconfigured";
-      decodeQueueSize = 0;
-      chunks: FakeChunk[] = [];
-      readonly errorCb: (err: DOMException) => void;
-      constructor(init: { error: (err: DOMException) => void }) {
-        this.errorCb = init.error;
-        decoders.push(this);
-      }
-      configure() { this.state = "configured"; }
-      decode(chunk: FakeChunk) { this.chunks.push(chunk); }
-      close() { this.state = "closed"; }
-    }
-    globalThis.VideoDecoder = FakeDecoder as unknown as typeof VideoDecoder;
-    globalThis.EncodedVideoChunk = FakeChunk as unknown as typeof EncodedVideoChunk;
+      },
+    });
+    const { streamController, fetchMock } = controlledFeed();
 
-    let streamController!: ReadableStreamDefaultController<Uint8Array>;
-    const body = new ReadableStream<Uint8Array>({ start(c) { streamController = c; } });
-    const fetchMock = vi.fn(async () => new Response(body, { status: 200 }));
-    globalThis.fetch = fetchMock as typeof fetch;
-
-    const client = createDeviceStreamClient(
-      { platform: "ios", deviceId: "stale-replay-token", access: { httpBase: "http://localhost", wsBase: "ws://localhost", query: {}, credentials: false }, videoOnly: true },
-      { present: () => true },
-      { onStatus: () => {}, onScreen: () => {}, onUnauthorized: () => {}, onMjpegFallback: () => {}, onInputConnected: () => {} },
-    );
+    const client = iosVideo("stale-replay-token");
     try {
       client.start();
       // Feed 1: description + keyframe (probe #1 resolves immediately)
-      streamController.enqueue(packAvcc([
-        { type: 1, payload: new Uint8Array([1, 100, 0, 51]) },
-        { type: 2, payload: new Uint8Array([0x01]) },
-      ]));
+      streamController.enqueue(packAvcc(descriptionAndKey(0x01)));
       await vi.advanceTimersByTimeAsync(10);
       expect(decoders).toHaveLength(1);
 
       // Trigger Replay #1 (probe #2 deferred!)
-      decoders[0]!.errorCb(new DOMException("reclaimed", "QuotaExceededError"));
+      decoders[0]!.error(new DOMException("reclaimed", "QuotaExceededError"));
       await vi.advanceTimersByTimeAsync(5);
       expect(deferredProbes).toHaveLength(1);
 
       // New description arrives (probe #3 resolves immediately) + new keyframe (0x09)
-      streamController.enqueue(packAvcc([
-        { type: 1, payload: new Uint8Array([1, 100, 0, 52]) },
-        { type: 2, payload: new Uint8Array([0x09]) },
-      ]));
+      streamController.enqueue(packAvcc(descriptionAndKey(0x09, 52)));
       await vi.advanceTimersByTimeAsync(10);
       expect(decoders).toHaveLength(2);
 
       // Trigger Replay #2 (probe #4 deferred!) while Replay #1 is STILL pending
-      decoders[1]!.errorCb(new DOMException("reclaimed", "QuotaExceededError"));
+      decoders[1]!.error(new DOMException("reclaimed", "QuotaExceededError"));
       await vi.advanceTimersByTimeAsync(5);
       expect(deferredProbes).toHaveLength(2);
 
@@ -373,38 +327,10 @@ describe("iOS WebCodecs latency, transient recovery, and backpressure", () => {
 
   it("pauses iOS AVCC read watchdog while hidden and rearms bounded reconnect on visibility resume", async () => {
     vi.useFakeTimers();
-    let hidden = false;
-    const listeners = new Set<() => void>();
-    vi.stubGlobal("document", {
-      get hidden() { return hidden; },
-      addEventListener: (_n: string, cb: () => void) => listeners.add(cb),
-      removeEventListener: (_n: string, cb: () => void) => listeners.delete(cb),
-    });
-    class FakeChunk { public init: unknown; constructor(init: unknown) { this.init = init; } }
-    class FakeDecoder {
-      static isConfigSupported = vi.fn(async () => ({ supported: true }));
-      state = "unconfigured"; decodeQueueSize = 0;
-      private readonly output: (frame: { displayWidth: number; displayHeight: number; close: () => void }) => void;
-      constructor(init: { output: (frame: { displayWidth: number; displayHeight: number; close: () => void }) => void }) {
-        this.output = init.output;
-      }
-      configure() { this.state = "configured"; }
-      decode() { this.output({ displayWidth: 390, displayHeight: 844, close: () => {} }); }
-      close() { this.state = "closed"; }
-    }
-    globalThis.VideoDecoder = FakeDecoder as unknown as typeof VideoDecoder;
-    globalThis.EncodedVideoChunk = FakeChunk as unknown as typeof EncodedVideoChunk;
-    const fetchMock = vi.fn(async () => avccStreamResponse([packAvcc([
-      { type: 1, payload: new Uint8Array([1, 100, 0, 51]) },
-      { type: 2, payload: new Uint8Array([1]) },
-    ])]));
-    globalThis.fetch = fetchMock as typeof fetch;
-
-    const client = createDeviceStreamClient(
-      { platform: "ios", deviceId: "hidden-quiet", access: { httpBase: "http://localhost", wsBase: "ws://localhost", query: {}, credentials: false }, videoOnly: true },
-      { present: () => true },
-      { onStatus: () => {}, onScreen: () => {}, onUnauthorized: () => {}, onMjpegFallback: () => {}, onInputConnected: () => {} },
-    );
+    const { setHidden } = stubVisibility();
+    installDecoder({ decode: outputPortrait });
+    const fetchMock = serveAvcc();
+    const client = iosVideo("hidden-quiet");
     try {
       // Establish streaming (firstFrame = true)
       client.start();
@@ -412,14 +338,12 @@ describe("iOS WebCodecs latency, transient recovery, and backpressure", () => {
       expect(fetchMock).toHaveBeenCalledTimes(1);
 
       // Hide past FIRST_FRAME_TIMEOUT_MS (15s) with no further bytes — must NOT abort/refetch
-      hidden = true;
-      listeners.forEach((cb) => cb());
+      setHidden(true);
       await vi.advanceTimersByTimeAsync(20_000);
       expect(fetchMock).toHaveBeenCalledTimes(1);
 
       // Resume visible while helper stays silent — watchdog rearms and triggers bounded reconnect
-      hidden = false;
-      listeners.forEach((cb) => cb());
+      setHidden(false);
       await vi.advanceTimersByTimeAsync(16_500);
       expect(fetchMock).toHaveBeenCalledTimes(2);
     } finally {
@@ -430,27 +354,11 @@ describe("iOS WebCodecs latency, transient recovery, and backpressure", () => {
 
   it("does not let a delayed old AVCC reader finally clear a replacement feed read watchdog", async () => {
     vi.useFakeTimers();
-    class FakeChunk { public init: unknown; constructor(init: unknown) { this.init = init; } }
-    class FakeDecoder {
-      static isConfigSupported = vi.fn(async () => ({ supported: true }));
-      state = "unconfigured"; decodeQueueSize = 0;
-      private readonly output: (frame: { displayWidth: number; displayHeight: number; close: () => void }) => void;
-      constructor(init: { output: (frame: { displayWidth: number; displayHeight: number; close: () => void }) => void }) {
-        this.output = init.output;
-      }
-      configure() { this.state = "configured"; }
-      decode() { this.output({ displayWidth: 390, displayHeight: 844, close: () => {} }); }
-      close() { this.state = "closed"; }
-    }
-    globalThis.VideoDecoder = FakeDecoder as unknown as typeof VideoDecoder;
-    globalThis.EncodedVideoChunk = FakeChunk as unknown as typeof EncodedVideoChunk;
+    installDecoder({ decode: outputPortrait });
 
     let releaseOldRead: (() => void) | null = null;
     let callCount = 0;
-    const descAndKey = packAvcc([
-      { type: 1, payload: new Uint8Array([1, 100, 0, 51]) },
-      { type: 2, payload: new Uint8Array([1]) },
-    ]);
+    const descAndKey = packAvcc(descriptionAndKey());
     const fetchMock = vi.fn(async () => {
       callCount++;
       if (callCount === 1) {
@@ -477,11 +385,7 @@ describe("iOS WebCodecs latency, transient recovery, and backpressure", () => {
     });
     globalThis.fetch = fetchMock as typeof fetch;
 
-    const client = createDeviceStreamClient(
-      { platform: "ios", deviceId: "stale-read-finally", access: { httpBase: "http://localhost", wsBase: "ws://localhost", query: {}, credentials: false }, videoOnly: true },
-      { present: () => true },
-      { onStatus: () => {}, onScreen: () => {}, onUnauthorized: () => {}, onMjpegFallback: () => {}, onInputConnected: () => {} },
-    );
+    const client = iosVideo("stale-read-finally");
     try {
       client.start();
       await vi.advanceTimersByTimeAsync(10);
@@ -509,30 +413,9 @@ describe("iOS WebCodecs latency, transient recovery, and backpressure", () => {
   it("replays Android Annex-B GOP on hardware VideoDecoder reclamation", async () => {
     vi.useFakeTimers();
     const origWs = globalThis.WebSocket;
-    const decoders: FakeDecoder[] = [];
+    const decoders = installDecoder();
     const sockets: FakeWs[] = [];
 
-    class FakeChunk {
-      public readonly init: { type: string; timestamp: number; data: Uint8Array };
-
-      constructor(init: { type: string; timestamp: number; data: Uint8Array }) {
-        this.init = init;
-      }
-    }
-    class FakeDecoder {
-      static isConfigSupported = vi.fn(async () => ({ supported: true }));
-      state = "unconfigured";
-      decodeQueueSize = 0;
-      chunks: FakeChunk[] = [];
-      readonly errorCb: (err: DOMException) => void;
-      constructor(init: { error: (err: DOMException) => void }) {
-        this.errorCb = init.error;
-        decoders.push(this);
-      }
-      configure() { this.state = "configured"; }
-      decode(chunk: FakeChunk) { this.chunks.push(chunk); }
-      close() { this.state = "closed"; }
-    }
     class FakeWs {
       static OPEN = 1;
       readyState = 1;
@@ -547,17 +430,11 @@ describe("iOS WebCodecs latency, transient recovery, and backpressure", () => {
       close() { this.readyState = 3; }
     }
 
-    globalThis.VideoDecoder = FakeDecoder as unknown as typeof VideoDecoder;
-    globalThis.EncodedVideoChunk = FakeChunk as unknown as typeof EncodedVideoChunk;
     globalThis.WebSocket = FakeWs as unknown as typeof WebSocket;
     // Probe returns non-WebRTC so Android uses SEMU WebCodecs path
     globalThis.fetch = vi.fn(async () => new Response(JSON.stringify({ stream: { transport: "ws" } }), { status: 200 })) as typeof fetch;
 
-    const client = createDeviceStreamClient(
-      { platform: "android", deviceId: "EMU-1", access: { httpBase: "http://localhost", wsBase: "ws://localhost", query: {}, credentials: false } },
-      { present: () => true },
-      { onStatus: () => {}, onScreen: () => {}, onUnauthorized: () => {}, onMjpegFallback: () => {}, onInputConnected: () => {} },
-    );
+    const client = localClient({ platform: "android", deviceId: "EMU-1" });
     try {
       client.start();
       await vi.advanceTimersByTimeAsync(10);
@@ -579,7 +456,7 @@ describe("iOS WebCodecs latency, transient recovery, and backpressure", () => {
       expect(decoders[0]!.chunks).toHaveLength(3);
 
       // Reclaim hardware decoder
-      decoders[0]!.errorCb(new DOMException("reclaimed", "QuotaExceededError"));
+      decoders[0]!.error(new DOMException("reclaimed", "QuotaExceededError"));
       await vi.advanceTimersByTimeAsync(10);
       expect(decoders).toHaveLength(2);
       expect(decoders[1]!.chunks.map((c) => [c.init.type, c.init.data[5]])).toEqual([
@@ -600,11 +477,7 @@ describe("iOS WebCodecs latency, transient recovery, and backpressure", () => {
       return new Promise<Response>(() => {});
     }) as typeof fetch;
 
-    const client = createDeviceStreamClient(
-      { platform: "android", deviceId: "EMU-PROBE", access: { httpBase: "http://localhost", wsBase: "ws://localhost", query: {}, credentials: false } },
-      { present: () => true },
-      { onStatus: () => {}, onScreen: () => {}, onUnauthorized: () => {}, onMjpegFallback: () => {}, onInputConnected: () => {} },
-    );
+    const client = localClient({ platform: "android", deviceId: "EMU-PROBE" });
     client.start();
     await vi.advanceTimersByTimeAsync(0);
     expect(probeSignal?.aborted).toBe(false);
@@ -642,11 +515,7 @@ describe("iOS WebCodecs latency, transient recovery, and backpressure", () => {
     globalThis.RTCRtpReceiver = { getCapabilities: () => ({ codecs: [] }) } as unknown as typeof RTCRtpReceiver;
     globalThis.fetch = vi.fn(async () => new Response(JSON.stringify({ stream: { transport: "webrtc" } }), { status: 200 })) as typeof fetch;
 
-    const rtcClient = createDeviceStreamClient(
-      { platform: "android", deviceId: "EMU-RTC", access: { httpBase: "http://localhost", wsBase: "ws://localhost", query: {}, credentials: false }, videoOnly: true },
-      { present: () => true },
-      { onStatus: () => {}, onScreen: () => {}, onUnauthorized: () => {}, onMjpegFallback: () => {}, onInputConnected: () => {} },
-    );
+    const rtcClient = localClient({ platform: "android", deviceId: "EMU-RTC", videoOnly: true });
     try {
       rtcClient.start();
       await vi.advanceTimersByTimeAsync(10);
@@ -671,7 +540,7 @@ describe("iOS WebCodecs latency, transient recovery, and backpressure", () => {
       readonly type: string;
       readonly timestamp: number;
       readonly data: Uint8Array;
-      constructor(init: { type: string; timestamp: number; data: Uint8Array }) {
+      constructor(init: ChunkInit) {
         this.type = init.type;
         this.timestamp = init.timestamp;
         this.data = new Uint8Array(init.data);
@@ -685,10 +554,8 @@ describe("iOS WebCodecs latency, transient recovery, and backpressure", () => {
       });
       state = "unconfigured";
       decodeQueueSize = 0;
-      private readonly output: (frame: { displayWidth: number; displayHeight: number; close: () => void }) => void;
-      constructor(init: {
-        output: (frame: { displayWidth: number; displayHeight: number; close: () => void }) => void;
-      }) {
+      private readonly output: FrameOutput;
+      constructor(init: { output: FrameOutput }) {
         this.output = init.output;
       }
       configure(cfg: VideoDecoderConfig) {
@@ -697,7 +564,7 @@ describe("iOS WebCodecs latency, transient recovery, and backpressure", () => {
       }
       decode(chunk: FakeEncodedVideoChunk) {
         decodedChunks.push({ type: chunk.type, data: chunk.data });
-        this.output({ displayWidth: 390, displayHeight: 844, close: () => {} });
+        outputPortrait(this.output);
       }
       close() {
         this.state = "closed";
@@ -708,8 +575,7 @@ describe("iOS WebCodecs latency, transient recovery, and backpressure", () => {
     globalThis.VideoDecoder = FakeVideoDecoder as unknown as typeof VideoDecoder;
 
     const avccBurst = packAvcc([
-      { type: 1, payload: new Uint8Array([0x01, 0x64, 0x00, 0x33]) },
-      { type: 2, payload: new Uint8Array([0xaa]) },
+      ...descriptionAndKey(0xaa),
       { type: 3, payload: new Uint8Array([0xbb]) },
       { type: 2, payload: new Uint8Array([0xcc]) },
       { type: 3, payload: new Uint8Array([0xdd]) },
@@ -731,13 +597,7 @@ describe("iOS WebCodecs latency, transient recovery, and backpressure", () => {
           return true;
         },
       },
-      {
-        onStatus: () => {},
-        onScreen: () => {},
-        onUnauthorized: () => {},
-        onMjpegFallback: () => {},
-        onInputConnected: () => {},
-      },
+      streamEvents(),
     );
 
     client.start();

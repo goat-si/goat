@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { FakeHost } from "../host/fakeHost.ts";
 import { FakeProviders, demoProviderEntries } from "../host/fakeProviders.ts";
 import { HostClient } from "../host/client.ts";
+import type { HostFrame } from "../host/wire.ts";
 import { memoryStorage } from "../host/outbox.ts";
 import { demoWorld } from "../host/demoWorld.ts";
 import { hostProviderPort } from "./hostProviderPort.ts";
@@ -10,18 +11,24 @@ import type { ProviderAuthState, ProviderInstallState, ServerProviderEntry } fro
 
 const tick = (ms = 0) => new Promise((r) => setTimeout(r, ms));
 const AT = "2026-11-29T00:00:00.000Z";
-const setup = (opts: { providers?: boolean; connect?: "open" | "never" } = {}) => {
-  const providers = new FakeProviders(demoProviderEntries(AT), undefined, { now: () => AT, stepMs: 2 });
+const emit = (fake: FakeHost, frame: HostFrame) => (fake as unknown as { emit(f: HostFrame): void }).emit(frame);
+const setup = (opts: { providers?: false | FakeProviders; connect?: "open" | "never" } = {}) => {
+  const providers = opts.providers || new FakeProviders(demoProviderEntries(AT), undefined, { now: () => AT, stepMs: 2 });
   const fake = new FakeHost({ ...demoWorld(), ...(opts.providers === false ? {} : { providers }) }, { connect: opts.connect ?? "open" });
   const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: "test" });
   return { fake, client, providers, port: hostProviderPort(client) };
 };
+async function connected(opts: { providers?: false | FakeProviders } = {}) {
+  const host = setup(opts);
+  await tick(5); // Allow the initial subscription to arrive before issuing commands.
+  return host;
+}
+
 const LOCAL_KINDS = ["codex", "claudeAgent", "grok", "fx", "antigravity", "acpRegistry", "opencode", "muse", "pi", "omo"];
 
 describe("hostProviderPort + fake host", () => {
   it("creates only once per request and refuses another window without overwriting", async () => {
-    const { port, fake, providers } = setup();
-    await tick(5);
+    const { port, fake, providers } = await connected();
     const first = { instanceId: "codex-3", driver: "codex", enabled: true, displayName: "First", createOnly: true, clientRequestId: "first-create" };
     await port.call("goat2.setProviderInstance", first);
     await port.call("goat2.setProviderInstance", first);
@@ -30,15 +37,13 @@ describe("hostProviderPort + fake host", () => {
     expect(fake.received.filter((f) => f.type === "set_provider_instance").slice(-3)).toMatchObject([{ clientRequestId: "first-create", createOnly: true }, { clientRequestId: "first-create", createOnly: true }, { clientRequestId: "second-create", createOnly: true }]);
   });
   it("forwards cwd and instance when refreshing a workspace", async () => {
-    const { port, fake } = setup();
-    await tick(5);
+    const { port, fake } = await connected();
     const result = await port.call("server.refreshProviders", { instanceId: "codex", cwd: "/work" }) as { providers: ServerProviderEntry[] };
     expect(fake.received.at(-1)).toMatchObject({ type: "refresh_providers", instanceId: "codex", cwd: "/work" });
     expect(result.providers.some((provider) => provider.instanceId === "codex")).toBe(true);
   });
   it("streams the provider list: every local v1 driver kind", async () => {
-    const { port } = setup();
-    await tick(5);
+    const { port } = await connected();
     const lists: ServerProviderEntry[][] = [];
     const stop = port.subscribe((l) => lists.push([...l] as ServerProviderEntry[]));
     await tick(5);
@@ -50,8 +55,7 @@ describe("hostProviderPort + fake host", () => {
   });
 
   it("refresh resolves with the list the host sends after it", async () => {
-    const { port, providers } = setup();
-    await tick(5);
+    const { port, providers } = await connected();
     providers.entries[0]!.probe = { ...providers.entries[0]!.probe, version: "0.168.0" };
     const r = await port.call("server.refreshProviders", { instanceId: "codex" }) as { providers: ServerProviderEntry[] };
     expect(r.providers.find((e) => e.instanceId === "codex")!.probe.version).toBe("0.168.0");
@@ -60,9 +64,8 @@ describe("hostProviderPort + fake host", () => {
   // v1 apps/server/src/ws.ts:2164-2170 (916b5ccc1b2): the picker's modelCatalogOnly refresh never reaches a driver's
   // refreshModels; only an explicit refreshModels (Settings' Refresh) reloads model catalogs.
   it("a picker refresh (modelCatalogOnly) sends no refreshModels; a Settings refresh (refreshModels) does", async () => {
-    const { port, fake } = setup();
-    await tick(5);
-    const refreshes = () => fake.received.filter((f) => (f as { type?: string }).type === "refresh_providers") as Array<Record<string, unknown>>;
+    const { port, fake } = await connected();
+    const refreshes = () => fake.received.filter((f) => f.type === "refresh_providers");
     await port.call("server.refreshProviders", { modelCatalogOnly: true });
     expect(refreshes().at(-1)).toMatchObject({ type: "refresh_providers" });
     expect(refreshes().at(-1)).not.toHaveProperty("refreshModels");
@@ -72,8 +75,7 @@ describe("hostProviderPort + fake host", () => {
 
   // v1 server.listAcpRegistrySessions -> list_acp_registry_sessions; the page comes back from command_result.acpSessions.
   it("lists an ACP registry instance's sessions page by page and passes an unsupported agent's refusal through", async () => {
-    const { port, fake } = setup();
-    await tick(5);
+    const { port, fake } = await connected();
     const first = await port.call("server.listAcpRegistrySessions", { instanceId: "acp-kimi-code", projectId: "project-1" }) as
       { sessions: Array<{ sessionId: string }>; nextCursor: string | null; canLoad: boolean };
     expect(fake.received.at(-1)).toMatchObject({ type: "list_acp_registry_sessions", instanceId: "acp-kimi-code", projectId: "project-1" });
@@ -89,8 +91,7 @@ describe("hostProviderPort + fake host", () => {
   });
 
   it("searches and prepares registry agents, then adds one as an instance", async () => {
-    const { port, fake } = setup();
-    await tick(5);
+    const { port, fake } = await connected();
     const found = await port.call("server.searchAcpRegistry", { query: "ki" }) as { agents: Array<{ id: string }> };
     expect(found.agents.map((a) => a.id)).toEqual(["kimi-code", "kilo", "kiro"]);
     const prepared = await port.call("server.prepareAcpRegistryAgent", { agentId: "kiro" });
@@ -102,8 +103,7 @@ describe("hostProviderPort + fake host", () => {
   });
 
   it("sign-in: start returns the AuthRequired URL, the watch stream follows the flow to success", async () => {
-    const { port, providers } = setup();
-    await tick(5);
+    const { port, providers } = await connected();
     const seen: ProviderAuthState[] = [];
     const stop = port.watch("providerAuth.subscribe", { instanceId: "antigravity" }, (v) => seen.push(v as ProviderAuthState));
     await tick(5);
@@ -119,8 +119,7 @@ describe("hostProviderPort + fake host", () => {
   });
 
   it("install: start, progress through v1's phases, the probe reports the CLI", async () => {
-    const { port } = setup();
-    await tick(5);
+    const { port } = await connected();
     const phases: string[] = [];
     const stop = port.watch("providerInstall.subscribe", { instanceId: "grok" }, (v) => phases.push((v as ProviderInstallState).phase));
     const started = await port.call("providerInstall.start", { instanceId: "grok" }) as ProviderInstallState;
@@ -134,16 +133,14 @@ describe("hostProviderPort + fake host", () => {
   });
 
   it("passes host refusals through with a sentence", async () => {
-    const { port } = setup();
-    await tick(5);
+    const { port } = await connected();
     await expect(port.call("providerAuth.complete", { instanceId: "nope", flowId: "f", callbackUrl: "http://localhost:1455/cb?code=c&state=s" }))
       .rejects.toThrow("No provider instance nope.");
     await expect(port.call("providerAuth.start", { instanceId: "nope" })).rejects.toThrow("No provider instance nope.");
   });
 
   it("a scene without a provider world: empty list, commands refused as unavailable", async () => {
-    const { port } = setup({ providers: false });
-    await tick(5);
+    const { port } = await connected({ providers: false });
     const lists: unknown[][] = [];
     port.subscribe((l) => lists.push([...l]));
     await tick(5);
@@ -152,8 +149,7 @@ describe("hostProviderPort + fake host", () => {
   });
 
   it("set_provider_instance with empty config / environment takes the normal path (serde treats empty as absent)", async () => {
-    const { client, providers } = setup();
-    await tick(5);
+    const { client, providers } = await connected();
     const r = await client.command({ type: "set_provider_instance", instanceId: "grok", driver: "grok", enabled: true, config: {}, environment: [] });
     expect(r.ok).toBe(true);
     expect(providers.entries.find((e) => e.instanceId === "grok")!.enabled).toBe(true);
@@ -162,12 +158,11 @@ describe("hostProviderPort + fake host", () => {
   });
 
   it("a host without the providers module refuses the subscription: the port reports why", async () => {
-    const { fake, port } = setup({ providers: false });
-    await tick(5);
-    const sub = fake.received.find((f) => (f as { type: string }).type === "subscribe_providers") as unknown as { subId: string };
+    const { fake, port } = await connected({ providers: false });
+    const sub = fake.received.find((f) => f.type === "subscribe_providers")!;
     const seen: string[] = [];
     port.onRefused((m) => seen.push(m));
-    (fake as unknown as { emit(f: unknown): void }).emit({ type: "error", subId: sub.subId, code: "not_available", message: "this host build has no providers module" });
+    emit(fake, { type: "error", subId: sub.subId, code: "not_available", message: "this host build has no providers module" });
     await tick(5);
     expect(seen).toEqual(["this host build has no providers module"]);
   });
@@ -179,21 +174,16 @@ describe("hostProviderPort + fake host", () => {
 });
 
 describe("hostProviderPort: refresh correlation and cleanup (reviews 1 and 2)", () => {
+  const refreshWorld = (World: typeof FakeProviders) => new World(demoProviderEntries(AT), undefined, { now: () => AT });
+
   class SilentRefresh extends FakeProviders {
     /** A host that answers refresh_providers without sending a providers frame. */
     override run(body: { type: string } & Record<string, unknown>) {
       return body.type === "refresh_providers" ? { ok: true as const, value: {} } : super.run(body);
     }
   }
-  const make = (providers: FakeProviders) => {
-    const fake = new FakeHost({ ...demoWorld(), providers }, { connect: "open" });
-    const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: "test" });
-    return { fake, client, port: hostProviderPort(client) };
-  };
-
   it("a refresh whose list never comes is an error, not the old list", async () => {
-    const { port } = make(new SilentRefresh(demoProviderEntries(AT), undefined, { now: () => AT }));
-    await tick(5);
+    const { port } = await connected({ providers: refreshWorld(SilentRefresh) });
     await expect(port.call("server.refreshProviders", {})).rejects.toThrow("The host did not send its provider list for the refresh.");
   });
 
@@ -206,8 +196,7 @@ describe("hostProviderPort: refresh correlation and cleanup (reviews 1 and 2)", 
         return { ok: true as const, value: {} };
       }
     }
-    const { port } = make(new LateList(demoProviderEntries(AT), undefined, { now: () => AT }));
-    await tick(5); // first list delivered
+    const { port } = await connected({ providers: refreshWorld(LateList) });
     await expect(port.call("server.refreshProviders", {})).rejects.toThrow(/did not send its provider list/);
   });
 
@@ -223,7 +212,7 @@ describe("hostProviderPort: refresh correlation and cleanup (reviews 1 and 2)", 
         return super.run(body);
       }
     }
-    const { port } = make(new Busy(demoProviderEntries(AT), undefined, { now: () => AT }));
+    const { port } = setup({ providers: refreshWorld(Busy) });
     const frames: ServerProviderEntry[][] = [];
     port.subscribe((l) => frames.push(l as ServerProviderEntry[]));
     await tick(5);
@@ -236,24 +225,21 @@ describe("hostProviderPort: refresh correlation and cleanup (reviews 1 and 2)", 
 
   it("other commands resolve from their result without waiting for a list", async () => {
     class NoList extends FakeProviders { override onList() { return () => {}; } }
-    const { port } = make(new NoList(demoProviderEntries(AT), undefined, { now: () => AT }));
-    await tick(5);
+    const { port } = await connected({ providers: refreshWorld(NoList) });
     const found = await port.call("server.searchAcpRegistry", { query: "qwen" }) as { agents: Array<{ id: string }> };
     expect(found.agents.map((a) => a.id)).toEqual(["qwen-code"]);
   });
 
   it("dispose ends the one providers subscription", async () => {
-    const { port, fake } = make(new FakeProviders(demoProviderEntries(AT), undefined, { now: () => AT }));
-    await tick(5);
-    const subs = fake.received.filter((f) => (f as { type: string }).type === "subscribe_providers");
+    const { port, fake } = await connected({ providers: refreshWorld(FakeProviders) });
+    const subs = fake.received.filter((f) => f.type === "subscribe_providers");
     expect(subs).toHaveLength(1);
     port.dispose();
-    expect(fake.received.at(-1)).toEqual({ type: "unsubscribe", subId: (subs[0] as unknown as { subId: string }).subId });
+    expect(fake.received.at(-1)).toEqual({ type: "unsubscribe", subId: subs[0]!.subId });
   });
 
   it("dispose settles calls still in flight at once, and later calls are refused", async () => {
-    const { port } = make(new FakeProviders(demoProviderEntries(AT), undefined, { now: () => AT }));
-    await tick(5);
+    const { port } = await connected({ providers: refreshWorld(FakeProviders) });
     const refresh = port.call("server.refreshProviders", {});
     const search = port.call("server.searchAcpRegistry", { query: "ki" });
     port.dispose();
@@ -266,8 +252,7 @@ describe("hostProviderPort: refresh correlation and cleanup (reviews 1 and 2)", 
 
 describe("fake host: an instance keeps its driver and agent (lane E's host rule)", () => {
   it("refuses a change of driver or registry agent on an existing instance and saves nothing", async () => {
-    const { port } = setup();
-    await tick(5);
+    const { port } = await connected();
     await expect(port.call("goat2.setProviderInstance", { instanceId: "acp-kimi-code", driver: "acpRegistry", acpAgentId: "kiro", enabled: true }))
       .rejects.toThrow("acp-kimi-code already runs agent kimi-code; it cannot become kiro");
     await expect(port.call("goat2.setProviderInstance", { instanceId: "grok", driver: "codex", enabled: true }))
@@ -280,16 +265,14 @@ describe("fake host: an instance keeps its driver and agent (lane E's host rule)
 });
 describe("hostProviderPort: feed state and refusal recovery (P3-A usage ring)", () => {
   it("a list after a refusal clears it, so a listener added after recovery is not told the host refused", async () => {
-    const { fake, port } = setup({ providers: false });
-    await tick(5);
-    const sub = fake.received.find((f) => (f as { type: string }).type === "subscribe_providers") as unknown as { subId: string };
-    const emit = (f: unknown) => (fake as unknown as { emit(f: unknown): void }).emit(f);
-    emit({ type: "error", subId: sub.subId, code: "not_available", message: "no module" });
+    const { fake, port } = await connected({ providers: false });
+    const sub = fake.received.find((f) => f.type === "subscribe_providers")!;
+    emit(fake, { type: "error", subId: sub.subId, code: "not_available", message: "no module" });
     await tick(5);
     const early: string[] = [];
     port.onRefused((m) => early.push(m));
     expect(early).toEqual(["no module"]);
-    emit({ type: "providers", subId: sub.subId, providers: [] });
+    emit(fake, { type: "providers", subId: sub.subId, providers: [] });
     await tick(5);
     const late: string[] = [];
     port.onRefused((m) => late.push(m));
@@ -300,8 +283,7 @@ describe("hostProviderPort: feed state and refusal recovery (P3-A usage ring)", 
   });
 
   it("dispose ends the state stream with one disposed snapshot; a later listener gets that snapshot only", async () => {
-    const { port } = setup();
-    await tick(5);
+    const { port } = await connected();
     const states: string[] = [];
     port.watchState((s) => states.push(s.status));
     port.dispose();
@@ -314,8 +296,7 @@ describe("hostProviderPort: feed state and refusal recovery (P3-A usage ring)", 
 });
 describe("hostProviderPort: several ports on one client (review on 766a0529)", () => {
   it("a port made after a list arrived gets that list without throwing, and both ports keep working", async () => {
-    const { client, port } = setup();
-    await tick(5);
+    const { client, port } = await connected();
     const seenA: number[] = [];
     port.subscribe((l) => seenA.push(l.length));
     await tick(5);
@@ -357,8 +338,7 @@ describe("hostProviderPort: several ports on one client (review on 766a0529)", (
 
 describe("delete_provider_instance (W3-1)", () => {
   it("deletes extra accounts and ACP agents, emits updated list, and refuses built-in defaults", async () => {
-    const { fake, port } = setup();
-    await tick(5);
+    const { fake, port } = await connected();
     let latest: ServerProviderEntry[] = [];
     port.subscribe((list) => { latest = list as ServerProviderEntry[]; });
     await tick(5);
@@ -383,8 +363,7 @@ describe("provider CLI lifecycle methods (U-28)", () => {
   // v1 server.updateProvider -> update_provider; it resolves with v1's ServerProviderUpdatedPayload (the list now) and the
   // update's progress follows on the providers feed, as an install's does.
   it("updates an installed CLI with update_provider and resolves with the provider list", async () => {
-    const { port, fake } = setup();
-    await tick(5);
+    const { port, fake } = await connected();
     const r = await port.call("server.updateProvider", { provider: "codex", instanceId: "codex" }) as { providers: ServerProviderEntry[] };
     expect(fake.received.at(-1)).toMatchObject({ type: "update_provider", instanceId: "codex" });
     expect(r.providers.some((e) => e.instanceId === "codex")).toBe(true);
@@ -398,8 +377,7 @@ describe("provider CLI lifecycle methods (U-28)", () => {
   // v1 ServerProviderUpdateInput: without instanceId the driver's default instance (id = driver) is updated; a pinned
   // targetVersion is refused before anything is sent (the vendor installer always takes the latest release).
   it("updates the driver's default instance without an instanceId and refuses a pinned version", async () => {
-    const { port, fake } = setup();
-    await tick(5);
+    const { port, fake } = await connected();
     await port.call("server.updateProvider", { provider: "codex" });
     expect(fake.received.at(-1)).toMatchObject({ type: "update_provider", instanceId: "codex" });
     const sent = fake.received.length;
@@ -410,8 +388,7 @@ describe("provider CLI lifecycle methods (U-28)", () => {
   });
 
   it("removes only a CLI the host installed itself (install.canRemove) and resolves with its install state", async () => {
-    const { port, fake, providers } = setup();
-    await tick(5);
+    const { port, fake, providers } = await connected();
     await expect(port.call("providerInstall.remove", { instanceId: "codex" })).rejects.toThrow("GOAT did not install this CLI");
     const codex = providers.entries.find((e) => e.instanceId === "codex")!;
     codex.install = { driver: "codex", operationId: null, phase: "idle", downloadedBytes: 0, totalBytes: null, version: null, installedVersion: "0.167.0", source: "managed", canRemove: true, message: null };
@@ -423,8 +400,7 @@ describe("provider CLI lifecycle methods (U-28)", () => {
 
   // v1 providerAuth.complete -> provider_auth_complete: the address the browser came back to, for the running flow.
   it("finishes a waiting browser sign-in with the pasted address", async () => {
-    const { port, fake } = setup();
-    await tick(5);
+    const { port, fake } = await connected();
     const started = await port.call("providerAuth.start", { instanceId: "grok" }) as ProviderAuthState;
     const callbackUrl = "http://localhost:1455/auth/callback?code=c1&state=s1";
     const state = await port.call("providerAuth.complete", { instanceId: "grok", flowId: started.flowId, callbackUrl }) as ProviderAuthState;
@@ -436,8 +412,7 @@ describe("provider CLI lifecycle methods (U-28)", () => {
 
   // v1 server.uninstallAcpRegistryManagedBinary -> uninstall_acp_registry_managed_binary: { agentId, removed }.
   it("asks the host to uninstall a registry agent's binary and resolves with whether it was removed", async () => {
-    const { port, fake, providers } = setup();
-    await tick(5);
+    const { port, fake, providers } = await connected();
     const used = providers.entries.find((e) => e.driver === "acpRegistry" && e.acpAgentId)!.acpAgentId!;
     expect(await port.call("server.uninstallAcpRegistryManagedBinary", { agentId: used })).toEqual({ agentId: used, removed: false });
     expect(fake.received.at(-1)).toMatchObject({ type: "uninstall_acp_registry_managed_binary", agentId: used });

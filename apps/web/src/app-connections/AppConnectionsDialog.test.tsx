@@ -96,6 +96,22 @@ async function show(appId: string | null = null) {
   await settle();
   if (appId !== null) { await act(async () => openAppConnections(appId)); await settle(); }
 }
+
+async function openFromDock() {
+  await show();
+  await press('[data-app-connections-open="dock"]');
+}
+
+async function acceptAndContinue() {
+  await press("[data-app-consent-check]");
+  await press("[data-app-primary]");
+}
+
+async function confirmDisconnect() {
+  await press("[data-app-disconnect]");
+  await press("[data-app-disconnect-yes]");
+}
+
 const posts = () => host.calls.map((call) => call.path.replace("/api/", ""));
 /** The host answers for the main bot, whatever AI that is. */
 const says = (state: unknown) => ({ googleAiTransferPerBot: { main: state } });
@@ -106,7 +122,7 @@ const CONSENT = "/api/connectors/google-ai-transfer/consent";
 
 describe("App Connections", () => {
   it("opens from every entry and each marks an app that needs a new sign-in", async () => {
-    start({ connectors: [record("notion", "expired", "needs_auth")] }, [{ server: "notion", state: "needs_sign_in", scopes: [] } as unknown as McpOAuthConnection]);
+    start({ connectors: [record("notion", "expired", "needs_auth")] }, [status("notion", "needs_sign_in")]);
     await show();
     await until(() => document.querySelectorAll("[data-app-needs-login]").length === 2, "all marks");
     const dockButton = q('[data-app-connections-open="dock"]')!;
@@ -121,17 +137,15 @@ describe("App Connections", () => {
   });
 
   it("connects in one click: adds the app, then opens its own sign-in", async () => {
-    await show();
-    await press('[data-app-connections-open="dock"]');
+    await openFromDock();
     await press('[data-app-action="notion"]');
     expect(posts()).toEqual(["connectors/install", "mcp/oauth/login"]);
     expect(opened).toEqual(["https://sign.in/page"]);
   });
 
   it("says a cancelled sign-in for a moment and then reads as before", async () => {
-    await show();
-    await press('[data-app-connections-open="dock"]');
-    host.connections = [{ server: "notion", state: "pending", scopes: [] } as unknown as McpOAuthConnection];
+    await openFromDock();
+    host.connections = [status("notion", "pending")];
     await press('[data-app-action="notion"]');
     const line = () => q('[data-app-row="notion"] .ac-row-line')!.textContent;
     expect(q('[data-app-row="notion"]')!.dataset.appState).toBe("connecting");
@@ -145,8 +159,7 @@ describe("App Connections", () => {
   });
 
   it("says beforehand which app needs a setup, and drops that once GOAT's own client signs in", async () => {
-    await show();
-    await press('[data-app-connections-open="dock"]');
+    await openFromDock();
     expect(q('[data-app-row="gmail"] [data-app-setup-cue]')).not.toBeNull();
     expect(q('[data-app-row="google-calendar"] [data-app-setup-cue]')).toBeNull();
     close();
@@ -164,8 +177,14 @@ describe("the person's own Google client", () => {
     input.dispatchEvent(new Event("input", { bubbles: true }));
   });
   it("replaces a mistyped one in the same place, for every Google app nobody is signed in to", async () => {
-    start({ ownClientIds: ["google-calendar", "google-drive", "gmail"], catalog: [google("google-calendar", "Google Calendar"), google("google-drive", "Google Drive"), google("gmail", "Gmail"), google("google-docs", "Google Docs")], connectors: [record("gmail", "connected", "healthy")] },
-      [{ server: "gmail", state: "connected", scopes: [] } as unknown as McpOAuthConnection]);
+    start({
+      ownClientIds: ["google-calendar", "google-drive", "gmail"],
+      catalog: [
+        google("google-calendar", "Google Calendar"), google("google-drive", "Google Drive"),
+        google("gmail", "Gmail"), google("google-docs", "Google Docs"),
+      ],
+      connectors: [record("gmail", "connected", "healthy")],
+    }, [status("gmail", "connected")]);
     await show("google-calendar");
     await press("[data-app-change-client]");
     // Cancel goes back to the saved one, and nothing was sent.
@@ -173,8 +192,7 @@ describe("the person's own Google client", () => {
     expect(q("[data-app-google-setup]")).toBeNull();
     await press("[data-app-change-client]");
     await field("[data-app-client-id]", "not a client id");
-    await press("[data-app-consent-check]");
-    await press("[data-app-primary]");
+    await acceptAndContinue();
     expect(q("[data-app-google-setup] [role=alert]")).not.toBeNull();
     expect(host.calls).toEqual([]);
     await field("[data-app-client-id]", "123-abc.apps.googleusercontent.com");
@@ -191,21 +209,19 @@ describe("Google data and the AI it goes to", () => {
     start({ ownClientIds: ["google-calendar"], ...says(ai("personal_plan_confirm")) });
     await show("google-calendar");
     expect((q("[data-app-primary]") as HTMLButtonElement).disabled).toBe(true);
-    await press("[data-app-consent-check]");
-    await press("[data-app-primary]");
+    await acceptAndContinue();
     expect(posts()).toEqual(["connectors/google-ai-transfer/consent", "connectors/install", "mcp/oauth/login"]);
     expect(host.calls[0]!.body).toEqual({ connectorId: "google-calendar", fingerprint: "f1", consented: true });
   });
 
   it("asks again, unticked, when the host says another AI answers now", async () => {
-    start({ ...says(ai("personal_plan_confirm")) });
+    start(says(ai("personal_plan_confirm")));
     host.answers[CONSENT] = () => {
       host.snapshot.googleAiTransferPerBot = says(ai("personal_plan_confirm", { providerId: "claudeAgent", providerInstanceId: "claudeAgent", fingerprint: "f2" })).googleAiTransferPerBot;
       return { status: 409, body: { code: "google_ai_transfer_fingerprint_stale" } };
     };
     await show("google-calendar");
-    await press("[data-app-consent-check]");
-    await press("[data-app-primary]");
+    await acceptAndContinue();
     expect(posts()).toEqual(["connectors/google-ai-transfer/consent"]);
     expect(opened).toEqual([]);
     expect(agreed()).toEqual({});
@@ -216,7 +232,7 @@ describe("Google data and the AI it goes to", () => {
 
   it("connects nothing when the host cannot keep the agreement", async () => {
     for (const [status, code, shown] of [[503, "google_ai_transfer_unavailable", "google_ai_transfer_unavailable"], [403, "google_ai_transfer_blocked", "google_ai_transfer_blocked"], [404, "not_found", "google_ai_transfer_unavailable"]] as const) {
-      start({ ...says(ai("commercial_or_api_confirm")) });
+      start(says(ai("commercial_or_api_confirm")));
       host.answers[CONSENT] = () => ({ status, body: { code } });
       await show("google-calendar");
       await press("[data-app-primary]");
@@ -227,7 +243,7 @@ describe("Google data and the AI it goes to", () => {
   });
 
   it("shows the host's refusal at the sign-in itself", async () => {
-    start({ ...says(ai("local_only")) });
+    start(says(ai("local_only")));
     host.answers["/api/mcp/oauth/login"] = () => ({ status: 403, body: { code: "google_ai_transfer_consent_required", error: "invalid_request" } });
     await show("google-calendar");
     await press("[data-app-primary]");
@@ -236,7 +252,10 @@ describe("Google data and the AI it goes to", () => {
   });
 
   it("names the real reason for a refused AI, offers another one, and has no way to connect", async () => {
-    start({ ...says(ai("free_gemini_blocked", { providerId: "cursor", providerInstanceId: "cursor", reason: "unverified_provider_training_policy", canAttestPaidGeminiKey: true })) });
+    start(says(ai("free_gemini_blocked", {
+      providerId: "cursor", providerInstanceId: "cursor",
+      reason: "unverified_provider_training_policy", canAttestPaidGeminiKey: true,
+    })));
     await show("google-calendar");
     const text = q("[data-app-ai-blocked]")!.textContent ?? "";
     expect(text).toContain("Cursor");
@@ -248,7 +267,9 @@ describe("Google data and the AI it goes to", () => {
 
   it("takes the person's word for a paid Gemini key and still asks about the transfer", async () => {
     const gemini = { providerId: "antigravity", providerInstanceId: "live-voice:gemini", planTier: "api" };
-    start({ googleAiTransferPerBot: { main: ai("free_gemini_blocked", { ...gemini, reason: "gemini_api_key_unverified_billing", canAttestPaidGeminiKey: true }) } });
+    start(says(ai("free_gemini_blocked", {
+      ...gemini, reason: "gemini_api_key_unverified_billing", canAttestPaidGeminiKey: true,
+    })));
     const PAID = "/api/connectors/google-ai-transfer/paid-gemini-key";
     host.answers[PAID] = () => {
       host.snapshot.googleAiTransferPerBot = { main: ai("commercial_or_api_confirm", { ...gemini, paidGeminiKeyAttested: true, fingerprint: "f2" }) };
@@ -265,9 +286,11 @@ describe("Google data and the AI it goes to", () => {
 
   it("asks before signing in again when the AI changed since", async () => {
     agree({ "google-calendar": "f0", gmail: "f1" });
-    start({ ...says(ai("personal_plan_confirm")), connectors: [record("google-calendar", "expired", "needs_auth")] }, [{ server: "google-calendar", state: "needs_sign_in", scopes: [] } as unknown as McpOAuthConnection]);
-    await show();
-    await press('[data-app-connections-open="dock"]');
+    start({
+      ...says(ai("personal_plan_confirm")),
+      connectors: [record("google-calendar", "expired", "needs_auth")],
+    }, [status("google-calendar", "needs_sign_in")]);
+    await openFromDock();
     await press('[data-app-action="google-calendar"]');
     expect(posts()).toEqual([]);
     expect((q("[data-app-primary]") as HTMLButtonElement).disabled).toBe(true);
@@ -307,7 +330,11 @@ describe("Google data and the AI it goes to", () => {
 
   it("asks for each app on its own, and again after the host says it has no agreement", async () => {
     agree({ "google-calendar": "f1" });
-    start({ ownClientIds: ["google-calendar", "gmail"], ...says(ai("personal_plan_confirm")), connectors: [record("gmail", "expired", "needs_auth"), record("google-calendar", "expired", "needs_auth")] }, [status("gmail", "needs_sign_in"), status("google-calendar", "needs_sign_in")]);
+    start({
+      ownClientIds: ["google-calendar", "gmail"],
+      ...says(ai("personal_plan_confirm")),
+      connectors: [record("gmail", "expired", "needs_auth"), record("google-calendar", "expired", "needs_auth")],
+    }, [status("gmail", "needs_sign_in"), status("google-calendar", "needs_sign_in")]);
     await show("gmail");
     expect(q("[data-app-consent]")).not.toBeNull();
     close();
@@ -321,8 +348,7 @@ describe("Google data and the AI it goes to", () => {
 
   it("opens nothing when the person cancels while the host still prepares the sign-in", async () => {
     start();
-    await show();
-    await press('[data-app-connections-open="dock"]');
+    await openFromDock();
     let release: () => void = () => {};
     const waiting = new Promise<void>((resolve) => { release = resolve; });
     const answer = vi.mocked(globalThis.fetch).getMockImplementation()!;
@@ -342,15 +368,13 @@ describe("Google data and the AI it goes to", () => {
     for (const id of ["my-mail", "notion", "google-calendar"]) {
       const mine = { ...record(id, "needs_auth", "needs_auth"), catalogPresetId: undefined, spec: { tierKind: "mcp", oauth_supported: true, url: "https://gmailmcp.googleapis.com/mcp/v1" } } as unknown as ConnectorManifestRecord;
       start({ ...says(ai("personal_plan_confirm")), connectors: [mine] });
-      await show();
-      await press('[data-app-connections-open="dock"]');
+      await openFromDock();
       await press('[data-app-action="' + id + '"]');
       expect(posts(), id).toEqual([]);
       expect((q("[data-app-primary]") as HTMLButtonElement).disabled, id).toBe(true);
       expect(q("[data-app-consent]")!.textContent, id).toContain("email content");
       // The host keeps agreements by app, whatever name the server has.
-      await press("[data-app-consent-check]");
-      await press("[data-app-primary]");
+      await acceptAndContinue();
       expect(host.calls[0], id).toEqual({ path: CONSENT, body: { connectorId: "gmail", fingerprint: "f1", consented: true } });
       close();
     }
@@ -359,12 +383,10 @@ describe("Google data and the AI it goes to", () => {
   it("switches a Google app back on only with the agreement, and asks when the host has none", async () => {
     const off = { ...record("google-calendar", "connected", "healthy"), enabled: false } as ConnectorManifestRecord;
     start({ ...says(ai("personal_plan_confirm")), connectors: [off] });
-    await show();
-    await press('[data-app-connections-open="dock"]');
+    await openFromDock();
     await press('[data-app-action="google-calendar"]');
     expect(posts()).toEqual([]);
-    await press("[data-app-consent-check]");
-    await press("[data-app-primary]");
+    await acceptAndContinue();
     expect(posts()).toEqual(["connectors/google-ai-transfer/consent", "connectors/update"]);
     close();
     // Agreed here before, but the host has no agreement any more.
@@ -380,7 +402,7 @@ describe("Google data and the AI it goes to", () => {
   });
 
   it("names the host's refusal to add a Google app", async () => {
-    start({ ...says(ai("commercial_or_api_confirm")) });
+    start(says(ai("commercial_or_api_confirm")));
     host.answers["/api/connectors/install"] = () => ({ status: 409, body: { code: "google_ai_transfer_fingerprint_stale" } });
     await show("google-calendar");
     await press("[data-app-primary]");
@@ -431,8 +453,7 @@ describe("an app that works without a sign-in", () => {
     const app = { ...record("linear", "connected", "healthy"), accounts: [{ id: "default", label: "me", needsSignIn: false }] } as unknown as ConnectorManifestRecord;
     start({ connectors: [app] }, [status("linear", "signed_out")]);
     await show("linear");
-    await press("[data-app-disconnect]");
-    await press("[data-app-disconnect-yes]");
+    await confirmDisconnect();
     expect(host.calls[0]).toEqual(off("linear"));
     expect(posts()).toEqual(["connectors/update", "mcp/oauth/revoke"]);
   });
@@ -462,8 +483,7 @@ describe("an app that works without a sign-in", () => {
   it("still only signs out an app with a live sign-in", async () => {
     start({ connectors: [record("notion", "connected", "healthy")] }, [status("notion", "connected")]);
     await show("notion");
-    await press("[data-app-disconnect]");
-    await press("[data-app-disconnect-yes]");
+    await confirmDisconnect();
     expect(posts()).toEqual(["mcp/oauth/revoke"]);
   });
 });

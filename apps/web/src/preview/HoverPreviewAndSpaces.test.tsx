@@ -35,6 +35,7 @@ import {
   setSpacePreviewPrivate,
   setSpacePreviewThumbnail,
   spaceThumbnailKey,
+  type SpacePreviewCard,
   useSpaceThumbnailStore,
 } from "./spacePreviewModel";
 import { captureSpacePreviewThumbnail } from "./spaceThumbnailCapture";
@@ -70,6 +71,7 @@ const makeCursor = (
   targetId: string,
   phase: AgentCursorSnapshot["phase"],
   extra: Partial<AgentCursorSnapshot> = {},
+  sequence = 1,
 ): AgentCursorSnapshot => ({
   identity: {
     environmentId: "goat2-local",
@@ -77,7 +79,7 @@ const makeCursor = (
     turnId: "turn-1",
     targetId,
     generation: 1,
-    sequence: 1,
+    sequence,
   },
   phase,
   point: { fx: 0.5, fy: 0.5 },
@@ -110,6 +112,55 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+function previewRoot() {
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  cleanups.push(() => {
+    act(() => root.unmount());
+    host.remove();
+  });
+  return { host, root };
+}
+
+const inactiveRow = (onOpenThread: (id: string) => void = () => undefined) => ({
+  card: undefined,
+  isActive: false,
+  dragging: false,
+  onOpenThread,
+});
+
+function mountRow(
+  threadId: string,
+  threadTitle: string,
+  children: React.ReactNode,
+  onOpenThread?: (id: string) => void,
+) {
+  const { host, root } = previewRoot();
+  act(() => root.render(
+    <SidebarThreadHoverPreview threadId={threadId} threadTitle={threadTitle} {...inactiveRow(onOpenThread)}>
+      {children}
+    </SidebarThreadHoverPreview>,
+  ));
+  return host;
+}
+
+function openPanelTab(ref: typeof refA, tabId: string, url: string) {
+  openGoat2BrowserTab(ref, tabId, url);
+  useRightPanelStore.getState().openBrowser(ref, tabId);
+}
+
+const hoverEnter = (el: Element) => {
+  el.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+  el.dispatchEvent(new PointerEvent("pointerover", { bubbles: true }));
+};
+const hoverUntilOpen = (el: Element | null | undefined) => act(() => {
+  if (el) hoverEnter(el);
+  vi.advanceTimersByTime(DEFAULT_HOVER_OPEN_DELAY_MS + 10);
+});
+
+const hoverCard = () => document.querySelector<HTMLElement>("[data-thread-hover-preview-card]");
+
 describe("SidebarThreadHoverPreview", () => {
   it("opens after hover-intent delay, keeps open across pointer-bridge into card, jumps on click, and closes on Escape", () => {
     vi.useFakeTimers();
@@ -132,33 +183,8 @@ describe("SidebarThreadHoverPreview", () => {
     setSpacePreviewThumbnail(THREAD_B, "tab-b", "data:image/png;base64,THUMB");
 
     const onOpenThread = vi.fn();
-    const host = document.createElement("div");
-    document.body.append(host);
-    const root = createRoot(host);
-    cleanups.push(() => {
-      act(() => root.unmount());
-      host.remove();
-    });
+    const host = mountRow(THREAD_B, "Check billing", <li data-mock-row="">Check billing</li>, onOpenThread);
 
-    act(() => {
-      root.render(
-        <SidebarThreadHoverPreview
-          threadId={THREAD_B}
-          threadTitle="Check billing"
-          card={undefined}
-          isActive={false}
-          dragging={false}
-          onOpenThread={onOpenThread}
-        >
-          <li data-mock-row="">Check billing</li>
-        </SidebarThreadHoverPreview>,
-      );
-    });
-
-    const hoverEnter = (el: Element) => {
-      el.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
-      el.dispatchEvent(new PointerEvent("pointerover", { bubbles: true }));
-    };
     const hoverLeave = (el: Element) => {
       el.dispatchEvent(new MouseEvent("mouseout", { bubbles: true }));
       el.dispatchEvent(new PointerEvent("pointerout", { bubbles: true }));
@@ -174,14 +200,11 @@ describe("SidebarThreadHoverPreview", () => {
       hoverLeave(trigger);
       vi.advanceTimersByTime(200);
     });
-    expect(document.querySelector("[data-thread-hover-preview-card]")).toBeNull();
+    expect(hoverCard()).toBeNull();
 
     // Sustained hover opens the card with thumbnail, title, and Agent controlling pill.
-    act(() => {
-      hoverEnter(trigger);
-      vi.advanceTimersByTime(DEFAULT_HOVER_OPEN_DELAY_MS + 10);
-    });
-    const card = document.querySelector<HTMLElement>("[data-thread-hover-preview-card]");
+    hoverUntilOpen(trigger);
+    const card = hoverCard();
     expect(card).not.toBeNull();
     expect(card?.closest("[data-v1-portal]")).not.toBeNull();
     expect(card?.textContent).toContain("Billing Dashboard");
@@ -195,19 +218,16 @@ describe("SidebarThreadHoverPreview", () => {
       if (card) hoverEnter(card);
       vi.advanceTimersByTime(DEFAULT_HOVER_CLOSE_DELAY_MS + 50);
     });
-    expect(document.querySelector("[data-thread-hover-preview-card]")).not.toBeNull();
+    expect(hoverCard()).not.toBeNull();
 
     // Escape closes cleanly.
     act(() => {
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     });
-    expect(document.querySelector("[data-thread-hover-preview-card]")).toBeNull();
+    expect(hoverCard()).toBeNull();
 
     // Reopen and simulate real pointerDown -> click on the portaled jump button (P1-1 regression).
-    act(() => {
-      hoverEnter(trigger);
-      vi.advanceTimersByTime(DEFAULT_HOVER_OPEN_DELAY_MS + 10);
-    });
+    hoverUntilOpen(trigger);
     const jumpBtn = document.querySelector<HTMLButtonElement>(`[data-hover-preview-jump="${THREAD_B}"]`);
     expect(jumpBtn).not.toBeNull();
     act(() => {
@@ -222,39 +242,17 @@ describe("SidebarThreadHoverPreview", () => {
     expect(selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refB).activeSurfaceId).toBe(
       "browser:tab-b",
     );
-    expect(document.querySelector("[data-thread-hover-preview-card]")).toBeNull();
+    expect(hoverCard()).toBeNull();
   });
 
   it("keeps child row mounted across space appearance/disappearance and skips re-renders on cursor coordinate frames", () => {
-    const host = document.createElement("div");
-    document.body.append(host);
-    const root = createRoot(host);
-    cleanups.push(() => {
-      act(() => root.unmount());
-      host.remove();
-    });
-
     let childRenderCount = 0;
     function StableRow() {
       childRenderCount += 1;
       return <li data-plain-row="">Plain</li>;
     }
 
-    act(() => {
-      root.render(
-        <SidebarThreadHoverPreview
-          threadId="plain-thread"
-          threadTitle="Plain"
-          card={undefined}
-          isActive={false}
-          dragging={false}
-          onOpenThread={() => undefined}
-        >
-          <StableRow />
-        </SidebarThreadHoverPreview>,
-      );
-    });
-
+    const host = mountRow("plain-thread", "Plain", <StableRow />);
     expect(host.querySelector("[data-sidebar-hover-preview-trigger]")).toBeNull();
     const initialRowNode = host.querySelector("[data-plain-row]");
     expect(initialRowNode).not.toBeNull();
@@ -269,18 +267,10 @@ describe("SidebarThreadHoverPreview", () => {
     // 60fps cursor coordinate frames on this thread or another thread must not re-render StableRow.
     const rendersBeforeMotion = childRenderCount;
     act(() => {
-      applyAgentCursorFrame("plain-thread", {
-        ...makeCursor("tab-p", "moving", { label: "Scout" }),
-        identity: {
-          environmentId: "goat2-local",
-          runId: "run-1",
-          turnId: "turn-1",
-          targetId: "tab-p",
-          generation: 1,
-          sequence: 2,
-        },
+      applyAgentCursorFrame("plain-thread", makeCursor("tab-p", "moving", {
+        label: "Scout",
         point: { fx: 0.72, fy: 0.44 },
-      });
+      }, 2));
       applyAgentCursorFrame("other-thread", makeCursor("tab-o", "moving", { label: "Other" }));
     });
     expect(childRenderCount).toBe(rendersBeforeMotion);
@@ -289,24 +279,51 @@ describe("SidebarThreadHoverPreview", () => {
 });
 
 describe("SpacesChip anchored at bottom-left of V1ThreadRightPanel", () => {
+  function startIdleClock() {
+    vi.useFakeTimers();
+    const now = Date.parse("2026-12-02T12:00:00Z");
+    vi.setSystemTime(now);
+    return now;
+  }
+
+  const oldCards = () => ({
+    [THREAD_B]: { title: "Old", status: "idle" as const, updatedAt: "2026-01-01T00:00:00Z" },
+  });
+  const deadlineCards = (now: number) => ({
+    [THREAD_B]: { title: "Deadline", status: "idle" as const, updatedAt: new Date(now - 86_400_000 + 1000).toISOString() },
+  });
+  function mountChip(kind: "preview" | "terminal", cards: Record<string, SpacePreviewCard>) {
+    const { host, root } = previewRoot();
+    const chipCards = cards as unknown as React.ComponentProps<typeof SpacesChip>["cards"];
+    act(() => root.render(<SpacesChip currentThreadId={THREAD_A} activeSurfaceKind={kind} cards={chipCards} />));
+    return { host, root, cards };
+  }
+  const clickChip = (host: HTMLElement) =>
+    act(() => host.querySelector<HTMLButtonElement>("[data-spaces-chip]")?.click());
+  const closeIdleTabs = () => act(() => document.querySelector<HTMLButtonElement>("[data-close-idle-tabs]")?.click());
+
+  const spaceStores = () => ({
+    browserByThreadKey: useGoat2BrowserTabsStore.getState().byThreadKey,
+    panelByThreadKey: useRightPanelStore.getState().byThreadKey,
+    thumbnailsByKey: {},
+  });
+  const peerRef = scopeThreadRef(EnvironmentId.make("peer"), ThreadId.make(THREAD_B));
+  const remoteKey = threadKey(THREAD_B, { nodeId: "peer" });
+  const openBoth = () => {
+    openGoat2BrowserTab(refB, "local-tab", "https://local.example.test/");
+    openGoat2BrowserTab(peerRef, "remote-tab", "https://remote.example.test/");
+    cleanups.push(() => removeGoat2BrowserTabs(scopedThreadKey(peerRef), ["remote-tab"]));
+  };
+
   // P2 "Spaces chip compares the current thread by raw id": a local and a remote space with the same raw thread id are
   // told apart by machine in the active state, in idle cleanup protection and in click navigation.
   describe("a local and a remote space sharing a raw thread id", () => {
-    const peerRef = scopeThreadRef(EnvironmentId.make("peer"), ThreadId.make(THREAD_B));
-    const remoteKey = threadKey(THREAD_B, { nodeId: "peer" });
-    const openBoth = () => {
-      openGoat2BrowserTab(refB, "local-tab", "https://local.example.test/");
-      openGoat2BrowserTab(peerRef, "remote-tab", "https://remote.example.test/");
-      cleanups.push(() => removeGoat2BrowserTabs(scopedThreadKey(peerRef), ["remote-tab"]));
-    };
     it("marks only the current machine's space active and keeps only it from idle cleanup", () => {
       openBoth();
       const nowMs = Date.parse("2026-12-02T12:00:00Z");
       const old = "2026-01-01T00:00:00Z";
       const base = {
-        browserByThreadKey: useGoat2BrowserTabsStore.getState().byThreadKey,
-        panelByThreadKey: useRightPanelStore.getState().byThreadKey,
-        thumbnailsByKey: {},
+        ...spaceStores(),
         cards: { [THREAD_B]: { title: "Local", status: "idle" as const, updatedAt: old }, [remoteKey]: { title: "Remote", status: "idle" as const, updatedAt: old } },
         nowMs,
       };
@@ -331,7 +348,7 @@ describe("SpacesChip anchored at bottom-left of V1ThreadRightPanel", () => {
         const root = createRoot(host);
         try {
           act(() => root.render(<SpacesChip currentThreadId={currentThreadId} activeSurfaceKind="preview" cards={cards} onOpenThread={onOpenThread} />));
-          act(() => host.querySelector<HTMLButtonElement>("[data-spaces-chip]")?.click());
+          clickChip(host);
           const row = [...document.querySelectorAll<HTMLButtonElement>("[data-hover-preview-space-row]")].find((button) => button.textContent?.includes(title));
           expect(row).toBeDefined();
           act(() => row?.click());
@@ -345,18 +362,13 @@ describe("SpacesChip anchored at bottom-left of V1ThreadRightPanel", () => {
     });
   });
   it("keeps spaces from different environments with the same thread id distinct", () => {
-    const remote = scopeThreadRef(EnvironmentId.make("peer"), ThreadId.make(THREAD_B));
-    openGoat2BrowserTab(refB, "local-tab", "https://local.example.test/");
-    openGoat2BrowserTab(remote, "remote-tab", "https://remote.example.test/");
-    cleanups.push(() => removeGoat2BrowserTabs(scopedThreadKey(remote), ["remote-tab"]));
+    openBoth();
     const input = {
       currentThreadId: THREAD_A,
-      browserByThreadKey: useGoat2BrowserTabsStore.getState().byThreadKey,
-      panelByThreadKey: useRightPanelStore.getState().byThreadKey,
-      thumbnailsByKey: {},
+      ...spaceStores(),
       cards: {
         [THREAD_B]: { title: "Local", status: "running" as const },
-        [threadKey(THREAD_B, { nodeId: "peer" })]: { title: "Remote", status: "running" as const },
+        [remoteKey]: { title: "Remote", status: "running" as const },
       },
     };
     const pairs = (spaces: ReturnType<typeof collectActiveSpaces>) => spaces.map((s) => [s.environmentId, s.threadTitle]).sort();
@@ -366,13 +378,10 @@ describe("SpacesChip anchored at bottom-left of V1ThreadRightPanel", () => {
   });
   it("expires inactive spaces at the idle deadline without closing their tabs", () => {
     const nowMs = Date.parse("2026-12-02T12:00:00Z");
-    openGoat2BrowserTab(refB, "tab-expired", "https://docs.example.test/");
-    useRightPanelStore.getState().openBrowser(refB, "tab-expired");
+    openPanelTab(refB, "tab-expired", "https://docs.example.test/");
     const input = {
       currentThreadId: THREAD_A,
-      browserByThreadKey: useGoat2BrowserTabsStore.getState().byThreadKey,
-      panelByThreadKey: useRightPanelStore.getState().byThreadKey,
-      thumbnailsByKey: {},
+      ...spaceStores(),
       cards: { [THREAD_B]: { title: "Old", status: "idle" as const, updatedAt: new Date(nowMs - 58 * 60 * 60 * 1000).toISOString() } },
       nowMs,
     };
@@ -388,9 +397,7 @@ describe("SpacesChip anchored at bottom-left of V1ThreadRightPanel", () => {
     useRightPanelStore.getState().openBrowser(refB, "tab-old-2");
     const input = {
       currentThreadId: THREAD_A,
-      browserByThreadKey: useGoat2BrowserTabsStore.getState().byThreadKey,
-      panelByThreadKey: useRightPanelStore.getState().byThreadKey,
-      thumbnailsByKey: {},
+      ...spaceStores(),
       cards: { [THREAD_B]: { title: "Old", status: "idle" as const, updatedAt: "2026-01-01T00:00:00Z" } },
       nowMs: Date.parse("2026-12-02T12:00:00Z"),
     };
@@ -407,8 +414,7 @@ describe("SpacesChip anchored at bottom-left of V1ThreadRightPanel", () => {
   });
   it("suspends deadlines in Side Chat and picks up newly idle tabs on return", () => {
     vi.useFakeTimers();
-    openGoat2BrowserTab(refB, "docs", "https://docs.example.test/");
-    useRightPanelStore.getState().openBrowser(refB, "docs");
+    openPanelTab(refB, "docs", "https://docs.example.test/");
     const updatedAt = new Date(Date.now() - DEFAULT_SPACE_IDLE_TTL_MS + 1_000).toISOString();
     const cards = { [THREAD_B]: { status: "idle", updatedAt } } as unknown as React.ComponentProps<typeof SpacesChip>["cards"];
     const host = document.createElement("div");
@@ -429,18 +435,12 @@ describe("SpacesChip anchored at bottom-left of V1ThreadRightPanel", () => {
   it("offers idle management from a terminal when expired spaces are hidden", () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-12-02T12:00:00Z"));
-    openGoat2BrowserTab(refB, "old-tab", "https://old.example.test/");
-    useRightPanelStore.getState().openBrowser(refB, "old-tab");
-    const host = document.createElement("div");
-    document.body.append(host);
-    const root = createRoot(host);
-    cleanups.push(() => { act(() => root.unmount()); host.remove(); });
-    const cards = { [THREAD_B]: { title: "Old", status: "idle", updatedAt: "2026-01-01T00:00:00Z" } } as unknown as React.ComponentProps<typeof SpacesChip>["cards"];
-    act(() => root.render(<SpacesChip currentThreadId={THREAD_A} activeSurfaceKind="terminal" cards={cards} />));
+    openPanelTab(refB, "old-tab", "https://old.example.test/");
+    const { host } = mountChip("terminal", oldCards());
     const chip = host.querySelector<HTMLButtonElement>("[data-spaces-chip]");
     expect(chip).not.toBeNull();
     act(() => chip?.click());
-    const card = document.querySelector<HTMLElement>("[data-thread-hover-preview-card]");
+    const card = hoverCard();
     expect(card?.textContent).toContain("Close idle tabs");
     expect(card?.textContent).toContain("unsaved page state");
     act(() => card?.querySelector<HTMLButtonElement>("[data-close-idle-tabs]")?.click());
@@ -453,64 +453,47 @@ describe("SpacesChip anchored at bottom-left of V1ThreadRightPanel", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
   it("expires close-result feedback after an earlier space deadline and clears its timer on unmount", () => {
-    vi.useFakeTimers();
-    const now = Date.parse("2026-12-02T12:00:00Z");
-    vi.setSystemTime(now);
+    const now = startIdleClock();
     const refC = rightPanelThreadRef("hover-preview-c");
     cleanups.push(() => {
       useRightPanelStore.getState().removeThread(refC);
       removeGoat2BrowserTabs(scopedThreadKey(refC), Object.keys(readGoat2ThreadBrowser(refC).tabs));
     });
-    openGoat2BrowserTab(refB, "old-tab", "https://old.example.test/");
-    useRightPanelStore.getState().openBrowser(refB, "old-tab");
-    openGoat2BrowserTab(refC, "soon-tab", "https://soon.example.test/");
-    useRightPanelStore.getState().openBrowser(refC, "soon-tab");
-    const host = document.createElement("div");
-    document.body.append(host);
-    const root = createRoot(host);
-    cleanups.push(() => { act(() => root.unmount()); host.remove(); });
-    const cards = {
-      [THREAD_B]: { title: "Old", status: "idle", updatedAt: "2026-01-01T00:00:00Z" },
+    openPanelTab(refB, "old-tab", "https://old.example.test/");
+    openPanelTab(refC, "soon-tab", "https://soon.example.test/");
+    const { host, root } = mountChip("terminal", {
+      ...oldCards(),
       "hover-preview-c": { title: "Soon", status: "idle", updatedAt: new Date(now - 86_400_000 + 2_000).toISOString() },
-    } as unknown as React.ComponentProps<typeof SpacesChip>["cards"];
-    act(() => root.render(<SpacesChip currentThreadId={THREAD_A} activeSurfaceKind="terminal" cards={cards} />));
-    act(() => host.querySelector<HTMLButtonElement>("[data-spaces-chip]")?.click());
-    act(() => document.querySelector<HTMLButtonElement>("[data-close-idle-tabs]")?.click());
+    });
+    clickChip(host);
+    closeIdleTabs();
     act(() => removeGoat2BrowserTabs(scopedThreadKey(refB), ["old-tab"]));
-    expect(document.querySelector("[data-thread-hover-preview-card]")?.textContent).toContain("1 closed");
+    expect(hoverCard()?.textContent).toContain("1 closed");
 
     // Earlier space deadline fires at +2s without discarding the remaining 3s of closeResult feedback.
     act(() => vi.advanceTimersByTime(2_000));
-    expect(document.querySelector("[data-thread-hover-preview-card]")?.textContent).toContain("1 closed");
+    expect(hoverCard()?.textContent).toContain("1 closed");
     expect(document.querySelector("[data-close-idle-tabs]")).not.toBeNull();
 
     // At +5s total, closeResult feedback expires cleanly while the newly expired space remains manageable.
     act(() => vi.advanceTimersByTime(3_000));
-    expect(document.querySelector("[data-thread-hover-preview-card]")?.textContent).not.toContain("1 closed");
+    expect(hoverCard()?.textContent).not.toContain("1 closed");
 
     // Clicking close again and unmounting mid-TTL leaves zero pending timers.
-    act(() => document.querySelector<HTMLButtonElement>("[data-close-idle-tabs]")?.click());
+    closeIdleTabs();
     expect(vi.getTimerCount()).toBeGreaterThan(0);
     act(() => root.unmount());
     expect(vi.getTimerCount()).toBe(0);
   });
   it("closes an expired registry-only tab and protects live tabs with unknown capture state", () => {
-    vi.useFakeTimers();
-    const now = Date.parse("2026-12-02T12:00:00Z");
-    vi.setSystemTime(now);
+    const now = startIdleClock();
     openGoat2BrowserTab(refB, "registry-only", "https://old.example.test/");
-    const host = document.createElement("div");
-    document.body.append(host);
-    const root = createRoot(host);
-    cleanups.push(() => { act(() => root.unmount()); host.remove(); });
-    const cards = { [THREAD_B]: { title: "Old", status: "idle", updatedAt: "2026-01-01T00:00:00Z" } } as unknown as React.ComponentProps<typeof SpacesChip>["cards"];
-    act(() => root.render(<SpacesChip currentThreadId={THREAD_A} activeSurfaceKind="terminal" cards={cards} />));
-    act(() => host.querySelector<HTMLButtonElement>("[data-spaces-chip]")?.click());
-    act(() => document.querySelector<HTMLButtonElement>("[data-close-idle-tabs]")?.click());
+    const { host, cards } = mountChip("terminal", oldCards());
+    clickChip(host);
+    closeIdleTabs();
     expect(readGoat2ThreadBrowser(refB).tabs["registry-only"]).toBeUndefined();
 
-    openGoat2BrowserTab(refB, "unknown-live", "https://live.example.test/");
-    useRightPanelStore.getState().openBrowser(refB, "unknown-live");
+    openPanelTab(refB, "unknown-live", "https://live.example.test/");
     applyPreviewDesktopState(refB, "unknown-live", {
       unresponsive: false, responsivenessKnown: false, capturing: false, captureKnown: false,
       updatedAt: "2026-01-01T00:00:00Z", hasWebContents: true,
@@ -520,25 +503,17 @@ describe("SpacesChip anchored at bottom-left of V1ThreadRightPanel", () => {
     });
     const input = {
       currentThreadId: THREAD_A,
-      browserByThreadKey: useGoat2BrowserTabsStore.getState().byThreadKey,
-      panelByThreadKey: useRightPanelStore.getState().byThreadKey,
-      thumbnailsByKey: {}, cards, nowMs: now,
+      ...spaceStores(),
+      cards,
+      nowMs: now,
     };
-    const live = collectManageableSpaces(input as Parameters<typeof collectManageableSpaces>[0]).find((space) => space.tabId === "unknown-live");
+    const live = collectManageableSpaces(input).find((space) => space.tabId === "unknown-live");
     expect(live && isIdleSpaceCloseEligible(live, now)).toBe(false);
   });
   it("updates the idle management count at the deadline without a store update", () => {
-    vi.useFakeTimers();
-    const now = Date.parse("2026-12-02T12:00:00Z");
-    vi.setSystemTime(now);
-    openGoat2BrowserTab(refB, "deadline", "https://deadline.example.test/");
-    useRightPanelStore.getState().openBrowser(refB, "deadline");
-    const host = document.createElement("div");
-    document.body.append(host);
-    const root = createRoot(host);
-    cleanups.push(() => { act(() => root.unmount()); host.remove(); });
-    const cards = { [THREAD_B]: { title: "Deadline", status: "idle", updatedAt: new Date(now - 86_400_000 + 1000).toISOString() } } as unknown as React.ComponentProps<typeof SpacesChip>["cards"];
-    act(() => root.render(<SpacesChip currentThreadId={THREAD_A} activeSurfaceKind="terminal" cards={cards} />));
+    const now = startIdleClock();
+    openPanelTab(refB, "deadline", "https://deadline.example.test/");
+    const { host, root } = mountChip("terminal", deadlineCards(now));
     expect(host.querySelector("[data-spaces-chip]")).toBeNull();
     act(() => vi.advanceTimersByTime(1000));
     expect(host.querySelector("[data-spaces-chip]")).not.toBeNull();
@@ -546,18 +521,10 @@ describe("SpacesChip anchored at bottom-left of V1ThreadRightPanel", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
   it("keeps recent spaces visible through the TTL boundary then hides them without closing", () => {
-    vi.useFakeTimers();
-    const now = Date.parse("2026-12-02T12:00:00Z");
-    vi.setSystemTime(now);
-    openGoat2BrowserTab(refB, "expiry", "https://deadline.example.test/");
-    useRightPanelStore.getState().openBrowser(refB, "expiry");
-    const host = document.createElement("div");
-    document.body.append(host);
-    const root = createRoot(host);
-    cleanups.push(() => { act(() => root.unmount()); host.remove(); });
-    const cards = { [THREAD_B]: { title: "Deadline", status: "idle", updatedAt: new Date(now - 86_400_000 + 1000).toISOString() } } as unknown as React.ComponentProps<typeof SpacesChip>["cards"];
-    act(() => root.render(<SpacesChip currentThreadId={THREAD_A} activeSurfaceKind="preview" cards={cards} />));
-    act(() => host.querySelector<HTMLButtonElement>("[data-spaces-chip]")?.click());
+    const now = startIdleClock();
+    openPanelTab(refB, "expiry", "https://deadline.example.test/");
+    const { host } = mountChip("preview", deadlineCards(now));
+    clickChip(host);
     expect(document.querySelector("[data-hover-preview-jump]")).not.toBeNull();
     act(() => vi.advanceTimersByTime(1000));
     expect(document.querySelector("[data-hover-preview-jump]")).toBeNull();
@@ -567,30 +534,23 @@ describe("SpacesChip anchored at bottom-left of V1ThreadRightPanel", () => {
   it("rechecks protection after the card opens before closing tabs", () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-12-02T12:00:00Z"));
-    openGoat2BrowserTab(refB, "race", "https://race.example.test/");
-    useRightPanelStore.getState().openBrowser(refB, "race");
-    const host = document.createElement("div");
-    document.body.append(host);
-    const root = createRoot(host);
-    cleanups.push(() => { act(() => root.unmount()); host.remove(); });
-    const cards = { [THREAD_B]: { title: "Old", status: "idle", updatedAt: "2026-01-01T00:00:00Z" } } as unknown as React.ComponentProps<typeof SpacesChip>["cards"];
-    act(() => root.render(<SpacesChip currentThreadId={THREAD_A} activeSurfaceKind="terminal" cards={cards} />));
-    act(() => host.querySelector<HTMLButtonElement>("[data-spaces-chip]")?.click());
+    openPanelTab(refB, "race", "https://race.example.test/");
+    const { host } = mountChip("terminal", oldCards());
+    clickChip(host);
     const button = document.querySelector<HTMLButtonElement>("[data-close-idle-tabs]")!;
     act(() => {
       applyAgentCursorFrame(THREAD_B, makeCursor("race", "acting"));
       button.click();
     });
     expect(selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refB).surfaces).toHaveLength(1);
-    expect(document.querySelector("[data-thread-hover-preview-card]")?.textContent).toContain("1 skipped");
+    expect(hoverCard()?.textContent).toContain("1 skipped");
   });
   it("renders at bottom-left (NOT top tab bar), shows the needs-you dot when another thread needs attention, and opens hover preview card with jump", () => {
     vi.useFakeTimers();
     useRightPanelStore.getState().open(refA, "files");
 
     // Background thread B has an active browser tab and an agent waiting for user.
-    openGoat2BrowserTab(refB, "tab-bg", "https://checkout.example.test/");
-    useRightPanelStore.getState().openBrowser(refB, "tab-bg");
+    openPanelTab(refB, "tab-bg", "https://checkout.example.test/");
     applyAgentCursorFrame(THREAD_B, makeCursor("tab-bg", "resting", { needsYou: true, label: "Checkout Bot" }));
 
     const fake = new FakeHost(demoWorld(), { connect: "open" });
@@ -598,13 +558,7 @@ describe("SpacesChip anchored at bottom-left of V1ThreadRightPanel", () => {
     cleanups.push(() => client.close());
 
     const onOpenThread = vi.fn();
-    const row = document.createElement("div");
-    document.body.append(row);
-    const root = createRoot(row);
-    cleanups.push(() => {
-      act(() => root.unmount());
-      row.remove();
-    });
+    const { host: row, root } = previewRoot();
 
     act(() => {
       root.render(
@@ -635,12 +589,8 @@ describe("SpacesChip anchored at bottom-left of V1ThreadRightPanel", () => {
     expect(dot?.style.backgroundColor).toBe("var(--signal-needs)");
 
     // Hovering chip opens ThreadHoverPreviewCard above chip with Waiting for you status and click-to-jump.
-    act(() => {
-      chip?.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
-      chip?.dispatchEvent(new PointerEvent("pointerover", { bubbles: true }));
-      vi.advanceTimersByTime(DEFAULT_HOVER_OPEN_DELAY_MS + 10);
-    });
-    const card = document.querySelector<HTMLElement>("[data-thread-hover-preview-card]");
+    hoverUntilOpen(chip);
+    const card = hoverCard();
     expect(card).not.toBeNull();
     expect(card?.getAttribute("data-hover-preview-side")).toBe("top");
     expect(card?.textContent).toContain("Waiting for you");
@@ -651,21 +601,14 @@ describe("SpacesChip anchored at bottom-left of V1ThreadRightPanel", () => {
       jumpBtn?.click();
     });
     expect(onOpenThread).toHaveBeenCalledWith(THREAD_B);
-    expect(document.querySelector("[data-thread-hover-preview-card]")).toBeNull();
+    expect(hoverCard()).toBeNull();
   });
 
   it("enforces SpacesChip visibility on browser vs non-browser tabs, docks a 24px bar on non-browser attention, lifts in sheet mode, and skips 60fps coordinate re-renders", () => {
     // 1. Browser tab with only the active thread's own space -> hidden.
-    openGoat2BrowserTab(refA, "tab-a", "https://docs.example.test/");
-    useRightPanelStore.getState().openBrowser(refA, "tab-a");
+    openPanelTab(refA, "tab-a", "https://docs.example.test/");
 
-    const host = document.createElement("div");
-    document.body.append(host);
-    const root = createRoot(host);
-    cleanups.push(() => {
-      act(() => root.unmount());
-      host.remove();
-    });
+    const { host, root } = previewRoot();
 
     let chipRenders = 0;
     function CountingSpacesChip(props: { readonly activeSurfaceKind: string | null; readonly mode?: "inline" | "sheet" }) {
@@ -682,25 +625,19 @@ describe("SpacesChip anchored at bottom-left of V1ThreadRightPanel", () => {
       );
     }
 
-    act(() => {
-      root.render(<CountingSpacesChip activeSurfaceKind="preview" />);
-    });
+    const show = (kind: string) => act(() => root.render(<CountingSpacesChip activeSurfaceKind={kind} />));
+    show("preview");
     expect(host.querySelector("[data-spaces-chip]")).toBeNull();
 
     // 2. Second space appears -> floating chip shows on browser tab.
-    openGoat2BrowserTab(refB, "tab-b", "https://status.example.test/");
-    useRightPanelStore.getState().openBrowser(refB, "tab-b");
-    act(() => {
-      root.render(<CountingSpacesChip activeSurfaceKind="preview" />);
-    });
+    openPanelTab(refB, "tab-b", "https://status.example.test/");
+    show("preview");
     const floatingChip = host.querySelector<HTMLElement>("[data-spaces-chip]");
     expect(floatingChip).not.toBeNull();
     expect(floatingChip?.getAttribute("data-spaces-presentation")).toBe("floating");
 
     // 3. On non-browser tab (terminal) with NO waiting attention -> hidden (never floats over terminal!).
-    act(() => {
-      root.render(<CountingSpacesChip activeSurfaceKind="terminal" />);
-    });
+    show("terminal");
     expect(host.querySelector("[data-spaces-chip]")).toBeNull();
 
     // 4. When background space needs attention on terminal -> docked 24px status bar with dot + localized count text.
@@ -714,38 +651,20 @@ describe("SpacesChip anchored at bottom-left of V1ThreadRightPanel", () => {
     expect(dockedBar?.querySelector("[data-spaces-waiting-label]")?.textContent).toBe("1 waiting");
 
     // 5. Perf: 60fps pointer coordinate updates on same phase/needsYou must NOT re-render SpacesChip.
+    const moveBot = (sequence: number, fx: number, fy: number) =>
+      applyAgentCursorFrame(THREAD_B, makeCursor("tab-b", "moving", {
+        needsYou: false,
+        label: "Bot",
+        point: { fx, fy },
+      }, sequence));
     act(() => {
-      applyAgentCursorFrame(THREAD_B, {
-        ...makeCursor("tab-b", "moving", { needsYou: false, label: "Bot" }),
-        identity: {
-          environmentId: "goat2-local",
-          runId: "run-1",
-          turnId: "turn-1",
-          targetId: "tab-b",
-          generation: 1,
-          sequence: 2,
-        },
-        point: { fx: 0.2, fy: 0.3 },
-      });
+      moveBot(2, 0.2, 0.3);
     });
-    act(() => {
-      root.render(<CountingSpacesChip activeSurfaceKind="preview" />);
-    });
+    show("preview");
     const rendersBeforeFrames = chipRenders;
     act(() => {
       for (let seq = 3; seq <= 20; seq += 1) {
-        applyAgentCursorFrame(THREAD_B, {
-          ...makeCursor("tab-b", "moving", { needsYou: false, label: "Bot" }),
-          identity: {
-            environmentId: "goat2-local",
-            runId: "run-1",
-            turnId: "turn-1",
-            targetId: "tab-b",
-            generation: 1,
-            sequence: seq,
-          },
-          point: { fx: seq / 25, fy: 0.5 },
-        });
+        moveBot(seq, seq / 25, 0.5);
       }
     });
     expect(chipRenders).toBe(rendersBeforeFrames);
@@ -805,81 +724,43 @@ describe("Thumbnail privacy, retention, age badge, and sidebar a11y polish", () 
     document.body.append(webview);
     cleanups.push(() => webview.remove());
 
-    const captured = await captureSpacePreviewThumbnail({
+    const capture = () => captureSpacePreviewThumbnail({
       threadId: THREAD_A,
       tabId: "tab-2",
       runtimeTabId: "rt-pw",
       url: "https://docs.example.test/settings",
       isPrivate: false,
     });
-    expect(captured).toBeNull();
+    expect(await capture()).toBeNull();
     expect(webview.capturePage).not.toHaveBeenCalled();
     expect(useSpaceThumbnailStore.getState().byKey[spaceThumbnailKey(THREAD_A, "tab-2")]).toBeUndefined();
 
     // Fail closed when executeJavaScript is missing or throws (must NOT capture unverified page).
     setSpacePreviewThumbnail(THREAD_A, "tab-2", "data:image/jpeg;base64,STALE");
     webview.executeJavaScript = vi.fn().mockRejectedValue(new Error("detached"));
-    const onThrow = await captureSpacePreviewThumbnail({
-      threadId: THREAD_A,
-      tabId: "tab-2",
-      runtimeTabId: "rt-pw",
-      url: "https://docs.example.test/settings",
-      isPrivate: false,
-    });
-    expect(onThrow).toBeNull();
+    expect(await capture()).toBeNull();
     expect(webview.capturePage).not.toHaveBeenCalled();
     expect(useSpaceThumbnailStore.getState().byKey[spaceThumbnailKey(THREAD_A, "tab-2")]).toBeUndefined();
 
     delete webview.executeJavaScript;
-    const onMissing = await captureSpacePreviewThumbnail({
-      threadId: THREAD_A,
-      tabId: "tab-2",
-      runtimeTabId: "rt-pw",
-      url: "https://docs.example.test/settings",
-      isPrivate: false,
-    });
-    expect(onMissing).toBeNull();
+    expect(await capture()).toBeNull();
     expect(webview.capturePage).not.toHaveBeenCalled();
 
     // Render card with stale thumbnail (> 60s old) vs clean private fallback (zero fake macOS dots).
     vi.useFakeTimers();
     const baseNow = new Date("2026-12-02T12:00:00Z").getTime();
     vi.setSystemTime(baseNow);
-    openGoat2BrowserTab(refB, "tab-age", "https://docs.example.test/overview");
-    useRightPanelStore.getState().openBrowser(refB, "tab-age");
+    openPanelTab(refB, "tab-age", "https://docs.example.test/overview");
     setSpacePreviewThumbnail(THREAD_B, "tab-age", "data:image/jpeg;base64,FRESH", baseNow - 30_000);
 
-    const host = document.createElement("div");
-    document.body.append(host);
-    const root = createRoot(host);
-    cleanups.push(() => {
-      act(() => root.unmount());
-      host.remove();
-    });
-    act(() => {
-      root.render(
-        <SidebarThreadHoverPreview
-          threadId={THREAD_B}
-          threadTitle="Overview"
-          card={undefined}
-          isActive={false}
-          dragging={false}
-          onOpenThread={() => undefined}
-        >
-          <li tabIndex={0} data-mock-row="">
-            Overview
-          </li>
-        </SidebarThreadHoverPreview>,
-      );
-    });
-
+    const host = mountRow(THREAD_B, "Overview", <li tabIndex={0} data-mock-row="">Overview</li>);
     const rowEl = host.querySelector<HTMLElement>("[data-mock-row]")!;
     // Keyboard focus opens preview card cleanly.
     act(() => {
       rowEl.focus();
       vi.advanceTimersByTime(DEFAULT_HOVER_OPEN_DELAY_MS + 10);
     });
-    let card = document.querySelector<HTMLElement>("[data-thread-hover-preview-card]");
+    let card = hoverCard();
     expect(card).not.toBeNull();
     // <= 60s old -> no age badge shown.
     expect(card?.querySelector("[data-hover-preview-age]")).toBeNull();
@@ -888,14 +769,14 @@ describe("Thumbnail privacy, retention, age badge, and sidebar a11y polish", () 
     act(() => {
       setSpacePreviewThumbnail(THREAD_B, "tab-age", "data:image/jpeg;base64,STALE", baseNow - 180_000);
     });
-    card = document.querySelector<HTMLElement>("[data-thread-hover-preview-card]");
+    card = hoverCard();
     expect(card?.querySelector("[data-hover-preview-age]")?.textContent).toBe("3m ago");
 
     // Marking private clears thumbnail and shows plain metadata fallback with zero fake traffic-light dots.
     act(() => {
       setSpacePreviewPrivate(THREAD_B, "tab-age", true);
     });
-    card = document.querySelector<HTMLElement>("[data-thread-hover-preview-card]");
+    card = hoverCard();
     expect(card?.querySelector("[data-hover-preview-fallback]")).not.toBeNull();
     expect(card?.querySelector("[data-hover-preview-private]")?.textContent).toBe("Private preview hidden");
     expect(card?.querySelectorAll(".size-1\\.5.rounded-full.bg-border")).toHaveLength(0);
@@ -904,7 +785,7 @@ describe("Thumbnail privacy, retention, age badge, and sidebar a11y polish", () 
     act(() => {
       rowEl.blur();
     });
-    expect(document.querySelector("[data-thread-hover-preview-card]")).toBeNull();
+    expect(hoverCard()).toBeNull();
   });
 
   it("preserves valid <ul> > <li> HTML, prevents double hover cards on nested launch-group rows, and resolves remote environmentId", () => {
@@ -914,22 +795,14 @@ describe("Thumbnail privacy, retention, age badge, and sidebar a11y polish", () 
     const remoteKey = scopedThreadKey(remoteRef);
     const parentKey = scopedThreadKey(refA);
 
-    openGoat2BrowserTab(refA, "tab-parent", "https://parent.example.test/");
-    useRightPanelStore.getState().openBrowser(refA, "tab-parent");
-    openGoat2BrowserTab(remoteRef, "tab-remote", "https://remote.example.test/");
-    useRightPanelStore.getState().openBrowser(remoteRef, "tab-remote");
+    openPanelTab(refA, "tab-parent", "https://parent.example.test/");
+    openPanelTab(remoteRef, "tab-remote", "https://remote.example.test/");
     cleanups.push(() => {
       useRightPanelStore.getState().removeThread(remoteRef);
       removeGoat2BrowserTabs(remoteKey, ["tab-remote"]);
     });
 
-    const host = document.createElement("div");
-    document.body.append(host);
-    const root = createRoot(host);
-    cleanups.push(() => {
-      act(() => root.unmount());
-      host.remove();
-    });
+    const { host, root } = previewRoot();
 
     act(() => {
       root.render(
@@ -938,10 +811,7 @@ describe("Thumbnail privacy, retention, age badge, and sidebar a11y polish", () 
             threadId={THREAD_A}
             threadKey={parentKey}
             threadTitle="Parent"
-            card={undefined}
-            isActive={false}
-            dragging={false}
-            onOpenThread={() => undefined}
+            {...inactiveRow()}
           >
             <li data-thread-item={parentKey}>
               <div data-sidebar-row={parentKey} tabIndex={0}>
@@ -953,10 +823,7 @@ describe("Thumbnail privacy, retention, age badge, and sidebar a11y polish", () 
                   environmentId={remoteEnv}
                   threadKey={remoteKey}
                   threadTitle="Remote child"
-                  card={undefined}
-                  isActive={false}
-                  dragging={false}
-                  onOpenThread={() => undefined}
+                  {...inactiveRow()}
                 >
                   <li data-thread-item={remoteKey}>
                     <div data-sidebar-row={remoteKey} tabIndex={0}>

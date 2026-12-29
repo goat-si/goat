@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { Profiler, act, createElement, useRef, useState } from "react";
+import { Profiler, act, createElement, useRef, useState, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RuntimeMode } from "@goat2/contracts";
@@ -61,6 +61,47 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+function useDraftEditor(
+  draft: Pick<Parameters<typeof useThreadComposerState>[0], "threadId" | "draftKey">,
+  onSent: (text: string) => void,
+  onRef: (editor: ComposerEditorHandle | null) => void,
+) {
+  const editorRef = useRef<ComposerEditorHandle | null>(null);
+  const state = useThreadComposerState({ ...draft, editorRef });
+  const editor = {
+    ref: (instance: ComposerEditorHandle | null) => {
+      editorRef.current = instance;
+      onRef(instance);
+    },
+    value: state.draft,
+    sendShortcut: "enter" as const,
+    richTextEnabled: true,
+    onChange: state.setDraft,
+    onSubmit: () => {
+      const snap = state.snapshotForSend();
+      const text = state.buildSubmitPayload(snap.text).trim();
+      if (!text) return;
+      onSent(text);
+      state.recordSent(text);
+      state.clearAfterSend(snap.text, snap.largePastes);
+    },
+  };
+  return { state, editor };
+}
+
+function restingControls(picker: ReactNode = createElement("span", null, "Model")) {
+  return {
+    picker,
+    send: createElement("button", { type: "button" }, "Send"),
+    input: createElement(ComposerPromptEditor, {
+      value: "",
+      placeholder: "Message",
+      onChange: () => {},
+      onSubmit: () => {},
+    }),
+  };
+}
+
 describe("V1ThreadComposer v1 two-row layout with 1-line auto-growing editor & variant='bot'", () => {
   it("hides the attach control when showAttach is false", () => {
     act(() => root.render(createElement(V1ThreadComposer, {
@@ -113,17 +154,11 @@ describe("V1ThreadComposer v1 two-row layout with 1-line auto-growing editor & v
     let handle: ComposerEditorHandle | null = null;
 
     function Harness() {
-      const editorRef = useRef<ComposerEditorHandle | null>(null);
-      const state = useThreadComposerState({ threadId: "t-two-row-1", editorRef });
-
-      const onSubmit = () => {
-        const snap = state.snapshotForSend();
-        const text = state.buildSubmitPayload(snap.text).trim();
-        if (!text) return;
-        sent.push(text);
-        state.recordSent(text);
-        state.clearAfterSend(snap.text, snap.largePastes);
-      };
+      const { state, editor } = useDraftEditor(
+        { threadId: "t-two-row-1" },
+        (text) => sent.push(text),
+        (instance) => { handle = instance; },
+      );
 
       return createElement(V1ThreadComposer, {
         variant: "thread",
@@ -143,18 +178,10 @@ describe("V1ThreadComposer v1 two-row layout with 1-line auto-growing editor & v
           createElement("span", { "data-test-model-chip": "true" }, "ModelChip"),
           createElement("span", { "data-test-context-ring": "true" }, "ContextRing"),
         ),
-        send: createElement("button", { type: "button", "data-test-send": "true", onClick: onSubmit }, "Send"),
+        send: createElement("button", { type: "button", "data-test-send": "true", onClick: editor.onSubmit }, "Send"),
         input: createElement(ComposerPromptEditor, {
-          ref: (inst) => {
-            editorRef.current = inst;
-            handle = inst;
-          },
-          value: state.draft,
+          ...editor,
           placeholder: "Ask anything. @ files, $ skills, / commands",
-          sendShortcut: "enter",
-          richTextEnabled: true,
-          onChange: state.setDraft,
-          onSubmit,
           onStash: () => state.stashCurrentDraft(),
         }),
       });
@@ -300,38 +327,20 @@ describe("V1ThreadComposer v1 two-row layout with 1-line auto-growing editor & v
     function BotHarness() {
       const [botId, setBotId] = useState("main");
       switchBot = setBotId;
-      const editorRef = useRef<ComposerEditorHandle | null>(null);
-      const state = useThreadComposerState({
-        threadId: null,
-        draftKey: `bot:${botId}`,
-        editorRef,
-      });
-
-      const onSubmit = () => {
-        const snap = state.snapshotForSend();
-        const text = state.buildSubmitPayload(snap.text).trim();
-        if (!text) return;
-        sent.push(`${botId}:${text}`);
-        state.recordSent(text);
-        state.clearAfterSend(snap.text, snap.largePastes);
-      };
+      const { editor } = useDraftEditor(
+        { threadId: null, draftKey: `bot:${botId}` },
+        (text) => sent.push(`${botId}:${text}`),
+        (instance) => { handle = instance; },
+      );
 
       return createElement(V1ThreadComposer, {
         variant: "bot",
         picker: createElement("span", { "data-bot-picker": "true" }, "BotModel"),
-        send: createElement("button", { type: "button", "data-send": "", onClick: onSubmit }, "Send"),
+        send: createElement("button", { type: "button", "data-send": "", onClick: editor.onSubmit }, "Send"),
         input: createElement(ComposerPromptEditor, {
-          ref: (inst) => {
-            editorRef.current = inst;
-            handle = inst;
-          },
-          value: state.draft,
+          ...editor,
           placeholder: `Message ${botId}`,
           ariaLabel: `Message ${botId}`,
-          sendShortcut: "enter",
-          richTextEnabled: true,
-          onChange: state.setDraft,
-          onSubmit,
         }),
       });
     }
@@ -407,14 +416,7 @@ describe("V1ThreadComposer v1 two-row layout with 1-line auto-growing editor & v
       return createElement(V1ThreadComposer, {
         variant: "thread",
         attachments: uploads,
-        picker: createElement("span", null, "Model"),
-        send: createElement("button", { type: "button" }, "Send"),
-        input: createElement(ComposerPromptEditor, {
-          value: "",
-          placeholder: "Message",
-          onChange: () => {},
-          onSubmit: () => {},
-        }),
+        ...restingControls(),
       });
     }
 
@@ -481,17 +483,17 @@ describe("V1ThreadComposer v1 two-row layout with 1-line auto-growing editor & v
     const surface = host.querySelector<HTMLElement>('[data-chat-composer-surface="true"]')!;
     const dropped = new File(["img"], "drop.png", { type: "image/png" });
     const dt = { types: ["Files"], files: [dropped], dropEffect: "" };
-    const dragOver = new Event("dragover", { bubbles: true, cancelable: true });
-    Object.defineProperty(dragOver, "dataTransfer", { value: dt });
-    act(() => {
-      surface.dispatchEvent(dragOver);
-    });
+    function drag(type: "dragover" | "drop") {
+      const event = new Event(type, { bubbles: true, cancelable: true });
+      Object.defineProperty(event, "dataTransfer", { value: dt });
+      act(() => {
+        surface.dispatchEvent(event);
+      });
+    }
+
+    drag("dragover");
     expect(surface.getAttribute("data-drag-over")).toBe("true");
-    const dropEvent = new Event("drop", { bubbles: true, cancelable: true });
-    Object.defineProperty(dropEvent, "dataTransfer", { value: dt });
-    act(() => {
-      surface.dispatchEvent(dropEvent);
-    });
+    drag("drop");
     expect(surface.hasAttribute("data-drag-over")).toBe(false);
     expect(added).toHaveLength(2);
     expect(added[1]?.[0]?.name).toBe("drop.png");
@@ -504,11 +506,7 @@ describe("V1ThreadComposer v1 two-row layout with 1-line auto-growing editor & v
     expect(host.querySelector('[data-composer-attachment="file-1"]')?.textContent).toContain("Upload failed");
 
     // Drag highlight clears if canAttach flips false mid-drag
-    const dragOver2 = new Event("dragover", { bubbles: true, cancelable: true });
-    Object.defineProperty(dragOver2, "dataTransfer", { value: dt });
-    act(() => {
-      surface.dispatchEvent(dragOver2);
-    });
+    drag("dragover");
     expect(surface.getAttribute("data-drag-over")).toBe("true");
     act(() => setAvailable(false));
     expect(surface.hasAttribute("data-drag-over")).toBe(false);
@@ -576,14 +574,7 @@ describe("V1ThreadComposer v1 two-row layout with 1-line auto-growing editor & v
             onRuntimeModeChange: () => {},
             providerDriver: props.providerDriver,
             supportedRuntimeModes: props.supportedRuntimeModes,
-            picker: createElement("span", null, "Model"),
-            send: createElement("button", { type: "button" }, "Send"),
-            input: createElement(ComposerPromptEditor, {
-              value: "",
-              placeholder: "Message",
-              onChange: () => {},
-              onSubmit: () => {},
-            }),
+            ...restingControls(),
           }),
         ),
       );
@@ -664,22 +655,11 @@ describe("V1ThreadComposer v1 two-row layout with 1-line auto-growing editor & v
             onRuntimeModeChange: () => {},
             providerUsage,
             onSwitchModel: opts?.includeSwitchHandler === false ? undefined : onSwitchModel,
-            picker: createElement(
+            ...restingControls(createElement(
               "span",
               { "data-model-chip": "true" },
-              createElement(
-                "button",
-                { type: "button", onClick: modelChipClick },
-                "GPT-5.4",
-              ),
-            ),
-            send: createElement("button", { type: "button" }, "Send"),
-            input: createElement(ComposerPromptEditor, {
-              value: "",
-              placeholder: "Message",
-              onChange: () => {},
-              onSubmit: () => {},
-            }),
+              createElement("button", { type: "button", onClick: modelChipClick }, "GPT-5.4"),
+            )),
           }),
         ),
       );
@@ -821,14 +801,7 @@ describe("V1ThreadComposer v1 two-row layout with 1-line auto-growing editor & v
       return null;
     }
 
-    const staticPicker = createElement("span", null, "Model");
-    const staticSend = createElement("button", { type: "button" }, "Send");
-    const staticInput = createElement(ComposerPromptEditor, {
-      value: "",
-      placeholder: "Message",
-      onChange: () => {},
-      onSubmit: () => {},
-    });
+    const staticControls = restingControls();
 
     act(() =>
       root.render(
@@ -849,9 +822,7 @@ describe("V1ThreadComposer v1 two-row layout with 1-line auto-growing editor & v
               dropTargetKey: "thread:t-active",
               runtimeMode: "full-access",
               onRuntimeModeChange: () => {},
-              picker: staticPicker,
-              send: staticSend,
-              input: staticInput,
+              ...staticControls,
             }),
           ),
         ),
@@ -917,35 +888,21 @@ describe("V1ThreadComposer v1 two-row layout with 1-line auto-growing editor & v
     let handle: ComposerEditorHandle | null = null;
 
     function CapabilitySubmitHarness() {
-      const editorRef = useRef<ComposerEditorHandle | null>(null);
-      const state = useThreadComposerState({ threadId: "t-cap-submit", editorRef });
-
-      const onSubmit = () => {
-        const snap = state.snapshotForSend();
-        const text = state.buildSubmitPayload(snap.text).trim();
-        if (!text) return;
-        sent.push(text);
-        state.recordSent(text);
-        state.clearAfterSend(snap.text, snap.largePastes);
-      };
+      const { state, editor } = useDraftEditor(
+        { threadId: "t-cap-submit" },
+        (text) => sent.push(text),
+        (instance) => { handle = instance; },
+      );
 
       return createElement(V1ThreadComposer, {
         variant: "thread",
         runtimeMode: "full-access",
         onRuntimeModeChange: () => {},
         picker: createElement("span"),
-        send: createElement("button", { type: "button", onClick: onSubmit }, "Send"),
+        send: createElement("button", { type: "button", onClick: editor.onSubmit }, "Send"),
         input: createElement(ComposerPromptEditor, {
-          ref: (inst) => {
-            editorRef.current = inst;
-            handle = inst;
-          },
-          value: state.draft,
+          ...editor,
           placeholder: "Ask anything",
-          sendShortcut: "enter",
-          richTextEnabled: true,
-          onChange: state.setDraft,
-          onSubmit,
           onHistoryNavigate: state.navigateHistory,
         }),
       });

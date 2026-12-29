@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, createElement } from "react";
+import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { scopeThreadRef } from "@goat2/client/scoped-refs";
@@ -57,14 +57,17 @@ if (typeof window !== "undefined" && typeof window.matchMedia !== "function") {
     }) as MediaQueryList;
 }
 
+type Emit = (frame: HostFrame) => void;
+type Handler = (frame: ClientFrame, emit: Emit) => void;
+
 class ScriptedTransport implements Transport {
   state: ConnectionState = "closed";
   sent: ClientFrame[] = [];
   private frameCbs = new Set<(frame: HostFrame) => void>();
   private stateCbs = new Set<(state: ConnectionState) => void>();
-  private handler: ((frame: ClientFrame, emit: (frame: HostFrame) => void) => void) | undefined;
+  private readonly handler: Handler | undefined;
 
-  constructor(handler?: (frame: ClientFrame, emit: (frame: HostFrame) => void) => void) {
+  constructor(handler?: Handler) {
     this.handler = handler;
   }
 
@@ -105,7 +108,7 @@ const remoteCards = { [remoteKey]: remoteCard };
 
 function makeClient(
   cards: Record<string, ThreadCard>,
-  handler?: (frame: ClientFrame, emit: (frame: HostFrame) => void) => void,
+  handler?: Handler,
   options?: { readonly hostStatus?: Record<string, unknown> | null },
 ) {
   const hostStatus = options?.hostStatus === undefined ? { forge: true, remotePanels: true } : options.hostStatus;
@@ -128,6 +131,69 @@ function makeClient(
   return { client, transport };
 }
 
+// Some responses intentionally carry only the fields the remote client consumes.
+type CommandValue = NonNullable<Extract<HostFrame, { type: "command_result" }>["value"]>;
+function succeed(emit: Emit, reqId: string, value: Partial<Record<keyof CommandValue, unknown>>) {
+  queueMicrotask(() => emit({ type: "command_result", reqId, ok: true, value } as unknown as HostFrame));
+}
+
+function offline(emit: Emit, reqId: string) {
+  queueMicrotask(() => emit({
+    type: "command_result",
+    reqId,
+    ok: false,
+    error: {
+      code: "unavailable", reason: "remote_unreachable", message: "mac-studio is offline or unreachable", retryable: true,
+    },
+  }));
+}
+
+function terminal(terminalId: string) {
+  return { terminalId, threadId: "remote-thread", cwd: "/repo", title: "zsh", cols: 80, rows: 24, live: true };
+}
+
+function panelRoot(client: HostClient) {
+  const box = document.createElement("div");
+  document.body.appendChild(box);
+  const root = createRoot(box);
+  const render = (children: ReactNode) => act(async () => {
+    root.render(
+      <V1I18n>
+        <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
+          {children}
+        </HostProvider>
+      </V1I18n>,
+    );
+  });
+  const dispose = (afterUnmount?: () => void) => {
+    act(() => root.unmount());
+    afterUnmount?.();
+    client.close();
+    box.remove();
+  };
+  return { box, render, dispose };
+}
+
+function enableRemotePanels(transport: ScriptedTransport) {
+  const status = transport.sent.find((f) => f.type === "subscribe_host_status");
+  expect(status && status.type === "subscribe_host_status").toBe(true);
+  if (!status || status.type !== "subscribe_host_status") throw new Error("Missing host status subscription");
+  transport.emit({ type: "host_status", subId: status.subId, forge: true, remotePanels: true } as unknown as HostFrame);
+}
+
+function terminalOutput(transport: ScriptedTransport, subId: string, data: string, epoch: number, offset: number) {
+  transport.emit({
+    type: "terminal_output", subId, terminalId: "term-remote-1", data, cursor: { epoch, offset },
+  } as unknown as HostFrame);
+}
+
+function firstTerminalSubscription(transport: ScriptedTransport) {
+  const sub = transport.sent.find((f) => f.type === "subscribe_terminal");
+  expect(sub && sub.type === "subscribe_terminal").toBe(true);
+  if (!sub || sub.type !== "subscribe_terminal") throw new Error("Missing terminal subscription");
+  return sub;
+}
+
 afterEach(() => {
   __resetNewThreadDraftForTests();
   useRightPanelStore.setState({ byThreadKey: {}, threadPanelVisibilityByThreadKey: {} });
@@ -137,78 +203,29 @@ afterEach(() => {
 describe("HostClient remote panel frame routing", () => {
   it("routes all Files, Terminal, and Git/VCS/Forge frames with raw threadId and machine", async () => {
     const { client, transport } = makeClient(remoteCards, (frame, emit) => {
-      if (frame.type === "vcs_diff") {
-        queueMicrotask(() =>
-          emit({
-            type: "vcs_diff",
-            reqId: frame.reqId,
-            threadId: frame.threadId,
-            machine,
-            diff: { scope: "working_tree", state: "ready", files: [], totals: { files: 0, additions: 0, deletions: 0 } },
-          } as unknown as HostFrame),
-        );
-        return;
-      }
-      if (frame.type === "vcs_patch") {
-        queueMicrotask(() =>
-          emit({
-            type: "vcs_patch",
-            reqId: frame.reqId,
-            threadId: frame.threadId,
-            machine,
-            patch: { from: "a", to: "b", patch: "", truncated: false },
-          } as unknown as HostFrame),
-        );
-        return;
-      }
-      if (frame.type === "vcs_diff_file_contents") {
-        queueMicrotask(() =>
-          emit({
-            type: "vcs_diff_file_contents",
-            reqId: frame.reqId,
-            threadId: frame.threadId,
-            machine,
-            contents: { oldContents: "a\n", newContents: "b\n" },
-          } as unknown as HostFrame),
-        );
-        return;
-      }
-      if ("reqId" in frame) {
-        if (frame.type === "terminal_list") {
-          queueMicrotask(() =>
-            emit({
-              type: "command_result",
-              reqId: frame.reqId,
-              ok: true,
-              value: {
-                terminals: [{ terminalId: "term-remote-1", threadId: "remote-thread", cwd: "/repo", title: "zsh", cols: 80, rows: 24, live: true }],
-              },
-            } as unknown as HostFrame),
-          );
-          return;
-        }
-        if (frame.type === "terminal_open" || frame.type === "terminal_open_tui" || frame.type === "terminal_restart") {
-          queueMicrotask(() =>
-            emit({
-              type: "command_result",
-              reqId: frame.reqId,
-              ok: true,
-              value: {
-                terminal: {
-                  terminalId: frame.type === "terminal_restart" ? "term-remote-2" : "term-remote-opened",
-                  threadId: "remote-thread",
-                  cwd: "/repo",
-                  title: "zsh",
-                  cols: 80,
-                  rows: 24,
-                  live: true,
-                },
-              },
-            } as unknown as HostFrame),
-          );
-          return;
-        }
-        queueMicrotask(() => emit({ type: "command_result", reqId: frame.reqId, ok: true, value: {} } as unknown as HostFrame));
+      if (!("reqId" in frame)) return;
+      const { reqId } = frame;
+      const type = frame.type;
+      if (type === "vcs_diff" || type === "vcs_patch" || type === "vcs_diff_file_contents") {
+        const scope = { reqId, threadId: frame.threadId, machine };
+        queueMicrotask(() => {
+          if (type === "vcs_diff") {
+            const totals = { files: 0, additions: 0, deletions: 0 };
+            const diff = { scope: "working_tree", state: "ready", files: [], totals };
+            emit({ type, ...scope, diff } as unknown as HostFrame);
+          } else if (type === "vcs_patch") {
+            const patch = { from: "a", to: "b", patch: "", truncated: false };
+            emit({ type, ...scope, patch });
+          } else {
+            emit({ type, ...scope, contents: { oldContents: "a\n", newContents: "b\n" } });
+          }
+        });
+      } else if (type === "terminal_list") {
+        succeed(emit, reqId, { terminals: [terminal("term-remote-1")] });
+      } else if (type === "terminal_open" || type === "terminal_open_tui" || type === "terminal_restart") {
+        succeed(emit, reqId, { terminal: terminal(type === "terminal_restart" ? "term-remote-2" : "term-remote-opened") });
+      } else {
+        succeed(emit, reqId, {});
       }
     });
 
@@ -329,41 +346,28 @@ describe("HostClient remote panel frame routing", () => {
 
 describe("Remote thread panels and local-only boundaries", () => {
   it("routes remote Files, Git actions, and PR chip to the remote machine and surfaces offline errors clearly", async () => {
-    const offlineMessage = "mac-studio is offline or unreachable";
     // The owner host projects the thread's linked PRs onto the card it serves; the chip renders from it (RL-C2, #4592).
     const linkedPr = {
       host: "github.com", repository: "org/repo", number: 42, url: "https://github.com/org/repo/pull/42", state: "open" as const,
       title: "Remote linked PR", headBranch: "feat/remote", baseBranch: "main", isDraft: false,
     };
     const { client, transport } = makeClient({ [remoteKey]: { ...remoteCard, pullRequests: [linkedPr] } }, (frame, emit) => {
-      if ("reqId" in frame && (frame.type === "workspace_list_entries" || frame.type === "git_status" || frame.type === "thread_pull_request" || frame.type === "pull_request_get")) {
-        queueMicrotask(() =>
-          emit({
-            type: "command_result",
-            reqId: frame.reqId,
-            ok: false,
-            error: { code: "unavailable", reason: "remote_unreachable", message: offlineMessage, retryable: true },
-          } as unknown as HostFrame),
-        );
+      if (frame.type === "workspace_list_entries" || frame.type === "git_status" ||
+          frame.type === "thread_pull_request" || frame.type === "pull_request_get") {
+        offline(emit, frame.reqId);
       }
     });
 
-    const box = document.createElement("div");
-    document.body.appendChild(box);
-    const root = createRoot(box);
+    const { box, render, dispose } = panelRoot(client);
     try {
-      await act(async () => {
-        root.render(
-          <V1I18n>
-            <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
-              <V1FilesSurface cwd="/repo" surfaceId="files" threadRef={scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(remoteCard.id))} />
-              <V1GitActionsControl threadId={remoteCard.id} gitCwd="/repo" displayMode="panel" />
-              <V1ThreadPrChip threadId={remoteCard.id} cwd="/repo" onOpenPullRequest={() => {}} />
-            </HostProvider>
-          </V1I18n>,
-        );
-        await new Promise((r) => setTimeout(r, 20));
-      });
+      await render(
+        <>
+          <V1FilesSurface cwd="/repo" surfaceId="files"
+            threadRef={scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(remoteCard.id))} />
+          <V1GitActionsControl threadId={remoteCard.id} gitCwd="/repo" displayMode="panel" />
+          <V1ThreadPrChip threadId={remoteCard.id} cwd="/repo" onOpenPullRequest={() => {}} />
+        </>,
+      );
 
       expect(transport.sent.find((f) => f.type === "workspace_list_entries")).toMatchObject({ threadId: "remote-thread", machine });
       expect(transport.sent.find((f) => f.type === "workspace_git_status")).toMatchObject({ threadId: "remote-thread", machine });
@@ -380,13 +384,11 @@ describe("Remote thread panels and local-only boundaries", () => {
 
       expect(box.textContent).not.toContain("isn't available yet");
       // Offline error surfaces immediately with Retry button instead of hanging or falling back locally.
-      expect(box.textContent).toContain(offlineMessage);
+      expect(box.textContent).toContain("mac-studio is offline or unreachable");
       // Native file drag is disabled on remote threads.
       expect(box.querySelector("[data-files-drag-handle]")).toBeNull();
     } finally {
-      act(() => root.unmount());
-      client.close();
-      box.remove();
+      dispose();
     }
   });
 
@@ -396,12 +398,17 @@ describe("Remote thread panels and local-only boundaries", () => {
     const pathSearchPort = { search };
     let result!: ReturnType<typeof useComposerTriggerSources>;
 
-    function StartedHarness() {
+    function SearchHarness({ draft }: { draft: boolean }) {
+      const query = draft ? "file:" : "file:readme";
+      const end = draft ? 6 : 12;
+      const trigger = {
+        kind: "path" as const, query, rangeStart: 0, rangeEnd: end, pmFrom: 0, pmTo: end, hasTrailingSpace: false,
+      };
       result = useComposerTriggerSources({
-        trigger: { kind: "path", query: "file:readme", rangeStart: 0, rangeEnd: 12, pmFrom: 0, pmTo: 12, hasTrailingSpace: false } as unknown as NonNullable<Parameters<typeof useComposerTriggerSources>[0]["trigger"]>,
+        trigger,
         cwd: "/repo",
-        threadId: remoteCard.id,
-        cardsOverride: remoteCards,
+        threadId: draft ? null : remoteCard.id,
+        cardsOverride: draft ? {} : remoteCards,
         sideChatAvailable: false,
         canFork: false,
         pathSearchPort,
@@ -409,40 +416,30 @@ describe("Remote thread panels and local-only boundaries", () => {
       return null;
     }
 
-    act(() => {
-      root.render(createElement(StartedHarness));
-    });
-    await act(async () => {
-      await new Promise((r) => setTimeout(r, 150));
-    });
-    expect(search).toHaveBeenCalledWith(expect.objectContaining({ cwd: "/repo", query: "readme" }));
-    expect(result.items.some((item) => item.kind === "path" && item.path === "remote/readme.md")).toBe(true);
-
-    // Remote new-thread draft (no threadId) stays blocked from local @file search.
-    search.mockClear();
-    targetNewThreadMachine(machine);
-    function DraftHarness() {
-      result = useComposerTriggerSources({
-        trigger: { kind: "path", query: "file:", rangeStart: 0, rangeEnd: 6, pmFrom: 0, pmTo: 6, hasTrailingSpace: false } as unknown as NonNullable<Parameters<typeof useComposerTriggerSources>[0]["trigger"]>,
-        cwd: "/repo",
-        threadId: null,
-        cardsOverride: {},
-        sideChatAvailable: false,
-        canFork: false,
-        pathSearchPort,
+    vi.useFakeTimers();
+    async function mountSearch(draft: boolean) {
+      act(() => root.render(<SearchHarness key={draft ? "draft" : "started"} draft={draft} />));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(150);
       });
-      return null;
     }
-    act(() => {
-      root.render(createElement(DraftHarness));
-    });
-    await act(async () => {
-      await new Promise((r) => setTimeout(r, 150));
-    });
-    expect(search).not.toHaveBeenCalled();
-    expect(result.items).toEqual([]);
-    expect(result.emptyMessage).toBe("File search on mac-studio isn't available yet · Local threads only for now");
-    act(() => root.unmount());
+
+    try {
+      await mountSearch(false);
+      expect(search).toHaveBeenCalledWith(expect.objectContaining({ cwd: "/repo", query: "readme" }));
+      expect(result.items.some((item) => item.kind === "path" && item.path === "remote/readme.md")).toBe(true);
+
+      // Remote new-thread draft (no threadId) stays blocked from local @file search.
+      search.mockClear();
+      targetNewThreadMachine(machine);
+      await mountSearch(true);
+      expect(search).not.toHaveBeenCalled();
+      expect(result.items).toEqual([]);
+      expect(result.emptyMessage).toBe("File search on mac-studio isn't available yet · Local threads only for now");
+    } finally {
+      act(() => root.unmount());
+      vi.useRealTimers();
+    }
   });
 
   it("keeps Git reads blocked for a remote new-thread draft", async () => {
@@ -469,16 +466,7 @@ describe("Remote thread panels and local-only boundaries", () => {
     const card: ThreadCard = { ...thread.card, machine };
     const cachedCards = { [threadKey(card.id, machine)]: card };
     const { client, transport } = makeClient(cachedCards, (frame, emit) => {
-      if (frame.type === "terminal_list") {
-        queueMicrotask(() =>
-          emit({
-            type: "command_result",
-            reqId: frame.reqId,
-            ok: false,
-            error: { code: "unavailable", reason: "remote_unreachable", message: "mac-studio is offline or unreachable", retryable: true },
-          } as unknown as HostFrame),
-        );
-      }
+      if (frame.type === "terminal_list") offline(emit, frame.reqId);
     });
 
     const box = document.createElement("div");
@@ -532,25 +520,13 @@ describe("Remote thread panels and local-only boundaries", () => {
     const ref = rightPanelThreadRef(preparingRemote.id);
     useRightPanelStore.getState().open(ref, "files");
 
-    const box = document.createElement("div");
-    document.body.appendChild(box);
-    const root = createRoot(box);
+    const { box, render, dispose } = panelRoot(client);
     try {
-      await act(async () => {
-        root.render(
-          <V1I18n>
-            <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
-              <V1ThreadRightPanel threadId={preparingRemote.id} cwd={null} container={null} />
-            </HostProvider>
-          </V1I18n>,
-        );
-      });
+      await render(<V1ThreadRightPanel threadId={preparingRemote.id} cwd={null} container={null} />);
       expect(box.querySelector('[data-worktree-not-ready="files"]')?.textContent).toBe(WORKTREE_PREPARING_REASON);
       expect(transport.sent.filter((f) => f.type === "workspace_list_entries")).toHaveLength(0);
     } finally {
-      act(() => root.unmount());
-      client.close();
-      box.remove();
+      dispose();
     }
   });
 
@@ -564,44 +540,25 @@ describe("Remote thread panels and local-only boundaries", () => {
     };
     const { client, transport } = makeClient(collidingCards, (frame, emit) => {
       if (!("reqId" in frame)) return;
-      if (frame.type === "terminal_list") {
-        queueMicrotask(() =>
-          emit({ type: "command_result", reqId: frame.reqId, ok: true, value: { terminals: [] } } as unknown as HostFrame),
-        );
-        return;
-      }
-      if (frame.type === "thread_pull_request") {
-        queueMicrotask(() =>
-          emit({ type: "command_result", reqId: frame.reqId, ok: true, value: { threadPullRequest: { pullRequest: null } } } as unknown as HostFrame),
-        );
-        return;
-      }
-      queueMicrotask(() => emit({ type: "command_result", reqId: frame.reqId, ok: true, value: {} } as unknown as HostFrame));
+      if (frame.type === "terminal_list") succeed(emit, frame.reqId, { terminals: [] });
+      else if (frame.type === "thread_pull_request") succeed(emit, frame.reqId, { threadPullRequest: { pullRequest: null } });
+      else succeed(emit, frame.reqId, {});
     });
 
-    const box = document.createElement("div");
-    document.body.appendChild(box);
-    const root = createRoot(box);
+    const { render, dispose } = panelRoot(client);
     const ref = threadRefOf(remoteSameKey);
     try {
       useTerminalUiStateStore.getState().setTerminalOpen(ref, true);
-      await act(async () => {
-        root.render(
-          <V1I18n>
-            <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
-              <ThreadMode
-                ui={{ ...DEFAULT_UI, mode: "threads", threadId: remoteSameKey }}
-                setUi={() => {}}
-                rail={null}
-                lights={null}
-                stamp={null}
-                toggleSidebar={() => {}}
-              />
-            </HostProvider>
-          </V1I18n>,
-        );
-        await new Promise((r) => setTimeout(r, 30));
-      });
+      await render(
+        <ThreadMode
+          ui={{ ...DEFAULT_UI, mode: "threads", threadId: remoteSameKey }}
+          setUi={() => {}}
+          rail={null}
+          lights={null}
+          stamp={null}
+          toggleSidebar={() => {}}
+        />,
+      );
 
       const gitStatusFrames = transport.sent.filter((f) => f.type === "git_status");
       const prFrames = transport.sent.filter((f) => f.type === "thread_pull_request");
@@ -615,10 +572,7 @@ describe("Remote thread panels and local-only boundaries", () => {
         expect(frame).toMatchObject({ threadId: "same-id", machine });
       }
     } finally {
-      act(() => root.unmount());
-      useTerminalUiStateStore.getState().removeTerminalUiState(ref);
-      client.close();
-      box.remove();
+      dispose(() => useTerminalUiStateStore.getState().removeTerminalUiState(ref));
     }
   });
 
@@ -626,16 +580,7 @@ describe("Remote thread panels and local-only boundaries", () => {
     const { client, transport } = makeClient(
       remoteCards,
       (frame, emit) => {
-        if ("reqId" in frame && frame.type === "list_refs") {
-          queueMicrotask(() =>
-            emit({
-              type: "command_result",
-              reqId: frame.reqId,
-              ok: true,
-              value: { listRefs: { isRepo: true, refs: [] } },
-            } as unknown as HostFrame),
-          );
-        }
+        if (frame.type === "list_refs") succeed(emit, frame.reqId, { listRefs: { isRepo: true, refs: [] } });
       },
       { hostStatus: { forge: true } },
     );
@@ -727,16 +672,7 @@ describe("Remote thread panels and local-only boundaries", () => {
       );
       expect(deferred.transport.sent.filter((f) => f.type === "subscribe_workspace" || f.type === "subscribe_pull_request")).toHaveLength(0);
 
-      const statusSub = deferred.transport.sent.find((f) => f.type === "subscribe_host_status");
-      expect(statusSub && statusSub.type === "subscribe_host_status").toBe(true);
-      if (statusSub && statusSub.type === "subscribe_host_status") {
-        deferred.transport.emit({
-          type: "host_status",
-          subId: statusSub.subId,
-          forge: true,
-          remotePanels: true,
-        } as unknown as HostFrame);
-      }
+      enableRemotePanels(deferred.transport);
       expect(deferred.transport.sent.find((f) => f.type === "subscribe_workspace")).toMatchObject({ threadId: "remote-thread", machine });
       expect(deferred.transport.sent.find((f) => f.type === "subscribe_pull_request")).toMatchObject({ threadId: "remote-thread", machine });
       wsWatch.close();
@@ -787,47 +723,20 @@ describe("Remote thread panels and local-only boundaries", () => {
         if (frame.type === "pull_request_get") {
           const ref = frame.pullRequest;
           const title = isRemote ? `Remote PR #${ref.number}` : `Local PR #${ref.number}`;
-          queueMicrotask(() =>
-            emit({
-              type: "command_result",
-              reqId: frame.reqId,
-              ok: true,
-              value: { pullRequest: makeSummary(title, ref), pullRequestDetail: makeDetail(title, ref) },
-            } as unknown as HostFrame),
-          );
-          return;
-        }
-        if (frame.type === "thread_pull_request") {
+          succeed(emit, frame.reqId, { pullRequest: makeSummary(title, ref), pullRequestDetail: makeDetail(title, ref) });
+        } else if (frame.type === "thread_pull_request") {
           const title = isRemote ? "Remote PR #42" : "Local PR #42";
-          queueMicrotask(() =>
-            emit({
-              type: "command_result",
-              reqId: frame.reqId,
-              ok: true,
-              value: { threadPullRequest: { pullRequest: makeSummary(title) } },
-            } as unknown as HostFrame),
-          );
+          succeed(emit, frame.reqId, { threadPullRequest: { pullRequest: makeSummary(title) } });
         }
       },
     );
 
-    const box = document.createElement("div");
-    document.body.appendChild(box);
-    const root = createRoot(box);
+    const { box, render, dispose } = panelRoot(client);
     const port = getForgePort(client);
     const unsubPort = port.subscribe(() => {});
     try {
       // Opening V1ThreadPrChip popover must pass threadId so pull_request_get routes with machine (uncached path).
-      await act(async () => {
-        root.render(
-          <V1I18n>
-            <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
-              <V1ThreadPrChip threadId={remoteSameKey} cwd="/repo" onOpenPullRequest={() => {}} />
-            </HostProvider>
-          </V1I18n>,
-        );
-        await new Promise((r) => setTimeout(r, 20));
-      });
+      await render(<V1ThreadPrChip threadId={remoteSameKey} cwd="/repo" onOpenPullRequest={() => {}} />);
       const trigger = box.querySelector<HTMLButtonElement>("[data-thread-pr-checks-trigger]");
       expect(trigger).not.toBeNull();
       await act(async () => {
@@ -861,9 +770,7 @@ describe("Remote thread panels and local-only boundaries", () => {
       expect(threadPrAfter.pullRequests?.map((pr) => pr.number) ?? [42]).toEqual([42]);
     } finally {
       unsubPort();
-      act(() => root.unmount());
-      client.close();
-      box.remove();
+      dispose();
     }
   });
 
@@ -887,17 +794,8 @@ describe("Remote thread panels and local-only boundaries", () => {
       { threadId: remoteKey },
     );
     try {
-      const firstSub = transport.sent.find((f) => f.type === "subscribe_terminal");
-      expect(firstSub && firstSub.type === "subscribe_terminal").toBe(true);
-      if (!firstSub || firstSub.type !== "subscribe_terminal") return;
-
-      transport.emit({
-        type: "terminal_output",
-        subId: firstSub.subId,
-        terminalId: "term-remote-1",
-        data: "hello",
-        cursor: { epoch: 1, offset: 42 },
-      } as unknown as HostFrame);
+      const firstSub = firstTerminalSubscription(transport);
+      terminalOutput(transport, firstSub.subId, "hello", 1, 42);
 
       // Simulate browser-to-host disconnect and reconnect where host_status arrives asynchronously.
       emitStatusOnSubscribe = false;
@@ -908,16 +806,7 @@ describe("Remote thread panels and local-only boundaries", () => {
       // Before host_status.remotePanels arrives, zero remote subscribe_terminal frames are sent.
       expect(transport.sent.filter((f) => f.type === "subscribe_terminal")).toHaveLength(0);
 
-      const statusSub = transport.sent.find((f) => f.type === "subscribe_host_status");
-      expect(statusSub && statusSub.type === "subscribe_host_status").toBe(true);
-      if (!statusSub || statusSub.type !== "subscribe_host_status") return;
-
-      transport.emit({
-        type: "host_status",
-        subId: statusSub.subId,
-        forge: true,
-        remotePanels: true,
-      } as unknown as HostFrame);
+      enableRemotePanels(transport);
 
       const resumedSub = transport.sent.find((f) => f.type === "subscribe_terminal");
       expect(resumedSub).toMatchObject({
@@ -930,13 +819,7 @@ describe("Remote thread panels and local-only boundaries", () => {
       if (!resumedSub || resumedSub.type !== "subscribe_terminal") return;
       expect(resumedSub.subId).not.toBe(firstSub.subId);
 
-      transport.emit({
-        type: "terminal_output",
-        subId: resumedSub.subId,
-        terminalId: "term-remote-1",
-        data: "world",
-        cursor: { epoch: 1, offset: 47 },
-      } as unknown as HostFrame);
+      terminalOutput(transport, resumedSub.subId, "world", 1, 47);
       expect(received).toHaveLength(2);
     } finally {
       stop();
@@ -956,16 +839,8 @@ describe("Remote thread panels and local-only boundaries", () => {
       { threadId: remoteKey },
     );
     try {
-      const firstSub = transport.sent.find((f) => f.type === "subscribe_terminal");
-      expect(firstSub && firstSub.type === "subscribe_terminal").toBe(true);
-      if (!firstSub || firstSub.type !== "subscribe_terminal") return;
-      transport.emit({
-        type: "terminal_output",
-        subId: firstSub.subId,
-        terminalId: "term-remote-1",
-        data: "prompt$ ",
-        cursor: { epoch: 2, offset: 8 },
-      } as unknown as HostFrame);
+      const firstSub = firstTerminalSubscription(transport);
+      terminalOutput(transport, firstSub.subId, "prompt$ ", 2, 8);
 
       transport.sent.length = 0;
       // Large multi-chunk paste (> 16 KiB) so writeTerminal yields between chunks.

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, type ReactElement } from "react";
-import { createRoot, type Root } from "react-dom/client";
+import { createRoot } from "react-dom/client";
 import { beforeAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ModelPicker as DeferredModelPicker } from "../../providers/deferredModelPicker.ts";
 import { HostClient } from "../../host/client.ts";
@@ -38,65 +38,48 @@ afterEach(() => {
 });
 
 function makeProviderEntries(): ServerProviderEntry[] {
+  const provider = (
+    instanceId: "codex" | "claudeAgent",
+    label: string,
+    models: [string, string][],
+  ): ServerProviderEntry => {
+    const claude = instanceId === "claudeAgent";
+    return {
+      instanceId,
+      driver: instanceId,
+      label,
+      enabled: true,
+      isDefault: true,
+      probe: {
+        installed: true,
+        status: "ready",
+        auth: { status: "authenticated" },
+        models: models.map(([slug, name]) => ({ slug, name, isCustom: false, supportsTextGeneration: true })),
+        checkedAt: "2026-12-12T00:00:00Z",
+      },
+      capabilities: {
+        supportsPlanMode: claude,
+        supportsSteer: true,
+        supportsLiveModelSwitch: claude,
+        supportsLiveRuntimeModeSwitch: claude,
+        supportsImageAttachments: true,
+        supportsNativeSubagents: claude,
+        supportsResume: true,
+        supportsTextGeneration: true,
+        supportsSessionRename: false,
+        emitsTurnStarted: false,
+      },
+    } as unknown as ServerProviderEntry;
+  };
   return [
-    {
-      instanceId: "codex",
-      driver: "codex",
-      label: "Codex",
-      enabled: true,
-      isDefault: true,
-      probe: {
-        installed: true,
-        status: "ready",
-        auth: { status: "authenticated" },
-        models: [
-          { slug: "gpt-6-luna", name: "GPT-6 Luna", isCustom: false, supportsTextGeneration: true },
-          { slug: "gpt-6.1-terra", name: "GPT-6.1 Terra", isCustom: false, supportsTextGeneration: true },
-        ],
-        checkedAt: "2026-12-12T00:00:00Z",
-      },
-      capabilities: {
-        supportsPlanMode: false,
-        supportsSteer: true,
-        supportsLiveModelSwitch: false,
-        supportsLiveRuntimeModeSwitch: false,
-        supportsImageAttachments: true,
-        supportsNativeSubagents: false,
-        supportsResume: true,
-        supportsTextGeneration: true,
-        supportsSessionRename: false,
-        emitsTurnStarted: false,
-      },
-    } as unknown as ServerProviderEntry,
-    {
-      instanceId: "claudeAgent",
-      driver: "claudeAgent",
-      label: "Claude Code",
-      enabled: true,
-      isDefault: true,
-      probe: {
-        installed: true,
-        status: "ready",
-        auth: { status: "authenticated" },
-        models: [
-          { slug: "claude-haiku-5-5", name: "Claude Haiku 5.5", isCustom: false, supportsTextGeneration: true },
-          { slug: "claude-opus-5-5", name: "Claude Opus 5.5", isCustom: false, supportsTextGeneration: true },
-        ],
-        checkedAt: "2026-12-12T00:00:00Z",
-      },
-      capabilities: {
-        supportsPlanMode: true,
-        supportsSteer: true,
-        supportsLiveModelSwitch: true,
-        supportsLiveRuntimeModeSwitch: true,
-        supportsImageAttachments: true,
-        supportsNativeSubagents: true,
-        supportsResume: true,
-        supportsTextGeneration: true,
-        supportsSessionRename: false,
-        emitsTurnStarted: false,
-      },
-    } as unknown as ServerProviderEntry,
+    provider("codex", "Codex", [
+      ["gpt-6-luna", "GPT-6 Luna"],
+      ["gpt-6.1-terra", "GPT-6.1 Terra"],
+    ]),
+    provider("claudeAgent", "Claude Code", [
+      ["claude-haiku-5-5", "Claude Haiku 5.5"],
+      ["claude-opus-5-5", "Claude Opus 5.5"],
+    ]),
   ];
 }
 
@@ -144,7 +127,7 @@ function makeDetail(overrides: Partial<MemoryStatusDetail> = {}): MemoryStatusDe
   };
 }
 
-function render(element: ReactElement): { readonly container: HTMLDivElement; readonly root: Root } {
+function render(element: ReactElement) {
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
@@ -155,8 +138,21 @@ function render(element: ReactElement): { readonly container: HTMLDivElement; re
     act(() => root.unmount());
     container.remove();
   });
-  return { container, root };
+  return container;
 }
+
+function renderBar(detail: Partial<MemoryStatusDetail> = {}, feedback: { dreamError?: string } = {}) {
+  const actions = {
+    onUpdateDreamModel: vi.fn<(next: MemoryDreamModelConfig) => void>(),
+    onDreamNow: vi.fn(),
+    onCancelDream: vi.fn(),
+  };
+  const props = { detail: makeDetail(detail), disabled: false, dreaming: false, dreamNotice: null, ...feedback };
+  const container = render(<MemoryDreamingBar {...props} {...actions} />);
+  return { container, ...actions };
+}
+
+const deterministic = { dreamResolvedMode: "deterministic", dreamResolvedModel: null } as const;
 
 beforeAll(() => DeferredModelPicker.preload()); // The picker panel is its own chunk: loaded first, as the idle preload does.
 describe("MemoryDreamingBar", () => {
@@ -164,35 +160,13 @@ describe("MemoryDreamingBar", () => {
     ["no_authorized_memory_egress_provider", { mode: "auto" }],
     ["pinned_provider_egress_not_authorized", { mode: "pinned", selection: { instanceId: "claudeAgent", model: "claude-haiku-5-5" } }],
   ] satisfies ReadonlyArray<readonly [string, MemoryDreamModelConfig]>)("explains missing provider consent (%s)", (dreamFallbackReason, dreamModel) => {
-    const { container } = render(
-      <MemoryDreamingBar
-        detail={{ ...makeDetail(), dreamModel, dreamResolvedMode: "deterministic", dreamResolvedModel: null, dreamFallbackReason }}
-        disabled={false}
-        dreaming={false}
-        dreamNotice={null}
-        onUpdateDreamModel={vi.fn()}
-        onDreamNow={vi.fn()}
-        onCancelDream={vi.fn()}
-      />,
-    );
+    const { container } = renderBar({ ...deterministic, dreamModel, dreamFallbackReason });
     expect(container.querySelector("[data-memory-dream-bar-status]")?.textContent)
       .toContain("Authorize a provider in Configure to use agentic dreaming");
   });
 
   it("renders Agentic badge, resolved Auto model, last-run telemetry, and GOAT ModelChip", () => {
-    const onUpdateDreamModel = vi.fn<(next: MemoryDreamModelConfig) => void>();
-    const onDreamNow = vi.fn();
-    const { container } = render(
-      <MemoryDreamingBar
-        detail={makeDetail()}
-        disabled={false}
-        dreaming={false}
-        dreamNotice={null}
-        onUpdateDreamModel={onUpdateDreamModel}
-        onDreamNow={onDreamNow}
-        onCancelDream={vi.fn()}
-      />,
-    );
+    const { container, onUpdateDreamModel, onDreamNow } = renderBar();
 
     expect(container.querySelector("[data-memory-dream-mode-badge]")?.textContent).toContain("Agentic");
     const statusText = container.querySelector("[data-memory-dream-bar-status]")?.textContent ?? "";
@@ -217,18 +191,7 @@ describe("MemoryDreamingBar", () => {
   });
 
   it("opens GOAT ModelChip popover and persists a pinned model selection", () => {
-    const onUpdateDreamModel = vi.fn<(next: MemoryDreamModelConfig) => void>();
-    const { container } = render(
-      <MemoryDreamingBar
-        detail={makeDetail()}
-        disabled={false}
-        dreaming={false}
-        dreamNotice={null}
-        onUpdateDreamModel={onUpdateDreamModel}
-        onDreamNow={vi.fn()}
-        onCancelDream={vi.fn()}
-      />,
-    );
+    const { container, onUpdateDreamModel } = renderBar();
 
     const chipBtn = container.querySelector<HTMLButtonElement>("[data-memory-dream-model-picker] button");
     expect(chipBtn).not.toBeNull();
@@ -247,26 +210,14 @@ describe("MemoryDreamingBar", () => {
   });
 
   it("displays honest localized Deterministic fallback for real Rust reason codes and allows switching back to Auto from pinned", () => {
-    const onUpdateDreamModel = vi.fn<(next: MemoryDreamModelConfig) => void>();
-    const { container } = render(
-      <MemoryDreamingBar
-        detail={makeDetail({
-          dreamModel: { mode: "pinned", selection: { instanceId: "claudeAgent", model: "claude-opus-5-5" } },
-          dreamResolvedModel: null,
-          dreamResolvedMode: "deterministic",
-          dreamFallbackReason: "pinned_provider_not_ready_or_unauthenticated",
-          dreamLastRunTier: null,
-          dreamLastRunModel: null,
-          dreamLastRunSummary: null,
-        })}
-        disabled={false}
-        dreaming={false}
-        dreamNotice={null}
-        onUpdateDreamModel={onUpdateDreamModel}
-        onDreamNow={vi.fn()}
-        onCancelDream={vi.fn()}
-      />,
-    );
+    const { container, onUpdateDreamModel } = renderBar({
+      dreamModel: { mode: "pinned", selection: { instanceId: "claudeAgent", model: "claude-opus-5-5" } },
+      ...deterministic,
+      dreamFallbackReason: "pinned_provider_not_ready_or_unauthenticated",
+      dreamLastRunTier: null,
+      dreamLastRunModel: null,
+      dreamLastRunSummary: null,
+    });
 
     expect(container.querySelector("[data-memory-dream-mode-badge]")?.textContent).toContain("Fallback");
     expect(container.querySelector("[data-memory-dream-bar]")?.getAttribute("data-memory-dream-badge-state")).toBe("fallback");
@@ -277,66 +228,34 @@ describe("MemoryDreamingBar", () => {
     expect(onUpdateDreamModel).toHaveBeenCalledWith({ mode: "auto" });
 
     // Also verify real Rust sandbox-missing & timeout reason codes localize cleanly (never raw snake_case).
-    const { container: c2 } = render(
-      <MemoryDreamingBar
-        detail={makeDetail({
-          dreamModel: { mode: "auto" },
-          dreamResolvedModel: null,
-          dreamResolvedMode: "deterministic",
-          dreamFallbackReason: "no_agentic_sandbox_provider",
-        })}
-        disabled={false}
-        dreaming={false}
-        dreamNotice={null}
-        onUpdateDreamModel={vi.fn()}
-        onDreamNow={vi.fn()}
-        onCancelDream={vi.fn()}
-      />,
-    );
+    const { container: c2 } = renderBar({
+      dreamModel: { mode: "auto" },
+      ...deterministic,
+      dreamFallbackReason: "no_agentic_sandbox_provider",
+    });
     expect(c2.querySelector("[data-memory-dream-bar-status]")?.textContent).toContain(
       "No sandboxed provider ready",
     );
 
     // Deterministic-only mode shows grey Deterministic badge (not Fallback).
-    const { container: c3 } = render(
-      <MemoryDreamingBar
-        detail={makeDetail({
-          dreamModel: { mode: "deterministic_only" },
-          dreamResolvedModel: null,
-          dreamResolvedMode: "deterministic",
-          dreamFallbackReason: "deterministic_only_configured",
-        })}
-        disabled={false}
-        dreaming={false}
-        dreamNotice={null}
-        onUpdateDreamModel={vi.fn()}
-        onDreamNow={vi.fn()}
-        onCancelDream={vi.fn()}
-      />,
-    );
+    const { container: c3 } = renderBar({
+      dreamModel: { mode: "deterministic_only" },
+      ...deterministic,
+      dreamFallbackReason: "deterministic_only_configured",
+    });
     expect(c3.querySelector("[data-memory-dream-mode-badge]")?.textContent).toContain("Deterministic");
     expect(c3.querySelector("[data-memory-dream-bar]")?.getAttribute("data-memory-dream-badge-state")).toBe("deterministic");
   });
 
   it("shows honest Fallback badge and localized reason when last run fell back even if next run resolves Agentic", () => {
-    const { container } = render(
-      <MemoryDreamingBar
-        detail={makeDetail({
-          dreamModel: { mode: "pinned", selection: { instanceId: "antigravity", model: "claude-sonnet-5-5" } },
-          dreamResolvedModel: "antigravity/claude-sonnet-5-5",
-          dreamResolvedMode: "agentic",
-          dreamLastRunTier: "deterministic",
-          dreamLastRunModel: null,
-          dreamFallbackReason: "policy_violation:semantic_output_schema_mismatch",
-        })}
-        disabled={false}
-        dreaming={false}
-        dreamNotice={null}
-        onUpdateDreamModel={vi.fn()}
-        onDreamNow={vi.fn()}
-        onCancelDream={vi.fn()}
-      />,
-    );
+    const { container } = renderBar({
+      dreamModel: { mode: "pinned", selection: { instanceId: "antigravity", model: "claude-sonnet-5-5" } },
+      dreamResolvedModel: "antigravity/claude-sonnet-5-5",
+      dreamResolvedMode: "agentic",
+      dreamLastRunTier: "deterministic",
+      dreamLastRunModel: null,
+      dreamFallbackReason: "policy_violation:semantic_output_schema_mismatch",
+    });
 
     expect(container.querySelector("[data-memory-dream-bar]")?.getAttribute("data-memory-dream-badge-state")).toBe("fallback");
     expect(container.querySelector("[data-memory-dream-mode-badge]")?.textContent).toContain("Fallback");
@@ -346,20 +265,9 @@ describe("MemoryDreamingBar", () => {
   });
 
   it("shows honest Failed badge and inline dreamError when last run failed", () => {
-    const { container } = render(
-      <MemoryDreamingBar
-        detail={makeDetail({
-          dreamLastRunTier: "failed",
-          dreamFallbackReason: "agentic_session_error",
-        })}
-        disabled={false}
-        dreaming={false}
-        dreamNotice={null}
-        dreamError="Dreaming failed: provider exited"
-        onUpdateDreamModel={vi.fn()}
-        onDreamNow={vi.fn()}
-        onCancelDream={vi.fn()}
-      />,
+    const { container } = renderBar(
+      { dreamLastRunTier: "failed", dreamFallbackReason: "agentic_session_error" },
+      { dreamError: "Dreaming failed: provider exited" },
     );
 
     expect(container.querySelector("[data-memory-dream-bar]")?.getAttribute("data-memory-dream-badge-state")).toBe("failed");
@@ -370,22 +278,7 @@ describe("MemoryDreamingBar", () => {
   });
 
   it("shows active stage spinner, localized stage progress, disabled Dream now, and Cancel while dreamStage is active", () => {
-    const onCancelDream = vi.fn();
-    const { container } = render(
-      <MemoryDreamingBar
-        detail={makeDetail({
-          dreamStage: "consolidate",
-          dreamResolvedModel: "codex/gpt-6-luna",
-          dreamResolvedMode: "agentic",
-        })}
-        disabled={false}
-        dreaming={false}
-        dreamNotice={null}
-        onUpdateDreamModel={vi.fn()}
-        onDreamNow={vi.fn()}
-        onCancelDream={onCancelDream}
-      />,
-    );
+    const { container, onCancelDream } = renderBar({ dreamStage: "consolidate" });
 
     expect(container.querySelector("[data-memory-dream-bar]")?.getAttribute("data-memory-dream-badge-state")).toBe("running");
     expect(container.querySelector(".memory-dream-spinner")).not.toBeNull();
@@ -435,7 +328,7 @@ describe("MemoryDreamProviderConsent", () => {
       const port = makePort(makeProviderEntries().map((entry) =>
         entry.instanceId === id ? { ...entry, probe: { ...entry.probe, auth } } : entry,
       ));
-      const { container } = render(
+      const container = render(
         <HostProvider value={{ client, rawTransport: fake, now: () => DEMO_NOW, desktop: false, build: null }}>
           <ProvidersProvider port={port}>
             <MemoryDreamProviderConsent disabled={false} />

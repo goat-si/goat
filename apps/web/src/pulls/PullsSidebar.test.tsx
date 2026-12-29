@@ -9,43 +9,27 @@ import type {
 } from "@goat2/contracts-rs";
 import { installForgePort } from "../surfaces.ts";
 import type { ForgePort } from "../surfaces.ts";
-import { PullsMode } from "./PullsMode.tsx";
+import { PullsMode, type PullsModeProps } from "./PullsMode.tsx";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
-const PROJECT_GOAT: Project = {
-  id: "proj-goat",
-  title: "goat",
-  workspaceRoot: "/workspace/goat",
-  defaultModelSelection: null,
-  scripts: [],
-  createdAt: "2026-12-01T00:00:00Z",
-  updatedAt: "2026-12-01T00:00:00Z",
-  deletedAt: null,
-};
+function project(name: string, overrides: Partial<Project> = {}): Project {
+  return {
+    id: `proj-${name}`,
+    title: name,
+    workspaceRoot: `/workspace/${name}`,
+    defaultModelSelection: null,
+    scripts: [],
+    createdAt: "2026-12-01T00:00:00Z",
+    updatedAt: "2026-12-01T00:00:00Z",
+    deletedAt: null,
+    ...overrides,
+  };
+}
 
-const PROJECT_DOCS: Project = {
-  id: "proj-docs",
-  title: "docs",
-  workspaceRoot: "/workspace/docs",
-  defaultModelSelection: null,
-  scripts: [],
-  createdAt: "2026-12-01T00:00:00Z",
-  updatedAt: "2026-12-01T00:00:00Z",
-  deletedAt: null,
-};
-
-const PROJECT_ARCHIVED: Project = {
-  id: "proj-archived",
-  title: "archived-repo",
-  workspaceRoot: "/workspace/archived",
-  defaultModelSelection: null,
-  scripts: [],
-  createdAt: "2026-12-01T00:00:00Z",
-  updatedAt: "2026-12-01T00:00:00Z",
-  archivedAt: "2026-12-02T00:00:00Z",
-  deletedAt: null,
-};
+const PROJECT_GOAT = project("goat");
+const PROJECT_DOCS = project("docs");
+const PROJECT_ARCHIVED = project("archived", { title: "archived-repo", archivedAt: "2026-12-02T00:00:00Z" });
 
 const PR_READY: PullRequestSummary = {
   host: "github.com",
@@ -125,9 +109,15 @@ async function flushMicrotasks(): Promise<void> {
   });
 }
 
-function makePort(
-  calls: Array<{ readonly cwd: string; readonly state: string; readonly involvement: string; readonly query?: string }>,
-): ForgePort {
+type ListCall = { readonly cwd: string; readonly state: string; readonly involvement: string; readonly query?: string };
+
+function listItems(repo: "docs" | "goat", involvement: string) {
+  if (repo === "docs") return involvement === "reviewing" ? [] : [PR_DOCS];
+  if (involvement === "reviewing") return [PR_REVIEW_NEEDED];
+  return involvement === "authored" ? [PR_READY] : [PR_READY, PR_REVIEW_NEEDED];
+}
+
+function makePort(calls: ListCall[]): ForgePort {
   return {
     isEnabled: () => true,
     getVersion: () => 1,
@@ -149,43 +139,31 @@ function makePort(
         involvement: input.involvement,
         ...(input.query ? { query: input.query } : {}),
       });
-      if (input.cwd === "/workspace/docs") {
-        const items = input.involvement === "reviewing" ? [] : [PR_DOCS];
-        return {
-          scopeId: "docs:scope",
-          host: "github.com",
-          repository: "goat-si/docs",
-          items,
-          truncated: false,
-          continues: false,
-        };
-      }
-      const items =
-        input.involvement === "reviewing"
-          ? [PR_REVIEW_NEEDED]
-          : input.involvement === "authored"
-            ? [PR_READY]
-            : [PR_READY, PR_REVIEW_NEEDED];
+      const repo = input.cwd === "/workspace/docs" ? "docs" : "goat";
+      const items = listItems(repo, input.involvement);
       return {
-        scopeId: "goat:scope",
+        scopeId: `${repo}:scope`,
         host: "github.com",
-        repository: "goat-si/goat",
+        repository: `goat-si/${repo}`,
         items,
         truncated: false,
         continues: false,
       };
     },
-    getPullRequest: async ({ pullRequest }) => ({
-      summary: pullRequest.number === 502 ? PR_REVIEW_NEEDED : pullRequest.number === 88 ? PR_DOCS : PR_READY,
-      detail: {
-        summary: pullRequest.number === 502 ? PR_REVIEW_NEEDED : pullRequest.number === 88 ? PR_DOCS : PR_READY,
-        body: "Detail body",
-        headSha: "1234567890ab",
-        reviewers: [],
-        checks: [],
-        mergeCapabilities: { merge: true, squash: true, rebase: true },
-      },
-    }),
+    getPullRequest: async ({ pullRequest }) => {
+      const summary = pullRequest.number === 502 ? PR_REVIEW_NEEDED : pullRequest.number === 88 ? PR_DOCS : PR_READY;
+      return {
+        summary,
+        detail: {
+          summary,
+          body: "Detail body",
+          headSha: "1234567890ab",
+          reviewers: [],
+          checks: [],
+          mergeCapabilities: { merge: true, squash: true, rebase: true },
+        },
+      };
+    },
     subscribePullRequest: () => () => {},
     listProviders: async () => [],
   };
@@ -227,25 +205,34 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+async function renderPulls(props: Partial<Omit<PullsModeProps, "onExit">>) {
+  await act(async () => {
+    root!.render(
+      <Suspense fallback={null}>
+        <PullsMode top={<div />} rail={<div />} projects={[]} projectsUnavailable={null} onExit={() => {}} {...props} />
+      </Suspense>,
+    );
+  });
+}
+
+const press = (selector: string) => act(async () => container!.querySelector<HTMLButtonElement>(selector)?.click());
+
+async function filterPulls(selector: string) {
+  await press(selector);
+  await flushMicrotasks();
+}
+
 describe("PullsMode + PullsSidebar", () => {
   it("renders unified resizable PullsSidebar inside P.Frame and genuinely drives search, status (All Open / Needs review / Ready), project filtering, and Source Control link", async () => {
-    const calls: Array<{ readonly cwd: string; readonly state: string; readonly involvement: string; readonly query?: string }> = [];
+    const calls: ListCall[] = [];
     installForgePort(makePort(calls));
     const onOpenSourceControl = vi.fn();
 
-    await act(async () => {
-      root!.render(
-        <Suspense fallback={null}>
-          <PullsMode
-            top={<div data-test-top="" />}
-            rail={<div data-test-rail="" />}
-            projects={[PROJECT_GOAT, PROJECT_DOCS, PROJECT_ARCHIVED]}
-            projectsUnavailable={null}
-            onExit={() => {}}
-            onOpenSourceControl={onOpenSourceControl}
-          />
-        </Suspense>,
-      );
+    await renderPulls({
+      top: <div data-test-top="" />,
+      rail: <div data-test-rail="" />,
+      projects: [PROJECT_GOAT, PROJECT_DOCS, PROJECT_ARCHIVED],
+      onOpenSourceControl,
     });
     await vi.waitFor(() => {
       expect(container!.querySelectorAll("[data-pulls-row]").length).toBe(3);
@@ -279,59 +266,37 @@ describe("PullsMode + PullsSidebar", () => {
     expect(container!.querySelector('[data-pulls-row="github.com/goat-si/docs#88"]')).not.toBeNull();
 
     // Clear search button restores all 3 PRs.
-    await act(async () => {
-      container!.querySelector<HTMLButtonElement>("[data-pulls-sidebar-clear-search]")?.click();
-    });
-    await flushMicrotasks();
+    await filterPulls("[data-pulls-sidebar-clear-search]");
     expect(container!.querySelectorAll("[data-pulls-row]").length).toBe(3);
 
     // 2. Sidebar status "Ready" filters to open, non-draft, approved, checks-passing PRs.
-    await act(async () => {
-      container!.querySelector<HTMLButtonElement>('[data-pulls-sidebar-status-item="ready"]')?.click();
-    });
-    await flushMicrotasks();
-    expect(
-      container!
-        .querySelector('[data-pulls-sidebar-status-item="ready"]')
-        ?.getAttribute("aria-selected"),
-    ).toBe("true");
+    await filterPulls('[data-pulls-sidebar-status-item="ready"]');
+    expect(container!.querySelector('[data-pulls-sidebar-status-item="ready"]')?.getAttribute("aria-selected")).toBe("true");
     expect(container!.querySelector('[data-pulls-row="github.com/goat-si/goat#501"]')).not.toBeNull();
     expect(container!.querySelector('[data-pulls-row="github.com/goat-si/docs#88"]')).not.toBeNull();
     expect(container!.querySelector('[data-pulls-row="github.com/goat-si/goat#502"]')).toBeNull();
 
     // 3. Sidebar status "Needs review" queries involvement="reviewing" on host and filters list.
     calls.length = 0;
-    await act(async () => {
-      container!.querySelector<HTMLButtonElement>('[data-pulls-sidebar-status-item="needs-review"]')?.click();
-    });
-    await flushMicrotasks();
+    await filterPulls('[data-pulls-sidebar-status-item="needs-review"]');
     expect(calls.some((call) => call.involvement === "reviewing")).toBe(true);
     expect(container!.querySelectorAll("[data-pulls-row]").length).toBe(1);
     expect(container!.querySelector('[data-pulls-row="github.com/goat-si/goat#502"]')).not.toBeNull();
 
     // 4. Sidebar status "All Open" restores all open PRs.
-    await act(async () => {
-      container!.querySelector<HTMLButtonElement>('[data-pulls-sidebar-status-item="all-open"]')?.click();
-    });
-    await flushMicrotasks();
+    await filterPulls('[data-pulls-sidebar-status-item="all-open"]');
     expect(container!.querySelectorAll("[data-pulls-row]").length).toBe(3);
 
     // 5. Clicking a project in PullsSidebar scopes listPullRequests and visible rows to that project.
     calls.length = 0;
-    await act(async () => {
-      container!.querySelector<HTMLButtonElement>('[data-pulls-sidebar-project="proj-docs"]')?.click();
-    });
-    await flushMicrotasks();
+    await filterPulls('[data-pulls-sidebar-project="proj-docs"]');
     expect(calls.length).toBeGreaterThan(0);
     expect(calls.every((call) => call.cwd === "/workspace/docs")).toBe(true);
     expect(container!.querySelectorAll("[data-pulls-row]").length).toBe(1);
     expect(container!.querySelector('[data-pulls-row="github.com/goat-si/docs#88"]')).not.toBeNull();
 
     // Clicking "All projects" restores every active project.
-    await act(async () => {
-      container!.querySelector<HTMLButtonElement>('[data-pulls-sidebar-project=""]')?.click();
-    });
-    await flushMicrotasks();
+    await filterPulls('[data-pulls-sidebar-project=""]');
     expect(container!.querySelectorAll("[data-pulls-row]").length).toBe(3);
 
     // 6. Footer Source Control link invokes callback cleanly.
@@ -348,37 +313,13 @@ describe("PullsMode + PullsSidebar", () => {
   it("shows honest empty/unavailable project states and omits Source Control footer when no callback is provided", async () => {
     installForgePort(makePort([]));
 
-    await act(async () => {
-      root!.render(
-        <Suspense fallback={null}>
-          <PullsMode
-            top={<div />}
-            rail={<div />}
-            projects={[]}
-            projectsUnavailable={null}
-            onExit={() => {}}
-          />
-        </Suspense>,
-      );
-    });
+    await renderPulls({});
     await vi.waitFor(() => {
       expect(container!.querySelector("[data-pulls-sidebar-projects-empty]")).not.toBeNull();
     });
     expect(container!.querySelector("[data-pulls-sidebar-source-control]")).toBeNull();
 
-    await act(async () => {
-      root!.render(
-        <Suspense fallback={null}>
-          <PullsMode
-            top={<div />}
-            rail={<div />}
-            projects={[]}
-            projectsUnavailable="Host refused project list"
-            onExit={() => {}}
-          />
-        </Suspense>,
-      );
-    });
+    await renderPulls({ projectsUnavailable: "Host refused project list" });
     await vi.waitFor(() => {
       expect(container!.querySelector("[data-pulls-sidebar-projects-unavailable]")).not.toBeNull();
     });
@@ -394,17 +335,10 @@ describe("PullsMode + PullsSidebar", () => {
         return { items: [], hasMore: false, incomplete: false };
       },
     });
-    await act(async () => {
-      root!.render(
-        <Suspense fallback={null}>
-          <PullsMode top={null} rail={null} projects={[PROJECT_GOAT, PROJECT_DOCS]} projectsUnavailable={null} onExit={() => {}} />
-        </Suspense>,
-      );
-    });
+    await renderPulls({ top: null, rail: null, projects: [PROJECT_GOAT, PROJECT_DOCS] });
     await vi.waitFor(() => expect(container!.querySelectorAll("[data-pulls-row]").length).toBe(3));
     await act(async () => { [...container!.querySelectorAll<HTMLElement>("button")].find((b) => b.textContent === "Issues")?.click(); });
     await vi.waitFor(() => expect(searches.at(-1)).toEqual({ cwd: "/workspace/goat", state: "open", query: "", assignedToMe: false }));
-    const press = (selector: string) => act(async () => { container!.querySelector<HTMLButtonElement>(selector)?.click(); });
 
     await press('[data-pulls-sidebar-project="proj-docs"]');
     await vi.waitFor(() => expect(searches.at(-1)?.cwd).toBe("/workspace/docs"));

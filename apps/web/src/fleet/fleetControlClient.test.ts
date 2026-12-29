@@ -41,6 +41,17 @@ function jsonResponse(body: unknown, status = 200): Response {
   } as unknown as Response;
 }
 
+const hostConfig = (token: string) => ({ baseUrl: "http://127.0.0.1:8787", token });
+const activeLeader = () => ({ state: "active", leaderNodeId: 1, leaderMachine: "dev-1", isLeader: true, voters: 3 });
+
+function fetchOnce(body: unknown, status = 200) {
+  return vi.fn<typeof fetch>().mockResolvedValueOnce(jsonResponse(body, status));
+}
+
+function mutationSuccess(value: object) {
+  return fetchOnce({ status: "ok", value });
+}
+
 afterEach(() => {
   delete window.goat2Host;
   document.body.innerHTML = "";
@@ -54,13 +65,7 @@ async function flushHostIo(): Promise<void> {
   }
 }
 
-interface ProbeHarness {
-  readonly latest: { current: FleetControlSyncResult | null };
-  readonly render: (snap: FleetSnapshot | null) => Promise<void>;
-  readonly unmount: () => void;
-}
-
-function mountSyncProbe(): ProbeHarness {
+function mountSyncProbe() {
   Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, value: true });
   const latest: { current: FleetControlSyncResult | null } = { current: null };
   function Probe({ snap }: { readonly snap: FleetSnapshot | null }) {
@@ -70,11 +75,13 @@ function mountSyncProbe(): ProbeHarness {
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
+  const render = (snap: FleetSnapshot | null) => root.render(createElement(Probe, { snap }));
   return {
     latest,
-    render: async (snap) => {
+    render,
+    renderAndFlush: async (snap: FleetSnapshot | null) => {
       await act(async () => {
-        root.render(createElement(Probe, { snap }));
+        render(snap);
         await flushHostIo();
       });
     },
@@ -127,9 +134,27 @@ function fakeFleetHost(initial: Record<string, string>) {
   };
 }
 
+function configureLiveHost() {
+  window.goat2Host = { wsUrl: "ws://127.0.0.1:9911/ws", token: "ui-secret" };
+}
+
+function drainingHost() {
+  configureLiveHost();
+  const host = fakeFleetHost({ "dev-1": "draining" });
+  const spyFetch = vi.spyOn(globalThis, "fetch").mockImplementation(host.fetchImpl);
+  return { host, spyFetch, probe: mountSyncProbe() };
+}
+
 describe("fleetControlClient", () => {
   it("sends visibility changes and reads fleet-wide fallback results", async () => {
-    const fetchMock = vi.fn<typeof fetch>().mockResolvedValueOnce(jsonResponse({ status: "ok", value: { nodeId: "dev-2", hidden: true } })).mockResolvedValueOnce(jsonResponse({ status: "ok", value: { nodeId: "dev-2", drainState: "cordoned", scope: "outbound_only", fleetWide: false, fallbackReason: "remote_outdated" } }));
+    const fetchMock = mutationSuccess({ nodeId: "dev-2", hidden: true })
+      .mockResolvedValueOnce(jsonResponse({
+        status: "ok",
+        value: {
+          nodeId: "dev-2", drainState: "cordoned", scope: "outbound_only",
+          fleetWide: false, fallbackReason: "remote_outdated",
+        },
+      }));
     const config = { baseUrl: "http://host", token: "token" };
     await mutateFleetVisibility(config, "dev-2", true, fetchMock);
     expect(fetchMock).toHaveBeenNthCalledWith(1, "http://host/api/fleet/hide", { method: "POST", headers: { Authorization: "Bearer token", "Content-Type": "application/json" }, body: JSON.stringify({ nodeId: "dev-2" }) });
@@ -153,14 +178,12 @@ describe("fleetControlClient", () => {
   });
 
   it("fetches authenticated drain states from GET /api/fleet/drain-state and degrades gracefully on failure", async () => {
-    const fetchMock = vi.fn<typeof fetch>().mockResolvedValueOnce(
-      jsonResponse({
-        drainStates: { "dev-1": "cordoned", "dev-2": "drained", "dev-3": "bogus" },
-        corrupt: false,
-      }),
-    );
+    const fetchMock = fetchOnce({
+      drainStates: { "dev-1": "cordoned", "dev-2": "drained", "dev-3": "bogus" },
+      corrupt: false,
+    });
 
-    const res = await fetchFleetDrainStates({ baseUrl: "http://127.0.0.1:8787", token: "tok-1" }, fetchMock);
+    const res = await fetchFleetDrainStates(hostConfig("tok-1"), fetchMock);
     expect(fetchMock).toHaveBeenCalledWith("http://127.0.0.1:8787/api/fleet/drain-state", {
       method: "GET",
       headers: { Authorization: "Bearer tok-1" },
@@ -171,35 +194,20 @@ describe("fleetControlClient", () => {
       corruptReason: null,
     });
 
-    const unauthFetch = vi.fn<typeof fetch>().mockResolvedValueOnce(jsonResponse({}, 401));
-    expect(await fetchFleetDrainStates({ baseUrl: "http://127.0.0.1:8787", token: "bad" }, unauthFetch)).toBeNull();
+    const unauthFetch = fetchOnce({}, 401);
+    expect(await fetchFleetDrainStates(hostConfig("bad"), unauthFetch)).toBeNull();
   });
 
   it("parses Rust ControlPlaneHealth from GET /health across disabled, healthy, reconnecting, quorum_lost, and superseded", async () => {
-    const disabledFetch = vi.fn<typeof fetch>().mockResolvedValueOnce(
-      jsonResponse({ controlPlane: { state: "disabled", isLeader: false, voters: 0, learners: 0 } }),
-    );
-    expect(
-      await fetchControlPlaneHealth({ baseUrl: "http://127.0.0.1:8787", token: "" }, sampleSnapshot.machines, disabledFetch),
-    ).toBeNull();
+    const health = (controlPlane: object) =>
+      fetchControlPlaneHealth(hostConfig(""), sampleSnapshot.machines, fetchOnce({ controlPlane }));
 
-    const reconnectingFetch = vi.fn<typeof fetch>().mockResolvedValueOnce(
-      jsonResponse({
-        controlPlane: {
-          state: "active",
-          leaderNodeId: 1,
-          leaderMachine: "dev-1",
-          isLeader: true,
-          voters: 3,
-          raftService: { state: "reconnecting", reconnectAttempts: 2, lastError: "pen peer offline" },
-        },
-      }),
-    );
-    const reconnecting = await fetchControlPlaneHealth(
-      { baseUrl: "http://127.0.0.1:8787", token: "" },
-      sampleSnapshot.machines,
-      reconnectingFetch,
-    );
+    expect(await health({ state: "disabled", isLeader: false, voters: 0, learners: 0 })).toBeNull();
+
+    const reconnecting = await health({
+      ...activeLeader(),
+      raftService: { state: "reconnecting", reconnectAttempts: 2, lastError: "pen peer offline" },
+    });
     expect(reconnecting).toMatchObject({
       state: "reconnecting",
       leaderNodeId: "dev-1",
@@ -209,47 +217,25 @@ describe("fleetControlClient", () => {
       error: "pen peer offline",
     });
 
-    const quorumLostFetch = vi.fn<typeof fetch>().mockResolvedValueOnce(
-      jsonResponse({
-        controlPlane: {
-          state: "active",
-          leaderNodeId: 1,
-          leaderMachine: "dev-1",
-          isLeader: true,
-          voters: 3,
-          controlStatus: {
-            quorum: { voters: 3, answering: 1, needed: 2 },
-            writes: { state: "paused", reason: "tooFewAnswering" },
-          },
-        },
-      }),
-    );
-    const quorumLost = await fetchControlPlaneHealth(
-      { baseUrl: "http://127.0.0.1:8787", token: "" },
-      sampleSnapshot.machines,
-      quorumLostFetch,
-    );
+    const quorumLost = await health({
+      ...activeLeader(),
+      controlStatus: {
+        quorum: { voters: 3, answering: 1, needed: 2 },
+        writes: { state: "paused", reason: "tooFewAnswering" },
+      },
+    });
     expect(quorumLost).toMatchObject({
       state: "quorum_lost",
       hasQuorum: false,
       voterCount: 3,
     });
 
-    const supersededFetch = vi.fn<typeof fetch>().mockResolvedValueOnce(
-      jsonResponse({
-        controlPlane: {
-          state: "superseded",
-          supersededBy: "lineage-9",
-          isLeader: false,
-          voters: 0,
-        },
-      }),
-    );
-    const superseded = await fetchControlPlaneHealth(
-      { baseUrl: "http://127.0.0.1:8787", token: "" },
-      sampleSnapshot.machines,
-      supersededFetch,
-    );
+    const superseded = await health({
+      state: "superseded",
+      supersededBy: "lineage-9",
+      isLeader: false,
+      voters: 0,
+    });
     expect(superseded).toMatchObject({
       state: "superseded",
       superseded: true,
@@ -257,15 +243,8 @@ describe("fleetControlClient", () => {
   });
 
   it("posts bearer-authenticated drain mutations and throws descriptive errors on refusal", async () => {
-    const okFetch = vi.fn<typeof fetch>().mockResolvedValueOnce(
-      jsonResponse({ status: "ok", value: { nodeId: "dev-1", drainState: "cordoned" } }),
-    );
-    const res = await mutateFleetDrainState(
-      { baseUrl: "http://127.0.0.1:8787", token: "tok-2" },
-      "cordon",
-      "dev-1",
-      okFetch,
-    );
+    const okFetch = mutationSuccess({ nodeId: "dev-1", drainState: "cordoned" });
+    const res = await mutateFleetDrainState(hostConfig("tok-2"), "cordon", "dev-1", okFetch);
     expect(res).toEqual({ nodeId: "dev-1", drainState: "cordoned" });
     expect(okFetch).toHaveBeenCalledWith("http://127.0.0.1:8787/api/fleet/cordon", {
       method: "POST",
@@ -273,12 +252,10 @@ describe("fleetControlClient", () => {
       body: JSON.stringify({ nodeId: "dev-1" }),
     });
 
-    const errFetch = vi.fn<typeof fetch>().mockResolvedValueOnce(
-      jsonResponse({ status: "error", error: { code: "conflict", message: "drain store locked" } }, 409),
+    const errFetch = fetchOnce({ status: "error", error: { code: "conflict", message: "drain store locked" } }, 409);
+    await expect(mutateFleetDrainState(hostConfig("tok-2"), "drain", "dev-1", errFetch)).rejects.toThrow(
+      "drain store locked",
     );
-    await expect(
-      mutateFleetDrainState({ baseUrl: "http://127.0.0.1:8787", token: "tok-2" }, "drain", "dev-1", errFetch),
-    ).rejects.toThrow("drain store locked");
   });
 
   it("caches merged snapshot references via WeakMap when inputs are unchanged", () => {
@@ -290,28 +267,17 @@ describe("fleetControlClient", () => {
   });
 
   it("wires useFleetControlSync to live endpoints when configured and no-ops in fake-host mode", async () => {
-    Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, value: true });
-    const latest: { current: FleetControlSyncResult | null } = { current: null };
-    function Probe({ snap, live }: { readonly snap: FleetSnapshot | null; readonly live: boolean }) {
-      latest.current = useFleetControlSync(snap, live);
-      return null;
-    }
-
-    const container = document.createElement("div");
-    document.body.append(container);
-    const root = createRoot(container);
+    const { latest, render, unmount } = mountSyncProbe();
 
     // 1. Fake-host mode (no window.goat2Host): no fetch calls, callbacks undefined.
     const spyFetch = vi.spyOn(globalThis, "fetch");
-    act(() => {
-      root.render(createElement(Probe, { snap: sampleSnapshot, live: true }));
-    });
+    act(() => render(sampleSnapshot));
     expect(spyFetch).not.toHaveBeenCalled();
     expect(latest.current?.onCordonMachine).toBeUndefined();
     expect(latest.current?.onDrainMachine).toBeUndefined();
 
     // 2. Real-host mode: hydrates /api/fleet/drain-state + /health and wires mutations & retry.
-    window.goat2Host = { wsUrl: "ws://127.0.0.1:9911/ws", token: "ui-secret" };
+    configureLiveHost();
     spyFetch.mockImplementation(async (input) => {
       const url = String(input);
       if (url.endsWith("/api/fleet/drain-state")) {
@@ -320,11 +286,7 @@ describe("fleetControlClient", () => {
       if (url.endsWith("/health")) {
         return jsonResponse({
           controlPlane: {
-            state: "active",
-            leaderNodeId: 1,
-            leaderMachine: "dev-1",
-            isLeader: true,
-            voters: 3,
+            ...activeLeader(),
             controlStatus: { quorum: { voters: 3, answering: 1, needed: 2 } },
           },
         });
@@ -336,7 +298,7 @@ describe("fleetControlClient", () => {
     });
 
     await act(async () => {
-      root.render(createElement(Probe, { snap: { ...sampleSnapshot }, live: true }));
+      render({ ...sampleSnapshot });
       await Promise.resolve();
       await Promise.resolve();
     });
@@ -359,18 +321,12 @@ describe("fleetControlClient", () => {
       }),
     );
 
-    act(() => {
-      root.unmount();
-    });
-    container.remove();
+    unmount();
   });
 
   it("finishes a drain through POST /api/fleet/complete-drain and keeps draining when the host refuses", async () => {
-    window.goat2Host = { wsUrl: "ws://127.0.0.1:9911/ws", token: "ui-secret" };
-    const host = fakeFleetHost({ "dev-1": "draining" });
-    const spyFetch = vi.spyOn(globalThis, "fetch").mockImplementation(host.fetchImpl);
-    const probe = mountSyncProbe();
-    await probe.render(sampleSnapshot);
+    const { host, spyFetch, probe } = drainingHost();
+    await probe.renderAndFlush(sampleSnapshot);
     expect(readHostDrainStates(probe.latest.current?.snapshot ?? null).get("dev-1")).toBe("draining");
     expect(typeof probe.latest.current?.onCompleteDrain).toBe("function");
 
@@ -403,86 +359,58 @@ describe("fleetControlClient", () => {
 
   it("refreshes drain states on a bounded interval only while a machine is draining", async () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout"] });
-    window.goat2Host = { wsUrl: "ws://127.0.0.1:9911/ws", token: "ui-secret" };
-    const host = fakeFleetHost({ "dev-1": "draining" });
-    vi.spyOn(globalThis, "fetch").mockImplementation(host.fetchImpl);
+    const { host, probe } = drainingHost();
     const drainStateFetches = () => host.calls.filter((route) => route === "/api/fleet/drain-state").length;
-    const probe = mountSyncProbe();
-    await probe.render(sampleSnapshot);
+    const advanceIntervals = (count: number) => act(async () => {
+      vi.advanceTimersByTime(FLEET_DRAINING_REFRESH_MS * count);
+      await flushHostIo();
+    });
+    await probe.renderAndFlush(sampleSnapshot);
     expect(drainStateFetches()).toBe(1);
 
     // Still draining: each interval asks the host again.
-    await act(async () => {
-      vi.advanceTimersByTime(FLEET_DRAINING_REFRESH_MS);
-      await flushHostIo();
-    });
+    await advanceIntervals(1);
     expect(drainStateFetches()).toBe(2);
     expect(readHostDrainStates(probe.latest.current?.snapshot ?? null).get("dev-1")).toBe("draining");
 
     // The host finishes the drain on its own: the next tick shows drained without a manual refresh.
     host.states["dev-1"] = "drained";
-    await act(async () => {
-      vi.advanceTimersByTime(FLEET_DRAINING_REFRESH_MS);
-      await flushHostIo();
-    });
+    await advanceIntervals(1);
     expect(drainStateFetches()).toBe(3);
     expect(readHostDrainStates(probe.latest.current?.snapshot ?? null).get("dev-1")).toBe("drained");
 
     // Nothing drains any more: the interval is cleared.
-    await act(async () => {
-      vi.advanceTimersByTime(FLEET_DRAINING_REFRESH_MS * 3);
-      await flushHostIo();
-    });
+    await advanceIntervals(3);
     expect(drainStateFetches()).toBe(3);
     probe.unmount();
 
     // Unmount clears a running interval too.
     host.states["dev-1"] = "draining";
     const second = mountSyncProbe();
-    await second.render({ ...sampleSnapshot });
+    await second.renderAndFlush({ ...sampleSnapshot });
     const before = drainStateFetches();
     second.unmount();
-    await act(async () => {
-      vi.advanceTimersByTime(FLEET_DRAINING_REFRESH_MS * 3);
-      await flushHostIo();
-    });
+    await advanceIntervals(3);
     expect(drainStateFetches()).toBe(before);
   });
 });
 
 describe("mutateFleetHome & stepDownFleetHome", () => {
   it("posts bearer-authenticated Hub changes with confirmations and surfaces host refusals", async () => {
-    const rejected = vi.fn<typeof fetch>().mockResolvedValueOnce(
-      jsonResponse(
-        {
-          status: "error",
-          error: { code: "failed_precondition", reason: "confirm_switch_required", message: "Confirm switching Hub" },
-        },
-        409,
-      ),
-    );
-    await expect(
-      mutateFleetHome({ baseUrl: "http://127.0.0.1:8787", token: "tok" }, "dev-2", {}, rejected),
-    ).rejects.toThrow("Confirm switching Hub");
+    const rejected = fetchOnce({
+      status: "error",
+      error: { code: "failed_precondition", reason: "confirm_switch_required", message: "Confirm switching Hub" },
+    }, 409);
+    await expect(mutateFleetHome(hostConfig("tok"), "dev-2", {}, rejected)).rejects.toThrow("Confirm switching Hub");
 
-    const okHomeFetch = vi.fn<typeof fetch>().mockResolvedValueOnce(
-      jsonResponse({
-        status: "ok",
-        value: {
-          homeNodeId: "dev-2",
-          previousHomeNodeId: "dev-1",
-          alreadyHome: false,
-          leaderTransferRequested: true,
-          handoverPending: false,
-        },
-      }),
-    );
-    const homeRes = await mutateFleetHome(
-      { baseUrl: "http://127.0.0.1:8787", token: "tok" },
-      "dev-2",
-      { confirmSwitch: true },
-      okHomeFetch,
-    );
+    const okHomeFetch = mutationSuccess({
+      homeNodeId: "dev-2",
+      previousHomeNodeId: "dev-1",
+      alreadyHome: false,
+      leaderTransferRequested: true,
+      handoverPending: false,
+    });
+    const homeRes = await mutateFleetHome(hostConfig("tok"), "dev-2", { confirmSwitch: true }, okHomeFetch);
     expect(homeRes).toEqual({
       homeNodeId: "dev-2",
       previousHomeNodeId: "dev-1",
@@ -498,23 +426,14 @@ describe("mutateFleetHome & stepDownFleetHome", () => {
       }),
     );
 
-    const stepFetch = vi.fn<typeof fetch>().mockResolvedValueOnce(
-      jsonResponse({
-        status: "ok",
-        value: {
-          homeNodeId: "dev-3",
-          previousHomeNodeId: "dev-2",
-          alreadyHome: false,
-          leaderTransferRequested: false,
-          handoverPending: true,
-        },
-      }),
-    );
-    const stepRes = await stepDownFleetHome(
-      { baseUrl: "http://127.0.0.1:8787", token: "tok" },
-      "dev-3",
-      stepFetch,
-    );
+    const stepFetch = mutationSuccess({
+      homeNodeId: "dev-3",
+      previousHomeNodeId: "dev-2",
+      alreadyHome: false,
+      leaderTransferRequested: false,
+      handoverPending: true,
+    });
+    const stepRes = await stepDownFleetHome(hostConfig("tok"), "dev-3", stepFetch);
     expect(stepRes.handoverPending).toBe(true);
     expect(stepFetch).toHaveBeenCalledWith(
       "http://127.0.0.1:8787/api/fleet/home/step-down",
@@ -524,23 +443,13 @@ describe("mutateFleetHome & stepDownFleetHome", () => {
       }),
     );
 
-    const votersFetch = vi.fn<typeof fetch>().mockResolvedValueOnce(
-      jsonResponse({
-        status: "ok",
-        value: {
-          voterNodeIds: ["mac-mini"],
-          learnerNodeIds: ["mbp", "aws-dev"],
-          previousVoterNodeIds: ["aws-dev", "mac-mini", "mbp"],
-          changed: true,
-        },
-      }),
-    );
-    const votersRes = await mutateFleetVoters(
-      { baseUrl: "http://127.0.0.1:8787", token: "tok" },
-      ["mac-mini"],
-      { confirmShrink: true },
-      votersFetch,
-    );
+    const votersFetch = mutationSuccess({
+      voterNodeIds: ["mac-mini"],
+      learnerNodeIds: ["mbp", "aws-dev"],
+      previousVoterNodeIds: ["aws-dev", "mac-mini", "mbp"],
+      changed: true,
+    });
+    const votersRes = await mutateFleetVoters(hostConfig("tok"), ["mac-mini"], { confirmShrink: true }, votersFetch);
     expect(votersRes).toEqual({
       voterNodeIds: ["mac-mini"],
       learnerNodeIds: ["mbp", "aws-dev"],

@@ -32,57 +32,38 @@ import {
   readMemoryStatusDetail,
   updateMemorySettings,
   type MemoryClientLike,
+  type MemoryCommandOutcome,
   type MemorySyncPeerState,
 } from "./memory.ts";
 import type { CommandBody, CommandResult, HostFrame, HostSettings } from "./wire.ts";
 
-function isMemoryCommandBody(body: CommandBody): body is CommandBody<MemoryCommandFrame["type"]> {
-  return (
-    body.type === "memory_list_files" ||
-    body.type === "memory_read_file" ||
-    body.type === "memory_write_file" ||
-    body.type === "memory_search" ||
-    body.type === "memory_forget" ||
-    body.type === "memory_sync_now" ||
-    body.type === "memory_compact" ||
-    body.type === "memory_rebuild_index"
-  );
-}
+const supportedCommands = new Set<string>([
+  "memory_list_files", "memory_read_file", "memory_write_file", "memory_search",
+  "memory_forget", "memory_sync_now", "memory_compact", "memory_rebuild_index",
+  "memory_dream_now", "memory_cancel_dream", "memory_list_history_runs", "memory_revert_run",
+  "memory_semantic_action", "memory_effective_prompt", "memory_remove_file",
+] satisfies Array<MemoryCommandFrame["type"] | MemoryV2CommandFrame["type"]>);
 
-function isMemoryV2CommandType(type: string): boolean {
-  return (
-    type === "memory_dream_now" ||
-    type === "memory_cancel_dream" ||
-    type === "memory_list_history_runs" ||
-    type === "memory_revert_run" ||
-    type === "memory_semantic_action" ||
-    type === "memory_effective_prompt" ||
-    type === "memory_remove_file"
-  );
+function expectSuccess<T>(result: MemoryCommandOutcome<T>): T {
+  expect(result.ok).toBe(true);
+  if (!result.ok) throw new Error(result.message);
+  return result.value;
 }
 
 function createHarness(kind: MemorySceneKind) {
   const frames: HostFrame[] = [];
   let tick = 0;
   let reqSeq = 0;
-  const now = () => {
-    tick += 1;
-    const sec = String(tick).padStart(2, "0");
-    return `2026-12-01T15:00:${sec}Z`;
-  };
   const fake = new FakeMemory(kind, {
-    emit: (frame) => {
-      frames.push(frame);
-    },
-    now,
+    emit: (frame) => { frames.push(frame); },
+    now: () => `2026-12-01T15:00:${String(++tick).padStart(2, "0")}Z`,
   });
 
   const client: MemoryClientLike = {
     async command<T extends CommandBody>(body: T): Promise<CommandResult> {
       const reqId = `req-${++reqSeq}`;
       const clientRequestId = `creq-${reqSeq}`;
-      const rawType = (body as unknown as { type: string }).type;
-      if (!isMemoryCommandBody(body) && !isMemoryV2CommandType(rawType)) {
+      if (!supportedCommands.has(body.type)) {
         return {
           type: "command_result",
           reqId,
@@ -136,47 +117,38 @@ describe("FakeMemory (1:1 MS-H contract fidelity)", () => {
     expect(initialFrame.status.sync.peers).toHaveLength(2);
     expect(initialFrame.status.indexState).toBe("ready");
 
-    const list = await memoryListFiles(client);
-    expect(list.ok).toBe(true);
-    if (list.ok) {
-      const paths = list.value.map((f) => f.path);
-      expect(paths).toContain("USER.md");
-      expect(paths).toContain("MEMORY.md");
-      expect(paths).toContain("TAXONOMY.md");
-      expect(paths).toContain("projects/goat2.md");
-      expect(paths).toContain("concepts/sync-safety.md");
-      expect(paths).toContain("agent/preferences.md");
-      expect(paths).toContain("people/alex.md");
-      expect(paths).toContain("sites/github.md");
-      expect(paths).toContain("episodic/2026-11-30-release.md");
-      expect(paths).toContain("threads/memory-settings-review.md");
-      expect(list.value.find((f) => f.path === "USER.md")?.kind).toBe("l1");
-      expect(list.value.find((f) => f.path === "threads/memory-settings-review.md")?.synced).toBe(false);
-    }
+    const list = expectSuccess(await memoryListFiles(client));
+    const paths = list.map((f) => f.path);
+    expect(paths).toContain("USER.md");
+    expect(paths).toContain("MEMORY.md");
+    expect(paths).toContain("TAXONOMY.md");
+    expect(paths).toContain("projects/goat2.md");
+    expect(paths).toContain("concepts/sync-safety.md");
+    expect(paths).toContain("agent/preferences.md");
+    expect(paths).toContain("people/alex.md");
+    expect(paths).toContain("sites/github.md");
+    expect(paths).toContain("episodic/2026-11-30-release.md");
+    expect(paths).toContain("threads/memory-settings-review.md");
+    expect(list.find((f) => f.path === "USER.md")?.kind).toBe("l1");
+    expect(list.find((f) => f.path === "threads/memory-settings-review.md")?.synced).toBe(false);
 
-    const filtered = await memoryListFiles(client, { prefix: "projects/" });
-    expect(filtered.ok).toBe(true);
-    if (filtered.ok) {
-      expect(filtered.value.map((f) => f.path)).toEqual([
-        "projects/38ad751d-d84f-4c55-9d1c-6f1b2a7e9c10.md",
-        "projects/goat2.md",
-      ]);
-      // Like the real host, entries carry a human title and a one-line summary.
-      expect(filtered.value[0]).toMatchObject({
-        title: "메모리 리더 개선",
-        summary: "읽기 화면은 사람 제목을 먼저 보여주고 파일 경로는 작게 둔다.",
-      });
-      expect(filtered.value[1]?.title).toBe("GOAT 2");
-    }
+    const filtered = expectSuccess(await memoryListFiles(client, { prefix: "projects/" }));
+    expect(filtered.map((f) => f.path)).toEqual([
+      "projects/38ad751d-d84f-4c55-9d1c-6f1b2a7e9c10.md",
+      "projects/goat2.md",
+    ]);
+    // Like the real host, entries carry a human title and a one-line summary.
+    expect(filtered[0]).toMatchObject({
+      title: "메모리 리더 개선",
+      summary: "읽기 화면은 사람 제목을 먼저 보여주고 파일 경로는 작게 둔다.",
+    });
+    expect(filtered[1]?.title).toBe("GOAT 2");
 
-    const read = await memoryReadFile(client, { path: "USER.md", includeHistory: true });
-    expect(read.ok).toBe(true);
-    if (read.ok) {
-      expect(read.value.kind).toBe("l1");
-      expect(read.value.content).toContain("## History");
-      expect(read.value.history?.length).toBeGreaterThan(0);
-      expect(read.value.conflicts).toEqual([]);
-    }
+    const read = expectSuccess(await memoryReadFile(client, { path: "USER.md", includeHistory: true }));
+    expect(read.kind).toBe("l1");
+    expect(read.content).toContain("## History");
+    expect(read.history?.length).toBeGreaterThan(0);
+    expect(read.conflicts).toEqual([]);
 
     const beforePatch = frames.length;
     fake.applySettingsPatch({ memorySyncEnabled: false });
@@ -233,37 +205,30 @@ describe("FakeMemory (1:1 MS-H contract fidelity)", () => {
     const { fake, client } = createHarness("memory-conflict");
     expect(fake.getStatus().conflictCount).toBe(1);
 
-    const read = await memoryReadFile(client, { path: "USER.md", includeHistory: false });
-    expect(read.ok).toBe(true);
-    if (!read.ok) return;
-    expect(read.value.conflicts).toEqual(["conflicts/user-md/1764598080000-0-mac-studio-desk.md"]);
+    const read = expectSuccess(await memoryReadFile(client, { path: "USER.md", includeHistory: false }));
+    expect(read.conflicts).toEqual(["conflicts/user-md/1764598080000-0-mac-studio-desk.md"]);
 
-    const firstWrite = await memoryWriteFile(client, {
+    const firstWrite = expectSuccess(await memoryWriteFile(client, {
       path: "USER.md",
-      baseRevision: read.value.revision,
-      content: `${read.value.content}\n- My local preference update.`,
-    });
-    expect(firstWrite.ok).toBe(true);
-    if (!firstWrite.ok || firstWrite.value.status !== "conflict") {
+      baseRevision: read.revision,
+      content: `${read.content}\n- My local preference update.`,
+    }));
+    if (firstWrite.status !== "conflict") {
       throw new Error("Expected conflict outcome on first write");
     }
-    expect(firstWrite.value.currentRevision).not.toBe(read.value.revision);
-    expect(firstWrite.value.currentContent).toContain("Mac Studio");
+    expect(firstWrite.currentRevision).not.toBe(read.revision);
+    expect(firstWrite.currentContent).toContain("Mac Studio");
 
-    const retryWrite = await memoryWriteFile(client, {
+    const retryWrite = expectSuccess(await memoryWriteFile(client, {
       path: "USER.md",
-      baseRevision: firstWrite.value.currentRevision,
-      content: `${firstWrite.value.currentContent}\n- Merged local preference update.`,
-    });
-    expect(retryWrite.ok).toBe(true);
-    if (retryWrite.ok) {
-      expect(retryWrite.value.status).toBe("ok");
-    }
+      baseRevision: firstWrite.currentRevision,
+      content: `${firstWrite.currentContent}\n- Merged local preference update.`,
+    }));
+    expect(retryWrite.status).toBe("ok");
 
-    const forget = await memoryForget(client, {
+    expectSuccess(await memoryForget(client, {
       path: "conflicts/user-md/1764598080000-0-mac-studio-desk.md",
-    });
-    expect(forget.ok).toBe(true);
+    }));
     expect(fake.getStatus().conflictCount).toBe(0);
   });
 
@@ -272,14 +237,12 @@ describe("FakeMemory (1:1 MS-H contract fidelity)", () => {
     expect(fake.getStatus().budget.filesBytes).toBe(MEMORY_FILES_HARD_BYTES);
     expect(fake.getStatus().budget.overHardCap).toBe(true);
 
-    const read = await memoryReadFile(client, { path: "projects/goat2.md", includeHistory: false });
-    expect(read.ok).toBe(true);
-    if (!read.ok) return;
+    const read = expectSuccess(await memoryReadFile(client, { path: "projects/goat2.md", includeHistory: false }));
 
     const grow = await memoryWriteFile(client, {
       path: "projects/goat2.md",
-      baseRevision: read.value.revision,
-      content: `${read.value.content}\n${"Extra notes ".repeat(20)}`,
+      baseRevision: read.revision,
+      content: `${read.content}\n${"Extra notes ".repeat(20)}`,
     });
     expect(grow).toEqual({
       ok: false,
@@ -287,85 +250,58 @@ describe("FakeMemory (1:1 MS-H contract fidelity)", () => {
       message: "Memory is full. Forget items or shorten pages to save more. Forgetting always works.",
     });
 
-    const shorten = await memoryWriteFile(client, {
+    const shorten = expectSuccess(await memoryWriteFile(client, {
       path: "projects/goat2.md",
-      baseRevision: read.value.revision,
+      baseRevision: read.revision,
       content: "# GOAT 2\n- Shortened summary.\n",
       allowShrink: true,
-    });
-    expect(shorten.ok).toBe(true);
-    if (shorten.ok) expect(shorten.value.status).toBe("ok");
+    }));
+    expect(shorten.status).toBe("ok");
 
-    const forgot = await memoryForget(client, {
+    const forgot = expectSuccess(await memoryForget(client, {
       path: "episodic/2026-11-30-release.md",
-    });
-    expect(forgot.ok).toBe(true);
-    if (forgot.ok) expect(forgot.value.removedFiles).toEqual(["episodic/2026-11-30-release.md"]);
+    }));
+    expect(forgot.removedFiles).toEqual(["episodic/2026-11-30-release.md"]);
     expect(fake.getStatus().budget.filesBytes).toBeLessThan(MEMORY_FILES_HARD_BYTES);
 
-    const newFile = await memoryWriteFile(client, {
+    const newFile = expectSuccess(await memoryWriteFile(client, {
       path: "projects/fresh.md",
       content: "# Fresh project notes\n- Now fits within budget.\n",
-    });
-    expect(newFile.ok).toBe(true);
-    if (newFile.ok) expect(newFile.value.status).toBe("ok");
+    }));
+    expect(newFile.status).toBe("ok");
   });
 
   it("enforces secret refusal, per-file byte cap, and >4 KiB shrink gate", async () => {
     const { client } = createHarness("memory");
-    const read = await memoryReadFile(client, { path: "USER.md", includeHistory: false });
-    expect(read.ok).toBe(true);
-    if (!read.ok) return;
+    const read = expectSuccess(await memoryReadFile(client, { path: "USER.md", includeHistory: false }));
 
-    const secretWrite = await memoryWriteFile(client, {
+    const write = (content: string) => memoryWriteFile(client, {
       path: "USER.md",
-      baseRevision: read.value.revision,
-      content: "# Secret\n- token: sk-live-1234567890abcdef\n",
+      baseRevision: read.revision,
+      content,
     });
+    const secretWrite = await write("# Secret\n- token: sk-live-1234567890abcdef\n");
     expect(secretWrite.ok).toBe(false);
     if (!secretWrite.ok) expect(secretWrite.kind).toBe("secret_refused");
 
-    const tooBig = await memoryWriteFile(client, {
-      path: "USER.md",
-      baseRevision: read.value.revision,
-      content: "a".repeat(MEMORY_L1_FILE_MAX_BYTES + 1),
-    });
+    const tooBig = await write("a".repeat(MEMORY_L1_FILE_MAX_BYTES + 1));
     expect(tooBig.ok).toBe(false);
     if (!tooBig.ok) expect(tooBig.kind).toBe("too_large");
 
     // Grow file above MEMORY_SHRINK_GATE_MIN_BYTES (4 KiB), then test >50% shrink refusal.
     const largeContent = `# Preferences\n${"x".repeat(MEMORY_SHRINK_GATE_MIN_BYTES + 1000)}\n`;
-    const grow = await memoryWriteFile(client, {
-      path: "USER.md",
-      baseRevision: read.value.revision,
-      content: largeContent,
-    });
-    expect(grow.ok).toBe(true);
-    if (!grow.ok || grow.value.status !== "ok") throw new Error("Expected ok write");
+    const grow = expectSuccess(await write(largeContent));
+    if (grow.status !== "ok") throw new Error("Expected ok write");
 
-    const shrinkAttempt = await memoryWriteFile(client, {
-      path: "USER.md",
-      baseRevision: grow.value.edit.revision,
-      content: "# Tiny",
-    });
-    expect(shrinkAttempt.ok).toBe(true);
-    if (shrinkAttempt.ok) {
-      expect(shrinkAttempt.value.status).toBe("shrink_refused");
-      if (shrinkAttempt.value.status === "shrink_refused") {
-        expect(shrinkAttempt.value.dropPercent).toBeGreaterThan(50);
-      }
+    const shrink = () => ({ path: "USER.md", baseRevision: grow.edit.revision, content: "# Tiny" });
+    const shrinkAttempt = expectSuccess(await memoryWriteFile(client, shrink()));
+    expect(shrinkAttempt.status).toBe("shrink_refused");
+    if (shrinkAttempt.status === "shrink_refused") {
+      expect(shrinkAttempt.dropPercent).toBeGreaterThan(50);
     }
 
-    const confirmedShrink = await memoryWriteFile(client, {
-      path: "USER.md",
-      baseRevision: grow.value.edit.revision,
-      content: "# Tiny",
-      allowShrink: true,
-    });
-    expect(confirmedShrink.ok).toBe(true);
-    if (confirmedShrink.ok) {
-      expect(confirmedShrink.value.status).toBe("ok");
-    }
+    const confirmedShrink = expectSuccess(await memoryWriteFile(client, { ...shrink(), allowShrink: true }));
+    expect(confirmedShrink.status).toBe("ok");
   });
 
   it("exercises all 7 peer states, building index, incomplete search, scoped search, forget, sync, compact, and rebuild in memory-sync-degraded", async () => {
@@ -391,33 +327,25 @@ describe("FakeMemory (1:1 MS-H contract fidelity)", () => {
       ]),
     );
 
-    const search = await memorySearch(client, { query: "Memory", limit: 2 });
-    expect(search.ok).toBe(true);
-    if (!search.ok) return;
-    expect(search.value.incomplete).toBe(true);
-    expect(search.value.incompleteReasons).toContain("index_building");
-    expect(search.value.incompleteReasons).toContain("result_cap");
-    expect(search.value.hits).toHaveLength(2);
-    expect(search.value.scannedFiles).toBeGreaterThan(2);
+    const search = expectSuccess(await memorySearch(client, { query: "Memory", limit: 2 }));
+    expect(search.incomplete).toBe(true);
+    expect(search.incompleteReasons).toContain("index_building");
+    expect(search.incompleteReasons).toContain("result_cap");
+    expect(search.hits).toHaveLength(2);
+    expect(search.scannedFiles).toBeGreaterThan(2);
 
-    const projectSearch = await memorySearch(client, { query: "GOAT", scope: "project" });
-    expect(projectSearch.ok).toBe(true);
-    if (projectSearch.ok) {
-      expect(projectSearch.value.hits.every((h) => h.kind === "project")).toBe(true);
-    }
+    const projectSearch = expectSuccess(await memorySearch(client, { query: "GOAT", scope: "project" }));
+    expect(projectSearch.hits.every((h) => h.kind === "project")).toBe(true);
 
-    const forgetLine = await memoryForget(client, {
+    const forgetLine = expectSuccess(await memoryForget(client, {
       path: "USER.md",
       sentence: "2026-11-30: Noted Mac Studio as the primary build machine.",
-    });
-    expect(forgetLine.ok).toBe(true);
-    if (forgetLine.ok) {
-      expect(forgetLine.value.updatedFiles).toContain("USER.md");
-      expect(forgetLine.value.scrubbedHistoryEntries).toBeGreaterThan(0);
-    }
+    }));
+    expect(forgetLine.updatedFiles).toContain("USER.md");
+    expect(forgetLine.scrubbedHistoryEntries).toBeGreaterThan(0);
 
     // OR-selector parity with goat2-memory forget.rs: sourceId scrubs live `src:<id>` lines & history.
-    const writeWithSource = await memoryWriteFile(client, {
+    expectSuccess(await memoryWriteFile(client, {
       path: "concepts/source-test.md",
       content: [
         "# Source Test",
@@ -425,58 +353,41 @@ describe("FakeMemory (1:1 MS-H contract fidelity)", () => {
         "- Fact B (src:thread:t-9#m-1)",
         "- Unrelated fact",
       ].join("\n"),
-    });
-    expect(writeWithSource.ok).toBe(true);
-    const forgetSource = await memoryForget(client, {
+    }));
+    expectSuccess(await memoryForget(client, {
       path: "concepts/source-test.md",
       sourceId: "thread:t-9#m-1",
-    });
-    expect(forgetSource.ok).toBe(true);
-    const afterSourceForget = await memoryReadFile(client, {
+    }));
+    const afterSourceForget = expectSuccess(await memoryReadFile(client, {
       path: "concepts/source-test.md",
       includeHistory: true,
-    });
-    expect(afterSourceForget.ok).toBe(true);
-    if (afterSourceForget.ok) {
-      expect(afterSourceForget.value.content).not.toContain("Fact A");
-      expect(afterSourceForget.value.content).not.toContain("Fact B");
-      expect(afterSourceForget.value.content).toContain("Unrelated fact");
-    }
+    }));
+    expect(afterSourceForget.content).not.toContain("Fact A");
+    expect(afterSourceForget.content).not.toContain("Fact B");
+    expect(afterSourceForget.content).toContain("Unrelated fact");
 
-    const syncRes = await memorySyncNow(client);
-    expect(syncRes.ok).toBe(true);
-    if (syncRes.ok) {
-      expect(
-        syncRes.value.sync.peers.find((peer) => peer.name === "MacBook Air")?.state,
-      ).toBe("caught_up");
-    }
+    const syncRes = expectSuccess(await memorySyncNow(client));
+    expect(syncRes.sync.peers.find((peer) => peer.name === "MacBook Air")?.state).toBe("caught_up");
 
     const beforeHistory = fake.getStatus().budget.historyBytes;
-    const compactRes = await memoryCompact(client);
-    expect(compactRes.ok).toBe(true);
-    if (compactRes.ok) expect(compactRes.value.reclaimedBytes).toBeGreaterThan(0);
+    const compactRes = expectSuccess(await memoryCompact(client));
+    expect(compactRes.reclaimedBytes).toBeGreaterThan(0);
     expect(fake.getStatus().budget.historyBytes).toBeLessThan(beforeHistory);
 
-    const rebuildRes = await memoryRebuildIndex(client);
-    expect(rebuildRes.ok).toBe(true);
-    if (rebuildRes.ok) {
-      expect(rebuildRes.value.indexState).toBe("ready");
-      expect(rebuildRes.value.indexedFiles).toBeGreaterThan(0);
-    }
+    const rebuildRes = expectSuccess(await memoryRebuildIndex(client));
+    expect(rebuildRes.indexState).toBe("ready");
+    expect(rebuildRes.indexedFiles).toBeGreaterThan(0);
     expect(fake.getStatus().indexState).toBe("ready");
   });
 
   it("supports Memory v2 seed pages, status detail, dream/cancel, history runs, revert, remove, semantic actions, and effective prompt", async () => {
     const { fake, client } = createHarness("memory");
-    const list = await memoryListFiles(client);
-    expect(list.ok).toBe(true);
-    if (list.ok) {
-      const paths = list.value.map((f) => f.path);
-      expect(paths).toContain("machines/mac-studio.md");
-      expect(paths).toContain("companies/lidge.md");
-      expect(paths).toContain("bots/main/MEMORY.md");
-      expect(paths).toContain("episodic/2026-12-01/macbook-pro-main.md");
-    }
+    const list = expectSuccess(await memoryListFiles(client));
+    const paths = list.map((f) => f.path);
+    expect(paths).toContain("machines/mac-studio.md");
+    expect(paths).toContain("companies/lidge.md");
+    expect(paths).toContain("bots/main/MEMORY.md");
+    expect(paths).toContain("episodic/2026-12-01/macbook-pro-main.md");
 
     const detail = readMemoryStatusDetail(fake.getStatus());
     expect(detail.memoryRootPath).toBe("/Users/demo/.goat/memory");
@@ -492,57 +403,39 @@ describe("FakeMemory (1:1 MS-H contract fidelity)", () => {
     expect(await memoryCancelDream(client)).toEqual({ ok: true, value: undefined });
     expect(readMemoryStatusDetail(fake.getStatus()).dreamStage).toBeNull();
 
-    const dryDream = await memoryDreamNow(client, { dryRun: true });
-    expect(dryDream.ok).toBe(true);
-    if (dryDream.ok) {
-      expect(dryDream.value.status).toBe("completed");
-      expect(dryDream.value.factsWritten).toBe(0);
-    }
+    const dryDream = expectSuccess(await memoryDreamNow(client, { dryRun: true }));
+    expect(dryDream.status).toBe("completed");
+    expect(dryDream.factsWritten).toBe(0);
     expect(readMemoryStatusDetail(fake.getStatus()).dreamPendingSessions).toBe(7);
 
-    const realDream = await memoryDreamNow(client, { dryRun: false });
-    expect(realDream.ok).toBe(true);
-    if (realDream.ok) {
-      expect(realDream.value.status).toBe("completed");
-      expect(realDream.value.runId).toBeTruthy();
-    }
+    const realDream = expectSuccess(await memoryDreamNow(client, { dryRun: false }));
+    expect(realDream.status).toBe("completed");
+    expect(realDream.runId).toBeTruthy();
     expect(readMemoryStatusDetail(fake.getStatus()).dreamPendingSessions).toBe(0);
 
     // History runs + revert of seeded dream run restores pre-image
-    const runs = await memoryListHistoryRuns(client, { kind: "dreaming" });
-    expect(runs.ok).toBe(true);
-    if (runs.ok) {
-      expect(runs.value.some((r) => r.runId === "run-dream-20261202-01")).toBe(true);
-    }
-    const reverted = await memoryRevertRun(client, { runId: "run-dream-20261202-01" });
-    expect(reverted.ok).toBe(true);
-    if (reverted.ok) {
-      expect(reverted.value.restoredFiles).toEqual(["machines/mac-studio.md"]);
-    }
-    const afterRevert = await memoryReadFile(client, { path: "machines/mac-studio.md" });
-    expect(afterRevert.ok).toBe(true);
-    if (afterRevert.ok) expect(afterRevert.value.content).toContain("Primary build machine on local network.");
+    const runs = expectSuccess(await memoryListHistoryRuns(client, { kind: "dreaming" }));
+    expect(runs.some((r) => r.runId === "run-dream-20261202-01")).toBe(true);
+    const reverted = expectSuccess(await memoryRevertRun(client, { runId: "run-dream-20261202-01" }));
+    expect(reverted.restoredFiles).toEqual(["machines/mac-studio.md"]);
+    const afterRevert = expectSuccess(await memoryReadFile(client, { path: "machines/mac-studio.md" }));
+    expect(afterRevert.content).toContain("Primary build machine on local network.");
 
     // Remove file is revertible (unlike Permanent Forget)
-    const removed = await memoryRemoveFile(client, { path: "companies/lidge.md" });
-    expect(removed.ok).toBe(true);
-    if (!removed.ok || !removed.value.runId) throw new Error("Expected remove runId");
+    const removed = expectSuccess(await memoryRemoveFile(client, { path: "companies/lidge.md" }));
+    if (!removed.runId) throw new Error("Expected remove runId");
     const missing = await memoryReadFile(client, { path: "companies/lidge.md" });
     expect(missing.ok).toBe(false);
 
-    const restoreRemoved = await memoryRevertRun(client, { runId: removed.value.runId });
-    expect(restoreRemoved.ok).toBe(true);
-    const restoredDoc = await memoryReadFile(client, { path: "companies/lidge.md" });
-    expect(restoredDoc.ok).toBe(true);
+    expectSuccess(await memoryRevertRun(client, { runId: removed.runId }));
+    expectSuccess(await memoryReadFile(client, { path: "companies/lidge.md" }));
 
     // Semantic actions & v2 settings patch
-    const unloaded = await memorySemanticAction(client, { action: "unload" });
-    expect(unloaded.ok).toBe(true);
-    if (unloaded.ok) expect(unloaded.value.state).toBe("ready_unloaded");
+    const unloaded = expectSuccess(await memorySemanticAction(client, { action: "unload" }));
+    expect(unloaded.state).toBe("ready_unloaded");
 
-    const rebuilt = await memorySemanticAction(client, { action: "rebuild" });
-    expect(rebuilt.ok).toBe(true);
-    if (rebuilt.ok) expect(rebuilt.value.staleFiles).toBe(0);
+    const rebuilt = expectSuccess(await memorySemanticAction(client, { action: "rebuild" }));
+    expect(rebuilt.staleFiles).toBe(0);
 
     fake.applySettingsPatch({
       memoryEpisodicRetention: "30d",
@@ -556,22 +449,16 @@ describe("FakeMemory (1:1 MS-H contract fidelity)", () => {
     expect(patchedDetail.semantic.state).toBe("disabled");
 
     // Effective prompt preview respects bot isolation
-    const sharedPrompt = await memoryEffectivePrompt(client, { botId: "main" });
-    expect(sharedPrompt.ok).toBe(true);
-    if (sharedPrompt.ok) {
-      expect(sharedPrompt.value.excludeSharedMemory).toBe(false);
-      expect(sharedPrompt.value.slots.find((s) => s.slot === "user")?.included).toBe(true);
-      expect(sharedPrompt.value.slots.find((s) => s.slot === "bot")?.included).toBe(true);
-      expect(sharedPrompt.value.slots.find((s) => s.slot === "taxonomy")?.included).toBe(false);
-    }
+    const sharedPrompt = expectSuccess(await memoryEffectivePrompt(client, { botId: "main" }));
+    expect(sharedPrompt.excludeSharedMemory).toBe(false);
+    expect(sharedPrompt.slots.find((s) => s.slot === "user")?.included).toBe(true);
+    expect(sharedPrompt.slots.find((s) => s.slot === "bot")?.included).toBe(true);
+    expect(sharedPrompt.slots.find((s) => s.slot === "taxonomy")?.included).toBe(false);
 
     fake.setBotExclusionForTest("main", true);
-    const isolatedPrompt = await memoryEffectivePrompt(client, { botId: "main" });
-    expect(isolatedPrompt.ok).toBe(true);
-    if (isolatedPrompt.ok) {
-      expect(isolatedPrompt.value.excludeSharedMemory).toBe(true);
-      expect(isolatedPrompt.value.slots.find((s) => s.slot === "user")?.included).toBe(false);
-      expect(isolatedPrompt.value.slots.find((s) => s.slot === "bot")?.included).toBe(true);
-    }
+    const isolatedPrompt = expectSuccess(await memoryEffectivePrompt(client, { botId: "main" }));
+    expect(isolatedPrompt.excludeSharedMemory).toBe(true);
+    expect(isolatedPrompt.slots.find((s) => s.slot === "user")?.included).toBe(false);
+    expect(isolatedPrompt.slots.find((s) => s.slot === "bot")?.included).toBe(true);
   });
 });

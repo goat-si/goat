@@ -118,6 +118,23 @@ function baseTurnItem(id = "item-1", status: OrchestrationV2TurnItem["status"] =
   };
 }
 
+function renderLifecycle(item: OrchestrationV2TurnItem, onOpenThread: (threadId: ThreadId) => void) {
+  return render(
+    <V2LifecycleRow
+      item={item}
+      environmentId={ENV_ID}
+      createdAt={NOW_ISO}
+      timestampFormat="24-hour"
+      runs={[]}
+      onOpenThread={onOpenThread}
+    />,
+  );
+}
+
+function buttonWithText(host: HTMLElement, text: string) {
+  return [...host.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent?.includes(text));
+}
+
 describe("Wave 6-W5: V2LifecycleRow & lifecycle helpers", () => {
   it("classifies lifecycle items accurately with isV2LifecycleItem", () => {
     const lifecycleTypes = [
@@ -174,16 +191,7 @@ describe("Wave 6-W5: V2LifecycleRow & lifecycle helpers", () => {
         ...(entry.afterTokenCount !== undefined ? { afterTokenCount: entry.afterTokenCount } : {}),
       } as unknown as OrchestrationV2TurnItem;
 
-      const host = render(
-        createElement(V2LifecycleRow, {
-          item,
-          environmentId: ENV_ID,
-          createdAt: NOW_ISO,
-          timestampFormat: "24-hour",
-          runs: [],
-          onOpenThread,
-        }),
-      );
+      const host = renderLifecycle(item, onOpenThread);
       expect(host.querySelector('[data-v2-item-type="compaction"]')).not.toBeNull();
       expect(host.textContent).toContain(entry.expectedLabel);
       if (entry.expectedDetail) {
@@ -196,61 +204,34 @@ describe("Wave 6-W5: V2LifecycleRow & lifecycle helpers", () => {
     const onOpenThread = vi.fn();
 
     // 1. run_interrupt_request
-    let host = render(
-      createElement(V2LifecycleRow, {
-        item: {
-          ...baseTurnItem("int-req"),
-          type: "run_interrupt_request",
-          message: "User pressed stop",
-        } as unknown as OrchestrationV2TurnItem,
-        environmentId: ENV_ID,
-        createdAt: NOW_ISO,
-        timestampFormat: "24-hour",
-        runs: [],
-        onOpenThread,
-      }),
-    );
+    let host = renderLifecycle({
+      ...baseTurnItem("int-req"),
+      type: "run_interrupt_request",
+      message: "User pressed stop",
+    } as unknown as OrchestrationV2TurnItem, onOpenThread);
     expect(host.querySelector('[data-v2-item-type="run_interrupt_request"]')).not.toBeNull();
     expect(host.textContent).toContain("Interrupt requested");
     expect(host.textContent).toContain("User pressed stop");
 
     // 2. run_interrupt_result
     cleanup?.();
-    host = render(
-      createElement(V2LifecycleRow, {
-        item: {
-          ...baseTurnItem("int-res"),
-          type: "run_interrupt_result",
-          message: "Stopped cleanly",
-        } as unknown as OrchestrationV2TurnItem,
-        environmentId: ENV_ID,
-        createdAt: NOW_ISO,
-        timestampFormat: "24-hour",
-        runs: [],
-        onOpenThread,
-      }),
-    );
+    host = renderLifecycle({
+      ...baseTurnItem("int-res"),
+      type: "run_interrupt_result",
+      message: "Stopped cleanly",
+    } as unknown as OrchestrationV2TurnItem, onOpenThread);
     expect(host.querySelector('[data-v2-item-type="run_interrupt_result"]')).not.toBeNull();
     expect(host.textContent).toContain("Run interrupted");
     expect(host.textContent).toContain("Stopped cleanly");
 
     // 3. fork
     cleanup?.();
-    host = render(
-      createElement(V2LifecycleRow, {
-        item: {
-          ...baseTurnItem("fork-1"),
-          type: "fork",
-          source: { type: "thread", threadId: THREAD_ID },
-          targetThreadId: CHILD_THREAD_ID,
-        } as unknown as OrchestrationV2TurnItem,
-        environmentId: ENV_ID,
-        createdAt: NOW_ISO,
-        timestampFormat: "24-hour",
-        runs: [],
-        onOpenThread,
-      }),
-    );
+    host = renderLifecycle({
+      ...baseTurnItem("fork-1"),
+      type: "fork",
+      source: { type: "thread", threadId: THREAD_ID },
+      targetThreadId: CHILD_THREAD_ID,
+    } as unknown as OrchestrationV2TurnItem, onOpenThread);
     const forkButton = host.querySelector<HTMLButtonElement>("button");
     expect(forkButton).not.toBeNull();
     expect(host.textContent).toContain("Conversation fork");
@@ -260,24 +241,15 @@ describe("Wave 6-W5: V2LifecycleRow & lifecycle helpers", () => {
     // 4. thread_created
     cleanup?.();
     onOpenThread.mockClear();
-    host = render(
-      createElement(V2LifecycleRow, {
-        item: {
-          ...baseTurnItem("tc-1"),
-          type: "thread_created",
-          title: "Investigate flaky test",
-          targetThreadId: CHILD_THREAD_ID,
-          targetRunId: null,
-          targetProviderInstanceId: ProviderInstanceId.make("codex"),
-          targetModel: "gpt-5",
-        } as unknown as OrchestrationV2TurnItem,
-        environmentId: ENV_ID,
-        createdAt: NOW_ISO,
-        timestampFormat: "24-hour",
-        runs: [],
-        onOpenThread,
-      }),
-    );
+    host = renderLifecycle({
+      ...baseTurnItem("tc-1"),
+      type: "thread_created",
+      title: "Investigate flaky test",
+      targetThreadId: CHILD_THREAD_ID,
+      targetRunId: null,
+      targetProviderInstanceId: ProviderInstanceId.make("codex"),
+      targetModel: "gpt-5",
+    } as unknown as OrchestrationV2TurnItem, onOpenThread);
     expect(host.textContent).toContain("Created thread · Investigate flaky test");
     const openChat = host.querySelector<HTMLButtonElement>("button");
     expect(openChat?.textContent).toContain("Open chat");
@@ -286,44 +258,26 @@ describe("Wave 6-W5: V2LifecycleRow & lifecycle helpers", () => {
 
     // 5. handoff
     cleanup?.();
-    host = render(
-      createElement(V2LifecycleRow, {
-        item: {
-          ...baseTurnItem("ho-1"),
-          type: "handoff",
-          title: "handed off 2 turns",
-          fromProviderInstanceIds: [ProviderInstanceId.make("codex")],
-          toProviderInstanceId: ProviderInstanceId.make("claude"),
-          toModel: "claude-sonnet-4",
-        } as unknown as OrchestrationV2TurnItem,
-        environmentId: ENV_ID,
-        createdAt: NOW_ISO,
-        timestampFormat: "24-hour",
-        runs: [],
-        onOpenThread,
-      }),
-    );
+    host = renderLifecycle({
+      ...baseTurnItem("ho-1"),
+      type: "handoff",
+      title: "handed off 2 turns",
+      fromProviderInstanceIds: [ProviderInstanceId.make("codex")],
+      toProviderInstanceId: ProviderInstanceId.make("claude"),
+      toModel: "claude-sonnet-4",
+    } as unknown as OrchestrationV2TurnItem, onOpenThread);
     // G16 owner wording: "Switched to <provider> · handed off N turns" (no provider list here: the instance id stands in).
     expect(host.querySelector('[data-v2-item-type="handoff"]')).not.toBeNull();
     expect(host.textContent).toContain("Switched to claude");
     expect(host.textContent).toContain("handed off 2 turns");
     for (const [status, label] of [["running", "Switching to claude"], ["failed", "Couldn’t switch to claude"]] as const) {
       cleanup?.();
-      host = render(
-        createElement(V2LifecycleRow, {
-          item: {
-            ...baseTurnItem("ho-2", status),
-            type: "handoff",
-            fromProviderInstanceIds: [ProviderInstanceId.make("codex")],
-            toProviderInstanceId: ProviderInstanceId.make("claude"),
-          } as unknown as OrchestrationV2TurnItem,
-          environmentId: ENV_ID,
-          createdAt: NOW_ISO,
-          timestampFormat: "24-hour",
-          runs: [],
-          onOpenThread,
-        }),
-      );
+      host = renderLifecycle({
+        ...baseTurnItem("ho-2", status),
+        type: "handoff",
+        fromProviderInstanceIds: [ProviderInstanceId.make("codex")],
+        toProviderInstanceId: ProviderInstanceId.make("claude"),
+      } as unknown as OrchestrationV2TurnItem, onOpenThread);
       expect(host.textContent).toContain(label);
       expect(host.textContent).not.toContain("handed off");
     }
@@ -331,30 +285,21 @@ describe("Wave 6-W5: V2LifecycleRow & lifecycle helpers", () => {
     // 6. subagent (interactive when childThreadId is set)
     cleanup?.();
     onOpenThread.mockClear();
-    host = render(
-      createElement(V2LifecycleRow, {
-        item: {
-          ...baseTurnItem("sa-1"),
-          type: "subagent",
-          subagentId: NodeId.make("sa-node-1"),
-          providerInstanceId: ProviderInstanceId.make("codex"),
-          origin: "delegated",
-          driver: ProviderDriverKind.make("codex"),
-          title: "Subagent: Code Reviewer",
-          prompt: "Review PR",
-          progress: "Inspecting diff",
-          result: "Found 2 issues",
-          childThreadId: CHILD_THREAD_ID,
-          startedAt: DateTime.makeUnsafe("2026-11-30T12:00:00.000Z"),
-          completedAt: DateTime.makeUnsafe("2026-11-30T12:00:12.000Z"),
-        } as unknown as OrchestrationV2TurnItem,
-        environmentId: ENV_ID,
-        createdAt: NOW_ISO,
-        timestampFormat: "24-hour",
-        runs: [],
-        onOpenThread,
-      }),
-    );
+    host = renderLifecycle({
+      ...baseTurnItem("sa-1"),
+      type: "subagent",
+      subagentId: NodeId.make("sa-node-1"),
+      providerInstanceId: ProviderInstanceId.make("codex"),
+      origin: "delegated",
+      driver: ProviderDriverKind.make("codex"),
+      title: "Subagent: Code Reviewer",
+      prompt: "Review PR",
+      progress: "Inspecting diff",
+      result: "Found 2 issues",
+      childThreadId: CHILD_THREAD_ID,
+      startedAt: DateTime.makeUnsafe("2026-11-30T12:00:00.000Z"),
+      completedAt: DateTime.makeUnsafe("2026-11-30T12:00:12.000Z"),
+    } as unknown as OrchestrationV2TurnItem, onOpenThread);
     const subagentBtn = host.querySelector<HTMLButtonElement>('[data-v2-item-type="subagent"]');
     expect(subagentBtn).not.toBeNull();
     expect(subagentBtn?.textContent).toContain("Code Reviewer");
@@ -447,16 +392,7 @@ describe("Wave 6-W5: V2LifecycleRow & lifecycle helpers", () => {
       startedAt: NOW_UTC,
       completedAt: null,
     } as unknown as OrchestrationV2TurnItem;
-    const nativeSubagentHost = render(
-      createElement(V2LifecycleRow, {
-        item: nativeItem,
-        environmentId: ENV_ID,
-        createdAt: NOW_ISO,
-        timestampFormat: "24-hour",
-        runs: [],
-        onOpenThread: vi.fn(),
-      }),
-    );
+    const nativeSubagentHost = renderLifecycle(nativeItem, vi.fn());
     const nativeRow = nativeSubagentHost.querySelector<HTMLButtonElement>('[data-v2-item-type="subagent"]');
     expect(nativeRow?.tagName).toBe("BUTTON");
     expect(nativeRow?.getAttribute("aria-label")).toBe("Open Search index");
@@ -571,11 +507,16 @@ describe("Wave 6-W5: AssistantCitationEmbed / AssistantCitationChip / ResponseRe
     comment: "Apply this to the webhook worker.",
   };
 
-  it("renders highlighted excerpt, comment, copy action, and navigates when source is unmounted", async () => {
+  function trackNavigation() {
     const navigated: Array<{ to?: string }> = [];
     setGoat2Navigator((options) => {
       navigated.push({ ...(options.to ? { to: options.to } : {}) });
     });
+    return navigated;
+  }
+
+  it("renders highlighted excerpt, comment, copy action, and navigates when source is unmounted", async () => {
+    const navigated = trackNavigation();
 
     const host = render(
       createElement(AssistantCitationEmbed, { citation, leading: false, trailing: false }),
@@ -602,10 +543,7 @@ describe("Wave 6-W5: AssistantCitationEmbed / AssistantCitationChip / ResponseRe
   });
 
   it("scrolls mounted citation source element into view instead of navigating away", () => {
-    const navigated: Array<{ to?: string }> = [];
-    setGoat2Navigator((options) => {
-      navigated.push({ ...(options.to ? { to: options.to } : {}) });
-    });
+    const navigated = trackNavigation();
 
     const sourceEl = document.createElement("div");
     sourceEl.dataset.assistantCitationSource = "msg-42";
@@ -682,9 +620,7 @@ describe("Wave 6-W5: CodexArtifactTemplateCard", () => {
       "Create a presentation using the $artifact-template-arch-review template about…",
     );
 
-    const useBtn = [...host.querySelectorAll<HTMLButtonElement>("button")].find((btn) =>
-      btn.textContent?.includes("Use template"),
-    );
+    const useBtn = buttonWithText(host, "Use template");
     expect(useBtn).toBeDefined();
     act(() => useBtn!.click());
     expect(onUse).toHaveBeenCalledWith(template);
@@ -692,31 +628,47 @@ describe("Wave 6-W5: CodexArtifactTemplateCard", () => {
 
   it("omits Use template button when onUse is not provided", () => {
     const host = render(createElement(CodexArtifactTemplateCard, { template }));
-    const useBtn = [...host.querySelectorAll<HTMLButtonElement>("button")].find((btn) =>
-      btn.textContent?.includes("Use template"),
-    );
+    const useBtn = buttonWithText(host, "Use template");
     expect(useBtn).toBeUndefined();
   });
 });
 
+function renderHostMedia(
+  commandType: "workspace_asset_url" | "create_asset_url",
+  relativeUrl: string,
+  media: ReturnType<typeof createElement>,
+) {
+  const command = vi.fn(async (body: Record<string, unknown>) => {
+    if (body.type !== commandType) return { ok: false };
+    return { ok: true, value: { assetUrl: { relativeUrl, expiresAt: Date.now() + 120_000 } } };
+  });
+  const snapshot = { state: emptyState(), connection: "open" as const, fromCache: false, outbox: [], demo: null };
+  const fakeClient = {
+    command,
+    workspaceAssetUrl: (cwd: string, relativePath: string) => command({ type: "workspace_asset_url", cwd, relativePath }),
+    getSnapshot: () => snapshot,
+    subscribe: () => () => {},
+    setDocumentHidden: () => {},
+  } as unknown as HostClient;
+  return render(
+    <HostProvider value={{ client: fakeClient, now: () => new Date(), desktop: false, build: null }}>
+      <TimelineThreadContext.Provider value="t-main">{media}</TimelineThreadContext.Provider>
+    </HostProvider>,
+  );
+}
+
 describe("Wave 6-W5: InlineAudioPreview & audio URL safety", () => {
   it("validates audio URL schemes strictly via sanitizeMediaUrl", () => {
-    expect(sanitizeMediaUrl("https://cdn.example.com/clip.mp3", "audio")).toBe(
+    for (const url of [
       "https://cdn.example.com/clip.mp3",
-    );
-    expect(sanitizeMediaUrl("http://127.0.0.1:4242/api/assets/clip.wav", "audio")).toBe(
       "http://127.0.0.1:4242/api/assets/clip.wav",
-    );
-    expect(sanitizeMediaUrl("/api/assets/audio-1", "audio")).toBe("/api/assets/audio-1");
-    expect(sanitizeMediaUrl("blob:https://example.com/audio-id", "audio")).toBe(
+      "/api/assets/audio-1",
       "blob:https://example.com/audio-id",
-    );
-    expect(sanitizeMediaUrl("data:audio/mpeg;base64,SUQz", "audio")).toBe(
       "data:audio/mpeg;base64,SUQz",
-    );
-    expect(sanitizeMediaUrl("data:audio/wav;base64,UklGR", "audio")).toBe(
       "data:audio/wav;base64,UklGR",
-    );
+    ]) {
+      expect(sanitizeMediaUrl(url, "audio"), url).toBe(url);
+    }
 
     expect(sanitizeMediaUrl("javascript:alert(1)", "audio")).toBeNull();
     expect(sanitizeMediaUrl("vbscript:msgbox(1)", "audio")).toBeNull();
@@ -746,9 +698,7 @@ describe("Wave 6-W5: InlineAudioPreview & audio URL safety", () => {
     expect(audio?.getAttribute("preload")).toBe("metadata");
     expect(audio?.getAttribute("src")).toBe("data:audio/mpeg;base64,SUQz");
 
-    const openBtn = [...host.querySelectorAll<HTMLButtonElement>("button")].find((b) =>
-      b.textContent?.includes("Open"),
-    );
+    const openBtn = buttonWithText(host, "Open");
     expect(openBtn).toBeDefined();
     act(() => openBtn!.click());
     expect(onOpen).toHaveBeenCalledTimes(1);
@@ -775,46 +725,14 @@ describe("Wave 6-W5: InlineAudioPreview & audio URL safety", () => {
   });
 
   it("mints host workspace audio URLs through HostProvider", async () => {
-    const command = vi.fn(async (body: Record<string, unknown>) => {
-      if (body.type === "workspace_asset_url") {
-        return {
-          ok: true,
-          value: { assetUrl: { relativeUrl: "/api/assets/audio-ws-1", expiresAt: Date.now() + 120_000 } },
-        };
-      }
-      return { ok: false };
-    });
-    const snapshot = { state: emptyState(), connection: "open" as const, fromCache: false, outbox: [], demo: null };
-    const fakeClient = {
-      command,
-      workspaceAssetUrl: (cwd: string, relativePath: string) => command({ type: "workspace_asset_url", cwd, relativePath }),
-      getSnapshot: () => snapshot,
-      subscribe: () => () => {},
-      setDocumentHidden: () => {},
-    } as unknown as HostClient;
-
-    const host = render(
-      createElement(
-        HostProvider,
-        { value: { client: fakeClient, now: () => new Date(), desktop: false, build: null } } as Parameters<typeof HostProvider>[0],
-        createElement(
-          TimelineThreadContext.Provider,
-          { value: "t-main" },
-          createElement(
-            TimelineWorkspaceContext.Provider,
-            { value: "/repo" },
-            createElement(InlineAudioPreview, {
-              name: "clip.wav",
-              environmentId: ENV_ID,
-              resource: {
-                _tag: "media-file",
-                threadId: THREAD_ID,
-                path: "audio/clip.wav",
-              },
-            }),
-          ),
-        ),
-      ),
+    const host = renderHostMedia("workspace_asset_url", "/api/assets/audio-ws-1",
+      <TimelineWorkspaceContext.Provider value="/repo">
+        <InlineAudioPreview
+          name="clip.wav"
+          environmentId={ENV_ID}
+          resource={{ _tag: "media-file", threadId: THREAD_ID, path: "audio/clip.wav" }}
+        />
+      </TimelineWorkspaceContext.Provider>,
     );
     await flushMicrotasks();
     const audio = host.querySelector<HTMLAudioElement>("audio");
@@ -826,9 +744,7 @@ describe("Wave 6-W5: InlineAudioPreview & audio URL safety", () => {
       audio!.dispatchEvent(new Event("error"));
     });
     expect(host.querySelector('[data-audio-state="unavailable"]')).not.toBeNull();
-    const retryBtn = [...host.querySelectorAll<HTMLButtonElement>("button")].find((b) =>
-      b.textContent?.includes("Retry"),
-    );
+    const retryBtn = buttonWithText(host, "Retry");
     expect(retryBtn).toBeDefined();
     act(() => retryBtn!.click());
     await flushMicrotasks();
@@ -847,20 +763,18 @@ describe("Wave 6-W5: UserVideoAttachment", () => {
     ...overrides,
   });
 
+  function videoRow(file: ChatFileAttachment, onImageExpand = vi.fn()) {
+    const ctx = { activeThreadEnvironmentId: ENV_ID, onImageExpand } as unknown as TimelineRowSharedState;
+    return (
+      <TimelineRowCtx.Provider value={ctx}>
+        <UserVideoAttachment file={file} />
+      </TimelineRowCtx.Provider>
+    );
+  }
+
   it("renders sandboxed <video controls playsInline preload='metadata'> for safe URLs", () => {
     const onImageExpand = vi.fn();
-    const ctx = {
-      activeThreadEnvironmentId: ENV_ID,
-      onImageExpand,
-    } as unknown as TimelineRowSharedState;
-
-    const host = render(
-      createElement(
-        TimelineRowCtx.Provider,
-        { value: ctx },
-        createElement(UserVideoAttachment, { file: makeVideoFile() }),
-      ),
-    );
+    const host = render(videoRow(makeVideoFile(), onImageExpand));
     const root = host.querySelector('[data-user-video-attachment="vid-1"]');
     expect(root?.getAttribute("data-video-state")).toBe("ready");
     const video = host.querySelector<HTMLVideoElement>("video");
@@ -903,45 +817,8 @@ describe("Wave 6-W5: UserVideoAttachment", () => {
   });
 
   it("mints attachment video URL through HostProvider when no previewUrl is present", async () => {
-    const command = vi.fn(async (body: Record<string, unknown>) => {
-      if (body.type === "create_asset_url") {
-        return {
-          ok: true,
-          value: { assetUrl: { relativeUrl: "/api/assets/vid-att-1", expiresAt: Date.now() + 120_000 } },
-        };
-      }
-      return { ok: false };
-    });
-    const snapshot = { state: emptyState(), connection: "open" as const, fromCache: false, outbox: [], demo: null };
-    const fakeClient = {
-      command,
-      workspaceAssetUrl: (cwd: string, relativePath: string) => command({ type: "workspace_asset_url", cwd, relativePath }),
-      getSnapshot: () => snapshot,
-      subscribe: () => () => {},
-      setDocumentHidden: () => {},
-    } as unknown as HostClient;
-    const ctx = {
-      activeThreadEnvironmentId: ENV_ID,
-      onImageExpand: vi.fn(),
-    } as unknown as TimelineRowSharedState;
-
-    const host = render(
-      createElement(
-        HostProvider,
-        { value: { client: fakeClient, now: () => new Date(), desktop: false, build: null } } as Parameters<typeof HostProvider>[0],
-        createElement(
-          TimelineThreadContext.Provider,
-          { value: "t-main" },
-          createElement(
-            TimelineRowCtx.Provider,
-            { value: ctx },
-            createElement(UserVideoAttachment, {
-              file: makeVideoFile({ previewUrl: undefined } as unknown as Partial<ChatFileAttachment>),
-            }),
-          ),
-        ),
-      ),
-    );
+    const file = makeVideoFile({ previewUrl: undefined } as unknown as Partial<ChatFileAttachment>);
+    const host = renderHostMedia("create_asset_url", "/api/assets/vid-att-1", videoRow(file));
     await flushMicrotasks();
     const video = host.querySelector<HTMLVideoElement>("video");
     expect(video).not.toBeNull();
@@ -966,9 +843,7 @@ describe("Wave 6-W5: UserVideoAttachment", () => {
     const alert = host.querySelector('[role="alert"]');
     expect(alert).not.toBeNull();
     expect(alert?.textContent).toContain("Video unavailable");
-    const retryBtn = [...host.querySelectorAll<HTMLButtonElement>("button")].find((b) =>
-      b.textContent?.includes("Retry"),
-    );
+    const retryBtn = buttonWithText(host, "Retry");
     expect(retryBtn).toBeDefined();
     act(() => retryBtn!.click());
     await flushMicrotasks();

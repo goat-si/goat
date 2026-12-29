@@ -110,14 +110,58 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function mountScreen(projectTitles: Readonly<Record<string, string>> = {}) {
+function serveDevices({
+  state = makeState(),
+  physical = () => Response.json({ devices: [] }),
+  iosControl,
+  androidControl,
+  configure,
+}: {
+  state?: DeviceServiceState | (() => DeviceServiceState);
+  physical?: () => Response | Promise<Response>;
+  iosControl?: (init?: RequestInit) => Response;
+  androidControl?: (init?: RequestInit) => Response;
+  configure?: (body: Record<string, unknown>) => void;
+} = {}) {
+  globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (url.endsWith("/api/device-hub/ticket")) {
+      return Response.json({ ticket: "t", expiresAtMs: 0, expiresInSecs: 60 });
+    }
+    if (url.endsWith("/api/device/physical-ios/devices")) return physical();
+    if (iosControl && url.endsWith("/api/device/physical-ios/00008130-IOS/control-mode")) return iosControl(init);
+    if (androidControl && url.endsWith("/api/device/android/control-mode")) return androidControl(init);
+    if (configure && url.endsWith("/api/device/configure")) configure(JSON.parse(String(init?.body ?? "{}")));
+    return Response.json(typeof state === "function" ? state() : state);
+  }) as typeof fetch;
+}
+
+function waitForConnectButton(container: HTMLElement) {
+  return vi.waitFor(() => {
+    const found = [...container.querySelectorAll("button")].find((btn) =>
+      btn.textContent?.includes("Connect physical device"),
+    );
+    expect(found).toBeDefined();
+    return found!;
+  });
+}
+
+function waitForElement(container: HTMLElement, selector: string) {
+  return vi.waitFor(() => {
+    const found = container.querySelector<HTMLElement>(selector);
+    expect(found).not.toBeNull();
+    return found!;
+  });
+}
+
+function mountScreen(target: Parameters<typeof DeviceSettingsScreen>[0]["target"] = { kind: "local" }) {
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
   act(() => {
     root.render(
       <V1Boundary>
-        <DeviceSettingsScreen target={{ kind: "local" }} projectTitles={projectTitles} />
+        <DeviceSettingsScreen target={target} projectTitles={{}} />
       </V1Boundary>,
     );
   });
@@ -130,18 +174,7 @@ function mountScreen(projectTitles: Readonly<Record<string, string>> = {}) {
 
 describe("DeviceSettingsScreen ($dev-design 3-card layout)", () => {
   it("renders 3 clean cards, hides internal jargon until diagnostics expand, and keeps all 5 search anchors", async () => {
-    const served = makeState();
-    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.endsWith("/api/device-hub/ticket")) {
-        return Response.json({ ticket: "t", expiresAtMs: 0, expiresInSecs: 60 });
-      }
-      if (url.endsWith("/api/device/physical-ios/devices")) {
-        return Response.json({ devices: [] });
-      }
-      return Response.json(served);
-    }) as typeof fetch;
-
+    serveDevices();
     const container = mountScreen();
     await vi.waitFor(() => {
       expect(container.textContent).toContain("iOS & iPadOS Simulators");
@@ -188,26 +221,9 @@ describe("DeviceSettingsScreen ($dev-design 3-card layout)", () => {
   });
 
   it("opens DeviceAuthModal from Connect physical device button and disables it when read-only", async () => {
-    const served = makeState();
-    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.endsWith("/api/device-hub/ticket")) {
-        return Response.json({ ticket: "t", expiresAtMs: 0, expiresInSecs: 60 });
-      }
-      if (url.endsWith("/api/device/physical-ios/devices")) {
-        return Response.json({ devices: [] });
-      }
-      return Response.json(served);
-    }) as typeof fetch;
-
+    serveDevices();
     const container = mountScreen();
-    const connectButton = await vi.waitFor(() => {
-      const found = [...container.querySelectorAll<HTMLButtonElement>("button")].find((btn) =>
-        btn.textContent?.includes("Connect physical device"),
-      );
-      expect(found).toBeDefined();
-      return found!;
-    });
+    const connectButton = await waitForConnectButton(container);
     expect(connectButton.disabled).toBe(false);
 
     await act(async () => {
@@ -223,13 +239,7 @@ describe("DeviceSettingsScreen ($dev-design 3-card layout)", () => {
     cleanup = null;
     grantSettings = false;
     const readOnlyContainer = mountScreen();
-    const disabledButton = await vi.waitFor(() => {
-      const found = [...readOnlyContainer.querySelectorAll<HTMLButtonElement>("button")].find((btn) =>
-        btn.textContent?.includes("Connect physical device"),
-      );
-      expect(found).toBeDefined();
-      return found!;
-    });
+    const disabledButton = await waitForConnectButton(readOnlyContainer);
     expect(disabledButton.disabled).toBe(true);
   });
 
@@ -255,17 +265,14 @@ describe("DeviceSettingsScreen ($dev-design 3-card layout)", () => {
         { hostId: "local", id: "192.168.1.42:40123", platform: "android", name: "Pixel 9 Pro", version: "Android 15", booted: true, physical: true, allowControl: true } as DeviceServiceState["devices"][number],
       ],
     });
-    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = String(input);
-      if (url.endsWith("/api/device-hub/ticket")) {
-        return Response.json({ ticket: "t", expiresAtMs: 0, expiresInSecs: 60 });
-      }
-      if (url.endsWith("/api/device/physical-ios/00008130-IOS/control-mode")) {
+    serveDevices({
+      state: served,
+      iosControl(init) {
         iosControl = (JSON.parse(String(init?.body)) as { allowControl: boolean }).allowControl;
         controlRequests.push(iosControl);
         return Response.json({});
-      }
-      if (url.endsWith("/api/device/physical-ios/devices")) {
+      },
+      physical() {
         physicalCalls += 1;
         return Response.json({
           devices: [
@@ -284,9 +291,8 @@ describe("DeviceSettingsScreen ($dev-design 3-card layout)", () => {
             { udid: "OTHER", name: "Other iPhone", transport: "usb", pairedWifi: false, allowControl: false },
           ],
         });
-      }
-      return Response.json(served);
-    }) as typeof fetch;
+      },
+    });
 
     const container = mountScreen();
     await vi.waitFor(() => {
@@ -356,25 +362,18 @@ describe("DeviceSettingsScreen ($dev-design 3-card layout)", () => {
   it("shows physical Android control from the host, not Agent access, and grants and revokes it", async () => {
     let androidControl = false;
     const controlBodies: unknown[] = [];
-    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = String(input);
-      if (url.endsWith("/api/device-hub/ticket")) return Response.json({ ticket: "t", expiresAtMs: 0, expiresInSecs: 60 });
-      if (url.endsWith("/api/device/physical-ios/devices")) return Response.json({ devices: [] });
-      if (url.endsWith("/api/device/android/control-mode")) {
+    serveDevices({
+      state: () => physicalAndroidState(androidControl),
+      androidControl(init) {
         const body = JSON.parse(String(init?.body)) as { serial: string; allowControl: boolean };
         controlBodies.push(body);
         androidControl = body.allowControl;
         return Response.json({ ok: true, serial: body.serial, allowControl: body.allowControl });
-      }
-      return Response.json(physicalAndroidState(androidControl));
-    }) as typeof fetch;
+      },
+    });
 
     const container = mountScreen();
-    const row = await vi.waitFor(() => {
-      const found = container.querySelector<HTMLElement>('[data-physical-device="R5CT1234"]');
-      expect(found).not.toBeNull();
-      return found!;
-    });
+    const row = await waitForElement(container, '[data-physical-device="R5CT1234"]');
     // Agent access is on, but the host has not granted control of this phone.
     expect(row.querySelector('[data-physical-device-status="read-only"]')?.textContent).toContain("Read-only");
     expect(row.querySelector('[data-physical-device-status="control-allowed"]')).toBeNull();
@@ -390,18 +389,9 @@ describe("DeviceSettingsScreen ($dev-design 3-card layout)", () => {
   });
 
   it("offers no physical Android control toggle when the host does not report control", async () => {
-    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.endsWith("/api/device-hub/ticket")) return Response.json({ ticket: "t", expiresAtMs: 0, expiresInSecs: 60 });
-      if (url.endsWith("/api/device/physical-ios/devices")) return Response.json({ devices: [] });
-      return Response.json(physicalAndroidState(undefined));
-    }) as typeof fetch;
+    serveDevices({ state: () => physicalAndroidState(undefined) });
     const container = mountScreen();
-    const row = await vi.waitFor(() => {
-      const found = container.querySelector<HTMLElement>('[data-physical-device="R5CT1234"]');
-      expect(found).not.toBeNull();
-      return found!;
-    });
+    const row = await waitForElement(container, '[data-physical-device="R5CT1234"]');
     expect(row.querySelector('[data-physical-device-status="control-allowed"]')).toBeNull();
     expect(row.querySelector('[data-physical-device-status="read-only"]')).toBeNull();
     expect(rowButton(row, "Control: Off")).toBeUndefined();
@@ -409,39 +399,29 @@ describe("DeviceSettingsScreen ($dev-design 3-card layout)", () => {
   });
 
   it("shows why changing physical Android control failed", async () => {
-    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.endsWith("/api/device-hub/ticket")) return Response.json({ ticket: "t", expiresAtMs: 0, expiresInSecs: 60 });
-      if (url.endsWith("/api/device/physical-ios/devices")) return Response.json({ devices: [] });
-      if (url.endsWith("/api/device/android/control-mode")) return Response.json({ ok: false, code: "invalid_input", message: "Not a physical Android phone" }, { status: 400 });
-      return Response.json(physicalAndroidState(false));
-    }) as typeof fetch;
-    const container = mountScreen();
-    const row = await vi.waitFor(() => {
-      const found = container.querySelector<HTMLElement>('[data-physical-device="R5CT1234"]');
-      expect(found).not.toBeNull();
-      return found!;
+    serveDevices({
+      state: () => physicalAndroidState(false),
+      androidControl: () => Response.json(
+        { ok: false, code: "invalid_input", message: "Not a physical Android phone" },
+        { status: 400 },
+      ),
     });
+    const container = mountScreen();
+    const row = await waitForElement(container, '[data-physical-device="R5CT1234"]');
     await act(async () => rowButton(row, "Control: Off")!.click());
     await vi.waitFor(() => expect(container.querySelector('[role="alert"]')?.textContent).toContain("Not a physical Android phone"));
     expect(rowButton(row, "Control: Off")?.disabled).toBe(false);
   });
 
   it("handles physical device discovery failure gracefully and never fetches physical devices on remote targets", async () => {
-    const served = makeState({ devices: [] });
     let physicalFetches = 0;
-    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.endsWith("/api/device-hub/ticket")) {
-        return Response.json({ ticket: "t", expiresAtMs: 0, expiresInSecs: 60 });
-      }
-      if (url.endsWith("/api/device/physical-ios/devices")) {
+    serveDevices({
+      state: makeState({ devices: [] }),
+      physical() {
         physicalFetches += 1;
         return new Response("sidecar busy", { status: 503 });
-      }
-      return Response.json(served);
-    }) as typeof fetch;
-
+      },
+    });
     const container = mountScreen();
     await vi.waitFor(() => {
       expect(container.querySelector("[data-physical-devices-error]")).not.toBeNull();
@@ -453,32 +433,17 @@ describe("DeviceSettingsScreen ($dev-design 3-card layout)", () => {
     cleanup?.();
     cleanup = null;
     physicalFetches = 0;
-    const remoteContainer = document.createElement("div");
-    document.body.append(remoteContainer);
-    const remoteRoot = createRoot(remoteContainer);
-    act(() => {
-      remoteRoot.render(
-        <V1Boundary>
-          <DeviceSettingsScreen target={{ kind: "remote", label: "mac-studio" }} projectTitles={{}} />
-        </V1Boundary>,
-      );
-    });
-    cleanup = () => {
-      act(() => remoteRoot.unmount());
-      remoteContainer.remove();
-    };
+    const remoteContainer = mountScreen({ kind: "remote", label: "mac-studio" });
     expect(remoteContainer.querySelector("[data-device-settings-remote]")?.textContent).toContain("mac-studio");
     expect(remoteContainer.querySelector("[data-physical-devices-list]")).toBeNull();
     expect(physicalFetches).toBe(0);
   });
 
   it("does not report physical Apple ready when discovery fails", async () => {
-    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.endsWith("/api/device-hub/ticket")) return Response.json({ ticket: "t", expiresAtMs: 0, expiresInSecs: 60 });
-      if (url.endsWith("/api/device/physical-ios/devices")) return new Response("unavailable", { status: 503 });
-      return Response.json(makeState({ devices: [] }));
-    }) as typeof fetch;
+    serveDevices({
+      state: () => makeState({ devices: [] }),
+      physical: () => new Response("unavailable", { status: 503 }),
+    });
     const container = mountScreen();
     await vi.waitFor(() => expect(container.querySelector("[data-physical-devices-error]")).not.toBeNull());
     const row = [...container.querySelectorAll("#device-platform-support div")].find((el) => el.textContent?.startsWith("Physical iPhone & iPad"));
@@ -486,43 +451,41 @@ describe("DeviceSettingsScreen ($dev-design 3-card layout)", () => {
     expect(row?.textContent).toContain("Not detected");
   });
 
-  it("renders the opt-in secure Android screen curtain defaulting OFF and sends phoneSecureScreenCurtain", async () => {
-    let phoneSecureScreenCurtain = false;
-    const configureBodies: Array<Record<string, unknown>> = [];
-    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = String(input);
-      if (url.endsWith("/api/device-hub/ticket")) {
-        return Response.json({ ticket: "t", expiresAtMs: 0, expiresInSecs: 60 });
-      }
-      if (url.endsWith("/api/device/physical-ios/devices")) {
-        return Response.json({ devices: [] });
-      }
-      if (url.endsWith("/api/device/configure")) {
-        const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
-        configureBodies.push(body);
-        if (typeof body.phoneSecureScreenCurtain === "boolean") {
-          phoneSecureScreenCurtain = body.phoneSecureScreenCurtain;
-        }
-      }
-      return Response.json({ ...makeState({ agentAccessEnabled: true }), phoneSecureScreenCurtain });
-    }) as typeof fetch;
+  const disabled = (el: HTMLElement) => el.hasAttribute("disabled") || el.hasAttribute("data-disabled");
+  const isSwitchDisabled = (el: HTMLElement) => disabled(el) || el.getAttribute("aria-disabled") === "true";
 
-    const container = mountScreen();
-    const { row, toggle } = await vi.waitFor(() => {
-      const found = container.querySelector<HTMLElement>("#device-phone-secure-screen-curtain");
-      expect(found).not.toBeNull();
-      const sw = found!.querySelector<HTMLElement>('[role="switch"]');
-      expect(sw).not.toBeNull();
-      expect(sw!.hasAttribute("disabled") || sw!.hasAttribute("data-disabled")).toBe(false);
-      return { row: found!, toggle: sw! };
+  function mountOptIn(key: "phoneSecureScreenCurtain" | "blockSensitiveApps", selector: string) {
+    let enabled = false;
+    const bodies: Record<string, unknown>[] = [];
+    serveDevices({
+      state: () => makeState({ agentAccessEnabled: true, [key]: enabled }),
+      configure(body) {
+        bodies.push(body);
+        const value = body[key];
+        if (typeof value === "boolean") enabled = value;
+      },
     });
+    const container = mountScreen();
+    return vi.waitFor(() => {
+      const row = container.querySelector<HTMLElement>(selector);
+      expect(row).not.toBeNull();
+      const toggle = row!.querySelector<HTMLElement>('[role="switch"]');
+      expect(toggle).not.toBeNull();
+      expect(key === "blockSensitiveApps" ? isSwitchDisabled(toggle!) : disabled(toggle!)).toBe(false);
+      return { row: row!, toggle: toggle!, configureBodies: bodies };
+    });
+  }
+
+  it("renders the opt-in secure Android screen curtain defaulting OFF and sends phoneSecureScreenCurtain", async () => {
+    const { row, toggle, configureBodies } = await mountOptIn(
+      "phoneSecureScreenCurtain",
+      "#device-phone-secure-screen-curtain",
+    );
     expect(toggle.getAttribute("aria-checked")).toBe("false");
     expect(row.textContent).toContain("Curtain secure Android screens");
     expect(row.textContent).toContain("Allowed by default");
 
-    await act(async () => {
-      toggle.click();
-    });
+    await act(async () => toggle.click());
     await vi.waitFor(() => {
       expect(configureBodies).toContainEqual({ phoneSecureScreenCurtain: true });
       expect(toggle.getAttribute("aria-checked")).toBe("true");
@@ -530,52 +493,13 @@ describe("DeviceSettingsScreen ($dev-design 3-card layout)", () => {
     });
   });
 
-
   it("renders opt-in Block sensitive apps toggle defaulting OFF and sends blockSensitiveApps via /api/device/configure", async () => {
-    let blockSensitiveApps = false;
-    const configureBodies: Array<Record<string, unknown>> = [];
-    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = String(input);
-      if (url.endsWith("/api/device-hub/ticket")) {
-        return Response.json({ ticket: "t", expiresAtMs: 0, expiresInSecs: 60 });
-      }
-      if (url.endsWith("/api/device/physical-ios/devices")) {
-        return Response.json({ devices: [] });
-      }
-      if (url.endsWith("/api/device/configure")) {
-        const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
-        configureBodies.push(body);
-        if (typeof body.blockSensitiveApps === "boolean") {
-          blockSensitiveApps = body.blockSensitiveApps;
-        }
-      }
-      return Response.json({
-        ...makeState({ agentAccessEnabled: true }),
-        blockSensitiveApps,
-      });
-    }) as typeof fetch;
-
-    const container = mountScreen();
-    const isSwitchDisabled = (el: HTMLElement) =>
-      el.hasAttribute("disabled") ||
-      el.getAttribute("aria-disabled") === "true" ||
-      el.hasAttribute("data-disabled");
-
-    const { row, toggle } = await vi.waitFor(() => {
-      const found = container.querySelector<HTMLElement>("#device-block-sensitive-apps");
-      expect(found).not.toBeNull();
-      const sw = found!.querySelector<HTMLElement>('[role="switch"]');
-      expect(sw).not.toBeNull();
-      expect(isSwitchDisabled(sw!)).toBe(false);
-      return { row: found!, toggle: sw! };
-    });
+    const { row, toggle, configureBodies } = await mountOptIn("blockSensitiveApps", "#device-block-sensitive-apps");
     expect(toggle.getAttribute("aria-checked")).toBe("false");
     expect(row.textContent).toContain("Allowed by default");
     expect(row.textContent).toContain("Apps are allowed by default");
 
-    await act(async () => {
-      toggle.click();
-    });
+    await act(async () => toggle.click());
     await vi.waitFor(() => {
       expect(configureBodies).toContainEqual({ blockSensitiveApps: true });
       expect(toggle.getAttribute("aria-checked")).toBe("true");
@@ -607,24 +531,14 @@ describe("physical iPhone discovery recovery (issue 5564)", () => {
     );
 
   function serve(physical: () => Response | Promise<Response>) {
-    const served = makeState({ devices: [] });
-    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.endsWith("/api/device-hub/ticket")) return Response.json({ ticket: "t", expiresAtMs: 0, expiresInSecs: 60 });
-      if (url.endsWith("/api/device/physical-ios/devices")) return physical();
-      return Response.json(served);
-    }) as typeof fetch;
+    serveDevices({ state: makeState({ devices: [] }), physical });
   }
 
   it("names the usbmuxd step beside Refresh, and clears it once Refresh reads the list", async () => {
     let answer: () => Response = usbmuxd503;
     serve(() => answer());
     const container = mountScreen();
-    const block = await vi.waitFor(() => {
-      const found = container.querySelector<HTMLElement>("[data-physical-devices-error]");
-      expect(found).not.toBeNull();
-      return found!;
-    });
+    const block = await waitForElement(container, "[data-physical-devices-error]");
     expect(block.querySelector('[data-physical-recovery="usbmuxd_unreachable"]')?.textContent).toBe(USBMUXD_STEP);
     const refresh = [...block.querySelectorAll("button")].find((button) => button.textContent === "Refresh");
     expect(refresh).toBeDefined();
@@ -637,11 +551,7 @@ describe("physical iPhone discovery recovery (issue 5564)", () => {
   it("keeps the generic next step for an older host's 503 and for a recovery id it does not know", async () => {
     serve(() => Response.json({ ok: false, code: "sidecar_unavailable", message: "Device service unavailable" }, { status: 503 }));
     const container = mountScreen();
-    const step = await vi.waitFor(() => {
-      const found = container.querySelector<HTMLElement>("[data-physical-recovery]");
-      expect(found).not.toBeNull();
-      return found!;
-    });
+    const step = await waitForElement(container, "[data-physical-recovery]");
     expect(step.dataset.physicalRecovery).toBe("retry");
     expect(step.textContent).toBe(RETRY_STEP);
     expect(container.textContent).not.toContain("usbmuxd");

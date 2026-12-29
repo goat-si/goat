@@ -11,6 +11,24 @@ import {
   type PullRequestBodySegment,
 } from "./pullRequestMarkdown.ts";
 
+type Prose = Extract<PullRequestBodySegment, { kind: "markdown" }>;
+const prose = (segments: ReadonlyArray<PullRequestBodySegment>): Prose[] =>
+  segments.flatMap((segment) =>
+    segment.kind === "markdown"
+      ? [segment]
+      : segment.kind === "table"
+        ? segment.rows.flat().flatMap((cell) => prose(cell.segments))
+        : [],
+  );
+
+function firstMarkdown(text: string): PullRequestBodySegment {
+  return { id: "markdown:0", kind: "markdown", text, sourceOffset: 0 };
+}
+
+function videoSegment(index: number, url: string): PullRequestBodySegment {
+  return { id: `attachment:${index}`, kind: "attachment", url, media: "video" };
+}
+
 describe("pull request body segmentation", () => {
   // GitHub writes a dropped image into the body as an `<img>` tag, so a bare attachment link on
   // its own line is the shape it uses for a video — every one sampled in the wild was one.
@@ -20,13 +38,8 @@ describe("pull request body segmentation", () => {
         "Before\n\nhttps://github.com/user-attachments/assets/2f8c1a90-1b2c-4d5e-8f90-abcdef123456\n\nAfter",
       ),
     ).toEqual([
-      { id: "markdown:0", kind: "markdown", text: "Before", sourceOffset: 0 },
-      {
-        id: "attachment:1",
-        kind: "attachment",
-        url: "https://github.com/user-attachments/assets/2f8c1a90-1b2c-4d5e-8f90-abcdef123456",
-        media: "video",
-      },
+      firstMarkdown("Before"),
+      videoSegment(1, "https://github.com/user-attachments/assets/2f8c1a90-1b2c-4d5e-8f90-abcdef123456"),
       { id: "markdown:2", kind: "markdown", text: "After", sourceOffset: 89 },
     ]);
   });
@@ -34,15 +47,6 @@ describe("pull request body segmentation", () => {
   it("places each prose run at its offset in the body, including inside a media table", () => {
     const body =
       '\n\n- [ ] Before\r\n\nhttps://example.com/shot.png\n\n\n<video controls>\n  <source src="https://example.com/a.mp4">\n</video>\n    - [ ] code\n- [x] After\n\r\n<table>\r\n<tr><td>\r\n\r\n- [ ] In a cell\r\n\r\n</td><td>\r\n\r\nhttps://example.com/b.mp4\r\n\r\n</td></tr>\r\n</table>\r\n- [ ] Last\n';
-    type Prose = Extract<PullRequestBodySegment, { kind: "markdown" }>;
-    const prose = (segments: ReadonlyArray<PullRequestBodySegment>): Prose[] =>
-      segments.flatMap((segment) =>
-        segment.kind === "markdown"
-          ? [segment]
-          : segment.kind === "table"
-            ? segment.rows.flat().flatMap((cell) => prose(cell.segments))
-            : [],
-      );
     const runs = prose(splitPullRequestBody(body));
     expect(runs.map((segment) => segment.text)).toEqual([
       "- [ ] Before",
@@ -63,107 +67,73 @@ describe("pull request body segmentation", () => {
         '<video controls>\n  <source src="https://example.com/a.webm">\n</video>',
       ),
     ).toEqual([
-      {
-        id: "attachment:0",
-        kind: "attachment",
-        url: "https://example.com/a.webm",
-        media: "video",
-      },
+      videoSegment(0, "https://example.com/a.webm"),
     ]);
   });
 
   it("leaves the img tag GitHub writes for a dropped image as markdown", () => {
     const body =
       '<img width="1414" alt="image" src="https://github.com/user-attachments/assets/7195f963-51a9-4331-be74-3e06be760422" />';
-    expect(splitPullRequestBody(body)).toEqual([
-      { id: "markdown:0", kind: "markdown", text: body, sourceOffset: 0 },
-    ]);
+    expect(splitPullRequestBody(body)).toEqual([firstMarkdown(body)]);
   });
 
   it("leaves an ordinary link alone, whether it is bare or written as markdown", () => {
     const body = "https://example.com/page\n\n[the docs](https://example.com/docs)";
-    expect(splitPullRequestBody(body)).toEqual([
-      { id: "markdown:0", kind: "markdown", text: body, sourceOffset: 0 },
-    ]);
+    expect(splitPullRequestBody(body)).toEqual([firstMarkdown(body)]);
   });
 
   it("never lifts a link inside fenced code out of it", () => {
     const body = "```\nhttps://example.com/demo.mp4\n```";
-    expect(splitPullRequestBody(body)).toEqual([
-      { id: "markdown:0", kind: "markdown", text: body, sourceOffset: 0 },
-    ]);
+    expect(splitPullRequestBody(body)).toEqual([firstMarkdown(body)]);
   });
 
   // GitHub keeps CRLF in a body written in its web editor.
   it("recognizes fences in a body with CRLF line endings", () => {
     const body = "```\r\nhttps://example.com/demo.mp4\r\n```";
-    expect(splitPullRequestBody(body)).toEqual([
-      { id: "markdown:0", kind: "markdown", text: body, sourceOffset: 0 },
-    ]);
+    expect(splitPullRequestBody(body)).toEqual([firstMarkdown(body)]);
   });
 
   it("closes a CRLF fence, so a video after it still lifts out", () => {
     const code = '```html\r\n<video src="https://example.com/example.mp4"></video>\r\n```';
     expect(splitPullRequestBody(`${code}\r\n\r\nhttps://example.com/demo.mp4\r\n`)).toEqual([
-      { id: "markdown:0", kind: "markdown", text: code, sourceOffset: 0 },
-      {
-        id: "attachment:1",
-        kind: "attachment",
-        url: "https://example.com/demo.mp4",
-        media: "video",
-      },
+      firstMarkdown(code),
+      videoSegment(1, "https://example.com/demo.mp4"),
     ]);
   });
 
   it("does not let a different fence marker close an open fence", () => {
     const body = "```\n~~~\nhttps://example.com/demo.mp4\n```";
-    expect(splitPullRequestBody(body)).toEqual([
-      { id: "markdown:0", kind: "markdown", text: body, sourceOffset: 0 },
-    ]);
+    expect(splitPullRequestBody(body)).toEqual([firstMarkdown(body)]);
   });
 
   it("does not close a fence opened at the margin on a tab-indented marker", () => {
     const code = "```\n\t```\nhttps://example.com/sample.mp4\n```";
     expect(splitPullRequestBody(`${code}\n\nhttps://example.com/demo.mp4`)).toEqual([
-      { id: "markdown:0", kind: "markdown", text: code, sourceOffset: 0 },
-      {
-        id: "attachment:1",
-        kind: "attachment",
-        url: "https://example.com/demo.mp4",
-        media: "video",
-      },
+      firstMarkdown(code),
+      videoSegment(1, "https://example.com/demo.mp4"),
     ]);
     const listCode = "- List\n\n\t```md\n  https://example.com/sample.mp4\n\t```";
     expect(splitPullRequestBody(`${listCode}\n\nhttps://example.com/demo.mp4`)).toEqual([
-      { id: "markdown:0", kind: "markdown", text: listCode, sourceOffset: 0 },
-      {
-        id: "attachment:1",
-        kind: "attachment",
-        url: "https://example.com/demo.mp4",
-        media: "video",
-      },
+      firstMarkdown(listCode),
+      videoSegment(1, "https://example.com/demo.mp4"),
     ]);
   });
 
   it("keeps a video tag that shares its line with prose as markdown", () => {
     const body = 'Before <video src="https://example.com/a.mp4"></video> after';
-    expect(splitPullRequestBody(body)).toEqual([
-      { id: "markdown:0", kind: "markdown", text: body, sourceOffset: 0 },
-    ]);
+    expect(splitPullRequestBody(body)).toEqual([firstMarkdown(body)]);
     const captioned = '<video src="https://example.com/a.mp4"></video> Before the fix\n\nIt opens.';
     expect(
       splitPullRequestBody(`${captioned}\n\n<video src="https://example.com/b.mp4"></video>`),
     ).toEqual([
-      { id: "markdown:0", kind: "markdown", text: captioned, sourceOffset: 0 },
-      { id: "attachment:1", kind: "attachment", url: "https://example.com/b.mp4", media: "video" },
+      firstMarkdown(captioned),
+      videoSegment(1, "https://example.com/b.mp4"),
     ]);
   });
 
   it("treats an info-string fence as a nested opener, not a close", () => {
     const body = "```\n```javascript\nhttps://example.com/demo.mp4\n```";
-    expect(splitPullRequestBody(body)).toEqual([
-      { id: "markdown:0", kind: "markdown", text: body, sourceOffset: 0 },
-    ]);
+    expect(splitPullRequestBody(body)).toEqual([firstMarkdown(body)]);
   });
 
   it("does not open a fence on a line of inline triple-backtick code", () => {
@@ -173,35 +143,24 @@ describe("pull request body segmentation", () => {
         `\`\`\`npm test\`\`\` passes.\n\nhttps://example.com/demo.mp4\n\n${code}`,
       ),
     ).toEqual([
-      { id: "markdown:0", kind: "markdown", text: "```npm test``` passes.", sourceOffset: 0 },
-      {
-        id: "attachment:1",
-        kind: "attachment",
-        url: "https://example.com/demo.mp4",
-        media: "video",
-      },
+      firstMarkdown("```npm test``` passes."),
+      videoSegment(1, "https://example.com/demo.mp4"),
       { id: "markdown:2", kind: "markdown", text: code, sourceOffset: 54 },
     ]);
     const multilineSpan = "```foo`\nhttps://example.com/demo.mp4\nbar```";
-    expect(splitPullRequestBody(multilineSpan)).toEqual([
-      { id: "markdown:0", kind: "markdown", text: multilineSpan, sourceOffset: 0 },
-    ]);
+    expect(splitPullRequestBody(multilineSpan)).toEqual([firstMarkdown(multilineSpan)]);
   });
 
   it("leaves an indented code line alone even when it is only a video link", () => {
     const body = "    https://example.com/demo.mp4";
-    expect(splitPullRequestBody(body)).toEqual([
-      { id: "markdown:0", kind: "markdown", text: body, sourceOffset: 0 },
-    ]);
+    expect(splitPullRequestBody(body)).toEqual([firstMarkdown(body)]);
   });
 
   it("leaves an unclosed video tag as prose without eating the rest of the body", () => {
     const body = ['<video src="https://example.com/a.mp4">', "still prose", "more prose"].join(
       "\n",
     );
-    expect(splitPullRequestBody(body)).toEqual([
-      { id: "markdown:0", kind: "markdown", text: body, sourceOffset: 0 },
-    ]);
+    expect(splitPullRequestBody(body)).toEqual([firstMarkdown(body)]);
   });
 
   it.each([
@@ -209,16 +168,12 @@ describe("pull request body segmentation", () => {
     ["a run of unclosed video tags", `${"<video ".repeat(150_000)}</video>`],
     ["a run of backticks before a line separator", `${"`".repeat(100_000)}\u2028x`],
   ])("splits %s in one pass", (_case, body) => {
-    expect(splitPullRequestBody(body)).toEqual([
-      { id: "markdown:0", kind: "markdown", text: body, sourceOffset: 0 },
-    ]);
+    expect(splitPullRequestBody(body)).toEqual([firstMarkdown(body)]);
   });
 
   it("refuses a non-http source rather than making a link out of it", () => {
     const body = '<video src="javascript:alert(1)"></video>';
-    expect(splitPullRequestBody(body)).toEqual([
-      { id: "markdown:0", kind: "markdown", text: body, sourceOffset: 0 },
-    ]);
+    expect(splitPullRequestBody(body)).toEqual([firstMarkdown(body)]);
   });
 });
 
@@ -226,17 +181,9 @@ describe("reference links around lifted media", () => {
   const recording =
     "https://github.com/user-attachments/assets/2f8c1a90-1b2c-4d5e-8f90-abcdef123456";
   const parser = unified().use(remarkParse).use(remarkGfm);
-  const prose = (segments: ReadonlyArray<PullRequestBodySegment>): string[] =>
-    segments.flatMap((segment) =>
-      segment.kind === "markdown"
-        ? [segment.text]
-        : segment.kind === "table"
-          ? segment.rows.flat().flatMap((cell) => prose(cell.segments))
-          : [],
-    );
   // Each segment renders as its own document; the first definition of a label wins, as in mdast-util-to-hast.
   const referenceLinks = (body: string) =>
-    prose(splitPullRequestBody(body)).flatMap((text) => {
+    prose(splitPullRequestBody(body)).flatMap(({ text }) => {
       const definitions = new Map<string, string>();
       const references: Array<{ identifier: string; text: string }> = [];
       const visit = (node: Root | RootContent) => {
@@ -342,17 +289,13 @@ describe("media on custom hosts", () => {
     "[Open report](https://example.com/report?file=demo.mp4)",
     "https://example.com/report#demo.png",
   ])("keeps %s a link when only its query or fragment names media", (body) => {
-    expect(splitPullRequestBody(body)).toEqual([
-      { id: "markdown:0", kind: "markdown", text: body, sourceOffset: 0 },
-    ]);
+    expect(splitPullRequestBody(body)).toEqual([firstMarkdown(body)]);
   });
 
   it("keeps inline links and media examples in code as prose", () => {
     const body =
       "See [recording](https://drop.example.com/a.mp4) for context.\n\n```md\nhttps://drop.example.com/a.png\n```";
-    expect(splitPullRequestBody(body)).toEqual([
-      { id: "markdown:0", kind: "markdown", text: body, sourceOffset: 0 },
-    ]);
+    expect(splitPullRequestBody(body)).toEqual([firstMarkdown(body)]);
   });
 });
 
@@ -416,9 +359,7 @@ describe("media tables", () => {
 
   it("leaves a table without media links as markdown", () => {
     const body = "<table>\n<tr><td>a</td><td>b</td></tr>\n</table>";
-    expect(splitPullRequestBody(body)).toEqual([
-      { id: "markdown:0", kind: "markdown", text: body, sourceOffset: 0 },
-    ]);
+    expect(splitPullRequestBody(body)).toEqual([firstMarkdown(body)]);
   });
 
   it.each([
@@ -449,8 +390,8 @@ describe("media tables", () => {
   ])("splits a media table with %s line by line, as before", (_name, open, close) => {
     const body = `${open}\n\n${video}\n\n${close}`;
     expect(splitPullRequestBody(body)).toEqual([
-      { id: "markdown:0", kind: "markdown", text: open, sourceOffset: 0 },
-      { id: "attachment:1", kind: "attachment", url: video, media: "video" },
+      firstMarkdown(open),
+      videoSegment(1, video),
       ...(close
         ? [
             {

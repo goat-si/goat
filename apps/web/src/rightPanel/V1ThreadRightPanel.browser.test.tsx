@@ -8,7 +8,7 @@ import { afterEach, expect, it } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { useRightPanelStore } from "../rightPanelStore";
 import { V1Boundary } from "../V1Boundary";
-import { rightPanelThreadRef, V1ThreadRightPanel } from "./V1ThreadRightPanel";
+import { rightPanelThreadRef, V1ThreadRightPanel, type V1ThreadRightPanelProps } from "./V1ThreadRightPanel";
 import { resetSideChatUnread } from "./sideChatUnread";
 import { thread_card__example } from "../../../../packages/contracts-rs/test/fixtures.gen.ts";
 import type { ThreadCard } from "@goat2/contracts-rs";
@@ -25,7 +25,7 @@ afterEach(() => {
   resetSideChatUnread();
 });
 
-async function mount(rowWidth: number, options: { readonly fullPane?: boolean } = {}) {
+function panelRow(rowWidth: number, flex = "1 1 0%") {
   const row = document.createElement("div");
   row.style.cssText = `display:flex;width:${rowWidth}px;height:600px`;
   document.body.append(row);
@@ -34,11 +34,19 @@ async function mount(rowWidth: number, options: { readonly fullPane?: boolean } 
     root.unmount();
     row.remove();
   });
-  root.render(
-    <V1Boundary style={{ display: "flex", flex: "1 1 0%", height: "100%", minWidth: 0, ["--workspace-topbar-height" as string]: "40px" }}>
-      <V1ThreadRightPanel threadId={THREAD} cwd="/tmp/p3w" container={row} fullPane={options.fullPane} />
-    </V1Boundary>,
-  );
+  function render(props: Omit<V1ThreadRightPanelProps, "container" | "cwd">) {
+    root.render(
+      <V1Boundary style={{ display: "flex", flex, height: "100%", minWidth: 0, ["--workspace-topbar-height" as string]: "40px" }}>
+        <V1ThreadRightPanel cwd="/tmp/p3w" container={row} {...props} />
+      </V1Boundary>,
+    );
+  }
+  return { row, render };
+}
+
+async function mount(rowWidth: number, options: { readonly fullPane?: boolean } = {}) {
+  const { row, render } = panelRow(rowWidth);
+  render({ threadId: THREAD, fullPane: options.fullPane });
   await expect.poll(() => document.querySelector("[data-right-panel-tabbar]")).not.toBeNull();
   return row;
 }
@@ -49,10 +57,23 @@ function openTerminals(count: number) {
   store.setMaximized(ref, true);
 }
 
+function openSidePanel() {
+  openTerminals(1);
+  useRightPanelStore.getState().setMaximized(ref, false);
+}
+
+function savedPanel() {
+  const panels = useRightPanelStore.getState().byThreadKey;
+  return panels[Object.keys(panels).find((key) => key.endsWith(THREAD))!];
+}
+
 const tabs = (row: HTMLElement) => [...row.querySelectorAll<HTMLElement>('[role="tab"]')];
 // The visual tab is the wrapper that holds the tab and its audio / close buttons.
 const widths = (row: HTMLElement) =>
   tabs(row).map((tab) => Math.round((tab.closest<HTMLElement>("[data-right-panel-tab]") ?? tab).getBoundingClientRect().width));
+const barControls = (bar: HTMLElement) => [...bar.querySelectorAll("button")]
+  .filter((button) => !button.closest("[data-right-panel-tab]"))
+  .map((button) => button.getAttribute("aria-label"));
 const arrows = (row: HTMLElement) => row.querySelector('[aria-label="Scroll panel tabs"]');
 
 it("shrinks seven tabs to one equal width and shows arrows only once tabs reach the 96px floor", async () => {
@@ -75,8 +96,7 @@ it("keeps tabs at 192px when there is room, and the top row holds only tabs, +, 
   const row = await mount(1100);
   await expect.poll(() => widths(row)).toEqual([192, 192]);
   const bar = row.querySelector<HTMLElement>("[data-right-panel-tabbar]")!;
-  const buttons = [...bar.querySelectorAll<HTMLElement>("button")].filter((button) => !button.closest("[data-right-panel-tab]"));
-  expect(buttons.map((button) => button.getAttribute("aria-label"))).toEqual([
+  expect(barControls(bar)).toEqual([
     "Add panel surface",
     "Restore panel size",
     "Toggle right panel",
@@ -85,14 +105,10 @@ it("keeps tabs at 192px when there is room, and the top row holds only tabs, +, 
 
 it("keeps the panel toggle last when open and hides maximize when closed", async () => {
   await page.viewport(1280, 800);
-  openTerminals(1);
-  useRightPanelStore.getState().setMaximized(ref, false);
+  openSidePanel();
   const row = await mount(1100);
   const bar = row.querySelector<HTMLElement>("[data-right-panel-tabbar]")!;
-  const controls = () => [...bar.querySelectorAll<HTMLButtonElement>("button")]
-    .filter((button) => !button.closest("[data-right-panel-tab]"))
-    .map((button) => button.getAttribute("aria-label"));
-  expect(controls().slice(-2)).toEqual(["Maximize panel", "Toggle right panel"]);
+  expect(barControls(bar).slice(-2)).toEqual(["Maximize panel", "Toggle right panel"]);
   await userEvent.click(bar.querySelector<HTMLButtonElement>('[aria-label="Toggle right panel"]')!);
   await expect.poll(() => row.querySelector('[aria-label="Maximize panel"]')).toBeNull();
   expect(row.querySelector('[data-right-panel-tabbar]')).toBeNull();
@@ -117,14 +133,13 @@ it("closes a tab on middle click and opens a tab only on Enter after arrow focus
 it("becomes a sheet below 980px (v1 rightPanelLayout.ts) and closes from the sheet", async () => {
   await page.viewport(900, 700);
   try {
-    openTerminals(1);
-    useRightPanelStore.getState().setMaximized(ref, false);
+    openSidePanel();
     const row = await mount(800);
     const sheet = () => document.querySelector<HTMLElement>('[data-preview-panel-mode="sheet"]');
     await expect.poll(sheet).not.toBeNull();
     expect(row.querySelector('[data-preview-panel-mode="inline"]')).toBeNull();
     await userEvent.click(document.querySelector<HTMLElement>('[aria-label="Toggle right panel"]')!);
-    await expect.poll(() => useRightPanelStore.getState().byThreadKey[Object.keys(useRightPanelStore.getState().byThreadKey).find((key) => key.endsWith(THREAD))!]?.isOpen).toBe(false);
+    await expect.poll(() => savedPanel()?.isOpen).toBe(false);
   } finally {
     await page.viewport(1280, 800);
   }
@@ -133,43 +148,42 @@ it("becomes a sheet below 980px (v1 rightPanelLayout.ts) and closes from the she
 // Owner 2026-12-09: the Artifacts page has no chat column, so its panel (fullPane) fills the whole row; a thread's panel
 // stays a capped side panel with its resize handle and Maximize control.
 const shell = (row: HTMLElement) => row.querySelector<HTMLElement>('[data-preview-panel-mode="inline"]');
+const width = (row: HTMLElement) => Math.round(shell(row)!.getBoundingClientRect().width);
 const controlLabels = (row: HTMLElement) => [...row.querySelectorAll<HTMLElement>("[data-right-panel-tabbar] button")]
   .filter((button) => !button.closest("[data-right-panel-tab]"))
   .map((button) => button.getAttribute("aria-label"));
 
 it("fills its row as a full pane, with no resize handle or Maximize, where a side panel keeps its cap", async () => {
   await page.viewport(1280, 800);
-  openTerminals(1);
-  useRightPanelStore.getState().setMaximized(ref, false);
+  openSidePanel();
   const side = await mount(1100);
   await expect.poll(() => shell(side)).not.toBeNull();
   // The side panel: at most the row minus the chat column's 360px, with its handle and Maximize.
-  expect(Math.round(shell(side)!.getBoundingClientRect().width)).toBeLessThanOrEqual(1100 - 360);
+  expect(width(side)).toBeLessThanOrEqual(1100 - 360);
   expect(side.querySelector("[data-resize-handle]")).not.toBeNull();
   expect(controlLabels(side)).toContain("Maximize panel");
   for (const cleanup of cleanups.splice(0)) cleanup();
 
   const full = await mount(1100, { fullPane: true });
   await expect.poll(() => shell(full)).not.toBeNull();
-  await expect.poll(() => Math.round(shell(full)!.getBoundingClientRect().width)).toBe(1100);
+  await expect.poll(() => width(full)).toBe(1100);
   expect(shell(full)!.dataset.previewPanelMaximized).toBe("true");
   expect(full.querySelector("[data-resize-handle]")).toBeNull();
   expect(controlLabels(full)).not.toContain("Maximize panel");
   expect(controlLabels(full)).not.toContain("Restore panel size");
   expect(controlLabels(full).at(-1)).toBe("Toggle right panel");
   // The saved Maximize state stays off: full pane is the page's layout, not a toggle it stores.
-  expect(useRightPanelStore.getState().byThreadKey[Object.keys(useRightPanelStore.getState().byThreadKey).find((key) => key.endsWith(THREAD))!]?.maximized).not.toBe(true);
+  expect(savedPanel()?.maximized).not.toBe(true);
 });
 
 it("stays inline and full width as a full pane below 980px, where a side panel becomes a sheet", async () => {
   await page.viewport(900, 700);
   try {
-    openTerminals(1);
-    useRightPanelStore.getState().setMaximized(ref, false);
+    openSidePanel();
     const row = await mount(700, { fullPane: true });
     await expect.poll(() => shell(row)).not.toBeNull();
     expect(document.querySelector('[data-preview-panel-mode="sheet"]')).toBeNull();
-    await expect.poll(() => Math.round(shell(row)!.getBoundingClientRect().width)).toBe(700);
+    await expect.poll(() => width(row)).toBe(700);
   } finally {
     await page.viewport(1280, 800);
   }
@@ -185,8 +199,7 @@ it("offers live launcher surfaces (including Device, excluding pull requests unt
 });
 
 it("leaves mod+t to a focused terminal and opens the + menu otherwise (v1 rightPanel.new when !terminalFocus)", async () => {
-  openTerminals(1);
-  useRightPanelStore.getState().setMaximized(ref, false);
+  openSidePanel();
   const row = await mount(1100);
   const drawer = document.createElement("div");
   drawer.dataset.terminalOwner = "drawer";
@@ -209,9 +222,7 @@ it("drags the panel down to 320px (v1: 360) and keeps that width for every threa
   await page.viewport(1280, 800);
   localStorage.removeItem("goat:preview-panel-width");
   cleanups.push(() => localStorage.removeItem("goat:preview-panel-width"));
-  const width = (row: HTMLElement) => Math.round(row.querySelector<HTMLElement>('[data-preview-panel-mode="inline"]')!.getBoundingClientRect().width);
-  openTerminals(1);
-  useRightPanelStore.getState().setMaximized(ref, false);
+  openSidePanel();
   const first = await mount(1200);
   await expect.poll(() => width(first)).toBe(540);
   // A real pointer drag on v1's resize handle (left edge) far to the right: the width stops at the minimum.
@@ -228,38 +239,51 @@ it("drags the panel down to 320px (v1: 360) and keeps that width for every threa
   const other = rightPanelThreadRef("p3w-other-thread");
   cleanups.push(() => useRightPanelStore.getState().removeThread(other));
   useRightPanelStore.getState().openTerminal(other, "term-1");
-  const row = document.createElement("div");
-  row.style.cssText = "display:flex;width:1200px;height:600px";
-  document.body.append(row);
-  const root = createRoot(row);
-  cleanups.push(() => { root.unmount(); row.remove(); });
-  root.render(
-    <V1Boundary style={{ display: "flex", flex: "none", height: "100%", minWidth: 0, ["--workspace-topbar-height" as string]: "40px" }}>
-      <V1ThreadRightPanel threadId="p3w-other-thread" cwd="/tmp/p3w" container={row} />
-    </V1Boundary>,
-  );
+  const { row, render } = panelRow(1200, "none");
+  render({ threadId: "p3w-other-thread" });
   await expect.poll(() => row.querySelector('[data-preview-panel-mode="inline"]') && width(row)).toBe(320);
 });
 
-it("shows side chat tabs as Side N with the parent in the tooltip, opens one as a full thread and adds one from + (PRD part3/side-chat.md)", async () => {
-  await page.viewport(1280, 800);
+type SideChatActions = Pick<V1ThreadRightPanelProps, "onOpenSideChatThread" | "onNewSideChat" | "onRestoreSideChat">;
+
+function sideChatPanel(count: 1 | 2 | 3, activateSecond = false) {
   const store = useRightPanelStore.getState();
   store.openSideChat(ref, { threadId: "side-a", title: "Side 1" });
-  store.openSideChat(ref, { threadId: "side-b", title: "Side 2" });
+  if (count >= 2) store.openSideChat(ref, { threadId: "side-b", title: "Side 2" });
+  if (count === 3) store.openSideChat(ref, { threadId: "side-c", title: "Side 3" });
+  if (activateSecond) store.activateSurface(ref, "side-chat:side-b");
   store.setMaximized(ref, true);
+  const panel = panelRow(1100);
+  const render = (cards: Record<string, ThreadCard>, actions: SideChatActions = {}) => panel.render({
+    threadId: THREAD,
+    sideChat: (id) => <div data-side-body={id} />,
+    sideChatParent: { card: PARENT, cards: { [PARENT.id]: PARENT, ...cards } },
+    ...actions,
+  });
+  return { row: panel.row, render };
+}
+
+function answerPanel(count: 2 | 3) {
+  const { row, render } = sideChatPanel(count, true);
+  const side = (id: string, answer: string): ThreadCard => ({
+    ...PARENT, id, sideChatOf: PARENT.id, latestAnswerExcerpt: answer,
+  });
+  return {
+    row,
+    render: (a: string, b = "") => render({ "side-a": side("side-a", a), "side-b": side("side-b", b) }),
+    dots: () => tabs(row).map((tab) => tab.querySelector("[data-unread-dot]") !== null),
+  };
+}
+
+it("shows side chat tabs as Side N with the parent in the tooltip, opens one as a full thread and adds one from + (PRD part3/side-chat.md)", async () => {
+  await page.viewport(1280, 800);
+  const { row, render } = sideChatPanel(2);
   const opened: string[] = [];
   let added = 0;
-  const row = document.createElement("div");
-  row.style.cssText = "display:flex;width:1100px;height:600px";
-  document.body.append(row);
-  const root = createRoot(row);
-  cleanups.push(() => { root.unmount(); row.remove(); });
-  root.render(
-    <V1Boundary style={{ display: "flex", flex: "1 1 0%", height: "100%", minWidth: 0, ["--workspace-topbar-height" as string]: "40px" }}>
-      <V1ThreadRightPanel threadId={THREAD} cwd="/tmp/p3w" container={row} sideChat={(id) => <div data-side-body={id} />}
-        sideChatParent={{ card: PARENT, cards: { [PARENT.id]: PARENT } }} onOpenSideChatThread={(id) => opened.push(id)} onNewSideChat={() => { added += 1; }} />
-    </V1Boundary>,
-  );
+  render({}, {
+    onOpenSideChatThread: (id) => opened.push(id),
+    onNewSideChat: () => { added += 1; },
+  });
   await expect.poll(() => tabs(row).map((tab) => tab.getAttribute("aria-label"))).toEqual(["Side 1", "Side 2"]);
   await userEvent.hover(tabs(row)[0]!.querySelector("span.truncate")!);
   await expect.poll(() => document.body.textContent?.includes("Side 1 · " + PARENT.title + " · Idle")).toBe(true);
@@ -276,24 +300,7 @@ it("shows side chat tabs as Side N with the parent in the tooltip, opens one as 
 });
 it("puts the unread dot on a hidden Side tab when its answer lands, never on the shown one, and clears it when shown (PRD part3/side-chat.md section 3)", async () => {
   await page.viewport(1280, 800);
-  const store = useRightPanelStore.getState();
-  store.openSideChat(ref, { threadId: "side-a", title: "Side 1" });
-  store.openSideChat(ref, { threadId: "side-b", title: "Side 2" });
-  store.activateSurface(ref, "side-chat:side-b");
-  store.setMaximized(ref, true);
-  const side = (id: string, answer: string) => ({ ...PARENT, id, sideChatOf: PARENT.id, latestAnswerExcerpt: answer }) as ThreadCard;
-  const row = document.createElement("div");
-  row.style.cssText = "display:flex;width:1100px;height:600px";
-  document.body.append(row);
-  const root = createRoot(row);
-  cleanups.push(() => { root.unmount(); row.remove(); });
-  const render = (a: string, b: string) => root.render(
-    <V1Boundary style={{ display: "flex", flex: "1 1 0%", height: "100%", minWidth: 0, ["--workspace-topbar-height" as string]: "40px" }}>
-      <V1ThreadRightPanel threadId={THREAD} cwd="/tmp/p3w" container={row} sideChat={(id) => <div data-side-body={id} />}
-        sideChatParent={{ card: PARENT, cards: { [PARENT.id]: PARENT, "side-a": side("side-a", a), "side-b": side("side-b", b) } }} />
-    </V1Boundary>,
-  );
-  const dots = () => tabs(row).map((tab) => tab.querySelector("[data-unread-dot]") !== null);
+  const { row, render, dots } = answerPanel(2);
   // Answers a side chat already has when first seen are not news.
   render("old answer", "");
   await expect.poll(() => tabs(row).map((tab) => tab.getAttribute("aria-label"))).toEqual(["Side 1", "Side 2"]);
@@ -313,26 +320,8 @@ it("puts the unread dot on a hidden Side tab when its answer lands, never on the
 });
 it("keeps an answer that lands while the panel is closed as a dot when it reopens, and shows none for a side chat without a card", async () => {
   await page.viewport(1280, 800);
-  const store = useRightPanelStore.getState();
-  store.openSideChat(ref, { threadId: "side-a", title: "Side 1" });
-  store.openSideChat(ref, { threadId: "side-b", title: "Side 2" });
-  store.openSideChat(ref, { threadId: "side-c", title: "Side 3" });
-  store.activateSurface(ref, "side-chat:side-b");
-  store.setMaximized(ref, true);
-  const side = (id: string, answer: string) => ({ ...PARENT, id, sideChatOf: PARENT.id, latestAnswerExcerpt: answer }) as ThreadCard;
-  const row = document.createElement("div");
-  row.style.cssText = "display:flex;width:1100px;height:600px";
-  document.body.append(row);
-  const root = createRoot(row);
-  cleanups.push(() => { root.unmount(); row.remove(); });
   // side-c has no card (its card has not arrived): never a dot.
-  const render = (a: string) => root.render(
-    <V1Boundary style={{ display: "flex", flex: "1 1 0%", height: "100%", minWidth: 0, ["--workspace-topbar-height" as string]: "40px" }}>
-      <V1ThreadRightPanel threadId={THREAD} cwd="/tmp/p3w" container={row} sideChat={(id) => <div data-side-body={id} />}
-        sideChatParent={{ card: PARENT, cards: { [PARENT.id]: PARENT, "side-a": side("side-a", a), "side-b": side("side-b", "") } }} />
-    </V1Boundary>,
-  );
-  const dots = () => tabs(row).map((tab) => tab.querySelector("[data-unread-dot]") !== null);
+  const { row, render, dots } = answerPanel(3);
   render("old answer");
   await expect.poll(() => tabs(row).length).toBe(3);
   await expect.poll(dots).toEqual([false, false, false]);
@@ -346,9 +335,7 @@ it("keeps an answer that lands while the panel is closed as a dot when it reopen
 
 it("keeps permanent Side N tab labels with 40-char auto-summary in tooltip and archived side-chats drawer", async () => {
   await page.viewport(1280, 800);
-  const store = useRightPanelStore.getState();
-  store.openSideChat(ref, { threadId: "side-a", title: "Side 1" });
-  store.setMaximized(ref, true);
+  const { row, render } = sideChatPanel(1);
   const liveCard = {
     ...PARENT,
     id: "side-a",
@@ -366,23 +353,9 @@ it("keeps permanent Side N tab labels with 40-char auto-summary in tooltip and a
     latestAnswerExcerpt: "Check how virtual list overscan behaves with collapsed snoozed rows",
   } as ThreadCard;
   const restored: Array<{ threadId: string; label: string }> = [];
-  const row = document.createElement("div");
-  row.style.cssText = "display:flex;width:1100px;height:600px";
-  document.body.append(row);
-  const root = createRoot(row);
-  cleanups.push(() => { root.unmount(); row.remove(); });
-  root.render(
-    <V1Boundary style={{ display: "flex", flex: "1 1 0%", height: "100%", minWidth: 0, ["--workspace-topbar-height" as string]: "40px" }}>
-      <V1ThreadRightPanel
-        threadId={THREAD}
-        cwd="/tmp/p3w"
-        container={row}
-        sideChat={(id) => <div data-side-body={id} />}
-        sideChatParent={{ card: PARENT, cards: { [PARENT.id]: PARENT, "side-a": liveCard, "side-b": archivedCard } }}
-        onRestoreSideChat={(threadId, label) => restored.push({ threadId, label })}
-      />
-    </V1Boundary>,
-  );
+  render({ "side-a": liveCard, "side-b": archivedCard }, {
+    onRestoreSideChat: (threadId, label) => restored.push({ threadId, label }),
+  });
   await expect.poll(() => tabs(row).map((tab) => tab.getAttribute("aria-label"))).toEqual(["Side 1"]);
   await userEvent.hover(tabs(row)[0]!.querySelector("span.truncate")!);
   await expect.poll(() =>

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act } from "react";
-import { createRoot, type Root } from "react-dom/client";
+import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { openExternalUrl } from "../surfaces.ts";
 import { setWebLocaleForTest } from "../i18n/index.ts";
@@ -18,7 +18,10 @@ import {
   startCloudAccountLogin,
   toAccountSessionState,
   toEarlyAccessSummary,
+  type CloudAccountStatusPayload,
   type CloudAccountStoreSnapshot,
+  type CloudEarlyAccessInfo,
+  type CloudLoginStartPayload,
 } from "./cloudAccountClient.ts";
 import { CloudAuthGate, type CloudAuthGateProps } from "./CloudAuthGate.tsx";
 
@@ -43,34 +46,104 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function mountGate(props: CloudAuthGateProps = {}): {
-  readonly container: HTMLDivElement;
-  readonly rerender: (next: CloudAuthGateProps) => void;
-} {
+function mountGate(props: CloudAuthGateProps = {}) {
   const container = document.createElement("div");
   document.body.appendChild(container);
-  const root: Root = createRoot(container);
+  const root = createRoot(container);
   cleanups.push(() => {
     act(() => root.unmount());
     container.remove();
   });
-  act(() => {
-    root.render(<CloudAuthGate {...props} />);
-  });
-  return {
-    container,
-    rerender: (next) => {
-      act(() => {
-        root.render(<CloudAuthGate {...next} />);
-      });
-    },
+  const rerender = (next: CloudAuthGateProps) => {
+    act(() => root.render(<CloudAuthGate {...next} />));
   };
+  rerender(props);
+  return { container, rerender };
+}
+
+function mountWithOpener(props: CloudAuthGateProps = {}) {
+  const opened: string[] = [];
+  const gate = mountGate({ ...props, onOpenExternalUrl: (url) => opened.push(url) });
+  return { ...gate, opened };
 }
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
     status,
     headers: { "Content-Type": "application/json" },
+  });
+}
+
+function anonymousStatus(): CloudAccountStatusPayload {
+  return {
+    authenticated: false,
+    authGateRequired: true,
+    status: "anonymous",
+    loginUrl: "https://auth.trygoat.ai",
+    providers: { google: "enabled", github: "disabled" },
+    account: null,
+    earlyAccess: null,
+  };
+}
+
+function activeAccess(overrides: Partial<CloudEarlyAccessInfo> = {}): CloudEarlyAccessInfo {
+  return {
+    status: "earlyAccess",
+    relayAllowed: true,
+    tier: "ultra",
+    hostsUsed: 1,
+    maxHosts: 100,
+    phonesUsed: 0,
+    maxPhones: null,
+    allowProxy: false,
+    monthlyCapBytes: null,
+    ...overrides,
+  };
+}
+
+function signedInStatus(accountId: string, email: string, earlyAccess = activeAccess()): CloudAccountStatusPayload {
+  return {
+    ...anonymousStatus(),
+    authenticated: true,
+    authGateRequired: false,
+    status: "signed_in",
+    account: { accountId, email, displayName: "Jun", provider: "google" },
+    earlyAccess,
+  };
+}
+
+function googleLogin(deviceCode: string, userCode: string): CloudLoginStartPayload {
+  return {
+    provider: "google",
+    deviceCode,
+    userCode,
+    verificationUri: "https://auth.trygoat.ai/device?code=" + userCode,
+    expiresAtMs: Date.now() + 600_000,
+    intervalSec: 5,
+  };
+}
+
+function resetLiveStore(snapshot: CloudAccountStoreSnapshot, fetchImpl: typeof fetch, baseUrl = "http://127.0.0.1:4193") {
+  __resetCloudAccountStoreForTests({
+    snapshot: { ...snapshot, fakeMode: null },
+    config: { baseUrl, token: "tok" },
+    fetchImpl,
+  });
+}
+
+function enterCode(input: HTMLInputElement | null, code: string) {
+  if (!input) throw new Error("Missing auth gate code input");
+  act(() => {
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+    setter?.call(input, code);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+
+async function tapGoogle(container: HTMLElement) {
+  await act(async () => {
+    container.querySelector<HTMLButtonElement>("[data-auth-gate-google]")?.click();
+    await new Promise((r) => setTimeout(r, 0)); // discipline-allow: test-fixed-sleep yield to React after mocked fetch
   });
 }
 
@@ -130,7 +203,7 @@ describe("cloudAccountClient contract parsing & HTTP client", () => {
   it("calls /api/account/{status,login,login/complete,redeem,logout} with Authorization header", async () => {
     const calls: Array<{ url: string; method: string; auth: string | null; body: string | null }> = [];
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = typeof input === "string" ? input : input.toString();
+      const url = String(input);
       const headers = new Headers(init?.headers);
       calls.push({
         url,
@@ -139,105 +212,39 @@ describe("cloudAccountClient contract parsing & HTTP client", () => {
         body: typeof init?.body === "string" ? init.body : null,
       });
       if (url.endsWith("/api/account/status")) {
-        return jsonResponse({
-          authenticated: false,
-          authGateRequired: true,
-          status: "anonymous",
-          loginUrl: "https://auth.trygoat.ai",
-          providers: { google: "enabled", github: "disabled" },
-          account: null,
-          earlyAccess: null,
-        });
+        return jsonResponse(anonymousStatus());
       }
       if (url.endsWith("/api/account/login")) {
         return jsonResponse({
-          provider: "google",
-          deviceCode: "dev_abc",
-          userCode: "WXYZ-1234",
+          ...googleLogin("dev_abc", "WXYZ-1234"),
           verificationUri: "https://auth.trygoat.ai/device",
           directOAuthUrl:
             "https://auth.trygoat.ai/v1/oauth/google/start?code=WXYZ-1234&callback=http%3A%2F%2F127.0.0.1%3A4193%2Fapi%2Faccount%2Foauth%2Fcallback",
-          expiresAtMs: Date.now() + 600_000,
-          intervalSec: 5,
         });
       }
       if (url.endsWith("/api/account/login/handoff")) {
-        return jsonResponse({
-          authenticated: true,
-          authGateRequired: false,
-          status: "signed_in",
-          loginUrl: "https://auth.trygoat.ai",
-          providers: { google: "enabled", github: "disabled" },
-          account: {
-            accountId: "acct_1",
-            email: "jun@trygoat.ai",
-            displayName: "Jun",
-            provider: "google",
-          },
-          earlyAccess: {
-            status: "earlyAccess",
-            relayAllowed: true,
-            tier: "ultra",
-            hostsUsed: 1,
-            maxHosts: 100,
-            phonesUsed: 0,
-            maxPhones: null,
-            allowProxy: false,
-            monthlyCapBytes: null,
-          },
-        });
+        return jsonResponse(signedInStatus("acct_1", "jun@trygoat.ai"));
       }
       if (url.endsWith("/api/account/login/complete")) {
-        return jsonResponse({
-          authenticated: true,
-          authGateRequired: false,
-          status: "signed_in",
-          loginUrl: "https://auth.trygoat.ai",
-          providers: { google: "enabled", github: "disabled" },
-          account: {
-            accountId: "acct_1",
-            email: "jun@trygoat.ai",
-            displayName: "Jun",
-            provider: "google",
-          },
-          earlyAccess: {
-            status: "waitlist",
-            relayAllowed: false,
-            tier: "waitlist",
-            hostsUsed: 0,
-            maxHosts: 0,
-            phonesUsed: 0,
-            maxPhones: 0,
-            allowProxy: false,
-            monthlyCapBytes: 0,
-          },
-        });
+        return jsonResponse(signedInStatus("acct_1", "jun@trygoat.ai", {
+          status: "waitlist",
+          relayAllowed: false,
+          tier: "waitlist",
+          hostsUsed: 0,
+          maxHosts: 0,
+          phonesUsed: 0,
+          maxPhones: 0,
+          allowProxy: false,
+          monthlyCapBytes: 0,
+        }));
       }
       if (url.endsWith("/api/account/redeem")) {
         return jsonResponse({
-          earlyAccess: {
-            status: "earlyAccess",
-            relayAllowed: true,
-            tier: "pro",
-            hostsUsed: 1,
-            maxHosts: 15,
-            phonesUsed: 0,
-            maxPhones: 5,
-            allowProxy: false,
-            monthlyCapBytes: 1_000_000_000,
-          },
+          earlyAccess: activeAccess({ tier: "pro", maxHosts: 15, maxPhones: 5, monthlyCapBytes: 1_000_000_000 }),
           message: "Redeemed",
         });
       }
-      return jsonResponse({
-        authenticated: false,
-        authGateRequired: true,
-        status: "anonymous",
-        loginUrl: "https://auth.trygoat.ai",
-        providers: { google: "enabled", github: "disabled" },
-        account: null,
-        earlyAccess: null,
-      });
+      return jsonResponse(anonymousStatus());
     });
 
     const cfg = { baseUrl: "http://127.0.0.1:4193", token: "secret-tok" };
@@ -288,8 +295,7 @@ describe("cloudAccountClient contract parsing & HTTP client", () => {
 
 describe("CloudAuthGate component", () => {
   it("renders unauthenticated sign-in gate with Google primary and GitHub disabled caption", () => {
-    const snap = buildFakeAccountSnapshot("auth-gate");
-    const { container } = mountGate({ snapshotOverride: snap });
+    const { container } = mountGate({ snapshotOverride: buildFakeAccountSnapshot("auth-gate") });
 
     expect(container.querySelector("[data-cloud-auth-gate]")).not.toBeNull();
     expect(container.textContent).toContain("Sign in to GOAT 2");
@@ -303,12 +309,8 @@ describe("CloudAuthGate component", () => {
   });
 
   it("renders calm 1-click direct Google waiting state, collapsible reverse-paste fallback, and expired regeneration state", () => {
-    const opened: string[] = [];
     const deviceSnap = buildFakeAccountSnapshot("auth-gate-device");
-    const { container, rerender } = mountGate({
-      snapshotOverride: deviceSnap,
-      onOpenExternalUrl: (url) => opened.push(url),
-    });
+    const { container, rerender, opened } = mountWithOpener({ snapshotOverride: deviceSnap });
 
     expect(container.querySelector("[data-goat-emblem]")).not.toBeNull();
     expect(container.querySelector("[data-auth-gate-direct-wait]")).not.toBeNull();
@@ -319,124 +321,54 @@ describe("CloudAuthGate component", () => {
 
     const openBtn = container.querySelector<HTMLButtonElement>("[data-auth-gate-open-browser]");
     expect(openBtn).not.toBeNull();
-    act(() => {
-      openBtn?.click();
-    });
+    act(() => openBtn?.click());
     expect(opened).toEqual([deviceSnap.pendingLogin?.directOAuthUrl]);
 
     // Collapsible reverse-paste fallback is collapsed by default and expands cleanly
     expect(container.querySelector("[data-auth-gate-handoff-panel]")).toBeNull();
     const toggleBtn = container.querySelector<HTMLButtonElement>("[data-auth-gate-handoff-toggle]");
     expect(toggleBtn).not.toBeNull();
-    act(() => {
-      toggleBtn?.click();
-    });
+    act(() => toggleBtn?.click());
     expect(container.querySelector("[data-auth-gate-handoff-panel]")).not.toBeNull();
     expect(container.querySelector("[data-auth-gate-handoff-input]")).not.toBeNull();
     expect(container.querySelector("[data-auth-gate-handoff-submit]")).not.toBeNull();
 
     // Expired state shows regeneration affordance cleanly
-    const expiredSnap: CloudAccountStoreSnapshot = {
-      ...deviceSnap,
-      loginExpired: true,
-    };
-    rerender({ snapshotOverride: expiredSnap });
+    rerender({ snapshotOverride: { ...deviceSnap, loginExpired: true } });
     expect(container.textContent).toContain("Code expired");
     expect(container.querySelector("[data-auth-gate-regenerate]")).not.toBeNull();
   });
 
   it("renders legacy inline device code view when host does not provide directOAuthUrl", () => {
-    const opened: string[] = [];
     const base = buildFakeAccountSnapshot("auth-gate-device");
-    const legacySnap: CloudAccountStoreSnapshot = {
-      ...base,
-      pendingLogin: base.pendingLogin
-        ? {
-            ...base.pendingLogin,
-            directOAuthUrl: null,
-          }
-        : null,
-    };
-    const { container } = mountGate({
-      snapshotOverride: legacySnap,
-      onOpenExternalUrl: (url) => opened.push(url),
-    });
+    const pendingLogin = base.pendingLogin ? { ...base.pendingLogin, directOAuthUrl: null } : null;
+    const { container, opened } = mountWithOpener({ snapshotOverride: { ...base, pendingLogin } });
 
     expect(container.querySelector("[data-auth-gate-user-code]")?.textContent).toBe("8HZE-9X0V");
     const openBtn = container.querySelector<HTMLButtonElement>("[data-auth-gate-open-browser]");
-    act(() => {
-      openBtn?.click();
-    });
+    act(() => openBtn?.click());
     expect(opened).toEqual(["https://auth.trygoat.ai/device?code=8HZE-9X0V"]);
   });
 
   it("redeems a pasted browser handoff code via POST /api/account/login/handoff and unlocks", async () => {
     const handoffBodies: unknown[] = [];
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = typeof input === "string" ? input : input.toString();
-      const pathname = new URL(url).pathname;
+      const pathname = new URL(String(input)).pathname;
       if (pathname === "/api/account/login/handoff") {
         handoffBodies.push(JSON.parse(String(init?.body ?? "{}")));
-        return jsonResponse({
-          authenticated: true,
-          authGateRequired: false,
-          status: "signed_in",
-          loginUrl: "https://auth.trygoat.ai",
-          providers: { google: "enabled", github: "disabled" },
-          account: {
-            accountId: "acct_handoff_1",
-            email: "jun@lidgeai.com",
-            displayName: "Jun",
-            provider: "google",
-          },
-          earlyAccess: {
-            status: "earlyAccess",
-            relayAllowed: true,
-            tier: "ultra",
-            hostsUsed: 1,
-            maxHosts: 100,
-            phonesUsed: 0,
-            maxPhones: null,
-            allowProxy: false,
-            monthlyCapBytes: null,
-          },
-        });
+        return jsonResponse(signedInStatus("acct_handoff_1", "jun@lidgeai.com"));
       }
-      return jsonResponse({
-        authenticated: false,
-        authGateRequired: true,
-        status: "anonymous",
-        loginUrl: "https://auth.trygoat.ai",
-        providers: { google: "enabled", github: "disabled" },
-        account: null,
-        earlyAccess: null,
-      });
+      return jsonResponse(anonymousStatus());
     });
 
-    const deviceLive: CloudAccountStoreSnapshot = {
-      ...buildFakeAccountSnapshot("auth-gate-device"),
-      fakeMode: null,
-    };
-    __resetCloudAccountStoreForTests({
-      snapshot: deviceLive,
-      config: { baseUrl: "http://127.0.0.1:4193", token: "tok" },
-      fetchImpl: fetchMock,
-    });
+    resetLiveStore(buildFakeAccountSnapshot("auth-gate-device"), fetchMock);
 
     const { container } = mountGate();
     const toggleBtn = container.querySelector<HTMLButtonElement>("[data-auth-gate-handoff-toggle]");
-    act(() => {
-      toggleBtn?.click();
-    });
+    act(() => toggleBtn?.click());
     const input = container.querySelector<HTMLInputElement>("[data-auth-gate-handoff-input]");
     const form = container.querySelector<HTMLFormElement>("[data-auth-gate-handoff-panel]");
-    act(() => {
-      if (input) {
-        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
-        setter?.call(input, "g2h_9999_handoff_ok");
-        input.dispatchEvent(new Event("input", { bubbles: true }));
-      }
-    });
+    enterCode(input, "g2h_9999_handoff_ok");
     await act(async () => {
       form?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
       await new Promise((r) => setTimeout(r, 0));
@@ -447,8 +379,7 @@ describe("CloudAuthGate component", () => {
   });
 
   it("renders waitlist invite redemption gate and preserves input on invalid format", () => {
-    const waitlistSnap = buildFakeAccountSnapshot("auth-gate-waitlist");
-    const { container } = mountGate({ snapshotOverride: waitlistSnap });
+    const { container } = mountGate({ snapshotOverride: buildFakeAccountSnapshot("auth-gate-waitlist") });
 
     expect(container.textContent).toContain("Early access required");
     const input = container.querySelector<HTMLInputElement>("[data-auth-gate-invite-input]");
@@ -457,13 +388,7 @@ describe("CloudAuthGate component", () => {
     expect(form).not.toBeNull();
 
     // Submit invalid format -> preserves value and shows validation alert
-    act(() => {
-      if (input) {
-        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
-        setter?.call(input, "BAD-CODE");
-        input.dispatchEvent(new Event("input", { bubbles: true }));
-      }
-    });
+    enterCode(input, "BAD-CODE");
     act(() => {
       form?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
     });
@@ -474,42 +399,22 @@ describe("CloudAuthGate component", () => {
   it("derives the unlocked tier badge dynamically (e.g. Free or Ultra) instead of hardcoding Pro", async () => {
     const waitlistSnap = buildFakeAccountSnapshot("auth-gate-waitlist");
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
-      const url = typeof input === "string" ? input : input.toString();
+      const url = String(input);
       if (url.endsWith("/api/account/status")) {
         return jsonResponse(waitlistSnap.data);
       }
       return jsonResponse({
-        earlyAccess: {
-          status: "earlyAccess",
-          relayAllowed: true,
-          tier: "ultra",
-          hostsUsed: 1,
-          maxHosts: 50,
-          phonesUsed: 0,
-          maxPhones: 10,
-          allowProxy: false,
-          monthlyCapBytes: 1_000_000_000,
-        },
+        earlyAccess: activeAccess({ maxHosts: 50, maxPhones: 10, monthlyCapBytes: 1_000_000_000 }),
         message: "Ultra unlocked",
       });
     });
-    __resetCloudAccountStoreForTests({
-      snapshot: { ...waitlistSnap, fakeMode: null },
-      config: { baseUrl: "http://127.0.0.1:4193", token: "tok" },
-      fetchImpl: fetchMock,
-    });
+    resetLiveStore(waitlistSnap, fetchMock);
     const onUnlocked = vi.fn();
     const { container } = mountGate({ forceVisible: true, onUnlocked });
 
     const input = container.querySelector<HTMLInputElement>("[data-auth-gate-invite-input]");
     const form = container.querySelector<HTMLFormElement>("form");
-    act(() => {
-      if (input) {
-        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
-        setter?.call(input, "GOAT-ULTR-9999");
-        input.dispatchEvent(new Event("input", { bubbles: true }));
-      }
-    });
+    enterCode(input, "GOAT-ULTR-9999");
     await act(async () => {
       form?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
       await Promise.resolve();
@@ -519,9 +424,7 @@ describe("CloudAuthGate component", () => {
     expect(container.textContent).not.toContain("Pro");
     const continueBtn = container.querySelector<HTMLButtonElement>("[data-auth-gate-continue]");
     expect(continueBtn).not.toBeNull();
-    act(() => {
-      continueBtn?.click();
-    });
+    act(() => continueBtn?.click());
     expect(onUnlocked).toHaveBeenCalledTimes(1);
   });
 
@@ -544,31 +447,26 @@ describe("CloudAuthGate component", () => {
     const detailsBtn = container.querySelector<HTMLButtonElement>('button[aria-expanded]');
     expect(detailsBtn).not.toBeNull();
     expect(container.textContent).not.toContain("Connection refused");
-    act(() => {
-      detailsBtn?.click();
-    });
+    act(() => detailsBtn?.click());
     expect(container.textContent).toContain("Connection refused");
   });
 
   it("renders nothing when already authenticated with an active non-waitlist tier", () => {
-    const readySnap = buildFakeAccountSnapshot("fleet-unified");
-    const { container } = mountGate({ snapshotOverride: readySnap });
+    const { container } = mountGate({ snapshotOverride: buildFakeAccountSnapshot("fleet-unified") });
     expect(container.querySelector("[data-cloud-auth-gate]")).toBeNull();
     expect(container.innerHTML).toBe("");
   });
 
   it("localizes cleanly in Korean with zero em-dashes", () => {
     setWebLocaleForTest("ko");
-    const snap = buildFakeAccountSnapshot("auth-gate");
-    const { container } = mountGate({ snapshotOverride: snap });
+    const { container } = mountGate({ snapshotOverride: buildFakeAccountSnapshot("auth-gate") });
     expect(container.textContent).toContain("GOAT 2에 로그인");
     expect(container.textContent).toContain("Google로 계속");
     expect(container.textContent).not.toContain("—");
   });
 
   it("traps keyboard focus inside CloudAuthGate on Tab and Shift+Tab (V-1)", () => {
-    const snap = buildFakeAccountSnapshot("auth-gate-device");
-    const { container } = mountGate({ snapshotOverride: snap });
+    const { container } = mountGate({ snapshotOverride: buildFakeAccountSnapshot("auth-gate-device") });
     const dialog = container.querySelector<HTMLDivElement>("[data-cloud-auth-gate]");
     expect(dialog).not.toBeNull();
     expect(dialog?.contains(document.activeElement)).toBe(true);
@@ -620,84 +518,31 @@ describe("CloudAuthGate component", () => {
     let signedIn = false;
     const calledPaths: string[] = [];
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
-      const url = typeof input === "string" ? input : input.toString();
-      const pathname = new URL(url).pathname;
+      const pathname = new URL(String(input)).pathname;
       calledPaths.push(pathname);
       if (pathname === "/api/account/login") {
         return jsonResponse({
-          provider: "google",
-          deviceCode: "dev_instant_1",
-          userCode: "AUTO-9999",
-          verificationUri: "https://auth.trygoat.ai/device?code=AUTO-9999",
+          ...googleLogin("dev_instant_1", "AUTO-9999"),
           directOAuthUrl:
             "https://auth.trygoat.ai/v1/oauth/google/start?code=AUTO-9999&callback=http%3A%2F%2F127.0.0.1%3A4193%2Fapi%2Faccount%2Foauth%2Fcallback",
-          expiresAtMs: Date.now() + 600_000,
-          intervalSec: 5,
         });
       }
       if (pathname === "/api/account/login/complete") {
         return jsonResponse({ error: "authorization_pending" }, 428);
       }
       if (pathname === "/api/account/status") {
-        if (signedIn) {
-          return jsonResponse({
-            authenticated: true,
-            authGateRequired: false,
-            status: "signed_in",
-            loginUrl: "https://auth.trygoat.ai",
-            providers: { google: "enabled", github: "disabled" },
-            account: {
-              accountId: "acct_owner_1",
-              email: "jun@lidgeai.com",
-              displayName: "Jun",
-              provider: "google",
-            },
-            earlyAccess: {
-              status: "earlyAccess",
-              relayAllowed: true,
-              tier: "ultra",
-              hostsUsed: 1,
-              maxHosts: 100,
-              phonesUsed: 0,
-              maxPhones: null,
-              allowProxy: false,
-              monthlyCapBytes: null,
-            },
-          });
-        }
-        return jsonResponse({
-          authenticated: false,
-          authGateRequired: true,
-          status: "anonymous",
-          loginUrl: "https://auth.trygoat.ai",
-          providers: { google: "enabled", github: "disabled" },
-          account: null,
-          earlyAccess: null,
-        });
+        return jsonResponse(signedIn ? signedInStatus("acct_owner_1", "jun@lidgeai.com") : anonymousStatus());
       }
       return jsonResponse({}, 404);
     });
 
-    const unauthSnap: CloudAccountStoreSnapshot = {
-      ...buildFakeAccountSnapshot("auth-gate"),
-      fakeMode: null,
-    };
-    __resetCloudAccountStoreForTests({
-      snapshot: unauthSnap,
-      config: { baseUrl: "http://127.0.0.1:4193", token: "tok" },
-      fetchImpl: fetchMock,
-    });
+    resetLiveStore(buildFakeAccountSnapshot("auth-gate"), fetchMock);
 
-    const openedUrls: string[] = [];
-    const { container } = mountGate({ onOpenExternalUrl: (u) => openedUrls.push(u) });
+    const { container, opened: openedUrls } = mountWithOpener();
 
     const googleBtn = container.querySelector<HTMLButtonElement>("[data-auth-gate-google]");
     expect(googleBtn).not.toBeNull();
-
-    await act(async () => {
-      googleBtn?.click();
-      await new Promise((r) => setTimeout(r, 0));
-    });
+    await tapGoogle(container);
 
     // Browser auto-opened directly to Google OAuth URL & login/complete fired immediately (0ms).
     expect(openedUrls).toEqual([
@@ -718,58 +563,20 @@ describe("CloudAuthGate component", () => {
 
   it("recovers cleanly without showing an error if login/complete fails after host is already authenticated", async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
-      const url = typeof input === "string" ? input : input.toString();
-      const pathname = new URL(url).pathname;
+      const pathname = new URL(String(input)).pathname;
       if (pathname === "/api/account/login") {
-        return jsonResponse({
-          provider: "google",
-          deviceCode: "dev_consumed",
-          userCode: "USED-1111",
-          verificationUri: "https://auth.trygoat.ai/device?code=USED-1111",
-          expiresAtMs: Date.now() + 600_000,
-          intervalSec: 5,
-        });
+        return jsonResponse(googleLogin("dev_consumed", "USED-1111"));
       }
       if (pathname === "/api/account/login/complete") {
         return jsonResponse({ error: "device code already used" }, 400);
       }
-      return jsonResponse({
-        authenticated: true,
-        authGateRequired: false,
-        status: "signed_in",
-        loginUrl: "https://auth.trygoat.ai",
-        providers: { google: "enabled", github: "disabled" },
-        account: {
-          accountId: "acct_owner_1",
-          email: "jun@lidgeai.com",
-          displayName: "Jun",
-          provider: "google",
-        },
-        earlyAccess: {
-          status: "earlyAccess",
-          relayAllowed: true,
-          tier: "ultra",
-          hostsUsed: 1,
-          maxHosts: 100,
-          phonesUsed: 0,
-          maxPhones: null,
-          allowProxy: false,
-          monthlyCapBytes: null,
-        },
-      });
+      return jsonResponse(signedInStatus("acct_owner_1", "jun@lidgeai.com"));
     });
 
-    __resetCloudAccountStoreForTests({
-      snapshot: { ...buildFakeAccountSnapshot("auth-gate"), fakeMode: null },
-      config: { baseUrl: "http://127.0.0.1:4193", token: "tok" },
-      fetchImpl: fetchMock,
-    });
+    resetLiveStore(buildFakeAccountSnapshot("auth-gate"), fetchMock);
 
     const { container } = mountGate({ onOpenExternalUrl: () => undefined });
-    await act(async () => {
-      container.querySelector<HTMLButtonElement>("[data-auth-gate-google]")?.click();
-      await new Promise((r) => setTimeout(r, 0));
-    });
+    await tapGoogle(container);
 
     expect(container.querySelector("[data-cloud-auth-gate]")).toBeNull();
   });
@@ -789,9 +596,7 @@ describe("CloudAuthGate component", () => {
     expect(skipBtn?.textContent).toBe("Continue without signing in");
     expect(container.querySelector("[data-auth-gate-skip-caption]")?.textContent).toContain("Local features");
 
-    act(() => {
-      skipBtn?.click();
-    });
+    act(() => skipBtn?.click());
     expect(onUnlocked).toHaveBeenCalledTimes(1);
     expect(window.localStorage.getItem(CLOUD_AUTH_GATE_SKIPPED_STORAGE_KEY)).toBe("1");
     expect(container.querySelector("[data-cloud-auth-gate]")).toBeNull();
@@ -817,28 +622,17 @@ describe("CloudAuthGate on a phone or plain browser (popup blockers)", () => {
     return tab;
   };
   const DEVICE_URL = "https://auth.trygoat.ai/device?code=PHON-1234";
-  const loginBody = { provider: "google", deviceCode: "dev_phone", userCode: "PHON-1234", verificationUri: DEVICE_URL, expiresAtMs: Date.now() + 600_000, intervalSec: 5 };
-  const anonymousStatus = { authenticated: false, authGateRequired: true, status: "anonymous", loginUrl: "https://auth.trygoat.ai", providers: { google: "enabled", github: "disabled" }, account: null, earlyAccess: null };
+  const loginBody = googleLogin("dev_phone", "PHON-1234");
 
   function liveStore(login: () => Promise<Response>) {
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
-      const pathname = new URL(typeof input === "string" ? input : input.toString()).pathname;
+      const pathname = new URL(String(input)).pathname;
       if (pathname === "/api/account/login") return login();
       if (pathname === "/api/account/login/complete") return jsonResponse({ error: "authorization_pending" }, 428);
-      return jsonResponse(anonymousStatus);
+      return jsonResponse(anonymousStatus());
     });
-    __resetCloudAccountStoreForTests({
-      snapshot: { ...buildFakeAccountSnapshot("auth-gate"), fakeMode: null },
-      // A phone reaches the host over its LAN or Tailscale address, never loopback.
-      config: { baseUrl: "http://100.101.102.103:4193", token: "tok" },
-      fetchImpl: fetchMock,
-    });
-  }
-  async function tapGoogle(container: HTMLElement) {
-    await act(async () => {
-      container.querySelector<HTMLButtonElement>("[data-auth-gate-google]")?.click();
-      await new Promise((r) => setTimeout(r, 0)); // discipline-allow: test-fixed-sleep zero-delay yield so the mocked fetch's answer reaches React, no fake child
-    });
+    // A phone reaches the host over its LAN or Tailscale address, never loopback.
+    resetLiveStore(buildFakeAccountSnapshot("auth-gate"), fetchMock, "http://100.101.102.103:4193");
   }
 
   it("reserves the sign-in tab inside the tap, before the host answers, then points it at the sign-in page", async () => {
@@ -902,8 +696,7 @@ describe("CloudAuthGate on a phone or plain browser (popup blockers)", () => {
   it("keeps the desktop app's opener: no tab is reserved when an opener hook is given", async () => {
     liveStore(async () => jsonResponse(loginBody));
     const windowOpen = vi.spyOn(window, "open").mockImplementation(() => null);
-    const opened: string[] = [];
-    const { container } = mountGate({ onOpenExternalUrl: (u) => opened.push(u) });
+    const { container, opened } = mountWithOpener();
     await tapGoogle(container);
     expect(windowOpen).not.toHaveBeenCalled();
     expect(opened).toEqual([DEVICE_URL]);
@@ -915,7 +708,7 @@ describe("CloudAuthGate on a phone or plain browser (popup blockers)", () => {
 
   it("exposes local-only continue on waitlist gate and preserves skippedLocal across status refreshes (P1-ONB-01)", async () => {
     const waitlistSnap = buildFakeAccountSnapshot("auth-gate-waitlist");
-    __resetCloudAccountStoreForTests({ snapshot: { ...waitlistSnap, fakeMode: null }, config: { baseUrl: "http://127.0.0.1:4193", token: "tok" }, fetchImpl: vi.fn(async () => jsonResponse(waitlistSnap.data)) });
+    resetLiveStore(waitlistSnap, vi.fn(async () => jsonResponse(waitlistSnap.data)));
     const onUnlocked = vi.fn();
     const { container } = mountGate({ onUnlocked });
     const skipBtn = container.querySelector<HTMLButtonElement>("[data-auth-gate-skip-local]");

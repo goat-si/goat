@@ -105,33 +105,15 @@ afterEach(() => {
   }
 });
 
-interface MountedThread {
-  readonly host: HTMLDivElement;
-  readonly ref: ReturnType<typeof rightPanelThreadRef>;
-  readonly getScrollNode: () => HTMLElement;
-  readonly getComposerSurface: () => HTMLElement;
-  readonly getScrollToEndButton: () => HTMLButtonElement | null;
-  readonly scrollUpToRevealPill: () => Promise<HTMLButtonElement>;
-}
-
 async function mountThread(options: {
-  readonly width: number;
-  readonly height: number;
   readonly theme?: "light" | "dark";
-  readonly detailsOpen?: boolean;
   readonly rightPanelOpen?: boolean;
   readonly withStashBadge?: boolean;
   readonly withBackgroundWork?: boolean;
-}): Promise<MountedThread> {
-  const {
-    width,
-    height,
-    theme = "light",
-    detailsOpen = false,
-    rightPanelOpen = false,
-    withStashBadge = false,
-    withBackgroundWork = false,
-  } = options;
+} = {}) {
+  const { theme = "light", rightPanelOpen = false, withStashBadge = false, withBackgroundWork = false } = options;
+  const width = 1440;
+  const height = 900;
   await page.viewport(width, height);
   document.documentElement.classList.toggle("dark", theme === "dark");
   document.documentElement.setAttribute("data-theme", theme);
@@ -140,7 +122,7 @@ async function mountThread(options: {
   const threadId = `${BASE_THREAD_ID}-${++threadSeq}`;
   const ref = rightPanelThreadRef(threadId);
   useRightPanelStore.getState().removeThread(ref);
-  useRightPanelStore.getState().setThreadPanelOpen(ref, "inline", detailsOpen);
+  useRightPanelStore.getState().setThreadPanelOpen(ref, "inline", true);
   useRightPanelStore.getState().setThreadPanelOpen(ref, "popover", false);
   if (rightPanelOpen) {
     useRightPanelStore.getState().openAgents(ref);
@@ -218,7 +200,7 @@ async function mountThread(options: {
     { timeout: 6000 },
   );
 
-  if (detailsOpen && width >= 1100 && !rightPanelOpen) {
+  if (!rightPanelOpen) {
     await vi.waitFor(
       () => {
         const panel = host.querySelector<HTMLElement>('[data-thread-details-panel="inline"]');
@@ -249,16 +231,13 @@ async function mountThread(options: {
       expect(atEnd()).toBe(true);
       const height1 = scroller.scrollHeight;
       const composer1 = composerSig();
-      await nextFrames(1);
-      expect(scroller.dataset.timelineReady).toBe("true");
-      expect(atEnd()).toBe(true);
-      expect(scroller.scrollHeight).toBe(height1);
-      expect(composerSig()).toBe(composer1);
-      await nextFrames(1);
-      expect(scroller.dataset.timelineReady).toBe("true");
-      expect(atEnd()).toBe(true);
-      expect(scroller.scrollHeight).toBe(height1);
-      expect(composerSig()).toBe(composer1);
+      for (let frame = 0; frame < 2; frame += 1) {
+        await nextFrames(1);
+        expect(scroller.dataset.timelineReady).toBe("true");
+        expect(atEnd()).toBe(true);
+        expect(scroller.scrollHeight).toBe(height1);
+        expect(composerSig()).toBe(composer1);
+      }
     },
     { timeout: 6000 },
   );
@@ -295,14 +274,7 @@ async function mountThread(options: {
     return getScrollToEndButton()!;
   };
 
-  return {
-    host,
-    ref,
-    getScrollNode,
-    getComposerSurface,
-    getScrollToEndButton,
-    scrollUpToRevealPill,
-  };
+  return { host, ref, getComposerSurface, getScrollToEndButton, scrollUpToRevealPill };
 }
 
 function centerX(rect: DOMRect): number {
@@ -317,7 +289,7 @@ async function maybeShot(name: string, element: HTMLElement) {
 
 for (const theme of ["light", "dark"] as const) {
   it(`${theme}: centers Scroll to end on composer with details panel open and closed, with zero composer layout shift`, async () => {
-    const mounted = await mountThread({ width: 1440, height: 900, theme, detailsOpen: true });
+    const mounted = await mountThread({ theme });
     const composerBefore = mounted.getComposerSurface().getBoundingClientRect();
     const canvasRect = mounted.host.querySelector<HTMLElement>("[data-chat-canvas]")!.getBoundingClientRect();
     const detailsRect = mounted.host
@@ -338,7 +310,7 @@ for (const theme of ["light", "dark"] as const) {
     await vi.waitFor(() => {
       expect(mounted.host.querySelector('[data-thread-details-panel="inline"]')).toBeNull();
     });
-    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve(undefined))));
+    await nextFrames(2);
     const composerClosed = mounted.getComposerSurface().getBoundingClientRect();
     const buttonClosed = mounted.getScrollToEndButton()!.getBoundingClientRect();
     await maybeShot(`details-closed-${theme}`, mounted.host.querySelector<HTMLElement>("[data-chat-column]")!);
@@ -361,12 +333,7 @@ for (const theme of ["light", "dark"] as const) {
 }
 
 it("stays centered on composer when right panel is open and at narrow viewport widths", async () => {
-  const mounted = await mountThread({
-    width: 1440,
-    height: 900,
-    detailsOpen: true,
-    rightPanelOpen: true,
-  });
+  const mounted = await mountThread({ rightPanelOpen: true });
   const button = await mounted.scrollUpToRevealPill();
   const composerRect = mounted.getComposerSurface().getBoundingClientRect();
   const buttonRect = button.getBoundingClientRect();
@@ -386,53 +353,34 @@ it("stays centered on composer when right panel is open and at narrow viewport w
 });
 
 it("clears full-width attached composer banners and drops beside non-overlapping side banners (resolveScrollToEndClearance)", async () => {
+  async function measureBanner(options: { withBackgroundWork: true } | { withStashBadge: true }) {
+    const mounted = await mountThread(options);
+    const banner = () => mounted.host.querySelector<HTMLElement>('[data-composer-banner-surface="attached"]');
+    await vi.waitFor(() => expect(banner()).not.toBeNull());
+    const button = await mounted.scrollUpToRevealPill();
+    const attached = banner()!.getBoundingClientRect();
+    const composer = mounted.getComposerSurface().getBoundingClientRect();
+    const pill = button.getBoundingClientRect();
+    expect(Math.abs(centerX(pill) - centerX(composer))).toBeLessThanOrEqual(1);
+    return { attached, composer, pill };
+  }
+
   // 1) Full-width attached banner (background child work): pill clears the banner top.
-  const withFull = await mountThread({
-    width: 1440,
-    height: 900,
-    detailsOpen: true,
-    withBackgroundWork: true,
-  });
-  await vi.waitFor(() => {
-    expect(withFull.host.querySelector('[data-composer-banner-surface="attached"]')).not.toBeNull();
-  });
-  const fullBtn = await withFull.scrollUpToRevealPill();
-  const fullBannerRect = withFull.host
-    .querySelector<HTMLElement>('[data-composer-banner-surface="attached"]')!
-    .getBoundingClientRect();
-  const fullComposerRect = withFull.getComposerSurface().getBoundingClientRect();
-  const fullBtnRect = fullBtn.getBoundingClientRect();
-  expect(Math.abs(centerX(fullBtnRect) - centerX(fullComposerRect))).toBeLessThanOrEqual(1);
-  expect(fullBtnRect.bottom).toBeLessThan(fullBannerRect.top);
+  const full = await measureBanner({ withBackgroundWork: true });
+  expect(full.pill.bottom).toBeLessThan(full.attached.top);
 
   // Tear down first mount before mounting second scenario.
   for (const cleanup of cleanups.splice(0)) cleanup();
 
   // 2) Narrow side-only attached banner (Stash badge on right): pill clears main surface without floating far above empty air.
-  const withSide = await mountThread({
-    width: 1440,
-    height: 900,
-    detailsOpen: true,
-    withStashBadge: true,
-  });
-  await vi.waitFor(() => {
-    expect(withSide.host.querySelector('[data-composer-banner-surface="attached"]')).not.toBeNull();
-  });
-  const sideBtn = await withSide.scrollUpToRevealPill();
-  const sideBadgeRect = withSide.host
-    .querySelector<HTMLElement>('[data-composer-banner-surface="attached"]')!
-    .getBoundingClientRect();
-  const sideComposerRect = withSide.getComposerSurface().getBoundingClientRect();
-  const sideBtnRect = sideBtn.getBoundingClientRect();
-  expect(Math.abs(centerX(sideBtnRect) - centerX(sideComposerRect))).toBeLessThanOrEqual(1);
-  expect(sideBtnRect.bottom).toBeLessThan(sideComposerRect.top);
-  // Stash badge is to the right of the centered pill; pill settles cleanly above mainSurface (~18px), not lifted above the side badge.
-  expect(sideBadgeRect.left).toBeGreaterThan(sideBtnRect.right);
-  expect(sideComposerRect.top - sideBtnRect.bottom).toBeLessThanOrEqual(24);
+  const side = await measureBanner({ withStashBadge: true });
+  expect(side.pill.bottom).toBeLessThan(side.composer.top);
+  expect(side.attached.left).toBeGreaterThan(side.pill.right);
+  expect(side.composer.top - side.pill.bottom).toBeLessThanOrEqual(24);
 });
 
 it("is keyboard reachable with a visible focus ring, respects reduced motion, and scrolls to end on activation", async () => {
-  const mounted = await mountThread({ width: 1440, height: 900, detailsOpen: true });
+  const mounted = await mountThread();
   const button = await mounted.scrollUpToRevealPill();
 
   // Keyboard reachability: native button with non-negative tabIndex and reduced-motion class.

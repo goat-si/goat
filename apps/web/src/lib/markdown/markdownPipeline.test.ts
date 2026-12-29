@@ -1,7 +1,6 @@
 import { expect, it } from "vitest";
 import { type PluggableList, unified } from "unified";
 import rehypeRaw from "rehype-raw";
-import remarkGfm from "remark-gfm";
 import remarkParse from "remark-parse";
 import remarkMath from "remark-math";
 import remarkRehype from "remark-rehype";
@@ -10,16 +9,22 @@ import {
   CHAT_MARKDOWN_REHYPE_PLUGINS,
   CHAT_MARKDOWN_REMARK_PLUGINS,
   CHAT_MARKDOWN_REMARK_PLUGINS_WITH_BREAKS,
-  CHAT_USER_MARKDOWN_REMARK_PLUGINS,
   remarkAssistantInsights,
   remarkEnableOrderedListNumbers,
 } from "./markdownPipeline.ts";
+
+function markdownParser(plugins: PluggableList) {
+  const processor = unified().use(remarkParse).use(plugins);
+  return (markdown: string) => processor.runSync(processor.parse(markdown), markdown) as Root;
+}
+
+const singleBlock = (...children: object[]) => ({ children: [{ children }] });
 
 it.each([
   ["default", CHAT_MARKDOWN_REMARK_PLUGINS],
   ["with breaks", CHAT_MARKDOWN_REMARK_PLUGINS_WITH_BREAKS],
 ] as const)("preserves bare URL boundaries (%s)", (_, plugins) => {
-  const processor = unified().use(remarkParse).use(plugins);
+  const parse = markdownParser(plugins);
   const shape = (node: Root | RootContent): string => {
     if (node.type === "text") return node.value;
     if (node.type === "inlineCode") return `\`${node.value}\``;
@@ -58,9 +63,7 @@ it.each([
   ]) {
     for (const punctuation of ["", ".", ",", "!", "?", ":", ";", ")", "]", '"']) {
       const markdown = `See ${url}${punctuation} next`;
-      expect(shape(processor.runSync(processor.parse(markdown), markdown) as Root), markdown).toBe(
-        `See ${link(url)}${punctuation} next`,
-      );
+      expect(shape(parse(markdown)), markdown).toBe(`See ${link(url)}${punctuation} next`);
     }
   }
   for (const [markdown, expected] of [
@@ -157,78 +160,57 @@ it.each([
       `${link("https://x.com/a_")} ${link("https://x.com/b_")}`,
     ],
   ] as const) {
-    expect(shape(processor.runSync(processor.parse(markdown), markdown) as Root), markdown).toBe(
-      expected,
-    );
+    expect(shape(parse(markdown)), markdown).toBe(expected);
   }
   for (const url of ["https://x.com/dimasike_", "www.example.com/name~_"]) {
     const markdown = `${url}, next`;
     const boundary = { line: 1, column: url.length + 1, offset: url.length };
-    expect(processor.runSync(processor.parse(markdown), markdown)).toMatchObject({
-      children: [
-        {
-          children: [
-            {
-              type: "link",
-              url: /^www\./i.test(url) ? `http://${url}` : url,
-              position: { end: boundary },
-              children: [{ type: "text", value: url, position: { end: boundary } }],
-            },
-            { type: "text", value: ", next", position: { start: boundary } },
-          ],
-        },
-      ],
-    });
+    expect(parse(markdown)).toMatchObject(singleBlock(
+      {
+        type: "link",
+        url: /^www\./i.test(url) ? `http://${url}` : url,
+        position: { end: boundary },
+        children: [{ type: "text", value: url, position: { end: boundary } }],
+      },
+      { type: "text", value: ", next", position: { start: boundary } },
+    ));
   }
 });
 
 it("ends bare URLs at CJK punctuation with source positions", () => {
-  const processor = unified().use(remarkParse).use(CHAT_MARKDOWN_REMARK_PLUGINS);
-  const parse = (markdown: string) => processor.runSync(processor.parse(markdown), markdown);
+  const parse = markdownParser(CHAT_MARKDOWN_REMARK_PLUGINS);
   const at = (line: number, column: number, offset: number) => ({ line, column, offset });
   const url = "http://localhost:18780";
-  expect(parse(`第一行\n可以看了：**${url}**（已重启）。`)).toMatchObject({
-    children: [
-      {
-        children: [
-          { type: "text", value: "第一行\n可以看了：", position: { end: at(2, 6, 9) } },
-          {
-            type: "strong",
-            position: { start: at(2, 6, 9), end: at(2, 32, 35) },
-            children: [
-              {
-                type: "link",
-                url,
-                position: { start: at(2, 8, 11), end: at(2, 30, 33) },
-                children: [{ type: "text", value: url, position: { end: at(2, 30, 33) } }],
-              },
-            ],
-          },
-          {
-            type: "text",
-            value: "（已重启）。",
-            position: { start: at(2, 32, 35), end: at(2, 38, 41) },
-          },
-        ],
-      },
-    ],
-  });
+  expect(parse(`第一行\n可以看了：**${url}**（已重启）。`)).toMatchObject(singleBlock(
+    { type: "text", value: "第一行\n可以看了：", position: { end: at(2, 6, 9) } },
+    {
+      type: "strong",
+      position: { start: at(2, 6, 9), end: at(2, 32, 35) },
+      children: [
+        {
+          type: "link",
+          url,
+          position: { start: at(2, 8, 11), end: at(2, 30, 33) },
+          children: [{ type: "text", value: url, position: { end: at(2, 30, 33) } }],
+        },
+      ],
+    },
+    {
+      type: "text",
+      value: "（已重启）。",
+      position: { start: at(2, 32, 35), end: at(2, 38, 41) },
+    },
+  ));
   // Markup the URL swallowed comes back once the URL ends.
-  expect(parse(`打开 ${url}，然后运行\`pnpm dev\``)).toMatchObject({
-    children: [
-      {
-        children: [
-          { type: "text", value: "打开 " },
-          { type: "link", url },
-          { type: "text", value: "，然后运行" },
-          { type: "inlineCode", value: "pnpm dev" },
-        ],
-      },
-    ],
-  });
+  expect(parse(`打开 ${url}，然后运行\`pnpm dev\``)).toMatchObject(singleBlock(
+    { type: "text", value: "打开 " },
+    { type: "link", url },
+    { type: "text", value: "，然后运行" },
+    { type: "inlineCode", value: "pnpm dev" },
+  ));
   // Every URL in one paragraph ends at its mark, with positions on its own line.
   const lines = Array.from({ length: 300 }, (_, index) => `接口：http://localhost:${index}，`);
-  const [paragraph] = (parse(lines.join("\n")) as Root).children;
+  const [paragraph] = parse(lines.join("\n")).children;
   const links =
     paragraph?.type === "paragraph"
       ? paragraph.children.filter((node): node is Link => node.type === "link")
@@ -240,66 +222,40 @@ it("ends bare URLs at CJK punctuation with source positions", () => {
   expect(links.at(-1)).toMatchObject({
     position: { start: at(300, 4, lastLine + 3), end: at(300, 24, lastLine + 23) },
   });
+  const linksIn = (nodes: RootContent[]) => nodes.flatMap((node) => node.type === "link" ? [node.url] : []);
+  const codeIn = (nodes: RootContent[]) => nodes.flatMap((node) => node.type === "inlineCode" ? [node.value] : []);
   // Only a table unescapes `\|` in code, so that cell keeps its parse and the URL is cut.
   const descendants = (node: Root | RootContent): RootContent[] =>
     "children" in node
       ? (node.children as RootContent[]).flatMap((child) => [child, ...descendants(child)])
       : [];
-  const cell = descendants(parse("| a |\n| - |\n| http://example.com， `a\\|b` |") as Root);
-  expect(cell.flatMap((node) => (node.type === "link" ? [node.url] : []))).toEqual([
-    "http://example.com",
-  ]);
-  expect(cell.flatMap((node) => (node.type === "inlineCode" ? [node.value] : []))).toEqual(["a|b"]);
+  const cell = descendants(parse("| a |\n| - |\n| http://example.com， `a\\|b` |"));
+  expect(linksIn(cell)).toEqual(["http://example.com"]);
+  expect(codeIn(cell)).toEqual(["a|b"]);
   // A task item's checkbox is not part of its paragraph's text.
-  const task = descendants(parse("- [x] http://example.com，刷新") as Root);
+  const task = descendants(parse("- [x] http://example.com，刷新"));
   expect(task.flatMap((node) => (node.type === "text" ? [node.value] : []))).toEqual([
     "http://example.com",
     "，刷新",
   ]);
   // A list item's indentation stays out of a code span that crosses lines.
-  const code = descendants(parse("- `echo\n  hello` http://example.com，结束") as Root);
-  expect(code.flatMap((node) => (node.type === "link" ? [node.url] : []))).toEqual([
-    "http://example.com",
-  ]);
-  expect(code.flatMap((node) => (node.type === "inlineCode" ? [node.value] : []))).toEqual([
-    "echo\nhello",
-  ]);
+  const code = descendants(parse("- `echo\n  hello` http://example.com，结束"));
+  expect(linksIn(code)).toEqual(["http://example.com"]);
+  expect(codeIn(code)).toEqual(["echo\nhello"]);
   // A list item's continuation line parses the same on its own.
-  expect(parse(`- 第一行\n  **${url}**（已重启）`)).toMatchObject({
-    children: [
-      {
-        children: [
-          {
-            children: [
-              {
-                children: [
-                  { type: "text", value: "第一行\n" },
-                  { type: "strong", children: [{ type: "link", url }] },
-                  { type: "text", value: "（已重启）" },
-                ],
-              },
-            ],
-          },
-        ],
-      },
-    ],
-  });
+  const listItem = singleBlock(
+    { type: "text", value: "第一行\n" },
+    { type: "strong", children: [{ type: "link", url }] },
+    { type: "text", value: "（已重启）" },
+  );
+  expect(parse(`- 第一行\n  **${url}**（已重启）`)).toMatchObject(singleBlock(listItem));
   // A quote's continuation line does not, so the URL ends and the asterisks stay as text.
-  expect(parse(`> 第一行\n> **${url}**（已重启）`)).toMatchObject({
-    children: [
-      {
-        children: [
-          {
-            children: [
-              { type: "text", value: "第一行\n**" },
-              { type: "link", url, position: { end: at(2, 27, 32) } },
-              { type: "text", value: "**（已重启）", position: { start: at(2, 27, 32) } },
-            ],
-          },
-        ],
-      },
-    ],
-  });
+  const quote = singleBlock(
+    { type: "text", value: "第一行\n**" },
+    { type: "link", url, position: { end: at(2, 27, 32) } },
+    { type: "text", value: "**（已重启）", position: { start: at(2, 27, 32) } },
+  );
+  expect(parse(`> 第一行\n> **${url}**（已重启）`)).toMatchObject({ children: [quote] });
 });
 
 const insightRule = "─".repeat(20);
@@ -410,16 +366,19 @@ it("preserves footnotes and original code positions across a callout", () => {
   expect(markdown.slice(block?.position?.start.offset, block?.position?.end.offset)).toBe(code);
 });
 
-it("preserves in-app thread links through the shared Markdown sanitizer", () => {
-  const processor = unified()
-    .use(remarkParse)
+function htmlRenderer(plugins: PluggableList = CHAT_MARKDOWN_REHYPE_PLUGINS, math = false) {
+  const processor = unified().use(remarkParse);
+  if (math) processor.use(remarkMath, { singleDollarTextMath: true });
+  const pipeline = processor
     .use(CHAT_MARKDOWN_REMARK_PLUGINS)
     .use(remarkRehype, { allowDangerousHtml: true })
-    .use(CHAT_MARKDOWN_REHYPE_PLUGINS);
-  const tree = processor.runSync(
-    processor.parse(
-      '[Open thread](t3-thread://v1/environment/thread)\n\n<a href="javascript:alert(1)">Unsafe</a>', // goat-rename: legacy
-    ),
+    .use(plugins);
+  return (markdown: string) => pipeline.runSync(pipeline.parse(markdown));
+}
+
+it("preserves in-app thread links through the shared Markdown sanitizer", () => {
+  const tree = htmlRenderer()(
+    '[Open thread](t3-thread://v1/environment/thread)\n\n<a href="javascript:alert(1)">Unsafe</a>', // goat-rename: legacy
   );
   expect(tree.children[0]).toMatchObject({
     tagName: "p",
@@ -438,13 +397,8 @@ it("preserves in-app thread links through the shared Markdown sanitizer", () => 
 it.each(["t3-thread", "goat-thread", "t3-context", "goat-context", "t3-citation", "goat-citation"])(
   "preserves %s links through the Markdown sanitizer",
   (scheme) => {
-    const processor = unified()
-      .use(remarkParse)
-      .use(CHAT_MARKDOWN_REMARK_PLUGINS)
-      .use(remarkRehype, { allowDangerousHtml: true })
-      .use(CHAT_MARKDOWN_REHYPE_PLUGINS);
     const href = `${scheme}://v1/thread`;
-    const tree = processor.runSync(processor.parse(`[reference](${href})`));
+    const tree = htmlRenderer()(`[reference](${href})`);
     expect(tree.children[0]).toMatchObject({ children: [{ properties: { href } }] });
   },
 );
@@ -481,14 +435,7 @@ it("builds the tree rehype-raw builds for markdown without HTML", () => {
     );
     return result;
   };
-  const tree = (rehypePlugins: typeof CHAT_MARKDOWN_REHYPE_PLUGINS, markdown: string) => {
-    const processor = unified()
-      .use(remarkParse)
-      .use(CHAT_MARKDOWN_REMARK_PLUGINS)
-      .use(remarkRehype, { allowDangerousHtml: true })
-      .use(rehypePlugins);
-    return comparable(processor.runSync(processor.parse(markdown)) as Node);
-  };
+  const tree = (plugins: PluggableList, markdown: string) => comparable(htmlRenderer(plugins)(markdown));
   const [first, , ...rest] = CHAT_MARKDOWN_REHYPE_PLUGINS;
   const withRaw = [first!, rehypeRaw, ...rest];
   for (const markdown of [
@@ -502,34 +449,28 @@ it("builds the tree rehype-raw builds for markdown without HTML", () => {
   }
 });
 
-it("keeps local editor file links but not other schemes through the shared Markdown sanitizer", () => {
-  const processor = unified()
-    .use(remarkParse)
-    .use(CHAT_MARKDOWN_REMARK_PLUGINS)
-    .use(remarkRehype, { allowDangerousHtml: true })
-    .use(CHAT_MARKDOWN_REHYPE_PLUGINS);
-  const tree = processor.runSync(
-    processor.parse(
-      [
-        "[cursor](cursor://file/Users/me/repo/file.md:3)",
-        "[code](vscode://file/Users/me/repo/file.md:3:7)",
-        "[insiders](vscode-insiders://file/Users/me/repo/file.md)",
-        "[prompt](cursor://anysphere.cursor-deeplink/prompt?text=hi)",
-        "[unknown](foo://file/Users/me/repo/file.md)",
-        "[zed](zed://file/Users/me/repo/file.md)",
-        "[extension](vscode://extension/example)",
-        "[command](vscode://command/workbench.action.openSettings)",
-        "[relative](vscode:file/relative.md)",
-        "[script](javascript:alert%281%29)",
-        "[data](data:text/html,hello)",
-      ].join(" "),
-    ),
+function sanitizedHrefs(links: string[]) {
+  const paragraph = htmlRenderer()(links.join(" ")).children[0];
+  if (paragraph?.type !== "element") throw new Error("Expected a paragraph of editor links");
+  return paragraph.children.flatMap((node) =>
+    node.type === "element" && node.tagName === "a" ? [node.properties.href] : [],
   );
-  type Node = { tagName?: string; properties?: { href?: string }; children?: Node[] };
-  const hrefs = ((tree.children[0] as Node).children ?? [])
-    .filter((node) => node.tagName === "a")
-    .map((node) => node.properties?.href);
-  expect(hrefs).toEqual([
+}
+
+it("keeps local editor file links but not other schemes through the shared Markdown sanitizer", () => {
+  expect(sanitizedHrefs([
+    "[cursor](cursor://file/Users/me/repo/file.md:3)",
+    "[code](vscode://file/Users/me/repo/file.md:3:7)",
+    "[insiders](vscode-insiders://file/Users/me/repo/file.md)",
+    "[prompt](cursor://anysphere.cursor-deeplink/prompt?text=hi)",
+    "[unknown](foo://file/Users/me/repo/file.md)",
+    "[zed](zed://file/Users/me/repo/file.md)",
+    "[extension](vscode://extension/example)",
+    "[command](vscode://command/workbench.action.openSettings)",
+    "[relative](vscode:file/relative.md)",
+    "[script](javascript:alert%281%29)",
+    "[data](data:text/html,hello)",
+  ])).toEqual([
     "cursor://file/Users/me/repo/file.md:3",
     "vscode://file/Users/me/repo/file.md:3:7",
     "vscode-insiders://file/Users/me/repo/file.md",
@@ -545,46 +486,33 @@ it("keeps local editor file links but not other schemes through the shared Markd
 });
 
 it("keeps mixed-case local editor file links by lowercasing the scheme before sanitizing", () => {
-  const processor = unified()
-    .use(remarkParse)
-    .use(CHAT_MARKDOWN_REMARK_PLUGINS)
-    .use(remarkRehype, { allowDangerousHtml: true })
-    .use(CHAT_MARKDOWN_REHYPE_PLUGINS);
-  const tree = processor.runSync(
-    processor.parse(
-      [
-        "[upper](VSCODE://file/Users/me/repo/file.md:3:7)",
-        "[mixed](Cursor://file/Users/me/repo/file.md:3)",
-        "[other](FOO://file/Users/me/repo/file.md)",
-      ].join(" "),
-    ),
-  );
-  type Node = { tagName?: string; properties?: { href?: string }; children?: Node[] };
-  const hrefs = ((tree.children[0] as Node).children ?? [])
-    .filter((node) => node.tagName === "a")
-    .map((node) => node.properties?.href);
-  expect(hrefs).toEqual([
+  expect(sanitizedHrefs([
+    "[upper](VSCODE://file/Users/me/repo/file.md:3:7)",
+    "[mixed](Cursor://file/Users/me/repo/file.md:3)",
+    "[other](FOO://file/Users/me/repo/file.md)",
+  ])).toEqual([
     "vscode://file/Users/me/repo/file.md:3:7",
     "cursor://file/Users/me/repo/file.md:3",
     undefined,
   ]);
 });
 
-it("keeps backslashes that CommonMark would read as escapes in prose Windows paths", () => {
-  const processor = unified()
-    .use(remarkParse)
-    .use(CHAT_MARKDOWN_REMARK_PLUGINS)
-    .use(remarkRehype, { allowDangerousHtml: true })
-    .use(CHAT_MARKDOWN_REHYPE_PLUGINS);
+function renderTags(tags: string[], math = false) {
+  const render = htmlRenderer(CHAT_MARKDOWN_REHYPE_PLUGINS, math);
   type Node = { type: string; value?: string; tagName?: string; children?: Node[] };
-  const text = (node: Node): string =>
-    node.type === "text"
-      ? (node.value ?? "")
-      : node.tagName === "code"
-        ? `<code>${(node.children ?? []).map(text).join("")}</code>`
-        : (node.children ?? []).map(text).join("");
-  const render = (markdown: string) => text(processor.runSync(processor.parse(markdown)) as Node);
+  const shape = (node: Node): string => {
+    if (node.type === "text") return node.value ?? "";
+    const { tagName } = node;
+    const keep = tagName && tags.includes(tagName);
+    if (keep && (tagName === "br" || tagName === "img")) return `<${tagName}>`;
+    const body = (node.children ?? []).map(shape).join("");
+    return keep ? `<${tagName}>${body}</${tagName}>` : body;
+  };
+  return (markdown: string) => shape(render(markdown));
+}
 
+it("keeps backslashes that CommonMark would read as escapes in prose Windows paths", () => {
+  const render = renderTags(["code"]);
   expect(
     render(String.raw`Saved to C:\Users\me\.t3\_build and (C:\.scratch) and C:/work\.config.`),
   ).toBe(String.raw`Saved to C:\Users\me\.t3\_build and (C:\.scratch) and C:/work\.config.`);
@@ -598,20 +526,7 @@ it("keeps backslashes that CommonMark would read as escapes in prose Windows pat
 });
 
 it("keeps an image on its own line under a label but leaves inline images inline", () => {
-  const processor = unified()
-    .use(remarkParse)
-    .use(CHAT_MARKDOWN_REMARK_PLUGINS)
-    .use(remarkRehype, { allowDangerousHtml: true })
-    .use(CHAT_MARKDOWN_REHYPE_PLUGINS);
-  type Node = { type: string; value?: string; tagName?: string; children?: Node[] };
-  const shape = (node: Node): string =>
-    node.type === "text"
-      ? (node.value ?? "")
-      : node.tagName === "br" || node.tagName === "img"
-        ? `<${node.tagName}>`
-        : (node.children ?? []).map(shape).join("");
-  const render = (markdown: string) => shape(processor.runSync(processor.parse(markdown)) as Node);
-
+  const render = renderTags(["br", "img"]);
   expect(
     render("**Palette**\n![Palette](/tmp/palette.png)\n**Hero** (dark)\n![Hero](/tmp/hero.png)"),
   ).toBe("Palette<br>\n<img><br>\nHero (dark)<br>\n<img>");
@@ -620,23 +535,7 @@ it("keeps an image on its own line under a label but leaves inline images inline
 });
 
 function renderEmphasis(markdown: string, math = false) {
-  const processor = unified()
-    .use(remarkParse)
-    .use(math ? [[remarkMath, { singleDollarTextMath: true }]] : [])
-    .use(CHAT_MARKDOWN_REMARK_PLUGINS)
-    .use(remarkRehype, { allowDangerousHtml: true })
-    .use(CHAT_MARKDOWN_REHYPE_PLUGINS);
-  type Node = { type: string; value?: string; tagName?: string; children?: Node[] };
-  const shape = (node: Node): string =>
-    node.type === "text"
-      ? (node.value ?? "")
-      : node.tagName === "strong" ||
-          node.tagName === "em" ||
-          node.tagName === "del" ||
-          node.tagName === "code"
-        ? `<${node.tagName}>${(node.children ?? []).map(shape).join("")}</${node.tagName}>`
-        : (node.children ?? []).map(shape).join("");
-  return shape(processor.runSync(processor.parse(markdown)) as Node);
+  return renderTags(["strong", "em", "del", "code"], math)(markdown);
 }
 
 it.each([

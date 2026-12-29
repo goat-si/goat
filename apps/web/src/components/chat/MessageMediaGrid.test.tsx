@@ -89,6 +89,29 @@ function makeImage(id: string, name: string, previewUrl?: string): ChatImageAtta
   };
 }
 
+function mountThreadMedia(client: HostClient, media: React.ReactElement) {
+  return mount(
+    createElement(HostProvider, {
+      value: { client, now: () => new Date(), desktop: false, build: null },
+      children: createElement(TimelineThreadContext.Provider, { value: THREAD_ID }, media),
+    }),
+  );
+}
+
+function assetResult(relativeUrl: string, imageDimensions?: { width: number; height: number }, fileRevision?: string) {
+  const assetUrl = {
+    relativeUrl,
+    expiresAt: Date.now() + 120_000,
+    ...(imageDimensions && { imageDimensions }),
+    ...(fileRevision && { fileRevision }),
+  };
+  return { ok: true, value: { assetUrl } };
+}
+
+function imageGrid(images: ChatImageAttachment[], onImageExpand: (preview: ExpandedImagePreview) => void) {
+  return createElement(MessageMediaGrid, { environmentId: ENV_ID, images, videos: [], onImageExpand });
+}
+
 // The expanded image viewer is its own chunk (deferredExpandedImageDialog.ts); load it so a click opens it at once.
 beforeAll(() => ExpandedImageDialog.preload());
 
@@ -105,14 +128,7 @@ describe("S2 Web inline media, video, collages, composer tiles & assistant/gener
 
   it("renders a single standalone image at natural aspect ratio and opens a rich lightbox preview with asset actions", () => {
     const onImageExpand = vi.fn();
-    const host = mount(
-      createElement(MessageMediaGrid, {
-        environmentId: ENV_ID,
-        images: [makeImage("img-1", "hero.png", "https://example.com/hero.png")],
-        videos: [],
-        onImageExpand,
-      }),
-    );
+    const host = mount(imageGrid([makeImage("img-1", "hero.png", "https://example.com/hero.png")], onImageExpand));
 
     const grid = host.querySelector('[data-message-media-grid="single"]');
     expect(grid).not.toBeNull();
@@ -136,43 +152,12 @@ describe("S2 Web inline media, video, collages, composer tiles & assistant/gener
   it("renders a 3-image collage layout and shows error+Retry when an attachment image fails to load", async () => {
     let mintCount = 0;
     const command = vi.fn(async (body: Record<string, unknown>) => {
-      if (body.type === "create_asset_url") {
-        mintCount += 1;
-        return {
-          ok: true,
-          value: {
-            assetUrl: {
-              relativeUrl: `/api/assets/att-${mintCount}.png`,
-              expiresAt: Date.now() + 120_000,
-              imageDimensions: { width: 1200, height: 800 },
-            },
-          },
-        };
-      }
-      return { ok: false };
+      if (body.type !== "create_asset_url") return { ok: false };
+      mintCount += 1;
+      return assetResult(`/api/assets/att-${mintCount}.png`, { width: 1200, height: 800 });
     });
-    const client = makeFakeHost(command);
-    const onImageExpand = vi.fn();
-    const host = mount(
-      createElement(
-        HostProvider as React.ComponentType<Omit<React.ComponentProps<typeof HostProvider>, "children"> & { children?: React.ReactNode }>,
-        { value: { client, now: () => new Date(), desktop: false, build: null } },
-        createElement(
-          TimelineThreadContext.Provider,
-          { value: THREAD_ID },
-          createElement(MessageMediaGrid, {
-            environmentId: ENV_ID,
-            images: [
-              makeImage("img-a", "a.png"),
-              makeImage("img-b", "b.png"),
-              makeImage("img-c", "c.png"),
-            ],
-            videos: [],
-            onImageExpand,
-          }),
-        ),
-      ),
-    );
+    const images = [makeImage("img-a", "a.png"), makeImage("img-b", "b.png"), makeImage("img-c", "c.png")];
+    const host = mountThreadMedia(makeFakeHost(command), imageGrid(images, vi.fn()));
 
     // Loading state renders sized skeletons before mint resolves
     expect(host.querySelectorAll('[data-image-state="loading"]').length).toBe(3);
@@ -240,17 +225,20 @@ describe("S2 Web inline media, video, collages, composer tiles & assistant/gener
 
   it("renders ChatMarkdownDirectMedia retry button on error and MediaVideoPlayer with expand for markdown videos", async () => {
     const onExpand = vi.fn();
-    const host = mount(
-      createElement(ChatMarkdownDirectMedia, {
-        environmentId: ENV_ID,
-        uri: "https://example.com/diagram.png",
-        kind: "image",
-        alt: "Diagram",
-        copyMarkdown: "![Diagram](https://example.com/diagram.png)",
-        standalone: true,
-        onImageExpand: onExpand,
-      }),
-    );
+    function mountDirectMedia(kind: "image" | "video", alt: string, uri: string) {
+      return mount(
+        createElement(ChatMarkdownDirectMedia, {
+          environmentId: ENV_ID,
+          uri,
+          kind,
+          alt,
+          copyMarkdown: `![${alt}](${uri})`,
+          standalone: true,
+          onImageExpand: onExpand,
+        }),
+      );
+    }
+    const host = mountDirectMedia("image", "Diagram", "https://example.com/diagram.png");
 
     const img = host.querySelector("img");
     expect(img).not.toBeNull();
@@ -267,17 +255,7 @@ describe("S2 Web inline media, video, collages, composer tiles & assistant/gener
     expect(host.querySelector("img")).not.toBeNull();
 
     cleanup?.();
-    const videoHost = mount(
-      createElement(ChatMarkdownDirectMedia, {
-        environmentId: ENV_ID,
-        uri: "https://example.com/demo.mp4",
-        kind: "video",
-        alt: "Demo clip",
-        copyMarkdown: "![Demo clip](https://example.com/demo.mp4)",
-        standalone: true,
-        onImageExpand: onExpand,
-      }),
-    );
+    const videoHost = mountDirectMedia("video", "Demo clip", "https://example.com/demo.mp4");
     const video = videoHost.querySelector<HTMLVideoElement>("video");
     expect(video).not.toBeNull();
     expect(video?.playsInline).toBe(true);
@@ -293,40 +271,20 @@ describe("S2 Web inline media, video, collages, composer tiles & assistant/gener
 
   it("applies host-supplied imageDimensions on ChatMarkdownAssetImage to prevent layout shift", async () => {
     const command = vi.fn(async (body: Record<string, unknown>) => {
-      if (body.type === "workspace_asset_url") {
-        return {
-          ok: true,
-          value: {
-            assetUrl: {
-              relativeUrl: "/api/assets/chart.png",
-              expiresAt: Date.now() + 120_000,
-              imageDimensions: { width: 1600, height: 900 },
-              fileRevision: "rev-1",
-            },
-          },
-        };
-      }
-      return { ok: false };
+      if (body.type !== "workspace_asset_url") return { ok: false };
+      return assetResult("/api/assets/chart.png", { width: 1600, height: 900 }, "rev-1");
     });
-    const client = makeFakeHost(command);
-    const host = mount(
+    const host = mountThreadMedia(
+      makeFakeHost(command),
       createElement(
-        HostProvider as React.ComponentType<Omit<React.ComponentProps<typeof HostProvider>, "children"> & { children?: React.ReactNode }>,
-        { value: { client, now: () => new Date(), desktop: false, build: null } },
-        createElement(
-          TimelineThreadContext.Provider,
-          { value: THREAD_ID },
-          createElement(
-            TimelineWorkspaceContext.Provider,
-            { value: "/repo" },
-            createElement(ChatMarkdownAssetImage, {
-              environmentId: ENV_ID,
-              resource: { _tag: "workspace-file", threadId: THREAD_ID, path: "docs/chart.png" },
-              alt: "Chart",
-              standalone: true,
-            }),
-          ),
-        ),
+        TimelineWorkspaceContext.Provider,
+        { value: "/repo" },
+        createElement(ChatMarkdownAssetImage, {
+          environmentId: ENV_ID,
+          resource: { _tag: "workspace-file", threadId: THREAD_ID, path: "docs/chart.png" },
+          alt: "Chart",
+          standalone: true,
+        }),
       ),
     );
     expect(host.querySelector('[data-markdown-media-state="loading"]')).not.toBeNull();
@@ -394,6 +352,29 @@ describe("S2 Web inline media, video, collages, composer tiles & assistant/gener
   it("promotes completed image_gen.imagegen tool outputs into inline viewed-images timeline rows", async () => {
     const itemId = TurnItemId.make("item-img-gen-1");
     const runId = RunId.make("run-1");
+    // Projected items use DateTime, while get_turn_item returns ISO strings.
+    function generatedItem(at: typeof NOW_UTC | string, ordinal: number) {
+      return {
+        id: itemId,
+        threadId: THREAD_ID,
+        runId,
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal,
+        status: "completed",
+        title: "Generated skyline",
+        startedAt: at,
+        completedAt: at,
+        updatedAt: at,
+        type: "dynamic_tool",
+        toolName: "image_gen.imagegen",
+        input: null,
+        output: [{ type: "image", mimeType: "image/png", attachmentId: "timg_abc", sizeBytes: 1234 }],
+      };
+    }
+
     const rows = deriveMessagesTimelineRows({
       timelineEntries: [
         {
@@ -411,26 +392,7 @@ describe("S2 Web inline media, video, collages, composer tiles & assistant/gener
               sourceThreadId: THREAD_ID,
               sourceItemId: itemId,
               inherited: false,
-              item: {
-                id: itemId,
-                threadId: THREAD_ID,
-                runId,
-                nodeId: null,
-                providerThreadId: null,
-                providerTurnId: null,
-                nativeItemRef: null,
-                parentItemId: null,
-                ordinal: 1,
-                status: "completed",
-                title: "Generated skyline",
-                startedAt: NOW_UTC,
-                completedAt: NOW_UTC,
-                updatedAt: NOW_UTC,
-                type: "dynamic_tool",
-                toolName: "image_gen.imagegen",
-                input: null,
-                output: [{ type: "image", mimeType: "image/png", attachmentId: "timg_abc", sizeBytes: 1234 }],
-              },
+              item: { ...generatedItem(NOW_UTC, 1), nodeId: null },
             } as never,
           },
         },
@@ -485,59 +447,26 @@ describe("S2 Web inline media, video, collages, composer tiles & assistant/gener
     const fakeClient = makeFakeHost(
       vi.fn(async (body: Record<string, unknown>) => {
         if (body.type === "get_turn_item") {
-          return {
-            ok: true,
-            value: {
-              turnItem: {
-                id: itemId,
-                threadId: THREAD_ID,
-                runId,
-                providerThreadId: null,
-                providerTurnId: null,
-                nativeItemRef: null,
-                parentItemId: null,
-                ordinal: 0,
-                status: "completed",
-                title: "Generated skyline",
-                startedAt: NOW_ISO,
-                completedAt: NOW_ISO,
-                updatedAt: NOW_ISO,
-                type: "dynamic_tool",
-                toolName: "image_gen.imagegen",
-                input: null,
-                output: [{ type: "image", mimeType: "image/png", attachmentId: "timg_abc", sizeBytes: 1234 }],
-              },
-            } as never,
-          };
+          return { ok: true, value: { turnItem: generatedItem(NOW_ISO, 0) } };
         }
-        return {
-          ok: true,
-          value: { assetUrl: { relativeUrl: "/api/assets/timg-generated", expiresAt: Date.now() + 120_000 } },
-        };
+        return assetResult("/api/assets/timg-generated");
       }),
     );
-    const host = mount(
+    const host = mountThreadMedia(
+      fakeClient,
       createElement(
-        HostProvider as React.ComponentType<Omit<React.ComponentProps<typeof HostProvider>, "children"> & { children?: React.ReactNode }>,
-        { value: { client: fakeClient, now: () => new Date(), desktop: false, build: null } },
-        createElement(
-          TimelineThreadContext.Provider,
-          { value: THREAD_ID },
-          createElement(
-            TimelineRowCtx.Provider,
-            {
-              value: {
-                activeThreadEnvironmentId: ENV_ID,
-                threadRef: { environmentId: ENV_ID, threadId: THREAD_ID },
-                workspaceRoot: "/repo",
-                onImageExpand,
-              } as unknown as TimelineRowSharedState,
-            },
-            createElement(ViewedImagesTimelineRow, {
-              row: viewedRow as Extract<typeof viewedRow, { kind: "viewed-images" }>,
-            }),
-          ),
-        ),
+        TimelineRowCtx.Provider,
+        {
+          value: {
+            activeThreadEnvironmentId: ENV_ID,
+            threadRef: { environmentId: ENV_ID, threadId: THREAD_ID },
+            workspaceRoot: "/repo",
+            onImageExpand,
+          } as unknown as TimelineRowSharedState,
+        },
+        createElement(ViewedImagesTimelineRow, {
+          row: viewedRow as Extract<typeof viewedRow, { kind: "viewed-images" }>,
+        }),
       ),
     );
     await vi.waitFor(() => {

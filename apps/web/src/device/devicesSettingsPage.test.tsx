@@ -105,15 +105,46 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-async function mountPage() {
-  client = new HostClient(new FakeHost(withProjectScripts(demoWorld())), { outbox: memoryStorage(), cache: null, demo: "test" });
+function selectStudio() {
+  scopeOverride = {
+    pathname: SETTINGS_DEVICES_PATH, visible: true, remoteSettingsSupported: true,
+    singleEnvironment: true, deviceOnly: false, machines: [], selectedMachineId: "studio", selectMachine: () => {},
+    scope: {
+      kind: "environment", label: "mac-studio", machine: null, isLocal: false, online: true,
+      remoteMachine: { nodeId: "studio", name: "mac-studio" },
+    },
+  };
+}
+
+function renderPage(transport: Transport) {
+  client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: "test" });
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
-  act(() => root.render(<HostProvider value={{ client: client!, now: () => new Date(), desktop: false, build: null }}><DevicesSettingsMain /></HostProvider>));
-  cleanup = () => { act(() => root.unmount()); container.remove(); };
+  act(() => root.render(
+    <HostProvider value={{ client: client!, now: () => new Date(), desktop: false, build: null }}>
+      <DevicesSettingsMain />
+    </HostProvider>,
+  ));
+  cleanup = () => {
+    act(() => root.unmount());
+    container.remove();
+  };
+  return container;
+}
+
+async function mountPage() {
+  const container = renderPage(new FakeHost(withProjectScripts(demoWorld())));
   await vi.waitFor(() => expect(container.querySelector('[data-settings-page="devices"] [role="switch"]')).not.toBeNull());
   return container;
+}
+
+function waitForElement(container: HTMLElement, selector: string) {
+  return vi.waitFor(() => {
+    const found = container.querySelector<HTMLElement>(selector);
+    expect(found).not.toBeNull();
+    return found!;
+  });
 }
 
 const switchNamed = (container: HTMLElement, name: string) =>
@@ -236,11 +267,7 @@ describe("Settings › Devices page", () => {
   it("revoking a project while the machine allows every project blocks that project", async () => {
     served = deviceState({ agentAccessEnabled: true, projectAgentAccess: { "web-dashboard": true } });
     const container = await mountPage();
-    const row = await vi.waitFor(() => {
-      const found = container.querySelector<HTMLElement>('[data-device-project-override="web-dashboard"]');
-      expect(found).not.toBeNull();
-      return found!;
-    });
+    const row = await waitForElement(container, '[data-device-project-override="web-dashboard"]');
     await act(async () => { buttonNamed(row, "Revoke")?.click(); });
     await vi.waitFor(() => expect(configureBodies).toEqual([{ projectAgentAccess: { "web-dashboard": false } }]));
   });
@@ -271,17 +298,8 @@ describe("Settings › Devices page", () => {
   });
 
   it("another machine in the scope selector gets a notice instead of this machine's switches", async () => {
-    scopeOverride = {
-      pathname: SETTINGS_DEVICES_PATH, visible: true, remoteSettingsSupported: true, singleEnvironment: true, deviceOnly: false,
-      machines: [], selectedMachineId: "studio", selectMachine: () => {},
-      scope: { kind: "environment", label: "mac-studio", machine: null, isLocal: false, online: true, remoteMachine: { nodeId: "studio", name: "mac-studio" } },
-    };
-    client = new HostClient(new FakeHost(demoWorld()), { outbox: memoryStorage(), cache: null, demo: "test" });
-    const container = document.createElement("div");
-    document.body.appendChild(container);
-    const root = createRoot(container);
-    act(() => root.render(<HostProvider value={{ client: client!, now: () => new Date(), desktop: false, build: null }}><DevicesSettingsMain /></HostProvider>));
-    cleanup = () => { act(() => root.unmount()); container.remove(); };
+    selectStudio();
+    const container = renderPage(new FakeHost(demoWorld()));
     await vi.waitFor(() => expect(container.textContent).toContain("Device support on mac-studio is set in GOAT on that machine."));
     expect(container.querySelector('[role="switch"]')).toBeNull();
     expect(container.querySelector("[data-fleet-paired-phones]")).toBeNull();
@@ -298,60 +316,69 @@ describe("deviceSettingsTarget", () => {
   });
 });
 
+function mountStudio(remote: DeviceServiceState, recovery?: "usbmuxd_unreachable") {
+  selectStudio();
+  const sent: ClientFrame[] = [];
+  const frameCbs = new Set<(frame: HostFrame) => void>();
+  const reply = (frame: HostFrame) => queueMicrotask(() => {
+    for (const cb of [...frameCbs]) cb(frame);
+  });
+  const transport: Transport = {
+    state: "open",
+    onFrame(cb) {
+      frameCbs.add(cb);
+      return () => frameCbs.delete(cb);
+    },
+    onState() { return () => {}; },
+    close() {},
+    send(frame) {
+      sent.push(frame);
+      if (frame.type === "subscribe_host_status") {
+        reply({
+          type: "host_status", subId: frame.subId,
+          pressure: { level: "ok", since: "2026-12-08T00:00:00.000Z", reasons: [] },
+          disk: { level: "ok", availableBytes: 100_000_000_000, totalBytes: 500_000_000_000 },
+          admission: { running: 0, waiting: 0, maxRuns: null },
+          remoteSettings: true, remoteDevices: true,
+        } as unknown as HostFrame);
+        return;
+      }
+      if (frame.type !== "device_settings") return;
+      const { reqId, request } = frame;
+      if (request.kind === "physicalIosList" && recovery) {
+        reply({
+          type: "command_result", reqId, ok: false,
+          error: {
+            code: "unavailable", reason: "not_available", message: "Device service unavailable",
+            retryable: false, details: { recovery },
+          },
+        } as unknown as HostFrame);
+        return;
+      }
+      if (
+        request.kind === "configure" &&
+        request.blockSensitiveApps !== undefined &&
+        remote.blockSensitiveApps !== undefined
+      ) {
+        remote = { ...remote, blockSensitiveApps: request.blockSensitiveApps };
+      }
+      const deviceSettings = request.kind === "physicalIosList" ? { ok: true, devices: [] } : remote;
+      reply({ type: "command_result", reqId, ok: true, value: { deviceSettings } } as unknown as HostFrame);
+    },
+  };
+  return { container: renderPage(transport), sent };
+}
+
 describe("Settings > Devices on another machine", () => {
   it("with remoteDevices, reads and changes that machine's device setup there and never the local device API", async () => {
-    scopeOverride = {
-      pathname: SETTINGS_DEVICES_PATH, visible: true, remoteSettingsSupported: true, singleEnvironment: true, deviceOnly: false,
-      machines: [], selectedMachineId: "studio", selectMachine: () => {},
-      scope: { kind: "environment", label: "mac-studio", machine: null, isLocal: false, online: true, remoteMachine: { nodeId: "studio", name: "mac-studio" } },
-    };
-    let remote = deviceState({ blockSensitiveApps: false } as Partial<DeviceServiceState>);
-    const sent: ClientFrame[] = [];
-    const frameCbs = new Set<(frame: HostFrame) => void>();
-    const emit = (frame: HostFrame) => { for (const cb of [...frameCbs]) cb(frame); };
-    const transport: Transport = {
-      state: "open",
-      onFrame(cb) { frameCbs.add(cb); return () => frameCbs.delete(cb); },
-      onState() { return () => {}; },
-      close() {},
-      send(frame: ClientFrame) {
-        sent.push(frame);
-        if (frame.type === "subscribe_host_status") {
-          queueMicrotask(() => emit({
-            type: "host_status", subId: frame.subId,
-            pressure: { level: "ok", since: "2026-12-08T00:00:00.000Z", reasons: [] },
-            disk: { level: "ok", availableBytes: 100_000_000_000, totalBytes: 500_000_000_000 },
-            admission: { running: 0, waiting: 0, maxRuns: null },
-            remoteSettings: true, remoteDevices: true,
-          } as unknown as HostFrame));
-          return;
-        }
-        if (frame.type === "device_settings") {
-          const req = (frame as unknown as { request: { kind: string; blockSensitiveApps?: boolean } }).request;
-          if (req.kind === "configure" && req.blockSensitiveApps !== undefined) remote = { ...remote, blockSensitiveApps: req.blockSensitiveApps } as DeviceServiceState;
-          const value = req.kind === "physicalIosList" ? { ok: true, devices: [] } : remote;
-          const reqId = (frame as { reqId: string }).reqId;
-          queueMicrotask(() => emit({ type: "command_result", reqId, ok: true, value: { deviceSettings: value } } as unknown as HostFrame));
-        }
-      },
-    };
-    client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: "test" });
-    const container = document.createElement("div");
-    document.body.appendChild(container);
-    const root = createRoot(container);
-    act(() => root.render(<HostProvider value={{ client: client!, now: () => new Date(), desktop: false, build: null }}><DevicesSettingsMain /></HostProvider>));
-    cleanup = () => { act(() => root.unmount()); container.remove(); };
+    const { container, sent } = mountStudio(deviceState({ blockSensitiveApps: false }));
     await vi.waitFor(() => expect(container.querySelector("[data-device-settings-remote-note]")?.textContent).toContain("Device setup on mac-studio"));
     expect(container.querySelector("[data-device-settings-remote]")).toBeNull();
-    const forStudio = (kind: string) => sent.filter((f) => f.type === "device_settings"
-      && (f as unknown as { machine?: { nodeId: string } }).machine?.nodeId === "studio"
-      && (f as unknown as { request: { kind: string } }).request.kind === kind);
+    const forStudio = (kind: string) => sent.filter(
+      (f) => f.type === "device_settings" && f.machine?.nodeId === "studio" && f.request.kind === kind,
+    );
     expect(forStudio("state").length).toBeGreaterThan(0);
-    const sensitive = await vi.waitFor(() => {
-      const el = container.querySelector<HTMLElement>('[role="switch"][aria-label="Block sensitive apps"]');
-      expect(el).not.toBeNull();
-      return el!;
-    });
+    const sensitive = await waitForElement(container, '[role="switch"][aria-label="Block sensitive apps"]');
     await act(async () => { sensitive.click(); });
     await vi.waitFor(() => expect(forStudio("configure")).toHaveLength(1));
     expect(forStudio("configure")[0]).toMatchObject({ request: { kind: "configure", blockSensitiveApps: true } });
@@ -360,55 +387,8 @@ describe("Settings > Devices on another machine", () => {
   });
 
   it("names the usbmuxd step for that machine when its physical discovery answers with the recovery (issue 5564)", async () => {
-    scopeOverride = {
-      pathname: SETTINGS_DEVICES_PATH, visible: true, remoteSettingsSupported: true, singleEnvironment: true, deviceOnly: false,
-      machines: [], selectedMachineId: "studio", selectMachine: () => {},
-      scope: { kind: "environment", label: "mac-studio", machine: null, isLocal: false, online: true, remoteMachine: { nodeId: "studio", name: "mac-studio" } },
-    };
-    const remote = deviceState({});
-    const frameCbs = new Set<(frame: HostFrame) => void>();
-    const emit = (frame: HostFrame) => { for (const cb of [...frameCbs]) cb(frame); };
-    const transport: Transport = {
-      state: "open",
-      onFrame(cb) { frameCbs.add(cb); return () => frameCbs.delete(cb); },
-      onState() { return () => {}; },
-      close() {},
-      send(frame: ClientFrame) {
-        if (frame.type === "subscribe_host_status") {
-          queueMicrotask(() => emit({
-            type: "host_status", subId: frame.subId,
-            pressure: { level: "ok", since: "2026-12-08T00:00:00.000Z", reasons: [] },
-            disk: { level: "ok", availableBytes: 100_000_000_000, totalBytes: 500_000_000_000 },
-            admission: { running: 0, waiting: 0, maxRuns: null },
-            remoteSettings: true, remoteDevices: true,
-          } as unknown as HostFrame));
-          return;
-        }
-        if (frame.type === "device_settings") {
-          const req = (frame as unknown as { request: { kind: string } }).request;
-          const reqId = (frame as { reqId: string }).reqId;
-          if (req.kind === "physicalIosList") {
-            queueMicrotask(() => emit({
-              type: "command_result", reqId, ok: false,
-              error: { code: "unavailable", reason: "not_available", message: "Device service unavailable", retryable: false, details: { recovery: "usbmuxd_unreachable" } },
-            } as unknown as HostFrame));
-            return;
-          }
-          queueMicrotask(() => emit({ type: "command_result", reqId, ok: true, value: { deviceSettings: remote } } as unknown as HostFrame));
-        }
-      },
-    };
-    client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: "test" });
-    const container = document.createElement("div");
-    document.body.appendChild(container);
-    const root = createRoot(container);
-    act(() => root.render(<HostProvider value={{ client: client!, now: () => new Date(), desktop: false, build: null }}><DevicesSettingsMain /></HostProvider>));
-    cleanup = () => { act(() => root.unmount()); container.remove(); };
-    const step = await vi.waitFor(() => {
-      const found = container.querySelector<HTMLElement>('[data-physical-recovery="usbmuxd_unreachable"]');
-      expect(found).not.toBeNull();
-      return found!;
-    });
+    const { container } = mountStudio(deviceState(), "usbmuxd_unreachable");
+    const step = await waitForElement(container, '[data-physical-recovery="usbmuxd_unreachable"]');
     expect(step.textContent).toBe(
       "mac-studio can’t reach usbmuxd, the Linux service that finds iPhones and iPads connected by USB. Install usbmuxd on mac-studio, check that it’s running and that GOAT can use it, connect the iPhone or iPad to mac-studio by USB, then select Refresh.",
     );
@@ -416,54 +396,12 @@ describe("Settings > Devices on another machine", () => {
   });
 
   it("shows another machine's physical Android control status from its host but offers no toggle", async () => {
-    scopeOverride = {
-      pathname: SETTINGS_DEVICES_PATH, visible: true, remoteSettingsSupported: true, singleEnvironment: true, deviceOnly: false,
-      machines: [], selectedMachineId: "studio", selectMachine: () => {},
-      scope: { kind: "environment", label: "mac-studio", machine: null, isLocal: false, online: true, remoteMachine: { nodeId: "studio", name: "mac-studio" } },
-    };
     const remote = deviceState({
       agentAccessEnabled: true,
       devices: [{ hostId: LOCAL, id: "R5CT1234", platform: "android", name: "Pixel 9", version: "Android 15", booted: true, physical: true, transport: "usb", allowControl: false } as DeviceServiceState["devices"][number]],
     });
-    const sent: ClientFrame[] = [];
-    const frameCbs = new Set<(frame: HostFrame) => void>();
-    const emit = (frame: HostFrame) => { for (const cb of [...frameCbs]) cb(frame); };
-    const transport: Transport = {
-      state: "open",
-      onFrame(cb) { frameCbs.add(cb); return () => frameCbs.delete(cb); },
-      onState() { return () => {}; },
-      close() {},
-      send(frame: ClientFrame) {
-        sent.push(frame);
-        if (frame.type === "subscribe_host_status") {
-          queueMicrotask(() => emit({
-            type: "host_status", subId: frame.subId,
-            pressure: { level: "ok", since: "2026-12-08T00:00:00.000Z", reasons: [] },
-            disk: { level: "ok", availableBytes: 100_000_000_000, totalBytes: 500_000_000_000 },
-            admission: { running: 0, waiting: 0, maxRuns: null },
-            remoteSettings: true, remoteDevices: true,
-          } as unknown as HostFrame));
-          return;
-        }
-        if (frame.type === "device_settings") {
-          const req = (frame as unknown as { request: { kind: string } }).request;
-          const value = req.kind === "physicalIosList" ? { ok: true, devices: [] } : remote;
-          const reqId = (frame as { reqId: string }).reqId;
-          queueMicrotask(() => emit({ type: "command_result", reqId, ok: true, value: { deviceSettings: value } } as unknown as HostFrame));
-        }
-      },
-    };
-    client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: "test" });
-    const container = document.createElement("div");
-    document.body.appendChild(container);
-    const root = createRoot(container);
-    act(() => root.render(<HostProvider value={{ client: client!, now: () => new Date(), desktop: false, build: null }}><DevicesSettingsMain /></HostProvider>));
-    cleanup = () => { act(() => root.unmount()); container.remove(); };
-    const row = await vi.waitFor(() => {
-      const found = container.querySelector<HTMLElement>('[data-physical-device="R5CT1234"]');
-      expect(found).not.toBeNull();
-      return found!;
-    });
+    const { container } = mountStudio(remote);
+    const row = await waitForElement(container, '[data-physical-device="R5CT1234"]');
     expect(row.querySelector('[data-physical-device-status="read-only"]')?.textContent).toContain("Read-only");
     expect([...row.querySelectorAll("button")].some((b) => b.textContent?.startsWith("Control:"))).toBe(false);
   });

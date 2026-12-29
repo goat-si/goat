@@ -8,14 +8,40 @@ import { memoryStorage } from "./outbox.ts";
 import { demoWorld, withQueue } from "./demoWorld.ts";
 import { botRows, deriveThread, workerThreads } from "./store.ts";
 import { deriveThreadCached } from "./HostProvider.tsx";
-import type { ClientFrame, CommandBody, HostFrame } from "./wire.ts";
+import type { ClientFrame, CommandBody, HostFrame, ThreadCard } from "./wire.ts";
 import type { ConnectionState, Transport } from "./transport.ts";
 import { setup, tick } from "./client.test-utils.ts";
 
+async function setupAndTick() {
+  const pair = setup();
+  await tick(5);
+  return pair;
+}
+
+async function watchReviewer() {
+  const { client, fake } = await setupAndTick();
+  const stop = client.watchThread("t-reviewer");
+  await tick(5);
+  const host = fake as unknown as { threadSubs: Map<string, string>; cardSubs: Set<string>; emit: (f: unknown) => void };
+  const subId = [...host.threadSubs].find(([, id]) => id === "t-reviewer")![0];
+  const emit = (frame: Record<string, unknown>) => host.emit({ subId, threadId: "t-reviewer", ...frame });
+  const publishCard = (card: ThreadCard) => {
+    for (const id of host.cardSubs) host.emit({ type: "card_changed", subId: id, card });
+  };
+  const view = () => client.getSnapshot().state.threads["t-reviewer"]!;
+  return { client, stop, emit, publishCard, view };
+}
+
+function expectNoRetainedSecrets(fake: FakeHost) {
+  const cache = JSON.stringify([...(fake as unknown as { results: Map<string, unknown> }).results]);
+  for (const kept of [JSON.stringify(fake.received), cache]) {
+    expect(kept).not.toContain("SECRET_SENTINEL");
+  }
+}
+
 describe("client + fake host", () => {
   it("starts a thread in a new worktree, on a recorded branch or in an existing worktree, as P5-W's host does", async () => {
-    const { client, fake } = setup();
-    await tick(5);
+    const { client, fake } = await setupAndTick();
     const start = async (workspaceStrategy: Record<string, unknown>) => {
       const r = await client.command({ type: "start_thread", kind: "user", cwd: "/Users/you/api-server", modelSelection: { instanceId: "codex", model: "gpt-6.1-sol" }, workspaceStrategy } as CommandBody);
       expect(r.ok).toBe(true);
@@ -38,8 +64,7 @@ describe("client + fake host", () => {
     expect(fake.world.threads[(noCwd as { value: { threadId: string } }).value.threadId]!.card.workspace).toMatchObject({ mode: "local", branch: "main" });
   });
   it("a thread's first message chooses its workspace; a later one with a strategy is refused (P5-W ef82434)", async () => {
-    const { client, fake } = setup();
-    await tick(5);
+    const { client, fake } = await setupAndTick();
     const started = await client.command({ type: "start_thread", kind: "user", cwd: "/Users/you/api-server", modelSelection: { instanceId: "codex", model: "gpt-6.1-sol" } } as CommandBody);
     const threadId = (started as { value: { threadId: string } }).value.threadId;
     const first = await client.command({ type: "send_input", threadId, text: "go", mode: "followup", workspaceStrategy: { type: "worktree", baseRef: "HEAD" } } as CommandBody);
@@ -69,8 +94,7 @@ describe("client + fake host", () => {
     expect(JSON.stringify(fake.world)).toBe(before);
   });
   it("ignores cursor and future frames and continues processing", async () => {
-    const { client, fake } = setup();
-    await tick(5);
+    const { client, fake } = await setupAndTick();
     const emit = (frame: unknown) => (fake as unknown as { emit: (f: unknown) => void }).emit(frame);
     const before = client.getSnapshot().state;
     emit({ type: "agent_cursor", subId: "s", threadId: "t", snapshot: { identity: { environmentId: "e", runId: "r", turnId: "u", targetId: "tab", generation: 1, sequence: 1 }, phase: "hidden" } });
@@ -83,8 +107,7 @@ describe("client + fake host", () => {
     expect(client.getSnapshot().connection).toBe("open");
   });
   it("subscribes to cards and bots, then replays a thread", async () => {
-    const { client } = setup();
-    await tick(5);
+    const { client } = await setupAndTick();
     const s = client.getSnapshot();
     expect(s.connection).toBe("open");
     expect(s.state.cardsCaughtUp).toBe(true);
@@ -99,8 +122,7 @@ describe("client + fake host", () => {
     stop();
   });
   it("keeps the transcripts of the 5 most recently closed threads only (perf budget)", async () => {
-    const { client } = setup();
-    await tick(5);
+    const { client } = await setupAndTick();
     const ids = ["t-main", "t-reviewer", "t-auth", "t-csv", "t-cron", "t-copy", "t-billing"];
     for (const id of ids) {
       const stop = client.watchThread(id);
@@ -128,19 +150,14 @@ describe("client + fake host", () => {
     expect(client.getSnapshot().fromCache).toBe(false);
   });
   it("streamed answer text reaches the derived transcript on every delta while the line fold is reused", async () => {
-    const { client, fake } = setup();
-    await tick(5);
-    const stop = client.watchThread("t-reviewer");
-    await tick(5);
-    const subId = [...(fake as unknown as { threadSubs: Map<string, string> }).threadSubs].find(([, id]) => id === "t-reviewer")![0];
-    const emit = (offset: number, text: string) => (fake as unknown as { emit: (f: unknown) => void }).emit({ type: "text_append", subId, threadId: "t-reviewer", itemId: "it-live", offset, text });
-    const view = () => client.getSnapshot().state.threads["t-reviewer"]!;
+    const { stop, emit, view } = await watchReviewer();
+    const append = (offset: number, text: string) => emit({ type: "text_append", itemId: "it-live", offset, text });
     const before = deriveThreadCached(view());
-    emit(0, "Hel");
+    append(0, "Hel");
     await tick(1);
     const first = deriveThreadCached(view());
     expect(first.entries.at(-1)).toMatchObject({ kind: "bot", text: "Hel", streaming: true });
-    emit(3, "lo");
+    append(3, "lo");
     await tick(1);
     const second = deriveThreadCached(view());
     expect(view().lines).toBe(view().lines);
@@ -151,31 +168,24 @@ describe("client + fake host", () => {
     stop();
   });
   it("an idle card clears an open thread's live text only once it has applied that run's start (lane E's G12 review P1-2, client card path)", async () => {
-    const { client, fake } = setup();
-    await tick(5);
-    const stop = client.watchThread("t-reviewer");
-    await tick(5);
-    const f = fake as unknown as { threadSubs: Map<string, string>; cardSubs: Set<string>; emit: (f: unknown) => void };
-    const subId = [...f.threadSubs].find(([, id]) => id === "t-reviewer")![0];
-    f.emit({ type: "thread_event", subId, threadId: "t-reviewer", line: { v: 1, seq: 1_000_000, at: "2026-11-30T00:00:00Z", type: "run.started", runId: "r-live", inputIds: [], generation: 1, engineRef: null } });
-    f.emit({ type: "text_append", subId, threadId: "t-reviewer", itemId: "it-live", offset: 0, text: "1 … 87" });
+    const { client, stop, emit, publishCard, view } = await watchReviewer();
+    emit({ type: "thread_event", line: { v: 1, seq: 1_000_000, at: "2026-11-30T00:00:00Z", type: "run.started", runId: "r-live", inputIds: [], generation: 1, engineRef: null } });
+    emit({ type: "text_append", itemId: "it-live", offset: 0, text: "1 … 87" });
     await tick(1);
-    const view = () => client.getSnapshot().state.threads["t-reviewer"]!;
     expect(view().streaming).toEqual({ "it-live": "1 … 87" });
     const idle = (cardSeq: number, appliedSeq: number) => {
-      const card = { ...client.getSnapshot().state.cards["t-reviewer"]!, status: "idle", cardSeq, appliedSeq };
-      for (const id of f.cardSubs) f.emit({ type: "card_changed", subId: id, card });
+      publishCard({ ...client.getSnapshot().state.cards["t-reviewer"]!, status: "idle", cardSeq, appliedSeq });
     };
     // A running card first, so the idle ones below are an end (running -> idle).
-    const running = { ...client.getSnapshot().state.cards["t-reviewer"]!, status: "running", cardSeq: 899_999 };
-    for (const id of f.cardSubs) f.emit({ type: "card_changed", subId: id, card: running });
+    const running: ThreadCard = { ...client.getSnapshot().state.cards["t-reviewer"]!, status: "running", cardSeq: 899_999 };
+    publishCard(running);
     await tick(170);
     // An idle card from before the run started (cards and lines travel apart) leaves the text live.
     idle(900_000, 999_999);
     await tick(170);
     expect(view().streaming).toEqual({ "it-live": "1 … 87" });
     // Running again, then the idle card that has applied the run's start ends it.
-    for (const id of f.cardSubs) f.emit({ type: "card_changed", subId: id, card: { ...running, cardSeq: 900_001 } });
+    publishCard({ ...running, cardSeq: 900_001 });
     await tick(170);
     idle(900_002, 1_000_000);
     await tick(170);
@@ -199,8 +209,7 @@ describe("client + fake host", () => {
     expect(fake.received).toHaveLength(0);
   });
   it("sends once connected; the log line replaces the outbox entry; dedupes a resend", async () => {
-    const { client, fake } = setup();
-    await tick(5);
+    const { client, fake } = await setupAndTick();
     const stop = client.watchThread("t-main");
     client.sendMessage({ botId: "main" }, "hello", "followup");
     await tick(30);
@@ -215,8 +224,7 @@ describe("client + fake host", () => {
     stop();
   });
   it("lost reply then explicit Resend settles via the deduplicated result", async () => {
-    const { client, fake } = setup();
-    await tick(5);
+    const { client, fake } = await setupAndTick();
     const entry = client.sendMessage({ threadId: "t-main" }, "x", "followup");
     expect(client.getSnapshot().outbox[0]?.clientRequestId).toBe(entry.clientRequestId);
     fake.drop();
@@ -254,15 +262,13 @@ describe("client + fake host", () => {
     stop();
   });
   it("same clientRequestId with different args is refused", async () => {
-    const { client } = setup();
-    await tick(5);
+    const { client } = await setupAndTick();
     await client.command({ type: "rename_thread", threadId: "t-main", title: "A" }, "fixed-id");
     const r = await client.command({ type: "rename_thread", threadId: "t-main", title: "B" }, "fixed-id");
     expect(r.error?.reason).toBe("idempotency_conflict");
   });
   it("an auth response is refused and its secrets never reach the received log", async () => {
-    const { client, fake } = setup();
-    await tick(5);
+    const { client, fake } = await setupAndTick();
     const secret = "SECRET_SENTINEL_web";
     const cred = await client.command({ type: "provider_auth_respond", instanceId: "codex", flowId: "f", interactionId: "i", response: { type: "credentials", values: { apiKey: secret } } });
     expect(cred.ok).toBe(false);
@@ -275,8 +281,7 @@ describe("client + fake host", () => {
     expect(JSON.stringify(recorded[0])).toContain("apiKey");
   });
   it("a secret answer is refused and its value never reaches the received log or the dedupe cache", async () => {
-    const { client, fake } = setup();
-    await tick(5);
+    const { client, fake } = await setupAndTick();
     const secret = "SECRET_SENTINEL_answer";
     const body = { type: "answer_secret_request", threadId: "t-main", requestId: "rq-1", answer: { type: "save_login", username: secret, password: secret } } satisfies CommandBody<"answer_secret_request">;
     const r = await client.command(body, "fixed-secret-id");
@@ -285,15 +290,11 @@ describe("client + fake host", () => {
     // The same request id again still gets the refusal: nothing was cached under it.
     const again = await client.command({ ...body, answer: { type: "decline" } }, "fixed-secret-id");
     expect(again.error?.reason).toBe("not_available");
-    const cache = JSON.stringify([...(fake as unknown as { results: Map<string, unknown> }).results]);
-    for (const kept of [JSON.stringify(fake.received), cache]) {
-      expect(kept).not.toContain("SECRET_SENTINEL");
-    }
+    expectNoRetainedSecrets(fake);
     expect(JSON.stringify(fake.received)).toContain("save_login");
   });
   it("provider environment values and config paths never reach the received log or the dedupe cache", async () => {
-    const { client, fake } = setup();
-    await tick(5);
+    const { client, fake } = await setupAndTick();
     const secret = "SECRET_SENTINEL_env";
     const path = "/Users/SECRET_SENTINEL_path/.codex";
     const body = { type: "set_provider_instance", instanceId: "codex", driver: "codex", enabled: true, config: { homePath: path, binaryPath: null }, environment: [{ name: "OPENAI_API_KEY", value: secret, sensitive: true }, { name: "OLD", value: null }] } satisfies CommandBody<"set_provider_instance">;
@@ -303,16 +304,12 @@ describe("client + fake host", () => {
     // The same request id again still gets the refusal, not an idempotency conflict.
     const again = await client.command({ ...body, enabled: false }, "fixed-provider-id");
     expect(again.error?.reason).toBe("not_available");
-    const cache = JSON.stringify([...(fake as unknown as { results: Map<string, unknown> }).results]);
-    for (const kept of [JSON.stringify(fake.received), cache]) {
-      expect(kept).not.toContain("SECRET_SENTINEL");
-    }
+    expectNoRetainedSecrets(fake);
     expect(JSON.stringify(fake.received)).toContain("OPENAI_API_KEY");
     expect(JSON.stringify(fake.received)).toContain("homePath");
   });
   it("pins, reorders and unpins a thread with v1 semantics", async () => {
-    const { client, fake } = setup();
-    await tick(5);
+    const { client, fake } = await setupAndTick();
     const card = () => fake.world.threads["t-main"]!.card;
     expect((await client.command({ type: "pin_thread", threadId: "t-main", orderKey: "a0" })).ok).toBe(true);
     const pinnedAt = card().pinnedAt;
@@ -332,21 +329,42 @@ describe("client + fake host", () => {
   });
 });
 
+class ScriptedTransport implements Transport {
+  state: ConnectionState = "connecting";
+  sent: ClientFrame[] = [];
+  private frameCbs = new Set<(f: HostFrame) => void>();
+  private stateCbs = new Set<(s: ConnectionState) => void>();
+  send(frame: ClientFrame) { this.sent.push(frame); }
+  onFrame(cb: (f: HostFrame) => void) { this.frameCbs.add(cb); return () => { this.frameCbs.delete(cb); }; }
+  onState(cb: (s: ConnectionState) => void) { this.stateCbs.add(cb); return () => { this.stateCbs.delete(cb); }; }
+  private setState(state: ConnectionState) {
+    this.state = state;
+    for (const cb of this.stateCbs) cb(state);
+  }
+  open() { this.setState("open"); }
+  emit(frame: HostFrame) { for (const cb of this.frameCbs) cb(frame); }
+  close() { this.setState("closed"); }
+  providersSub() {
+    const sub = this.sent.findLast((f) => f.type === "subscribe_providers");
+    if (!sub) throw new Error("no subscription");
+    return sub.subId;
+  }
+  lastPage(message = "expected read_page") {
+    const frame = this.sent.at(-1)!;
+    if (frame.type !== "read_page") throw new Error(message);
+    return frame;
+  }
+}
+
+function scriptedClient(cache: CacheStorage | null = null) {
+  const transport = new ScriptedTransport();
+  const client = new HostClient(transport, { outbox: memoryStorage(), cache, demo: null });
+  return { transport, client };
+}
+
 describe("cold start from the cache against the real host", () => {
   // The real host answers subscribe_cards without a cursor with every current card and no cards_reset; after a host
   // crash its index starts a new epoch whose cardSeqs begin low again (gap G3: a needs_you thread stayed "Working").
-  class ScriptedTransport implements Transport {
-    state: ConnectionState = "connecting";
-    sent: ClientFrame[] = [];
-    private frameCbs = new Set<(f: HostFrame) => void>();
-    private stateCbs = new Set<(s: ConnectionState) => void>();
-    send(frame: ClientFrame) { this.sent.push(frame); }
-    onFrame(cb: (f: HostFrame) => void) { this.frameCbs.add(cb); return () => { this.frameCbs.delete(cb); }; }
-    onState(cb: (s: ConnectionState) => void) { this.stateCbs.add(cb); return () => { this.stateCbs.delete(cb); }; }
-    open() { this.state = "open"; for (const cb of this.stateCbs) cb("open"); }
-    emit(frame: HostFrame) { for (const cb of this.frameCbs) cb(frame); }
-    close() { this.state = "closed"; for (const cb of this.stateCbs) cb("closed"); }
-  }
 
   // G28 (owner 2026-12-01): lines a cache kept under an older host replay rule, or a finished thread's cached tail with
   // no question in it, must not be trusted; the thread starts again from the host's replay start.
@@ -360,10 +378,12 @@ describe("cold start from the cache against the real host", () => {
   const subscribes = (t: ScriptedTransport) => t.sent.filter((f): f is Extract<ClientFrame, { type: "subscribe_thread" }> => f.type === "subscribe_thread");
 
   it("drops a cached thread kept under another replay rule and subscribes again without a cursor (G28)", () => {
-    const transport = new ScriptedTransport();
     const card = finishedCard();
     let saved: Parameters<CacheStorage["save"]>[0] | null = null;
-    const client = new HostClient(transport, { outbox: memoryStorage(), cache: { load: () => ({ cards: { "t-main": card }, bots: {}, lines: { "t-main": [question(9), done(10)] } }), save: (s) => { saved = s; } }, demo: null });
+    const { transport, client } = scriptedClient({
+      load: () => ({ cards: { "t-main": card }, bots: {}, lines: { "t-main": [question(9), done(10)] } }),
+      save: (s) => { saved = s; },
+    });
     transport.open();
     const stop = client.watchThread("t-main");
     const resumed = subscribes(transport).at(-1)!;
@@ -385,9 +405,11 @@ describe("cold start from the cache against the real host", () => {
   });
 
   it("resumes a cached thread kept under the host's current replay rule (G28)", () => {
-    const transport = new ScriptedTransport();
     const card = finishedCard();
-    const client = new HostClient(transport, { outbox: memoryStorage(), cache: { load: () => ({ cards: { "t-main": card }, bots: {}, lines: { "t-main": [question(9), done(10)] }, replayRules: { "t-main": 1 } }), save: () => {} }, demo: null });
+    const { transport, client } = scriptedClient({
+      load: () => ({ cards: { "t-main": card }, bots: {}, lines: { "t-main": [question(9), done(10)] }, replayRules: { "t-main": 1 } }),
+      save: () => {},
+    });
     transport.open();
     const stop = client.watchThread("t-main");
     const resumed = subscribes(transport).at(-1)!;
@@ -398,10 +420,17 @@ describe("cold start from the cache against the real host", () => {
   });
 
   it("starts a finished thread again when its cached lines hold no question; a running one resumes (G28)", () => {
-    const transport = new ScriptedTransport();
     const card = finishedCard();
     const running = { ...card, threadId: "t-run", activeRunId: "r-live" } as typeof card;
-    const client = new HostClient(transport, { outbox: memoryStorage(), cache: { load: () => ({ cards: { "t-main": card, "t-run": running }, bots: {}, lines: { "t-main": [done(10)], "t-run": [done(10)] }, replayRules: { "t-main": 1, "t-run": 1 } }), save: () => {} }, demo: null });
+    const { transport, client } = scriptedClient({
+      load: () => ({
+        cards: { "t-main": card, "t-run": running },
+        bots: {},
+        lines: { "t-main": [done(10)], "t-run": [done(10)] },
+        replayRules: { "t-main": 1, "t-run": 1 },
+      }),
+      save: () => {},
+    });
     transport.open();
     const stopMain = client.watchThread("t-main");
     expect(subscribes(transport).at(-1)).toMatchObject({ threadId: "t-main", after: null });
@@ -412,29 +441,25 @@ describe("cold start from the cache against the real host", () => {
   });
 
   it("keeps detached history replies, errors and late cancellations out of the transcript", async () => {
-    const transport = new ScriptedTransport();
-    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
+    const { transport, client } = scriptedClient();
     transport.open();
     const stop = client.watchThread("t");
     const before = client.getSnapshot().state.threads.t;
     let notifications = 0;
     const unsubscribe = client.subscribe(() => { notifications++; });
     const request = client.readAgentHistoryPage("t", 500);
-    const frame = transport.sent.at(-1)!;
-    if (frame.type !== "read_page") throw new Error("expected read_page");
+    const frame = transport.lastPage();
     transport.emit({ type: "page", reqId: frame.reqId, threadId: "t", lines: [], hasMore: true });
     expect((await request.promise).hasMore).toBe(true);
     expect(client.getSnapshot().state.threads.t).toBe(before);
     expect(notifications).toBe(0);
     const cancelled = client.readAgentHistoryPage("t", 200);
-    const late = transport.sent.at(-1)!;
-    if (late.type !== "read_page") throw new Error("expected read_page");
+    const late = transport.lastPage();
     cancelled.cancel();
     await expect(cancelled.promise).rejects.toThrow("cancelled");
     transport.emit({ type: "page", reqId: late.reqId, threadId: "t", lines: [], hasMore: false });
     const failed = client.readAgentHistoryPage("t", 100);
-    const errorRequest = transport.sent.at(-1)!;
-    if (errorRequest.type !== "read_page") throw new Error("expected read_page");
+    const errorRequest = transport.lastPage();
     transport.emit({ type: "error", reqId: errorRequest.reqId, code: "not_available", message: "unavailable" });
     await expect(failed.promise).rejects.toThrow("unavailable");
     expect(client.getSnapshot().state.threads.t).toBe(before);
@@ -448,8 +473,7 @@ describe("cold start from the cache against the real host", () => {
   it("expires cancelled detached requests and ignores late pages", async () => {
     vi.useFakeTimers();
     try {
-      const transport = new ScriptedTransport();
-      const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
+      const { transport, client } = scriptedClient();
       client.commandTimeoutMs = 100;
       transport.open();
       const stop = client.watchThread("t");
@@ -460,8 +484,7 @@ describe("cold start from the cache against the real host", () => {
       const ids: string[] = [];
       for (let i = 0; i < 5; i++) {
         const request = client.readAgentHistoryPage("t", 100);
-        const frame = transport.sent.at(-1)!;
-        if (frame.type !== "read_page") throw new Error("expected read_page");
+        const frame = transport.lastPage();
         ids.push(frame.reqId);
         request.cancel();
         await expect(request.promise).rejects.toThrow("cancelled");
@@ -480,46 +503,45 @@ describe("cold start from the cache against the real host", () => {
   });
 
   it("merges and notifies ordinary scrollback while a detached request is pending", async () => {
-    const transport = new ScriptedTransport();
     const card = demoWorld().threads["t-main"]!.card;
-    const line = (seq: number) => ({ v: 1, seq, at: "2026-11-30T00:00:00Z", type: "run.finished" as const, runId: `r${seq}`, outcome: "completed" as const });
-    const client = new HostClient(transport, { outbox: memoryStorage(), cache: { load: () => ({ cards: { "t-main": card }, bots: {}, lines: { "t-main": [line(10)] } }), save: () => {} }, demo: null });
+    const { transport, client } = scriptedClient({
+      load: () => ({ cards: { "t-main": card }, bots: {}, lines: { "t-main": [done(10)] } }),
+      save: () => {},
+    });
     transport.open();
     const stop = client.watchThread("t-main");
     let notifications = 0;
     const off = client.subscribe(() => { notifications++; });
     const detached = client.readAgentHistoryPage("t-main", 10);
-    const detachedFrame = transport.sent.at(-1)!;
-    if (detachedFrame.type !== "read_page") throw new Error("expected read_page");
+    const detachedFrame = transport.lastPage();
     client.readOlder("t-main");
-    const ordinary = transport.sent.at(-1)!;
-    if (ordinary.type !== "read_page") throw new Error("expected read_page");
+    const ordinary = transport.lastPage();
     const beforeReply = notifications;
-    transport.emit({ type: "page", reqId: detachedFrame.reqId, threadId: "t-main", lines: [line(2)], hasMore: false });
+    transport.emit({ type: "page", reqId: detachedFrame.reqId, threadId: "t-main", lines: [done(2)], hasMore: false });
     await detached.promise;
     expect(notifications).toBe(beforeReply);
     expect(client.getSnapshot().state.threads["t-main"]!.lines.map(l => l.seq)).toEqual([10]);
-    transport.emit({ type: "page", reqId: ordinary.reqId, threadId: "t-main", lines: [line(5)], hasMore: true });
+    transport.emit({ type: "page", reqId: ordinary.reqId, threadId: "t-main", lines: [done(5)], hasMore: true });
     expect(client.getSnapshot().state.threads["t-main"]!.lines.map(l => l.seq)).toEqual([5, 10]);
     expect(notifications).toBeGreaterThan(beforeReply);
     off(); stop();
   });
 
   it("settles a failed scrollback request and allows a successful retry", () => {
-    const transport = new ScriptedTransport();
     const card = demoWorld().threads["t-main"]!.card;
-    const line = { v: 1, seq: 10, at: "2026-11-30T00:00:00Z", type: "run.finished" as const, runId: "r", outcome: "completed" as const };
-    const client = new HostClient(transport, { outbox: memoryStorage(), cache: { load: () => ({ cards: { "t-main": card }, bots: {}, lines: { "t-main": [line] } }), save: () => {} }, demo: null });
+    const line = { ...done(10), runId: "r" };
+    const { transport, client } = scriptedClient({
+      load: () => ({ cards: { "t-main": card }, bots: {}, lines: { "t-main": [line] } }),
+      save: () => {},
+    });
     transport.open();
     const stop = client.watchThread("t-main");
     client.readOlder("t-main");
-    const first = transport.sent.at(-1)!;
-    if (first.type !== "read_page") throw new Error("expected read_page");
+    const first = transport.lastPage();
     transport.emit({ type: "error", reqId: first.reqId, code: "internal", message: "page failed" });
     expect(client.getSnapshot().state.threads["t-main"]).toMatchObject({ pageReqId: null, pageError: "page failed", hasOlder: true });
     client.readOlder("t-main");
-    const retry = transport.sent.at(-1)!;
-    if (retry.type !== "read_page") throw new Error("expected retry");
+    const retry = transport.lastPage("expected retry");
     expect(retry.reqId).not.toBe(first.reqId);
     expect(client.getSnapshot().state.threads["t-main"]!.pageError).toBeNull();
     transport.emit({ type: "page", reqId: retry.reqId, threadId: "t-main", lines: [], hasMore: false });
@@ -528,8 +550,7 @@ describe("cold start from the cache against the real host", () => {
   });
 
   it("keeps thread subscription ids within the contract for long thread ids on watch and reconnect", () => {
-    const transport = new ScriptedTransport();
-    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
+    const { transport, client } = scriptedClient();
     const threadId = "t".repeat(1000);
     transport.open();
     const stop = client.watchThread(threadId);
@@ -549,8 +570,7 @@ describe("cold start from the cache against the real host", () => {
   });
 
   it("resumes a terminal with the last opaque cursor and grid and ignores stale output", () => {
-    const transport = new ScriptedTransport();
-    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
+    const { transport, client } = scriptedClient();
     const frames: HostFrame[] = [];
     const stop = client.watchTerminal("t1", { cols: 120, rows: 30 }, (frame) => frames.push(frame));
     transport.open();
@@ -576,8 +596,7 @@ describe("cold start from the cache against the real host", () => {
   });
 
   it("shows the overflow notice once, replaces only the affected subscription and never replays dropped input", async () => {
-    const transport = new ScriptedTransport();
-    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
+    const { transport, client } = scriptedClient();
     const frames: HostFrame[] = [];
     const other: HostFrame[] = [];
     client.watchTerminal("t1", { cols: 120, rows: 30 }, (frame) => frames.push(frame));
@@ -612,8 +631,7 @@ describe("cold start from the cache against the real host", () => {
   });
 
   it("routes unscoped terminal errors to every active view of the named terminal", () => {
-    const transport = new ScriptedTransport();
-    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
+    const { transport, client } = scriptedClient();
     const grid = { cols: 80, rows: 24 };
     const first: HostFrame[] = [];
     const second: HostFrame[] = [];
@@ -653,8 +671,7 @@ describe("cold start from the cache against the real host", () => {
       }),
       save: () => {},
     };
-    const transport = new ScriptedTransport();
-    const client = new HostClient(transport, { outbox: memoryStorage(), cache, demo: null });
+    const { transport, client } = scriptedClient(cache);
     expect(client.getSnapshot().state.cards[live.id]!.status).toBe("running");
     transport.open();
     const sub = transport.sent.find((f) => f.type === "subscribe_cards") as Extract<ClientFrame, { type: "subscribe_cards" }>;
@@ -670,13 +687,8 @@ describe("cold start from the cache against the real host", () => {
 
 describe("tool output batching (P3-R)", () => {
   it("wakes listeners once per 100ms for tool output, never replacing the thread view; other changes flush it at once", async () => {
-    const { client, fake } = setup();
-    await tick(5);
-    const stop = client.watchThread("t-reviewer");
-    await tick(5);
-    const subId = [...(fake as unknown as { threadSubs: Map<string, string> }).threadSubs].find(([, id]) => id === "t-reviewer")![0];
-    const emit = (f: Record<string, unknown>) => (fake as unknown as { emit: (f: unknown) => void }).emit({ subId, threadId: "t-reviewer", ...f });
-    const view = client.getSnapshot().state.threads["t-reviewer"]!;
+    const { client, stop, emit, view } = await watchReviewer();
+    const initial = view();
     let wakes = 0;
     const off = client.subscribe(() => { wakes++; });
     let text = "";
@@ -690,7 +702,7 @@ describe("tool output batching (P3-R)", () => {
     expect(wakes).toBe(0);
     await tick(TOOL_OUTPUT_BATCH_MS + 20);
     expect(wakes).toBe(1);
-    expect(client.getSnapshot().state.threads["t-reviewer"]).toBe(view);
+    expect(client.getSnapshot().state.threads["t-reviewer"]).toBe(initial);
     // Answer text is not batched, and it delivers a pending tool-output batch with it.
     emit({ type: "text_append", itemId: "cmd", offset: text.length, text: "more", streamKind: "command_output" });
     emit({ type: "text_append", itemId: "answer", offset: 0, text: "Hi" });
@@ -709,8 +721,7 @@ describe("projects feed (subscribe_projects)", () => {
   const at = "2026-11-29T00:00:00Z";
   const project = (id: string) => ({ id, title: id, workspaceRoot: "/p/" + id, defaultModelSelection: null, scripts: [], createdAt: at, updatedAt: at, deletedAt: null });
   it("delivers the host's list, replays it to a later watcher, drops a stale subscription's list and reports a refusal", async () => {
-    const { client, fake } = setup();
-    await tick(5);
+    const { client, fake } = await setupAndTick();
     const seen: unknown[] = [];
     const stop = client.watchProjects((f) => seen.push(f));
     await tick(5);
@@ -738,8 +749,7 @@ describe("projects feed (subscribe_projects)", () => {
 describe("fleet feed (subscribe_fleet, lane R-E)", () => {
   const machine = (name: string) => ({ status: { machine: { nodeId: "dev-1", name }, state: "online" as const } });
   it("holds one subscription for many watchers, keeps the last snapshot while disconnected and renews only on reconnect", async () => {
-    const { client, fake } = setup();
-    await tick(5);
+    const { client, fake } = await setupAndTick();
     const subscribes = () => fake.received.filter((f) => (f as { type: string }).type === "subscribe_fleet").length;
     const seen: unknown[] = [];
     const stop = client.watchFleet((f) => seen.push(f));
@@ -781,29 +791,15 @@ describe("fleet feed (subscribe_fleet, lane R-E)", () => {
   });
 });
 describe("providers feed state (P3-A usage ring)", () => {
-  class Scripted implements Transport {
-    state: ConnectionState = "connecting";
-    sent: ClientFrame[] = [];
-    private frameCbs = new Set<(f: HostFrame) => void>();
-    private stateCbs = new Set<(s: ConnectionState) => void>();
-    send(frame: ClientFrame) { this.sent.push(frame); }
-    onFrame(cb: (f: HostFrame) => void) { this.frameCbs.add(cb); return () => { this.frameCbs.delete(cb); }; }
-    onState(cb: (s: ConnectionState) => void) { this.stateCbs.add(cb); return () => { this.stateCbs.delete(cb); }; }
-    open() { this.state = "open"; for (const cb of this.stateCbs) cb("open"); }
-    close() { this.state = "closed"; for (const cb of this.stateCbs) cb("closed"); }
-    emit(frame: HostFrame) { for (const cb of this.frameCbs) cb(frame); }
-    providersSub() { const f = this.sent.filter((x) => x.type === "subscribe_providers").at(-1); if (!f || f.type !== "subscribe_providers") throw new Error("no subscription"); return f.subId; }
-  }
   const list = (n: string) => [{
     instanceId: n,
     driver: n,
     enabled: true,
     probe: { installed: true, version: null, status: "ready", auth: { status: "unknown" }, models: [], checkedAt: "2026-12-01T00:00:00Z" },
   }] as unknown as Extract<HostFrame, { type: "providers" }>["providers"];
-  const make = () => { const t = new Scripted(); const client = new HostClient(t, { outbox: memoryStorage(), cache: null, demo: null }); return { t, client }; };
 
   it("moves through connecting, live, refused, recovery and disconnect with one snapshot per transition", () => {
-    const { t, client } = make();
+    const { transport: t, client } = scriptedClient();
     t.open();
     const seen: string[] = [];
     const stop = client.watchProviderState((s) => seen.push(`${s.status}:${s.providers?.[0]?.instanceId ?? "-"}:${s.refusal ?? "-"}`));
@@ -817,7 +813,7 @@ describe("providers feed state (P3-A usage ring)", () => {
   });
 
   it("ignores an old subscription's frames after reconnect and keeps the list as history until the new one answers", () => {
-    const { t, client } = make();
+    const { transport: t, client } = scriptedClient();
     t.open();
     const states: { status: string; generation: number; providers: unknown }[] = [];
     const stop = client.watchProviderState((s) => states.push(s));
@@ -838,7 +834,7 @@ describe("providers feed state (P3-A usage ring)", () => {
   });
 
   it("shares one wire subscription with watchProviders, gives a late watcher the current state, and releases once", () => {
-    const { t, client } = make();
+    const { transport: t, client } = scriptedClient();
     t.open();
     const lists: unknown[] = [];
     const stopList = client.watchProviders((l) => lists.push(l));
@@ -861,7 +857,7 @@ describe("providers feed state (P3-A usage ring)", () => {
   });
 
   it("reports disconnected to a watcher that starts while offline, then subscribes on open", () => {
-    const { t, client } = make();
+    const { transport: t, client } = scriptedClient();
     const seen: string[] = [];
     const stop = client.watchProviderState((s) => seen.push(s.status));
     expect(seen).toEqual(["disconnected"]);
@@ -872,21 +868,8 @@ describe("providers feed state (P3-A usage ring)", () => {
   });
 });
 describe("providers feed state: reentrancy and ports (review on 766a0529)", () => {
-  class Scripted implements Transport {
-    state: ConnectionState = "connecting";
-    sent: ClientFrame[] = [];
-    private frameCbs = new Set<(f: HostFrame) => void>();
-    private stateCbs = new Set<(s: ConnectionState) => void>();
-    send(frame: ClientFrame) { this.sent.push(frame); }
-    onFrame(cb: (f: HostFrame) => void) { this.frameCbs.add(cb); return () => { this.frameCbs.delete(cb); }; }
-    onState(cb: (s: ConnectionState) => void) { this.stateCbs.add(cb); return () => { this.stateCbs.delete(cb); }; }
-    open() { this.state = "open"; for (const cb of this.stateCbs) cb("open"); }
-    close() { this.state = "closed"; for (const cb of this.stateCbs) cb("closed"); }
-    emit(frame: HostFrame) { for (const cb of this.frameCbs) cb(frame); }
-  }
   it("a transition caused by one watcher reaches every watcher after the one in progress, in order", () => {
-    const t = new Scripted();
-    const client = new HostClient(t, { outbox: memoryStorage(), cache: null, demo: null });
+    const { transport: t, client } = scriptedClient();
     t.open();
     const first: string[] = [];
     const second: string[] = [];
@@ -902,24 +885,11 @@ describe("providers feed state: reentrancy and ports (review on 766a0529)", () =
 });
 
 describe("buffered cardDraft clear ordering (P2-7)", () => {
-  class Scripted implements Transport {
-    state: ConnectionState = "connecting";
-    sent: ClientFrame[] = [];
-    private frameCbs = new Set<(f: HostFrame) => void>();
-    private stateCbs = new Set<(s: ConnectionState) => void>();
-    send(frame: ClientFrame) { this.sent.push(frame); }
-    onFrame(cb: (f: HostFrame) => void) { this.frameCbs.add(cb); return () => { this.frameCbs.delete(cb); }; }
-    onState(cb: (s: ConnectionState) => void) { this.stateCbs.add(cb); return () => { this.stateCbs.delete(cb); }; }
-    open() { this.state = "open"; for (const cb of this.stateCbs) cb("open"); }
-    close() { this.state = "closed"; for (const cb of this.stateCbs) cb("closed"); }
-    emit(frame: HostFrame) { for (const cb of this.frameCbs) cb(frame); }
-  }
   it("flushes a buffered ended card_changed for the same thread before applying live text_append", () => {
     vi.useFakeTimers();
     try {
       const baseCard = demoWorld().threads["t-main"]!.card;
-      const t = new Scripted();
-      const client = new HostClient(t, { outbox: memoryStorage(), cache: null, demo: null });
+      const { transport: t, client } = scriptedClient();
       t.open();
       const cardSub = t.sent.find((f) => f.type === "subscribe_cards");
       if (!cardSub || cardSub.type !== "subscribe_cards") throw new Error("no subscribe_cards");
@@ -928,38 +898,22 @@ describe("buffered cardDraft clear ordering (P2-7)", () => {
       const threadSub = t.sent.find((f) => f.type === "subscribe_thread" && f.threadId === baseCard.id);
       if (!threadSub || threadSub.type !== "subscribe_thread") throw new Error("no subscribe_thread");
 
+      const change = (status: "running" | "idle", cardSeq: number) =>
+        t.emit({ type: "card_changed", subId: cardSub.subId, card: { ...baseCard, status, cardSeq } });
+      const append = (itemId: string, text: string) => t.emit({
+        type: "text_append", subId: threadSub.subId, threadId: baseCard.id, itemId, offset: 0, text,
+      });
+
       // Initial running card + active streaming text from run 1
-      t.emit({
-        type: "card_changed",
-        subId: cardSub.subId,
-        card: { ...baseCard, status: "running", cardSeq: 1 },
-      });
+      change("running", 1);
       vi.advanceTimersByTime(200);
-      t.emit({
-        type: "text_append",
-        subId: threadSub.subId,
-        threadId: baseCard.id,
-        itemId: "item-old",
-        offset: 0,
-        text: "stale run 1 text",
-      });
+      append("item-old", "stale run 1 text");
       expect(client.getSnapshot().state.threads[baseCard.id]?.streaming["item-old"]).toBe("stale run 1 text");
 
       // Host emits card_changed(idle) for run 1 (buffered in cardDraft), then immediately starts
       // streaming run 2 text_append before CARD_PUBLISH_MS fires.
-      t.emit({
-        type: "card_changed",
-        subId: cardSub.subId,
-        card: { ...baseCard, status: "idle", cardSeq: 2 },
-      });
-      t.emit({
-        type: "text_append",
-        subId: threadSub.subId,
-        threadId: baseCard.id,
-        itemId: "item-new",
-        offset: 0,
-        text: "fresh run 2 text",
-      });
+      change("idle", 2);
+      append("item-new", "fresh run 2 text");
 
       // Advance past CARD_PUBLISH_MS so any delayed cardDraft publish would have fired.
       vi.advanceTimersByTime(200);
@@ -973,7 +927,8 @@ describe("buffered cardDraft clear ordering (P2-7)", () => {
     }
   });
   it("isolates 60fps agent_cursor frames from HostSnapshot, keeps desktop CUA isolated from browser cursors, and clears on unwatch/reset/disconnect", () => {
-    const t = new Scripted(); const client = new HostClient(t, { outbox: memoryStorage(), cache: null, demo: null }); t.open();
+    const { transport: t, client } = scriptedClient();
+    t.open();
     const mk = (subId: string, threadId: string, seq: number, targetId = "desktop:Notes", phase: "moving" | "acting" | "hidden" = "moving"): HostFrame => ({ type: "agent_cursor", subId, threadId, snapshot: { identity: { environmentId: "local", runId: "r1", turnId: "u1", targetId, generation: 1, sequence: seq }, phase, point: { fx: seq / 60, fy: 0.5 }, label: "Scout" } });
     const unwatch = client.watchThread("t-c");
     const sub = t.sent.findLast((f) => f.type === "subscribe_thread" && f.threadId === "t-c");

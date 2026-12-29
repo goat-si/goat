@@ -22,6 +22,7 @@ import { DeferredSidebarFlatView, DeferredSidebarStatusView } from "./deferredGr
 import { SIDEBAR_VIRTUALIZE_THRESHOLD } from "./ThreadSidebarVirtualList.tsx";
 import { setSidebarExtraGroupMode } from "./sidebarOrganizeState.ts";
 import type { Goat2SidebarCard } from "./cardShell.ts";
+import { makeCard as projectCard } from "./testing/projectViewFixtures.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -45,12 +46,12 @@ const PANE_B = { left: 1100, right: 1900 };
 const ROW_HEIGHT = 40;
 
 function card(id: string, title: string, overrides: Partial<Goat2SidebarCard> = {}): Goat2SidebarCard {
+  const base = projectCard(id);
   return {
-    id, kind: "user", botId: null, title, projectId: null, parent: null,
-    engine: { providerInstanceId: "codex", modelSelection: { instanceId: "codex", model: "gpt-6" }, runtimeMode: "full-access", cwd: "/repo" },
-    status: "idle", needsYou: null, latestAnswerExcerpt: "", archivedAt: null, updatedAt: "2026-12-03T10:00:00.000Z",
+    ...base, botId: null, title, projectId: null, updatedAt: "2026-12-03T10:00:00.000Z",
+    engine: { ...base.engine, cwd: "/repo" },
     ...overrides,
-  } as Goat2SidebarCard;
+  };
 }
 
 const pinned = (at: string, orderKey: string) => ({ pinnedAt: at, pinOrderKey: orderKey });
@@ -158,8 +159,10 @@ function rowOf(title: string): HTMLElement {
 }
 
 let pointerId = 10;
-/** Presses a row at its own band, moves through each point (hit = the element under it) and releases at the last. */
-function drag(row: HTMLElement, path: ReadonlyArray<{ x: number; y: number; over: Element | null }>, opts: { release?: boolean } = {}) {
+type Point = { x: number; y: number; over: Element | null };
+
+/** Keep the pointer down while checking the preview, then release it at the last point. */
+function startDrag(row: HTMLElement, path: readonly Point[]) {
   pointerId += 1;
   const start = row.getBoundingClientRect();
   const sx = start.left + 20;
@@ -174,12 +177,21 @@ function drag(row: HTMLElement, path: ReadonlyArray<{ x: number; y: number; over
       document.dispatchEvent(new PointerEvent("pointermove", { pointerId, buttons: 1, clientX: point.x, clientY: point.y, bubbles: true, cancelable: true }));
     });
   }
-  if (opts.release === false) return;
-  const last = path[path.length - 1] as { x: number; y: number };
-  act(() => {
-    document.dispatchEvent(new PointerEvent("pointerup", { pointerId, buttons: 0, clientX: last.x, clientY: last.y, bubbles: true }));
+  const last = path[path.length - 1]!;
+  return () => act(() => {
+    document.dispatchEvent(new PointerEvent("pointerup", {
+      pointerId, buttons: 0, clientX: last.x, clientY: last.y, bubbles: true,
+    }));
   });
 }
+
+function drag(row: HTMLElement, path: readonly Point[]) {
+  const release = startDrag(row, path);
+  release();
+}
+
+const shown = () => [...host.querySelectorAll("[data-sidebar-row]")].map((el) => el.getAttribute("data-sidebar-row"));
+const rowById = (id: string | null | undefined) => host.querySelector<HTMLElement>('[data-sidebar-row="' + id + '"]')!;
 
 const stageEl = () => host.querySelector<HTMLElement>("[data-mux-stage]") as HTMLElement;
 const timelineB = () => host.querySelector("[data-timeline=\"b\"]");
@@ -222,14 +234,12 @@ afterEach(() => {
 describe("pinned sidebar rows drag out of the list as thread context", () => {
   it("splits a Mux pane with a pinned thread dropped on a pane edge, and never reorders the pins", () => {
     const row = rowOf("Pinned one");
-    drag(row, [{ x: 120, y: 30, over: row }, { x: 1890, y: 300, over: timelineB() }], { release: false });
+    const release = startDrag(row, [{ x: 120, y: 30, over: row }, { x: 1890, y: 300, over: timelineB() }]);
     // Past the list's edge the row hands over to the context drag: the ghost follows the pointer and the stage shows
     // its split preview on pane b's right edge.
     expect(ghost()?.textContent).toContain("Pinned one");
     expect(stageEl().dataset.pendingSplit).toBe(paneForEntity(space(), chat("b")) + ":right");
-    act(() => {
-      document.dispatchEvent(new PointerEvent("pointerup", { pointerId, buttons: 0, clientX: 1890, clientY: 300, bubbles: true }));
-    });
+    release();
     expect(spacePanes(space())).toHaveLength(3);
     expect(paneForEntity(space(), chat("pin-one"))).not.toBeNull();
     expect(ghost()).toBeNull();
@@ -238,12 +248,10 @@ describe("pinned sidebar rows drag out of the list as thread context", () => {
 
   it("attaches a pinned thread to the composer it is dropped on, with the composer highlighted while over it", () => {
     const row = rowOf("Pinned two");
-    drag(row, [{ x: 120, y: 60, over: row }, { x: 500, y: 560, over: composerA() }], { release: false });
+    const release = startDrag(row, [{ x: 120, y: 60, over: row }, { x: 500, y: 560, over: composerA() }]);
     expect(composerA().getAttribute("data-thread-context-over")).toBe("true");
     expect(stageEl().dataset.dragOverComposer).toBe(paneForEntity(space(), chat("a")));
-    act(() => {
-      document.dispatchEvent(new PointerEvent("pointerup", { pointerId, buttons: 0, clientX: 500, clientY: 560, bubbles: true }));
-    });
+    release();
     expect(composerDrops).toEqual([[expect.objectContaining({ threadId: "pin-two", environmentId: "goat2-local", title: "Pinned two" })]]);
     expect(composerA().getAttribute("data-thread-context-over")).toBeNull();
     expect(spacePanes(space())).toHaveLength(2);
@@ -256,12 +264,13 @@ describe("pinned sidebar rows drag out of the list as thread context", () => {
     const cardB = host.querySelector<HTMLElement>("[data-probe=\"b\"] [data-thread-context-drop]") as HTMLElement;
     const takenByB: unknown[] = [];
     cardB.addEventListener("goat-thread-context-drop", (event) => takenByB.push((event as CustomEvent).detail));
-    drag(row, [{ x: 120, y: 60, over: row }, { x: 1110, y: 560, over: cardB.closest("[data-chat-composer-drop-target]") }], { release: false });
+    const release = startDrag(row, [
+      { x: 120, y: 60, over: row },
+      { x: 1110, y: 560, over: cardB.closest("[data-chat-composer-drop-target]") },
+    ]);
     expect(stageEl().dataset.dragOverComposer).toBe(paneForEntity(space(), chat("b")));
     expect(host.querySelector("[data-mux-composer-ring]")).not.toBeNull();
-    act(() => {
-      document.dispatchEvent(new PointerEvent("pointerup", { pointerId, buttons: 0, clientX: 1110, clientY: 560, bubbles: true }));
-    });
+    release();
     expect(composerDrops).toEqual([[expect.objectContaining({ threadId: "pin-two", environmentId: "goat2-local", title: "Pinned two" })]]);
     expect(takenByB).toHaveLength(1);
     expect(host.querySelector("[data-mux-composer-ring]")).toBeNull();
@@ -282,10 +291,9 @@ describe("pinned sidebar rows drag out of the list as thread context", () => {
   });
 
   it("still reorders the pins when the drag stays inside the list", () => {
-    const shown = () => [...host.querySelectorAll<HTMLElement>("[data-sidebar-row]")].map((el) => el.getAttribute("data-sidebar-row"));
     const [first, second] = shown();
-    const row = host.querySelector<HTMLElement>("[data-sidebar-row=\"" + first + "\"]") as HTMLElement;
-    const target = (host.querySelector("[data-sidebar-row=\"" + second + "\"]") as HTMLElement).getBoundingClientRect();
+    const row = rowById(first);
+    const target = rowById(second).getBoundingClientRect();
     // One row height down: the dragged row's centre lands on the second row's.
     drag(row, [{ x: 120, y: 20 }, { x: 120, y: target.top + 8 }, { x: 120, y: target.top + 10 }].map((p) => ({ ...p, over: row })));
     expect(ghost()).toBeNull();
@@ -294,10 +302,9 @@ describe("pinned sidebar rows drag out of the list as thread context", () => {
   });
 
   it("never reorders when a pin sorted inside the list is released outside it", () => {
-    const shown = () => [...host.querySelectorAll<HTMLElement>("[data-sidebar-row]")].map((el) => el.getAttribute("data-sidebar-row"));
     const before = shown();
-    const row = host.querySelector<HTMLElement>("[data-sidebar-row=\"" + before[0] + "\"]") as HTMLElement;
-    const target = (host.querySelector("[data-sidebar-row=\"" + before[1] + "\"]") as HTMLElement).getBoundingClientRect();
+    const row = rowById(before[0]);
+    const target = rowById(before[1]).getBoundingClientRect();
     drag(row, [
       { x: 120, y: 20, over: row },
       { x: 120, y: target.top + 10, over: row },
@@ -312,7 +319,7 @@ describe("pinned sidebar rows drag out of the list as thread context", () => {
 
   it("cancels a pinned drag whose list goes away mid-drag: the ghost clears and a later release drops nothing", () => {
     const row = rowOf("Pinned one");
-    drag(row, [{ x: 120, y: 30, over: row }, { x: 500, y: 560, over: composerA() }], { release: false });
+    startDrag(row, [{ x: 120, y: 30, over: row }, { x: 500, y: 560, over: composerA() }]);
     expect(ghost()).not.toBeNull();
     mount({ withoutSidebar: true });
     expect(host.querySelector("[data-sidebar-row]")).toBeNull();
@@ -347,12 +354,10 @@ describe("pinned sidebar rows drag out of the list as thread context", () => {
       expect(host.querySelector("[data-sidebar-view=\"" + view + "\"]")).not.toBeNull();
     }
     const row = rowOf("Pinned one");
-    drag(row, [{ x: 120, y: 30, over: row }, { x: 500, y: 560, over: composerA() }], { release: false });
+    const release = startDrag(row, [{ x: 120, y: 30, over: row }, { x: 500, y: 560, over: composerA() }]);
     expect(ghost()?.textContent).toContain("Pinned one");
     expect(composerA().getAttribute("data-thread-context-over")).toBe("true");
-    act(() => {
-      document.dispatchEvent(new PointerEvent("pointerup", { pointerId, buttons: 0, clientX: 500, clientY: 560, bubbles: true }));
-    });
+    release();
     expect(composerDrops).toEqual([[expect.objectContaining({ threadId: "pin-one", environmentId: "goat2-local" })]]);
     expect(reorders).toEqual([]);
   });
@@ -360,6 +365,8 @@ describe("pinned sidebar rows drag out of the list as thread context", () => {
 
 
 describe("sidebar display parents", () => {
+  const acceptMove = () =>
+    vi.spyOn(hostClient, "command").mockResolvedValue({ type: "command_result", reqId: "move", ok: true });
   const menuFor = async (title: string) => {
     const row = rowOf(title);
     act(() => {
@@ -375,15 +382,15 @@ describe("sidebar display parents", () => {
     }
     return [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')];
   };
-  const release = () => act(() => {
+  const releaseParentDrop = () => act(() => {
     document.dispatchEvent(new PointerEvent("pointerup", { pointerId, clientX: 120, clientY: 20, bubbles: true }));
   });
   it("marks the parent during a plain drag, sends one edge and leaves pins in place", () => {
-    const command = vi.spyOn(hostClient, "command").mockResolvedValue({ type: "command_result", reqId: "move", ok: true });
+    const command = acceptMove();
     const parent = rowOf("Pinned one");
-    drag(rowOf("Plain thread"), [{ x: 120, y: 20, over: parent }], { release: false });
+    startDrag(rowOf("Plain thread"), [{ x: 120, y: 20, over: parent }]);
     expect(parent.dataset.threadParentOver).toBe("true");
-    release();
+    releaseParentDrop();
     expect(parent.dataset.threadParentOver).toBeUndefined();
     expect(command.mock.calls).toEqual([[{ type: "set_thread_parent", threadId: "plain", parentThreadId: "pin-one" }]]);
     expect(reorders).toEqual([]);
@@ -395,16 +402,16 @@ describe("sidebar display parents", () => {
     drag(rowOf("Plain thread"), [{ x: 120, y: 100, over: foreign }]);
     expect(foreign.dataset.threadParentOver).toBeUndefined();
     const parent = rowOf("Pinned one");
-    drag(rowOf("Plain thread"), [{ x: 120, y: 20, over: parent }], { release: false });
+    startDrag(rowOf("Plain thread"), [{ x: 120, y: 20, over: parent }]);
     expect(parent.dataset.threadParentOver).toBe("true");
     mount({ cards: { "pin-one": { ...CARDS["pin-one"]!, organizedParentThreadId: "plain" } } });
-    release();
+    releaseParentDrop();
     expect(parent.dataset.threadParentOver).toBeUndefined();
     expect(command).not.toHaveBeenCalled();
   });
 
   it.each(["peer-denied", "peer-b"])("checks operate access and scopes a remote move on %s", (nodeId) => {
-    const command = vi.spyOn(hostClient, "command").mockResolvedValue({ type: "command_result", reqId: "move", ok: true });
+    const command = acceptMove();
     const machine = { nodeId, name: nodeId };
     mount({ cards: { peer: card("peer", "Peer row", { machine }), other: card("other", "Other row", { machine }) } });
     drag(rowOf("Peer row"), [{ x: 120, y: 80, over: rowOf("Other row") }]);
@@ -413,7 +420,7 @@ describe("sidebar display parents", () => {
   });
 
   it("searches only eligible same-machine rows and accepts the keyboard pick", async () => {
-    const command = vi.spyOn(hostClient, "command").mockResolvedValue({ type: "command_result", reqId: "move", ok: true });
+    const command = acceptMove();
     const items = await menuFor("Plain thread");
     expect(items.some((item) => item.textContent === "Move to top level")).toBe(false);
     await act(async () => {

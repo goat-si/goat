@@ -14,7 +14,7 @@ import {
 } from "./ComposerPromptEditor.tsx";
 import { ComposerTriggerMenu } from "./ComposerTriggerMenu.tsx";
 import { V1ThreadComposer } from "./V1ThreadComposer.tsx";
-import { useComposerTriggers } from "./useComposerTriggers.ts";
+import { useComposerTriggers, type UseComposerTriggersInput } from "./useComposerTriggers.ts";
 import {
   __resetComposerTriggerCachesForTests,
   type WorkspacePathSearchPort,
@@ -110,6 +110,111 @@ function createPathPort(): WorkspacePathSearchPort {
   };
 }
 
+function mentionMenu(triggers: ReturnType<typeof useComposerTriggers>) {
+  return createElement(ComposerTriggerMenu, {
+    open: triggers.open,
+    triggerKind: triggers.trigger?.kind ?? null,
+    items: triggers.items,
+    highlightedIndex: triggers.highlightedIndex,
+    isLoading: triggers.isLoading,
+    emptyMessage: triggers.emptyMessage,
+    onHighlightIndex: triggers.setHighlightedIndex,
+    onSelect: triggers.selectItem,
+    onDismiss: triggers.dismiss,
+  });
+}
+
+function catalogSources() {
+  return {
+    pathSearchPort: createPathPort(),
+    composerSkillsOverride: DEFAULT_FAKE_COMPOSER_SKILLS,
+    computerUseTargetsOverride: DEFAULT_FAKE_COMPUTER_USE_TARGETS,
+  };
+}
+
+type MentionSources = Omit<UseComposerTriggersInput, "cwd" | "editorRef">;
+
+function mountMentions(
+  sources: MentionSources,
+  options: {
+    client?: HostClient;
+    enterSubmissions?: string[];
+    trackChanges?: boolean;
+    settingsClicks?: Array<string | undefined>;
+  } = {},
+) {
+  let editorHandle: ComposerEditorHandle | null = null;
+  let latestValue = "";
+
+  function Harness({ inputs }: { inputs: MentionSources }) {
+    const [value, setValue] = useState("");
+    const ref = useRef<ComposerEditorHandle | null>(null);
+    const { settingsClicks } = options;
+    const triggers = useComposerTriggers({
+      cwd: "/repo",
+      ...inputs,
+      editorRef: ref,
+      ...(settingsClicks ? {
+        onOpenComputerUseSettings: (action?: string) => settingsClicks.push(action),
+      } : {}),
+    });
+    return createElement(V1ThreadComposer, {
+      runtimeMode: "full-access",
+      onRuntimeModeChange: null,
+      picker: createElement("div"),
+      send: createElement("button", { type: "button" }, "Send"),
+      triggerMenu: mentionMenu(triggers),
+      input: createElement(ComposerPromptEditor, {
+        ref: (inst) => {
+          ref.current = inst;
+          editorHandle = inst;
+        },
+        value,
+        placeholder: "Ask anything",
+        ...(options.enterSubmissions ? { sendShortcut: "enter" as const, richTextEnabled: true } : {}),
+        onChange: options.trackChanges === false ? setValue : (next: string) => {
+          latestValue = next;
+          setValue(next);
+        },
+        onSubmit: () => options.enterSubmissions?.push(latestValue),
+        onTriggerEvent: triggers.onTriggerEvent,
+        onEditorKeyDown: triggers.onEditorKeyDown,
+      }),
+    });
+  }
+
+  function render(inputs: MentionSources) {
+    const children = createElement(Harness, { inputs });
+    const { client } = options;
+    act(() => root.render(client ? createElement(HostProvider, {
+      value: { client, now: () => new Date(), desktop: false, build: null },
+      children,
+    }) : children));
+  }
+
+  render(sources);
+  return {
+    get value() { return latestValue; },
+    type: (text: string) => typeText(editorHandle, text),
+    replace(text: string) {
+      setText(editorHandle, "");
+      typeText(editorHandle, text);
+    },
+    switchDriver: (providerDriver: string) => render({ ...sources, providerDriver }),
+  };
+}
+
+function mentionOptions() {
+  return Array.from(document.querySelectorAll<HTMLElement>('[data-composer-trigger-menu="true"] [role="option"]'));
+}
+
+function clickOption(option: HTMLElement) {
+  return act(async () => {
+    option.click();
+    await Promise.resolve();
+  });
+}
+
 describe("GOAT 2 Unified $ / @ Composer Screen Integration (G37 + D-2026-12-01-Q)", () => {
   it.each([false, true])("suppresses popup while typing unfinished code (rich=%s)", (richTextEnabled) => {
     let editorHandle: ComposerEditorHandle | null = null;
@@ -118,12 +223,11 @@ describe("GOAT 2 Unified $ / @ Composer Screen Integration (G37 + D-2026-12-01-Q
       const ref = useRef<ComposerEditorHandle | null>(null);
       const triggers = useComposerTriggers({ cwd: "/repo", threadId: "code", sideChatAvailable: false, canFork: false, editorRef: ref });
       return createElement(V1ThreadComposer, {
-        runtimeMode: "full-access", onRuntimeModeChange: null, picker: createElement("div"), send: createElement("button"),
-        triggerMenu: createElement(ComposerTriggerMenu, {
-          open: triggers.open, triggerKind: triggers.trigger?.kind ?? null, items: triggers.items,
-          highlightedIndex: triggers.highlightedIndex, isLoading: triggers.isLoading, emptyMessage: triggers.emptyMessage,
-          onHighlightIndex: triggers.setHighlightedIndex, onSelect: triggers.selectItem, onDismiss: triggers.dismiss,
-        }),
+        runtimeMode: "full-access",
+        onRuntimeModeChange: null,
+        picker: createElement("div"),
+        send: createElement("button"),
+        triggerMenu: mentionMenu(triggers),
         input: createElement(ComposerPromptEditor, {
           ref: (instance) => { ref.current = instance; editorHandle = instance; },
           value, placeholder: "Ask anything", richTextEnabled, onChange: setValue, onSubmit: () => {},
@@ -193,68 +297,19 @@ describe("GOAT 2 Unified $ / @ Composer Screen Integration (G37 + D-2026-12-01-Q
   });
 
   it("$cxc -> cxc-loop · Antigravity (ungated by driver), shadowed hint, @cx -> Skills chip, @vsc -> VS Code app chip, @pr 123 -> nested Chrome window, @ㅁㅁ -> 메모", async () => {
-    let editorHandle: ComposerEditorHandle | null = null;
-    let latestValue = "";
     const submitted: string[] = [];
-    const pathPort = createPathPort();
-
-    function Harness() {
-      const [value, setValue] = useState("");
-      const ref = useRef<ComposerEditorHandle | null>(null);
-      const triggers = useComposerTriggers({
-        cwd: "/repo",
-        threadId: "t-1",
-        sideChatAvailable: true,
-        canFork: true,
-        // Prove catalog skills are NOT gated by BUILTIN_SKILL_PROVIDER_DRIVERS
-        providerDriver: "muse",
-        editorRef: ref,
-        pathSearchPort: pathPort,
-        composerSkillsOverride: DEFAULT_FAKE_COMPOSER_SKILLS as ReadonlyArray<ComposerSkillEntry>,
-        computerUseTargetsOverride: DEFAULT_FAKE_COMPUTER_USE_TARGETS,
-      });
-
-      return createElement(V1ThreadComposer, {
-        runtimeMode: "full-access",
-        onRuntimeModeChange: null,
-        picker: createElement("div"),
-        send: createElement("button", { type: "button" }, "Send"),
-        triggerMenu: createElement(ComposerTriggerMenu, {
-          open: triggers.open,
-          triggerKind: triggers.trigger?.kind ?? null,
-          items: triggers.items,
-          highlightedIndex: triggers.highlightedIndex,
-          isLoading: triggers.isLoading,
-          emptyMessage: triggers.emptyMessage,
-          onHighlightIndex: triggers.setHighlightedIndex,
-          onSelect: triggers.selectItem,
-          onDismiss: triggers.dismiss,
-        }),
-        input: createElement(ComposerPromptEditor, {
-          ref: (inst) => {
-            ref.current = inst;
-            editorHandle = inst;
-          },
-          value,
-          placeholder: "Ask anything",
-          sendShortcut: "enter",
-          richTextEnabled: true,
-          onChange: (next) => {
-            latestValue = next;
-            setValue(next);
-          },
-          onSubmit: () => submitted.push(latestValue),
-          onTriggerEvent: triggers.onTriggerEvent,
-          onEditorKeyDown: triggers.onEditorKeyDown,
-        }),
-      });
-    }
-
-    act(() => root.render(createElement(Harness)));
+    const composer = mountMentions({
+      threadId: "t-1",
+      sideChatAvailable: true,
+      canFork: true,
+      // Prove catalog skills are NOT gated by BUILTIN_SKILL_PROVIDER_DRIVERS
+      providerDriver: "muse",
+      ...catalogSources(),
+    }, { enterSubmissions: submitted });
     const textbox = hostEl.querySelector<HTMLElement>('[role="textbox"]')!;
 
     // 1. $cxc -> cxc-loop with Antigravity badge (even under non-builtin providerDriver "muse")
-    typeText(editorHandle, "$cxc");
+    composer.type("$cxc");
     const cxcMenu = document.querySelector<HTMLElement>('[data-composer-trigger-menu="true"]');
     expect(cxcMenu).not.toBeNull();
     const firstSkill = cxcMenu!.querySelector<HTMLElement>('[role="option"]');
@@ -268,13 +323,12 @@ describe("GOAT 2 Unified $ / @ Composer Screen Integration (G37 + D-2026-12-01-Q
       textbox.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
       await Promise.resolve();
     });
-    expect(latestValue).toBe("$cxc-loop ");
+    expect(composer.value).toBe("$cxc-loop ");
     expect(hostEl.querySelector('[data-composer-chip="skill"]')).not.toBeNull();
     expect(submitted).toEqual([]);
 
     // 2. $aside -> shows Codex badge and "also in Claude" shadowed hint
-    setText(editorHandle, "");
-    typeText(editorHandle, "$aside");
+    composer.replace("$aside");
     const asideOption = document.querySelector<HTMLElement>(
       '[data-composer-item-id="skill:catalog:codex:aside-jun"]',
     );
@@ -285,200 +339,105 @@ describe("GOAT 2 Unified $ / @ Composer Screen Integration (G37 + D-2026-12-01-Q
     expect(asideOption?.textContent).toContain("also in Claude");
 
     // 3. @cx -> unified @ includes Skills section and inserts the exact same $cxc-loop chip!
-    setText(editorHandle, "");
-    typeText(editorHandle, "@cx");
+    composer.replace("@cx");
     const atCxMenu = document.querySelector<HTMLElement>('[data-composer-trigger-menu="true"]');
     expect(atCxMenu?.querySelector('[data-composer-trigger-group="Skills"]')).not.toBeNull();
     const atCxcOpt = atCxMenu?.querySelector<HTMLElement>(
       '[data-composer-item-id="skill:catalog:antigravity:cxc-loop"]',
     );
     expect(atCxcOpt).not.toBeNull();
-    await act(async () => {
-      atCxcOpt!.click();
-      await Promise.resolve();
-    });
-    expect(latestValue).toBe("$cxc-loop ");
+    await clickOption(atCxcOpt!);
+    expect(composer.value).toBe("$cxc-loop ");
     expect(hostEl.querySelector('[data-composer-chip="skill"]')).not.toBeNull();
 
     // 4. @vsc -> Visual Studio Code (running green dot + Always allowed pill) beats VSCodium
-    setText(editorHandle, "");
-    typeText(editorHandle, "@vsc");
-    const vscOptions = Array.from(
-      document.querySelectorAll<HTMLElement>('[data-composer-trigger-menu="true"] [role="option"]'),
-    );
+    composer.replace("@vsc");
+    const vscOptions = mentionOptions();
     expect(vscOptions[0]?.dataset.composerItemId).toBe("app:com.microsoft.VSCode");
     expect(vscOptions[0]?.querySelector('[data-app-running="true"]')).not.toBeNull();
     expect(vscOptions[0]?.querySelector('[data-app-always-allowed="true"]')?.textContent).toContain(
       "Always allowed",
     );
     expect(vscOptions.some((o) => o.dataset.composerItemId === "app:com.vscodium")).toBe(true);
-    await act(async () => {
-      vscOptions[0]!.click();
-      await Promise.resolve();
-    });
-    expect(latestValue).toBe("[@Visual Studio Code](app:com.microsoft.VSCode) ");
+    await clickOption(vscOptions[0]!);
+    expect(composer.value).toBe("[@Visual Studio Code](app:com.microsoft.VSCode) ");
     expect(hostEl.querySelector('[data-composer-chip="app"]')).not.toBeNull();
 
     // 5. @pr 123 -> Chrome window "PR #123: Unified composer mentions" nests under Chrome
-    setText(editorHandle, "");
-    typeText(editorHandle, "@pr 123");
+    composer.replace("@pr 123");
     const prWindowOpt = document.querySelector<HTMLElement>(
       '[data-composer-item-id="window:com.google.Chrome:w-chr-123"]',
     );
     expect(prWindowOpt).not.toBeNull();
     expect(prWindowOpt?.dataset.windowNested).toBe("true");
-    await act(async () => {
-      prWindowOpt!.click();
-      await Promise.resolve();
-    });
-    expect(latestValue).toBe(
+    await clickOption(prWindowOpt!);
+    expect(composer.value).toBe(
       "[@Google Chrome · PR #123: Unified composer mentions](app:com.google.Chrome:w-chr-123) ",
     );
 
     // 6. @ㅁㅁ -> 메모 (Notes) via Hangul Choseong initials
-    setText(editorHandle, "");
-    typeText(editorHandle, "@ㅁㅁ");
+    composer.replace("@ㅁㅁ");
     const notesOpt = document.querySelector<HTMLElement>(
       '[data-composer-item-id="app:com.apple.Notes"]',
     );
     expect(notesOpt).not.toBeNull();
     expect(notesOpt?.textContent).toContain("메모");
-    await act(async () => {
-      notesOpt!.click();
-      await Promise.resolve();
-    });
-    expect(latestValue).toBe("[@메모](app:com.apple.Notes) ");
+    await clickOption(notesOpt!);
+    expect(composer.value).toBe("[@메모](app:com.apple.Notes) ");
   });
 
   it("enforces trigger boundaries (a@b.com, $5 rejected; (@vsc, ($cxc accepted), 500ms Enter-pick guard, 150ms IME grace, and Option+Arrow section jump", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(Date.parse("2026-12-01T12:00:00Z"));
-    let editorHandle: ComposerEditorHandle | null = null;
-    let latestValue = "";
     const submitted: string[] = [];
-    const pathPort = createPathPort();
-
-    function Harness() {
-      const [value, setValue] = useState("");
-      const ref = useRef<ComposerEditorHandle | null>(null);
-      const triggers = useComposerTriggers({
-        cwd: "/repo",
-        threadId: "t-1",
-        sideChatAvailable: true,
-        canFork: true,
-        editorRef: ref,
-        pathSearchPort: pathPort,
-        composerSkillsOverride: DEFAULT_FAKE_COMPOSER_SKILLS as ReadonlyArray<ComposerSkillEntry>,
-        computerUseTargetsOverride: DEFAULT_FAKE_COMPUTER_USE_TARGETS,
-      });
-
-      return createElement(V1ThreadComposer, {
-        runtimeMode: "full-access",
-        onRuntimeModeChange: null,
-        picker: createElement("div"),
-        send: createElement("button", { type: "button" }, "Send"),
-        triggerMenu: createElement(ComposerTriggerMenu, {
-          open: triggers.open,
-          triggerKind: triggers.trigger?.kind ?? null,
-          items: triggers.items,
-          highlightedIndex: triggers.highlightedIndex,
-          isLoading: triggers.isLoading,
-          emptyMessage: triggers.emptyMessage,
-          onHighlightIndex: triggers.setHighlightedIndex,
-          onSelect: triggers.selectItem,
-          onDismiss: triggers.dismiss,
-        }),
-        input: createElement(ComposerPromptEditor, {
-          ref: (inst) => {
-            ref.current = inst;
-            editorHandle = inst;
-          },
-          value,
-          placeholder: "Ask anything",
-          sendShortcut: "enter",
-          richTextEnabled: true,
-          onChange: (next) => {
-            latestValue = next;
-            setValue(next);
-          },
-          onSubmit: () => submitted.push(latestValue),
-          onTriggerEvent: triggers.onTriggerEvent,
-          onEditorKeyDown: triggers.onEditorKeyDown,
-        }),
+    const composer = mountMentions({
+      threadId: "t-1", sideChatAvailable: true, canFork: true, ...catalogSources(),
+    }, { enterSubmissions: submitted });
+    const textbox = hostEl.querySelector<HTMLElement>('[role="textbox"]')!;
+    function pressEnter(init: KeyboardEventInit = {}) {
+      const event = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true, ...init });
+      act(() => {
+        textbox.dispatchEvent(event);
       });
     }
 
-    act(() => root.render(createElement(Harness)));
-    const textbox = hostEl.querySelector<HTMLElement>('[role="textbox"]')!;
-
     // Reject a@b.com and $5
-    typeText(editorHandle, "email a@b.com costs $5");
+    composer.type("email a@b.com costs $5");
     expect(document.querySelector('[data-composer-trigger-menu="true"]')).toBeNull();
 
     // Accept (@vsc and ($cxc
-    setText(editorHandle, "");
-    typeText(editorHandle, "($cxc");
+    composer.replace("($cxc");
     expect(document.querySelector('[data-composer-trigger-menu="true"]')).not.toBeNull();
 
     // Enter-pick accepts $cxc-loop and starts the one-frame submit guard
-    act(() => {
-      textbox.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
-    });
-    expect(latestValue).toBe("($cxc-loop ");
+    pressEnter();
+    expect(composer.value).toBe("($cxc-loop ");
     expect(submitted).toEqual([]);
 
     // An Enter in the same frame MUST NOT submit (one-frame guard active)
     vi.advanceTimersByTime(4);
-    act(() => {
-      textbox.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
-    });
+    pressEnter();
     expect(submitted).toEqual([]);
 
     // Shift+Enter inside the guard is NOT blocked by the submit guard (TipTap HardBreak inserts newline)
-    const shiftEnter = new KeyboardEvent("keydown", {
-      key: "Enter",
-      shiftKey: true,
-      bubbles: true,
-      cancelable: true,
-    });
-    act(() => {
-      textbox.dispatchEvent(shiftEnter);
-    });
-    expect(latestValue).toBe("($cxc-loop \n");
+    pressEnter({ shiftKey: true });
+    expect(composer.value).toBe("($cxc-loop \n");
     expect(submitted).toEqual([]);
 
     // Pressing Enter after the guard expires (the next frame) submits cleanly
     vi.advanceTimersByTime(ENTER_PICK_SUBMIT_GUARD_MS);
-    act(() => {
-      textbox.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
-    });
+    pressEnter();
     expect(submitted).toEqual(["($cxc-loop \n"]);
 
     // Active IME composition (isComposing / keyCode 229) blocks Enter without submitting or splitting paragraphs.
-    const draftBeforeImeEnter = latestValue;
-    const activeImeEnter = new KeyboardEvent("keydown", {
-      key: "Enter",
-      isComposing: true,
-      bubbles: true,
-      cancelable: true,
-    });
-    act(() => {
-      textbox.dispatchEvent(activeImeEnter);
-    });
+    const draftBeforeImeEnter = composer.value;
+    pressEnter({ isComposing: true });
     expect(submitted.length).toBe(1);
-    expect(latestValue).toBe(draftBeforeImeEnter);
+    expect(composer.value).toBe(draftBeforeImeEnter);
 
-    const activeIme229 = new KeyboardEvent("keydown", {
-      key: "Enter",
-      keyCode: 229,
-      bubbles: true,
-      cancelable: true,
-    });
-    act(() => {
-      textbox.dispatchEvent(activeIme229);
-    });
+    pressEnter({ keyCode: 229 });
     expect(submitted.length).toBe(1);
-    expect(latestValue).toBe(draftBeforeImeEnter);
+    expect(composer.value).toBe(draftBeforeImeEnter);
 
     // Post-compositionend non-composing Enter (e.g. macOS Korean Hangul IME) MUST submit on the very first Enter
     // even within 50ms of compositionend (no 150ms swallow!).
@@ -486,14 +445,11 @@ describe("GOAT 2 Unified $ / @ Composer Screen Integration (G37 + D-2026-12-01-Q
       textbox.dispatchEvent(new Event("compositionend", { bubbles: true }));
     });
     vi.advanceTimersByTime(50);
-    act(() => {
-      textbox.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
-    });
+    pressEnter();
     expect(submitted.length).toBe(2);
 
     // Option+ArrowDown jumps across sections
-    setText(editorHandle, "");
-    typeText(editorHandle, "@cxc");
+    composer.replace("@cxc");
     await act(async () => {
       vi.advanceTimersByTime(100);
       await Promise.resolve();
@@ -526,67 +482,14 @@ describe("GOAT 2 Unified $ / @ Composer Screen Integration (G37 + D-2026-12-01-Q
 
     const cuaSpy = vi.spyOn(client, "listComputerUseTargets");
     const settingsClicks: Array<string | undefined> = [];
-    let editorHandle: ComposerEditorHandle | null = null;
-    let latestValue = "";
-
-    function LiveHarness() {
-      const [value, setValue] = useState("");
-      const ref = useRef<ComposerEditorHandle | null>(null);
-      const triggers = useComposerTriggers({
-        cwd: "/repo",
-        threadId: "t-1",
-        sideChatAvailable: false,
-        canFork: false,
-        editorRef: ref,
-        onOpenComputerUseSettings: (action) => settingsClicks.push(action),
-      });
-
-      return createElement(V1ThreadComposer, {
-        runtimeMode: "full-access",
-        onRuntimeModeChange: null,
-        picker: createElement("div"),
-        send: createElement("button", { type: "button" }, "Send"),
-        triggerMenu: createElement(ComposerTriggerMenu, {
-          open: triggers.open,
-          triggerKind: triggers.trigger?.kind ?? null,
-          items: triggers.items,
-          highlightedIndex: triggers.highlightedIndex,
-          isLoading: triggers.isLoading,
-          emptyMessage: triggers.emptyMessage,
-          onHighlightIndex: triggers.setHighlightedIndex,
-          onSelect: triggers.selectItem,
-          onDismiss: triggers.dismiss,
-        }),
-        input: createElement(ComposerPromptEditor, {
-          ref: (inst) => {
-            ref.current = inst;
-            editorHandle = inst;
-          },
-          value,
-          placeholder: "Ask anything",
-          onChange: (next) => {
-            latestValue = next;
-            setValue(next);
-          },
-          onSubmit: () => {},
-          onTriggerEvent: triggers.onTriggerEvent,
-          onEditorKeyDown: triggers.onEditorKeyDown,
-        }),
-      });
-    }
-
-    act(() => {
-      root.render(
-        createElement(
-          HostProvider,
-          { value: { client, now: () => new Date(), desktop: false, build: null } } as Parameters<typeof HostProvider>[0],
-          createElement(LiveHarness),
-        ),
-      );
-    });
+    const composer = mountMentions({
+      threadId: "t-1",
+      sideChatAvailable: false,
+      canFork: false,
+    }, { client, settingsClicks });
 
     // 1. Bare `@`: shows Capabilities + Categories rows and MUST NOT call listComputerUseTargets
-    typeText(editorHandle, "@");
+    composer.type("@");
     await act(async () => {
       await Promise.resolve();
       await Promise.resolve();
@@ -610,7 +513,7 @@ describe("GOAT 2 Unified $ / @ Composer Screen Integration (G37 + D-2026-12-01-Q
       await Promise.resolve();
       await Promise.resolve();
     });
-    expect(latestValue).toBe("@app:");
+    expect(composer.value).toBe("@app:");
     expect(cuaSpy).toHaveBeenCalledTimes(1);
 
     const noticeRow = document.querySelector<HTMLElement>('[data-composer-cua-notice="true"]');
@@ -633,61 +536,11 @@ describe("GOAT 2 Unified $ / @ Composer Screen Integration (G37 + D-2026-12-01-Q
     fakeHost.disableDesktopAppsScene();
 
     const cuaSpy = vi.spyOn(client, "listComputerUseTargets");
-    let editorHandle: ComposerEditorHandle | null = null;
+    const composer = mountMentions({
+      threadId: "t-1", sideChatAvailable: false, canFork: false,
+    }, { client, trackChanges: false });
 
-    function LegacyHostHarness() {
-      const [value, setValue] = useState("");
-      const ref = useRef<ComposerEditorHandle | null>(null);
-      const triggers = useComposerTriggers({
-        cwd: "/repo",
-        threadId: "t-1",
-        sideChatAvailable: false,
-        canFork: false,
-        editorRef: ref,
-      });
-
-      return createElement(V1ThreadComposer, {
-        runtimeMode: "full-access",
-        onRuntimeModeChange: null,
-        picker: createElement("div"),
-        send: createElement("button", { type: "button" }, "Send"),
-        triggerMenu: createElement(ComposerTriggerMenu, {
-          open: triggers.open,
-          triggerKind: triggers.trigger?.kind ?? null,
-          items: triggers.items,
-          highlightedIndex: triggers.highlightedIndex,
-          isLoading: triggers.isLoading,
-          emptyMessage: triggers.emptyMessage,
-          onHighlightIndex: triggers.setHighlightedIndex,
-          onSelect: triggers.selectItem,
-          onDismiss: triggers.dismiss,
-        }),
-        input: createElement(ComposerPromptEditor, {
-          ref: (inst) => {
-            ref.current = inst;
-            editorHandle = inst;
-          },
-          value,
-          placeholder: "Ask anything",
-          onChange: setValue,
-          onSubmit: () => {},
-          onTriggerEvent: triggers.onTriggerEvent,
-          onEditorKeyDown: triggers.onEditorKeyDown,
-        }),
-      });
-    }
-
-    act(() => {
-      root.render(
-        createElement(
-          HostProvider,
-          { value: { client, now: () => new Date(), desktop: false, build: null } } as Parameters<typeof HostProvider>[0],
-          createElement(LegacyHostHarness),
-        ),
-      );
-    });
-
-    typeText(editorHandle, "@vsc");
+    composer.type("@vsc");
     await act(async () => {
       await Promise.resolve();
       await Promise.resolve();
@@ -790,60 +643,16 @@ describe("GOAT 2 Unified $ / @ Composer Screen Integration (G37 + D-2026-12-01-Q
       },
     ];
 
-    let editorHandle: ComposerEditorHandle | null = null;
-    let latestValue = "";
-
-    function MultiHarnessComposer({ driver }: { readonly driver: string }) {
-      const [value, setValue] = useState("");
-      const ref = useRef<ComposerEditorHandle | null>(null);
-      const triggers = useComposerTriggers({
-        cwd: "/repo",
-        threadId: "t-multi",
-        sideChatAvailable: false,
-        canFork: false,
-        providerDriver: driver,
-        editorRef: ref,
-        composerSkillsOverride: multiHarnessSkills,
-      });
-
-      return createElement(V1ThreadComposer, {
-        runtimeMode: "full-access",
-        onRuntimeModeChange: null,
-        picker: createElement("div"),
-        send: createElement("button", { type: "button" }, "Send"),
-        triggerMenu: createElement(ComposerTriggerMenu, {
-          open: triggers.open,
-          triggerKind: triggers.trigger?.kind ?? null,
-          items: triggers.items,
-          highlightedIndex: triggers.highlightedIndex,
-          isLoading: triggers.isLoading,
-          emptyMessage: triggers.emptyMessage,
-          onHighlightIndex: triggers.setHighlightedIndex,
-          onSelect: triggers.selectItem,
-          onDismiss: triggers.dismiss,
-        }),
-        input: createElement(ComposerPromptEditor, {
-          ref: (inst) => {
-            ref.current = inst;
-            editorHandle = inst;
-          },
-          value,
-          placeholder: "Ask anything",
-          onChange: (next) => {
-            latestValue = next;
-            setValue(next);
-          },
-          onSubmit: () => {},
-          onTriggerEvent: triggers.onTriggerEvent,
-          onEditorKeyDown: triggers.onEditorKeyDown,
-        }),
-      });
-    }
-
-    act(() => root.render(createElement(MultiHarnessComposer, { driver: "antigravity" })));
+    const composer = mountMentions({
+      threadId: "t-multi",
+      sideChatAvailable: false,
+      canFork: false,
+      providerDriver: "antigravity",
+      composerSkillsOverride: multiHarnessSkills,
+    });
 
     // 1. Empty `$`: Zone 1 sections -> collapsed Other harnesses headers (Codex, Claude)
-    typeText(editorHandle, "$");
+    composer.type("$");
     const groups = Array.from(
       document.querySelectorAll<HTMLElement>('[data-composer-trigger-menu="true"] [data-composer-trigger-group]'),
     ).map((el) => el.dataset.composerTriggerGroup);
@@ -869,11 +678,8 @@ describe("GOAT 2 Unified $ / @ Composer Screen Integration (G37 + D-2026-12-01-Q
     expect(wranglerExpanded?.dataset.skillZone).toBe("other");
 
     // 2. `$lop` on Antigravity: cxc-loop (Antigravity) #1, Development discipline #2, Codex cxc-loop in Other harnesses
-    setText(editorHandle, "");
-    typeText(editorHandle, "$lop");
-    const lopOptions = Array.from(
-      document.querySelectorAll<HTMLElement>('[data-composer-trigger-menu="true"] [role="option"]'),
-    );
+    composer.replace("$lop");
+    const lopOptions = mentionOptions();
     expect(lopOptions.map((o) => [o.dataset.composerItemId, o.dataset.skillZone])).toEqual([
       ["skill:catalog:antigravity:cxc-loop", "available"],
       ["skill:builtin:goat-discipline", "available"],
@@ -881,8 +687,7 @@ describe("GOAT 2 Unified $ / @ Composer Screen Integration (G37 + D-2026-12-01-Q
     ]);
 
     // 3. `$wrangler` on Antigravity (zero Zone-1 matches): Codex wrangler is index 0 and highlighted by default!
-    setText(editorHandle, "");
-    typeText(editorHandle, "$wrangler");
+    composer.replace("$wrangler");
     const wranglerOpt = document.querySelector<HTMLElement>(
       '[data-composer-trigger-menu="true"] [role="option"]',
     );
@@ -890,15 +695,12 @@ describe("GOAT 2 Unified $ / @ Composer Screen Integration (G37 + D-2026-12-01-Q
     expect(wranglerOpt?.getAttribute("aria-selected")).toBe("true");
     expect(wranglerOpt?.dataset.skillZone).toBe("other");
     act(() => wranglerOpt!.click());
-    expect(latestValue).toBe("$wrangler ");
+    expect(composer.value).toBe("$wrangler ");
 
     // 4. Switch driver to Codex -> `$aside` puts Codex aside-jun #1 in Zone 1 and Antigravity aside-jun in Other harnesses
-    act(() => root.render(createElement(MultiHarnessComposer, { driver: "codex" })));
-    setText(editorHandle, "");
-    typeText(editorHandle, "$aside");
-    const codexAsideOptions = Array.from(
-      document.querySelectorAll<HTMLElement>('[data-composer-trigger-menu="true"] [role="option"]'),
-    );
+    composer.switchDriver("codex");
+    composer.replace("$aside");
+    const codexAsideOptions = mentionOptions();
     expect(codexAsideOptions.map((o) => [o.dataset.composerItemId, o.dataset.skillZone])).toEqual([
       ["skill:catalog:codex:aside-jun", "available"],
       ["skill:catalog:antigravity:aside-jun", "other"],
@@ -906,72 +708,17 @@ describe("GOAT 2 Unified $ / @ Composer Screen Integration (G37 + D-2026-12-01-Q
   });
 
   it("supports @Browser and @Computer capability mentions (bare @, @bro, @cua, @capability:) and inserts inline capability chips", async () => {
-    let editorHandle: ComposerEditorHandle | null = null;
-    let latestValue = "";
-    const pathPort = createPathPort();
-
-    function CapabilityHarness() {
-      const [value, setValue] = useState("");
-      const ref = useRef<ComposerEditorHandle | null>(null);
-      const triggers = useComposerTriggers({
-        cwd: "/repo",
-        threadId: "t-cap",
-        sideChatAvailable: false,
-        canFork: false,
-        editorRef: ref,
-        pathSearchPort: pathPort,
-        composerSkillsOverride: DEFAULT_FAKE_COMPOSER_SKILLS as ReadonlyArray<ComposerSkillEntry>,
-        computerUseTargetsOverride: DEFAULT_FAKE_COMPUTER_USE_TARGETS,
-      });
-
-      return createElement(V1ThreadComposer, {
-        runtimeMode: "full-access",
-        onRuntimeModeChange: null,
-        picker: createElement("div"),
-        send: createElement("button", { type: "button" }, "Send"),
-        triggerMenu: createElement(ComposerTriggerMenu, {
-          open: triggers.open,
-          triggerKind: triggers.trigger?.kind ?? null,
-          items: triggers.items,
-          highlightedIndex: triggers.highlightedIndex,
-          isLoading: triggers.isLoading,
-          emptyMessage: triggers.emptyMessage,
-          onHighlightIndex: triggers.setHighlightedIndex,
-          onSelect: triggers.selectItem,
-          onDismiss: triggers.dismiss,
-        }),
-        input: createElement(ComposerPromptEditor, {
-          ref: (inst) => {
-            ref.current = inst;
-            editorHandle = inst;
-          },
-          value,
-          placeholder: "Ask anything",
-          onChange: (next) => {
-            latestValue = next;
-            setValue(next);
-          },
-          onSubmit: () => {},
-          onTriggerEvent: triggers.onTriggerEvent,
-          onEditorKeyDown: triggers.onEditorKeyDown,
-        }),
-      });
-    }
-
-    act(() => root.render(createElement(CapabilityHarness)));
+    const composer = mountMentions({
+      threadId: "t-cap", sideChatAvailable: false, canFork: false, ...catalogSources(),
+    });
 
     // 1. `@bro` ranks Browser capability #1 and inserts `[@Browser](capability:browser)` chip
-    typeText(editorHandle, "@bro");
-    const broOptions = Array.from(
-      document.querySelectorAll<HTMLElement>('[data-composer-trigger-menu="true"] [role="option"]'),
-    );
+    composer.type("@bro");
+    const broOptions = mentionOptions();
     expect(broOptions[0]?.dataset.composerItemId).toBe("capability_browser");
     expect(broOptions[0]?.dataset.composerItemKind).toBe("capability");
-    await act(async () => {
-      broOptions[0]!.click();
-      await Promise.resolve();
-    });
-    expect(latestValue).toBe("[@Browser](capability:browser) ");
+    await clickOption(broOptions[0]!);
+    expect(composer.value).toBe("[@Browser](capability:browser) ");
     const browserChipEl = hostEl.querySelector<HTMLElement>(
       '[data-composer-capability-chip="true"][data-capability-id="capability_browser"]',
     );
@@ -979,16 +726,11 @@ describe("GOAT 2 Unified $ / @ Composer Screen Integration (G37 + D-2026-12-01-Q
     expect(browserChipEl?.textContent).toBe("Browser");
 
     // 2. `@cua` ranks Computer capability #1 and inserts `[@Computer](capability:computer-use)` chip
-    typeText(editorHandle, "@cua");
-    const cuaOptions = Array.from(
-      document.querySelectorAll<HTMLElement>('[data-composer-trigger-menu="true"] [role="option"]'),
-    );
+    composer.type("@cua");
+    const cuaOptions = mentionOptions();
     expect(cuaOptions[0]?.dataset.composerItemId).toBe("capability_computer-use");
-    await act(async () => {
-      cuaOptions[0]!.click();
-      await Promise.resolve();
-    });
-    expect(latestValue).toBe("[@Browser](capability:browser) [@Computer](capability:computer-use) ");
+    await clickOption(cuaOptions[0]!);
+    expect(composer.value).toBe("[@Browser](capability:browser) [@Computer](capability:computer-use) ");
     const computerChipEl = hostEl.querySelector<HTMLElement>(
       '[data-composer-capability-chip="true"][data-capability-id="capability_computer-use"]',
     );
