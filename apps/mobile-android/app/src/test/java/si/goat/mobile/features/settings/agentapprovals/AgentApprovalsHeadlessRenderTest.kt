@@ -14,9 +14,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import java.io.File
 import java.time.Duration
 import kotlinx.coroutines.Dispatchers
@@ -38,6 +41,14 @@ import si.goat.mobile.features.bots.chat.GoatBotApprovalKind
 import si.goat.mobile.features.bots.chat.GoatBotApprovalOption
 import si.goat.mobile.features.bots.chat.GoatBotApprovalRequest
 import si.goat.mobile.features.bots.chat.GoatBotEntry
+import si.goat.mobile.features.settings.PreviewSettingsSuiteService
+import si.goat.mobile.features.settings.SettingsActions
+import si.goat.mobile.features.settings.SettingsConnector
+import si.goat.mobile.features.settings.SettingsConnectorAccess
+import si.goat.mobile.features.settings.SettingsConnectorStatus
+import si.goat.mobile.features.settings.SettingsSuiteViewModel
+import si.goat.mobile.features.settings.bot.SettingsConnectorGrant
+import si.goat.mobile.preview.SettingsSuiteFixtures
 
 /**
  * Headless Compose + Robolectric render proofs for Settings -> Agent approvals and `human_approval/1` cards
@@ -145,6 +156,7 @@ class AgentApprovalsHeadlessRenderTest {
                         fixedNowMs = fixedNow,
                     )
                 },
+                "settings-screen" to { LiveSettingsScreen() },
                 "human-approval-card" to {
                     val fullEntry = GoatBotEntry.Approval(
                         id = "req-human-1",
@@ -199,6 +211,31 @@ class AgentApprovalsHeadlessRenderTest {
                     )
                 },
             ),
+        )
+    }
+
+    /** The Settings page itself, with the arguments SettingsAutomationComponents passes, so its state collection runs. */
+    @Composable
+    private fun LiveSettingsScreen() {
+        val snapshot = remember {
+            SettingsSuiteFixtures.snapshot().copy(
+                connectors = listOf("gmail" to "Gmail", "linear" to "Linear").map { (id, name) ->
+                    SettingsConnector(id, name, SettingsConnectorStatus.CONNECTED, SettingsConnectorAccess.READ_WRITE)
+                },
+                connectorGrants = listOf(
+                    SettingsConnectorGrant("gmail", "me@example.com", "send_email", target = "team@example.com", grantId = "g1"),
+                    SettingsConnectorGrant("linear", "me@example.com", "create_issue", grantId = "g2"),
+                ),
+            )
+        }
+        val viewModel = remember { SettingsSuiteViewModel(PreviewSettingsSuiteService(snapshot)) }
+        val suiteState by viewModel.uiState.collectAsStateWithLifecycle()
+        SettingsAgentApprovalsScreen(
+            snapshot = snapshot,
+            suiteState = suiteState,
+            viewModel = viewModel,
+            actions = SettingsActions(canOpen = { true }, open = {}, back = {}),
+            waitingCount = 3,
         )
     }
 
