@@ -19,11 +19,11 @@ import { fallbackTextGenerationModelSelection } from "@goat2/client/runtime/shar
 
 export type ProjectSettingSource = "environment" | "project" | "t3.json";
 
-export type ProjectSettingSources = Readonly<
+type ProjectSettingSources = Readonly<
   Record<ProjectScopedServerSettingKey, ProjectSettingSource>
 >;
 
-export interface ResolvedProjectSettings<Settings extends ServerSettings = ServerSettings> {
+interface ResolvedProjectSettings<Settings extends ServerSettings = ServerSettings> {
   readonly settings: Settings;
   readonly sources: ProjectSettingSources;
   readonly overrides: ProjectSettingsOverrides;
@@ -46,7 +46,7 @@ export function hasProjectSettingsOverrides(
 }
 
 /** Legacy aggregate fields apply only until folded into overrides, so stale values cannot undo later resets. */
-export interface LegacyProjectSettingsFields {
+interface LegacyProjectSettingsFields {
   readonly defaultModelSelection?: ModelSelection | null | undefined;
   readonly defaultThreadEnvMode?: ThreadEnvMode | null | undefined;
 }
@@ -91,7 +91,7 @@ function applyProjectFile(
     : { ...resolved, settings: effective as ServerSettings, sources };
 }
 
-export function resolveProjectFileBackedSetting<K extends ProjectFileBackedSettingKey>(
+function resolveProjectFileBackedSetting<K extends ProjectFileBackedSettingKey>(
   key: K,
   setting: ServerSettings[K],
   projectFile: GoatProjectFile | null,

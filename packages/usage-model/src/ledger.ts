@@ -425,7 +425,7 @@ function lookupPriceOverride(
     : undefined;
 }
 
-export interface AggregateLedgerBucketInput {
+interface AggregateLedgerBucketInput {
   readonly bucket: UsageLedgerBucket;
   readonly cards?: Readonly<Record<string, ThreadCard>>;
   readonly priceOverrides?: Readonly<Record<string, UsageModelPriceOverride>>;

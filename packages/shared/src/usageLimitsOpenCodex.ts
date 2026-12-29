@@ -8,7 +8,7 @@ import type {
 import { formatDuration, type LimitPresentations } from "./usageLimits.ts";
 
 /** One OpenCodex pool as Usage shows it: the pool's own readings beside the accounts it counts. */
-export interface OpenCodexPoolLine {
+interface OpenCodexPoolLine {
   readonly key: string;
   readonly driver: ServerProvider["driver"];
   readonly homeId: string;
