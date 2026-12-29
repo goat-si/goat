@@ -4,6 +4,28 @@
 use super::is_blocked_cookie_evaluate_expression as blocked;
 use super::tokenizer::{guard_work, reset_guard_work};
 
+fn missed_blocks<'a>(cases: &[&'a str]) -> Vec<&'a str> {
+    cases
+        .iter()
+        .copied()
+        .filter(|expr| !blocked(expr))
+        .collect()
+}
+
+fn wrongful_blocks<'a>(cases: &[&'a str]) -> Vec<&'a str> {
+    cases.iter().copied().filter(|expr| blocked(expr)).collect()
+}
+
+#[track_caller]
+fn assert_guard_cases(denied: &[&str], allowed: &[&str]) {
+    let missed = missed_blocks(denied);
+    let refused = wrongful_blocks(allowed);
+    assert!(
+        missed.is_empty() && refused.is_empty(),
+        "not blocked: {missed:#?}\nwrongly blocked: {refused:#?}"
+    );
+}
+
 const CONTAINER_FLOW_BLOCKED: &[&str] = &[
     "[document].at(0).cookie",
     "[document].pop().cookie",
@@ -60,21 +82,13 @@ const CONTAINER_FLOW_ALLOWED: &[&str] = &[
 
 #[test]
 fn container_flow_through_array_methods_and_iteration_is_blocked() {
-    let missed: Vec<&str> = CONTAINER_FLOW_BLOCKED
-        .iter()
-        .copied()
-        .filter(|expr| !blocked(expr))
-        .collect();
+    let missed = missed_blocks(CONTAINER_FLOW_BLOCKED);
     assert!(missed.is_empty(), "not blocked: {missed:#?}");
 }
 
 #[test]
 fn benign_container_and_iteration_use_stays_allowed() {
-    let refused: Vec<&str> = CONTAINER_FLOW_ALLOWED
-        .iter()
-        .copied()
-        .filter(|expr| blocked(expr))
-        .collect();
+    let refused = wrongful_blocks(CONTAINER_FLOW_ALLOWED);
     assert!(refused.is_empty(), "wrongly blocked: {refused:#?}");
 }
 
@@ -213,21 +227,13 @@ const P15_ALLOWED: &[&str] = &[
 
 #[test]
 fn reads_the_alias_analysis_cannot_see_are_blocked() {
-    let missed: Vec<&str> = P15_BLOCKED
-        .iter()
-        .copied()
-        .filter(|expr| !blocked(expr))
-        .collect();
+    let missed = missed_blocks(P15_BLOCKED);
     assert!(missed.is_empty(), "not blocked: {missed:#?}");
 }
 
 #[test]
 fn prose_selectors_and_timers_with_functions_stay_allowed() {
-    let refused: Vec<&str> = P15_ALLOWED
-        .iter()
-        .copied()
-        .filter(|expr| blocked(expr))
-        .collect();
+    let refused = wrongful_blocks(P15_ALLOWED);
     assert!(refused.is_empty(), "wrongly blocked: {refused:#?}");
 }
 
@@ -277,17 +283,9 @@ const P15_R1_ALLOWED: &[&str] = &[
 
 #[test]
 fn every_store_on_an_unclassified_value_and_timers_running_text_are_blocked() {
-    let missed: Vec<&str> = P15_R1_BLOCKED
-        .iter()
-        .copied()
-        .filter(|expr| !blocked(expr))
-        .collect();
+    let missed = missed_blocks(P15_R1_BLOCKED);
     assert!(missed.is_empty(), "not blocked: {missed:#?}");
-    let refused: Vec<&str> = P15_R1_ALLOWED
-        .iter()
-        .copied()
-        .filter(|expr| blocked(expr))
-        .collect();
+    let refused = wrongful_blocks(P15_R1_ALLOWED);
     assert!(refused.is_empty(), "wrongly blocked: {refused:#?}");
 }
 
@@ -314,20 +312,7 @@ const P15_R2_ALLOWED: &[&str] = &[
 
 #[test]
 fn prototype_tricks_are_not_plain_and_named_function_callbacks_stay_allowed() {
-    let missed: Vec<&str> = P15_R2_BLOCKED
-        .iter()
-        .copied()
-        .filter(|expr| !blocked(expr))
-        .collect();
-    let refused: Vec<&str> = P15_R2_ALLOWED
-        .iter()
-        .copied()
-        .filter(|expr| blocked(expr))
-        .collect();
-    assert!(
-        missed.is_empty() && refused.is_empty(),
-        "not blocked: {missed:#?}\nwrongly blocked: {refused:#?}"
-    );
+    assert_guard_cases(P15_R2_BLOCKED, P15_R2_ALLOWED);
 }
 
 /// P15-1 Opus review: the tokenizer reads JS as V8 does (Unicode spaces, U+2028/U+2029 line ends,
@@ -378,20 +363,7 @@ const P15_R3_ALLOWED: &[&str] = &[
 
 #[test]
 fn the_guard_reads_js_as_v8_does_and_destructuring_reads_like_a_member() {
-    let missed: Vec<&str> = P15_R3_BLOCKED
-        .iter()
-        .copied()
-        .filter(|expr| !blocked(expr))
-        .collect();
-    let refused: Vec<&str> = P15_R3_ALLOWED
-        .iter()
-        .copied()
-        .filter(|expr| blocked(expr))
-        .collect();
-    assert!(
-        missed.is_empty() && refused.is_empty(),
-        "not blocked: {missed:#?}\nwrongly blocked: {refused:#?}"
-    );
+    assert_guard_cases(P15_R3_BLOCKED, P15_R3_ALLOWED);
 }
 
 /// P15-1 Opus review round 2: a regular expression the tokenizer takes is checked as code too (V8
@@ -436,20 +408,7 @@ const P15_R4_ALLOWED: &[&str] = &[
 
 #[test]
 fn regex_bodies_are_checked_as_code_and_only_control_heads_are_ambiguous() {
-    let missed: Vec<&str> = P15_R4_BLOCKED
-        .iter()
-        .copied()
-        .filter(|expr| !blocked(expr))
-        .collect();
-    let refused: Vec<&str> = P15_R4_ALLOWED
-        .iter()
-        .copied()
-        .filter(|expr| blocked(expr))
-        .collect();
-    assert!(
-        missed.is_empty() && refused.is_empty(),
-        "not blocked: {missed:#?}\nwrongly blocked: {refused:#?}"
-    );
+    assert_guard_cases(P15_R4_BLOCKED, P15_R4_ALLOWED);
 }
 
 /// An unterminated regular expression scan is bounded: a long line of `/[` does linear work; so
@@ -628,20 +587,7 @@ const HOST_ACCESS_ALLOWED: &[&str] = &[
 /// refused; reads of a value a host object holds, plain data and text that names an API are not.
 #[test]
 fn network_enumeration_and_script_elements_are_refused() {
-    let missed: Vec<&str> = HOST_ACCESS_BLOCKED
-        .iter()
-        .copied()
-        .filter(|expr| !blocked(expr))
-        .collect();
-    let refused: Vec<&str> = HOST_ACCESS_ALLOWED
-        .iter()
-        .copied()
-        .filter(|expr| blocked(expr))
-        .collect();
-    assert!(
-        missed.is_empty() && refused.is_empty(),
-        "not blocked: {missed:#?}\nwrongly blocked: {refused:#?}"
-    );
+    assert_guard_cases(HOST_ACCESS_BLOCKED, HOST_ACCESS_ALLOWED);
 }
 
 /// Following names, scopes and operands stays linear on hostile input, whether or not its groups close:
@@ -718,18 +664,5 @@ const BACKGROUND_CONTEXT_ALLOWED: &[&str] = &[
 
 #[test]
 fn workers_service_workers_peer_connections_and_webtransport_are_refused() {
-    let missed: Vec<&str> = BACKGROUND_CONTEXT_BLOCKED
-        .iter()
-        .copied()
-        .filter(|expr| !blocked(expr))
-        .collect();
-    let refused: Vec<&str> = BACKGROUND_CONTEXT_ALLOWED
-        .iter()
-        .copied()
-        .filter(|expr| blocked(expr))
-        .collect();
-    assert!(
-        missed.is_empty() && refused.is_empty(),
-        "not blocked: {missed:#?}\nwrongly blocked: {refused:#?}"
-    );
+    assert_guard_cases(BACKGROUND_CONTEXT_BLOCKED, BACKGROUND_CONTEXT_ALLOWED);
 }

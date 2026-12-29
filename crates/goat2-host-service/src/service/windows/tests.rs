@@ -2,34 +2,24 @@ use super::*;
 use crate::service::windows_data_dir::Registration;
 use std::{cell::RefCell, collections::VecDeque};
 
+const S: &str = "S-1-5-21-123";
+
 fn update_with(
     runner: &dyn Manager,
     dir: &Path,
     prefix: &Path,
     exe: &Path,
     version: &str,
-    account: &str,
-    sid: &str,
 ) -> Result<Value, String> {
-    update::update_with(
-        runner,
-        &Registration::new(dir),
-        prefix,
-        exe,
-        version,
-        account,
-        sid,
-    )
+    update::update_with(runner, &Registration::new(dir), prefix, exe, version, S, S)
 }
 
 fn status_for_update_with(
     runner: &dyn Manager,
     dir: &Path,
     prefix: &Path,
-    account: &str,
-    sid: &str,
 ) -> Result<Value, String> {
-    update::status_for_update_with(runner, &Registration::new(dir), prefix, account, sid)
+    update::status_for_update_with(runner, &Registration::new(dir), prefix, S, S)
 }
 
 #[derive(Default)]
@@ -285,8 +275,7 @@ impl Manager for Fake {
             return Err("scripted lost stop response".into());
         }
         if !state.keep_pid {
-            state.pid = None;
-            state.host_pid = 0;
+            state.mark_stopped();
         }
         Ok(json!({"stopped": true, "pid": pid}))
     }
@@ -309,8 +298,7 @@ impl Manager for Fake {
         let mut state = self.0.borrow_mut();
         state.calls.push("wait".into());
         if state.exit_on_poll {
-            state.pid = None;
-            state.host_pid = 0;
+            state.mark_stopped();
         }
     }
     fn process_executable(&self, _: u32, _: Duration) -> Result<PathBuf, String> {
@@ -475,12 +463,7 @@ fn install_no_start_does_not_run_task() {
     let tmp = temp();
     let fake = Fake::default();
     let ctx = context(&fake, tmp.path());
-    let report = ctx
-        .execute(ServiceCommand::Install {
-            no_start: true,
-            allow_dev_binary: true,
-        })
-        .unwrap();
+    let report = ctx.execute(install_no_start()).unwrap();
     assert_eq!(report["installed"], true);
     assert_eq!(report["running"], false);
     assert_eq!(mutations(&fake), ["/Create"]);
@@ -494,12 +477,7 @@ fn a_missing_task_is_read_through_the_com_api() {
     let fake = Fake::default();
     fake.0.borrow_mut().oem_console = true;
     let ctx = context(&fake, tmp.path());
-    let report = ctx
-        .execute(ServiceCommand::Install {
-            no_start: true,
-            allow_dev_binary: true,
-        })
-        .unwrap();
+    let report = ctx.execute(install_no_start()).unwrap();
     assert_eq!(report["installed"], true);
     assert_eq!(mutations(&fake), ["/Create"]);
 
@@ -689,6 +667,31 @@ fn lingering_scheduler_pid_refuses_end() {
     assert!(!mutations(&fake).contains(&"/Delete".to_owned()));
 }
 
+impl State {
+    fn mark_stopped(&mut self) {
+        self.pid = None;
+        self.host_pid = 0;
+    }
+
+    #[track_caller]
+    fn assert_points_at(&self, prefix: &Path, dir: &Path, version: &str) {
+        assert_eq!(
+            self.links.get(&stable_of(prefix, dir).link),
+            Some(&version_dir(prefix, version))
+        );
+    }
+
+    #[track_caller]
+    fn assert_no_task_changes(&self) {
+        assert!(
+            !self
+                .calls
+                .iter()
+                .any(|v| matches!(v.as_str(), "graceful-stop" | "/Create" | "/Run" | "/End"))
+        );
+    }
+}
+
 fn update_fixture(tmp: &Path, fake: &Fake) -> (PathBuf, PathBuf, PathBuf) {
     let prefix = tmp.join("prefix");
     let old = prefix.join("versions/old/goat2-host.exe");
@@ -708,6 +711,13 @@ fn update_fixture(tmp: &Path, fake: &Fake) -> (PathBuf, PathBuf, PathBuf) {
     state.last_pid = 42;
     state.version = "old".into();
     (prefix, old, new)
+}
+
+fn versioned_fixture() -> (tempfile::TempDir, Fake, PathBuf, PathBuf) {
+    let tmp = temp();
+    let fake = Fake::default();
+    let (prefix, _, new) = update_fixture(tmp.path(), &fake);
+    (tmp, fake, prefix, new)
 }
 
 /// The old task's command may be the verbatim canonical path (written by older builds) or the
@@ -731,16 +741,7 @@ fn update_replaces_owned_task(plain_old_command: bool) {
         let xml = super::super::render_task(&ctx.spec, &ctx.account).unwrap();
         fake.0.borrow_mut().xml = Some(xml);
     }
-    let report = update_with(
-        &fake,
-        tmp.path(),
-        &prefix,
-        &new,
-        "new",
-        "S-1-5-21-123",
-        "S-1-5-21-123",
-    )
-    .unwrap();
+    let report = update_with(&fake, tmp.path(), &prefix, &new, "new").unwrap();
     assert_eq!(report["mainPid"], 43);
     assert_eq!(report["server"]["version"], "new");
     let state = fake.0.borrow();
@@ -768,20 +769,9 @@ fn update_replaces_owned_task(plain_old_command: bool) {
 
 #[test]
 fn update_inspects_a_lost_stop_response_before_replacing() {
-    let tmp = temp();
-    let fake = Fake::default();
-    let (prefix, _, new) = update_fixture(tmp.path(), &fake);
+    let (tmp, fake, prefix, new) = versioned_fixture();
     fake.0.borrow_mut().stop_response_lost = true;
-    let report = update_with(
-        &fake,
-        tmp.path(),
-        &prefix,
-        &new,
-        "new",
-        "S-1-5-21-123",
-        "S-1-5-21-123",
-    )
-    .unwrap();
+    let report = update_with(&fake, tmp.path(), &prefix, &new, "new").unwrap();
     assert_eq!(report["server"]["version"], "new");
     assert_eq!(report["mainPid"], 43);
     assert_eq!(mutations(&fake), ["/Create", "/Run"]);
@@ -790,9 +780,7 @@ fn update_inspects_a_lost_stop_response_before_replacing() {
 #[test]
 fn update_reports_uncertain_stop_when_inspection_fails_or_pid_lingers() {
     for inspection_failure in [true, false] {
-        let tmp = temp();
-        let fake = Fake::default();
-        let (prefix, _, new) = update_fixture(tmp.path(), &fake);
+        let (tmp, fake, prefix, new) = versioned_fixture();
         let original = fake.0.borrow().xml.clone();
         {
             let mut state = fake.0.borrow_mut();
@@ -800,16 +788,7 @@ fn update_reports_uncertain_stop_when_inspection_fails_or_pid_lingers() {
             state.fail_inspection_after_stop = inspection_failure;
             state.linger_pid_after_stop = !inspection_failure;
         }
-        let err = update_with(
-            &fake,
-            tmp.path(),
-            &prefix,
-            &new,
-            "new",
-            "S-1-5-21-123",
-            "S-1-5-21-123",
-        )
-        .unwrap_err();
+        let err = update_with(&fake, tmp.path(), &prefix, &new, "new").unwrap_err();
         assert!(
             err.contains("stop outcome is uncertain")
                 && err.contains("goat2-host service status --data-dir '")
@@ -855,20 +834,9 @@ fn recovery_commands_quote_powershell_arguments() {
 
 #[test]
 fn update_aborts_when_old_service_remains_running_after_stop_error() {
-    let tmp = temp();
-    let fake = Fake::default();
-    let (prefix, _, new) = update_fixture(tmp.path(), &fake);
+    let (tmp, fake, prefix, new) = versioned_fixture();
     fake.0.borrow_mut().refuse_stop = true;
-    let err = update_with(
-        &fake,
-        tmp.path(),
-        &prefix,
-        &new,
-        "new",
-        "S-1-5-21-123",
-        "S-1-5-21-123",
-    )
-    .unwrap_err();
+    let err = update_with(&fake, tmp.path(), &prefix, &new, "new").unwrap_err();
     assert!(
         err.contains("nothing was replaced, but the stop may still be pending")
             && err.contains("schtasks"),
@@ -878,78 +846,44 @@ fn update_aborts_when_old_service_remains_running_after_stop_error() {
     assert!(mutations(&fake).is_empty());
 }
 
+#[track_caller]
+fn assert_updated_after_wait(fake: &Fake, report: &Value) {
+    assert_eq!(report["server"]["version"], "new");
+    assert!(fake.0.borrow().calls.iter().any(|v| v == "wait"));
+    assert_eq!(mutations(fake), ["/Create", "/Run"]);
+}
+
 #[test]
 fn update_waits_for_a_stopping_host_even_while_health_answers() {
-    let tmp = temp();
-    let fake = Fake::default();
-    let (prefix, _, new) = update_fixture(tmp.path(), &fake);
+    let (tmp, fake, prefix, new) = versioned_fixture();
     {
         let mut state = fake.0.borrow_mut();
         state.refuse_stop = true;
         state.stopping_response = Some(Ok(true));
         state.exit_on_poll = true;
     }
-    let report = update_with(
-        &fake,
-        tmp.path(),
-        &prefix,
-        &new,
-        "new",
-        "S-1-5-21-123",
-        "S-1-5-21-123",
-    )
-    .unwrap();
-    assert_eq!(report["server"]["version"], "new");
-    assert!(fake.0.borrow().calls.iter().any(|v| v == "wait"));
-    assert_eq!(mutations(&fake), ["/Create", "/Run"]);
+    let report = update_with(&fake, tmp.path(), &prefix, &new, "new").unwrap();
+    assert_updated_after_wait(&fake, &report);
 }
 
 #[test]
 fn update_waits_for_exit_when_stopping_probe_has_no_response() {
-    let tmp = temp();
-    let fake = Fake::default();
-    let (prefix, _, new) = update_fixture(tmp.path(), &fake);
+    let (tmp, fake, prefix, new) = versioned_fixture();
     {
         let mut state = fake.0.borrow_mut();
         state.refuse_stop = true;
         state.stopping_response = Some(Err("no response".into()));
         state.exit_on_poll = true;
     }
-    let report = update_with(
-        &fake,
-        tmp.path(),
-        &prefix,
-        &new,
-        "new",
-        "S-1-5-21-123",
-        "S-1-5-21-123",
-    )
-    .unwrap();
-    assert_eq!(report["server"]["version"], "new");
-    assert!(fake.0.borrow().calls.iter().any(|v| v == "wait"));
-    assert_eq!(mutations(&fake), ["/Create", "/Run"]);
+    let report = update_with(&fake, tmp.path(), &prefix, &new, "new").unwrap();
+    assert_updated_after_wait(&fake, &report);
 }
 
 #[test]
 fn update_stopped_task_probes_and_starts_without_stopping_any_host() {
-    let tmp = temp();
-    let fake = Fake::default();
-    let (prefix, _, new) = update_fixture(tmp.path(), &fake);
-    {
-        let mut state = fake.0.borrow_mut();
-        state.pid = None;
-        state.host_pid = 0;
-    }
-    let report = update_with(
-        &fake,
-        tmp.path(),
-        &prefix,
-        &new,
-        "new",
-        "S-1-5-21-123",
-        "S-1-5-21-123",
-    )
-    .unwrap();
+    let (tmp, fake, prefix, new) = versioned_fixture();
+    fake.0.borrow_mut().mark_stopped();
+    let report = update_with(&fake, tmp.path(), &prefix, &new, "new").unwrap();
     assert_eq!(report["mainPid"], 43);
     assert_eq!(report["server"]["version"], "new");
     let state = fake.0.borrow();
@@ -974,9 +908,7 @@ fn status_for_update_reports_only_verified_registered_executable() {
     let tmp = temp();
     let fake = Fake::default();
     let (prefix, old, new) = update_fixture(tmp.path(), &fake);
-    let status = |fake: &Fake| {
-        status_for_update_with(fake, tmp.path(), &prefix, "S-1-5-21-123", "S-1-5-21-123")
-    };
+    let status = |fake: &Fake| status_for_update_with(fake, tmp.path(), &prefix);
     assert_eq!(
         status(&fake).unwrap()["registeredExe"],
         json!(task::plain_windows_path(&old))
@@ -987,11 +919,7 @@ fn status_for_update_reports_only_verified_registered_executable() {
             .unwrap_err()
             .contains("does not match registration")
     );
-    {
-        let mut state = fake.0.borrow_mut();
-        state.pid = None;
-        state.host_pid = 0;
-    }
+    fake.0.borrow_mut().mark_stopped();
     assert_eq!(
         status(&fake).unwrap()["registeredExe"],
         json!(task::plain_windows_path(&old))
@@ -1013,9 +941,7 @@ fn status_for_update_without_a_task_names_the_running_server() {
         state.xml = None;
         state.pid = None;
     }
-    let status = |fake: &Fake| {
-        status_for_update_with(fake, tmp.path(), &prefix, "S-1-5-21-123", "S-1-5-21-123").unwrap()
-    };
+    let status = |fake: &Fake| status_for_update_with(fake, tmp.path(), &prefix).unwrap();
     let running = status(&fake);
     assert_eq!(running["installed"], false);
     assert_eq!(running["running"], false, "no service runs");
@@ -1037,26 +963,14 @@ fn status_for_update_without_a_task_names_the_running_server() {
 }
 #[test]
 fn update_stopped_task_restores_exact_definition_after_start_failure() {
-    let tmp = temp();
-    let fake = Fake::default();
-    let (prefix, _, new) = update_fixture(tmp.path(), &fake);
+    let (tmp, fake, prefix, new) = versioned_fixture();
     let original = fake.0.borrow().xml.clone();
     {
         let mut state = fake.0.borrow_mut();
-        state.pid = None;
-        state.host_pid = 0;
+        state.mark_stopped();
         state.run_failures.push_back(true);
     }
-    let err = update_with(
-        &fake,
-        tmp.path(),
-        &prefix,
-        &new,
-        "new",
-        "S-1-5-21-123",
-        "S-1-5-21-123",
-    )
-    .unwrap_err();
+    let err = update_with(&fake, tmp.path(), &prefix, &new, "new").unwrap_err();
     assert!(
         err.contains(
             "update failed: scripted run failure; rolled back to old; service remains stopped"
@@ -1073,27 +987,15 @@ fn update_stopped_task_restores_exact_definition_after_start_failure() {
 
 #[test]
 fn update_stopped_task_reports_restore_failure_and_exact_recovery() {
-    let tmp = temp();
-    let fake = Fake::default();
-    let (prefix, _, new) = update_fixture(tmp.path(), &fake);
+    let (tmp, fake, prefix, new) = versioned_fixture();
     let original = fake.0.borrow().xml.clone().unwrap();
     {
         let mut state = fake.0.borrow_mut();
-        state.pid = None;
-        state.host_pid = 0;
+        state.mark_stopped();
         state.run_failures.push_back(true);
         state.create_failures.extend([false, true]);
     }
-    let err = update_with(
-        &fake,
-        tmp.path(),
-        &prefix,
-        &new,
-        "new",
-        "S-1-5-21-123",
-        "S-1-5-21-123",
-    )
-    .unwrap_err();
+    let err = update_with(&fake, tmp.path(), &prefix, &new, "new").unwrap_err();
     let encoded =
         base64::engine::general_purpose::STANDARD.encode(super::super::task_xml_utf16(&original));
     let path = tmp
@@ -1110,13 +1012,10 @@ fn update_stopped_task_reports_restore_failure_and_exact_recovery() {
 #[test]
 fn update_stopped_task_refuses_ambiguous_or_foreign_state() {
     for scenario in 0..4 {
-        let tmp = temp();
-        let fake = Fake::default();
-        let (prefix, _, new) = update_fixture(tmp.path(), &fake);
+        let (tmp, fake, prefix, new) = versioned_fixture();
         {
             let mut state = fake.0.borrow_mut();
-            state.pid = None;
-            state.host_pid = 0;
+            state.mark_stopped();
             match scenario {
                 0 => state.host_pid = 99,
                 1 => state.scheduler_running = true,
@@ -1126,37 +1025,17 @@ fn update_stopped_task_refuses_ambiguous_or_foreign_state() {
                 _ => state.pid_responses.extend([None, Some(99)]),
             }
         }
-        assert!(
-            update_with(
-                &fake,
-                tmp.path(),
-                &prefix,
-                &new,
-                "new",
-                "S-1-5-21-123",
-                "S-1-5-21-123"
-            )
-            .is_err()
-        );
-        let state = fake.0.borrow();
-        assert!(
-            !state
-                .calls
-                .iter()
-                .any(|v| matches!(v.as_str(), "graceful-stop" | "/Create" | "/Run" | "/End"))
-        );
+        assert!(update_with(&fake, tmp.path(), &prefix, &new, "new").is_err());
+        fake.0.borrow().assert_no_task_changes();
     }
 }
 
 #[test]
 fn update_stopped_task_refuses_start_and_rollback_if_host_appears() {
-    let tmp = temp();
-    let fake = Fake::default();
-    let (prefix, _, new) = update_fixture(tmp.path(), &fake);
+    let (tmp, fake, prefix, new) = versioned_fixture();
     {
         let mut state = fake.0.borrow_mut();
-        state.pid = None;
-        state.host_pid = 0;
+        state.mark_stopped();
         state.absence_results.extend([
             Ok(()),
             Ok(()),
@@ -1165,16 +1044,7 @@ fn update_stopped_task_refuses_start_and_rollback_if_host_appears() {
             Err("store lock held".into()),
         ]);
     }
-    let err = update_with(
-        &fake,
-        tmp.path(),
-        &prefix,
-        &new,
-        "new",
-        "S-1-5-21-123",
-        "S-1-5-21-123",
-    )
-    .unwrap_err();
+    let err = update_with(&fake, tmp.path(), &prefix, &new, "new").unwrap_err();
     assert!(err.contains("rollback refused"), "{err}");
     let state = fake.0.borrow();
     assert_eq!(state.calls.iter().filter(|v| *v == "/Create").count(), 1);
@@ -1189,9 +1059,7 @@ fn update_stopped_task_refuses_start_and_rollback_if_host_appears() {
 #[test]
 fn update_refuses_foreign_task_host_and_changed_pid_before_stop() {
     for scenario in 0..4 {
-        let tmp = temp();
-        let fake = Fake::default();
-        let (prefix, _, new) = update_fixture(tmp.path(), &fake);
+        let (tmp, fake, prefix, new) = versioned_fixture();
         {
             let mut state = fake.0.borrow_mut();
             match scenario {
@@ -1209,25 +1077,8 @@ fn update_refuses_foreign_task_host_and_changed_pid_before_stop() {
                 }
             }
         }
-        assert!(
-            update_with(
-                &fake,
-                tmp.path(),
-                &prefix,
-                &new,
-                "new",
-                "S-1-5-21-123",
-                "S-1-5-21-123"
-            )
-            .is_err()
-        );
-        let state = fake.0.borrow();
-        assert!(
-            !state
-                .calls
-                .iter()
-                .any(|v| matches!(v.as_str(), "graceful-stop" | "/Create" | "/Run" | "/End"))
-        );
+        assert!(update_with(&fake, tmp.path(), &prefix, &new, "new").is_err());
+        fake.0.borrow().assert_no_task_changes();
     }
 }
 
@@ -1237,16 +1088,7 @@ fn update_restores_old_definition_after_failed_start_if_idle() {
     let fake = Fake::default();
     let (prefix, old, new) = update_fixture(tmp.path(), &fake);
     fake.0.borrow_mut().run_failures.extend([true, false]);
-    let err = update_with(
-        &fake,
-        tmp.path(),
-        &prefix,
-        &new,
-        "new",
-        "S-1-5-21-123",
-        "S-1-5-21-123",
-    )
-    .unwrap_err();
+    let err = update_with(&fake, tmp.path(), &prefix, &new, "new").unwrap_err();
     assert!(err.contains("rolled back to old"), "{err}");
     let state = fake.0.borrow();
     assert_eq!(
@@ -1258,20 +1100,9 @@ fn update_restores_old_definition_after_failed_start_if_idle() {
 
 #[test]
 fn update_wrong_version_stops_verified_replacement_and_restores_old() {
-    let tmp = temp();
-    let fake = Fake::default();
-    let (prefix, _, new) = update_fixture(tmp.path(), &fake);
+    let (tmp, fake, prefix, new) = versioned_fixture();
     fake.0.borrow_mut().new_version_override = Some("other".into());
-    let err = update_with(
-        &fake,
-        tmp.path(),
-        &prefix,
-        &new,
-        "new",
-        "S-1-5-21-123",
-        "S-1-5-21-123",
-    )
-    .unwrap_err();
+    let err = update_with(&fake, tmp.path(), &prefix, &new, "new").unwrap_err();
     assert!(
         err.contains("unexpected version") && err.contains("rolled back to old"),
         "{err}"
@@ -1293,21 +1124,10 @@ fn update_wrong_version_stops_verified_replacement_and_restores_old() {
 }
 #[test]
 fn update_registration_failure_restarts_original_service() {
-    let tmp = temp();
-    let fake = Fake::default();
-    let (prefix, _, new) = update_fixture(tmp.path(), &fake);
+    let (tmp, fake, prefix, new) = versioned_fixture();
     let original = fake.0.borrow().xml.clone();
     fake.0.borrow_mut().create_failures.push_back(true);
-    let err = update_with(
-        &fake,
-        tmp.path(),
-        &prefix,
-        &new,
-        "new",
-        "S-1-5-21-123",
-        "S-1-5-21-123",
-    )
-    .unwrap_err();
+    let err = update_with(&fake, tmp.path(), &prefix, &new, "new").unwrap_err();
     assert!(
         err.contains("scripted registration failure") && err.contains("rolled back to old"),
         "{err}"
@@ -1320,20 +1140,9 @@ fn update_registration_failure_restarts_original_service() {
 
 #[test]
 fn update_reports_both_failures_and_recovery_commands() {
-    let tmp = temp();
-    let fake = Fake::default();
-    let (prefix, _, new) = update_fixture(tmp.path(), &fake);
+    let (tmp, fake, prefix, new) = versioned_fixture();
     fake.0.borrow_mut().run_failures.extend([true, true]);
-    let err = update_with(
-        &fake,
-        tmp.path(),
-        &prefix,
-        &new,
-        "new",
-        "S-1-5-21-123",
-        "S-1-5-21-123",
-    )
-    .unwrap_err();
+    let err = update_with(&fake, tmp.path(), &prefix, &new, "new").unwrap_err();
     assert!(
         err.contains("update failed: scripted run failure")
             && err.contains("rollback refused or failed: scripted run failure"),
@@ -1372,17 +1181,18 @@ fn version_dir(prefix: &Path, version: &str) -> PathBuf {
         .join(version)
 }
 /// The task the old build installs: the stable path pointed at old, running as pid 42.
-fn stable_fixture(tmp: &Path, fake: &Fake) -> PathBuf {
-    let prefix = versions(tmp);
-    managed_context(fake, tmp, &prefix, "old")
+fn stable_fixture() -> (tempfile::TempDir, Fake, PathBuf) {
+    let tmp = temp();
+    let fake = Fake::default();
+    let prefix = versions(tmp.path());
+    managed_context(&fake, tmp.path(), &prefix, "old")
         .execute(install())
         .unwrap();
-    prefix
+    (tmp, fake, prefix)
 }
 fn calls_of(fake: &Fake, call: &str) -> usize {
     fake.0.borrow().calls.iter().filter(|c| *c == call).count()
 }
-const S: &str = "S-1-5-21-123";
 
 /// #4763: a first install that registered its task and pointed the stable path, then failed,
 /// returned early from its undo and left both behind ("the previous service was left as it
@@ -1415,9 +1225,7 @@ fn a_failed_first_install_removes_its_task_and_junction() {
 /// uninstall that finds no task still removes a junction a failed earlier uninstall left.
 #[test]
 fn uninstall_removes_the_stable_path_junction() {
-    let tmp = temp();
-    let fake = Fake::default();
-    let prefix = stable_fixture(tmp.path(), &fake);
+    let (tmp, fake, prefix) = stable_fixture();
     let link = stable_of(&prefix, tmp.path()).link;
     assert!(fake.0.borrow().links.contains_key(&link));
     let ctx = managed_context(&fake, tmp.path(), &prefix, "old");
@@ -1447,9 +1255,7 @@ fn uninstall_removes_the_stable_path_junction() {
 /// another install's task stays foreign.
 #[test]
 fn every_build_of_one_install_recognizes_its_task() {
-    let tmp = temp();
-    let fake = Fake::default();
-    let prefix = stable_fixture(tmp.path(), &fake);
+    let (tmp, fake, prefix) = stable_fixture();
     let newer = managed_context(&fake, tmp.path(), &prefix, "new");
     let report = newer.execute(ServiceCommand::Status).unwrap();
     assert_eq!(report["installed"], true);
@@ -1488,9 +1294,7 @@ fn every_build_of_one_install_recognizes_its_task() {
 
 #[test]
 fn a_managed_install_registers_the_stable_path_pointed_at_its_version() {
-    let tmp = temp();
-    let fake = Fake::default();
-    let prefix = stable_fixture(tmp.path(), &fake);
+    let (tmp, fake, prefix) = stable_fixture();
     let stable = stable_of(&prefix, tmp.path());
     let state = fake.0.borrow();
     assert_eq!(
@@ -1511,9 +1315,7 @@ fn a_managed_install_registers_the_stable_path_pointed_at_its_version() {
 /// repoints the junction and starts it again without registering the task.
 #[test]
 fn installing_another_build_repoints_without_registering_the_task() {
-    let tmp = temp();
-    let fake = Fake::default();
-    let prefix = stable_fixture(tmp.path(), &fake);
+    let (tmp, fake, prefix) = stable_fixture();
     let before = fake.0.borrow().xml.clone();
     fake.0.borrow_mut().create_failures.extend([true; 4]);
     let report = managed_context(&fake, tmp.path(), &prefix, "new")
@@ -1523,10 +1325,7 @@ fn installing_another_build_repoints_without_registering_the_task() {
     assert_eq!(mutations(&fake), ["/Create", "/Run", "/Run"]);
     let state = fake.0.borrow();
     assert_eq!(state.xml, before);
-    assert_eq!(
-        state.links.get(&stable_of(&prefix, tmp.path()).link),
-        Some(&version_dir(&prefix, "new"))
-    );
+    state.assert_points_at(&prefix, tmp.path(), "new");
     let stop = state
         .calls
         .iter()
@@ -1541,14 +1340,9 @@ fn installing_another_build_repoints_without_registering_the_task() {
 /// running host is left alone and the result says how to switch.
 #[test]
 fn install_no_start_never_repoints_a_running_service() {
-    let tmp = temp();
-    let fake = Fake::default();
-    let prefix = stable_fixture(tmp.path(), &fake);
+    let (tmp, fake, prefix) = stable_fixture();
     let report = managed_context(&fake, tmp.path(), &prefix, "new")
-        .execute(ServiceCommand::Install {
-            no_start: true,
-            allow_dev_binary: true,
-        })
+        .execute(install_no_start())
         .unwrap();
     assert_eq!(report["running"], true);
     let warning = report["warnings"][0].as_str().unwrap();
@@ -1558,13 +1352,7 @@ fn install_no_start_never_repoints_a_running_service() {
     );
     assert_eq!(calls_of(&fake, "point"), 1);
     assert_eq!(mutations(&fake), ["/Create", "/Run"]);
-    assert_eq!(
-        fake.0
-            .borrow()
-            .links
-            .get(&stable_of(&prefix, tmp.path()).link),
-        Some(&version_dir(&prefix, "old"))
-    );
+    fake.0.borrow().assert_points_at(&prefix, tmp.path(), "old");
 }
 
 /// --no-start over a running versioned task moves it to the stable path (as it re-registered
@@ -1585,10 +1373,7 @@ fn install_no_start_moves_a_running_versioned_task_to_the_stable_path() {
         state.version = "old".into();
     }
     let report = managed_context(&fake, tmp.path(), &prefix, "new")
-        .execute(ServiceCommand::Install {
-            no_start: true,
-            allow_dev_binary: true,
-        })
+        .execute(install_no_start())
         .unwrap();
     assert_eq!(report["mainPid"], 42);
     assert_eq!(report["problems"], json!([]));
@@ -1611,14 +1396,12 @@ fn install_no_start_moves_a_running_versioned_task_to_the_stable_path() {
 /// junction, release after release; Task Scheduler is never asked for a new definition.
 #[test]
 fn update_of_a_stable_task_repoints_and_never_registers() {
-    let tmp = temp();
-    let fake = Fake::default();
-    let prefix = stable_fixture(tmp.path(), &fake);
+    let (tmp, fake, prefix) = stable_fixture();
     let before = fake.0.borrow().xml.clone();
     fake.0.borrow_mut().create_failures.extend([true; 4]);
     for (version, pid) in [("new", 43), ("third", 44)] {
         let exe = prefix.join("versions").join(version).join("goat2-host.exe");
-        let report = update_with(&fake, tmp.path(), &prefix, &exe, version, S, S).unwrap();
+        let report = update_with(&fake, tmp.path(), &prefix, &exe, version).unwrap();
         assert_eq!(report["server"]["version"], version);
         assert_eq!(report["mainPid"], pid);
         assert_eq!(
@@ -1631,7 +1414,7 @@ fn update_of_a_stable_task_repoints_and_never_registers() {
     }
     assert_eq!(fake.0.borrow().xml, before);
     assert_eq!(mutations(&fake), ["/Create", "/Run", "/Run", "/Run"]);
-    let status = status_for_update_with(&fake, tmp.path(), &prefix, S, S).unwrap();
+    let status = status_for_update_with(&fake, tmp.path(), &prefix).unwrap();
     assert_eq!(
         status["registeredExe"],
         json!(stable_of(&prefix, tmp.path()).exe)
@@ -1641,7 +1424,7 @@ fn update_of_a_stable_task_repoints_and_never_registers() {
         json!(version_dir(&prefix, "third").join("goat2-host.exe"))
     );
     fake.0.borrow_mut().loaded_exe = Some(version_dir(&prefix, "new").join("goat2-host.exe"));
-    let err = status_for_update_with(&fake, tmp.path(), &prefix, S, S).unwrap_err();
+    let err = status_for_update_with(&fake, tmp.path(), &prefix).unwrap_err();
     assert!(err.contains("does not match registration"), "{err}");
 }
 
@@ -1649,14 +1432,12 @@ fn update_of_a_stable_task_repoints_and_never_registers() {
 /// repoint the junction.
 #[test]
 fn update_moves_a_versioned_task_to_the_stable_path_once() {
-    let tmp = temp();
-    let fake = Fake::default();
-    let (prefix, _, new) = update_fixture(tmp.path(), &fake);
-    update_with(&fake, tmp.path(), &prefix, &new, "new", S, S).unwrap();
+    let (tmp, fake, prefix, new) = versioned_fixture();
+    update_with(&fake, tmp.path(), &prefix, &new, "new").unwrap();
     let third = prefix.join("versions/third/goat2-host.exe");
     std::fs::create_dir_all(third.parent().unwrap()).unwrap();
     std::fs::write(&third, b"binary").unwrap();
-    let report = update_with(&fake, tmp.path(), &prefix, &third, "third", S, S).unwrap();
+    let report = update_with(&fake, tmp.path(), &prefix, &third, "third").unwrap();
     assert_eq!(report["server"]["version"], "third");
     assert_eq!(calls_of(&fake, "/Create"), 1);
     assert_eq!(calls_of(&fake, "point"), 2);
@@ -1667,12 +1448,10 @@ fn update_moves_a_versioned_task_to_the_stable_path_once() {
 /// elevated step.
 #[test]
 fn a_refused_move_to_the_stable_path_rolls_back_and_names_the_elevated_step() {
-    let tmp = temp();
-    let fake = Fake::default();
-    let (prefix, _, new) = update_fixture(tmp.path(), &fake);
+    let (tmp, fake, prefix, new) = versioned_fixture();
     let original = fake.0.borrow().xml.clone();
     fake.0.borrow_mut().create_failures.push_back(true);
-    let err = update_with(&fake, tmp.path(), &prefix, &new, "new", S, S).unwrap_err();
+    let err = update_with(&fake, tmp.path(), &prefix, &new, "new").unwrap_err();
     assert!(
         err.contains("rolled back to old")
             && err.contains("elevated PowerShell")
@@ -1691,20 +1470,15 @@ fn a_refused_move_to_the_stable_path_rolls_back_and_names_the_elevated_step() {
 /// old version, which runs again; the task is never registered.
 #[test]
 fn a_failed_stable_update_points_the_junction_back() {
-    let tmp = temp();
-    let fake = Fake::default();
-    let prefix = stable_fixture(tmp.path(), &fake);
+    let (tmp, fake, prefix) = stable_fixture();
     let before = fake.0.borrow().xml.clone();
     fake.0.borrow_mut().new_version_override = Some("wrong".into());
     let new = prefix.join("versions/new/goat2-host.exe");
-    let err = update_with(&fake, tmp.path(), &prefix, &new, "new", S, S).unwrap_err();
+    let err = update_with(&fake, tmp.path(), &prefix, &new, "new").unwrap_err();
     assert!(err.contains("rolled back to old"), "{err}");
     let state = fake.0.borrow();
     assert_eq!(state.xml, before);
-    assert_eq!(
-        state.links.get(&stable_of(&prefix, tmp.path()).link),
-        Some(&version_dir(&prefix, "old"))
-    );
+    state.assert_points_at(&prefix, tmp.path(), "old");
     assert_eq!(state.version, "old");
     drop(state);
     assert_eq!(mutations(&fake), ["/Create", "/Run", "/Run", "/Run"]);
@@ -1714,12 +1488,10 @@ fn a_failed_stable_update_points_the_junction_back() {
 /// touch it and restarts the old service.
 #[test]
 fn a_stable_path_that_changed_refuses_the_switch() {
-    let tmp = temp();
-    let fake = Fake::default();
-    let prefix = stable_fixture(tmp.path(), &fake);
+    let (tmp, fake, prefix) = stable_fixture();
     let new = prefix.join("versions/new/goat2-host.exe");
     fake.0.borrow_mut().links.clear();
-    let err = update_with(&fake, tmp.path(), &prefix, &new, "new", S, S).unwrap_err();
+    let err = update_with(&fake, tmp.path(), &prefix, &new, "new").unwrap_err();
     assert!(err.contains("points at no version"), "{err}");
     assert_eq!(calls_of(&fake, "graceful-stop"), 0);
     assert_eq!(mutations(&fake), ["/Create", "/Run"]);
@@ -1752,19 +1524,14 @@ fn a_refused_install_leaves_the_running_service_alone() {
 /// points back and the version that ran before runs again.
 #[test]
 fn a_failed_start_after_install_restores_the_previous_service() {
-    let tmp = temp();
-    let fake = Fake::default();
-    let prefix = stable_fixture(tmp.path(), &fake);
+    let (tmp, fake, prefix) = stable_fixture();
     fake.0.borrow_mut().run_failures.push_back(true);
     let err = managed_context(&fake, tmp.path(), &prefix, "new")
         .execute(install())
         .unwrap_err();
     assert!(err.contains("restored and restarted"), "{err}");
     let state = fake.0.borrow();
-    assert_eq!(
-        state.links.get(&stable_of(&prefix, tmp.path()).link),
-        Some(&version_dir(&prefix, "old"))
-    );
+    state.assert_points_at(&prefix, tmp.path(), "old");
     assert_eq!(state.version, "old");
     assert!(state.pid.is_some());
 }
@@ -1774,19 +1541,14 @@ fn a_failed_start_after_install_restores_the_previous_service() {
 /// the old version, so no host keeps running with another version's helpers.
 #[test]
 fn a_scheduler_start_during_the_switch_is_stopped_and_rolled_back() {
-    let tmp = temp();
-    let fake = Fake::default();
-    let prefix = stable_fixture(tmp.path(), &fake);
+    let (tmp, fake, prefix) = stable_fixture();
     fake.0.borrow_mut().start_on_point = true;
     let new = prefix.join("versions/new/goat2-host.exe");
-    let err = update_with(&fake, tmp.path(), &prefix, &new, "new", S, S).unwrap_err();
+    let err = update_with(&fake, tmp.path(), &prefix, &new, "new").unwrap_err();
     assert!(err.contains("rolled back to old"), "{err}");
     assert_eq!(calls_of(&fake, "graceful-stop"), 2);
     let state = fake.0.borrow();
-    assert_eq!(
-        state.links.get(&stable_of(&prefix, tmp.path()).link),
-        Some(&version_dir(&prefix, "old"))
-    );
+    state.assert_points_at(&prefix, tmp.path(), "old");
     assert_eq!(state.version, "old");
 }
 
@@ -1794,9 +1556,7 @@ fn a_scheduler_start_during_the_switch_is_stopped_and_rolled_back() {
 /// install, update and status refuse it and never repoint or remove it.
 #[test]
 fn a_junction_pointing_outside_the_install_is_refused() {
-    let tmp = temp();
-    let fake = Fake::default();
-    let prefix = stable_fixture(tmp.path(), &fake);
+    let (tmp, fake, prefix) = stable_fixture();
     let link = stable_of(&prefix, tmp.path()).link;
     let elsewhere = canonical_prefix(tmp.path()).unwrap().join("elsewhere");
     fake.0
@@ -1809,9 +1569,9 @@ fn a_junction_pointing_outside_the_install_is_refused() {
         .unwrap_err();
     assert!(err.contains("points outside this installation"), "{err}");
     let new = prefix.join("versions/new/goat2-host.exe");
-    let err = update_with(&fake, tmp.path(), &prefix, &new, "new", S, S).unwrap_err();
+    let err = update_with(&fake, tmp.path(), &prefix, &new, "new").unwrap_err();
     assert!(err.contains("points outside this installation"), "{err}");
-    assert!(status_for_update_with(&fake, tmp.path(), &prefix, S, S).is_err());
+    assert!(status_for_update_with(&fake, tmp.path(), &prefix).is_err());
     assert_eq!(calls_of(&fake, "point"), points);
     assert_eq!(calls_of(&fake, "graceful-stop"), 0);
     assert_eq!(fake.0.borrow().links.get(&link), Some(&elsewhere));
@@ -1822,9 +1582,7 @@ fn a_junction_pointing_outside_the_install_is_refused() {
 #[test]
 fn an_unconfirmed_stop_switches_nothing_and_never_stops_twice() {
     for lost_response in [false, true] {
-        let tmp = temp();
-        let fake = Fake::default();
-        let prefix = stable_fixture(tmp.path(), &fake);
+        let (tmp, fake, prefix) = stable_fixture();
         {
             let mut state = fake.0.borrow_mut();
             state.refuse_stop = !lost_response;
@@ -1840,13 +1598,7 @@ fn an_unconfirmed_stop_switches_nothing_and_never_stops_twice() {
         assert_eq!(calls_of(&fake, "graceful-stop"), 1);
         assert_eq!(calls_of(&fake, "point"), 1);
         assert_eq!(mutations(&fake), ["/Create", "/Run"]);
-        assert_eq!(
-            fake.0
-                .borrow()
-                .links
-                .get(&stable_of(&prefix, tmp.path()).link),
-            Some(&version_dir(&prefix, "old"))
-        );
+        fake.0.borrow().assert_points_at(&prefix, tmp.path(), "old");
     }
 }
 
@@ -1855,19 +1607,10 @@ fn an_unconfirmed_stop_switches_nothing_and_never_stops_twice() {
 /// check. The switch is left to install or update.
 #[test]
 fn install_no_start_never_repoints_a_stable_task() {
-    let tmp = temp();
-    let fake = Fake::default();
-    let prefix = stable_fixture(tmp.path(), &fake);
-    {
-        let mut state = fake.0.borrow_mut();
-        state.pid = None;
-        state.host_pid = 0;
-    }
+    let (tmp, fake, prefix) = stable_fixture();
+    fake.0.borrow_mut().mark_stopped();
     let report = managed_context(&fake, tmp.path(), &prefix, "new")
-        .execute(ServiceCommand::Install {
-            no_start: true,
-            allow_dev_binary: true,
-        })
+        .execute(install_no_start())
         .unwrap();
     assert!(
         report["warnings"][0]
@@ -1876,13 +1619,7 @@ fn install_no_start_never_repoints_a_stable_task() {
             .contains("keeps its version")
     );
     assert_eq!(calls_of(&fake, "point"), 1);
-    assert_eq!(
-        fake.0
-            .borrow()
-            .links
-            .get(&stable_of(&prefix, tmp.path()).link),
-        Some(&version_dir(&prefix, "old"))
-    );
+    fake.0.borrow().assert_points_at(&prefix, tmp.path(), "old");
 }
 
 /// Review R2 P2: a task someone replaced after the install registered its own is not

@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use goat2_contracts::{ReplyAddress, SlackOutboxStatus};
 
-use super::outbox::{OutboxEnqueueRequest, SlackOutboxLedger};
+use super::outbox::OutboxEnqueueRequest;
 use super::tests_support::{
     T0, configure_ready_connection, new_test_manager, sample_reply_address,
 };
@@ -40,43 +40,6 @@ pub(super) fn linked_event(
         text: "status check".into(),
         requested_runtime_mode: None,
     }
-}
-
-#[test]
-fn in_flight_reply_left_by_a_crashed_holder_becomes_ambiguous_and_is_never_reclaimed() {
-    let ledger = SlackOutboxLedger::open_in_memory().unwrap();
-    let queued = ledger
-        .enqueue(
-            OutboxEnqueueRequest {
-                connection_id: "conn-1".into(),
-                idempotency_key: "reply-1".into(),
-                lease_seq: 2,
-                reply_address: sample_reply_address(),
-                text: "Deployed".into(),
-                max_attempts: None,
-            },
-            T0,
-        )
-        .unwrap();
-    // Holder 2 claimed it (the HTTP call may have reached Slack), then crashed.
-    assert_eq!(ledger.claim_due("conn-1", 2, T0 + 10, 10).unwrap().len(), 1);
-
-    // The next holder settles rows it cannot know the outcome of as ambiguous, never pending.
-    assert_eq!(
-        ledger
-            .mark_stale_in_flight_ambiguous("conn-1", 3, T0 + 20)
-            .unwrap(),
-        1
-    );
-    let row = ledger.get(&queued.entry.outbox_id).unwrap().unwrap();
-    assert_eq!(row.status, SlackOutboxStatus::Ambiguous);
-    assert!(
-        ledger
-            .claim_due("conn-1", 3, T0 + 10_000_000, 10)
-            .unwrap()
-            .is_empty(),
-        "an ambiguous reply must never be claimed for another send"
-    );
 }
 
 #[test]

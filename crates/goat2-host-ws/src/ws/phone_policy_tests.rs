@@ -371,20 +371,11 @@ fn gate_script_waits_and_team_routines_stay_local_ui_only_on_phone_sockets() {
     }
 }
 
-#[test]
-fn nonlocal_scheduled_task_responses_strip_gate_script_and_timeout() {
-    let routine_canary = "ROUTINE_GATE_CANARY_9918";
-    let step_canary = "STEP_GATE_CANARY_7742";
-    let inline_json_prompt = format!(
-        "goat-team-routine/v1\n{{\"id\":\"ops\",\"name\":\"Ops\",\"gateScript\":\"{routine_canary}\",\"schedule\":{{\"type\":\"interval\",\"everyMs\":600000}},\"steps\":[{{\"id\":\"s1\",\"prompt\":\"check\",\"gateScript\":\"{step_canary}\"}}]}}"
-    );
-    let inline_toml_prompt = format!(
-        "goat-team-routine/v1\nid = \"ops-toml\"\ngateScript = \"{routine_canary}\"\n[[steps]]\nid = \"s1\"\ngateScript = \"{step_canary}\"\n"
-    );
-    let base_task = |id: &str, prompt: String| goat2_contracts::ScheduledTaskView {
+fn gated_task(id: &str, title: &str, prompt: String) -> goat2_contracts::ScheduledTaskView {
+    goat2_contracts::ScheduledTaskView {
         routine_mode: None,
         scheduled_task_id: id.into(),
-        title: "Gated routine".into(),
+        title: title.into(),
         prompt,
         enabled: true,
         project_id: "default".into(),
@@ -417,9 +408,21 @@ fn nonlocal_scheduled_task_responses_strip_gate_script_and_timeout() {
         previous_secret_grace_until: None,
         public_route_active: None,
         public_route_status: None,
-    };
-    let task_json = base_task("sched_gate_1", inline_json_prompt);
-    let task_toml = base_task("sched_gate_2", inline_toml_prompt);
+    }
+}
+
+#[test]
+fn nonlocal_scheduled_task_responses_strip_gate_script_and_timeout() {
+    let routine_canary = "ROUTINE_GATE_CANARY_9918";
+    let step_canary = "STEP_GATE_CANARY_7742";
+    let inline_json_prompt = format!(
+        "goat-team-routine/v1\n{{\"id\":\"ops\",\"name\":\"Ops\",\"gateScript\":\"{routine_canary}\",\"schedule\":{{\"type\":\"interval\",\"everyMs\":600000}},\"steps\":[{{\"id\":\"s1\",\"prompt\":\"check\",\"gateScript\":\"{step_canary}\"}}]}}"
+    );
+    let inline_toml_prompt = format!(
+        "goat-team-routine/v1\nid = \"ops-toml\"\ngateScript = \"{routine_canary}\"\n[[steps]]\nid = \"s1\"\ngateScript = \"{step_canary}\"\n"
+    );
+    let task_json = gated_task("sched_gate_1", "Gated routine", inline_json_prompt);
+    let task_toml = gated_task("sched_gate_2", "Gated routine", inline_toml_prompt);
     let mut value = goat2_contracts::CommandValue {
         scheduled_tasks: Some(vec![task_json.clone(), task_toml]),
         scheduled_task: Some(Box::new(task_json.clone())),
@@ -638,41 +641,16 @@ fn phone_routine_writes_never_carry_team_routines_and_rotation_replies_are_redac
     }
 
     let task = goat2_contracts::ScheduledTaskView {
-        routine_mode: None,
-        scheduled_task_id: "sched_hook".into(),
-        title: "Hook".into(),
-        prompt: "goat-team-routine/v1\n{\"gateScript\":\"ROTATION_GATE_CANARY_5531\"}".into(),
-        enabled: true,
-        project_id: "default".into(),
-        bound_thread_id: None,
-        fresh_session: false,
-        schedule: goat2_contracts::ScheduledTaskSchedule::Interval { every_ms: 600_000 },
-        notification_policy: goat2_contracts::ScheduledTaskNotificationPolicy::AllRuns,
-        next_run_at: None,
-        last_run_status: goat2_contracts::ScheduledTaskLastRunStatus::Never,
-        last_run: None,
-        recent_runs: Vec::new(),
-        recent_runs_incomplete: false,
-        last_run_error: None,
-        run_count: 0,
-        last_run_at: None,
-        webhook_url: Some("https://hooks.example.com/v1/hooks/PUBLIC_ADDRESS_CANARY_9917".into()),
-        webhook_url_unavailable_reason: None,
         webhook_signature: Some("set".into()),
-        webhook_signature_secret_ref: None,
         gate_script: Some("ROTATION_TOP_GATE_CANARY_8810".into()),
         gate_timeout_ms: Some(5_000),
         webhook_auth: Some("hmac".into()),
         webhook_path: Some("/v1/hooks/sched_hook/ROTATION_TOKEN_CANARY_7741".into()),
-        capture_mode: Some(false),
-        starts_at: None,
-        expires_at: None,
-        semantic_filter: None,
-        delivery_mode: None,
-        post_template: None,
-        previous_secret_grace_until: None,
-        public_route_active: None,
-        public_route_status: None,
+        ..gated_task(
+            "sched_hook",
+            "Hook",
+            "goat-team-routine/v1\n{\"gateScript\":\"ROTATION_GATE_CANARY_5531\"}".into(),
+        )
     };
     let mut value = goat2_contracts::CommandValue {
         scheduled_task_webhook_rotation: Some(Box::new(
@@ -731,40 +709,45 @@ fn phone_routine_binding_changes_stay_local_ui() {
     }
 }
 
+#[track_caller]
+fn assert_local_schedule(schedule: serde_json::Value) {
+    use goat2_contracts::PhoneTrustLevel::Owner;
+    let both = ["orchestration:operate", "settings:write"];
+    let create: ClientFrame = serde_json::from_value(serde_json::json!({
+        "type": "create_scheduled_task", "reqId": "r", "clientRequestId": "c",
+        "prompt": "p", "schedule": schedule.clone()
+    }))
+    .expect("decode create");
+    let update: ClientFrame = serde_json::from_value(serde_json::json!({
+        "type": "update_scheduled_task", "reqId": "r", "clientRequestId": "c",
+        "scheduledTaskId": "sched_1", "schedule": schedule.clone()
+    }))
+    .expect("decode update");
+    for frame in [create, update] {
+        assert_eq!(
+            phone_frame_policy(&frame),
+            PhoneFramePolicy::LocalUiOnly,
+            "{schedule}"
+        );
+        assert!(
+            !phone_frame_allowed_for_grant(&frame, Owner, &both),
+            "{schedule}"
+        );
+    }
+}
+
 /// #6383 integration: webhook routines ship on the host (W1-A), so the phone boundary itself
 /// refuses a webhook schedule on create or update, with or without a signature, its secret or a
 /// secretRef; other phone routine writes keep the owner scopes.
 #[test]
 fn phone_routine_writes_never_carry_a_webhook_schedule() {
-    use goat2_contracts::PhoneTrustLevel::Owner;
-    let both = ["orchestration:operate", "settings:write"];
     let webhooks = [
         serde_json::json!({ "type": "webhook" }),
         serde_json::json!({ "type": "webhook", "signature": { "header": "x-sig", "secretRef": "host-secret" } }),
         serde_json::json!({ "type": "webhook", "signature": { "header": "x-sig", "secret": "plain" } }),
     ];
     for schedule in webhooks {
-        let create: ClientFrame = serde_json::from_value(serde_json::json!({
-            "type": "create_scheduled_task", "reqId": "r", "clientRequestId": "c",
-            "prompt": "p", "schedule": schedule.clone()
-        }))
-        .expect("decode create");
-        let update: ClientFrame = serde_json::from_value(serde_json::json!({
-            "type": "update_scheduled_task", "reqId": "r", "clientRequestId": "c",
-            "scheduledTaskId": "sched_1", "schedule": schedule.clone()
-        }))
-        .expect("decode update");
-        for frame in [create, update] {
-            assert_eq!(
-                phone_frame_policy(&frame),
-                PhoneFramePolicy::LocalUiOnly,
-                "{schedule}"
-            );
-            assert!(
-                !phone_frame_allowed_for_grant(&frame, Owner, &both),
-                "{schedule}"
-            );
-        }
+        assert_local_schedule(schedule);
     }
     let interval: ClientFrame = serde_json::from_value(serde_json::json!({
         "type": "update_scheduled_task", "reqId": "r", "clientRequestId": "c",
@@ -779,8 +762,6 @@ fn phone_routine_writes_never_carry_a_webhook_schedule() {
 
 #[test]
 fn phone_routine_writes_keep_mcp_and_thread_event_triggers_local_ui_only() {
-    use goat2_contracts::PhoneTrustLevel::Owner;
-    let both = ["orchestration:operate", "settings:write"];
     let schedules = [
         serde_json::json!({
             "type": "mcp_event",
@@ -793,27 +774,7 @@ fn phone_routine_writes_keep_mcp_and_thread_event_triggers_local_ui_only() {
         }),
     ];
     for schedule in schedules {
-        let create: ClientFrame = serde_json::from_value(serde_json::json!({
-            "type": "create_scheduled_task", "reqId": "r", "clientRequestId": "c",
-            "prompt": "p", "schedule": schedule.clone()
-        }))
-        .expect("decode create");
-        let update: ClientFrame = serde_json::from_value(serde_json::json!({
-            "type": "update_scheduled_task", "reqId": "r", "clientRequestId": "c",
-            "scheduledTaskId": "sched_1", "schedule": schedule.clone()
-        }))
-        .expect("decode update");
-        for frame in [create, update] {
-            assert_eq!(
-                phone_frame_policy(&frame),
-                PhoneFramePolicy::LocalUiOnly,
-                "{schedule}"
-            );
-            assert!(
-                !phone_frame_allowed_for_grant(&frame, Owner, &both),
-                "{schedule}"
-            );
-        }
+        assert_local_schedule(schedule);
     }
 }
 

@@ -49,6 +49,182 @@ fn repo(dir: &Path, branches: &[&str]) {
     }
 }
 
+fn checkout(root: &Path, path: &Path, branch: &str) {
+    git(
+        root,
+        &["worktree", "add", "-q", path.to_str().unwrap(), branch],
+    );
+}
+
+fn new_branch(root: &Path, path: &Path, branch: &str) {
+    git(
+        root,
+        &["worktree", "add", "-qb", branch, path.to_str().unwrap()],
+    );
+}
+
+fn project_store(data: &Path, roots: &[(&str, &Path)]) -> LaneAStore {
+    let projects = Projects::open(ProjectsOptions::for_data_dir(data)).unwrap();
+    for &(id, root) in roots {
+        projects
+            .create(ProjectCreate {
+                project_id: ProjectId::new(id),
+                title: ProjectText::parse(id).unwrap(),
+                workspace_root: root.display().to_string(),
+                create_workspace_root_if_missing: false,
+                scripts: None,
+                key: None,
+            })
+            .unwrap();
+    }
+    drop(projects);
+    LaneAStore::open(data).unwrap().0
+}
+
+fn engine_at(cwd: &Path) -> EngineConfig {
+    serde_json::from_value(json!({
+        "providerInstanceId": "codex",
+        "modelSelection": {"instanceId":"codex","model":"test"},
+        "runtimeMode": "full-access",
+        "cwd": cwd
+    }))
+    .unwrap()
+}
+
+fn worker(
+    title: &str,
+    project: Option<&str>,
+    parent: Option<&str>,
+    engine: EngineConfig,
+) -> ThreadCreated {
+    ThreadCreated {
+        capability_ceiling: None,
+        kind: ThreadKind::Worker,
+        title: title.into(),
+        project_id: project.map(ProjectId::new),
+        bot_id: None,
+        parent: parent.map(|p| ParentRef {
+            thread_id: ThreadId::from(p),
+            by_item_id: ItemId::new("spawn"),
+            wake_policy: Default::default(),
+        }),
+        launched_by: None,
+        side_chat_of: None,
+        forked_from: None,
+        engine_ref: None,
+        workspace: None,
+        client_request_id: None,
+        request_hash: None,
+        engine,
+        follow_up_mode: FollowUpMode::Steer,
+        bot_work_kind: None,
+        google_workspace_connectors: None,
+    }
+}
+
+fn seed_workers(
+    store: &LaneAStore,
+    engine: &EngineConfig,
+    workers: &[(&str, Option<&str>, Option<&str>)],
+) {
+    for &(id, project, parent) in workers {
+        store
+            .create(
+                &ThreadId::from(id),
+                worker(id, project, parent, engine.clone()),
+            )
+            .unwrap();
+    }
+}
+
+fn managed_workspace(root: &Path, path: &Path, branch: &str) -> ThreadWorkspace {
+    serde_json::from_value(json!({
+        "mode": "worktree",
+        "root": root,
+        "worktreePath": path,
+        "branch": branch,
+        "baseRef": null,
+        "managed": true,
+        "preparation": null
+    }))
+    .unwrap()
+}
+
+fn workspace_change(workspace: ThreadWorkspace) -> LogEvent {
+    LogEvent::ThreadChanged(Box::new(ThreadChanged {
+        workspace: Some(Some(workspace)),
+        ..Default::default()
+    }))
+}
+
+fn completed_run(run: &str) -> [LogEvent; 2] {
+    [
+        LogEvent::RunStarted(goat2_contracts::RunStarted {
+            run_id: RunId::new(run),
+            input_ids: vec![],
+            generation: 1,
+            engine_ref: None,
+        }),
+        LogEvent::RunFinished(goat2_contracts::RunFinished {
+            run_id: RunId::new(run),
+            outcome: goat2_contracts::RunOutcome::Completed,
+            stopped_by: None,
+            reason: None,
+            token_usage: None,
+            model_unavailable: None,
+        }),
+    ]
+}
+
+fn open_host(data: &Path, root: &Path, store: LaneAStore, fake: FakeEngine) -> Host {
+    Host::open(
+        HostOptions::new(
+            data.to_path_buf(),
+            1,
+            "token".into(),
+            root.display().to_string(),
+        )
+        .with_worktree_runtime(std::sync::Arc::new(
+            goat2_host::worktree::WorktreeRuntimeDispatch,
+        )),
+        Arc::new(store),
+        Arc::new(fake),
+        StallRecorder::open(data).unwrap(),
+    )
+    .unwrap()
+}
+
+fn caller(thread_id: ThreadId) -> Caller {
+    Caller {
+        process_generation: 1,
+        thread_id,
+        run_id: RunId::from("run"),
+        kind: ThreadKind::Worker,
+    }
+}
+
+#[cfg(unix)]
+fn hold_checkout(path: &Path) -> tokio::process::Child {
+    tokio::process::Command::new("sleep")
+        .arg("600")
+        .current_dir(path)
+        .process_group(0)
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap()
+}
+
+async fn wait_until(ready: impl Fn() -> bool) {
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while !ready() {
+            // discipline-allow: test-fixed-sleep Poll the engine or card until ready within the 10s timeout.
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+}
+
 /// worktree.list reads only the caller's own thread or one of its children (review P1 on
 /// da5dfca1): another thread, here in another project, is refused before its card's project or
 /// worktree is read and before git runs, so none of that project's refs or paths come back.
@@ -62,91 +238,24 @@ async fn worktree_list_reads_only_own_thread_and_own_children() {
     repo(&mine, &["alpha", "beta", "feature-one", "feature-two"]);
     repo(&theirs, &["secret-branch"]);
     let secret_tree = base.join("secret tree");
-    git(
-        &theirs,
+    checkout(&theirs, &secret_tree, "secret-branch");
+    let store = project_store(&data, &[("mine", &mine), ("theirs", &theirs)]);
+    let engine = engine_at(Path::new("/"));
+    seed_workers(
+        &store,
+        &engine,
         &[
-            "worktree",
-            "add",
-            "-q",
-            secret_tree.to_str().unwrap(),
-            "secret-branch",
+            ("caller", Some("mine"), None),
+            ("child", Some("mine"), Some("caller")),
+            ("stranger", Some("theirs"), None),
         ],
     );
-    let projects = Projects::open(ProjectsOptions::for_data_dir(&data)).unwrap();
-    for (id, root) in [("mine", &mine), ("theirs", &theirs)] {
-        projects
-            .create(ProjectCreate {
-                project_id: ProjectId::new(id),
-                title: ProjectText::parse(id).unwrap(),
-                workspace_root: root.display().to_string(),
-                create_workspace_root_if_missing: false,
-                scripts: None,
-                key: None,
-            })
-            .unwrap();
-    }
-    drop(projects);
-    let (store, _) = LaneAStore::open(&data).unwrap();
-    let engine: EngineConfig = serde_json::from_value(json!({"providerInstanceId":"codex", "modelSelection":{"instanceId":"codex","model":"test"}, "runtimeMode":"full-access", "cwd":"/"})).unwrap();
-    let create = |id: &str, project: &str, parent: Option<&str>| {
-        store
-            .create(
-                &ThreadId::from(id),
-                ThreadCreated {
-                    capability_ceiling: None,
-                    kind: ThreadKind::Worker,
-                    title: id.into(),
-                    project_id: Some(ProjectId::new(project)),
-                    bot_id: None,
-                    parent: parent.map(|p| ParentRef {
-                        thread_id: ThreadId::from(p),
-                        by_item_id: ItemId::new("spawn"),
-                        wake_policy: Default::default(),
-                    }),
-                    launched_by: None,
-                    side_chat_of: None,
-                    forked_from: None,
-                    engine_ref: None,
-                    workspace: None,
-                    client_request_id: None,
-                    request_hash: None,
-                    engine: engine.clone(),
-                    follow_up_mode: FollowUpMode::Steer,
-                    bot_work_kind: None,
-                    google_workspace_connectors: None,
-                },
-            )
-            .unwrap();
-    };
-    create("caller", "mine", None);
-    create("child", "mine", Some("caller"));
-    create("stranger", "theirs", None);
-    let secret: ThreadWorkspace = serde_json::from_value(json!({"mode":"worktree", "root":theirs, "worktreePath":secret_tree, "branch":"secret-branch", "baseRef":null, "managed":true, "preparation":null})).unwrap();
+    let secret = managed_workspace(&theirs, &secret_tree, "secret-branch");
     store
-        .append(
-            &ThreadId::from("stranger"),
-            vec![LogEvent::ThreadChanged(Box::new(ThreadChanged {
-                workspace: Some(Some(secret)),
-                ..Default::default()
-            }))],
-        )
+        .append(&ThreadId::from("stranger"), vec![workspace_change(secret)])
         .unwrap();
-    let host = Host::open(
-        HostOptions::new(data.clone(), 1, "token".into(), mine.display().to_string())
-            .with_worktree_runtime(std::sync::Arc::new(
-                goat2_host::worktree::WorktreeRuntimeDispatch,
-            )),
-        Arc::new(store),
-        Arc::new(FakeEngine::new(FakeScript::default())),
-        StallRecorder::open(&data).unwrap(),
-    )
-    .unwrap();
-    let caller = Caller {
-        process_generation: 1,
-        thread_id: ThreadId::from("caller"),
-        run_id: RunId::from("run"),
-        kind: ThreadKind::Worker,
-    };
+    let host = open_host(&data, &mine, store, FakeEngine::new(FakeScript::default()));
+    let caller = caller(ThreadId::from("caller"));
     let list = |args: Value| {
         let args: WorktreeListArgs = serde_json::from_value(args).unwrap();
         let host = &host;
@@ -221,135 +330,45 @@ async fn inventory_and_cleanup_preview_show_only_the_callers_projects() {
     repo(&b, &["b-branch"]);
     let a_tree = base.join("a-tree");
     let b_tree = base.join("b-tree");
-    git(
-        &a,
+    checkout(&a, &a_tree, "a-branch");
+    checkout(&b, &b_tree, "b-branch");
+    let store = project_store(&data, &[("a", &a), ("b", &b)]);
+    let engine = engine_at(Path::new("/"));
+    seed_workers(
+        &store,
+        &engine,
         &[
-            "worktree",
-            "add",
-            "-q",
-            a_tree.to_str().unwrap(),
-            "a-branch",
+            ("in-a", Some("a"), None),
+            ("parent", None, None),
+            ("child-in-b", Some("b"), Some("parent")),
+            ("loner", None, None),
         ],
     );
-    git(
-        &b,
-        &[
-            "worktree",
-            "add",
-            "-q",
-            b_tree.to_str().unwrap(),
-            "b-branch",
-        ],
-    );
-    let projects = Projects::open(ProjectsOptions::for_data_dir(&data)).unwrap();
-    for (id, root) in [("a", &a), ("b", &b)] {
-        projects
-            .create(ProjectCreate {
-                project_id: ProjectId::new(id),
-                title: ProjectText::parse(id).unwrap(),
-                workspace_root: root.display().to_string(),
-                create_workspace_root_if_missing: false,
-                scripts: None,
-                key: None,
-            })
-            .unwrap();
-    }
-    drop(projects);
-    let (store, _) = LaneAStore::open(&data).unwrap();
-    let engine: EngineConfig = serde_json::from_value(json!({"providerInstanceId":"codex", "modelSelection":{"instanceId":"codex","model":"test"}, "runtimeMode":"full-access", "cwd":"/"})).unwrap();
-    let create = |id: &str, project: Option<&str>, parent: Option<&str>| {
-        store
-            .create(
-                &ThreadId::from(id),
-                ThreadCreated {
-                    capability_ceiling: None,
-                    kind: ThreadKind::Worker,
-                    title: id.into(),
-                    project_id: project.map(ProjectId::new),
-                    bot_id: None,
-                    parent: parent.map(|p| ParentRef {
-                        thread_id: ThreadId::from(p),
-                        by_item_id: ItemId::new("spawn"),
-                        wake_policy: Default::default(),
-                    }),
-                    launched_by: None,
-                    side_chat_of: None,
-                    forked_from: None,
-                    engine_ref: None,
-                    workspace: None,
-                    client_request_id: None,
-                    request_hash: None,
-                    engine: engine.clone(),
-                    follow_up_mode: FollowUpMode::Steer,
-                    bot_work_kind: None,
-                    google_workspace_connectors: None,
-                },
-            )
-            .unwrap();
-    };
-    create("in-a", Some("a"), None);
-    create("parent", None, None);
-    create("child-in-b", Some("b"), Some("parent"));
-    create("loner", None, None);
     // A foreign-project thread whose workspace sits inside A's checkout/worktree (e.g. a nested
     // monorepo project) must never leak its thread id or title to Project A's caller in either
     // worktree.inventory or worktree.cleanup preview.
-    let nested_ws: ThreadWorkspace = serde_json::from_value(json!({
-        "mode": "worktree",
-        "root": a,
-        "worktreePath": a_tree,
-        "branch": "a-branch",
-        "baseRef": null,
-        "managed": true,
-        "preparation": null
-    }))
-    .unwrap();
+    let nested_ws = managed_workspace(&a, &a_tree, "a-branch");
     store
         .create(
             &ThreadId::from("stranger-nested"),
             ThreadCreated {
-                capability_ceiling: None,
-                kind: ThreadKind::Worker,
-                title: "Confidential client X deal".into(),
-                project_id: Some(ProjectId::new("b")),
-                bot_id: None,
-                parent: None,
-                launched_by: None,
-                side_chat_of: None,
-                forked_from: None,
-                engine_ref: None,
                 workspace: Some(nested_ws),
-                client_request_id: None,
-                request_hash: None,
-                engine: engine.clone(),
-                follow_up_mode: FollowUpMode::Steer,
-                bot_work_kind: None,
-                google_workspace_connectors: None,
+                ..worker(
+                    "Confidential client X deal",
+                    Some("b"),
+                    None,
+                    engine.clone(),
+                )
             },
         )
         .unwrap();
-    let host = Host::open(
-        HostOptions::new(data.clone(), 1, "token".into(), a.display().to_string())
-            .with_worktree_runtime(std::sync::Arc::new(
-                goat2_host::worktree::WorktreeRuntimeDispatch,
-            )),
-        Arc::new(store),
-        Arc::new(FakeEngine::new(FakeScript::default())),
-        StallRecorder::open(&data).unwrap(),
-    )
-    .unwrap();
-    let caller = |id: &str| Caller {
-        process_generation: 1,
-        thread_id: ThreadId::from(id),
-        run_id: RunId::from("run"),
-        kind: ThreadKind::Worker,
-    };
+    let host = open_host(&data, &a, store, FakeEngine::new(FakeScript::default()));
     let inventory = |id: &'static str, repo: Option<&Path>| {
         let args = WorktreeInventoryArgs {
             repo: repo.map(|r| r.display().to_string()),
         };
         let host = &host;
-        let caller = caller(id);
+        let caller = caller(ThreadId::from(id));
         async move { serde_json::to_value(host.mcp().worktree_inventory(&caller, args).await).unwrap() }
     };
     let preview = |id: &'static str, repo: Option<&Path>| {
@@ -359,7 +378,7 @@ async fn inventory_and_cleanup_preview_show_only_the_callers_projects() {
             client_request_id: format!("sweep-{id}"),
         };
         let host = &host;
-        let caller = caller(id);
+        let caller = caller(ThreadId::from(id));
         async move { serde_json::to_value(host.mcp().worktree_cleanup(&caller, args).await).unwrap() }
     };
     let inventory_paths = |result: &Value| -> Vec<String> {
@@ -454,13 +473,7 @@ async fn inventory_and_preview_read_managed_worktrees_without_removing_them() {
     let base = tmp.path().canonicalize().unwrap();
     let data = base.join("data");
     let root = base.join("repo");
-    std::fs::create_dir_all(&root).unwrap();
-    git(&root, &["init", "-q", "-b", "main"]);
-    git(&root, &["config", "user.email", "test@example.invalid"]);
-    git(&root, &["config", "user.name", "Test"]);
-    std::fs::write(root.join("file"), "initial").unwrap();
-    git(&root, &["add", "file"]);
-    git(&root, &["commit", "-qm", "initial"]);
+    repo(&root, &[]);
     let managed = data.join("worktrees").join("project");
     std::fs::create_dir_all(&managed).unwrap();
     let clean = managed.join("clean");
@@ -469,207 +482,62 @@ async fn inventory_and_preview_read_managed_worktrees_without_removing_them() {
     let spaced = managed.join("spaced ");
     let busy = managed.join("busy");
     let default = managed.join("default");
-    git(
-        &root,
-        &["worktree", "add", "-qb", "busy", busy.to_str().unwrap()],
-    );
-    git(
-        &root,
-        &["worktree", "add", "-qb", "clean", clean.to_str().unwrap()],
-    );
-    git(
-        &root,
-        &["worktree", "add", "-qb", "dirty", dirty.to_str().unwrap()],
-    );
-    git(
-        &root,
-        &["worktree", "add", "-qb", "spaced", spaced.to_str().unwrap()],
-    );
+    new_branch(&root, &busy, "busy");
+    new_branch(&root, &clean, "clean");
+    new_branch(&root, &dirty, "dirty");
+    new_branch(&root, &spaced, "spaced");
     git(&root, &["checkout", "-qb", "keeper"]);
-    git(
-        &root,
-        &["worktree", "add", "-q", default.to_str().unwrap(), "main"],
-    );
+    checkout(&root, &default, "main");
     std::fs::write(spaced.join("unique"), "unsaved commit").unwrap();
     git(&spaced, &["add", "unique"]);
     git(&spaced, &["commit", "-qm", "unique"]);
     std::fs::write(dirty.join("draft"), "draft").unwrap();
-    let projects = Projects::open(ProjectsOptions::for_data_dir(&data)).unwrap();
-    projects
-        .create(ProjectCreate {
-            project_id: ProjectId::new("project"),
-            title: ProjectText::parse("project").unwrap(),
-            workspace_root: root.display().to_string(),
-            create_workspace_root_if_missing: false,
-            scripts: None,
-            key: None,
-        })
-        .unwrap();
-    drop(projects);
-    let (store, _) = LaneAStore::open(&data).unwrap();
+    let store = project_store(&data, &[("project", &root)]);
     let id = ThreadId::from("finished");
-    let engine: EngineConfig = serde_json::from_value(json!({"providerInstanceId":"codex", "modelSelection":{"instanceId":"codex","model":"test"}, "runtimeMode":"full-access", "cwd":"/"})).unwrap();
+    let engine = engine_at(Path::new("/"));
     store
         .create(
             &id,
-            ThreadCreated {
-                capability_ceiling: None,
-                kind: ThreadKind::Worker,
-                title: "finished".into(),
-                project_id: Some(ProjectId::new("project")),
-                bot_id: None,
-                parent: None,
-                launched_by: None,
-                side_chat_of: None,
-                forked_from: None,
-                engine_ref: None,
-                workspace: None,
-                client_request_id: None,
-                request_hash: None,
-                engine: engine.clone(),
-                follow_up_mode: FollowUpMode::Steer,
-                bot_work_kind: None,
-                google_workspace_connectors: None,
-            },
+            worker("finished", Some("project"), None, engine.clone()),
         )
         .unwrap();
-    let workspace: ThreadWorkspace = serde_json::from_value(json!({"mode":"worktree", "root":root, "worktreePath":clean, "branch":"clean", "baseRef":null, "managed":true, "preparation":null})).unwrap();
+    let workspace = managed_workspace(&root, &clean, "clean");
     store
-        .append(
-            &id,
-            vec![LogEvent::ThreadChanged(Box::new(ThreadChanged {
-                workspace: Some(Some(workspace)),
-                ..Default::default()
-            }))],
-        )
+        .append(&id, vec![workspace_change(workspace)])
         .unwrap();
     let kept_id = ThreadId::from("finished-kept");
     store
         .create(
             &kept_id,
-            ThreadCreated {
-                capability_ceiling: None,
-                kind: ThreadKind::Worker,
-                title: "finished kept".into(),
-                project_id: Some(ProjectId::new("project")),
-                bot_id: None,
-                parent: None,
-                launched_by: None,
-                side_chat_of: None,
-                forked_from: None,
-                engine_ref: None,
-                workspace: None,
-                client_request_id: None,
-                request_hash: None,
-                engine: engine.clone(),
-                follow_up_mode: FollowUpMode::Steer,
-                bot_work_kind: None,
-                google_workspace_connectors: None,
-            },
+            worker("finished kept", Some("project"), None, engine.clone()),
         )
         .unwrap();
-    let kept_workspace: ThreadWorkspace = serde_json::from_value(json!({"mode":"worktree", "root":root, "worktreePath":dirty, "branch":"dirty", "baseRef":null, "managed":true, "preparation":null})).unwrap();
+    let mut kept_events = vec![workspace_change(managed_workspace(&root, &dirty, "dirty"))];
+    kept_events.extend(completed_run("kept-run"));
+    store.append(&kept_id, kept_events).unwrap();
     store
-        .append(
-            &kept_id,
-            vec![
-                LogEvent::ThreadChanged(Box::new(ThreadChanged {
-                    workspace: Some(Some(kept_workspace)),
-                    ..Default::default()
-                })),
-                LogEvent::RunStarted(goat2_contracts::RunStarted {
-                    run_id: RunId::new("kept-run"),
-                    input_ids: vec![],
-                    generation: 1,
-                    engine_ref: None,
-                }),
-                LogEvent::RunFinished(goat2_contracts::RunFinished {
-                    run_id: RunId::new("kept-run"),
-                    outcome: goat2_contracts::RunOutcome::Completed,
-                    stopped_by: None,
-                    reason: None,
-                    token_usage: None,
-                    model_unavailable: None,
-                }),
-            ],
-        )
-        .unwrap();
-    store
-        .append(
-            &id,
-            vec![
-                LogEvent::RunStarted(goat2_contracts::RunStarted {
-                    run_id: RunId::new("finished-run"),
-                    input_ids: vec![],
-                    generation: 1,
-                    engine_ref: None,
-                }),
-                LogEvent::RunFinished(goat2_contracts::RunFinished {
-                    run_id: RunId::new("finished-run"),
-                    outcome: goat2_contracts::RunOutcome::Completed,
-                    stopped_by: None,
-                    reason: None,
-                    token_usage: None,
-                    model_unavailable: None,
-                }),
-            ],
-        )
+        .append(&id, Vec::from(completed_run("finished-run")))
         .unwrap();
     let caller_id = ThreadId::from("live-caller");
     store
         .create(
             &caller_id,
             ThreadCreated {
-                capability_ceiling: None,
                 kind: ThreadKind::Bot,
-                title: "caller".into(),
-                project_id: Some(ProjectId::new("project")),
-                bot_id: None,
-                parent: None,
-                launched_by: None,
-                side_chat_of: None,
-                forked_from: None,
-                engine_ref: None,
-                workspace: None,
-                client_request_id: None,
-                request_hash: None,
-                engine,
-                follow_up_mode: FollowUpMode::Steer,
-                bot_work_kind: None,
-                google_workspace_connectors: None,
+                ..worker("caller", Some("project"), None, engine)
             },
         )
         .unwrap();
-    let caller_workspace: ThreadWorkspace = serde_json::from_value(json!({"mode":"worktree", "root":root, "worktreePath":busy, "branch":"busy", "baseRef":null, "managed":true, "preparation":null})).unwrap();
+    let caller_workspace = managed_workspace(&root, &busy, "busy");
     store
-        .append(
-            &caller_id,
-            vec![LogEvent::ThreadChanged(Box::new(ThreadChanged {
-                workspace: Some(Some(caller_workspace)),
-                ..Default::default()
-            }))],
-        )
+        .append(&caller_id, vec![workspace_change(caller_workspace)])
         .unwrap();
     let fake = FakeEngine::new(FakeScript {
         auto_finish: false,
         ..Default::default()
     });
-    let host = Host::open(
-        HostOptions::new(data.clone(), 1, "token".into(), root.display().to_string())
-            .with_worktree_runtime(std::sync::Arc::new(
-                goat2_host::worktree::WorktreeRuntimeDispatch,
-            )),
-        Arc::new(store),
-        Arc::new(fake.clone()),
-        StallRecorder::open(&data).unwrap(),
-    )
-    .unwrap();
-    let caller = Caller {
-        process_generation: 1,
-        thread_id: caller_id.clone(),
-        run_id: RunId::from("run"),
-        kind: ThreadKind::Worker,
-    };
+    let host = open_host(&data, &root, store, fake.clone());
+    let caller = caller(caller_id.clone());
     let refs = value(
         host.mcp()
             .worktree_list(
@@ -702,16 +570,19 @@ async fn inventory_and_preview_read_managed_worktrees_without_removing_them() {
     );
     assert_eq!(refs["isRepo"], true);
     assert_eq!(refs["nextCursor"], serde_json::Value::Null);
-    let inventory = value(
-        host.mcp()
-            .worktree_inventory(
-                &caller,
-                WorktreeInventoryArgs {
-                    repo: Some(root.display().to_string()),
-                },
-            )
-            .await,
-    );
+    let inventory_for = async |who: &Caller| {
+        value(
+            host.mcp()
+                .worktree_inventory(
+                    who,
+                    WorktreeInventoryArgs {
+                        repo: Some(root.display().to_string()),
+                    },
+                )
+                .await,
+        )
+    };
+    let inventory = inventory_for(&caller).await;
     let entries = inventory["worktrees"].as_array().unwrap();
     serde_json::from_value::<goat2_contracts::WorktreeMcpInventoryResult>(inventory.clone())
         .expect("inventory has the contract's shape");
@@ -727,18 +598,21 @@ async fn inventory_and_preview_read_managed_worktrees_without_removing_them() {
         .unwrap();
     assert_eq!(clean_entry["managed"], true);
     assert_eq!(clean_entry["threads"][0]["threadId"], "finished");
-    let preview = value(
-        host.mcp()
-            .worktree_cleanup(
-                &caller,
-                WorktreeCleanupArgs {
-                    repo: Some(root.display().to_string()),
-                    dry_run: true,
-                    client_request_id: "sweep".into(),
-                },
-            )
-            .await,
-    );
+    let cleanup = async |who: &Caller, dry_run: bool, key: &str| {
+        value(
+            host.mcp()
+                .worktree_cleanup(
+                    who,
+                    WorktreeCleanupArgs {
+                        repo: Some(root.display().to_string()),
+                        dry_run,
+                        client_request_id: key.into(),
+                    },
+                )
+                .await,
+        )
+    };
+    let preview = cleanup(&caller, true, "sweep").await;
     assert_eq!(preview["remaining"], 0);
     serde_json::from_value::<goat2_contracts::WorktreeMcpCleanupResult>(preview.clone())
         .expect("preview has the contract's shape");
@@ -788,63 +662,36 @@ async fn inventory_and_preview_read_managed_worktrees_without_removing_them() {
         delete_unsaved_branch: None,
         client_request_id: "remove".into(),
     };
-    let reason = |r: SurfaceResult| serde_json::to_value(r).unwrap()["error"]["reason"].clone();
+    let refused = async |who: &Caller, args: WorktreeRemoveArgs, expected: &str| {
+        let result = host.mcp().worktree_remove(who, args).await;
+        assert_eq!(
+            serde_json::to_value(result).unwrap()["error"]["reason"],
+            expected
+        );
+    };
     let ended = Caller {
         run_id: RunId::from("ended"),
         ..live.clone()
     };
-    assert_eq!(
-        reason(
-            host.mcp()
-                .worktree_remove(&ended, input(&clean, false))
-                .await
-        ),
-        "no_active_run"
-    );
+    refused(&ended, input(&clean, false), "no_active_run").await;
     assert!(clean.exists());
-    assert_eq!(
-        reason(host.mcp().worktree_remove(&live, input(&root, false)).await),
-        "main_checkout"
-    );
-    assert_eq!(
-        reason(host.mcp().worktree_remove(&live, input(&busy, false)).await),
-        "busy"
-    );
-    assert_eq!(
-        reason(
-            host.mcp()
-                .worktree_remove(&live, input(&dirty, false))
-                .await
-        ),
-        "unsaved_work"
-    );
+    refused(&live, input(&root, false), "main_checkout").await;
+    refused(&live, input(&busy, false), "busy").await;
+    refused(&live, input(&dirty, false), "unsaved_work").await;
     assert!(dirty.join("draft").exists());
     let delete = |path: &Path| WorktreeRemoveArgs {
         delete_branch: Some(true),
         force: Some(true),
         ..input(path, true)
     };
-    assert_eq!(
-        reason(host.mcp().worktree_remove(&live, delete(&default)).await),
-        "default_branch"
-    );
-    assert_eq!(
-        reason(host.mcp().worktree_remove(&live, delete(&spaced)).await),
-        "unsaved_work"
-    );
+    refused(&live, delete(&default), "default_branch").await;
+    refused(&live, delete(&spaced), "unsaved_work").await;
     assert!(default.exists() && spaced.exists());
     #[cfg(unix)]
     {
         let alias = base.join("alias");
         std::os::unix::fs::symlink(&managed, &alias).unwrap();
-        assert_eq!(
-            reason(
-                host.mcp()
-                    .worktree_remove(&live, input(&alias.join("clean"), false))
-                    .await
-            ),
-            "invalid_request"
-        );
+        refused(&live, input(&alias.join("clean"), false), "invalid_request").await;
         assert!(clean.exists());
     }
     let removed = value(
@@ -873,16 +720,7 @@ async fn inventory_and_preview_read_managed_worktrees_without_removing_them() {
     );
     assert_eq!(removed["path"], clean.to_str().unwrap());
     assert!(!clean.exists());
-    let inventory = value(
-        host.mcp()
-            .worktree_inventory(
-                &live,
-                WorktreeInventoryArgs {
-                    repo: Some(root.display().to_string()),
-                },
-            )
-            .await,
-    );
+    let inventory = inventory_for(&live).await;
     assert!(
         !inventory["worktrees"]
             .as_array()
@@ -892,147 +730,58 @@ async fn inventory_and_preview_read_managed_worktrees_without_removing_them() {
     );
     let sweep = managed.join("sweep");
     let locked = managed.join("locked");
-    git(
-        &root,
-        &["worktree", "add", "-qb", "sweep", sweep.to_str().unwrap()],
-    );
-    git(
-        &root,
-        &["worktree", "add", "-qb", "locked", locked.to_str().unwrap()],
-    );
+    new_branch(&root, &sweep, "sweep");
+    new_branch(&root, &locked, "locked");
+    let add_engine_thread = |id: &ThreadId, title: &str, path: &Path, branch: &str| {
+        let engine = engine_at(path);
+        let workspace = managed_workspace(&root, path, branch);
+        host.store()
+            .create(
+                id,
+                ThreadCreated {
+                    workspace: Some(workspace),
+                    ..worker(title, Some("project"), None, engine)
+                },
+            )
+            .unwrap();
+    };
     // A finished thread's warm engine owns a real process whose cwd is the candidate.
     #[cfg(unix)]
     let mut foreign = {
         let foreign = managed.join("foreign-holder");
-        git(
-            &root,
-            &[
-                "worktree",
-                "add",
-                "-qb",
-                "foreign-holder",
-                foreign.to_str().unwrap(),
-            ],
-        );
+        new_branch(&root, &foreign, "foreign-holder");
         let sweep_id = ThreadId::from("sweep-idle-engine");
-        let engine: EngineConfig = serde_json::from_value(json!({"providerInstanceId":"codex", "modelSelection":{"instanceId":"codex","model":"test"}, "runtimeMode":"full-access", "cwd":sweep})).unwrap();
-        let workspace: ThreadWorkspace = serde_json::from_value(json!({"mode":"worktree", "root":root, "worktreePath":sweep, "branch":"sweep", "baseRef":null, "managed":true, "preparation":null})).unwrap();
-        host.store()
-            .create(
-                &sweep_id,
-                ThreadCreated {
-                    capability_ceiling: None,
-                    kind: ThreadKind::Worker,
-                    title: "sweep idle engine".into(),
-                    project_id: Some(ProjectId::new("project")),
-                    bot_id: None,
-                    parent: None,
-                    launched_by: None,
-                    side_chat_of: None,
-                    forked_from: None,
-                    engine_ref: None,
-                    workspace: Some(workspace),
-                    client_request_id: None,
-                    request_hash: None,
-                    engine,
-                    follow_up_mode: FollowUpMode::Steer,
-                    bot_work_kind: None,
-                    google_workspace_connectors: None,
-                },
-            )
-            .unwrap();
-        let child = tokio::process::Command::new("sleep")
-            .arg("600")
-            .current_dir(&sweep)
-            .process_group(0)
-            .kill_on_drop(true)
-            .spawn()
-            .unwrap();
+        add_engine_thread(&sweep_id, "sweep idle engine", &sweep, "sweep");
+        let child = hold_checkout(&sweep);
         let pid = child.id().unwrap();
         fake.set_pgid(&sweep_id, i32::try_from(pid).unwrap());
         fake.set_shutdown_child(&sweep_id, child);
         host.command(serde_json::from_value(json!({"type":"send_input", "reqId":"sweep-run", "clientRequestId":"sweep-run", "threadId":sweep_id, "text":"go", "mode":"followup"})).unwrap()).await.unwrap();
-        tokio::time::timeout(std::time::Duration::from_secs(10), async {
-            while fake.active_turn(&sweep_id).is_none() {
-                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .unwrap();
+        wait_until(|| fake.active_turn(&sweep_id).is_some()).await;
         assert!(fake.finish_turn(&sweep_id, "done"));
-        tokio::time::timeout(std::time::Duration::from_secs(10), async {
-            while host.store().card(&sweep_id).unwrap().status
-                != goat2_contracts::ThreadStatus::Idle
-            {
-                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-            }
+        wait_until(|| {
+            host.store().card(&sweep_id).unwrap().status == goat2_contracts::ThreadStatus::Idle
         })
-        .await
-        .unwrap();
-        let foreign_child = tokio::process::Command::new("sleep")
-            .arg("600")
-            .current_dir(&foreign)
-            .process_group(0)
-            .kill_on_drop(true)
-            .spawn()
-            .unwrap();
+        .await;
+        let foreign_child = hold_checkout(&foreign);
         (foreign, foreign_child, sweep_id)
     };
     let queued = managed.join("queued");
-    git(
-        &root,
-        &["worktree", "add", "-qb", "queued", queued.to_str().unwrap()],
-    );
+    new_branch(&root, &queued, "queued");
     let queued_id = ThreadId::from("sweep-queued-engine");
-    let engine: EngineConfig = serde_json::from_value(json!({"providerInstanceId":"codex", "modelSelection":{"instanceId":"codex","model":"test"}, "runtimeMode":"full-access", "cwd":queued})).unwrap();
-    let workspace: ThreadWorkspace = serde_json::from_value(json!({"mode":"worktree", "root":root, "worktreePath":queued, "branch":"queued", "baseRef":null, "managed":true, "preparation":null})).unwrap();
-    host.store()
-        .create(
-            &queued_id,
-            ThreadCreated {
-                capability_ceiling: None,
-                kind: ThreadKind::Worker,
-                title: "queued engine".into(),
-                project_id: Some(ProjectId::new("project")),
-                bot_id: None,
-                parent: None,
-                launched_by: None,
-                side_chat_of: None,
-                forked_from: None,
-                engine_ref: None,
-                workspace: Some(workspace),
-                client_request_id: None,
-                request_hash: None,
-                engine,
-                follow_up_mode: FollowUpMode::Steer,
-                bot_work_kind: None,
-                google_workspace_connectors: None,
-            },
-        )
-        .unwrap();
+    add_engine_thread(&queued_id, "queued engine", &queued, "queued");
     host.command(serde_json::from_value(json!({"type":"send_input", "reqId":"queued-first", "clientRequestId":"queued-first", "threadId":queued_id, "text":"go", "mode":"followup"})).unwrap()).await.unwrap();
-    tokio::time::timeout(std::time::Duration::from_secs(10), async {
-        while fake.active_turn(&queued_id).is_none() {
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .unwrap();
+    wait_until(|| fake.active_turn(&queued_id).is_some()).await;
     host.command(serde_json::from_value(json!({"type":"send_input", "reqId":"queued-second", "clientRequestId":"queued-second", "threadId":queued_id, "text":"later", "mode":"followup"})).unwrap()).await.unwrap();
     host.command(serde_json::from_value(json!({"type":"stop_thread", "reqId":"queued-stop", "clientRequestId":"queued-stop", "threadId":queued_id})).unwrap()).await.unwrap();
-    tokio::time::timeout(std::time::Duration::from_secs(10), async {
-        while host
-            .store()
+    wait_until(|| {
+        host.store()
             .card(&queued_id)
             .unwrap()
             .active_run_id
-            .is_some()
-        {
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
+            .is_none()
     })
-    .await
-    .unwrap();
+    .await;
     assert_eq!(
         host.store().fold(&queued_id).unwrap().queued_inputs.len(),
         1
@@ -1046,25 +795,8 @@ async fn inventory_and_preview_read_managed_worktrees_without_removing_them() {
     git(&root, &["worktree", "lock", locked.to_str().unwrap()]);
     #[cfg(unix)]
     {
-        let mut intruder = tokio::process::Command::new("sleep")
-            .arg("600")
-            .current_dir(&sweep)
-            .process_group(0)
-            .kill_on_drop(true)
-            .spawn()
-            .unwrap();
-        let guarded = value(
-            host.mcp()
-                .worktree_cleanup(
-                    &live,
-                    WorktreeCleanupArgs {
-                        repo: Some(root.display().to_string()),
-                        dry_run: false,
-                        client_request_id: "foreign-with-engine".into(),
-                    },
-                )
-                .await,
-        );
+        let mut intruder = hold_checkout(&sweep);
+        let guarded = cleanup(&live, false, "foreign-with-engine").await;
         assert!(
             guarded["kept"]
                 .as_array()
@@ -1079,18 +811,7 @@ async fn inventory_and_preview_read_managed_worktrees_without_removing_them() {
         intruder.kill().await.unwrap();
         intruder.wait().await.unwrap();
     }
-    let result = value(
-        host.mcp()
-            .worktree_cleanup(
-                &live,
-                WorktreeCleanupArgs {
-                    repo: Some(root.display().to_string()),
-                    dry_run: false,
-                    client_request_id: "actual-sweep".into(),
-                },
-            )
-            .await,
-    );
+    let result = cleanup(&live, false, "actual-sweep").await;
     let entry = |list: &str, path: &Path| {
         result[list]
             .as_array()

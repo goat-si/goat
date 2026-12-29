@@ -7,11 +7,9 @@
 use goat2_host_testkit as _;
 use std::sync::Arc;
 
-use goat2_contracts::{ClientFrame, HostSettings, McpServerConfig};
+use goat2_contracts::{ClientFrame, McpServerConfig};
 use goat2_host::api::WsHost;
-use goat2_host::ws::peer::PeerRole;
 use goat2_host::ws::phone::{PhoneFramePolicy, phone_frame_policy};
-use goat2_host::ws::router;
 use serde_json::{Value, json};
 
 mod remote_settings_support;
@@ -19,27 +17,6 @@ use remote_settings_support::*;
 
 const HOME_TYPED_ENV: &str = "homeTypedEnvSecret-5544332211";
 const HOME_TYPED_HEADER: &str = "Bearer homeTypedHeader-9988776655";
-
-/// True when any file under `dir` holds `needle` (settings, secret stores, logs, the event store).
-fn tree_contains(dir: &std::path::Path, needle: &str) -> bool {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return false;
-    };
-    entries.flatten().any(|entry| {
-        let path = entry.path();
-        match entry.file_type() {
-            Ok(t) if t.is_dir() => tree_contains(&path, needle),
-            Ok(t) if t.is_file() => std::fs::read(&path)
-                .map(|bytes| bytes.windows(needle.len()).any(|w| w == needle.as_bytes()))
-                .unwrap_or(false),
-            _ => false,
-        }
-    })
-}
-
-fn settings_of(host: &goat2_host::core::Host) -> HostSettings {
-    WsHost::watch_settings(host).borrow().clone()
-}
 
 fn write_skill(data_dir: &std::path::Path, folder: &str) {
     let dir = data_dir.join("skills").join(folder);
@@ -60,28 +37,11 @@ fn skill_names(result: &Value) -> Vec<String> {
         .collect()
 }
 
-async fn command(ws: &mut UiSocket, req_id: &str, mut frame: Value) -> Value {
-    frame["reqId"] = json!(req_id);
-    send_json(ws, frame).await;
-    read_until(ws, |v| {
-        v["type"] == "command_result" && v["reqId"] == req_id
-    })
-    .await
-}
-
 #[tokio::test]
 async fn host_status_advertises_remote_skills_mcp() {
     let mesh = Mesh::new().await;
     let mut ws = mesh.connect().await;
-    send_json(
-        &mut ws,
-        json!({"type": "subscribe_host_status", "subId": "hs"}),
-    )
-    .await;
-    let frame = read_until(&mut ws, |v| {
-        v["type"] == "host_status" && v["subId"] == "hs"
-    })
-    .await;
+    let frame = subscribe_host_status(&mut ws).await;
     // Clients send Skills & MCP for another machine only to a host that says it forwards them.
     assert_eq!(frame["remoteSkillsMcp"], true, "{frame}");
     assert_eq!(frame["remoteMcpEdit"], true, "{frame}");
@@ -293,11 +253,7 @@ async fn remote_skills_mcp_denies_worker_voter_and_phone_peers() {
     .await
     .unwrap();
     let mut ws = mesh.connect().await;
-    for (label, role) in [
-        ("worker", PeerRole::Worker),
-        ("voter", PeerRole::Voter),
-        ("phone", PeerRole::Phone),
-    ] {
+    for (label, role) in NARROW_ROLES {
         mesh.access.set_member_role("node-a", role);
         for (kind, frame) in [
             (
@@ -339,8 +295,7 @@ async fn remote_skills_mcp_denies_worker_voter_and_phone_peers() {
         json!({"type": "upsert_mcp_server", "reqId": "r", "clientRequestId": "c", "name": "x",
             "server": {"transport": "stdio", "command": "/bin/x"}, "machine": remote_machine()}),
     ] {
-        let frame: ClientFrame = serde_json::from_value(raw).unwrap();
-        assert_eq!(phone_frame_policy(&frame), PhoneFramePolicy::LocalUiOnly);
+        assert_local_ui_only(raw);
     }
     let thread_scan: ClientFrame = serde_json::from_value(json!({
         "type": "rescan_global_skills", "reqId": "r", "clientRequestId": "c", "threadId": "t1", "machine": remote_machine()
@@ -360,11 +315,7 @@ async fn skills_mcp_on_peer_without_capability_is_remote_outdated() {
     let a = open_test_host("device-a", "Mac A").await;
     write_skill(a.data_dir(), "home-skill");
     a.host.set_peer_dialer(Arc::new(DropAfterReceiveDialer));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("ws://{}/ws?token=ui-token", listener.local_addr().unwrap());
-    let app = router(Arc::new(a.host.clone()));
-    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let mut ws = tokio_tungstenite::connect_async(&url).await.unwrap().0;
+    let (mut ws, server) = connect_ui(&a.host).await;
     for (req, frame) in [
         (
             "old-scan",

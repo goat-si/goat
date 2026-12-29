@@ -8,36 +8,48 @@
 // Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
 use goat2_host_testkit as _;
 
-use std::collections::BTreeMap;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use futures_util::{SinkExt, StreamExt};
 use goat2_contracts::{
     ClientFrame, CoveredRunOrdinals, EngineDriver, HandoffStatus, InputMode, LogEvent,
-    ModelSelection, RequestOutcome, ThreadId, ThreadKind, TurnItem, TurnItemBody, TurnItemStatus,
+    ModelSelection, RequestId, RequestOutcome, RunId, ThreadId, ThreadKind, TurnItem, TurnItemBody,
+    TurnItemStatus,
 };
 use goat2_host::api::WsHost;
 use goat2_host::core::{Host, HostOptions};
-use goat2_host::engine::TurnStartResult;
 use goat2_host::engine::fake::{FakeCall, FakeEngine, FakeScript};
+use goat2_host::engine::{EngineFactory, TurnStartResult};
 use goat2_host::stall::StallRecorder;
 use goat2_host::store::{LaneAStore, ThreadStore};
 use tokio_tungstenite::tungstenite::Message;
 
-async fn setup(script: FakeScript) -> (Host, FakeEngine, tempfile::TempDir) {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().to_path_buf();
-    let opts = HostOptions {
+fn options(path: &Path, generation: u64, token: &str) -> HostOptions {
+    HostOptions {
         memory_sample: Duration::from_secs(3600),
-        ..HostOptions::new(path.clone(), 1, "ui-token".into(), "/tmp".into())
-    };
-    let (store, _) = LaneAStore::open(&path).unwrap();
-    let stall = StallRecorder::open(&path).unwrap();
-    let fake = FakeEngine::new(script);
-    let host = Host::open(opts, Arc::new(store), Arc::new(fake.clone()), stall).unwrap();
+        ..HostOptions::new(path.into(), generation, token.into(), "/tmp".into())
+    }
+}
+
+fn storage(path: &Path) -> (LaneAStore, StallRecorder) {
+    let (store, _) = LaneAStore::open(path).unwrap();
+    (store, StallRecorder::open(path).unwrap())
+}
+
+async fn start(host: &Host) {
     host.set_mcp_url("http://127.0.0.1:1/mcp".into());
     host.start(&[]).await.unwrap();
+}
+
+async fn setup(script: FakeScript) -> (Host, FakeEngine, tempfile::TempDir) {
+    let dir = tempfile::tempdir().unwrap();
+    let opts = options(dir.path(), 1, "ui-token");
+    let (store, stall) = storage(dir.path());
+    let fake = FakeEngine::new(script);
+    let host = Host::open(opts, Arc::new(store), Arc::new(fake.clone()), stall).unwrap();
+    start(&host).await;
     add_instance(&host, "codex-2", true).await;
     (host, fake, dir)
 }
@@ -60,42 +72,39 @@ async fn add_instance(host: &Host, id: &str, enabled: bool) {
     .unwrap();
 }
 
-fn selection(instance: &str) -> ModelSelection {
+fn selection(instance: &str, model: &str) -> ModelSelection {
     ModelSelection {
         instance_id: instance.into(),
-        model: "gpt-6.1-terra".into(),
+        model: model.into(),
         options: None,
     }
 }
 
 fn change(id: &ThreadId, key: &str, instance: &str) -> ClientFrame {
-    ClientFrame::ChangeThread {
-        machine: None,
-        interaction_mode: None,
-        req_id: "r".into(),
-        client_request_id: key.into(),
-        thread_id: id.clone(),
-        model_selection: Some(selection(instance)),
-        runtime_mode: None,
-        follow_up_mode: None,
-    }
+    change_model(id, key, instance, "gpt-6.1-terra")
 }
 
-fn send(id: &ThreadId, key: &str) -> ClientFrame {
-    ClientFrame::SendInput {
+async fn switch_account(host: &Host, id: &ThreadId, key: &str) {
+    host.command(change(id, key, "codex-2")).await.unwrap();
+}
+
+async fn send(host: &Host, id: &ThreadId, key: &str, text: &str) {
+    host.command(ClientFrame::SendInput {
         machine: None,
         context_records: None,
         req_id: "r".into(),
         client_request_id: key.into(),
         thread_id: id.clone(),
-        text: "go".into(),
+        text: text.into(),
         mode: InputMode::Followup,
         attachments: None,
         workspace_strategy: None,
         expected_pool_owner: None,
         model_override: None,
         quoted_message: None,
-    }
+    })
+    .await
+    .unwrap();
 }
 
 async fn eventually(what: &str, f: impl Fn() -> bool) {
@@ -109,7 +118,7 @@ async fn eventually(what: &str, f: impl Fn() -> bool) {
     }
 }
 
-async fn started_thread(host: &Host) -> ThreadId {
+async fn start_thread(host: &Host, title: &str, text: &str) -> ThreadId {
     host.command(ClientFrame::StartThread {
         additional_workspace_roots: None,
         context_records: None,
@@ -120,14 +129,14 @@ async fn started_thread(host: &Host) -> ThreadId {
         req_id: "r".into(),
         client_request_id: "start".into(),
         kind: ThreadKind::User,
-        title: Some("g16".into()),
+        title: Some(title.into()),
         bot_id: None,
         parent: None,
         side_chat_of: None,
-        model_selection: Some(selection("codex")),
+        model_selection: Some(selection("codex", "gpt-6.1-terra")),
         runtime_mode: None,
         cwd: Some("/tmp".into()),
-        text: Some("hello".into()),
+        text: Some(text.into()),
         mode: None,
         workspace_strategy: None,
     })
@@ -135,6 +144,18 @@ async fn started_thread(host: &Host) -> ThreadId {
     .unwrap()
     .thread_id
     .unwrap()
+}
+
+async fn active_thread(host: &Host, fake: &FakeEngine, what: &str) -> ThreadId {
+    let id = start_thread(host, "g16", "hello").await;
+    eventually(what, || fake.active_turn(&id).is_some()).await;
+    id
+}
+
+async fn idle_thread(host: &Host, what: &str) -> ThreadId {
+    let id = start_thread(host, "g16", "hello").await;
+    eventually(what, || idle_after(host, &id, 1)).await;
+    id
 }
 
 fn switches(host: &Host, id: &ThreadId) -> Vec<goat2_contracts::ProviderSwitched> {
@@ -149,26 +170,17 @@ fn switches(host: &Host, id: &ThreadId) -> Vec<goat2_contracts::ProviderSwitched
         .collect()
 }
 
-fn idle(host: &Host, id: &ThreadId) -> bool {
-    host.store()
-        .fold(id)
-        .is_some_and(|f| f.active_run_id.is_none() && f.counters.runs > 0)
-}
-
-#[tokio::test]
-async fn usage_limit_retry_after_provider_switch_replays_failed_run() {
-    use goat2_host::engine::{EngineEvent, TurnOutcome};
-    let (host, fake, _dir) = setup(FakeScript {
+fn manual_script() -> FakeScript {
+    FakeScript {
         auto_finish: false,
         ..FakeScript::default()
-    })
-    .await;
-    let id = started_thread(&host).await;
-    eventually("active run", || fake.active_turn(&id).is_some()).await;
-    let turn = fake.active_turn(&id).unwrap();
-    let run_id = host.store().fold(&id).unwrap().active_run_id.unwrap();
+    }
+}
+
+async fn fail_at_limit(host: &Host, fake: &FakeEngine, id: &ThreadId, turn: String) {
+    use goat2_host::engine::{EngineEvent, TurnOutcome};
     assert!(fake.emit(
-        &id,
+        id,
         EngineEvent::UsageLimited {
             turn_id: Some(turn.clone()),
             message: "limit".into(),
@@ -176,7 +188,7 @@ async fn usage_limit_retry_after_provider_switch_replays_failed_run() {
         }
     ));
     assert!(fake.emit(
-        &id,
+        id,
         EngineEvent::TurnFinished {
             turn_id: turn,
             outcome: TurnOutcome::Failed {
@@ -185,29 +197,40 @@ async fn usage_limit_retry_after_provider_switch_replays_failed_run() {
         }
     ));
     eventually("failed with limit", || {
-        idle(&host, &id)
+        idle_after(host, id, 1)
             && host
                 .store()
-                .fold(&id)
+                .fold(id)
                 .unwrap()
                 .open_requests
                 .iter()
                 .any(|r| r.kind == goat2_contracts::RequestKind::UsageLimit)
     })
     .await;
-    host.command(change(&id, "usage-limit-switch", "codex-2"))
-        .await
-        .unwrap();
+}
+
+async fn retry(host: &Host, id: &ThreadId, run_id: RunId, req: &str, key: &str) {
     host.command(ClientFrame::RetryThread {
         machine: None,
-        req_id: "r-retry-switch".into(),
-        client_request_id: "retry-switch".into(),
+        req_id: req.into(),
+        client_request_id: key.into(),
         thread_id: id.clone(),
         skip_setup: None,
         expected_run_id: Some(run_id),
     })
     .await
     .unwrap();
+}
+
+#[tokio::test]
+async fn usage_limit_retry_after_provider_switch_replays_failed_run() {
+    let (host, fake, _dir) = setup(manual_script()).await;
+    let id = active_thread(&host, &fake, "active run").await;
+    let turn = fake.active_turn(&id).unwrap();
+    let run_id = host.store().fold(&id).unwrap().active_run_id.unwrap();
+    fail_at_limit(&host, &fake, &id, turn).await;
+    switch_account(&host, &id, "usage-limit-switch").await;
+    retry(&host, &id, run_id, "r-retry-switch", "retry-switch").await;
     eventually("retry on switched provider", || {
         host.store().fold(&id).unwrap().counters.runs == 2 && fake.active_turn(&id).is_some()
     })
@@ -225,52 +248,13 @@ async fn usage_limit_retry_after_provider_switch_replays_failed_run() {
 
 #[tokio::test]
 async fn usage_limit_retry_after_model_change_uses_new_model() {
-    use goat2_host::engine::{EngineEvent, TurnOutcome};
-    let (host, fake, _dir) = setup(FakeScript {
-        auto_finish: false,
-        ..FakeScript::default()
-    })
-    .await;
-    let id = started_thread(&host).await;
-    eventually("active run", || fake.active_turn(&id).is_some()).await;
+    let (host, fake, _dir) = setup(manual_script()).await;
+    let id = active_thread(&host, &fake, "active run").await;
     let turn = fake.active_turn(&id).unwrap();
-    assert!(fake.emit(
-        &id,
-        EngineEvent::UsageLimited {
-            turn_id: Some(turn.clone()),
-            message: "limit".into(),
-            reset_at: None
-        }
-    ));
-    assert!(fake.emit(
-        &id,
-        EngineEvent::TurnFinished {
-            turn_id: turn,
-            outcome: TurnOutcome::Failed {
-                reason: "limit".into()
-            }
-        }
-    ));
-    eventually("failed with limit", || {
-        idle(&host, &id)
-            && host
-                .store()
-                .fold(&id)
-                .unwrap()
-                .open_requests
-                .iter()
-                .any(|r| r.kind == goat2_contracts::RequestKind::UsageLimit)
-    })
-    .await;
-    let mut frame = change(&id, "usage-limit-model", "codex");
-    if let ClientFrame::ChangeThread {
-        model_selection: Some(selection),
-        ..
-    } = &mut frame
-    {
-        selection.model = "new-model".into();
-    }
-    host.command(frame).await.unwrap();
+    fail_at_limit(&host, &fake, &id, turn).await;
+    host.command(change_model(&id, "usage-limit-model", "codex", "new-model"))
+        .await
+        .unwrap();
     let run_id = host
         .store()
         .read_after(&id, 0)
@@ -281,16 +265,7 @@ async fn usage_limit_retry_after_model_change_uses_new_model() {
             _ => None,
         })
         .unwrap();
-    host.command(ClientFrame::RetryThread {
-        machine: None,
-        req_id: "r-retry-model".into(),
-        client_request_id: "retry-model".into(),
-        thread_id: id.clone(),
-        skip_setup: None,
-        expected_run_id: Some(run_id),
-    })
-    .await
-    .unwrap();
+    retry(&host, &id, run_id, "r-retry-model", "retry-model").await;
     eventually("retry on new model", || {
         fake.calls()
             .iter()
@@ -310,10 +285,7 @@ async fn switching_provider_clears_goal_in_same_batch_and_after_compaction() {
         compact_bytes: 8 * 1024,
         ..Default::default()
     };
-    let opts = HostOptions {
-        memory_sample: Duration::from_secs(3600),
-        ..HostOptions::new(path.clone(), 1, "ui-token".into(), "/tmp".into())
-    };
+    let opts = options(&path, 1, "ui-token");
     let (store, _) = LaneAStore::open_with_options(&path, store_options()).unwrap();
     let fake = FakeEngine::new(FakeScript::default());
     let host = Host::open(
@@ -323,11 +295,9 @@ async fn switching_provider_clears_goal_in_same_batch_and_after_compaction() {
         StallRecorder::open(&path).unwrap(),
     )
     .unwrap();
-    host.set_mcp_url("http://127.0.0.1:1/mcp".into());
-    host.start(&[]).await.unwrap();
+    start(&host).await;
     add_instance(&host, "codex-2", true).await;
-    let id = started_thread(&host).await;
-    eventually("initial run", || idle(&host, &id)).await;
+    let id = idle_thread(&host, "initial run").await;
     let goal: goat2_contracts::ProviderGoal =
         serde_json::from_value(serde_json::json!({"objective":"Ship", "status":"paused"})).unwrap();
     assert!(fake.emit(
@@ -340,9 +310,7 @@ async fn switching_provider_clears_goal_in_same_batch_and_after_compaction() {
             .is_some_and(|card| card.goal.is_some())
     })
     .await;
-    host.command(change(&id, "switch-goal", "codex-2"))
-        .await
-        .unwrap();
+    switch_account(&host, &id, "switch-goal").await;
     assert_eq!(host.store().card(&id).unwrap().goal, None);
     let lines = host.store().read_after(&id, 0).unwrap();
     let switch = lines
@@ -369,9 +337,7 @@ async fn switching_provider_clears_goal_in_same_batch_and_after_compaction() {
         goat2_thread_store::fold::apply(&mut replayed_card, &mut replayed_fold, line);
     }
     assert_eq!(replayed_card.goal, None);
-    host.command(send_text(&id, "after-goal-switch", &"x".repeat(10_000)))
-        .await
-        .unwrap();
+    send(&host, &id, "after-goal-switch", &"x".repeat(10_000)).await;
     eventually("next run", || idle_after(&host, &id, 2)).await;
     let thread_dir = path.join("threads").join(id.as_str());
     eventually("compaction past goal clear", || {
@@ -406,11 +372,8 @@ async fn switching_provider_clears_goal_in_same_batch_and_after_compaction() {
 #[tokio::test]
 async fn an_idle_started_thread_switches_and_the_handoff_waits() {
     let (host, fake, _dir) = setup(FakeScript::default()).await;
-    let id = started_thread(&host).await;
-    eventually("first run done", || idle(&host, &id)).await;
-    host.command(change(&id, "switch", "codex-2"))
-        .await
-        .unwrap();
+    let id = idle_thread(&host, "first run done").await;
+    switch_account(&host, &id, "switch").await;
     let card = host.store().card(&id).unwrap();
     assert_eq!(card.engine.provider_instance_id.to_string(), "codex-2");
     assert!(
@@ -443,13 +406,8 @@ async fn an_idle_started_thread_switches_and_the_handoff_waits() {
 
 #[tokio::test]
 async fn a_switch_during_a_run_stops_cleanly_and_delivers_handoff_without_wedging() {
-    let script = FakeScript {
-        auto_finish: false,
-        ..FakeScript::default()
-    };
-    let (host, fake, _dir) = setup(script).await;
-    let id = started_thread(&host).await;
-    eventually("running", || fake.active_turn(&id).is_some()).await;
+    let (host, fake, _dir) = setup(manual_script()).await;
+    let id = active_thread(&host, &fake, "running").await;
     let before = host.store().card(&id).unwrap().engine.runtime_mode;
     let wanted = if before == goat2_contracts::RuntimeMode::FullAccess {
         goat2_contracts::RuntimeMode::ApprovalRequired
@@ -471,16 +429,10 @@ async fn a_switch_during_a_run_stops_cleanly_and_delivers_handoff_without_wedgin
     assert!(card.handoff_pending.is_some());
     assert!(host.running_items(&id).is_empty());
     assert_eq!(switches(&host, &id).len(), 1);
-    assert!(idle(&host, &id));
+    assert!(idle_after(&host, &id, 1));
 
     // Next turn runs on codex-2, delivers the handoff context, and clears `handoff_pending`.
-    host.command(send_text(
-        &id,
-        "after-mid-run-switch",
-        "continue on codex-2",
-    ))
-    .await
-    .unwrap();
+    send(&host, &id, "after-mid-run-switch", "continue on codex-2").await;
     eventually("run 2 active on codex-2", || {
         fake.active_turn(&id).is_some()
     })
@@ -490,19 +442,13 @@ async fn a_switch_during_a_run_stops_cleanly_and_delivers_handoff_without_wedgin
 
     assert!(host.store().card(&id).unwrap().handoff_pending.is_none());
     assert!(host.running_items(&id).is_empty());
-    let items = handoff_items(&host, &id);
-    assert_eq!(items.len(), 1);
-    assert!(matches!(
-        &items[0].body,
-        TurnItemBody::Handoff {
-            handoff_status: HandoffStatus::Ready,
-            ..
-        }
-    ));
-    let last_prompt = fake.turn_texts(&id).pop().unwrap();
-    assert!(last_prompt.contains("Context handoff (full_thread_summary):"));
-    assert!(last_prompt.contains("hello"));
-    assert!(last_prompt.ends_with("\n\nUser message:\ncontinue on codex-2"));
+    assert_one_ready_handoff(&host, &id);
+    assert_handoff_prompt(
+        &fake,
+        &id,
+        "hello",
+        "\n\nUser message:\ncontinue on codex-2",
+    );
 }
 
 /// A native fork has an engine ref before its first input; the store counts that as started
@@ -510,8 +456,7 @@ async fn a_switch_during_a_run_stops_cleanly_and_delivers_handoff_without_wedgin
 #[tokio::test]
 async fn a_native_fork_without_input_switches() {
     let (host, fake, _dir) = setup(FakeScript::default()).await;
-    let source = started_thread(&host).await;
-    eventually("first run done", || idle(&host, &source)).await;
+    let source = idle_thread(&host, "first run done").await;
     let engine = host.store().card(&source).unwrap().engine;
     let id = ThreadId::new("native-fork");
     host.store()
@@ -541,15 +486,13 @@ async fn a_native_fork_without_input_switches() {
             },
         )
         .unwrap();
-    host.command(change(&id, "switch", "codex-2"))
-        .await
-        .unwrap();
+    switch_account(&host, &id, "switch").await;
     assert_eq!(switches(&host, &id).len(), 1);
     let card = host.store().card(&id).unwrap();
     assert_eq!(card.engine.provider_instance_id.to_string(), "codex-2");
     assert_eq!(card.engine_ref, None);
     // Not fenced: the fork's first input runs on the new instance.
-    host.command(send(&id, "first")).await.unwrap();
+    send(&host, &id, "first", "go").await;
     eventually("fork ran on codex-2", || {
         fake.start_targets()
             .last()
@@ -560,40 +503,54 @@ async fn a_native_fork_without_input_switches() {
     .await;
 }
 
-#[tokio::test]
-async fn without_handoff_support_the_provider_stays_locked() {
-    let (host, fake, _dir) = setup(FakeScript::default()).await;
-    let mut caps = goat2_host::engine::codex::codex_capabilities();
-    caps.sessions.supports_provider_switching_via_handoff = false;
-    fake.set_capabilities(caps);
-    let id = started_thread(&host).await;
-    eventually("first run done", || idle(&host, &id)).await;
+async fn assert_account_refused(host: &Host, expected: &str) {
+    let id = idle_thread(host, "first run done").await;
     let refused = host
         .command(change(&id, "switch", "codex-2"))
         .await
         .unwrap_err();
-    assert_eq!(
-        refused.message,
-        "This thread runs on Codex. Start a new thread to use Codex (Account 2)."
-    );
-    assert!(switches(&host, &id).is_empty());
+    assert_eq!(refused.message, expected);
+    assert!(switches(host, &id).is_empty());
+}
+
+fn disable_handoff(fake: &FakeEngine) {
+    let mut caps = goat2_host::engine::codex::codex_capabilities();
+    caps.sessions.supports_provider_switching_via_handoff = false;
+    fake.set_capabilities(caps);
 }
 
 #[tokio::test]
 async fn a_turned_off_target_is_refused() {
     let (host, _fake, _dir) = setup(FakeScript::default()).await;
     add_instance(&host, "codex-2", false).await;
-    let id = started_thread(&host).await;
-    eventually("first run done", || idle(&host, &id)).await;
-    let refused = host
-        .command(change(&id, "switch", "codex-2"))
-        .await
-        .unwrap_err();
-    assert_eq!(
-        refused.message,
-        "provider codex-2 is turned off in settings"
-    );
-    assert!(switches(&host, &id).is_empty());
+    assert_account_refused(&host, "provider codex-2 is turned off in settings").await;
+}
+
+fn handoff_engine(driver: EngineDriver, script: FakeScript) -> FakeEngine {
+    let engine = FakeEngine::new(script);
+    engine.set_driver(driver);
+    engine.set_capabilities(goat2_host::engine::codex::codex_capabilities());
+    engine
+}
+
+async fn start_drivers(
+    opts: HostOptions,
+    store: LaneAStore,
+    stall: StallRecorder,
+    engines: &[(&str, &FakeEngine)],
+) -> Host {
+    let factories = engines
+        .iter()
+        .map(|&(name, engine)| {
+            (
+                name.to_owned(),
+                Arc::new(engine.clone()) as Arc<dyn EngineFactory>,
+            )
+        })
+        .collect();
+    let host = Host::open_with_factories(opts, Arc::new(store), factories, stall).unwrap();
+    start(&host).await;
+    host
 }
 
 async fn setup_two_drivers(
@@ -601,49 +558,18 @@ async fn setup_two_drivers(
     claude_script: FakeScript,
 ) -> (Host, FakeEngine, FakeEngine, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().to_path_buf();
-    let opts = HostOptions {
-        memory_sample: Duration::from_secs(3600),
-        ..HostOptions::new(path.clone(), 1, "ui-token".into(), "/tmp".into())
-    };
-    let (store, _) = LaneAStore::open(&path).unwrap();
-    let stall = StallRecorder::open(&path).unwrap();
+    let opts = options(dir.path(), 1, "ui-token");
+    let (store, stall) = storage(dir.path());
     let codex = FakeEngine::new(codex_script);
-    let claude = FakeEngine::new(claude_script);
-    claude.set_driver(EngineDriver::ClaudeAgent);
-    claude.set_capabilities(goat2_host::engine::codex::codex_capabilities());
-    let factories: BTreeMap<String, Arc<dyn goat2_host::engine::EngineFactory>> = [
-        (
-            "codex".to_owned(),
-            Arc::new(codex.clone()) as Arc<dyn goat2_host::engine::EngineFactory>,
-        ),
-        (
-            "claudeAgent".to_owned(),
-            Arc::new(claude.clone()) as Arc<dyn goat2_host::engine::EngineFactory>,
-        ),
-    ]
-    .into();
-    let host = Host::open_with_factories(opts, Arc::new(store), factories, stall).unwrap();
-    host.set_mcp_url("http://127.0.0.1:1/mcp".into());
-    host.start(&[]).await.unwrap();
+    let claude = handoff_engine(EngineDriver::ClaudeAgent, claude_script);
+    let host = start_drivers(
+        opts,
+        store,
+        stall,
+        &[("codex", &codex), ("claudeAgent", &claude)],
+    )
+    .await;
     (host, codex, claude, dir)
-}
-
-fn send_text(id: &ThreadId, key: &str, text: &str) -> ClientFrame {
-    ClientFrame::SendInput {
-        machine: None,
-        context_records: None,
-        req_id: "r".into(),
-        client_request_id: key.into(),
-        thread_id: id.clone(),
-        text: text.into(),
-        mode: InputMode::Followup,
-        attachments: None,
-        workspace_strategy: None,
-        expected_pool_owner: None,
-        model_override: None,
-        quoted_message: None,
-    }
 }
 
 fn change_model(id: &ThreadId, key: &str, instance: &str, model: &str) -> ClientFrame {
@@ -653,14 +579,16 @@ fn change_model(id: &ThreadId, key: &str, instance: &str, model: &str) -> Client
         req_id: "r".into(),
         client_request_id: key.into(),
         thread_id: id.clone(),
-        model_selection: Some(ModelSelection {
-            instance_id: instance.into(),
-            model: model.into(),
-            options: None,
-        }),
+        model_selection: Some(selection(instance, model)),
         runtime_mode: None,
         follow_up_mode: None,
     }
+}
+
+async fn switch_to_claude(host: &Host, id: &ThreadId, key: &str) {
+    host.command(change_model(id, key, "claudeAgent", "claude-sonnet-5-5"))
+        .await
+        .unwrap();
 }
 
 fn handoff_items(host: &Host, id: &ThreadId) -> Vec<TurnItem> {
@@ -679,6 +607,67 @@ fn handoff_items(host: &Host, id: &ThreadId) -> Vec<TurnItem> {
         .collect()
 }
 
+#[track_caller]
+fn assert_handoff_prompt(engine: &FakeEngine, id: &ThreadId, history: &str, suffix: &str) {
+    let prompt = engine.turn_texts(id).pop().unwrap();
+    assert!(prompt.contains("Context handoff (full_thread_summary):"));
+    assert!(prompt.contains(history));
+    assert!(prompt.ends_with(suffix));
+}
+
+#[track_caller]
+fn assert_one_ready_handoff(host: &Host, id: &ThreadId) {
+    let items = handoff_items(host, id);
+    assert_eq!(items.len(), 1);
+    assert!(matches!(
+        &items[0].body,
+        TurnItemBody::Handoff {
+            handoff_status: HandoffStatus::Ready,
+            ..
+        }
+    ));
+}
+
+#[track_caller]
+fn assert_pending_without_items(host: &Host, id: &ThreadId) {
+    assert!(host.running_items(id).is_empty());
+    assert!(host.store().card(id).unwrap().handoff_pending.is_some());
+    assert!(handoff_items(host, id).is_empty());
+}
+
+fn resend_request(host: &Host, id: &ThreadId) -> RequestId {
+    host.store()
+        .fold(id)
+        .unwrap()
+        .open_requests
+        .into_iter()
+        .find(|r| r.kind == goat2_contracts::RequestKind::Resend)
+        .unwrap()
+        .request_id
+}
+
+async fn resolve(
+    host: &Host,
+    id: &ThreadId,
+    request_id: RequestId,
+    key: &str,
+    outcome: RequestOutcome,
+) {
+    host.command(ClientFrame::ResolveRequest {
+        machine: None,
+        req_id: "r".into(),
+        client_request_id: key.into(),
+        thread_id: id.clone(),
+        request_id,
+        outcome,
+        option_id: None,
+        text: None,
+        answers: None,
+    })
+    .await
+    .unwrap();
+}
+
 fn idle_after(host: &Host, id: &ThreadId, runs: u64) -> bool {
     host.store()
         .fold(id)
@@ -687,67 +676,29 @@ fn idle_after(host: &Host, id: &ThreadId, runs: u64) -> bool {
 
 #[tokio::test]
 async fn h2_delivers_redacted_handoff_across_drivers_clears_pending_and_allows_next_switch() {
-    let manual = FakeScript {
-        auto_finish: false,
-        ..FakeScript::default()
-    };
+    let manual = manual_script();
     let (host, codex, claude, _dir) = setup_two_drivers(manual.clone(), manual).await;
     let _secret_guard = host.register_approval_value("LIVE_SECRET_CANARY_8842");
 
     // Run 1 + Run 2 on codex (including both a live secret and a Bearer credential).
-    let id = host
-        .command(ClientFrame::StartThread {
-            additional_workspace_roots: None,
-            interaction_mode: None,
-            context_records: None,
-            attachments: None,
-            machine: None,
-            project_id: None,
-            req_id: "r".into(),
-            client_request_id: "start".into(),
-            kind: ThreadKind::User,
-            title: Some("h2-cross".into()),
-            bot_id: None,
-            parent: None,
-            side_chat_of: None,
-            model_selection: Some(ModelSelection {
-                instance_id: "codex".into(),
-                model: "gpt-6.1-terra".into(),
-                options: None,
-            }),
-            runtime_mode: None,
-            cwd: Some("/tmp".into()),
-            text: Some(
-                "First prompt with LIVE_SECRET_CANARY_8842 and Authorization: Bearer sk-testtoken999999"
-                    .into(),
-            ),
-            mode: None,
-            workspace_strategy: None,
-        })
-        .await
-        .unwrap()
-        .thread_id
-        .unwrap();
-    eventually("run 1 active", || codex.active_turn(&id).is_some()).await;
-    codex.finish_turn(&id, "codex answer");
-    eventually("run 1 done", || idle_after(&host, &id, 1)).await;
+    let id = start_thread(
+        &host,
+        "h2-cross",
+        "First prompt with LIVE_SECRET_CANARY_8842 and Authorization: Bearer sk-testtoken999999",
+    )
+    .await;
+    let finish = async |engine: &FakeEngine, run: u64, what: &str, reply: &str| {
+        eventually(what, || engine.active_turn(&id).is_some()).await;
+        engine.finish_turn(&id, reply);
+        eventually(&format!("run {run} done"), || idle_after(&host, &id, run)).await;
+    };
+    finish(&codex, 1, "run 1 active", "codex answer").await;
 
-    host.command(send_text(&id, "m2", "Second prompt on codex"))
-        .await
-        .unwrap();
-    eventually("run 2 active", || codex.active_turn(&id).is_some()).await;
-    codex.finish_turn(&id, "second codex reply");
-    eventually("run 2 done", || idle_after(&host, &id, 2)).await;
+    send(&host, &id, "m2", "Second prompt on codex").await;
+    finish(&codex, 2, "run 2 active", "second codex reply").await;
 
     // Switch to claudeAgent.
-    host.command(change_model(
-        &id,
-        "to-claude",
-        "claudeAgent",
-        "claude-sonnet-5-5",
-    ))
-    .await
-    .unwrap();
+    switch_to_claude(&host, &id, "to-claude").await;
     let pending_id = host
         .store()
         .card(&id)
@@ -757,15 +708,8 @@ async fn h2_delivers_redacted_handoff_across_drivers_clears_pending_and_allows_n
         .context_handoff_id;
 
     // Run 3 on claudeAgent delivers the redacted context handoff.
-    host.command(send_text(&id, "m3", "Continue on Claude"))
-        .await
-        .unwrap();
-    eventually("run 3 active on claude", || {
-        claude.active_turn(&id).is_some()
-    })
-    .await;
-    claude.finish_turn(&id, "claude answer");
-    eventually("run 3 done", || idle_after(&host, &id, 3)).await;
+    send(&host, &id, "m3", "Continue on Claude").await;
+    finish(&claude, 3, "run 3 active on claude", "claude answer").await;
 
     let claude_turns = claude.turn_texts(&id);
     assert_eq!(claude_turns.len(), 1);
@@ -830,15 +774,14 @@ async fn h2_delivers_redacted_handoff_across_drivers_clears_pending_and_allows_n
     }
 
     // Run 4 on claudeAgent reuses the native session without repeating the handoff.
-    host.command(send_text(&id, "m4", "Native follow-up"))
-        .await
-        .unwrap();
-    eventually("run 4 active on claude", || {
-        claude.active_turn(&id).is_some()
-    })
+    send(&host, &id, "m4", "Native follow-up").await;
+    finish(
+        &claude,
+        4,
+        "run 4 active on claude",
+        "claude followup answer",
+    )
     .await;
-    claude.finish_turn(&id, "claude followup answer");
-    eventually("run 4 done", || idle_after(&host, &id, 4)).await;
     let claude_turns = claude.turn_texts(&id);
     assert_eq!(claude_turns.len(), 2);
     assert_eq!(claude_turns[1], "Native follow-up");
@@ -848,12 +791,8 @@ async fn h2_delivers_redacted_handoff_across_drivers_clears_pending_and_allows_n
         .await
         .unwrap();
     assert!(host.store().card(&id).unwrap().handoff_pending.is_some());
-    host.command(send_text(&id, "m5", "Back on Codex"))
-        .await
-        .unwrap();
-    eventually("run 5 active on codex", || codex.active_turn(&id).is_some()).await;
-    codex.finish_turn(&id, "back on codex answer");
-    eventually("run 5 done", || idle_after(&host, &id, 5)).await;
+    send(&host, &id, "m5", "Back on Codex").await;
+    finish(&codex, 5, "run 5 active on codex", "back on codex answer").await;
     let codex_turns = codex.turn_texts(&id);
     let back_prompt = codex_turns.last().unwrap();
     assert!(back_prompt.contains("Covered app runs: 1-4."));
@@ -866,16 +805,11 @@ async fn h2_delivers_redacted_handoff_across_drivers_clears_pending_and_allows_n
 #[tokio::test]
 async fn h2_publishes_live_pending_item_while_start_turn_is_in_flight() {
     let (host, fake, _dir) = setup(FakeScript::default()).await;
-    let id = started_thread(&host).await;
-    eventually("run 1 done", || idle_after(&host, &id, 1)).await;
+    let id = idle_thread(&host, "run 1 done").await;
 
-    host.command(change(&id, "switch", "codex-2"))
-        .await
-        .unwrap();
+    switch_account(&host, &id, "switch").await;
     let hold = fake.hold_all_turn_starts();
-    host.command(send_text(&id, "m2", "deliver now"))
-        .await
-        .unwrap();
+    send(&host, &id, "m2", "deliver now").await;
 
     eventually("start_turn held", || fake.turn_starts_held_by_all() == 1).await;
     let running = host.running_items(&id);
@@ -908,12 +842,9 @@ async fn h2_declined_or_unknown_start_preserves_pending_handoff_and_retries_on_f
         },
     ] {
         let (host, fake, _dir) = setup(FakeScript::default()).await;
-        let id = started_thread(&host).await;
-        eventually("run 1 done", || idle_after(&host, &id, 1)).await;
+        let id = idle_thread(&host, "run 1 done").await;
 
-        host.command(change(&id, "switch", "codex-2"))
-            .await
-            .unwrap();
+        switch_account(&host, &id, "switch").await;
         let pending_id = host
             .store()
             .card(&id)
@@ -923,9 +854,7 @@ async fn h2_declined_or_unknown_start_preserves_pending_handoff_and_retries_on_f
             .context_handoff_id;
 
         fake.push_turn_result(&id, first_result);
-        host.command(send_text(&id, "m2", "retry me"))
-            .await
-            .unwrap();
+        send(&host, &id, "m2", "retry me").await;
         eventually("run 2 settled with resend request", || {
             host.store().fold(&id).is_some_and(|f| {
                 f.active_run_id.is_none()
@@ -950,34 +879,14 @@ async fn h2_declined_or_unknown_start_preserves_pending_handoff_and_retries_on_f
         assert!(host.running_items(&id).is_empty());
 
         // Resolve the resend request -> retry starts a FRESH session (resume: None) and delivers.
-        let req_id = host
-            .store()
-            .fold(&id)
-            .unwrap()
-            .open_requests
-            .into_iter()
-            .find(|r| r.kind == goat2_contracts::RequestKind::Resend)
-            .unwrap()
-            .request_id;
+        let req_id = resend_request(&host, &id);
         let starts_before = fake
             .calls()
             .iter()
             .filter(|c| matches!(c, FakeCall::Start { thread_id, .. } if *thread_id == id))
             .count();
 
-        host.command(ClientFrame::ResolveRequest {
-            machine: None,
-            req_id: "r".into(),
-            client_request_id: "resend-ok".into(),
-            thread_id: id.clone(),
-            request_id: req_id,
-            outcome: RequestOutcome::Resend,
-            option_id: None,
-            text: None,
-            answers: None,
-        })
-        .await
-        .unwrap();
+        resolve(&host, &id, req_id, "resend-ok", RequestOutcome::Resend).await;
         eventually("run 3 done", || idle_after(&host, &id, 3)).await;
 
         let starts: Vec<_> = fake
@@ -997,15 +906,7 @@ async fn h2_declined_or_unknown_start_preserves_pending_handoff_and_retries_on_f
         );
 
         assert!(host.store().card(&id).unwrap().handoff_pending.is_none());
-        let items = handoff_items(&host, &id);
-        assert_eq!(items.len(), 1);
-        assert!(matches!(
-            &items[0].body,
-            TurnItemBody::Handoff {
-                handoff_status: HandoffStatus::Ready,
-                ..
-            }
-        ));
+        assert_one_ready_handoff(&host, &id);
         let last_prompt = fake.turn_texts(&id).pop().unwrap();
         assert!(last_prompt.contains("Context handoff (full_thread_summary):"));
         assert!(last_prompt.ends_with("\n\nUser message:\nretry me"));
@@ -1016,22 +917,15 @@ async fn h2_declined_or_unknown_start_preserves_pending_handoff_and_retries_on_f
 async fn pi_and_omo_leading_space_compact_defers_handoff() {
     for driver in [EngineDriver::Pi, EngineDriver::Omo] {
         let (host, fake, _dir) = setup(FakeScript::default()).await;
-        let id = started_thread(&host).await;
-        eventually("run 1 done", || idle_after(&host, &id, 1)).await;
+        let id = idle_thread(&host, "run 1 done").await;
         fake.set_driver(driver);
-        host.command(change(&id, "switch", "codex-2"))
-            .await
-            .unwrap();
-        host.command(send_text(&id, "compact", "  /compact"))
-            .await
-            .unwrap();
+        switch_account(&host, &id, "switch").await;
+        send(&host, &id, "compact", "  /compact").await;
         eventually("compact done", || idle_after(&host, &id, 2)).await;
         assert_eq!(fake.turn_texts(&id).last().unwrap(), "  /compact");
         assert!(host.store().card(&id).unwrap().handoff_pending.is_some());
         assert!(handoff_items(&host, &id).is_empty());
-        host.command(send_text(&id, "next", "actual question"))
-            .await
-            .unwrap();
+        send(&host, &id, "next", "actual question").await;
         eventually("next done", || idle_after(&host, &id, 3)).await;
         assert!(
             fake.turn_texts(&id)
@@ -1046,15 +940,10 @@ async fn pi_and_omo_leading_space_compact_defers_handoff() {
 #[tokio::test]
 async fn h2_defers_inline_handoff_for_compact_slash_command_until_next_regular_turn() {
     let (host, fake, _dir) = setup(FakeScript::default()).await;
-    let id = started_thread(&host).await;
-    eventually("run 1 done", || idle_after(&host, &id, 1)).await;
+    let id = idle_thread(&host, "run 1 done").await;
 
-    host.command(change(&id, "switch", "codex-2"))
-        .await
-        .unwrap();
-    host.command(send_text(&id, "compact", "/compact"))
-        .await
-        .unwrap();
+    switch_account(&host, &id, "switch").await;
+    send(&host, &id, "compact", "/compact").await;
     eventually("run 2 done", || idle_after(&host, &id, 2)).await;
 
     // `/compact` ran cleanly without handoff prepending, and pending_handoff stayed pending.
@@ -1063,9 +952,7 @@ async fn h2_defers_inline_handoff_for_compact_slash_command_until_next_regular_t
     assert!(handoff_items(&host, &id).is_empty());
 
     // Next regular prompt receives the deferred handoff and clears pending_handoff.
-    host.command(send_text(&id, "next", "actual question"))
-        .await
-        .unwrap();
+    send(&host, &id, "next", "actual question").await;
     eventually("run 3 done", || idle_after(&host, &id, 3)).await;
     let prompt = fake.turn_texts(&id).pop().unwrap();
     assert!(prompt.contains("Context handoff (full_thread_summary):"));
@@ -1077,8 +964,7 @@ async fn h2_defers_inline_handoff_for_compact_slash_command_until_next_regular_t
 #[tokio::test]
 async fn h2_failed_handoff_preparation_records_failed_item_and_lets_run_continue() {
     let (host, fake, dir) = setup(FakeScript::default()).await;
-    let id = started_thread(&host).await;
-    eventually("run 1 done", || idle_after(&host, &id, 1)).await;
+    let id = idle_thread(&host, "run 1 done").await;
 
     // Append an item backed by a small blob, then delete the blob file to induce a read failure
     // during handoff preparation.
@@ -1128,12 +1014,8 @@ async fn h2_failed_handoff_preparation_records_failed_item_and_lets_run_continue
         .unwrap();
     std::fs::remove_file(&blob_path).unwrap();
 
-    host.command(change(&id, "switch", "codex-2"))
-        .await
-        .unwrap();
-    host.command(send_text(&id, "m2", "go anyway"))
-        .await
-        .unwrap();
+    switch_account(&host, &id, "switch").await;
+    send(&host, &id, "m2", "go anyway").await;
     eventually("run 2 done", || idle_after(&host, &id, 2)).await;
 
     // The run went on cleanly without handoff context, the move stayed on codex-2, and a failed
@@ -1160,54 +1042,58 @@ async fn h2_pending_handoff_survives_host_restart_and_delivers_on_reopened_host(
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().to_path_buf();
     let id = {
-        let opts = HostOptions {
-            memory_sample: Duration::from_secs(3600),
-            ..HostOptions::new(path.clone(), 1, "ui-token".into(), "/tmp".into())
-        };
-        let (store, _) = LaneAStore::open(&path).unwrap();
-        let stall = StallRecorder::open(&path).unwrap();
+        let opts = options(&path, 1, "ui-token");
+        let (store, stall) = storage(&path);
         let fake = FakeEngine::new(FakeScript::default());
         let host = Host::open(opts, Arc::new(store), Arc::new(fake), stall).unwrap();
-        host.set_mcp_url("http://127.0.0.1:1/mcp".into());
-        host.start(&[]).await.unwrap();
+        start(&host).await;
         add_instance(&host, "codex-2", true).await;
 
-        let id = started_thread(&host).await;
-        eventually("run 1 done", || idle_after(&host, &id, 1)).await;
-        host.command(change(&id, "switch", "codex-2"))
-            .await
-            .unwrap();
+        let id = idle_thread(&host, "run 1 done").await;
+        switch_account(&host, &id, "switch").await;
         assert!(host.store().card(&id).unwrap().handoff_pending.is_some());
         host.shutdown().await;
         id
     };
 
     // Reopen on the same data_dir with a fresh Host & FakeEngine.
-    let opts = HostOptions {
-        memory_sample: Duration::from_secs(3600),
-        ..HostOptions::new(path.clone(), 2, "ui-token".into(), "/tmp".into())
-    };
-    let (store, _) = LaneAStore::open(&path).unwrap();
-    let stall = StallRecorder::open(&path).unwrap();
+    let opts = options(&path, 2, "ui-token");
+    let (store, stall) = storage(&path);
     let fake2 = FakeEngine::new(FakeScript::default());
     let host2 = Host::open(opts, Arc::new(store), Arc::new(fake2.clone()), stall).unwrap();
-    host2.set_mcp_url("http://127.0.0.1:1/mcp".into());
-    host2.start(&[]).await.unwrap();
+    start(&host2).await;
 
     assert!(host2.store().card(&id).unwrap().handoff_pending.is_some());
-    host2
-        .command(send_text(&id, "after-restart", "continue after reboot"))
-        .await
-        .unwrap();
+    send(&host2, &id, "after-restart", "continue after reboot").await;
     eventually("run 2 done after restart", || idle_after(&host2, &id, 2)).await;
 
-    let prompt = fake2.turn_texts(&id).pop().unwrap();
-    assert!(prompt.contains("Context handoff (full_thread_summary):"));
-    assert!(prompt.contains("hello"));
-    assert!(prompt.ends_with("\n\nUser message:\ncontinue after reboot"));
+    assert_handoff_prompt(
+        &fake2,
+        &id,
+        "hello",
+        "\n\nUser message:\ncontinue after reboot",
+    );
     assert!(host2.store().card(&id).unwrap().handoff_pending.is_none());
     assert_eq!(handoff_items(&host2, &id).len(), 1);
     host2.shutdown().await;
+}
+
+async fn assert_claude_refused(host: &Host) {
+    let id = idle_thread(host, "run 1 done").await;
+    let refused = host
+        .command(change_model(
+            &id,
+            "to-claude",
+            "claudeAgent",
+            "claude-sonnet-5-5",
+        ))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        refused.message,
+        "This thread runs on Codex. Start a new thread to use Claude."
+    );
+    assert!(switches(host, &id).is_empty());
 }
 
 #[tokio::test]
@@ -1216,51 +1102,17 @@ async fn g9_refusal_stays_intact_when_either_driver_lacks_handoff_support() {
     {
         let (host, _codex, claude, _dir) =
             setup_two_drivers(FakeScript::default(), FakeScript::default()).await;
-        let mut caps = goat2_host::engine::codex::codex_capabilities();
-        caps.sessions.supports_provider_switching_via_handoff = false;
-        claude.set_capabilities(caps);
+        disable_handoff(&claude);
 
-        let id = started_thread(&host).await;
-        eventually("run 1 done", || idle_after(&host, &id, 1)).await;
-        let refused = host
-            .command(change_model(
-                &id,
-                "to-claude",
-                "claudeAgent",
-                "claude-sonnet-5-5",
-            ))
-            .await
-            .unwrap_err();
-        assert_eq!(
-            refused.message,
-            "This thread runs on Codex. Start a new thread to use Claude."
-        );
-        assert!(switches(&host, &id).is_empty());
+        assert_claude_refused(&host).await;
     }
     // Case 2: source does NOT support handoff, target DOES.
     {
         let (host, codex, _claude, _dir) =
             setup_two_drivers(FakeScript::default(), FakeScript::default()).await;
-        let mut caps = goat2_host::engine::codex::codex_capabilities();
-        caps.sessions.supports_provider_switching_via_handoff = false;
-        codex.set_capabilities(caps);
+        disable_handoff(&codex);
 
-        let id = started_thread(&host).await;
-        eventually("run 1 done", || idle_after(&host, &id, 1)).await;
-        let refused = host
-            .command(change_model(
-                &id,
-                "to-claude",
-                "claudeAgent",
-                "claude-sonnet-5-5",
-            ))
-            .await
-            .unwrap_err();
-        assert_eq!(
-            refused.message,
-            "This thread runs on Codex. Start a new thread to use Claude."
-        );
-        assert!(switches(&host, &id).is_empty());
+        assert_claude_refused(&host).await;
     }
 }
 
@@ -1270,16 +1122,13 @@ async fn ws_providers_frame_advertises_provider_handoff_matching_host_options() 
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().to_path_buf();
         let opts = HostOptions {
-            memory_sample: Duration::from_secs(3600),
             provider_handoff: enabled,
-            ..HostOptions::new(path.clone(), 1, "ws-token".into(), "/tmp".into())
+            ..options(&path, 1, "ws-token")
         };
-        let (store, _) = LaneAStore::open(&path).unwrap();
-        let stall = StallRecorder::open(&path).unwrap();
+        let (store, stall) = storage(&path);
         let fake = FakeEngine::new(FakeScript::default());
         let host = Host::open(opts, Arc::new(store), Arc::new(fake), stall).unwrap();
-        host.set_mcp_url("http://127.0.0.1:1/mcp".into());
-        host.start(&[]).await.unwrap();
+        start(&host).await;
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -1334,52 +1183,24 @@ async fn ws_providers_frame_advertises_provider_handoff_matching_host_options() 
 #[tokio::test]
 async fn consecutive_switches_a_to_b_to_c_and_back_to_a_preserve_context() {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().to_path_buf();
-    let opts = HostOptions {
-        memory_sample: Duration::from_secs(3600),
-        ..HostOptions::new(path.clone(), 1, "ui-token".into(), "/tmp".into())
-    };
-    let (store, _) = LaneAStore::open(&path).unwrap();
-    let stall = StallRecorder::open(&path).unwrap();
+    let opts = options(dir.path(), 1, "ui-token");
+    let (store, stall) = storage(dir.path());
     let codex = FakeEngine::new(FakeScript::default());
-    let claude = FakeEngine::new(FakeScript::default());
-    claude.set_driver(EngineDriver::ClaudeAgent);
-    claude.set_capabilities(goat2_host::engine::codex::codex_capabilities());
-    let grok = FakeEngine::new(FakeScript::default());
-    grok.set_driver(EngineDriver::Grok);
-    grok.set_capabilities(goat2_host::engine::codex::codex_capabilities());
-    let factories: BTreeMap<String, Arc<dyn goat2_host::engine::EngineFactory>> = [
-        (
-            "codex".to_owned(),
-            Arc::new(codex.clone()) as Arc<dyn goat2_host::engine::EngineFactory>,
-        ),
-        (
-            "claudeAgent".to_owned(),
-            Arc::new(claude.clone()) as Arc<dyn goat2_host::engine::EngineFactory>,
-        ),
-        (
-            "grok".to_owned(),
-            Arc::new(grok.clone()) as Arc<dyn goat2_host::engine::EngineFactory>,
-        ),
-    ]
-    .into();
-    let host = Host::open_with_factories(opts, Arc::new(store), factories, stall).unwrap();
-    host.set_mcp_url("http://127.0.0.1:1/mcp".into());
-    host.start(&[]).await.unwrap();
+    let claude = handoff_engine(EngineDriver::ClaudeAgent, FakeScript::default());
+    let grok = handoff_engine(EngineDriver::Grok, FakeScript::default());
+    let host = start_drivers(
+        opts,
+        store,
+        stall,
+        &[("codex", &codex), ("claudeAgent", &claude), ("grok", &grok)],
+    )
+    .await;
 
     // Run 1 on A (codex).
-    let id = started_thread(&host).await;
-    eventually("run 1 done on codex", || idle_after(&host, &id, 1)).await;
+    let id = idle_thread(&host, "run 1 done on codex").await;
 
     // Switch A -> B -> C before sending a turn.
-    host.command(change_model(
-        &id,
-        "sw-b",
-        "claudeAgent",
-        "claude-sonnet-5-5",
-    ))
-    .await
-    .unwrap();
+    switch_to_claude(&host, &id, "sw-b").await;
     host.command(change_model(&id, "sw-c", "grok", "grok-4.6"))
         .await
         .unwrap();
@@ -1390,15 +1211,10 @@ async fn consecutive_switches_a_to_b_to_c_and_back_to_a_preserve_context() {
     assert!(claude.turn_texts(&id).is_empty());
 
     // Send turn on C (grok) -> receives context from A, Handoff transitions to Ready.
-    host.command(send_text(&id, "m2", "continue on grok"))
-        .await
-        .unwrap();
+    send(&host, &id, "m2", "continue on grok").await;
     eventually("run 2 done on grok", || idle_after(&host, &id, 2)).await;
 
-    let grok_prompt = grok.turn_texts(&id).pop().unwrap();
-    assert!(grok_prompt.contains("Context handoff (full_thread_summary):"));
-    assert!(grok_prompt.contains("hello"));
-    assert!(grok_prompt.ends_with("\n\nUser message:\ncontinue on grok"));
+    assert_handoff_prompt(&grok, &id, "hello", "\n\nUser message:\ncontinue on grok");
     assert!(host.store().card(&id).unwrap().handoff_pending.is_none());
     let items = handoff_items(&host, &id);
     assert_eq!(items.len(), 1);
@@ -1417,26 +1233,19 @@ async fn consecutive_switches_a_to_b_to_c_and_back_to_a_preserve_context() {
     }
 
     // Switch C -> B -> C (back to C before sending a turn) -> works cleanly and preserves context.
-    host.command(change_model(
-        &id,
-        "sw-b2",
-        "claudeAgent",
-        "claude-sonnet-5-5",
-    ))
-    .await
-    .unwrap();
+    switch_to_claude(&host, &id, "sw-b2").await;
     host.command(change_model(&id, "sw-c2", "grok", "grok-4.6"))
         .await
         .unwrap();
-    host.command(send_text(&id, "m3", "back on grok"))
-        .await
-        .unwrap();
+    send(&host, &id, "m3", "back on grok").await;
     eventually("run 3 done on grok", || idle_after(&host, &id, 3)).await;
 
-    let back_prompt = grok.turn_texts(&id).pop().unwrap();
-    assert!(back_prompt.contains("Context handoff (full_thread_summary):"));
-    assert!(back_prompt.contains("continue on grok"));
-    assert!(back_prompt.ends_with("\n\nUser message:\nback on grok"));
+    assert_handoff_prompt(
+        &grok,
+        &id,
+        "continue on grok",
+        "\n\nUser message:\nback on grok",
+    );
     assert!(host.store().card(&id).unwrap().handoff_pending.is_none());
     assert_eq!(handoff_items(&host, &id).len(), 2);
 
@@ -1454,22 +1263,12 @@ async fn target_engine_open_failure_preserves_pending_handoff_and_keeps_thread_r
     };
     let (host, codex, _claude, _dir) =
         setup_two_drivers(FakeScript::default(), failing_claude).await;
-    let id = started_thread(&host).await;
-    eventually("run 1 done on codex", || idle_after(&host, &id, 1)).await;
+    let id = idle_thread(&host, "run 1 done on codex").await;
 
-    host.command(change_model(
-        &id,
-        "to-broken-claude",
-        "claudeAgent",
-        "claude-sonnet-5-5",
-    ))
-    .await
-    .unwrap();
+    switch_to_claude(&host, &id, "to-broken-claude").await;
     assert!(host.store().card(&id).unwrap().handoff_pending.is_some());
 
-    host.command(send_text(&id, "m2", "try broken target"))
-        .await
-        .unwrap();
+    send(&host, &id, "m2", "try broken target").await;
     eventually("run 2 failed with resend request", || {
         host.store().fold(&id).is_some_and(|f| {
             f.active_run_id.is_none()
@@ -1482,41 +1281,17 @@ async fn target_engine_open_failure_preserves_pending_handoff_and_keeps_thread_r
     .await;
 
     // No dangling live Pending item, and pending_handoff remains intact so context is never lost.
-    assert!(host.running_items(&id).is_empty());
-    assert!(host.store().card(&id).unwrap().handoff_pending.is_some());
-    assert!(handoff_items(&host, &id).is_empty());
+    assert_pending_without_items(&host, &id);
 
     // Thread stays fully recoverable: drop the held input, switch back to codex, and run a turn
     // which delivers the preserved conversation context from run 1.
-    let req_id = host
-        .store()
-        .fold(&id)
-        .unwrap()
-        .open_requests
-        .into_iter()
-        .find(|r| r.kind == goat2_contracts::RequestKind::Resend)
-        .unwrap()
-        .request_id;
-    host.command(ClientFrame::ResolveRequest {
-        machine: None,
-        req_id: "r".into(),
-        client_request_id: "drop-failed".into(),
-        thread_id: id.clone(),
-        request_id: req_id,
-        outcome: RequestOutcome::Dropped,
-        option_id: None,
-        text: None,
-        answers: None,
-    })
-    .await
-    .unwrap();
+    let req_id = resend_request(&host, &id);
+    resolve(&host, &id, req_id, "drop-failed", RequestOutcome::Dropped).await;
 
     host.command(change_model(&id, "recover-codex", "codex", "gpt-6.1-terra"))
         .await
         .unwrap();
-    host.command(send_text(&id, "m3", "recovered on codex"))
-        .await
-        .unwrap();
+    send(&host, &id, "m3", "recovered on codex").await;
     eventually("run 3 done on codex", || idle_after(&host, &id, 3)).await;
     assert!(host.store().card(&id).unwrap().handoff_pending.is_none());
     let prompt = codex.turn_texts(&id).pop().unwrap();
@@ -1525,15 +1300,7 @@ async fn target_engine_open_failure_preserves_pending_handoff_and_keeps_thread_r
         "expected preserved run 1 context, got: {prompt}"
     );
     assert!(prompt.ends_with("\n\nUser message:\nrecovered on codex"));
-    let items = handoff_items(&host, &id);
-    assert_eq!(items.len(), 1);
-    assert!(matches!(
-        &items[0].body,
-        TurnItemBody::Handoff {
-            handoff_status: HandoffStatus::Ready,
-            ..
-        }
-    ));
+    assert_one_ready_handoff(&host, &id);
 
     host.shutdown().await;
 }
@@ -1543,32 +1310,23 @@ async fn target_engine_open_failure_preserves_pending_handoff_and_keeps_thread_r
 #[tokio::test]
 async fn refused_unowned_during_handoff_clears_live_pending_and_delivers_context_on_next_turn() {
     let (host, fake, _dir) = setup(FakeScript::default()).await;
-    let id = started_thread(&host).await;
-    eventually("run 1 done", || idle_after(&host, &id, 1)).await;
+    let id = idle_thread(&host, "run 1 done").await;
 
-    host.command(change(&id, "switch", "codex-2"))
-        .await
-        .unwrap();
+    switch_account(&host, &id, "switch").await;
     fake.push_turn_result(
         &id,
         TurnStartResult::RefusedUnowned {
             reason: "unowned native turn active".into(),
         },
     );
-    host.command(send_text(&id, "m2", "refused start"))
-        .await
-        .unwrap();
+    send(&host, &id, "m2", "refused start").await;
     eventually("run 2 done", || idle_after(&host, &id, 2)).await;
 
     // Live Pending item cleared; pending_handoff preserved so run 1's context is not lost.
-    assert!(host.running_items(&id).is_empty());
-    assert!(host.store().card(&id).unwrap().handoff_pending.is_some());
-    assert!(handoff_items(&host, &id).is_empty());
+    assert_pending_without_items(&host, &id);
 
     // Next turn on codex-2 delivers the preserved handoff context and settles Ready.
-    host.command(send_text(&id, "m3", "follow-up works"))
-        .await
-        .unwrap();
+    send(&host, &id, "m3", "follow-up works").await;
     eventually("run 3 done", || idle_after(&host, &id, 3)).await;
     assert!(host.store().card(&id).unwrap().handoff_pending.is_none());
     let prompt = fake.turn_texts(&id).pop().unwrap();
@@ -1577,15 +1335,7 @@ async fn refused_unowned_during_handoff_clears_live_pending_and_delivers_context
         "expected preserved run 1 context on retry, got: {prompt}"
     );
     assert!(prompt.ends_with("\n\nUser message:\nfollow-up works"));
-    let items = handoff_items(&host, &id);
-    assert_eq!(items.len(), 1);
-    assert!(matches!(
-        &items[0].body,
-        TurnItemBody::Handoff {
-            handoff_status: HandoffStatus::Ready,
-            ..
-        }
-    ));
+    assert_one_ready_handoff(&host, &id);
 
     host.shutdown().await;
 }

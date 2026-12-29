@@ -2,14 +2,9 @@
 async fn resolve_owning_bot_walks_launched_by_ancestors_and_enforces_mcp_isolation() {
     use crate::api::{
         Caller, ErrorCode, McpHost, MemoryForgetArgs, MemoryReadArgs, MemoryRememberArgs,
-        MemorySearchArgs, SurfaceResult, WsHost,
+        MemorySearchArgs, SurfaceResult,
     };
-    use crate::core::HostOptions;
-    use crate::engine::fake::FakeEngine;
-    use goat2_contracts::{
-        ClientFrame, LaunchLineage, LaunchLineageKind, MemoryScope, ModelSelection, ProjectText,
-        ProviderInstanceId, RuntimeMode,
-    };
+    use goat2_contracts::{LaunchLineage, LaunchLineageKind, MemoryScope, ProjectText};
 
     let dir = tempfile::tempdir().unwrap();
     let mem_root = dir.path().join("memory");
@@ -22,16 +17,7 @@ async fn resolve_owning_bot_walks_launched_by_ancestors_and_enforces_mcp_isolati
     .unwrap();
 
     let fake = Arc::new(FakeEngine::new(Default::default()));
-    let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
-    let host = Host::open(
-        HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into()),
-        Arc::new(store),
-        fake.clone(),
-        crate::stall::StallRecorder::open(dir.path()).unwrap(),
-    )
-    .unwrap();
-    host.set_mcp_url("http://127.0.0.1:1/mcp".into());
-    host.start(&[]).await.unwrap();
+    let host = open_memory_host(dir.path(), &fake).await;
 
     let main = host.bots_snapshot()[0].clone();
     crate::bot::commands::set_bot_exclude_shared_memory(&host, &main.bot_id, true)
@@ -48,31 +34,14 @@ async fn resolve_owning_bot_walks_launched_by_ancestors_and_enforces_mcp_isolati
 
     // 1. Create a Worker under the isolated bot.
     let worker_tid = host
-        .command(ClientFrame::StartThread {
-            additional_workspace_roots: None,
-            context_records: None,
-            attachments: None,
-            machine: None,
-            req_id: "r".into(),
-            client_request_id: "iso-worker-launch-1".into(),
-            interaction_mode: None,
-            kind: ThreadKind::Worker,
-            title: Some("Bot worker".into()),
-            bot_id: None,
-            parent: Some(main.session_thread_id.clone()),
-            side_chat_of: None,
-            model_selection: Some(ModelSelection {
-                instance_id: ProviderInstanceId::new("codex"),
-                model: "gpt-5".into(),
-                options: None,
-            }),
-            runtime_mode: Some(RuntimeMode::FullAccess),
-            cwd: Some("/tmp".into()),
-            text: None,
-            mode: None,
-            workspace_strategy: None,
-            project_id: None,
-        })
+        .command(memory_thread_frame(
+            "r",
+            "iso-worker-launch-1",
+            "Bot worker",
+            ThreadKind::Worker,
+            None,
+            Some(main.session_thread_id.clone()),
+        ))
         .await
         .unwrap()
         .thread_id
@@ -81,31 +50,14 @@ async fn resolve_owning_bot_walks_launched_by_ancestors_and_enforces_mcp_isolati
     // 2. Synthesize a top-level User thread card whose `launched_by` points to that worker
     //    (multi-hop: launched User thread -> Worker -> isolated Bot).
     let launched_tid = host
-        .command(ClientFrame::StartThread {
-            additional_workspace_roots: None,
-            context_records: None,
-            attachments: None,
-            machine: None,
-            req_id: "r2".into(),
-            client_request_id: "iso-launched-1".into(),
-            interaction_mode: None,
-            kind: ThreadKind::User,
-            title: Some("Launched by bot worker".into()),
-            bot_id: None,
-            parent: None,
-            side_chat_of: None,
-            model_selection: Some(ModelSelection {
-                instance_id: ProviderInstanceId::new("codex"),
-                model: "gpt-5".into(),
-                options: None,
-            }),
-            runtime_mode: Some(RuntimeMode::FullAccess),
-            cwd: Some("/tmp".into()),
-            text: None,
-            mode: None,
-            workspace_strategy: None,
-            project_id: None,
-        })
+        .command(memory_thread_frame(
+            "r2",
+            "iso-launched-1",
+            "Launched by bot worker",
+            ThreadKind::User,
+            None,
+            None,
+        ))
         .await
         .unwrap()
         .thread_id
@@ -236,62 +188,28 @@ async fn resolve_owning_bot_walks_launched_by_ancestors_and_enforces_mcp_isolati
     // keep access to shared memory (not fail closed as an orphaned bot), whereas an orphaned
     // Worker whose card names a deleted bot_id MUST fail closed!
     let user_parent_tid = host
-        .command(ClientFrame::StartThread {
-            additional_workspace_roots: None,
-            context_records: None,
-            attachments: None,
-            machine: None,
-            req_id: "r-up".into(),
-            client_request_id: "user-parent-1".into(),
-            interaction_mode: None,
-            kind: ThreadKind::User,
-            title: Some("User parent".into()),
-            bot_id: None,
-            parent: None,
-            side_chat_of: None,
-            model_selection: Some(ModelSelection {
-                instance_id: ProviderInstanceId::new("codex"),
-                model: "gpt-5".into(),
-                options: None,
-            }),
-            runtime_mode: Some(RuntimeMode::FullAccess),
-            cwd: Some("/tmp".into()),
-            text: None,
-            mode: None,
-            workspace_strategy: None,
-            project_id: None,
-        })
+        .command(memory_thread_frame(
+            "r-up",
+            "user-parent-1",
+            "User parent",
+            ThreadKind::User,
+            None,
+            None,
+        ))
         .await
         .unwrap()
         .thread_id
         .expect("user parent tid");
 
     let user_worker_tid = host
-        .command(ClientFrame::StartThread {
-            additional_workspace_roots: None,
-            context_records: None,
-            attachments: None,
-            machine: None,
-            req_id: "r-uw".into(),
-            client_request_id: "user-worker-1".into(),
-            interaction_mode: None,
-            kind: ThreadKind::Worker,
-            title: Some("User worker".into()),
-            bot_id: None,
-            parent: Some(user_parent_tid.clone()),
-            side_chat_of: None,
-            model_selection: Some(ModelSelection {
-                instance_id: ProviderInstanceId::new("codex"),
-                model: "gpt-5".into(),
-                options: None,
-            }),
-            runtime_mode: Some(RuntimeMode::FullAccess),
-            cwd: Some("/tmp".into()),
-            text: None,
-            mode: None,
-            workspace_strategy: None,
-            project_id: None,
-        })
+        .command(memory_thread_frame(
+            "r-uw",
+            "user-worker-1",
+            "User worker",
+            ThreadKind::Worker,
+            None,
+            Some(user_parent_tid.clone()),
+        ))
         .await
         .unwrap()
         .thread_id
@@ -335,31 +253,14 @@ async fn resolve_owning_bot_walks_launched_by_ancestors_and_enforces_mcp_isolati
     );
 
     let orphaned_bot_worker_tid = host
-        .command(ClientFrame::StartThread {
-            additional_workspace_roots: None,
-            context_records: None,
-            attachments: None,
-            machine: None,
-            req_id: "r-obw".into(),
-            client_request_id: "orphan-bot-worker-1".into(),
-            interaction_mode: None,
-            kind: ThreadKind::Worker,
-            title: Some("Orphaned bot worker".into()),
-            bot_id: Some(goat2_contracts::BotId::new("bot_deleted_ghost")),
-            parent: Some(user_parent_tid),
-            side_chat_of: None,
-            model_selection: Some(ModelSelection {
-                instance_id: ProviderInstanceId::new("codex"),
-                model: "gpt-5".into(),
-                options: None,
-            }),
-            runtime_mode: Some(RuntimeMode::FullAccess),
-            cwd: Some("/tmp".into()),
-            text: None,
-            mode: None,
-            workspace_strategy: None,
-            project_id: None,
-        })
+        .command(memory_thread_frame(
+            "r-obw",
+            "orphan-bot-worker-1",
+            "Orphaned bot worker",
+            ThreadKind::Worker,
+            Some(goat2_contracts::BotId::new("bot_deleted_ghost")),
+            Some(user_parent_tid),
+        ))
         .await
         .unwrap()
         .thread_id

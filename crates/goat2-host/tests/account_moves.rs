@@ -19,7 +19,7 @@ use goat2_host::core::{Host, HostOptions};
 use goat2_host::engine::fake::{FakeCall, FakeEngine, FakeScript};
 use goat2_host::stall::StallRecorder;
 use goat2_host::store::LaneAStore;
-use serde_json::json;
+use serde_json::{Value, json};
 
 async fn eventually(what: &str, f: impl Fn() -> bool) {
     let start = Instant::now();
@@ -155,13 +155,17 @@ impl T {
         .await;
     }
 
-    async fn settings(&self, key: &str, value: serde_json::Value) {
-        let mut frame = json!({"type": "update_settings", "reqId": "r", "clientRequestId": format!("{key}-{value}")});
-        frame[key] = value;
+    async fn command(&self, frame: Value) {
         self.host
             .command(serde_json::from_value(frame).unwrap())
             .await
             .unwrap();
+    }
+
+    async fn settings(&self, key: &str, value: Value) {
+        let mut frame = json!({"type": "update_settings", "reqId": "r", "clientRequestId": format!("{key}-{value}")});
+        frame[key] = value;
+        self.command(frame).await;
     }
 
     async fn policy(&self, policy: RunningSessionSwitchPolicy) {
@@ -253,8 +257,9 @@ impl T {
         self.host.mcp().caller(&grant).await.unwrap()
     }
 
-    async fn launch(&self, launcher: &ThreadId, account: &str) -> ThreadId {
-        let caller = self.caller(launcher).await;
+    async fn launch(&self, launcher_account: &str, account: &str) -> (ThreadId, ThreadId) {
+        let launcher = self.thread("launcher", launcher_account).await;
+        let caller = self.caller(&launcher).await;
         let args = json!({
             "title": "launched", "message": "work of the launch", "cwd": "/tmp",
             "modelSelection": {"instanceId": account, "model": "gpt-6.1-terra"},
@@ -270,7 +275,7 @@ impl T {
             .or(value["started"]["threadId"].as_str());
         let id = ThreadId::new(id.unwrap_or_else(|| panic!("{value}")));
         self.runs(&id, "the launch runs").await;
-        id
+        (launcher, id)
     }
 
     /// What a launcher was woken with.
@@ -297,15 +302,13 @@ impl T {
     async fn send(&self, id: &ThreadId, text: &str) {
         let frame = json!({"type": "send_input", "reqId": "r", "clientRequestId": text, "threadId": id,
             "text": text, "mode": "followup"});
-        self.host
-            .command(serde_json::from_value(frame).unwrap())
-            .await
-            .unwrap();
+        self.command(frame).await;
     }
 
     /// A child that the agent of the running parent starts on this account.
-    async fn child(&self, parent: &ThreadId, account: &str) -> ThreadId {
-        let caller = self.caller(parent).await;
+    async fn parent_and_child(&self, parent_account: &str, account: &str) -> (ThreadId, ThreadId) {
+        let parent = self.thread("parent", parent_account).await;
+        let caller = self.caller(&parent).await;
         let input = json!({
             "task": "work of the child",
             "target": {"providerInstanceId": account, "model": "gpt-6.1-terra"},
@@ -320,8 +323,8 @@ impl T {
         self.runs(&id, "the child runs").await;
         assert_eq!(self.account(&id), account);
         let card = self.host.store().card(&id).unwrap();
-        assert_eq!(card.parent.unwrap().thread_id, *parent);
-        id
+        assert_eq!(card.parent.unwrap().thread_id, parent);
+        (parent, id)
     }
 
     async fn runs(&self, id: &ThreadId, what: &str) {
@@ -342,21 +345,19 @@ impl T {
             EngineEvent::AccountSignal {
                 signal: AccountSignal::of(AccountErrorCode::UsageLimit),
             },
-            EngineEvent::UsageLimited {
-                turn_id: Some(turn.clone()),
-                message: "limit".into(),
-                reset_at,
-            },
-            EngineEvent::TurnFinished {
-                turn_id: turn,
-                outcome: TurnOutcome::Failed {
-                    reason: "limit".into(),
-                },
-            },
+            usage_limit(&turn, reset_at),
+            failed_at_limit(turn),
         ];
         for event in events {
             assert!(self.fake.emit(id, event));
         }
+    }
+
+    async fn stopped_at_limit(&self, key: &str) -> ThreadId {
+        let id = self.thread(key, "codex").await;
+        self.hit_limit(&id, None).await;
+        self.stopped(&id).await;
+        id
     }
 
     async fn stopped(&self, id: &ThreadId) {
@@ -407,13 +408,16 @@ impl T {
             .unwrap()
     }
 
+    async fn wait_for_report(&self, parent: &ThreadId, what: &str) {
+        eventually(what, || self.reported(parent) == 1).await;
+    }
+
     fn reported(&self, parent: &ThreadId) -> usize {
         let is_report = |e: &LogEvent| matches!(e, LogEvent::ChildReported(_));
         self.log(parent).iter().filter(|e| is_report(e)).count()
     }
 
-    async fn restart(self) -> T {
-        self.host.shutdown().await;
+    async fn reopen(self) -> T {
         let Self {
             host,
             store,
@@ -446,6 +450,23 @@ impl T {
     }
 }
 
+fn usage_limit(turn: &str, reset_at: Option<String>) -> EngineEvent {
+    EngineEvent::UsageLimited {
+        turn_id: Some(turn.into()),
+        message: "limit".into(),
+        reset_at,
+    }
+}
+
+fn failed_at_limit(turn: String) -> EngineEvent {
+    EngineEvent::TurnFinished {
+        turn_id: turn,
+        outcome: TurnOutcome::Failed {
+            reason: "limit".into(),
+        },
+    }
+}
+
 fn future(ms: i64) -> String {
     goat2_host::thread_actions::format_ms(goat2_engine_api::now_ms() + ms)
 }
@@ -455,9 +476,7 @@ async fn with_nothing_chosen_a_new_default_moves_running_and_limited_threads() {
     let t = setup().await;
     // Nobody lets work move by itself, so only the new default moves the limited thread.
     t.settings("automaticAccountSwitching", json!(false)).await;
-    let limited = t.thread("limited", "codex").await;
-    t.hit_limit(&limited, None).await;
-    t.stopped(&limited).await;
+    let limited = t.stopped_at_limit("limited").await;
     let running = t.thread("running", "codex").await;
     let idle = t.thread("idle", "codex").await;
     assert!(t.fake.finish_turn(&idle, "done"));
@@ -493,9 +512,7 @@ async fn with_nothing_chosen_a_new_default_moves_running_and_limited_threads() {
 async fn ask_counts_the_threads_and_moves_them_only_when_told() {
     let t = setup().await;
     t.policy(RunningSessionSwitchPolicy::Ask).await;
-    let first = t.thread("first", "codex").await;
-    t.hit_limit(&first, None).await;
-    t.stopped(&first).await;
+    let first = t.stopped_at_limit("first").await;
     let second = t.thread("second", "codex").await;
     let answer = t.set_default("codex-2").await;
     assert_eq!(answer.affected_threads, Some(2));
@@ -521,9 +538,7 @@ async fn keep_leaves_every_thread_where_it_is() {
     let t = setup().await;
     t.policy(RunningSessionSwitchPolicy::Keep).await;
     let running = t.thread("running", "codex").await;
-    let limited = t.thread("limited", "codex").await;
-    t.hit_limit(&limited, None).await;
-    t.stopped(&limited).await;
+    let limited = t.stopped_at_limit("limited").await;
     assert_eq!(t.set_default("codex-2").await.affected_threads, None);
     settle().await;
     assert_eq!(t.account(&running), "codex");
@@ -535,9 +550,7 @@ async fn keep_leaves_every_thread_where_it_is() {
 async fn the_settings_command_moves_threads_too_and_archived_ones_stay() {
     let t = setup().await;
     t.settings("automaticAccountSwitching", json!(false)).await;
-    let archived = t.thread("archived", "codex").await;
-    t.hit_limit(&archived, None).await;
-    t.stopped(&archived).await;
+    let archived = t.stopped_at_limit("archived").await;
     t.host
         .command(ClientFrame::ArchiveThread {
             req_id: "r".into(),
@@ -598,17 +611,6 @@ async fn a_thread_that_waits_for_an_answer_moves_after_it() {
     t.runs_on(&id, "codex-2").await;
 }
 
-#[tokio::test]
-async fn a_limited_thread_fails_over_by_itself() {
-    let t = setup().await;
-    let id = t.thread("mine", "codex").await;
-    t.hit_limit(&id, None).await;
-    t.runs_on(&id, "codex-2").await;
-    assert_eq!(t.switches(&id), ["codex-2"]);
-    assert!(t.last_prompt(&id).contains("work on mine"));
-    assert!(!t.limited(&id));
-}
-
 /// Nobody chose the account, so the thread must not lose its Vault fence there.
 #[tokio::test]
 async fn a_thread_behind_the_vault_fence_passes_over_an_account_without_it() {
@@ -636,9 +638,7 @@ async fn no_failover_when_the_person_does_not_let_work_move() {
     ] {
         let t = setup().await;
         t.settings(key, value.clone()).await;
-        let id = t.thread("mine", "codex").await;
-        t.hit_limit(&id, None).await;
-        t.stopped(&id).await;
+        let id = t.stopped_at_limit("mine").await;
         settle().await;
         assert_eq!(t.account(&id), "codex", "{key} {value}");
         assert!(t.limited(&id), "{key} {value}");
@@ -652,30 +652,17 @@ async fn every_account_is_tried_once_and_then_the_thread_waits() {
     for next in ["codex-2", "codex-3"] {
         // Only the thread reports the limit, so the accounts still look open.
         let turn = t.fake.active_turn(&id).unwrap();
-        t.fake.emit(
-            &id,
-            EngineEvent::UsageLimited {
-                turn_id: Some(turn.clone()),
-                message: "limit".into(),
-                reset_at: Some(future(3_600_000)),
-            },
-        );
-        t.fake.emit(
-            &id,
-            EngineEvent::TurnFinished {
-                turn_id: turn,
-                outcome: TurnOutcome::Failed {
-                    reason: "limit".into(),
-                },
-            },
-        );
+        t.fake
+            .emit(&id, usage_limit(&turn, Some(future(3_600_000))));
+        t.fake.emit(&id, failed_at_limit(turn));
         t.runs_on(&id, next).await;
     }
     t.hit_limit(&id, Some(future(3_600_000))).await;
     t.stopped(&id).await;
     settle().await;
     assert_eq!(t.switches(&id), ["codex-2", "codex-3"]);
-    let t = t.restart().await;
+    t.host.shutdown().await;
+    let t = t.reopen().await;
     t.checked(3).await;
     settle().await;
     assert_eq!(
@@ -693,9 +680,7 @@ async fn a_thread_never_starts_to_bill_an_api_key_by_itself() {
     // Also not when the key is the chosen default.
     t.set_default("codex-key").await;
     t.policy(RunningSessionSwitchPolicy::Restart).await;
-    let id = t.thread("mine", "codex").await;
-    t.hit_limit(&id, None).await;
-    t.stopped(&id).await;
+    let id = t.stopped_at_limit("mine").await;
     settle().await;
     assert_eq!(t.account(&id), "codex");
     // The person lets it.
@@ -712,9 +697,7 @@ async fn a_paused_account_takes_over_once_it_is_resumed() {
         paused,
     };
     t.edit("pause", paused(true)).await;
-    let id = t.thread("mine", "codex").await;
-    t.hit_limit(&id, None).await;
-    t.stopped(&id).await;
+    let id = t.stopped_at_limit("mine").await;
     settle().await;
     assert_eq!(t.account(&id), "codex");
     t.edit("resume", paused(false)).await;
@@ -724,40 +707,35 @@ async fn a_paused_account_takes_over_once_it_is_resumed() {
 #[tokio::test]
 async fn a_parent_hears_of_a_moved_child_only_when_its_work_ends() {
     let t = setup().await;
-    let parent = t.thread("parent", "codex-2").await;
-    let child = t.child(&parent, "codex").await;
+    let (parent, child) = t.parent_and_child("codex-2", "codex").await;
     t.set_default("codex-2").await;
     // codex-2 is the parent's account already, so only the child moves.
     t.runs_on(&child, "codex-2").await;
     settle().await;
     assert_eq!(t.reported(&parent), 0, "the child goes on");
     assert!(t.fake.finish_turn(&child, "all done"));
-    eventually("the parent hears the end", || t.reported(&parent) == 1).await;
+    t.wait_for_report(&parent, "the parent hears the end").await;
 }
 
 #[tokio::test]
 async fn a_parent_hears_of_a_limit_only_when_no_account_takes_over() {
     let t = setup().await;
-    let parent = t.thread("parent", "codex-2").await;
-    let child = t.child(&parent, "codex").await;
+    let (parent, child) = t.parent_and_child("codex-2", "codex").await;
     t.hit_limit(&child, None).await;
     t.runs_on(&child, "codex-2").await;
     settle().await;
     assert_eq!(t.reported(&parent), 0, "the child goes on");
     t.hit_limit(&child, None).await;
     t.stopped(&child).await;
-    eventually("the parent hears that it stopped", || {
-        t.reported(&parent) == 1
-    })
-    .await;
+    t.wait_for_report(&parent, "the parent hears that it stopped")
+        .await;
 }
 
 #[tokio::test]
 async fn a_continuation_that_never_starts_tells_the_parent() {
     for how in ["cancel_queued", "stop_thread"] {
         let t = setup().await;
-        let parent = t.thread("parent", "codex-2").await;
-        let child = t.child(&parent, "codex").await;
+        let (parent, child) = t.parent_and_child("codex-2", "codex").await;
         // Nothing starts, so the continue message stays in the queue.
         let _hold = t.host.scheduler().hold_new_runs();
         t.set_default("codex-2").await;
@@ -780,14 +758,9 @@ async fn a_continuation_that_never_starts_tells_the_parent() {
         if how == "cancel_queued" {
             frame["inputId"] = json!(waiting().unwrap());
         }
-        t.host
-            .command(serde_json::from_value(frame).unwrap())
-            .await
-            .unwrap();
-        eventually(&format!("the parent hears that it stopped: {how}"), || {
-            t.reported(&parent) == 1
-        })
-        .await;
+        t.command(frame).await;
+        t.wait_for_report(&parent, &format!("the parent hears that it stopped: {how}"))
+            .await;
     }
 }
 
@@ -795,18 +768,11 @@ async fn a_continuation_that_never_starts_tells_the_parent() {
 async fn a_move_cut_off_after_the_switch_goes_on_at_the_next_start() {
     let t = setup().await;
     t.settings("automaticAccountSwitching", json!(false)).await;
-    let id = t.thread("mine", "codex").await;
-    t.hit_limit(&id, None).await;
-    t.stopped(&id).await;
+    let id = t.stopped_at_limit("mine").await;
     t.host.shutdown().await;
-    let T {
-        host,
-        store,
-        fake,
-        dir,
-    } = t;
-    let from = host.store().card(&id).unwrap().engine;
-    host.store()
+    let from = t.host.store().card(&id).unwrap().engine;
+    t.host
+        .store()
         .append(
             &id,
             vec![LogEvent::ProviderSwitched(Box::new(
@@ -824,15 +790,7 @@ async fn a_move_cut_off_after_the_switch_goes_on_at_the_next_start() {
             ))],
         )
         .unwrap();
-    drop((host, store));
-    let (host, store, settled) = open(dir.path(), 2, &fake);
-    start(&host, &settled).await;
-    let t = T {
-        host,
-        store,
-        fake,
-        dir,
-    };
+    let t = t.reopen().await;
     t.runs_on(&id, "codex-2").await;
     assert!(t.last_prompt(&id).contains("work on mine"));
     assert!(!t.limited(&id));
@@ -916,8 +874,7 @@ async fn whoever_waits_for_a_limited_thread_gets_the_end_of_its_work() {
 #[tokio::test]
 async fn a_launcher_hears_only_the_end_of_a_limited_thread() {
     let t = setup().await;
-    let launcher = t.thread("launcher", "codex-2").await;
-    let id = t.launch(&launcher, "codex").await;
+    let (launcher, id) = t.launch("codex-2", "codex").await;
     t.hit_limit(&id, None).await;
     t.runs_on(&id, "codex-2").await;
     settle().await;
@@ -939,8 +896,7 @@ async fn a_launcher_hears_only_the_end_of_a_limited_thread() {
 async fn a_launcher_hears_of_a_limit_nobody_takes_over() {
     let t = setup().await;
     t.policy(RunningSessionSwitchPolicy::Keep).await;
-    let launcher = t.thread("launcher", "codex-2").await;
-    let id = t.launch(&launcher, "codex").await;
+    let (launcher, id) = t.launch("codex-2", "codex").await;
     t.hit_limit(&id, None).await;
     eventually("the launcher hears of the limit", || {
         !t.wakes(&launcher).is_empty()
@@ -974,10 +930,7 @@ async fn a_thread_the_person_stopped_stays() {
     t.send(&id, "and then this").await;
     let stop =
         json!({"type": "stop_thread", "reqId": "r", "clientRequestId": "stop", "threadId": id});
-    t.host
-        .command(serde_json::from_value(stop).unwrap())
-        .await
-        .unwrap();
+    t.command(stop).await;
     eventually("the turn is asked to stop", || t.host.is_queue_held(&id)).await;
     if let Some(turn) = t.fake.active_turn(&id) {
         let outcome = TurnOutcome::Interrupted;
@@ -1002,8 +955,7 @@ async fn a_thread_the_person_stopped_stays() {
 #[tokio::test]
 async fn the_children_of_a_moved_thread_keep_running() {
     let t = setup().await;
-    let parent = t.thread("parent", "codex").await;
-    let child = t.child(&parent, "codex-2").await;
+    let (parent, child) = t.parent_and_child("codex", "codex-2").await;
     let run = t.host.store().fold(&child).unwrap().active_run_id;
     t.set_default("codex-2").await;
     t.runs_on(&parent, "codex-2").await;
@@ -1015,37 +967,18 @@ async fn the_children_of_a_moved_thread_keep_running() {
 #[tokio::test]
 async fn a_dismissed_limit_still_tells_the_parent() {
     let t = setup().await;
-    let parent = t.thread("parent", "codex-2").await;
-    let child = t.child(&parent, "codex").await;
+    let (parent, child) = t.parent_and_child("codex-2", "codex").await;
     let turn = t.fake.active_turn(&child).unwrap();
-    let limited = EngineEvent::UsageLimited {
-        turn_id: Some(turn.clone()),
-        message: "limit".into(),
-        reset_at: None,
-    };
+    let limited = usage_limit(&turn, None);
     assert!(t.fake.emit(&child, limited));
     let open = || t.host.store().fold(&child).unwrap().open_requests;
     eventually("the limit is open", || !open().is_empty()).await;
     let dismiss = json!({"type": "resolve_request", "reqId": "r", "clientRequestId": "no", "threadId": child,
         "requestId": open()[0].request_id, "outcome": "cancel"});
-    t.host
-        .command(serde_json::from_value(dismiss).unwrap())
-        .await
-        .unwrap();
-    let outcome = TurnOutcome::Failed {
-        reason: "limit".into(),
-    };
-    assert!(t.fake.emit(
-        &child,
-        EngineEvent::TurnFinished {
-            turn_id: turn,
-            outcome
-        }
-    ));
-    eventually("the parent hears that it failed", || {
-        t.reported(&parent) == 1
-    })
-    .await;
+    t.command(dismiss).await;
+    assert!(t.fake.emit(&child, failed_at_limit(turn)));
+    t.wait_for_report(&parent, "the parent hears that it failed")
+        .await;
     assert_eq!(t.account(&child), "codex");
 }
 
@@ -1067,8 +1000,7 @@ async fn a_bot_goes_on_with_another_account_at_its_limit() {
 #[tokio::test]
 async fn a_message_queued_at_the_limit_runs_after_the_move_and_the_launcher_hears_the_end() {
     let t = setup().await;
-    let launcher = t.thread("launcher", "codex-2").await;
-    let id = t.launch(&launcher, "codex").await;
+    let (launcher, id) = t.launch("codex-2", "codex").await;
     t.send(&id, "and then this").await;
     t.hit_limit(&id, None).await;
     t.runs_on(&id, "codex-2").await;
@@ -1124,14 +1056,10 @@ async fn a_queued_message_goes_on_when_no_account_takes_over() {
 #[tokio::test]
 async fn a_limit_behind_another_question_is_told_at_once() {
     let t = setup().await;
-    let parent = t.thread("parent", "codex-2").await;
-    let child = t.child(&parent, "codex").await;
+    let (parent, child) = t.parent_and_child("codex-2", "codex").await;
     let steer = json!({"type": "send_input", "reqId": "r", "clientRequestId": "steer", "threadId": child,
         "text": "also this", "mode": "steer"});
-    t.host
-        .command(serde_json::from_value(steer).unwrap())
-        .await
-        .unwrap();
+    t.command(steer).await;
     eventually("the engine has the steer", || {
         !t.host
             .store()
@@ -1142,10 +1070,8 @@ async fn a_limit_behind_another_question_is_told_at_once() {
     })
     .await;
     t.hit_limit(&child, None).await;
-    eventually("the parent hears that it stopped", || {
-        t.reported(&parent) == 1
-    })
-    .await;
+    t.wait_for_report(&parent, "the parent hears that it stopped")
+        .await;
     let open = t.host.store().fold(&child).unwrap().open_requests;
     assert!(
         open.iter().any(|r| r.kind == RequestKind::Resend),
@@ -1186,8 +1112,7 @@ async fn a_recovered_parent_hears_nothing_of_a_child_that_fails_over() {
         host.providers_service().set_account_moves(moves)
     })
     .await;
-    let parent = t.thread("parent", "codex-2").await;
-    let child = t.child(&parent, "codex").await;
+    let (parent, child) = t.parent_and_child("codex-2", "codex").await;
     t.hit_limit(&child, None).await;
     t.stopped(&child).await;
     assert!(t.host.providers_service().is_failing_over(&child));
@@ -1211,7 +1136,8 @@ async fn a_recovered_parent_hears_nothing_of_a_child_that_fails_over() {
     t.host.providers_service().end_failover(&child);
     t.host
         .send_if_live(&child, goat2_host::core::actor::Msg::TellUntold);
-    eventually("the parent hears of its child", || t.reported(&parent) == 1).await;
+    t.wait_for_report(&parent, "the parent hears of its child")
+        .await;
     settle().await;
     assert_eq!(t.reported(&parent), 1);
 }

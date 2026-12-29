@@ -5,6 +5,20 @@ mod pq_stage_tests;
 mod release_tests;
 use std::io::Write;
 
+fn pack_archive<'a>(path: &Path, source: &Path, members: impl IntoIterator<Item = &'a str>) {
+    use goat2_engine_api::spawn_guard::NoConsoleWindow;
+    let status = std::process::Command::new("tar")
+        .no_console_window()
+        .arg("-czf")
+        .arg(path)
+        .arg("-C")
+        .arg(source)
+        .args(members)
+        .status()
+        .unwrap();
+    assert!(status.success());
+}
+
 fn archive(path: &Path, malicious: bool) {
     let source = path.parent().unwrap().join("archive-input");
     fs::create_dir_all(&source).unwrap();
@@ -128,24 +142,18 @@ fn server_archive_with(path: &Path, version: &str, omit: &[&str], edit: impl Fn(
         }
     }
     edit(&stem);
-    use goat2_engine_api::spawn_guard::NoConsoleWindow;
-    let status = std::process::Command::new("tar")
-        .no_console_window()
-        .arg("-czf")
-        .arg(path)
-        .arg("-C")
-        .arg(&parent)
-        .arg("goat2-host-linux-x64")
-        .status()
-        .unwrap();
-    assert!(status.success());
+    pack_archive(path, &parent, ["goat2-host-linux-x64"]);
+}
+
+fn stage_with_digest(versions: &Path, file: &Path) -> Result<Stage, String> {
+    let sum = digest(file).unwrap();
+    stage_archive(versions, file, Some(&sum))
 }
 
 fn stage_server_archive(dir: &Path, version: &str, omit: &[&str]) -> Result<Stage, String> {
     let file = dir.join(format!("server-{}.tar.gz", uuid::Uuid::new_v4().simple()));
     server_archive(&file, version, omit);
-    let sum = digest(&file).unwrap();
-    stage_archive(&dir.join("versions"), &file, Some(&sum))
+    stage_with_digest(&dir.join("versions"), &file)
 }
 
 /// The whole archive folder becomes the version: goat2-host finds the helpers and hc
@@ -188,12 +196,7 @@ fn update_accepts_old_and_new_archives_across_helper_retirements() {
             fs::create_dir_all(helper.parent().unwrap()).unwrap();
             fs::write(helper, b"old helper").unwrap();
         });
-        let old = stage_archive(
-            &versions,
-            &old_archive,
-            Some(&digest(&old_archive).unwrap()),
-        )
-        .unwrap();
+        let old = stage_with_digest(&versions, &old_archive).unwrap();
         let old_target = publish_version(&old, &versions, "7").unwrap();
         assert!(old_target.join(retired).join("dist/main.js").is_file());
         switch_launchers(dir.path(), &bin, &old_target).unwrap();
@@ -239,12 +242,8 @@ fn update_needs_no_forge_helper_and_accepts_its_legacy_stand_ins() {
         fs::write(root.join("node_modules/.retired"), b"retired").unwrap();
         fs::write(root.join("dist/main.js"), b"process.exit(1);").unwrap();
     });
-    stage_archive(
-        &dir.path().join("versions"),
-        &with_stand_ins,
-        Some(&digest(&with_stand_ins).unwrap()),
-    )
-    .expect("an archive with the legacy forge stand-ins");
+    stage_with_digest(&dir.path().join("versions"), &with_stand_ins)
+        .expect("an archive with the legacy forge stand-ins");
 }
 
 /// An older archive may contain the retired helper; switching to a new version without it
@@ -267,12 +266,7 @@ fn update_accepts_old_and_new_archives_across_engine_helper_retirement() {
         )
         .unwrap();
     });
-    let old = stage_archive(
-        &versions,
-        &old_archive,
-        Some(&digest(&old_archive).unwrap()),
-    )
-    .unwrap();
+    let old = stage_with_digest(&versions, &old_archive).unwrap();
     let old_target = publish_version(&old, &versions, "7").unwrap();
     assert!(old_target.join("engine-helper/dist/main.js").is_file());
     switch_launchers(dir.path(), &bin, &old_target).unwrap();
@@ -325,8 +319,7 @@ fn update_needs_no_node_and_never_runs_its_legacy_stand_in() {
         fs::set_permissions(&node, fs::Permissions::from_mode(0o755)).unwrap();
         fs::write(stem.join("node/LICENSE"), b"stand-in").unwrap();
     });
-    let sum = digest(&file).unwrap();
-    let stage = stage_archive(&dir.path().join("versions"), &file, Some(&sum))
+    let stage = stage_with_digest(&dir.path().join("versions"), &file)
         .expect("an archive with the stand-in");
     assert_eq!(stage.version().unwrap(), "8");
     assert!(!ran.exists(), "the stand-in was run");
@@ -428,19 +421,8 @@ fn update_refuses_an_archive_without_its_sidecars() {
             members.push(name);
         }
         let file = dir.path().join(format!("release-{missing}.tar.gz"));
-        use goat2_engine_api::spawn_guard::NoConsoleWindow;
-        let status = std::process::Command::new("tar")
-            .no_console_window()
-            .arg("-czf")
-            .arg(&file)
-            .arg("-C")
-            .arg(&source)
-            .args(&members)
-            .status()
-            .unwrap();
-        assert!(status.success());
-        let sum = digest(&file).unwrap();
-        let err = stage_archive(&dir.path().join("versions"), &file, Some(&sum))
+        pack_archive(&file, &source, members);
+        let err = stage_with_digest(&dir.path().join("versions"), &file)
             .expect_err("an archive without its sidecars is refused");
         assert!(err.contains(missing), "{err}");
     }
@@ -451,8 +433,7 @@ fn update_refuses_archive_traversal() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("release.tar.gz");
     archive(&file, true);
-    let sum = digest(&file).unwrap();
-    assert!(stage_archive(&dir.path().join("versions"), &file, Some(&sum)).is_err());
+    assert!(stage_with_digest(&dir.path().join("versions"), &file).is_err());
     assert!(!dir.path().join("escape").exists());
 }
 
@@ -465,19 +446,8 @@ fn update_refuses_archive_links() {
     fs::write(source.join("goat2-host"), b"fake").unwrap();
     symlink("goat2-host", source.join("link")).unwrap();
     let archive = dir.path().join("release.tar.gz");
-    use goat2_engine_api::spawn_guard::NoConsoleWindow;
-    let ok = std::process::Command::new("tar")
-        .no_console_window()
-        .arg("-czf")
-        .arg(&archive)
-        .arg("-C")
-        .arg(&source)
-        .args(["goat2-host", "link"])
-        .status()
-        .unwrap();
-    assert!(ok.success());
-    let sum = digest(&archive).unwrap();
-    assert!(stage_archive(&dir.path().join("versions"), &archive, Some(&sum)).is_err());
+    pack_archive(&archive, &source, ["goat2-host", "link"]);
+    assert!(stage_with_digest(&dir.path().join("versions"), &archive).is_err());
 }
 
 #[test]
@@ -670,18 +640,36 @@ fn archive_with_script(path: &Path, script: &[u8]) {
     fs::create_dir_all(&source).unwrap();
     fs::write(source.join("goat2-host"), script).unwrap();
     let pieces = write_server_pieces(&source);
-    use goat2_engine_api::spawn_guard::NoConsoleWindow;
-    let st = std::process::Command::new("tar")
-        .no_console_window()
-        .arg("-czf")
-        .arg(path)
-        .arg("-C")
-        .arg(&source)
-        .arg("goat2-host")
-        .args(&pieces)
-        .status()
-        .unwrap();
-    assert!(st.success());
+    pack_archive(
+        path,
+        &source,
+        std::iter::once("goat2-host").chain(pieces.iter().map(String::as_str)),
+    );
+}
+
+fn stage_only_options(prefix: PathBuf, data_dir: PathBuf) -> Options {
+    Options {
+        archive: None,
+        sha256: None,
+        signature: None,
+        public_key: None,
+        mldsa65_signature: None,
+        mldsa65_public_key: None,
+        mldsa65_policy: None,
+        base_url: None,
+        version: "latest".into(),
+        prefix,
+        data_dir,
+        yes: false,
+        stage_only: true,
+        restart_unmanaged: false,
+        interrupt_running: false,
+        no_delta: false,
+        not_after_ms: None,
+        go_file: None,
+        fence_file: None,
+        target_policy: Default::default(),
+    }
 }
 
 #[test]
@@ -709,22 +697,7 @@ fn update_stage_only_publishes_verified_version_without_touching_launchers_or_se
         sha256: Some(sum),
         signature: Some(sig_path.clone()),
         public_key: Some(pub_key.clone()),
-        mldsa65_signature: None,
-        mldsa65_public_key: None,
-        mldsa65_policy: None,
-        base_url: None,
-        version: "latest".into(),
-        prefix: prefix.clone(),
-        data_dir: data_dir.clone(),
-        yes: false,
-        stage_only: true,
-        restart_unmanaged: false,
-        interrupt_running: false,
-        no_delta: false,
-        not_after_ms: None,
-        go_file: None,
-        fence_file: None,
-        target_policy: Default::default(),
+        ..stage_only_options(prefix.clone(), data_dir.clone())
     };
 
     let staged = stage_and_publish(&opts).unwrap();
@@ -746,22 +719,7 @@ fn update_stage_only_publishes_verified_version_without_touching_launchers_or_se
         sha256: Some("f".repeat(64)),
         signature: Some(sig_path),
         public_key: Some(pub_key),
-        mldsa65_signature: None,
-        mldsa65_public_key: None,
-        mldsa65_policy: None,
-        base_url: None,
-        version: "latest".into(),
-        prefix: bad_prefix.clone(),
-        data_dir,
-        yes: false,
-        stage_only: true,
-        restart_unmanaged: false,
-        interrupt_running: false,
-        no_delta: false,
-        not_after_ms: None,
-        go_file: None,
-        fence_file: None,
-        target_policy: Default::default(),
+        ..stage_only_options(bad_prefix.clone(), data_dir)
     };
     let err = stage_and_publish(&bad_opts).unwrap_err();
     assert!(err.contains("checksum mismatch"), "{err}");
@@ -831,22 +789,7 @@ fn update_enforces_signature_and_sha256_before_executing_staged_binary() {
         sha256: Some(sum.clone()),
         signature: Some(sig_path.clone()),
         public_key: None,
-        mldsa65_signature: None,
-        mldsa65_public_key: None,
-        mldsa65_policy: None,
-        base_url: None,
-        version: "latest".into(),
-        prefix: dir.path().join("p1"),
-        data_dir: data_dir.clone(),
-        yes: false,
-        stage_only: true,
-        restart_unmanaged: false,
-        interrupt_running: false,
-        no_delta: false,
-        not_after_ms: None,
-        go_file: None,
-        fence_file: None,
-        target_policy: Default::default(),
+        ..stage_only_options(dir.path().join("p1"), data_dir.clone())
     };
     assert!(stage_and_publish(&missing_key).is_err());
     assert!(
@@ -857,9 +800,6 @@ fn update_enforces_signature_and_sha256_before_executing_staged_binary() {
     // 2. Wrong public key fails before binary executes.
     let wrong_key = Options {
         public_key: Some(wrong_pub_key),
-        mldsa65_signature: None,
-        mldsa65_public_key: None,
-        mldsa65_policy: None,
         prefix: dir.path().join("p2"),
         ..missing_key.clone()
     };
@@ -877,9 +817,6 @@ fn update_enforces_signature_and_sha256_before_executing_staged_binary() {
     let tampered_sig = Options {
         signature: Some(bad_sig),
         public_key: Some(pub_key.clone()),
-        mldsa65_signature: None,
-        mldsa65_public_key: None,
-        mldsa65_policy: None,
         prefix: dir.path().join("p3"),
         ..missing_key.clone()
     };
@@ -899,22 +836,7 @@ fn update_enforces_signature_and_sha256_before_executing_staged_binary() {
         sha256: Some(sum.clone()),
         signature: None,
         public_key: Some(pub_key.clone()),
-        mldsa65_signature: None,
-        mldsa65_public_key: None,
-        mldsa65_policy: None,
-        base_url: None,
-        version: "latest".into(),
-        prefix: dir.path().join("p4"),
-        data_dir: data_dir.clone(),
-        yes: false,
-        stage_only: true,
-        restart_unmanaged: false,
-        interrupt_running: false,
-        no_delta: false,
-        not_after_ms: None,
-        go_file: None,
-        fence_file: None,
-        target_policy: Default::default(),
+        ..stage_only_options(dir.path().join("p4"), data_dir.clone())
     };
     assert!(stage_and_publish(&unsigned_opts).is_err());
     assert!(
@@ -937,22 +859,7 @@ fn update_enforces_signature_and_sha256_before_executing_staged_binary() {
         sha256: None,
         signature: Some(tampered_dir.join("SHA256SUMS.sig")),
         public_key: Some(pub_key.clone()),
-        mldsa65_signature: None,
-        mldsa65_public_key: None,
-        mldsa65_policy: None,
-        base_url: None,
-        version: "latest".into(),
-        prefix: dir.path().join("p5"),
-        data_dir: data_dir.clone(),
-        yes: false,
-        stage_only: true,
-        restart_unmanaged: false,
-        interrupt_running: false,
-        no_delta: false,
-        not_after_ms: None,
-        go_file: None,
-        fence_file: None,
-        target_policy: Default::default(),
+        ..stage_only_options(dir.path().join("p5"), data_dir.clone())
     };
     let err = stage_and_publish(&tampered_archive_opts).unwrap_err();
     assert!(err.contains("checksum mismatch"), "{err}");
@@ -976,22 +883,7 @@ fn update_enforces_signature_and_sha256_before_executing_staged_binary() {
         sha256: None,
         signature: Some(tampered_sums_dir.join("SHA256SUMS.sig")),
         public_key: Some(pub_key.clone()),
-        mldsa65_signature: None,
-        mldsa65_public_key: None,
-        mldsa65_policy: None,
-        base_url: None,
-        version: "latest".into(),
-        prefix: dir.path().join("p6"),
-        data_dir: data_dir.clone(),
-        yes: false,
-        stage_only: true,
-        restart_unmanaged: false,
-        interrupt_running: false,
-        no_delta: false,
-        not_after_ms: None,
-        go_file: None,
-        fence_file: None,
-        target_policy: Default::default(),
+        ..stage_only_options(dir.path().join("p6"), data_dir.clone())
     };
     assert!(stage_and_publish(&tampered_sums_opts).is_err());
     assert!(
@@ -1005,22 +897,7 @@ fn update_enforces_signature_and_sha256_before_executing_staged_binary() {
         sha256: None,
         signature: Some(sig_path),
         public_key: Some(pub_key),
-        mldsa65_signature: None,
-        mldsa65_public_key: None,
-        mldsa65_policy: None,
-        base_url: None,
-        version: "latest".into(),
-        prefix: dir.path().join("p7"),
-        data_dir,
-        yes: false,
-        stage_only: true,
-        restart_unmanaged: false,
-        interrupt_running: false,
-        no_delta: false,
-        not_after_ms: None,
-        go_file: None,
-        fence_file: None,
-        target_policy: Default::default(),
+        ..stage_only_options(dir.path().join("p7"), data_dir)
     };
     let staged = stage_and_publish(&valid_opts).unwrap();
     assert_eq!(staged.version, "9.9.9");
@@ -1200,19 +1077,22 @@ fn update_verify_signed_sums_once_accepts_base64_sig_with_spki_pem_and_rejects_t
     let sig_path = dir.path().join("SHA256SUMS.sig");
     fs::write(&sig_path, format!("{sig_b64}\n")).unwrap();
 
-    let verified = verify_signed_sums_once(
-        &sums_path,
-        (&sig_path, None),
-        &archive_path,
-        None,
-        std::slice::from_ref(&pub_key_pem),
-        &pq::Trust {
-            key: None,
-            policy: pq::Policy::Prefer,
-        },
-        None,
-    )
-    .unwrap();
+    let verify = || {
+        verify_signed_sums_once(
+            &sums_path,
+            (&sig_path, None),
+            &archive_path,
+            None,
+            std::slice::from_ref(&pub_key_pem),
+            &pq::Trust {
+                key: None,
+                policy: pq::Policy::Prefer,
+            },
+            None,
+        )
+    };
+
+    let verified = verify().unwrap();
     assert_eq!(verified, sum);
 
     let prefix = dir.path().join("prefix");
@@ -1223,22 +1103,7 @@ fn update_verify_signed_sums_once_accepts_base64_sig_with_spki_pem_and_rejects_t
         sha256: None,
         signature: None,
         public_key: Some(pub_key_path.clone()),
-        mldsa65_signature: None,
-        mldsa65_public_key: None,
-        mldsa65_policy: None,
-        base_url: None,
-        version: "latest".into(),
-        prefix: prefix.clone(),
-        data_dir: data_dir.clone(),
-        yes: false,
-        stage_only: true,
-        restart_unmanaged: false,
-        interrupt_running: false,
-        no_delta: false,
-        not_after_ms: None,
-        go_file: None,
-        fence_file: None,
-        target_policy: Default::default(),
+        ..stage_only_options(prefix.clone(), data_dir.clone())
     })
     .unwrap();
     assert_eq!(staged.version, "1");
@@ -1254,19 +1119,7 @@ fn update_verify_signed_sums_once_accepts_base64_sig_with_spki_pem_and_rejects_t
         ),
     )
     .unwrap();
-    let err = verify_signed_sums_once(
-        &sums_path,
-        (&sig_path, None),
-        &archive_path,
-        None,
-        std::slice::from_ref(&pub_key_pem),
-        &pq::Trust {
-            key: None,
-            policy: pq::Policy::Prefer,
-        },
-        None,
-    )
-    .unwrap_err();
+    let err = verify().unwrap_err();
     assert!(err.contains("signature verification failed"), "{err}");
 
     let bad_prefix = dir.path().join("bad-prefix");
@@ -1276,22 +1129,7 @@ fn update_verify_signed_sums_once_accepts_base64_sig_with_spki_pem_and_rejects_t
             sha256: None,
             signature: None,
             public_key: Some(pub_key_path),
-            mldsa65_signature: None,
-            mldsa65_public_key: None,
-            mldsa65_policy: None,
-            base_url: None,
-            version: "latest".into(),
-            prefix: bad_prefix.clone(),
-            data_dir,
-            yes: false,
-            stage_only: true,
-            restart_unmanaged: false,
-            interrupt_running: false,
-            no_delta: false,
-            not_after_ms: None,
-            go_file: None,
-            fence_file: None,
-            target_policy: Default::default(),
+            ..stage_only_options(bad_prefix.clone(), data_dir)
         })
         .is_err()
     );
@@ -1468,22 +1306,8 @@ fn update_remote_stage_matches_release_tag_preserves_sidecars_and_rejects_drift(
         sha256: None,
         signature: None,
         public_key: Some(pub_key_path.clone()),
-        mldsa65_signature: None,
-        mldsa65_public_key: None,
-        mldsa65_policy: None,
         base_url: Some(base_url.clone()),
-        version: "latest".into(),
-        prefix: prefix.clone(),
-        data_dir: data_dir.clone(),
-        yes: false,
-        stage_only: true,
-        restart_unmanaged: false,
-        interrupt_running: false,
-        no_delta: false,
-        not_after_ms: None,
-        go_file: None,
-        fence_file: None,
-        target_policy: Default::default(),
+        ..stage_only_options(prefix.clone(), data_dir.clone())
     })
     .unwrap();
     assert_eq!(staged.version, release_tag);
@@ -1529,22 +1353,7 @@ fn update_remote_stage_matches_release_tag_preserves_sidecars_and_rejects_drift(
         sha256: None,
         signature: None,
         public_key: Some(pub_key_path.clone()),
-        mldsa65_signature: None,
-        mldsa65_public_key: None,
-        mldsa65_policy: None,
-        base_url: None,
-        version: "latest".into(),
-        prefix: prefix.clone(),
-        data_dir: data_dir.clone(),
-        yes: false,
-        stage_only: true,
-        restart_unmanaged: false,
-        interrupt_running: false,
-        no_delta: false,
-        not_after_ms: None,
-        go_file: None,
-        fence_file: None,
-        target_policy: Default::default(),
+        ..stage_only_options(prefix.clone(), data_dir.clone())
     })
     .unwrap_err();
     assert!(err.contains("goat2-acp-mcp-bridge"), "{err}");
@@ -1555,22 +1364,9 @@ fn update_remote_stage_matches_release_tag_preserves_sidecars_and_rejects_drift(
         sha256: None,
         signature: None,
         public_key: Some(pub_key_path),
-        mldsa65_signature: None,
-        mldsa65_public_key: None,
-        mldsa65_policy: None,
         base_url: Some(base_url),
         version: drift_tag.into(),
-        prefix: dir.path().join("drift-prefix"),
-        data_dir,
-        yes: false,
-        stage_only: true,
-        restart_unmanaged: false,
-        interrupt_running: false,
-        no_delta: false,
-        not_after_ms: None,
-        go_file: None,
-        fence_file: None,
-        target_policy: Default::default(),
+        ..stage_only_options(dir.path().join("drift-prefix"), data_dir)
     })
     .unwrap_err();
     assert!(

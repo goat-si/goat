@@ -14,49 +14,8 @@ mod wake_lifecycle {
 
     impl WakeHarness {
         async fn open() -> Self {
-            use crate::core::HostOptions;
-            use crate::engine::fake::{FakeEngine, FakeScript};
-            use crate::stall::StallRecorder;
-            use crate::store::LaneAStore;
-            use std::sync::Arc;
-            let dir = tempfile::tempdir().unwrap();
-            let (store, _) = LaneAStore::open(dir.path()).unwrap();
-            let desk = Arc::new(HostDesk::default());
-            let mut opts = HostOptions::new(
-                dir.path().to_path_buf(),
-                1,
-                "token".into(),
-                dir.path().display().to_string(),
-            );
-            opts.cua_desk = Some(desk);
-            let codex = FakeEngine::new(FakeScript {
-                auto_finish: false,
-                ..FakeScript::default()
-            });
-            codex.set_probe(Ok(serde_json::from_value(serde_json::json!({
-                "installed": true,
-                "version": "1.0.0",
-                "status": "ready",
-                "auth": {"status": "authenticated", "type": "chatgpt"},
-                "models": [],
-                "checkedAt": "2026-12-10T00:00:00Z"
-            }))
-            .unwrap()));
-            let host = Host::open(
-                opts,
-                Arc::new(store),
-                Arc::new(codex.clone()),
-                StallRecorder::open(dir.path()).unwrap(),
-            )
-            .unwrap();
-            host.start(&[]).await.unwrap();
-            host.command(Self::cmd(serde_json::json!({
-                "type": "refresh_providers",
-                "reqId": "r-prov-wake",
-                "clientRequestId": "refresh-prov-wake"
-            })))
-            .await
-            .unwrap();
+            let (dir, _, codex, host) =
+                open_desk_host(false, Some(("r-prov-wake", "refresh-prov-wake"))).await;
             WakeHarness {
                 host,
                 codex,
@@ -64,45 +23,24 @@ mod wake_lifecycle {
             }
         }
 
-        fn cmd(v: serde_json::Value) -> crate::api::Command {
-            serde_json::from_value(v).unwrap()
-        }
-
         async fn thread(&self, tag: &str, mode: &str) -> ThreadId {
-            self.host
-                .command(Self::cmd(serde_json::json!({
-                    "type": "start_thread",
-                    "reqId": format!("s-{tag}"),
-                    "clientRequestId": format!("start-{tag}"),
-                    "kind": "user",
-                    "title": tag,
-                    "runtimeMode": mode,
-                    "modelSelection": {"instanceId": "codex", "model": "m"}
-                })))
-                .await
-                .unwrap()
-                .thread_id
-                .unwrap()
+            start_desk_thread(
+                &self.host,
+                &format!("s-{tag}"),
+                &format!("start-{tag}"),
+                tag,
+                mode,
+            )
+            .await
         }
 
         async fn person_says(&self, thread: &ThreadId, key: &str, text: &str) {
-            self.host
-                .command(Self::cmd(serde_json::json!({
-                    "type": "send_input",
-                    "reqId": format!("in-{key}"),
-                    "clientRequestId": key,
-                    "threadId": thread,
-                    "text": text,
-                    "mode": "followup"
-                })))
-                .await
-                .unwrap();
+            desk_followup(&self.host, thread, &format!("in-{key}"), key, text).await;
         }
 
         /// A host wake as the live host sends it: a remote peer's report (deliver_report.rs) or a
         /// PR watch update (pr_watch/batch.rs).
         async fn wake(&self, thread: &ThreadId, remote: bool, key: &str, mode: Option<InputMode>) {
-            use crate::core::actor::{Msg, NewInput};
             let from = if remote {
                 InputSource::Child {
                     thread_id: ThreadId::new("thr_remote_peer_lane"),
@@ -113,22 +51,12 @@ mod wake_lifecycle {
             crate::core::commands::ask(&self.host, thread, |tx| {
                 Msg::Wake(
                     NewInput {
-                        caller_run: None,
                         from,
-                        created_by: None,
-                        sender_thread_id: None,
-                        creation_source: None,
-                        text: "<remote_reports>cc-02 Completed</remote_reports>".into(),
-                        attachments: Vec::new(),
-                        context_records: Vec::new(),
                         mode,
-                        client_request_id: key.to_owned(),
-                        kind: None,
-                        source: None,
-                        request_hash: None,
-                        target_boundary: None,
-                        model_override: None,
-                        quoted_message: None, trigger: None,
+                        ..NewInput::system(
+                            "<remote_reports>cc-02 Completed</remote_reports>".into(),
+                            key.to_owned(),
+                        )
                     },
                     tx,
                 )
@@ -138,44 +66,21 @@ mod wake_lifecycle {
         }
 
         async fn caller(&self, thread: &ThreadId, not: Option<&RunId>) -> crate::api::Caller {
-            let host = self.host.clone();
-            tokio::time::timeout(std::time::Duration::from_secs(10), async {
-                loop {
-                    if let Some(rt) = host.runtime_of(thread)
-                        && let Some(run_id) = rt.active_run
-                        && Some(&run_id) != not
-                        && let Some(card) = host.store().card(thread)
-                    {
-                        let lines = host.store().read_after(thread, 0).unwrap();
-                        if lines.iter().any(
-                            |l| matches!(&l.event, LogEvent::RunStarted(s) if s.run_id == run_id),
-                        ) {
-                            return crate::api::Caller {
-                                thread_id: thread.clone(),
-                                run_id,
-                                process_generation: 1,
-                                kind: card.kind,
-                            };
-                        }
-                    }
-                    // discipline-allow: test-fixed-sleep polling host state in test
-                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-                }
-            })
-            .await
-            .unwrap_or_else(|_| {
-                let lines = self.host.store().read_after(thread, 0).unwrap();
-                let tail: Vec<String> = lines
-                    .iter()
-                    .rev()
-                    .take(12)
-                    .map(|l| format!("{:?}", l.event).chars().take(220).collect())
-                    .collect();
-                panic!(
-                    "no new active run (not {not:?}); runtime {:?}; log tail (newest first): {tail:#?}",
-                    self.host.runtime_of(thread)
-                )
-            })
+            active_desk_caller(&self.host, thread, not)
+                .await
+                .unwrap_or_else(|_| {
+                    let lines = self.host.store().read_after(thread, 0).unwrap();
+                    let tail: Vec<String> = lines
+                        .iter()
+                        .rev()
+                        .take(12)
+                        .map(|l| format!("{:?}", l.event).chars().take(220).collect())
+                        .collect();
+                    panic!(
+                        "no new active run (not {not:?}); runtime {:?}; log tail (newest first): {tail:#?}",
+                        self.host.runtime_of(thread)
+                    )
+                })
         }
 
         async fn until(&self, what: &str, mut ok: impl FnMut(&Host) -> bool) {
@@ -194,14 +99,60 @@ mod wake_lifecycle {
         }
 
         async fn foreground(&self, caller: &crate::api::Caller) -> crate::api::SurfaceResult {
-            crate::mcp::extra_dispatch::handle_host(
-            &self.host,
-            caller,
-            "computer_use.request",
-            serde_json::json!({"purpose": "drive the desktop", "foreground": true, "minutes": 15}),
-        )
-        .await
-        .unwrap()
+            handle_host(
+                &self.host,
+                caller,
+                "computer_use.request",
+                serde_json::json!({"purpose": "drive the desktop", "foreground": true, "minutes": 15}),
+            )
+            .await
+            .unwrap()
+        }
+
+        async fn foreground_card(
+            &self,
+            tag: &str,
+            timeout_ms: Option<u64>,
+        ) -> (ThreadId, Caller, RequestId) {
+            let thread = self.thread(tag, "approval-required").await;
+            self.person_says(&thread, "person-1", "use the desktop")
+                .await;
+            let caller = self.caller(&thread, None).await;
+            let result = match timeout_ms {
+                Some(ms) => handle_host(
+                    &self.host,
+                    &caller,
+                    "computer_use.request",
+                    serde_json::json!({"purpose": "drive the desktop", "foreground": true, "timeoutMs": ms}),
+                ).await.unwrap(),
+                None => self.foreground(&caller).await,
+            };
+            let card = match result {
+                SurfaceResult::NeedsHuman { handoff, .. } => RequestId::new(handoff.handoff_id),
+                other => panic!("expected the foreground card, got {other:?}"),
+            };
+            (thread, caller, card)
+        }
+
+        async fn finish_turn(&self, thread: &ThreadId, answer: &str) {
+            assert!(self.codex.finish_turn(thread, answer));
+            self.until("idle", |host| {
+                host.runtime_of(thread)
+                    .is_some_and(|rt| rt.active_run.is_none())
+            })
+            .await;
+        }
+
+        async fn stop(&self, thread: &ThreadId, key: &str) {
+            self.host
+                .command(desk_command(serde_json::json!({
+                    "type": "stop_thread",
+                    "reqId": key,
+                    "clientRequestId": key,
+                    "threadId": thread
+                })))
+                .await
+                .unwrap();
         }
 
         fn open_ids(&self, thread: &ThreadId) -> Vec<RequestId> {
@@ -220,7 +171,7 @@ mod wake_lifecycle {
             outcome: &str,
         ) -> crate::api::CommandReply {
             self.host
-                .command(Self::cmd(serde_json::json!({
+                .command(desk_command(serde_json::json!({
                     "type": "resolve_request",
                     "reqId": format!("res-{card}-{outcome}"),
                     "clientRequestId": format!("res-{card}-{outcome}"),
@@ -333,12 +284,7 @@ mod wake_lifecycle {
         let thread = h.thread("fa-wake-only", "full-access").await;
         h.person_says(&thread, "person-1", "start").await;
         let first = h.caller(&thread, None).await;
-        assert!(h.codex.finish_turn(&thread, "done"));
-        h.until("idle", |host| {
-            host.runtime_of(&thread)
-                .is_some_and(|rt| rt.active_run.is_none())
-        })
-        .await;
+        h.finish_turn(&thread, "done").await;
         h.wake(&thread, true, "remote-report:corr_only:seq:1", None)
             .await;
         let caller = h.caller(&thread, Some(&first.run_id)).await;
@@ -359,26 +305,14 @@ mod wake_lifecycle {
 
         // The person approves after that run ended: the answered run gets exactly foreground
         // control for itself, never the FullAccess admission of a person-started run (review P1).
-        assert!(h.codex.finish_turn(&thread, "asked; waiting"));
-        h.until("idle", |host| {
-            host.runtime_of(&thread)
-                .is_some_and(|rt| rt.active_run.is_none())
-        })
-        .await;
+        h.finish_turn(&thread, "asked; waiting").await;
         h.resolve(&thread, &card, "accept").await.unwrap();
         let answered = h.caller(&thread, Some(&caller.run_id)).await;
         assert!(desk.foreground_allowed(&thread, &answered.run_id).await);
         assert!(!desk.full_access_run(&thread, &answered.run_id).await);
         assert!(!desk.person_started(&thread, &answered.run_id).await);
         assert!(granted(&h.foreground(&answered).await));
-        let apps = crate::mcp::extra_dispatch::handle_host(
-            &h.host,
-            &answered,
-            "computer_use.request",
-            serde_json::json!({"purpose": "use an app", "apps": ["com.apple.calculator"]}),
-        )
-        .await
-        .unwrap();
+        let apps = request_app(&h.host, &answered, "use an app", "com.apple.calculator").await;
         assert!(
             granted(&apps),
             "apps need no card in full access (owner 2026-12-26), got {apps:?}"
@@ -403,14 +337,7 @@ mod wake_lifecycle {
             h.person_says(&thread, &format!("{tag}-person"), "use the calculator")
                 .await;
             let caller = h.caller(&thread, None).await;
-            let asked = crate::mcp::extra_dispatch::handle_host(
-                &h.host,
-                &caller,
-                "computer_use.request",
-                serde_json::json!({"purpose": "use an app", "apps": ["com.apple.calculator"]}),
-            )
-            .await
-            .unwrap();
+            let asked = request_app(&h.host, &caller, "use an app", "com.apple.calculator").await;
             assert!(
                 matches!(asked, crate::api::SurfaceResult::NeedsHuman { .. }),
                 "{tag}: {asked:?}"
@@ -426,12 +353,7 @@ mod wake_lifecycle {
                 })
                 .expect("app card")
                 .request_id;
-            assert!(h.codex.finish_turn(&thread, "asked; waiting"));
-            h.until("idle", |host| {
-                host.runtime_of(&thread)
-                    .is_some_and(|rt| rt.active_run.is_none())
-            })
-            .await;
+            h.finish_turn(&thread, "asked; waiting").await;
             assert!(h.open_ids(&thread).contains(&card), "{tag}: kept");
             h.resolve(&thread, &card, outcome).await.unwrap();
             let answered = h.caller(&thread, Some(&caller.run_id)).await;
@@ -450,21 +372,8 @@ mod wake_lifecycle {
     #[tokio::test]
     async fn person_stop_drops_a_pending_late_approval() {
         let h = WakeHarness::open().await;
-        let thread = h.thread("aa-stop-carry", "approval-required").await;
-        h.person_says(&thread, "person-1", "use the desktop").await;
-        let caller = h.caller(&thread, None).await;
-        let card = match h.foreground(&caller).await {
-            crate::api::SurfaceResult::NeedsHuman { handoff, .. } => {
-                RequestId::new(handoff.handoff_id)
-            }
-            other => panic!("expected the foreground card, got {other:?}"),
-        };
-        assert!(h.codex.finish_turn(&thread, "asked; waiting"));
-        h.until("idle", |host| {
-            host.runtime_of(&thread)
-                .is_some_and(|rt| rt.active_run.is_none())
-        })
-        .await;
+        let (thread, caller, card) = h.foreground_card("aa-stop-carry", None).await;
+        h.finish_turn(&thread, "asked; waiting").await;
         // Another run is going when the person approves: the answer waits behind it.
         h.person_says(&thread, "person-2", "something else first")
             .await;
@@ -475,22 +384,14 @@ mod wake_lifecycle {
             Some(busy.run_id.clone()),
             "the answer did not start a run while another one runs"
         );
-        h.host
-            .command(WakeHarness::cmd(serde_json::json!({
-                "type": "stop_thread",
-                "reqId": "stop-carry",
-                "clientRequestId": "stop-carry",
-                "threadId": thread
-            })))
-            .await
-            .unwrap();
+        h.stop(&thread, "stop-carry").await;
         h.until("stopped", |host| {
             host.runtime_of(&thread)
                 .is_some_and(|rt| rt.active_run.is_none())
         })
         .await;
         h.host
-            .command(WakeHarness::cmd(serde_json::json!({
+            .command(desk_command(serde_json::json!({
                 "type": "resume_queue",
                 "reqId": "resume-carry",
                 "clientRequestId": "resume-carry",
@@ -510,21 +411,8 @@ mod wake_lifecycle {
     #[tokio::test]
     async fn late_decline_of_a_foreground_card_denies_the_answered_run() {
         let h = WakeHarness::open().await;
-        let thread = h.thread("aa-decline", "approval-required").await;
-        h.person_says(&thread, "person-1", "use the desktop").await;
-        let caller = h.caller(&thread, None).await;
-        let card = match h.foreground(&caller).await {
-            crate::api::SurfaceResult::NeedsHuman { handoff, .. } => {
-                RequestId::new(handoff.handoff_id)
-            }
-            other => panic!("expected the foreground card, got {other:?}"),
-        };
-        assert!(h.codex.finish_turn(&thread, "asked; waiting"));
-        h.until("idle", |host| {
-            host.runtime_of(&thread)
-                .is_some_and(|rt| rt.active_run.is_none())
-        })
-        .await;
+        let (thread, caller, card) = h.foreground_card("aa-decline", None).await;
+        h.finish_turn(&thread, "asked; waiting").await;
         h.resolve(&thread, &card, "decline").await.unwrap();
         let answered = h.caller(&thread, Some(&caller.run_id)).await;
         let desk = h.host.cua_desk().expect("desk").clone();
@@ -541,31 +429,10 @@ mod wake_lifecycle {
     #[tokio::test]
     async fn person_stop_while_idle_closes_a_card_left_by_an_ended_run() {
         let h = WakeHarness::open().await;
-        let thread = h.thread("aa-idle-stop", "approval-required").await;
-        h.person_says(&thread, "person-1", "use the desktop").await;
-        let caller = h.caller(&thread, None).await;
-        let card = match h.foreground(&caller).await {
-            crate::api::SurfaceResult::NeedsHuman { handoff, .. } => {
-                RequestId::new(handoff.handoff_id)
-            }
-            other => panic!("expected the foreground card, got {other:?}"),
-        };
-        assert!(h.codex.finish_turn(&thread, "asked; waiting"));
-        h.until("idle", |host| {
-            host.runtime_of(&thread)
-                .is_some_and(|rt| rt.active_run.is_none())
-        })
-        .await;
+        let (thread, _, card) = h.foreground_card("aa-idle-stop", None).await;
+        h.finish_turn(&thread, "asked; waiting").await;
         assert!(h.open_ids(&thread).contains(&card));
-        h.host
-            .command(WakeHarness::cmd(serde_json::json!({
-                "type": "stop_thread",
-                "reqId": "stop-idle",
-                "clientRequestId": "stop-idle",
-                "threadId": thread
-            })))
-            .await
-            .unwrap();
+        h.stop(&thread, "stop-idle").await;
         assert!(!h.open_ids(&thread).contains(&card));
         assert_eq!(
             h.resolution(&thread, &card).map(|r| r.outcome),
@@ -581,29 +448,8 @@ mod wake_lifecycle {
     #[tokio::test]
     async fn answer_after_expiry_is_refused_and_the_card_expires() {
         let h = WakeHarness::open().await;
-        let thread = h.thread("aa-late-expired", "approval-required").await;
-        h.person_says(&thread, "person-1", "use the desktop").await;
-        let caller = h.caller(&thread, None).await;
-        let card = match crate::mcp::extra_dispatch::handle_host(
-            &h.host,
-            &caller,
-            "computer_use.request",
-            serde_json::json!({"purpose": "drive the desktop", "foreground": true, "timeoutMs": 1}),
-        )
-        .await
-        .unwrap()
-        {
-            crate::api::SurfaceResult::NeedsHuman { handoff, .. } => {
-                RequestId::new(handoff.handoff_id)
-            }
-            other => panic!("expected the foreground card, got {other:?}"),
-        };
-        assert!(h.codex.finish_turn(&thread, "asked; waiting"));
-        h.until("idle", |host| {
-            host.runtime_of(&thread)
-                .is_some_and(|rt| rt.active_run.is_none())
-        })
-        .await;
+        let (thread, _, card) = h.foreground_card("aa-late-expired", Some(1)).await;
+        h.finish_turn(&thread, "asked; waiting").await;
         // discipline-allow: test-fixed-sleep lets the 1 ms expiresAt pass on the wall clock
         tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         assert!(h.resolve(&thread, &card, "accept").await.is_err());
@@ -624,28 +470,13 @@ mod wake_lifecycle {
     #[tokio::test]
     async fn open_foreground_card_survives_report_wakes_and_turn_end_until_the_person_answers() {
         let h = WakeHarness::open().await;
-        let thread = h.thread("aa-coordinator", "approval-required").await;
-        h.person_says(&thread, "person-1", "use the desktop").await;
-        let caller = h.caller(&thread, None).await;
-        let card = match h.foreground(&caller).await {
-            crate::api::SurfaceResult::NeedsHuman { handoff, .. } => {
-                RequestId::new(handoff.handoff_id)
-            }
-            other => panic!("expected the foreground card, got {other:?}"),
-        };
+        let (thread, caller, card) = h.foreground_card("aa-coordinator", None).await;
         assert!(h.open_ids(&thread).contains(&card));
 
         // The live sequence: the agent ends its turn so the person can click Approve, and a
         // lane's report arrives seconds later and starts the next run; then another one.
-        assert!(
-            h.codex
-                .finish_turn(&thread, "asked for foreground; waiting")
-        );
-        h.until("idle", |host| {
-            host.runtime_of(&thread)
-                .is_some_and(|rt| rt.active_run.is_none())
-        })
-        .await;
+        h.finish_turn(&thread, "asked for foreground; waiting")
+            .await;
         assert!(
             h.open_ids(&thread).contains(&card),
             "dismissed when the asking turn ended: {:?}",
@@ -658,27 +489,17 @@ mod wake_lifecycle {
             h.open_ids(&thread).contains(&card),
             "dismissed when the report started the next run"
         );
-        assert!(h.codex.finish_turn(&thread, "report read"));
-        h.until("idle", |host| {
-            host.runtime_of(&thread)
-                .is_some_and(|rt| rt.active_run.is_none())
-        })
-        .await;
+        h.finish_turn(&thread, "report read").await;
         assert!(h.open_ids(&thread).contains(&card));
         h.wake(&thread, true, "remote-report:corr_cc02:seq:2", None)
             .await;
         let after = h.caller(&thread, Some(&report_run.run_id)).await;
         assert!(h.open_ids(&thread).contains(&card));
-        assert!(h.codex.finish_turn(&thread, "second report read"));
-        h.until("idle", |host| {
-            host.runtime_of(&thread)
-                .is_some_and(|rt| rt.active_run.is_none())
-        })
-        .await;
+        h.finish_turn(&thread, "second report read").await;
 
         // The person approves: the decision is recorded and reaches the thread as its next run.
         h.host
-            .command(WakeHarness::cmd(serde_json::json!({
+            .command(desk_command(serde_json::json!({
                 "type": "resolve_request",
                 "reqId": "res-fg",
                 "clientRequestId": "res-fg-key",
@@ -714,24 +535,8 @@ mod wake_lifecycle {
     #[tokio::test]
     async fn open_foreground_card_closes_on_person_stop() {
         let h = WakeHarness::open().await;
-        let thread = h.thread("aa-stop", "approval-required").await;
-        h.person_says(&thread, "person-1", "use the desktop").await;
-        let caller = h.caller(&thread, None).await;
-        let card = match h.foreground(&caller).await {
-            crate::api::SurfaceResult::NeedsHuman { handoff, .. } => {
-                RequestId::new(handoff.handoff_id)
-            }
-            other => panic!("expected the foreground card, got {other:?}"),
-        };
-        h.host
-            .command(WakeHarness::cmd(serde_json::json!({
-                "type": "stop_thread",
-                "reqId": "stop-1",
-                "clientRequestId": "stop-1",
-                "threadId": thread
-            })))
-            .await
-            .unwrap();
+        let (thread, _, card) = h.foreground_card("aa-stop", None).await;
+        h.stop(&thread, "stop-1").await;
         h.until("card closed by Stop", |host| {
             !host
                 .store()
@@ -750,23 +555,7 @@ mod wake_lifecycle {
     #[tokio::test]
     async fn person_card_left_by_an_ended_run_expires() {
         let h = WakeHarness::open().await;
-        let thread = h.thread("aa-expiry", "approval-required").await;
-        h.person_says(&thread, "person-1", "use the desktop").await;
-        let caller = h.caller(&thread, None).await;
-        let result = crate::mcp::extra_dispatch::handle_host(
-            &h.host,
-            &caller,
-            "computer_use.request",
-            serde_json::json!({"purpose": "drive the desktop", "foreground": true, "timeoutMs": 1}),
-        )
-        .await
-        .unwrap();
-        let card = match result {
-            crate::api::SurfaceResult::NeedsHuman { handoff, .. } => {
-                RequestId::new(handoff.handoff_id)
-            }
-            other => panic!("expected the foreground card, got {other:?}"),
-        };
+        let (thread, caller, card) = h.foreground_card("aa-expiry", Some(1)).await;
         let opened = h
             .host
             .store()
@@ -781,12 +570,7 @@ mod wake_lifecycle {
         crate::bot::expiry::sweep(&h.host).await;
         assert!(h.open_ids(&thread).contains(&card));
 
-        assert!(h.codex.finish_turn(&thread, "asked; waiting"));
-        h.until("idle", |host| {
-            host.runtime_of(&thread)
-                .is_some_and(|rt| rt.active_run.is_none())
-        })
-        .await;
+        h.finish_turn(&thread, "asked; waiting").await;
         assert!(
             h.open_ids(&thread).contains(&card),
             "kept past the run's end"

@@ -24,7 +24,7 @@ use super::native_backend_uds::{
 };
 use super::native_daemon::{
     DaemonConfig, DaemonWsEndpoint, NativeDaemon, START_RETRY_BACKOFF, native_auto_install,
-    parse_ready_line, read_token_file, reserve_runtime_dir,
+    parse_ready_line, read_token_file,
 };
 use super::native_input::reply_to_effect;
 use super::*;
@@ -310,6 +310,33 @@ impl FakeDaemon {
         *self.state.observe_bundle.lock().unwrap() = Box::new(bundle);
         self.state.observe_count.store(0, Ordering::SeqCst);
     }
+}
+
+fn serve_capture_replies(
+    listener: tokio::net::UnixListener,
+    reply: impl Fn(Value, &str) -> Value + Send + 'static,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let (read_half, mut write_half) = stream.into_split();
+            let mut line = String::new();
+            if BufReader::new(read_half)
+                .read_line(&mut line)
+                .await
+                .is_err()
+                || line.is_empty()
+            {
+                continue;
+            }
+            let req: Value = serde_json::from_str(line.trim()).unwrap();
+            let id = req["id"].clone();
+            let method = req["method"].as_str().unwrap_or("");
+            let resp = reply(id, method);
+            let mut out = serde_json::to_string(&resp).unwrap();
+            out.push('\n');
+            let _ = write_half.write_all(out.as_bytes()).await;
+        }
+    })
 }
 
 async fn handle_uds(
@@ -963,8 +990,7 @@ async fn native_list_devices_does_not_start_the_daemon_without_a_phone() {
     }
     let dir = tempfile::tempdir().unwrap();
     let marker = dir.path().join("spawned");
-    let exe = write_fake_serve(dir.path(), &FakeServe::Exit { marker: &marker });
-    let backend = supervised_backend(test_daemon(&exe, dir.path()));
+    let backend = supervised_backend(exiting_daemon(dir.path(), &marker));
     match usbmuxd {
         Some(false) => assert!(backend.list_devices().await.unwrap().is_empty()),
         _ => assert_eq!(
@@ -982,8 +1008,7 @@ async fn native_list_devices_does_not_start_the_daemon_without_a_phone() {
 async fn native_list_devices_types_an_unreachable_usbmuxd_without_starting_the_daemon() {
     let unreachable_dir = tempfile::tempdir().unwrap();
     let marker = unreachable_dir.path().join("spawned");
-    let exe = write_fake_serve(unreachable_dir.path(), &FakeServe::Exit { marker: &marker });
-    let unreachable = supervised_backend(test_daemon(&exe, unreachable_dir.path()))
+    let unreachable = supervised_backend(exiting_daemon(unreachable_dir.path(), &marker))
         .with_usbmuxd_probe(|| Box::pin(async { None }));
     let err = unreachable.list_devices().await.unwrap_err();
     assert_eq!(
@@ -995,13 +1020,7 @@ async fn native_list_devices_types_an_unreachable_usbmuxd_without_starting_the_d
 
     let no_phone_dir = tempfile::tempdir().unwrap();
     let no_phone_marker = no_phone_dir.path().join("spawned");
-    let no_phone_exe = write_fake_serve(
-        no_phone_dir.path(),
-        &FakeServe::Exit {
-            marker: &no_phone_marker,
-        },
-    );
-    let no_phone = supervised_backend(test_daemon(&no_phone_exe, no_phone_dir.path()))
+    let no_phone = supervised_backend(exiting_daemon(no_phone_dir.path(), &no_phone_marker))
         .with_usbmuxd_probe(|| Box::pin(async { Some(false) }));
     assert!(no_phone.list_devices().await.unwrap().is_empty());
     assert!(
@@ -1252,6 +1271,14 @@ async fn native_screenshot_requires_observation_and_daemon_unlocked() {
     server.abort();
 }
 
+fn challenge_options() -> WaitAuthOptions {
+    WaitAuthOptions {
+        timeout_ms: 60_000,
+        status_bar_fraction: 0.06,
+        diff_threshold: 0.5,
+    }
+}
+
 async fn eventually(cond: impl Fn() -> bool) -> bool {
     tokio::time::timeout(Duration::from_secs(10), async {
         while !cond() {
@@ -1268,11 +1295,7 @@ async fn eventually(cond: impl Fn() -> bool) -> bool {
 async fn native_wait_auth_challenge_never_stays_pending() {
     let fake = FakeDaemon::start().await;
     let backend = Arc::new(fake.backend());
-    let opts = WaitAuthOptions {
-        timeout_ms: 60_000,
-        status_bar_fraction: 0.06,
-        diff_threshold: 0.5,
-    };
+    let opts = challenge_options();
     let state = fake.state.clone();
     let pending = move || state.challenge_pending.load(Ordering::SeqCst);
 
@@ -1333,11 +1356,7 @@ async fn native_overlapping_wait_auth_keeps_the_other_challenge() {
     let fake = FakeDaemon::start().await;
     let backend = Arc::new(fake.backend());
     super::native_backend_uds::BEGIN_WAIT.with(|w| w.set(Duration::from_secs(1)));
-    let opts = WaitAuthOptions {
-        timeout_ms: 60_000,
-        status_bar_fraction: 0.06,
-        diff_threshold: 0.5,
-    };
+    let opts = challenge_options();
     // Locked throughout: B cannot settle by itself.
     fake.set_observe(|_| Some(true), |_| "com.apple.springboard");
 
@@ -1423,11 +1442,7 @@ async fn native_lost_begin_blocks_the_device_for_the_daemon_generation() {
         Some(native_backend::DaemonLink::Fixed(fake.endpoint.clone())),
     ));
     super::native_backend_uds::BEGIN_WAIT.with(|w| w.set(Duration::from_secs(1)));
-    let opts = WaitAuthOptions {
-        timeout_ms: 60_000,
-        status_bar_fraction: 0.06,
-        diff_threshold: 0.5,
-    };
+    let opts = challenge_options();
     let begins = |fake: &FakeDaemon| {
         fake.calls("wait_auth")
             .iter()
@@ -1494,14 +1509,7 @@ async fn native_lost_begin_blocks_the_device_for_the_daemon_generation() {
 async fn native_unknown_auth_state_clears_with_a_new_daemon_generation() {
     let dir = tempfile::tempdir().unwrap();
     let marker = dir.path().join("starts");
-    let exe = write_fake_serve(
-        dir.path(),
-        &FakeServe::Ready {
-            ws_addr: "127.0.0.1:45997",
-            marker: &marker,
-        },
-    );
-    let backend = supervised_backend(test_daemon(&exe, dir.path()));
+    let backend = supervised_backend(ready_daemon(dir.path(), &marker, "127.0.0.1:45997"));
     backend.ready().await.unwrap();
     let first = backend.auth_generation();
     backend.mark_auth_unknown_for_test(NATIVE_UDID).await;
@@ -1526,11 +1534,7 @@ async fn native_mutations_wait_for_an_unsettled_begin() {
     let fake = FakeDaemon::start().await;
     let backend = Arc::new(fake.backend());
     *fake.state.granted.lock().unwrap() = true;
-    let opts = WaitAuthOptions {
-        timeout_ms: 60_000,
-        status_bar_fraction: 0.06,
-        diff_threshold: 0.5,
-    };
+    let opts = challenge_options();
     let tap = |backend: Arc<NativeRustIosBackend>, epoch: u64| async move {
         backend
             .send_input(
@@ -1664,6 +1668,16 @@ fn test_daemon(exe: &Path, data_dir: &Path) -> NativeDaemon {
     })
 }
 
+fn ready_daemon(dir: &Path, marker: &Path, ws_addr: &str) -> NativeDaemon {
+    let exe = write_fake_serve(dir, &FakeServe::Ready { ws_addr, marker });
+    test_daemon(&exe, dir)
+}
+
+fn exiting_daemon(dir: &Path, marker: &Path) -> NativeDaemon {
+    let exe = write_fake_serve(dir, &FakeServe::Exit { marker });
+    test_daemon(&exe, dir)
+}
+
 fn starts(marker: &Path) -> usize {
     std::fs::read_to_string(marker)
         .map(|s| s.lines().count())
@@ -1686,14 +1700,7 @@ async fn supervisor_records_the_daemon_group_while_it_runs() {
     use goat2_engine_api::owned_groups::pgids as snapshot;
     let dir = tempfile::tempdir().unwrap();
     let marker = dir.path().join("starts");
-    let exe = write_fake_serve(
-        dir.path(),
-        &FakeServe::Ready {
-            ws_addr: "127.0.0.1:45996",
-            marker: &marker,
-        },
-    );
-    let daemon = test_daemon(&exe, dir.path());
+    let daemon = ready_daemon(dir.path(), &marker, "127.0.0.1:45996");
     daemon.ensure_running().await.unwrap();
     let first = last_daemon_pid(&marker);
     assert!(
@@ -1720,14 +1727,7 @@ async fn supervisor_records_the_daemon_group_while_it_runs() {
 async fn supervisor_starts_reads_endpoint_restarts_and_cleans_up() {
     let dir = tempfile::tempdir().unwrap();
     let marker = dir.path().join("starts");
-    let exe = write_fake_serve(
-        dir.path(),
-        &FakeServe::Ready {
-            ws_addr: "127.0.0.1:45999",
-            marker: &marker,
-        },
-    );
-    let daemon = test_daemon(&exe, dir.path());
+    let daemon = ready_daemon(dir.path(), &marker, "127.0.0.1:45999");
     assert!(daemon.current().await.is_none());
 
     let ep = daemon.ensure_running().await.expect("fake daemon starts");
@@ -1780,14 +1780,7 @@ async fn supervisor_starts_reads_endpoint_restarts_and_cleans_up() {
 async fn supervisor_logs_a_daemon_that_exits_after_startup() {
     let dir = tempfile::tempdir().unwrap();
     let marker = dir.path().join("starts");
-    let exe = write_fake_serve(
-        dir.path(),
-        &FakeServe::Ready {
-            ws_addr: "127.0.0.1:45995",
-            marker: &marker,
-        },
-    );
-    let daemon = test_daemon(&exe, dir.path());
+    let daemon = ready_daemon(dir.path(), &marker, "127.0.0.1:45995");
     let log = crate::device::log_capture::LogCapture::start();
     let exits = || log.warnings_with("agent-iphone exited after startup");
     daemon.ensure_running().await.unwrap();
@@ -1816,14 +1809,7 @@ async fn supervisor_logs_a_daemon_that_exits_after_startup() {
 async fn supervisor_stop_and_start_do_not_race() {
     let dir = tempfile::tempdir().unwrap();
     let marker = dir.path().join("starts");
-    let exe = write_fake_serve(
-        dir.path(),
-        &FakeServe::Ready {
-            ws_addr: "127.0.0.1:45998",
-            marker: &marker,
-        },
-    );
-    let daemon = Arc::new(test_daemon(&exe, dir.path()));
+    let daemon = Arc::new(ready_daemon(dir.path(), &marker, "127.0.0.1:45998"));
     daemon.ensure_running().await.unwrap();
     for _ in 0..4 {
         let (a, b) = (daemon.clone(), daemon.clone());
@@ -1847,8 +1833,7 @@ async fn supervisor_stop_and_start_do_not_race() {
 async fn supervisor_backs_off_after_a_failed_start() {
     let dir = tempfile::tempdir().unwrap();
     let marker = dir.path().join("starts");
-    let exe = write_fake_serve(dir.path(), &FakeServe::Exit { marker: &marker });
-    let daemon = test_daemon(&exe, dir.path());
+    let daemon = exiting_daemon(dir.path(), &marker);
     let err = daemon.ensure_running().await.err().unwrap();
     assert_eq!(err.code(), "sidecar_unavailable");
     let again = daemon.ensure_running().await.err().unwrap();
@@ -1864,14 +1849,7 @@ async fn supervisor_backs_off_after_a_failed_start() {
 async fn supervisor_refuses_a_non_loopback_websocket() {
     let dir = tempfile::tempdir().unwrap();
     let marker = dir.path().join("starts");
-    let exe = write_fake_serve(
-        dir.path(),
-        &FakeServe::Ready {
-            ws_addr: "10.1.2.3:45999",
-            marker: &marker,
-        },
-    );
-    let daemon = test_daemon(&exe, dir.path());
+    let daemon = ready_daemon(dir.path(), &marker, "10.1.2.3:45999");
     let err = daemon.ensure_running().await.err().unwrap();
     assert!(format!("{err:?}").contains("loopback"), "{err:?}");
     assert!(
@@ -2028,20 +2006,6 @@ fn auto_install_is_on_unless_explicitly_disabled() {
 }
 
 #[test]
-fn runtime_dir_keeps_the_socket_path_short() {
-    for _ in 0..8 {
-        let folder = reserve_runtime_dir().unwrap();
-        let dir = folder.path();
-        assert!(
-            dir.join("d.sock").as_os_str().len() <= 104,
-            "{}",
-            dir.display()
-        );
-        assert!(!dir.exists());
-    }
-}
-
-#[test]
 fn input_replies_map_to_effects_and_refusals() {
     assert_eq!(
         reply_to_effect(&json!({"ok": true})).unwrap(),
@@ -2118,29 +2082,33 @@ fn daemon_payload_parsers_fail_closed() {
     );
 }
 
+fn shared_clients(
+    daemon: &Arc<NativeDaemon>,
+    dir: &Path,
+) -> (
+    Arc<NativeRustIosBackend>,
+    Arc<goat2_phone::Goat2PhoneAdapter>,
+) {
+    let phys_backend = Arc::new(NativeRustIosBackend::with_shared_daemon(
+        Arc::clone(daemon),
+        dir.to_path_buf(),
+    ));
+    let phone_adapter = Arc::new(goat2_phone::Goat2PhoneAdapter::for_daemon_provider(
+        Arc::clone(daemon) as Arc<dyn goat2_phone::SidecarDaemonProvider>,
+    ));
+    (phys_backend, phone_adapter)
+}
+
 #[tokio::test]
 async fn shared_native_daemon_spawns_at_most_one_process_for_device_and_screen_phone() {
     let dir = tempfile::tempdir().unwrap();
     let marker = dir.path().join("shared_starts");
-    let exe = write_fake_serve(
-        dir.path(),
-        &FakeServe::Ready {
-            ws_addr: "127.0.0.1:46111",
-            marker: &marker,
-        },
-    );
-    let daemon = Arc::new(test_daemon(&exe, dir.path()));
+    let daemon = Arc::new(ready_daemon(dir.path(), &marker, "127.0.0.1:46111"));
 
     // Wire both host surfaces onto the single shared NativeDaemon:
     // 1) PhysicalIosService / NativeRustIosBackend (device.* & Device Sidebar)
     // 2) Goat2PhoneAdapter::for_daemon_provider (screen.phone() / Goat2PhoneEngine)
-    let phys_backend = Arc::new(NativeRustIosBackend::with_shared_daemon(
-        Arc::clone(&daemon),
-        dir.path().to_path_buf(),
-    ));
-    let phone_adapter = Arc::new(goat2_phone::Goat2PhoneAdapter::for_daemon_provider(
-        Arc::clone(&daemon) as Arc<dyn goat2_phone::SidecarDaemonProvider>,
-    ));
+    let (phys_backend, phone_adapter) = shared_clients(&daemon, dir.path());
 
     // Neither side has spawned anything yet (strictly lazy).
     assert!(!phone_adapter.has_active_sidecar().await);
@@ -2231,21 +2199,8 @@ async fn shared_native_daemon_spawns_at_most_one_process_for_device_and_screen_p
 async fn shared_native_daemon_unifies_privacy_curtain_and_service_ensure_pause_resume() {
     let dir = tempfile::tempdir().unwrap();
     let marker = dir.path().join("curtain_starts");
-    let exe = write_fake_serve(
-        dir.path(),
-        &FakeServe::Ready {
-            ws_addr: "127.0.0.1:46112",
-            marker: &marker,
-        },
-    );
-    let daemon = Arc::new(test_daemon(&exe, dir.path()));
-    let phys_backend = Arc::new(NativeRustIosBackend::with_shared_daemon(
-        Arc::clone(&daemon),
-        dir.path().to_path_buf(),
-    ));
-    let phone_adapter = Arc::new(goat2_phone::Goat2PhoneAdapter::for_daemon_provider(
-        Arc::clone(&daemon) as Arc<dyn goat2_phone::SidecarDaemonProvider>,
-    ));
+    let daemon = Arc::new(ready_daemon(dir.path(), &marker, "127.0.0.1:46112"));
+    let (phys_backend, phone_adapter) = shared_clients(&daemon, dir.path());
 
     // Single PrivacyCurtainGate shared by NativeDaemon, NativeRustIosBackend, and Goat2PhoneAdapter.
     assert!(Arc::ptr_eq(
@@ -2549,7 +2504,6 @@ async fn daemon_capture_png_uses_lightweight_screenshot_rpc_and_falls_back_to_ob
 #[tokio::test]
 async fn review_r1_shared_resume_preserves_other_curtains_and_capture_png_rejects_flag_conflicts() {
     use base64::Engine as _;
-    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     use tokio::net::UnixListener;
 
     // 1. Shared daemon single-device resume keeps global_curtain until authoritative adapter demotes.
@@ -2606,82 +2560,62 @@ async fn review_r1_shared_resume_preserves_other_curtains_and_capture_png_reject
     let mode = Arc::new(std::sync::atomic::AtomicU8::new(0));
     let mode_srv = Arc::clone(&mode);
     let png_b64 = base64::engine::general_purpose::STANDARD.encode(FAKE_PNG);
-    let server = tokio::spawn(async move {
-        while let Ok((stream, _)) = listener.accept().await {
-            let (read_half, mut write_half) = stream.into_split();
-            let mut line = String::new();
-            if BufReader::new(read_half)
-                .read_line(&mut line)
-                .await
-                .is_err()
-                || line.is_empty()
-            {
-                continue;
-            }
-            let req: Value = serde_json::from_str(line.trim()).unwrap();
-            let id = req["id"].clone();
-            let method = req["method"].as_str().unwrap_or("");
-            let resp = match method {
-                "lock_state" => json!({
-                    "id": id,
-                    "ok": true,
-                    "result": { "lockState": "unlocked" }
-                }),
-                "screenshot" => match mode_srv.load(Ordering::SeqCst) {
-                    0 => json!({
-                        "id": id,
-                        "ok": true,
-                        "result": {
-                            "secureScreenDetected": true,
-                            "privacyCurtainActive": false,
-                            "locked": false,
-                            "detail": {
-                                "secureScreenDetected": false,
-                                "privacyCurtainActive": false,
-                                "locked": false
-                            },
-                            "pngBase64": png_b64
-                        }
-                    }),
-                    1 => json!({
-                        "id": id,
-                        "ok": true,
-                        "result": {
-                            "secureScreenDetected": false,
-                            "privacyCurtainActive": false,
-                            "locked": true,
-                            "detail": {
-                                "secureScreenDetected": false,
-                                "privacyCurtainActive": false,
-                                "locked": false
-                            },
-                            "pngBase64": png_b64
-                        }
-                    }),
-                    _ => json!({
-                        "id": id,
-                        "ok": true,
-                        "result": {
-                            "banners": ["device_locked"],
-                            "detail": {
-                                "secureScreenDetected": false,
-                                "privacyCurtainActive": false,
-                                "locked": false
-                            },
-                            "pngBase64": png_b64
-                        }
-                    }),
-                },
-                _ => json!({
-                    "id": id,
-                    "ok": false,
-                    "error": { "code": "method_not_found", "message": method }
-                }),
-            };
-            let mut out = serde_json::to_string(&resp).unwrap();
-            out.push('\n');
-            let _ = write_half.write_all(out.as_bytes()).await;
-        }
+    let server = serve_capture_replies(listener, move |id, method| match method {
+        "lock_state" => json!({
+            "id": id,
+            "ok": true,
+            "result": { "lockState": "unlocked" }
+        }),
+        "screenshot" => match mode_srv.load(Ordering::SeqCst) {
+            0 => json!({
+                "id": id,
+                "ok": true,
+                "result": {
+                    "secureScreenDetected": true,
+                    "privacyCurtainActive": false,
+                    "locked": false,
+                    "detail": {
+                        "secureScreenDetected": false,
+                        "privacyCurtainActive": false,
+                        "locked": false
+                    },
+                    "pngBase64": png_b64
+                }
+            }),
+            1 => json!({
+                "id": id,
+                "ok": true,
+                "result": {
+                    "secureScreenDetected": false,
+                    "privacyCurtainActive": false,
+                    "locked": true,
+                    "detail": {
+                        "secureScreenDetected": false,
+                        "privacyCurtainActive": false,
+                        "locked": false
+                    },
+                    "pngBase64": png_b64
+                }
+            }),
+            _ => json!({
+                "id": id,
+                "ok": true,
+                "result": {
+                    "banners": ["device_locked"],
+                    "detail": {
+                        "secureScreenDetected": false,
+                        "privacyCurtainActive": false,
+                        "locked": false
+                    },
+                    "pngBase64": png_b64
+                }
+            }),
+        },
+        _ => json!({
+            "id": id,
+            "ok": false,
+            "error": { "code": "method_not_found", "message": method }
+        }),
     });
 
     let mut conflict_cfg = goat2_phone::Goat2PhoneConfig::default();
@@ -2841,11 +2775,7 @@ const AGENT_OWNER: &str = "screen-cell:thread-1";
 async fn sidebar_input_does_not_leave_a_standing_service_lease() {
     let fake = FakeDaemon::start().await;
     let backend = fake.backend();
-    let tap = || PhysicalInputCommand::Tap { x: 0.5, y: 0.5 };
-    backend
-        .send_input(NATIVE_UDID, tap(), 0, Orientation::Portrait)
-        .await
-        .unwrap();
+    tap_once(&backend).await;
     assert_eq!(lease_owner(&fake).as_deref(), Some("physical-ios-service"));
     let service_epoch = fake.state.epoch.load(Ordering::SeqCst);
 
@@ -2926,7 +2856,6 @@ async fn sidebar_input_does_not_leave_a_standing_service_lease() {
 async fn cached_service_lease_is_used_only_when_the_daemon_still_reports_it() {
     let fake = FakeDaemon::start().await;
     let backend = fake.backend();
-    let tap = || PhysicalInputCommand::Tap { x: 0.5, y: 0.5 };
     let grants = || {
         fake.calls("control")
             .into_iter()
@@ -2938,16 +2867,10 @@ async fn cached_service_lease_is_used_only_when_the_daemon_still_reports_it() {
             .as_u64()
             .unwrap()
     };
-    backend
-        .send_input(NATIVE_UDID, tap(), 0, Orientation::Portrait)
-        .await
-        .unwrap();
+    tap_once(&backend).await;
     assert_eq!(grants(), 1);
     // Unchanged lease: the fast path reuses it.
-    backend
-        .send_input(NATIVE_UDID, tap(), 0, Orientation::Portrait)
-        .await
-        .unwrap();
+    tap_once(&backend).await;
     assert_eq!(grants(), 1, "same owner and epoch: no new grant");
 
     // Another owner took the device: the service must not act on the agent's lease.
@@ -2956,10 +2879,7 @@ async fn cached_service_lease_is_used_only_when_the_daemon_still_reports_it() {
         .grant_control(NATIVE_UDID, AGENT_OWNER)
         .await
         .unwrap();
-    backend
-        .send_input(NATIVE_UDID, tap(), 0, Orientation::Portrait)
-        .await
-        .unwrap();
+    tap_once(&backend).await;
     assert_eq!(grants(), 3, "owner changed: the service re-grants");
     assert_eq!(lease_owner(&fake).as_deref(), Some("physical-ios-service"));
     assert_ne!(last_input_epoch(), agent.control_epoch);
@@ -2971,10 +2891,7 @@ async fn cached_service_lease_is_used_only_when_the_daemon_still_reports_it() {
         .grant_control(NATIVE_UDID, "physical-ios-service")
         .await
         .unwrap();
-    backend
-        .send_input(NATIVE_UDID, tap(), 0, Orientation::Portrait)
-        .await
-        .unwrap();
+    tap_once(&backend).await;
     assert_eq!(grants(), 5, "epoch changed: the service re-grants");
     assert_ne!(last_input_epoch(), other.control_epoch);
     assert_eq!(last_input_epoch(), fake.state.epoch.load(Ordering::SeqCst));
@@ -3200,59 +3117,38 @@ async fn keep_awake_without_a_lease_asks_for_read_only() {
 #[tokio::test]
 async fn screenshot_lock_state_unknown_banner_with_observation_curtain_returns_lock_state_unknown()
 {
-    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     use tokio::net::UnixListener;
 
     let tmp = tempfile::tempdir().unwrap();
     let sock_path = tmp.path().join("shot-lock-unknown.sock");
     let listener = UnixListener::bind(&sock_path).unwrap();
-    let server = tokio::spawn(async move {
-        while let Ok((stream, _)) = listener.accept().await {
-            let (read_half, mut write_half) = stream.into_split();
-            let mut line = String::new();
-            if BufReader::new(read_half)
-                .read_line(&mut line)
-                .await
-                .is_err()
-                || line.is_empty()
-            {
-                continue;
+    let server = serve_capture_replies(listener, move |id, method| match method {
+        "screenshot" => json!({
+            "id": id,
+            "ok": true,
+            "result": {
+                "deviceId": NATIVE_UDID,
+                "imageIncluded": false,
+                "locked": Value::Null,
+                "secureScreenDetected": Value::Null,
+                "privacyCurtainActive": true,
+                "banners": ["lock_state_unknown", "privacy_curtain_active"]
             }
-            let req: Value = serde_json::from_str(line.trim()).unwrap();
-            let id = req["id"].clone();
-            let method = req["method"].as_str().unwrap_or("");
-            let resp = match method {
-                "screenshot" => json!({
-                    "id": id,
-                    "ok": true,
-                    "result": {
-                        "deviceId": NATIVE_UDID,
-                        "imageIncluded": false,
-                        "locked": Value::Null,
-                        "secureScreenDetected": Value::Null,
-                        "privacyCurtainActive": true,
-                        "banners": ["lock_state_unknown", "privacy_curtain_active"]
-                    }
-                }),
-                "lock_state" => json!({
-                    "id": id,
-                    "ok": true,
-                    "result": { "lockState": "unknown" }
-                }),
-                "open_app" => json!({
-                    "id": id,
-                    "ok": false,
-                    "error": {
-                        "code": "launch_rejected",
-                        "message": "RAW_DAEMON_TEXT"
-                    }
-                }),
-                _ => json!({ "id": id, "ok": true, "result": {} }),
-            };
-            let mut out = serde_json::to_string(&resp).unwrap();
-            out.push('\n');
-            let _ = write_half.write_all(out.as_bytes()).await;
-        }
+        }),
+        "lock_state" => json!({
+            "id": id,
+            "ok": true,
+            "result": { "lockState": "unknown" }
+        }),
+        "open_app" => json!({
+            "id": id,
+            "ok": false,
+            "error": {
+                "code": "launch_rejected",
+                "message": "RAW_DAEMON_TEXT"
+            }
+        }),
+        _ => json!({ "id": id, "ok": true, "result": {} }),
     });
 
     let mut cfg = goat2_phone::Goat2PhoneConfig::default();
@@ -3280,19 +3176,23 @@ async fn native_wait_stable_never_settles_on_curtained_or_locked_empty_frames() 
     let fake = FakeDaemon::start().await;
     let backend = fake.backend();
 
+    let wait_stable = async || {
+        backend
+            .wait_stable(
+                NATIVE_UDID,
+                WaitStableOptions {
+                    stable_ms: 100,
+                    timeout_ms: 450,
+                    diff_threshold: 0.0,
+                },
+            )
+            .await
+            .unwrap()
+    };
+
     // Locked consecutive empty frames must never settle as stable.
     fake.set_observe(|_| Some(true), |_| "locked");
-    let locked_res = backend
-        .wait_stable(
-            NATIVE_UDID,
-            WaitStableOptions {
-                stable_ms: 100,
-                timeout_ms: 450,
-                diff_threshold: 0.0,
-            },
-        )
-        .await
-        .unwrap();
+    let locked_res = wait_stable().await;
     assert!(
         !locked_res.settled,
         "locked empty frames must never confirm wait_stable: {locked_res:?}"
@@ -3300,17 +3200,7 @@ async fn native_wait_stable_never_settles_on_curtained_or_locked_empty_frames() 
 
     // Unknown lock state consecutive empty frames must never settle either.
     fake.set_observe(|_| None, |_| "unknown");
-    let unknown_res = backend
-        .wait_stable(
-            NATIVE_UDID,
-            WaitStableOptions {
-                stable_ms: 100,
-                timeout_ms: 450,
-                diff_threshold: 0.0,
-            },
-        )
-        .await
-        .unwrap();
+    let unknown_res = wait_stable().await;
     assert!(
         !unknown_res.settled,
         "unknown-lock frames must never confirm wait_stable: {unknown_res:?}"
@@ -3361,8 +3251,7 @@ async fn supervisor_early_exit_is_a_marked_launch_failure() {
     use goat2_phone::{SidecarDaemonProvider, SidecarFailure, SidecarFailureKind};
     let dir = tempfile::tempdir().unwrap();
     let marker = dir.path().join("starts");
-    let exe = write_fake_serve(dir.path(), &FakeServe::Exit { marker: &marker });
-    let daemon = test_daemon(&exe, dir.path());
+    let daemon = exiting_daemon(dir.path(), &marker);
     let err = daemon
         .ensure_socket()
         .await

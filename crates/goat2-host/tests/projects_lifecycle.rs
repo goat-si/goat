@@ -41,10 +41,23 @@ use goat2_host::store::ThreadStore;
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::Message;
 
-async fn until(
-    ws: &mut (impl StreamExt<Item = Result<Message, tokio_tungstenite::tungstenite::Error>> + Unpin),
-    pred: impl Fn(&Value) -> bool,
-) -> Value {
+type Socket =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+async fn start_server(dir: &Path, script: FakeScript) -> goat2_host::server::Running {
+    goat2_host::server::start_with_engine(host_config(dir), Some(Arc::new(FakeEngine::new(script))))
+        .await
+        .unwrap()
+}
+
+async fn connect(running: &goat2_host::server::Running) -> Socket {
+    tokio_tungstenite::connect_async(format!("{}?token=ui-secret", running.ready.ws_url))
+        .await
+        .unwrap()
+        .0
+}
+
+async fn until(ws: &mut Socket, pred: impl Fn(&Value) -> bool) -> Value {
     loop {
         let msg = tokio::time::timeout(Duration::from_secs(30), ws.next())
             .await
@@ -60,15 +73,7 @@ async fn until(
     }
 }
 
-async fn ws_cmd(
-    ws: &mut (
-             impl SinkExt<Message, Error = tokio_tungstenite::tungstenite::Error>
-             + StreamExt<Item = Result<Message, tokio_tungstenite::tungstenite::Error>>
-             + Unpin
-         ),
-    req_id: &str,
-    mut frame: Value,
-) -> Value {
+async fn ws_cmd(ws: &mut Socket, req_id: &str, mut frame: Value) -> Value {
     frame["reqId"] = json!(req_id);
     ws.send(Message::text(frame.to_string())).await.unwrap();
     let reply = until(ws, |f| {
@@ -94,6 +99,84 @@ fn host_config(data_dir: &Path) -> HostConfig {
         owner: Default::default(),
         owner_id: None,
     }
+}
+
+fn project_thread(title: &str, kind: ThreadKind, project: ProjectId, cwd: &Path) -> ThreadCreated {
+    ThreadCreated {
+        capability_ceiling: None,
+        kind,
+        title: title.into(),
+        project_id: Some(project),
+        bot_id: None,
+        parent: None,
+        launched_by: None,
+        side_chat_of: None,
+        forked_from: None,
+        engine_ref: None,
+        workspace: None,
+        client_request_id: None,
+        request_hash: None,
+        engine: example_engine(cwd),
+        follow_up_mode: FollowUpMode::Steer,
+        bot_work_kind: None,
+        google_workspace_connectors: None,
+    }
+}
+
+fn user_start(key: &str, project: Option<&str>, text: Option<&str>) -> Value {
+    let mut frame = json!({
+        "type": "start_thread",
+        "clientRequestId": key,
+        "kind": "user",
+        "modelSelection": {"instanceId": "codex", "model": "gpt-5"}
+    });
+    if let Some(project) = project {
+        frame["projectId"] = project.into();
+    }
+    if let Some(text) = text {
+        frame["text"] = text.into();
+    }
+    frame
+}
+
+fn followup(tid: &ThreadId, req: &str, key: &str, text: &str) -> goat2_contracts::ClientFrame {
+    serde_json::from_value(json!({
+        "type": "send_input",
+        "reqId": req,
+        "clientRequestId": key,
+        "threadId": tid,
+        "text": text,
+        "mode": "followup"
+    }))
+    .unwrap()
+}
+
+#[cfg(unix)]
+fn stop(tid: &ThreadId, req: &str, key: &str) -> goat2_contracts::ClientFrame {
+    serde_json::from_value(json!({
+        "type": "stop_thread",
+        "reqId": req,
+        "clientRequestId": key,
+        "threadId": tid
+    }))
+    .unwrap()
+}
+
+#[cfg(unix)]
+async fn settle(
+    host: &Host,
+    tid: &ThreadId,
+    settled_at: Option<&str>,
+) -> goat2_contracts::ThreadCard {
+    host.organize(
+        tid,
+        goat2_host::thread_actions::OrganizeOp::Settle {
+            settled_at: settled_at.map(Into::into),
+            expected_latest_run_id: None,
+        },
+    )
+    .await
+    .unwrap()
 }
 
 fn example_engine(cwd: &Path) -> goat2_contracts::EngineConfig {
@@ -176,12 +259,12 @@ async fn poll_file(path: &Path, timeout: Duration) -> Option<String> {
 async fn poll_observed_check(
     host: &Host,
     thread_id: &ThreadId,
-    run_id: &RunId,
     timeout: Duration,
 ) -> ObservedCheckState {
+    let run_id = wait_for_run_finished(host, thread_id, timeout).await;
     let deadline = tokio::time::Instant::now() + timeout;
     loop {
-        let state = host.observed_check(thread_id, run_id);
+        let state = host.observed_check(thread_id, &run_id);
         if !state.pending {
             return state;
         }
@@ -233,15 +316,9 @@ async fn concurrent_create_projects_survive_host_restart() {
     for root in &roots {
         std::fs::create_dir(root).unwrap();
     }
-    let running = goat2_host::server::start_with_engine(
-        host_config(dir.path()),
-        Some(Arc::new(FakeEngine::new(FakeScript::default()))),
-    )
-    .await
-    .unwrap();
-    let url = format!("{}?token=ui-secret", running.ready.ws_url);
-    let (mut first_ws, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
-    let (mut second_ws, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
+    let running = start_server(dir.path(), FakeScript::default()).await;
+    let mut first_ws = connect(&running).await;
+    let mut second_ws = connect(&running).await;
 
     let (first, second) = tokio::join!(
         ws_cmd(
@@ -264,16 +341,8 @@ async fn concurrent_create_projects_survive_host_restart() {
     drop(first_ws);
     drop(second_ws);
     running.shutdown().await;
-    let restarted = goat2_host::server::start_with_engine(
-        host_config(dir.path()),
-        Some(Arc::new(FakeEngine::new(FakeScript::default()))),
-    )
-    .await
-    .unwrap();
-    let (mut ws, _) =
-        tokio_tungstenite::connect_async(format!("{}?token=ui-secret", restarted.ready.ws_url))
-            .await
-            .unwrap();
+    let restarted = start_server(dir.path(), FakeScript::default()).await;
+    let mut ws = connect(&restarted).await;
     ws.send(Message::text(
         json!({"type":"subscribe_projects", "subId":"after-restart"}).to_string(),
     ))
@@ -292,24 +361,20 @@ async fn concurrent_create_projects_survive_host_restart() {
 #[tokio::test]
 async fn title_only_create_scaffolds_git_repo_and_replays_idempotently() {
     let dir = tempfile::tempdir().unwrap();
-    let running = goat2_host::server::start_with_engine(
-        host_config(dir.path()),
-        Some(Arc::new(FakeEngine::new(FakeScript::default()))),
-    )
-    .await
-    .unwrap();
-    let (mut ws, _) =
-        tokio_tungstenite::connect_async(format!("{}?token=ui-secret", running.ready.ws_url))
-            .await
-            .unwrap();
+    let running = start_server(dir.path(), FakeScript::default()).await;
+    let mut ws = connect(&running).await;
 
-    let first = ws_cmd(
-        &mut ws,
-        "r1",
-        json!({"type":"create_project","clientRequestId":"k-title-1","title":"My Demo App"}),
-    )
-    .await;
-    assert_eq!(first["ok"], true, "{first}");
+    let mut create = async |req: &str, key: &str| {
+        let result = ws_cmd(
+            &mut ws,
+            req,
+            json!({"type":"create_project","clientRequestId":key,"title":"My Demo App"}),
+        )
+        .await;
+        assert_eq!(result["ok"], true, "{result}");
+        result
+    };
+    let first = create("r1", "k-title-1").await;
     let created = &first["value"]["projectCreated"];
     assert_eq!(created["title"], "My Demo App");
     let root = Path::new(created["workspaceRoot"].as_str().unwrap());
@@ -322,23 +387,11 @@ async fn title_only_create_scaffolds_git_repo_and_replays_idempotently() {
     );
 
     // Keyed retry replays the exact same project without creating a second folder.
-    let retry = ws_cmd(
-        &mut ws,
-        "r2",
-        json!({"type":"create_project","clientRequestId":"k-title-1","title":"My Demo App"}),
-    )
-    .await;
-    assert_eq!(retry["ok"], true, "{retry}");
+    let retry = create("r2", "k-title-1").await;
     assert_eq!(retry["value"]["projectCreated"], *created);
 
     // Second title-only project with same title claims `-2`.
-    let second = ws_cmd(
-        &mut ws,
-        "r3",
-        json!({"type":"create_project","clientRequestId":"k-title-2","title":"My Demo App"}),
-    )
-    .await;
-    assert_eq!(second["ok"], true, "{second}");
+    let second = create("r3", "k-title-2").await;
     let second_root = second["value"]["projectCreated"]["workspaceRoot"]
         .as_str()
         .unwrap();
@@ -365,19 +418,15 @@ async fn force_delete_project_deletes_idle_archived_and_running_threads() {
     let dir = tempfile::tempdir().unwrap();
     let repo = dir.path().join("repo");
     std::fs::create_dir_all(&repo).unwrap();
-    let running = goat2_host::server::start_with_engine(
-        host_config(dir.path()),
-        Some(Arc::new(FakeEngine::new(FakeScript {
+    let running = start_server(
+        dir.path(),
+        FakeScript {
             auto_finish: false,
             ..Default::default()
-        }))),
+        },
     )
-    .await
-    .unwrap();
-    let (mut ws, _) =
-        tokio_tungstenite::connect_async(format!("{}?token=ui-secret", running.ready.ws_url))
-            .await
-            .unwrap();
+    .await;
+    let mut ws = connect(&running).await;
 
     let created = ws_cmd(
         &mut ws,
@@ -391,54 +440,20 @@ async fn force_delete_project_deletes_idle_archived_and_running_threads() {
         .unwrap()
         .to_owned();
 
+    let mut start = async |req: &str, key: &str, text: Option<&str>| {
+        let result = ws_cmd(&mut ws, req, user_start(key, Some(&project_id), text)).await;
+        assert_eq!(result["ok"], true, "{result}");
+        result["value"]["threadId"].as_str().unwrap().to_owned()
+    };
+
     // Thread 1: idle
-    let t1 = ws_cmd(
-        &mut ws,
-        "t1",
-        json!({
-            "type": "start_thread",
-            "clientRequestId": "k-thread-1",
-            "kind": "user",
-            "projectId": project_id,
-            "modelSelection": {"instanceId": "codex", "model": "gpt-5"}
-        }),
-    )
-    .await;
-    assert_eq!(t1["ok"], true, "{t1}");
-    let t1_id = t1["value"]["threadId"].as_str().unwrap().to_owned();
+    let t1_id = start("t1", "k-thread-1", None).await;
 
     // Thread 2: actively running (auto_finish: false)
-    let t2 = ws_cmd(
-        &mut ws,
-        "t2",
-        json!({
-            "type": "start_thread",
-            "clientRequestId": "k-thread-2",
-            "kind": "user",
-            "projectId": project_id,
-            "text": "keep running",
-            "modelSelection": {"instanceId": "codex", "model": "gpt-5"}
-        }),
-    )
-    .await;
-    assert_eq!(t2["ok"], true, "{t2}");
-    let t2_id = t2["value"]["threadId"].as_str().unwrap().to_owned();
+    let t2_id = start("t2", "k-thread-2", Some("keep running")).await;
 
     // Thread 3: archived
-    let t3 = ws_cmd(
-        &mut ws,
-        "t3",
-        json!({
-            "type": "start_thread",
-            "clientRequestId": "k-thread-3",
-            "kind": "user",
-            "projectId": project_id,
-            "modelSelection": {"instanceId": "codex", "model": "gpt-5"}
-        }),
-    )
-    .await;
-    assert_eq!(t3["ok"], true, "{t3}");
-    let t3_id = t3["value"]["threadId"].as_str().unwrap().to_owned();
+    let t3_id = start("t3", "k-thread-3", None).await;
     let arch = ws_cmd(
         &mut ws,
         "a3",
@@ -447,36 +462,24 @@ async fn force_delete_project_deletes_idle_archived_and_running_threads() {
     .await;
     assert_eq!(arch["ok"], true, "{arch}");
 
+    let mut delete = async |req: &str, key: &str, force: bool| {
+        ws_cmd(&mut ws, req, json!({"type":"delete_project","clientRequestId":key,"projectId":project_id,"force":force})).await
+    };
     // Without force -> project_not_empty.
-    let unforced = ws_cmd(
-        &mut ws,
-        "d1",
-        json!({"type":"delete_project","clientRequestId":"k-del-no","projectId":project_id,"force":false}),
-    )
-    .await;
+    let unforced = delete("d1", "k-del-no", false).await;
     assert_eq!(
         unforced["error"]["reason"], "project_not_empty",
         "{unforced}"
     );
 
     // With force -> stops running thread, deletes all threads, soft-deletes project, leaves folder on disk.
-    let forced = ws_cmd(
-        &mut ws,
-        "d2",
-        json!({"type":"delete_project","clientRequestId":"k-del-yes","projectId":project_id,"force":true}),
-    )
-    .await;
+    let forced = delete("d2", "k-del-yes", true).await;
     assert_eq!(forced["ok"], true, "{forced}");
     assert!(forced["value"]["project"]["deletedAt"].is_string());
     assert!(repo.is_dir(), "workspace folder stays on disk");
 
     // Keyed retry replays the deleted project.
-    let retry = ws_cmd(
-        &mut ws,
-        "d3",
-        json!({"type":"delete_project","clientRequestId":"k-del-yes","projectId":project_id,"force":true}),
-    )
-    .await;
+    let retry = delete("d3", "k-del-yes", true).await;
     assert_eq!(retry["ok"], true, "{retry}");
     assert_eq!(retry["value"]["project"], forced["value"]["project"]);
 
@@ -499,16 +502,8 @@ async fn corrupt_projects_json_is_handled_gracefully_without_overwriting() {
     let corrupt_bytes = b"{not valid json!!!";
     std::fs::write(&corrupt_path, corrupt_bytes).unwrap();
 
-    let running = goat2_host::server::start_with_engine(
-        host_config(dir.path()),
-        Some(Arc::new(FakeEngine::new(FakeScript::default()))),
-    )
-    .await
-    .unwrap();
-    let (mut ws, _) =
-        tokio_tungstenite::connect_async(format!("{}?token=ui-secret", running.ready.ws_url))
-            .await
-            .unwrap();
+    let running = start_server(dir.path(), FakeScript::default()).await;
+    let mut ws = connect(&running).await;
 
     // subscribe_projects returns not_available error without closing WS.
     ws.send(Message::text(
@@ -529,35 +524,14 @@ async fn corrupt_projects_json_is_handled_gracefully_without_overwriting() {
     assert_eq!(create["error"]["reason"], "not_available", "{create}");
 
     // start_thread with projectId returns not_available.
-    let with_project = ws_cmd(
-        &mut ws,
-        "s0",
-        json!({
-            "type": "start_thread",
-            "clientRequestId": "k-thread-proj",
-            "kind": "user",
-            "projectId": "p1",
-            "modelSelection": {"instanceId": "codex", "model": "gpt-5"}
-        }),
-    )
-    .await;
+    let with_project = ws_cmd(&mut ws, "s0", user_start("k-thread-proj", Some("p1"), None)).await;
     assert_eq!(
         with_project["error"]["reason"], "not_available",
         "{with_project}"
     );
 
     // Non-project threads still work!
-    let thread = ws_cmd(
-        &mut ws,
-        "s1",
-        json!({
-            "type": "start_thread",
-            "clientRequestId": "k-thread",
-            "kind": "user",
-            "modelSelection": {"instanceId": "codex", "model": "gpt-5"}
-        }),
-    )
-    .await;
+    let thread = ws_cmd(&mut ws, "s1", user_start("k-thread", None, None)).await;
     assert_eq!(thread["ok"], true, "{thread}");
 
     // Corrupt file on disk was never modified or deleted.
@@ -624,11 +598,24 @@ async fn corrupt_projects_json_is_handled_gracefully_without_overwriting() {
 }
 
 #[cfg(unix)]
+type ScriptThread = (ThreadId, Option<PathBuf>, Option<ParentRef>, ThreadKind);
+
+#[cfg(unix)]
+fn user_thread(id: &ThreadId, wt: Option<&Path>) -> ScriptThread {
+    (
+        id.clone(),
+        wt.map(Path::to_path_buf),
+        None,
+        ThreadKind::User,
+    )
+}
+
+#[cfg(unix)]
 fn setup_script_host_with_engine(
     root: &Path,
     repo: &Path,
     scripts: Vec<ProjectScript>,
-    threads: Vec<(ThreadId, Option<PathBuf>, Option<ParentRef>, ThreadKind)>,
+    threads: Vec<ScriptThread>,
     timeout: Option<Duration>,
     fake_script: FakeScript,
 ) -> (Host, Arc<FakeEngine>) {
@@ -653,23 +640,9 @@ fn setup_script_host_with_engine(
             .create(
                 &thread_id,
                 ThreadCreated {
-                    capability_ceiling: None,
-                    kind,
-                    title: thread_id.as_str().to_owned(),
-                    project_id: Some(ProjectId::new("p1")),
-                    bot_id: None,
                     parent,
-                    launched_by: None,
-                    side_chat_of: None,
-                    forked_from: None,
-                    engine_ref: None,
                     workspace: Some(wt_workspace(repo, wt.as_deref())),
-                    client_request_id: None,
-                    request_hash: None,
-                    engine: example_engine(cwd),
-                    follow_up_mode: FollowUpMode::Steer,
-                    bot_work_kind: None,
-                    google_workspace_connectors: None,
+                    ..project_thread(thread_id.as_str(), kind, ProjectId::new("p1"), cwd)
                 },
             )
             .unwrap();
@@ -702,7 +675,7 @@ fn setup_script_host(
     root: &Path,
     repo: &Path,
     scripts: Vec<ProjectScript>,
-    threads: Vec<(ThreadId, Option<PathBuf>, Option<ParentRef>, ThreadKind)>,
+    threads: Vec<ScriptThread>,
     timeout: Option<Duration>,
     fake_script: FakeScript,
 ) -> Host {
@@ -730,21 +703,13 @@ async fn run_on_settle_executes_in_worktree_with_v1_env_and_dedupes() {
         root,
         &repo,
         vec![mk_script("clean", &cmd, Some(true), None, None)],
-        vec![(tid.clone(), Some(wt.clone()), None, ThreadKind::User)],
+        vec![user_thread(&tid, Some(&wt))],
         None,
         FakeScript::default(),
     );
     host.start(&[]).await.unwrap();
 
-    host.organize(
-        &tid,
-        goat2_host::thread_actions::OrganizeOp::Settle {
-            settled_at: None,
-            expected_latest_run_id: None,
-        },
-    )
-    .await
-    .unwrap();
+    settle(&host, &tid, None).await;
 
     let written = poll_file(&marker, Duration::from_secs(10))
         .await
@@ -754,46 +719,26 @@ async fn run_on_settle_executes_in_worktree_with_v1_env_and_dedupes() {
     assert_eq!(written, format!("{real_wt}|{real_repo}|{real_wt}|unset|1"));
 
     // Repeating settle with unchanged settledAt is a no-op and must NOT run the script a second time.
-    host.organize(
-        &tid,
-        goat2_host::thread_actions::OrganizeOp::Settle {
-            settled_at: None,
-            expected_latest_run_id: None,
-        },
-    )
-    .await
-    .unwrap();
+    settle(&host, &tid, None).await;
     // Unsettle and re-settle with a *new* settledAt: proves runOnSettle runs again for a new settlement.
     host.organize(&tid, goat2_host::thread_actions::OrganizeOp::Unsettle)
         .await
         .unwrap();
-    host.organize(
-        &tid,
-        goat2_host::thread_actions::OrganizeOp::Settle {
-            settled_at: Some("2026-12-01T12:00:00.000Z".into()),
-            expected_latest_run_id: None,
-        },
-    )
-    .await
-    .unwrap();
+    settle(&host, &tid, Some("2026-12-01T12:00:00.000Z")).await;
     // Poll until count_file has 2 lines (first settle + re-settle, proving the duplicate settle ran 0 times).
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-    loop {
+    wait_until(Duration::from_secs(10), "re-settle run", || {
         let lines = std::fs::read_to_string(&count_file).unwrap_or_default();
-        if lines.lines().count() >= 2 {
-            assert_eq!(
-                lines.lines().count(),
-                2,
-                "duplicate settle must be deduped: {lines:?}"
-            );
-            break;
+        if lines.lines().count() < 2 {
+            return false;
         }
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "timed out waiting for re-settle run"
+        assert_eq!(
+            lines.lines().count(),
+            2,
+            "duplicate settle must be deduped: {lines:?}"
         );
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+        true
+    })
+    .await;
 }
 
 #[cfg(unix)]
@@ -827,31 +772,11 @@ async fn run_on_settle_fires_on_auto_settle_and_respects_v1_guards() {
         &repo,
         vec![mk_script("clean", &cmd, Some(true), None, None)],
         vec![
-            (
-                t_auto.clone(),
-                Some(wt_auto.clone()),
-                None,
-                ThreadKind::User,
-            ),
-            (t_local.clone(), None, None, ThreadKind::User),
-            (
-                t_shared_1.clone(),
-                Some(wt_shared.clone()),
-                None,
-                ThreadKind::User,
-            ),
-            (
-                t_shared_2.clone(),
-                Some(wt_shared.clone()),
-                None,
-                ThreadKind::User,
-            ),
-            (
-                t_sub_parent.clone(),
-                Some(wt_sub.clone()),
-                None,
-                ThreadKind::User,
-            ),
+            user_thread(&t_auto, Some(&wt_auto)),
+            user_thread(&t_local, None),
+            user_thread(&t_shared_1, Some(&wt_shared)),
+            user_thread(&t_shared_2, Some(&wt_shared)),
+            user_thread(&t_sub_parent, Some(&wt_sub)),
             (
                 t_sub_child.clone(),
                 Some(wt_sub.clone()),
@@ -862,12 +787,7 @@ async fn run_on_settle_fires_on_auto_settle_and_respects_v1_guards() {
                 }),
                 ThreadKind::Worker,
             ),
-            (
-                t_missing.clone(),
-                Some(wt_missing.clone()),
-                None,
-                ThreadKind::User,
-            ),
+            user_thread(&t_missing, Some(&wt_missing)),
         ],
         None,
         FakeScript::default(),
@@ -875,29 +795,11 @@ async fn run_on_settle_fires_on_auto_settle_and_respects_v1_guards() {
     host.start(&[]).await.unwrap();
 
     // 1. Shared checkout (no worktreePath) skips runOnSettle.
-    let c_local = host
-        .organize(
-            &t_local,
-            goat2_host::thread_actions::OrganizeOp::Settle {
-                settled_at: None,
-                expected_latest_run_id: None,
-            },
-        )
-        .await
-        .unwrap();
+    let c_local = settle(&host, &t_local, None).await;
     assert_eq!(c_local.settled_override, Some(SettledOverride::Settled));
 
     // 2. Missing worktree skips runOnSettle gracefully without failing settle.
-    let c_missing = host
-        .organize(
-            &t_missing,
-            goat2_host::thread_actions::OrganizeOp::Settle {
-                settled_at: None,
-                expected_latest_run_id: None,
-            },
-        )
-        .await
-        .unwrap();
+    let c_missing = settle(&host, &t_missing, None).await;
     assert_eq!(c_missing.settled_override, Some(SettledOverride::Settled));
 
     // 3. Shared worktree with another unsettled thread (t_shared_2 kept unsettled via auto-settle off) skips runOnSettle.
@@ -907,15 +809,7 @@ async fn run_on_settle_fires_on_auto_settle_and_respects_v1_guards() {
     )
     .await
     .unwrap();
-    host.organize(
-        &t_shared_1,
-        goat2_host::thread_actions::OrganizeOp::Settle {
-            settled_at: None,
-            expected_latest_run_id: None,
-        },
-    )
-    .await
-    .unwrap();
+    settle(&host, &t_shared_1, None).await;
 
     // 4. Subagent sharing a worktree with another thread (even archived/settled) skips runOnSettle.
     let _ = host.store().append(
@@ -925,15 +819,7 @@ async fn run_on_settle_fires_on_auto_settle_and_respects_v1_guards() {
             ..Default::default()
         }))],
     );
-    host.organize(
-        &t_sub_child,
-        goat2_host::thread_actions::OrganizeOp::Settle {
-            settled_at: None,
-            expected_latest_run_id: None,
-        },
-    )
-    .await
-    .unwrap();
+    settle(&host, &t_sub_child, None).await;
 
     // 5. Auto-settle triggers runOnSettle on t_auto (and non-zero exit 7 does NOT roll back settle).
     let settled_count = host.sweep_auto_settle_after(Duration::ZERO).await;
@@ -990,20 +876,10 @@ async fn run_as_check_records_exit_code_redacted_output_and_handles_shared_missi
         &repo,
         vec![mk_script("check", cmd, None, Some(true), None)],
         vec![
-            (t_ok.clone(), Some(wt_ok.clone()), None, ThreadKind::User),
-            (
-                t_fail.clone(),
-                Some(wt_fail.clone()),
-                None,
-                ThreadKind::User,
-            ),
-            (t_shared.clone(), None, None, ThreadKind::User),
-            (
-                t_missing.clone(),
-                Some(wt_missing.clone()),
-                None,
-                ThreadKind::User,
-            ),
+            user_thread(&t_ok, Some(&wt_ok)),
+            user_thread(&t_fail, Some(&wt_fail)),
+            user_thread(&t_shared, None),
+            user_thread(&t_missing, Some(&wt_missing)),
         ],
         None,
         FakeScript::default(),
@@ -1012,17 +888,12 @@ async fn run_as_check_records_exit_code_redacted_output_and_handles_shared_missi
 
     // Trigger a completed run on each runnable thread.
     for (idx, tid) in [&t_ok, &t_fail, &t_shared].iter().enumerate() {
-        host.command(
-            serde_json::from_value(json!({
-                "type": "send_input",
-                "reqId": format!("r{idx}"),
-                "clientRequestId": format!("k-send-{idx}"),
-                "threadId": tid,
-                "text": "hello",
-                "mode": "followup"
-            }))
-            .unwrap(),
-        )
+        host.command(followup(
+            tid,
+            &format!("r{idx}"),
+            &format!("k-send-{idx}"),
+            "hello",
+        ))
         .await
         .unwrap();
     }
@@ -1030,17 +901,7 @@ async fn run_as_check_records_exit_code_redacted_output_and_handles_shared_missi
     // Sending to a prepared (Ready) worktree thread whose folder is already missing fails closed
     // with a typed refusal naming the recovery path instead of starting a turn against a missing cwd.
     let missing_err = host
-        .command(
-            serde_json::from_value(json!({
-                "type": "send_input",
-                "reqId": "r-missing",
-                "clientRequestId": "k-send-missing",
-                "threadId": t_missing,
-                "text": "hello",
-                "mode": "followup"
-            }))
-            .unwrap(),
-        )
+        .command(followup(&t_missing, "r-missing", "k-send-missing", "hello"))
         .await
         .expect_err("send_input must refuse when the thread's worktree is missing");
     assert_eq!(
@@ -1057,8 +918,7 @@ async fn run_as_check_records_exit_code_redacted_output_and_handles_shared_missi
         missing_err.message
     );
 
-    let r_ok = wait_for_run_finished(&host, &t_ok, Duration::from_secs(10)).await;
-    let s_ok = poll_observed_check(&host, &t_ok, &r_ok, Duration::from_secs(10)).await;
+    let s_ok = poll_observed_check(&host, &t_ok, Duration::from_secs(10)).await;
     let c_ok = s_ok.check.expect("check recorded");
     assert_eq!(c_ok.status, ObservedCheckStatus::Completed);
     assert_eq!(c_ok.exit_code, Some(0));
@@ -1071,14 +931,12 @@ async fn run_as_check_records_exit_code_redacted_output_and_handles_shared_missi
         "secret must be redacted from check output tail: {tail}"
     );
 
-    let r_fail = wait_for_run_finished(&host, &t_fail, Duration::from_secs(10)).await;
-    let s_fail = poll_observed_check(&host, &t_fail, &r_fail, Duration::from_secs(10)).await;
+    let s_fail = poll_observed_check(&host, &t_fail, Duration::from_secs(10)).await;
     let c_fail = s_fail.check.expect("failing check recorded");
     assert_eq!(c_fail.status, ObservedCheckStatus::Completed);
     assert_eq!(c_fail.exit_code, Some(7));
 
-    let r_shared = wait_for_run_finished(&host, &t_shared, Duration::from_secs(10)).await;
-    let s_shared = poll_observed_check(&host, &t_shared, &r_shared, Duration::from_secs(10)).await;
+    let s_shared = poll_observed_check(&host, &t_shared, Duration::from_secs(10)).await;
     let c_shared = s_shared.check.expect("skipped check recorded");
     assert_eq!(c_shared.status, ObservedCheckStatus::Skipped);
     assert_eq!(
@@ -1098,12 +956,7 @@ async fn run_as_check_records_exit_code_redacted_output_and_handles_shared_missi
         root_vanish,
         &repo_vanish,
         vec![mk_script("check", cmd, None, Some(true), None)],
-        vec![(
-            t_vanish.clone(),
-            Some(wt_vanish.clone()),
-            None,
-            ThreadKind::User,
-        )],
+        vec![user_thread(&t_vanish, Some(&wt_vanish))],
         None,
         FakeScript {
             auto_finish: false,
@@ -1112,35 +965,19 @@ async fn run_as_check_records_exit_code_redacted_output_and_handles_shared_missi
     );
     host_vanish.start(&[]).await.unwrap();
     host_vanish
-        .command(
-            serde_json::from_value(json!({
-                "type": "send_input",
-                "reqId": "r-vanish",
-                "clientRequestId": "k-send-vanish",
-                "threadId": t_vanish,
-                "text": "hello",
-                "mode": "followup"
-            }))
-            .unwrap(),
-        )
+        .command(followup(&t_vanish, "r-vanish", "k-send-vanish", "hello"))
         .await
         .unwrap();
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-    while engine_vanish.active_turn(&t_vanish).is_none() {
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "timed out waiting for t_vanish turn to start"
-        );
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    wait_until(Duration::from_secs(10), "t_vanish turn to start", || {
+        engine_vanish.active_turn(&t_vanish).is_some()
+    })
+    .await;
     std::fs::remove_dir_all(&wt_vanish).unwrap();
     assert!(
         engine_vanish.finish_turn(&t_vanish, "done"),
         "expected active turn on t_vanish"
     );
-    let r_vanish = wait_for_run_finished(&host_vanish, &t_vanish, Duration::from_secs(10)).await;
-    let s_vanish =
-        poll_observed_check(&host_vanish, &t_vanish, &r_vanish, Duration::from_secs(10)).await;
+    let s_vanish = poll_observed_check(&host_vanish, &t_vanish, Duration::from_secs(10)).await;
     let c_vanish = s_vanish.check.expect("missing worktree skip recorded");
     assert_eq!(c_vanish.status, ObservedCheckStatus::Skipped);
     assert_eq!(
@@ -1167,27 +1004,16 @@ async fn run_as_check_in_shared_checkout_runs_without_worktree_env_and_timeout_k
             Some(true),
             Some(true),
         )],
-        vec![(t_shared.clone(), None, None, ThreadKind::User)],
+        vec![user_thread(&t_shared, None)],
         None,
         FakeScript::default(),
     );
     host1.start(&[]).await.unwrap();
     host1
-        .command(
-            serde_json::from_value(json!({
-                "type": "send_input",
-                "reqId": "r1",
-                "clientRequestId": "k1",
-                "threadId": t_shared,
-                "text": "go",
-                "mode": "followup"
-            }))
-            .unwrap(),
-        )
+        .command(followup(&t_shared, "r1", "k1", "go"))
         .await
         .unwrap();
-    let r1 = wait_for_run_finished(&host1, &t_shared, Duration::from_secs(10)).await;
-    let s1 = poll_observed_check(&host1, &t_shared, &r1, Duration::from_secs(10)).await;
+    let s1 = poll_observed_check(&host1, &t_shared, Duration::from_secs(10)).await;
     let c1 = s1.check.expect("shared check ran");
     assert_eq!(c1.status, ObservedCheckStatus::Completed);
     assert_eq!(c1.exit_code, Some(0));
@@ -1210,27 +1036,16 @@ async fn run_as_check_in_shared_checkout_runs_without_worktree_env_and_timeout_k
         dir2.path(),
         &repo2,
         vec![mk_script("check", cmd, None, Some(true), None)],
-        vec![(t_to.clone(), Some(wt2.clone()), None, ThreadKind::User)],
+        vec![user_thread(&t_to, Some(&wt2))],
         Some(Duration::from_millis(300)),
         FakeScript::default(),
     );
     host2.start(&[]).await.unwrap();
     host2
-        .command(
-            serde_json::from_value(json!({
-                "type": "send_input",
-                "reqId": "r2",
-                "clientRequestId": "k2",
-                "threadId": t_to,
-                "text": "go",
-                "mode": "followup"
-            }))
-            .unwrap(),
-        )
+        .command(followup(&t_to, "r2", "k2", "go"))
         .await
         .unwrap();
-    let r2 = wait_for_run_finished(&host2, &t_to, Duration::from_secs(10)).await;
-    let s2 = poll_observed_check(&host2, &t_to, &r2, Duration::from_secs(10)).await;
+    let s2 = poll_observed_check(&host2, &t_to, Duration::from_secs(10)).await;
     let c2 = s2.check.expect("timed out check recorded");
     assert_eq!(c2.status, ObservedCheckStatus::TimedOut);
     assert_eq!(c2.exit_code, None);
@@ -1262,18 +1077,8 @@ async fn run_as_check_in_shared_checkout_runs_without_worktree_env_and_timeout_k
             None,
         )],
         vec![
-            (
-                t_interrupted.clone(),
-                Some(wt3.clone()),
-                None,
-                ThreadKind::User,
-            ),
-            (
-                t_unstarted.clone(),
-                Some(wt3b.clone()),
-                None,
-                ThreadKind::User,
-            ),
+            user_thread(&t_interrupted, Some(&wt3)),
+            user_thread(&t_unstarted, Some(&wt3b)),
         ],
         None,
         FakeScript {
@@ -1285,17 +1090,7 @@ async fn run_as_check_in_shared_checkout_runs_without_worktree_env_and_timeout_k
     // 3a. Stopped after the engine took the turn: the run is interrupted, its input is delivered
     // and the thread is Idle again.
     host3
-        .command(
-            serde_json::from_value(json!({
-                "type": "send_input",
-                "reqId": "r3",
-                "clientRequestId": "k3",
-                "threadId": t_interrupted,
-                "text": "go",
-                "mode": "followup"
-            }))
-            .unwrap(),
-        )
+        .command(followup(&t_interrupted, "r3", "k3", "go"))
         .await
         .unwrap();
     wait_until(
@@ -1305,15 +1100,7 @@ async fn run_as_check_in_shared_checkout_runs_without_worktree_env_and_timeout_k
     )
     .await;
     host3
-        .command(
-            serde_json::from_value(json!({
-                "type": "stop_thread",
-                "reqId": "r4",
-                "clientRequestId": "k4",
-                "threadId": t_interrupted
-            }))
-            .unwrap(),
-        )
+        .command(stop(&t_interrupted, "r4", "k4"))
         .await
         .unwrap();
     let r3 = wait_for_run_finished(&host3, &t_interrupted, Duration::from_secs(10)).await;
@@ -1335,17 +1122,7 @@ async fn run_as_check_in_shared_checkout_runs_without_worktree_env_and_timeout_k
     let start_hold = fake3.hold_all_turn_starts();
     fake3.empty_interrupts_cancel_held_starts(true);
     host3
-        .command(
-            serde_json::from_value(json!({
-                "type": "send_input",
-                "reqId": "r5",
-                "clientRequestId": "k5",
-                "threadId": t_unstarted,
-                "text": "go",
-                "mode": "followup"
-            }))
-            .unwrap(),
-        )
+        .command(followup(&t_unstarted, "r5", "k5", "go"))
         .await
         .unwrap();
     wait_until(
@@ -1354,18 +1131,7 @@ async fn run_as_check_in_shared_checkout_runs_without_worktree_env_and_timeout_k
         || fake3.turn_starts_held_by_all() > 0,
     )
     .await;
-    host3
-        .command(
-            serde_json::from_value(json!({
-                "type": "stop_thread",
-                "reqId": "r6",
-                "clientRequestId": "k6",
-                "threadId": t_unstarted
-            }))
-            .unwrap(),
-        )
-        .await
-        .unwrap();
+    host3.command(stop(&t_unstarted, "r6", "k6")).await.unwrap();
     wait_until(
         Duration::from_secs(10),
         "the stopped start to finish",
@@ -1457,40 +1223,12 @@ async fn force_delete_does_not_deadlock_with_concurrent_project_update_on_runnin
     host.store()
         .create(
             &thread_id,
-            ThreadCreated {
-                capability_ceiling: None,
-                kind: ThreadKind::Bot,
-                title: "bot".into(),
-                project_id: Some(project_id.clone()),
-                bot_id: None,
-                parent: None,
-                launched_by: None,
-                side_chat_of: None,
-                forked_from: None,
-                engine_ref: None,
-                workspace: None,
-                client_request_id: None,
-                request_hash: None,
-                engine: example_engine(&repo),
-                follow_up_mode: FollowUpMode::Steer,
-                bot_work_kind: None,
-                google_workspace_connectors: None,
-            },
+            project_thread("bot", ThreadKind::Bot, project_id.clone(), &repo),
         )
         .unwrap();
-    host.command(
-        serde_json::from_value(json!({
-            "type": "send_input",
-            "reqId": "s1",
-            "clientRequestId": "k-s1",
-            "threadId": thread_id,
-            "text": "work",
-            "mode": "followup"
-        }))
-        .unwrap(),
-    )
-    .await
-    .unwrap();
+    host.command(followup(&thread_id, "s1", "k-s1", "work"))
+        .await
+        .unwrap();
 
     // Wait for the bot run's MCP caller grant.
     let caller = tokio::time::timeout(Duration::from_secs(10), async {

@@ -491,6 +491,12 @@ fn fixture() -> tempfile::TempDir {
     std::fs::create_dir_all(&root).unwrap();
     tempfile::tempdir_in(root).unwrap()
 }
+fn data_fixture() -> (tempfile::TempDir, PathBuf) {
+    let root = fixture();
+    let dir = root.path().join("data");
+    (root, dir)
+}
+
 fn fake(pid: u32, linger: bool) -> Fake {
     Fake {
         calls: Mutex::new(Vec::new()),
@@ -541,6 +547,81 @@ fn ctx<'a>(runner: &'a Fake, root: &'a Path, dir: &'a Path) -> Context<'a> {
         cache: Cache::default(),
     }
 }
+fn installed_ctx<'a>(runner: &'a Fake, root: &'a Path, dir: &'a Path) -> Context<'a> {
+    let c = ctx(runner, root, dir);
+    std::fs::write(&c.unit_path, render_unit(&spec(dir)).unwrap()).unwrap();
+    c
+}
+
+const INSTALL_ONLY: ServiceCommand = ServiceCommand::Install {
+    no_start: true,
+    allow_dev_binary: true,
+};
+const INSTALL_AND_START: ServiceCommand = ServiceCommand::Install {
+    no_start: false,
+    allow_dev_binary: true,
+};
+
+impl Fake {
+    fn run_command(
+        &self,
+        command: ServiceCommand,
+        dir: &Path,
+        units: &Path,
+        path_env: &str,
+    ) -> Result<Value, String> {
+        execute(
+            self,
+            command,
+            dir,
+            units,
+            Path::new("/opt/goat2-host"),
+            "test",
+            path_env,
+        )
+    }
+
+    #[track_caller]
+    fn assert_no_reload_restart_or_stop(&self) {
+        assert!(
+            self.calls
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|c| !c.contains("daemon-reload")
+                    && !c.contains("--user restart")
+                    && !c.contains("--user stop"))
+        );
+    }
+
+    #[track_caller]
+    fn assert_boundary_refused(&self, dir: &Path, units: &Path, op: &str, replacement: &str) {
+        *self.boundary.lock().unwrap() = Some((op.into(), replacement.into()));
+        let cmd = if op == "remove" {
+            ServiceCommand::Uninstall
+        } else {
+            INSTALL_ONLY
+        };
+        assert!(
+            self.run_command(cmd, dir, units, "/usr/bin:/bin").is_err(),
+            "{op}"
+        );
+    }
+}
+
+fn conflict_path(root: &Path) -> PathBuf {
+    std::fs::read_dir(root)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| {
+            p.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .contains("goat2-conflict-")
+        })
+        .unwrap()
+}
+
 struct UpdateFake {
     base: Fake,
     pid: Mutex<u32>,
@@ -748,8 +829,7 @@ fn update_fixture(
 #[test]
 fn stopped_update_failure_restores_definition_and_stays_stopped() {
     for failure in ["reload", "start", "version"] {
-        let f = fixture();
-        let dir = f.path().join("data");
+        let (f, dir) = data_fixture();
         let (r, prefix, exe) = update_fixture(f.path(), &dir, "service", "old", 42);
         *r.pid.lock().unwrap() = 0;
         let path = ctx(&r.base, f.path(), &dir).unit_path;
@@ -767,8 +847,7 @@ fn stopped_update_failure_restores_definition_and_stays_stopped() {
 }
 #[test]
 fn stopped_restore_failure_reports_both_errors_and_recovery() {
-    let f = fixture();
-    let dir = f.path().join("data");
+    let (f, dir) = data_fixture();
     let (r, prefix, exe) = update_fixture(f.path(), &dir, "service", "old", 42);
     *r.pid.lock().unwrap() = 0;
     *r.fail_first_start.lock().unwrap() = true;
@@ -788,8 +867,7 @@ fn stopped_restore_failure_reports_both_errors_and_recovery() {
 #[test]
 fn lost_stop_response_is_reinspected() {
     for failure in ["stopped", "still-running"] {
-        let f = fixture();
-        let dir = f.path().join("data");
+        let (f, dir) = data_fixture();
         let (r, prefix, exe) = update_fixture(f.path(), &dir, "service", "old", 42);
         *r.stop_failure.lock().unwrap() = Some(failure);
         if failure == "stopped" {
@@ -818,8 +896,7 @@ fn lost_stop_response_is_reinspected() {
 #[test]
 fn uncertain_stop_waits_for_exit_or_reports_recovery() {
     for scenario in ["stopping", "no-response", "identity-mismatch"] {
-        let f = fixture();
-        let dir = f.path().join("data");
+        let (f, dir) = data_fixture();
         let (r, prefix, exe) = update_fixture(f.path(), &dir, "service", "old", 42);
         *r.stop_failure.lock().unwrap() = Some("still-running");
         *r.stopping_response.lock().unwrap() = match scenario {
@@ -854,8 +931,7 @@ fn uncertain_stop_waits_for_exit_or_reports_recovery() {
 }
 #[test]
 fn manager_stop_timeout_recovers_old_service() {
-    let f = fixture();
-    let dir = f.path().join("data");
+    let (f, dir) = data_fixture();
     let (r, prefix, exe) = update_fixture(f.path(), &dir, "service", "old", 42);
     *r.fail_manager_stop.lock().unwrap() = true;
     *r.starts.lock().unwrap() = vec![(43, "old")];
@@ -867,8 +943,7 @@ fn manager_stop_timeout_recovers_old_service() {
 }
 #[test]
 fn report_registered_exe_requires_loaded_job_proof() {
-    let f = fixture();
-    let dir = f.path().join("data");
+    let (f, dir) = data_fixture();
     let (r, prefix, _) = update_fixture(f.path(), &dir, "service", "old", 42);
     let c = Context {
         runner: &r,
@@ -883,8 +958,7 @@ fn report_registered_exe_requires_loaded_job_proof() {
 }
 #[test]
 fn update_verifies_host_and_version_and_replaces_unit() {
-    let f = fixture();
-    let dir = f.path().join("data");
+    let (f, dir) = data_fixture();
     let (r, prefix, exe) = update_fixture(f.path(), &dir, "service", "new", 42);
     let report = update_with(&r, &dir, f.path(), &prefix, &exe, "new", "test").unwrap();
     assert_eq!(report["mainPid"], 42);
@@ -899,8 +973,7 @@ fn update_verifies_host_and_version_and_replaces_unit() {
 #[test]
 fn update_failure_restores_and_verifies_old_service() {
     for failure in ["reload", "start", "version"] {
-        let f = fixture();
-        let dir = f.path().join("data");
+        let (f, dir) = data_fixture();
         let (r, prefix, exe) = update_fixture(f.path(), &dir, "service", "old", 42);
         let path = ctx(&r.base, f.path(), &dir).unit_path;
         let old_body = std::fs::read(&path).unwrap();
@@ -926,8 +999,7 @@ fn update_failure_restores_and_verifies_old_service() {
 }
 #[test]
 fn update_rollback_refuses_foreign_host_and_reports_recovery() {
-    let f = fixture();
-    let dir = f.path().join("data");
+    let (f, dir) = data_fixture();
     let (r, prefix, exe) = update_fixture(f.path(), &dir, "service", "old", 42);
     *r.fail_first_start.lock().unwrap() = true;
     *r.foreign_on_failure.lock().unwrap() = true;
@@ -943,8 +1015,7 @@ fn update_rollback_refuses_foreign_host_and_reports_recovery() {
 }
 #[test]
 fn update_starts_an_installed_stopped_service() {
-    let f = fixture();
-    let dir = f.path().join("data");
+    let (f, dir) = data_fixture();
     let (r, prefix, exe) = update_fixture(f.path(), &dir, "service", "new", 42);
     *r.pid.lock().unwrap() = 0;
     let report = update_with(&r, &dir, f.path(), &prefix, &exe, "new", "test").unwrap();
@@ -963,8 +1034,7 @@ fn update_starts_an_installed_stopped_service() {
 #[test]
 fn update_stopped_refuses_unknown_live_host_or_manager_pid() {
     for case in ["unknown", "manager"] {
-        let f = fixture();
-        let dir = f.path().join("data");
+        let (f, dir) = data_fixture();
         let (r, prefix, exe) = update_fixture(f.path(), &dir, "service", "new", 42);
         *r.pid.lock().unwrap() = 0;
         if case == "unknown" {
@@ -995,8 +1065,7 @@ fn update_stopped_refuses_unknown_live_host_or_manager_pid() {
 }
 #[test]
 fn update_stopped_checks_new_host_version() {
-    let f = fixture();
-    let dir = f.path().join("data");
+    let (f, dir) = data_fixture();
     let (r, prefix, exe) = update_fixture(f.path(), &dir, "service", "old", 42);
     *r.pid.lock().unwrap() = 0;
     assert!(
@@ -1008,8 +1077,7 @@ fn update_stopped_checks_new_host_version() {
 #[test]
 fn update_refuses_foreign_host_and_wrong_version_without_stopping() {
     for owner in ["app", "unknown"] {
-        let f = fixture();
-        let dir = f.path().join("data");
+        let (f, dir) = data_fixture();
         let (r, prefix, exe) = update_fixture(f.path(), &dir, owner, "new", 42);
         assert!(update_with(&r, &dir, f.path(), &prefix, &exe, "new", "test").is_err());
         assert!(r.stop_calls.lock().unwrap().is_empty());
@@ -1022,8 +1090,7 @@ fn update_refuses_foreign_host_and_wrong_version_without_stopping() {
                 .all(|c| !c.contains("--user stop") && !c.contains("daemon-reload"))
         );
     }
-    let f = fixture();
-    let dir = f.path().join("data");
+    let (f, dir) = data_fixture();
     let (r, prefix, exe) = update_fixture(f.path(), &dir, "service", "new", 42);
     assert!(update_with(&r, &dir, f.path(), &prefix, &exe, "wrong", "test").is_err());
     assert!(r.stop_calls.lock().unwrap().is_empty());
@@ -1031,16 +1098,14 @@ fn update_refuses_foreign_host_and_wrong_version_without_stopping() {
 #[test]
 fn update_rejects_same_pid_or_wrong_health_version() {
     for (pid, version) in [(41, "new"), (42, "old")] {
-        let f = fixture();
-        let dir = f.path().join("data");
+        let (f, dir) = data_fixture();
         let (r, prefix, exe) = update_fixture(f.path(), &dir, "service", version, pid);
         assert!(update_with(&r, &dir, f.path(), &prefix, &exe, "new", "test").is_err());
     }
 }
 #[test]
 fn update_refuses_foreign_loaded_job_before_stop() {
-    let f = fixture();
-    let dir = f.path().join("data");
+    let (f, dir) = data_fixture();
     let (r, prefix, exe) = update_fixture(f.path(), &dir, "service", "new", 42);
     *r.base.loaded_binary.lock().unwrap() = Some("/bin/foreign".into());
     assert!(update_with(&r, &dir, f.path(), &prefix, &exe, "new", "test").is_err());
@@ -1056,8 +1121,7 @@ fn update_refuses_foreign_loaded_job_before_stop() {
 }
 #[test]
 fn update_preserves_a_foreign_unit_at_exchange_boundary() {
-    let f = fixture();
-    let dir = f.path().join("data");
+    let (f, dir) = data_fixture();
     let (r, prefix, exe) = update_fixture(f.path(), &dir, "service", "new", 42);
     *r.base.boundary.lock().unwrap() = Some(("replace".into(), "foreign unit".into()));
     assert!(update_with(&r, &dir, f.path(), &prefix, &exe, "new", "test").is_err());
@@ -1083,31 +1147,19 @@ fn update_preserves_a_foreign_unit_at_exchange_boundary() {
 }
 #[test]
 fn finding_3_foreign_unit_refuses_before_any_manager_change() {
-    let f = fixture();
-    let dir = f.path().join("data");
+    let (f, dir) = data_fixture();
     let r = fake(0, true);
     let c = ctx(&r, f.path(), &dir);
     std::fs::write(&c.unit_path, "[Service]\nExecStart=/bin/foreign\n").unwrap();
     for cmd in [
         ServiceCommand::Uninstall,
         ServiceCommand::Restart,
-        ServiceCommand::Install {
-            no_start: false,
-            allow_dev_binary: true,
-        },
+        INSTALL_AND_START,
     ] {
         assert!(
-            execute(
-                &r,
-                cmd,
-                &dir,
-                f.path(),
-                Path::new("/opt/goat2-host"),
-                "test",
-                "/bin"
-            )
-            .unwrap_err()
-            .contains("foreign")
+            r.run_command(cmd, &dir, f.path(), "/bin")
+                .unwrap_err()
+                .contains("foreign")
         );
     }
     assert!(r.calls.lock().unwrap().is_empty());
@@ -1118,23 +1170,11 @@ fn finding_3_foreign_unit_refuses_before_any_manager_change() {
 }
 #[test]
 fn finding_3_loaded_foreign_fragment_refuses_before_linger_or_writes() {
-    let f = fixture();
-    let dir = f.path().join("data");
+    let (f, dir) = data_fixture();
     let units = f.path().join("units");
     let r = fake(0, false);
     *r.fragment.lock().unwrap() = "/elsewhere/foreign.service".into();
-    let result = execute(
-        &r,
-        ServiceCommand::Install {
-            no_start: true,
-            allow_dev_binary: true,
-        },
-        &dir,
-        &units,
-        Path::new("/opt/goat2-host"),
-        "test",
-        "/bin",
-    );
+    let result = r.run_command(INSTALL_ONLY, &dir, &units, "/bin");
     assert!(result.unwrap_err().contains("different"));
     assert!(!units.join(format!("{}.service", unit_base(&dir))).exists());
     assert!(!dir.exists());
@@ -1148,25 +1188,15 @@ fn finding_3_loaded_foreign_fragment_refuses_before_linger_or_writes() {
 }
 #[test]
 fn finding_3_restart_and_uninstall_refuse_foreign_loaded_fragment() {
-    let f = fixture();
-    let dir = f.path().join("data");
+    let (f, dir) = data_fixture();
     let r = fake(0, false);
-    let c = ctx(&r, f.path(), &dir);
-    std::fs::write(&c.unit_path, render_unit(&spec(&dir)).unwrap()).unwrap();
+    let c = installed_ctx(&r, f.path(), &dir);
     *r.fragment.lock().unwrap() = "/elsewhere/foreign.service".into();
     for command in [ServiceCommand::Restart, ServiceCommand::Uninstall] {
         assert!(
-            execute(
-                &r,
-                command,
-                &dir,
-                f.path(),
-                Path::new("/opt/goat2-host"),
-                "test",
-                "/bin"
-            )
-            .unwrap_err()
-            .contains("different")
+            r.run_command(command, &dir, f.path(), "/bin")
+                .unwrap_err()
+                .contains("different")
         );
     }
     assert!(c.unit_path.exists());
@@ -1182,24 +1212,14 @@ fn finding_3_restart_and_uninstall_refuse_foreign_loaded_fragment() {
 }
 #[test]
 fn finding_3_refuses_loaded_dropins_before_changing_the_job() {
-    let f = fixture();
-    let dir = f.path().join("data");
+    let (f, dir) = data_fixture();
     let r = fake(0, false);
-    let c = ctx(&r, f.path(), &dir);
-    std::fs::write(&c.unit_path, render_unit(&spec(&dir)).unwrap()).unwrap();
+    let c = installed_ctx(&r, f.path(), &dir);
     *r.dropins.lock().unwrap() = "/foreign/override.conf".into();
     assert!(
-        execute(
-            &r,
-            ServiceCommand::Uninstall,
-            &dir,
-            f.path(),
-            Path::new("/opt/goat2-host"),
-            "test",
-            "/bin"
-        )
-        .unwrap_err()
-        .contains("drop-ins")
+        r.run_command(ServiceCommand::Uninstall, &dir, f.path(), "/bin")
+            .unwrap_err()
+            .contains("drop-ins")
     );
     assert!(c.unit_path.exists());
     assert!(
@@ -1212,8 +1232,7 @@ fn finding_3_refuses_loaded_dropins_before_changing_the_job() {
 }
 #[test]
 fn finding_3_rejects_extra_directives_and_wrong_data_dir() {
-    let f = fixture();
-    let dir = f.path().join("data");
+    let (f, dir) = data_fixture();
     let body = render_unit(&spec(&dir)).unwrap();
     assert!(validate_definition(&body, &dir));
     assert!(!validate_definition(
@@ -1224,11 +1243,9 @@ fn finding_3_rejects_extra_directives_and_wrong_data_dir() {
 }
 #[test]
 fn finding_5_app_owner_and_zero_main_pid_are_not_service_running() {
-    let f = fixture();
-    let dir = f.path().join("data");
+    let (f, dir) = data_fixture();
     let r = fake(41, true);
-    let c = ctx(&r, f.path(), &dir);
-    std::fs::write(&c.unit_path, render_unit(&spec(&dir)).unwrap()).unwrap();
+    let c = installed_ctx(&r, f.path(), &dir);
     let host = json!({"running":true,"owner":"app","pid":41,"dataDir":dir});
     let report = c.report_with(host).unwrap();
     assert_eq!(report["running"], false);
@@ -1272,22 +1289,10 @@ fn finding_9_timeout_is_propagated_and_command_deadline_is_enforced() {
 }
 #[test]
 fn linger_is_checked_before_file_changes_and_manager_mutations() {
-    let f = fixture();
-    let dir = f.path().join("data");
+    let (f, dir) = data_fixture();
     let unitdir = f.path().join("units");
     let r = fake(0, false);
-    let result = execute(
-        &r,
-        ServiceCommand::Install {
-            no_start: true,
-            allow_dev_binary: true,
-        },
-        &dir,
-        &unitdir,
-        Path::new("/opt/goat2-host"),
-        "test",
-        "/bin",
-    );
+    let result = r.run_command(INSTALL_ONLY, &dir, &unitdir, "/bin");
     assert!(result.unwrap_err().contains("enable-linger"));
     assert!(
         !unitdir
@@ -1310,23 +1315,13 @@ fn linger_is_checked_before_file_changes_and_manager_mutations() {
 }
 #[test]
 fn uninstall_removes_only_the_verified_unit_and_keeps_data() {
-    let f = fixture();
-    let dir = f.path().join("data");
+    let (f, dir) = data_fixture();
     std::fs::create_dir(&dir).unwrap();
     std::fs::write(dir.join("keep"), "data").unwrap();
     let r = fake(0, true);
-    let c = ctx(&r, f.path(), &dir);
-    std::fs::write(&c.unit_path, render_unit(&spec(&dir)).unwrap()).unwrap();
-    execute(
-        &r,
-        ServiceCommand::Uninstall,
-        &dir,
-        f.path(),
-        Path::new("/opt/goat2-host"),
-        "test",
-        "/bin",
-    )
-    .unwrap();
+    let c = installed_ctx(&r, f.path(), &dir);
+    r.run_command(ServiceCommand::Uninstall, &dir, f.path(), "/bin")
+        .unwrap();
     assert!(!c.unit_path.exists());
     assert_eq!(std::fs::read_to_string(dir.join("keep")).unwrap(), "data");
     let calls = r.calls.lock().unwrap();
@@ -1335,27 +1330,24 @@ fn uninstall_removes_only_the_verified_unit_and_keeps_data() {
 }
 #[test]
 fn install_no_start_registers_without_starting() {
-    let f = fixture();
-    let dir = f.path().join("data");
+    let (f, dir) = data_fixture();
     let units = f.path().join("units");
     let r = fake(0, true);
     *r.fragment.lock().unwrap() = units
         .join(format!("{}.service", unit_base(&dir)))
         .display()
         .to_string();
-    let report = execute(
-        &r,
-        ServiceCommand::Install {
-            no_start: true,
-            allow_dev_binary: false,
-        },
-        &dir,
-        &units,
-        Path::new("/opt/goat2-host"),
-        "test",
-        "/bin",
-    )
-    .unwrap();
+    let report = r
+        .run_command(
+            ServiceCommand::Install {
+                no_start: true,
+                allow_dev_binary: false,
+            },
+            &dir,
+            &units,
+            "/bin",
+        )
+        .unwrap();
     assert_eq!(report["installed"], true);
     assert_eq!(report["running"], false);
     #[cfg(unix)]
@@ -1376,23 +1368,19 @@ fn install_no_start_registers_without_starting() {
 }
 #[test]
 fn unknown_owner_refuses_mutating_the_job() {
-    let f = fixture();
-    let dir = f.path().join("data");
+    let (f, dir) = data_fixture();
     std::fs::create_dir(&dir).unwrap();
     std::fs::write(dir.join("host.json"), r#"{"owner":"future","pid":41}"#).unwrap();
     let r = fake(41, true);
-    let c = ctx(&r, f.path(), &dir);
-    std::fs::write(&c.unit_path, render_unit(&spec(&dir)).unwrap()).unwrap();
+    let c = installed_ctx(&r, f.path(), &dir);
     assert!(c.mutate("restart").unwrap_err().contains("unknown owner"));
     assert!(r.calls.lock().unwrap().is_empty());
 }
 #[test]
 fn systemd255_omitted_empty_exec_and_unprintable_struct_array_are_verified_typed() {
-    let f = fixture();
-    let dir = f.path().join("data");
+    let (f, dir) = data_fixture();
     let r = fake(0, true);
-    let c = ctx(&r, f.path(), &dir);
-    std::fs::write(&c.unit_path, render_unit(&spec(&dir)).unwrap()).unwrap();
+    let c = installed_ctx(&r, f.path(), &dir);
     // The fake omits empty Exec*/EnvironmentFiles from systemctl text and prints
     // RootImageOptions as [unprintable], just like the observed systemd 255 manager.
     let text = r
@@ -1432,11 +1420,9 @@ fn systemd255_omitted_empty_exec_and_unprintable_struct_array_are_verified_typed
 #[test]
 fn typed_empty_array_check_refuses_wrong_type_and_nonempty_value() {
     for value in ["WRONG-TYPE", "foreign command"] {
-        let f = fixture();
-        let dir = f.path().join("data");
+        let (f, dir) = data_fixture();
         let r = fake(0, true);
-        let c = ctx(&r, f.path(), &dir);
-        std::fs::write(&c.unit_path, render_unit(&spec(&dir)).unwrap()).unwrap();
+        let c = installed_ctx(&r, f.path(), &dir);
         *r.property_override.lock().unwrap() = Some(("ExecStartPre".into(), value.into()));
         assert!(c.verify_loaded().unwrap_err().contains("ExecStartPre"));
     }
@@ -1444,44 +1430,25 @@ fn typed_empty_array_check_refuses_wrong_type_and_nonempty_value() {
 #[test]
 fn typed_environment_refuses_wrong_type_and_extra_entries() {
     for value in ["WRONG-TYPE", "foreign"] {
-        let f = fixture();
-        let dir = f.path().join("data");
+        let (f, dir) = data_fixture();
         let r = fake(0, true);
-        let c = ctx(&r, f.path(), &dir);
-        std::fs::write(&c.unit_path, render_unit(&spec(&dir)).unwrap()).unwrap();
+        let c = installed_ctx(&r, f.path(), &dir);
         *r.property_override.lock().unwrap() = Some(("Environment".into(), value.into()));
         assert!(c.verify_loaded().unwrap_err().contains("Environment"));
     }
 }
 #[test]
 fn review4_loaded_extra_exec_start_pre_refuses_without_mutation() {
-    let f = fixture();
-    let dir = f.path().join("data");
+    let (f, dir) = data_fixture();
     let r = fake(0, true);
-    let c = ctx(&r, f.path(), &dir);
-    std::fs::write(&c.unit_path, render_unit(&spec(&dir)).unwrap()).unwrap();
+    let _ctx = installed_ctx(&r, f.path(), &dir);
     *r.property_override.lock().unwrap() =
         Some(("ExecStartPre".into(), "{ path=/bin/foreign ; }".into()));
-    let err = execute(
-        &r,
-        ServiceCommand::Restart,
-        &dir,
-        f.path(),
-        Path::new("/opt/goat2-host"),
-        "test",
-        "/usr/bin:/bin",
-    )
-    .unwrap_err();
+    let err = r
+        .run_command(ServiceCommand::Restart, &dir, f.path(), "/usr/bin:/bin")
+        .unwrap_err();
     assert!(err.contains("ExecStartPre"));
-    assert!(
-        r.calls
-            .lock()
-            .unwrap()
-            .iter()
-            .all(|c| !c.contains("daemon-reload")
-                && !c.contains("--user restart")
-                && !c.contains("--user stop"))
-    );
+    r.assert_no_reload_restart_or_stop();
 }
 #[test]
 fn review4_foreign_process_properties_and_start_flags_are_refused() {
@@ -1494,19 +1461,15 @@ fn review4_foreign_process_properties_and_start_flags_are_refused() {
         ("WorkingDirectory", "/foreign"),
         ("ExecStop", "{ path=/bin/foreign ; }"),
     ] {
-        let f = fixture();
-        let dir = f.path().join("data");
+        let (f, dir) = data_fixture();
         let r = fake(0, true);
-        let c = ctx(&r, f.path(), &dir);
-        std::fs::write(&c.unit_path, render_unit(&spec(&dir)).unwrap()).unwrap();
+        let c = installed_ctx(&r, f.path(), &dir);
         *r.property_override.lock().unwrap() = Some((key.into(), value.into()));
         assert!(c.verify_loaded().is_err(), "{key}");
     }
-    let f = fixture();
-    let dir = f.path().join("data");
+    let (f, dir) = data_fixture();
     let r = fake(0, true);
-    let c = ctx(&r, f.path(), &dir);
-    std::fs::write(&c.unit_path, render_unit(&spec(&dir)).unwrap()).unwrap();
+    let c = installed_ctx(&r, f.path(), &dir);
     r.exec_flags.lock().unwrap().push("fully-privileged".into());
     assert!(c.verify_loaded().unwrap_err().contains("execution flags"));
 }
@@ -1533,11 +1496,9 @@ fn verify_loaded_unit_accepts_literal_dollar_paths() {
 
 #[test]
 fn review4_status_reports_disabled_and_linger_off() {
-    let f = fixture();
-    let dir = f.path().join("data");
+    let (f, dir) = data_fixture();
     let r = fake(0, false);
-    let c = ctx(&r, f.path(), &dir);
-    std::fs::write(&c.unit_path, render_unit(&spec(&dir)).unwrap()).unwrap();
+    let c = installed_ctx(&r, f.path(), &dir);
     *r.enabled.lock().unwrap() = false;
     let report = c
         .report_with(json!({"running":false,"owner":"unknown"}))
@@ -1551,36 +1512,15 @@ fn review4_status_reports_disabled_and_linger_off() {
 }
 #[test]
 fn review5_no_exchange_after_public_changes_at_rollback_boundary() {
-    let f = fixture();
-    let dir = f.path().join("data");
+    let (f, dir) = data_fixture();
     let r = fake(0, true);
-    let c = ctx(&r, f.path(), &dir);
-    std::fs::write(&c.unit_path, render_unit(&spec(&dir)).unwrap()).unwrap();
+    let c = installed_ctx(&r, f.path(), &dir);
     *r.boundary.lock().unwrap() = Some(("replace".into(), "first editor".into()));
     *r.rollback_action.lock().unwrap() = Some("second editor".into());
-    let err = execute(
-        &r,
-        ServiceCommand::Install {
-            no_start: true,
-            allow_dev_binary: true,
-        },
-        &dir,
-        f.path(),
-        Path::new("/opt/goat2-host"),
-        "test",
-        "/usr/bin:/bin",
-    )
-    .unwrap_err();
-    let conflict = std::fs::read_dir(f.path())
-        .unwrap()
-        .map(|e| e.unwrap().path())
-        .find(|p| {
-            p.file_name()
-                .unwrap()
-                .to_string_lossy()
-                .contains("goat2-conflict-")
-        })
-        .unwrap();
+    let err = r
+        .run_command(INSTALL_ONLY, &dir, f.path(), "/usr/bin:/bin")
+        .unwrap_err();
+    let conflict = conflict_path(f.path());
     assert_eq!(
         std::fs::read_to_string(&c.unit_path).unwrap(),
         "second editor"
@@ -1593,36 +1533,15 @@ fn review5_no_exchange_after_public_changes_at_rollback_boundary() {
 }
 #[test]
 fn review3_no_exchange_when_public_removed_preserves_displaced_foreign_file() {
-    let f = fixture();
-    let dir = f.path().join("data");
+    let (f, dir) = data_fixture();
     let r = fake(0, true);
-    let c = ctx(&r, f.path(), &dir);
-    std::fs::write(&c.unit_path, render_unit(&spec(&dir)).unwrap()).unwrap();
+    let c = installed_ctx(&r, f.path(), &dir);
     *r.boundary.lock().unwrap() = Some(("replace".into(), "foreign entry".into()));
     *r.rollback_action.lock().unwrap() = Some("REMOVE".into());
-    let err = execute(
-        &r,
-        ServiceCommand::Install {
-            no_start: true,
-            allow_dev_binary: true,
-        },
-        &dir,
-        f.path(),
-        Path::new("/opt/goat2-host"),
-        "test",
-        "/usr/bin:/bin",
-    )
-    .unwrap_err();
-    let conflict = std::fs::read_dir(f.path())
-        .unwrap()
-        .map(|e| e.unwrap().path())
-        .find(|p| {
-            p.file_name()
-                .unwrap()
-                .to_string_lossy()
-                .contains("goat2-conflict-")
-        })
-        .unwrap();
+    let err = r
+        .run_command(INSTALL_ONLY, &dir, f.path(), "/usr/bin:/bin")
+        .unwrap_err();
+    let conflict = conflict_path(f.path());
     assert_eq!(std::fs::read_to_string(&conflict).unwrap(), "foreign entry");
     assert!(
         err.contains("changed at replacement")
@@ -1632,11 +1551,9 @@ fn review3_no_exchange_when_public_removed_preserves_displaced_foreign_file() {
 }
 #[test]
 fn systemd255_empty_unit_dump_does_not_block_valid_append_modes() {
-    let f = fixture();
-    let dir = f.path().join("data");
+    let (f, dir) = data_fixture();
     let r = fake(0, true);
-    let c = ctx(&r, f.path(), &dir);
-    std::fs::write(&c.unit_path, render_unit(&spec(&dir)).unwrap()).unwrap();
+    let c = installed_ctx(&r, f.path(), &dir);
     assert!(
         r.run(
             "systemd-analyze",
@@ -1659,8 +1576,7 @@ fn systemd255_empty_unit_dump_does_not_block_valid_append_modes() {
 }
 #[test]
 fn s4d_s4b_unit_is_accepted_migrated_and_uninstalled() {
-    let f = fixture();
-    let dir = f.path().join("data");
+    let (f, dir) = data_fixture();
     let r = fake(41, true);
     let c = ctx(&r, f.path(), &dir);
     let legacy = render_unit_s4b(&spec(&dir)).unwrap();
@@ -1670,83 +1586,34 @@ fn s4d_s4b_unit_is_accepted_migrated_and_uninstalled() {
         &dir
     ));
     std::fs::write(&c.unit_path, &legacy).unwrap();
-    let status = execute(
-        &r,
-        ServiceCommand::Status,
-        &dir,
-        f.path(),
-        Path::new("/opt/goat2-host"),
-        "test",
-        "/usr/bin:/bin",
-    )
-    .unwrap();
+    let status = r
+        .run_command(ServiceCommand::Status, &dir, f.path(), "/usr/bin:/bin")
+        .unwrap();
     assert_eq!(status["installed"], true);
     *r.host.lock().unwrap() =
         Some(json!({"running":true, "owner":"service", "pid":41, "dataDir":dir}));
-    execute(
-        &r,
-        ServiceCommand::Restart,
-        &dir,
-        f.path(),
-        Path::new("/opt/goat2-host"),
-        "test",
-        "/usr/bin:/bin",
-    )
-    .unwrap();
-    execute(
-        &r,
-        ServiceCommand::Install {
-            no_start: true,
-            allow_dev_binary: true,
-        },
-        &dir,
-        f.path(),
-        Path::new("/opt/goat2-host"),
-        "test",
-        "/usr/bin:/bin",
-    )
-    .unwrap();
+    r.run_command(ServiceCommand::Restart, &dir, f.path(), "/usr/bin:/bin")
+        .unwrap();
+    r.run_command(INSTALL_ONLY, &dir, f.path(), "/usr/bin:/bin")
+        .unwrap();
     assert_eq!(
         std::fs::read_to_string(&c.unit_path).unwrap(),
         render_unit(&spec(&dir)).unwrap()
     );
-    execute(
-        &r,
-        ServiceCommand::Uninstall,
-        &dir,
-        f.path(),
-        Path::new("/opt/goat2-host"),
-        "test",
-        "/usr/bin:/bin",
-    )
-    .unwrap();
+    r.run_command(ServiceCommand::Uninstall, &dir, f.path(), "/usr/bin:/bin")
+        .unwrap();
     assert!(!c.unit_path.exists());
     // A service that was not migrated can also be uninstalled safely.
     std::fs::write(&c.unit_path, &legacy).unwrap();
-    execute(
-        &r,
-        ServiceCommand::Uninstall,
-        &dir,
-        f.path(),
-        Path::new("/opt/goat2-host"),
-        "test",
-        "/usr/bin:/bin",
-    )
-    .unwrap();
+    r.run_command(ServiceCommand::Uninstall, &dir, f.path(), "/usr/bin:/bin")
+        .unwrap();
     assert!(!c.unit_path.exists());
     // A one-line near miss is refused by the public status command.
     std::fs::write(&c.unit_path, legacy.replace("RestartSec=5", "RestartSec=6")).unwrap();
     let calls = r.calls.lock().unwrap().len();
-    let error = execute(
-        &r,
-        ServiceCommand::Status,
-        &dir,
-        f.path(),
-        Path::new("/opt/goat2-host"),
-        "test",
-        "/usr/bin:/bin",
-    )
-    .unwrap_err();
+    let error = r
+        .run_command(ServiceCommand::Status, &dir, f.path(), "/usr/bin:/bin")
+        .unwrap_err();
     assert!(error.contains("foreign"));
     assert_eq!(r.calls.lock().unwrap().len(), calls);
 }
@@ -1764,49 +1631,29 @@ fn s4d_generated_process_properties_and_loaded_output_modes_are_checked() {
         ("ManagedOOMPreference", "none"),
         ("WorkingDirectory", "/foreign"),
     ] {
-        let f = fixture();
-        let dir = f.path().join("data");
+        let (f, dir) = data_fixture();
         let r = fake(0, true);
-        let c = ctx(&r, f.path(), &dir);
-        std::fs::write(&c.unit_path, render_unit(&spec(&dir)).unwrap()).unwrap();
+        let c = installed_ctx(&r, f.path(), &dir);
         *r.property_override.lock().unwrap() = Some((key.into(), value.into()));
         assert!(c.verify_loaded().is_err(), "{key}");
     }
 }
 #[test]
 fn review5_different_goat2_host_is_refused_before_reload() {
-    let f = fixture();
-    let dir = f.path().join("data");
+    let (f, dir) = data_fixture();
     let r = fake(41, true);
-    let c = ctx(&r, f.path(), &dir);
-    std::fs::write(&c.unit_path, render_unit(&spec(&dir)).unwrap()).unwrap();
+    let _ctx = installed_ctx(&r, f.path(), &dir);
     *r.needs_reload.lock().unwrap() = true;
     *r.loaded_binary.lock().unwrap() = Some("/other-install/goat2-host".into());
-    let err = execute(
-        &r,
-        ServiceCommand::Restart,
-        &dir,
-        f.path(),
-        Path::new("/opt/goat2-host"),
-        "test",
-        "/bin",
-    )
-    .unwrap_err();
+    let err = r
+        .run_command(ServiceCommand::Restart, &dir, f.path(), "/bin")
+        .unwrap_err();
     assert!(err.contains("foreign ExecStart"));
-    assert!(
-        r.calls
-            .lock()
-            .unwrap()
-            .iter()
-            .all(|c| !c.contains("daemon-reload")
-                && !c.contains("--user restart")
-                && !c.contains("--user stop"))
-    );
+    r.assert_no_reload_restart_or_stop();
 }
 #[test]
 fn review5_missing_unit_compares_loaded_executable_with_rendered_unit() {
-    let f = fixture();
-    let dir = f.path().join("data");
+    let (f, dir) = data_fixture();
     let r = fake(41, true);
     let c = ctx(&r, f.path(), &dir);
     *r.loaded_without_file.lock().unwrap() = true;
@@ -1819,19 +1666,9 @@ fn review5_missing_unit_compares_loaded_executable_with_rendered_unit() {
         "--data-dir",
         dir
     ]));
-    let err = execute(
-        &r,
-        ServiceCommand::Install {
-            no_start: true,
-            allow_dev_binary: true,
-        },
-        &dir,
-        f.path(),
-        Path::new("/opt/goat2-host"),
-        "test",
-        "/usr/bin:/bin",
-    )
-    .unwrap_err();
+    let err = r
+        .run_command(INSTALL_ONLY, &dir, f.path(), "/usr/bin:/bin")
+        .unwrap_err();
     assert!(err.contains("foreign ExecStart"));
     assert!(!c.unit_path.exists());
     assert!(
@@ -1844,8 +1681,7 @@ fn review5_missing_unit_compares_loaded_executable_with_rendered_unit() {
 }
 #[test]
 fn review5_status_problems_match_install_manager_and_active_state() {
-    let f = fixture();
-    let dir = f.path().join("data");
+    let (f, dir) = data_fixture();
     let r = fake(0, true);
     let c = ctx(&r, f.path(), &dir);
     *r.enabled.lock().unwrap() = false;
@@ -1884,55 +1720,27 @@ fn review5_status_problems_match_install_manager_and_active_state() {
 }
 #[test]
 fn review3_foreign_loaded_job_is_refused_before_daemon_reload() {
-    let f = fixture();
-    let dir = f.path().join("data");
+    let (f, dir) = data_fixture();
     let r = fake(41, true);
-    let c = ctx(&r, f.path(), &dir);
-    std::fs::write(&c.unit_path, render_unit(&spec(&dir)).unwrap()).unwrap();
+    let _ctx = installed_ctx(&r, f.path(), &dir);
     *r.needs_reload.lock().unwrap() = true;
     *r.loaded_exec.lock().unwrap() = Some("{ path=/bin/foreign ; argv[]=/bin/foreign ; }".into());
-    let err = execute(
-        &r,
-        ServiceCommand::Restart,
-        &dir,
-        f.path(),
-        Path::new("/opt/goat2-host"),
-        "test",
-        "/bin",
-    )
-    .unwrap_err();
+    let err = r
+        .run_command(ServiceCommand::Restart, &dir, f.path(), "/bin")
+        .unwrap_err();
     assert!(err.contains("foreign"));
-    assert!(
-        r.calls
-            .lock()
-            .unwrap()
-            .iter()
-            .all(|c| !c.contains("daemon-reload")
-                && !c.contains("--user restart")
-                && !c.contains("--user stop"))
-    );
+    r.assert_no_reload_restart_or_stop();
 }
 #[test]
 fn review2_loaded_foreign_job_without_file_is_refused() {
-    let f = fixture();
-    let dir = f.path().join("data");
+    let (f, dir) = data_fixture();
     let r = fake(0, true);
     let c = ctx(&r, f.path(), &dir);
     *r.loaded_without_file.lock().unwrap() = true;
     *r.loaded_exec.lock().unwrap() = Some("{ path=/bin/foreign ; argv[]=/bin/foreign ; }".into());
-    let err = execute(
-        &r,
-        ServiceCommand::Install {
-            no_start: false,
-            allow_dev_binary: true,
-        },
-        &dir,
-        f.path(),
-        Path::new("/opt/goat2-host"),
-        "test",
-        "/bin",
-    )
-    .unwrap_err();
+    let err = r
+        .run_command(INSTALL_AND_START, &dir, f.path(), "/bin")
+        .unwrap_err();
     assert!(err.contains("foreign"));
     assert!(!c.unit_path.exists());
     assert!(
@@ -1948,46 +1756,15 @@ fn review2_loaded_foreign_job_without_file_is_refused() {
 #[test]
 fn review2_atomic_boundaries_preserve_racing_foreign_entries() {
     for op in ["replace", "remove", "create"] {
-        let f = fixture();
-        let dir = f.path().join("data");
+        let (f, dir) = data_fixture();
         let r = fake(0, true);
         let c = ctx(&r, f.path(), &dir);
         if op != "create" {
             std::fs::write(&c.unit_path, render_unit(&spec(&dir)).unwrap()).unwrap();
         }
-        *r.boundary.lock().unwrap() = Some((op.into(), "foreign at boundary".into()));
-        let cmd = if op == "remove" {
-            ServiceCommand::Uninstall
-        } else {
-            ServiceCommand::Install {
-                no_start: true,
-                allow_dev_binary: true,
-            }
-        };
-        assert!(
-            execute(
-                &r,
-                cmd,
-                &dir,
-                f.path(),
-                Path::new("/opt/goat2-host"),
-                "test",
-                "/usr/bin:/bin"
-            )
-            .is_err(),
-            "{op}"
-        );
+        r.assert_boundary_refused(&dir, f.path(), op, "foreign at boundary");
         if op == "replace" {
-            let conflict = std::fs::read_dir(f.path())
-                .unwrap()
-                .map(|e| e.unwrap().path())
-                .find(|p| {
-                    p.file_name()
-                        .unwrap()
-                        .to_string_lossy()
-                        .contains("goat2-conflict-")
-                })
-                .unwrap();
+            let conflict = conflict_path(f.path());
             assert_eq!(
                 std::fs::read_to_string(conflict).unwrap(),
                 "foreign at boundary"
@@ -2009,47 +1786,16 @@ fn review2_atomic_boundaries_preserve_racing_foreign_entries() {
 #[test]
 fn review2_atomic_boundaries_refuse_symlink_swaps() {
     for op in ["replace", "remove", "create"] {
-        let f = fixture();
-        let dir = f.path().join("data");
+        let (f, dir) = data_fixture();
         let r = fake(0, true);
         let c = ctx(&r, f.path(), &dir);
         std::fs::write(f.path().join("foreign-target"), "untouched").unwrap();
         if op != "create" {
             std::fs::write(&c.unit_path, render_unit(&spec(&dir)).unwrap()).unwrap();
         }
-        *r.boundary.lock().unwrap() = Some((op.into(), "SYMLINK-SWAP".into()));
-        let cmd = if op == "remove" {
-            ServiceCommand::Uninstall
-        } else {
-            ServiceCommand::Install {
-                no_start: true,
-                allow_dev_binary: true,
-            }
-        };
-        assert!(
-            execute(
-                &r,
-                cmd,
-                &dir,
-                f.path(),
-                Path::new("/opt/goat2-host"),
-                "test",
-                "/usr/bin:/bin"
-            )
-            .is_err(),
-            "{op}"
-        );
+        r.assert_boundary_refused(&dir, f.path(), op, "SYMLINK-SWAP");
         let foreign = if op == "replace" {
-            std::fs::read_dir(f.path())
-                .unwrap()
-                .map(|e| e.unwrap().path())
-                .find(|p| {
-                    p.file_name()
-                        .unwrap()
-                        .to_string_lossy()
-                        .contains("goat2-conflict-")
-                })
-                .unwrap()
+            conflict_path(f.path())
         } else {
             c.unit_path.clone()
         };
@@ -2070,56 +1816,24 @@ fn review2_atomic_boundaries_refuse_symlink_swaps() {
 fn review2_atomic_boundaries_refuse_identical_content_replacements() {
     use std::os::unix::fs::MetadataExt;
     for op in ["replace", "remove"] {
-        let f = fixture();
-        let dir = f.path().join("data");
+        let (f, dir) = data_fixture();
         let r = fake(0, true);
         let c = ctx(&r, f.path(), &dir);
         let body = render_unit(&spec(&dir)).unwrap();
         std::fs::write(&c.unit_path, &body).unwrap();
         let old_ino = std::fs::metadata(&c.unit_path).unwrap().ino();
-        *r.boundary.lock().unwrap() = Some((op.into(), "IDENTICAL-SWAP".into()));
-        let cmd = if op == "remove" {
-            ServiceCommand::Uninstall
-        } else {
-            ServiceCommand::Install {
-                no_start: true,
-                allow_dev_binary: true,
-            }
-        };
-        assert!(
-            execute(
-                &r,
-                cmd,
-                &dir,
-                f.path(),
-                Path::new("/opt/goat2-host"),
-                "test",
-                "/usr/bin:/bin"
-            )
-            .is_err(),
-            "{op}"
-        );
+        r.assert_boundary_refused(&dir, f.path(), op, "IDENTICAL-SWAP");
         assert_eq!(std::fs::read_to_string(&c.unit_path).unwrap(), body);
         assert_ne!(std::fs::metadata(&c.unit_path).unwrap().ino(), old_ino);
     }
 }
 #[test]
 fn review1_stale_loaded_foreign_definition_is_refused() {
-    let f = fixture();
-    let dir = f.path().join("data");
+    let (f, dir) = data_fixture();
     let r = fake(41, true);
-    let c = ctx(&r, f.path(), &dir);
-    std::fs::write(&c.unit_path, render_unit(&spec(&dir)).unwrap()).unwrap();
+    let _ctx = installed_ctx(&r, f.path(), &dir);
     *r.loaded_exec.lock().unwrap() = Some("{ path=/bin/foreign ; argv[]=/bin/foreign ; }".into());
-    let result = execute(
-        &r,
-        ServiceCommand::Restart,
-        &dir,
-        f.path(),
-        Path::new("/opt/goat2-host"),
-        "test",
-        "/bin",
-    );
+    let result = r.run_command(ServiceCommand::Restart, &dir, f.path(), "/bin");
     assert!(result.unwrap_err().contains("foreign ExecStart"));
     assert!(
         r.calls
@@ -2136,8 +1850,7 @@ fn review1_structured_argv_refuses_ambiguous_loaded_arguments() {
     let f = fixture();
     let dir = f.path().join("data with space");
     let r = fake(0, true);
-    let c = ctx(&r, f.path(), &dir);
-    std::fs::write(&c.unit_path, render_unit(&spec(&dir)).unwrap()).unwrap();
+    let _ctx = installed_ctx(&r, f.path(), &dir);
     *r.loaded_argv.lock().unwrap() = Some(json!([
         "/opt/goat2-host",
         "serve",
@@ -2148,17 +1861,9 @@ fn review1_structured_argv_refuses_ambiguous_loaded_arguments() {
         "space"
     ]));
     assert!(
-        execute(
-            &r,
-            ServiceCommand::Restart,
-            &dir,
-            f.path(),
-            Path::new("/opt/goat2-host"),
-            "test",
-            "/bin"
-        )
-        .unwrap_err()
-        .contains("argument vector")
+        r.run_command(ServiceCommand::Restart, &dir, f.path(), "/bin")
+            .unwrap_err()
+            .contains("argument vector")
     );
     assert!(
         r.calls
@@ -2170,22 +1875,13 @@ fn review1_structured_argv_refuses_ambiguous_loaded_arguments() {
 }
 #[test]
 fn review1_changed_disk_unit_before_remove_is_refused() {
-    let f = fixture();
-    let dir = f.path().join("data");
+    let (f, dir) = data_fixture();
     let r = fake(0, true);
-    let c = ctx(&r, f.path(), &dir);
-    std::fs::write(&c.unit_path, render_unit(&spec(&dir)).unwrap()).unwrap();
+    let c = installed_ctx(&r, f.path(), &dir);
     *r.change_on_disable.lock().unwrap() = Some("foreign replacement".into());
-    let err = execute(
-        &r,
-        ServiceCommand::Uninstall,
-        &dir,
-        f.path(),
-        Path::new("/opt/goat2-host"),
-        "test",
-        "/bin",
-    )
-    .unwrap_err();
+    let err = r
+        .run_command(ServiceCommand::Uninstall, &dir, f.path(), "/bin")
+        .unwrap_err();
     assert!(err.contains("foreign") || err.contains("changed"));
     assert_eq!(
         std::fs::read_to_string(c.unit_path).unwrap(),
@@ -2194,11 +1890,9 @@ fn review1_changed_disk_unit_before_remove_is_refused() {
 }
 #[test]
 fn review1_restart_refuses_inactive_app_owner_and_mismatched_pid() {
-    let f = fixture();
-    let dir = f.path().join("data");
+    let (f, dir) = data_fixture();
     let r = fake(41, true);
-    let c = ctx(&r, f.path(), &dir);
-    std::fs::write(&c.unit_path, render_unit(&spec(&dir)).unwrap()).unwrap();
+    let _ctx = installed_ctx(&r, f.path(), &dir);
     for (index, host) in [
         json!({"running":false,"owner":"unknown"}),
         json!({"running":true,"owner":"app","pid":41,"dataDir":dir}),
@@ -2210,17 +1904,9 @@ fn review1_restart_refuses_inactive_app_owner_and_mismatched_pid() {
         *r.active.lock().unwrap() = index != 0;
         *r.host.lock().unwrap() = Some(host);
         assert!(
-            execute(
-                &r,
-                ServiceCommand::Restart,
-                &dir,
-                f.path(),
-                Path::new("/opt/goat2-host"),
-                "test",
-                "/bin"
-            )
-            .unwrap_err()
-            .contains("did not verify")
+            r.run_command(ServiceCommand::Restart, &dir, f.path(), "/bin")
+                .unwrap_err()
+                .contains("did not verify")
         );
     }
 }
@@ -2255,27 +1941,14 @@ fn review1_unit_mode_is_0644_even_with_zero_umask() {
         libc::umask(0);
     }
     use std::os::unix::fs::PermissionsExt;
-    let f = fixture();
-    let dir = f.path().join("data");
+    let (f, dir) = data_fixture();
     let units = f.path().join("units");
     let r = fake(0, true);
     *r.fragment.lock().unwrap() = units
         .join(format!("{}.service", unit_base(&dir)))
         .display()
         .to_string();
-    execute(
-        &r,
-        ServiceCommand::Install {
-            no_start: true,
-            allow_dev_binary: true,
-        },
-        &dir,
-        &units,
-        Path::new("/opt/goat2-host"),
-        "test",
-        "/bin",
-    )
-    .unwrap();
+    r.run_command(INSTALL_ONLY, &dir, &units, "/bin").unwrap();
     assert_eq!(
         std::fs::metadata(units.join(format!("{}.service", unit_base(&dir))))
             .unwrap()
@@ -2332,11 +2005,9 @@ fn properties_are_read_without_value_from_old_and_new_systemd_output() {
 
 #[test]
 fn no_manager_command_passes_value_which_systemd_before_230_rejects() {
-    let f = fixture();
-    let dir = f.path().join("data");
+    let (f, dir) = data_fixture();
     let r = fake(0, true);
-    let c = ctx(&r, f.path(), &dir);
-    std::fs::write(&c.unit_path, render_unit(&spec(&dir)).unwrap()).unwrap();
+    let c = installed_ctx(&r, f.path(), &dir);
     *r.fragment.lock().unwrap() = c.unit_path.display().to_string();
     let report = c.report().unwrap();
     assert_eq!(report["linger"], "yes", "{report}");
@@ -2354,23 +2025,12 @@ fn a_systemd_older_than_240_is_refused_before_anything_changes() {
     assert_eq!(systemd_version("systemd 219\n+PAM"), Some(219));
     assert_eq!(systemd_version("systemd 245 (245.4-4ubuntu3)\n"), Some(245));
     assert_eq!(systemd_version("something else"), None);
-    let f = fixture();
-    let dir = f.path().join("data");
+    let (f, dir) = data_fixture();
     let r = fake(0, true);
     *r.systemd_version.lock().unwrap() = 219;
-    let error = execute(
-        &r,
-        ServiceCommand::Install {
-            no_start: false,
-            allow_dev_binary: true,
-        },
-        &dir,
-        f.path(),
-        Path::new("/opt/goat2-host"),
-        "test",
-        "/bin",
-    )
-    .unwrap_err();
+    let error = r
+        .run_command(INSTALL_AND_START, &dir, f.path(), "/bin")
+        .unwrap_err();
     assert!(error.contains("systemd 219 is too old"), "{error}");
     assert!(
         !f.path()
@@ -2551,23 +2211,11 @@ fn the_unit_folder_is_one_the_user_manager_reads() {
 #[test]
 fn issue4765_every_supported_systemd_version_runs_every_command() {
     for version in [240, 241, 243, 244, 245, 247, 248, 249, 250, 252, 255] {
-        let f = fixture();
-        let dir = f.path().join("data");
+        let (f, dir) = data_fixture();
         let r = fake(41, true);
         *r.systemd_version.lock().unwrap() = version;
-        let c = ctx(&r, f.path(), &dir);
-        std::fs::write(&c.unit_path, render_unit(&spec(&dir)).unwrap()).unwrap();
-        let run = |command: ServiceCommand| {
-            execute(
-                &r,
-                command,
-                &dir,
-                f.path(),
-                Path::new("/opt/goat2-host"),
-                "test",
-                "/usr/bin:/bin",
-            )
-        };
+        let c = installed_ctx(&r, f.path(), &dir);
+        let run = |command: ServiceCommand| r.run_command(command, &dir, f.path(), "/usr/bin:/bin");
         assert_eq!(
             run(ServiceCommand::Status).unwrap()["registeredExe"],
             "/opt/goat2-host",
@@ -2576,16 +2224,11 @@ fn issue4765_every_supported_systemd_version_runs_every_command() {
         *r.host.lock().unwrap() =
             Some(json!({"running":true, "owner":"service", "pid":41, "dataDir":dir}));
         run(ServiceCommand::Restart).unwrap_or_else(|e| panic!("{version}: {e}"));
-        run(ServiceCommand::Install {
-            no_start: false,
-            allow_dev_binary: true,
-        })
-        .unwrap_or_else(|e| panic!("{version}: {e}"));
+        run(INSTALL_AND_START).unwrap_or_else(|e| panic!("{version}: {e}"));
         run(ServiceCommand::Uninstall).unwrap_or_else(|e| panic!("{version}: {e}"));
         assert!(!c.unit_path.exists());
 
-        let f = fixture();
-        let dir = f.path().join("data");
+        let (f, dir) = data_fixture();
         let (u, prefix, exe) = update_fixture(f.path(), &dir, "service", "new", 42);
         *u.base.systemd_version.lock().unwrap() = version;
         update_with(&u, &dir, f.path(), &prefix, &exe, "new", "test")
@@ -2598,8 +2241,7 @@ fn issue4765_every_supported_systemd_version_runs_every_command() {
 #[test]
 fn issue4765_s4b_unit_with_unset_restart_kill_signal_migrates() {
     for version in [244, 249, 255] {
-        let f = fixture();
-        let dir = f.path().join("data");
+        let (f, dir) = data_fixture();
         let (u, prefix, exe) = update_fixture(f.path(), &dir, "service", "new", 42);
         *u.base.systemd_version.lock().unwrap() = version;
         *u.base.unset_restart_kill_signal.lock().unwrap() = 0;
@@ -2616,13 +2258,11 @@ fn issue4765_s4b_unit_with_unset_restart_kill_signal_migrates() {
             render_unit(&new_spec).unwrap()
         );
 
-        let f = fixture();
-        let dir = f.path().join("data");
+        let (f, dir) = data_fixture();
         let r = fake(0, true);
         *r.systemd_version.lock().unwrap() = version;
         *r.unset_restart_kill_signal.lock().unwrap() = 0;
-        let c = ctx(&r, f.path(), &dir);
-        std::fs::write(&c.unit_path, render_unit(&spec(&dir)).unwrap()).unwrap();
+        let c = installed_ctx(&r, f.path(), &dir);
         *r.property_override.lock().unwrap() = Some(("RestartKillSignal".into(), "0".into()));
         assert!(
             c.verify_loaded().unwrap_err().contains("RestartKillSignal"),
@@ -2641,13 +2281,11 @@ fn issue4765_a_property_missing_on_a_manager_that_has_it_is_refused() {
         (243, "ExecStartEx"),
         (240, "KillMode"),
     ] {
-        let f = fixture();
-        let dir = f.path().join("data");
+        let (f, dir) = data_fixture();
         let r = fake(0, true);
         *r.systemd_version.lock().unwrap() = version;
         *r.drop_property.lock().unwrap() = Some(key.into());
-        let c = ctx(&r, f.path(), &dir);
-        std::fs::write(&c.unit_path, render_unit(&spec(&dir)).unwrap()).unwrap();
+        let c = installed_ctx(&r, f.path(), &dir);
         assert!(
             c.verify_loaded().unwrap_err().contains(key),
             "{version} {key}"
@@ -2659,8 +2297,7 @@ fn issue4765_a_property_missing_on_a_manager_that_has_it_is_refused() {
 /// via direct `stop_host`), so systemd's `RestartSec=5` timer never arms during an update.
 #[test]
 fn issue4765_update_stops_the_manager_job_within_three_calls_of_the_host_stop() {
-    let f = fixture();
-    let dir = f.path().join("data");
+    let (f, dir) = data_fixture();
     let (u, prefix, exe) = update_fixture(f.path(), &dir, "service", "new", 42);
     *u.base.latency.lock().unwrap() = Duration::from_millis(50);
     update_with(&u, &dir, f.path(), &prefix, &exe, "new", "test").unwrap();
@@ -2681,8 +2318,7 @@ fn issue4765_update_stops_the_manager_job_within_three_calls_of_the_host_stop() 
 /// that another update switched in the meantime.
 #[test]
 fn issue4765_update_planned_against_another_version_changes_nothing() {
-    let f = fixture();
-    let dir = f.path().join("data");
+    let (f, dir) = data_fixture();
     let (u, prefix, exe) = update_fixture(f.path(), &dir, "service", "new", 42);
     let path = ctx(&u.base, f.path(), &dir).unit_path;
     let before = std::fs::read(&path).unwrap();
@@ -2718,8 +2354,7 @@ fn issue4765_update_planned_against_another_version_changes_nothing() {
 /// lets systemd's `RestartSec=5` respawn the old PID and trip `require_idle`).
 #[test]
 fn p0_1_update_calls_systemctl_stop_first_without_stop_host_respawn_race() {
-    let f = fixture();
-    let dir = f.path().join("data");
+    let (f, dir) = data_fixture();
     let (u, prefix, exe) = update_fixture(f.path(), &dir, "service", "new", 42);
     let report = update_with(&u, &dir, f.path(), &prefix, &exe, "new", "test").unwrap();
     assert_eq!(report["mainPid"], 42);
@@ -2744,8 +2379,7 @@ fn p0_1_update_calls_systemctl_stop_first_without_stop_host_respawn_race() {
 
 #[test]
 fn p0_1_update_waits_for_deactivating_unit_and_rotates_oversized_service_log() {
-    let f = fixture();
-    let dir = f.path().join("data");
+    let (f, dir) = data_fixture();
     std::fs::create_dir_all(&dir).unwrap();
     let log = dir.join("service.log");
     // Seed an oversized service.log (> 2 MiB) so update rotates it while stopped.
@@ -2774,8 +2408,7 @@ fn p0_1_update_waits_for_deactivating_unit_and_rotates_oversized_service_log() {
 
 #[test]
 fn p0_1_rollback_stops_activating_auto_restart_unit_and_restores_old_service() {
-    let f = fixture();
-    let dir = f.path().join("data");
+    let (f, dir) = data_fixture();
     let (r, prefix, exe) = update_fixture(f.path(), &dir, "service", "old", 42);
     let path = ctx(&r.base, f.path(), &dir).unit_path;
     let old_body = std::fs::read(&path).unwrap();

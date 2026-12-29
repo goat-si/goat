@@ -13,12 +13,11 @@ use goat2_contracts::{InputSource, LogEvent, PullRequestState, RuntimeMode, Thre
 use serde_json::{Value, json};
 
 use super::test_support::*;
+use super::tests::{check, empty_activity, forge_config, pr_detail, start_thread, watch_inputs};
 use super::*;
 use crate::core::HostOptions;
 use crate::engine::fake::{FakeEngine, FakeScript};
-use crate::forge::protocol::{
-    PullRequestActivity, PullRequestCheck, PullRequestDetail, PullRequestRemark,
-};
+use crate::forge::protocol::{PullRequestActivity, PullRequestDetail, PullRequestRemark};
 use crate::stall::StallRecorder;
 
 fn url(number: u32) -> String {
@@ -34,28 +33,9 @@ struct Prs {
 
 impl Prs {
     fn add(&self, number: u32) {
-        let detail = PullRequestDetail {
-            merge_queue: None,
-            merge_queue_removal: None,
-            closing_issues: None,
-            summary: fallback_pr_summary(&parse_pr_url(&url(number)).unwrap()),
-            body: None,
-            head_sha: Some("abc".into()),
-            reviewers: None,
-            checks: Some(vec![check("pending")]),
-            merge_state_status: None,
-            behind_by: None,
-            merge_capabilities: None,
-            maintainer_can_modify: None,
-            can_edit_maintainer_edits: None,
-        };
-        let activity = PullRequestActivity {
-            comments: vec![],
-            comments_truncated: false,
-            review_threads_truncated: false,
-            viewer: "agent".into(),
-            check_runs: vec![],
-        };
+        let summary = fallback_pr_summary(&parse_pr_url(&url(number)).unwrap());
+        let detail = pr_detail(summary, vec![check("pending")]);
+        let activity = empty_activity();
         self.prs.lock().unwrap().insert(number, (detail, activity));
     }
     fn edit(&self, number: u32, f: impl FnOnce(&mut PullRequestDetail, &mut PullRequestActivity)) {
@@ -93,17 +73,6 @@ impl crate::forge::ForgeBackend for Prs {
     }
 }
 
-fn check(status: &str) -> PullRequestCheck {
-    PullRequestCheck {
-        name: "build".into(),
-        status: status.into(),
-        description: None,
-        url: None,
-        required: Some(true),
-        placeholder: None,
-    }
-}
-
 fn comment(id: &str, body: &str) -> PullRequestRemark {
     PullRequestRemark {
         id: id.into(),
@@ -123,11 +92,40 @@ fn comment(id: &str, body: &str) -> PullRequestRemark {
     }
 }
 
-fn forge(prs: &Prs) -> crate::forge::host::ForgeHostConfig {
-    crate::forge::host::ForgeHostConfig {
-        service: Some(crate::forge::ForgeService::new(Arc::new(prs.clone()))),
-        ..Default::default()
+async fn watch_host(numbers: &[u32]) -> (Prs, Host, FakeEngine, tempfile::TempDir) {
+    let prs = Prs::default();
+    for &number in numbers {
+        prs.add(number);
     }
+    let (host, engine, dir) =
+        make_host_with_forge(None, None, Some(forge_config(prs.clone()))).await;
+    (prs, host, engine, dir)
+}
+
+async fn reopen_watch_host(prs: &Prs, dir: &tempfile::TempDir, cwd: &str) -> Host {
+    let opts = HostOptions {
+        forge: Some(forge_config(prs.clone())),
+        memory_sample: Duration::from_secs(3600),
+        ..HostOptions::new(dir.path().to_owned(), 2, "ui-token".into(), cwd.to_owned())
+    };
+    let store = reopen_store(dir.path()).await;
+    Host::open(
+        opts,
+        Arc::new(store),
+        Arc::new(FakeEngine::new(FakeScript::default())),
+        StallRecorder::open(dir.path()).unwrap(),
+    )
+    .unwrap()
+}
+
+fn retain_human_remarks(host: &Host) {
+    use goat2_contracts::PullRequestWatchWakeMode;
+    host.settings_store()
+        .update(|settings| {
+            settings.pull_request_watch_policy.human_remarks =
+                PullRequestWatchWakeMode::KeepAsContext
+        })
+        .unwrap();
 }
 
 async fn watch(host: &Host, caller: &Caller, number: u32) {
@@ -140,21 +138,6 @@ async fn watch(host: &Host, caller: &Caller, number: u32) {
     .await
     .unwrap();
     assert!(result.is_ok(), "{result:?}");
-}
-
-/// Every input a PR watch wake put in the thread's log: (client request id, text).
-fn watch_inputs(host: &Host, tid: &ThreadId) -> Vec<(String, String)> {
-    host.store()
-        .read_after(tid, 0)
-        .unwrap()
-        .into_iter()
-        .filter_map(|line| match line.event {
-            LogEvent::InputAccepted(input) if input.client_request_id.starts_with("pr-watch:") => {
-                Some((input.client_request_id, input.text))
-            }
-            _ => None,
-        })
-        .collect()
 }
 
 /// Queued inputs a host wake left waiting (the queue rows the owner saw).
@@ -206,18 +189,9 @@ fn watches_file(host: &Host) -> std::path::PathBuf {
 #[tokio::test]
 async fn a_watch_update_the_engine_refuses_to_steer_waits_for_the_next_turn() {
     use goat2_engine_api::SteerResult;
-    let prs = Prs::default();
-    prs.add(7);
-    let (host, codex, dir) = make_host_with_forge(None, None, Some(forge(&prs))).await;
+    let (prs, host, codex, dir) = watch_host(&[7]).await;
     let cwd = dir.path().display().to_string();
-    let (tid, caller) = start_thread_with_mode(
-        &host,
-        &codex,
-        "watch-refused",
-        &cwd,
-        RuntimeMode::FullAccess,
-    )
-    .await;
+    let (tid, caller) = start_thread(&host, &codex, "watch-refused", &cwd).await;
     watch(&host, &caller, 7).await;
     crate::core::pr_watch::sweep(&host).await.unwrap();
     codex.push_steer_result(
@@ -260,13 +234,9 @@ async fn a_watch_update_the_engine_refuses_to_steer_waits_for_the_next_turn() {
 #[tokio::test]
 async fn watch_updates_steer_into_a_running_turn_as_one_block_exactly_once() {
     use goat2_contracts::{DeliveredAs, DeliveryOutcome};
-    let prs = Prs::default();
-    prs.add(7);
-    prs.add(8);
-    let (host, codex, dir) = make_host_with_forge(None, None, Some(forge(&prs))).await;
+    let (prs, host, codex, dir) = watch_host(&[7, 8]).await;
     let cwd = dir.path().display().to_string();
-    let (tid, caller) =
-        start_thread_with_mode(&host, &codex, "watch-steer", &cwd, RuntimeMode::FullAccess).await;
+    let (tid, caller) = start_thread(&host, &codex, "watch-steer", &cwd).await;
     watch(&host, &caller, 7).await;
     watch(&host, &caller, 8).await;
     crate::core::pr_watch::sweep(&host).await.unwrap();
@@ -329,19 +299,9 @@ async fn watch_updates_steer_into_a_running_turn_as_one_block_exactly_once() {
 #[tokio::test]
 async fn a_comment_update_waits_for_the_persons_turn_while_failed_checks_steer() {
     use goat2_contracts::{DeliveredAs, DeliveryOutcome};
-    let prs = Prs::default();
-    prs.add(7);
-    prs.add(8);
-    let (host, engine, dir) = make_host_with_forge(None, None, Some(forge(&prs))).await;
+    let (prs, host, engine, dir) = watch_host(&[7, 8]).await;
     let cwd = dir.path().display().to_string();
-    let (tid, caller) = start_thread_with_mode(
-        &host,
-        &engine,
-        "watch-person",
-        &cwd,
-        RuntimeMode::FullAccess,
-    )
-    .await;
+    let (tid, caller) = start_thread(&host, &engine, "watch-person", &cwd).await;
     watch(&host, &caller, 7).await;
     watch(&host, &caller, 8).await;
     crate::core::pr_watch::sweep(&host).await.unwrap();
@@ -392,26 +352,11 @@ async fn a_comment_update_waits_for_the_persons_turn_while_failed_checks_steer()
 
 #[tokio::test]
 async fn watch_context_waits_for_a_later_wake_without_repeating() {
-    use goat2_contracts::PullRequestWatchWakeMode;
-    let prs = Prs::default();
-    prs.add(7);
-    let (host, codex, dir) = make_host_with_forge(None, None, Some(forge(&prs))).await;
+    let (prs, host, codex, dir) = watch_host(&[7]).await;
     codex.without_steering();
     let cwd = dir.path().display().to_string();
-    let (tid, caller) = start_thread_with_mode(
-        &host,
-        &codex,
-        "watch-context",
-        &cwd,
-        RuntimeMode::FullAccess,
-    )
-    .await;
-    host.settings_store()
-        .update(|settings| {
-            settings.pull_request_watch_policy.human_remarks =
-                PullRequestWatchWakeMode::KeepAsContext
-        })
-        .unwrap();
+    let (tid, caller) = start_thread(&host, &codex, "watch-context", &cwd).await;
+    retain_human_remarks(&host);
     watch(&host, &caller, 7).await;
     prs.edit(7, |_, activity| {
         activity
@@ -438,19 +383,10 @@ async fn watch_context_waits_for_a_later_wake_without_repeating() {
 #[tokio::test]
 async fn retained_progress_reset_survives_repeated_busy_poll_rebuilds() {
     use goat2_contracts::PullRequestWatchWakeMode;
-    let prs = Prs::default();
-    prs.add(7);
-    let (host, codex, dir) = make_host_with_forge(None, None, Some(forge(&prs))).await;
+    let (prs, host, codex, dir) = watch_host(&[7]).await;
     codex.without_steering();
     let cwd = dir.path().display().to_string();
-    let (tid, caller) = start_thread_with_mode(
-        &host,
-        &codex,
-        "watch-progress-rebuild",
-        &cwd,
-        RuntimeMode::FullAccess,
-    )
-    .await;
+    let (tid, caller) = start_thread(&host, &codex, "watch-progress-rebuild", &cwd).await;
     host.settings_store()
         .update(|settings| {
             settings.pull_request_watch_policy.checks_failed =
@@ -490,28 +426,11 @@ async fn retained_progress_reset_survives_repeated_busy_poll_rebuilds() {
 
 #[tokio::test]
 async fn retained_context_survives_rebuild_and_terminal_replacement() {
-    use goat2_contracts::PullRequestWatchWakeMode;
-    let prs = Prs::default();
-    for number in [7, 8] {
-        prs.add(number);
-    }
-    let (host, codex, dir) = make_host_with_forge(None, None, Some(forge(&prs))).await;
+    let (prs, host, codex, dir) = watch_host(&[7, 8]).await;
     codex.without_steering();
     let cwd = dir.path().display().to_string();
-    let (tid, caller) = start_thread_with_mode(
-        &host,
-        &codex,
-        "context-rebuild",
-        &cwd,
-        RuntimeMode::FullAccess,
-    )
-    .await;
-    host.settings_store()
-        .update(|settings| {
-            settings.pull_request_watch_policy.human_remarks =
-                PullRequestWatchWakeMode::KeepAsContext
-        })
-        .unwrap();
+    let (tid, caller) = start_thread(&host, &codex, "context-rebuild", &cwd).await;
+    retain_human_remarks(&host);
     for number in [7, 8] {
         watch(&host, &caller, number).await;
     }
@@ -573,26 +492,11 @@ async fn retained_context_survives_rebuild_and_terminal_replacement() {
 
 #[tokio::test]
 async fn retained_context_is_persisted_independently_before_restart() {
-    use goat2_contracts::PullRequestWatchWakeMode;
-    let prs = Prs::default();
-    prs.add(7);
-    let (host, codex, dir) = make_host_with_forge(None, None, Some(forge(&prs))).await;
+    let (prs, host, codex, dir) = watch_host(&[7]).await;
     codex.without_steering();
     let cwd = dir.path().display().to_string();
-    let (tid, caller) = start_thread_with_mode(
-        &host,
-        &codex,
-        "context-restart",
-        &cwd,
-        RuntimeMode::FullAccess,
-    )
-    .await;
-    host.settings_store()
-        .update(|settings| {
-            settings.pull_request_watch_policy.human_remarks =
-                PullRequestWatchWakeMode::KeepAsContext
-        })
-        .unwrap();
+    let (tid, caller) = start_thread(&host, &codex, "context-restart", &cwd).await;
+    retain_human_remarks(&host);
     watch(&host, &caller, 7).await;
     prs.edit(7, |detail, activity| {
         detail.checks = Some(vec![check("failure")]);
@@ -620,19 +524,7 @@ async fn retained_context_is_persisted_independently_before_restart() {
             .to_string()
             .contains("Remember across restart.")
     );
-    let opts = HostOptions {
-        forge: Some(forge(&prs)),
-        memory_sample: Duration::from_secs(3600),
-        ..HostOptions::new(dir.path().to_owned(), 2, "ui-token".into(), cwd.clone())
-    };
-    let store = reopen_store(dir.path()).await;
-    let restarted = Host::open(
-        opts,
-        Arc::new(store),
-        Arc::new(FakeEngine::new(FakeScript::default())),
-        StallRecorder::open(dir.path()).unwrap(),
-    )
-    .unwrap();
+    let restarted = reopen_watch_host(&prs, &dir, &cwd).await;
     restarted.start(&[]).await.unwrap();
     wait_idle(&restarted, &tid).await;
     crate::core::pr_watch::sweep(&restarted).await.unwrap();
@@ -651,15 +543,10 @@ async fn retained_context_is_persisted_independently_before_restart() {
 
 #[tokio::test]
 async fn watch_updates_wait_for_the_turn_and_arrive_as_one_block_with_the_newest_state() {
-    let prs = Prs::default();
-    for number in [7, 8, 9] {
-        prs.add(number);
-    }
-    let (host, codex, dir) = make_host_with_forge(None, None, Some(forge(&prs))).await;
+    let (prs, host, codex, dir) = watch_host(&[7, 8, 9]).await;
     codex.without_steering();
     let cwd = dir.path().display().to_string();
-    let (tid, caller) =
-        start_thread_with_mode(&host, &codex, "watch-hold", &cwd, RuntimeMode::FullAccess).await;
+    let (tid, caller) = start_thread(&host, &codex, "watch-hold", &cwd).await;
     for number in [7, 8, 9] {
         watch(&host, &caller, number).await;
     }
@@ -732,19 +619,10 @@ async fn watch_updates_wait_for_the_turn_and_arrive_as_one_block_with_the_newest
 
 #[tokio::test]
 async fn a_held_watch_update_is_delivered_once_across_a_restart() {
-    let prs = Prs::default();
-    prs.add(7);
-    let (host, codex, dir) = make_host_with_forge(None, None, Some(forge(&prs))).await;
+    let (prs, host, codex, dir) = watch_host(&[7]).await;
     codex.without_steering();
     let cwd = dir.path().display().to_string();
-    let (tid, caller) = start_thread_with_mode(
-        &host,
-        &codex,
-        "watch-restart",
-        &cwd,
-        RuntimeMode::FullAccess,
-    )
-    .await;
+    let (tid, caller) = start_thread(&host, &codex, "watch-restart", &cwd).await;
     watch(&host, &caller, 7).await;
     crate::core::pr_watch::sweep(&host).await.unwrap();
     prs.edit(7, |detail, _| detail.checks = Some(vec![check("success")]));
@@ -758,21 +636,7 @@ async fn a_held_watch_update_is_delivered_once_across_a_restart() {
     host.shutdown().await;
     drop(host);
 
-    let open = async || {
-        let opts = HostOptions {
-            forge: Some(forge(&prs)),
-            memory_sample: Duration::from_secs(3600),
-            ..HostOptions::new(dir.path().to_owned(), 2, "ui-token".into(), cwd.clone())
-        };
-        let store = reopen_store(dir.path()).await;
-        Host::open(
-            opts,
-            Arc::new(store),
-            Arc::new(FakeEngine::new(FakeScript::default())),
-            StallRecorder::open(dir.path()).unwrap(),
-        )
-        .unwrap()
-    };
+    let open = || reopen_watch_host(&prs, &dir, &cwd);
     let restarted = open().await;
     restarted.start(&[]).await.unwrap();
     wait_idle(&restarted, &tid).await;
@@ -814,19 +678,10 @@ async fn a_held_watch_update_is_delivered_once_across_a_restart() {
 
 #[tokio::test]
 async fn unwatching_drops_a_held_watch_update() {
-    let prs = Prs::default();
-    prs.add(7);
-    let (host, codex, dir) = make_host_with_forge(None, None, Some(forge(&prs))).await;
+    let (prs, host, codex, dir) = watch_host(&[7]).await;
     codex.without_steering();
     let cwd = dir.path().display().to_string();
-    let (tid, caller) = start_thread_with_mode(
-        &host,
-        &codex,
-        "watch-unwatch",
-        &cwd,
-        RuntimeMode::FullAccess,
-    )
-    .await;
+    let (tid, caller) = start_thread(&host, &codex, "watch-unwatch", &cwd).await;
     watch(&host, &caller, 7).await;
     crate::core::pr_watch::sweep(&host).await.unwrap();
     prs.edit(7, |detail, _| detail.checks = Some(vec![check("failure")]));
@@ -856,14 +711,10 @@ async fn unwatching_drops_a_held_watch_update() {
 
 #[tokio::test]
 async fn a_block_on_its_way_is_refused_once_one_of_its_prs_is_unwatched() {
-    let prs = Prs::default();
-    prs.add(7);
-    prs.add(8);
-    let (host, codex, dir) = make_host_with_forge(None, None, Some(forge(&prs))).await;
+    let (prs, host, codex, dir) = watch_host(&[7, 8]).await;
     codex.without_steering();
     let cwd = dir.path().display().to_string();
-    let (tid, caller) =
-        start_thread_with_mode(&host, &codex, "watch-shared", &cwd, RuntimeMode::FullAccess).await;
+    let (tid, caller) = start_thread(&host, &codex, "watch-shared", &cwd).await;
     watch(&host, &caller, 7).await;
     watch(&host, &caller, 8).await;
     crate::core::pr_watch::sweep(&host).await.unwrap();
@@ -906,19 +757,10 @@ async fn a_block_on_its_way_is_refused_once_one_of_its_prs_is_unwatched() {
 
 #[tokio::test]
 async fn a_failed_activity_read_keeps_the_comments_of_a_waiting_update() {
-    let prs = Prs::default();
-    prs.add(7);
-    let (host, codex, dir) = make_host_with_forge(None, None, Some(forge(&prs))).await;
+    let (prs, host, codex, dir) = watch_host(&[7]).await;
     codex.without_steering();
     let cwd = dir.path().display().to_string();
-    let (tid, caller) = start_thread_with_mode(
-        &host,
-        &codex,
-        "watch-read-fail",
-        &cwd,
-        RuntimeMode::FullAccess,
-    )
-    .await;
+    let (tid, caller) = start_thread(&host, &codex, "watch-read-fail", &cwd).await;
     watch(&host, &caller, 7).await;
     crate::core::pr_watch::sweep(&host).await.unwrap();
     prs.edit(7, |_, activity| {
@@ -953,14 +795,10 @@ async fn a_failed_activity_read_keeps_the_comments_of_a_waiting_update() {
 #[tokio::test]
 async fn a_held_queue_takes_watch_updates_one_by_one_and_unwatch_cancels_just_one() {
     use goat2_contracts::InputChanged;
-    let prs = Prs::default();
-    prs.add(7);
-    prs.add(8);
-    let (host, codex, dir) = make_host_with_forge(None, None, Some(forge(&prs))).await;
+    let (prs, host, codex, dir) = watch_host(&[7, 8]).await;
     codex.without_steering();
     let cwd = dir.path().display().to_string();
-    let (tid, caller) =
-        start_thread_with_mode(&host, &codex, "watch-held", &cwd, RuntimeMode::FullAccess).await;
+    let (tid, caller) = start_thread(&host, &codex, "watch-held", &cwd).await;
     watch(&host, &caller, 7).await;
     watch(&host, &caller, 8).await;
     crate::core::pr_watch::sweep(&host).await.unwrap();

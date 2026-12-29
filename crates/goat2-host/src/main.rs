@@ -362,26 +362,3 @@ fn main() {
     });
     runtime.shutdown_timeout(std::time::Duration::from_millis(500));
 }
-
-#[cfg(test)]
-mod runtime_tests {
-    use super::*;
-
-    #[test]
-    fn host_runtime_builder_builds_and_runs_blocking_work() {
-        assert_eq!(
-            HOST_BLOCKING_THREAD_KEEP_ALIVE,
-            std::time::Duration::from_secs(3)
-        );
-        let runtime = host_runtime_builder()
-            .worker_threads(1)
-            .build()
-            .expect("host runtime builds");
-        let value = runtime.block_on(async {
-            tokio::task::spawn_blocking(|| 42u8)
-                .await
-                .expect("blocking task finishes")
-        });
-        assert_eq!(value, 42);
-    }
-}

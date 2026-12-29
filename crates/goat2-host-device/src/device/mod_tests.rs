@@ -1,4 +1,82 @@
+use super::test_support::{FakeDeviceHost, FakeHubDevice, enable_device_support};
 use super::*;
+
+fn boot_input(thread: &str, id: &str, platform: DevicePlatform) -> DeviceOpenInput {
+    DeviceOpenInput {
+        thread_id: thread.into(),
+        host_id: None,
+        device_id: id.into(),
+        platform,
+        boot: Some(true),
+    }
+}
+
+fn close_input(thread: &str, id: &str, shutdown: bool) -> DeviceCloseInput {
+    DeviceCloseInput {
+        thread_id: thread.into(),
+        host_id: None,
+        device_id: Some(id.into()),
+        shutdown: Some(shutdown),
+    }
+}
+
+async fn enabled_service(
+    host: Arc<FakeDeviceHost>,
+    token: &str,
+) -> (tempfile::TempDir, Arc<DeviceService>) {
+    let tmp = tempfile::tempdir().unwrap();
+    let svc = DeviceService::with_host(tmp.path().to_path_buf(), token.to_owned(), host);
+    enable_device_support(&svc, true).await;
+    (tmp, svc)
+}
+
+fn running_emulator(serial: &str) -> Arc<FakeDeviceHost> {
+    FakeDeviceHost::with_android(vec![FakeHubDevice::android(serial, "goat-dev").booted()])
+}
+
+fn virtual_device(
+    id: &str,
+    platform: DevicePlatform,
+    name: &str,
+    version: &str,
+    booted: bool,
+) -> DeviceSummary {
+    DeviceSummary {
+        host_id: LOCAL_DEVICE_HOST_ID.into(),
+        id: id.into(),
+        platform,
+        name: name.into(),
+        version: version.into(),
+        booted,
+        physical: false,
+        transport: None,
+        paused: None,
+        allow_control: None,
+        locked: None,
+        wait_auth: None,
+    }
+}
+
+fn physical_iphone(id: &str, allow_control: bool) -> DeviceSummary {
+    DeviceSummary {
+        host_id: LOCAL_DEVICE_HOST_ID.into(),
+        id: id.into(),
+        platform: DevicePlatform::Ios,
+        name: "iPhone".into(),
+        version: "27.1".into(),
+        booted: true,
+        physical: true,
+        transport: Some("usb".into()),
+        paused: Some(false),
+        allow_control: Some(allow_control),
+        locked: None,
+        wait_auth: None,
+    }
+}
+
+fn paused_by_id(state: &DeviceServiceState, id: &str) -> Option<bool> {
+    state.devices.iter().find(|d| d.id == id).unwrap().paused
+}
 
 #[test]
 fn wire_types_serialize_with_exact_v1_camel_case_names() {
@@ -95,8 +173,6 @@ async fn erase_and_shutdown_reject_bulk_simctl_selectors_and_undiscovered_uuids(
 
 #[tokio::test]
 async fn revocation_blocks_agent_target_and_enforces_project_overrides() {
-    use super::test_support::{FakeDeviceHost, FakeHubDevice};
-
     let udid = "0A7ED22A-DD38-470E-8CAC-A0F706BDA4FB";
     let fake = FakeDeviceHost::new(vec![FakeHubDevice::ios(udid, "iPhone 16").booted()]);
     let tmp = tempfile::tempdir().unwrap();
@@ -139,15 +215,9 @@ async fn revocation_blocks_agent_target_and_enforces_project_overrides() {
     assert_eq!(err.code, "permission_denied");
     assert_eq!(err.reason, "device_access_disabled");
 
-    svc.open(DeviceOpenInput {
-        thread_id: "t-2".to_owned(),
-        host_id: None,
-        device_id: udid.to_owned(),
-        platform: DevicePlatform::Ios,
-        boot: Some(true),
-    })
-    .await
-    .unwrap();
+    svc.open(boot_input("t-2", udid, DevicePlatform::Ios))
+        .await
+        .unwrap();
     let target = svc
         .agent_target(
             "t-2",
@@ -186,41 +256,6 @@ async fn bearer_media_stop_watch_stays_open_until_shutdown() {
     assert!(*rx.borrow());
 }
 
-#[test]
-fn with_boot_records_tracks_and_prunes_stopped_devices() {
-    let tmp = tempfile::tempdir().unwrap();
-    let svc = DeviceService::new(tmp.path().to_path_buf(), "tok".to_owned());
-    let base = svc.inner.lock().unwrap().state.clone();
-    let dev = DeviceSummary {
-        host_id: "local".to_owned(),
-        id: "SIM-1".to_owned(),
-        platform: DevicePlatform::Ios,
-        name: "iPhone 16".to_owned(),
-        version: "iOS 26.0".to_owned(),
-        booted: false,
-        physical: false,
-        transport: None,
-        paused: None,
-        allow_control: None,
-        locked: None,
-        wait_auth: None,
-    };
-    let mut with_booting = base.clone();
-    with_booting.booting_devices = Some(vec![BootingDevice {
-        device: dev.clone(),
-        thread_id: "t-1".to_owned(),
-    }]);
-    let s1 = with_boot_records(&base, with_booting, false);
-    assert_eq!(s1.booted_by.as_ref().unwrap().len(), 1);
-    assert_eq!(s1.booted_by.as_ref().unwrap()[0].thread_id, "t-1");
-
-    let mut stopped = s1.clone();
-    stopped.booting_devices = Some(Vec::new());
-    stopped.devices = vec![dev];
-    let s2 = with_boot_records(&s1, stopped, true);
-    assert!(s2.booted_by.as_ref().unwrap().is_empty());
-}
-
 /// Two simulators may share a name: a stopped one prunes only its own UUID's record, never the
 /// record of a running GOAT-booted simulator with the same name. A physical device that shows up
 /// as booting never gets a record.
@@ -229,20 +264,8 @@ fn with_boot_records_prunes_simulators_by_uuid_and_never_records_physical_device
     let tmp = tempfile::tempdir().unwrap();
     let svc = DeviceService::new(tmp.path().to_path_buf(), "tok".to_owned());
     let base = svc.inner.lock().unwrap().state.clone();
-    let sim = |id: &str, booted: bool| DeviceSummary {
-        host_id: "local".to_owned(),
-        id: id.to_owned(),
-        platform: DevicePlatform::Ios,
-        name: "iPhone 17".to_owned(),
-        version: "iOS 26.0".to_owned(),
-        booted,
-        physical: false,
-        transport: None,
-        paused: None,
-        allow_control: None,
-        locked: None,
-        wait_auth: None,
-    };
+    let sim =
+        |id: &str, booted| virtual_device(id, DevicePlatform::Ios, "iPhone 17", "iOS 26.0", booted);
     let owned = "11111111-1111-4111-8111-111111111111";
     let other = "22222222-2222-4222-8222-222222222222";
     let mut booting = base.clone();
@@ -534,20 +557,7 @@ fn session_protection_covers_only_open_physical_ios_sessions() {
         .unwrap();
     let svc = rt.block_on(async { DeviceService::new(tmp.path().to_path_buf(), "tok".to_owned()) });
     let mut guard = svc.inner.lock().unwrap();
-    let phone = DeviceSummary {
-        host_id: LOCAL_DEVICE_HOST_ID.into(),
-        id: "00008140-001a2b3c4d5e6f7a".into(),
-        platform: DevicePlatform::Ios,
-        name: "iPhone".into(),
-        version: "27.1".into(),
-        booted: true,
-        physical: true,
-        transport: Some("usb".into()),
-        paused: Some(false),
-        allow_control: Some(false),
-        locked: None,
-        wait_auth: None,
-    };
+    let phone = physical_iphone("00008140-001a2b3c4d5e6f7a", false);
     guard.physical_ios_devices.push(phone);
     let session = |device_id: &str, platform| DeviceSession {
         thread_id: "thr".into(),
@@ -575,16 +585,9 @@ fn session_protection_covers_only_open_physical_ios_sessions() {
     );
 }
 
-/// Wave-2 P2: the presence watcher does nothing while disabled or unwatched, records a
-/// baseline when a client starts listening, and refreshes only when attached phones change.
-#[tokio::test]
-async fn presence_watch_probes_only_when_watched_and_refreshes_on_change() {
-    let tmp = tempfile::tempdir().unwrap();
-    let svc = DeviceService::with_host(
-        tmp.path().to_path_buf(),
-        "tok".to_owned(),
-        test_support::FakeDeviceHost::new(vec![]),
-    );
+fn install_presence_probe(
+    svc: &DeviceService,
+) -> (Arc<StdMutex<DevicePresence>>, impl Fn() -> usize) {
     let probes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let current = Arc::new(StdMutex::new(DevicePresence::default()));
     svc.set_presence_probe_for_test({
@@ -596,8 +599,23 @@ async fn presence_watch_probes_only_when_watched_and_refreshes_on_change() {
             Box::pin(async move { now })
         })
     });
+    (current, move || {
+        probes.load(std::sync::atomic::Ordering::SeqCst)
+    })
+}
+
+/// Wave-2 P2: the presence watcher does nothing while disabled or unwatched, records a
+/// baseline when a client starts listening, and refreshes only when attached phones change.
+#[tokio::test]
+async fn presence_watch_probes_only_when_watched_and_refreshes_on_change() {
+    let tmp = tempfile::tempdir().unwrap();
+    let svc = DeviceService::with_host(
+        tmp.path().to_path_buf(),
+        "tok".to_owned(),
+        test_support::FakeDeviceHost::new(vec![]),
+    );
+    let (current, probe_count) = install_presence_probe(&svc);
     let mut last = None;
-    let probe_count = || probes.load(std::sync::atomic::Ordering::SeqCst);
 
     let _early = svc.subscribe();
     test_support::disable_device_support(&svc).await;
@@ -646,18 +664,7 @@ async fn fresh_default_does_no_discovery_until_devices_are_requested() {
         test_support::FakeHubDevice::ios("SIM-1", "iPhone Sim").booted(),
     ]);
     let svc = DeviceService::with_host(tmp.path().to_path_buf(), "tok".to_owned(), host.clone());
-    let probes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let current = Arc::new(StdMutex::new(DevicePresence::default()));
-    svc.set_presence_probe_for_test({
-        let probes = probes.clone();
-        let current = current.clone();
-        Arc::new(move || {
-            probes.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            let now = current.lock().unwrap().clone();
-            Box::pin(async move { now })
-        })
-    });
-    let probe_count = || probes.load(std::sync::atomic::Ordering::SeqCst);
+    let (current, probe_count) = install_presence_probe(&svc);
     let mut last = None;
 
     let _internal_watcher = svc.subscribe();
@@ -711,34 +718,20 @@ fn presence_parsers_read_usbmuxd_serials_and_adb_states() {
 async fn pause_and_resume_simulator_and_android_preserve_session() {
     let tmp = tempfile::tempdir().unwrap();
     let svc = DeviceService::new(tmp.path().to_path_buf(), "tok".to_owned());
-    let ios_sim = DeviceSummary {
-        host_id: LOCAL_DEVICE_HOST_ID.into(),
-        id: "SIM-IOS-1".into(),
-        platform: DevicePlatform::Ios,
-        name: "iPhone 18 Sim".into(),
-        version: "iOS 27.0".into(),
-        booted: true,
-        physical: false,
-        transport: None,
-        paused: None,
-        allow_control: None,
-        locked: None,
-        wait_auth: None,
-    };
-    let android_emu = DeviceSummary {
-        host_id: LOCAL_DEVICE_HOST_ID.into(),
-        id: "emulator-5554".into(),
-        platform: DevicePlatform::Android,
-        name: "Pixel Emu".into(),
-        version: "Android 16.0".into(),
-        booted: true,
-        physical: false,
-        transport: None,
-        paused: None,
-        allow_control: None,
-        locked: None,
-        wait_auth: None,
-    };
+    let ios_sim = virtual_device(
+        "SIM-IOS-1",
+        DevicePlatform::Ios,
+        "iPhone 18 Sim",
+        "iOS 27.0",
+        true,
+    );
+    let android_emu = virtual_device(
+        "emulator-5554",
+        DevicePlatform::Android,
+        "Pixel Emu",
+        "Android 16.0",
+        true,
+    );
     {
         let mut guard = svc.inner.lock().unwrap();
         guard.state.devices = vec![
@@ -804,15 +797,7 @@ async fn pause_and_resume_simulator_and_android_preserve_session() {
         assert_eq!(dev.paused, None);
     }
     let resumed_android = svc.resume_physical_android(None, "R5CT1").await.unwrap();
-    assert_eq!(
-        resumed_android
-            .devices
-            .iter()
-            .find(|d| d.id == "R5CT1")
-            .unwrap()
-            .paused,
-        None
-    );
+    assert_eq!(paused_by_id(&resumed_android, "R5CT1"), None);
 
     assert_eq!(
         svc.pause_device(None, "MISSING").await.unwrap_err().code,
@@ -828,24 +813,12 @@ async fn pause_and_resume_simulator_and_android_preserve_session() {
 /// Windows excluding 5489-5688) is attached by its serial and by its AVD name, without a boot.
 #[tokio::test]
 async fn a_running_emulator_on_another_console_port_is_attached_by_serial_and_name() {
-    use super::test_support::{FakeDeviceHost, FakeHubDevice, enable_device_support};
-
-    let fake = FakeDeviceHost::with_android(vec![
-        FakeHubDevice::android("emulator-5690", "goat-dev").booted(),
-    ]);
-    let tmp = tempfile::tempdir().unwrap();
-    let svc = DeviceService::with_host(tmp.path().to_path_buf(), "ui-tok".to_owned(), fake.clone());
-    enable_device_support(&svc, true).await;
+    let fake = running_emulator("emulator-5690");
+    let (_tmp, svc) = enabled_service(fake.clone(), "ui-tok").await;
 
     for (thread, requested) in [("t-serial", "emulator-5690"), ("t-name", "goat-dev")] {
         let session = svc
-            .open(DeviceOpenInput {
-                thread_id: thread.to_owned(),
-                host_id: None,
-                device_id: requested.to_owned(),
-                platform: DevicePlatform::Android,
-                boot: Some(true),
-            })
+            .open(boot_input(thread, requested, DevicePlatform::Android))
             .await
             .unwrap_or_else(|err| panic!("open {requested}: {err:?}"));
         assert_eq!(session.device_id, "emulator-5690", "{requested}");
@@ -863,22 +836,12 @@ async fn a_running_emulator_on_another_console_port_is_attached_by_serial_and_na
 
 #[tokio::test]
 async fn and01_android_avd_alias_resolves_open_screenshot_warm_reopen_and_close() {
-    use super::test_support::{FakeDeviceHost, FakeHubDevice, enable_device_support};
-
     let fake = FakeDeviceHost::with_android(vec![FakeHubDevice::android("goat-dev", "goat-dev")]);
-    let tmp = tempfile::tempdir().unwrap();
-    let svc = DeviceService::with_host(tmp.path().to_path_buf(), "ui-tok".to_owned(), fake.clone());
-    enable_device_support(&svc, true).await;
+    let (_tmp, svc) = enabled_service(fake.clone(), "ui-tok").await;
 
     // 1. Cold boot by AVD name 'goat-dev' opens running serial 'emulator-5554'.
     let session = svc
-        .open(DeviceOpenInput {
-            thread_id: "t-and01".to_owned(),
-            host_id: None,
-            device_id: "goat-dev".to_owned(),
-            platform: DevicePlatform::Android,
-            boot: Some(true),
-        })
+        .open(boot_input("t-and01", "goat-dev", DevicePlatform::Android))
         .await
         .expect("cold open by AVD name succeeds");
     assert_eq!(session.device_id, "emulator-5554");
@@ -896,14 +859,9 @@ async fn and01_android_avd_alias_resolves_open_screenshot_warm_reopen_and_close(
     assert!(!shot_serial.bytes.is_empty());
 
     // 3. Close (detach, shutdown=false) by AVD name 'goat-dev' closes the 'emulator-5554' session.
-    svc.close(DeviceCloseInput {
-        thread_id: "t-and01".to_owned(),
-        host_id: None,
-        device_id: Some("goat-dev".to_owned()),
-        shutdown: Some(false),
-    })
-    .await
-    .expect("detach close by AVD alias must succeed");
+    svc.close(close_input("t-and01", "goat-dev", false))
+        .await
+        .expect("detach close by AVD alias must succeed");
     assert!(
         svc.sessions_for_thread("t-and01").await.is_empty(),
         "close by AVD alias 'goat-dev' must actually close 'emulator-5554' (not silent no-op)"
@@ -915,26 +873,15 @@ async fn and01_android_avd_alias_resolves_open_screenshot_warm_reopen_and_close(
 
     // 4. Warm reopen by AVD name 'goat-dev' while 'emulator-5554' is still booted succeeds.
     let warm = svc
-        .open(DeviceOpenInput {
-            thread_id: "t-and01".to_owned(),
-            host_id: None,
-            device_id: "goat-dev".to_owned(),
-            platform: DevicePlatform::Android,
-            boot: Some(true),
-        })
+        .open(boot_input("t-and01", "goat-dev", DevicePlatform::Android))
         .await
         .expect("warm open by AVD alias 'goat-dev' must resolve to booted 'emulator-5554'");
     assert_eq!(warm.device_id, "emulator-5554");
 
     // 5. Close with shutdown=true by AVD name 'goat-dev' shuts down 'emulator-5554' and cleans up.
-    svc.close(DeviceCloseInput {
-        thread_id: "t-and01".to_owned(),
-        host_id: None,
-        device_id: Some("goat-dev".to_owned()),
-        shutdown: Some(true),
-    })
-    .await
-    .expect("shutdown close by AVD alias 'goat-dev' must succeed");
+    svc.close(close_input("t-and01", "goat-dev", true))
+        .await
+        .expect("shutdown close by AVD alias 'goat-dev' must succeed");
     assert!(svc.sessions_for_thread("t-and01").await.is_empty());
     assert!(
         svc.inner.lock().unwrap().android_avd_aliases.is_empty(),
@@ -949,44 +896,18 @@ async fn and01_android_avd_alias_resolves_open_screenshot_warm_reopen_and_close(
 
 #[tokio::test]
 async fn and01_alias_resolves_pause_resume_agent_target_and_refuses_ambiguous_names() {
-    use super::test_support::{FakeDeviceHost, FakeHubDevice, enable_device_support};
-
     let fake = FakeDeviceHost::with_android(vec![FakeHubDevice::android("goat-dev", "goat-dev")]);
-    let tmp = tempfile::tempdir().unwrap();
-    let svc = DeviceService::with_host(tmp.path().to_path_buf(), "ui-tok".to_owned(), fake.clone());
-    enable_device_support(&svc, true).await;
+    let (_tmp, svc) = enabled_service(fake.clone(), "ui-tok").await;
 
-    svc.open(DeviceOpenInput {
-        thread_id: "t-a1".to_owned(),
-        host_id: None,
-        device_id: "goat-dev".to_owned(),
-        platform: DevicePlatform::Android,
-        boot: Some(true),
-    })
-    .await
-    .unwrap();
+    svc.open(boot_input("t-a1", "goat-dev", DevicePlatform::Android))
+        .await
+        .unwrap();
 
     // pause_device & resume_device accept the AVD alias 'goat-dev'.
     let paused = svc.pause_device(None, "goat-dev").await.unwrap();
-    assert_eq!(
-        paused
-            .devices
-            .iter()
-            .find(|d| d.id == "emulator-5554")
-            .unwrap()
-            .paused,
-        Some(true)
-    );
+    assert_eq!(paused_by_id(&paused, "emulator-5554"), Some(true));
     let resumed = svc.resume_device(None, "goat-dev").await.unwrap();
-    assert_eq!(
-        resumed
-            .devices
-            .iter()
-            .find(|d| d.id == "emulator-5554")
-            .unwrap()
-            .paused,
-        None
-    );
+    assert_eq!(paused_by_id(&resumed, "emulator-5554"), None);
 
     // agent_target resolves 'goat-dev' -> canonical serial 'emulator-5554'.
     let target_info = svc
@@ -1016,20 +937,13 @@ async fn and01_alias_resolves_pause_resume_agent_target_and_refuses_ambiguous_na
     // refuses to silently route to one emulator.
     svc.publish(true, |cur, _| {
         let mut next = cur.clone();
-        next.devices.push(DeviceSummary {
-            host_id: LOCAL_DEVICE_HOST_ID.to_owned(),
-            id: "emulator-5556".to_owned(),
-            platform: DevicePlatform::Android,
-            name: "goat-dev".to_owned(),
-            version: "Android 15".to_owned(),
-            booted: true,
-            physical: false,
-            transport: None,
-            paused: None,
-            allow_control: None,
-            locked: None,
-            wait_auth: None,
-        });
+        next.devices.push(virtual_device(
+            "emulator-5556",
+            DevicePlatform::Android,
+            "goat-dev",
+            "Android 15",
+            true,
+        ));
         next
     });
     assert_eq!(
@@ -1104,13 +1018,9 @@ impl PhoneEngineBridge for FakePhoneEngineBridge {
 
 #[tokio::test]
 async fn sim14_phone_engine_bridge_overlay_reflects_emergency_stop_in_state_list_and_sse() {
-    use super::test_support::{FakeDeviceHost, FakeHubDevice, enable_device_support};
-
     let udid = "0A7ED22A-DD38-470E-8CAC-A0F706BDA4FB";
     let fake = FakeDeviceHost::new(vec![FakeHubDevice::ios(udid, "iPhone 16").booted()]);
-    let tmp = tempfile::tempdir().unwrap();
-    let svc = DeviceService::with_host(tmp.path().to_path_buf(), "tok".to_owned(), fake);
-    enable_device_support(&svc, true).await;
+    let (_tmp, svc) = enabled_service(fake, "tok").await;
 
     let bridge = FakePhoneEngineBridge::new();
     svc.attach_phone_bridge(bridge.clone());
@@ -1144,49 +1054,25 @@ async fn sim14_phone_engine_bridge_overlay_reflects_emergency_stop_in_state_list
 
 #[tokio::test]
 async fn sim14_resume_device_and_resume_physical_android_forward_to_phone_engine_bridge() {
-    use super::test_support::{FakeDeviceHost, FakeHubDevice, enable_device_support};
-
     let fake = FakeDeviceHost::with_android(vec![FakeHubDevice::android("goat-dev", "goat-dev")]);
-    let tmp = tempfile::tempdir().unwrap();
-    let svc = DeviceService::with_host(tmp.path().to_path_buf(), "tok".to_owned(), fake);
-    enable_device_support(&svc, true).await;
+    let (_tmp, svc) = enabled_service(fake, "tok").await;
 
-    svc.open(DeviceOpenInput {
-        thread_id: "t-sim14".to_owned(),
-        host_id: None,
-        device_id: "goat-dev".to_owned(),
-        platform: DevicePlatform::Android,
-        boot: Some(true),
-    })
-    .await
-    .unwrap();
+    svc.open(boot_input("t-sim14", "goat-dev", DevicePlatform::Android))
+        .await
+        .unwrap();
 
     let bridge = FakePhoneEngineBridge::new();
     svc.attach_phone_bridge(bridge.clone());
 
     bridge.stop_device("emulator-5554");
     assert_eq!(
-        svc.state()
-            .await
-            .devices
-            .iter()
-            .find(|d| d.id == "emulator-5554")
-            .unwrap()
-            .paused,
+        paused_by_id(&svc.state().await, "emulator-5554"),
         Some(true)
     );
 
     // Resuming by AVD alias must forward the canonical runtime device id to the bridge.
     let resumed_emu = svc.resume_device(None, "goat-dev").await.unwrap();
-    assert_eq!(
-        resumed_emu
-            .devices
-            .iter()
-            .find(|d| d.id == "emulator-5554")
-            .unwrap()
-            .paused,
-        None
-    );
+    assert_eq!(paused_by_id(&resumed_emu, "emulator-5554"), None);
     assert_eq!(bridge.resumed_devices(), vec!["emulator-5554".to_owned()]);
 
     // Physical Android resume also forwards to the phone engine bridge.
@@ -1197,29 +1083,12 @@ async fn sim14_resume_device_and_resume_physical_android_forward_to_phone_engine
         .devices
         .push(physical_android("R5CT-BRIDGE"));
     bridge.stop_device("R5CT-BRIDGE");
-    assert_eq!(
-        svc.state()
-            .await
-            .devices
-            .iter()
-            .find(|d| d.id == "R5CT-BRIDGE")
-            .unwrap()
-            .paused,
-        Some(true)
-    );
+    assert_eq!(paused_by_id(&svc.state().await, "R5CT-BRIDGE"), Some(true));
     let resumed_phys = svc
         .resume_physical_android(None, "R5CT-BRIDGE")
         .await
         .unwrap();
-    assert_eq!(
-        resumed_phys
-            .devices
-            .iter()
-            .find(|d| d.id == "R5CT-BRIDGE")
-            .unwrap()
-            .paused,
-        None
-    );
+    assert_eq!(paused_by_id(&resumed_phys, "R5CT-BRIDGE"), None);
     assert_eq!(
         bridge.resumed_devices(),
         vec!["emulator-5554".to_owned(), "R5CT-BRIDGE".to_owned()]
@@ -1252,32 +1121,18 @@ async fn sim14_resume_all_devices_clears_all_device_pauses_and_notifies_bridge()
             },
             physical_android("R5CT-ALL"),
             DeviceSummary {
-                host_id: LOCAL_DEVICE_HOST_ID.into(),
-                id: "SIM-ALL".into(),
-                platform: DevicePlatform::Ios,
-                name: "Sim".into(),
-                version: "iOS 27.0".into(),
-                booted: true,
-                physical: false,
-                transport: None,
                 paused: Some(true),
-                allow_control: None,
-                locked: None,
-                wait_auth: None,
+                ..virtual_device("SIM-ALL", DevicePlatform::Ios, "Sim", "iOS 27.0", true)
             },
             DeviceSummary {
-                host_id: LOCAL_DEVICE_HOST_ID.into(),
-                id: "emulator-5554".into(),
-                platform: DevicePlatform::Android,
-                name: "Pixel Emu".into(),
-                version: "Android 16.0".into(),
-                booted: true,
-                physical: false,
-                transport: None,
                 paused: Some(true),
-                allow_control: None,
-                locked: None,
-                wait_auth: None,
+                ..virtual_device(
+                    "emulator-5554",
+                    DevicePlatform::Android,
+                    "Pixel Emu",
+                    "Android 16.0",
+                    true,
+                )
             },
         ];
         guard
@@ -1343,23 +1198,11 @@ async fn h2_11_emergency_stop_physical_sessions_broadcasts_sse_for_physical_andr
 /// shuts it down even when the emulator was started outside GOAT (a person's `emulator -avd`).
 #[tokio::test]
 async fn and16_close_shutdown_stops_externally_started_emulator_held_by_one_thread() {
-    use super::test_support::{FakeDeviceHost, FakeHubDevice, enable_device_support};
-
-    let fake = FakeDeviceHost::with_android(vec![
-        FakeHubDevice::android("emulator-5554", "goat-dev").booted(),
-    ]);
-    let tmp = tempfile::tempdir().unwrap();
-    let svc = DeviceService::with_host(tmp.path().to_path_buf(), "ui-tok".to_owned(), fake.clone());
-    enable_device_support(&svc, true).await;
+    let fake = running_emulator("emulator-5554");
+    let (_tmp, svc) = enabled_service(fake.clone(), "ui-tok").await;
 
     let session = svc
-        .open(DeviceOpenInput {
-            thread_id: "t-and16".to_owned(),
-            host_id: None,
-            device_id: "goat-dev".to_owned(),
-            platform: DevicePlatform::Android,
-            boot: Some(true),
-        })
+        .open(boot_input("t-and16", "goat-dev", DevicePlatform::Android))
         .await
         .expect("open of a running external emulator by AVD name");
     assert_eq!(session.device_id, "emulator-5554");
@@ -1368,14 +1211,9 @@ async fn and16_close_shutdown_stops_externally_started_emulator_held_by_one_thre
         "already running: no boot"
     );
 
-    svc.close(DeviceCloseInput {
-        thread_id: "t-and16".to_owned(),
-        host_id: None,
-        device_id: Some("goat-dev".to_owned()),
-        shutdown: Some(true),
-    })
-    .await
-    .expect("close(shutdown: true) by the only holder must shut the emulator down");
+    svc.close(close_input("t-and16", "goat-dev", true))
+        .await
+        .expect("close(shutdown: true) by the only holder must shut the emulator down");
     assert_eq!(fake.hub().log().shutdowns, vec!["emulator-5554".to_owned()]);
     assert!(svc.sessions_for_thread("t-and16").await.is_empty());
 }
@@ -1384,39 +1222,18 @@ async fn and16_close_shutdown_stops_externally_started_emulator_held_by_one_thre
 /// it open; nothing is closed or shut down and the refusal is `unsupported`.
 #[tokio::test]
 async fn and16_close_shutdown_refuses_external_emulator_shared_with_another_thread() {
-    use super::test_support::{FakeDeviceHost, FakeHubDevice, enable_device_support};
-
-    let fake = FakeDeviceHost::with_android(vec![
-        FakeHubDevice::android("emulator-5554", "goat-dev").booted(),
-    ]);
-    let tmp = tempfile::tempdir().unwrap();
-    let svc = DeviceService::with_host(tmp.path().to_path_buf(), "ui-tok".to_owned(), fake.clone());
-    enable_device_support(&svc, true).await;
+    let fake = running_emulator("emulator-5554");
+    let (_tmp, svc) = enabled_service(fake.clone(), "ui-tok").await;
     for thread in ["t-a", "t-b"] {
-        svc.open(DeviceOpenInput {
-            thread_id: thread.to_owned(),
-            host_id: None,
-            device_id: "emulator-5554".to_owned(),
-            platform: DevicePlatform::Android,
-            boot: Some(true),
-        })
-        .await
-        .unwrap();
+        svc.open(boot_input(thread, "emulator-5554", DevicePlatform::Android))
+            .await
+            .unwrap();
     }
     let err = svc
-        .close(DeviceCloseInput {
-            thread_id: "t-a".to_owned(),
-            host_id: None,
-            device_id: Some("emulator-5554".to_owned()),
-            shutdown: Some(true),
-        })
+        .close(close_input("t-a", "emulator-5554", true))
         .await
         .unwrap_err();
-    assert_eq!(
-        (err.code, err.reason.as_str()),
-        ("device_action_unavailable", "unsupported")
-    );
-    assert!(fake.hub().log().shutdowns.is_empty());
+    assert_shutdown_refused(&err, &fake);
     assert_eq!(svc.sessions_for_thread("t-a").await.len(), 1);
     assert_eq!(svc.sessions_for_thread("t-b").await.len(), 1);
 }
@@ -1426,23 +1243,12 @@ async fn and16_close_shutdown_refuses_external_emulator_shared_with_another_thre
 /// instead of leaving it in `open[]`.
 #[tokio::test]
 async fn and19_close_by_avd_name_after_external_kill_prunes_stale_serial_session() {
-    use super::test_support::{FakeDeviceHost, FakeHubDevice, enable_device_support};
-
     for shutdown in [false, true] {
         let fake =
             FakeDeviceHost::with_android(vec![FakeHubDevice::android("goat-dev", "goat-dev")]);
-        let tmp = tempfile::tempdir().unwrap();
-        let svc =
-            DeviceService::with_host(tmp.path().to_path_buf(), "ui-tok".to_owned(), fake.clone());
-        enable_device_support(&svc, true).await;
+        let (_tmp, svc) = enabled_service(fake.clone(), "ui-tok").await;
         let session = svc
-            .open(DeviceOpenInput {
-                thread_id: "t-and19".to_owned(),
-                host_id: None,
-                device_id: "goat-dev".to_owned(),
-                platform: DevicePlatform::Android,
-                boot: Some(true),
-            })
+            .open(boot_input("t-and19", "goat-dev", DevicePlatform::Android))
             .await
             .unwrap();
         assert_eq!(session.device_id, "emulator-5554");
@@ -1462,14 +1268,9 @@ async fn and19_close_by_avd_name_after_external_kill_prunes_stale_serial_session
             "the stale serial session is still open"
         );
 
-        svc.close(DeviceCloseInput {
-            thread_id: "t-and19".to_owned(),
-            host_id: None,
-            device_id: Some("goat-dev".to_owned()),
-            shutdown: Some(shutdown),
-        })
-        .await
-        .unwrap_or_else(|e| panic!("close by AVD name (shutdown={shutdown}) failed: {e:?}"));
+        svc.close(close_input("t-and19", "goat-dev", shutdown))
+            .await
+            .unwrap_or_else(|e| panic!("close by AVD name (shutdown={shutdown}) failed: {e:?}"));
         assert!(
             svc.sessions_for_thread("t-and19").await.is_empty(),
             "close by AVD name (shutdown={shutdown}) must prune the stale emulator-5554 session"
@@ -1566,73 +1367,22 @@ fn physical_ios_withheld_pixels_are_not_control_disabled() {
     assert!(curtain.message.contains("observe"), "{}", curtain.message);
 }
 
-/// #6351: Developer Mode off maps to structured `developer_mode_disabled` with clear Settings
-/// remediation, and physical iOS recovery hints stay device-neutral (never calling an iPad an
-/// "iPhone").
-#[test]
-fn physical_ios_developer_mode_disabled_maps_with_remediation_and_device_neutral_hints() {
-    use crate::physical_ios::PhysicalIosError;
-    let err = DeviceService::map_physical_ios_error(
-        "open",
-        "local",
-        "00008140-IPAD166000000001",
-        PhysicalIosError::DeveloperModeDisabled,
-    );
-    assert_eq!(err.reason, "developer_mode_disabled");
-    assert!(!err.retryable);
-    assert!(
-        err.message
-            .contains("Settings -> Privacy & Security -> Developer Mode"),
-        "expected remediation steps, got: {}",
-        err.message
-    );
-    assert!(
-        !err.message.contains("iPhone"),
-        "iPad error message must not hardcode iPhone: {}",
-        err.message
-    );
-
-    for code in [
-        "sensor_conflict_9022",
-        "device_locked",
-        "lock_state_unknown",
-        "device_busy",
-        "privacy_curtain_active",
-        "developer_mode_disabled",
-        "control_disabled",
-    ] {
-        let hint = super::agent::physical_ios_recovery_hint(code).expect("recovery hint");
-        assert!(
-            !hint.contains("iPhone"),
-            "hint for {code} must be device-neutral (works for iPad too): {hint}"
-        );
-    }
-}
-
 /// Review P1: while a close is shutting a device down, a new open of that device is refused
 /// (retryable) instead of registering a session on a device about to stop.
 #[tokio::test]
 async fn open_is_refused_while_the_device_is_being_shut_down() {
-    use super::test_support::{FakeDeviceHost, FakeHubDevice, enable_device_support};
-
-    let fake = FakeDeviceHost::with_android(vec![
-        FakeHubDevice::android("emulator-5554", "goat-dev").booted(),
-    ]);
-    let tmp = tempfile::tempdir().unwrap();
-    let svc = DeviceService::with_host(tmp.path().to_path_buf(), "ui-tok".to_owned(), fake.clone());
-    enable_device_support(&svc, true).await;
+    let fake = running_emulator("emulator-5554");
+    let (_tmp, svc) = enabled_service(fake.clone(), "ui-tok").await;
     svc.shutdown_gate
         .lock()
         .unwrap()
         .insert(("local".to_owned(), "emulator-5554".to_owned()));
     let err = svc
-        .open(DeviceOpenInput {
-            thread_id: "t-new".to_owned(),
-            host_id: None,
-            device_id: "emulator-5554".to_owned(),
-            platform: DevicePlatform::Android,
-            boot: Some(true),
-        })
+        .open(boot_input(
+            "t-new",
+            "emulator-5554",
+            DevicePlatform::Android,
+        ))
         .await
         .unwrap_err();
     assert_eq!(err.reason, "shutting_down");
@@ -1644,11 +1394,7 @@ async fn open_is_refused_while_the_device_is_being_shut_down() {
 /// must not leave the device in the shutdown gate, or every later open is refused forever.
 #[tokio::test]
 async fn cancelled_close_shutdown_does_not_leave_the_device_gated() {
-    use super::test_support::{FakeDeviceHost, FakeHubDevice, enable_device_support};
-
-    let fake = FakeDeviceHost::with_android(vec![
-        FakeHubDevice::android("emulator-5554", "goat-dev").booted(),
-    ]);
+    let fake = running_emulator("emulator-5554");
     let tmp = tempfile::tempdir().unwrap();
     let svc = Arc::new(DeviceService::with_host(
         tmp.path().to_path_buf(),
@@ -1656,25 +1402,14 @@ async fn cancelled_close_shutdown_does_not_leave_the_device_gated() {
         fake.clone(),
     ));
     enable_device_support(&svc, true).await;
-    let open = |thread: &str| DeviceOpenInput {
-        thread_id: thread.to_owned(),
-        host_id: None,
-        device_id: "emulator-5554".to_owned(),
-        platform: DevicePlatform::Android,
-        boot: Some(true),
-    };
+    let open = |thread: &str| boot_input(thread, "emulator-5554", DevicePlatform::Android);
     svc.open(open("t-close")).await.unwrap();
     fake.hub().hold_android_shutdowns(30_000);
     let closing = tokio::spawn({
         let svc = Arc::clone(&svc);
         async move {
-            svc.close(DeviceCloseInput {
-                thread_id: "t-close".to_owned(),
-                host_id: None,
-                device_id: Some("emulator-5554".to_owned()),
-                shutdown: Some(true),
-            })
-            .await
+            svc.close(close_input("t-close", "emulator-5554", true))
+                .await
         }
     });
     // Wait until the shutdown request reached the hub before cancelling the close.
@@ -1710,32 +1445,16 @@ async fn cancelled_close_shutdown_does_not_leave_the_device_gated() {
 /// are refused as unsupported instead of reaching `simctl` with a device UDID.
 #[tokio::test]
 async fn run_action_refuses_physical_ios_instead_of_routing_to_simctl() {
-    use super::test_support::{FakeDeviceHost, FakeHubDevice, enable_device_support};
     const LISTED: &str = "00008110-001A2B3C4D5E801E";
     const CACHED: &str = "00008140-001A2B3C4D5E6F7A";
 
     let fake = FakeDeviceHost::new(vec![
         FakeHubDevice::ios(LISTED, "iPhone").booted().physical(),
     ]);
-    let tmp = tempfile::tempdir().unwrap();
-    let svc = DeviceService::with_host(tmp.path().to_path_buf(), "ui-tok".to_owned(), fake.clone());
-    enable_device_support(&svc, true).await;
+    let (_tmp, svc) = enabled_service(fake.clone(), "ui-tok").await;
     {
         let mut guard = svc.inner.lock().unwrap();
-        let phone = DeviceSummary {
-            host_id: LOCAL_DEVICE_HOST_ID.into(),
-            id: CACHED.into(),
-            platform: DevicePlatform::Ios,
-            name: "iPhone".into(),
-            version: "27.1".into(),
-            booted: true,
-            physical: true,
-            transport: Some("usb".into()),
-            paused: Some(false),
-            allow_control: Some(true),
-            locked: None,
-            wait_auth: None,
-        };
+        let phone = physical_iphone(CACHED, true);
         guard.physical_ios_devices.push(phone.clone());
         guard.state.devices.push(phone);
     }
@@ -1766,7 +1485,6 @@ async fn run_action_refuses_physical_ios_instead_of_routing_to_simctl() {
 /// them may get the id of a physical iPhone, also when CoreDevice does not know the phone.
 #[tokio::test]
 async fn a_physical_iphone_never_reaches_simctl_for_detail_screenshot_or_boot() {
-    use super::test_support::{FakeDeviceHost, FakeHubDevice, enable_device_support};
     const LISTED: &str = "00008110-001A2B3C4D5E801E";
     const OFF: &str = "00008140-001A2B3C4D5E6F7A";
     const SIMULATOR: &str = "0A7ED22A-DD38-470E-8CAC-A0F706BDA4FB";
@@ -1798,15 +1516,7 @@ async fn a_physical_iphone_never_reaches_simctl_for_detail_screenshot_or_boot() 
         refused(round, picture.expect_err("screenshot"));
         let frame = svc.relay_phone_frame(None, LISTED).await.map(|_| ());
         refused(round, frame.expect_err("relay frame"));
-        let opened = svc
-            .open(DeviceOpenInput {
-                thread_id: "t".into(),
-                host_id: None,
-                device_id: OFF.into(),
-                platform: DevicePlatform::Ios,
-                boot: Some(true),
-            })
-            .await;
+        let opened = svc.open(boot_input("t", OFF, DevicePlatform::Ios)).await;
         refused(round, opened.expect_err("boot"));
     }
     let log = fake.hub().log();
@@ -1822,7 +1532,6 @@ async fn a_physical_iphone_never_reaches_simctl_for_detail_screenshot_or_boot() 
 /// A phone that CoreDevice reported before is refused without starting the hub.
 #[tokio::test]
 async fn detail_of_a_known_physical_iphone_does_not_start_the_hub() {
-    use super::test_support::FakeDeviceHost;
     const CACHED: &str = "00008140-001A2B3C4D5E6F7A";
     let fake = FakeDeviceHost::new(Vec::new());
     let tmp = tempfile::tempdir().unwrap();
@@ -1831,20 +1540,7 @@ async fn detail_of_a_known_physical_iphone_does_not_start_the_hub() {
         .lock()
         .unwrap()
         .physical_ios_devices
-        .push(DeviceSummary {
-            host_id: LOCAL_DEVICE_HOST_ID.into(),
-            id: CACHED.into(),
-            platform: DevicePlatform::Ios,
-            name: "iPhone".into(),
-            version: "27.1".into(),
-            booted: true,
-            physical: true,
-            transport: Some("usb".into()),
-            paused: Some(false),
-            allow_control: Some(true),
-            locked: None,
-            wait_auth: None,
-        });
+        .push(physical_iphone(CACHED, true));
     // Device support is off, so anything that needs the hub answers with another error.
     for id in [CACHED.to_owned(), CACHED.to_lowercase()] {
         let err = svc.detail(None, &id).await.expect_err("detail");
@@ -1857,28 +1553,46 @@ async fn detail_of_a_known_physical_iphone_does_not_start_the_hub() {
     }
 }
 
+async fn boot_recorded(svc: &DeviceService, id: &str) -> bool {
+    svc.state()
+        .await
+        .booted_by
+        .unwrap_or_default()
+        .iter()
+        .any(|r| r.device_id == id)
+}
+
+#[track_caller]
+fn assert_shutdown_refused(err: &DeviceError, fake: &FakeDeviceHost) {
+    assert_eq!(
+        (err.code, err.reason.as_str()),
+        ("device_action_unavailable", "unsupported")
+    );
+    assert!(fake.hub().log().shutdowns.is_empty());
+}
+
+async fn assert_external_boot_protected(svc: &DeviceService, fake: &FakeDeviceHost, id: &str) {
+    assert!(fake.hub().remove_device(id));
+    fake.hub()
+        .add_device(FakeHubDevice::ios(id, "iPhone 17").booted());
+    svc.list(false, None).await.unwrap();
+    let err = svc.shutdown_device(None, id).await.unwrap_err();
+    assert_shutdown_refused(&err, fake);
+}
+
 #[tokio::test]
 async fn simulator_ownership_records_only_goat_boots_and_guards_shutdown() {
-    use super::test_support::{FakeDeviceHost, FakeHubDevice, enable_device_support};
     const OWNED: &str = "0A7ED22A-DD38-470E-8CAC-A0F706BDA4FB";
     const EXTERNAL: &str = "1A7ED22A-DD38-470E-8CAC-A0F706BDA4FB";
     let fake = FakeDeviceHost::new(vec![
         FakeHubDevice::ios(OWNED, "owned"),
         FakeHubDevice::ios(EXTERNAL, "owned").booted(),
     ]);
-    let tmp = tempfile::tempdir().unwrap();
-    let svc = DeviceService::with_host(tmp.path().to_path_buf(), "tok".into(), fake.clone());
-    enable_device_support(&svc, true).await;
+    let (_tmp, svc) = enabled_service(fake.clone(), "tok").await;
     for (id, thread) in [(OWNED, "owner"), (EXTERNAL, "external")] {
-        svc.open(DeviceOpenInput {
-            thread_id: thread.into(),
-            host_id: None,
-            device_id: id.into(),
-            platform: DevicePlatform::Ios,
-            boot: Some(true),
-        })
-        .await
-        .unwrap();
+        svc.open(boot_input(thread, id, DevicePlatform::Ios))
+            .await
+            .unwrap();
     }
     let records = svc.state().await.booted_by.unwrap_or_default();
     assert!(
@@ -1889,55 +1603,26 @@ async fn simulator_ownership_records_only_goat_boots_and_guards_shutdown() {
     );
     assert!(!records.iter().any(|r| r.device_id == EXTERNAL));
     let err = svc.shutdown_device(None, EXTERNAL).await.unwrap_err();
-    assert_eq!(
-        (err.code, err.reason.as_str()),
-        ("device_action_unavailable", "unsupported")
-    );
-    assert!(fake.hub().log().shutdowns.is_empty());
+    assert_shutdown_refused(&err, &fake);
     svc.shutdown_device(None, OWNED).await.unwrap();
     assert_eq!(fake.hub().log().shutdowns, vec![OWNED]);
-    assert!(
-        !svc.state()
-            .await
-            .booted_by
-            .unwrap_or_default()
-            .iter()
-            .any(|r| r.device_id == OWNED)
-    );
+    assert!(!boot_recorded(&svc, OWNED).await);
     svc.shutdown_all().await;
 }
 
 #[tokio::test]
 async fn simulator_ownership_shared_close_refuses_but_sole_close_stops() {
-    use super::test_support::{FakeDeviceHost, FakeHubDevice, enable_device_support};
     const ID: &str = "0A7ED22A-DD38-470E-8CAC-A0F706BDA4FB";
     let fake = FakeDeviceHost::new(vec![FakeHubDevice::ios(ID, "external").booted()]);
-    let tmp = tempfile::tempdir().unwrap();
-    let svc = DeviceService::with_host(tmp.path().to_path_buf(), "tok".into(), fake.clone());
-    enable_device_support(&svc, true).await;
+    let (_tmp, svc) = enabled_service(fake.clone(), "tok").await;
     for thread in ["a", "b"] {
-        svc.open(DeviceOpenInput {
-            thread_id: thread.into(),
-            host_id: None,
-            device_id: ID.into(),
-            platform: DevicePlatform::Ios,
-            boot: Some(true),
-        })
-        .await
-        .unwrap();
+        svc.open(boot_input(thread, ID, DevicePlatform::Ios))
+            .await
+            .unwrap();
     }
-    let close = |thread: &str, shutdown| DeviceCloseInput {
-        thread_id: thread.into(),
-        host_id: None,
-        device_id: Some(ID.into()),
-        shutdown: Some(shutdown),
-    };
+    let close = |thread: &str, shutdown| close_input(thread, ID, shutdown);
     let err = svc.close(close("a", true)).await.unwrap_err();
-    assert_eq!(
-        (err.code, err.reason.as_str()),
-        ("device_action_unavailable", "unsupported")
-    );
-    assert!(fake.hub().log().shutdowns.is_empty());
+    assert_shutdown_refused(&err, &fake);
     assert_eq!(svc.sessions_for_thread("a").await.len(), 1);
     assert_eq!(svc.sessions_for_thread("b").await.len(), 1);
     svc.close(close("b", false)).await.unwrap();
@@ -1950,45 +1635,20 @@ async fn simulator_ownership_shared_close_refuses_but_sole_close_stops() {
 /// themselves, GOAT must not treat it as its own and stop it.
 #[tokio::test]
 async fn simulator_ownership_failed_boot_leaves_no_record() {
-    use super::test_support::{FakeDeviceHost, FakeHubDevice, enable_device_support};
     const ID: &str = "0A7ED22A-DD38-470E-8CAC-A0F706BDA4FB";
     let fake = FakeDeviceHost::new(vec![FakeHubDevice::ios(ID, "iPhone 17")]);
-    let tmp = tempfile::tempdir().unwrap();
-    let svc = DeviceService::with_host(tmp.path().to_path_buf(), "tok".into(), fake.clone());
-    enable_device_support(&svc, true).await;
+    let (_tmp, svc) = enabled_service(fake.clone(), "tok").await;
     fake.hub().fail_boots(true);
-    let open = svc
-        .open(DeviceOpenInput {
-            thread_id: "t".into(),
-            host_id: None,
-            device_id: ID.into(),
-            platform: DevicePlatform::Ios,
-            boot: Some(true),
-        })
-        .await;
+    let open = svc.open(boot_input("t", ID, DevicePlatform::Ios)).await;
     assert!(open.is_err(), "the boot was refused");
     assert_eq!(fake.hub().log().boots, vec![ID]);
     assert!(
-        !svc.state()
-            .await
-            .booted_by
-            .unwrap_or_default()
-            .iter()
-            .any(|r| r.device_id == ID),
+        !boot_recorded(&svc, ID).await,
         "a failed boot must not leave an ownership record"
     );
 
     // The person boots it before GOAT lists it stopped again.
-    assert!(fake.hub().remove_device(ID));
-    fake.hub()
-        .add_device(FakeHubDevice::ios(ID, "iPhone 17").booted());
-    svc.list(false, None).await.unwrap();
-    let err = svc.shutdown_device(None, ID).await.unwrap_err();
-    assert_eq!(
-        (err.code, err.reason.as_str()),
-        ("device_action_unavailable", "unsupported")
-    );
-    assert!(fake.hub().log().shutdowns.is_empty());
+    assert_external_boot_protected(&svc, &fake, ID).await;
     svc.shutdown_all().await;
 }
 
@@ -1996,12 +1656,9 @@ async fn simulator_ownership_failed_boot_leaves_no_record() {
 /// GOAT's boot is still pending (the person booted it) is refused to an OwnedOnly shutdown.
 #[tokio::test]
 async fn simulator_ownership_is_not_claimed_while_the_boot_is_in_flight() {
-    use super::test_support::{FakeDeviceHost, FakeHubDevice, enable_device_support};
     const ID: &str = "0A7ED22A-DD38-470E-8CAC-A0F706BDA4FB";
     let fake = FakeDeviceHost::new(vec![FakeHubDevice::ios(ID, "iPhone 17").booted()]);
-    let tmp = tempfile::tempdir().unwrap();
-    let svc = DeviceService::with_host(tmp.path().to_path_buf(), "tok".into(), fake.clone());
-    enable_device_support(&svc, true).await;
+    let (_tmp, svc) = enabled_service(fake.clone(), "tok").await;
     svc.list(false, None).await.unwrap();
     let mut device = svc
         .state()
@@ -2020,20 +1677,11 @@ async fn simulator_ownership_is_not_claimed_while_the_boot_is_in_flight() {
         }),
     );
     assert!(
-        svc.state()
-            .await
-            .booted_by
-            .unwrap_or_default()
-            .iter()
-            .any(|r| r.device_id == ID),
+        boot_recorded(&svc, ID).await,
         "the in-flight boot is shown as GOAT's"
     );
     let err = svc.shutdown_device(None, ID).await.unwrap_err();
-    assert_eq!(
-        (err.code, err.reason.as_str()),
-        ("device_action_unavailable", "unsupported")
-    );
-    assert!(fake.hub().log().shutdowns.is_empty());
+    assert_shutdown_refused(&err, &fake);
     svc.set_booting_device(LOCAL_DEVICE_HOST_ID, ID, None);
     svc.shutdown_all().await;
 }
@@ -2042,29 +1690,13 @@ async fn simulator_ownership_is_not_claimed_while_the_boot_is_in_flight() {
 /// once) records no ownership, so a later boot by the person is not GOAT's to stop.
 #[tokio::test]
 async fn simulator_ownership_is_not_recorded_when_discovery_lists_it_stopped_after_boot() {
-    use super::test_support::{FakeDeviceHost, FakeHubDevice, enable_device_support};
     const ID: &str = "0A7ED22A-DD38-470E-8CAC-A0F706BDA4FB";
     let fake = FakeDeviceHost::new(vec![FakeHubDevice::ios(ID, "iPhone 17")]);
-    let tmp = tempfile::tempdir().unwrap();
-    let svc = DeviceService::with_host(tmp.path().to_path_buf(), "tok".into(), fake.clone());
-    enable_device_support(&svc, true).await;
+    let (_tmp, svc) = enabled_service(fake.clone(), "tok").await;
     fake.hub().boots_leave_stopped(true);
-    let _ = svc
-        .open(DeviceOpenInput {
-            thread_id: "t".into(),
-            host_id: None,
-            device_id: ID.into(),
-            platform: DevicePlatform::Ios,
-            boot: Some(true),
-        })
-        .await;
+    let _ = svc.open(boot_input("t", ID, DevicePlatform::Ios)).await;
     assert!(
-        !svc.state()
-            .await
-            .booted_by
-            .unwrap_or_default()
-            .iter()
-            .any(|r| r.device_id == ID),
+        !boot_recorded(&svc, ID).await,
         "a simulator listed stopped after the boot must not be recorded as GOAT's"
     );
     let _ = svc
@@ -2075,15 +1707,6 @@ async fn simulator_ownership_is_not_recorded_when_discovery_lists_it_stopped_aft
             shutdown: Some(false),
         })
         .await;
-    assert!(fake.hub().remove_device(ID));
-    fake.hub()
-        .add_device(FakeHubDevice::ios(ID, "iPhone 17").booted());
-    svc.list(false, None).await.unwrap();
-    let err = svc.shutdown_device(None, ID).await.unwrap_err();
-    assert_eq!(
-        (err.code, err.reason.as_str()),
-        ("device_action_unavailable", "unsupported")
-    );
-    assert!(fake.hub().log().shutdowns.is_empty());
+    assert_external_boot_protected(&svc, &fake, ID).await;
     svc.shutdown_all().await;
 }

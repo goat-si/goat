@@ -20,7 +20,7 @@ use goat2_host::providers::ProviderList;
 use goat2_host::stall::StallRecorder;
 use goat2_host::store::{LaneAStore, ThreadStore};
 use goat2_host::ws::peer::{
-    MESH_CAP_REMOTE_DISPATCH, Peer, PeerAccess, PeerIo, peer_io, peer_router, serve_peers,
+    MESH_CAP_REMOTE_DISPATCH, Peer, PeerAccess, PeerIo, PeerRole, peer_io, peer_router, serve_peers,
 };
 use goat2_host::ws::{WsOptions, router};
 use serde_json::{Value, json};
@@ -356,6 +356,64 @@ pub fn remote_machine() -> Value {
     json!({"nodeId": "device-b", "name": "Mac B"})
 }
 
+pub const NARROW_ROLES: [(&str, PeerRole); 3] = [
+    ("worker", PeerRole::Worker),
+    ("voter", PeerRole::Voter),
+    ("phone", PeerRole::Phone),
+];
+
+#[track_caller]
+pub fn assert_local_ui_only(raw: Value) {
+    use goat2_host::ws::phone::{PhoneFramePolicy, phone_frame_policy};
+
+    let frame: goat2_contracts::ClientFrame = serde_json::from_value(raw).unwrap();
+    assert_eq!(phone_frame_policy(&frame), PhoneFramePolicy::LocalUiOnly);
+}
+
+pub fn settings_of(host: &Host) -> HostSettings {
+    WsHost::watch_settings(host).borrow().clone()
+}
+
+/// Search the host's settings, credential stores, logs and event store.
+pub fn tree_contains(dir: &std::path::Path, needle: &str) -> bool {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        let path = entry.path();
+        match entry.file_type() {
+            Ok(t) if t.is_dir() => tree_contains(&path, needle),
+            Ok(t) if t.is_file() => std::fs::read(&path)
+                .map(|bytes| bytes.windows(needle.len()).any(|w| w == needle.as_bytes()))
+                .unwrap_or(false),
+            _ => false,
+        }
+    })
+}
+
+pub async fn connect_ui(host: &Host) -> (UiSocket, tokio::task::JoinHandle<()>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}/ws?token=ui-token", listener.local_addr().unwrap());
+    let app_router = router(Arc::new(host.clone()));
+    let server = tokio::spawn(async move { axum::serve(listener, app_router).await.unwrap() });
+    let ws = tokio_tungstenite::connect_async(&url).await.unwrap().0;
+    (ws, server)
+}
+
+pub async fn subscribe_host_status(ws: &mut UiSocket) -> Value {
+    send_json(ws, json!({"type": "subscribe_host_status", "subId": "hs"})).await;
+    read_until(ws, |v| v["type"] == "host_status" && v["subId"] == "hs").await
+}
+
+pub async fn command(ws: &mut UiSocket, req_id: &str, mut frame: Value) -> Value {
+    frame["reqId"] = json!(req_id);
+    send_json(ws, frame).await;
+    read_until(ws, |v| {
+        v["type"] == "command_result" && v["reqId"] == req_id
+    })
+    .await
+}
+
 pub async fn send_json(ws: &mut UiSocket, frame: Value) {
     ws.send(Message::Text(frame.to_string().into()))
         .await
@@ -423,41 +481,12 @@ impl PeerDialer for CapsDialer {
 #[async_trait]
 impl PeerDialer for DropAfterReceiveDialer {
     async fn open_rpc_stream(&self, host: &str) -> Result<OpenedPeerStream, RemoteDialError> {
-        if host != "device-b" {
-            return Err(RemoteDialError::UnknownPeer(host.to_owned()));
-        }
-        let (client, server) = tokio::io::duplex(1 << 16);
-        tokio::spawn(async move {
-            let Ok(mut ws) = tokio_tungstenite::accept_async(server).await else {
-                return;
-            };
-            let hello = HostFrame::MeshHello {
-                hello: MeshHello {
-                    protocol_version: 1,
-                    min_protocol_version: 1,
-                    capabilities: vec![
-                        "cards".into(),
-                        MESH_CAP_REMOTE_DISPATCH.into(),
-                        goat2_host::ws::peer::MESH_CAP_UI_REMOTE_SETTINGS.into(),
-                    ],
-                    host_version: "0.1.0".into(),
-                },
-                machine: MachineRef {
-                    node_id: "device-b".into(),
-                    name: "Mac B".into(),
-                },
-            };
-            let _ = ws
-                .send(Message::Text(serde_json::to_string(&hello).unwrap().into()))
-                .await;
-            // Read one request frame, then drop without replying.
-            let _ = ws.next().await;
-        });
-        Ok(OpenedPeerStream {
-            stream: peer_io(Vec::new(), client),
-            peer_node_id: "node-b".into(),
-            peer_name: "Mac B".into(),
-            expect_device: Some("device-b".into()),
-        })
+        CapsDialer(vec![
+            "cards",
+            MESH_CAP_REMOTE_DISPATCH,
+            goat2_host::ws::peer::MESH_CAP_UI_REMOTE_SETTINGS,
+        ])
+        .open_rpc_stream(host)
+        .await
     }
 }

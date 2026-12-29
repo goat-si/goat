@@ -9,24 +9,13 @@ use std::sync::Arc;
 
 use goat2_contracts::ClientFrame;
 use goat2_host::api::WsHost;
-use goat2_host::ws::peer::{PeerCapability, PeerRole};
-use goat2_host::ws::phone::{PhoneFramePolicy, phone_frame_policy};
-use goat2_host::ws::router;
+use goat2_host::ws::peer::PeerCapability;
 use serde_json::{Value, json};
 
 mod remote_settings_support;
 use remote_settings_support::*;
 
 const KEPT: &str = "AKIAHUNTER2STAGING77";
-
-async fn command(ws: &mut UiSocket, req_id: &str, mut frame: Value) -> Value {
-    frame["reqId"] = json!(req_id);
-    send_json(ws, frame).await;
-    read_until(ws, |v| {
-        v["type"] == "command_result" && v["reqId"] == req_id
-    })
-    .await
-}
 
 async fn local_bots(host: &goat2_host::core::Host) -> Vec<Value> {
     let reply = WsHost::command(
@@ -61,15 +50,7 @@ fn create(name: &str, key: &str) -> Value {
 async fn host_status_advertises_remote_bots() {
     let mesh = Mesh::new().await;
     let mut ws = mesh.connect().await;
-    send_json(
-        &mut ws,
-        json!({"type": "subscribe_host_status", "subId": "hs"}),
-    )
-    .await;
-    let frame = read_until(&mut ws, |v| {
-        v["type"] == "host_status" && v["subId"] == "hs"
-    })
-    .await;
+    let frame = subscribe_host_status(&mut ws).await;
     assert_eq!(frame["remoteBots"], true, "{frame}");
     assert_eq!(frame["executionMachineDefaults"], true, "{frame}");
     mesh.close().await;
@@ -282,11 +263,7 @@ async fn bots_without_settings_trust_are_refused() {
 async fn bots_deny_worker_voter_and_phone_peers() {
     let mesh = Mesh::new().await;
     let mut ws = mesh.connect().await;
-    for (label, role) in [
-        ("worker", PeerRole::Worker),
-        ("voter", PeerRole::Voter),
-        ("phone", PeerRole::Phone),
-    ] {
+    for (label, role) in NARROW_ROLES {
         mesh.access.set_member_role("node-a", role);
         let res = command(
             &mut ws,
@@ -301,8 +278,7 @@ async fn bots_deny_worker_voter_and_phone_peers() {
         json!({"type": "archive_bot", "reqId": "r", "clientRequestId": "c", "botId": "bot_x", "machine": remote_machine()}),
         json!({"type": "slack_channel", "reqId": "r", "clientRequestId": "c", "request": {"op": "get_settings"}, "machine": remote_machine()}),
     ] {
-        let frame: ClientFrame = serde_json::from_value(raw).unwrap();
-        assert_eq!(phone_frame_policy(&frame), PhoneFramePolicy::LocalUiOnly);
+        assert_local_ui_only(raw);
     }
     mesh.close().await;
 }
@@ -312,11 +288,7 @@ async fn bots_deny_worker_voter_and_phone_peers() {
 async fn bots_on_peer_without_capability_is_remote_outdated() {
     let a = open_test_host("device-a", "Mac A").await;
     a.host.set_peer_dialer(Arc::new(DropAfterReceiveDialer));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("ws://{}/ws?token=ui-token", listener.local_addr().unwrap());
-    let app_router = router(Arc::new(a.host.clone()));
-    let server = tokio::spawn(async move { axum::serve(listener, app_router).await.unwrap() });
-    let mut ws = tokio_tungstenite::connect_async(&url).await.unwrap().0;
+    let (mut ws, server) = connect_ui(&a.host).await;
     let res = command(&mut ws, "old", create("Old", "k1")).await;
     assert_eq!(res["ok"], false, "{res}");
     assert_eq!(res["error"]["reason"], "remote_outdated", "{res}");
@@ -434,11 +406,7 @@ async fn a_remote_bot_model_change_to_an_older_machine_is_remote_outdated() {
     let a = open_test_host("device-a", "Mac A").await;
     a.host.set_peer_dialer(Arc::new(DropAfterReceiveDialer));
     let own_main = main_bot(&local_bots(&a.host).await);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("ws://{}/ws?token=ui-token", listener.local_addr().unwrap());
-    let app_router = router(Arc::new(a.host.clone()));
-    let server = tokio::spawn(async move { axum::serve(listener, app_router).await.unwrap() });
-    let mut ws = tokio_tungstenite::connect_async(&url).await.unwrap().0;
+    let (mut ws, server) = connect_ui(&a.host).await;
     let res = command(
         &mut ws,
         "m-old",

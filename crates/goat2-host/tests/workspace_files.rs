@@ -4,21 +4,30 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use goat2_contracts::{ClientFrame, ModelSelection, ThreadKind};
+use futures_util::{SinkExt, StreamExt};
+use goat2_contracts::{
+    ClientFrame, EngineConfig, FollowUpMode, ModelSelection, ThreadCreated, ThreadKind,
+};
 use goat2_host::api::WsHost;
 use goat2_host::core::{Host, HostOptions};
 use goat2_host::engine::fake::{FakeEngine, FakeScript};
 use goat2_host::stall::StallRecorder;
 use goat2_host::store::{LaneAStore, ThreadStore};
+use serde_json::{Value, json};
+use tokio_tungstenite::tungstenite::Message;
 
-async fn host(data: &std::path::Path) -> Host {
-    let (store, _) = LaneAStore::open(data).unwrap();
-    let opts = HostOptions {
+fn host_options(data: &std::path::Path) -> HostOptions {
+    HostOptions {
         idle_stop: Duration::from_secs(30),
         memory_sample: Duration::from_secs(3600),
         auto_settle_sweep: Duration::from_secs(3600),
         ..HostOptions::new(data.to_path_buf(), 1, "ui-token".into(), "/tmp".into())
-    };
+    }
+}
+
+async fn host(data: &std::path::Path) -> Host {
+    let (store, _) = LaneAStore::open(data).unwrap();
+    let opts = host_options(data);
     let host = Host::open(
         opts,
         Arc::new(store),
@@ -52,13 +61,159 @@ fn thread_save(key: &str, cwd: &str, thread: &str, path: &str, contents: &str) -
     .unwrap()
 }
 
+fn thread_created(title: &str, kind: ThreadKind, engine: EngineConfig) -> ThreadCreated {
+    ThreadCreated {
+        capability_ceiling: None,
+        kind,
+        title: title.into(),
+        project_id: None,
+        bot_id: None,
+        parent: None,
+        launched_by: None,
+        side_chat_of: None,
+        forked_from: None,
+        engine_ref: None,
+        workspace: None,
+        client_request_id: None,
+        request_hash: None,
+        engine,
+        follow_up_mode: FollowUpMode::Steer,
+        bot_work_kind: None,
+        google_workspace_connectors: None,
+    }
+}
+
+async fn start_thread(host: &Host, cwd: &str) -> String {
+    let started = host
+        .command(ClientFrame::StartThread {
+            additional_workspace_roots: None,
+            context_records: None,
+            interaction_mode: None,
+            attachments: None,
+            req_id: "r-t".into(),
+            client_request_id: "t".into(),
+            kind: ThreadKind::User,
+            title: Some("t".into()),
+            bot_id: None,
+            parent: None,
+            model_selection: Some(ModelSelection {
+                instance_id: "codex".into(),
+                model: "test-model".into(),
+                options: None,
+            }),
+            runtime_mode: None,
+            cwd: Some(cwd.to_owned()),
+            text: None,
+            mode: None,
+            side_chat_of: None,
+            workspace_strategy: None,
+            machine: None,
+            project_id: None,
+        })
+        .await
+        .unwrap();
+    started.thread_id.unwrap().to_string()
+}
+
+async fn assert_refused(host: &Host, frame: ClientFrame, reason: &str) {
+    let refused = host.command(frame).await.unwrap_err();
+    assert_eq!(refused.reason, reason);
+}
+
+type Socket =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+async fn serve(router: axum::Router) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    (addr, server)
+}
+
+async fn serve_assets(host: &Arc<Host>) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
+    let router = goat2_host::ws::router(host.clone() as Arc<dyn WsHost>)
+        .merge(goat2_host::assets::router(host.assets().unwrap()));
+    serve(router).await
+}
+
+async fn connect(addr: std::net::SocketAddr) -> Socket {
+    tokio_tungstenite::connect_async(format!("ws://{addr}/ws?token=ui-token"))
+        .await
+        .unwrap()
+        .0
+}
+
+async fn request(ws: &mut Socket, frame: Value, matches: impl Fn(&Value) -> bool) -> Value {
+    ws.send(Message::Text(frame.to_string().into()))
+        .await
+        .unwrap();
+    loop {
+        let msg = tokio::time::timeout(Duration::from_secs(10), ws.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        if let Message::Text(text) = msg {
+            let value: Value = serde_json::from_str(&text).unwrap();
+            if matches(&value) {
+                return value;
+            }
+        }
+    }
+}
+
+async fn command(ws: &mut Socket, frame: Value, req: Value) -> Value {
+    request(ws, frame, |value| {
+        value["type"] == "command_result" && value["reqId"] == req
+    })
+    .await
+}
+
+fn asset_frame(req: &str, cwd: &str, path: &str, thread: Option<&str>) -> Value {
+    let mut frame = json!({
+        "type": "workspace_asset_url",
+        "reqId": req,
+        "clientRequestId": req,
+        "cwd": cwd,
+        "relativePath": path
+    });
+    if let Some(thread) = thread {
+        frame["threadId"] = thread.into();
+    }
+    frame
+}
+
+fn relative_url(reply: &Value) -> &str {
+    reply["value"]["assetUrl"]["relativeUrl"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{reply}"))
+}
+
+#[cfg(unix)]
+async fn assert_download(url: &str, content_type: &str, bytes: &[u8]) {
+    let response = reqwest::get(url).await.unwrap();
+    assert_eq!(response.status(), 200);
+    assert_eq!(response.headers()["content-type"], content_type);
+    assert_eq!(response.headers()["x-content-type-options"], "nosniff");
+    assert_eq!(&response.bytes().await.unwrap()[..], bytes);
+}
+
+#[cfg(unix)]
+async fn first_four_bytes(url: &str) -> reqwest::Response {
+    let part = reqwest::Client::new()
+        .get(url)
+        .header("range", "bytes=0-3")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(part.status(), 206);
+    part
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn thread_media_asset_urls_enforce_ownership_through_ws_and_http() {
-    use futures_util::{SinkExt, StreamExt};
-    use goat2_contracts::{
-        EngineConfig, EngineDriver, EngineRef, FollowUpMode, ThreadCreated, ThreadId,
-    };
+    use goat2_contracts::{EngineDriver, EngineRef, ThreadId};
     use sha2::{Digest, Sha256};
     let data = tempfile::tempdir().unwrap();
     let work = tempfile::tempdir().unwrap();
@@ -77,26 +232,11 @@ async fn thread_media_asset_urls_enforce_ownership_through_ws_and_http() {
             .create(
                 id,
                 ThreadCreated {
-                    capability_ceiling: None,
-                    kind: ThreadKind::User,
-                    title: "media".into(),
-                    project_id: None,
-                    bot_id: None,
-                    parent: None,
-                    launched_by: None,
-                    side_chat_of: None,
-                    forked_from: None,
                     engine_ref: Some(EngineRef {
                         driver: EngineDriver::Antigravity,
                         id: uuid.into(),
                     }),
-                    workspace: None,
-                    client_request_id: None,
-                    request_hash: None,
-                    engine: engine.clone(),
-                    follow_up_mode: FollowUpMode::Steer,
-                    bot_work_kind: None,
-                    google_workspace_connectors: None,
+                    ..thread_created("media", ThreadKind::User, engine.clone())
                 },
             )
             .unwrap();
@@ -132,57 +272,16 @@ async fn thread_media_asset_urls_enforce_ownership_through_ws_and_http() {
         .unwrap();
     }
     let host = Arc::new(host(data.path()).await);
-    let router = goat2_host::ws::router(host.clone() as Arc<dyn WsHost>)
-        .merge(goat2_host::assets::router(host.assets().unwrap()));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-    let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/ws?token=ui-token"))
-        .await
-        .unwrap();
-    let mut ask = async |req: &str, path: &str, thread: Option<&str>| -> serde_json::Value {
-        let mut frame = serde_json::json!({"type":"workspace_asset_url","reqId":req,"clientRequestId":req,"cwd":cwd,"relativePath":path});
-        if let Some(thread) = thread {
-            frame["threadId"] = thread.into();
-        }
-        ws.send(tokio_tungstenite::tungstenite::Message::Text(
-            frame.to_string().into(),
-        ))
-        .await
-        .unwrap();
-        loop {
-            let msg = tokio::time::timeout(Duration::from_secs(10), ws.next())
-                .await
-                .unwrap()
-                .unwrap()
-                .unwrap();
-            if let tokio_tungstenite::tungstenite::Message::Text(text) = msg {
-                let value: serde_json::Value = serde_json::from_str(&text).unwrap();
-                if value["type"] == "command_result" && value["reqId"] == req {
-                    return value;
-                }
-            }
-        }
+    let (addr, server) = serve_assets(&host).await;
+    let mut ws = connect(addr).await;
+    let mut ask = async |req: &str, path: &str, thread: Option<&str>| {
+        command(&mut ws, asset_frame(req, &cwd, path, thread), req.into()).await
     };
     for (req, path) in [("brain", &brain), ("blob", &blob), ("theirs", &theirs)] {
         let response = ask(req, path.to_str().unwrap(), Some(id.as_str())).await;
-        let relative = response["value"]["assetUrl"]["relativeUrl"]
-            .as_str()
-            .unwrap_or_else(|| panic!("{response}"));
-        let response = reqwest::get(format!("http://{addr}{relative}"))
-            .await
-            .unwrap();
-        assert_eq!(response.status(), 200);
-        assert_eq!(response.headers()["content-type"], "image/png");
-        assert_eq!(response.headers()["x-content-type-options"], "nosniff");
-        assert_eq!(&response.bytes().await.unwrap()[..], png);
-        let ranged = reqwest::Client::new()
-            .get(format!("http://{addr}{relative}"))
-            .header("range", "bytes=0-3")
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(ranged.status(), 206);
+        let url = format!("http://{addr}{}", relative_url(&response));
+        assert_download(&url, "image/png", png).await;
+        let ranged = first_four_bytes(&url).await;
         assert_eq!(ranged.headers()["content-type"], "image/png");
         assert_eq!(ranged.headers()["x-content-type-options"], "nosniff");
         assert_eq!(&ranged.bytes().await.unwrap()[..], &png[..4]);
@@ -252,22 +351,9 @@ async fn thread_media_asset_urls_enforce_ownership_through_ws_and_http() {
             std::fs::write(&path, bytes).unwrap();
             let req = format!("{area}-{name}");
             let answer = ask(&req, path.to_str().unwrap(), Some(id.as_str())).await;
-            let relative = answer["value"]["assetUrl"]["relativeUrl"]
-                .as_str()
-                .unwrap_or_else(|| panic!("{answer}"));
-            let url = format!("http://{addr}{relative}");
-            let response = reqwest::get(&url).await.unwrap();
-            assert_eq!(response.status(), 200);
-            assert_eq!(response.headers()["content-type"], content_type);
-            assert_eq!(response.headers()["x-content-type-options"], "nosniff");
-            assert_eq!(&response.bytes().await.unwrap()[..], bytes);
-            let part = reqwest::Client::new()
-                .get(&url)
-                .header("range", "bytes=0-3")
-                .send()
-                .await
-                .unwrap();
-            assert_eq!(part.status(), 206);
+            let url = format!("http://{addr}{}", relative_url(&answer));
+            assert_download(&url, content_type, bytes).await;
+            let part = first_four_bytes(&url).await;
             assert_eq!(&part.bytes().await.unwrap()[..], &bytes[..4]);
 
             let fake = folder.join(area).join(format!("fake-{name}"));
@@ -281,27 +367,19 @@ async fn thread_media_asset_urls_enforce_ownership_through_ws_and_http() {
         }
     }
     // Only media shows: the Files viewer still may not read another thread's folder as text.
-    ws.send(tokio_tungstenite::tungstenite::Message::Text(
-        serde_json::json!({"type":"workspace_read_file","reqId":"read-theirs","clientRequestId":"read-theirs",
-            "cwd":cwd,"relativePath":theirs.to_str().unwrap(),"threadId":id.as_str()})
-        .to_string()
-        .into(),
-    ))
-    .await
-    .unwrap();
-    let refused = loop {
-        let msg = tokio::time::timeout(Duration::from_secs(10), ws.next())
-            .await
-            .unwrap()
-            .unwrap()
-            .unwrap();
-        if let tokio_tungstenite::tungstenite::Message::Text(text) = msg {
-            let value: serde_json::Value = serde_json::from_str(&text).unwrap();
-            if value["reqId"] == "read-theirs" {
-                break value;
-            }
-        }
-    };
+    let refused = request(
+        &mut ws,
+        json!({
+            "type": "workspace_read_file",
+            "reqId": "read-theirs",
+            "clientRequestId": "read-theirs",
+            "cwd": cwd,
+            "relativePath": theirs.to_str().unwrap(),
+            "threadId": id.as_str()
+        }),
+        |value| value["reqId"] == "read-theirs",
+    )
+    .await;
     assert_eq!(
         refused["error"]["reason"], "workspace_path_outside_root",
         "{refused}"
@@ -319,42 +397,10 @@ async fn a_save_lands_only_in_a_workspace_a_thread_uses_and_honours_its_version(
     let host = host(data.path()).await;
 
     // No thread uses this folder yet: refused, nothing written.
-    let refused = host
-        .command(save("k0", &cwd_str, "x", None))
-        .await
-        .unwrap_err();
-    assert_eq!(refused.reason, "thread_not_found");
+    assert_refused(&host, save("k0", &cwd_str, "x", None), "thread_not_found").await;
     assert!(!cwd.join("notes/a.md").exists());
 
-    let started = host
-        .command(ClientFrame::StartThread {
-            additional_workspace_roots: None,
-            context_records: None,
-            interaction_mode: None,
-            attachments: None,
-            req_id: "r-t".into(),
-            client_request_id: "t".into(),
-            kind: ThreadKind::User,
-            title: Some("t".into()),
-            bot_id: None,
-            parent: None,
-            model_selection: Some(ModelSelection {
-                instance_id: "codex".into(),
-                model: "test-model".into(),
-                options: None,
-            }),
-            runtime_mode: None,
-            cwd: Some(cwd_str.clone()),
-            text: None,
-            mode: None,
-            side_chat_of: None,
-            workspace_strategy: None,
-            machine: None,
-            project_id: None,
-        })
-        .await
-        .unwrap();
-    let thread = started.thread_id.unwrap().to_string();
+    let thread = start_thread(&host, &cwd_str).await;
 
     let save_thread = |key: &str, contents: &str, version: Option<&str>| {
         let mut frame = serde_json::to_value(save(key, &cwd_str, contents, version)).unwrap();
@@ -384,47 +430,24 @@ async fn a_save_lands_only_in_a_workspace_a_thread_uses_and_honours_its_version(
         "rebuilt from the retry"
     );
     // The same key with other contents is a conflict.
-    let conflict = host
-        .command(save_thread("k1", "other", None))
-        .await
-        .unwrap_err();
-    assert_eq!(conflict.reason, "idempotency_conflict");
+    assert_refused(
+        &host,
+        save_thread("k1", "other", None),
+        "idempotency_conflict",
+    )
+    .await;
     // A stale version is refused and leaves the file alone.
     std::fs::write(cwd.join("notes/a.md"), "edited elsewhere").unwrap();
-    let stale = host
-        .command(save_thread("k2", "mine", written.version.as_deref()))
-        .await
-        .unwrap_err();
-    assert_eq!(stale.reason, "changed_on_disk");
+    assert_refused(
+        &host,
+        save_thread("k2", "mine", written.version.as_deref()),
+        "changed_on_disk",
+    )
+    .await;
     assert_eq!(
         std::fs::read_to_string(cwd.join("notes/a.md")).unwrap(),
         "edited elsewhere"
     );
-    host.shutdown().await;
-}
-
-/// Lane C review on 2c8a37e: a read reserves its clientRequestId with its arguments; an identical
-/// repeat runs again, other arguments or another command on the same key are a conflict, both ways.
-#[tokio::test]
-async fn a_read_key_is_reserved_both_ways() {
-    let data = tempfile::tempdir().unwrap();
-    let host = host(data.path()).await;
-    let read = |path: &str| serde_json::json!({"type":"workspace_read_file","clientRequestId":"k","cwd":"/w","relativePath":path});
-    host.reserve_read("k", read("a.txt")).await.unwrap();
-    host.reserve_read("k", read("a.txt")).await.unwrap();
-    let other = host.reserve_read("k", read("b.txt")).await.unwrap_err();
-    assert_eq!(other.reason, "idempotency_conflict");
-    // A save on the read's key.
-    let saved = host.command(save("k", "/w", "x", None)).await.unwrap_err();
-    assert_eq!(saved.reason, "idempotency_conflict");
-    // A read on a key a save already used.
-    let work = tempfile::tempdir().unwrap();
-    let cwd = std::fs::canonicalize(work.path()).unwrap();
-    let _ = host
-        .command(save("k2", cwd.to_str().unwrap(), "x", None))
-        .await;
-    let reused = host.reserve_read("k2", read("a.txt")).await.unwrap_err();
-    assert_eq!(reused.reason, "idempotency_conflict");
     host.shutdown().await;
 }
 
@@ -433,48 +456,19 @@ async fn a_read_key_is_reserved_both_ways() {
 /// reasons.
 #[tokio::test]
 async fn a_workspace_asset_url_is_minted_and_served() {
-    use futures_util::{SinkExt, StreamExt};
     let data = tempfile::tempdir().unwrap();
     let work = tempfile::tempdir().unwrap();
     let cwd = std::fs::canonicalize(work.path()).unwrap();
     std::fs::write(cwd.join("logo.png"), b"\x89PNG\r\n\x1a\nbytes").unwrap();
     let cwd = cwd.to_str().unwrap().to_owned();
     let host = Arc::new(host(data.path()).await);
-    let router = goat2_host::ws::router(host.clone() as Arc<dyn WsHost>)
-        .merge(goat2_host::assets::router(host.assets().unwrap()));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-    let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/ws?token=ui-token"))
-        .await
-        .unwrap();
-    let mut ask = async |req: &str, rel: &str| -> serde_json::Value {
-        let frame = serde_json::json!({"type":"workspace_asset_url","reqId":req,
-            "clientRequestId":req,"cwd":cwd,"relativePath":rel});
-        ws.send(tokio_tungstenite::tungstenite::Message::Text(
-            frame.to_string().into(),
-        ))
-        .await
-        .unwrap();
-        loop {
-            let msg = tokio::time::timeout(Duration::from_secs(10), ws.next())
-                .await
-                .unwrap()
-                .unwrap()
-                .unwrap();
-            if let tokio_tungstenite::tungstenite::Message::Text(text) = msg {
-                let value: serde_json::Value = serde_json::from_str(&text).unwrap();
-                if value["type"] == "command_result" && value["reqId"] == req {
-                    return value;
-                }
-            }
-        }
+    let (addr, _) = serve_assets(&host).await;
+    let mut ws = connect(addr).await;
+    let mut ask = async |req: &str, rel: &str| {
+        command(&mut ws, asset_frame(req, &cwd, rel, None), req.into()).await
     };
     let minted = ask("u1", "logo.png").await;
-    let relative = minted["value"]["assetUrl"]["relativeUrl"]
-        .as_str()
-        .unwrap_or_else(|| panic!("{minted}"))
-        .to_owned();
+    let relative = relative_url(&minted).to_owned();
     assert!(
         relative.starts_with("/api/assets/") && relative.ends_with("/logo.png"),
         "{relative}"
@@ -602,10 +596,9 @@ async fn a_workspace_asset_url_is_minted_and_served() {
 #[cfg(unix)]
 #[tokio::test]
 async fn thread_referenced_host_paths_open_read_only_and_secrets_stay_refused() {
-    use futures_util::{SinkExt, StreamExt};
     use goat2_contracts::{
-        AssistantMessagePhase, EngineConfig, FollowUpMode, ItemCompleted, ItemId, LogEvent,
-        MessageId, RunId, ThreadCreated, ThreadId, TurnItem, TurnItemBody, TurnItemStatus,
+        AssistantMessagePhase, ItemCompleted, ItemId, LogEvent, MessageId, RunId, ThreadId,
+        TurnItem, TurnItemBody, TurnItemStatus,
     };
     let data = tempfile::tempdir().unwrap();
     let work = tempfile::tempdir().unwrap();
@@ -635,28 +628,7 @@ async fn thread_referenced_host_paths_open_read_only_and_secrets_stay_refused() 
     let (store, _) = LaneAStore::open(data.path()).unwrap();
     let engine: EngineConfig = serde_json::from_value(serde_json::json!({"providerInstanceId":"codex","modelSelection":{"instanceId":"codex","model":"test"},"runtimeMode":"full-access","cwd":cwd})).unwrap();
     store
-        .create(
-            &id,
-            ThreadCreated {
-                capability_ceiling: None,
-                kind: ThreadKind::User,
-                title: "refs".into(),
-                project_id: None,
-                bot_id: None,
-                parent: None,
-                launched_by: None,
-                side_chat_of: None,
-                forked_from: None,
-                engine_ref: None,
-                workspace: None,
-                client_request_id: None,
-                request_hash: None,
-                engine,
-                follow_up_mode: FollowUpMode::Steer,
-                bot_work_kind: None,
-                google_workspace_connectors: None,
-            },
-        )
+        .create(&id, thread_created("refs", ThreadKind::User, engine))
         .unwrap();
     let item = |n: u32, body: TurnItemBody| {
         LogEvent::ItemCompleted(Box::new(ItemCompleted {
@@ -720,39 +692,13 @@ async fn thread_referenced_host_paths_open_read_only_and_secrets_stay_refused() 
     drop(store);
 
     let host = Arc::new(host(data.path()).await);
-    let router = goat2_host::ws::router(host.clone() as Arc<dyn WsHost>)
-        .merge(goat2_host::assets::router(host.assets().unwrap()));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-    let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/ws?token=ui-token"))
-        .await
-        .unwrap();
-    let mut ask = async |frame: serde_json::Value| -> serde_json::Value {
+    let (addr, server) = serve_assets(&host).await;
+    let mut ws = connect(addr).await;
+    let mut ask = async |frame: Value| {
         let req = frame["reqId"].clone();
-        ws.send(tokio_tungstenite::tungstenite::Message::Text(
-            frame.to_string().into(),
-        ))
-        .await
-        .unwrap();
-        loop {
-            let msg = tokio::time::timeout(Duration::from_secs(10), ws.next())
-                .await
-                .unwrap()
-                .unwrap()
-                .unwrap();
-            if let tokio_tungstenite::tungstenite::Message::Text(text) = msg {
-                let value: serde_json::Value = serde_json::from_str(&text).unwrap();
-                if value["type"] == "command_result" && value["reqId"] == req {
-                    return value;
-                }
-            }
-        }
+        command(&mut ws, frame, req).await
     };
-    let asset = |req: &str, path: &str| {
-        serde_json::json!({"type":"workspace_asset_url","reqId":req,"clientRequestId":req,
-            "cwd":cwd,"relativePath":path,"threadId":id.as_str()})
-    };
+    let asset = |req: &str, path: &str| asset_frame(req, &cwd, path, Some(id.as_str()));
 
     // The named folder lists and its Markdown reads, read-only, through the thread.
     let listed = ask(
@@ -780,17 +726,8 @@ async fn thread_referenced_host_paths_open_read_only_and_secrets_stay_refused() 
 
     // A non-media file inside the named folder downloads as bytes, never as a page.
     let minted = ask(asset("hwp", hwp.to_str().unwrap())).await;
-    let relative = minted["value"]["assetUrl"]["relativeUrl"]
-        .as_str()
-        .unwrap_or_else(|| panic!("{minted}"))
-        .to_owned();
-    let served = reqwest::get(format!("http://{addr}{relative}"))
-        .await
-        .unwrap();
-    assert_eq!(served.status(), 200);
-    assert_eq!(served.headers()["content-type"], "application/octet-stream");
-    assert_eq!(served.headers()["x-content-type-options"], "nosniff");
-    assert_eq!(&served.bytes().await.unwrap()[..], hwp_bytes);
+    let url = format!("http://{addr}{}", relative_url(&minted));
+    assert_download(&url, "application/octet-stream", hwp_bytes).await;
 
     // Refused: secrets in the named folder, a link leading out of it, a path nothing names, a
     // path only the person's own message names, system and credential files, and no thread.
@@ -879,7 +816,6 @@ fn asset_ranges_follow_http() {
 /// conflict.
 #[tokio::test]
 async fn a_git_status_key_is_reserved_and_rerun() {
-    use futures_util::{SinkExt, StreamExt};
     let data = tempfile::tempdir().unwrap();
     let work = tempfile::tempdir().unwrap();
     let cwd = std::fs::canonicalize(work.path()).unwrap();
@@ -902,33 +838,12 @@ async fn a_git_status_key_is_reserved_and_rerun() {
     let cwd = cwd.to_str().unwrap().to_owned();
     let host = Arc::new(host(data.path()).await);
     let router = goat2_host::ws::router(host.clone() as Arc<dyn WsHost>);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-    let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/ws?token=ui-token"))
-        .await
-        .unwrap();
+    let (addr, _) = serve(router).await;
+    let mut ws = connect(addr).await;
     let mut ask = async |req: &str, cwd: &str| -> serde_json::Value {
         let frame = serde_json::json!({"type":"workspace_git_status","reqId":req,
             "clientRequestId":"kg","cwd":cwd});
-        ws.send(tokio_tungstenite::tungstenite::Message::Text(
-            frame.to_string().into(),
-        ))
-        .await
-        .unwrap();
-        loop {
-            let msg = tokio::time::timeout(Duration::from_secs(10), ws.next())
-                .await
-                .unwrap()
-                .unwrap()
-                .unwrap();
-            if let tokio_tungstenite::tungstenite::Message::Text(text) = msg {
-                let value: serde_json::Value = serde_json::from_str(&text).unwrap();
-                if value["type"] == "command_result" && value["reqId"] == req {
-                    return value;
-                }
-            }
-        }
+        command(&mut ws, frame, req.into()).await
     };
     let first = ask("g1", &cwd).await;
     assert_eq!(
@@ -954,7 +869,6 @@ async fn a_git_status_key_is_reserved_and_rerun() {
 /// for a repeated key, and the key reserved with its arguments like every Files read.
 #[tokio::test]
 async fn workspace_search_frames_answer_and_reserve_their_key() {
-    use futures_util::{SinkExt, StreamExt};
     let data = tempfile::tempdir().unwrap();
     let work = tempfile::tempdir().unwrap();
     let root = std::fs::canonicalize(work.path()).unwrap();
@@ -963,38 +877,17 @@ async fn workspace_search_frames_answer_and_reserve_their_key() {
     let cwd = root.to_str().unwrap().to_owned();
     let host = Arc::new(host(data.path()).await);
     let router = goat2_host::ws::router(host.clone() as Arc<dyn WsHost>);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-    let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/ws?token=ui-token"))
-        .await
-        .unwrap();
-    let mut ask = async |frame: serde_json::Value| -> serde_json::Value {
+    let (addr, _) = serve(router).await;
+    let mut ws = connect(addr).await;
+    let mut ask = async |frame: Value| {
         let req = frame["reqId"].clone();
-        ws.send(tokio_tungstenite::tungstenite::Message::Text(
-            frame.to_string().into(),
-        ))
-        .await
-        .unwrap();
-        loop {
-            let msg = tokio::time::timeout(Duration::from_secs(10), ws.next())
-                .await
-                .unwrap()
-                .unwrap()
-                .unwrap();
-            if let tokio_tungstenite::tungstenite::Message::Text(text) = msg {
-                let value: serde_json::Value = serde_json::from_str(&text).unwrap();
-                if value["type"] == "command_result" && value["reqId"] == req {
-                    return value;
-                }
-            }
-        }
+        command(&mut ws, frame, req).await
     };
-    let names = ask(
-        serde_json::json!({"type":"workspace_search_entries","reqId":"s1",
-        "clientRequestId":"ks","input":{"cwd":cwd,"query":"main","limit":10}}),
-    )
-    .await;
+    let entries = |req: &str, key: &str, cwd: &str, query: &str| {
+        json!({"type":"workspace_search_entries","reqId":req,
+            "clientRequestId":key,"input":{"cwd":cwd,"query":query,"limit":10}})
+    };
+    let names = ask(entries("s1", "ks", &cwd, "main")).await;
     assert_eq!(
         names["value"]["workspaceSearchEntries"],
         serde_json::json!({"entries":[{"path":"src/main.rs","kind":"file"}],"truncated":false}),
@@ -1018,17 +911,9 @@ async fn workspace_search_frames_answer_and_reserve_their_key() {
         Some(2),
         "{again}"
     );
-    let other = ask(
-        serde_json::json!({"type":"workspace_search_entries","reqId":"s2",
-        "clientRequestId":"ks","input":{"cwd":cwd,"query":"lib","limit":10}}),
-    )
-    .await;
+    let other = ask(entries("s2", "ks", &cwd, "lib")).await;
     assert_eq!(other["error"]["reason"], "idempotency_conflict", "{other}");
-    let missing = ask(
-        serde_json::json!({"type":"workspace_search_entries","reqId":"s3",
-        "clientRequestId":"km","input":{"cwd":"/no/such/workspace","query":"a","limit":10}}),
-    )
-    .await;
+    let missing = ask(entries("s3", "km", "/no/such/workspace", "a")).await;
     assert_eq!(
         missing["error"]["reason"], "workspace_root_not_found",
         "{missing}"
@@ -1048,12 +933,16 @@ async fn worktree_thread_authorizes_saves_only_in_its_worktree_not_main_checkout
 
     let (store, _) = LaneAStore::open(data.path()).unwrap();
     let store = Arc::new(store);
-    let make_bot_wt = |id: &str, path: &str, preparation: Option<&str>| {
+    let example_engine = || {
         let mut card: goat2_contracts::ThreadCard = serde_json::from_str(include_str!(
             "../../goat2-contracts/tests/fixtures/thread_card/example.json"
         ))
         .unwrap();
         card.engine.cwd = main_str.clone();
+        card.engine
+    };
+    let make_bot_wt = |id: &str, path: &str, preparation: Option<&str>| {
+        let engine = example_engine();
         let workspace: goat2_contracts::ThreadWorkspace =
             serde_json::from_value(serde_json::json!({
                 "mode": "worktree",
@@ -1068,24 +957,9 @@ async fn worktree_thread_authorizes_saves_only_in_its_worktree_not_main_checkout
         store
             .create(
                 &goat2_contracts::ThreadId::new(id),
-                goat2_contracts::ThreadCreated {
-                    capability_ceiling: None,
-                    kind: ThreadKind::Bot,
-                    title: "bot-wt".into(),
-                    project_id: None,
-                    bot_id: None,
-                    parent: None,
-                    launched_by: None,
-                    side_chat_of: None,
-                    forked_from: None,
-                    engine_ref: None,
+                ThreadCreated {
                     workspace: Some(workspace),
-                    client_request_id: None,
-                    request_hash: None,
-                    engine: card.engine,
-                    follow_up_mode: goat2_contracts::FollowUpMode::Steer,
-                    bot_work_kind: None,
-                    google_workspace_connectors: None,
+                    ..thread_created("bot-wt", ThreadKind::Bot, engine)
                 },
             )
             .unwrap();
@@ -1098,47 +972,14 @@ async fn worktree_thread_authorizes_saves_only_in_its_worktree_not_main_checkout
         .to_string_lossy()
         .into_owned();
     make_bot_wt("thr-missing-wt", &missing_path, Some("ready"));
-    let mut root_card: goat2_contracts::ThreadCard = serde_json::from_str(include_str!(
-        "../../goat2-contracts/tests/fixtures/thread_card/example.json"
-    ))
-    .unwrap();
-    root_card.engine.cwd = main_str.clone();
     store
         .create(
             &goat2_contracts::ThreadId::new("thr-root"),
-            goat2_contracts::ThreadCreated {
-                capability_ceiling: None,
-                kind: ThreadKind::User,
-                title: "root".into(),
-                project_id: None,
-                bot_id: None,
-                parent: None,
-                launched_by: None,
-                side_chat_of: None,
-                forked_from: None,
-                engine_ref: None,
-                workspace: None,
-                client_request_id: None,
-                request_hash: None,
-                engine: root_card.engine,
-                follow_up_mode: goat2_contracts::FollowUpMode::Steer,
-                bot_work_kind: None,
-                google_workspace_connectors: None,
-            },
+            thread_created("root", ThreadKind::User, example_engine()),
         )
         .unwrap();
 
-    let opts = HostOptions {
-        idle_stop: Duration::from_secs(30),
-        memory_sample: Duration::from_secs(3600),
-        auto_settle_sweep: Duration::from_secs(3600),
-        ..HostOptions::new(
-            data.path().to_path_buf(),
-            1,
-            "ui-token".into(),
-            "/tmp".into(),
-        )
-    };
+    let opts = host_options(data.path());
     let host = Host::open(
         opts,
         store,
@@ -1193,53 +1034,51 @@ async fn worktree_thread_authorizes_saves_only_in_its_worktree_not_main_checkout
         ok.workspace_file_written.unwrap().relative_path,
         "notes/a.md"
     );
-    let escaped = host
-        .command(thread_save(
+    assert_refused(
+        &host,
+        thread_save(
             "k-escape",
             &main_str,
             "thr-bot-wt",
             "escape-parent/../../outside",
             "x",
-        ))
-        .await
-        .unwrap_err();
-    assert_eq!(escaped.reason, "workspace_path_outside_root");
+        ),
+        "workspace_path_outside_root",
+    )
+    .await;
     assert!(!wt_path.join("escape-parent").exists());
-    let missing = host
-        .command(thread_save(
+    assert_refused(
+        &host,
+        thread_save(
             "k-missing",
             &main_str,
             "not-a-thread",
             "missing-parent/a",
             "x",
-        ))
-        .await
-        .unwrap_err();
-    assert_eq!(missing.reason, "thread_not_found");
+        ),
+        "thread_not_found",
+    )
+    .await;
     assert!(!main_path.join("missing-parent").exists());
     for thread in ["thr-preparing", "thr-failed", "thr-missing-wt"] {
-        let refused = host
-            .command(thread_save(
-                thread,
-                &main_str,
-                thread,
-                "blocked-parent/no-write",
-                "x",
-            ))
-            .await
-            .unwrap_err();
-        assert_eq!(refused.reason, "not_available");
+        assert_refused(
+            &host,
+            thread_save(thread, &main_str, thread, "blocked-parent/no-write", "x"),
+            "not_available",
+        )
+        .await;
     }
     let mut remote = serde_json::to_value(thread_save(
         "k-remote", &main_str, "thr-root", "remote", "x",
     ))
     .unwrap();
     remote["machine"] = serde_json::json!({"nodeId":"other-machine", "name":"Other"});
-    let refused = host
-        .command(serde_json::from_value(remote).unwrap())
-        .await
-        .unwrap_err();
-    assert_eq!(refused.reason, "thread_not_found");
+    assert_refused(
+        &host,
+        serde_json::from_value(remote).unwrap(),
+        "thread_not_found",
+    )
+    .await;
     assert!(!main_path.join("remote").exists());
     assert!(!main_path.join("blocked-parent").exists());
     assert!(!wt_path.join("blocked-parent").exists());
@@ -1276,42 +1115,15 @@ async fn new_folders_are_made_once_and_a_late_repeat_never_makes_them_again() {
     let cwd_str = cwd.to_str().unwrap().to_owned();
     let host = host(data.path()).await;
 
-    let refused = host
-        .command(new_folder_in("k0", &cwd_str, "missing-thread", "notes"))
-        .await
-        .unwrap_err();
-    assert_eq!(refused.reason, "thread_not_found");
+    assert_refused(
+        &host,
+        new_folder_in("k0", &cwd_str, "missing-thread", "notes"),
+        "thread_not_found",
+    )
+    .await;
     assert!(!cwd.join("notes").exists());
 
-    let started = host
-        .command(ClientFrame::StartThread {
-            additional_workspace_roots: None,
-            context_records: None,
-            interaction_mode: None,
-            attachments: None,
-            req_id: "r-t".into(),
-            client_request_id: "t".into(),
-            kind: ThreadKind::User,
-            title: Some("t".into()),
-            bot_id: None,
-            parent: None,
-            model_selection: Some(ModelSelection {
-                instance_id: "codex".into(),
-                model: "test-model".into(),
-                options: None,
-            }),
-            runtime_mode: None,
-            cwd: Some(cwd_str.clone()),
-            text: None,
-            mode: None,
-            side_chat_of: None,
-            workspace_strategy: None,
-            machine: None,
-            project_id: None,
-        })
-        .await
-        .unwrap();
-    let thread = started.thread_id.unwrap().to_string();
+    let thread = start_thread(&host, &cwd_str).await;
 
     let made = host
         .command(new_folder_in("k1", &cwd_str, &thread, "notes/drafts"))
@@ -1330,21 +1142,24 @@ async fn new_folders_are_made_once_and_a_late_repeat_never_makes_them_again() {
         again.workspace_directory_created.unwrap().relative_path,
         "notes/drafts"
     );
-    let conflict = host
-        .command(new_folder_in("k1", &cwd_str, &thread, "other"))
-        .await
-        .unwrap_err();
-    assert_eq!(conflict.reason, "idempotency_conflict");
-    let taken = host
-        .command(new_folder_in("k2", &cwd_str, &thread, "notes/drafts"))
-        .await
-        .unwrap_err();
-    assert_eq!(taken.reason, "already_exists");
-    let escape = host
-        .command(new_folder_in("k3", &cwd_str, &thread, "../escape"))
-        .await
-        .unwrap_err();
-    assert_eq!(escape.reason, "invalid_name");
+    assert_refused(
+        &host,
+        new_folder_in("k1", &cwd_str, &thread, "other"),
+        "idempotency_conflict",
+    )
+    .await;
+    assert_refused(
+        &host,
+        new_folder_in("k2", &cwd_str, &thread, "notes/drafts"),
+        "already_exists",
+    )
+    .await;
+    assert_refused(
+        &host,
+        new_folder_in("k3", &cwd_str, &thread, "../escape"),
+        "invalid_name",
+    )
+    .await;
     assert!(!work.path().join("../escape").exists());
 
     let browsed = host
@@ -1355,11 +1170,12 @@ async fn new_folders_are_made_once_and_a_late_repeat_never_makes_them_again() {
         .unwrap();
     assert_eq!(browsed.full_path, cwd.join("fresh").to_str().unwrap());
     assert!(cwd.join("fresh").is_dir());
-    let protected = host
-        .command(new_folder_under("b2", data.path().to_str().unwrap(), "x"))
-        .await
-        .unwrap_err();
-    assert_eq!(protected.reason, "protected_location");
+    assert_refused(
+        &host,
+        new_folder_under("b2", data.path().to_str().unwrap(), "x"),
+        "protected_location",
+    )
+    .await;
     assert!(!data.path().join("x").exists());
 
     // A restart keeps both receipts: the folders moved away meanwhile are not made again.

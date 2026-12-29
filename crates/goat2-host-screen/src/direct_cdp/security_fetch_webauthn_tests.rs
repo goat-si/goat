@@ -33,6 +33,23 @@ impl RecordingTransport {
         }
     }
 
+    fn early_answer(&self) -> Option<(CdpTarget, String)> {
+        self.recorded()
+            .into_iter()
+            .find(|(_, _, params)| params["requestId"] == "early")
+            .map(|(target, method, _)| (target, method))
+    }
+
+    async fn wait_for_early_answer(&self) -> (CdpTarget, String) {
+        loop {
+            let notified = self.notify.notified();
+            if let Some(answer) = self.early_answer() {
+                return answer;
+            }
+            notified.await;
+        }
+    }
+
     pub(super) fn recorded(&self) -> Vec<(CdpTarget, String, Value)> {
         self.calls.lock().unwrap().clone()
     }
@@ -184,9 +201,55 @@ pub(super) fn insert_tab(browser: &Browser, ctx: &Arc<Context>, main_url: &str) 
     );
 }
 
-fn evaluate_browser_paused(browser: &Browser, params: &Value) -> bool {
+async fn setup_test_session(
+    browser: &Arc<Browser>,
+    ctx: &Arc<Context>,
+    deadline: Instant,
+) -> String {
+    browser
+        .setup_session(
+            "thread-1",
+            ctx,
+            "tgt-1",
+            "sess-1",
+            "tab-1".to_owned(),
+            None,
+            deadline,
+        )
+        .await
+        .unwrap()
+}
+
+fn paused_request(request_id: &str, frame_id: &str, resource_type: &str, url: &str) -> Value {
+    json!({
+        "requestId": request_id,
+        "frameId": frame_id,
+        "resourceType": resource_type,
+        "request": {"url": url}
+    })
+}
+
+fn emit_cdp(browser: &Arc<Browser>, target: &CdpTarget, method: &str, params: Value) {
+    super::events::handle_transport_event(
+        browser,
+        TransportEvent::Cdp {
+            target: target.clone(),
+            method: method.to_owned(),
+            params,
+        },
+    );
+}
+
+fn evaluate_browser_paused(
+    browser: &Browser,
+    request_id: &str,
+    frame_id: &str,
+    resource_type: &str,
+    url: &str,
+) -> bool {
+    let params = paused_request(request_id, frame_id, resource_type, url);
     let mut state = browser.state.lock().unwrap();
-    super::fetch_fence::evaluate_browser_paused(browser, &mut state, params)
+    super::fetch_fence::evaluate_browser_paused(browser, &mut state, &params)
 }
 
 #[tokio::test]
@@ -224,18 +287,7 @@ async fn headless_virtual_webauthn_authenticator_installs_before_navigation() {
     // Also verify setup_session installs WebAuthn BEFORE Runtime.runIfWaitingForDebugger.
     let setup_transport = Arc::new(RecordingTransport::new());
     let (browser, ctx, _tx) = make_test_browser(setup_transport.clone(), vec![]).await;
-    let tab_id = browser
-        .setup_session(
-            "thread-1",
-            &ctx,
-            "tgt-1",
-            "sess-1",
-            "tab-1".to_owned(),
-            None,
-            deadline,
-        )
-        .await
-        .unwrap();
+    let tab_id = setup_test_session(&browser, &ctx, deadline).await;
     assert_eq!(tab_id, "tab-1");
     let methods: Vec<String> = setup_transport
         .recorded()
@@ -283,12 +335,10 @@ async fn browser_level_fetch_fence_blocks_srcdoc_and_oopif_ssrf() {
     assert!(
         !evaluate_browser_paused(
             &browser,
-            &json!({
-                "requestId": "req-srcdoc-meta",
-                "frameId": "srcdoc-frame",
-                "resourceType": "Fetch",
-                "request": {"url": "http://169.254.169.254/latest/meta-data/"}
-            })
+            "req-srcdoc-meta",
+            "srcdoc-frame",
+            "Fetch",
+            "http://169.254.169.254/latest/meta-data/"
         ),
         "srcdoc metadata SSRF must be blocked"
     );
@@ -297,12 +347,10 @@ async fn browser_level_fetch_fence_blocks_srcdoc_and_oopif_ssrf() {
     assert!(
         !evaluate_browser_paused(
             &browser,
-            &json!({
-                "requestId": "req-srcdoc-loopback",
-                "frameId": "srcdoc-frame",
-                "resourceType": "Document",
-                "request": {"url": "http://127.0.0.1:9222/json"}
-            })
+            "req-srcdoc-loopback",
+            "srcdoc-frame",
+            "Document",
+            "http://127.0.0.1:9222/json"
         ),
         "srcdoc loopback SSRF must be blocked"
     );
@@ -311,24 +359,20 @@ async fn browser_level_fetch_fence_blocks_srcdoc_and_oopif_ssrf() {
     assert!(
         !evaluate_browser_paused(
             &browser,
-            &json!({
-                "requestId": "req-oopif-private",
-                "frameId": "oopif-frame",
-                "resourceType": "Document",
-                "request": {"url": "http://10.0.0.5/admin"}
-            })
+            "req-oopif-private",
+            "oopif-frame",
+            "Document",
+            "http://10.0.0.5/admin"
         ),
         "OOPIF private IP SSRF must be blocked"
     );
     assert!(
         !evaluate_browser_paused(
             &browser,
-            &json!({
-                "requestId": "req-oopif-blocked",
-                "frameId": "oopif-frame",
-                "resourceType": "Document",
-                "request": {"url": "https://blocked.internal/secret"}
-            })
+            "req-oopif-blocked",
+            "oopif-frame",
+            "Document",
+            "https://blocked.internal/secret"
         ),
         "OOPIF blocked host must be blocked"
     );
@@ -337,12 +381,10 @@ async fn browser_level_fetch_fence_blocks_srcdoc_and_oopif_ssrf() {
     assert!(
         !evaluate_browser_paused(
             &browser,
-            &json!({
-                "requestId": "req-early-file",
-                "frameId": "unseen-oopif",
-                "resourceType": "Document",
-                "request": {"url": "file:///etc/passwd"}
-            })
+            "req-early-file",
+            "unseen-oopif",
+            "Document",
+            "file:///etc/passwd"
         ),
         "early OOPIF file:// must be blocked"
     );
@@ -351,12 +393,10 @@ async fn browser_level_fetch_fence_blocks_srcdoc_and_oopif_ssrf() {
     assert!(
         evaluate_browser_paused(
             &browser,
-            &json!({
-                "requestId": "req-oopif-ok",
-                "frameId": "oopif-frame",
-                "resourceType": "Document",
-                "request": {"url": "https://cdn.example.com/embed"}
-            })
+            "req-oopif-ok",
+            "oopif-frame",
+            "Document",
+            "https://cdn.example.com/embed"
         ),
         "public OOPIF URL should be allowed"
     );
@@ -369,18 +409,7 @@ async fn browser_fetch_fence_arms_lazily_on_first_fenced_tab_and_keeps_per_tab_f
     assert_eq!(browser.fetch_fence_state(), FetchFenceState::Idle);
 
     let deadline = Instant::now() + Duration::from_secs(5);
-    browser
-        .setup_session(
-            "thread-1",
-            &ctx,
-            "tgt-1",
-            "sess-1",
-            "tab-1".to_owned(),
-            None,
-            deadline,
-        )
-        .await
-        .unwrap();
+    setup_test_session(&browser, &ctx, deadline).await;
 
     // Wait briefly for the non-blocking browser-level Fetch.enable task to finish.
     let wait_until = Instant::now() + Duration::from_secs(2);
@@ -425,31 +454,27 @@ async fn browser_level_request_paused_event_replies_fail_and_continue_on_browser
             .navigated("srcdoc-1", "about:srcdoc", Some("main-frame-1"));
     }
 
-    super::events::handle_transport_event(
+    emit_cdp(
         &browser,
-        TransportEvent::Cdp {
-            target: CdpTarget::browser(),
-            method: "Fetch.requestPaused".to_owned(),
-            params: json!({
-                "requestId": "req-ssrf",
-                "frameId": "srcdoc-1",
-                "resourceType": "Fetch",
-                "request": {"url": "http://169.254.169.254/latest/meta-data/"}
-            }),
-        },
+        &CdpTarget::browser(),
+        "Fetch.requestPaused",
+        paused_request(
+            "req-ssrf",
+            "srcdoc-1",
+            "Fetch",
+            "http://169.254.169.254/latest/meta-data/",
+        ),
     );
-    super::events::handle_transport_event(
+    emit_cdp(
         &browser,
-        TransportEvent::Cdp {
-            target: CdpTarget::browser(),
-            method: "Fetch.requestPaused".to_owned(),
-            params: json!({
-                "requestId": "req-ok",
-                "frameId": "srcdoc-1",
-                "resourceType": "Fetch",
-                "request": {"url": "https://cdn.example.com/a.js"}
-            }),
-        },
+        &CdpTarget::browser(),
+        "Fetch.requestPaused",
+        paused_request(
+            "req-ok",
+            "srcdoc-1",
+            "Fetch",
+            "https://cdn.example.com/a.js",
+        ),
     );
 
     let wait_until = Instant::now() + Duration::from_secs(2);
@@ -501,12 +526,10 @@ async fn malformed_request_paused_without_url_replies_fail_and_untracked_or_oopi
     assert!(
         !evaluate_browser_paused(
             &browser,
-            &json!({
-                "requestId": "req-untracked-public",
-                "frameId": "foreign-frame-99",
-                "resourceType": "Document",
-                "request": {"url": "https://public.example/"}
-            })
+            "req-untracked-public",
+            "foreign-frame-99",
+            "Document",
+            "https://public.example/"
         ),
         "untracked frame must fail closed even on public URLs"
     );
@@ -519,12 +542,10 @@ async fn malformed_request_paused_without_url_replies_fail_and_untracked_or_oopi
         assert!(
             !evaluate_browser_paused(
                 &browser,
-                &json!({
-                    "requestId": req_id,
-                    "frameId": fid,
-                    "resourceType": "Document",
-                    "request": {"url": "http://127.0.0.1:9222/json/list"}
-                })
+                req_id,
+                fid,
+                "Document",
+                "http://127.0.0.1:9222/json/list"
             ),
             "{fid} inside loopback parent must not navigate to loopback"
         );
@@ -532,26 +553,22 @@ async fn malformed_request_paused_without_url_replies_fail_and_untracked_or_oopi
 
     // P0 #1 + #2b per-tab path: malformed request without /request/url AND per-tab srcdoc loopback
     // escalation both reply Fetch.failRequest (never hang or fail open).
-    super::events::handle_transport_event(
+    emit_cdp(
         &browser,
-        TransportEvent::Cdp {
-            target: CdpTarget::browser(),
-            method: "Fetch.requestPaused".to_owned(),
-            params: json!({"requestId": "req-missing-url", "request": {}}),
-        },
+        &CdpTarget::browser(),
+        "Fetch.requestPaused",
+        json!({"requestId": "req-missing-url", "request": {}}),
     );
-    super::events::handle_transport_event(
+    emit_cdp(
         &browser,
-        TransportEvent::Cdp {
-            target: CdpTarget::session("sess-1"),
-            method: "Fetch.requestPaused".to_owned(),
-            params: json!({
-                "requestId": "req-pertab-srcdoc-lb",
-                "frameId": "srcdoc-in-lb",
-                "resourceType": "Document",
-                "request": {"url": "http://127.0.0.1:9222/json/list"}
-            }),
-        },
+        &CdpTarget::session("sess-1"),
+        "Fetch.requestPaused",
+        paused_request(
+            "req-pertab-srcdoc-lb",
+            "srcdoc-in-lb",
+            "Document",
+            "http://127.0.0.1:9222/json/list",
+        ),
     );
 
     let wait_until = Instant::now() + Duration::from_secs(2);
@@ -700,14 +717,8 @@ async fn a_request_that_beats_its_pages_commit_is_judged_by_the_document_that_ma
             let transport = Arc::new(RecordingTransport::new());
             let (browser, ctx, _tx) = make_test_browser(transport.clone(), vec![]).await;
             insert_tab(&browser, &ctx, PUBLIC);
-            let emit = |target: &CdpTarget, method: &str, params: Value| {
-                let (target, method) = (target.clone(), method.to_owned());
-                let event = TransportEvent::Cdp {
-                    target,
-                    method,
-                    params,
-                };
-                super::events::handle_transport_event(&browser, event);
+            let emit = |target: &CdpTarget, method: &str, params| {
+                emit_cdp(&browser, target, method, params)
             };
             let frame_id = if case.child { "child-1" } else { MAIN };
             let show = |(url, loader): (&str, &str)| {
@@ -723,11 +734,6 @@ async fn a_request_that_beats_its_pages_commit_is_judged_by_the_document_that_ma
                     let sent = json!({"requestId": "net-1", "loaderId": loader, "frameId": frame_id, "request": request});
                     emit(&page, "Network.requestWillBeSent", sent);
                 }
-            };
-            let answer = || {
-                let calls = transport.recorded().into_iter();
-                let mut answers = calls.filter(|(_, _, p)| p["requestId"] == "early");
-                answers.next().map(|(to, method, _)| (to, method))
             };
             show((case.before, "before"));
             if case.known {
@@ -746,23 +752,24 @@ async fn a_request_that_beats_its_pages_commit_is_judged_by_the_document_that_ma
             emit(&target, "Fetch.requestPaused", paused);
             // discipline-allow: test-fixed-sleep the paused clock moves on only when every other task waits, so the request was answered or waits by now
             tokio::time::sleep(Duration::from_millis(1)).await;
-            assert_eq!(answer().is_none(), case.waits, "{what}: waits");
+            assert_eq!(
+                transport.early_answer().is_none(),
+                case.waits,
+                "{what}: waits"
+            );
             for document in case.commits {
                 show(*document);
             }
             // discipline-allow: test-fixed-sleep as above: a commit alone answers nothing
             tokio::time::sleep(Duration::from_millis(1)).await;
-            assert_eq!(answer().is_none(), case.waits, "{what}: waits for the name");
+            assert_eq!(
+                transport.early_answer().is_none(),
+                case.waits,
+                "{what}: waits for the name"
+            );
             name_sender();
-            let answered = tokio::time::timeout(Duration::from_secs(10), async {
-                loop {
-                    let notified = transport.notify.notified();
-                    if let Some(answer) = answer() {
-                        return answer;
-                    }
-                    notified.await;
-                }
-            });
+            let answered =
+                tokio::time::timeout(Duration::from_secs(10), transport.wait_for_early_answer());
             let expected = match case.goes_on {
                 true => "Fetch.continueRequest",
                 false => "Fetch.failRequest",
@@ -788,12 +795,12 @@ async fn only_so_many_requests_wait_for_their_document() {
                 "requestId": format!("early-{n}"), "networkId": format!("net-{n}"), "frameId": "main-frame-1",
                 "resourceType": "Image", "request": {"url": "http://127.0.0.1:3000/a.png", "headers": {}},
             });
-            let event = TransportEvent::Cdp {
-                target: CdpTarget::session("sess-1"),
-                method: "Fetch.requestPaused".to_owned(),
+            emit_cdp(
+                &browser,
+                &CdpTarget::session("sess-1"),
+                "Fetch.requestPaused",
                 params,
-            };
-            super::events::handle_transport_event(&browser, event);
+            );
         }
         // discipline-allow: test-fixed-sleep the paused clock moves on only when every other task waits
         tokio::time::sleep(Duration::from_millis(1)).await;
@@ -1114,14 +1121,8 @@ async fn a_public_page_never_asks_as_the_local_page_the_frame_shows() {
             if case.attached {
                 browser.with_tab("tab-1", |t| t.external_tab_id = Some(7));
             }
-            let emit = |target: &CdpTarget, method: &str, params: Value| {
-                let (target, method) = (target.clone(), method.to_owned());
-                let event = TransportEvent::Cdp {
-                    target,
-                    method,
-                    params,
-                };
-                super::events::handle_transport_event(&browser, event);
+            let emit = |target: &CdpTarget, method: &str, params| {
+                emit_cdp(&browser, target, method, params)
             };
             let report = |id: &str, document: &str, loader: &str, kind: &str| {
                 let initiator = match kind {
@@ -1189,18 +1190,10 @@ async fn a_public_page_never_asks_as_the_local_page_the_frame_shows() {
                 tokio::time::sleep(Duration::from_millis(1)).await;
                 report("net-0", document, loader, "Fetch");
             }
-            let answered = tokio::time::timeout(Duration::from_secs(10), async {
-                loop {
-                    let notified = transport.notify.notified();
-                    let calls = transport.recorded().into_iter();
-                    let mut answers = calls.filter(|(_, _, p)| p["requestId"] == "early");
-                    if let Some((_, method, _)) = answers.next() {
-                        return method;
-                    }
-                    notified.await;
-                }
-            });
-            let answered = answered.await.expect("the paused request is answered");
+            let (_, answered) =
+                tokio::time::timeout(Duration::from_secs(10), transport.wait_for_early_answer())
+                    .await
+                    .expect("the paused request is answered");
             let expected = match case.goes_on {
                 true => "Fetch.continueRequest",
                 false => "Fetch.failRequest",
@@ -1218,15 +1211,8 @@ async fn a_public_pages_early_socket_is_not_the_local_pages() {
     let transport = Arc::new(RecordingTransport::new());
     let (browser, ctx, _tx) = make_test_browser(transport, vec![]).await;
     insert_tab(&browser, &ctx, "http://127.0.0.1:3000/app");
-    let emit = |method: &str, params: Value| {
-        let (target, method) = (CdpTarget::session("sess-1"), method.to_owned());
-        let event = TransportEvent::Cdp {
-            target,
-            method,
-            params,
-        };
-        super::events::handle_transport_event(&browser, event);
-    };
+    let emit =
+        |method: &str, params| emit_cdp(&browser, &CdpTarget::session("sess-1"), method, params);
     let open_socket = |port: u16| {
         let frames = json!([{"url": "https://cdn.example/socket.js"}]);
         let url = format!("ws://127.0.0.1:{port}/");

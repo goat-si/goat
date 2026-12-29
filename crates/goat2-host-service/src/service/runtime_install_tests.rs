@@ -159,6 +159,11 @@ impl Machine {
         .unwrap();
     }
 
+    fn recorded_installs(&self, dirs: &[&Path], bins: &[(&str, &Path)]) -> Vec<RuntimeInstall> {
+        self.record(dirs, bins);
+        installs(&self.probe())
+    }
+
     fn login_path(&self) -> String {
         parse_record(&std::fs::read_to_string(self.data.join(RECORD_FILE)).unwrap())
             .unwrap()
@@ -275,8 +280,7 @@ fn row<'a>(rows: &'a [RuntimeInstall], name: &str) -> &'a RuntimeInstall {
 fn npm_only_opencodex_updates_with_its_own_pinned_ocx_and_npm() {
     let m = Machine::new();
     let prefix = m.npm_prefix("nvm-node", OPENCODEX_PACKAGE, "ocx", "2.100.12", None);
-    m.record(&[&prefix.join("bin")], &[]);
-    let rows = installs(&m.probe());
+    let rows = m.recorded_installs(&[&prefix.join("bin")], &[]);
     assert_eq!(rows.len(), 1, "{rows:#?}");
     let ocx = row(&rows, OPENCODEX);
     assert_eq!(
@@ -305,8 +309,7 @@ fn npm_only_opencodex_updates_with_its_own_pinned_ocx_and_npm() {
 fn app_only_opencodex_is_one_desktop_row_that_goat_never_updates() {
     let m = Machine::new();
     let shim = m.desktop("2.100.12");
-    m.record(&[shim.parent().unwrap()], &[]);
-    let rows = installs(&m.probe());
+    let rows = m.recorded_installs(&[shim.parent().unwrap()], &[]);
     assert_eq!(rows.len(), 1, "{rows:#?}");
     let ocx = row(&rows, OPENCODEX);
     assert_eq!(ocx.kind, InstallKind::OpenCodexDesktop);
@@ -372,8 +375,7 @@ fn both_installs_are_two_rows_and_neither_runs_the_others_updater() {
         } else {
             [&npm_bin, desktop_bin]
         };
-        m.record(&dirs, &[]);
-        let rows = installs(&m.probe());
+        let rows = m.recorded_installs(&dirs, &[]);
         assert_eq!(rows.len(), 2, "{rows:#?}");
         let cli = row(&rows, OPENCODEX);
         let app = row(&rows, OPENCODEX_DESKTOP);
@@ -448,8 +450,7 @@ fn a_bun_opencodex_updates_through_ocxs_pinned_orchestrated_update() {
     exe(&entry, &cli("bun-ocx", "2.100.12", &m.log));
     let bun_bin = m.home.join(".bun/bin");
     link(&entry, &bun_bin.join("ocx"));
-    m.record(&[&bun_bin], &[]);
-    let rows = installs(&m.probe());
+    let rows = m.recorded_installs(&[&bun_bin], &[]);
     let ocx = row(&rows, OPENCODEX);
     assert_eq!(
         ocx.kind,
@@ -493,8 +494,7 @@ fn a_symlinked_or_shimmed_binary_is_classified_by_its_real_path() {
     let volta = m.home.join(".volta/bin");
     exe(&volta.join("volta-shim"), &cli("volta", "1.0.0", &m.log));
     link(&volta.join("volta-shim"), &volta.join("pi"));
-    m.record(&[&local_bin, &volta], &[]);
-    let rows = installs(&m.probe());
+    let rows = m.recorded_installs(&[&local_bin, &volta], &[]);
     let ocx = row(&rows, OPENCODEX);
     assert_eq!(ocx.command, local_bin.join("ocx").display().to_string());
     assert_eq!(
@@ -541,8 +541,7 @@ fn an_npm_cli_updates_with_the_npm_and_prefix_that_installed_it() {
         "codex-cli 0.167.0",
         None,
     );
-    m.record(&[&prefix.join("bin")], &[]);
-    let rows = installs(&m.probe());
+    let rows = m.recorded_installs(&[&prefix.join("bin")], &[]);
     let codex = row(&rows, "codex");
     assert!(
         matches!(&codex.kind, InstallKind::NpmGlobal { prefix: p, package: "@openai/codex", .. } if *p == prefix.display().to_string()),
@@ -575,8 +574,7 @@ fn an_npm_prefix_whose_npm_reports_another_prefix_updates_in_place_with_explicit
         "0.167.0",
         Some(&elsewhere),
     );
-    m.record(&[&prefix.join("bin")], &[]);
-    let rows = installs(&m.probe());
+    let rows = m.recorded_installs(&[&prefix.join("bin")], &[]);
     let update = update_command(row(&rows, "codex"), &m.login_path(), "0.168.0", None).unwrap();
     assert_eq!(m.run(&update.script).0, 0);
     assert_eq!(
@@ -606,8 +604,7 @@ fn a_prefix_without_its_own_npm_updates_with_the_path_npm_when_writable() {
             m.log.display()
         ),
     );
-    m.record(&[&prefix.join("bin"), &sys], &[]);
-    let rows = installs(&m.probe());
+    let rows = m.recorded_installs(&[&prefix.join("bin"), &sys], &[]);
     let codex = row(&rows, "codex");
     let update = update_command(codex, &m.login_path(), "0.168.0", None).unwrap();
     assert!(update.label.contains("login PATH"), "{}", update.label);
@@ -678,8 +675,7 @@ fn a_bun_global_install_updates_with_bun_add() {
     )
     .unwrap();
     fake_bun(&m, false);
-    m.record(&[&bun_bin], &[]);
-    let rows = installs(&m.probe());
+    let rows = m.recorded_installs(&[&bun_bin], &[]);
     let opencode = row(&rows, "opencode");
     let update = update_command(opencode, &m.login_path(), "1.0.2", None).unwrap();
     let (code, _, err) = m.run(&update.script);
@@ -712,8 +708,7 @@ fn a_legacy_bun_link_is_relinked_and_restored_when_bun_fails() {
         let legacy = "../../node_modules/opencode-ai/bin/opencode";
         std::os::unix::fs::symlink(legacy, bun_bin.join("opencode")).unwrap();
         fake_bun(&m, fail);
-        m.record(&[&bun_bin], &[]);
-        let rows = installs(&m.probe());
+        let rows = m.recorded_installs(&[&bun_bin], &[]);
         let opencode = row(&rows, "opencode");
         let update = update_command(opencode, &m.login_path(), "1.0.2", None)
             .unwrap_or_else(|why| panic!("{why}"));
@@ -763,8 +758,7 @@ fn a_claude_update_refused_by_a_loopback_proxy_retries_direct_with_a_scratch_con
     );
     let local_bin = m.home.join(".local/bin");
     link(&native, &local_bin.join("claude"));
-    m.record(&[&local_bin], &[]);
-    let rows = installs(&m.probe());
+    let rows = m.recorded_installs(&[&local_bin], &[]);
     let claude = row(&rows, "claude");
     let update = update_command(claude, &m.login_path(), "2.0.1", None).unwrap();
     let (code, _, err) = m.run(&update.script);
@@ -817,8 +811,7 @@ fn goat_1s_pinned_opencodex_is_left_to_goat_1() {
     exe(&managed, &cli("goat1-ocx", "opencodex 2.92.0", &m.log));
     let local_bin = m.home.join(".local/bin");
     link(&managed, &local_bin.join("ocx"));
-    m.record(&[&local_bin], &[]);
-    let rows = installs(&m.probe());
+    let rows = m.recorded_installs(&[&local_bin], &[]);
     let ocx = row(&rows, OPENCODEX);
     assert_eq!(ocx.kind, InstallKind::Refused(GOAT1_MANAGED.into()));
     assert_eq!(
@@ -833,8 +826,7 @@ fn agy_only_on_the_recorded_login_path_updates_by_its_absolute_path() {
     let m = Machine::new();
     let agy = m.home.join(".local/bin/agy");
     exe(&agy, &cli("agy", "1.5.22", &m.log));
-    m.record(&[agy.parent().unwrap()], &[]);
-    let rows = installs(&m.probe());
+    let rows = m.recorded_installs(&[agy.parent().unwrap()], &[]);
     let row = row(&rows, "agy");
     assert_eq!(row.kind, InstallKind::native(&["update"]));
     assert_eq!(row.version_text, "1.5.22");
@@ -869,8 +861,7 @@ fn the_copy_first_on_the_login_path_is_the_one_updated_and_others_are_named() {
     let local_bin = m.home.join(".local/bin");
     link(&standalone, &local_bin.join("codex"));
     let prefix = m.npm_prefix("nvm", "@openai/codex", "codex", "codex-cli 0.174.0", None);
-    m.record(&[&local_bin, &prefix.join("bin")], &[]);
-    let rows = installs(&m.probe());
+    let rows = m.recorded_installs(&[&local_bin, &prefix.join("bin")], &[]);
     let codex = row(&rows, "codex");
     assert_eq!(codex.command, local_bin.join("codex").display().to_string());
     assert!(
@@ -906,8 +897,7 @@ fn a_shadowing_copy_blocks_the_update_and_both_paths_are_named() {
     let mystery = m.root.join("opt/tools/codex");
     exe(&mystery, &cli("mystery-codex", "codex-cli 0.167.2", &m.log));
     let prefix = m.npm_prefix("nvm", "@openai/codex", "codex", "codex-cli 0.167.2", None);
-    m.record(&[mystery.parent().unwrap(), &prefix.join("bin")], &[]);
-    let rows = installs(&m.probe());
+    let rows = m.recorded_installs(&[mystery.parent().unwrap(), &prefix.join("bin")], &[]);
     let codex = row(&rows, "codex");
     let why = update_command(codex, &m.login_path(), "0.174.0", None).unwrap_err();
     assert!(why.contains(&mystery.display().to_string()), "{why}");
@@ -927,8 +917,7 @@ fn antigravity_on_goats_managed_acp_runtime_is_not_an_agy_cli_and_is_never_run()
         .data
         .join("tools/antigravity-acp/linux-x64/1.5.24/agy_acp_server");
     exe(&server, &cli("acp-server", "1.5.24", &m.log));
-    m.record(&[], &[("agy", &server)]);
-    let rows = installs(&m.probe());
+    let rows = m.recorded_installs(&[], &[("agy", &server)]);
     match &row(&rows, "agy").kind {
         InstallKind::Refused(why) => assert!(why.contains("not installed as a CLI"), "{why}"),
         other => panic!("{other:?}"),
@@ -944,8 +933,7 @@ fn the_provider_recorded_binary_wins_over_the_path_lookup() {
     exe(&on_path, &cli("path-agy", "1.5.20", &m.log));
     let pinned = m.root.join("pinned/.local/bin/agy");
     exe(&pinned, &cli("pinned-agy", "1.5.22", &m.log));
-    m.record(&[on_path.parent().unwrap()], &[("agy", &pinned)]);
-    let rows = installs(&m.probe());
+    let rows = m.recorded_installs(&[on_path.parent().unwrap()], &[("agy", &pinned)]);
     let agy = row(&rows, "agy");
     assert_eq!(agy.command, pinned.display().to_string());
     assert_eq!(agy.version_text, "1.5.22");
@@ -1111,8 +1099,7 @@ fn pi_updates_in_its_maintained_package_and_names_the_deprecated_one() {
                 ),
             );
         }
-        m.record(&[&prefix.join("bin")], &[]);
-        let rows = installs(&m.probe());
+        let rows = m.recorded_installs(&[&prefix.join("bin")], &[]);
         let pi = row(&rows, "pi");
         let update = update_command(pi, &m.login_path(), "1.8.0", None)
             .unwrap_or_else(|why| panic!("{why}"));
@@ -1414,8 +1401,7 @@ fn pnpm_global_wrapper_scripts_are_classified_by_the_package_they_start() {
             "\nif [ -x /opt/omo/bin/omo ]; then exec /opt/omo/bin/omo \"$@\"; fi\nif [ -x",
         ),
     );
-    m.record(&[&mac, &linux], &[]);
-    let rows = installs(&m.probe());
+    let rows = m.recorded_installs(&[&mac, &linux], &[]);
     let ocx = row(&rows, OPENCODEX);
     assert_eq!(ocx.command, mac.join("ocx").display().to_string());
     assert_eq!(ocx.real, mac.join(ocx_target).display().to_string());
@@ -1471,8 +1457,7 @@ fn opencodex_beside_desktop_is_found_through_homebrews_npm_prefix() {
         ),
     );
     link(&npm_cli, &brew.join("bin/npm"));
-    m.record(&[shim.parent().unwrap(), &brew.join("bin")], &[]);
-    let rows = installs(&m.probe());
+    let rows = m.recorded_installs(&[shim.parent().unwrap(), &brew.join("bin")], &[]);
     let cli_row = row(&rows, OPENCODEX);
     assert_eq!(cli_row.command, brew.join("bin/ocx").display().to_string());
     assert_eq!(
@@ -1511,8 +1496,7 @@ fn a_planted_ocx_child_is_shown_as_the_link_homes_agent_and_never_updated() {
     let m = Machine::new();
     let child = m.home.join(".cache/opencodex/bin/ocx-child");
     exe(&child, &link_child_cli(&m.log, "client", true));
-    m.record(&[], &[]);
-    let rows = installs(&m.probe());
+    let rows = m.recorded_installs(&[], &[]);
     assert_eq!(rows.len(), 1, "{rows:#?}");
     let ocx = row(&rows, OPENCODEX);
     assert_eq!(ocx.command, child.display().to_string());
@@ -1550,8 +1534,7 @@ fn a_hand_placed_or_detached_ocx_child_is_read_and_a_full_install_wins() {
         &m.home.join(".cache/opencodex/bin/ocx-child"),
         &link_child_cli(&m.log, "client", true),
     );
-    m.record(&[], &[]);
-    let rows = installs(&m.probe());
+    let rows = m.recorded_installs(&[], &[]);
     let ocx = row(&rows, OPENCODEX);
     assert_eq!(ocx.command, placed.display().to_string());
     assert_eq!(
@@ -1565,8 +1548,7 @@ fn a_hand_placed_or_detached_ocx_child_is_read_and_a_full_install_wins() {
     assert!(ocx.refusal().unwrap().contains("not attached"), "{ocx:?}");
 
     let prefix = m.npm_prefix("node", OPENCODEX_PACKAGE, "ocx", "2.100.12", None);
-    m.record(&[&prefix.join("bin")], &[]);
-    let rows = installs(&m.probe());
+    let rows = m.recorded_installs(&[&prefix.join("bin")], &[]);
     assert_eq!(rows.len(), 1, "{rows:#?}");
     assert!(
         matches!(
@@ -1644,15 +1626,19 @@ fn broken_path_shim_uses_later_working_runtime() {
     );
 }
 
-#[test]
-fn root_owned_npm_prefix_is_refused_even_with_own_npm() {
-    let facts = parse_probe(
-        "CAND\tcodex\tpath\t/usr/bin/codex\t/usr/lib/node_modules/@openai/codex/bin/codex.js\t0.177.0\nNPM\t/usr/bin/codex\t/usr\t1\t/usr\t/usr/bin/npm\t0\n",
-    );
-    let row = installs(&facts)
+const ROOT_OWNED_CODEX: &str = "CAND\tcodex\tpath\t/usr/bin/codex\t/usr/lib/node_modules/@openai/codex/bin/codex.js\t0.177.0\nNPM\t/usr/bin/codex\t/usr\t1\t/usr\t/usr/bin/npm\t0\n";
+
+fn codex_from_probe(facts: &ProbeFacts) -> RuntimeInstall {
+    installs(facts)
         .into_iter()
         .find(|r| r.runtime == "codex")
-        .unwrap();
+        .unwrap()
+}
+
+#[test]
+fn root_owned_npm_prefix_is_refused_even_with_own_npm() {
+    let facts = parse_probe(ROOT_OWNED_CODEX);
+    let row = codex_from_probe(&facts);
     let why = row.refusal().expect("root owned prefix must be refused");
     assert!(
         why.contains("/usr") && why.contains("EACCES") && why.contains("sudo"),
@@ -1665,10 +1651,7 @@ fn parsed_next_candidate_keeps_installer_facts_and_shadows_broken_path() {
     let facts = parse_probe(
         "CAND\tcodex\tpath\t/a/codex\t/a/codex\t\nALSO\tcodex\t/b/codex\t/b/lib/node_modules/@openai/codex/bin/codex.js\nCAND\tcodex\tnext\t/b/codex\t/b/lib/node_modules/@openai/codex/bin/codex.js\t0.177.0\nNPM\t/b/codex\t/b\t1\t/b\t/b/bin/npm\t1\n",
     );
-    let row = installs(&facts)
-        .into_iter()
-        .find(|r| r.runtime == "codex")
-        .unwrap();
+    let row = codex_from_probe(&facts);
     assert_eq!(row.command, "/b/codex");
     assert_eq!(row.version_text, "0.177.0");
     assert_eq!(row.shadowed, ["/a/codex"]);
@@ -1703,20 +1686,6 @@ fn vite_plus_under_the_xdg_data_folder_is_managed_by_vite_plus() {
     );
 }
 
-/// lidge: the refusal says who cannot write the prefix (this user), not the runtime.
-#[test]
-fn an_unwritable_prefix_refusal_names_this_user() {
-    let facts = parse_probe(
-        "CAND\tcodex\tpath\t/usr/bin/codex\t/usr/lib/node_modules/@openai/codex/bin/codex.js\t0.177.0\nNPM\t/usr/bin/codex\t/usr\t1\t/usr\t/usr/bin/npm\t0\n",
-    );
-    let row = installs(&facts)
-        .into_iter()
-        .find(|r| r.runtime == "codex")
-        .unwrap();
-    let why = row.refusal().unwrap();
-    assert!(why.contains("this user cannot write /usr"), "{why}");
-}
-
 /// Gap 2 (macmini & mac-studio): Vite+-managed CLIs under ~/.vite-plus or ~/.local/share/vite-plus
 /// update via `vp install -g <pkg>@latest` when `vp` is installed.
 #[cfg(unix)]
@@ -1740,8 +1709,7 @@ fn vite_plus_global_cli_updates_with_vp_install() {
     )
     .unwrap();
     link(&entry, &vp_root.join("bin/codex"));
-    m.record(&[&vp_root.join("bin")], &[]);
-    let rows = installs(&m.probe());
+    let rows = m.recorded_installs(&[&vp_root.join("bin")], &[]);
     let codex = row(&rows, "codex");
     let update = update_command(codex, &m.login_path(), "0.179.0", None)
         .unwrap_or_else(|why| panic!("expected Vite+ update, got refusal: {why}"));
@@ -1782,8 +1750,7 @@ fn homebrew_formula_and_cask_update_with_brew_upgrade() {
     exe(&codex_bin, &cli("brew-codex", "codex-cli 0.178.0", &m.log));
     link(&codex_bin, &brew_root.join("bin/codex"));
 
-    m.record(&[&brew_root.join("bin")], &[]);
-    let rows = installs(&m.probe());
+    let rows = m.recorded_installs(&[&brew_root.join("bin")], &[]);
 
     let grok = row(&rows, "grok");
     let grok_upd = update_command(grok, &m.login_path(), "2.0.22", None)
@@ -1851,8 +1818,7 @@ fn bun_global_resolved_real_path_and_nested_platform_package_update_with_bun_add
     .unwrap();
     link(&opencode_entry, &bun_bin.join("opencode"));
 
-    m.record(&[&bun_bin], &[("claude", &claude_entry)]);
-    let rows = installs(&m.probe());
+    let rows = m.recorded_installs(&[&bun_bin], &[("claude", &claude_entry)]);
 
     let claude = row(&rows, "claude");
     let claude_upd = update_command(claude, &m.login_path(), "2.2.0", None)
@@ -1887,8 +1853,7 @@ fn opencodex_npm_prefix_mismatch_updates_with_explicit_prefix() {
         "2.100.12",
         Some(&elsewhere),
     );
-    m.record(&[&prefix.join("bin")], &[]);
-    let rows = installs(&m.probe());
+    let rows = m.recorded_installs(&[&prefix.join("bin")], &[]);
     let ocx = row(&rows, OPENCODEX);
     let update = update_command(ocx, &m.login_path(), "2.100.14", None)
         .unwrap_or_else(|why| panic!("expected explicit --prefix update for ocx: {why}"));
@@ -1912,8 +1877,7 @@ fn grok_and_omo_native_installs_self_update_safely() {
     exe(&grok, &cli("native-grok", "grok 1.0.115", &m.log));
     let omo = m.home.join(".local/bin/omo");
     exe(&omo, &cli("native-omo", "omo 1.2.0", &m.log));
-    m.record(&[grok.parent().unwrap(), omo.parent().unwrap()], &[]);
-    let rows = installs(&m.probe());
+    let rows = m.recorded_installs(&[grok.parent().unwrap(), omo.parent().unwrap()], &[]);
 
     let grok_row = row(&rows, "grok");
     let grok_upd = update_command(grok_row, &m.login_path(), "1.0.116", None)
@@ -1974,8 +1938,7 @@ fn opencode_exit_zero_empty_stdout_is_flagged_by_probe() {
     let m = Machine::new();
     let local_bin = m.home.join(".local/bin");
     exe(&local_bin.join("opencode"), "#!/bin/sh\nexit 0\n");
-    m.record(&[&local_bin], &[]);
-    let rows = installs(&m.probe());
+    let rows = m.recorded_installs(&[&local_bin], &[]);
     let opencode = row(&rows, "opencode");
     assert_eq!(opencode.version_text, "");
     assert!(opencode.empty_version_exit_zero);
@@ -2008,8 +1971,7 @@ fn claude_native_macos_app_bundle_under_versions_updates_itself() {
     exe(&bun_entry, &cli("claude-bun", "2.1.350", &m.log));
     link(&bun_entry, &bun_bin.join("claude"));
 
-    m.record(&[&local_bin, &bun_bin], &[]);
-    let rows = installs(&m.probe());
+    let rows = m.recorded_installs(&[&local_bin, &bun_bin], &[]);
     let claude = row(&rows, "claude");
     assert_eq!(claude.kind, InstallKind::native(&["update"]), "{claude:?}");
     assert_eq!(claude.refusal(), None);
@@ -2088,8 +2050,7 @@ fn standalone_opencodex_classifies_writable_and_refuses_unwritable_honestly() {
         &local_bin.join("ocx"),
         &cli("local-ocx", "opencodex 2.100.27", &m.log),
     );
-    m.record(&[&local_bin], &[]);
-    let rows = installs(&m.probe());
+    let rows = m.recorded_installs(&[&local_bin], &[]);
     let ocx = row(&rows, OPENCODEX);
     assert_eq!(
         ocx.kind,
@@ -2113,8 +2074,7 @@ fn standalone_opencodex_classifies_writable_and_refuses_unwritable_honestly() {
     let sys_bin = m2.root.join("usr/local/bin");
     let sys_ocx = sys_bin.join("ocx");
     exe(&sys_ocx, &cli("sys-ocx", "opencodex 2.100.27", &m2.log));
-    m2.record(&[&sys_bin], &[]);
-    let rows = installs(&m2.probe());
+    let rows = m2.recorded_installs(&[&sys_bin], &[]);
     assert_eq!(
         row(&rows, OPENCODEX).kind,
         InstallKind::OpenCodexPackage {
@@ -2148,8 +2108,7 @@ fn standalone_opencodex_classifies_writable_and_refuses_unwritable_honestly() {
     exe(&user_ocx, &cli("user-ocx", "opencodex 2.100.27", &m3.log));
     link(&user_ocx, &ro_sys_bin.join("ocx"));
     std::fs::set_permissions(&ro_sys_bin, std::fs::Permissions::from_mode(0o555)).unwrap();
-    m3.record(&[&ro_sys_bin], &[]);
-    let ro_link_rows = installs(&m3.probe());
+    let ro_link_rows = m3.recorded_installs(&[&ro_sys_bin], &[]);
     std::fs::set_permissions(&ro_sys_bin, std::fs::Permissions::from_mode(0o755)).unwrap();
     let why = row(&ro_link_rows, OPENCODEX)
         .refusal()

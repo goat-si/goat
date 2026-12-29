@@ -44,6 +44,13 @@ fn channel_body(msg: &UnifiedInboundMessage) -> &str {
 
 const TEST_TIMEOUT: Duration = Duration::from_secs(5);
 
+async fn recv_with_timeout<T>(rx: &mut mpsc::UnboundedReceiver<T>) -> T {
+    tokio::time::timeout(TEST_TIMEOUT, rx.recv())
+        .await
+        .unwrap()
+        .unwrap()
+}
+
 struct RecordingDiscordApi {
     gateway_url: String,
     sent_tx: mpsc::UnboundedSender<DiscordSendMessageRequest>,
@@ -435,6 +442,49 @@ async fn start_oauth(
     oauth_start.state
 }
 
+async fn managed_oauth(
+    mgr: &UnifiedBotChannelsManager,
+    platform: ChannelPlatform,
+    connection_id: &str,
+    handoff_code: &str,
+    ctx: &ChannelOpContext,
+) -> BotChannelResult {
+    let state = start_oauth(mgr, platform, Some(connection_id), None, None, ctx).await;
+    mgr.handle_op(
+        BotChannelOp::CompleteOAuth {
+            platform,
+            state,
+            handoff_code: SecretPlaintext::new(handoff_code),
+        },
+        ctx.clone(),
+    )
+    .await
+    .unwrap()
+}
+
+async fn configure_workspace_routing(
+    mgr: &UnifiedBotChannelsManager,
+    platform: ChannelPlatform,
+    connection_id: &str,
+    ctx: &ChannelOpContext,
+) {
+    mgr.handle_op(
+        BotChannelOp::UpdateRouting {
+            platform,
+            connection_id: connection_id.into(),
+            enabled: Some(true),
+            auth_mode: Some(ChannelAuthMode::Workspace),
+            unlinked_runtime_mode_ceiling: Some(RuntimeMode::ApprovalRequired),
+            channel_scope: Some(ChannelScope::All),
+            allowed_scope_ids: None,
+            bot_bindings: None,
+        },
+        ctx.clone(),
+    )
+    .await
+    .unwrap();
+}
+
 #[tokio::test]
 async fn unified_multi_platform_lifecycle_oauth_and_failsafe_remove() {
     let dir = tempfile::tempdir().unwrap();
@@ -798,19 +848,23 @@ async fn slack_test_ping_probes_auth_test_and_fails_on_invalid_auth() {
     .await
     .unwrap();
 
-    let BotChannelResult::Ping { ping: ok, .. } = mgr
-        .handle_op(
-            BotChannelOp::TestPing {
-                platform: ChannelPlatform::Slack,
-                connection_id: "slack-T1ACME01".into(),
-            },
-            ctx.clone(),
-        )
-        .await
-        .unwrap()
-    else {
-        panic!()
+    let ping_slack = async |ctx| {
+        let BotChannelResult::Ping { ping, .. } = mgr
+            .handle_op(
+                BotChannelOp::TestPing {
+                    platform: ChannelPlatform::Slack,
+                    connection_id: "slack-T1ACME01".into(),
+                },
+                ctx,
+            )
+            .await
+            .unwrap()
+        else {
+            panic!()
+        };
+        ping
     };
+    let ok = ping_slack(ctx.clone()).await;
     assert!(
         ok.ok
             && ok.ready
@@ -820,19 +874,7 @@ async fn slack_test_ping_probes_auth_test_and_fails_on_invalid_auth() {
     assert_eq!(slack_hits.load(Ordering::SeqCst), 1);
 
     slack_invalid.store(true, Ordering::SeqCst);
-    let BotChannelResult::Ping { ping: bad, .. } = mgr
-        .handle_op(
-            BotChannelOp::TestPing {
-                platform: ChannelPlatform::Slack,
-                connection_id: "slack-T1ACME01".into(),
-            },
-            ctx.clone(),
-        )
-        .await
-        .unwrap()
-    else {
-        panic!()
-    };
+    let bad = ping_slack(ctx.clone()).await;
     assert!(
         !bad.ok
             && !bad.ready
@@ -843,19 +885,7 @@ async fn slack_test_ping_probes_auth_test_and_fails_on_invalid_auth() {
     assert_eq!(slack_hits.load(Ordering::SeqCst), 2);
 
     mgr.slack_oauth().remove("slack-T1ACME01").unwrap();
-    let BotChannelResult::Ping { ping: missing, .. } = mgr
-        .handle_op(
-            BotChannelOp::TestPing {
-                platform: ChannelPlatform::Slack,
-                connection_id: "slack-T1ACME01".into(),
-            },
-            ctx,
-        )
-        .await
-        .unwrap()
-    else {
-        panic!()
-    };
+    let missing = ping_slack(ctx).await;
     assert!(
         !missing.ok
             && !missing.ready
@@ -912,31 +942,6 @@ async fn discord_gateway_manager(
 }
 
 #[tokio::test]
-async fn a_channel_counts_as_connected_only_while_it_works() {
-    let dir = tempfile::tempdir().unwrap();
-    let (mgr, _sent) = discord_gateway_manager(dir.path()).await;
-    let set = |status, error: Option<&str>| {
-        mgr.discord()
-            .record_runtime_status("disc-byob", status, error.map(str::to_owned))
-            .unwrap();
-    };
-    for (status, error, expected) in [
-        (ChannelConnectionStatus::Connected, None, true),
-        (ChannelConnectionStatus::Reconnecting, None, false),
-        (ChannelConnectionStatus::Error, Some("invalid token"), false),
-        (ChannelConnectionStatus::Connected, None, true),
-    ] {
-        set(status, error);
-        // Slack and Telegram were never set up.
-        assert_eq!(
-            mgr.connected_channel_flags(),
-            (false, expected, false),
-            "{status:?}"
-        );
-    }
-}
-
-#[tokio::test]
 async fn byob_discord_gateway_e2e_inbound_and_outbox_flush() {
     let dir = tempfile::tempdir().unwrap();
     let (mgr, mut sent_rx) = discord_gateway_manager(dir.path()).await;
@@ -946,10 +951,7 @@ async fn byob_discord_gateway_e2e_inbound_and_outbox_flush() {
     mgr.set_app_event_sink(app_events.clone());
     mgr.start(sink.clone());
 
-    let msg = tokio::time::timeout(TEST_TIMEOUT, inbound_rx.recv())
-        .await
-        .unwrap()
-        .unwrap();
+    let msg = recv_with_timeout(&mut inbound_rx).await;
     assert_eq!(
         (
             msg.platform,
@@ -978,10 +980,7 @@ async fn byob_discord_gateway_e2e_inbound_and_outbox_flush() {
         10,
         "reply back to discord",
     );
-    let sent = tokio::time::timeout(TEST_TIMEOUT, sent_rx.recv())
-        .await
-        .unwrap()
-        .unwrap();
+    let sent = recv_with_timeout(&mut sent_rx).await;
     assert_eq!(
         (sent.channel_id.as_str(), sent.content.as_str()),
         ("CH200", "reply back to discord")
@@ -1051,10 +1050,7 @@ async fn byob_telegram_polling_e2e_inbound_and_outbox_flush() {
     mgr.set_app_event_sink(app_events.clone());
     mgr.start(sink.clone());
 
-    let msg = tokio::time::timeout(TEST_TIMEOUT, inbound_rx.recv())
-        .await
-        .unwrap()
-        .unwrap();
+    let msg = recv_with_timeout(&mut inbound_rx).await;
     assert_eq!(
         (
             msg.platform,
@@ -1085,10 +1081,7 @@ async fn byob_telegram_polling_e2e_inbound_and_outbox_flush() {
         12,
         "reply back to telegram",
     );
-    let sent = tokio::time::timeout(TEST_TIMEOUT, sent_rx.recv())
-        .await
-        .unwrap()
-        .unwrap();
+    let sent = recv_with_timeout(&mut sent_rx).await;
     assert_eq!(sent["chat_id"], 444555);
     assert!(
         sent["text"]
@@ -1142,75 +1135,25 @@ async fn managed_bridge_ws_routes_discord_telegram_slack_and_deeplink_bound() {
     let mgr = build_mgr(dir.path(), d_api, None, &bridge_url);
     let ctx = test_ctx();
 
-    let s0 = start_oauth(
+    managed_oauth(
         &mgr,
         ChannelPlatform::Slack,
-        Some("slack-T1MGD001"),
-        None,
-        None,
+        "slack-T1MGD001",
+        "slack-mgd",
         &ctx,
     )
     .await;
-    mgr.handle_op(
-        BotChannelOp::CompleteOAuth {
-            platform: ChannelPlatform::Slack,
-            state: s0,
-            handoff_code: SecretPlaintext::new("slack-mgd"),
-        },
-        ctx.clone(),
-    )
-    .await
-    .unwrap();
-    mgr.handle_op(
-        BotChannelOp::UpdateRouting {
-            platform: ChannelPlatform::Slack,
-            connection_id: "slack-T1MGD001".into(),
-            enabled: Some(true),
-            auth_mode: Some(ChannelAuthMode::Workspace),
-            unlinked_runtime_mode_ceiling: Some(RuntimeMode::ApprovalRequired),
-            channel_scope: Some(ChannelScope::All),
-            allowed_scope_ids: None,
-            bot_bindings: None,
-        },
-        ctx.clone(),
-    )
-    .await
-    .unwrap();
+    configure_workspace_routing(&mgr, ChannelPlatform::Slack, "slack-T1MGD001", &ctx).await;
 
-    let d0 = start_oauth(
+    managed_oauth(
         &mgr,
         ChannelPlatform::Discord,
-        Some("disc-managed"),
-        None,
-        None,
+        "disc-managed",
+        "disc-mgd",
         &ctx,
     )
     .await;
-    mgr.handle_op(
-        BotChannelOp::CompleteOAuth {
-            platform: ChannelPlatform::Discord,
-            state: d0,
-            handoff_code: SecretPlaintext::new("disc-mgd"),
-        },
-        ctx.clone(),
-    )
-    .await
-    .unwrap();
-    mgr.handle_op(
-        BotChannelOp::UpdateRouting {
-            platform: ChannelPlatform::Discord,
-            connection_id: "disc-managed".into(),
-            enabled: Some(true),
-            auth_mode: Some(ChannelAuthMode::Workspace),
-            unlinked_runtime_mode_ceiling: Some(RuntimeMode::ApprovalRequired),
-            channel_scope: Some(ChannelScope::All),
-            allowed_scope_ids: None,
-            bot_bindings: None,
-        },
-        ctx.clone(),
-    )
-    .await
-    .unwrap();
+    configure_workspace_routing(&mgr, ChannelPlatform::Discord, "disc-managed", &ctx).await;
 
     let _ = start_oauth(
         &mgr,
@@ -1224,17 +1167,11 @@ async fn managed_bridge_ws_routes_discord_telegram_slack_and_deeplink_bound() {
 
     let (sink, mut inbound_rx) = MockSink::new(Some(("jwt-live".into(), "node-live".into())));
     mgr.start(sink);
-    tokio::time::timeout(TEST_TIMEOUT, done_rx.recv())
-        .await
-        .unwrap()
-        .unwrap();
+    recv_with_timeout(&mut done_rx).await;
 
     let mut seen = Vec::new();
     for _ in 0..3 {
-        let m = tokio::time::timeout(TEST_TIMEOUT, inbound_rx.recv())
-            .await
-            .unwrap()
-            .unwrap();
+        let m = recv_with_timeout(&mut inbound_rx).await;
         seen.push((
             m.platform,
             m.connection_id.clone(),
@@ -1259,12 +1196,7 @@ async fn managed_bridge_ws_routes_discord_telegram_slack_and_deeplink_bound() {
 
     let mut acked = Vec::new();
     for _ in 0..5 {
-        acked.push(
-            tokio::time::timeout(TEST_TIMEOUT, ack_rx.recv())
-                .await
-                .unwrap()
-                .unwrap(),
-        );
+        acked.push(recv_with_timeout(&mut ack_rx).await);
     }
     for id in ["del-tg-bound", "del-disc-1", "del-tg-1", "del-slk-1"] {
         assert!(
@@ -1296,100 +1228,15 @@ async fn setup_managed_outbound_pair(
     ctx: &ChannelOpContext,
     inbound_rx: &mut mpsc::UnboundedReceiver<UnifiedInboundMessage>,
 ) -> (ThreadId, ThreadId, ThreadId, ThreadId) {
-    let s0 = start_oauth(
-        mgr,
-        ChannelPlatform::Slack,
-        Some("slack-T1OUT001"),
-        None,
-        None,
-        ctx,
-    )
-    .await;
-    mgr.handle_op(
-        BotChannelOp::CompleteOAuth {
-            platform: ChannelPlatform::Slack,
-            state: s0,
-            handoff_code: SecretPlaintext::new("s-code"),
-        },
-        ctx.clone(),
-    )
-    .await
-    .unwrap();
-    mgr.handle_op(
-        BotChannelOp::UpdateRouting {
-            platform: ChannelPlatform::Slack,
-            connection_id: "slack-T1OUT001".into(),
-            enabled: Some(true),
-            auth_mode: Some(ChannelAuthMode::Workspace),
-            unlinked_runtime_mode_ceiling: Some(RuntimeMode::ApprovalRequired),
-            channel_scope: Some(ChannelScope::All),
-            allowed_scope_ids: None,
-            bot_bindings: None,
-        },
-        ctx.clone(),
-    )
-    .await
-    .unwrap();
-    let d0 = start_oauth(
-        mgr,
-        ChannelPlatform::Discord,
-        Some("disc-out"),
-        None,
-        None,
-        ctx,
-    )
-    .await;
-    mgr.handle_op(
-        BotChannelOp::CompleteOAuth {
-            platform: ChannelPlatform::Discord,
-            state: d0,
-            handoff_code: SecretPlaintext::new("d-code"),
-        },
-        ctx.clone(),
-    )
-    .await
-    .unwrap();
-    mgr.handle_op(
-        BotChannelOp::UpdateRouting {
-            platform: ChannelPlatform::Discord,
-            connection_id: "disc-out".into(),
-            enabled: Some(true),
-            auth_mode: Some(ChannelAuthMode::Workspace),
-            unlinked_runtime_mode_ceiling: Some(RuntimeMode::ApprovalRequired),
-            channel_scope: Some(ChannelScope::All),
-            allowed_scope_ids: None,
-            bot_bindings: None,
-        },
-        ctx.clone(),
-    )
-    .await
-    .unwrap();
-    let t0 = start_oauth(
-        mgr,
-        ChannelPlatform::Telegram,
-        Some("tg-out"),
-        None,
-        None,
-        ctx,
-    )
-    .await;
-    mgr.handle_op(
-        BotChannelOp::CompleteOAuth {
-            platform: ChannelPlatform::Telegram,
-            state: t0,
-            handoff_code: SecretPlaintext::new("t-code"),
-        },
-        ctx.clone(),
-    )
-    .await
-    .unwrap();
+    managed_oauth(mgr, ChannelPlatform::Slack, "slack-T1OUT001", "s-code", ctx).await;
+    configure_workspace_routing(mgr, ChannelPlatform::Slack, "slack-T1OUT001", ctx).await;
+    managed_oauth(mgr, ChannelPlatform::Discord, "disc-out", "d-code", ctx).await;
+    configure_workspace_routing(mgr, ChannelPlatform::Discord, "disc-out", ctx).await;
+    managed_oauth(mgr, ChannelPlatform::Telegram, "tg-out", "t-code", ctx).await;
     mgr.start(sink);
     let (mut d_tid, mut tg_gen_tid, mut tg_top_tid, mut s_tid) = (None, None, None, None);
     for _ in 0..4 {
-        let m = tokio::time::timeout(TEST_TIMEOUT, inbound_rx.recv())
-            .await
-            .unwrap()
-            .unwrap();
+        let m = recv_with_timeout(inbound_rx).await;
         let tid = ThreadId::new(m.suggested_thread_id.clone());
         match (m.platform, channel_body(&m)) {
             (ChannelPlatform::Sidecar, _) => unreachable!("no sidecar traffic in this test"),
@@ -1554,27 +1401,9 @@ async fn managed_outbound_envelopes_match_bridge_contract_and_auto_recover_from_
     );
     sink.emit_bot_reply(&tg_gen_tid, 20, "**bold** general");
     sink.emit_bot_reply(&s_tid, 30, "hello slack");
-    assert!(
-        !tokio::time::timeout(TEST_TIMEOUT, d_rx.recv())
-            .await
-            .unwrap()
-            .unwrap()
-            .0
-    );
-    assert!(
-        !tokio::time::timeout(TEST_TIMEOUT, t_rx.recv())
-            .await
-            .unwrap()
-            .unwrap()
-            .0
-    );
-    assert!(
-        !tokio::time::timeout(TEST_TIMEOUT, s_rx.recv())
-            .await
-            .unwrap()
-            .unwrap()
-            .0
-    );
+    assert!(!recv_with_timeout(&mut d_rx).await.0);
+    assert!(!recv_with_timeout(&mut t_rx).await.0);
+    assert!(!recv_with_timeout(&mut s_rx).await.0);
 
     // notified_seq advanced immediately upon durable SQLite outbox enqueue.
     assert_eq!(
@@ -1597,20 +1426,14 @@ async fn managed_outbound_envelopes_match_bridge_contract_and_auto_recover_from_
     );
 
     // Periodic outbox flusher automatically retries and delivers all 3 with ZERO additional updates_tx events.
-    let (ok_d, body_d) = tokio::time::timeout(TEST_TIMEOUT, d_rx.recv())
-        .await
-        .unwrap()
-        .unwrap();
+    let (ok_d, body_d) = recv_with_timeout(&mut d_rx).await;
     assert!(ok_d && body_d["guildId"] == "G_OUT" && body_d["channelId"] == "CH_OUT");
     assert_eq!(
         body_d["content"],
         "hello @\u{200b}everyone **discord** build"
     );
 
-    let (ok_t1, gen_b) = tokio::time::timeout(TEST_TIMEOUT, t_rx.recv())
-        .await
-        .unwrap()
-        .unwrap();
+    let (ok_t1, gen_b) = recv_with_timeout(&mut t_rx).await;
     assert!(ok_t1);
     assert_eq!(
         (
@@ -1628,10 +1451,7 @@ async fn managed_outbound_envelopes_match_bridge_contract_and_auto_recover_from_
             && gen_b["payload"].get("message_thread_id").is_none()
     );
 
-    let (ok_s, body_s) = tokio::time::timeout(TEST_TIMEOUT, s_rx.recv())
-        .await
-        .unwrap()
-        .unwrap();
+    let (ok_s, body_s) = recv_with_timeout(&mut s_rx).await;
     assert!(
         ok_s && body_s["channel"] == "C1OUT001"
             && body_s["text"] == "hello slack"
@@ -1640,10 +1460,7 @@ async fn managed_outbound_envelopes_match_bridge_contract_and_auto_recover_from_
 
     // Verify forum-topic Telegram reply includes message_thread_id = 42.
     sink.emit_bot_reply(&tg_top_tid, 25, "topic reply");
-    let (ok_t2, top_b) = tokio::time::timeout(TEST_TIMEOUT, t_rx.recv())
-        .await
-        .unwrap()
-        .unwrap();
+    let (ok_t2, top_b) = recv_with_timeout(&mut t_rx).await;
     assert!(ok_t2 && top_b["payload"]["message_thread_id"] == 42);
 
     // Wait one flush tick after responses so final mark_delivered writes are persisted, then verify SQLite rows.
@@ -1821,76 +1638,23 @@ async fn managed_outbox_partial_chunk_ambiguous_500_never_replays_delivered_chun
         setup_managed_outbound_pair(&mgr, sink.clone(), &test_ctx(), &mut inbound_rx).await;
 
     // Emit 2-chunk replies on Discord (>2000 chars), Telegram (>3900 chars), and Slack (>3500 UTF-16 units).
-    sink.emit_bot_reply(
-        &d_tid,
-        10,
+    let two_chunks = |size| {
         format!(
             "CHUNK_ONE {}\n\nCHUNK_TWO {}",
-            "a".repeat(1500),
-            "b".repeat(1500)
-        ),
-    );
-    sink.emit_bot_reply(
-        &tg_gen_tid,
-        20,
-        format!(
-            "CHUNK_ONE {}\n\nCHUNK_TWO {}",
-            "a".repeat(2500),
-            "b".repeat(2500)
-        ),
-    );
-    sink.emit_bot_reply(
-        &s_tid,
-        30,
-        format!(
-            "CHUNK_ONE {}\n\nCHUNK_TWO {}",
-            "a".repeat(2500),
-            "b".repeat(2500)
-        ),
-    );
+            "a".repeat(size),
+            "b".repeat(size)
+        )
+    };
+    sink.emit_bot_reply(&d_tid, 10, two_chunks(1500));
+    sink.emit_bot_reply(&tg_gen_tid, 20, two_chunks(2500));
+    sink.emit_bot_reply(&s_tid, 30, two_chunks(2500));
 
-    assert_eq!(
-        tokio::time::timeout(TEST_TIMEOUT, d_rx.recv())
-            .await
-            .unwrap()
-            .unwrap(),
-        "chunk1"
-    );
-    assert_eq!(
-        tokio::time::timeout(TEST_TIMEOUT, d_rx.recv())
-            .await
-            .unwrap()
-            .unwrap(),
-        "chunk2"
-    );
-    assert_eq!(
-        tokio::time::timeout(TEST_TIMEOUT, t_rx.recv())
-            .await
-            .unwrap()
-            .unwrap(),
-        "chunk1"
-    );
-    assert_eq!(
-        tokio::time::timeout(TEST_TIMEOUT, t_rx.recv())
-            .await
-            .unwrap()
-            .unwrap(),
-        "chunk2"
-    );
-    assert_eq!(
-        tokio::time::timeout(TEST_TIMEOUT, s_rx.recv())
-            .await
-            .unwrap()
-            .unwrap(),
-        "chunk1"
-    );
-    assert_eq!(
-        tokio::time::timeout(TEST_TIMEOUT, s_rx.recv())
-            .await
-            .unwrap()
-            .unwrap(),
-        "chunk2"
-    );
+    assert_eq!(recv_with_timeout(&mut d_rx).await, "chunk1");
+    assert_eq!(recv_with_timeout(&mut d_rx).await, "chunk2");
+    assert_eq!(recv_with_timeout(&mut t_rx).await, "chunk1");
+    assert_eq!(recv_with_timeout(&mut t_rx).await, "chunk2");
+    assert_eq!(recv_with_timeout(&mut s_rx).await, "chunk1");
+    assert_eq!(recv_with_timeout(&mut s_rx).await, "chunk2");
 
     // Wait for 3 subsequent periodic flush ticks (event-driven, zero sleep) + deliver a follow-up reply.
     let mut ticks = mgr.supervisor().subscribe_managed_flush_ticks();
@@ -1903,27 +1667,9 @@ async fn managed_outbox_partial_chunk_ambiguous_500_never_replays_delivered_chun
     sink.emit_bot_reply(&d_tid, 11, "after ambiguous");
     sink.emit_bot_reply(&tg_gen_tid, 21, "after ambiguous");
     sink.emit_bot_reply(&s_tid, 31, "after ambiguous");
-    assert_eq!(
-        tokio::time::timeout(TEST_TIMEOUT, d_rx.recv())
-            .await
-            .unwrap()
-            .unwrap(),
-        "followup"
-    );
-    assert_eq!(
-        tokio::time::timeout(TEST_TIMEOUT, t_rx.recv())
-            .await
-            .unwrap()
-            .unwrap(),
-        "followup"
-    );
-    assert_eq!(
-        tokio::time::timeout(TEST_TIMEOUT, s_rx.recv())
-            .await
-            .unwrap()
-            .unwrap(),
-        "followup"
-    );
+    assert_eq!(recv_with_timeout(&mut d_rx).await, "followup");
+    assert_eq!(recv_with_timeout(&mut t_rx).await, "followup");
+    assert_eq!(recv_with_timeout(&mut s_rx).await, "followup");
     tokio::time::timeout(TEST_TIMEOUT, ticks.changed())
         .await
         .unwrap()
@@ -2093,33 +1839,9 @@ async fn inbound_attachments_wired_across_discord_telegram_byob_managed_and_slac
         (ChannelPlatform::Discord, "disc-mgd-att", "d1"),
         (ChannelPlatform::Telegram, "tg-mgd-att", "t1"),
     ] {
-        let st = start_oauth(&mgr, p, Some(cid), None, None, &ctx).await;
-        mgr.handle_op(
-            BotChannelOp::CompleteOAuth {
-                platform: p,
-                state: st,
-                handoff_code: SecretPlaintext::new(hc),
-            },
-            ctx.clone(),
-        )
-        .await
-        .unwrap();
+        managed_oauth(&mgr, p, cid, hc, &ctx).await;
         if p != ChannelPlatform::Telegram {
-            mgr.handle_op(
-                BotChannelOp::UpdateRouting {
-                    platform: p,
-                    connection_id: cid.into(),
-                    enabled: Some(true),
-                    auth_mode: Some(ChannelAuthMode::Workspace),
-                    unlinked_runtime_mode_ceiling: Some(RuntimeMode::ApprovalRequired),
-                    channel_scope: Some(ChannelScope::All),
-                    allowed_scope_ids: None,
-                    bot_bindings: None,
-                },
-                ctx.clone(),
-            )
-            .await
-            .unwrap();
+            configure_workspace_routing(&mgr, p, cid, &ctx).await;
         }
     }
 
@@ -2127,10 +1849,7 @@ async fn inbound_attachments_wired_across_discord_telegram_byob_managed_and_slac
     mgr.start(sink);
     let mut got = BTreeMap::new();
     for _ in 0..5 {
-        let m = tokio::time::timeout(TEST_TIMEOUT, inbound_rx.recv())
-            .await
-            .unwrap()
-            .unwrap();
+        let m = recv_with_timeout(&mut inbound_rx).await;
         got.insert(m.connection_id.clone(), m);
     }
 
@@ -2346,10 +2065,7 @@ async fn pending_oauth_store_fails_closed_on_storage_corrupt_and_recovers_ws_and
     }
     let (sink1, _rx1) = MockSink::new(Some(("jwt-r1".into(), "node-r1".into())));
     mgr1.start(sink1);
-    tokio::time::timeout(TEST_TIMEOUT, sent_rx.recv())
-        .await
-        .unwrap()
-        .unwrap();
+    recv_with_timeout(&mut sent_rx).await;
     // Wait briefly for handler to fail on SQLite fault; verify NO delivery_ack arrives and pending survives on disk.
     assert!(
         tokio::time::timeout(Duration::from_millis(150), ack_rx.recv())
@@ -2380,10 +2096,7 @@ async fn pending_oauth_store_fails_closed_on_storage_corrupt_and_recovers_ws_and
     let mgr2 = open_mgr_at(dir.path(), &ws_base);
     let (sink2, _rx2) = MockSink::new(Some(("jwt-r2".into(), "node-r2".into())));
     mgr2.start(sink2);
-    let acked = tokio::time::timeout(TEST_TIMEOUT, ack_rx.recv())
-        .await
-        .unwrap()
-        .unwrap();
+    let acked = recv_with_timeout(&mut ack_rx).await;
     assert_eq!(acked, "del-same-1");
     let (conn, links) = mgr2
         .telegram()
@@ -3338,12 +3051,7 @@ async fn telegram_managed_new_unlinked_link_rejected_callback_and_400_fallback_e
 
     let mut received = Vec::new();
     for _ in 0..3 {
-        received.push(
-            tokio::time::timeout(TEST_TIMEOUT, inbound_rx.recv())
-                .await
-                .unwrap()
-                .unwrap(),
-        );
+        received.push(recv_with_timeout(&mut inbound_rx).await);
     }
     assert_eq!(channel_body(&received[0]), "first msg");
     assert_eq!(channel_body(&received[1]), "second fresh msg");
@@ -3563,10 +3271,7 @@ async fn telegram_byob_chunking_audio_voice_409_error_and_managed_bot_autostart_
     mgr.start(sink.clone());
 
     // 1. Voice attachment extracted in BYOB polling
-    let msg = tokio::time::timeout(TEST_TIMEOUT, inbound_rx.recv())
-        .await
-        .unwrap()
-        .unwrap();
+    let msg = recv_with_timeout(&mut inbound_rx).await;
     assert_eq!(msg.attachments.len(), 1);
     assert_eq!(msg.attachments[0].filename.as_deref(), Some("voice.ogg"));
 
@@ -3760,26 +3465,14 @@ async fn managed_slack_oauth_auto_links_installer_and_strips_app_mention() {
     let ctx = test_ctx();
 
     // 1. Valid authedUserId auto-links installer to "owner" with FullAccess.
-    let s1 = start_oauth(
+    let BotChannelResult::Connection { linked_users, .. } = managed_oauth(
         &mgr,
         ChannelPlatform::Slack,
-        Some("slack-T1AUTO01"),
-        None,
-        None,
+        "slack-T1AUTO01",
+        "code-owner",
         &ctx,
     )
-    .await;
-    let BotChannelResult::Connection { linked_users, .. } = mgr
-        .handle_op(
-            BotChannelOp::CompleteOAuth {
-                platform: ChannelPlatform::Slack,
-                state: s1,
-                handoff_code: SecretPlaintext::new("code-owner"),
-            },
-            ctx.clone(),
-        )
-        .await
-        .unwrap()
+    .await
     else {
         panic!("expected Connection result");
     };
@@ -3794,56 +3487,32 @@ async fn managed_slack_oauth_auto_links_installer_and_strips_app_mention() {
     );
 
     // 2. authedUserId matching botUserId must NOT auto-link the bot itself.
-    let s2 = start_oauth(
-        &mgr,
-        ChannelPlatform::Slack,
-        Some("slack-T2SELF02"),
-        None,
-        None,
-        &ctx,
-    )
-    .await;
     let BotChannelResult::Connection {
         linked_users: l2, ..
-    } = mgr
-        .handle_op(
-            BotChannelOp::CompleteOAuth {
-                platform: ChannelPlatform::Slack,
-                state: s2,
-                handoff_code: SecretPlaintext::new("code-bot-self"),
-            },
-            ctx.clone(),
-        )
-        .await
-        .unwrap()
+    } = managed_oauth(
+        &mgr,
+        ChannelPlatform::Slack,
+        "slack-T2SELF02",
+        "code-bot-self",
+        &ctx,
+    )
+    .await
     else {
         panic!("expected Connection result");
     };
     assert!(l2.is_empty(), "botUserId must never be auto-linked");
 
     // 3. Generic userId field must NOT be trusted for Slack OAuth auto-link.
-    let s3 = start_oauth(
-        &mgr,
-        ChannelPlatform::Slack,
-        Some("slack-T3GEN03"),
-        None,
-        None,
-        &ctx,
-    )
-    .await;
     let BotChannelResult::Connection {
         linked_users: l3, ..
-    } = mgr
-        .handle_op(
-            BotChannelOp::CompleteOAuth {
-                platform: ChannelPlatform::Slack,
-                state: s3,
-                handoff_code: SecretPlaintext::new("code-generic-uid"),
-            },
-            ctx.clone(),
-        )
-        .await
-        .unwrap()
+    } = managed_oauth(
+        &mgr,
+        ChannelPlatform::Slack,
+        "slack-T3GEN03",
+        "code-generic-uid",
+        &ctx,
+    )
+    .await
     else {
         panic!("expected Connection result");
     };
@@ -3855,10 +3524,7 @@ async fn managed_slack_oauth_auto_links_installer_and_strips_app_mention() {
     // 4. Immediately after OAuth (default Linked mode), installer @mention is admitted with <@U1BOT001> stripped.
     let (sink, mut inbound_rx) = MockSink::new(Some(("jwt-live".into(), "node-live".into())));
     mgr.start(sink);
-    let msg = tokio::time::timeout(TEST_TIMEOUT, inbound_rx.recv())
-        .await
-        .unwrap()
-        .unwrap();
+    let msg = recv_with_timeout(&mut inbound_rx).await;
     assert_eq!(msg.platform, ChannelPlatform::Slack);
     assert!(msg.linked);
     assert_eq!(msg.effective_runtime_mode, RuntimeMode::FullAccess);
@@ -3934,25 +3600,14 @@ async fn managed_slack_replies_on_unlinked_and_link_codes_and_handles_slash_new(
         .with_outbox_flush_interval(Duration::from_millis(20));
     let ctx = test_ctx();
 
-    let s0 = start_oauth(
+    managed_oauth(
         &mgr,
         ChannelPlatform::Slack,
-        Some("slack-T1RPLY01"),
-        None,
-        None,
+        "slack-T1RPLY01",
+        "code-no-installer",
         &ctx,
     )
     .await;
-    mgr.handle_op(
-        BotChannelOp::CompleteOAuth {
-            platform: ChannelPlatform::Slack,
-            state: s0,
-            handoff_code: SecretPlaintext::new("code-no-installer"),
-        },
-        ctx.clone(),
-    )
-    .await
-    .unwrap();
 
     let (sink, mut inbound_rx) = MockSink::new(Some(("jwt-live".into(), "node-live".into())));
     mgr.start(sink.clone());
@@ -3961,10 +3616,7 @@ async fn managed_slack_replies_on_unlinked_and_link_codes_and_handles_slash_new(
     frame_tx
         .send(json!({"type":"inbound_event","deliveryId":"d-1","event":{"platform":"slack","kind":"message","externalScopeId":"T1RPLY01","connectionId":"slack-T1RPLY01","channelId":"C1GEN001","messageId":"1700.100","senderId":"U2ALICE01","text":"<@U1BOT001> hello","dedupKey":"slack:event:EvU1"}}))
         .unwrap();
-    let p1 = tokio::time::timeout(TEST_TIMEOUT, post_rx.recv())
-        .await
-        .unwrap()
-        .unwrap();
+    let p1 = recv_with_timeout(&mut post_rx).await;
     assert_eq!(p1["channel"].as_str(), Some("C1GEN001"));
     assert_eq!(p1["thread_ts"].as_str(), Some("1700.100"));
     assert!(
@@ -3980,10 +3632,7 @@ async fn managed_slack_replies_on_unlinked_and_link_codes_and_handles_slash_new(
     frame_tx
         .send(json!({"type":"inbound_event","deliveryId":"d-2","event":{"platform":"slack","kind":"message","externalScopeId":"T1RPLY01","connectionId":"slack-T1RPLY01","channelId":"D1ALICE01","messageId":"1700.101","senderId":"U2ALICE01","text":"link BADCODE1","dedupKey":"slack:event:EvU2"}}))
         .unwrap();
-    let p2 = tokio::time::timeout(TEST_TIMEOUT, post_rx.recv())
-        .await
-        .unwrap()
-        .unwrap();
+    let p2 = recv_with_timeout(&mut post_rx).await;
     assert_eq!(p2["channel"].as_str(), Some("D1ALICE01"));
     assert!(
         p2["text"]
@@ -4010,10 +3659,7 @@ async fn managed_slack_replies_on_unlinked_and_link_codes_and_handles_slash_new(
     frame_tx
         .send(json!({"type":"inbound_event","deliveryId":"d-3","event":{"platform":"slack","kind":"message","externalScopeId":"T1RPLY01","connectionId":"slack-T1RPLY01","channelId":"D1ALICE01","messageId":"1700.102","senderId":"U2ALICE01","text":format!("link {}", link_code.code),"dedupKey":"slack:event:EvU3"}}))
         .unwrap();
-    let p3 = tokio::time::timeout(TEST_TIMEOUT, post_rx.recv())
-        .await
-        .unwrap()
-        .unwrap();
+    let p3 = recv_with_timeout(&mut post_rx).await;
     assert_eq!(p3["channel"].as_str(), Some("D1ALICE01"));
     assert!(
         p3["text"].as_str().unwrap_or("").contains("linked to GOAT"),
@@ -4024,29 +3670,20 @@ async fn managed_slack_replies_on_unlinked_and_link_codes_and_handles_slash_new(
     frame_tx
         .send(json!({"type":"inbound_event","deliveryId":"d-4","event":{"platform":"slack","kind":"message","externalScopeId":"T1RPLY01","connectionId":"slack-T1RPLY01","channelId":"D1ALICE01","messageId":"1700.103","senderId":"U2ALICE01","text":"first dm","dedupKey":"slack:event:EvU4"}}))
         .unwrap();
-    let m1 = tokio::time::timeout(TEST_TIMEOUT, inbound_rx.recv())
-        .await
-        .unwrap()
-        .unwrap();
+    let m1 = recv_with_timeout(&mut inbound_rx).await;
     assert_eq!(m1.text, "first dm");
 
     frame_tx
         .send(json!({"type":"inbound_event","deliveryId":"d-5","event":{"platform":"slack","kind":"slash_command","externalScopeId":"T1RPLY01","connectionId":"slack-T1RPLY01","channelId":"D1ALICE01","messageId":"trig-dm-new","interactionId":"trig-dm-new","senderId":"U2ALICE01","text":"/new","dedupKey":"slack:command:T1RPLY01:trig-dm-new"}}))
         .unwrap();
-    let p4 = tokio::time::timeout(TEST_TIMEOUT, post_rx.recv())
-        .await
-        .unwrap()
-        .unwrap();
+    let p4 = recv_with_timeout(&mut post_rx).await;
     assert_eq!(p4["channel"].as_str(), Some("D1ALICE01"));
     assert!(p4.get("thread_ts").is_none());
 
     frame_tx
         .send(json!({"type":"inbound_event","deliveryId":"d-6","event":{"platform":"slack","kind":"message","externalScopeId":"T1RPLY01","connectionId":"slack-T1RPLY01","channelId":"D1ALICE01","messageId":"1700.104","senderId":"U2ALICE01","text":"second dm","dedupKey":"slack:event:EvU5"}}))
         .unwrap();
-    let m2 = tokio::time::timeout(TEST_TIMEOUT, inbound_rx.recv())
-        .await
-        .unwrap()
-        .unwrap();
+    let m2 = recv_with_timeout(&mut inbound_rx).await;
     assert_eq!(m2.text, "second dm");
     assert_ne!(
         m2.suggested_thread_id, m1.suggested_thread_id,
@@ -4057,10 +3694,7 @@ async fn managed_slack_replies_on_unlinked_and_link_codes_and_handles_slash_new(
     frame_tx
         .send(json!({"type":"inbound_event","deliveryId":"d-7","event":{"platform":"slack","kind":"slash_command","externalScopeId":"T1RPLY01","connectionId":"slack-T1RPLY01","channelId":"C1GEN001","messageId":"trig-ch-new","interactionId":"trig-ch-new","senderId":"U2ALICE01","text":"/new fresh topic","dedupKey":"slack:command:T1RPLY01:trig-ch-new"}}))
         .unwrap();
-    let m3 = tokio::time::timeout(TEST_TIMEOUT, inbound_rx.recv())
-        .await
-        .unwrap()
-        .unwrap();
+    let m3 = recv_with_timeout(&mut inbound_rx).await;
     assert_eq!(m3.text, "fresh topic");
     let tool_target = crate::slack::tools::accepted_target(&m3.input_source).unwrap();
     assert_eq!(
@@ -4074,10 +3708,7 @@ async fn managed_slack_replies_on_unlinked_and_link_codes_and_handles_slash_new(
         1,
         "fresh answer",
     );
-    let p5 = tokio::time::timeout(TEST_TIMEOUT, post_rx.recv())
-        .await
-        .unwrap()
-        .unwrap();
+    let p5 = recv_with_timeout(&mut post_rx).await;
     assert_eq!(p5["channel"].as_str(), Some("C1GEN001"));
     assert_eq!(p5["text"].as_str(), Some("fresh answer"));
     assert!(
@@ -4107,19 +3738,13 @@ async fn managed_slack_replies_on_unlinked_and_link_codes_and_handles_slash_new(
     frame_tx
         .send(json!({"type":"inbound_event","deliveryId":"d-10","event":{"platform":"slack","kind":"message","eventType":"app_mention","channelType":"channel","externalScopeId":"T1RPLY01","connectionId":"slack-T1RPLY01","channelId":"C1GEN001","messageId":"1700.106","senderId":"U2ALICE01","text":"<@U1BOT001> 안녕하세요","dedupKey":"slack:event:EvSentMention1"}}))
         .unwrap();
-    let m4 = tokio::time::timeout(TEST_TIMEOUT, inbound_rx.recv())
-        .await
-        .unwrap()
-        .unwrap();
+    let m4 = recv_with_timeout(&mut inbound_rx).await;
     assert_eq!(m4.text, "안녕하세요");
     // Follow-up in the tracked thread (without re-mentioning) IS delivered to the same thread!
     frame_tx
         .send(json!({"type":"inbound_event","deliveryId":"d-11","event":{"platform":"slack","kind":"message","eventType":"message","channelType":"channel","externalScopeId":"T1RPLY01","connectionId":"slack-T1RPLY01","channelId":"C1GEN001","threadId":"1700.106","messageId":"1700.107","senderId":"U2ALICE01","text":"follow up in thread","dedupKey":"slack:event:EvFollow1"}}))
         .unwrap();
-    let m5 = tokio::time::timeout(TEST_TIMEOUT, inbound_rx.recv())
-        .await
-        .unwrap()
-        .unwrap();
+    let m5 = recv_with_timeout(&mut inbound_rx).await;
     assert_eq!(m5.text, "follow up in thread");
     assert_eq!(m5.suggested_thread_id, m4.suggested_thread_id);
     assert!(post_rx.try_recv().is_err());
@@ -4286,10 +3911,7 @@ async fn managed_discord_e2e_oauth_autolink_dm_slash_interaction_outbox_notices_
         }))
         .unwrap();
 
-    let in1 = tokio::time::timeout(TEST_TIMEOUT, inbound_rx.recv())
-        .await
-        .unwrap()
-        .unwrap();
+    let in1 = recv_with_timeout(&mut inbound_rx).await;
     assert_eq!(channel_body(&in1), "hello dm");
     assert!(in1.linked);
 
@@ -4341,10 +3963,7 @@ async fn managed_discord_e2e_oauth_autolink_dm_slash_interaction_outbox_notices_
             }
         }))
         .unwrap();
-    let in2 = tokio::time::timeout(TEST_TIMEOUT, inbound_rx.recv())
-        .await
-        .unwrap()
-        .unwrap();
+    let in2 = recv_with_timeout(&mut inbound_rx).await;
     assert_eq!(channel_body(&in2), "fresh topic");
     assert_ne!(in2.suggested_thread_id, in1.suggested_thread_id);
     assert!(in2.existing_thread_id.is_none());

@@ -95,6 +95,15 @@ fn applied(servers: Vec<FleetApplyItemResult>, runtimes: Vec<FleetApplyItemResul
     })
 }
 
+fn applied_ok(server_ids: &[String], runtime_ids: &[String]) -> MemberApply {
+    let ok = |ids: &[String]| {
+        ids.iter()
+            .map(|id| item(id, FleetApplyItemStatus::Updated, None))
+            .collect()
+    };
+    applied(ok(server_ids), ok(runtime_ids))
+}
+
 #[async_trait]
 impl MemberReader for PenMember {
     fn platform(&self, _: &FleetTarget) -> Option<String> {
@@ -143,36 +152,14 @@ impl MemberReader for PenMember {
         if let Some(answer) = self.answer.lock().unwrap().clone() {
             return answer;
         }
-        let ok = |ids: &[String]| {
-            ids.iter()
-                .map(|id| item(id, FleetApplyItemStatus::Updated, None))
-                .collect()
-        };
-        applied(ok(&server_ids), ok(&runtime_ids))
+        applied_ok(&server_ids, &runtime_ids)
     }
 }
 
 fn server_row(kind: FleetServerKind, platform: &str) -> FleetServerUpdateEntry {
-    let desktop = kind == FleetServerKind::DesktopApp;
-    FleetServerUpdateEntry {
-        id: if desktop {
-            "local:desktop"
-        } else {
-            "local:server"
-        }
-        .into(),
-        host: "local".into(),
-        machine_label: "This machine".into(),
-        platform: platform.into(),
-        is_local: true,
-        is_home: false,
-        kind,
-        current_version: Some("goat2-v0.1.0-nightly.20261207.5".into()),
-        available_version: (!desktop).then(|| "goat2-v0.1.0-nightly.20261208.1".into()),
-        update_available: !desktop,
-        selectable: !desktop,
-        reason: desktop.then(|| "managed by desktop app updater".into()),
-    }
+    let available =
+        (kind != FleetServerKind::DesktopApp).then_some("goat2-v0.1.0-nightly.20261208.1");
+    server_row_versions(kind, platform, "goat2-v0.1.0-nightly.20261207.5", available)
 }
 
 fn runtime_row(runtime: &str, role: Option<OpenCodexRole>) -> FleetRuntimeUpdateEntry {
@@ -221,9 +208,9 @@ fn headless(runtimes: Vec<FleetRuntimeUpdateEntry>) -> FleetUpdateCheckResult {
 }
 
 /// SSH to the member never answers (Windows has no sh; a hung connection otherwise).
-fn ssh_hangs() -> MockTargetBehavior {
+fn ssh_hangs(target: FleetTarget) -> MockTargetBehavior {
     MockTargetBehavior {
-        target: member(),
+        target,
         servers: Err("unused".into()),
         runtimes: Err("unused".into()),
         probe_delay: None,
@@ -244,7 +231,7 @@ fn local(
     }
 }
 
-fn updater(backend: Arc<MockFleetBackend>, reader: Arc<PenMember>) -> FleetUpdater {
+fn updater(backend: Arc<MockFleetBackend>, reader: Arc<dyn MemberReader>) -> FleetUpdater {
     let updater = FleetUpdater::with_config(
         backend,
         FleetUpdaterConfig {
@@ -266,13 +253,13 @@ fn find<'a>(items: &'a [FleetApplyItemResult], id: &str) -> &'a FleetApplyItemRe
         .unwrap_or_else(|| panic!("no result for {id}: {items:?}"))
 }
 
-fn local_current() -> MockTargetBehavior {
+fn local_current(version: &str) -> MockTargetBehavior {
     local(
         vec![ServerProbeSnapshot {
             kind: FleetServerKind::HostServer,
             platform: "darwin-arm64".into(),
-            current_version: Some("goat2-v0.1.0-nightly.20261208.1".into()),
-            available_version: Some("goat2-v0.1.0-nightly.20261208.1".into()),
+            current_version: Some(version.into()),
+            available_version: Some(version.into()),
             selectable: false,
             reason: Some("up_to_date".into()),
         }],
@@ -280,28 +267,36 @@ fn local_current() -> MockTargetBehavior {
     )
 }
 
+fn windows_member() -> (Arc<MockFleetBackend>, Arc<PenMember>) {
+    let backend = Arc::new(MockFleetBackend::new(vec![
+        local_current("goat2-v0.1.0-nightly.20261208.1"),
+        ssh_hangs(member()),
+    ]));
+    let reader = PenMember::new(Some("windows"), true, windows_desktop());
+    (backend, reader)
+}
+
+fn checked_server<'a>(checked: &'a FleetUpdateCheckResult, id: &str) -> &'a FleetServerUpdateEntry {
+    checked
+        .app_and_servers
+        .iter()
+        .find(|e| e.id == id)
+        .unwrap_or_else(|| panic!("{checked:?}"))
+}
+
 #[tokio::test]
 async fn a_windows_member_that_applies_itself_is_selectable_and_updated_over_pen() {
-    let backend = Arc::new(MockFleetBackend::new(vec![local_current(), ssh_hangs()]));
-    let reader = PenMember::new(Some("windows"), true, windows_desktop());
+    let (backend, reader) = windows_member();
     let updater = updater(backend.clone(), reader.clone());
 
     let checked = updater.check(true, None).await;
-    let server = checked
-        .app_and_servers
-        .iter()
-        .find(|e| e.id == "dev-box:server")
-        .unwrap_or_else(|| panic!("{checked:?}"));
+    let server = checked_server(&checked, "dev-box:server");
     assert_eq!(server.host, "pen2-box");
     assert_eq!(server.machine_label, "box");
     assert!(!server.is_local);
     assert!(server.selectable && server.reason.is_none(), "{server:?}");
     // The member's own refusal stays: its desktop app is updated by the app.
-    let desktop = checked
-        .app_and_servers
-        .iter()
-        .find(|e| e.id == "dev-box:desktop")
-        .unwrap_or_else(|| panic!("{checked:?}"));
+    let desktop = checked_server(&checked, "dev-box:desktop");
     assert!(!desktop.selectable);
     assert_eq!(
         desktop.reason.as_deref(),
@@ -354,16 +349,12 @@ async fn a_windows_member_that_applies_itself_is_selectable_and_updated_over_pen
 
 #[tokio::test]
 async fn an_older_windows_member_still_says_to_update_there_and_is_never_sent_an_apply() {
-    let backend = Arc::new(MockFleetBackend::new(vec![ssh_hangs()]));
+    let backend = Arc::new(MockFleetBackend::new(vec![ssh_hangs(member())]));
     let reader = PenMember::new(Some("windows"), false, windows_desktop());
     let updater = updater(backend.clone(), reader.clone());
 
     let checked = updater.check(true, None).await;
-    let server = checked
-        .app_and_servers
-        .iter()
-        .find(|e| e.id == "dev-box:server")
-        .unwrap_or_else(|| panic!("{checked:?}"));
+    let server = checked_server(&checked, "dev-box:server");
     assert!(!server.selectable);
     assert_eq!(server.reason.as_deref(), Some(UPDATE_ON_MACHINE));
     assert!(
@@ -384,7 +375,7 @@ async fn an_older_windows_member_still_says_to_update_there_and_is_never_sent_an
 
 #[tokio::test]
 async fn a_member_known_to_apply_itself_is_not_probed_over_ssh_again() {
-    let backend = Arc::new(MockFleetBackend::new(vec![ssh_hangs()]));
+    let backend = Arc::new(MockFleetBackend::new(vec![ssh_hangs(member())]));
     let reader = PenMember::traced(
         None,
         true,
@@ -418,8 +409,7 @@ async fn a_member_known_to_apply_itself_is_not_probed_over_ssh_again() {
 
 #[tokio::test]
 async fn a_member_apply_failure_says_what_happened_on_each_row() {
-    let backend = Arc::new(MockFleetBackend::new(vec![local_current(), ssh_hangs()]));
-    let reader = PenMember::new(Some("windows"), true, windows_desktop());
+    let (backend, reader) = windows_member();
     let updater = updater(backend, reader.clone());
     updater.check(true, None).await;
     let apply = || updater.apply(vec!["dev-box:server".into()], vec!["dev-box:codex".into()]);
@@ -501,7 +491,7 @@ async fn a_member_opencodex_child_waits_for_the_home_and_is_skipped_when_it_fail
     for home_fails in [false, true] {
         let backend = Arc::new(MockFleetBackend::new(vec![
             local(Vec::new(), vec![ocx_home()]),
-            ssh_hangs(),
+            ssh_hangs(member()),
         ]));
         if home_fails {
             backend.set_runtime_outcome("local:opencodex", Err("home broke".into()));
@@ -563,6 +553,17 @@ async fn a_member_child_server_is_skipped_when_the_hub_failed() {
     }
 }
 
+fn outdated_server() -> ServerProbeSnapshot {
+    ServerProbeSnapshot {
+        kind: FleetServerKind::HostServer,
+        platform: "darwin-arm64".into(),
+        current_version: Some("goat2-v0.1.0-nightly.20261207.5".into()),
+        available_version: Some("goat2-v0.1.0-nightly.20261208.1".into()),
+        selectable: true,
+        reason: None,
+    }
+}
+
 /// `hub_fails`: this machine's own server (the Hub) fails; else it is staged and restarts after the apply, so its
 /// child still waits (audit R1 P1: a staged Hub is not on its new version yet).
 async fn member_child_server_after_hub(hub_fails: bool) {
@@ -574,17 +575,10 @@ async fn member_child_server_after_hub(hub_fails: bool) {
         selectable: false,
         reason: Some("managed by desktop app updater".into()),
     };
-    let server = ServerProbeSnapshot {
-        kind: FleetServerKind::HostServer,
-        platform: "darwin-arm64".into(),
-        current_version: Some("goat2-v0.1.0-nightly.20261207.5".into()),
-        available_version: Some("goat2-v0.1.0-nightly.20261208.1".into()),
-        selectable: true,
-        reason: None,
-    };
+    let server = outdated_server();
     let backend = Arc::new(MockFleetBackend::new(vec![
         local(vec![desktop, server], Vec::new()),
-        ssh_hangs(),
+        ssh_hangs(member()),
     ]));
     if hub_fails {
         backend.set_server_outcome("local:server", Err("download failed".into()));
@@ -689,12 +683,7 @@ impl MemberReader for MultiPenMembers {
         if let Some(answer) = self.answers.lock().unwrap().get(&target.id).cloned() {
             return answer;
         }
-        let ok = |ids: &[String]| {
-            ids.iter()
-                .map(|id| item(id, FleetApplyItemStatus::Updated, None))
-                .collect()
-        };
-        applied(ok(&server_ids), ok(&runtime_ids))
+        applied_ok(&server_ids, &runtime_ids)
     }
 }
 
@@ -726,6 +715,32 @@ fn server_row_versions(
     }
 }
 
+fn member_report(
+    platform: &str,
+    desktop: Option<FleetServerUpdateEntry>,
+    role: Option<OpenCodexRole>,
+) -> FleetUpdateCheckResult {
+    let mut app_and_servers: Vec<_> = desktop.into_iter().collect();
+    app_and_servers.push(server_row_versions(
+        FleetServerKind::HostServer,
+        platform,
+        "goat2-v0.1.0-nightly.20261208.2",
+        Some("goat2-v0.1.0-nightly.20261208.3"),
+    ));
+    FleetUpdateCheckResult {
+        checked_at: "2026-12-09T00:30:00Z".into(),
+        checking_more: false,
+        app_and_servers,
+        runtimes: role
+            .into_iter()
+            .map(|role| runtime_row("opencodex", Some(role)))
+            .collect(),
+        timed_out_hosts: Vec::new(),
+        errors: Vec::new(),
+        auto_update: Vec::new(),
+    }
+}
+
 /// Production regression: when this machine (`local`) is the Pen Hub and already up to date, a remote
 /// Pen peer that runs OpenCodex `Home` AND reports a stale `DesktopApp` row is NOT a GOAT server Hub.
 /// Updating that peer's server over Pen (which stages a restart) must NOT block sibling remote servers.
@@ -736,24 +751,7 @@ async fn remote_opencodex_home_and_desktop_app_member_does_not_block_sibling_chi
     let lidge = pen_member_target("goat2-pen", "node-lidge", "lidge", "lidge");
     let cc_03 = pen_member_target("goat2-pen", "node-cc-03", "cc-03", "cc-03");
 
-    let local_hub = local(
-        vec![ServerProbeSnapshot {
-            kind: FleetServerKind::HostServer,
-            platform: "darwin-arm64".into(),
-            current_version: Some("goat2-v0.1.0-nightly.20261208.3".into()),
-            available_version: Some("goat2-v0.1.0-nightly.20261208.3".into()),
-            selectable: false,
-            reason: Some("up_to_date".into()),
-        }],
-        Vec::new(),
-    );
-    let ssh_unused = |target: FleetTarget| MockTargetBehavior {
-        target,
-        servers: Err("unused".into()),
-        runtimes: Err("unused".into()),
-        probe_delay: None,
-        hang_probe: true,
-    };
+    let local_hub = local_current("goat2-v0.1.0-nightly.20261208.3");
     let cc_03_ssh = MockTargetBehavior {
         target: cc_03,
         servers: Ok(vec![ServerProbeSnapshot {
@@ -769,66 +767,36 @@ async fn remote_opencodex_home_and_desktop_app_member_does_not_block_sibling_chi
         hang_probe: false,
     };
 
-    let mac_studio_report = FleetUpdateCheckResult {
-        checked_at: "2026-12-09T00:30:00Z".into(),
-        checking_more: false,
-        app_and_servers: vec![
-            server_row_versions(
-                FleetServerKind::DesktopApp,
-                "darwin-arm64",
-                "0.1.0-nightly.20261205.6",
-                None,
-            ),
-            server_row_versions(
-                FleetServerKind::HostServer,
-                "darwin-arm64",
-                "goat2-v0.1.0-nightly.20261208.2",
-                Some("goat2-v0.1.0-nightly.20261208.3"),
-            ),
-        ],
-        runtimes: vec![runtime_row("opencodex", Some(OpenCodexRole::Home))],
-        timed_out_hosts: Vec::new(),
-        errors: Vec::new(),
-        auto_update: Vec::new(),
-    };
-    let sibling_report = |platform: &str| FleetUpdateCheckResult {
-        checked_at: "2026-12-09T00:30:00Z".into(),
-        checking_more: false,
-        app_and_servers: vec![server_row_versions(
-            FleetServerKind::HostServer,
-            platform,
-            "goat2-v0.1.0-nightly.20261208.2",
-            Some("goat2-v0.1.0-nightly.20261208.3"),
-        )],
-        runtimes: vec![runtime_row("opencodex", Some(OpenCodexRole::Child))],
-        timed_out_hosts: Vec::new(),
-        errors: Vec::new(),
-        auto_update: Vec::new(),
-    };
+    let mac_studio_report = member_report(
+        "darwin-arm64",
+        Some(server_row_versions(
+            FleetServerKind::DesktopApp,
+            "darwin-arm64",
+            "0.1.0-nightly.20261205.6",
+            None,
+        )),
+        Some(OpenCodexRole::Home),
+    );
 
     let backend = Arc::new(MockFleetBackend::new(vec![
         local_hub,
-        ssh_unused(mac_studio),
-        ssh_unused(cc_01),
-        ssh_unused(lidge),
+        ssh_hangs(mac_studio),
+        ssh_hangs(cc_01),
+        ssh_hangs(lidge),
         cc_03_ssh,
     ]));
     let reader = MultiPenMembers::new(vec![
         ("mac-studio", mac_studio_report),
-        ("cc-01", sibling_report("linux-x64")),
-        ("lidge", sibling_report("windows-x64")),
+        (
+            "cc-01",
+            member_report("linux-x64", None, Some(OpenCodexRole::Child)),
+        ),
+        (
+            "lidge",
+            member_report("windows-x64", None, Some(OpenCodexRole::Child)),
+        ),
     ]);
-    let fleet = FleetUpdater::with_config(
-        backend.clone(),
-        FleetUpdaterConfig {
-            per_host_timeout: Duration::from_secs(20),
-            check_soft_budget: Duration::from_secs(20),
-            member_wait: Duration::from_secs(5),
-            member_ssh_budget: Duration::from_millis(400),
-            ..FleetUpdaterConfig::default()
-        },
-    );
-    fleet.set_member_reader(reader.clone());
+    let fleet = updater(backend.clone(), reader.clone());
 
     fleet.check(true, None).await;
     let res = fleet
@@ -873,72 +841,16 @@ async fn remote_opencodex_home_still_precedes_opencodex_child_when_both_update_w
         let cc_01 = pen_member_target("goat2-pen", "node-cc-01", "cc-01", "cc-01");
         let lidge = pen_member_target("goat2-pen", "node-lidge", "lidge", "lidge");
 
-        let local_hub = local(
-            vec![ServerProbeSnapshot {
-                kind: FleetServerKind::HostServer,
-                platform: "darwin-arm64".into(),
-                current_version: Some("goat2-v0.1.0-nightly.20261208.3".into()),
-                available_version: Some("goat2-v0.1.0-nightly.20261208.3".into()),
-                selectable: false,
-                reason: Some("up_to_date".into()),
-            }],
-            Vec::new(),
-        );
-        let ssh_unused = |target: FleetTarget| MockTargetBehavior {
-            target,
-            servers: Err("unused".into()),
-            runtimes: Err("unused".into()),
-            probe_delay: None,
-            hang_probe: true,
-        };
-        let mac_studio_report = FleetUpdateCheckResult {
-            checked_at: "2026-12-09T00:30:00Z".into(),
-            checking_more: false,
-            app_and_servers: vec![server_row_versions(
-                FleetServerKind::HostServer,
-                "darwin-arm64",
-                "goat2-v0.1.0-nightly.20261208.2",
-                Some("goat2-v0.1.0-nightly.20261208.3"),
-            )],
-            runtimes: vec![runtime_row("opencodex", Some(OpenCodexRole::Home))],
-            timed_out_hosts: Vec::new(),
-            errors: Vec::new(),
-            auto_update: Vec::new(),
-        };
-        let cc_01_report = FleetUpdateCheckResult {
-            checked_at: "2026-12-09T00:30:00Z".into(),
-            checking_more: false,
-            app_and_servers: vec![server_row_versions(
-                FleetServerKind::HostServer,
-                "linux-x64",
-                "goat2-v0.1.0-nightly.20261208.2",
-                Some("goat2-v0.1.0-nightly.20261208.3"),
-            )],
-            runtimes: vec![runtime_row("opencodex", Some(OpenCodexRole::Child))],
-            timed_out_hosts: Vec::new(),
-            errors: Vec::new(),
-            auto_update: Vec::new(),
-        };
-        let lidge_report = FleetUpdateCheckResult {
-            checked_at: "2026-12-09T00:30:00Z".into(),
-            checking_more: false,
-            app_and_servers: vec![server_row_versions(
-                FleetServerKind::HostServer,
-                "windows-x64",
-                "goat2-v0.1.0-nightly.20261208.2",
-                Some("goat2-v0.1.0-nightly.20261208.3"),
-            )],
-            runtimes: Vec::new(),
-            timed_out_hosts: Vec::new(),
-            errors: Vec::new(),
-            auto_update: Vec::new(),
-        };
+        let local_hub = local_current("goat2-v0.1.0-nightly.20261208.3");
+        let mac_studio_report = member_report("darwin-arm64", None, Some(OpenCodexRole::Home));
+        let cc_01_report = member_report("linux-x64", None, Some(OpenCodexRole::Child));
+        let lidge_report = member_report("windows-x64", None, None);
 
         let backend = Arc::new(MockFleetBackend::new(vec![
             local_hub,
-            ssh_unused(mac_studio),
-            ssh_unused(cc_01),
-            ssh_unused(lidge),
+            ssh_hangs(mac_studio),
+            ssh_hangs(cc_01),
+            ssh_hangs(lidge),
         ]));
         let reader = MultiPenMembers::new(vec![
             ("mac-studio", mac_studio_report),
@@ -958,17 +870,7 @@ async fn remote_opencodex_home_still_precedes_opencodex_child_when_both_update_w
                 ),
             );
         }
-        let fleet = FleetUpdater::with_config(
-            backend,
-            FleetUpdaterConfig {
-                per_host_timeout: Duration::from_secs(20),
-                check_soft_budget: Duration::from_secs(20),
-                member_wait: Duration::from_secs(5),
-                member_ssh_budget: Duration::from_millis(400),
-                ..FleetUpdaterConfig::default()
-            },
-        );
-        fleet.set_member_reader(reader.clone());
+        let fleet = updater(backend, reader.clone());
 
         fleet.check(true, None).await;
         let res = fleet
@@ -1029,8 +931,7 @@ async fn remote_opencodex_home_still_precedes_opencodex_child_when_both_update_w
 /// Waiting); its rows wait as activity unknown and say why, and nothing ran there.
 #[tokio::test]
 async fn a_member_that_cannot_wait_for_its_threads_leaves_an_unforced_apply_waiting() {
-    let backend = Arc::new(MockFleetBackend::new(vec![local_current(), ssh_hangs()]));
-    let reader = PenMember::new(Some("windows"), true, windows_desktop());
+    let (backend, reader) = windows_member();
     let updater = updater(backend, reader.clone());
     updater.check(true, None).await;
     *reader.answer.lock().unwrap() = Some(MemberApply::Waiting(
@@ -1058,19 +959,12 @@ async fn a_member_that_cannot_wait_for_its_threads_leaves_an_unforced_apply_wait
 /// Child server (#4768), so the restarted Hub updates it.
 #[tokio::test]
 async fn a_member_server_with_an_opencodex_child_is_recorded_for_after_the_hub_restart() {
-    let server = ServerProbeSnapshot {
-        kind: FleetServerKind::HostServer,
-        platform: "darwin-arm64".into(),
-        current_version: Some("goat2-v0.1.0-nightly.20261207.5".into()),
-        available_version: Some("goat2-v0.1.0-nightly.20261208.1".into()),
-        selectable: true,
-        reason: None,
-    };
+    let server = outdated_server();
     let mut home = ocx_home();
     home.current_version.clone_from(&home.available_version);
     let backend = Arc::new(MockFleetBackend::new(vec![
         local(vec![server], vec![home]),
-        ssh_hangs(),
+        ssh_hangs(member()),
     ]));
     let reader = PenMember::new(
         Some("windows"),

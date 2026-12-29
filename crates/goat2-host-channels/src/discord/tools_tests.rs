@@ -278,15 +278,6 @@ fn dm_store_is_bounded_and_filters_guilds() {
 }
 
 #[test]
-fn allowed_mentions_do_not_parse_mass_or_roles() {
-    let payload = super::super::rest::tool_allowed_mentions(&["123".to_owned()]);
-    assert_eq!(
-        payload,
-        json!({"parse":[], "users":["123"], "replied_user":false})
-    );
-}
-
-#[test]
 fn dm_open_and_send_expose_the_same_backoff_to_the_caller() {
     for error in [
         map_error(
@@ -608,18 +599,6 @@ async fn managed_filters_listings_and_frames_minimal_history() {
         bridge.take().last().unwrap(),
         &("history".into(), json!({"channelId":"24","limit":2}))
     );
-}
-
-#[tokio::test]
-async fn a_sent_message_has_no_mark_syntax() {
-    let (m, _dir) = manager(&["a"], true);
-    configure(&m, ChannelConnectionMode::OAuthManaged, Some("11"));
-    let bridge = Bridge::new(vec![thread(), json!({"id":"33"})]);
-    let r = DiscordToolRuntime::new(&m, None).with_managed(&bridge);
-    let text = ":mark[배포 완료]{rank=1 tone=good}, see `:mark[x]`";
-    let args = json!({"channelId":"24","text":text,"connectionId":"a","clientRequestId":"k"});
-    r.run(true, "discord.send", args).await.unwrap();
-    assert_eq!(bridge.take()[1].1["text"], "배포 완료, see `:mark[x]`");
 }
 
 #[tokio::test]

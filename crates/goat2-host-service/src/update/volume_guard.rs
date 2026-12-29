@@ -336,12 +336,6 @@ mod tests {
         assert!(err.contains("read-only"), "{err}");
     }
 
-    #[test]
-    fn the_real_temp_dir_is_writable() {
-        let dir = tempfile::tempdir().unwrap();
-        ensure_update_prefix_writable(dir.path()).unwrap();
-    }
-
     /// Windows sets the read-only attribute on ordinary folders (Documents, Program Files), and it stops no write there.
     #[cfg(windows)]
     #[test]

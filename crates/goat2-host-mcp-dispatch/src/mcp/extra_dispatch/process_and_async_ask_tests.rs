@@ -19,6 +19,7 @@ use super::test_support::*;
 use super::*;
 use crate::McpSurface;
 use crate::api::{AskKind, DecisionOption, ErrorCode, HandoffWithdrawArgs};
+use crate::engine::fake::FakeEngine;
 
 async fn wait_for_log_event<F>(host: &Host, tid: &ThreadId, mut pred: F) -> LogEvent
 where
@@ -42,17 +43,34 @@ where
     }
 }
 
+async fn start_test_thread(
+    key: &str,
+    mode: RuntimeMode,
+) -> (Host, FakeEngine, tempfile::TempDir, ThreadId, Caller) {
+    let (host, codex, tmp) = make_host_with_desk_and_engine(None, None).await;
+    let cwd = tmp.path().to_string_lossy().to_string();
+    let (tid, caller) = start_thread_with_mode(&host, &codex, key, &cwd, mode).await;
+    (host, codex, tmp, tid, caller)
+}
+
+async fn run_process(host: &Host, caller: &Caller, args: Value) -> Value {
+    match handle_host(host, caller, "process.run", args)
+        .await
+        .expect("handled")
+    {
+        SurfaceResult::Ok { value, .. } => value,
+        other => panic!("expected Ok, got {other:?}"),
+    }
+}
+
 #[tokio::test]
 async fn process_run_fast_inline_wait_redacts_secrets_and_suppresses_duplicate_wake() {
-    let (host, _codex, tmp) = make_host_with_desk_and_engine(None, None).await;
-    let cwd = tmp.path().to_string_lossy().to_string();
-    let (tid, caller) =
-        start_thread_with_mode(&host, &_codex, "proc-fast", &cwd, RuntimeMode::FullAccess).await;
+    let (host, _codex, _tmp, tid, caller) =
+        start_test_thread("proc-fast", RuntimeMode::FullAccess).await;
 
-    let res = handle_host(
+    let value = run_process(
         &host,
         &caller,
-        "process.run",
         json!({
             "command": "printf 'ok key=sk-proj-ABCDEFGHIJKLMNOP1234\\n'",
             "label": "Fast redacted command",
@@ -60,13 +78,7 @@ async fn process_run_fast_inline_wait_redacts_secrets_and_suppresses_duplicate_w
             "clientRequestId": "fast-1"
         }),
     )
-    .await
-    .expect("handled");
-
-    let value = match res {
-        SurfaceResult::Ok { value, .. } => value,
-        other => panic!("expected Ok, got {other:?}"),
-    };
+    .await;
     let proc = &value["process"];
     assert_eq!(proc["status"], "completed");
     assert_eq!(proc["exitCode"], 0);
@@ -115,10 +127,8 @@ async fn process_run_fast_inline_wait_redacts_secrets_and_suppresses_duplicate_w
 #[cfg(unix)]
 #[tokio::test]
 async fn process_run_async_completion_wakes_thread_and_scrubs_host_env() {
-    let (host, _codex, tmp) = make_host_with_desk_and_engine(None, None).await;
-    let cwd = tmp.path().to_string_lossy().to_string();
-    let (tid, caller) =
-        start_thread_with_mode(&host, &_codex, "proc-async", &cwd, RuntimeMode::FullAccess).await;
+    let (host, _codex, tmp, tid, caller) =
+        start_test_thread("proc-async", RuntimeMode::FullAccess).await;
     let gate_file = tmp.path().join("release.gate");
     let ready_file = tmp.path().join("started.ready");
 
@@ -127,10 +137,9 @@ async fn process_run_async_completion_wakes_thread_and_scrubs_host_env() {
         ready_file.display(),
         gate_file.display()
     );
-    let res = handle_host(
+    let value = run_process(
         &host,
         &caller,
-        "process.run",
         json!({
             "command": cmd,
             "label": "Async gated job",
@@ -138,12 +147,7 @@ async fn process_run_async_completion_wakes_thread_and_scrubs_host_env() {
             "clientRequestId": "async-wake-1"
         }),
     )
-    .await
-    .expect("handled");
-    let value = match res {
-        SurfaceResult::Ok { value, .. } => value,
-        other => panic!("expected Ok, got {other:?}"),
-    };
+    .await;
     let pid = value["process"]["processId"].as_str().unwrap().to_owned();
     assert_eq!(value["process"]["status"], "running");
 
@@ -201,16 +205,13 @@ async fn process_run_async_completion_wakes_thread_and_scrubs_host_env() {
 #[cfg(unix)]
 #[tokio::test]
 async fn process_monitor_emits_matching_events_and_stop_cleans_up() {
-    let (host, _codex, tmp) = make_host_with_desk_and_engine(None, None).await;
-    let cwd = tmp.path().to_string_lossy().to_string();
-    let (tid, caller) =
-        start_thread_with_mode(&host, &_codex, "proc-mon", &cwd, RuntimeMode::FullAccess).await;
+    let (host, _codex, _tmp, tid, caller) =
+        start_test_thread("proc-mon", RuntimeMode::FullAccess).await;
 
     let cmd = "printf 'ignore me\\n'; printf 'DEPLOY_READY v1\\n'; sleep 60";
-    let res = handle_host(
+    let value = run_process(
         &host,
         &caller,
-        "process.run",
         json!({
             "command": cmd,
             "label": "Deploy watcher",
@@ -219,14 +220,8 @@ async fn process_monitor_emits_matching_events_and_stop_cleans_up() {
             "clientRequestId": "mon-1"
         }),
     )
-    .await
-    .expect("handled");
-    let pid = match res {
-        SurfaceResult::Ok { value, .. } => {
-            value["process"]["processId"].as_str().unwrap().to_owned()
-        }
-        other => panic!("expected Ok, got {other:?}"),
-    };
+    .await;
+    let pid = value["process"]["processId"].as_str().unwrap().to_owned();
 
     let ev_key = format!("bgproc:{pid}:ev:1");
     let ev = wait_for_log_event(
@@ -264,16 +259,8 @@ async fn process_monitor_emits_matching_events_and_stop_cleans_up() {
 
 #[tokio::test]
 async fn process_run_requires_approval_in_approval_required_mode() {
-    let (host, _codex, tmp) = make_host_with_desk_and_engine(None, None).await;
-    let cwd = tmp.path().to_string_lossy().to_string();
-    let (_tid, caller) = start_thread_with_mode(
-        &host,
-        &_codex,
-        "proc-gate",
-        &cwd,
-        RuntimeMode::ApprovalRequired,
-    )
-    .await;
+    let (host, _codex, _tmp, _tid, caller) =
+        start_test_thread("proc-gate", RuntimeMode::ApprovalRequired).await;
 
     assert!(is_approval_gated_write_path("process.run"));
     assert!(is_approval_gated_write_path("process.stop"));
@@ -297,10 +284,8 @@ async fn process_run_requires_approval_in_approval_required_mode() {
 
 #[tokio::test]
 async fn request_ask_non_blocking_returns_ok_and_steers_active_turn_on_answer() {
-    let (host, _codex, tmp) = make_host_with_desk_and_engine(None, None).await;
-    let cwd = tmp.path().to_string_lossy().to_string();
-    let (tid, caller) =
-        start_thread_with_mode(&host, &_codex, "async-ask", &cwd, RuntimeMode::FullAccess).await;
+    let (host, _codex, _tmp, tid, caller) =
+        start_test_thread("async-ask", RuntimeMode::FullAccess).await;
     let surface = McpSurface(host.clone());
 
     // Approval must reject nonBlocking: true.
@@ -417,29 +402,60 @@ fn sample_questions() -> Vec<UserInputQuestion> {
     }]
 }
 
+fn region_question(
+    summary: String,
+    detail: Option<String>,
+    non_blocking: Option<bool>,
+    client_request_id: String,
+) -> api::RequestAskArgs {
+    api::RequestAskArgs {
+        kind: AskKind::Question,
+        summary,
+        detail,
+        options: Vec::new(),
+        recommended: None,
+        questions: sample_questions(),
+        expires_at: None,
+        non_blocking,
+        client_request_id: Some(client_request_id),
+    }
+}
+
+fn answer_region(tid: &ThreadId, request_id: &str, key: String) -> ClientFrame {
+    ClientFrame::ResolveRequest {
+        machine: None,
+        req_id: key.clone(),
+        client_request_id: key,
+        thread_id: tid.clone(),
+        request_id: RequestId::new(request_id),
+        outcome: RequestOutcome::Answered,
+        text: None,
+        answers: Some(
+            serde_json::json!({ "region": "us-west-2 (Recommended)" })
+                .as_object()
+                .unwrap()
+                .clone(),
+        ),
+        option_id: None,
+    }
+}
+
 #[tokio::test]
 async fn handoff_withdraw_closes_agent_question_with_item_id_blocking_and_non_blocking() {
-    let (host, _codex, tmp) = make_host_with_desk_and_engine(None, None).await;
-    let cwd = tmp.path().to_string_lossy().to_string();
-    let (tid, caller) =
-        start_thread_with_mode(&host, &_codex, "withdraw-q", &cwd, RuntimeMode::FullAccess).await;
+    let (host, _codex, _tmp, tid, caller) =
+        start_test_thread("withdraw-q", RuntimeMode::FullAccess).await;
     let surface = McpSurface(host.clone());
 
     // 1. Blocking agent-opened Question with questions (attaches item_id).
     let blocking_ask = surface
         .request_ask(
             &caller,
-            api::RequestAskArgs {
-                kind: AskKind::Question,
-                summary: "Pick deploy region".into(),
-                detail: Some("Blocking multi-choice question.".into()),
-                options: Vec::new(),
-                recommended: None,
-                questions: sample_questions(),
-                expires_at: None,
-                non_blocking: None,
-                client_request_id: Some("blocking-q-1".into()),
-            },
+            region_question(
+                "Pick deploy region".into(),
+                Some("Blocking multi-choice question.".into()),
+                None,
+                "blocking-q-1".into(),
+            ),
         )
         .await;
     let blocking_id = match blocking_ask {
@@ -541,17 +557,12 @@ async fn handoff_withdraw_closes_agent_question_with_item_id_blocking_and_non_bl
     let async_ask = surface
         .request_ask(
             &caller,
-            api::RequestAskArgs {
-                kind: AskKind::Question,
-                summary: "Async deploy region".into(),
-                detail: Some("Continuing local build while waiting.".into()),
-                options: Vec::new(),
-                recommended: None,
-                questions: sample_questions(),
-                expires_at: None,
-                non_blocking: Some(true),
-                client_request_id: Some("async-q-items-1".into()),
-            },
+            region_question(
+                "Async deploy region".into(),
+                Some("Continuing local build while waiting.".into()),
+                Some(true),
+                "async-q-items-1".into(),
+            ),
         )
         .await;
     let async_id = match async_ask {
@@ -595,39 +606,23 @@ async fn handoff_withdraw_closes_agent_question_with_item_id_blocking_and_non_bl
     let answered_ask = surface
         .request_ask(
             &caller,
-            api::RequestAskArgs {
-                kind: AskKind::Question,
-                summary: "Answered before withdraw".into(),
-                detail: None,
-                options: Vec::new(),
-                recommended: None,
-                questions: sample_questions(),
-                expires_at: None,
-                non_blocking: Some(true),
-                client_request_id: Some("async-q-answered-1".into()),
-            },
+            region_question(
+                "Answered before withdraw".into(),
+                None,
+                Some(true),
+                "async-q-answered-1".into(),
+            ),
         )
         .await;
     let answered_id = match answered_ask {
         SurfaceResult::Ok { value, .. } => value["requestId"].as_str().unwrap().to_owned(),
         other => panic!("expected Ok, got {other:?}"),
     };
-    host.command(ClientFrame::ResolveRequest {
-        machine: None,
-        req_id: "resolve-answered-1".into(),
-        client_request_id: "resolve-answered-1".into(),
-        thread_id: tid.clone(),
-        request_id: RequestId::new(&answered_id),
-        outcome: RequestOutcome::Answered,
-        text: None,
-        answers: Some(
-            serde_json::json!({ "region": "us-west-2 (Recommended)" })
-                .as_object()
-                .unwrap()
-                .clone(),
-        ),
-        option_id: None,
-    })
+    host.command(answer_region(
+        &tid,
+        &answered_id,
+        "resolve-answered-1".into(),
+    ))
     .await
     .unwrap();
     let late_withdraw = surface
@@ -648,16 +643,8 @@ async fn handoff_withdraw_closes_agent_question_with_item_id_blocking_and_non_bl
 
 #[tokio::test]
 async fn handoff_withdraw_rejects_engine_host_and_handoff_requests() {
-    let (host, _codex, tmp) = make_host_with_desk_and_engine(None, None).await;
-    let cwd = tmp.path().to_string_lossy().to_string();
-    let (tid, caller) = start_thread_with_mode(
-        &host,
-        &_codex,
-        "withdraw-guards",
-        &cwd,
-        RuntimeMode::FullAccess,
-    )
-    .await;
+    let (host, _codex, _tmp, tid, caller) =
+        start_test_thread("withdraw-guards", RuntimeMode::FullAccess).await;
     let surface = McpSurface(host.clone());
 
     let base = |id: &str, kind: RequestKind| RequestOpened {
@@ -772,10 +759,8 @@ async fn handoff_withdraw_rejects_engine_host_and_handoff_requests() {
 
 #[tokio::test]
 async fn request_ask_non_blocking_concurrent_retry_and_expiry_steer() {
-    let (host, _codex, tmp) = make_host_with_desk_and_engine(None, None).await;
-    let cwd = tmp.path().to_string_lossy().to_string();
-    let (tid, caller) =
-        start_thread_with_mode(&host, &_codex, "async-edges", &cwd, RuntimeMode::FullAccess).await;
+    let (host, _codex, _tmp, tid, caller) =
+        start_test_thread("async-edges", RuntimeMode::FullAccess).await;
     let surface = McpSurface(host.clone());
 
     // Open two concurrent non-blocking asks: one Decision and one Question with questions.
@@ -809,17 +794,12 @@ async fn request_ask_non_blocking_concurrent_retry_and_expiry_steer() {
     let q_id = match surface
         .request_ask(
             &caller,
-            api::RequestAskArgs {
-                kind: AskKind::Question,
-                summary: "Which target region?".into(),
-                detail: None,
-                options: Vec::new(),
-                recommended: None,
-                questions: sample_questions(),
-                expires_at: None,
-                non_blocking: Some(true),
-                client_request_id: Some("conc-q-1".into()),
-            },
+            region_question(
+                "Which target region?".into(),
+                None,
+                Some(true),
+                "conc-q-1".into(),
+            ),
         )
         .await
     {
@@ -979,33 +959,20 @@ async fn request_ask_non_blocking_concurrent_retry_and_expiry_steer() {
 
 #[tokio::test]
 async fn handoff_withdraw_and_resolve_request_are_mutually_exclusive_under_concurrency() {
-    let (host, _codex, tmp) = make_host_with_desk_and_engine(None, None).await;
-    let cwd = tmp.path().to_string_lossy().to_string();
-    let (tid, caller) = start_thread_with_mode(
-        &host,
-        &_codex,
-        "race-withdraw",
-        &cwd,
-        RuntimeMode::FullAccess,
-    )
-    .await;
+    let (host, _codex, _tmp, tid, caller) =
+        start_test_thread("race-withdraw", RuntimeMode::FullAccess).await;
     let surface = McpSurface(host.clone());
 
     for round in 0..16 {
         let ask = surface
             .request_ask(
                 &caller,
-                api::RequestAskArgs {
-                    kind: AskKind::Question,
-                    summary: format!("Race question {round}"),
-                    detail: None,
-                    options: Vec::new(),
-                    recommended: None,
-                    questions: sample_questions(),
-                    expires_at: None,
-                    non_blocking: Some(true),
-                    client_request_id: Some(format!("race-q-{round}")),
-                },
+                region_question(
+                    format!("Race question {round}"),
+                    None,
+                    Some(true),
+                    format!("race-q-{round}"),
+                ),
             )
             .await;
         let req_id = match ask {
@@ -1019,22 +986,11 @@ async fn handoff_withdraw_and_resolve_request_are_mutually_exclusive_under_concu
                 handoff_id: req_id.clone(),
             },
         );
-        let resolve_fut = host.command(ClientFrame::ResolveRequest {
-            machine: None,
-            req_id: format!("race-resolve-{round}"),
-            client_request_id: format!("race-resolve-{round}"),
-            thread_id: tid.clone(),
-            request_id: RequestId::new(&req_id),
-            outcome: RequestOutcome::Answered,
-            text: None,
-            answers: Some(
-                serde_json::json!({ "region": "us-west-2 (Recommended)" })
-                    .as_object()
-                    .unwrap()
-                    .clone(),
-            ),
-            option_id: None,
-        });
+        let resolve_fut = host.command(answer_region(
+            &tid,
+            &req_id,
+            format!("race-resolve-{round}"),
+        ));
 
         let (w_res, r_res) = tokio::join!(withdraw_fut, resolve_fut);
         let withdraw_won = matches!(w_res, SurfaceResult::Ok { .. });

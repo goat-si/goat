@@ -19,7 +19,6 @@ use goat2_host::forge::protocol::{
 use goat2_host::forge::{ForgeBackend, ForgeBackendError, ForgeService, PullRequestRef};
 use goat2_host::ws::peer::PeerRole;
 use goat2_host::ws::phone::{PhoneFramePolicy, phone_frame_policy};
-use goat2_host::ws::router;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -159,32 +158,6 @@ fn b_forge(port: u16) -> ForgeHostConfig {
     }
 }
 
-/// True when any file under `dir` holds `needle` (settings, credential stores, logs, the event store).
-fn tree_contains(dir: &std::path::Path, needle: &str) -> bool {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return false;
-    };
-    entries.flatten().any(|entry| {
-        let path = entry.path();
-        match entry.file_type() {
-            Ok(t) if t.is_dir() => tree_contains(&path, needle),
-            Ok(t) if t.is_file() => std::fs::read(&path)
-                .map(|bytes| bytes.windows(needle.len()).any(|w| w == needle.as_bytes()))
-                .unwrap_or(false),
-            _ => false,
-        }
-    })
-}
-
-async fn command(ws: &mut UiSocket, req_id: &str, mut frame: Value) -> Value {
-    frame["reqId"] = json!(req_id);
-    send_json(ws, frame).await;
-    read_until(ws, |v| {
-        v["type"] == "command_result" && v["reqId"] == req_id
-    })
-    .await
-}
-
 fn app(id: &str, action: &str, host: Option<&str>) -> Value {
     let mut frame = json!({"type": "forge_github_app", "clientRequestId": id, "action": action,
         "machine": remote_machine()});
@@ -198,15 +171,7 @@ fn app(id: &str, action: &str, host: Option<&str>) -> Value {
 async fn host_status_advertises_remote_source_control() {
     let mesh = Mesh::new().await;
     let mut ws = mesh.connect().await;
-    send_json(
-        &mut ws,
-        json!({"type": "subscribe_host_status", "subId": "hs"}),
-    )
-    .await;
-    let frame = read_until(&mut ws, |v| {
-        v["type"] == "host_status" && v["subId"] == "hs"
-    })
-    .await;
+    let frame = subscribe_host_status(&mut ws).await;
     // Clients send Source Control for another machine only to a host that says it forwards them.
     assert_eq!(frame["remoteSourceControl"], true, "{frame}");
     mesh.close().await;
@@ -330,11 +295,7 @@ async fn source_control_denies_worker_voter_and_phone_peers() {
     let port = fake_github().await;
     let mesh = Mesh::with_b_forge(Some(b_forge(port))).await;
     let mut ws = mesh.connect().await;
-    for (label, role) in [
-        ("worker", PeerRole::Worker),
-        ("voter", PeerRole::Voter),
-        ("phone", PeerRole::Phone),
-    ] {
+    for (label, role) in NARROW_ROLES {
         mesh.access.set_member_role("node-a", role);
         for (kind, frame) in [
             (
@@ -386,8 +347,7 @@ async fn source_control_denies_worker_voter_and_phone_peers() {
         json!({"type": "forge_providers", "reqId": "r", "clientRequestId": "c", "machine": remote_machine()}),
         json!({"type": "forge_github_app", "reqId": "r", "clientRequestId": "c", "action": "status", "machine": remote_machine()}),
     ] {
-        let frame: ClientFrame = serde_json::from_value(raw).unwrap();
-        assert_eq!(phone_frame_policy(&frame), PhoneFramePolicy::LocalUiOnly);
+        assert_local_ui_only(raw);
     }
     let thread_check: ClientFrame = serde_json::from_value(json!({
         "type": "forge_providers", "reqId": "r", "clientRequestId": "c", "threadId": "t1", "machine": remote_machine()
@@ -406,11 +366,7 @@ async fn source_control_denies_worker_voter_and_phone_peers() {
 async fn source_control_on_peer_without_capability_is_remote_outdated() {
     let a = open_test_host("device-a", "Mac A").await;
     a.host.set_peer_dialer(Arc::new(DropAfterReceiveDialer));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("ws://{}/ws?token=ui-token", listener.local_addr().unwrap());
-    let app_router = router(Arc::new(a.host.clone()));
-    let server = tokio::spawn(async move { axum::serve(listener, app_router).await.unwrap() });
-    let mut ws = tokio_tungstenite::connect_async(&url).await.unwrap().0;
+    let (mut ws, server) = connect_ui(&a.host).await;
     for (req, frame) in [
         ("old-start", app("k1", "start", Some("github.com"))),
         (

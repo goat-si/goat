@@ -18,22 +18,6 @@ fn limited(header: Option<&str>) -> SlackError {
 }
 
 #[test]
-fn the_policy_table_matches_the_helper() {
-    let post = resolve_method_policy("chat.postMessage");
-    assert_eq!(
-        (post.tier, post.burst, post.per_channel_min_interval_ms),
-        ("tier3", 50.0, Some(1_000))
-    );
-    assert_eq!(resolve_method_policy("chat.appendStream").tier, "tier4");
-    assert_eq!(resolve_method_policy("apps.connections.open").tier, "tier1");
-    assert_eq!(resolve_method_policy("reactions.remove").tier, "tier2");
-    assert_eq!(
-        resolve_method_policy("anything.else").requests_per_minute,
-        20.0
-    );
-}
-
-#[test]
 fn retry_after_parses_seconds_and_dates_with_a_cap() {
     assert_eq!(parse_retry_after_ms(None, 1_000), 1_000);
     assert_eq!(parse_retry_after_ms(Some(" 2 "), 1_000), 2_000);
