@@ -1,12 +1,5 @@
-//! Rooms: one per node id, holding its uplink and its client sessions. SID allocation, pending and active limits,
-//! eviction, cumulative ACK accounting (`goat2_pen_proto::wire` ACK rules,
-//! 4402 on a bad ACK), the fair share of an uplink's window between sessions, `DropUplink`, `Online`, `Rooms`.
-//!
-//! Ports: the room and session parts of `pen/internal/relayserver/relayserver.go` (`room`, `sock`, `reserve`,
-//! `evict`, `heavyFairShare`, the uplink frame handlers).
-//!
-//! Owner: lane P3-A.
-//! Scaffolded by P3-0; the scope and gate are in `docs/design/devlog/2026-12-18-pen-host-rust-migration-phase0.md` ("Phase 3").
+//! One room per node shares its uplink window among sessions (`pen/internal/relayserver/relayserver.go`).
+//! Invalid cumulative ACKs close with 4402.
 
 use crate::contract::{ACTIVE_MAX, PENDING_MAX, or_default};
 

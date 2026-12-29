@@ -8,9 +8,8 @@ use super::tree::{self, NotRemoved, Reads, Tree};
 /// Where entries came from while they are checked again ([Moves]).
 pub(super) const MOVES_FILE: &str = "storage-reclaim-moves.json";
 
-/// Where the parts of the entry being checked came from, on disk before the first is moved. A host
-/// that stops during the check leaves this file, and the next pass puts them back; whatever is aside
-/// without it was checked and goes.
+/// Journal all original paths before moving any part. After a restart, restore journaled
+/// entries. Unjournaled entries left aside have already passed verification.
 pub(super) struct Moves(pub(super) PathBuf);
 
 impl Moves {
@@ -30,8 +29,7 @@ impl Moves {
         std::fs::remove_file(&self.0)
     }
 
-    /// Puts back what an earlier host was still checking. False when that is not done: then what is
-    /// aside may be unchecked, and must stay.
+    /// On incomplete recovery, return false and keep every potentially unchecked entry.
     pub(super) fn undo(&self) -> bool {
         let raw = match std::fs::read(&self.0) {
             Ok(raw) => raw,
@@ -61,8 +59,7 @@ fn is_there(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_ok()
 }
 
-/// All parts of one entry, or why it stays. Every part is moved aside and checked before the first is
-/// deleted: a conversation used meanwhile gets all of its files back.
+/// Move and verify all parts before deleting any so renewed use permits a full restore.
 pub(super) fn remove_all(entry: &Found, reads: Reads, moves: &Moves) -> Result<(), &'static str> {
     let parts = &entry.candidate.parts;
     let planned: Vec<(PathBuf, PathBuf)> = parts
@@ -100,7 +97,6 @@ pub(super) fn remove_all(entry: &Found, reads: Reads, moves: &Moves) -> Result<(
     result
 }
 
-/// Moves every part to its private name and checks it there; all go back when one cannot stay.
 fn check_aside(
     planned: &[(PathBuf, PathBuf)],
     trees: &[Tree],

@@ -401,10 +401,8 @@ impl Core {
         self.hooks().on_socket_done(&k.node_id, k.role);
     }
 
-    /// `Close`: idempotent and cancellation-safe. Starts the shutdown task once and makes every concurrent or
-    /// subsequent caller wait until drain and traffic-log flush finish; cancelling one caller's future cannot
-    /// abandon shutdown for others, and if the owning runtime terminates a shutdown worker prematurely, a later
-    /// caller recovers and drives shutdown to completion.
+    /// All callers await one drain and traffic flush. Caller cancellation leaves shutdown running. A later
+    /// caller can resume shutdown if the owning runtime stopped its worker.
     pub(super) async fn close(self: Arc<Self>) {
         loop {
             let mut rx = {
@@ -434,9 +432,8 @@ impl Core {
         }
     }
 
-    /// Runs the single shutdown sequence: stop revocation streams, refuse new sockets, mark open sessions
-    /// going-away, abort every socket and account room, wait up to `WriteTimeout` for handlers when logging
-    /// traffic, then flush and stop the traffic log.
+    /// Stop revocations and admission, mark sessions going away and abort sockets and rooms. With traffic
+    /// logging, wait up to `WriteTimeout` for handlers before flushing.
     async fn run_close(self: Arc<Self>) {
         self.env.policy.close();
         let all: Vec<Arc<Sock>> = {

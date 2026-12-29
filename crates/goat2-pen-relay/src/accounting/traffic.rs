@@ -1,13 +1,7 @@
-//! The traffic log: payload bytes the relay delivered per session, relay-wide totals, and for the node ids the
-//! operator lists, per-node totals and one JSON line per answered session. Lines carry an 8-character node id prefix
-//! and counts only. Session lines are rate-limited (burst 120, 1 per second); past that, or past a queue of 1024 lines
-//! waiting on a slow log, a line is dropped and counted while the totals stay exact. One writer thread owns the log.
-//!
-//! The core (P3-A) gives each admitted client a [`SessionTally`], adds delivered bytes to it from both queues, and
-//! collects the live sessions' new bytes for [`Traffic::summarize`] every [`super::SUMMARY_EVERY`] (the timer that
-//! [`Traffic::start`] arms calls back into it) and at Close ([`Traffic::stop`]).
-//!
-//! Ports: `pen/internal/relayserver/traffic.go` and `controlOver` (`meter.go`).
+//! One writer logs delivered bytes and eight-character node prefixes (`pen/internal/relayserver/traffic.go`,
+//! `meter.go`'s `controlOver`). Listed nodes get totals and answered sessions. Session lines dropped over the
+//! rate (120 burst, one per second) or queue limit (1024) count as drops without affecting totals. Both queues
+//! feed [`SessionTally`] through the final summary at shutdown.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::io::Write;
@@ -141,8 +135,7 @@ impl LineQueue {
 /// Supplies the entitlement observe snapshot for relay lines (set when the relay takes entitlements).
 pub type ObserveSource = Box<dyn Fn() -> ObserveSnapshot + Send + Sync>;
 
-/// The core's pass over its live sessions (Go's `Summarize` walk of every room): each open session's new bytes
-/// ([`SessionTally::take_live`]).
+/// Collect new bytes from each live session via [`SessionTally::take_live`].
 pub type Collect = Box<dyn Fn() -> Vec<LiveBytes> + Send + Sync>;
 
 struct Inner {
@@ -223,8 +216,7 @@ impl Traffic {
         GoTime::from_system(self.clock.now())
     }
 
-    /// `trafficStart`, once: the writer thread on `log`, and a timer running `Summarize` with `collect` (the core's walk of its sessions) every
-    /// [`SUMMARY_EVERY`] until [`Traffic::stop`]. Nothing starts after a stop.
+    /// Start the writer and [`SUMMARY_EVERY`] timer once. [`Traffic::stop`] prevents restarts.
     pub fn start(
         self: &Arc<Self>,
         log: Box<dyn Write + Send>,
@@ -425,14 +417,12 @@ impl Traffic {
         Self::emit(&mut t, &v);
     }
 
-    /// `summarize`: add the live sessions' new bytes, then queue a line per listed node that changed and one for the
-    /// relay; nothing when nothing changed (a relay that takes entitlements always writes its line).
+    /// Queue changed node and relay totals. Relays accepting entitlements always emit a relay line.
     pub fn summarize(&self, live: &[LiveBytes]) {
         self.summarize_from(&|| live.to_vec());
     }
 
-    /// Go's `Summarize`: collect the live sessions' new bytes and write the summary under one lock, so no other summary
-    /// (the timer's, or Close's last) runs while bytes taken from sessions are not counted yet.
+    /// Serialize collection and summary so shutdown cannot miss bytes taken by the timer.
     pub fn summarize_from(&self, collect: &dyn Fn() -> Vec<LiveBytes>) {
         let _serial = self.summary.lock().unwrap_or_else(|e| e.into_inner());
         let live = collect();
@@ -508,9 +498,8 @@ impl Traffic {
         }
     }
 
-    /// `trafficStop`: write the totals one last time (again while the log fails some of them, at most three times),
-    /// stop the timer and wait for the writer, all within `write_timeout`. `collect` is the core's live-bytes pass. Call it
-    /// only on a relay with a traffic log, as Go's `Summarize` does nothing without one.
+    /// With logging enabled, retry failed final totals up to three attempts, stop the timer and join the writer
+    /// within `write_timeout`.
     pub fn stop(&self, write_timeout: Duration, collect: &dyn Fn() -> Vec<LiveBytes>) {
         let deadline = Instant::now() + write_timeout;
         let mut expired = false;
@@ -575,8 +564,7 @@ pub struct SessionEnd {
     pub code: u16,
 }
 
-/// One session's delivered bytes (`sessionTally`). The client socket holds one reference and the uplink's queue
-/// another while it may hold the session's frames; the session is counted once both let go.
+/// Count once both the client socket and the uplink queue release the session.
 pub struct SessionTally {
     traffic: Arc<Traffic>,
     node: String,

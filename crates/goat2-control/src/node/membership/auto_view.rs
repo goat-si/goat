@@ -31,10 +31,8 @@ pub(super) struct Intent {
 }
 
 impl Intent {
-    /// Monotonically cancelled tombstone for a pre-joint explicit intent whose invariants no
-    /// longer hold. Because live `HubTransfer.generation` is always >= 1, `replacement.is_some()
-    /// && replacement != view.transfer` stays true permanently across `Abort`, `Commit`, and
-    /// subsequent learner joins/removals, with zero schema change.
+    /// Live transfers have positive generations, so this pre-joint cancellation tombstone
+    /// can never match a later transfer, even across aborts and membership changes.
     pub(super) fn cancelled(view: &View) -> Self {
         Self {
             base: view.log,
@@ -113,11 +111,9 @@ impl View {
             .ok_or_else(|| refused("joint entry not applied"))
     }
 
-    // Never trust fields supplied by a remote caller. Reconstruct the complete expected
-    // message from local applied state. The coordinator authenticates the transport identity.
-    // Growth and Hub-transfer replacements require durable acks from incoming voters; explicit
-    // shrinks and non-transfer swaps require durable acks from every voter in `intent.new` so
-    // the resulting quorum is provably live and persisted before leaving joint consensus.
+    // Rebuild the expected message from local state and authenticate the peer at the coordinator.
+    // Growth and Hub replacements need durable acks from incoming voters. Explicit shrinks
+    // and other swaps need them from every voter in `intent.new` before leaving joint consensus.
     pub(super) fn messages(
         &self,
         lineage: &LineageId,

@@ -1,11 +1,8 @@
 use super::*;
 
-/// Encodes `state` into the bounded, versioned binary zstd format:
-/// `SNAPSHOT_MAGIC` (4 bytes) || `SNAPSHOT_VERSION` (2-byte LE) || `zstd(JSON)`.
-///
-/// Fails with [`std::io::ErrorKind::InvalidData`] if the serialized JSON exceeds
-/// [`MAX_SNAPSHOT_UNCOMPRESSED_BYTES`] or the encoded output exceeds
-/// [`MAX_SNAPSHOT_COMPRESSED_BYTES`].
+/// Encode `SNAPSHOT_MAGIC` (4 bytes), `SNAPSHOT_VERSION` (2 bytes, little-endian)
+/// and zstd-compressed JSON. Returns [`std::io::ErrorKind::InvalidData`] if either
+/// the JSON or compressed snapshot exceeds its size limit.
 pub fn try_encode_snapshot(state: &ControlState) -> std::io::Result<Vec<u8>> {
     let bad = |e: String| std::io::Error::new(std::io::ErrorKind::InvalidData, e);
     let json = serde_json::to_vec(state).map_err(|e| bad(e.to_string()))?;

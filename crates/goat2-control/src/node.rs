@@ -37,10 +37,8 @@ pub use status::MetricsView;
 /// Milliseconds since the Unix epoch, stamped on proposals as the record's clock.
 pub type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
 
-/// Env that turns the Pool off (`0` / `false` / `off`). On by default: unset, empty or any
-/// other value leaves it on. A machine with it off writes nothing of the Pool into its record (no
-/// founder, no Pool entry). The host's bot services read the same switch at host start, so the
-/// control node and the Pool join, brain and replica of one process always agree.
+/// Only `0`, `false` and `off` disable the Pool and prevent Pool writes.
+/// The control node and bot services read this switch at startup.
 pub const POOL_SWITCH_ENV: &str = "GOAT2_POOL";
 
 /// Whether [`POOL_SWITCH_ENV`] leaves the Pool on in this process.
@@ -67,14 +65,9 @@ pub fn system_clock() -> Clock {
     })
 }
 
-/// Heartbeat and election timeout.
-///
-/// In openraft 0.10.1 a follower campaigns only after `last heartbeat + leader lease + a random
-/// election timeout`, and the lease is `election_max_ms` (openraft `utime.rs:150`,
-/// `engine/engine_impl.rs:1120`, `engine/engine_config.rs:63`). A new leader therefore takes about
-/// `max + random(min, max)` plus a PreVote and a vote round. PRD home.md wants a new leader in
-/// about 2-5 s; its "election 1.5-3 s" measured 4.6-6.1 s in the turmoil test, so the direct
-/// preset is shorter.
+/// In openraft 0.10.1 a follower waits a leader lease (`election_max_ms`) plus
+/// a random election timeout before PreVote and voting. The direct preset accounts
+/// for both delays to target failover in 2–5 seconds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ControlTimings {
     pub heartbeat_ms: u64,
@@ -92,14 +85,9 @@ impl ControlTimings {
         }
     }
 
-    /// Voters only reachable over a relay that can restart and drop every session (PRD
-    /// part4/plan.md 4.5 "릴레이 위 openraft", proposal 10 s): a follower waits lease (6 s) plus
-    /// 4-6 s, so at least 10 s without a heartbeat, before it campaigns; a relay reconnect inside
-    /// that starts no election. openraft gives each append (heartbeat included) the heartbeat
-    /// interval as its deadline and the transport three quarters of it (openraft 0.10.1
-    /// `replication/mod.rs:333`, `network/rpc_option.rs:45`), so the heartbeat must outlast a relay
-    /// round trip (0.9-1.9 s): 3 s gives 2.25 s. With 0.45-0.95 s one-way latency a new leader
-    /// took 12.4-15.6 s in turmoil (25 runs).
+    /// Relay reconnects have at least 10 s before an election (6 s lease plus 4–6 s).
+    /// Openraft gives transport three quarters of the heartbeat interval, so 3 s
+    /// allows 2.25 s for relay round trips measured up to 1.9 s.
     pub const fn relay() -> Self {
         Self {
             heartbeat_ms: 3_000,
@@ -108,12 +96,8 @@ impl ControlTimings {
         }
     }
 
-    /// The timings for a record whose voters reach each other over these paths (one entry per
-    /// voter pair, from the mesh). Every voter must run the same timings (a direct-timed follower
-    /// would start elections under a relay-timed leader's 3 s heartbeat), so one relay-only pair
-    /// puts the whole record on [`Self::relay`]. Voter selection prefers direct paths (PRD
-    /// home.md), which keeps the direct case the normal one. A change takes effect when the host
-    /// restarts the node.
+    /// One relay-only pair requires [`Self::relay`] for all voters on restart.
+    /// Direct timers could trigger elections between relay heartbeats.
     pub fn for_voter_paths(paths: impl IntoIterator<Item = VoterPath>) -> Self {
         if paths.into_iter().any(|p| p == VoterPath::Relay) {
             Self::relay()
@@ -122,10 +106,8 @@ impl ControlTimings {
         }
     }
 
-    /// The longest the record can go without a leader in a failover, the look-back of lease grace:
-    /// a follower campaigns at most `2 x election_max_ms` after the last heartbeat, and the
-    /// PreVote and vote rounds follow. `3 x election_max_ms` covers every measured failover
-    /// (direct 5.4 s vs at most 3.8 s; relay 18 s vs at most 17.5 s).
+    /// Lease grace covers two election timeouts before campaigning and one more
+    /// for PreVote and voting.
     pub const fn leaderless_ms(self) -> u64 {
         3 * self.election_max_ms
     }
@@ -140,9 +122,8 @@ impl ControlTimings {
             election_timeout_min: self.election_min_ms,
             election_timeout_max: self.election_max_ms,
             enable_pre_vote: Some(true),
-            // openraft's default (200 ms) is the deadline for a whole snapshot send: under a relay
-            // round trip every send timed out and was sent again, and a joining member never
-            // caught up. 10 x election max (18 s direct, 60 s relay) leaves room for a few MB.
+            // The default 200 ms bounds the entire snapshot send and expires before a
+            // relay round trip. Allow ten election timeouts so joining members can catch up.
             install_snapshot_timeout: 10 * self.election_max_ms,
             // Cap AppendEntries batch size: 128 x 96 KiB (MAX_ENTRY_BYTES) = 12 MiB, safely
             // below wire::MAX_FRAME (24 MiB) including JSON envelope overhead.

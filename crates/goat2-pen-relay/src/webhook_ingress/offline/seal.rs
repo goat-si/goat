@@ -1,8 +1,6 @@
-//! One kept delivery on disk. The payload is sealed with AES-256-GCM under a key of its own, derived from the relay's
-//! key file and a random salt. The header is readable, so a restart can count and expire records without opening them,
-//! and it is authenticated with the payload: a record can not be moved to another route, renamed or given more time.
-//!
-//! Layout: magic, header length (u32, little-endian), header JSON, salt, nonce, ciphertext and tag.
+//! Each record uses AES-256-GCM with a key derived from the relay key and random salt. Authenticate the readable
+//! header to bind route, name and expiry. Store magic, little-endian u32 header length, JSON header, salt,
+//! nonce, ciphertext and tag.
 
 use std::io;
 use std::path::Path;

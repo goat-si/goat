@@ -1,11 +1,6 @@
-//! Stray host process detection and safe cleanup.
-//!
-//! Identifies orphaned or detached server processes owned by the current user — whether reparented
-//! to PID 1, a user-session/container subreaper (such as `systemd --user`), a dead/missing parent,
-//! or a lingering non-GOAT parent — whose home directory is either deleted or an aged temporary
-//! directory. Active GOAT host/desktop process trees (`self`, ancestors, descendants, and children
-//! of active GOAT parents) and unrelated processes are strictly protected. Raw command lines are
-//! parsed in memory only and never serialized, returned in diagnostic payloads, or written to logs.
+//! Only the current user's orphaned GOAT servers with deleted or aged temporary homes qualify.
+//! Protect the host, its ancestors and descendants, and servers with live launchers. Parse
+//! commands in memory only. Never log, serialize or return them in diagnostics.
 
 use std::fs;
 
@@ -30,11 +25,8 @@ pub use types::{
 /// A temporary-home server younger than this may still belong to a test run in progress.
 pub const STRAY_TEMPORARY_HOME_MIN_AGE_MS: u64 = 60 * 60 * 1000;
 
-/// Extract the absolute data/base directory from a `goat` / `goat2-host` `serve` command line.
-///
-/// Paths may contain spaces; unquoted values stop at the next option-shaped flag (`-<char>`,
-/// `--<flag>`, or `--`), and balanced quoted values are parsed directly. Relative paths and
-/// wrapper commands (such as `ssh goat serve ...`) are strictly rejected.
+/// Extract an absolute directory from a direct GOAT `serve` invocation, rejecting wrappers.
+/// Paths may contain spaces. Only unquoted values stop at the next option or `--`.
 pub fn serve_base_dir(command: &str) -> Option<String> {
     let args_after_serve = split_serve_args(command)?;
     let dir = extract_last_dir_flag(args_after_serve)?;
@@ -105,8 +97,7 @@ fn has_dot_or_dotdot_component(path: &str) -> bool {
     path.split(['/', '\\']).any(|seg| seg == "." || seg == "..")
 }
 
-/// A later word that starts an option or another path, or holds `=` or `:`, is an argument and no
-/// part of a path with spaces.
+/// Exclude argument tokens from multi-word executable paths.
 fn is_argument_like(tok: &str) -> bool {
     tok.starts_with('-')
         || tok.starts_with('/')
@@ -171,9 +162,7 @@ fn is_known_wrapper_stem(stem: &str) -> bool {
     )
 }
 
-/// Splits `command` at the `serve` subcommand and validates that the prefix before `serve` is a
-/// verified GOAT host entrypoint (single host binary, JS runtime invoking a GOAT script, or a
-/// verified absolute path with spaces to a host binary).
+/// Accept `serve` only after a verified GOAT binary or JS runtime and GOAT script.
 fn split_serve_args(command: &str) -> Option<&str> {
     let mut pos = 0;
     let mut serve_range = None;
@@ -193,7 +182,6 @@ fn split_serve_args(command: &str) -> Option<&str> {
 }
 
 fn is_valid_host_entrypoint(prefix: &str) -> bool {
-    // Case A: Single-token binary (optionally balanced-quoted), e.g. `goat`, `/opt/bin/goat2-host`.
     if let Some(unquoted) = strip_balanced_outer_quotes(prefix) {
         let mut iter = unquoted.split_whitespace();
         if let Some(first) = iter.next()
@@ -203,7 +191,6 @@ fn is_valid_host_entrypoint(prefix: &str) -> bool {
         }
     }
 
-    // Case B: JS runtime (`node`, `bun`, `deno`, `electron`) invoking a GOAT server script.
     if let Some((first_start, first_end)) = next_ws_token_range(prefix, 0) {
         let first_raw = &prefix[first_start..first_end];
         let rest_after_first = prefix[first_end..].trim_start();
@@ -218,8 +205,7 @@ fn is_valid_host_entrypoint(prefix: &str) -> bool {
         }
     }
 
-    // Case C: Multi-token absolute executable path with spaces (e.g.
-    // `/Applications/GOAT Desktop/goat2-host` or `"/Applications/GOAT Desktop/goat2-host"`).
+    // Require an absolute path when the executable spans multiple tokens.
     let Some(candidate_exe) = strip_balanced_outer_quotes(prefix) else {
         return false;
     };
@@ -282,7 +268,6 @@ fn is_valid_js_runtime_invocation(rest: &str) -> bool {
             }
             continue;
         }
-        // Reject non-script runtime subcommands before checking script path.
         if matches!(
             tok.to_ascii_lowercase().as_str(),
             "eval" | "repl" | "run" | "test" | "install" | "add" | "exec" | "x"
@@ -318,8 +303,7 @@ fn is_valid_js_runtime_invocation(rest: &str) -> bool {
         if script_tokens[1..].iter().any(|tok| is_argument_like(tok)) {
             return false;
         }
-        // If an earlier token already looks like a completed JS/TS script filename, subsequent
-        // tokens before `serve` are script arguments rather than spaces inside the script path.
+        // Tokens after a complete script name are arguments, even before `serve`.
         for tok in &script_tokens[..script_tokens.len() - 1] {
             let lower = tok.to_ascii_lowercase();
             if lower.ends_with(".js")

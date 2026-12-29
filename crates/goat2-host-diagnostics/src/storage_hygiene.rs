@@ -1,21 +1,10 @@
-//! Safe, opt-in 30-day storage hygiene audit and scratch-cache reclaim (§2.8).
-//!
-//! Safety guarantees:
-//! - Auditing is strictly read-only and never follows symlinks.
-//! - Simulators, Android AVDs, and managed worktrees are NEVER deleted by this module: they are
-//!   reported with explicit copy-pasteable reclaim hints (`xcrun simctl delete`, `avdmanager`,
-//!   `git worktree remove` / `scripts/sweep-lane.sh`).
-//! - Opt-in deletion (`reclaim_stale_scratch`) applies ONLY to stale (`> min_age_days`, default 30,
-//!   floor 1), unlocked entries inside explicitly owned scratch/derived cache roots (`scratch/`,
-//!   `derived/`), and REFUSES any root that overlaps `data_dir` (e.g. `~/.goat2`), any `~/.goat2*`
-//!   folder, `HOME`, or the filesystem root in either direction.
-//! - On Unix, deletion is anchored via `storage_breakdown::unix` (`open_verified_root` +
-//!   `open_confined`: Linux `SYS_openat2` with `RESOLVE_NO_XDEV | RESOLVE_NO_SYMLINKS` without
-//!   downgrade, macOS `O_NOFOLLOW` + `fstatfs` mount identity), quarantines the entry via
-//!   `renameat` inside the verified sub-root fd, re-verifies the entire quarantined subtree
-//!   (inode identity, staleness, OS `flock`, protected artifact names, symlink/mount/special-file
-//!   absence, depth/entry/time bounds) with non-destructive rollback on any mismatch, and only then
-//!   unlinks bottom-up via `unlink_confined_tree`. Off Unix, deletion fails closed (report-only).
+//! Read-only storage audit (§2.8) skips symlinks. Simulators, AVDs and managed worktrees get
+//! manual cleanup hints only. Opt-in reclaim targets unlocked entries older than `min_age_days`
+//! (default 30, minimum 1) in owned `scratch/` and `derived/` caches. Off Unix it only reports.
+//! Unix confines `renameat` to a verified subdirectory using `storage_breakdown::unix`.
+//! Before bottom-up deletion, recheck the quarantined tree for identity, age, locks, protected
+//! names, links, mounts and special files within depth, entry and time limits. Restore without
+//! overwriting on verification failure.
 
 use std::fs;
 use std::io;
@@ -81,8 +70,7 @@ pub struct StorageHygieneReport {
 pub struct HygieneRoots {
     /// Live host data directory (e.g. `~/.goat2`); NEVER deleted, only audited for worktree hints.
     pub data_dir: PathBuf,
-    /// Owned cache root (e.g. `~/.cache/goat2`), whose `scratch/` and `derived/` children may be
-    /// reclaimed on explicit opt-in.
+    /// Only `scratch/` and `derived/` under this owned root qualify for opt-in reclaim.
     pub cache_root: Option<PathBuf>,
     /// Optional CoreSimulator Devices directory (report-only).
     pub simulators_root: Option<PathBuf>,
@@ -93,8 +81,7 @@ pub struct HygieneRoots {
 }
 
 impl HygieneRoots {
-    /// Resolves default platform roots from `data_dir` and standard env vars (`HOME` / `USERPROFILE`,
-    /// `ANDROID_AVD_HOME`).
+    /// Resolve roots from `data_dir`, `HOME` or `USERPROFILE`, and `ANDROID_AVD_HOME`.
     pub fn discover(data_dir: PathBuf, cache_override: Option<PathBuf>) -> Self {
         let home = goat2_engine_api::home::host_home();
         let cache_root =
@@ -190,7 +177,6 @@ fn lexically_normalize(path: &Path) -> PathBuf {
 }
 
 impl HygieneCandidate {
-    /// The answer for an entry that stays.
     fn refused(self, outcome: &str, reason: impl Into<String>) -> HygieneReclaimEntry {
         HygieneReclaimEntry {
             kind: self.kind,
@@ -203,8 +189,8 @@ impl HygieneCandidate {
     }
 }
 
-/// Validates that `candidate_root` is a safe owned scratch/derived cache directory that does NOT
-/// overlap `data_dir`, any `~/.goat2*` folder, `HOME`, or the filesystem root in either direction.
+/// Require a plain directory outside `.goat2*` trees with no overlap with `data_dir`.
+/// Reject filesystem roots, home directories and ancestors of home directories.
 pub fn validate_reclaim_root(
     candidate_root: &Path,
     roots: &HygieneRoots,
@@ -241,7 +227,6 @@ pub fn validate_reclaim_root(
             return Err("refusing reclaim root inside ~/.goat2* live data home".to_owned());
         }
     }
-    // Also reject any target with any `.goat2*` ancestor/leaf path component.
     if canonical.components().any(|comp| {
         matches!(comp, Component::Normal(seg) if seg.to_string_lossy().starts_with(".goat2"))
     }) {
@@ -250,9 +235,8 @@ pub fn validate_reclaim_root(
     Ok(canonical)
 }
 
-/// Opt-in safe reclaim for stale (`> min_age_days`, default 30) unlocked entries in owned
-/// `scratch/` and `derived/` cache subdirectories. When `apply == false`, acts as a pure dry-run.
-/// Simulators, AVDs, worktrees, and live `<data_dir>` are NEVER modified.
+/// Reclaim only stale, unlocked `scratch/` and `derived/` entries. `apply == false` previews
+/// without changes. Devices, managed worktrees and live data are always protected.
 pub fn reclaim_stale_scratch(
     roots: &HygieneRoots,
     min_age_days: u32,
@@ -279,8 +263,7 @@ pub fn reclaim_stale_scratch(
         });
     };
 
-    // Validate cache_root itself before touching anything (even for dry-run so unsafe roots or
-    // dangling/unreadable symlinks fail fast).
+    // Reject unsafe roots and dangling links even in previews.
     let validated_cache_root = match fs::symlink_metadata(cache_root) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => None,
         _ => Some(validate_reclaim_root(cache_root, roots)?),

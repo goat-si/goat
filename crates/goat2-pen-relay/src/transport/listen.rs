@@ -1,8 +1,5 @@
-//! The listener's caps (`Listen`, `listen.go`): connections count against [`TransportConfig::max_sockets`] in all and
-//! [`TransportConfig::max_per_ip`] per source from accept, before any request is read, since a connection still
-//! sending its headers or its TLS handshake holds memory too. One past a cap is closed at once. Each accepted
-//! connection gets fixed kernel buffers ([`SOCKET_BUFFER`]): autotuning would let a client that stops reading hold
-//! megabytes, and the kernel's buffers count toward a cgroup's memory limit.
+//! Apply global and source caps at accept to include TLS and incomplete headers (`listen.go`). Fix kernel
+//! buffers at [`SOCKET_BUFFER`] because cgroups charge even unread, autotuned buffers.
 
 use std::collections::HashMap;
 use std::io;

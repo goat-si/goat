@@ -16,8 +16,7 @@ use crate::storage_breakdown::is_protected_artifact_name;
 
 const MAX_HYGIENE_AUDIT_DEPTH: usize = 8;
 
-/// Strictly read-only hygiene audit across owned scratch/derived caches, managed worktrees,
-/// iOS Simulators, and Android AVDs. Never modifies or deletes any file.
+/// Read-only audit of scratch and derived caches, managed worktrees, simulators and AVDs.
 pub fn audit_storage_hygiene(
     roots: &HygieneRoots,
     min_age_days: u32,
@@ -163,8 +162,7 @@ fn scan_owned_cache_root(
             continue;
         }
         let (bytes, newest, locked, truncated) = if meta.is_dir() {
-            // Include directory mtimes and Unix ctime so freshly copied trees (`cp -a` preserving
-            // old file mtimes) are never misclassified as stale.
+            // Directory mtimes and Unix ctime catch fresh copies that preserve file mtimes.
             let facts = folder_facts_with_limits(
                 &path,
                 MAX_HYGIENE_AUDIT_DEPTH,
@@ -180,8 +178,7 @@ fn scan_owned_cache_root(
         } else {
             continue;
         };
-        // Fail closed: if the walk hit depth/entry/time caps, we cannot prove the folder has no
-        // recent file or lock deeper inside, so never mark it Reclaimable.
+        // A truncated walk may hide a lock or recent file.
         if locked || truncated {
             continue;
         }

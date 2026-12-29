@@ -1,9 +1,5 @@
-//! Go's `tokenBucket` (`pen/internal/relayserver/quota.go:50-71`) as the tunnel uses it: the OPEN bucket
-//! (`allowTunnelOpen`, `tunnel.go:47-56`) and the rejected-open bucket (`consumeTunnelReject`, `tunnel.go:58-67`).
-//!
-//! Times are [`Instant`]s from the relay's traffic clock (Go's `traffic.clock`). Go subtracts two `time.Now` readings, which
-//! uses the monotonic clock, so a monotonic instant keeps Go's behaviour when the wall clock steps; tests step a fixed
-//! base instant as Go's tests step `fakeClock`.
+//! OPEN and rejection buckets use monotonic traffic time so wall-clock changes cannot alter refill
+//! (`pen/internal/relayserver/quota.go:50-71`, `tunnel.go:47-56`, `tunnel.go:58-67`).
 
 use std::time::Instant;
 

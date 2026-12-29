@@ -1,16 +1,8 @@
-//! Atomic, SHA-256-verified cross-OS `agent-iphone` sidecar provisioning.
-//!
-//! Deterministic resolution order ([`provision_sidecar`]):
-//! 1. Bundled `agent-iphone(.exe)` beside `host_exe` (regular non-symlink file, verified
-//!    `--version` matching [`crate::pin::SIDECAR_VERSION`]).
-//! 2. Verified SHA-256 cache `<data_dir>/tools/agent-iphone/<version>/<platform>/`
-//!    (`.verified-manifest.json` matching the pinned SHA-256 and current file SHA-256).
-//! 3. Opt-in atomic HTTPS auto-install (`GOAT2_PHONE_AUTO_INSTALL=1`, strictly HTTPS,
-//!    bounded size & timeout, SHA-256 verified BEFORE extraction, rejecting `..`, symlinks,
-//!    hardlinks, and zip bombs, atomic rename under exclusive lock). Fails closed when the
-//!    pinned `sha256` is `None` (unreleased) or auto-install is off.
-//! 4. Unpackaged dev override (`GOAT2_PHONE_BIN` / `AGENT_IPHONE_BIN`) ONLY when
-//!    `!is_packaged_host(host_exe)` (never on packaged hosts — fail-closed).
+//! Resolve `agent-iphone` in order. Check the adjacent regular, non-symlink binary against
+//! [`crate::pin::SIDECAR_VERSION`], then the cache manifest against pinned and current SHA-256
+//! hashes. Auto-install requires a pin and bounded HTTPS download. Verify before extraction, reject
+//! traversal, links and archive bombs, then rename atomically under lock. Only unpackaged hosts may
+//! finally use `GOAT2_PHONE_BIN` or `AGENT_IPHONE_BIN`.
 
 mod archive;
 mod cache;
@@ -258,8 +250,7 @@ impl ProvisionOps for SystemProvisionOps {
                 .await
                 .map_err(|e| ProvisionError::Io(e.to_string()))?;
             if !status.success() {
-                // A binary that cannot even print its version (an old glibc on Ubuntu 22.04,
-                // a missing shared library) is classified from the loader's stderr (#5820).
+                // Diagnose failed version probes from loader stderr (#5820).
                 return Err(ProvisionError::Unrunnable(sidecar_failure::classify_exit(
                     &String::from_utf8_lossy(&err_buf),
                     status.code(),
@@ -283,8 +274,7 @@ impl ProvisionOps for SystemProvisionOps {
     }
 }
 
-/// Keeps the first 4 KiB of `pipe` in `buf` and discards the rest, so a chatty child never
-/// blocks on a full pipe before it exits (the caller bounds the whole read with a timeout).
+/// Keep 4 KiB and drain the rest to avoid blocking the child. The caller bounds read time.
 async fn read_capped_then_drain<R: tokio::io::AsyncRead + Unpin>(
     pipe: &mut R,
     buf: &mut Vec<u8>,
@@ -331,11 +321,7 @@ pub async fn provision_sidecar(
     provision_sidecar_with_ops(req, &SystemProvisionOps).await
 }
 
-/// Deterministic 4-step sidecar resolution and verification:
-/// 1. Bundled beside `host_exe`
-/// 2. Verified SHA-256 cache `<data_dir>/tools/agent-iphone/<version>/<platform>/`
-/// 3. Opt-in atomic HTTPS auto-install (`GOAT2_PHONE_AUTO_INSTALL=1`, fail-closed if `sha256` is `None`)
-/// 4. Unpackaged dev override (`GOAT2_PHONE_BIN` / `AGENT_IPHONE_BIN`, refused on packaged hosts)
+/// [`provision_sidecar`] with injected operations and the same verification order.
 pub async fn provision_sidecar_with_ops(
     req: &ProvisionRequest<'_>,
     ops: &dyn ProvisionOps,
@@ -346,7 +332,6 @@ pub async fn provision_sidecar_with_ops(
         .archive_override
         .unwrap_or_else(|| req.platform.archive());
 
-    // 1. Bundled binary beside `host_exe`.
     if let Some(host_exe) = req.host_exe
         && let Some(host_dir) = host_exe.parent()
     {
@@ -377,7 +362,6 @@ pub async fn provision_sidecar_with_ops(
         }
     }
 
-    // 2. Verified SHA-256 cache `<data_dir>/tools/agent-iphone/<version>/<platform>/`.
     let cache_dir = cache_dir_for(req.data_dir, req.platform);
     if archive.sha256.is_some() {
         match verify_cached_sidecar(&cache_dir, req.platform, archive, ops).await {
@@ -392,8 +376,7 @@ pub async fn provision_sidecar_with_ops(
                     platform: req.platform,
                 });
             }
-            // The verified pinned binary cannot load on this OS: downloading the same bytes
-            // again cannot help, so report why (#5820).
+            // Redownloading identical bytes cannot fix host ABI incompatibility (#5820).
             Err(ProvisionError::Unrunnable(failure))
                 if failure.kind == SidecarFailureKind::HostAbi =>
             {
@@ -403,7 +386,6 @@ pub async fn provision_sidecar_with_ops(
         }
     }
 
-    // 3. Opt-in atomic HTTPS auto-install (strictly fail-closed when pin sha256 is None).
     if req.auto_install {
         if let Some(expected_sha) = archive.sha256 {
             let exe = auto_install_pinned(req, archive, expected_sha, ops).await?;
@@ -417,7 +399,6 @@ pub async fn provision_sidecar_with_ops(
                 platform: req.platform,
             });
         }
-        // On packaged hosts, never fall back to dev overrides; fail closed immediately.
         if packaged || req.dev_bin_override.is_none() {
             return Err(ProvisionError::UnpinnedRelease {
                 platform: req.platform.key().to_owned(),
@@ -425,7 +406,6 @@ pub async fn provision_sidecar_with_ops(
         }
     }
 
-    // 4. Unpackaged dev override (`GOAT2_PHONE_BIN` / `AGENT_IPHONE_BIN`) — NEVER on packaged hosts.
     if !packaged
         && let Some(override_bin) = req.dev_bin_override.as_deref()
         && is_regular_non_symlink_file(override_bin)

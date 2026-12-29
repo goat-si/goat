@@ -1,11 +1,5 @@
-//! Push (`/v1/push/*`): the doorbell service (device registry, ownership and replay state on disk, notify with
-//! dedupe, coalescing and rate limits, delivery workers), its HTTP handlers, and the APNs and FCM providers.
-//!
-//! Ports: `pen/internal/relayserver/push_provider.go` ([`provider`]), `push_jwt.go` ([`jwt`]),
-//! `push_apns.go` ([`apns`]), `push_fcm.go` ([`fcm`]), `push.go` ([`service`]) and `push_http.go`
-//! ([`http`]).
-//!
-//! Owner: lane P3-D.
+//! Device registration and delivery under `/v1/push/*`. Ports of `pen/internal/relayserver/push_provider.go`,
+//! `push_jwt.go`, `push_apns.go`, `push_fcm.go`, `push.go` and `push_http.go`.
 
 pub mod apns;
 pub mod fcm;

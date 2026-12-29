@@ -1,15 +1,7 @@
-//! Go's `encoding/json` and `encoding/base64` as the relay's policy and accounting types need them, over
-//! [`goat2_pen_proto::strictjson`].
-//!
-//! Decoding walks an object's members in order and hands each one, raw, to the field it reaches by Go's rules (an exact
-//! name first, else a case-folded one, [`strictjson::fold_eq`]): members apply in order, so the last one wins and a
-//! repeated object member merges into the earlier one; `null` leaves a plain field as it was and clears a pointer or
-//! slice; an unknown member is ignored (or refused, for `DisallowUnknownFields`). A `time.Time` field gets the raw
-//! bytes, as Go's `UnmarshalJSON` does, so an escape inside a time string is refused as in Go. Every failure is one
-//! error: callers map it to their own message, as Go's callers do.
-//!
-//! Encoding builds [`Value`]s in Go's field order (callers leave out `omitempty` members) and writes them with
-//! [`strictjson::encode`]; floats use [`go_float`], Go's `float64` encoder.
+//! Mirror Go JSON and base64 for policy and accounting. Apply raw members in order, preferring exact names over
+//! [`strictjson::fold_eq`]. Later values replace scalars and merge objects. Null clears pointers and slices but
+//! preserves plain fields. Encode in Go field order with [`strictjson::encode`] and [`go_float`]. Callers handle
+//! `omitempty` and error wording.
 
 use goat2_pen_proto::strictjson::{self, Value};
 
@@ -162,9 +154,8 @@ pub fn field(names: &[&str], key: &str) -> Option<usize> {
         .or_else(|| names.iter().position(|n| strictjson::fold_eq(key, n)))
 }
 
-/// Decodes an object into `dst` as `json.Unmarshal` does: `null` leaves it as it was, a non-object is a type error,
-/// each member goes to `set(dst, field index, raw value)`. With `strict` (`DisallowUnknownFields`) a member that
-/// reaches no field is an error.
+/// Pass field index and raw value to `set`. Null preserves `dst`. Reject other nonobjects and, in strict mode,
+/// unknown fields.
 pub fn decode_struct<T>(
     raw: Raw<'_>,
     names: &[&str],
@@ -265,9 +256,7 @@ pub fn set_f64(dst: &mut f64, raw: Raw<'_>) -> Decoded<()> {
     Ok(())
 }
 
-/// A Go slice as `encoding/json` decodes into it: a repeated member decodes into the elements the earlier one left,
-/// including those past its length that a shorter array cut off but did not free (Go reuses the slice's backing array:
-/// it grows only when full, so elements past the capacity are always zero). An empty array or `null` frees it.
+/// Repeated arrays reuse backing elements even beyond a shortened slice. Empty arrays and null release storage.
 #[derive(Clone, Debug, Default)]
 pub struct GoSlice<T> {
     backing: Vec<T>,
@@ -312,8 +301,7 @@ pub fn set_strings(dst: &mut GoSlice<String>, raw: Raw<'_>) -> Decoded<()> {
     dst.apply(raw, set_string)
 }
 
-/// A `time.Time` field: `time.Time.UnmarshalJSON` on the raw bytes (`null` leaves it, anything but a quoted strict
-/// RFC 3339 text is an error).
+/// Decode raw RFC 3339 strings without unescaping. Null leaves the time unchanged.
 pub fn set_time(dst: &mut GoTime, raw: Raw<'_>) -> Decoded<()> {
     let b = raw.bytes();
     if b == b"null" {
@@ -326,10 +314,8 @@ pub fn set_time(dst: &mut GoTime, raw: Raw<'_>) -> Decoded<()> {
     Ok(())
 }
 
-/// Go's `float64` JSON encoding (`encoding/json` `floatEncoder`): the shortest decimal that reads back to `f`, in
-/// exponent form below 1e-6 and from 1e21 up, with `e-07` written `e-7`. The digits come from `serde_json`'s
-/// shortest formatter (`zmij` in the locked version), which picks Go's `strconv` digits: where two shortest decimals are
-/// equally near, Rust's own formatter can pick the other one. `None` for NaN and infinities, which Go refuses.
+/// Use serde_json for Go's shortest round-trip tie breaking. Use exponents below 1e-6 or from 1e21, without
+/// leading exponent zeros. Return `None` for nonfinite values.
 pub fn go_float(f: f64) -> Option<String> {
     if !f.is_finite() {
         return None;
@@ -425,8 +411,7 @@ pub fn b64url_encode(b: &[u8]) -> String {
     out
 }
 
-/// `base64.RawURLEncoding.DecodeString`: CR and LF are skipped, `=` and other bytes outside the alphabet are refused,
-/// one dangling character is refused, and non-zero trailing bits are accepted (Go's decoder is not strict).
+/// Raw base64url ignores CR/LF and accepts nonzero tail bits but rejects padding and lone trailing digits.
 pub fn b64url_decode(s: impl AsRef<[u8]>) -> Option<Vec<u8>> {
     let s = s.as_ref();
     let mut out = Vec::with_capacity(s.len() * 3 / 4);

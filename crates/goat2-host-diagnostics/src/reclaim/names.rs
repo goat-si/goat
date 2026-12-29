@@ -7,8 +7,7 @@ use std::time::{Duration, Instant, SystemTime};
 use super::report::MIB;
 use super::{Area, DAY, Found, Reclaimer, areas, in_use, lock, refs, unix};
 
-/// Reading everything that could name a conversation is a scan of many gigabytes: at most this
-/// often, and only for this many bytes, unless a person asked. One that failed is tried again sooner.
+/// Explicit requests bypass both the daily interval and byte threshold for costly scans.
 const REFERENCE_SCAN_EVERY: Duration = DAY;
 
 const REFERENCE_SCAN_RETRY: Duration = DAY;
@@ -18,7 +17,6 @@ pub(super) const UNREADABLE: &str = "references_unreadable";
 
 pub(super) const REFERENCE_SCAN_MIN_BYTES: u64 = 64 * MIB;
 
-/// What a look for names said.
 #[derive(Debug, Default)]
 pub(super) struct Scan {
     /// When it ran, None when it did not.
@@ -40,8 +38,7 @@ pub(super) struct Scan {
 }
 
 impl Reclaimer {
-    /// Leaves out conversations something names, or that could not be checked. The others come back by
-    /// family, so that a conversation and the agents it started go together or not at all.
+    /// Only fully checked, unreferenced families can go. Keep parents and subagents together.
     pub(super) fn unnamed(
         &self,
         due: Vec<Found>,
@@ -93,13 +90,9 @@ impl Reclaimer {
         };
         let mut touched_ids: HashSet<String> = HashSet::new();
         let named = named.and_then(|names| {
-            // The look can take many minutes. Re-read open files and live thread cards:
-            // - If we cannot read either, fail closed on all unnamed conversations.
-            // - If any `due` conversation newly appeared in `threads.conversations` (e.g. a
-            //   thread was restored from `deleted-threads/` mid-scan, which could also bring back
-            //   retired sessions in disjoint families), fail closed on all unnamed conversations.
-            // - If only specific conversations became open or locked meanwhile, exclude ONLY their
-            //   connected family(ies) so disjoint untouched idle conversations still reclaim safely.
+            // Refresh open files and cards after the long scan. A failed read or restored card
+            // for a due conversation invalidates all results because it may reference other
+            // families. A new open file or lock protects only its own family.
             scan.open = (self.in_use)();
             scan.open_at = Some(Instant::now());
             let Some(open) = scan.open.as_ref() else {

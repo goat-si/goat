@@ -1,20 +1,8 @@
-//! Cross-OS validation rejecting dangerous Windows file link targets and special paths.
-//!
-//! Enforced identically on Linux, macOS, and Windows so cross-OS policies, archives, and
-//! link targets can never reference:
-//! - Windows reserved DOS device names (`CON`, `NUL`, `PRN`, `AUX`, `COM1`-`COM9`, `LPT1`-`LPT9`,
-//!   including spaces before extensions, trailing dots/spaces, or Win32 superscript digits `¹`/`²`/`³`).
-//! - NTFS Alternate Data Streams (`:` anywhere outside a single Windows drive-letter prefix).
-//! - Network shares (`\\server\share`, `//server/share`, `\\?\UNC\server\share`, including mixed or repeated
-//!   slashes and `IPC$`). Windows signs in to the server with the user's NTLM credentials as soon as such a path is
-//!   looked up, so it has to be refused before anything touches it.
-//! - Drives as Git Bash names them (`/proc/cygdrive/c`, `/cygdrive/c`): a Windows program reads that text as a folder,
-//!   so no other check sees that a whole drive is behind it.
-//! - Win32/NT device namespaces (`\\.\...`, `\??\...`, `\\?\GLOBALROOT`,
-//!   and any non-drive, non-UNC `\\?\...` target).
-//!
-//! On Windows the same checks then ask where the path leads (crate::windows_links), because a link in it or its drive can
-//! stand for a share as well.
+//! Reject Windows device namespaces, DOS devices (including superscript digits), alternate streams
+//! outside a drive prefix, shares and Git Bash drive aliases on every OS. Git Bash can expose a
+//! whole drive under `/proc/cygdrive` or `/cygdrive`.
+//! Reject UNC paths including mixed or repeated slashes before lookup can send NTLM credentials. On
+//! Windows `crate::windows_links` also checks drives and links for hidden shares.
 
 use crate::error::SandboxError;
 
@@ -22,12 +10,8 @@ const fn is_slash(b: u8) -> bool {
     b == b'\\' || b == b'/'
 }
 
-/// Returns `true` if a single path segment names a Windows reserved DOS device.
-///
-/// Matches ASCII case-insensitively after stripping trailing ASCII spaces and dots from both the
-/// full segment and the stem before the first `.` (matching Windows `RtlIsDosDeviceName_U`),
-/// while keeping safe near-names (`COM0`, `COM10`, `LPT0`, `LPT10`, `CON1`, `console.txt`,
-/// `nullable.rs`) allowed.
+/// Match DOS devices ASCII case-insensitively like `RtlIsDosDeviceName_U`. Trim trailing spaces and
+/// dots from both segment and stem, leaving near matches like `COM10` valid.
 pub fn is_windows_reserved_device_segment(segment: &str) -> bool {
     let before_stream = segment.split(':').next().unwrap_or(segment);
     let trimmed = before_stream.trim_end_matches([' ', '.']);
@@ -58,10 +42,8 @@ pub fn is_windows_reserved_device_segment(segment: &str) -> bool {
     false
 }
 
-/// Returns `true` if `bytes` starts with `\\.\` (any slash combination, optional trailing slash)
-/// or `\??\` (any slash combination, optional trailing slash).
+/// Match `\\.\` or `\??\` with mixed separators and optional final slash.
 fn is_device_or_nt_prefix(bytes: &[u8]) -> bool {
-    // `\\.\` / `//./` / `\/.\` / `/\./` or exact `\\.`
     if bytes.len() >= 3
         && is_slash(bytes[0])
         && is_slash(bytes[1])
@@ -70,7 +52,6 @@ fn is_device_or_nt_prefix(bytes: &[u8]) -> bool {
     {
         return true;
     }
-    // `\??\` / `/??/` / `\??/` / `/??\` or exact `\??`
     if bytes.len() >= 3
         && is_slash(bytes[0])
         && bytes[1] == b'?'
@@ -82,8 +63,7 @@ fn is_device_or_nt_prefix(bytes: &[u8]) -> bool {
     false
 }
 
-/// If `raw` begins with an extended Win32 prefix (`\\?\`, `//?/`, `\/?\`, etc.), returns the
-/// UTF-8 remainder immediately after the 4 ASCII prefix bytes.
+/// Strip the four ASCII bytes of an extended Win32 prefix, accepting mixed slashes.
 fn strip_extended_prefix(raw: &str) -> Option<&str> {
     let bytes = raw.as_bytes();
     if bytes.len() >= 4
@@ -99,8 +79,7 @@ fn strip_extended_prefix(raw: &str) -> Option<&str> {
     }
 }
 
-/// If `rest` begins with `UNC<slash>` (ASCII case-insensitive), returns the remainder after
-/// `UNC<slash>` safely without slicing into multi-byte UTF-8 characters.
+/// Strip ASCII `UNC` and a slash case-insensitively at a UTF-8 boundary.
 fn strip_unc_keyword(rest: &str) -> Option<&str> {
     let bytes = rest.as_bytes();
     if bytes.len() >= 4
@@ -116,8 +95,7 @@ fn strip_unc_keyword(rest: &str) -> Option<&str> {
     }
 }
 
-/// Returns `true` if `rest` starts with `GLOBALROOT` (ASCII case-insensitive, at end or followed
-/// by a slash), safely on raw bytes.
+/// Match `GLOBALROOT` case-insensitively at a component boundary.
 fn is_globalroot_target(rest: &str) -> bool {
     let bytes = rest.as_bytes();
     bytes
@@ -165,8 +143,7 @@ fn is_git_bash_drive(raw: &str) -> bool {
     is(names.first(), "cygdrive") || (is(names.first(), "proc") && is(names.get(1), "cygdrive"))
 }
 
-/// Why this path must not be used on this computer before anything looks it up: a share (only Windows gives two
-/// leading slashes that meaning), a Git Bash drive, or on Windows a path that leads to a share.
+/// Reject Git Bash drives everywhere. On Windows also reject shares and redirects before lookup.
 pub(crate) fn remote_or_drive_reason(raw: &str) -> Option<&'static str> {
     if is_git_bash_drive(raw) {
         return Some(GIT_BASH_DRIVE);
@@ -196,16 +173,9 @@ pub(crate) fn stays_here(path: &std::path::Path) -> bool {
     }
 }
 
-/// Reject dangerous cross-OS Windows file link targets and special paths:
-/// - Win32/NT device namespaces (`\\.\...`, `\??\...`, `\\?\GLOBALROOT`, non-drive/non-UNC `\\?\...`)
-/// - Network shares (`\\server\share`, `//server/share`, `\\?\UNC\server\share`, mixed/repeated slashes)
-/// - Git Bash drives (`/proc/cygdrive/c`, `/cygdrive/c`)
-/// - NTFS Alternate Data Streams (`:` anywhere outside a valid drive-letter prefix)
-/// - Windows reserved DOS device names (`CON`, `NUL`, `PRN`, `AUX`, `COM1`-`COM9`, `LPT1`-`LPT9`)
-///
-/// On Windows a path that passes is also followed, one name at a time, and refused when a link in it or its drive leads
-/// to another computer, or when nobody can tell. That reads this computer's disk and contacts no other one. A relative
-/// path counts from the folder of this process, as it does for every program that opens it.
+/// Reject device namespaces, shares, Git Bash drives, alternate streams and reserved DOS names on
+/// every OS. Windows also walks each component locally from the process CWD for relative paths,
+/// refusing remote or indeterminate drives and links without contacting a server.
 pub fn validate_windows_file_link_target(
     field: &'static str,
     raw: &str,
@@ -320,8 +290,7 @@ fn validate_text(field: &'static str, raw: &str) -> Result<(), SandboxError> {
     Ok(())
 }
 
-/// Convenience predicate returning `true` when `raw` is rejected by
-/// [`validate_windows_file_link_target`].
+/// Whether [`validate_windows_file_link_target`] rejects `raw`.
 pub fn is_dangerous_windows_link_target(raw: &str) -> bool {
     validate_windows_file_link_target("link_target", raw).is_err()
 }

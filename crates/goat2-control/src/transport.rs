@@ -1,15 +1,7 @@
-//! The control record's network seam.
-//!
-//! openraft talks to peers through [`openraft::network::v2::RaftNetworkV2`]; this module implements it once, over a
-//! small [`ControlTransport`] that only moves [`RaftRpc`] / [`RaftReply`] messages. The host backs
-//! the transport with goat2-mesh (the Pen service stream `goat2.raft`, PRD home.md "전송");
-//! tests back it with turmoil. The receiving side hands each request to [`serve`] (or
-//! [`crate::ControlNode::handle`], which maintains chunked snapshot reassembly and serves
-//! non-voter control forwarding / watch RPCs).
-//!
-//! openraft's defaults would make `pre_vote` always grant (PreVote useless) and `transfer_leader`
-//! always fail (Home would wait out a lease to take over); both are carried here
-//! (PRD home.md "전송").
+//! [`ControlTransport`] carries [`RaftRpc`] and [`RaftReply`] for openraft.
+//! Use [`crate::ControlNode::handle`] for snapshot reassembly and non-voter forwarding.
+//! Carry PreVote and leadership transfers explicitly because openraft defaults
+//! to granting every pre-vote and refusing every transfer.
 
 use std::collections::{BTreeSet, HashMap};
 use std::future::Future;
@@ -260,11 +252,8 @@ pub enum RaftResponse {
 }
 
 impl RaftRequest {
-    /// The node this request says it comes from: the leader of an append, snapshot or hand-over,
-    /// the candidate of a vote, or the caller of a control propose/watch RPC. Nothing in the
-    /// request proves it, so the host compares it with the identity goat2-mesh verified for the
-    /// line (the delivery's Pen node, mapped to its member id) and drops the line on a mismatch;
-    /// otherwise one member could impersonate another.
+    /// The sender ID is only a claim. Drop the line if it differs from the member
+    /// identified by the mesh's authenticated Pen node.
     pub fn sender(&self) -> NodeId {
         match &self.rpc {
             RaftRpc::Append(r) => *r.vote.leader_id().node_id(),

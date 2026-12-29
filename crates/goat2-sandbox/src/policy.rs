@@ -21,12 +21,10 @@ pub(crate) use paths::{
 /// Current supported sandbox policy schema version.
 pub const POLICY_VERSION: u32 = 1;
 
-/// Maximum serialized policy size accepted by [`SandboxPolicy::from_json_slice`]
-/// and `--policy-fd` (256 KiB).
+/// Maximum policy size for [`SandboxPolicy::from_json_slice`] and `--policy-fd` (256 KiB).
 pub const MAX_POLICY_BYTES: usize = 256 * 1024;
 
-/// Exact environment variable names (matched ASCII case-insensitively) that can
-/// inject code into dynamic linkers, shells, or language runtimes.
+/// Loader, shell and runtime injection keys matched ASCII case-insensitively.
 const FORBIDDEN_ENV_KEYS: &[&str] = &[
     "GIT_SSH_COMMAND",
     "OPENSSL_CONF",
@@ -75,8 +73,7 @@ pub enum NetworkPolicy {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         allow_local_ports: Vec<u16>,
     },
-    /// Permit outbound connections exclusively through a local enforcing proxy
-    /// (loopback TCP `proxy_port` and/or Unix domain `proxy_socket`).
+    /// Route outbound traffic through the enforcing loopback TCP or Unix socket proxy.
     ProxyOnly {
         /// Loopback proxy TCP port (`1..=65535`), when routing via local TCP proxy.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -88,11 +85,9 @@ pub enum NetworkPolicy {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         allow_local_ports: Vec<u16>,
     },
-    /// Permit outbound connections to specific hosts and ports, through the launcher's own HTTP proxy
-    /// ([crate::egress_proxy]). The operating system opens nothing but that proxy.
+    /// Open only [crate::egress_proxy] for the allowed hosts and ports.
     Allowlist {
-        /// Allowed host names, "*.example.com" for every name below one, or public IP literals (must be
-        /// non-empty).
+        /// Nonempty list of hosts, public IPs or subdomain patterns like `*.example.com`.
         hosts: Vec<String>,
         /// Allowed TCP port numbers (must be non-empty, each > 0).
         ports: Vec<u16>,
@@ -193,8 +188,7 @@ impl<'de> Deserialize<'de> for NetworkPolicy {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EnvPolicy {
-    /// When `true` (default), drop all inherited environment variables except
-    /// those explicitly named in `allow_keys`.
+    /// Default to inheriting only `allow_keys`.
     #[serde(default = "default_true")]
     pub scrub_all: bool,
     /// Inherited environment variable keys preserved when `scrub_all` is `true`.
@@ -296,8 +290,8 @@ pub struct SandboxPolicy {
     /// ([crate::workspace_protect]). Defaults to `true`; the safety gate refuses `false`.
     #[serde(default = "default_true")]
     pub protect_workspace_control_paths: bool,
-    /// The `write_paths` that are throwaway folders the host deletes after the run. They need no
-    /// workspace protection and must not hold a repository.
+    /// The host deletes these scratch `write_paths` after each run. They skip workspace protection
+    /// and must never contain a repository.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub scratch_paths: Vec<PathBuf>,
     /// Paths a person may approve for one run ([FilesystemAskRule]).
@@ -307,8 +301,7 @@ pub struct SandboxPolicy {
         skip_serializing_if = "Vec::is_empty"
     )]
     pub filesystem_ask: Vec<FilesystemAskRule>,
-    /// Rules for the command itself ([crate::shell_policy]). The launcher refuses what they deny, and what they
-    /// ask about without a person's approval.
+    /// Enforce [crate::shell_policy] denials and require approval for asks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shell: Option<crate::shell_policy::ShellPolicy>,
 }
@@ -337,8 +330,7 @@ impl Default for SandboxPolicy {
 }
 
 impl SandboxPolicy {
-    /// Refuse shell rules where nothing applies them. The launcher judges the command, takes the rules out and then
-    /// puts the sandbox up, so rules that are still here were never looked at.
+    /// Remaining shell rules mean the launcher never evaluated them. Refuse the policy.
     pub(crate) fn refuse_unread_shell_rules(&self) -> Result<(), SandboxError> {
         if self.shell.is_none() {
             return Ok(());
@@ -349,8 +341,7 @@ impl SandboxPolicy {
         })
     }
 
-    /// The policy the operating system enforces once an egress proxy for this allowlist listens on "port":
-    /// that port and nothing else.
+    /// Restrict traffic to `port` once the allowlist proxy is listening.
     pub fn with_egress_proxy(&self, port: u16) -> Result<Self, SandboxError> {
         if !matches!(self.network, NetworkPolicy::Allowlist { .. }) {
             return Err(SandboxError::InvalidNetworkPolicy(
@@ -369,10 +360,8 @@ impl SandboxPolicy {
         Ok(bound)
     }
 
-    /// Deserialize and strictly validate a policy from a UTF-8 JSON byte slice.
-    ///
-    /// Fails closed if `bytes.len() > MAX_POLICY_BYTES`, if JSON contains unknown
-    /// fields, or if any semantic invariant fails [`SandboxPolicy::validate`].
+    /// Parse UTF-8 JSON up to `MAX_POLICY_BYTES`, reject unknown fields and run
+    /// [`SandboxPolicy::validate`].
     pub fn from_json_slice(bytes: &[u8]) -> Result<Self, SandboxError> {
         if bytes.len() > MAX_POLICY_BYTES {
             return Err(SandboxError::PolicyTooLarge {
@@ -425,11 +414,8 @@ impl SandboxPolicy {
         Ok(())
     }
 
-    /// Compute the exact environment map to pass into the sandboxed child process.
-    ///
-    /// Always validates the policy first, drops dangerous loader/injection keys even
-    /// when `scrub_all` is `false`, restricts inherited variables to `allow_keys` when
-    /// `scrub_all` is `true`, and applies explicit `set` overrides last.
+    /// Validate first and always remove loader and injection keys. With `scrub_all`, inherit only
+    /// `allow_keys`. Apply explicit `set` overrides last.
     pub fn scrub_environment(
         &self,
         inherited: &[(String, String)],

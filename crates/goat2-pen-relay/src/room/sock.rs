@@ -1,5 +1,4 @@
-//! One accepted socket as the server and its room see it (the server-side fields of Go's `sock`,
-//! `relayserver.go:1312-1395`). The fields Go guards with the room's lock live in the room ([`super::state::Member`]).
+//! Server-side socket state (`relayserver.go:1312-1395`). Room-locked fields live in [`super::state::Member`].
 
 use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -30,19 +29,16 @@ pub struct Sock {
     pub(crate) room: OnceLock<Arc<Room>>,
     /// Immutable JWT / owner-lineage bindings from the upgrade handshake.
     pub(crate) jwt: SocketJwt,
-    /// Initial verified entitlement from the upgrade handshake (in-band renewals update `Member.ent` and the server's
-    /// `SockEntry.ent` mirror together under both locks).
+    /// Upgrade grant. Renewals update `Member.ent` and `SockEntry.ent` together under both locks.
     pub(crate) initial_ent: Option<Arc<Entitlement>>,
     /// Stateless `rt-*` publisher route token commitment (32-byte digest only; raw preimage is never stored).
     pub(crate) route_token_hash: Option<[u8; 32]>,
-    /// An uplink that answered its challenge. Only the room sets it, under its lock; the reader reads it without one
-    /// to pick the next message's limit, as Go does.
+    /// The room sets authentication under lock. The reader checks it lock-free for the next message limit.
     pub(crate) authed: AtomicBool,
     /// Counted as an unauthenticated uplink, and taken out of that count by a newer one (server lock).
     pub(crate) unauth_counted: AtomicBool,
     pub(crate) evicted: AtomicBool,
-    /// Close code stamped under the server lock if a live revocation/kick matches this socket after `Core::join`
-    /// registered it in `st.socks` but before `Core::publish_room` published its room (`0` = none).
+    /// Server-locked kick code between `Core::join` and `Core::publish_room` (zero means none).
     pub(crate) pending_kick: AtomicU16,
 }
 

@@ -1,14 +1,7 @@
-//! Public webhook ingress at the relay edge (Backlog B-02; devlogs
-//! `docs/design/devlog/2026-12-18-bot-sprint-w2-b02-public-webhook-ingress.md` and
-//! `2026-12-22-public-webhook-ingress-stage2.md`).
-//!
-//! A self-contained, isolated HTTP edge: [`WebhookIngress::handle`] serves `POST /v1/hooks/{opaque_token}`
-//! (optionally `/{url_secret}`) and `GET /healthz`, and nothing else: no relay socket, admin, share or gateway
-//! route. Each token resolves through the [`RouteTable`] (fenced by a monotonic `hub_epoch`, the account's
-//! entitlement and the request `Host` of its custom domain) to the Hub node that serves it. The edge checks the
-//! request like the host's own ingress (internal headers, non-ASCII values and repeated names are a `400`; the body
-//! cap is enforced on `Content-Length` and while streaming, a `413`), frames it with the verified TCP peer address
-//! (never a caller's `X-Forwarded-For`) and waits only for the Hub's durable SQLite commit:
+//! The optional webhook listener (B-02) serves only `GET /healthz` and `POST /v1/hooks/{opaque_token}`
+//! with optional `/{url_secret}`. [`RouteTable`] checks Hub epoch, entitlement and custom Host. Use the TCP
+//! peer address, never forwarded headers. Reject internal, duplicate or non-ASCII headers (400) and enforce
+//! the body cap on both Content-Length and streamed bytes (413). Live deliveries await durable SQLite commit.
 //!
 //! | outcome | answer |
 //! |---|---|
@@ -19,13 +12,8 @@
 //! | Hub offline / moving (`Migrating`) / outbox full | `503`, `Retry-After: 5` |
 //! | uplink live, no commit within `store_deadline` (default 5 s, 2-10 s) | `504 {"error":"hub_store_timeout","retryable":true}` |
 //!
-//! TLS boundary: HMAC secrets never leave the Hub (the edge forwards the raw request and gets an acknowledgement
-//! back). Bearer `Authorization` headers are dropped unless the registration opts in with
-//! `hosted_relay_bearer_opt_in`; bearer routes default to host-terminated TLS on the host's isolated listener.
-//!
-//! The listener runs only when configured ([WebhookListenerConfig]). Deliveries travel on the uplink the Hub's node
-//! already holds ([PenHubUplink], frames in goat2_pen_proto::webhook), and the same uplink carries the Hub's requests
-//! about its routes ([RouteTable]).
+//! [PenHubUplink] carries route changes and raw deliveries. HMAC secrets stay on the Hub. Bearer routes
+//! default to host-terminated TLS. Drop Authorization unless `hosted_relay_bearer_opt_in` is set.
 
 mod durable;
 mod edge;

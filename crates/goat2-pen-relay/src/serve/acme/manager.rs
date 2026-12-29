@@ -1,13 +1,6 @@
-//! AutocertManager: autocert.Manager{Prompt: AcceptTOS, HostPolicy: HostWhitelist(host), Cache: DirCache(dir)}
-//! (pen/internal/cli/relaycmd.go:429-436) and its TLSConfig (autocert.go:226-236), as a rustls ServerConfig and
-//! a background loop.
-//!
-//! Lifecycle. with_options loads a valid cached certificate (cacheGet and validCert); run, which the server spawns
-//! and aborts at shutdown, obtains a certificate at once when there is none and otherwise sleeps until the renewal
-//! time (schedule::renew_at), then orders a new one with the same key, retrying with backoff after a failure. Go's
-//! Manager instead obtains the first certificate on demand, inside the first ClientHello for the host, which then
-//! waits for the whole order; here that ClientHello is refused until the background order has finished, so no
-//! handshake waits on the CA.
+//! Single-host autocert with accepted terms and DirCache (`pen/internal/cli/relaycmd.go:429-436`,
+//! `autocert.go:226-236`). Order in the background so handshakes fail promptly until a certificate is ready.
+//! Renew with the same key and abort the loop on shutdown.
 
 use std::fmt;
 use std::path::Path;
@@ -122,9 +115,8 @@ impl fmt::Debug for AutocertManager {
 }
 
 impl AutocertManager {
-    /// A manager for host on Let's Encrypt production, caching in cache_dir (call prepare_cache on it first, as
-    /// relaycmd.go:545 does). Loads a valid cached certificate now; fails when the cached file exists but cannot
-    /// be read.
+    /// Prepare the cache first (`relaycmd.go:545`). Load a valid cached certificate for Let's Encrypt production
+    /// or fail on unreadable files.
     pub fn new(host: &str, cache_dir: &Path, log: Option<LogSink>) -> Result<Arc<Self>, Error> {
         Self::with_options(host, cache_dir, log, AutocertOptions::default())
     }
@@ -197,9 +189,8 @@ impl AutocertManager {
         self.slots.current().map(|c| (c.not_before, c.not_after))
     }
 
-    /// Keeps a valid certificate until aborted: obtains one when there is none, renews it inside the renewal window,
-    /// retries failures with backoff, logs each step through the LogSink (never key material). A second run on the
-    /// same manager while one is running returns at once.
+    /// Obtain or renew until aborted, retry with backoff and log without key material. Concurrent calls return
+    /// immediately.
     pub async fn run(self: Arc<Self>) {
         if self.running.swap(true, Ordering::SeqCst) {
             self.log(format_args!("the certificate loop is already running"));

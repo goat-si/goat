@@ -1,13 +1,8 @@
-//! Host storage usage scanner and person-approved compaction consent guard.
-//!
-//! Scans `<data_dir>` without traversing symlinks and classifies known host storage areas. `Removable`
-//! are rotated log files, and, only when a person names them, removed worktrees in the trash and
-//! what the storage cleanup ([crate::reclaim]) finds unused. GOAT's own temp folders are reported as needing a
-//! person's attention: GOAT 1 offered one only after proving nothing used it (thread bindings, other
-//! servers, process working directories; `storageScan.ts` @916b5ccc1b2), which GOAT 2 cannot prove.
-//! Deletions require a single-use, time-bounded, digest-bound person approval ticket. A rotated
-//! log's token binds its file identity (device, inode, length, modification and change times), and
-//! deletion re-checks that identity through a no-follow handle on `logs/` right before unlinking.
+//! Scan without following symlinks. Single-use, expiring, digest-bound approval covers rotated
+//! logs and explicitly selected trashed worktrees or unused [crate::reclaim] entries. Recheck
+//! log identity through a no-follow `logs/` handle before unlinking. Temporary folders stay
+//! report-only because GOAT 2 lacks GOAT 1's proof of no thread bindings, servers or working
+//! directories (`storageScan.ts` @916b5ccc1b2).
 
 use std::collections::HashMap;
 use std::path::PathBuf;

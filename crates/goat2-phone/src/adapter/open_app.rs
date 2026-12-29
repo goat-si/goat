@@ -1,20 +1,13 @@
-//! `phone.openApp` settles from the live foreground app (#6349).
-//!
-//! On a physical iPhone an app switch can outlast the daemon's own call, so `openApp` came back
-//! as a transport error (`unknown_outcome`, session tainted) even when the app had come to the
-//! front. When the launch outcome is uncertain, the host reads the foreground app once, bounded by
-//! [`OPEN_APP_VERIFY_TIMEOUT`]: the requested app in front of a device that explicitly reports
-//! unlocked, read from the same daemon instance the launch went to, settles the call as done (with
-//! the activation time); anything else (no lock answer, another daemon, another app) keeps the
-//! uncertain outcome and its taint.
-//! A launch that answered done reports its activation time too.
+//! Physical iPhone launches can outlast `phone.openApp` (#6349). Resolve uncertain delivery with
+//! one foreground read within [`OPEN_APP_VERIFY_TIMEOUT`]. Require the launch daemon to confirm the
+//! requested app and an unlocked device, otherwise preserve uncertainty and taint. Both direct and
+//! verified success report activation time.
 
 use std::time::{Duration, Instant};
 
 use super::live_evidence::LiveEvidence;
 use super::*;
 
-/// Bound of the foreground read that settles an uncertain `openApp`.
 pub(crate) const OPEN_APP_VERIFY_TIMEOUT: Duration = Duration::from_secs(8);
 
 fn millis(d: Duration) -> u64 {
@@ -28,8 +21,6 @@ fn nonempty(bundle: Option<String>) -> Option<String> {
 }
 
 impl Goat2PhoneAdapter {
-    /// Settles the sidecar's answer to `openApp(bundle_id)` sent at `started` to the daemon
-    /// `dispatch_peer` (see module docs).
     pub(super) async fn settle_open_app(
         &self,
         target: &CommandTarget,
@@ -88,8 +79,7 @@ impl Goat2PhoneAdapter {
         }
     }
 
-    /// The live foreground app, lock flag and answering daemon, from `probe_foreground` when the
-    /// daemon offers it, else from a background observe. `None` when neither names an app.
+    /// Probe foreground, lock and peer or use a background read. No named app means `None`.
     async fn read_live_foreground(
         &self,
         target: &CommandTarget,

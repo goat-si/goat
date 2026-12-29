@@ -1,15 +1,11 @@
-//! Go encoding/json Unmarshal rules for decoding a parsed [Value] into Rust fields.
-//!
-//! Go reference: encoding/json/decode.go (object, array, literalStore and indirect). A null leaves a
-//! string, bool or number unchanged and resets a pointer, slice or map; a slice decodes into its backing
-//! array ([GoSlice]); a pointer to a struct and a map keep what an earlier duplicate member put there.
+//! Go field decoding (`encoding/json/decode.go`). `null` preserves scalar fields and resets pointers,
+//! slices and maps. Duplicate fields reuse struct pointers, maps and [GoSlice] backing arrays.
 
 use super::gojson::{Error, Value, field_matches};
 use std::collections::BTreeMap;
 
 /// A Go field type decoded with encoding/json's rules.
 pub trait GoDecode {
-    /// Decode value into self as Go's decoder does for this field type.
     fn go_decode(&mut self, value: &Value) -> Result<(), Error>;
 }
 
@@ -67,10 +63,8 @@ impl GoDecode for u64 {
     }
 }
 
-/// A Go slice as encoding/json decodes into it: nil, or a length over a backing array. A later duplicate member
-/// decodes into the same backing array (decode.go array: SetLen, then Grow, which keeps the old elements up to the
-/// old capacity), so elements beyond the length a shorter duplicate left come back when a longer one follows.
-/// An empty array makes a new empty slice and null makes it nil; both drop the backing array.
+/// Duplicates reuse backing storage (`decode.go`), so a longer array can expose elements hidden
+/// by a shorter one. Both `[]` (empty) and `null` (nil) discard that storage.
 #[derive(Clone, Default)]
 pub struct GoSlice<T> {
     backing: Vec<T>,
@@ -78,7 +72,6 @@ pub struct GoSlice<T> {
 }
 
 impl<T> GoSlice<T> {
-    /// A nil slice.
     pub fn nil() -> Self {
         Self {
             backing: Vec::new(),
@@ -96,7 +89,6 @@ impl<T> GoSlice<T> {
         self.as_slice().unwrap_or_default()
     }
 
-    /// The slice is nil.
     pub fn is_nil(&self) -> bool {
         self.len.is_none()
     }
@@ -133,7 +125,6 @@ impl<T: std::fmt::Debug> std::fmt::Debug for GoSlice<T> {
     }
 }
 
-/// nil encodes as null, as json.Marshal writes a nil slice.
 impl<T: serde::Serialize> serde::Serialize for GoSlice<T> {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         self.as_slice().serialize(serializer)
@@ -155,8 +146,6 @@ impl<T: GoDecode + Default> GoDecode for GoSlice<T> {
                 Ok(())
             }
             Value::Array(items) => {
-                // Element i decodes into backing element i: the old value when an earlier duplicate wrote it, the
-                // zero value past everything written so far.
                 for (i, item) in items.iter().enumerate() {
                     if i == self.backing.len() {
                         self.backing.push(T::default());
@@ -171,8 +160,7 @@ impl<T: GoDecode + Default> GoDecode for GoSlice<T> {
     }
 }
 
-/// Go map[string]int64: None is a nil map. Members merge into the map an earlier duplicate made;
-/// each value starts from zero, so a null value stores 0.
+/// `map[string]int64` merges duplicates. `None` means nil and a `null` entry stores zero.
 impl GoDecode for Option<BTreeMap<String, i64>> {
     fn go_decode(&mut self, value: &Value) -> Result<(), Error> {
         match value {

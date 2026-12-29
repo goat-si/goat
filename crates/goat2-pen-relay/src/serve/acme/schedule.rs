@@ -1,16 +1,7 @@
-//! When to renew and how long to wait after a failure.
-//!
-//! renew_at is domainRenewal.next (golang.org/x/crypto v0.58.0 acme/autocert/renewal.go:143-159) for the relay's
-//! Manager, which leaves RenewBefore at zero: the threshold is the lesser of 30 days and a third of the certificate's
-//! lifetime (30 days for Let's Encrypt's 90-day certificates, 2 days for 6-day ones), less a jitter of up to a
-//! tenth of the threshold, capped at one hour. Go draws the jitter from math/rand; here the caller passes a
-//! uniform draw in [0, 1) so tests can fix it.
-//!
-//! After a failed renewal while the certificate is still valid, Go waits 30 minutes plus up to 30 more
-//! (renewal.go:76-80). Without a valid certificate Go retries on the next ClientHello at least createCertRetryAfter
-//! (1 minute, autocert.go:41-45) after the failure; the background loop here starts there and doubles each
-//! consecutive failure up to the renewal wait, so a CA outage or a broken DNS record does not use up Let's
-//! Encrypt's failed-validation limit (5 per hour per account and host).
+//! Renew within the smaller of 30 days and one third of lifetime, minus uniform jitter up to 10% of that window
+//! or one hour, whichever is less (`renewal.go:143-159`). Retry in 30–60 minutes while valid
+//! (`renewal.go:76-80`). Without a valid certificate, double from one minute (`autocert.go:41-45`) up to the
+//! renewal wait to limit repeated CA validation failures.
 
 use std::time::{Duration, SystemTime};
 

@@ -20,34 +20,24 @@ pub use policy_url::{
     UrlValidationError, ValidatedOpenUrl, is_hard_blocked_scheme, validate_open_url,
 };
 
-// ---------------------------------------------------------------------------
-// Privacy Curtain Gate
-// ---------------------------------------------------------------------------
+// Unrelated devices must not invalidate each other's captures.
 
 /// Shared Privacy Curtain Gate blocking outbound frames and mutations globally or per device.
-///
-/// Every transition (global, observation or hold; raise or clear) runs under one transition
-/// lock and moves an epoch inside it: a global one the global epoch, one of a device that device's
-/// own. [`PrivacyCurtainGate::snapshot`] reads state and both epochs under the same lock. Two
-/// snapshots of a device with the same [CurtainEpoch] therefore prove that nothing concerning that
-/// device happened in between, even a curtain that was raised and cleared again (ABA), while a
-/// transition of another device does not show.
+/// Each transition advances its epoch under the same lock as [`PrivacyCurtainGate::snapshot`].
+/// Equal [CurtainEpoch] values for one device exclude even a raise followed by a clear.
 #[derive(Debug, Default)]
 pub struct PrivacyCurtainGate {
     global: AtomicBool,
     observation_devices: Mutex<BTreeSet<String>>,
     manual_holds: Mutex<BTreeMap<String, usize>>,
     global_epoch: AtomicU64,
-    /// Transitions of each device, by [curtain_key]. Entries stay: a removed one would start again
-    /// at 0 and could hide a raise and clear.
+    /// Keep [curtain_key] entries forever so resetting to zero cannot hide transitions.
     device_epochs: Mutex<BTreeMap<String, u64>>,
     transitions: Mutex<()>,
     /// How often everything, and each device (in lowercase), was paused or stopped.
     stops: Mutex<(u64, BTreeMap<String, u64>)>,
-    /// How often each device was found paused with nobody known to have paused it. Kept apart from [Self::stops]: such a pause
-    /// may be lifted automatically, and only a stop somebody made may end that.
+    /// Track unattributed pauses separately so only a deliberate stop can veto recovery.
     unexplained: Mutex<BTreeMap<String, u64>>,
-    /// Shared by every adapter on one sidecar, as the curtain is.
     pub(crate) pauses: crate::adapter::SharedPauses,
 }
 
@@ -56,16 +46,14 @@ fn curtain_key(device_id: &str) -> String {
     device_id.trim().to_ascii_lowercase()
 }
 
-/// The transitions that concern one device so far. Both counters only grow. Compare whole values:
-/// the global counter alone misses a curtain of the device itself.
+/// Compare both monotonic counters. The global epoch misses device-only transitions.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct CurtainEpoch {
     pub global_epoch: u64,
     pub device_epoch: u64,
 }
 
-/// Curtain state and transition epoch for one device, read atomically with respect to every
-/// transition (see [`PrivacyCurtainGate::snapshot`]).
+/// State and both epochs read atomically by [`PrivacyCurtainGate::snapshot`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CurtainSnapshot {
     pub active: bool,
@@ -127,10 +115,8 @@ impl PrivacyCurtainGate {
         epochs.get(&curtain_key(device_id)).copied().unwrap_or(0)
     }
 
-    /// Reads whether the curtain is active for `device_id` together with its transition epoch,
-    /// atomically with respect to every transition. A caller that releases pixels captured
-    /// between two snapshots must require both to be inactive with equal epochs; the second
-    /// snapshot is the linearization point of that release.
+    /// Release pixels only if both snapshots bracketing capture are inactive with equal epochs. The
+    /// second atomic snapshot is the release's linearization point.
     pub fn snapshot(&self, device_id: &str) -> CurtainSnapshot {
         let _transition = self.lock_transitions();
         CurtainSnapshot {
@@ -142,8 +128,7 @@ impl PrivacyCurtainGate {
         }
     }
 
-    /// Counts a pause or emergency stop of one device, or of all of them. Every adapter on one
-    /// sidecar shares this gate, so a resume made through one notices a stop made through another.
+    /// Share pause and stop counts so resumes notice stops made through other adapters.
     pub(crate) fn count_stop(&self, device_id: Option<&str>) {
         let mut stops = self.stops.lock().unwrap_or_else(|e| e.into_inner());
         match device_id {
@@ -152,7 +137,6 @@ impl PrivacyCurtainGate {
         }
     }
 
-    /// The stops of everything and of this device so far.
     pub(crate) fn stops_of(&self, device_id: &str) -> (u64, u64) {
         let stops = self.stops.lock().unwrap_or_else(|e| e.into_inner());
         let one = stops.1.get(&curtain_key(device_id));
@@ -241,9 +225,7 @@ impl PrivacyCurtainGate {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Emergency stop report
-// ---------------------------------------------------------------------------
+// A global stop can report individual device errors.
 
 /// Error recorded for a specific device during `emergency_stop_all`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -253,7 +235,6 @@ pub struct EmergencyStopDeviceError {
     pub error: String,
 }
 
-/// Structured report returned by `emergency_stop_all`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EmergencyStopReport {
@@ -264,12 +245,9 @@ pub struct EmergencyStopReport {
     pub errors: Vec<EmergencyStopDeviceError>,
 }
 
-// ---------------------------------------------------------------------------
-// Policy guard & taint tracker
-// ---------------------------------------------------------------------------
+// Policy governs admission. An unknown action outcome taints the session.
 
-/// Default policy-neutral guard: enforces read-only until `allow_control` is granted
-/// and routes secret fills through `RequireSecret`.
+/// Read-only until `allow_control`. Secret fills require `RequireSecret`.
 #[derive(Debug, Clone, Default)]
 pub struct NeutralPolicyGuard;
 
@@ -300,14 +278,9 @@ impl PolicyGuard for NeutralPolicyGuard {
     }
 }
 
-/// Tier-A fail-closed sensitive-app policy guard for Phone Use.
-///
-/// Refuses mutations — and, when `block_read_on_denied` is true, observations — whenever the
-/// foreground app matches a hard-denied bundle ID or prefix (including owner custom additions),
-/// respecting owner exclusions only for non-immutable default apps, and delegating all other apps
-/// to [`NeutralPolicyGuard`]. Gated by the person's `blockSensitiveApps` choice
-/// ([Self::gated_by]), only the immutable Tier-0 floor and owner additions are denied while it
-/// is off.
+/// Deny mutations and optionally reads (`block_read_on_denied`) for protected IDs and prefixes.
+/// Exclusions cannot override immutable entries or owner additions. Delegate other apps to
+/// [`NeutralPolicyGuard`]. See [Self::gated_by] for opt-in behavior.
 #[derive(Debug, Clone)]
 pub struct DenylistPolicyGuard {
     denied_bundles: BTreeSet<String>,
@@ -319,8 +292,7 @@ pub struct DenylistPolicyGuard {
 }
 
 impl DenylistPolicyGuard {
-    /// Builds the default sensitive-app denylist (`block_read_on_denied = true`,
-    /// `fail_closed_on_unknown = true` for mutating calls).
+    /// Block denied reads and refuse mutations with unknown foreground by default.
     pub fn default_sensitive() -> Self {
         Self::with_owner_config(ProtectedAppsConfig::default())
     }
@@ -353,11 +325,8 @@ impl DenylistPolicyGuard {
         }
     }
 
-    /// Follows the person's `blockSensitiveApps` choice: while it is off, only the immutable Tier-0
-    /// floor (OS authentication, keychains, password managers, authenticators, OS wallets) and the
-    /// apps the person added to their own protected list are denied. The live list in `toggles`
-    /// counts on top of the one given at construction. A mutation still needs a known foreground
-    /// app either way.
+    /// With `blockSensitiveApps` off, still deny Tier-0 and owner additions. Combine live and
+    /// configured lists. Mutations always require a known foreground app.
     pub fn gated_by(mut self, toggles: Arc<PhoneGuardToggles>) -> Self {
         self.toggles = Some(toggles);
         self

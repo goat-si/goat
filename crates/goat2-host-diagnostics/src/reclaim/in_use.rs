@@ -1,5 +1,4 @@
-//! Which paths the person's own processes have open, run from or work in. An old file can still be
-//! in use: reading or executing it changes neither its write nor its change time.
+//! Open files, executables and working directories can be in use despite old mtime and ctime.
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;

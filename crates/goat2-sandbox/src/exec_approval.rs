@@ -287,9 +287,8 @@ impl AllowOnceGrant {
     }
 }
 
-/// Bounded registry enforcing single-use consumption, canonical CWD verification, login-shell
-/// SHA-256 verification, strict direct vs. login-shell type separation, and fresh approval IDs
-/// for unsandboxed retries.
+/// Bounded registry of single-use approvals bound to canonical CWD, execution mode and script
+/// digest.
 #[derive(Debug, Default)]
 pub struct AllowOnceRegistry {
     pending: HashMap<String, AllowOnceGrant>,
@@ -441,10 +440,7 @@ impl AllowOnceRegistry {
     }
 }
 
-/// Decouples human/policy approval-wait time from the command execution timeout.
-///
-/// The execution deadline (`exec_started_at + exec_timeout`) is ONLY armed once approval has been
-/// granted, so slow approval waits never truncate the command's execution budget.
+/// Start the execution deadline only after approval so waiting consumes no execution budget.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DecoupledExecDeadline {
     approval_wait_started_at: Instant,

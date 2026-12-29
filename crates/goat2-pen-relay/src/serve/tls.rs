@@ -1,8 +1,5 @@
-//! TLS for the public listener from `--cert`/`--key` (`relaycmd.go:563-572`: `tls.LoadX509KeyPair`, TLS 1.2 and
-//! up), and the server config both TLS modes share. `--autocert` builds its config in [`super::acme`].
-//!
-//! Go's `http.Server` also offers HTTP/2 over TLS; this listener offers HTTP/1.1 only (every relay route is
-//! HTTP/1.1, and WebSocket upgrades need it), so ALPN names `http/1.1` alone.
+//! Public TLS 1.2+ from `--cert` and `--key` (`relaycmd.go:563-572`) or [`super::acme`]. Static TLS advertises
+//! HTTP/1.1 only for WebSocket upgrades.
 
 use std::future::Future;
 use std::io::Read;
@@ -91,8 +88,7 @@ fn is_windows_device_or_pipe_path(path: &Path) -> bool {
         })
 }
 
-/// Opens `path` without blocking on FIFOs/named pipes/special files and verifies via the opened
-/// file descriptor/handle that it is strictly a regular file (eliminating stat-then-open TOCTOU).
+/// Open without blocking and check the handle for a regular file to avoid stat-then-open races.
 fn open_regular_pem_file(path: &Path) -> Result<std::fs::File, Error> {
     let file = {
         #[cfg(any(
@@ -232,8 +228,7 @@ fn load_key_pair_with_digests(
     Ok((ck, (cert_digest, key_digest)))
 }
 
-/// `tls.LoadX509KeyPair`: a PEM certificate chain and its PEM private key (PKCS#8, SEC1 or PKCS#1), checked to
-/// belong together. Errors read as Go's.
+/// Validate a PEM chain against its PKCS#8, SEC1 or PKCS#1 key with Go's errors.
 pub fn load_key_pair(cert_file: &Path, key_file: &Path) -> Result<Arc<CertifiedKey>, Error> {
     load_key_pair_with_digests(cert_file, key_file).map(|(ck, _)| ck)
 }
@@ -257,8 +252,7 @@ pub fn certified_key(cert_pem: &[u8], key_pem: &[u8]) -> Result<Arc<CertifiedKey
             "tls: failed to find any PEM data in certificate input".to_owned(),
         ));
     }
-    // Strictly reject truncated/unclosed PEM blocks, mixed non-certificate PEM sections, and any
-    // non-whitespace trailing/interleaved junk so a corrupt renewal can never be partially loaded.
+    // Reject incomplete or mixed PEM and stray bytes so corrupt renewals cannot load partially.
     if begin_cert_count != end_cert_count || begin_cert_count != certs.len() {
         return Err(Error::Config(
             "tls: failed to parse certificate PEM".to_owned(),
@@ -316,14 +310,8 @@ struct ReloadState {
     last_io_error_logged: bool,
 }
 
-/// Thread-safe hot-reloading TLS certificate resolver for `--cert`/`--key` files.
-///
-/// Serves the currently active valid certificate to every client using wait-free double-buffered
-/// slot reads (`try_read` across two slots; the serialized writer only ever mutates the inactive
-/// slot), and reloads updated cert/key files off the handshake thread via `watch()` (periodic
-/// `spawn_blocking` + SIGHUP) or explicit [`Self::reload`]. If a reload encounters missing,
-/// partial, malformed, non-regular (e.g. FIFO), or mismatched files, the last valid certificate
-/// remains active so in-flight and new connections never fail.
+/// Handshakes read in-memory slots while one writer updates the inactive slot. Periodic checks, SIGHUP and
+/// [`Self::reload`] keep the last valid pair on missing, partial, malformed, nonregular or mismatched files.
 pub struct ReloadingCertResolver {
     cert_file: PathBuf,
     key_file: PathBuf,
@@ -385,8 +373,7 @@ impl ReloadingCertResolver {
     }
 
     fn store_cert(&self, ck: Arc<CertifiedKey>) {
-        // Always called under `self.reload_state` mutex, so only one writer mutates the inactive
-        // slot before publishing via `Release` store.
+        // Serialize writers under `self.reload_state` before publishing the inactive slot with Release ordering.
         let next = 1 - self.active.load(Ordering::Acquire);
         match self.slots[next].write() {
             Ok(mut guard) => *guard = ck,
@@ -395,10 +382,8 @@ impl ReloadingCertResolver {
         self.active.store(next, Ordering::Release);
     }
 
-    /// Check the certificate and key files on disk and swap in the new pair when their content
-    /// digests changed and parse cleanly. Returns `Ok(true)` if the certificate was swapped,
-    /// `Ok(false)` if unchanged (or already known-failed with identical bytes), and `Err` on a
-    /// newly observed failure while keeping the previous valid certificate active.
+    /// Return true on swap, false on unchanged or previously rejected bytes. Report new failures while retaining
+    /// the valid pair.
     pub fn check_and_reload(&self) -> Result<bool, Error> {
         let mut state = match self.reload_state.lock() {
             Ok(guard) => guard,
@@ -407,8 +392,7 @@ impl ReloadingCertResolver {
         self.check_and_reload_locked(&mut state, false)
     }
 
-    /// Force an immediate reload (e.g. on SIGHUP). Keeps the previous valid certificate active
-    /// if reading or validation fails.
+    /// Force immediate reload and preserve the valid certificate on failure.
     pub fn reload(&self) -> Result<(), Error> {
         let mut state = match self.reload_state.lock() {
             Ok(guard) => guard,
@@ -506,8 +490,7 @@ impl ReloadingCertResolver {
 
 impl ResolvesServerCert for ReloadingCertResolver {
     fn resolve(&self, _hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
-        // Pure non-blocking in-memory read: disk I/O and PEM parsing run strictly off the
-        // handshake thread via `watch()` (periodic `spawn_blocking` + SIGHUP) or explicit reload.
+        // Keep disk I/O and PEM parsing off the handshake thread.
         Some(self.current_cert())
     }
 }
@@ -526,8 +509,7 @@ pub fn server_config(
     Ok(Arc::new(cfg))
 }
 
-/// Build a hot-reloading TLS server config for `--cert`/`--key` and return both the config and its
-/// resolver handle (for SIGHUP/periodic watching).
+/// Return the TLS config and its resolver for SIGHUP and periodic reloads.
 pub fn reloading_server_config(
     cert_file: &Path,
     key_file: &Path,

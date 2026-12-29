@@ -1,5 +1,4 @@
-//! Linux Bubblewrap (`bwrap`) memfd + FD-pinned mount staging and `exec` launcher
-//! (`cfg(target_os = "linux")`).
+//! Stage sealed memfds and pinned mounts for Bubblewrap.
 
 #![cfg(target_os = "linux")]
 
@@ -19,11 +18,8 @@ use crate::linux::SeccompArch;
 use crate::policy::SandboxPolicy;
 use crate::unix_paths::validate_resolved_write_os_path;
 
-/// Materialize sealed, rewound memfds and FD-pinned mount descriptors for `plan`, then `exec`
-/// `bwrap --args 3 -- <program> <args...>`.
-///
-/// Must be called on Linux AFTER `close_extra_fds` and WITHOUT calling `apply_linux` first
-/// (since `apply_linux` blocks `unshare`/`mount` needed by `bwrap`).
+/// Exec Bubblewrap with sealed, rewound memfds and pinned mounts after `close_extra_fds`. Skip
+/// `apply_linux` because it blocks the required `unshare` and `mount` calls.
 pub fn exec_bwrap_sandbox(
     policy: &SandboxPolicy,
     homes: &[String],
@@ -77,8 +73,7 @@ pub fn exec_bwrap_sandbox(
         first.payload = updated_args_payload;
     }
 
-    // First materialize every descriptor into a high staging fd above all target fds (and above
-    // `status_fd`) so no `dup2` can clobber another pending staging descriptor.
+    // Stage above every target and `status_fd` so `dup2` cannot clobber pending descriptors.
     let max_reserved_fd = plan
         .fd_bindings
         .iter()
@@ -186,7 +181,6 @@ pub fn exec_bwrap_sandbox(
                     });
                 }
                 let raw_fd = move_to_staging(raw_fd, &staged)?;
-                // Write payload in full.
                 let mut written = 0;
                 while written < binding.payload.len() {
                     let n = unsafe {
@@ -207,7 +201,6 @@ pub fn exec_bwrap_sandbox(
                     }
                     written += n as usize;
                 }
-                // Rewind to offset 0 and seal against further mutation.
                 if unsafe { libc::lseek(raw_fd, 0, libc::SEEK_SET) } < 0 {
                     let err = io::Error::last_os_error();
                     unsafe { libc::close(raw_fd) };
@@ -227,8 +220,7 @@ pub fn exec_bwrap_sandbox(
         }
     }
 
-    // Re-verify every cached file_mask parent (dev, ino) AND every mount ancestor chain right
-    // before dup2/exec so any parent-directory swap or symlink replacement fails closed.
+    // Recheck mask parents and mount ancestors just before dup2/exec to catch swaps.
     for entry in &plan.file_mask_entries {
         if let Err(err) = verify_file_mask_parent_identity(&entry.target, entry.parent_identity) {
             close_all(&staged);

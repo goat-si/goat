@@ -465,13 +465,11 @@ enum CandidateCheck {
 /// Why a server with this home is a stray, or None when its home or age protects it.
 fn reason_of(base_dir: &str, temp_roots: &[PathBuf], age_ms: u64) -> Option<StrayReason> {
     let base_path = Path::new(base_dir);
-    // Defense-in-depth: never resolve relative paths against the scanner's CWD, or a live
-    // server running from another working directory would be misclassified as `home_deleted`.
+    // A relative home may exist under the server's working directory.
     if !base_path.is_absolute() {
         return None;
     }
-    // Fail closed on EACCES / IO errors: treat an unreadable home as present so a live
-    // server whose directory cannot be probed is never classified as `home_deleted`.
+    // Only confirmed absence qualifies. Permission and I/O errors prove nothing.
     let home_exists = base_path.try_exists().unwrap_or(true);
     let resolved_home = if home_exists {
         fs::canonicalize(base_path).unwrap_or_else(|_| base_path.to_path_buf())

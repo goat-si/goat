@@ -1,5 +1,4 @@
-//! Identifier checks the push service, its store and its handlers share. All are byte checks over ASCII, as in Go
-//! (a string with any non-ASCII byte fails each of them).
+//! Push handlers, service and store accept only ASCII identifiers.
 
 /// `maxAccountIDLen` and `maxEntitlementClaimLen` (`entitlement.go:22-25`).
 const MAX_ID_LEN: usize = 128;
@@ -8,8 +7,8 @@ fn id_byte(c: u8) -> bool {
     c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b'.' | b':')
 }
 
-/// `ValidAccountID` (`entitlement.go:56-72`): 1..=128 bytes, the first in [A-Za-z0-9], the rest in
-/// [A-Za-z0-9._:-], no "..". A private port: P3-C owns the entitlement code, and the wiring may switch to its copy.
+/// `ValidAccountID` (`entitlement.go:56-72`) allows 1–128 bytes. Start with an alphanumeric, then allow
+/// alphanumerics and `._:-` without `..`.
 pub(crate) fn valid_account_id(id: &str) -> bool {
     let b = id.as_bytes();
     match b.first() {
@@ -20,8 +19,7 @@ pub(crate) fn valid_account_id(id: &str) -> bool {
     }
 }
 
-/// `ValidJTI` (`entitlement.go:75-87`): 1..=128 bytes of [A-Za-z0-9._:-], no "..". A private port of P3-C's
-/// function (push event ids use it, `push.go:1517-1518`); the wiring PR dedupes the two.
+/// Event IDs allow 1–128 bytes of `[A-Za-z0-9._:-]` without `..` (`entitlement.go:75-87`, `push.go:1517-1518`).
 pub(crate) fn valid_jti(id: &str) -> bool {
     !id.is_empty() && id.len() <= MAX_ID_LEN && !id.contains("..") && id.bytes().all(id_byte)
 }
@@ -53,14 +51,12 @@ pub(crate) fn valid_push_env(s: &str) -> bool {
         || s == crate::extensions::push::provider::PUSH_ENV_SANDBOX
 }
 
-/// `validPushToken` (`push.go:1524-1536`): 1..=512 bytes of [A-Za-z0-9._:-] (APNs hex tokens, FCM registration
-/// tokens).
+/// APNs or FCM token of 1–512 bytes in `[A-Za-z0-9._:-]` (`push.go:1524-1536`).
 pub(crate) fn valid_push_token(s: &str) -> bool {
     !s.is_empty() && s.len() <= 512 && s.bytes().all(id_byte)
 }
 
-/// `validPushOpaqueID` (`push_http.go:75-87`): a thread, bot or environment id: 1..=128 bytes of [A-Za-z0-9._-],
-/// not starting with '.', no "..".
+/// 1–128 bytes of `[A-Za-z0-9._-]`, no leading dot or `..` (`push_http.go:75-87`).
 pub(crate) fn valid_push_opaque_id(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= MAX_ID_LEN

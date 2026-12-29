@@ -1,5 +1,4 @@
-//! What one entry holds and when it was last used, and its removal: aside, checked again, deleted.
-//! Whatever cannot be read completely, or holds something a removal must not touch, is kept.
+//! Recheck entries after moving them aside. Keep protected and incompletely read trees.
 
 use std::fs;
 use std::io;
@@ -50,16 +49,14 @@ pub(super) struct Tree {
     pub id: (u64, u64),
 }
 
-/// Whether reading a file counts as using it. Not where the cleanup itself reads the files: its own
-/// look would make them used again each time, and they would never go.
+/// Ignore access times where cleanup reads would keep entries alive indefinitely.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Reads {
     Count,
     Ignore,
 }
 
-/// The newest of an entry's times. `renamed`: this module just renamed it, which sets the change
-/// time, so that one says nothing.
+/// Exclude ctime after our own rename because the rename updates it.
 fn times(meta: &fs::Metadata, renamed: bool, reads: Reads) -> SystemTime {
     let mut newest = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
     #[cfg(unix)]
@@ -120,8 +117,7 @@ pub(super) fn inspect(path: &Path, renamed: bool, reads: Reads) -> io::Result<Tr
     walk(path, renamed, reads, false)
 }
 
-/// As [inspect] for an entry a person chose to delete: a checkout or a socket in it is no reason to
-/// keep it, another file system or a part that cannot be read still is.
+/// Explicit selection permits checkouts and sockets but still rejects mounts and read errors.
 pub(super) fn inspect_chosen(path: &Path) -> io::Result<Tree> {
     walk(path, false, Reads::Count, true)
 }
@@ -200,13 +196,9 @@ pub(super) fn aside_name(root: &Path) -> PathBuf {
     root.join(format!("{ASIDE_PREFIX}{}", uuid::Uuid::new_v4().simple()))
 }
 
-/// Moves `path`, an entry that was `checked` before, to its private name `aside`, where nothing
-/// can open it by its old name any more, and reads it again. It stays aside only when it is the
-/// same entry and nothing in it was used since; otherwise it goes back.
-///
-/// On Unix, when `path` lies beneath `aside.parent()`, every intermediate directory from
-/// `aside.parent()` down to `path.parent()` is opened step-by-step with `O_NOFOLLOW | O_DIRECTORY`
-/// and moved via `renameat`, preventing symlink-traversal TOCTOU attacks.
+/// Recheck identity, eligibility and last use after moving `path` aside. Restore on mismatch.
+/// On Unix, anchor `renameat` below `aside.parent()` by opening each intermediate directory
+/// with `O_NOFOLLOW | O_DIRECTORY` to prevent symlink swaps.
 pub(super) fn set_aside(
     path: &Path,
     aside: &Path,
@@ -328,9 +320,8 @@ mod anchored {
         Ok(out)
     }
 
-    /// Opens `root` and walks each intermediate component of `path` beneath `root` with
-    /// `O_NOFOLLOW | O_DIRECTORY`. When `create_missing` is true, absent intermediate directories
-    /// are created via `mkdirat` without ever following a symlink.
+    /// Walk beneath `root` with `O_NOFOLLOW | O_DIRECTORY`, optionally creating missing
+    /// parents with `mkdirat`.
     pub(super) fn open_parent(
         root: &Path,
         path: &Path,
@@ -514,9 +505,7 @@ mod anchored {
         }
     }
 
-    /// Fallback when `put_back` cannot traverse back to `path` without symlinks: rename `aside`
-    /// inside `aside.parent()` to a `.goat-kept-*` name so later passes never treat it as
-    /// checked-and-deletable `.goat-reclaim-*`.
+    /// If safe traversal fails, mark the entry `.goat-kept-*` in place to prevent later deletion.
     pub(super) fn keep_in_root(aside: &Path) -> io::Result<()> {
         let root = aside
             .parent()
@@ -558,8 +547,7 @@ fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
     fs::rename(from, to)
 }
 
-/// Never over something that took the name meanwhile: then the entry stays beside it, under a name
-/// no later pass treats as checked.
+/// If the original name is taken, keep both files under distinct names outside cleanup.
 pub(super) fn put_back(aside: &Path, path: &Path) {
     #[cfg(unix)]
     {
@@ -583,8 +571,7 @@ pub(super) fn put_back(aside: &Path, path: &Path) {
     }
 }
 
-/// Puts back an entry from an interrupted check, creating absent intermediate directories inside
-/// `aside.parent()` without ever following symlinks.
+/// Recover interrupted moves, recreating missing parents beneath the root without links.
 pub(super) fn put_back_creating_parents(aside: &Path, path: &Path) -> io::Result<()> {
     #[cfg(unix)]
     {

@@ -52,8 +52,7 @@ struct Ids {
     span: [u8; 8],
 }
 
-/// What the layer looks at: GOAT's own spans from info up, and every warning and error. Its own are left out, so a
-/// failing export never reports itself.
+/// Observe GOAT spans at info or above and all warnings and errors. Exclude OTLP to avoid loops.
 fn exports(meta: &Metadata<'_>) -> bool {
     let own = meta
         .target()
@@ -76,7 +75,7 @@ impl OtlpLayer {
         Self { queue, counters }
     }
 
-    /// The layer with the filter it needs: only what [exports] takes, whatever other layers show.
+    /// Filter exports independently of the other layers.
     pub fn filtered<S: Subscriber + for<'a> LookupSpan<'a>>(self) -> impl Layer<S> {
         self.with_filter(filter_fn(exports).with_max_level_hint(LevelFilter::INFO))
     }

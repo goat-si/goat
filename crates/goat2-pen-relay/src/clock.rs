@@ -1,8 +1,5 @@
-//! The wall clock behind revocation TTLs, owner slot leases, entitlement times, WS ticket expiry and the meter's UTC
-//! month and day (Go's `Server.Now`, `relayserver.go:228-229`, and `EntitlementVerifier.now`). Timers and
-//! timeouts use tokio's clock instead, so tests drive them with `tokio::time::pause`.
-//!
-//! Owner: P3-0, then the P3-A integrator.
+//! Wall time drives leases, expiries and metering (`Server.Now`, `relayserver.go:228-229`,
+//! `EntitlementVerifier.now`). Timers use Tokio's independently pausable clock.
 
 use std::time::SystemTime;
 

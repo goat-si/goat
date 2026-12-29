@@ -21,10 +21,7 @@ impl StrayReason {
     }
 }
 
-/// Internal process-table row parsed from `ps`.
-///
-/// Intentionally does not implement `Serialize`, and its `Debug` representation masks `command`
-/// so raw process arguments can never leak into logs or wire payloads.
+/// `ps` row with no `Serialize` implementation. `Debug` masks command arguments.
 #[derive(Clone, PartialEq, Eq)]
 pub struct ProcessRow {
     pub pid: u32,

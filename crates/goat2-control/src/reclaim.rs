@@ -1,10 +1,5 @@
-//! Home takes leadership back (PRD home.md "원래 대장이 돌아옴"): once Home has been answering for
-//! 5 minutes, the leader hands over with openraft's `transfer_leader`. If Home dropped out again
-//! within the last 10 minutes, the leader waits (keepalived `preempt_delay` style, OKD default
-//! 300 s).
-//!
-//! The policy is pure ([`HomeReclaim`]); `run_home_reclaim`, started by every
-//! [`crate::ControlNode`], feeds it from the leader's metrics.
+//! [`HomeReclaim`] hands leadership back after five minutes of responses from Home.
+//! A repeat outage delays transfer for ten minutes.
 
 use std::collections::VecDeque;
 use std::time::Duration;
@@ -21,10 +16,8 @@ pub const RECLAIM_STABLE: Duration = Duration::from_secs(5 * 60);
 pub const FLAP_WINDOW: Duration = Duration::from_secs(10 * 60);
 /// How often the leader looks.
 pub const RECLAIM_CHECK: Duration = Duration::from_secs(1);
-/// After a hand-over attempt, a Home that is still ready is tried again within this window
-/// without another 5 minutes: openraft gives a transfer one election timeout to complete
-/// (openraft 0.10.1 `engine/handler/leader_handler/mod.rs:187`), and over a slow relay the
-/// TransferLeader broadcast plus the vote round can miss it, after which the stand-in may win again.
+/// Retry a ready Home without another five-minute wait. Over a slow relay,
+/// transfer and voting can exceed openraft's one-election-timeout deadline.
 pub const RETRY_WINDOW: Duration = Duration::from_secs(120);
 /// Least time between two hand-over attempts (a failed one redirects writes for up to an election
 /// timeout).
@@ -80,12 +73,9 @@ pub struct HomeReclaim {
 }
 
 impl HomeReclaim {
-    /// One look at `now` (any monotonic clock). Returns true when the leader should hand over now.
-    ///
-    /// Only Home not answering counts as a drop; lagging behind while answering does not (it only
-    /// delays the hand-over until Home is `ready`). Home being off when this leader took over is
-    /// the outage that made it leader and does not count; a drop after Home came back does, and
-    /// holds the hand-over for [`FLAP_WINDOW`].
+    /// On a monotonic clock, return whether to hand over now. Only silence after Home
+    /// returns triggers [`FLAP_WINDOW`]. Initial downtime and replication lag delay
+    /// readiness without counting as drops.
     pub fn observe(&mut self, now: Duration, seen: HomeSeen) -> bool {
         if self.about != Some((seen.home, seen.term)) {
             let retry = self.retry.filter(|(home, _, _)| *home == seen.home);
@@ -198,17 +188,11 @@ impl HomeReclaim {
     }
 }
 
-/// Runs for the life of a node; acts only while this node leads and Home is another voter.
-/// While it does not (a follower, Home leading itself, no Home set) it sleeps until the node's
-/// metrics change in a way that could start a hand-back ([`hand_back_inputs`]), and looks at most
-/// once per [`RECLAIM_CHECK`] (Perf-R8: an idle record no longer wakes it every second).
-///
-/// `ack_within` decides "answering": the election timeout plus two heartbeats (an ack's age
-/// sawtooths up to one heartbeat plus a round trip, and over a relay plus the 1 s look, so a
-/// tighter bound counts ordinary jitter as a drop and holds the hand-over for 10 minutes).
-/// "ready" needs an ack within two heartbeats. openraft
-/// redirects writes while a transfer is pending and elects anew if it times out, so a Home that
-/// vanishes right after its last ack costs one election, not a stuck record.
+/// Check at most once per [`RECLAIM_CHECK`] while leading with another voter as Home.
+/// Otherwise sleep until [`hand_back_inputs`] change.
+/// Allow an election timeout plus two heartbeats for replies so relay jitter cannot
+/// trigger the flap window. Transfer requires a fresher ack within two heartbeats.
+/// A lost transfer costs one election.
 pub(crate) async fn run_home_reclaim(
     id: NodeId,
     raft: Raft,

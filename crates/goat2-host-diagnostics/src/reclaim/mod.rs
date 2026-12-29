@@ -1,17 +1,10 @@
-//! Automatic and requested removal of what agents leave behind in GOAT's data folder: their temp
-//! folders, build caches in their scratch folders, the provider's own logs, and provider conversations
-//! nothing names.
-//!
-//! **What may go.** An entry goes when nothing in it was written, changed or read for its area's
-//! limit, or earlier (oldest first, never within a day) while the area is above its high mark or the
-//! disk is low, down to the low mark. An entry that is in use, holds a Git checkout, a socket or
-//! another file system, or cannot be read completely, stays. Each is moved aside and checked again
-//! before it is deleted ([tree]).
-//!
-//! **It always gets there.** What a pass did is kept in `storage-reclaim.json`, so a restart goes on
-//! where the last host stopped. Load holds a pass back at most [MAX_HELD] times in a row, and not at
-//! all above the high mark or on a low disk. Memory, heat and stalls hold it longer, but not for ever. An area with work left and no progress for
-//! [STALLED_AFTER] passes is a warning in the host diagnostics.
+//! Reclaim idle agent temp folders, scratch caches, provider logs and unreferenced conversations.
+//! Above the high mark or on low disk, work oldest first toward the low mark, respecting the
+//! one-day minimum. Automatic passes skip active or unreadable trees, Git checkouts, sockets
+//! and mount boundaries. Move each entry aside and recheck before deletion (`tree`).
+//! Resume from `storage-reclaim.json`. Load can defer [MAX_HELD] passes unless above the high
+//! mark or low on disk. Memory, heat and stalls have a longer bounded delay. Diagnostics warn
+//! after [STALLED_AFTER] passes with work remaining and no progress.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
@@ -62,12 +55,10 @@ pub struct Reclaimer {
     report: Mutex<ReclaimReport>,
     /// One pass or request at a time.
     running: Mutex<()>,
-    /// Held while worktree trash is moved aside and checked, and while a pass clears what is aside. Not
-    /// `running`: a person does not wait for a whole pass to empty the trash.
+    /// Lock only trash moves, checks and cleanup so emptying trash needn't wait for a full pass.
     trash: Mutex<()>,
     context: std::sync::OnceLock<ContextFn>,
-    /// Conversations the last look for names kept because something names them. The look runs once a day,
-    /// and the passes until the next one go on with these.
+    /// Retain referenced conversations between daily scans.
     still_named: Mutex<Vec<(PathBuf, String)>>,
     in_use: InUseFn,
     rules: fn(Area) -> Rules,
@@ -197,8 +188,7 @@ impl Reclaimer {
         });
     }
 
-    /// Every entry of `area` that may be removed, oldest first, and whether the list is complete. It
-    /// has no time limit: a list cut short at the same place each time would never reach the rest.
+    /// List oldest first without a deadline to avoid repeatedly missing the tail.
     fn find(
         &self,
         area: Area,
@@ -233,7 +223,6 @@ impl Reclaimer {
                 .map(|(path, _)| tree::inspect(path, false, area.reads()))
                 .collect();
             let Ok(trees) = trees else {
-                // Gone since it was listed.
                 continue;
             };
             if let Some(keep) = trees.iter().find_map(|tree| tree.keep) {
@@ -251,11 +240,9 @@ impl Reclaimer {
                 count: 1,
             });
         }
-        // Oldest first.
         found.sort_by(|a, b| {
             (a.last_used, &a.candidate.parts).cmp(&(b.last_used, &b.candidate.parts))
         });
-        // The listing itself stops early as well.
         let complete = !stop();
         (found, complete)
     }

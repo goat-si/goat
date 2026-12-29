@@ -6,8 +6,7 @@ use std::path::Path;
 
 use super::{ProcessRow, STRAY_TEMPORARY_HOME_MIN_AGE_MS, StrayReason, serve_base_dir};
 
-/// Determine whether a process row is an orphaned server owned by `self_uid` (not `self_pid`,
-/// reparented to PID 1, and serving a different data dir than `self_data_dir`).
+/// Match another server of this user under PID 1 with a different data directory.
 pub fn orphaned_server(
     row: &ProcessRow,
     self_pid: u32,
@@ -24,11 +23,8 @@ pub fn orphaned_server(
     Some(base_dir)
 }
 
-/// Process-table-aware variant of [`orphaned_server`] that also detects detached/orphaned servers
-/// whose parent is not PID 1 (e.g., `systemd --user`, `tini`, `dumb-init`, `supervisord`, or a
-/// parent PID missing from the process table) while strictly protecting processes whose launcher is
-/// still alive, `self_pid`, its ancestors and descendants, other users' processes, and unrelated
-/// processes.
+/// Extends [`orphaned_server`] to missing parents, PID 0 and known subreapers.
+/// Exclude this host's ancestors and descendants and servers with live launchers.
 pub fn orphaned_server_in_table(
     row: &ProcessRow,
     rows: &[ProcessRow],
@@ -146,10 +142,7 @@ pub(super) fn classify_candidate_in_table(
         return None;
     }
 
-    // Only orphaned processes qualify: reparented to init (PID 1/0), missing parent in the process
-    // table, or reparented to a known user-session / container subreaper (e.g. `systemd --user`).
-    // Any server whose launcher is still alive (shell, tmux, test harness, desktop app) is never
-    // classified as a stray.
+    // A surviving launcher protects its server unless it is init or a known subreaper.
     let detached = if row.ppid == 1 || row.ppid == 0 {
         true
     } else {

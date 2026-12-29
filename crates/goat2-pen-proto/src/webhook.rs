@@ -1,28 +1,18 @@
-//! Public webhook ingress between a Pen relay, a node and its Hub (#6402): the records of one route and one delivery,
-//! and the control messages that carry them on the node's uplink.
+//! Public webhook ingress between relay, node and Hub (#6402). Pen and the contracts crate parse
+//! `public_webhook_v1.json` to keep these records aligned with `goat2_contracts::public_webhook`
+//! without a contracts dependency.
 //!
-//! The records are serde mirrors of goat2_contracts::public_webhook. Pen crates take no contracts dependency, so the
-//! shapes are kept equal by parsing the contracts crate's own fixture (public_webhook_v1.json) in both crates' tests.
+//! After uplink authentication a webhook relay sends [CAP], ignored by older nodes. Only then
+//! may a node with an attached host send [ToRelay::Ready]. The relay must send [ToNode::Welcome]
+//! before [ToNode::Deliver]. The node acknowledges each frame immediately, even below 64 KiB.
 //!
-//! Negotiation, so no older peer ever sees the frame type:
+//! Peers reject unknown fields. For [PROTOCOL_OFFLINE], [HostCommand::hello] tells the daemon
+//! to put the version in the Ready id. Older daemons ignore hello and older relays echo the id.
+//! Require an [OfflineOffer] in Welcome before setting `offline_ttl_secs` or sending
+//! [Request::Rotate] or [Request::Offline]. Send `relay_delivery_id` only if Ready requested that version.
 //!
-//! 1. A relay that serves webhooks sends the text line [CAP] after an uplink authenticates. Older nodes ignore it.
-//! 2. A node that saw [CAP] and has a host attached sends [ToRelay::Ready]. The relay answers [ToNode::Welcome] and from
-//!    then on may send [ToNode::Deliver].
-//! 3. The node acknowledges the uplink's bytes right after each frame of this type, so a small delivery never waits for
-//!    the 64 KiB acknowledgement step.
-//!
-//! Offline delivery and token rotation came later ([PROTOCOL_OFFLINE]), and every shape here refuses fields it does not
-//! know, so nothing of them is sent before both ends said they speak it:
-//!
-//! 1. The host tells its daemon with [HostCommand::hello]. An older daemon ignores the message.
-//! 2. The daemon then puts the version in the id of its [ToRelay::Ready]. An older relay only echoes that id.
-//! 3. A relay that knows the version answers with an [OfflineOffer] in the Welcome. Without it a host never names an
-//!    offline_ttl_secs, a [Request::Rotate] or a [Request::Offline], and a relay never sends a relay_delivery_id to a
-//!    link that did not ask for the version.
-//!
-//! A frame is the uplink's 5-byte header with type [FRAME_WEBHOOK] and a JSON payload. The header's sid is the
-//! correlation id: the relay numbers deliveries, the node numbers requests, and each answer repeats the number.
+//! [FRAME_WEBHOOK] uses a 5-byte uplink header and JSON payload. The relay assigns `sid` for
+//! deliveries and the node for requests. Replies echo it.
 
 use std::collections::BTreeMap;
 
@@ -133,8 +123,7 @@ pub struct Registration {
     pub portable: bool,
     #[serde(default)]
     pub hosted_relay_bearer_opt_in: bool,
-    /// How long the relay may keep a delivery, encrypted, while the Hub is offline. 0 keeps nothing. Only for a relay
-    /// that sent an [OfflineOffer].
+    /// Encrypted retention while offline requires an [OfflineOffer]. Zero disables retention.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub offline_ttl_secs: u32,
 }
@@ -278,8 +267,7 @@ impl BindUpdate {
 
 /// The relay's offer of webhook delivery on an authenticated uplink.
 pub const CAP: &str = "cap:1:webhook-ingress";
-/// The uplink frame type of every message below. MuxFrame::decode still refuses it: only a socket that negotiated it
-/// looks for it first.
+/// Only negotiated sockets intercept this frame before `MuxFrame::decode` rejects it.
 pub const FRAME_WEBHOOK: u8 = 4;
 /// Largest body a route served over an uplink may name: with base64url and the headers it still fits one message.
 pub const MAX_UPLINK_BODY_BYTES: u32 = 640 << 10;
@@ -296,8 +284,7 @@ pub enum AckReason {
     Migrating,
     Held,
     HubEpochMismatch,
-    /// Only for a kept delivery: the Hub no longer knows whether it ran, so it does not run it. This does not change by
-    /// asking again.
+    /// The Hub cannot tell if a stored delivery ran, so it refuses to repeat it even on retry.
     MayHaveRun,
 }
 
@@ -340,7 +327,6 @@ pub struct OfflineOffer {
     pub route_bytes: u64,
 }
 
-/// What a relay sends a node.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
     tag = "t",
@@ -373,7 +359,6 @@ pub enum ToNode {
     },
 }
 
-/// What a node sends a relay for its Hub.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
     tag = "t",
@@ -408,8 +393,7 @@ pub enum Request {
     Register {
         registration: Registration,
     },
-    /// Start the ingress hold of a move to the target with the caller's own lease-revoked proof. Only that target may
-    /// bind next.
+    /// Hold ingress using the caller's lease-revoked proof. Only the target may bind next.
     Hold {
         webhook_id: String,
         target_node_id: String,
@@ -431,9 +415,8 @@ pub enum Request {
         webhook_id: String,
         hub_epoch: u64,
     },
-    /// Replace the token of the caller's route in one step. The registration carries the new token at a higher epoch.
-    /// With a grace the old token keeps working that long. Without one it stops at once and what was kept for it is
-    /// deleted.
+    /// Rotate atomically to a higher epoch. The old token works during grace.
+    /// Without grace, invalidate it immediately and delete deliveries kept for it.
     Rotate {
         registration: Registration,
         #[serde(default)]
@@ -445,7 +428,6 @@ pub enum Request {
     },
 }
 
-/// The relay's answer to a [Request].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
     tag = "a",
@@ -475,7 +457,6 @@ pub enum Answer {
     },
 }
 
-/// Why a relay refused a request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Refusal {
@@ -494,7 +475,6 @@ pub enum Refusal {
     Storage,
 }
 
-/// Whether an uplink message is a frame of this module.
 pub fn is_webhook_frame(message: &[u8]) -> bool {
     message.first() == Some(&FRAME_WEBHOOK)
 }
@@ -521,13 +501,11 @@ pub fn decode_frame<T: DeserializeOwned>(message: &[u8]) -> Option<(u32, T)> {
 /// The daemon control op a host attaches with. After the answer line the connection carries attach messages both ways:
 /// a little-endian u32 length and that many bytes of JSON, [HostEvent] to the host and [HostCommand] from it.
 pub const ATTACH_OP: &str = "webhook.attach";
-/// The daemon's answer line to a host it attached.
 pub const ATTACHED_LINE: &[u8] = b"{\"t\":\"webhook.attached\"}\n";
 /// Largest attach message: the largest frame and its wrapping.
 pub const MAX_ATTACH_BYTES: usize = MAX_RELAY_MESSAGE + (4 << 10);
 
-/// What the daemon tells its attached host. A link is one authenticated uplink to a relay that offers webhooks; its
-/// number is never used again after Down.
+/// Daemon events for authenticated webhook uplinks. Never reuse a link number after `Down`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case", deny_unknown_fields)]
 pub enum HostEvent {
@@ -546,8 +524,7 @@ pub struct HostCommand {
 }
 
 impl HostCommand {
-    /// The host's first message: the protocol version it speaks, as the id of a message to link 0. No uplink ever has
-    /// that number, so a daemon from before versions drops the message.
+    /// Send the version as the first message id on reserved link 0, which older daemons ignore.
     pub fn hello(version: u32) -> Self {
         HostCommand {
             link: 0,

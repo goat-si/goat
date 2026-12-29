@@ -1,13 +1,7 @@
-//! Supervised UDS NDJSON RPC client for the standalone `agent-iphone` sidecar binary.
-//!
-//! Security and lifecycle guarantees:
-//! - Lazy child spawn (`agent-iphone serve --socket <uid-scoped-uds-path> [--dex-path <dex>]`)
-//!   using `scrub_host_runtime_env`, `NoConsoleWindow`, `ProcessTree::spawn` (Windows
-//!   kill-on-close Job Object), `owned_groups::register_child` (Unix `host.json` cleanup),
-//!   and `spawn_locked`.
-//! - Bounded `8 MiB` per-line framing limit rejecting oversized frames before unbounded allocation.
-//! - Non-symlink check on socket & parent directory plus Unix `peer_cred()` UID verification.
-//! - Graceful teardown on `shutdown()` and `Drop` (bounded terminate + reap, zero zombie children).
+//! Supervised `agent-iphone` NDJSON RPC. Spawn lazily with scrubbed host state, a spawn lock, no
+//! console, Unix group tracking and Windows kill-on-close. Reject symlinked sockets and parents,
+//! verify Unix peer UID and bound lines to 8 MiB before allocation. Bound termination and reap on
+//! shutdown and drop.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -79,15 +73,10 @@ pub const MAX_UDS_LINE_BYTES: usize = 8 * 1024 * 1024;
 /// Default per-RPC timeout over the local sidecar UDS channel.
 pub const DEFAULT_RPC_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Default per-RPC timeout floor for read-only `observe` calls over UDS, leaving headroom for
-/// cold Android emulator DEX bootstrap, accessibility tree capture, and `dumpsys` brackets.
+/// Allow cold Android DEX bootstrap, AX capture and `dumpsys` brackets.
 pub const OBSERVE_RPC_TIMEOUT: Duration = Duration::from_secs(45);
 
-/// Selects the UDS timeout budget for read-only `observe` calls.
-///
-/// Applies the [`OBSERVE_RPC_TIMEOUT`] floor for default or longer configurations, while
-/// preserving an explicitly shorter timeout (`< DEFAULT_RPC_TIMEOUT`) so tight caller budgets
-/// and fast timeout unit tests are never slowed down.
+/// Apply the [`OBSERVE_RPC_TIMEOUT`] floor unless the caller chose less than `DEFAULT_RPC_TIMEOUT`.
 pub(crate) fn observe_request_timeout(configured: Duration) -> Duration {
     if configured < DEFAULT_RPC_TIMEOUT {
         configured
@@ -99,11 +88,8 @@ pub(crate) fn observe_request_timeout(configured: Duration) -> Duration {
 /// Startup readiness timeout waiting for a lazily spawned sidecar to bind its UDS socket.
 pub const SIDECAR_START_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Shared lazy supervisor for a single `agent-iphone serve` daemon process.
-///
-/// Allows host subsystems (`PhysicalIosService` and `Goat2PhoneEngine`) to share one
-/// supervised daemon socket and WebSocket endpoint instead of spawning competing children
-/// against the same USB CoreDevice tunnel.
+/// Share one lazy daemon socket and WebSocket endpoint so host services never compete for the same
+/// USB CoreDevice tunnel.
 #[async_trait::async_trait]
 pub trait SidecarDaemonProvider: Send + Sync + std::fmt::Debug {
     /// Ensures the shared daemon is running and returns its UDS socket path.
@@ -115,8 +101,7 @@ pub trait SidecarDaemonProvider: Send + Sync + std::fmt::Debug {
     /// Gracefully stops and seals the shared daemon.
     async fn shutdown(&self);
 
-    /// Optional host-shared [`crate::guards::PrivacyCurtainGate`] unifying `PhysicalIosService`
-    /// and `Goat2PhoneEngine` curtain state on a single gate.
+    /// Optional shared [`crate::guards::PrivacyCurtainGate`] for iOS and phone services.
     fn privacy_curtain(&self) -> Option<Arc<crate::guards::PrivacyCurtainGate>> {
         None
     }
@@ -127,11 +112,9 @@ pub trait SidecarDaemonProvider: Send + Sync + std::fmt::Debug {
     }
 }
 
-/// Configuration for [`SidecarTransport`].
 #[derive(Debug, Clone)]
 pub struct SidecarConfig {
-    /// Explicit UDS socket path. When `attach_existing_socket` is true, connects directly
-    /// without spawning a child process (ideal for external daemons and integration tests).
+    /// With `attach_existing_socket`, connect to this UDS path without spawning.
     pub socket_path: Option<PathBuf>,
     pub attach_existing_socket: bool,
     /// Optional shared daemon supervisor used instead of spawning a private child.
@@ -162,10 +145,8 @@ impl Default for SidecarConfig {
 }
 
 impl SidecarConfig {
-    /// Builds a host-rooted configuration backed by `<data_dir>/tools/agent-iphone/...`.
-    ///
-    /// Enables SHA-256-verified HTTPS auto-install by default when no bundled binary exists,
-    /// while honoring explicit `GOAT2_PHONE_AUTO_INSTALL=0` opt-out.
+    /// Use `<data_dir>/tools/agent-iphone/`. When no binary is bundled, auto-install over HTTPS
+    /// with SHA-256 verification unless `GOAT2_PHONE_AUTO_INSTALL=0`.
     pub fn for_data_dir(data_dir: impl Into<PathBuf>) -> Self {
         Self {
             data_dir: Some(data_dir.into()),
@@ -207,8 +188,7 @@ struct SpawnedSidecar {
     _group: Option<OwnedGroup>,
 }
 
-/// Identity of the live sidecar daemon instance bound to cached capabilities.
-/// Any change in generation, socket path, socket inode, or peer PID invalidates cached capabilities.
+/// Generation, socket path or inode, and peer PID changes invalidate capabilities.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SidecarInstanceKey {
     pub daemon_generation: u64,
@@ -231,8 +211,7 @@ impl SidecarInstanceKey {
         }
     }
 
-    /// Returns `true` when `probe_peer` and `post` describe the exact same live daemon
-    /// socket inode and peer PID as `self` (no replacement before, during, or after probe).
+    /// Require the same socket inode and peer PID before, during and after the probe.
     pub(crate) fn matches_probe_and_post(&self, probe_peer: UdsPeerIdentity, post: &Self) -> bool {
         let pid_compatible = match (self.peer_pid, probe_peer.peer_pid, post.peer_pid) {
             (None, a, b) => a == b,
@@ -322,8 +301,7 @@ impl SidecarTransport {
         }
     }
 
-    /// Returns the bounded `32 KiB` `stderr` tail captured from the latest spawned sidecar
-    /// process for crash diagnostics.
+    /// Latest child's bounded 32 KiB stderr tail for crash diagnostics.
     pub fn last_stderr_tail(&self) -> String {
         self.stderr_ring.snapshot()
     }
@@ -403,8 +381,7 @@ impl SidecarTransport {
         }
     }
 
-    /// Gracefully stops any lazily spawned `agent-iphone` sidecar child (`SIGTERM` with `1.5s`
-    /// grace before `SIGKILL` on Unix) and reaps it cleanly.
+    /// Stop and reap the child. Unix allows 1.5 s between SIGTERM and SIGKILL.
     pub async fn shutdown(&self) {
         self.bump_daemon_generation();
         if let Some(provider) = &self.config.daemon_provider {
@@ -541,10 +518,8 @@ impl SidecarTransport {
             .take()
             .map(|stderr| spawn_stderr_drain(stderr, self.stderr_ring.clone()));
 
-        // Record the child's process group in `host.json` while it runs on Unix (A9): its stdin is
-        // null and it leads its own group, so if the host is SIGKILLed the desktop app or next host
-        // start needs the group on record. Off Unix `register_child` returns `Ok(None)` and the
-        // Windows kill-on-close Job Object in `tree` terminates the whole process tree directly.
+        // Record the Unix process group in `host.json` for cleanup after host SIGKILL (A9). Windows
+        // uses the kill-on-close Job Object.
         let group = match register_child(&child) {
             Ok(group) => group,
             Err(err) => {
@@ -570,7 +545,6 @@ impl SidecarTransport {
             }
         };
 
-        // Wait for the sidecar to emit its readiness line or bind its UDS socket.
         let ready = wait_for_sidecar_ready(
             &mut child,
             &socket_path,
@@ -613,8 +587,7 @@ impl SidecarTransport {
         Ok(socket_path)
     }
 
-    /// Sends one NDJSON RPC request over the sidecar UDS socket with an explicit timeout budget,
-    /// optionally verifying `expected_peer` on the connected socket BEFORE writing a single byte.
+    /// Time-bound one RPC and verify any `expected_peer` before writing.
     async fn call_raw_bound_with_timeout(
         &self,
         method: &str,
@@ -659,8 +632,7 @@ impl SidecarTransport {
         }
     }
 
-    /// Sends one NDJSON RPC request over the sidecar UDS socket, optionally verifying
-    /// `expected_peer` on the connected socket BEFORE writing a single byte.
+    /// Verify any `expected_peer` before writing the RPC.
     pub(super) async fn call_raw_bound(
         &self,
         method: &str,
@@ -671,8 +643,7 @@ impl SidecarTransport {
             .await
     }
 
-    /// Sends one NDJSON RPC request over the sidecar UDS socket and returns both the parsed
-    /// envelope and the observed socket peer identity.
+    /// Return the parsed RPC envelope and connected peer identity.
     pub(super) async fn call_raw_with_identity(
         &self,
         method: &str,
@@ -856,8 +827,7 @@ impl SidecarTransport {
         self.observe_with_image(target, false).await
     }
 
-    /// Captures a background observation probe (`background: true`) for internal foreground
-    /// verification without minting an interactive snapshot or evicting the caller's `snapshotId`.
+    /// Probe foreground without issuing or evicting interactive snapshot IDs.
     pub async fn observe_background(
         &self,
         target: &CommandTarget,
@@ -867,8 +837,7 @@ impl SidecarTransport {
             .map(|(receipt, _)| receipt)
     }
 
-    /// Like [`Self::observe_background`], also returning the connected peer socket identity that
-    /// answered the probe so subsequent mutations can bind dispatch to that exact daemon instance.
+    /// [`Self::observe_background`] with peer identity to bind mutations to the same daemon.
     pub(crate) async fn observe_background_with_identity(
         &self,
         target: &CommandTarget,

@@ -1,5 +1,4 @@
-//! Built-in protected mobile app identifiers, immutable security-floor bundles,
-//! owner custom protected-app overrides, and idempotent v1 -> v2 migration.
+//! Protected apps, owner overrides and idempotent v1 to v2 migration.
 
 use std::collections::BTreeSet;
 
@@ -18,10 +17,8 @@ fn default_protected_apps_schema_version() -> u32 {
     PROTECTED_APPS_SCHEMA_VERSION
 }
 
-/// Default Tier-A sensitive mobile bundle denylist (password managers, Apple Passwords,
-/// Passbook/Wallet, the App Store purchase and Apple Pay sheets, Keychain, AuthKit/LocalAuthentication prompts, authenticators, and
-/// Korean & Chinese banking, payments, identity, exchanges and mobile wallets).
-/// General system settings (`com.apple.Preferences`) and messaging apps stay allowed.
+/// Tier-A credentials, authentication, finance, payment and identity apps and sheets. General
+/// settings (`com.apple.Preferences`) and messaging apps stay allowed.
 pub const DEFAULT_SENSITIVE_PHONE_BUNDLES: &[&str] = &[
     // Korean banking, payments and PASS. Android and iOS often use different IDs.
     "viva.republica.toss",
@@ -163,9 +160,8 @@ pub const DEFAULT_SENSITIVE_PHONE_BUNDLES: &[&str] = &[
     "proton.android.pass",
 ];
 
-/// Immutable Tier-0 security bundles (OS authentication prompts, keychains, password managers,
-/// authenticators, OS payment wallets, and OS purchase and payment sheets) that owner exclusions
-/// can NEVER remove.
+/// Owner exclusions cannot remove Tier-0 authentication, keychain, password manager, authenticator,
+/// OS wallet or purchase and payment sheet protections.
 pub const IMMUTABLE_PROTECTED_PHONE_BUNDLES: &[&str] = &[
     "com.1password.1password",
     "com.8bit.bitwarden",
@@ -213,8 +209,7 @@ pub const IMMUTABLE_PROTECTED_PHONE_BUNDLES: &[&str] = &[
     "proton.android.pass",
 ];
 
-/// Prefix patterns matched case-insensitively by [`super::DenylistPolicyGuard::default_sensitive`].
-/// Prefixes are part of the immutable Tier-0 password-manager floor.
+/// Immutable Tier-0 password-manager prefixes match case-insensitively.
 pub const DEFAULT_SENSITIVE_PHONE_BUNDLE_PREFIXES: &[&str] = &[
     "com.1password.",
     "com.agilebits.onepassword",
@@ -222,10 +217,8 @@ pub const DEFAULT_SENSITIVE_PHONE_BUNDLE_PREFIXES: &[&str] = &[
     "me.proton.pass.",
 ];
 
-/// Normalizes and validates a mobile bundle or package identifier.
-///
-/// Rejects empty strings, wildcards (`*`, `?`), whitespace, control characters, path separators,
-/// and strings longer than [`MAX_BUNDLE_ID_LEN`].
+/// Reject empty or oversized IDs ([`MAX_BUNDLE_ID_LEN`]), wildcards, whitespace, controls and path
+/// separators.
 pub fn normalize_bundle_id(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.len() > MAX_BUNDLE_ID_LEN {
@@ -247,16 +240,13 @@ pub fn normalize_bundle_id(raw: &str) -> Option<String> {
 /// Refusal reason for an app named by anything but its bundle or package identifier.
 pub(crate) const BUNDLE_ID_REQUIRED: &str = "expected a bundle or package identifier such as com.example.app; display names are not accepted";
 
-/// True when `raw` is a well-formed identifier exactly as written. Anything else (a display
-/// name, a component path, padding) matches no denylist entry, so it must never be forwarded to
-/// a sidecar that might resolve it to a protected app.
+/// Forward only exact IDs. A display name, component path or padded ID can evade the denylist yet
+/// resolve to a protected app in the sidecar.
 pub(crate) fn is_exact_bundle_id(raw: &str) -> bool {
     raw.trim().len() == raw.len() && normalize_bundle_id(raw).is_some()
 }
 
-/// Returns `true` when `bundle_id` belongs to the immutable Tier-0 security floor
-/// (OS auth prompts, keychains, password managers, authenticators, and OS payment wallets)
-/// that owner exclusions can never disable.
+/// Whether Tier-0 protects this bundle even under owner exclusions.
 pub fn is_immutable_protected(bundle_id: &str) -> bool {
     let norm = bundle_id.trim().to_ascii_lowercase();
     if norm.is_empty() {
@@ -268,13 +258,8 @@ pub fn is_immutable_protected(bundle_id: &str) -> bool {
             .any(|prefix| norm.starts_with(prefix))
 }
 
-/// Owner-managed custom protected-app additions and exclusions layered over
+/// [`is_immutable_protected`] and owner additions always win. Exclusions apply only to other
 /// [`DEFAULT_SENSITIVE_PHONE_BUNDLES`].
-///
-/// Security precedence (fail-closed):
-/// 1. Immutable Tier-0 bundles/prefixes ([`is_immutable_protected`]) are ALWAYS denied.
-/// 2. Owner `added` bundles are ALWAYS denied (even if also present in `excluded`).
-/// 3. Built-in default sensitive bundles are denied unless explicitly listed in `excluded`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProtectedAppsConfig {
@@ -300,9 +285,8 @@ impl Default for ProtectedAppsConfig {
 }
 
 impl ProtectedAppsConfig {
-    /// Returns a normalized, bounded copy enforcing fail-closed precedence:
-    /// invalid entries are dropped, immutable bundles are stripped from `excluded`,
-    /// and entries present in both `added` and `excluded` stay in `added` only.
+    /// Normalize and bound entries. Discard invalid IDs and remove immutable or explicitly added
+    /// IDs from exclusions.
     pub fn normalized(&self) -> Self {
         let added: BTreeSet<String> = self
             .added
@@ -338,8 +322,8 @@ impl ProtectedAppsConfig {
         true
     }
 
-    /// Excludes a non-immutable built-in protected app identifier. Returns `false` if invalid,
-    /// immutable, already explicitly added, or over cap.
+    /// Exclude a built-in app unless invalid, immutable, explicitly added or over cap. Return false
+    /// on rejection.
     pub fn exclude_default(&mut self, bundle_id: &str) -> bool {
         let Some(norm) = normalize_bundle_id(bundle_id) else {
             return false;
@@ -369,7 +353,6 @@ pub struct LegacyProtectedAppsV1 {
     pub blocked_bundles: Vec<String>,
 }
 
-/// Outcome of [`migrate_protected_apps_once`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProtectedAppsMigrationResult {
     pub config: ProtectedAppsConfig,
@@ -378,12 +361,8 @@ pub struct ProtectedAppsMigrationResult {
     pub skipped_invalid_count: usize,
 }
 
-/// Runs a clean one-time migration from legacy v1 blocked-bundle lists into [`ProtectedAppsConfig`].
-///
-/// - If `current` is already marked `migrated_v1` at `schema_version >= PROTECTED_APPS_SCHEMA_VERSION`,
-///   this is an idempotent no-op (`migrated == false`) and never resurrects removed/excluded apps.
-/// - Otherwise, valid non-default legacy entries are imported once into `added`, invalid entries
-///   are dropped and counted, fail-closed precedence is enforced, and `migrated_v1` is set to `true`.
+/// Import valid non-default v1 blocks once, count invalid IDs and enforce precedence. On a current
+/// or newer schema with `migrated_v1`, return `migrated == false` without restoring removed apps.
 pub fn migrate_protected_apps_once(
     current: Option<ProtectedAppsConfig>,
     legacy: Option<&LegacyProtectedAppsV1>,
@@ -422,8 +401,7 @@ pub fn migrate_protected_apps_once(
         let covered_by_defaults = DEFAULT_SENSITIVE_PHONE_BUNDLES.contains(&norm.as_str())
             || is_immutable_protected(&norm);
         if covered_by_defaults {
-            // Keep covered by defaults; also strip any conflicting exclusion so migration
-            // never weakens previously blocked apps.
+            // Remove conflicting exclusions to preserve legacy blocks already in defaults.
             config.excluded.remove(&norm);
             continue;
         }

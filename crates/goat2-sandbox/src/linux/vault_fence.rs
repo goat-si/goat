@@ -1,9 +1,6 @@
-//! The Linux side of the Vault fence ([crate::vault_fence]).
-//!
-//! Three layers, all or none: a private user and mount namespace hides the data folders and sockets, a
-//! Landlock domain keeps other processes and the host's port out of reach, and a seccomp filter keeps the
-//! program from undoing the mounts and from going around Landlock. The launcher runs [enter_vault_fence]
-//! and then replaces itself with the program. After any refusal it exits without starting it.
+//! `enter_vault_fence` must hide paths and sockets in private namespaces, isolate processes and the
+//! host port with Landlock, and enforce both with seccomp. Exit on any refusal before exec
+//! ([crate::vault_fence]).
 
 use super::{
     BpfInstruction, SECCOMP_RET_ALLOW, SeccompArch, SeccompFilterPlan, compile_seccomp_bpf,
@@ -27,13 +24,9 @@ const fn argument(index: u32) -> u32 {
     16 + 8 * index
 }
 
-/// The fence's seccomp filter. It denies a short list and allows the rest, `kill`, `clone` and `unshare`
-/// included.
-///
-/// Landlock's port rule covers plain TCP only. Multipath TCP and SMC sockets reach the same listener
-/// without it, so the filter refuses to create them, with the error a kernel without them gives. Programs
-/// fall back to plain TCP. The same goes for connecting with `MSG_FASTOPEN`, which some kernels do not
-/// check.
+/// Allow unlisted calls like `kill`, `clone` and `unshare`. Landlock port rules cover plain TCP
+/// only. Return unsupported errors for Multipath TCP and SMC so callers use TCP. Also block
+/// `MSG_FASTOPEN` connections that some kernels leave unchecked.
 pub fn build_vault_fence_seccomp(arch: SeccompArch) -> SeccompFilterPlan {
     let mut denied_syscalls = syscalls::vault_fence_syscalls(arch).to_vec();
     denied_syscalls.sort_unstable();

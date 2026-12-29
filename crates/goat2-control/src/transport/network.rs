@@ -47,10 +47,8 @@ impl<T> ControlNetworkFactory<T> {
         }
     }
 
-    /// Back off replication to a peer that keeps failing exponentially, from openraft's 200 ms up
-    /// to `cap`, instead of retrying every 200 ms. An unreachable peer was dialed and logged about
-    /// five times a second (devlog 2026-12-21-host-cpu-autohub-livelock). Heartbeats are not
-    /// affected, so a returning follower keeps its leader; it catches up within `cap`.
+    /// Back off replication from 200 ms to `cap` to limit failed dials. Heartbeats
+    /// continue so a returning follower retains its leader while waiting to catch up.
     pub fn with_replication_backoff_cap(mut self, cap: Duration) -> Self {
         self.backoff_cap = Some(cap);
         self

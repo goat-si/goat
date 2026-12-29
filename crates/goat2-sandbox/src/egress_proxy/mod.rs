@@ -1,14 +1,8 @@
-//! The host-side HTTP proxy behind [crate::policy::NetworkPolicy::Allowlist].
-//!
-//! The sandbox opens nothing but this proxy's loopback port. The proxy takes CONNECT and plain http://
-//! requests and, before it connects anywhere:
-//! 1. asks for the random credential in the proxy URL, so another sandbox with open loopback cannot use it,
-//! 2. checks the host and the port against the policy,
-//! 3. looks the name up once and refuses unless every address is public and not this machine's,
-//! 4. connects to an address it checked, never to the name again (DNS rebinding).
-//!
-//! It checks the name in the request, not the one in the TLS handshake: a host on a shared CDN can still
-//! answer for its neighbours.
+//! [crate::policy::NetworkPolicy::Allowlist] opens only the proxy loopback port. For CONNECT and
+//! plain HTTP require the random URL credential to isolate sandboxes, then check host and port.
+//! Resolve once, require every address to be public and off-machine, and dial a checked address to
+//! prevent DNS rebinding.
+//! Only the request name is checked. TLS names can differ on shared CDNs.
 
 mod dial;
 mod http;
@@ -186,8 +180,7 @@ impl ProxyServer {
         });
     }
 
-    /// The launch owns one immutable allowlist. Revoke it before draining
-    /// existing connections so no further requests can use that grant.
+    /// Revoke the launch allowlist before draining so new requests cannot use it.
     pub(crate) fn revoke(&self) {
         self.stopped.store(true, Ordering::SeqCst);
     }
@@ -341,8 +334,7 @@ pub(crate) fn no_ipv6(error: &io::Error) -> bool {
     error.kind() == io::ErrorKind::AddrNotAvailable || error.raw_os_error() == Some(UNSUPPORTED)
 }
 
-/// A running proxy inside this process, for hosts that start the program themselves. The launcher runs it in
-/// a process of its own instead. Stops when dropped.
+/// In-process proxy for hosts that launch directly. Stops on drop.
 #[derive(Debug)]
 pub struct EgressProxy {
     server: Arc<ProxyServer>,
@@ -364,8 +356,7 @@ impl EgressProxy {
         Self::with_listeners(server, listeners)
     }
 
-    /// Own each accepting thread as soon as it starts. A later startup
-    /// error drops this same guard and revokes even a partially started proxy.
+    /// Guard each thread immediately so partial startup failure revokes the proxy.
     pub(crate) fn with_listeners(
         server: Arc<ProxyServer>,
         listeners: Vec<TcpListener>,
@@ -386,8 +377,7 @@ impl EgressProxy {
             accepts: Vec::new(),
         };
         for listener in listeners {
-            // Waking an AppContainer listener by connecting from outside
-            // the container is not reliable. Park only between accept calls.
+            // External wakeups can fail for AppContainer sockets. Park only between accepts.
             listener.set_nonblocking(true).map_err(failed)?;
             let server = Arc::clone(&proxy.server);
             let handle = std::thread::Builder::new()

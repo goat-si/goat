@@ -1,13 +1,7 @@
-//! Client side of an exclusive, fenced lease in the control record.
-//!
-//! A channel connection (Slack, Discord, Telegram, ...) may be driven by one machine at a time.
-//! [`LeaseCoordinator`] acquires, renews, releases and verifies that lease and remembers the highest
-//! fence it has seen, so an old holder can never pass verification again. A platform supplies only
-//! its [`LeasePlatform`]: key prefix, error label, TTL and the state type its callers read.
-//!
-//! [`InMemoryLeaseBackend`] fences within one process. Its owner seeds the highest persisted fence
-//! with [`LeaseBackend::seed_min_fence`], so fences keep rising across restarts. [`LeaseBackend`] is
-//! also the seam for a replicated [`crate::ControlNode`] backend.
+//! [`LeaseCoordinator`] fences each channel connection to one machine. [`LeasePlatform`]
+//! supplies the key prefix, error label, TTL and state type.
+//! Seed [`InMemoryLeaseBackend`] with the highest persisted fence via
+//! [`LeaseBackend::seed_min_fence`] so restarts cannot revive old holders.
 
 use std::collections::BTreeMap;
 use std::marker::PhantomData;
@@ -297,9 +291,7 @@ impl<P: LeasePlatform> LeaseCoordinator<P> {
         }
     }
 
-    /// Releases the lease held by `holder_machine_id` at `lease_seq`.
-    ///
-    /// The highest seen fence is kept, so the released token never passes verification again.
+    /// Releases the matching lease and retains the high-water mark to reject token reuse.
     pub fn release(
         &self,
         connection_id: &str,
@@ -328,10 +320,8 @@ impl<P: LeasePlatform> LeaseCoordinator<P> {
         }
     }
 
-    /// Strict fence check for inbound events and outbound replies.
-    ///
-    /// Refuses fence 0, a fence below the highest seen, a missing or released lease, another
-    /// holder, and a lease expired at the later of the control clock and `now_ms`.
+    /// Requires the current holder's nonzero fence at or above the highest seen, with a
+    /// lease still live at the later of the control clock and `now_ms`.
     pub fn verify_fence(
         &self,
         connection_id: &str,

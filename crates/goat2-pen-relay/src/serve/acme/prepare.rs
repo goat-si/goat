@@ -1,22 +1,13 @@
-//! prepareCache (pen/internal/cli/relaycmd.go:409-427): the --autocert cache holds the TLS private key, so it must
-//! be a directory only its owner can use.
-//!
-//! Unix: os.MkdirAll(dir, 0o700), os.Stat, then pen/internal/state OwnerOnly (mode & 0o077 == 0,
-//! private_unix.go:16-22) and, when that fails or says no, RestrictDir (chmod 0700, private_unix.go:7-10).
-//!
-//! Windows: Go replaces the directory's DACL with one protected ACE for the current user (private_windows.go). The
-//! relay crate has no Windows security API among its dependencies, so it can neither check nor set that ACL:
-//! prepare_cache creates the directory and checks that it is one, then refuses with the "cannot be made private"
-//! message rather than keep a TLS key in a directory whose access it cannot vouch for.
+//! The TLS key cache must be owner-only (`pen/internal/cli/relaycmd.go:409-427`). On Unix check mode bits and
+//! restrict to 0700 if needed (`private_unix.go:16-22`, `private_unix.go:7-10`). On Windows the relay lacks
+//! the APIs to verify or set Go's protected DACL (`private_windows.go`), so it refuses the cache.
 
 use std::io;
 use std::path::Path;
 
 use crate::Error;
 
-/// Makes dir a directory private to its owner, creating it (and its parents) with mode 0700, with Go's messages:
-/// "mkdir <dir>: not a directory" when a file is in the way (os.MkdirAll's *PathError), "--cache <dir> is not a
-/// directory", and "--cache <dir> is open to other users and cannot be made private: <err>".
+/// Create private parents and cache directory or return Go's path or permission error.
 pub fn prepare_cache(dir: &Path) -> Result<(), Error> {
     prepare_cache_with(dir, restrict_dir)
 }

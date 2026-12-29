@@ -123,8 +123,7 @@ pub struct AreaReport {
 }
 
 impl AreaReport {
-    /// Entries past their limit that are actionable now (excluding entries merely waiting for the
-    /// next scheduled reference scan cadence or minimum byte threshold).
+    /// Exclude entries waiting on the reference scan interval or minimum byte threshold.
     pub(crate) fn actionable_remaining(&self) -> u64 {
         let deferred = self
             .skipped

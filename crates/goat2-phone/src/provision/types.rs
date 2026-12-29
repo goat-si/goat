@@ -155,8 +155,7 @@ pub enum ProvisionError {
     LockFailed(String),
     #[error("I/O error during sidecar provisioning: {0}")]
     Io(String),
-    /// The sidecar binary could not run on this host (loader/ABI failure, bad exit, spawn
-    /// error). Carries only safe tokens, never raw stderr (#5820).
+    /// Host launch failure with safe tokens only, never stderr (#5820).
     #[error("agent-iphone sidecar cannot run on this host: {} ({})", .0.kind.code(), .0.detail())]
     Unrunnable(SidecarFailure),
 }
@@ -188,9 +187,7 @@ impl From<ProvisionError> for PhoneError {
             ProvisionError::UnpinnedRelease { .. } | ProvisionError::NotProvisioned(_) => {
                 PhoneError::Unimplemented(err.to_string())
             }
-            // Provisioning runs before any request reaches a device: mark it so a bind can
-            // refuse with "nothing was sent" and a specific reason (#5820). The human text
-            // follows the marker for logs.
+            // Prefix diagnostics with proof that provisioning failed before dispatch (#5820).
             other => {
                 PhoneError::Transport(format!("{}: {other}", other.sidecar_failure().to_message()))
             }
@@ -242,8 +239,7 @@ pub fn cache_dir_for(data_dir: &Path, platform: TargetPlatform) -> PathBuf {
         .join(platform.key())
 }
 
-/// Returns `true` when `host_exe` resides inside a packaged GOAT 2 desktop app bundle
-/// (`.app/Contents/...`, `resources/bin/`) or packaged server archive (`runtime-manifest.json`).
+/// Detect desktop bundles (`.app/Contents`, `resources/bin`) or server `runtime-manifest.json`.
 pub fn is_packaged_host(host_exe: &Path) -> bool {
     if host_exe.ancestors().any(|anc| {
         anc.file_name()
@@ -300,9 +296,7 @@ pub(super) fn version_matches(actual: &str) -> bool {
     if trimmed == expected_version_line() || trimmed == pin::SIDECAR_VERSION {
         return true;
     }
-    // Prerelease release tags (e.g. `0.1.0-alpha.1`) may ship binaries compiled from the matching
-    // base crate semver (`agent-iphone 0.1.0`). Only accept that exact base semver when the pin
-    // has a prerelease suffix; any different version or prerelease still fails closed.
+    // A prerelease pin may report the exact base semver. Reject every other mismatch.
     if let Some((base, _prerelease)) = pin::SIDECAR_VERSION.split_once('-') {
         return trimmed == format!("agent-iphone {base}") || trimmed == base;
     }

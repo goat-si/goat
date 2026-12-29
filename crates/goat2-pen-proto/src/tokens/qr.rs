@@ -1,6 +1,5 @@
-//! The pairing QR writer (pen/protocol/CONTRACT.md "Pairing QR"): the program's half of the codec whose reader is the
-//! facade's [`crate::wire::decode_pairing_qr`]. It never writes a code that reader refuses: after laying out the
-//! bytes it runs the reader on them (expiry aside) and returns the reader's refusal unchanged.
+//! Pairing QR writer (`pen/protocol/CONTRACT.md`). [`crate::wire::decode_pairing_qr`] checks
+//! the result except for expiry and its errors propagate unchanged.
 
 use crate::wire::{
     PAIR_QR_MAX_DIRECT, PAIR_QR_VERSION_V1, PAIR_QR_VERSION_V2, PairingQrError, decode_pairing_qr,
@@ -47,8 +46,7 @@ fn refused(code: &'static str, message: &'static str) -> PairingQrError {
     PairingQrError::Rejected { code, message }
 }
 
-/// The version a program writes (CONTRACT "Pairing QR"): 1 when it has no address to give, so a phone that reads only
-/// version 1 still pairs, else 2.
+/// Use v1 for older phones unless direct addresses require v2 (CONTRACT "Pairing QR").
 pub fn pairing_qr_version(direct: &[SocketAddr]) -> u8 {
     if direct.is_empty() {
         PAIR_QR_VERSION_V1
@@ -78,13 +76,10 @@ pub fn pairing_qr_direct(addrs: &[SocketAddr]) -> Vec<SocketAddr> {
     usable
 }
 
-/// Writes a pairing QR payload (the bytes a `<scheme>://pair?pen=` link carries, see
-/// [`crate::wire::format_pairing_link`]). Refuses, with the reader's error codes, anything the reader would refuse
-/// against `compiled_relays` except expiry, plus a node id that is not canonical (`node-id`), a version 1 code with
-/// direct addresses (`direct-count`) and an IPv6 address with a scope or flow label (`direct-address`).
-///
-/// The payload carries the secret, so it is returned in a buffer wiped on drop; a refused one is wiped too, and so is
-/// the secret in the reader's own copy.
+/// Build the payload for [`crate::wire::format_pairing_link`] using `compiled_relays` and the reader's
+/// checks except expiry. Also reject noncanonical ids (`node-id`), v1 direct addresses (`direct-count`)
+/// and IPv6 scope or flow labels (`direct-address`). Wipe accepted and rejected payloads on drop
+/// and clear the reader's copy of the secret.
 pub fn encode_pairing_qr(
     fields: &PairingQrFields<'_>,
     compiled_relays: &[&str],
@@ -112,8 +107,7 @@ pub fn encode_pairing_qr(
             "a version 1 pairing QR names no direct address",
         ));
     }
-    // As packages/pen-protocol/src/client/pairing.ts encodePairQr: count and length first, so a code too short for
-    // the reader's length rule still gets the reason that applies.
+    // Match `packages/pen-protocol/src/client/pairing.ts` `encodePairQr` error order for short codes.
     if fields.relays.len() > 2
         || (version == PAIR_QR_VERSION_V1 && fields.relays.is_empty())
         || (fields.relays.is_empty() && fields.direct.is_empty())
@@ -129,8 +123,7 @@ pub fn encode_pairing_qr(
     if fields.direct.len() > PAIR_QR_MAX_DIRECT {
         return Err(refused("direct-count", "at most four direct addresses"));
     }
-    // The largest code: 86 fixed bytes, two 64-byte relays with their lengths, the count and four IPv6 addresses.
-    // Nothing outgrows it, so the buffer is never reallocated (a reallocation would leave a copy of the secret).
+    // Preallocate for 86 fixed bytes, two 64-byte relays and four IPv6 addresses plus counts to avoid secret copies.
     let mut out = Zeroizing::new(Vec::with_capacity(
         86 + 2 * 65 + 1 + PAIR_QR_MAX_DIRECT * 19,
     ));

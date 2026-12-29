@@ -15,8 +15,7 @@ use super::scan::is_rotated_log_name;
 #[cfg(unix)]
 use crate::util::token_eq;
 
-/// Identity of one regular file: device, inode, length, modification and change times, and a
-/// BLAKE3 digest of its contents. Rewriting, touching or replacing the file changes it.
+/// Bind device, inode, length, mtime, ctime and BLAKE3 content digest to detect changes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 // discipline-allow: suppression-reason off Unix no identity is ever built (nothing is removable there)
 #[cfg_attr(not(unix), allow(dead_code))]
@@ -29,8 +28,7 @@ pub(super) struct FileIdentity {
     content: [u8; 32],
 }
 
-/// Largest rotated log whose contents are hashed for its identity; a larger one is reported for a
-/// person instead of offered for deletion.
+/// Larger logs are report-only because their contents cannot be verified within budget.
 #[cfg(unix)]
 const MAX_HASHED_LOG_BYTES: u64 = 64 * 1024 * 1024;
 
@@ -45,9 +43,7 @@ fn content_hash(reader: impl std::io::Read, len: u64) -> Option<[u8; 32]> {
 }
 
 impl FileIdentity {
-    /// The identity of the regular file at `path`; None when it cannot be established, and always
-    /// None off Unix, where GOAT cannot yet delete a file without following a path it checked
-    /// earlier (then the file is reported for a person, never offered for deletion).
+    /// Unknown identity precludes deletion. Off Unix no safe handle-based removal is available.
     #[cfg(unix)]
     pub(super) fn read(path: &Path, meta: &fs::Metadata) -> Option<Self> {
         use std::os::fd::AsRawFd;
@@ -138,8 +134,7 @@ pub(super) enum RemoveRefusal {
     Io(String),
 }
 
-/// The file name of a rotated log item id (`rotated_logs:logs/<name>`): one plain name directly
-/// inside `logs/`, never a path.
+/// Accept only direct children of `logs/` in `rotated_logs:logs/<name>` IDs.
 #[cfg(unix)]
 fn rotated_log_name(id: &str) -> Option<&str> {
     let name = id.strip_prefix("rotated_logs:logs/")?;
@@ -151,14 +146,9 @@ fn rotated_log_name(id: &str) -> Option<&str> {
     plain.then_some(name)
 }
 
-/// Deletes one approved rotated log. `logs/` is opened without following links below the
-/// canonical data dir, and every step goes through that handle: the entry is read with
-/// `fstatat(AT_SYMLINK_NOFOLLOW)` and must match the approved device, inode, length and times; it
-/// is moved with one `renameat` to a private `.storage-clean-<uuid>` name; the moved entry is opened
-/// without following links and must be that same inode with the approved length, modification
-/// time and contents (a rename changes only the change time); only then is it unlinked. Whatever
-/// the rename caught otherwise is put back by `linkat`, which never replaces a file, or kept under a
-/// fresh unique name beside it: nothing but the approved file is ever deleted.
+/// Through a no-follow `logs/` handle, stat the leaf, move it aside with `renameat` and
+/// reopen without following links. Verify device, inode, length, mtime and the approved
+/// content token before unlinking. Restore mismatches without overwriting a new occupant.
 #[cfg(unix)]
 pub(super) fn remove_rotated_log(
     canonical_root: &Path,
@@ -182,8 +172,7 @@ pub(super) fn remove_rotated_log(
         };
         (fd >= 0).then(|| unsafe { OwnedFd::from_raw_fd(fd) })
     }
-    /// Puts a moved entry back without ever replacing a file: a hard link under its name, else a
-    /// fresh unique name beside it.
+    /// Restore with `linkat` or keep a unique sibling if the original name is taken.
     fn restore(dir: i32, moved: &CStr, name: &str) {
         if let Ok(original) = CString::new(name)
             && unsafe { libc::linkat(dir, moved.as_ptr(), dir, original.as_ptr(), 0) } == 0
@@ -240,8 +229,7 @@ pub(super) fn remove_rotated_log(
             RemoveRefusal::Io(format!("could not move file aside: {err}"))
         });
     }
-    // The moved file, read through its own handle: same inode, length and modification time as
-    // checked at its name, and contents that give the approved token with the times seen there.
+    // Rename changes ctime, so verify the token using the original times and moved contents.
     let verified = open_at(dir, &moved, libc::O_RDONLY | libc::O_NONBLOCK).and_then(|file| {
         let mut caught: libc::stat = unsafe { std::mem::zeroed() };
         if unsafe { libc::fstat(file.as_raw_fd(), &mut caught) } != 0

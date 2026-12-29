@@ -1,5 +1,4 @@
-//! Removes one stale entry through handles on its verified folder: moved aside, checked whole, and only
-//! then unlinked. Anything unexpected puts it back.
+//! Recheck the entire quarantined entry through verified handles and restore it on mismatch.
 
 #[cfg(unix)]
 use std::fs;
@@ -110,8 +109,7 @@ pub(super) fn verify_node_staleness(
 ) -> Result<(), (&'static str, String)> {
     verify_strictly_stale(node_mtime, cutoff, now, "mtime")?;
     if depth == 0 {
-        // POSIX `renameat` updates `st_ctime` of the quarantined root inode itself to current
-        // wall-clock time; verify `pre_rename_ctime` at depth 0 and live `st_ctime` on descendants.
+        // `renameat` changes only the root's ctime within the quarantined tree.
         verify_strictly_stale(pre_rename_ctime, cutoff, now, "pre-quarantine ctime")?;
     } else {
         verify_strictly_stale(node_ctime, cutoff, now, "ctime")?;
@@ -294,8 +292,7 @@ pub(super) fn remove_entry_confined(
         ));
     }
 
-    // Descend into `scratch` / `derived` via open_confined (Linux openat2 RESOLVE_NO_XDEV |
-    // RESOLVE_NO_SYMLINKS without downgrade; macOS O_NOFOLLOW + fstatfs MountIdentity).
+    // Reject links and mount crossings even when opening the cache subdirectory.
     let sub_fd = match open_confined(
         cache_fd.as_raw_fd(),
         &sub_c,
@@ -334,8 +331,7 @@ pub(super) fn remove_entry_confined(
         ));
     }
 
-    // Pre-quarantine confined stat: rejects symlinks, cross-device/bind mounts, special files,
-    // and unavailable openat2 before touching the entry.
+    // Reject links, mounts and special files before moving the entry.
     let pre_st = stat_child_confined(sub_fd.as_raw_fd(), &name_c, &boundary)
         .map_err(map_hygiene_open_error)?;
     let pre_ftype = pre_st.st_mode & libc::S_IFMT;
@@ -357,8 +353,7 @@ pub(super) fn remove_entry_confined(
     verify_strictly_stale(pre_mtime, cutoff, now, "pre-quarantine mtime")?;
     verify_strictly_stale(pre_ctime, cutoff, now, "pre-quarantine ctime")?;
 
-    // Best-effort pre-quarantine flock check avoids briefly displacing an actively flocked leaf
-    // (authoritative recursive flock check also runs post-quarantine).
+    // Avoid displacing a locked leaf. Repeat the lock check recursively in quarantine.
     check_flock_unlocked(sub_fd.as_raw_fd(), &name_c, &pre_st, &boundary)
         .map_err(|(outcome, reason)| (map_cleanup_outcome(outcome), reason))?;
 

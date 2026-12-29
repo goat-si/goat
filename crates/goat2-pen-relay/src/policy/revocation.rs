@@ -1,11 +1,5 @@
-//! Instant revocations: the event, its normalization, the bounded store (fail-closed when full: a live entry is never
-//! evicted), the subscriber fan-out with its resync signal, `POST /revocations/push` and the resumable
-//! `GET /revocations/stream` (NDJSON, or SSE when asked).
-//!
-//! Ports: `pen/internal/relayserver/revocation.go` (`RevocationEvent`, `normalizeRevocationEvent`, `sanitizeReason`,
-//! `RevocationStore`, the subscribers, `revokeJWTWithEvent`, `authorizeAdmin`, `authorizeStream`,
-//! `handleRevocationPush`, `parseCursorString`, `parseResumeCursor`, `formatStreamCursor`,
-//! `handleRevocationStream`).
+//! Bounded revocation store and subscriber resync (`pen/internal/relayserver/revocation.go`). Fail closed at
+//! capacity and never evict live entries.
 
 use std::collections::{BTreeSet, HashMap};
 use std::fmt;
@@ -49,8 +43,7 @@ pub enum RevocationError {
     PushErase,
 }
 
-/// The reason goat-cloud sends when a person deletes their account. Deletion is final, so it also erases the account's
-/// push registrations; every other reason keeps them.
+/// Only permanent account deletion also erases push registrations.
 pub const REVOCATION_REASON_ACCOUNT_DELETED: &str = "account_deleted";
 
 impl fmt::Display for RevocationError {
@@ -286,8 +279,7 @@ impl StoreInner {
     }
 }
 
-/// The bounded revocation store (`RevocationStore`). Process-local: each store has a fresh random stream epoch, so a
-/// resuming subscriber sees a restart and catches up from a full snapshot.
+/// Each process-local store uses a fresh epoch so reconnects after restart receive full snapshots.
 #[derive(Debug)]
 pub struct RevocationStore {
     epoch: String,
@@ -312,8 +304,7 @@ fn keys_of(ev: &RevocationEvent) -> Vec<RevKey> {
 }
 
 impl RevocationStore {
-    /// `NewRevocationStore`: zero entries means the default, a zero TTL the default, a TTL above the maximum the
-    /// maximum.
+    /// Zero limits select defaults. Clamp TTL to the maximum.
     pub fn new(max_entries: usize, default_ttl: Duration) -> Self {
         let default_ttl = if default_ttl.is_zero() {
             DEFAULT_REVOCATION_TTL
@@ -349,8 +340,7 @@ impl RevocationStore {
         self.max_ttl
     }
 
-    /// `Record`: normalize `ev` and store it under its targets with the next event id. When the new targets would
-    /// not fit after pruning expired entries, nothing is stored ([`RevocationError::StoreFull`]).
+    /// Store all normalized targets under one event ID or none on [`RevocationError::StoreFull`] after pruning.
     pub fn record(
         &self,
         ev: RevocationEvent,
@@ -380,9 +370,8 @@ impl RevocationStore {
         self.lock().prune(now)
     }
 
-    /// `SnapshotSince`: the live events with an id above `after` (a cursor past the latest id counts as 0), merged by
-    /// event id and sorted, and the latest id. Where entries of one event carry different reasons Go picks one in map
-    /// order; this picks the jti's, then the subject's, then the node's.
+    /// Return sorted live events after the cursor and the latest ID. Future cursors reset to zero. Merge by ID,
+    /// preferring jti, subject then node reasons over Go's arbitrary map order.
     pub fn snapshot_since(&self, after: u64, now: GoTime) -> (Vec<RevocationEvent>, u64) {
         let (hits, latest) = self.matching_since(after, now);
         (self.merge(hits), latest)
@@ -599,8 +588,7 @@ impl Revocations {
         self.register(&mut hub, buf)
     }
 
-    /// `subscribeRevocationsWithResync`: under the cap, register and snapshot in one step so no event falls between;
-    /// another epoch (a restarted relay) or a stale cursor gets the full snapshot.
+    /// Subscribe and snapshot atomically. Return a full snapshot for a stale cursor or different epoch.
     pub fn subscribe_resume(
         self: &Arc<Self>,
         buf: usize,
@@ -619,8 +607,7 @@ impl Revocations {
         } else {
             after_id
         };
-        // Registration and the store's part of the snapshot happen under the subscribers' lock, so no event falls
-        // between them; sorting and merging wait until it is released.
+        // Lock through registration and capture to avoid gaps, then sort and merge after unlocking.
         let (hits, latest) = self.store.matching_since(after, now);
         drop(hub);
         let snapshot = self.store.merge(hits);

@@ -53,10 +53,8 @@ fn parse_ps_line(line: &str) -> Option<ProcessRow> {
     })
 }
 
-/// Parses `lstart` at the start of `rest` and returns its epoch milliseconds with the text after
-/// it. In `LC_ALL=C` it has 5 whitespace-separated fields, `Weekday Month Day HH:MM:SS Year`
-/// (`Sun Oct 19 08:20:11 2026` or `Tue Oct  7 09:01:02 2026`), read in `TZ=UTC`. The rest (the
-/// command) must follow at least one space after the year.
+/// Parse `Weekday Month Day HH:MM:SS Year` in C locale and UTC into epoch milliseconds.
+/// Require whitespace before the remaining command, allowing space-padded days.
 pub(crate) fn parse_lstart_then_rest(rest: &str) -> Option<(i64, &str)> {
     let (wday_tok, after) = split_ws_token(rest)?;
     if !is_ascii_weekday(wday_tok) {
@@ -137,8 +135,7 @@ pub trait ProcessInspector: Send + Sync {
 #[derive(Debug, Default, Clone, Copy)]
 pub struct SystemProcessInspector;
 
-/// Output of one bounded `ps` run. The text holds raw process command lines when the format asks
-/// for them: parse it in memory and never log, serialize or return it.
+/// Raw `ps` output may contain commands. Never log, serialize or return it.
 #[cfg(unix)]
 pub(crate) struct PsOutput {
     pub(crate) stdout: String,
@@ -146,9 +143,8 @@ pub(crate) struct PsOutput {
     pub(crate) truncated: bool,
 }
 
-/// Runs `LC_ALL=C TZ=UTC ps -axww -o <format>` with a [PS_TIMEOUT] deadline, keeping at most
-/// [MAX_PS_OUTPUT_BYTES] of its output. Errors are fixed text plus an I/O error or exit status, never
-/// any of the output.
+/// Run `ps -axww` in C locale and UTC with [PS_TIMEOUT] and [MAX_PS_OUTPUT_BYTES].
+/// Errors may include I/O details or exit status, never output.
 #[cfg(unix)]
 pub(crate) fn run_ps(format: &str) -> Result<PsOutput, String> {
     use std::io::Read;
@@ -158,9 +154,8 @@ pub(crate) fn run_ps(format: &str) -> Result<PsOutput, String> {
         goat2_host_kit::fenced_start::log_refusal("ps", &e);
         format!("failed to spawn ps: {e}")
     })?;
-    // Spawned under the host's spawn lock (goat2_engine_api::spawn_guard): the stdout pipe is made
-    // there, so no guarded spawn on another thread inherits it (an unguarded one still can until
-    // every site uses the lock). Only the spawn holds the lock.
+    // Hold the spawn lock only through pipe creation and spawn to prevent inheritance
+    // by other guarded children. Unguarded spawns can still inherit the pipe.
     let mut child = goat2_engine_api::spawn_guard::spawn_locked(|| {
         ps.args(["-axww", "-o", format])
             .env("LC_ALL", "C")
@@ -235,11 +230,8 @@ pub(crate) fn run_ps(format: &str) -> Result<PsOutput, String> {
     })
 }
 
-/// Parse a bounded `ps` run into [`ProcessRow`] entries, failing closed when the output hit
-/// [`MAX_PS_OUTPUT_BYTES`].
-///
-/// A truncated process table may omit a live launcher/parent PID, which would cause
-/// [`super::classify::classify_candidate_in_table`] to treat a live child as detached and risk signaling it.
+/// Reject output at [`MAX_PS_OUTPUT_BYTES`]. Truncation could hide a live parent and
+/// cause cleanup to signal its child as an orphan.
 #[cfg(unix)]
 pub(crate) fn parse_ps_output(output: &PsOutput) -> Result<Vec<ProcessRow>, String> {
     if output.truncated {

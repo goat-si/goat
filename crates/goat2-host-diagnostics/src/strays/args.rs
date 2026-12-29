@@ -72,8 +72,7 @@ fn parse_flag_value(args: &str, val_start: usize) -> (Option<String>, usize) {
         return (None, val_start);
     }
     let tail = &args[val_start..];
-    // Parse balanced quoted values BEFORE calling `find_next_option` so paths such as
-    // `"/tmp/my -p home"` are never truncated inside quotes.
+    // A quoted path can contain option text such as `-p`.
     if let Some(q @ (b'"' | b'\'')) = tail.as_bytes().first().copied() {
         if let Some(rel_close) = tail[1..].find(q as char) {
             let close_idx = 1 + rel_close;
@@ -104,8 +103,7 @@ fn parse_flag_value(args: &str, val_start: usize) -> (Option<String>, usize) {
     }
 }
 
-/// Scans `args_after_serve` left-to-right before standalone `--`, applying last-flag-wins across
-/// `--base-dir` and `--data-dir` (matching `goat2-host` / `goat2` CLI parsing).
+/// As in the CLI, the last `--base-dir` or `--data-dir` before `--` wins.
 pub(super) fn extract_last_dir_flag(args_after_serve: &str) -> Option<String> {
     let mut pos = 0;
     let mut last_dir: Option<Option<String>> = None;
@@ -140,9 +138,7 @@ pub(super) fn extract_last_dir_flag(args_after_serve: &str) -> Option<String> {
             continue;
         }
 
-        // Skip balanced quoted argument strings on unrelated flags (both standalone `"..."` and
-        // `--flag="..."`) so interior text like `--label="--data-dir /fake"` cannot be mistaken
-        // for a real `--data-dir` flag.
+        // Ignore flag text inside quoted values, including `--label="--data-dir /fake"`.
         let quote_start_rel = match tok.as_bytes().first().copied() {
             Some(b'"' | b'\'') => Some(0),
             _ => tok.find('=').and_then(|eq| {

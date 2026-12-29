@@ -1,29 +1,21 @@
-//! Go-exact JSON for the Pen host: the reader and writer Go's `encoding/json` would be, plus Go's strict checks for
-//! signed bodies.
+//! Go JSON for Pen state and signed records (`pen/internal/strictjson/strictjson.go`).
+//! Go 1.26 uses the v1 engine and 1.27 runs v1 on v2 with the same results here.
 //!
-//! Owner: lane P1-B (store + mesh). Ports: `pen/internal/strictjson/strictjson.go`, and the `encoding/json` behaviour the
-//! Pen state files and signed records depend on (Go 1.26 runs the v1 engine; Go 1.27 runs v1 on the v2 engine with the
-//! same results for everything here).
+//! [`parse`] preserves duplicate members in order. [`Fields`] tries exact names before [`fold_eq`].
+//! Later scalar values win. `null` preserves scalars, clears pointers, slices and maps, and reaches custom decoders.
+//! Lone surrogates and each invalid UTF-8 byte become U+FFFD. [`Value::as_i64`] and
+//! [`Value::as_u64`] apply Go integer parsing to the original spelling.
 //!
-//! Reading ([`parse`]) keeps every object member in order, duplicates included, so a typed decoder ([`Fields`]) applies
-//! Go's rules: a member reaches a field by exact name first, else by case folding ([`fold_eq`]); members apply in order,
-//! so the last one wins; `null` leaves a plain field as it was and clears a pointer, slice or map field; a field with its
-//! own decoder (`json.RawMessage`, a type with `UnmarshalJSON`) sees the `null` itself. Strings decode as Go does: a lone
-//! surrogate escape and each byte of an invalid UTF-8 sequence become U+FFFD. Numbers keep their literal text, so an
-//! integer field takes them with Go's `strconv.ParseInt`/`ParseUint` rules ([`Value::as_i64`], [`Value::as_u64`]).
-//!
-//! Writing ([`encode`], [`encode_indent`]) is `json.Marshal` and `json.MarshalIndent(v, "", "  ")`: `<`, `>`, `&`,
-//! U+2028 and U+2029 escaped, `\b \f \n \r \t` short, other control bytes as `\u00xx`; the caller builds objects in Go's
-//! field order and leaves out `omitempty` members itself.
+//! [`encode`] and [`encode_indent`] escape `<`, `>`, `&`, U+2028 and U+2029. Control bytes use
+//! `\b \f \n \r \t` where possible and `\u00xx` otherwise. Indentation uses two spaces.
+//! Callers supply Go field order and omit `omitempty` members.
 
 use std::fmt;
 
 use zeroize::{Zeroize as _, ZeroizeOnDrop};
 
-/// A parsed JSON value. Objects keep their members in input order, duplicates included.
-///
-/// Parsing, cloning, writing and dropping never recurse, so a value nested as deep as Go allows (10000 levels) cannot
-/// exhaust the stack; `Debug` prints one level only.
+/// Ordered JSON with duplicates. Parsing, cloning, writing and dropping avoid recursion even
+/// at Go's 10,000-level limit. `Debug` shows one level.
 #[derive(PartialEq, Eq)]
 pub enum Value {
     Null,

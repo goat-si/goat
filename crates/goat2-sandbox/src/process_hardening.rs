@@ -50,11 +50,8 @@ pub fn is_process_secret_env_key(key: &str) -> bool {
                 || upper.ends_with("_PASSWORD")))
 }
 
-/// Apply Linux `/proc/self/oom_score_adj` for a helper process.
-///
-/// Rejects out-of-range scores (`< -1000` or `> 1000`) fail-closed. On Linux, writes the score to
-/// `/proc/self/oom_score_adj` and degrades cleanly to [`OomScoreOutcome::SkippedUnavailable`] if
-/// the kernel/container refuses the write (`EACCES`, `EPERM`, `EROFS`, `ENOENT`).
+/// Reject scores outside `-1000..=1000`. Linux returns [`OomScoreOutcome::SkippedUnavailable`] if
+/// writing `/proc/self/oom_score_adj` fails with `EACCES`, `EPERM`, `EROFS` or `ENOENT`.
 pub fn apply_helper_oom_score_adj(score: i16) -> Result<OomScoreOutcome, SandboxError> {
     if !(MIN_OOM_SCORE_ADJ..=MAX_OOM_SCORE_ADJ).contains(&score) {
         return Err(SandboxError::InvalidResourceLimit {
@@ -132,10 +129,8 @@ pub fn restore_default_sigpipe() -> Result<(), SandboxError> {
     Ok(())
 }
 
-/// Mask secret environment values in-place inside a NUL-delimited `KEY=VALUE\0...` buffer
-/// (matching the layout of Linux `/proc/self/environ`), preserving buffer length and NUL framing.
-///
-/// Returns the number of secret entries masked.
+/// Mask secret values in a NUL-delimited `KEY=VALUE` buffer without changing length or framing.
+/// Return the number of masked entries.
 pub fn mask_environ_buffer_in_place(buf: &mut [u8], is_secret: impl Fn(&str) -> bool) -> usize {
     let mut masked_count = 0usize;
     let mut start = 0usize;

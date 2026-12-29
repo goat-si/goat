@@ -46,9 +46,8 @@ impl Reclaimer {
             skipped.insert("earlier_check_unfinished".to_owned(), 1);
         }
         let (mut found, complete) = self.find(area, ctx, &mut skipped, stop);
-        // Consent UI (`how.asked`) describes `AgentConversations` as conversations without a
-        // thread, so exclude referenced `BrainEphemera` there; also exclude `< max_idle`
-        // `BrainEphemera` so recent threads never inflate `before` / `forced` / `over_high_mark`.
+        // Consent covers only unreferenced conversations. Recent brain output must also
+        // stay out of usage totals so it cannot trigger early eviction.
         found.retain(|entry| match &entry.candidate.kind {
             areas::CandidateKind::BrainEphemera { .. } => {
                 !how.asked
@@ -105,9 +104,7 @@ impl Reclaimer {
             }
             due = self.unnamed(due, how.asked, &mut skipped, &mut scan, now, stop);
             remaining += scan.unknown + scan.deferred;
-            // Re-evaluate high-mark early eviction after excluding protected `still_named`
-            // conversations so subagents kept by live threads never trigger premature eviction
-            // of <7d unnamed conversations.
+            // Exclude protected subagents so their size cannot trigger early eviction.
             if scan.still_named_bytes > 0 && forced {
                 let effective_before = before.saturating_sub(scan.still_named_bytes);
                 let effective_forced = how.disk_low || effective_before > rules.high_bytes;
@@ -127,8 +124,7 @@ impl Reclaimer {
                     keep
                 });
             }
-            // What stays because something names it gives back its tool output, as the conversation of a
-            // thread does. A person approved conversations nothing names, not parts of others.
+            // Only automatic passes reclaim stale output from referenced conversations.
             let mut still_named = lock(&self.still_named);
             if let Some(names) = scan.still_named.take() {
                 *still_named = names;
@@ -226,9 +222,8 @@ impl Reclaimer {
             report.remaining = remaining;
             report.skipped = skipped;
             report.consecutive_skips = 0;
-            // Inside the 24h reference-scan cooldown after a completed scan, `still_named_bytes`
-            // is unknown (0); preserve a prior `false` instead of flipping `over_high_mark` back
-            // to `true` and triggering hourly busy-bypassing `find()` passes.
+            // During the 24h cooldown zero means unknown. Raising the high-mark flag here
+            // would bypass load checks for an hourly rescan.
             let in_scan_cooldown =
                 scan.at.is_none() && scan.deferred > 0 && report.last_reference_scan_at.is_some();
             report.over_high_mark = if in_scan_cooldown {

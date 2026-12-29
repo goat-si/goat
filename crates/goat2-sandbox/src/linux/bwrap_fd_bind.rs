@@ -1,6 +1,4 @@
-//! FD-pinned Bubblewrap mount helpers (`--bind-fd` / `--ro-bind-fd`), ancestor `(dev, ino)`
-//! swap verification, component-by-component `openat(..., O_NOFOLLOW)` pinning, and zero-spawn
-//! `bwrap` binary capability probing.
+//! Pin Bubblewrap mount sources and probe descriptor support without spawning a process.
 
 use std::fs::File;
 use std::io::Read;
@@ -22,9 +20,7 @@ pub enum BwrapBindMode {
     /// Safe fallback when `bwrap` lacks `--bind-fd` / `--ro-bind-fd` support.
     #[default]
     PathFallback,
-    /// FD-pinned mounts (`--bind-fd <fd> <dest>` / `--ro-bind-fd <fd> <dest>`) backed by
-    /// `O_PATH | O_CLOEXEC | O_NOFOLLOW` component-walked descriptors and pre/post ancestor
-    /// `(dev, ino)` verification.
+    /// Bind through `O_PATH` descriptors after verifying ancestor identities before and after open.
     FdPinned,
 }
 
@@ -36,10 +32,8 @@ pub struct AncestorIdentity {
     pub ino: u64,
 }
 
-/// Capture the full non-symlink ancestor `(dev, ino)` chain from `/` down to `target` inclusive.
-///
-/// Fails closed if `target` is not an absolute Unix path, if any component cannot be `lstat`'d,
-/// or if any component (including `target` itself) is a symlink.
+/// Collect `(dev, ino)` from `/` through `target`. Reject relative paths, symlinks and any `lstat`
+/// failure.
 #[cfg(unix)]
 pub fn capture_ancestor_chain(target: &Path) -> Result<Vec<AncestorIdentity>, SandboxError> {
     use std::ffi::OsStr;
@@ -179,16 +173,10 @@ pub fn verify_ancestor_chain(expected: &[AncestorIdentity]) -> Result<(), Sandbo
     ))
 }
 
-/// Open a pinned file descriptor to `target` using component-by-component `openat(..., O_NOFOLLOW)`
-/// from `/` with pre-open and post-open ancestor `(dev, ino)` swap verification and `fstat`
-/// verification at every hop.
-///
-/// On Linux this uses `O_PATH | O_CLOEXEC | O_NOFOLLOW` (which safely pins directories, files,
-/// and Unix domain sockets without triggering open side effects, and verifies
-/// `/proc/self/fd/<fd>` matches `target`). On non-Linux Unix it falls back to
-/// `O_RDONLY | O_CLOEXEC | O_NOFOLLOW` so unit tests can exercise the component walk.
-///
-/// The caller owns the returned raw descriptor (`FD_CLOEXEC` is set) and must close it.
+/// Walk from `/` using `openat` with `O_NOFOLLOW`, checking each `fstat` and comparing ancestor
+/// identities before and after open. Linux uses `O_PATH` to pin even sockets without side effects
+/// and verifies `/proc/self/fd` against `target`. Other Unix systems use `O_RDONLY`.
+/// The caller owns the close-on-exec descriptor and must close it.
 #[cfg(unix)]
 pub fn open_pinned_mount_fd(target: &Path) -> Result<(i32, Vec<AncestorIdentity>), SandboxError> {
     use std::ffi::CString;
@@ -385,13 +373,9 @@ pub fn bwrap_help_supports_bind_fd(help: &str) -> bool {
     bwrap_binary_supports_bind_fd(help.as_bytes())
 }
 
-/// Zero-spawn probe checking whether the trusted `bwrap` binary supports `--bind-fd` and
-/// `--ro-bind-fd`.
-///
-/// Streams the binary in small 64 KiB chunks (capped at 8 MiB) so it remains safe under strict
-/// `RLIMIT_AS` and never spawns a child process. Unreadable/execute-only setuid binaries (e.g.
-/// `4711`, returning `EACCES`) or non-regular files degrade cleanly to `false` (safe fallback to
-/// `--bind` / `--ro-bind`).
+/// Scan trusted `bwrap` for both bind-fd flags without exec. Limit reads to 64 KiB chunks and
+/// 8 MiB total under `RLIMIT_AS`. Unreadable (even execute-only setuid) or non-regular binaries
+/// return false for path-based binds.
 pub fn probe_bwrap_bind_fd_support(bwrap_bin: &Path) -> bool {
     let Ok(meta) = std::fs::metadata(bwrap_bin) else {
         return false;

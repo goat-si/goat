@@ -1,9 +1,6 @@
-//! The process side of MCP telemetry: one bounded process-table read, parsed in memory, the fixed
-//! executable categories, and matching a process against a configured launch.
-//!
-//! Command lines are read here only to compare them with the launch the host configured itself
-//! (the stray scanner does the same). They never leave this module: [ProcessSample] has no
-//! `Serialize`, its `Debug` masks the command, and matching compares keyed digests.
+//! One bounded process table for launch matching and fixed executable categories. Commands
+//! stay in memory. [ProcessSample] masks them in `Debug` and omits `Serialize`.
+//! `LaunchDigest` compares configured launches by keyed digest.
 
 use std::fmt;
 
@@ -18,8 +15,7 @@ pub const MCP_PS_FORMAT: &str = "pid=,ppid=,pgid=,sess=,rss=,lstart=,command=";
 /// At most this many process rows are parsed; more mark the table partial.
 pub const MAX_PROCESS_ROWS: usize = 100_000;
 
-/// Executables that run a script named by their next argument (a shebang launch such as
-/// `npx` runs as `node /path/npx ...`).
+/// Shebang launches put the script after the interpreter, as in `node /path/npx`.
 const INTERPRETERS: &[&str] = &[
     "node", "nodejs", "bun", "deno", "python", "python3", "uv", "uvx", "ruby", "perl", "sh",
     "bash", "env",
@@ -147,8 +143,7 @@ impl ProcessTable {
     }
 }
 
-/// Parses `LC_ALL=C TZ=UTC ps -axww -o` [MCP_PS_FORMAT] output; the flag is true when more than
-/// [MAX_PROCESS_ROWS] rows were present.
+/// Parse [MCP_PS_FORMAT] in C locale and UTC. The flag indicates more than [MAX_PROCESS_ROWS] rows.
 pub fn parse_ps_samples(stdout: &str) -> (Vec<ProcessSample>, bool) {
     let mut rows = Vec::new();
     for line in stdout.lines() {
@@ -205,8 +200,7 @@ pub fn read_process_table() -> ProcessTable {
     }
 }
 
-/// The fixed category an engine child is reported under. Only these literals leave the host: never
-/// a command line, an argument or an executable name.
+/// Only fixed child categories leave the host. Never expose commands, arguments or executables.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ChildCategory {
@@ -306,8 +300,7 @@ pub(crate) fn keyed_digest(key: &[u8; 32], value: &[u8]) -> [u8; 32] {
     hasher.finalize().into()
 }
 
-/// A configured stdio launch reduced to keyed digests: the command's basename, and the joined
-/// argument text with its length when there are arguments.
+/// Keyed digests of the basename and optional joined arguments, plus their byte length.
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct LaunchDigest {
     command: [u8; 32],
@@ -324,8 +317,7 @@ impl LaunchDigest {
         Self { command, tail }
     }
 
-    /// True when the process command line starts with this launch's executable (or an interpreter
-    /// running a script of that name) and then holds exactly its argument text.
+    /// Match the executable or interpreted script by basename and exact argument text.
     pub(crate) fn matches(&self, key: &[u8; 32], command: &str) -> bool {
         let command = command.trim();
         let Some(identity_end) = self.identity_end(key, command) else {
@@ -365,12 +357,9 @@ fn basename(token: &str) -> &str {
     token.rsplit('/').next().unwrap_or(token)
 }
 
-/// For a process whose executable is the ACP MCP bridge: when it is an on-demand proxy
-/// (`<bridge> lazy-stdio [flags] -- <command> <args>`), the texts that may be the server launch it
-/// runs, one after each ` -- ` (a flag value such as the cache path may hold one too; only a text
-/// that equals a configured launch counts); None for the built-in goat server's bridge. The marker
-/// is searched, not taken from a fixed token, because the bridge's path may hold spaces (an app
-/// bundle).
+/// For lazy stdio proxies, try every suffix after ` -- ` against configured launches.
+/// Bridge paths may contain spaces and flag values can contain the delimiter.
+/// The built-in bridge returns `None`.
 pub(crate) fn lazy_stdio_launches(command: &str) -> Option<Vec<&str>> {
     let at = command.find(LAZY_STDIO_MARKER)?;
     let rest = &command[at + LAZY_STDIO_MARKER.len() - 1..];

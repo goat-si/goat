@@ -1,8 +1,5 @@
-//! The meter state keeper (`meterKeeper`, `relaycmd.go:625-670`): loads `--meter-state` into the relay at
-//! start and saves it once right away, so a state file the relay cannot write stops it now rather than letting a
-//! later restart start from zero; then saves it when the counts changed (every minute under `relay serve`), after a
-//! failed save, and always at shutdown. The counts themselves are P3-C's meter; the core hands them over as a
-//! [`MeterState`].
+//! Restore and immediately save `--meter-state` to catch unwritable files at startup (`relaycmd.go:625-670`).
+//! Save changes periodically, retry failures and always save on shutdown.
 
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -12,8 +9,7 @@ use super::LogSink;
 use super::files::{go_path_error, remove_stale_temps, write_file_atomic};
 use crate::Error;
 
-/// The relay's meter as the keeper sees it: Go's `RestoreMeter`, `TakeMeterChange`, `MarkMeterChanged` and
-/// `WriteMeter` on `relayserver.Server` (`meterstate.go`, P3-C). P3-A's core implements it over P3-C's meter.
+/// Restore, track changes and persist the relay meter (`meterstate.go`).
 pub trait MeterState: Send + Sync {
     /// `RestoreMeter`: replace the counts with a saved state file's; the error is Go's text.
     fn restore(&self, saved: &[u8]) -> Result<(), String>;
@@ -32,10 +28,8 @@ pub struct MeterKeeper {
 }
 
 impl MeterKeeper {
-    /// `meterKeeper`. Without a state file a metering relay (`metering`) says on its log that a restart zeroes
-    /// the counts, and the keeper saves nothing. With one: stale temporaries of earlier saves go, the file is
-    /// restored when it exists (a missing file starts from zero; one that cannot be read whole stops the relay),
-    /// and it is written once now.
+    /// Remove stale temporaries and restore before saving. Missing files start at zero, unreadable files fail
+    /// startup. Without a path, warn metered relays that restart resets counts.
     pub fn start(
         state_file: Option<&Path>,
         metering: bool,
@@ -87,8 +81,7 @@ impl MeterKeeper {
         self.inner.is_some()
     }
 
-    /// Writes the state file when an account was charged since the last save, or always when `final_save`. A
-    /// failed save marks the meter changed again, so the next one retries. Without a state file it does nothing.
+    /// Save changes or force a final save when configured. Mark dirty again on failure.
     pub fn save(&self, final_save: bool) -> io::Result<()> {
         let Some((path, meter)) = &self.inner else {
             return Ok(());
