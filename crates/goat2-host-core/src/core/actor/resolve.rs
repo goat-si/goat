@@ -201,11 +201,11 @@ impl Actor {
     }
 
     pub(super) async fn resolve_inner(&mut self, r: Resolution) -> Result<(), Refusal> {
-        if r.answered_by.is_some()
-            && (crate::bot::escalation::is_request(&r.request_id)
-                || goat2_contracts::is_control_approval(&r.request_id))
-        {
-            return Err(Refusal::local_person_only());
+        if crate::bot::escalation::is_request(&r.request_id) && r.answered_by.is_some() {
+            return Err(Refusal::new(
+                Reason::NotAllowed,
+                "this approval requires a person in the local app",
+            ));
         }
         let fold = self
             .host

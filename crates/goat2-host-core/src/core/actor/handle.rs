@@ -3,6 +3,12 @@
 use super::*;
 use goat2_host_ports::thread_rules::accepted_input;
 
+/// An escalation has its own way in. An answer given for somebody elsewhere (a messenger's button) is no click in GOAT.
+fn needs_the_app(answer: &Resolution) -> bool {
+    crate::bot::escalation::is_request(&answer.request_id)
+        || answer.answered_by.is_some() && goat2_contracts::is_control_approval(&answer.request_id)
+}
+
 impl Actor {
     #[inline(never)]
     pub(super) fn handle(&mut self, msg: Msg) -> BoxFuture<'_, ()> {
@@ -829,7 +835,7 @@ impl Actor {
                     }
                 }
                 Msg::Resolve(resolution, reply) => {
-                    let result = if crate::bot::escalation::is_request(&resolution.request_id) {
+                    let result = if needs_the_app(&resolution) {
                         Err(Refusal::local_person_only())
                     } else {
                         self.resolve(resolution).await
@@ -852,7 +858,7 @@ impl Actor {
                     self.maybe_start();
                 }
                 Msg::ResolveWithCeiling(resolution, ceiling, reply) => {
-                    let result = if crate::bot::escalation::is_request(&resolution.request_id) {
+                    let result = if needs_the_app(&resolution) {
                         Err(Refusal::local_person_only())
                     } else {
                         match self.host.inner.store.card(&self.id) {
