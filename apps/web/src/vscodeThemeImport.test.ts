@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vitest";
-
 import {
   getThemeColorsForMode,
   parseThemeFile,
@@ -22,25 +21,28 @@ function asHex(value: string): string {
 }
 
 function contrastRatio(first: string, second: string): number {
-  const toChannels = (value: string) => {
+  const luminance = (value: string) => {
     const hex = asHex(value).slice(1);
-    return [0, 1, 2].map(
-      (channel) => Number.parseInt(hex.slice(channel * 2, channel * 2 + 2), 16) / 255,
-    );
+    return [0, 1, 2]
+      .map((i) => Number.parseInt(hex.slice(i * 2, i * 2 + 2), 16) / 255)
+      .map((c) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4))
+      .reduce((sum, c, i) => sum + c * [0.2126, 0.7152, 0.0722][i]!, 0);
   };
-  const luminance = (value: string) =>
-    toChannels(value)
-      .map((channel) => (channel <= 0.03928 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4))
-      .reduce((sum, channel, index) => sum + channel * [0.2126, 0.7152, 0.0722][index]!, 0);
-  const lighter = Math.max(luminance(first), luminance(second));
-  const darker = Math.min(luminance(first), luminance(second));
-  return (lighter + 0.05) / (darker + 0.05);
+  const [l1, l2] = [luminance(first), luminance(second)];
+  return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
 }
 
 function oklchParts(value: string): { chroma: number; hue: number } {
   const [, chroma, hue] = /^oklch\(\S+ (\S+) (\S+)\)$/.exec(value)!;
   return { chroma: Number(chroma), hue: Number(hue) };
 }
+
+const vsTheme = (colors: Record<string, unknown>, opts: { name?: string; type?: string } = {}) =>
+  parseVsCodeThemeFile({ ...opts, colors });
+const darkTheme = (name: string, bg: string, extra: Record<string, unknown> = {}) =>
+  vsTheme({ "editor.background": bg, ...extra }, { name, type: "dark" });
+const lightTheme = (name: string, bg: string, extra: Record<string, unknown> = {}) =>
+  vsTheme({ "editor.background": bg, ...extra }, { name, type: "light" });
 
 const VSCODE_DARK = {
   name: "pierre-dark-soft",
@@ -67,9 +69,7 @@ const VSCODE_DARK = {
 
 describe("theme import text", () => {
   it("preserves conversion of ordinary VS Code JSON", () => {
-    expect(parseThemeImport(JSON.stringify(VSCODE_DARK))).toEqual(
-      parseVsCodeThemeFile(VSCODE_DARK),
-    );
+    expect(parseThemeImport(JSON.stringify(VSCODE_DARK))).toEqual(parseVsCodeThemeFile(VSCODE_DARK));
   });
 
   it.each([
@@ -78,8 +78,7 @@ describe("theme import text", () => {
     '{ "name": "Test", "colors": { "editor.background": "#002b36", }, "tokenColors": [ { "scope": ["comment",], "settings": {}, }, ], }',
   ])("imports VS Code JSONC without changing conversion: %s", (source) => {
     const theme = parseThemeImport(source);
-    expect(theme.label).toBe("Test");
-    expect(theme.appearance).toBe("dark");
+    expect(theme).toMatchObject({ label: "Test", appearance: "dark" });
     expect(asHex(theme.colors.canvas)).toBe("#002b36");
   });
 
@@ -94,12 +93,7 @@ describe("theme import text", () => {
   });
 
   it("preserves native theme parsing and strict JSON syntax", () => {
-    const nativeTheme = {
-      version: THEME_FILE_VERSION,
-      name: "Native theme",
-      appearance: "dark",
-      colors: { canvas: "#002b36" },
-    };
+    const nativeTheme = { version: THEME_FILE_VERSION, name: "Native theme", appearance: "dark", colors: { canvas: "#002b36" } };
     const source = JSON.stringify(nativeTheme);
     expect(parseThemeImport(source)).toEqual(parseThemeFile(nativeTheme));
     expect(() => parseThemeImport(source.replace("{", "{ /* native theme */"))).toThrow();
@@ -107,13 +101,11 @@ describe("theme import text", () => {
   });
 
   it("still validates theme structure after parsing JSONC", () => {
+    expect(() => parseThemeImport('{ /* not a theme */ "colors": { "editor.foreground": "#fff" } }')).toThrow(
+      'no "editor.background"',
+    );
     expect(() =>
-      parseThemeImport('{ /* not a theme */ "colors": { "editor.foreground": "#fff" } }'),
-    ).toThrow('no "editor.background"');
-    expect(() =>
-      parseThemeImport(
-        '{ "version": 1, "name": "Bad native", "appearance": "dark", "colors": { "unknown": "#fff" } }',
-      ),
+      parseThemeImport('{ "version": 1, "name": "Bad native", "appearance": "dark", "colors": { "unknown": "#fff" } }'),
     ).toThrow('"unknown" is not a supported theme color role.');
   });
 });
@@ -122,488 +114,303 @@ describe("VS Code theme import", () => {
   it("recognises workbench themes and rejects our own files", () => {
     expect(isVsCodeThemeFile(VSCODE_DARK)).toBe(true);
     expect(isVsCodeThemeFile({ type: "dark", tokenColors: [] })).toBe(true);
-    expect(
-      isVsCodeThemeFile({
-        version: THEME_FILE_VERSION,
-        name: "Aurora",
-        appearance: "light",
-        colors: { canvas: "#ffffff" },
-      }),
-    ).toBe(false);
+    expect(isVsCodeThemeFile({ version: THEME_FILE_VERSION, name: "Aurora", appearance: "light", colors: { canvas: "#ffffff" } })).toBe(false);
     expect(isVsCodeThemeFile("nope")).toBe(false);
   });
 
   it("carries the editor surfaces and accent across", () => {
     const theme = parseVsCodeThemeFile(VSCODE_DARK);
-    expect(theme.label).toBe("Pierre Dark Soft");
-    expect(theme.appearance).toBe("dark");
-    expect(asHex(theme.colors.canvas)).toBe("#171717");
-    expect(asHex(theme.colors.text)).toBe("#d4d4d4");
-    expect(asHex(theme.colors.accent)).toBe("#69b1ff");
-    expect(asHex(theme.colors.sidebar)).toBe("#101010");
-    expect(asHex(theme.colors.terminalBackground)).toBe("#101010");
+    expect(theme).toMatchObject({ label: "Pierre Dark Soft", appearance: "dark" });
+    expect([
+      asHex(theme.colors.canvas),
+      asHex(theme.colors.text),
+      asHex(theme.colors.accent),
+      asHex(theme.colors.sidebar),
+      asHex(theme.colors.terminalBackground),
+    ]).toEqual(["#171717", "#d4d4d4", "#69b1ff", "#101010", "#101010"]);
   });
 
   it("keeps a fallback placeholder dimmer than entered text", () => {
-    const theme = parseVsCodeThemeFile({
-      name: "Dark placeholder fallback",
-      type: "dark",
-      colors: {
-        "editor.background": "#1e1e2e",
-        "editor.foreground": "#cdd6f4",
-        "input.placeholderForeground": "#cdd6f473",
-      },
+    const { colors } = darkTheme("Dark placeholder fallback", "#1e1e2e", {
+      "editor.foreground": "#cdd6f4",
+      "input.placeholderForeground": "#cdd6f473",
     });
-
-    expect(
-      contrastRatio(theme.colors.placeholder, theme.colors.surfaceRaised),
-    ).toBeGreaterThanOrEqual(4.5);
-    expect(contrastRatio(theme.colors.placeholder, theme.colors.canvas)).toBeGreaterThanOrEqual(
-      4.5,
-    );
-    expect(contrastRatio(theme.colors.placeholder, theme.colors.canvas)).toBeLessThan(
-      contrastRatio(theme.colors.text, theme.colors.canvas),
-    );
+    expect(contrastRatio(colors.placeholder, colors.surfaceRaised)).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio(colors.placeholder, colors.canvas)).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio(colors.placeholder, colors.canvas)).toBeLessThan(contrastRatio(colors.text, colors.canvas));
   });
 
-  it("moves reserved VS Code names to a non-reserved id", () => {
-    const darkPlus = parseVsCodeThemeFile({
-      name: "Dark+",
-      type: "dark",
-      colors: { "editor.background": "#1e1e1e" },
-    });
+  it("moves reserved VS Code names to a non-reserved id and keeps Dark+/Light+ separate", () => {
+    const darkPlus = darkTheme("Dark+", "#1e1e1e");
     expect(darkPlus.label).toBe("Dark+");
-    expect(darkPlus.id).not.toBe("dark");
     expect(darkPlus.id).toBe("dark-vscode");
-  });
+    expect(darkPlus.id).not.toBe("dark");
 
-  it("keeps Dark+ and Light+ as separate themes instead of pairing them as +", () => {
-    const themes = pairVsCodeThemes([
-      parseVsCodeThemeFile({
-        name: "Light+",
-        type: "light",
-        colors: { "editor.background": "#ffffff" },
-      }),
-      parseVsCodeThemeFile({
-        name: "Dark+",
-        type: "dark",
-        colors: { "editor.background": "#1e1e1e" },
-      }),
-    ]);
-    expect(themes.map((theme) => [theme.id, theme.label])).toEqual([
+    const themes = pairVsCodeThemes([lightTheme("Light+", "#ffffff"), darkPlus]);
+    expect(themes.map((t) => [t.id, t.label])).toEqual([
       ["light-vscode", "Light+"],
       ["dark-vscode", "Dark+"],
     ]);
   });
 
-  it("prefers a visible input background over a transparent border", () => {
-    const catppuccin = parseVsCodeThemeFile({
-      name: "Catppuccin Mocha",
-      type: "dark",
-      colors: {
-        "editor.background": "#1e1e2e",
-        "input.border": "#00000000",
-        "input.background": "#313244",
+  it.each([
+    {
+      desc: "prefers a visible input background over a transparent border",
+      theme: () => darkTheme("Catppuccin Mocha", "#1e1e2e", { "input.border": "#00000000", "input.background": "#313244" }),
+      check: (c: ReturnType<typeof darkTheme>["colors"]) => expect(asHex(c.input)).toBe("#313244"),
+    },
+    {
+      desc: "keeps unchecked inputs distinct from the checked action color",
+      theme: () =>
+        lightTheme("Gruvbox Light Soft", "#f2e5bc", {
+          "button.background": "#45858880",
+          "input.background": "#45858880",
+          "input.border": "#928374",
+        }),
+      check: (c: ReturnType<typeof darkTheme>["colors"]) =>
+        expect(contrastRatio(c.input, c.messageAction)).toBeGreaterThanOrEqual(1.1),
+    },
+    {
+      desc: "skips a transparent focus border for a visible accent key",
+      theme: () => darkTheme("Vitesse Dark", "#121212", { focusBorder: "#00000000", "button.background": "#4d9375" }),
+      check: (c: ReturnType<typeof darkTheme>["colors"]) => {
+        expect(asHex(c.accent)).toBe("#4d9375");
+        expect(asHex(c.focus)).toBe("#4d9375");
+        expect(contrastRatio(c.focus, c.canvas)).toBeGreaterThanOrEqual(1.1);
       },
-    });
-    expect(asHex(catppuccin.colors.input)).toBe("#313244");
-  });
+    },
+    {
+      desc: "keeps focus visible against an explicit raised surface",
+      theme: () =>
+        darkTheme("Raised focus", "#000000", {
+          focusBorder: "#111111",
+          "editorWidget.background": "#111111",
+          "button.background": "#4d9375",
+        }),
+      check: (c: ReturnType<typeof darkTheme>["colors"]) => {
+        expect(contrastRatio(c.focus, c.surfaceRaised)).toBeGreaterThanOrEqual(1.1);
+        expect(asHex(c.focus)).toBe("#4d9375");
+      },
+    },
+    {
+      desc: "skips a transparent button background for the action color",
+      theme: () => darkTheme("Transparent button", "#121212", { focusBorder: "#4d9375", "button.background": "#00000000" }),
+      check: (c: ReturnType<typeof darkTheme>["colors"]) => expect(asHex(c.messageAction)).toBe("#4d9375"),
+    },
+  ])("$desc", ({ theme, check }) => check(theme().colors));
 
-  it("keeps unchecked inputs distinct from the checked action color", () => {
-    const gruvbox = parseVsCodeThemeFile({
-      name: "Gruvbox Light Soft",
-      type: "light",
-      colors: {
-        "editor.background": "#f2e5bc",
-        "button.background": "#45858880",
-        "input.background": "#45858880",
-        "input.border": "#928374",
-      },
-    });
-    expect(
-      contrastRatio(gruvbox.colors.input, gruvbox.colors.messageAction),
-    ).toBeGreaterThanOrEqual(1.1);
-  });
-
-  it("skips a transparent focus border for a visible accent key", () => {
-    const vitesse = parseVsCodeThemeFile({
-      name: "Vitesse Dark",
-      type: "dark",
-      colors: {
-        "editor.background": "#121212",
-        focusBorder: "#00000000",
-        "button.background": "#4d9375",
-      },
-    });
-    expect(asHex(vitesse.colors.accent)).toBe("#4d9375");
-    expect(asHex(vitesse.colors.focus)).toBe("#4d9375");
-    expect(contrastRatio(vitesse.colors.focus, vitesse.colors.canvas)).toBeGreaterThanOrEqual(1.1);
-  });
-
-  it("keeps focus visible against an explicit raised surface", () => {
-    const theme = parseVsCodeThemeFile({
-      name: "Raised focus",
-      type: "dark",
-      colors: {
-        "editor.background": "#000000",
-        focusBorder: "#111111",
-        "editorWidget.background": "#111111",
-        "button.background": "#4d9375",
-      },
-    });
-    expect(contrastRatio(theme.colors.focus, theme.colors.surfaceRaised)).toBeGreaterThanOrEqual(
-      1.1,
-    );
-    expect(asHex(theme.colors.focus)).toBe("#4d9375");
-  });
-
-  it("skips a transparent button background for the action color", () => {
-    const theme = parseVsCodeThemeFile({
-      name: "Transparent button",
-      type: "dark",
-      colors: {
-        "editor.background": "#121212",
-        focusBorder: "#4d9375",
-        "button.background": "#00000000",
-      },
-    });
-    expect(asHex(theme.colors.messageAction)).toBe("#4d9375");
-  });
   it("composites find backgrounds onto the canvas and foregrounds onto their match", () => {
-    const { colors } = parseVsCodeThemeFile({
-      type: "dark",
-      colors: {
+    const { colors } = vsTheme(
+      {
         "editor.background": "#202020",
         "editor.findMatchBackground": "#33669980",
         "editor.findMatchForeground": "#ffffffcc",
         "editor.findMatchHighlightBackground": "#ffcc0040",
         "editor.findMatchHighlightForeground": "#ffffff",
       },
-    });
-
-    expect(asHex(colors.searchMatchActiveBackground)).toBe("#2a435d");
-    expect(asHex(colors.searchMatchActiveForeground)).toBe("#d4d9df");
-    expect(asHex(colors.searchMatchBackground)).toBe("#584b18");
-    expect(asHex(colors.searchMatchForeground)).toBe("#ffffff");
+      { type: "dark" },
+    );
+    expect([
+      asHex(colors.searchMatchActiveBackground),
+      asHex(colors.searchMatchActiveForeground),
+      asHex(colors.searchMatchBackground),
+      asHex(colors.searchMatchForeground),
+    ]).toEqual(["#2a435d", "#d4d9df", "#584b18", "#ffffff"]);
   });
 
-  it.each(["light", "dark"])(
-    "keeps missing or invalid find colours readable in %s themes",
-    (type) => {
-      const base = {
-        "editor.background": type === "dark" ? "#101010" : "#fafafa",
-      };
-      const missing = parseVsCodeThemeFile({ type, colors: base }).colors;
-      const invalid = parseVsCodeThemeFile({
-        type,
-        colors: {
-          ...base,
-          "editor.findMatchBackground": "not-a-colour",
-          "editor.findMatchForeground": 42,
-          "editor.findMatchHighlightBackground": null,
-          "editor.findMatchHighlightForeground": "invalid",
-        },
-      }).colors;
-      const unreadable = parseVsCodeThemeFile({
-        type,
-        colors: {
-          ...base,
-          "editor.findMatchBackground": "#ffffcc",
-          "editor.findMatchForeground": "#ffffff",
-          "editor.findMatchHighlightBackground": "#101020",
-          "editor.findMatchHighlightForeground": "#111111",
-        },
-      }).colors;
+  it.each(["light", "dark"])("keeps missing or invalid find colours readable in %s themes", (type) => {
+    const base = { "editor.background": type === "dark" ? "#101010" : "#fafafa" };
+    const missing = vsTheme(base, { type }).colors;
+    const invalid = vsTheme(
+      {
+        ...base,
+        "editor.findMatchBackground": "not-a-colour",
+        "editor.findMatchForeground": 42,
+        "editor.findMatchHighlightBackground": null,
+        "editor.findMatchHighlightForeground": "invalid",
+      },
+      { type },
+    ).colors;
+    const unreadable = vsTheme(
+      {
+        ...base,
+        "editor.findMatchBackground": "#ffffcc",
+        "editor.findMatchForeground": "#ffffff",
+        "editor.findMatchHighlightBackground": "#101020",
+        "editor.findMatchHighlightForeground": "#111111",
+      },
+      { type },
+    ).colors;
 
-      for (const colors of [missing, invalid, unreadable]) {
-        expect(
-          contrastRatio(colors.searchMatchForeground, colors.searchMatchBackground),
-        ).toBeGreaterThanOrEqual(4.5);
-        expect(
-          contrastRatio(colors.searchMatchActiveForeground, colors.searchMatchActiveBackground),
-        ).toBeGreaterThanOrEqual(4.5);
-      }
-      expect(invalid.searchMatchBackground).toBe(missing.searchMatchBackground);
-      expect(invalid.searchMatchActiveBackground).toBe(missing.searchMatchActiveBackground);
-      expect(missing.searchMatchBackground).not.toBe(missing.searchMatchActiveBackground);
-      expect(missing.searchMatchBackground).not.toBe(missing.canvas);
-      expect(missing.searchMatchActiveBackground).not.toBe(missing.canvas);
-    },
-  );
+    for (const colors of [missing, invalid, unreadable]) {
+      expect(contrastRatio(colors.searchMatchForeground, colors.searchMatchBackground)).toBeGreaterThanOrEqual(4.5);
+      expect(contrastRatio(colors.searchMatchActiveForeground, colors.searchMatchActiveBackground)).toBeGreaterThanOrEqual(4.5);
+    }
+    expect(invalid.searchMatchBackground).toBe(missing.searchMatchBackground);
+    expect(invalid.searchMatchActiveBackground).toBe(missing.searchMatchActiveBackground);
+    expect(missing.searchMatchBackground).not.toBe(missing.searchMatchActiveBackground);
+    expect(missing.searchMatchBackground).not.toBe(missing.canvas);
+    expect(missing.searchMatchActiveBackground).not.toBe(missing.canvas);
+  });
 
   it("fills every role the file omits with a readable derived value", () => {
-    const theme = parseVsCodeThemeFile(VSCODE_DARK);
-    const colors = getThemeColorsForMode(theme, "dark")!;
-    for (const value of Object.values(colors)) {
-      expect(value).toMatch(/^oklch\(/);
-    }
+    const colors = getThemeColorsForMode(parseVsCodeThemeFile(VSCODE_DARK), "dark")!;
+    for (const value of Object.values(colors)) expect(value).toMatch(/^oklch\(/);
     expect(contrastRatio(colors.text, colors.canvas)).toBeGreaterThanOrEqual(4.5);
     expect(contrastRatio(colors.sidebarForeground, colors.sidebar)).toBeGreaterThanOrEqual(4.5);
-    expect(
-      contrastRatio(colors.messageActionForeground, colors.messageAction),
-    ).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio(colors.messageActionForeground, colors.messageAction)).toBeGreaterThanOrEqual(4.5);
   });
 
   it("falls back to the editor background when the type is missing or odd", () => {
-    const untyped = parseVsCodeThemeFile({
-      name: "Untyped",
-      colors: { "editor.background": "#fdfdfd", "editor.foreground": "#202020" },
-    });
-    expect(untyped.appearance).toBe("light");
-    const hc = parseVsCodeThemeFile({
-      name: "High contrast",
-      type: "hc-light",
-      colors: { "editor.background": "#ffffff" },
-    });
-    expect(hc.appearance).toBe("light");
+    expect(vsTheme({ "editor.background": "#fdfdfd", "editor.foreground": "#202020" }, { name: "Untyped" }).appearance).toBe("light");
+    expect(vsTheme({ "editor.background": "#ffffff" }, { name: "High contrast", type: "hc-light" }).appearance).toBe("light");
   });
 
   it.each([
     ["dark", "#282828"],
     ["light", "#ffffff"],
-  ] as const)(
-    "keeps a dim status color's hue on a %s canvas instead of replacing it",
-    (type, canvas) => {
-      const theme = parseVsCodeThemeFile({
-        name: "Gruvbox",
-        type,
-        colors: {
-          "editor.background": canvas,
-          "editorError.foreground": "#fb4934",
-          "editorWarning.foreground": "#b57614",
-        },
-      });
-      for (const [role, source] of [
-        ["error", "#fb4934"],
-        ["warning", "#b57614"],
-      ] as const) {
-        const imported = oklchParts(theme.colors[role]);
-        expect(contrastRatio(theme.colors[role], theme.colors.canvas)).toBeGreaterThanOrEqual(4.5);
-        expect(imported.chroma).toBeGreaterThan(0.1);
-        // 8-bit sRGB can only approximate the source hue at the new lightness.
-        expect(
-          Math.abs(imported.hue - oklchParts(toCanonicalThemeColor(source)!).hue),
-        ).toBeLessThan(2);
-      }
-    },
-  );
+  ] as const)("keeps a dim status color's hue on a %s canvas instead of replacing it", (type, canvas) => {
+    const theme = vsTheme(
+      { "editor.background": canvas, "editorError.foreground": "#fb4934", "editorWarning.foreground": "#b57614" },
+      { name: "Gruvbox", type },
+    );
+    for (const [role, source] of [
+      ["error", "#fb4934"],
+      ["warning", "#b57614"],
+    ] as const) {
+      const imported = oklchParts(theme.colors[role]);
+      expect(contrastRatio(theme.colors[role], theme.colors.canvas)).toBeGreaterThanOrEqual(4.5);
+      expect(imported.chroma).toBeGreaterThan(0.1);
+      expect(Math.abs(imported.hue - oklchParts(toCanonicalThemeColor(source)!).hue)).toBeLessThan(2);
+    }
+  });
 
   it("keeps the derived status color when the file hides its own", () => {
-    const theme = parseVsCodeThemeFile({
-      name: "Hidden squiggles",
-      type: "dark",
-      colors: { "editor.background": "#101010", "editorError.foreground": "#ff000000" },
-    });
+    const theme = darkTheme("Hidden squiggles", "#101010", { "editorError.foreground": "#ff000000" });
     expect(oklchParts(theme.colors.error).chroma).toBeGreaterThan(0.1);
   });
 
   it("stays readable when the file replaces a surface but not its foreground", () => {
-    const theme = parseVsCodeThemeFile({
-      name: "Split",
-      type: "dark",
-      colors: {
-        "editor.background": "#101010",
-        "editor.foreground": "#f5f5f5",
-        "sideBar.background": "#fafafa",
-        "terminal.background": "#fbfbfb",
-      },
+    const theme = darkTheme("Split", "#101010", {
+      "editor.foreground": "#f5f5f5",
+      "sideBar.background": "#fafafa",
+      "terminal.background": "#fbfbfb",
     });
     expect(asHex(theme.colors.sidebar)).toBe("#fafafa");
-    expect(
-      contrastRatio(theme.colors.sidebarForeground, theme.colors.sidebar),
-    ).toBeGreaterThanOrEqual(4.5);
-    expect(
-      contrastRatio(theme.colors.terminalForeground, theme.colors.terminalBackground),
-    ).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio(theme.colors.sidebarForeground, theme.colors.sidebar)).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio(theme.colors.terminalForeground, theme.colors.terminalBackground)).toBeGreaterThanOrEqual(4.5);
   });
 
   it("reads wide-gamut color() notation", () => {
-    const theme = parseVsCodeThemeFile({
-      name: "Vibrant",
-      type: "dark",
-      colors: {
-        "editor.background": "color(display-p3 0.039216 0.039216 0.039216)",
-        "editor.foreground": "color(display-p3 0.980392 0.980392 0.980392)",
-        focusBorder: "color(display-p3 0.308664 0.645271 1.000000)",
-        "editor.selectionBackground": "color(display-p3 0.308664 0.645271 1.000000 / 0.300000)",
-      },
+    const theme = darkTheme("Vibrant", "color(display-p3 0.039216 0.039216 0.039216)", {
+      "editor.foreground": "color(display-p3 0.980392 0.980392 0.980392)",
+      focusBorder: "color(display-p3 0.308664 0.645271 1.000000)",
+      "editor.selectionBackground": "color(display-p3 0.308664 0.645271 1.000000 / 0.300000)",
     });
     expect(asHex(theme.colors.canvas)).toMatch(/^#0[89ab]/);
     expect(asHex(theme.colors.text)).toMatch(/^#f[a-f0-9]/);
     const accent = asHex(theme.colors.accent);
-    const [red, green, blue] = [1, 3, 5].map((index) =>
-      Number.parseInt(accent.slice(index, index + 2), 16),
-    ) as [number, number, number];
+    const [red, green, blue] = [1, 3, 5].map((i) => Number.parseInt(accent.slice(i, i + 2), 16)) as [number, number, number];
     expect(blue).toBeGreaterThan(200);
     expect(blue).toBeGreaterThan(red);
     expect(green).toBeGreaterThan(red);
   });
 
-  it("pairs light and dark files from one family into dual-mode themes", () => {
+  it("pairs light and dark files from one family into dual-mode themes and skips ambiguous ones", () => {
     const make = (name: string, type: "light" | "dark") =>
-      parseVsCodeThemeFile({
-        name,
-        type,
-        colors: {
-          "editor.background": type === "dark" ? "#101014" : "#fdfdfd",
-          "editor.foreground": type === "dark" ? "#e6e6e6" : "#1f1f1f",
-          focusBorder: "#69b1ff",
-        },
-      });
-    const themes = pairVsCodeThemes([
+      vsTheme(
+        { "editor.background": type === "dark" ? "#101014" : "#fdfdfd", "editor.foreground": type === "dark" ? "#e6e6e6" : "#1f1f1f", focusBorder: "#69b1ff" },
+        { name, type },
+      );
+    const paired = pairVsCodeThemes([
       make("github-dark", "dark"),
       make("github-light", "light"),
       make("github-dark-colorblind", "dark"),
       make("github-light-colorblind", "light"),
       make("github-dark-dimmed", "dark"),
     ]);
-
-    const labels = themes.map((theme) => theme.label);
-    expect(labels).toEqual(["Github", "Github Colorblind", "Github Dark Dimmed"]);
-    const github = themes[0]!;
+    expect(paired.map((t) => t.label)).toEqual(["Github", "Github Colorblind", "Github Dark Dimmed"]);
+    const github = paired[0]!;
     expect(github.appearance).toBe("light");
-    expect(getThemeColorsForMode(github, "dark")).not.toBeNull();
     expect(asHex(getThemeColorsForMode(github, "dark")!.canvas)).toBe("#101014");
     expect(asHex(github.colors.canvas)).toBe("#fdfdfd");
-    expect(getThemeColorsForMode(themes[2]!, "light")).toBeNull();
-  });
+    expect(getThemeColorsForMode(paired[2]!, "light")).toBeNull();
 
-  it("does not guess when a family is ambiguous", () => {
-    const make = (name: string, type: "light" | "dark") =>
-      parseVsCodeThemeFile({
-        name,
-        type,
-        colors: { "editor.background": type === "dark" ? "#101014" : "#fdfdfd" },
-      });
-    const themes = pairVsCodeThemes([
+    const ambiguous = pairVsCodeThemes([
       make("solar-dark", "dark"),
       make("solar-dark-soft", "dark"),
       make("solar-light", "light"),
     ]);
-    expect(themes.map((theme) => theme.label).sort()).toEqual(["Solar", "Solar Dark Soft"]);
+    expect(ambiguous.map((t) => t.label).sort()).toEqual(["Solar", "Solar Dark Soft"]);
   });
 
+  const darkFg = (name: string, bg: string) => darkTheme(name, bg, { "editor.foreground": "#cdd6f4" });
+
   it("tells same-named variants apart by their file names", () => {
-    // Both Dracula theme files declare the same internal name.
-    const dracula = (bg: string) =>
-      parseVsCodeThemeFile({
-        name: "Dracula",
-        type: "dark",
-        colors: { "editor.background": bg, "editor.foreground": "#f8f8f2" },
-      });
+    const dracula = (bg: string) => darkTheme("Dracula", bg, { "editor.foreground": "#f8f8f2" });
     const themes = resolveThemeLabelCollisions([
       { theme: dracula("#282a36"), sourceName: "dracula.json" },
       { theme: dracula("#22232e"), sourceName: "dracula-soft.json" },
     ]);
-    expect(themes.map((theme) => theme.label)).toEqual(["Dracula", "Dracula Soft"]);
-    expect(themes.map((theme) => theme.id)).toEqual(["dracula", "dracula-soft"]);
-    const numbered = resolveThemeLabelCollisions([
-      { theme: dracula("#282a36") },
-      { theme: dracula("#22232e") },
+    expect(themes.map((t) => t.label)).toEqual(["Dracula", "Dracula Soft"]);
+    expect(themes.map((t) => t.id)).toEqual(["dracula", "dracula-soft"]);
+    expect(resolveThemeLabelCollisions([{ theme: dracula("#282a36") }, { theme: dracula("#22232e") }]).map((t) => t.label)).toEqual([
+      "Dracula",
+      "Dracula 2",
     ]);
-    expect(numbered.map((theme) => theme.label)).toEqual(["Dracula", "Dracula 2"]);
   });
-
-  const darkVsCodeTheme = (name: string, background: string) =>
-    parseVsCodeThemeFile({
-      name,
-      type: "dark",
-      colors: { "editor.background": background, "editor.foreground": "#cdd6f4" },
-    });
 
   it("keeps both digits of a suffix when a one-digit suffix just fits", () => {
     const name = "GitHub Dark High Contrast Deuteranopia Preview";
-    const backgrounds = [
-      "#1e1e2e",
-      "#25203b",
-      "#152a26",
-      "#181825",
-      "#11111b",
-      "#232136",
-      "#101014",
-      "#24273a",
-      "#282a36",
-      "#22232e",
-    ];
-    const themes = resolveThemeLabelCollisions(
-      backgrounds.map((background) => ({ theme: darkVsCodeTheme(name, background) })),
-    );
-    expect(themes.map((theme) => theme.label)).toEqual([
+    const backgrounds = ["#1e1e2e", "#25203b", "#152a26", "#181825", "#11111b", "#232136", "#101014", "#24273a", "#282a36", "#22232e"];
+    const themes = resolveThemeLabelCollisions(backgrounds.map((bg) => ({ theme: darkFg(name, bg) })));
+    expect(themes.map((t) => t.label)).toEqual([
       name,
-      ...Array.from({ length: 8 }, (_, index) => `${name} ${index + 2}`),
+      ...Array.from({ length: 8 }, (_, i) => `${name} ${i + 2}`),
       "GitHub Dark High Contrast Deuteranopia Previe 10",
     ]);
-    expect(new Set(themes.map((theme) => theme.id)).size).toBe(backgrounds.length);
+    expect(new Set(themes.map((t) => t.id)).size).toBe(backgrounds.length);
   });
 
   it.each([
-    {
-      name: "Catppuccin Mocha High Contrast Accessible v2 🌙",
-      numberedBase: "Catppuccin Mocha High Contrast Accessible v2",
-    },
-    {
-      name: "İstanbul İncisi İzmir İskenderun İnegöl İpsala",
-      numberedBase: "İstanbul İncisi İzmir İskenderun İnegöl İ",
-    },
+    { name: "Catppuccin Mocha High Contrast Accessible v2 🌙", numberedBase: "Catppuccin Mocha High Contrast Accessible v2" },
+    { name: "İstanbul İncisi İzmir İskenderun İnegöl İpsala", numberedBase: "İstanbul İncisi İzmir İskenderun İnegöl İ" },
   ])("keeps all numbered variants of $name", ({ name, numberedBase }) => {
-    const themes = resolveThemeLabelCollisions(
-      ["#1e1e2e", "#25203b", "#152a26"].map((background) => ({
-        theme: darkVsCodeTheme(name, background),
-      })),
-    );
-    expect(themes.map((theme) => theme.label)).toEqual([
-      name,
-      `${numberedBase} 2`,
-      `${numberedBase} 3`,
-    ]);
-    expect(new Set(themes.map((theme) => theme.id)).size).toBe(3);
+    const themes = resolveThemeLabelCollisions(["#1e1e2e", "#25203b", "#152a26"].map((bg) => ({ theme: darkFg(name, bg) })));
+    expect(themes.map((t) => t.label)).toEqual([name, `${numberedBase} 2`, `${numberedBase} 3`]);
+    expect(new Set(themes.map((t) => t.id)).size).toBe(3);
   });
 
   it("does not take the ID of a later theme already named with that number", () => {
     const name = "Catppuccin Mocha High Contrast Accessible Themes";
     const numberedBase = "Catppuccin Mocha High Contrast Accessible Them";
-    const duplicates = ["#1e1e2e", "#25203b"].map((background) => ({
-      theme: darkVsCodeTheme(name, background),
-    }));
-    const peer = { theme: darkVsCodeTheme(`${numberedBase} 2`, "#152a26") };
-    const themes = resolveThemeLabelCollisions([...duplicates, peer]);
-    expect(themes.map(({ label }) => label)).toEqual([
-      name,
-      `${numberedBase} 3`,
-      `${numberedBase} 2`,
+    const peer = { theme: darkFg(`${numberedBase} 2`, "#152a26") };
+    const themes = resolveThemeLabelCollisions([
+      ...["#1e1e2e", "#25203b"].map((bg) => ({ theme: darkFg(name, bg) })),
+      peer,
     ]);
-    expect(themes.find(({ id }) => id === peer.theme.id)?.colors.canvas).toBe(
-      peer.theme.colors.canvas,
-    );
+    expect(themes.map(({ label }) => label)).toEqual([name, `${numberedBase} 3`, `${numberedBase} 2`]);
+    expect(themes.find(({ id }) => id === peer.theme.id)?.colors.canvas).toBe(peer.theme.colors.canvas);
   });
 
   it("makes the appended number reach the ID when the name already contains that number", () => {
     const name = "İzmir İzmit İznik İğdır İdil İspir İncir 2 Ö";
     const themes = resolveThemeLabelCollisions(
       ["#1e1e2e", "#25203b"].map((canvas) => ({
-        theme: parseThemeFile({
-          version: THEME_FILE_VERSION,
-          id: "izmir-nightfall",
-          name,
-          appearance: "dark",
-          colors: { canvas },
-        }),
+        theme: parseThemeFile({ version: THEME_FILE_VERSION, id: "izmir-nightfall", name, appearance: "dark", colors: { canvas } }),
       })),
     );
     expect(themes.map(({ label, id }) => [label, id])).toEqual([
       [name, "izmir-nightfall"],
-      [
-        "İzmir İzmit İznik İğdır İdil İspir İncir 2",
-        "i-zmir-i-zmit-i-znik-i-d-r-i-dil-i-spir-i-ncir-2",
-      ],
+      ["İzmir İzmit İznik İğdır İdil İspir İncir 2", "i-zmir-i-zmit-i-znik-i-d-r-i-dil-i-spir-i-ncir-2"],
     ]);
   });
 
   it("does not split a surrogate pair when truncating a 48-character theme name", () => {
-    const imported = darkVsCodeTheme(`${"a".repeat(47)}🌙`, "#101010");
+    const imported = darkFg(`${"a".repeat(47)}🌙`, "#101010");
     const renamed = resolveThemeLabelCollisions([
-      { theme: darkVsCodeTheme("Dracula", "#282a36"), sourceName: "dracula.json" },
-      { theme: darkVsCodeTheme("Dracula", "#22232e"), sourceName: `${"b".repeat(47)}🌙.json` },
+      { theme: darkFg("Dracula", "#282a36"), sourceName: "dracula.json" },
+      { theme: darkFg("Dracula", "#22232e"), sourceName: `${"b".repeat(47)}🌙.json` },
     ]);
     expect([imported.label, renamed[1]?.label]).toEqual(["a".repeat(47), "b".repeat(47)]);
   });

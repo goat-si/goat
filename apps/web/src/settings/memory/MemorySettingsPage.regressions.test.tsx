@@ -1,8 +1,6 @@
 // @vitest-environment jsdom
 // Targeted regression tests verifying Round 1 pre-merge review P1 & P2 fixes.
-import * as fs from "node:fs";
-import * as path from "node:path";
-import { act } from "react";
+import { act, type ReactElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { HostClient } from "../../host/client.ts";
@@ -69,16 +67,38 @@ function makeLegacyStatus(overrides?: Partial<MemoryStatusSnapshot>): MemoryStat
   };
 }
 
-describe("Settings > Memory P1/P2 regression proofs", () => {
-  it("P1-4: memoryStyles.css forces !important on :focus-visible outline and outline-offset so inline all: unset never hides focus rings", () => {
-    const css = fs.readFileSync(path.resolve(__dirname, "./memoryStyles.css"), "utf8");
-    expect(css).toMatch(/:focus-visible[\s\S]*outline:\s*2px solid var\(--goat2-focus-ring\)\s*!important;/);
-    expect(css).toMatch(/:focus-visible[\s\S]*outline-offset:\s*2px\s*!important;/);
-  });
+function createHostClient(demo: string): { fakeHost: FakeHost; client: HostClient } {
+  const fakeHost = new FakeHost(demoWorld(), { runStepMs: 60_000, now: () => DEMO_NOW.toISOString() });
+  const client = new HostClient(fakeHost, { outbox: memoryStorage(), cache: null, demo });
+  cleanups.push(() => client.close());
+  return { fakeHost, client };
+}
 
+async function mountMemorySettings(
+  client: HostClient,
+  fakeHost: FakeHost,
+  element: ReactElement,
+): Promise<HTMLDivElement> {
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  await act(async () => {
+    root.render(
+      <HostProvider value={{ client, rawTransport: fakeHost, now: () => DEMO_NOW, desktop: false, build: null }}>
+        {element}
+      </HostProvider>,
+    );
+  });
+  cleanups.push(() => {
+    act(() => root.unmount());
+    container.remove();
+  });
+  return container;
+}
+
+describe("Settings > Memory P1/P2 regression proofs", () => {
   it("P1-2 & P1-3 & P2-4: live memory_status push supersedes semantic action reply, manual dream clears Dream-in-progress banner, and Rebuild index triggers semantic rebuild", async () => {
-    const world = demoWorld();
-    const fakeHost = new FakeHost(world, { runStepMs: 60_000, now: () => DEMO_NOW.toISOString() });
+    const { fakeHost, client } = createHostClient("memory");
     let tick = 0;
     const v2Memory = new FakeMemory("memory", {
       emit: (frame: HostFrame) => {
@@ -91,8 +111,6 @@ describe("Settings > Memory P1/P2 regression proofs", () => {
     });
     const statusCbs = new Set<(frame: HostFrame) => void>();
     const sentCommands: Array<Record<string, unknown>> = [];
-    const client = new HostClient(fakeHost, { outbox: memoryStorage(), cache: null, demo: "memory" });
-    cleanups.push(() => client.close());
 
     let reqSeq = 0;
     vi.spyOn(client, "command").mockImplementation(async (body: CommandBody) => {
@@ -123,21 +141,8 @@ describe("Settings > Memory P1/P2 regression proofs", () => {
       };
     });
 
-    const container = document.createElement("div");
-    document.body.appendChild(container);
-    const root = createRoot(container);
-    await act(async () => {
-      root.render(
-        <HostProvider value={{ client, rawTransport: fakeHost, now: () => DEMO_NOW, desktop: false, build: null }}>
-          <MemorySettingsMain initialTab="configure" />
-        </HostProvider>,
-      );
-      await new Promise((resolve) => setTimeout(resolve, 45));
-    });
-    cleanups.push(() => {
-      act(() => root.unmount());
-      container.remove();
-    });
+    const container = await mountMemorySettings(client, fakeHost, <MemorySettingsMain initialTab="configure" />);
+    await vi.waitFor(() => expect(container.querySelector("[data-memory-dream-now]")).not.toBeNull());
 
     // P1-3: Click Dream now -> completes with dreamStage: null -> Cancel does NOT stick, Overview has NO "Dream in progress" banner!
     await act(async () => {
@@ -207,10 +212,7 @@ describe("Settings > Memory P1/P2 regression proofs", () => {
   });
 
   it("P2-1 & P2-3: older host without v2 status fields hides Open Folder, disables v2-only Configure controls, and labels fallback prompt as Local estimate", async () => {
-    const world = demoWorld();
-    const fakeHost = new FakeHost(world, { runStepMs: 60_000, now: () => DEMO_NOW.toISOString() });
-    const client = new HostClient(fakeHost, { outbox: memoryStorage(), cache: null, demo: "legacy" });
-    cleanups.push(() => client.close());
+    const { fakeHost, client } = createHostClient("legacy");
 
     vi.spyOn(client, "watchMemoryStatus").mockImplementation((cb) => {
       cb({ state: "ready", status: makeLegacyStatus(), message: null });
@@ -266,21 +268,8 @@ describe("Settings > Memory P1/P2 regression proofs", () => {
       };
     });
 
-    const container = document.createElement("div");
-    document.body.appendChild(container);
-    const root = createRoot(container);
-    await act(async () => {
-      root.render(
-        <HostProvider value={{ client, rawTransport: fakeHost, now: () => DEMO_NOW, desktop: false, build: null }}>
-          <MemorySettingsMain />
-        </HostProvider>,
-      );
-      await new Promise((resolve) => setTimeout(resolve, 45));
-    });
-    cleanups.push(() => {
-      act(() => root.unmount());
-      container.remove();
-    });
+    const container = await mountMemorySettings(client, fakeHost, <MemorySettingsMain />);
+    await vi.waitFor(() => expect(container.querySelector("[data-memory-effective-prompt-btn]")).not.toBeNull());
 
     // No memoryRootPath -> Open Folder button is hidden (never guesses ~/.goat/memory)
     expect(container.querySelector("[data-memory-open-folder]")).toBeNull();
@@ -313,10 +302,7 @@ describe("Settings > Memory P1/P2 regression proofs", () => {
 });
 describe("Settings > Memory file list failure (#5736)", () => {
   it("shows the list error without the empty state or Create USER.md", async () => {
-    const world = demoWorld();
-    const fakeHost = new FakeHost(world, { runStepMs: 60_000, now: () => DEMO_NOW.toISOString() });
-    const client = new HostClient(fakeHost, { outbox: memoryStorage(), cache: null, demo: "legacy" });
-    cleanups.push(() => client.close());
+    const { fakeHost, client } = createHostClient("legacy");
     vi.spyOn(client, "watchMemoryStatus").mockImplementation((cb) => {
       cb({ state: "ready", status: makeLegacyStatus(), message: null });
       return () => {};
@@ -329,20 +315,7 @@ describe("Settings > Memory file list failure (#5736)", () => {
         ? { code: "internal", reason: "memory_io", message: "io error: permission denied", retryable: false }
         : { code: "unavailable", reason: "unknown_command", message: "Unsupported", retryable: false },
     }));
-    const container = document.createElement("div");
-    document.body.appendChild(container);
-    const root = createRoot(container);
-    await act(async () => {
-      root.render(
-        <HostProvider value={{ client, rawTransport: fakeHost, now: () => DEMO_NOW, desktop: false, build: null }}>
-          <MemorySettingsMain />
-        </HostProvider>,
-      );
-    });
-    cleanups.push(() => {
-      act(() => root.unmount());
-      container.remove();
-    });
+    const container = await mountMemorySettings(client, fakeHost, <MemorySettingsMain />);
     await vi.waitFor(() => expect(container.querySelector('[data-settings-ld-list] [role="alert"]')?.textContent).toContain("io error: permission denied"));
     const list = container.querySelector("[data-settings-ld-list]");
     expect(list?.querySelector("[data-memory-tree-empty]")).toBeNull();

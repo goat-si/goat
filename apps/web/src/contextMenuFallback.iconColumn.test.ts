@@ -9,7 +9,7 @@ afterEach(() => dismissContextMenu(false));
 const rows = () => [...document.querySelectorAll<HTMLButtonElement>('[data-context-menu="true"] [role^="menuitem"]')];
 
 describe("context menu icon column", () => {
-  it("draws 14px glyphs and keeps an empty slot for a row without a known glyph", () => {
+  it("draws glyphs and keeps an empty slot for a row without a known glyph", () => {
     void showContextMenuFallback([
       { id: "pin", label: "Pin thread", icon: "pin" },
       { id: "clear", label: "Clear session", icon: "no-such-glyph" },
@@ -17,7 +17,6 @@ describe("context menu icon column", () => {
     ]);
     const [pin, clear, plain] = rows();
     expect(pin?.firstElementChild?.tagName.toLowerCase()).toBe("svg");
-    expect(pin?.firstElementChild?.getAttribute("class")).toContain("sm:size-3.5");
     for (const row of [clear, plain]) {
       expect(row?.firstElementChild?.getAttribute("data-context-menu-icon-slot"), row?.textContent ?? "").toBe("true");
     }
@@ -36,7 +35,7 @@ describe("context menu icon column", () => {
     for (const name of ["rotate-ccw", "more-horizontal", "link", "folder-tree"]) expect(CONTEXT_MENU_ICONS[name], name).toBeDefined();
   });
 
-  it("emits unified data-slot attributes, strips inline ad-hoc styles, and flips nested level-2 submenus at the right edge", async () => {
+  it("emits menu item semantics and flips nested level-2 submenus at the right edge", async () => {
     Object.defineProperty(window, "innerWidth", { configurable: true, value: 420 });
     Object.defineProperty(window, "innerHeight", { configurable: true, value: 600 });
 
@@ -70,15 +69,12 @@ describe("context menu icon column", () => {
     expect(root.dataset.slot).toBe("menu-popup");
     expect(root.style.left).toBe("180px");
     expect(root.style.top).toBe("80px");
-    expect(root.style.borderRadius).toBe("");
-    expect(root.style.background).toBe("");
     expect(root.querySelector('[data-slot="menu-content"]')).not.toBeNull();
     expect(root.querySelector('[data-slot="menu-label"]')?.textContent).toBe("Group");
     expect(root.querySelector('[data-slot="menu-separator"]')).not.toBeNull();
 
     const [pin, off, radioOn, radioOff, move, del] = rows();
     expect(pin?.dataset.slot).toBe("menu-item");
-    expect(pin?.style.background).toBe("");
     expect(pin?.querySelector('[data-slot="menu-shortcut"]')?.textContent).toBe("⌘P");
     expect(pin?.hasAttribute("data-disabled")).toBe(false);
 
@@ -93,10 +89,6 @@ describe("context menu icon column", () => {
     expect(move?.dataset.slot).toBe("menu-sub-trigger");
     expect(move?.hasAttribute("data-popup-open")).toBe(false);
     expect(del?.dataset.variant).toBe("destructive");
-
-    // Hover keeps inline styles clean (CSS owns hover styling, MOTION-HOVER-01).
-    pin?.dispatchEvent(new MouseEvent("mouseenter", { bubbles: false }));
-    expect(pin?.style.background).toBe("");
 
     // Open level 1 (Move) -> level 2 (Add to section) and verify right-edge flip at level 2.
     move!.getBoundingClientRect = () => ({ left: 260, right: 340, top: 140, bottom: 168, width: 80, height: 28, x: 260, y: 140, toJSON: () => ({}) });

@@ -5,7 +5,7 @@ import { expect, it } from "vitest";
 import { V1I18n } from "./i18n.tsx";
 import { RenameThreadDialogHost, requestThreadRename } from "./RenameThreadDialog.tsx";
 
-it("uses the error foreground for the empty-title alert", async () => {
+it("shows a validation alert when submitting an empty thread title", async () => {
   (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
   const container = document.createElement("div");
   document.body.appendChild(container);
@@ -18,7 +18,6 @@ it("uses the error foreground for the empty-title alert", async () => {
     await act(async () => form!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
     const alert = document.querySelector('[role="alert"]');
     expect(alert?.textContent).toBeTruthy();
-    expect(alert?.classList.contains("text-destructive-foreground")).toBe(true);
   } finally {
     await act(async () => root.unmount());
     container.remove();

@@ -13,11 +13,7 @@ import type { ConnectionState, Transport } from "./host/transport.ts";
 import type { ClientFrame, HostFrame, ThreadCard } from "./host/wire.ts";
 import { DEFAULT_UI, type UiState } from "./ui-state/uiState.ts";
 import { ThreadFind } from "./timeline/ThreadFind.tsx";
-import {
-  closeThreadFind,
-  openThreadFind,
-  useThreadFindStore,
-} from "./components/chat/threadFindStore.ts";
+import { closeThreadFind, openThreadFind, useThreadFindStore } from "./components/chat/threadFindStore.ts";
 import { ExpandedImageDialog } from "./components/chat/ExpandedImageDialog.tsx";
 import type { ExpandedImagePreview } from "./components/chat/ExpandedImagePreview.tsx";
 import { surfaceShortcutActionForKey } from "./components/RightPanelTabs.tsx";
@@ -55,6 +51,16 @@ function keyDownEvent(
   return event;
 }
 
+/** Dispatches both IME-active variants (isComposing:true and keyCode:229) for a key. */
+function dispatchImeBlocked(target: EventTarget, key: string, keyCode: number) {
+  target.dispatchEvent(keyDownEvent(key, { isComposing: true, keyCode }));
+  target.dispatchEvent(keyDownEvent(key, { isComposing: false, keyCode: 229 }));
+}
+
+function dispatchKey(target: EventTarget, key: string, keyCode: number) {
+  target.dispatchEvent(keyDownEvent(key, { isComposing: false, keyCode }));
+}
+
 beforeEach(() => {
   document.body.innerHTML = "";
   closeThreadFind();
@@ -74,29 +80,18 @@ describe("W7-3b IME guards in v1/seam handlers", () => {
       createElement(
         ThreadFind,
         {
-          enabled: true,
-          threadKey: "thread-ime-1",
-          items: [],
-          hasOlder: false,
-          loading: false,
-          pageError: null,
-          onLoadOlder: vi.fn(),
-          connected: true,
+          enabled: true, threadKey: "thread-ime-1", items: [], hasOlder: false,
+          loading: false, pageError: null, onLoadOlder: vi.fn(), connected: true,
         } as unknown as React.ComponentProps<typeof ThreadFind>,
         createElement("div", null, "timeline"),
       ),
     );
     expect(useThreadFindStore.getState().threadKey).toBe("thread-ime-1");
 
-    act(() => {
-      window.dispatchEvent(keyDownEvent("Escape", { isComposing: true, keyCode: 27 }));
-      window.dispatchEvent(keyDownEvent("Escape", { isComposing: false, keyCode: 229 }));
-    });
+    act(() => dispatchImeBlocked(window, "Escape", 27));
     expect(useThreadFindStore.getState().threadKey).toBe("thread-ime-1");
 
-    act(() => {
-      window.dispatchEvent(keyDownEvent("Escape", { isComposing: false, keyCode: 27 }));
-    });
+    act(() => dispatchKey(window, "Escape", 27));
     expect(useThreadFindStore.getState().threadKey).toBeNull();
   });
 
@@ -113,51 +108,35 @@ describe("W7-3b IME guards in v1/seam handlers", () => {
     expect(document.body.textContent).toContain("one.png");
 
     act(() => {
-      window.dispatchEvent(keyDownEvent("ArrowRight", { isComposing: true, keyCode: 39 }));
-      window.dispatchEvent(keyDownEvent("ArrowRight", { isComposing: false, keyCode: 229 }));
-      window.dispatchEvent(keyDownEvent("Escape", { isComposing: true, keyCode: 27 }));
-      window.dispatchEvent(keyDownEvent("Escape", { isComposing: false, keyCode: 229 }));
+      dispatchImeBlocked(window, "ArrowRight", 39);
+      dispatchImeBlocked(window, "Escape", 27);
     });
     expect(onClose).not.toHaveBeenCalled();
     expect(document.body.textContent).toContain("one.png");
 
-    act(() => {
-      window.dispatchEvent(keyDownEvent("ArrowRight", { isComposing: false, keyCode: 39 }));
-    });
+    act(() => dispatchKey(window, "ArrowRight", 39));
     expect(document.body.textContent).toContain("two.png");
 
-    act(() => {
-      window.dispatchEvent(keyDownEvent("Escape", { isComposing: false, keyCode: 27 }));
-    });
+    act(() => dispatchKey(window, "Escape", 27));
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
   it("RightPanelTabs surfaceShortcutActionForKey ignores isComposing and keyCode 229", () => {
     const actions = [{ id: "terminal", available: true, shortcut: "t" }] as const;
-    const base = {
-      altKey: false,
-      ctrlKey: false,
-      metaKey: false,
-      defaultPrevented: false,
-      key: "t",
-    };
+    const base = { altKey: false, ctrlKey: false, metaKey: false, defaultPrevented: false, key: "t" };
 
     expect(surfaceShortcutActionForKey(actions, { ...base, isComposing: true, keyCode: 84 })).toBeNull();
     expect(surfaceShortcutActionForKey(actions, { ...base, isComposing: false, keyCode: 229 })).toBeNull();
-    expect(surfaceShortcutActionForKey(actions, { ...base, isComposing: false, keyCode: 84 })?.id).toBe(
-      "terminal",
-    );
+    expect(surfaceShortcutActionForKey(actions, { ...base, isComposing: false, keyCode: 84 })?.id).toBe("terminal");
   });
 
   it("registerCommands observer ignores IME composing and keyCode 229 events", () => {
     const observe = vi.fn();
     const unregister = registerCommands({}, { observe });
     try {
-      window.dispatchEvent(keyDownEvent("PageDown", { isComposing: true, keyCode: 34 }));
-      window.dispatchEvent(keyDownEvent("PageDown", { isComposing: false, keyCode: 229 }));
+      dispatchImeBlocked(window, "PageDown", 34);
       expect(observe).not.toHaveBeenCalled();
-
-      window.dispatchEvent(keyDownEvent("PageDown", { isComposing: false, keyCode: 34 }));
+      dispatchKey(window, "PageDown", 34);
       expect(observe).toHaveBeenCalledTimes(1);
     } finally {
       unregister();
@@ -172,31 +151,16 @@ class TestTransport implements Transport {
   sent: ClientFrame[] = [];
   private frameCbs = new Set<(f: HostFrame) => void>();
   private stateCbs = new Set<(s: ConnectionState) => void>();
-
-  send(frame: ClientFrame) {
-    this.sent.push(frame);
-  }
-
-  onFrame(cb: (f: HostFrame) => void) {
-    this.frameCbs.add(cb);
-    return () => {
-      this.frameCbs.delete(cb);
-    };
-  }
-
-  onState(cb: (s: ConnectionState) => void) {
-    this.stateCbs.add(cb);
-    return () => {
-      this.stateCbs.delete(cb);
-    };
-  }
-
-  emit(frame: HostFrame) {
-    for (const cb of this.frameCbs) cb(frame);
-  }
-
+  send(frame: ClientFrame) { this.sent.push(frame); }
+  onFrame(cb: (f: HostFrame) => void) { this.frameCbs.add(cb); return () => this.frameCbs.delete(cb); }
+  onState(cb: (s: ConnectionState) => void) { this.stateCbs.add(cb); return () => this.stateCbs.delete(cb); }
+  emit(frame: HostFrame) { for (const cb of this.frameCbs) cb(frame); }
   close() {}
 }
+
+type FrameOf<T extends ClientFrame["type"]> = Extract<ClientFrame, { type: T }>;
+const sentOf = <T extends ClientFrame["type"]>(transport: TestTransport, type: T): FrameOf<T>[] =>
+  transport.sent.filter((f): f is FrameOf<T> => f.type === type);
 
 function makeCard(id: string, title: string, patch: Partial<ThreadCard> = {}): ThreadCard {
   return {
@@ -228,80 +192,42 @@ function makeCard(id: string, title: string, patch: Partial<ThreadCard> = {}): T
 }
 
 function seedCards(transport: TestTransport, cards: readonly ThreadCard[]) {
-  const cardsSub = transport.sent.find((f) => f.type === "subscribe_cards");
-  if (!cardsSub || cardsSub.type !== "subscribe_cards") return;
-  for (const card of cards) {
-    transport.emit({ type: "card_changed", subId: cardsSub.subId, card });
-  }
-  transport.emit({
-    type: "cards_caught_up",
-    subId: cardsSub.subId,
-    cursor: { epoch: "e1", cardSeq: cards.length },
-  });
+  const subId = sentOf(transport, "subscribe_cards")[0]?.subId;
+  if (!subId) return;
+  for (const card of cards) transport.emit({ type: "card_changed", subId, card });
+  transport.emit({ type: "cards_caught_up", subId, cursor: { epoch: "e1", cardSeq: cards.length } });
 }
 
 function seedQueuedInputs(transport: TestTransport, threadId: string) {
-  const sub = transport.sent.find(
-    (f): f is Extract<ClientFrame, { type: "subscribe_thread" }> =>
-      f.type === "subscribe_thread" && f.threadId === threadId,
-  );
+  const sub = sentOf(transport, "subscribe_thread").find((f) => f.threadId === threadId);
   if (!sub) throw new Error(`Missing subscribe_thread frame for ${threadId}`);
   act(() => {
-    transport.emit({
-      type: "thread_event",
-      subId: sub.subId,
-      threadId,
-      line: {
-        seq: 1,
-        at: "2026-12-01T00:00:01Z",
-        type: "input.accepted",
-        inputId: "q-1",
-        from: { kind: "user" },
-        mode: "followup",
-        text: "First queued message",
-        clientRequestId: "c-q-1",
-      } as unknown as Extract<HostFrame, { type: "thread_event" }>["line"],
-    });
-    transport.emit({
-      type: "thread_event",
-      subId: sub.subId,
-      threadId,
-      line: {
-        seq: 2,
-        at: "2026-12-01T00:00:02Z",
-        type: "input.accepted",
-        inputId: "q-2",
-        from: { kind: "user" },
-        mode: "followup",
-        text: "Second queued message",
-        clientRequestId: "c-q-2",
-      } as unknown as Extract<HostFrame, { type: "thread_event" }>["line"],
-    });
-    transport.emit({
-      type: "thread_caught_up",
-      subId: sub.subId,
-      threadId,
-      cursor: { epoch: "e1", seq: 2 },
-    });
+    for (const [seq, id, text] of [[1, "q-1", "First queued message"], [2, "q-2", "Second queued message"]] as const) {
+      transport.emit({
+        type: "thread_event",
+        subId: sub.subId,
+        threadId,
+        line: {
+          seq, at: `2026-12-01T00:00:0${seq}Z`, type: "input.accepted",
+          inputId: id, from: { kind: "user" }, mode: "followup", text, clientRequestId: `c-${id}`,
+        } as unknown as Extract<HostFrame, { type: "thread_event" }>["line"],
+      });
+    }
+    transport.emit({ type: "thread_caught_up", subId: sub.subId, threadId, cursor: { epoch: "e1", seq: 2 } });
   });
 }
 
 async function prepareSendWithThreadChip(host: HTMLElement, threadId: string) {
   const surface = host.querySelector<HTMLElement>('[data-chat-composer-surface="true"]');
   if (!surface) throw new Error("Missing composer surface");
-  const dt = {
-    types: [THREAD_CONTEXT_DRAG_MIME],
-    files: [],
-    dropEffect: "",
-    getData: (type: string) =>
-      type === THREAD_CONTEXT_DRAG_MIME ? JSON.stringify({ threadId }) : "",
-  };
   const dropEvent = new Event("drop", { bubbles: true, cancelable: true });
-  Object.defineProperty(dropEvent, "dataTransfer", { value: dt });
-  // The empty composer offers Live Voice. Dropping context switches it to Send.
-  await act(async () => {
-    surface.dispatchEvent(dropEvent);
+  Object.defineProperty(dropEvent, "dataTransfer", {
+    value: {
+      types: [THREAD_CONTEXT_DRAG_MIME], files: [], dropEffect: "",
+      getData: (type: string) => (type === THREAD_CONTEXT_DRAG_MIME ? JSON.stringify({ threadId }) : ""),
+    },
   });
+  await act(async () => { surface.dispatchEvent(dropEvent); });
   const send = host.querySelector<HTMLButtonElement>("[data-send]");
   expect(send?.dataset.actionState).toBe("send-ready");
   return send!;
@@ -311,17 +237,65 @@ function mountWithHost(client: HostClient, element: ReactNode): HTMLDivElement {
   return render(
     createElement(
       HostProvider,
-      {
-        value: {
-          client,
-          desktop: false,
-          build: null,
-          now: () => new Date("2026-12-01T00:01:00Z"),
-        },
-      } as Parameters<typeof HostProvider>[0],
+      { value: { client, desktop: false, build: null, now: () => new Date("2026-12-01T00:01:00Z") } } as Parameters<typeof HostProvider>[0],
       createElement(ProvidersProvider, { port: null } as unknown as React.ComponentProps<typeof ProvidersProvider>, element),
     ),
   );
+}
+
+/** Verifies IME guards on queue header (Enter/Space), reorder grips (ArrowUp/Down), and send button (Enter/Space). */
+async function assertComposerImeGuards(host: HTMLElement, transport: TestTransport, threadId: string, refThreadId: string) {
+  // 1. Queue banner header toggle: Enter and Space
+  const collapseHeader = host.querySelector<HTMLElement>('[aria-label="Collapse queued messages"]');
+  expect(collapseHeader).not.toBeNull();
+  expect(collapseHeader!.getAttribute("aria-expanded")).toBe("true");
+
+  act(() => {
+    dispatchImeBlocked(collapseHeader!, "Enter", 13);
+    dispatchImeBlocked(collapseHeader!, " ", 32);
+  });
+  expect(collapseHeader!.getAttribute("aria-expanded")).toBe("true");
+
+  act(() => dispatchKey(collapseHeader!, "Enter", 13));
+  const expandHeader = host.querySelector<HTMLElement>('[aria-label="Expand queued messages"]');
+  expect(expandHeader?.getAttribute("aria-expanded")).toBe("false");
+
+  act(() => dispatchKey(expandHeader!, " ", 32));
+  expect(host.querySelector('[aria-label="Collapse queued messages"]')?.getAttribute("aria-expanded")).toBe("true");
+
+  // 2. Queued reorder grips: ArrowUp / ArrowDown
+  const grips = host.querySelectorAll<HTMLElement>('[aria-label="Reorder queued message (arrow keys)"]');
+  expect(grips.length).toBe(2);
+  const [firstGrip, secondGrip] = [grips[0]!, grips[1]!];
+
+  act(() => {
+    dispatchImeBlocked(firstGrip, "ArrowDown", 40);
+    dispatchImeBlocked(secondGrip, "ArrowUp", 38);
+  });
+  expect(sentOf(transport, "reorder_queued")).toHaveLength(0);
+
+  act(() => dispatchKey(firstGrip, "ArrowDown", 40));
+  expect(sentOf(transport, "reorder_queued")).toHaveLength(1);
+  expect(sentOf(transport, "reorder_queued")[0]).toMatchObject({ type: "reorder_queued", threadId, inputIds: ["q-2", "q-1"] });
+
+  act(() => dispatchKey(secondGrip, "ArrowUp", 38));
+  expect(sentOf(transport, "reorder_queued")).toHaveLength(2);
+  expect(sentOf(transport, "reorder_queued")[1]).toMatchObject({ type: "reorder_queued", threadId, inputIds: ["q-2", "q-1"] });
+
+  // 3. Send button: Enter / Space
+  const sendBtn = await prepareSendWithThreadChip(host, refThreadId);
+  await act(async () => {
+    dispatchImeBlocked(sendBtn, "Enter", 13);
+    dispatchImeBlocked(sendBtn, " ", 32);
+  });
+  expect(sentOf(transport, "send_input")).toHaveLength(0);
+
+  await act(async () => dispatchKey(sendBtn, "Enter", 13));
+  expect(sentOf(transport, "send_input")).toHaveLength(1);
+
+  const nextSendBtn = await prepareSendWithThreadChip(host, refThreadId);
+  await act(async () => dispatchKey(nextSendBtn, " ", 32));
+  expect(sentOf(transport, "send_input")).toHaveLength(2);
 }
 
 describe("U-19 CJK IME guards in App.tsx and ThreadMode.tsx + ThreadMode bell wiring", () => {
@@ -333,26 +307,14 @@ describe("U-19 CJK IME guards in App.tsx and ThreadMode.tsx + ThreadMode bell wi
   beforeEach(() => {
     window.localStorage.clear();
     window.matchMedia = vi.fn((query: string) => ({
-      matches: false,
-      media: query,
-      onchange: null,
-      addEventListener: vi.fn(),
-      removeEventListener: vi.fn(),
-      addListener: vi.fn(),
-      removeListener: vi.fn(),
-      dispatchEvent: vi.fn(() => false),
+      matches: false, media: query, onchange: null,
+      addEventListener: vi.fn(), removeEventListener: vi.fn(),
+      addListener: vi.fn(), removeListener: vi.fn(), dispatchEvent: vi.fn(() => false),
     })) as unknown as typeof window.matchMedia;
-    globalThis.requestAnimationFrame = ((cb: FrameRequestCallback) => {
-      cb(0);
-      return 1;
-    }) as typeof requestAnimationFrame;
+    globalThis.requestAnimationFrame = ((cb: FrameRequestCallback) => { cb(0); return 1; }) as typeof requestAnimationFrame;
     globalThis.cancelAnimationFrame = vi.fn() as unknown as typeof cancelAnimationFrame;
     if (typeof globalThis.ResizeObserver === "undefined") {
-      globalThis.ResizeObserver = class {
-        observe() {}
-        unobserve() {}
-        disconnect() {}
-      } as unknown as typeof ResizeObserver;
+      globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver;
     }
   });
 
@@ -367,282 +329,69 @@ describe("U-19 CJK IME guards in App.tsx and ThreadMode.tsx + ThreadMode bell wi
     const transport = new TestTransport();
     const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
     const botCard = makeCard("t-bot-ime", "GOAT", { kind: "bot", botId: "main", followUpMode: "followup" });
-    const refCard = makeCard("t-ref-ime", "Reference Thread", { cardSeq: 2 });
-    seedCards(transport, [botCard, refCard]);
+    seedCards(transport, [botCard, makeCard("t-ref-ime", "Reference Thread", { cardSeq: 2 })]);
 
     const bot: BotRowData = {
-      botId: "main",
-      name: "GOAT",
-      purpose: "Chief of staff",
-      role: "main",
+      botId: "main", name: "GOAT", purpose: "Chief of staff", role: "main",
       face: { shape: "squircle", color: "goat", goat: true },
-      threadId: "t-bot-ime",
-      card: botCard,
-      state: "idle",
-      line: "",
-      updatedAt: "2026-12-01T00:00:01Z",
+      threadId: "t-bot-ime", card: botCard, state: "idle", line: "", updatedAt: "2026-12-01T00:00:01Z",
     };
 
     const host = mountWithHost(client, createElement(BotChat, { bot, onOpenTask: () => {} }));
     seedQueuedInputs(transport, "t-bot-ime");
-
-    // 1. App.tsx `btn` helper: queue header toggle via Enter and Space
-    const collapseHeader = host.querySelector<HTMLElement>('[aria-label="Collapse queued messages"]');
-    expect(collapseHeader).not.toBeNull();
-    if (!collapseHeader) throw new Error("Missing queue banner header");
-    expect(collapseHeader.getAttribute("aria-expanded")).toBe("true");
-
-    act(() => {
-      collapseHeader.dispatchEvent(keyDownEvent("Enter", { isComposing: true, keyCode: 13 }));
-      collapseHeader.dispatchEvent(keyDownEvent("Enter", { isComposing: false, keyCode: 229 }));
-      collapseHeader.dispatchEvent(keyDownEvent(" ", { isComposing: true, keyCode: 32 }));
-      collapseHeader.dispatchEvent(keyDownEvent(" ", { isComposing: false, keyCode: 229 }));
-    });
-    expect(collapseHeader.getAttribute("aria-expanded")).toBe("true");
-
-    // Normal Enter collapses, normal Space re-expands
-    act(() => {
-      collapseHeader.dispatchEvent(keyDownEvent("Enter", { isComposing: false, keyCode: 13 }));
-    });
-    const expandHeader = host.querySelector<HTMLElement>('[aria-label="Expand queued messages"]');
-    expect(expandHeader).not.toBeNull();
-    expect(expandHeader?.getAttribute("aria-expanded")).toBe("false");
-
-    act(() => {
-      expandHeader?.dispatchEvent(keyDownEvent(" ", { isComposing: false, keyCode: 32 }));
-    });
-    expect(host.querySelector('[aria-label="Collapse queued messages"]')?.getAttribute("aria-expanded")).toBe("true");
-
-    // 2. App.tsx queued reorder `grip`: ArrowUp / ArrowDown
-    const grips = host.querySelectorAll<HTMLElement>('[aria-label="Reorder queued message (arrow keys)"]');
-    expect(grips.length).toBe(2);
-    const firstGrip = grips[0];
-    const secondGrip = grips[1];
-    if (!firstGrip || !secondGrip) throw new Error("Missing queued reorder grips");
-
-    const reorderCommands = () =>
-      transport.sent.filter(
-        (f): f is Extract<ClientFrame, { type: "reorder_queued" }> => f.type === "reorder_queued",
-      );
-
-    act(() => {
-      firstGrip.dispatchEvent(keyDownEvent("ArrowDown", { isComposing: true, keyCode: 40 }));
-      firstGrip.dispatchEvent(keyDownEvent("ArrowDown", { isComposing: false, keyCode: 229 }));
-      secondGrip.dispatchEvent(keyDownEvent("ArrowUp", { isComposing: true, keyCode: 38 }));
-      secondGrip.dispatchEvent(keyDownEvent("ArrowUp", { isComposing: false, keyCode: 229 }));
-    });
-    expect(reorderCommands()).toHaveLength(0);
-
-    act(() => {
-      firstGrip.dispatchEvent(keyDownEvent("ArrowDown", { isComposing: false, keyCode: 40 }));
-    });
-    expect(reorderCommands()).toHaveLength(1);
-    expect(reorderCommands()[0]).toMatchObject({
-      type: "reorder_queued",
-      threadId: "t-bot-ime",
-      inputIds: ["q-2", "q-1"],
-    });
-
-    act(() => {
-      secondGrip.dispatchEvent(keyDownEvent("ArrowUp", { isComposing: false, keyCode: 38 }));
-    });
-    expect(reorderCommands()).toHaveLength(2);
-    expect(reorderCommands()[1]).toMatchObject({
-      type: "reorder_queued",
-      threadId: "t-bot-ime",
-      inputIds: ["q-2", "q-1"],
-    });
-
-    // 3. App.tsx `sendBtn`: Enter / Space
-    const sendFrames = () =>
-      transport.sent.filter(
-        (f): f is Extract<ClientFrame, { type: "send_input" }> => f.type === "send_input",
-      );
-
-    const sendBtn = await prepareSendWithThreadChip(host, "t-ref-ime");
-
-    await act(async () => {
-      sendBtn.dispatchEvent(keyDownEvent("Enter", { isComposing: true, keyCode: 13 }));
-      sendBtn.dispatchEvent(keyDownEvent("Enter", { isComposing: false, keyCode: 229 }));
-      sendBtn.dispatchEvent(keyDownEvent(" ", { isComposing: true, keyCode: 32 }));
-      sendBtn.dispatchEvent(keyDownEvent(" ", { isComposing: false, keyCode: 229 }));
-    });
-    expect(sendFrames()).toHaveLength(0);
-
-    await act(async () => {
-      sendBtn.dispatchEvent(keyDownEvent("Enter", { isComposing: false, keyCode: 13 }));
-    });
-    expect(sendFrames()).toHaveLength(1);
-
-    const nextSendBtn = await prepareSendWithThreadChip(host, "t-ref-ime");
-    await act(async () => {
-      nextSendBtn.dispatchEvent(keyDownEvent(" ", { isComposing: false, keyCode: 32 }));
-    });
-    expect(sendFrames()).toHaveLength(2);
+    await assertComposerImeGuards(host, transport, "t-bot-ime", "t-ref-ime");
   });
 
   it("ThreadMode.tsx (ThreadColumn) guards btn Enter/Space, queued reorder grip ArrowUp/ArrowDown, and send Enter/Space against IME composition", async () => {
     const transport = new TestTransport();
     const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
     const cardA = makeCard("t-thread-ime", "Active Thread");
-    const cardB = makeCard("t-ref-thread", "Reference Plan", { cardSeq: 2 });
-    seedCards(transport, [cardA, cardB]);
+    seedCards(transport, [cardA, makeCard("t-ref-thread", "Reference Plan", { cardSeq: 2 })]);
 
-    const host = mountWithHost(
-      client,
-      createElement(ThreadColumn, { card: cardA, onStarted: () => {} }),
-    );
+    const host = mountWithHost(client, createElement(ThreadColumn, { card: cardA, onStarted: () => {} }));
     seedQueuedInputs(transport, "t-thread-ime");
-
-    // 1. ThreadMode.tsx `btn` helper: queue header toggle via Enter and Space
-    const collapseHeader = host.querySelector<HTMLElement>('[aria-label="Collapse queued messages"]');
-    expect(collapseHeader).not.toBeNull();
-    if (!collapseHeader) throw new Error("Missing queue banner header");
-    expect(collapseHeader.getAttribute("aria-expanded")).toBe("true");
-
-    act(() => {
-      collapseHeader.dispatchEvent(keyDownEvent("Enter", { isComposing: true, keyCode: 13 }));
-      collapseHeader.dispatchEvent(keyDownEvent("Enter", { isComposing: false, keyCode: 229 }));
-      collapseHeader.dispatchEvent(keyDownEvent(" ", { isComposing: true, keyCode: 32 }));
-      collapseHeader.dispatchEvent(keyDownEvent(" ", { isComposing: false, keyCode: 229 }));
-    });
-    expect(collapseHeader.getAttribute("aria-expanded")).toBe("true");
-
-    act(() => {
-      collapseHeader.dispatchEvent(keyDownEvent("Enter", { isComposing: false, keyCode: 13 }));
-    });
-    const expandHeader = host.querySelector<HTMLElement>('[aria-label="Expand queued messages"]');
-    expect(expandHeader).not.toBeNull();
-    expect(expandHeader?.getAttribute("aria-expanded")).toBe("false");
-
-    act(() => {
-      expandHeader?.dispatchEvent(keyDownEvent(" ", { isComposing: false, keyCode: 32 }));
-    });
-    expect(host.querySelector('[aria-label="Collapse queued messages"]')?.getAttribute("aria-expanded")).toBe("true");
-
-    // 2. ThreadMode.tsx queued reorder `grip`: ArrowUp / ArrowDown
-    const grips = host.querySelectorAll<HTMLElement>('[aria-label="Reorder queued message (arrow keys)"]');
-    expect(grips.length).toBe(2);
-    const firstGrip = grips[0];
-    const secondGrip = grips[1];
-    if (!firstGrip || !secondGrip) throw new Error("Missing queued reorder grips");
-
-    const reorderCommands = () =>
-      transport.sent.filter(
-        (f): f is Extract<ClientFrame, { type: "reorder_queued" }> => f.type === "reorder_queued",
-      );
-
-    act(() => {
-      firstGrip.dispatchEvent(keyDownEvent("ArrowDown", { isComposing: true, keyCode: 40 }));
-      firstGrip.dispatchEvent(keyDownEvent("ArrowDown", { isComposing: false, keyCode: 229 }));
-      secondGrip.dispatchEvent(keyDownEvent("ArrowUp", { isComposing: true, keyCode: 38 }));
-      secondGrip.dispatchEvent(keyDownEvent("ArrowUp", { isComposing: false, keyCode: 229 }));
-    });
-    expect(reorderCommands()).toHaveLength(0);
-
-    act(() => {
-      firstGrip.dispatchEvent(keyDownEvent("ArrowDown", { isComposing: false, keyCode: 40 }));
-    });
-    expect(reorderCommands()).toHaveLength(1);
-    expect(reorderCommands()[0]).toMatchObject({
-      type: "reorder_queued",
-      threadId: "t-thread-ime",
-      inputIds: ["q-2", "q-1"],
-    });
-
-    act(() => {
-      secondGrip.dispatchEvent(keyDownEvent("ArrowUp", { isComposing: false, keyCode: 38 }));
-    });
-    expect(reorderCommands()).toHaveLength(2);
-    expect(reorderCommands()[1]).toMatchObject({
-      type: "reorder_queued",
-      threadId: "t-thread-ime",
-      inputIds: ["q-2", "q-1"],
-    });
-
-    // 3. ThreadMode.tsx `send` button: Enter / Space
-    const sendFrames = () =>
-      transport.sent.filter(
-        (f): f is Extract<ClientFrame, { type: "send_input" }> => f.type === "send_input",
-      );
-
-    const sendBtn = await prepareSendWithThreadChip(host, "t-ref-thread");
-
-    await act(async () => {
-      sendBtn.dispatchEvent(keyDownEvent("Enter", { isComposing: true, keyCode: 13 }));
-      sendBtn.dispatchEvent(keyDownEvent("Enter", { isComposing: false, keyCode: 229 }));
-      sendBtn.dispatchEvent(keyDownEvent(" ", { isComposing: true, keyCode: 32 }));
-      sendBtn.dispatchEvent(keyDownEvent(" ", { isComposing: false, keyCode: 229 }));
-    });
-    expect(sendFrames()).toHaveLength(0);
-
-    await act(async () => {
-      sendBtn.dispatchEvent(keyDownEvent("Enter", { isComposing: false, keyCode: 13 }));
-    });
-    expect(sendFrames()).toHaveLength(1);
-
-    const nextSendBtn = await prepareSendWithThreadChip(host, "t-ref-thread");
-    await act(async () => {
-      nextSendBtn.dispatchEvent(keyDownEvent(" ", { isComposing: false, keyCode: 32 }));
-    });
-    expect(sendFrames()).toHaveLength(2);
+    await assertComposerImeGuards(host, transport, "t-thread-ime", "t-ref-thread");
   });
 
   it("ThreadMode wires SharedTitlebarControls bell to toggle Activity vs Projects sidebar view without hijacking to Inbox", async () => {
     window.localStorage.removeItem("goat2:v1-client-settings");
     const transport = new TestTransport();
     const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
-    const card = makeCard("t-bell-1", "Thread Bell Test");
-    seedCards(transport, [card]);
+    seedCards(transport, [makeCard("t-bell-1", "Thread Bell Test")]);
 
     const setUi = vi.fn();
     const onToggleActivity = vi.fn();
-    const baseUi: UiState = {
-      ...DEFAULT_UI,
-      mode: "threads",
-      sidebarOpen: true,
-      threadId: "t-bell-1",
+    const baseUi: UiState = { ...DEFAULT_UI, mode: "threads", sidebarOpen: true, threadId: "t-bell-1" };
+    const baseProps = {
+      ui: baseUi, setUi,
+      rail: createElement("div"), lights: createElement("div"), stamp: createElement("div"),
+      toggleSidebar: vi.fn(), bellCount: 2,
+    };
+
+    const pickOrganizeGroup = async (host: HTMLElement, group: "project" | "goat", openMenu = true) => {
+      if (openMenu) {
+        const organizeBtn = host.querySelector<HTMLButtonElement>("[data-sidebar-organize-trigger]");
+        expect(organizeBtn).not.toBeNull();
+        await act(async () => { organizeBtn?.click(); await Promise.resolve(); });
+        const groupByRow = document.body.querySelector<HTMLButtonElement>('[data-organize-section="group-by"]');
+        expect(groupByRow).not.toBeNull();
+        await act(async () => { groupByRow?.click(); await Promise.resolve(); });
+      }
+      const option = document.body.querySelector<HTMLButtonElement>(`[data-organize-group="${group}"]`);
+      expect(option).not.toBeNull();
+      await act(async () => { option?.click(); await Promise.resolve(); });
     };
 
     // Case 1: explicit activityActive + onToggleActivity props
-    let host = mountWithHost(
-      client,
-      createElement(ThreadMode, {
-        ui: baseUi,
-        setUi,
-        rail: createElement("div"),
-        lights: createElement("div"),
-        stamp: createElement("div"),
-        toggleSidebar: vi.fn(),
-        bellCount: 2,
-        activityActive: true,
-        onToggleActivity,
-      }),
-    );
-
+    let host = mountWithHost(client, createElement(ThreadMode, { ...baseProps, activityActive: true, onToggleActivity }));
     expect(host.querySelector("[data-thread-sidebar-bell]")).toBeNull();
-    let organizeBtn = host.querySelector<HTMLButtonElement>("[data-sidebar-organize-trigger]");
-    expect(organizeBtn).not.toBeNull();
+    const organizeBtn = host.querySelector<HTMLButtonElement>("[data-sidebar-organize-trigger]");
     expect(organizeBtn?.getAttribute("aria-label")).toBe("Organize sidebar");
     expect(organizeBtn?.getAttribute("aria-current")).toBeNull();
     expect(host.querySelector('[data-sidebar-view="activity"]')).not.toBeNull();
 
     setUi.mockClear();
-    await act(async () => {
-      organizeBtn?.click();
-      await Promise.resolve();
-    });
-    const groupByRow = document.body.querySelector<HTMLButtonElement>('[data-organize-section="group-by"]');
-    expect(groupByRow).not.toBeNull();
-    await act(async () => {
-      groupByRow?.click();
-      await Promise.resolve();
-    });
-    const projectOption = document.body.querySelector<HTMLButtonElement>('[data-organize-group="project"]');
-    expect(projectOption).not.toBeNull();
-    act(() => {
-      projectOption?.click();
-    });
+    await pickOrganizeGroup(host, "project");
     expect(onToggleActivity).toHaveBeenCalledTimes(1);
     expect(setUi).not.toHaveBeenCalled();
 
@@ -650,46 +399,18 @@ describe("U-19 CJK IME guards in App.tsx and ThreadMode.tsx + ThreadMode bell wi
     cleanup = null;
 
     // Case 2: omitted props fall back to live ClientSettings Activity <-> Projects toggle (never navigates to Inbox)
-    host = mountWithHost(
-      client,
-      createElement(ThreadMode, {
-        ui: baseUi,
-        setUi,
-        rail: createElement("div"),
-        lights: createElement("div"),
-        stamp: createElement("div"),
-        toggleSidebar: vi.fn(),
-        bellCount: 2,
-      }),
-    );
-
-    organizeBtn = host.querySelector<HTMLButtonElement>("[data-sidebar-organize-trigger]");
-    expect(organizeBtn).not.toBeNull();
+    host = mountWithHost(client, createElement(ThreadMode, baseProps));
     expect(host.querySelector('[data-sidebar-view="activity"]')).not.toBeNull();
     expect(host.querySelector("[data-sidebar-organize-indicator]")).toBeNull();
 
     setUi.mockClear();
-    await act(async () => {
-      organizeBtn?.click();
-      await Promise.resolve();
-    });
-    await act(async () => {
-      document.body.querySelector<HTMLButtonElement>('[data-organize-section="group-by"]')?.click();
-      await Promise.resolve();
-    });
-    await act(async () => {
-      document.body.querySelector<HTMLButtonElement>('[data-organize-group="project"]')?.click();
-      await Promise.resolve();
-    });
+    await pickOrganizeGroup(host, "project");
     expect(setUi).not.toHaveBeenCalledWith(expect.objectContaining({ mode: "inbox" }));
     expect(host.querySelector("[data-sidebar-organize-indicator]")).not.toBeNull();
     expect(host.querySelector('[data-sidebar-view="projects"]')).not.toBeNull();
 
     // Selecting GOAT again restores Activity view
-    await act(async () => {
-      document.body.querySelector<HTMLButtonElement>('[data-organize-group="goat"]')?.click();
-      await Promise.resolve();
-    });
+    await pickOrganizeGroup(host, "goat", false);
     expect(host.querySelector("[data-sidebar-organize-indicator]")).toBeNull();
     expect(host.querySelector('[data-sidebar-view="activity"]')).not.toBeNull();
   });

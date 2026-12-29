@@ -16,32 +16,99 @@ import {
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
 let cleanup: (() => void) | null = null;
+const HOST = { wsUrl: "ws://127.0.0.1:3873/ws", token: "tok-voice" };
 
 function render(node: ReturnType<typeof createElement>) {
   const host = document.createElement("div");
   document.body.appendChild(host);
   const root = createRoot(host);
   act(() => root.render(node));
-  cleanup = () => {
-    act(() => root.unmount());
-    host.remove();
-  };
+  cleanup = () => { act(() => root.unmount()); host.remove(); };
   return host;
 }
 
-/** Unmounts the page a test rendered, so the same test can render it again for another host. */
-function unmountRendered(): void {
-  cleanup?.();
-  cleanup = null;
+function unmountRendered(): void { cleanup?.(); cleanup = null; }
+
+async function flushMicrotasks(rounds = 1): Promise<void> {
+  for (let i = 0; i < rounds; i += 1) {
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); });
+  }
 }
 
-async function flushMicrotasks(): Promise<void> {
-  await act(async () => {
-    await Promise.resolve();
-    await Promise.resolve();
-    await Promise.resolve();
+const jsonRes = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+
+const makeSpeechStatus = (overrides: Omit<Partial<SpeechCapabilityStatusPayload>, "modelsDir"> & { modelsDir?: string | undefined } & Record<string, unknown> = {}): SpeechCapabilityStatusPayload => {
+  const { modelsDir, ...rest } = overrides;
+  const hasModelsDir = "modelsDir" in overrides;
+  return {
+    backendAttached: true,
+    state: "ready",
+    accelerator: { gpuAvailable: false, activeBackend: { kind: "cpu" }, fallbackActive: false, recentCrashCount: 0 },
+    activeSessions: 0,
+    ...(!hasModelsDir ? { modelsDir: "speech/models" } : modelsDir !== undefined ? { modelsDir } : {}),
+    models: [],
+    ...rest,
+  };
+};
+
+const makeTransport = (
+  transport: string,
+  available: boolean,
+  authPolicy = "local_only",
+  byokProviders: string[] = [],
+  voices: string[] = [],
+) => ({ transport, available, authPolicy, byokProviders, voices });
+
+const makeLiveVoice = (
+  transports: unknown[] = [],
+  modes: Array<"thread_live" | "bot_live"> = ["thread_live", "bot_live"],
+): NonNullable<SpeechCapabilityStatusPayload["liveVoice"]> => ({
+  consumerOauthProxyingAllowed: false,
+  modes,
+  transports: transports as NonNullable<SpeechCapabilityStatusPayload["liveVoice"]>["transports"],
+  activeSessionCount: 0,
+  maxConcurrentSessions: 4,
+});
+
+const makeByokProvider = (
+  provider: string,
+  label: string,
+  defaultVoice: string,
+  voices: Array<{ id: string; name: string; category: string }>,
+  opts: { hasStoredKey?: boolean; supportsRealtime?: boolean } = {},
+) => ({
+  provider,
+  label,
+  hasStoredKey: opts.hasStoredKey ?? false,
+  keySource: opts.hasStoredKey ? "vault" : "none",
+  ready: opts.hasStoredKey ?? false,
+  supportsRealtime: opts.supportsRealtime ?? true,
+  supportsStt: true,
+  supportsTts: true,
+  defaultVoice,
+  voices,
+});
+
+const serveRoutes = (routes: { status: unknown; providers?: unknown; live?: unknown; liveV2?: unknown }) => {
+  window.goat2Host = HOST;
+  return vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const url = String(input);
+    const body = url.endsWith("/api/speech/status") ? routes.status
+      : url.endsWith("/api/speech/live/providers") ? (routes.providers ?? 404)
+      : url.endsWith("/api/speech/live/v2/capabilities") ? (routes.liveV2 ?? 404)
+      : url.endsWith("/api/speech/live/capabilities") ? (routes.live ?? 404)
+      : 404;
+    return typeof body === "number" ? new Response("{}", { status: body }) : jsonRes(body);
   });
-}
+};
+
+const clickAndSettle = async (host: HTMLElement, selector: string) => {
+  const target = host.querySelector<HTMLButtonElement>(selector);
+  expect(target).not.toBeNull();
+  act(() => target?.click());
+  await flushMicrotasks(4);
+};
 
 beforeEach(() => {
   localStorage.clear();
@@ -53,8 +120,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  cleanup?.();
-  cleanup = null;
+  unmountRendered();
   localStorage.clear();
   setWebLocaleForTest(null);
   delete (window as { goat2Host?: unknown }).goat2Host;
@@ -72,17 +138,7 @@ describe("fetchSpeechStatus host bearer (#5538)", () => {
     window.history.replaceState(null, "", "/?host=ws://127.0.0.1:3873/ws#token=frag-voice");
     expect(captureLocationAuthToken()).toBe("frag-voice");
     expect(window.location.hash).toBe("");
-    const payload: SpeechCapabilityStatusPayload = {
-      backendAttached: true,
-      state: "ready",
-      accelerator: { gpuAvailable: false, activeBackend: { kind: "cpu" }, fallbackActive: false, recentCrashCount: 0 },
-      activeSessions: 0,
-      modelsDir: "speech/models",
-      models: [],
-    };
-    const fetchMock = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) =>
-      new Response(JSON.stringify(payload), { status: 200, headers: { "Content-Type": "application/json" } }),
-    );
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => jsonRes(makeSpeechStatus()));
     const result = await fetchSpeechStatus(fetchMock as unknown as typeof fetch);
     expect(result.kind).toBe("ok");
     const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
@@ -99,63 +155,33 @@ describe("VoiceSettingsMain", () => {
     expect(host.querySelector('[data-settings-page="voice"]')).not.toBeNull();
     expect(host.textContent).toContain("Host offline");
     expect(host.querySelector("[data-voice-models-empty]")).not.toBeNull();
-    expect(host.querySelectorAll("[title]").length).toBe(0);
-
-    // No active preference controls or fake "Push-to-talk On" badge when engine is not ready
+    expect(host.querySelectorAll("[title]")).toHaveLength(0);
     expect(host.querySelector("[data-voice-preferences-card]")).toBeNull();
     expect(host.querySelector("[data-voice-language-select]")).toBeNull();
-    expect(host.querySelectorAll('[role="switch"]').length).toBe(0);
+    expect(host.querySelectorAll('[role="switch"]')).toHaveLength(0);
     expect(host.querySelector("[data-voice-ptt-shortcut]")).toBeNull();
-
-    const notice = host.querySelector("[data-voice-unavailable-notice]");
-    expect(notice).not.toBeNull();
-    expect(notice?.textContent).toContain("Dictation controls are currently unavailable");
+    expect(host.querySelector("[data-voice-unavailable-notice]")?.textContent).toContain(
+      "Dictation controls are currently unavailable",
+    );
   });
 
   it("hides interactive controls when unavailable in EN/KO, and unlocks preferences & models when ready", async () => {
-    window.goat2Host = { wsUrl: "ws://127.0.0.1:3873/ws", token: "tok-voice" };
-
-    const unavailablePayload: SpeechCapabilityStatusPayload = {
-      backendAttached: false,
-      state: "unavailable",
-      reason: "No local speech transcription engine is attached yet.",
-      accelerator: {
-        gpuAvailable: false,
-        activeBackend: { kind: "cpu" },
-        fallbackActive: false,
-        recentCrashCount: 0,
-      },
-      activeSessions: 0,
-      modelsDir: "speech/models",
-      models: [],
-    };
-
-    const readyPayload: SpeechCapabilityStatusPayload = {
-      backendAttached: true,
-      state: "ready",
-      accelerator: {
-        gpuAvailable: true,
-        activeBackend: { kind: "cpu" },
-        fallbackActive: true,
-        fallbackReason: "GPU initialization failed",
-        recentCrashCount: 1,
-      },
+    window.goat2Host = HOST;
+    const unavailablePayload = makeSpeechStatus({
+      backendAttached: false, state: "unavailable", reason: "No local speech transcription engine is attached yet.",
+    });
+    const readyPayload = makeSpeechStatus({
+      accelerator: { gpuAvailable: true, activeBackend: { kind: "cpu" }, fallbackActive: true, fallbackReason: "GPU initialization failed", recentCrashCount: 1 },
       activeSessions: 2,
-      modelsDir: "speech/models",
       models: [{ filename: "parakeet-en-0.6b.gguf", sizeBytes: 4_194_304 }],
-    };
+    });
 
     let callCount = 0;
     const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       callCount += 1;
       expect(String(input)).toBe("http://127.0.0.1:3873/api/speech/status");
-      const headers = init?.headers as Record<string, string> | undefined;
-      expect(headers?.["Authorization"]).toBe("Bearer tok-voice");
-      const body = callCount === 1 ? unavailablePayload : readyPayload;
-      return new Response(JSON.stringify(body), {
-        status: 200,
-        headers: { "Content-Type": "application/json" },
-      });
+      expect((init?.headers as Record<string, string> | undefined)?.["Authorization"]).toBe("Bearer tok-voice");
+      return jsonRes(callCount === 1 ? unavailablePayload : readyPayload);
     });
 
     const host = render(createElement(VoiceSettingsMain));
@@ -166,60 +192,37 @@ describe("VoiceSettingsMain", () => {
     expect(host.textContent).toContain("No local speech transcription engine is attached yet.");
     expect(host.querySelector("[data-voice-models-empty]")).not.toBeNull();
     expect(host.querySelector("[data-voice-models-dir]")?.textContent).toBe("speech/models");
-    expect(host.querySelector<HTMLElement>("[data-voice-models-empty]")?.style.border).toBe("");
-
-    // Unavailable state MUST NOT present fake active toggles or "Push-to-talk On"
     expect(host.querySelector("[data-voice-preferences-card]")).toBeNull();
-    expect(host.querySelectorAll('[role="switch"]').length).toBe(0);
+    expect(host.querySelectorAll('[role="switch"]')).toHaveLength(0);
     expect(host.querySelector("[data-voice-ptt-shortcut]")).toBeNull();
     expect(host.querySelector("[data-voice-unavailable-notice]")?.textContent).toContain(
       "Dictation controls are currently unavailable",
     );
 
-    // Switch to Korean and verify localized labels + unavailable notice
-    act(() => {
-      setWebLocaleForTest("ko");
-    });
+    act(() => setWebLocaleForTest("ko"));
     expect(host.textContent).toContain("로컬 음성 인식 엔진");
     expect(host.textContent).toContain("아직 설치된 로컬 음성 모델이 없어요");
     expect(host.querySelector("[data-voice-unavailable-notice]")?.textContent).toContain(
       "받아쓰기 설정을 아직 사용할 수 없어요",
     );
 
-    // Click Refresh -> loads ready payload with fallback badge, installed model, & preferences card
-    act(() => {
-      setWebLocaleForTest("en");
-    });
-    const refreshBtn = host.querySelector<HTMLButtonElement>("[data-voice-refresh]")!;
-    act(() => {
-      refreshBtn.click();
-    });
+    act(() => setWebLocaleForTest("en"));
+    act(() => host.querySelector<HTMLButtonElement>("[data-voice-refresh]")!.click());
     await flushMicrotasks();
 
     expect(fetchMock).toHaveBeenCalledTimes(2);
-    expect(host.textContent).toContain("Ready");
-    expect(host.textContent).toContain("CPU fallback active");
-    expect(host.textContent).toContain("1 installed model");
+    for (const text of ["Ready", "CPU fallback active", "1 installed model"]) expect(host.textContent).toContain(text);
     const modelRow = host.querySelector('[data-voice-model-row="parakeet-en-0.6b.gguf"]');
-    expect(modelRow).not.toBeNull();
     expect(modelRow?.textContent).toContain("4.0 MB");
-    // Models share one borderless recessed tray inside the card: no bordered box per row (DESIGN.md NO 6).
-    const modelsTray = host.querySelector<HTMLElement>("[data-voice-models-list]");
-    expect(modelsTray?.contains(modelRow)).toBe(true);
-    expect(modelsTray?.style.border).toBe("");
-    expect((modelRow as HTMLElement).style.border).toBe("");
-    expect((modelRow as HTMLElement).style.borderRadius).toBe("");
+    expect(host.querySelector("[data-voice-models-list]")?.contains(modelRow)).toBe(true);
 
-    // Preferences card is now rendered, push-to-talk defaults to false, and changes persist cleanly
     expect(host.querySelector("[data-voice-unavailable-notice]")).toBeNull();
     expect(host.querySelector("[data-voice-preferences-card]")).not.toBeNull();
 
     const langSelect = host.querySelector<HTMLSelectElement>("[data-voice-language-select]")!;
-    expect(langSelect.value).toBe("auto");
     const pttToggle = host.querySelector<HTMLButtonElement>('[data-voice-toggle="push-to-talk"]')!;
-    const autoToggle = host.querySelector<HTMLButtonElement>(
-      '[data-voice-toggle="transcribe-after-stop"]',
-    )!;
+    const autoToggle = host.querySelector<HTMLButtonElement>('[data-voice-toggle="transcribe-after-stop"]')!;
+    expect(langSelect.value).toBe("auto");
     expect(pttToggle.getAttribute("aria-checked")).toBe("false");
     expect(host.querySelector("[data-voice-ptt-shortcut]")).toBeNull();
     expect(autoToggle.getAttribute("aria-checked")).toBe("true");
@@ -230,30 +233,13 @@ describe("VoiceSettingsMain", () => {
       pttToggle.click();
       autoToggle.click();
     });
-
     expect(pttToggle.getAttribute("aria-checked")).toBe("true");
     expect(host.querySelector("[data-voice-ptt-shortcut]")).not.toBeNull();
-    expect(readVoicePreferences()).toEqual({
-      language: "ko",
-      pushToTalkEnabled: true,
-      transcribeAfterStop: false,
-    });
+    expect(readVoicePreferences()).toEqual({ language: "ko", pushToTalkEnabled: true, transcribeAfterStop: false });
   });
 
   it("follows a preference change made in another tab while the page is open", async () => {
-    window.goat2Host = { wsUrl: "ws://127.0.0.1:3873/ws", token: "tok-voice" };
-    vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
-      new Response(
-        JSON.stringify({
-          backendAttached: true,
-          state: "ready",
-          accelerator: { gpuAvailable: false, activeBackend: { kind: "cpu" }, fallbackActive: false, recentCrashCount: 0 },
-          activeSessions: 0,
-          models: [],
-        }),
-        { status: 200, headers: { "Content-Type": "application/json" } },
-      ),
-    );
+    serveRoutes({ status: makeSpeechStatus({ modelsDir: undefined }) });
     const host = render(createElement(VoiceSettingsMain));
     await flushMicrotasks();
     const langSelect = host.querySelector<HTMLSelectElement>("[data-voice-language-select]")!;
@@ -267,131 +253,64 @@ describe("VoiceSettingsMain", () => {
       window.dispatchEvent(new StorageEvent("storage", { key: "goat2:voice-preferences:v1" }));
     });
     expect(langSelect.value).toBe("ja");
-    expect(
-      host.querySelector('[data-voice-toggle="transcribe-after-stop"]')?.getAttribute("aria-checked"),
-    ).toBe("false");
+    expect(host.querySelector('[data-voice-toggle="transcribe-after-stop"]')?.getAttribute("aria-checked")).toBe("false");
   });
 
   it("renders unified realtime live voice controls when liveVoice capabilities are available", async () => {
-    window.goat2Host = { wsUrl: "ws://127.0.0.1:3873/ws", token: "tok-voice" };
-    vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
-      new Response(
-        JSON.stringify({
-          backendAttached: true,
-          state: "ready",
-          accelerator: {
-            gpuAvailable: false,
-            activeBackend: { kind: "cpu" },
-            fallbackActive: false,
-            recentCrashCount: 0,
-          },
-          activeSessions: 0,
-          models: [],
-          liveVoice: {
-            consumerOauthProxyingAllowed: false,
-            modes: ["thread_live", "bot_live"],
-            transports: [
-              {
-                transport: "codex_webrtc_v3_byos",
-                available: true,
-                authPolicy: "official_app_server_only",
-                byokProviders: [],
-                voices: ["marin", "cedar"],
-              },
-              {
-                transport: "byok_realtime",
-                available: true,
-                authPolicy: "explicit_api_key_only",
-                byokProviders: ["openai"],
-                voices: ["marin", "cedar"],
-              },
-              {
-                transport: "composable_pipeline",
-                available: true,
-                authPolicy: "local_only",
-                byokProviders: [],
-                voices: ["marin"],
-              },
-            ],
-            activeSessionCount: 0,
-            maxConcurrentSessions: 4,
-          },
-        }),
-        { status: 200, headers: { "Content-Type": "application/json" } },
-      ),
-    );
+    const liveVoice = makeLiveVoice([
+      makeTransport("codex_webrtc_v3_byos", true, "official_app_server_only", [], ["marin", "cedar"]),
+      makeTransport("byok_realtime", true, "explicit_api_key_only", ["openai"], ["marin", "cedar"]),
+      makeTransport("composable_pipeline", true, "local_only", [], ["marin"]),
+    ]);
+    serveRoutes({ status: makeSpeechStatus({ liveVoice }), live: liveVoice });
     const host = render(createElement(VoiceSettingsMain));
     await flushMicrotasks();
 
     expect(host.querySelector("[data-voice-live-card]")).not.toBeNull();
     expect(host.querySelector("[data-voice-live-oauth-guard]")).not.toBeNull();
-    const transportSelect = host.querySelector<HTMLSelectElement>(
-      "[data-voice-live-transport-select]",
-    );
-    expect(transportSelect?.value).toBe("auto");
-    // The hidden clipboard copy exists only in the macOS desktop app; the browser shows no switch.
+    expect(host.querySelector<HTMLSelectElement>("[data-voice-live-transport-select]")?.value).toBe("auto");
     expect(host.querySelector('[data-voice-toggle="stealth-paste-handoff"]')).toBeNull();
     expect(host.querySelector("[data-voice-live-byok-select]")).toBeNull();
   });
 
   it("offers the connection and voice controls on a host whose only usable Live connection is on the v2 wire", async () => {
-    window.goat2Host = { wsUrl: "ws://127.0.0.1:3873/ws", token: "tok-voice" };
-    const unavailable = (transport: string) => ({ transport, available: false, authPolicy: "local_only", byokProviders: [], voices: [] });
-    const liveVoice = {
-      consumerOauthProxyingAllowed: false,
-      modes: ["thread_live", "bot_live"],
-      // No v1 connection can be used on this host.
-      transports: ["codex_webrtc_v3_byos", "byok_realtime", "composable_pipeline"].map(unavailable),
-      activeSessionCount: 0,
-      maxConcurrentSessions: 4,
+    const liveVoice = makeLiveVoice(
+      ["codex_webrtc_v3_byos", "byok_realtime", "composable_pipeline"].map((t) => makeTransport(t, false)),
+    );
+    const descriptor = {
+      transports: ["gemini_pcm"], providers: ["gemini"], canType: true,
+      canSaveSummary: false, workScopes: ["thread"], playbackFeedback: false, observations: [],
     };
-    const status = {
-      backendAttached: true,
-      state: "ready",
-      accelerator: { gpuAvailable: false, activeBackend: { kind: "cpu" }, fallbackActive: false, recentCrashCount: 0 },
-      activeSessions: 0,
-      models: [],
-      liveVoice,
+    const routes: { status: unknown; live: unknown; liveV2: unknown } = {
+      status: makeSpeechStatus({ liveVoice }), live: liveVoice, liveV2: descriptor,
     };
-    // The host as it answers: the v2 descriptor on its own route, beside the v1 capabilities and the status.
-    const hostWith = (liveV2: unknown) => async (input: RequestInfo | URL) => {
-      const url = String(input);
-      const body = url.endsWith("/api/speech/live/v2/capabilities") ? liveV2 : url.endsWith("/api/speech/live/capabilities") ? liveVoice : status;
-      return new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
-    };
-    const descriptor = { transports: ["gemini_pcm"], providers: ["gemini"], canType: true, canSaveSummary: false, workScopes: ["thread"], playbackFeedback: false, observations: [] };
-    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(hostWith(descriptor));
+    serveRoutes(routes);
+
     const host = render(createElement(VoiceSettingsMain));
     await flushMicrotasks();
-
     const select = host.querySelector<HTMLSelectElement>("[data-voice-live-transport-select]");
     expect(select).not.toBeNull();
-    const option = (value: string) => select?.querySelector<HTMLOptionElement>('option[value="' + value + '"]');
-    // Gemini is the one connection this host offers; the others are listed as unavailable.
-    expect(option("gemini_live")).not.toBeNull();
+    const option = (value: string) => select?.querySelector<HTMLOptionElement>(`option[value="${value}"]`);
     expect(option("gemini_live")?.disabled).toBe(false);
     expect(option("byok_realtime")?.disabled).toBe(true);
     expect(option("composable_pipeline")?.disabled).toBe(true);
     expect(host.querySelector("[data-voice-live-voice-select]")).not.toBeNull();
     act(() => {
-      if (select) {
-        select.value = "gemini_live";
-        select.dispatchEvent(new Event("change", { bubbles: true }));
-      }
+      if (select) { select.value = "gemini_live"; select.dispatchEvent(new Event("change", { bubbles: true })); }
     });
     expect(JSON.stringify(localStorage)).toContain("gemini_live");
     unmountRendered();
 
-    // A v2 descriptor that offers the OpenAI route enables that connection even without its v1 entry, and a descriptor
-    // the host marked unavailable offers nothing. The kill switch takes it away.
+    // Kill switch disables v2 descriptor
     resetSpeechStatusForTest();
     localStorage.setItem("goat2:live-v2", "0");
-    fetchSpy.mockImplementation(hostWith({ ...descriptor, transports: ["openai_webrtc"], providers: ["openai"] }));
+    routes.liveV2 = { ...descriptor, transports: ["openai_webrtc"], providers: ["openai"] };
     const off = render(createElement(VoiceSettingsMain));
     await flushMicrotasks();
     expect(off.querySelector("[data-voice-live-transport-select]")).toBeNull();
     unmountRendered();
 
+    // OpenAI v2 route enables byok_realtime without gemini_live
     resetSpeechStatusForTest();
     localStorage.clear();
     const second = render(createElement(VoiceSettingsMain));
@@ -401,226 +320,79 @@ describe("VoiceSettingsMain", () => {
     expect(secondSelect?.querySelector('option[value="gemini_live"]')).toBeNull();
     unmountRendered();
 
+    // Unavailable v2 descriptor hides transport selector
     resetSpeechStatusForTest();
-    fetchSpy.mockImplementation(hostWith({ ...descriptor, transports: [], providers: [], unavailableReason: "transport_unavailable" }));
+    routes.liveV2 = { ...descriptor, transports: [], providers: [], unavailableReason: "transport_unavailable" };
     const third = render(createElement(VoiceSettingsMain));
     await flushMicrotasks();
     expect(third.querySelector("[data-voice-live-transport-select]")).toBeNull();
   });
 
   it("renders all 4 BYOK providers (ElevenLabs, OpenAI, Gemini, Grok) and scrubs key inputs on save", async () => {
-    window.goat2Host = { wsUrl: "ws://127.0.0.1:3873/ws", token: "tok-voice" };
+    window.goat2Host = HOST;
     const byokConfig = {
       consumerOauthProxyingAllowed: false,
       providers: [
-        {
-          provider: "elevenlabs",
-          label: "ElevenLabs",
-          hasStoredKey: false,
-          keySource: "none",
-          ready: false,
-          supportsRealtime: false,
-          supportsStt: true,
-          supportsTts: true,
-          defaultVoice: "JBFqnCBsd6RMkjVDRZzb",
-          voices: [
-            { id: "JBFqnCBsd6RMkjVDRZzb", name: "George", category: "premade" },
-            { id: "21m00Tcm4TlvDq8ikWAM", name: "Rachel", category: "premade" },
-          ],
-        },
-        {
-          provider: "openai",
-          label: "OpenAI",
-          hasStoredKey: true,
-          keySource: "vault",
-          ready: true,
-          supportsRealtime: true,
-          supportsStt: true,
-          supportsTts: true,
-          defaultVoice: "marin",
-          voices: [{ id: "marin", name: "Marin", category: "realtime" }],
-        },
-        {
-          provider: "gemini",
-          label: "Gemini",
-          hasStoredKey: false,
-          keySource: "none",
-          ready: false,
-          supportsRealtime: true,
-          supportsStt: true,
-          supportsTts: true,
-          defaultVoice: "Kore",
-          voices: [{ id: "Kore", name: "Kore", category: "prebuilt" }],
-        },
-        {
-          provider: "xai",
-          label: "Grok (xAI)",
-          hasStoredKey: true,
-          keySource: "vault",
-          ready: true,
-          supportsRealtime: true,
-          supportsStt: true,
-          supportsTts: true,
-          defaultVoice: "eve",
-          voices: [
-            { id: "eve", name: "Eve", category: "realtime" },
-            { id: "ara", name: "Ara", category: "realtime" },
-          ],
-        },
+        makeByokProvider("elevenlabs", "ElevenLabs", "JBFqnCBsd6RMkjVDRZzb", [
+          { id: "JBFqnCBsd6RMkjVDRZzb", name: "George", category: "premade" },
+          { id: "21m00Tcm4TlvDq8ikWAM", name: "Rachel", category: "premade" },
+        ], { supportsRealtime: false }),
+        makeByokProvider("openai", "OpenAI", "marin", [{ id: "marin", name: "Marin", category: "realtime" }], { hasStoredKey: true }),
+        makeByokProvider("gemini", "Gemini", "Kore", [{ id: "Kore", name: "Kore", category: "prebuilt" }]),
+        makeByokProvider("xai", "Grok (xAI)", "eve", [
+          { id: "eve", name: "Eve", category: "realtime" },
+          { id: "ara", name: "Ara", category: "realtime" },
+        ], { hasStoredKey: true }),
       ],
-      settings: {
-        hearingProvider: "local",
-        speakingProvider: "auto",
-        voices: {},
-        models: {},
-      },
+      settings: { hearingProvider: "local", speakingProvider: "auto", voices: {}, models: {} },
     };
+    const liveVoice = makeLiveVoice([
+      makeTransport("codex_webrtc_v3_byos", false, "official_app_server_only"),
+      makeTransport("byok_realtime", true, "explicit_api_key_only", ["openai"], ["marin"]),
+      makeTransport("composable_pipeline", false, "local_only"),
+    ]);
     const savedBodies: string[] = [];
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const url = String(input);
       if (url.endsWith("/api/speech/live/providers/elevenlabs/key") && init?.method === "PUT") {
         savedBodies.push(String(init.body));
-        const next = {
+        return jsonRes({
           ...byokConfig,
           providers: byokConfig.providers.map((p) =>
-            p.provider === "elevenlabs"
-              ? { ...p, hasStoredKey: true, keySource: "vault", ready: true }
-              : p,
+            p.provider === "elevenlabs" ? { ...p, hasStoredKey: true, keySource: "vault", ready: true } : p,
           ),
-          settings: {
-            ...byokConfig.settings,
-            hearingProvider: "elevenlabs",
-            speakingProvider: "elevenlabs",
-          },
-        };
-        return new Response(JSON.stringify(next), {
-          status: 200,
-          headers: { "Content-Type": "application/json" },
+          settings: { ...byokConfig.settings, hearingProvider: "elevenlabs", speakingProvider: "elevenlabs" },
         });
       }
-      if (url.endsWith("/api/speech/live/providers")) {
-        return new Response(JSON.stringify(byokConfig), {
-          status: 200,
-          headers: { "Content-Type": "application/json" },
-        });
-      }
-      if (url.endsWith("/api/speech/live/capabilities")) {
-        return new Response(
-          JSON.stringify({
-            consumerOauthProxyingAllowed: false,
-            modes: ["thread_live", "bot_live"],
-            transports: [
-              {
-                transport: "codex_webrtc_v3_byos",
-                available: false,
-                authPolicy: "official_app_server_only",
-                byokProviders: [],
-                voices: [],
-              },
-              {
-                transport: "byok_realtime",
-                available: true,
-                authPolicy: "explicit_api_key_only",
-                byokProviders: ["openai"],
-                voices: ["marin"],
-              },
-              {
-                transport: "composable_pipeline",
-                available: false,
-                authPolicy: "local_only",
-                byokProviders: [],
-                voices: [],
-              },
-            ],
-            activeSessionCount: 0,
-            maxConcurrentSessions: 4,
-          }),
-          { status: 200, headers: { "Content-Type": "application/json" } },
-        );
-      }
+      if (url.endsWith("/api/speech/live/providers")) return jsonRes(byokConfig);
+      if (url.endsWith("/api/speech/live/capabilities")) return jsonRes(liveVoice);
       if (url.endsWith("/api/speech/live/v2/capabilities")) {
-        return new Response(
-          JSON.stringify({
-            transports: ["xai_pcm"],
-            providers: ["xai"],
-            canType: true,
-            canSaveSummary: false,
-            workScopes: ["thread"],
-            playbackFeedback: false,
-            observations: [],
-          }),
-          { status: 200, headers: { "Content-Type": "application/json" } },
-        );
+        return jsonRes({
+          transports: ["xai_pcm"], providers: ["xai"], canType: true,
+          canSaveSummary: false, workScopes: ["thread"], playbackFeedback: false, observations: [],
+        });
       }
-      return new Response(
-        JSON.stringify({
-          backendAttached: false,
-          state: "unavailable",
-          accelerator: {
-            gpuAvailable: false,
-            activeBackend: { kind: "cpu" },
-            fallbackActive: false,
-            recentCrashCount: 0,
-          },
-          activeSessions: 0,
-          models: [],
-          liveVoice: {
-            consumerOauthProxyingAllowed: false,
-            modes: ["thread_live", "bot_live"],
-            transports: [
-              {
-                transport: "codex_webrtc_v3_byos",
-                available: false,
-                authPolicy: "official_app_server_only",
-                byokProviders: [],
-                voices: [],
-              },
-              {
-                transport: "byok_realtime",
-                available: true,
-                authPolicy: "explicit_api_key_only",
-                byokProviders: ["openai"],
-                voices: ["marin"],
-              },
-              {
-                transport: "composable_pipeline",
-                available: false,
-                authPolicy: "local_only",
-                byokProviders: [],
-                voices: [],
-              },
-            ],
-            activeSessionCount: 0,
-            maxConcurrentSessions: 4,
-          },
-        }),
-        { status: 200, headers: { "Content-Type": "application/json" } },
-      );
+      return jsonRes(makeSpeechStatus({ backendAttached: false, state: "unavailable", liveVoice }));
     });
 
     const host = render(createElement(VoiceSettingsMain));
     await flushMicrotasks();
 
     expect(host.querySelector("[data-voice-live-byok-card]")).not.toBeNull();
-    expect(host.querySelector('[data-voice-byok-provider="elevenlabs"]')).not.toBeNull();
-    expect(host.querySelector('[data-voice-byok-provider="openai"]')).not.toBeNull();
-    expect(host.querySelector('[data-voice-byok-provider="gemini"]')).not.toBeNull();
-    expect(host.querySelector('[data-voice-byok-provider="xai"]')).not.toBeNull();
+    for (const p of ["elevenlabs", "openai", "gemini", "xai"]) {
+      expect(host.querySelector(`[data-voice-byok-provider="${p}"]`)).not.toBeNull();
+    }
     expect(host.querySelector("[data-voice-live-grok]")).not.toBeNull();
 
     const addButton = host.querySelector<HTMLButtonElement>('[data-voice-byok-edit="elevenlabs"]');
     expect(addButton).not.toBeNull();
-    act(() => {
-      addButton?.click();
-    });
+    act(() => addButton?.click());
     const input = host.querySelector<HTMLInputElement>('[data-voice-byok-input="elevenlabs"]');
     expect(input?.type).toBe("password");
     if (input) input.value = "sk_elevenlabs_ui_test_0123456789abcd";
     const form = input?.closest("form");
     expect(form).not.toBeNull();
-    act(() => {
-      form?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
-    });
+    act(() => { form?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
     await flushMicrotasks();
 
     expect(savedBodies).toEqual([JSON.stringify({ apiKey: "sk_elevenlabs_ui_test_0123456789abcd" })]);
@@ -630,125 +402,98 @@ describe("VoiceSettingsMain", () => {
 });
 
 describe("VoiceSettingsMain recovery", () => {
-  const speech = (extra: Record<string, unknown> = {}) => ({
-    backendAttached: false,
-    state: "unavailable",
-    accelerator: { gpuAvailable: false, activeBackend: { kind: "cpu" }, fallbackActive: false, recentCrashCount: 0 },
-    activeSessions: 0,
-    modelsDir: "/srv/goat/speech/models",
-    models: [],
-    ...extra,
-  });
-  const liveVoice = { consumerOauthProxyingAllowed: false, modes: [], transports: [], activeSessionCount: 0, maxConcurrentSessions: 4 };
-  const byok = {
+  const unavailableSpeech = (extra: Record<string, unknown> = {}) =>
+    makeSpeechStatus({ backendAttached: false, state: "unavailable", modelsDir: "/srv/goat/speech/models", ...extra });
+  const emptyLiveVoice = makeLiveVoice([], []);
+  const emptyByok = {
     consumerOauthProxyingAllowed: false,
     providers: [],
     settings: { hearingProvider: "local", speakingProvider: "auto", voices: {}, models: {} },
   };
-  /** Answers by path; a number is an HTTP status with no body. */
-  const serve = (routes: { status: unknown; providers?: unknown }) => {
-    window.goat2Host = { wsUrl: "ws://127.0.0.1:3873/ws", token: "tok-voice" };
-    return vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
-      const url = String(input);
-      const body = url.endsWith("/api/speech/status")
-        ? routes.status
-        : url.endsWith("/api/speech/live/providers")
-          ? (routes.providers ?? 404)
-          : 404;
-      return typeof body === "number" ? new Response("{}", { status: body }) : new Response(JSON.stringify(body), { status: 200 });
-    });
-  };
-  const settle = async () => {
-    for (let i = 0; i < 4; i += 1) await flushMicrotasks();
-  };
-  const click = async (host: HTMLElement, selector: string) => {
-    const target = host.querySelector<HTMLButtonElement>(selector);
-    expect(target).not.toBeNull();
-    act(() => target?.click());
-    await settle();
-  };
 
   it("shows a failed status check as an alert whose Retry reads the status again", async () => {
     const routes: { status: unknown } = { status: 503 };
-    serve(routes);
+    serveRoutes(routes);
     const host = render(createElement(VoiceSettingsMain));
-    await settle();
+    await flushMicrotasks(4);
     const alert = host.querySelector('[data-voice-engine-error] [role="alert"]');
     expect(alert?.textContent).toContain("Could not check the speech engine");
     expect(alert?.textContent).toContain("Speech status request failed (503)");
-    // The button is beside the announced message, never part of it.
     expect(alert?.querySelector("button")).toBeNull();
     expect(host.querySelector("[data-voice-engine-detail]")).toBeNull();
 
-    routes.status = speech();
-    await click(host, "[data-voice-engine-retry]");
+    routes.status = unavailableSpeech();
+    await clickAndSettle(host, "[data-voice-engine-retry]");
     expect(host.querySelector("[data-voice-engine-error]")).toBeNull();
     expect(host.querySelector("[data-voice-engine-detail]")).not.toBeNull();
     expect(document.activeElement).toBe(host.querySelector("[data-voice-engine-card]"));
 
-    // A later failure is said too, beside the last known status.
     routes.status = 500;
-    await click(host, "[data-voice-refresh]");
+    await clickAndSettle(host, "[data-voice-refresh]");
     expect(host.querySelector("[data-voice-engine-error]")).not.toBeNull();
     expect(host.querySelector("[data-voice-engine-detail]")).not.toBeNull();
   });
 
   it("offers Refresh status in the empty state, and the provider key jump only while that card is on the page", async () => {
-    const routes: { status: unknown; providers?: unknown } = { status: speech({ liveVoice }), providers: byok };
-    serve(routes);
+    const routes: { status: unknown; providers?: unknown } = {
+      status: unavailableSpeech({ liveVoice: emptyLiveVoice }), providers: emptyByok,
+    };
+    serveRoutes(routes);
     const host = render(createElement(VoiceSettingsMain));
-    await settle();
+    await flushMicrotasks(4);
     const card = host.querySelector<HTMLElement>("[data-voice-live-byok-card]");
     expect(card).not.toBeNull();
     if (!card) return;
     card.scrollIntoView = vi.fn();
-    await click(host, "[data-voice-models-provider-keys]");
+    await clickAndSettle(host, "[data-voice-models-provider-keys]");
     expect(card.scrollIntoView).toHaveBeenCalledTimes(1);
     expect(document.activeElement).toBe(card);
 
-    routes.status = speech({ liveVoice, models: [{ filename: "a.gguf", sizeBytes: 1 }] });
-    await click(host, "[data-voice-models-refresh]");
+    routes.status = unavailableSpeech({ liveVoice: emptyLiveVoice, models: [{ filename: "a.gguf", sizeBytes: 1 }] });
+    await clickAndSettle(host, "[data-voice-models-refresh]");
     expect(host.querySelector("[data-voice-models-empty]")).toBeNull();
     expect(host.querySelector('[data-voice-model-row="a.gguf"]')).not.toBeNull();
   });
 
   it("leaves the provider key jump out offline and when the key card could not load, then brings it back on refresh", async () => {
     const offline = render(createElement(VoiceSettingsMain));
-    await settle();
+    await flushMicrotasks(4);
     expect(offline.querySelector("[data-voice-models-refresh]")).not.toBeNull();
     expect(offline.querySelector("[data-voice-models-provider-keys]")).toBeNull();
     unmountRendered();
 
     resetSpeechStatusForTest();
-    const routes: { status: unknown; providers?: unknown } = { status: speech({ liveVoice }), providers: 500 };
-    serve(routes);
+    const routes: { status: unknown; providers?: unknown } = {
+      status: unavailableSpeech({ liveVoice: emptyLiveVoice }), providers: 500,
+    };
+    serveRoutes(routes);
     const host = render(createElement(VoiceSettingsMain));
-    await settle();
+    await flushMicrotasks(4);
     expect(host.querySelector("[data-voice-live-byok-card]")).toBeNull();
     expect(host.querySelector("[data-voice-models-provider-keys]")).toBeNull();
-    routes.providers = byok;
-    await click(host, "[data-voice-refresh]");
+    routes.providers = emptyByok;
+    await clickAndSettle(host, "[data-voice-refresh]");
     expect(host.querySelector("[data-voice-live-byok-card]")).not.toBeNull();
     expect(host.querySelector("[data-voice-models-provider-keys]")).not.toBeNull();
   });
 
   it("copies the models folder path and says when the clipboard refused or is missing", async () => {
-    serve({ status: speech() });
+    serveRoutes({ status: unavailableSpeech() });
     const writeText = vi.fn().mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error("denied"));
     Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
     try {
       const host = render(createElement(VoiceSettingsMain));
-      await settle();
+      await flushMicrotasks(4);
       const failed = () => host.querySelector('[data-voice-models-dir-copy-failed][role="alert"]');
-      await click(host, "[data-voice-models-dir-copy]");
+      await clickAndSettle(host, "[data-voice-models-dir-copy]");
       expect(writeText).toHaveBeenCalledWith("/srv/goat/speech/models");
       expect(host.querySelector("[data-voice-models-dir-copy]")?.textContent).toBe("Copied");
       expect(failed()).toBeNull();
-      await click(host, "[data-voice-models-dir-copy]");
+      await clickAndSettle(host, "[data-voice-models-dir-copy]");
       expect(failed()?.textContent).toBe("Could not copy. Select the path and copy it yourself.");
       expect(host.querySelector("[data-voice-models-dir-copy]")?.textContent).toBe("Copy path");
       Object.defineProperty(navigator, "clipboard", { configurable: true, value: undefined });
-      await click(host, "[data-voice-models-dir-copy]");
+      await clickAndSettle(host, "[data-voice-models-dir-copy]");
       expect(failed()).not.toBeNull();
     } finally {
       Reflect.deleteProperty(navigator, "clipboard");

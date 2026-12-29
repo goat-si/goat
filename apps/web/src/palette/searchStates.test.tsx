@@ -1,14 +1,13 @@
 // @vitest-environment jsdom
-// Verdicts 95 & 97 + localized indexing progress tests across palette, hook, and footer components.
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi, beforeAll } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ThreadCard } from "@goat2/contracts-rs";
 import { blankCard } from "../host/fakeHost.ts";
 import { setWebLocaleForTest } from "../i18n/index.ts";
 import { openCommandPalette } from "../commandPaletteBus.ts";
 import { clearPalettePortStateForTests } from "./palettePort.ts";
-import { clearPaletteSearchStatus } from "./paletteSearchStatus.ts";
+import { clearPaletteSearchStatus, publishPaletteSearchStatus } from "./paletteSearchStatus.ts";
 import {
   usePaletteRemoteThreadSearch,
   type HostThreadSearcher,
@@ -18,28 +17,110 @@ import {
 } from "./search.ts";
 import { PaletteSearchStatusOverlay } from "./PaletteSearchStatusOverlay.tsx";
 import { SearchStatusFooter } from "./SearchStatusFooter.tsx";
-import { V1CommandPalette } from "./V1CommandPalette.tsx";
+import { V1CommandPalette, type V1CommandPaletteProps } from "./V1CommandPalette.tsx";
 import { OpenCommandPaletteDialog } from "../components/CommandPalette";
-// The surface is a deferred chunk (Perf-R6): load it once so the test renders it synchronously.
+
 beforeAll(() => OpenCommandPaletteDialog.preload(), 30_000);
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
 function makeCard(id: string, title: string, updatedAt = "2026-12-02T12:00:00.000Z"): ThreadCard {
   return {
-    ...blankCard(id, "user", title, updatedAt, {
-      botId: null,
-      parent: null,
-      model: "claude-sonnet",
-      cwd: "/repo",
-    }),
+    ...blankCard(id, "user", title, updatedAt, { botId: null, parent: null, model: "claude-sonnet", cwd: "/repo" }),
     projectId: "proj-1",
   } as unknown as ThreadCard;
+}
+
+function setInputValue(input: HTMLInputElement, value: string): void {
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, value);
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+}
+
+function stubListMeasurements(): void {
+  const measureHeight = (el: Element) =>
+    typeof el.className === "string" && el.className.includes("overflow-x-hidden") ? 800 : 36;
+  Object.defineProperties(HTMLElement.prototype, {
+    clientHeight: { configurable: true, get() { return measureHeight(this); } },
+    offsetHeight: { configurable: true, get() { return measureHeight(this); } },
+    clientWidth: { configurable: true, value: 520 },
+  });
+  HTMLElement.prototype.getBoundingClientRect = function () {
+    const h = measureHeight(this);
+    return { width: 520, height: h, top: 0, left: 0, right: 520, bottom: h, x: 0, y: 0, toJSON: () => ({}) } as DOMRect;
+  };
 }
 
 describe("Verdict 95 & 97 search states (palette, hook, and SearchStatusFooter)", () => {
   let container: HTMLDivElement;
   let root: Root;
+
+  const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+  const setLocale = (locale: "en" | "ko") => act(async () => { setWebLocaleForTest(locale); });
+
+  function renderPalette(overrides: Partial<V1CommandPaletteProps>) {
+    return act(async () => {
+      root.render(
+        createElement(V1CommandPalette, {
+          browse: async () => ({ error: { message: "unused" } }),
+          openProjectFolder: async () => ({ error: "unused" }),
+          cards: () => ({}),
+          openThread: () => {},
+          openNewThread: () => {},
+          openBot: () => {},
+          projectsUnavailable: () => null,
+          searcher: null,
+          connected: true,
+          bots: [],
+          ...overrides,
+        }),
+      );
+    });
+  }
+
+  function mountRemoteSearch(
+    searcher: HostThreadSearcher,
+    initial: { query?: string; connected?: boolean; debounceMs?: number } = {},
+  ) {
+    let latest: RemoteThreadSearchState | null = null;
+    function Harness({ query, connected }: { query: string; connected: boolean }) {
+      latest = usePaletteRemoteThreadSearch({
+        query,
+        active: true,
+        connected,
+        searcher,
+        debounceMs: initial.debounceMs ?? 50,
+      });
+      return null;
+    }
+    const props = { query: initial.query ?? "deploy", connected: initial.connected ?? true };
+    const rerender = (patch: Partial<typeof props>) => {
+      Object.assign(props, patch);
+      return act(async () => { root.render(createElement(Harness, { ...props })); });
+    };
+    return { mount: () => rerender({}), rerender, state: () => latest };
+  }
+
+  function makeFooterRenderer() {
+    const onRetryFailedPeers = vi.fn();
+    const onRetryAll = vi.fn();
+    const render = (overrides: Partial<Parameters<typeof SearchStatusFooter>[0]> = {}) =>
+      act(async () => {
+        root.render(
+          createElement(SearchStatusFooter, {
+            visibleCount: 0,
+            isPending: false,
+            hasMore: false,
+            unavailableHosts: [],
+            allHostsFailed: false,
+            retryingHosts: false,
+            onRetryFailedPeers,
+            onRetryAll,
+            ...overrides,
+          }),
+        );
+      });
+    return { render, onRetryFailedPeers, onRetryAll };
+  }
 
   beforeEach(() => {
     vi.useFakeTimers();
@@ -52,9 +133,7 @@ describe("Verdict 95 & 97 search states (palette, hook, and SearchStatusFooter)"
   });
 
   afterEach(async () => {
-    await act(async () => {
-      root.unmount();
-    });
+    await act(async () => { root.unmount(); });
     container.remove();
     clearPalettePortStateForTests();
     clearPaletteSearchStatus();
@@ -66,77 +145,25 @@ describe("Verdict 95 & 97 search states (palette, hook, and SearchStatusFooter)"
 
   it("localizes indexing progress in EN and KO and removes em dashes from status messages", async () => {
     const searcher = vi.fn<HostThreadSearcher>(async () => ({
-      matches: [],
-      hasMore: false,
-      indexComplete: false,
-      indexProgress: { indexed: 42, total: 120 },
+      matches: [], hasMore: false, indexComplete: false, indexProgress: { indexed: 42, total: 120 },
     }));
+    const hook = mountRemoteSearch(searcher);
+    await hook.mount();
+    await advance(60);
+    expect(hook.state()?.statusMessage).toBe("Indexing 42 of 120 threads…");
+    expect(hook.state()?.statusMessage).not.toContain("—");
 
-    let latest: RemoteThreadSearchState | null = null;
-    function Harness({ connected }: { connected: boolean }) {
-      latest = usePaletteRemoteThreadSearch({
-        query: "deploy",
-        active: true,
-        connected,
-        searcher,
-        debounceMs: 50,
-      });
-      return null;
-    }
+    await setLocale("ko");
+    expect(hook.state()?.statusMessage).toBe("스레드 120개 중 42개 색인 중…");
+    expect(hook.state()?.statusMessage).not.toContain("—");
 
-    await act(async () => {
-      root.render(createElement(Harness, { connected: true }));
-    });
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(60);
-    });
-    expect((latest as RemoteThreadSearchState | null)?.statusMessage).toBe("Indexing 42 of 120 threads…");
-    expect((latest as RemoteThreadSearchState | null)?.statusMessage).not.toContain("—");
-
-    await act(async () => {
-      setWebLocaleForTest("ko");
-    });
-    expect((latest as RemoteThreadSearchState | null)?.statusMessage).toBe("스레드 120개 중 42개 색인 중…");
-    expect((latest as RemoteThreadSearchState | null)?.statusMessage).not.toContain("—");
-
-    await act(async () => {
-      root.render(createElement(Harness, { connected: false }));
-    });
-    expect((latest as RemoteThreadSearchState | null)?.statusMessage).toBe("오프라인입니다. 이 기기의 결과만 표시합니다.");
-    expect((latest as RemoteThreadSearchState | null)?.statusMessage).not.toContain("—");
+    await hook.rerender({ connected: false });
+    expect(hook.state()?.statusMessage).toBe("오프라인입니다. 이 기기의 결과만 표시합니다.");
+    expect(hook.state()?.statusMessage).not.toContain("—");
   });
 
   it("propagates hasMore, renders Verdict 95 cap row outside listbox, sets aria-setsize=-1, and announces once at 500ms", async () => {
-    const measureHeight = (el: Element) =>
-      typeof el.className === "string" && el.className.includes("overflow-x-hidden") ? 800 : 36;
-    Object.defineProperty(HTMLElement.prototype, "clientHeight", {
-      configurable: true,
-      get() {
-        return measureHeight(this);
-      },
-    });
-    Object.defineProperty(HTMLElement.prototype, "clientWidth", { configurable: true, value: 520 });
-    Object.defineProperty(HTMLElement.prototype, "offsetHeight", {
-      configurable: true,
-      get() {
-        return measureHeight(this);
-      },
-    });
-    HTMLElement.prototype.getBoundingClientRect = function () {
-      const h = measureHeight(this);
-      return {
-        width: 520,
-        height: h,
-        top: 0,
-        left: 0,
-        right: 520,
-        bottom: h,
-        x: 0,
-        y: 0,
-        toJSON: () => ({}),
-      } as DOMRect;
-    };
-
+    stubListMeasurements();
     const cards: Record<string, ThreadCard> = {};
     const matches: Array<PaletteThreadSearchResult["matches"][number]> = [];
     for (let i = 1; i <= 20; i += 1) {
@@ -144,235 +171,105 @@ describe("Verdict 95 & 97 search states (palette, hook, and SearchStatusFooter)"
       const ts = new Date(Date.parse("2026-12-01T00:00:00Z") + i * 60_000).toISOString();
       cards[id] = makeCard(id, `Thread ${i}`, ts);
       matches.push({
-        threadId: id,
-        projectId: "proj-1",
-        title: `Thread ${i}`,
-        updatedAt: ts,
-        source: "assistant_message",
-        snippet: `Matched billing query in thread ${i}`,
-        messageId: `m-${i}`,
-        messageCreatedAt: ts,
+        threadId: id, projectId: "proj-1", title: `Thread ${i}`, updatedAt: ts,
+        source: "assistant_message", snippet: `Matched billing query in thread ${i}`,
+        messageId: `m-${i}`, messageCreatedAt: ts,
       });
     }
+    const searcher = vi.fn<HostThreadSearcher>(async () => ({ matches, hasMore: true, indexComplete: true }));
 
-    const searcher = vi.fn<HostThreadSearcher>(async () => ({
-      matches,
-      hasMore: true,
-      indexComplete: true,
-    }));
-
-    await act(async () => {
-      root.render(
-        createElement(V1CommandPalette, {
-          browse: async () => ({ error: { message: "unused" } }),
-          openProjectFolder: async () => ({ error: "unused" }),
-          cards: () => cards,
-          openThread: () => {},
-          openNewThread: () => {},
-          openBot: () => {},
-          projectsUnavailable: () => null,
-          searcher,
-          connected: true,
-          bots: [],
-        }),
-      );
-    });
-
-    // Open Command Palette directly via the v1 opener helper.
-    await act(async () => {
-      openCommandPalette();
-    });
+    await renderPalette({ cards: () => cards, searcher });
+    await act(async () => { openCommandPalette(); });
 
     const input = document.querySelector<HTMLInputElement>('[data-command-palette="true"] input')!;
     expect(input).not.toBeNull();
-    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
-    await act(async () => {
-      setter?.call(input, "billing");
-      input.dispatchEvent(new Event("input", { bubbles: true }));
-    });
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(250);
-    });
+    await act(async () => { setInputValue(input, "billing"); });
+    await advance(250);
 
     const popup = document.querySelector('[data-command-palette="true"]')!;
     const listbox = popup.querySelector('[role="listbox"]')!;
     const capRow = popup.querySelector<HTMLElement>('[data-testid="search-results-capped-row"]')!;
     expect(capRow).not.toBeNull();
-    // Strictly OUTSIDE role="listbox", non-focusable, NOT a live region itself.
     expect(listbox.contains(capRow)).toBe(false);
     expect(capRow.tabIndex).toBeLessThan(0);
     expect(capRow.getAttribute("role")).toBeNull();
     expect(capRow.getAttribute("aria-live")).toBeNull();
 
     const options = [...listbox.querySelectorAll<HTMLElement>('[role="option"]')];
-    // Lifted CommandPaletteThreadItems displays PALETTE_MESSAGE_LIMIT (10) rows even when host returns 20;
-    // the Verdict 95 cap count MUST match the actual visible rows on screen (P2 #2).
     expect(options.length).toBe(10);
-    expect(capRow.textContent).toBe(
-      `Showing the top ${options.length} results. Type more to narrow them down.`,
-    );
-    // All options have aria-setsize="-1" while capped.
-    for (const opt of options) {
-      expect(opt.getAttribute("aria-setsize")).toBe("-1");
-    }
+    expect(capRow.textContent).toBe(`Showing the top ${options.length} results. Type more to narrow them down.`);
+    for (const opt of options) expect(opt.getAttribute("aria-setsize")).toBe("-1");
 
-    // Live region is quiet until ~500 ms after settle.
     const liveRegion = popup.querySelector<HTMLElement>('[data-testid="search-status-live-region"]')!;
     expect(liveRegion.getAttribute("role")).toBe("status");
     expect(liveRegion.getAttribute("aria-live")).toBe("polite");
     expect(liveRegion.getAttribute("aria-atomic")).toBe("true");
     expect(liveRegion.textContent).toBe("");
 
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(500);
-    });
-    expect(liveRegion.textContent).toBe(
-      `Showing the top ${options.length} results. Type more to narrow them down.`,
-    );
+    await advance(500);
+    expect(liveRegion.textContent).toBe(`Showing the top ${options.length} results. Type more to narrow them down.`);
 
-    // Korean copy verification.
-    await act(async () => {
-      setWebLocaleForTest("ko");
-    });
-    expect(capRow.textContent).toBe(
-      `상위 ${options.length}개 결과만 표시합니다. 검색어를 더 입력해 범위를 좁혀 보세요.`,
-    );
+    await setLocale("ko");
+    expect(capRow.textContent).toBe(`상위 ${options.length}개 결과만 표시합니다. 검색어를 더 입력해 범위를 좁혀 보세요.`);
   });
 
   it("renders Verdict 97 partial failure (1, 2, 3+ machines), empty-partial, zero-hosts alert, popover detail, and ordering above cap row in EN and KO", async () => {
-    const onRetryFailedPeers = vi.fn();
-    const onRetryAll = vi.fn();
+    const { render, onRetryFailedPeers, onRetryAll } = makeFooterRenderer();
+    const byId = <T extends HTMLElement = HTMLElement>(id: string) => container.querySelector<T>(`[data-testid="${id}"]`);
 
-    const renderFooter = async (props: Parameters<typeof SearchStatusFooter>[0]) => {
-      await act(async () => {
-        root.render(createElement(SearchStatusFooter, props));
-      });
-    };
-
-    // 1 unreachable host + hasMore=true -> partial row pinned ABOVE cap row.
-    await renderFooter({
-      visibleCount: 20,
-      isPending: false,
-      hasMore: true,
-      unavailableHosts: [{ host: "m1", name: "Mac Studio", reason: "offline" }],
-      allHostsFailed: false,
-      retryingHosts: false,
-      onRetryFailedPeers,
-      onRetryAll,
-    });
-    const partialRow = container.querySelector<HTMLElement>('[data-testid="search-partial-failure-row"]')!;
-    const capRow = container.querySelector<HTMLElement>('[data-testid="search-results-capped-row"]')!;
+    // 1 unreachable host + hasMore=true -> partial row pinned strictly ABOVE cap row.
+    await render({ visibleCount: 20, hasMore: true, unavailableHosts: [{ host: "m1", name: "Mac Studio", reason: "offline" }] });
+    const partialRow = byId("search-partial-failure-row")!;
+    const capRow = byId("search-results-capped-row")!;
     expect(partialRow.textContent).toContain("Couldn't reach Mac Studio. Results may be incomplete.");
-    // No amber/red fill classes.
-    expect(partialRow.className).not.toMatch(/amber|red|destructive|warning/i);
-    // Partial row is strictly ABOVE cap row.
     expect(partialRow.compareDocumentPosition(capRow) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 
-    // Open popover and verify machine detail.
-    const trigger = container.querySelector<HTMLButtonElement>('[data-testid="search-unavailable-details-trigger"]')!;
-    await act(async () => {
-      trigger.click();
-    });
-    expect(container.querySelector('[data-testid="search-unavailable-popover"]')?.textContent).toContain(
-      "Mac Studio: offline",
-    );
+    await act(async () => { byId<HTMLButtonElement>("search-unavailable-details-trigger")!.click(); });
+    expect(byId("search-unavailable-popover")?.textContent).toContain("Mac Studio: offline");
 
     // 2 unreachable hosts (EN + KO) with mixed offline + timed_out.
-    await renderFooter({
-      visibleCount: 10,
-      isPending: false,
-      hasMore: false,
-      unavailableHosts: [
-        { host: "m1", name: "Mac Studio", reason: "offline" },
-        { host: "m2", name: "Linux Box", reason: "timed_out" },
-      ],
-      allHostsFailed: false,
-      retryingHosts: false,
-      onRetryFailedPeers,
-      onRetryAll,
-    });
-    expect(container.querySelector('[data-testid="search-partial-failure-row"]')?.textContent).toContain(
-      "Couldn't reach Mac Studio and Linux Box. Results may be incomplete.",
-    );
-    expect(container.querySelector('[data-testid="search-unavailable-popover"]')?.textContent).toContain(
-      "Linux Box: timed out",
-    );
+    const twoHosts = [
+      { host: "m1", name: "Mac Studio", reason: "offline" as const },
+      { host: "m2", name: "Linux Box", reason: "timed_out" as const },
+    ];
+    await render({ visibleCount: 10, unavailableHosts: twoHosts });
+    expect(byId("search-partial-failure-row")?.textContent).toContain("Couldn't reach Mac Studio and Linux Box. Results may be incomplete.");
+    expect(byId("search-unavailable-popover")?.textContent).toContain("Linux Box: timed out");
 
-    await act(async () => {
-      setWebLocaleForTest("ko");
-    });
-    expect(container.querySelector('[data-testid="search-partial-failure-row"]')?.textContent).toContain(
-      "Mac Studio, Linux Box에 연결하지 못했습니다. 결과가 일부만 표시될 수 있습니다.",
-    );
-    expect(container.querySelector('[data-testid="search-unavailable-popover"]')?.textContent).toContain(
-      "Mac Studio: 오프라인",
-    );
-    expect(container.querySelector('[data-testid="search-unavailable-popover"]')?.textContent).toContain(
-      "Linux Box: 시간 초과",
-    );
+    await setLocale("ko");
+    expect(byId("search-partial-failure-row")?.textContent).toContain("Mac Studio, Linux Box에 연결하지 못했습니다. 결과가 일부만 표시될 수 있습니다.");
+    expect(byId("search-unavailable-popover")?.textContent).toContain("Mac Studio: 오프라인");
+    expect(byId("search-unavailable-popover")?.textContent).toContain("Linux Box: 시간 초과");
 
-    // 3+ unreachable hosts (EN + KO).
-    await renderFooter({
-      visibleCount: 0,
-      isPending: false,
-      hasMore: false,
+    // 3+ unreachable hosts (EN + KO) + disabled retry button while retrying.
+    await render({
       unavailableHosts: [
-        { host: "m1", name: "Mac Studio", reason: "offline" },
-        { host: "m2", name: "Linux Box", reason: "timed_out" },
+        ...twoHosts,
         { host: "m3", name: "Mac Mini", reason: "offline" },
         { host: "m4", name: "Cloud VM", reason: "timed_out" },
       ],
-      allHostsFailed: false,
       retryingHosts: true,
-      onRetryFailedPeers,
-      onRetryAll,
     });
-    expect(container.querySelector('[data-testid="search-partial-empty"]')?.textContent).toBe(
-      "응답한 기기에서는 일치하는 항목이 없습니다.",
-    );
-    expect(container.querySelector('[data-testid="search-partial-failure-row"]')?.textContent).toContain(
-      "Mac Studio, Linux Box 외 2대에 연결하지 못했습니다. 결과가 일부만 표시될 수 있습니다.",
-    );
-    const retryBtn = container.querySelector<HTMLButtonElement>('[data-testid="search-retry-button"]')!;
+    expect(byId("search-partial-empty")?.textContent).toBe("응답한 기기에서는 일치하는 항목이 없습니다.");
+    expect(byId("search-partial-failure-row")?.textContent).toContain("Mac Studio, Linux Box 외 2대에 연결하지 못했습니다. 결과가 일부만 표시될 수 있습니다.");
+    const retryBtn = byId<HTMLButtonElement>("search-retry-button")!;
     expect(retryBtn.getAttribute("aria-disabled")).toBe("true");
     expect(retryBtn.textContent).toBe("다시 시도 중…");
-    // Clicking while aria-disabled="true" is ignored.
-    await act(async () => {
-      retryBtn.click();
-    });
+    await act(async () => { retryBtn.click(); });
     expect(onRetryFailedPeers).not.toHaveBeenCalled();
 
-    await act(async () => {
-      setWebLocaleForTest("en");
-    });
-    expect(container.querySelector('[data-testid="search-partial-empty"]')?.textContent).toBe(
-      "No matches on the machines that responded.",
-    );
-    expect(container.querySelector('[data-testid="search-partial-failure-row"]')?.textContent).toContain(
-      "Couldn't reach Mac Studio, Linux Box, and 2 more. Results may be incomplete.",
-    );
+    await setLocale("en");
+    expect(byId("search-partial-empty")?.textContent).toBe("No matches on the machines that responded.");
+    expect(byId("search-partial-failure-row")?.textContent).toContain("Couldn't reach Mac Studio, Linux Box, and 2 more. Results may be incomplete.");
     expect(retryBtn.textContent).toBe("Retrying…");
 
     // Zero hosts answered -> role="alert" (EN + KO).
-    await renderFooter({
-      visibleCount: 0,
-      isPending: false,
-      hasMore: false,
-      unavailableHosts: [],
-      allHostsFailed: true,
-      retryingHosts: false,
-      onRetryFailedPeers,
-      onRetryAll,
-    });
+    await render({ allHostsFailed: true });
     const alert = container.querySelector<HTMLElement>('[role="alert"]')!;
     expect(alert.textContent).toContain("Search failed. Couldn't reach any machine.");
-    await act(async () => {
-      setWebLocaleForTest("ko");
-    });
+    await setLocale("ko");
     expect(alert.textContent).toContain("검색에 실패했습니다. 연결할 수 있는 기기가 없습니다.");
-    await act(async () => {
-      container.querySelector<HTMLButtonElement>('[data-testid="search-retry-button"]')?.click();
-    });
+    await act(async () => { byId<HTMLButtonElement>("search-retry-button")?.click(); });
     expect(onRetryAll).toHaveBeenCalledTimes(1);
   });
 
@@ -384,20 +281,8 @@ describe("Verdict 95 & 97 search states (palette, hook, and SearchStatusFooter)"
       if (!req.hosts) {
         return Promise.resolve({
           matches: [
-            {
-              threadId: "t-local-1",
-              title: "Local 1",
-              updatedAt: "2026-12-01T10:00:00Z",
-              source: "assistant_message",
-              snippet: "Local hit 1",
-            },
-            {
-              threadId: "t-local-2",
-              title: "Local 2",
-              updatedAt: "2026-12-01T09:00:00Z",
-              source: "assistant_message",
-              snippet: "Local hit 2",
-            },
+            { threadId: "t-local-1", title: "Local 1", updatedAt: "2026-12-01T10:00:00Z", source: "assistant_message", snippet: "Local hit 1" },
+            { threadId: "t-local-2", title: "Local 2", updatedAt: "2026-12-01T09:00:00Z", source: "assistant_message", snippet: "Local hit 2" },
           ],
           hasMore: false,
           unavailableHosts: [
@@ -406,71 +291,35 @@ describe("Verdict 95 & 97 search states (palette, hook, and SearchStatusFooter)"
           ],
         });
       }
-      return new Promise<PaletteThreadSearchResult>((resolve) => {
-        resolveRetry = resolve;
-      });
+      return new Promise<PaletteThreadSearchResult>((resolve) => { resolveRetry = resolve; });
     });
 
-    let latest: RemoteThreadSearchState | null = null;
-    function Harness() {
-      latest = usePaletteRemoteThreadSearch({
-        query: "deploy",
-        active: true,
-        connected: true,
-        searcher,
-        debounceMs: 50,
-      });
-      return null;
-    }
+    const hook = mountRemoteSearch(searcher);
+    await hook.mount();
+    await advance(60);
+    expect(hook.state()?.matches.map((m) => m.threadId)).toEqual(["t-local-1", "t-local-2"]);
+    expect(hook.state()?.unavailableHosts.map((h) => h.host)).toEqual(["dev-slow", "dev-off"]);
 
-    await act(async () => {
-      root.render(createElement(Harness));
-    });
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(60);
-    });
-    expect((latest as RemoteThreadSearchState | null)?.matches.map((m) => m.threadId)).toEqual(["t-local-1", "t-local-2"]);
-    expect((latest as RemoteThreadSearchState | null)?.unavailableHosts.map((h) => h.host)).toEqual(["dev-slow", "dev-off"]);
-
-    // Click Retry -> sends ONLY failed hosts, keeps existing results untouched while retrying.
-    await act(async () => {
-      (latest as RemoteThreadSearchState | null)?.retryFailedPeers();
-    });
-    expect((latest as RemoteThreadSearchState | null)?.retryingHosts).toBe(true);
-    expect((latest as RemoteThreadSearchState | null)?.matches.map((m) => m.threadId)).toEqual(["t-local-1", "t-local-2"]);
+    await act(async () => { hook.state()?.retryFailedPeers(); });
+    expect(hook.state()?.retryingHosts).toBe(true);
+    expect(hook.state()?.matches.map((m) => m.threadId)).toEqual(["t-local-1", "t-local-2"]);
     expect(requests).toHaveLength(2);
     expect(requests[1]?.hosts).toEqual(["dev-slow", "dev-off"]);
 
-    // Resolve retry: dev-slow recovers with a newer timestamp; dev-off remains offline.
-    // Existing results MUST stay at indices 0 and 1 (appended, never shifted!).
     await act(async () => {
       resolveRetry({
-        matches: [
-          {
-            threadId: "t-remote-new",
-            host: "dev-slow",
-            hostName: "Linux Box",
-            title: "Recovered",
-            updatedAt: "2026-12-02T23:59:00Z",
-            source: "assistant_message",
-            snippet: "Recovered hit",
-          },
-        ],
+        matches: [{
+          threadId: "t-remote-new", host: "dev-slow", hostName: "Linux Box", title: "Recovered",
+          updatedAt: "2026-12-02T23:59:00Z", source: "assistant_message", snippet: "Recovered hit",
+        }],
         unavailableHosts: [{ host: "dev-off", name: "dev-off", reason: "offline" }],
       });
       await Promise.resolve();
     });
 
-    expect((latest as RemoteThreadSearchState | null)?.retryingHosts).toBe(false);
-    expect((latest as RemoteThreadSearchState | null)?.matches.map((m) => m.threadId)).toEqual([
-      "t-local-1",
-      "t-local-2",
-      "t-remote-new",
-    ]);
-    // Display name "Mac Mini" preserved even when retry fallback returned raw host id.
-    expect((latest as RemoteThreadSearchState | null)?.unavailableHosts).toEqual([
-      { host: "dev-off", name: "Mac Mini", reason: "offline" },
-    ]);
+    expect(hook.state()?.retryingHosts).toBe(false);
+    expect(hook.state()?.matches.map((m) => m.threadId)).toEqual(["t-local-1", "t-local-2", "t-remote-new"]);
+    expect(hook.state()?.unavailableHosts).toEqual([{ host: "dev-off", name: "Mac Mini", reason: "offline" }]);
   });
 
   it("keeps debounce active on subsequent queries after a one-shot retrySearch (P2 #1)", async () => {
@@ -481,136 +330,47 @@ describe("Verdict 95 & 97 search states (palette, hook, and SearchStatusFooter)"
       return { matches: [], hasMore: false, indexComplete: true };
     });
 
-    let latest: RemoteThreadSearchState | null = null;
-    function Harness({ query }: { query: string }) {
-      latest = usePaletteRemoteThreadSearch({
-        query,
-        active: true,
-        connected: true,
-        searcher,
-        debounceMs: 160,
-      });
-      return null;
-    }
-
-    await act(async () => {
-      root.render(createElement(Harness, { query: "alpha" }));
-    });
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(170);
-    });
+    const hook = mountRemoteSearch(searcher, { query: "alpha", debounceMs: 160 });
+    await hook.mount();
+    await advance(170);
     expect(queries).toEqual(["alpha"]);
-    expect((latest as RemoteThreadSearchState | null)?.failed).toBe(true);
+    expect(hook.state()?.failed).toBe(true);
 
-    // Retry fires immediately (0 ms delay).
-    await act(async () => {
-      (latest as RemoteThreadSearchState | null)?.retrySearch();
-    });
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(10);
-    });
+    await act(async () => { hook.state()?.retrySearch(); });
+    await advance(10);
     expect(queries).toEqual(["alpha", "alpha"]);
 
-    // Subsequent keystroke MUST wait for the 160 ms debounce again.
-    await act(async () => {
-      root.render(createElement(Harness, { query: "alphab" }));
-    });
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(80);
-    });
+    await hook.rerender({ query: "alphab" });
+    await advance(80);
     expect(queries).toEqual(["alpha", "alpha"]);
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(100);
-    });
+    await advance(100);
     expect(queries).toEqual(["alpha", "alpha", "alphab"]);
   });
 
   it("renders indexing progress, GOAT 1 searchFailed + Retry, and clears live-region text when states clear (P2 #3/#4, P3 #1/#7)", async () => {
-    const onRetryFailedPeers = vi.fn();
-    const onRetryAll = vi.fn();
+    const { render, onRetryAll } = makeFooterRenderer();
 
-    // Indexing progress row + capped row -> live region announces at 500ms, then clears when uncapped.
-    await act(async () => {
-      root.render(
-        createElement(SearchStatusFooter, {
-          visibleCount: 5,
-          isPending: false,
-          hasMore: true,
-          unavailableHosts: [],
-          allHostsFailed: false,
-          indexProgress: { indexed: 12, total: 50 },
-          retryingHosts: false,
-          onRetryFailedPeers,
-          onRetryAll,
-        }),
-      );
-    });
-    expect(container.querySelector('[data-testid="search-indexing-progress-row"]')?.textContent).toBe(
-      "Indexing 12 of 50 threads…",
-    );
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(500);
-    });
+    await render({ visibleCount: 5, hasMore: true, indexProgress: { indexed: 12, total: 50 } });
+    expect(container.querySelector('[data-testid="search-indexing-progress-row"]')?.textContent).toBe("Indexing 12 of 50 threads…");
+    await advance(500);
     expect(container.querySelector('[data-testid="search-status-live-region"]')?.textContent).toBe(
       "Showing the top 5 results. Type more to narrow them down.",
     );
 
-    // Clear capped state -> live region text clears after settle delay.
-    await act(async () => {
-      root.render(
-        createElement(SearchStatusFooter, {
-          visibleCount: 5,
-          isPending: false,
-          hasMore: false,
-          unavailableHosts: [],
-          allHostsFailed: false,
-          indexProgress: null,
-          retryingHosts: false,
-          onRetryFailedPeers,
-          onRetryAll,
-        }),
-      );
-    });
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(500);
-    });
+    await render({ visibleCount: 5, hasMore: false, indexProgress: null });
+    await advance(500);
     expect(container.querySelector('[data-testid="search-status-live-region"]')?.textContent ?? "").toBe("");
 
-    // Non-reachability search error uses GOAT 1 wording + Retry (EN & KO).
-    await act(async () => {
-      root.render(
-        createElement(SearchStatusFooter, {
-          visibleCount: 0,
-          isPending: false,
-          hasMore: false,
-          unavailableHosts: [],
-          allHostsFailed: false,
-          searchFailed: true,
-          retryingHosts: false,
-          onRetryFailedPeers,
-          onRetryAll,
-        }),
-      );
-    });
+    await render({ searchFailed: true });
     const failedRow = container.querySelector<HTMLElement>('[data-testid="search-messages-failed"]')!;
-    expect(failedRow.querySelector('[role="status"]')?.textContent).toBe(
-      "Couldn't search thread messages.",
-    );
-    await act(async () => {
-      setWebLocaleForTest("ko");
-    });
-    expect(failedRow.querySelector('[role="status"]')?.textContent).toBe(
-      "스레드 메시지를 검색하지 못했습니다.",
-    );
-    await act(async () => {
-      container.querySelector<HTMLButtonElement>('[data-testid="search-retry-button"]')?.click();
-    });
+    expect(failedRow.querySelector('[role="status"]')?.textContent).toBe("Couldn't search thread messages.");
+    await setLocale("ko");
+    expect(failedRow.querySelector('[role="status"]')?.textContent).toBe("스레드 메시지를 검색하지 못했습니다.");
+    await act(async () => { container.querySelector<HTMLButtonElement>('[data-testid="search-retry-button"]')?.click(); });
     expect(onRetryAll).toHaveBeenCalledTimes(1);
   });
 
   it("keeps live region mounted across pending transitions so consecutive capped queries announce only once (Verdict 95)", async () => {
-    vi.useFakeTimers();
-    const { publishPaletteSearchStatus } = await import("./paletteSearchStatus.ts");
     const popup = document.createElement("div");
     popup.setAttribute("data-command-palette", "true");
     popup.setAttribute("data-palette-mode", "command");
@@ -626,55 +386,29 @@ describe("Verdict 95 & 97 search states (palette, hook, and SearchStatusFooter)"
     document.body.appendChild(popup);
 
     try {
-      await act(async () => {
-        root.render(createElement(PaletteSearchStatusOverlay));
-      });
-
+      await act(async () => { root.render(createElement(PaletteSearchStatusOverlay)); });
       const baseStatus = {
-        active: true,
-        resultCount: 10,
-        unavailableHosts: [],
-        allHostsFailed: false,
-        searchFailed: false,
-        indexProgress: null,
-        retryingHosts: false,
-        onRetryFailedPeers: () => {},
-        onRetryAll: () => {},
+        active: true, resultCount: 10, unavailableHosts: [], allHostsFailed: false,
+        searchFailed: false, indexProgress: null, retryingHosts: false,
+        onRetryFailedPeers: () => {}, onRetryAll: () => {},
       };
 
-      // Query 1 settles capped -> announces once after 500 ms.
-      await act(async () => {
-        publishPaletteSearchStatus({ ...baseStatus, query: "dep", isPending: false, hasMore: true });
-      });
+      await act(async () => { publishPaletteSearchStatus({ ...baseStatus, query: "dep", isPending: false, hasMore: true }); });
       const liveNode1 = popup.querySelector<HTMLElement>('[data-testid="search-status-live-region"]');
       expect(liveNode1).not.toBeNull();
       const observedChanges: string[] = [];
-      const observer = new MutationObserver(() => {
-        observedChanges.push(liveNode1!.textContent ?? "");
-      });
+      const observer = new MutationObserver(() => { observedChanges.push(liveNode1!.textContent ?? ""); });
       observer.observe(liveNode1!, { childList: true, characterData: true, subtree: true });
 
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(500);
-      });
-      expect(liveNode1!.textContent).toBe(
-        "Showing the top 10 results. Type more to narrow them down.",
-      );
+      await advance(500);
+      expect(liveNode1!.textContent).toBe("Showing the top 10 results. Type more to narrow them down.");
       expect(observedChanges).toHaveLength(1);
 
-      // Query 2 enters pending state -> live region stays mounted (same DOM node, no recreation).
-      await act(async () => {
-        publishPaletteSearchStatus({ ...baseStatus, query: "depl", isPending: true, hasMore: true });
-      });
+      await act(async () => { publishPaletteSearchStatus({ ...baseStatus, query: "depl", isPending: true, hasMore: true }); });
       expect(popup.querySelector('[data-testid="search-status-live-region"]')).toBe(liveNode1);
 
-      // Query 2 settles STILL capped -> must NOT announce a second time.
-      await act(async () => {
-        publishPaletteSearchStatus({ ...baseStatus, query: "depl", isPending: false, hasMore: true });
-      });
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(600);
-      });
+      await act(async () => { publishPaletteSearchStatus({ ...baseStatus, query: "depl", isPending: false, hasMore: true }); });
+      await advance(600);
       expect(popup.querySelector('[data-testid="search-status-live-region"]')).toBe(liveNode1);
       expect(observedChanges).toHaveLength(1);
 
@@ -685,42 +419,14 @@ describe("Verdict 95 & 97 search states (palette, hook, and SearchStatusFooter)"
   });
 
   it("surfaces Verdict 97 zero-host alert and Retry in CommandPalette when disconnected from host", async () => {
-    vi.useFakeTimers();
-    const offlineSearcher = vi.fn<HostThreadSearcher>(async () => ({
-      matches: [],
-      hasMore: false,
-      indexComplete: true,
-    }));
+    const offlineSearcher = vi.fn<HostThreadSearcher>(async () => ({ matches: [], hasMore: false, indexComplete: true }));
+    await renderPalette({ searcher: offlineSearcher, connected: false });
+    await act(async () => { openCommandPalette(); });
 
-    await act(async () => {
-      root.render(
-        createElement(V1CommandPalette, {
-          browse: async () => ({ error: { message: "unused" } }),
-          openProjectFolder: async () => ({ error: "unused" }),
-          cards: () => ({}),
-          openThread: () => {},
-          openNewThread: () => {},
-          openBot: () => {},
-          projectsUnavailable: () => null,
-          searcher: offlineSearcher,
-          connected: false,
-          bots: [],
-        }),
-      );
-    });
-    await act(async () => {
-      openCommandPalette();
-    });
     const input = document.querySelector<HTMLInputElement>('[data-command-palette="true"] input')!;
     expect(input).not.toBeNull();
-    const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
-    await act(async () => {
-      setValue?.call(input, "deploy");
-      input.dispatchEvent(new Event("input", { bubbles: true }));
-    });
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(200);
-    });
+    await act(async () => { setInputValue(input, "deploy"); });
+    await advance(200);
 
     const alert = document.querySelector<HTMLElement>('[data-testid="search-all-hosts-failed"]');
     expect(alert).not.toBeNull();

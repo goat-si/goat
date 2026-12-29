@@ -1,9 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import type {
-  CommandValue,
-  ScheduledTaskRunResult,
-  ScheduledTaskView,
-} from "@goat2/contracts-rs";
+import type { CommandValue, ScheduledTaskRunResult, ScheduledTaskView } from "@goat2/contracts-rs";
 import type { HostClient } from "../../host/client.ts";
 import type { HostStatus } from "../../host/hostStatus.ts";
 import type { CommandBody, CommandResult } from "../../host/wire.ts";
@@ -13,25 +9,9 @@ function makeRealisticHostStatus(): HostStatus {
   return {
     type: "host_status",
     subId: "sub-host-status-1",
-    pressure: {
-      level: "ok",
-      since: "2026-12-01T00:00:00.000Z",
-      reasons: [],
-      loadPerCore: 0.4,
-      eventLoopDelayMs: 1,
-    },
-    disk: {
-      level: "ok",
-      since: "2026-12-01T00:00:00.000Z",
-      availableBytes: 120_000_000_000,
-      totalBytes: 500_000_000_000,
-    },
-    admission: {
-      running: 0,
-      waiting: 0,
-      waitingThreadIds: [],
-      maxRuns: 4,
-    },
+    pressure: { level: "ok", since: "2026-12-01T00:00:00.000Z", reasons: [], loadPerCore: 0.4, eventLoopDelayMs: 1 },
+    disk: { level: "ok", since: "2026-12-01T00:00:00.000Z", availableBytes: 120_000_000_000, totalBytes: 500_000_000_000 },
+    admission: { running: 0, waiting: 0, waitingThreadIds: [], maxRuns: 4 },
     forge: true,
     phones: { max: 5 },
   };
@@ -75,34 +55,41 @@ function makeTaskView(overrides: Partial<ScheduledTaskView> = {}): ScheduledTask
   };
 }
 
+type CmdReply = Omit<CommandResult, "type" | "reqId">;
+
+function errReply(
+  code: NonNullable<CommandResult["error"]>["code"] | string,
+  reason: string,
+  message: string,
+  retryable = false,
+): CmdReply {
+  return {
+    ok: false,
+    error: { code: code as NonNullable<CommandResult["error"]>["code"], reason, retryable, message },
+  };
+}
+
 function makeClient(
-  commandImpl: (body: CommandBody) => Promise<Omit<CommandResult, "type" | "reqId">>,
+  commandImpl: (body: CommandBody) => Promise<CmdReply>,
   connection: "open" | "closed" | "connecting" = "open",
 ) {
-  const command = vi.fn(async (body: CommandBody): Promise<CommandResult> => {
-    const partial = await commandImpl(body);
-    return { type: "command_result", reqId: "req-1", ...partial };
-  });
+  const command = vi.fn(async (body: CommandBody): Promise<CommandResult> => ({
+    type: "command_result",
+    reqId: "req-1",
+    ...(await commandImpl(body)),
+  }));
   const watchHostStatus = vi.fn((cb: (status: HostStatus | null) => void) => {
-    if (connection === "open") {
-      cb(makeRealisticHostStatus());
-    } else {
-      cb(null);
-    }
+    cb(connection === "open" ? makeRealisticHostStatus() : null);
     return () => {};
   });
-  const client = {
-    getSnapshot: () => ({ connection }),
-    watchHostStatus,
-    command,
-  } as unknown as HostClient;
-  return { client, command, watchHostStatus };
+  const client = { getSnapshot: () => ({ connection }), watchHostStatus, command } as unknown as HostClient;
+  return { client, store: createHostRoutinesStore(client), command, watchHostStatus };
 }
 
 describe("createHostRoutinesStore", () => {
   it("parses an app_event view and creates, lists, and deletes it through the host", async () => {
     let tasks: ScheduledTaskView[] = [];
-    const { client, command } = makeClient(async (body) => {
+    const { store, command } = makeClient(async (body) => {
       if (body.type === "create_scheduled_task") {
         const created = makeTaskView({
           scheduledTaskId: "task-app",
@@ -120,9 +107,8 @@ describe("createHostRoutinesStore", () => {
         tasks = tasks.filter((task) => task.scheduledTaskId !== body.scheduledTaskId);
         return { ok: true, value: {} };
       }
-      return { ok: false, error: { code: "invalid_request", reason: "invalid_request", message: "Unexpected test frame", retryable: false } };
+      return errReply("invalid_request", "invalid_request", "Unexpected test frame");
     });
-    const store = createHostRoutinesStore(client);
     const schedule = {
       type: "app_event" as const,
       provider: "github" as const,
@@ -133,30 +119,33 @@ describe("createHostRoutinesStore", () => {
       coalesceWindowSeconds: 10,
       sameConversation: true,
     };
-    const created = await store.createRoutine({
-      title: "Repository events",
-      prompt: "Review the event",
-      enabled: true,
-      schedule,
-      notificationPolicy: "all_runs",
-    });
-    expect(created).toMatchObject({ ok: true, routine: { id: "task-app", schedule } });
-
-    const listed = await store.listRoutines();
-    expect(listed).toMatchObject({ ok: true, routines: [{ id: "task-app", schedule }] });
+    expect(
+      await store.createRoutine({
+        title: "Repository events",
+        prompt: "Review the event",
+        enabled: true,
+        schedule,
+        notificationPolicy: "all_runs",
+      }),
+    ).toMatchObject({ ok: true, routine: { id: "task-app", schedule } });
+    expect(await store.listRoutines()).toMatchObject({ ok: true, routines: [{ id: "task-app", schedule }] });
     expect(await store.deleteRoutine("task-app")).toEqual({ ok: true });
     expect(await store.listRoutines()).toMatchObject({ ok: true, routines: [] });
     expect(command.mock.calls.map(([body]) => body.type)).toEqual([
-      "create_scheduled_task", "list_scheduled_tasks", "delete_scheduled_task", "list_scheduled_tasks",
+      "create_scheduled_task",
+      "list_scheduled_tasks",
+      "delete_scheduled_task",
+      "list_scheduled_tasks",
     ]);
   });
 
   it("reads a routine's start and end, and leaves them out when the host sends none", async () => {
     const window = { startsAt: "2027-01-18T00:00:00.000Z", expiresAt: "2027-01-19T00:00:00.000Z" };
-    const { client } = makeClient(async () => ({
-      ok: true, value: { scheduledTasks: [makeTaskView(window), makeTaskView({ scheduledTaskId: "open" })] },
+    const { store } = makeClient(async () => ({
+      ok: true,
+      value: { scheduledTasks: [makeTaskView(window), makeTaskView({ scheduledTaskId: "open" })] },
     }));
-    const listed = await createHostRoutinesStore(client).listRoutines();
+    const listed = await store.listRoutines();
     if (!listed.ok) throw new Error("the list was refused");
     expect(listed.routines[0]).toMatchObject(window);
     expect(listed.routines[1]).not.toHaveProperty("startsAt");
@@ -164,16 +153,12 @@ describe("createHostRoutinesStore", () => {
   });
 
   it("lists routines from CommandValue.scheduledTasks including webhook metadata", async () => {
-    const fixedTask = makeTaskView();
     const webhookTask = makeTaskView({
       scheduledTaskId: "task-hook",
       title: "CI webhook",
       prompt: "Summarize failing workflow",
       enabled: false,
-      schedule: {
-        type: "webhook",
-        signature: { header: "X-Hub-Signature-256", secretSet: true },
-      },
+      schedule: { type: "webhook", signature: { header: "X-Hub-Signature-256", secretSet: true } },
       notificationPolicy: "failed_runs_only",
       nextRunAt: null,
       lastRunStatus: "failed",
@@ -196,11 +181,7 @@ describe("createHostRoutinesStore", () => {
       webhookSignature: "set",
       webhookSignatureSecretRef: "sec-1",
     });
-
-    const value: CommandValue = { scheduledTasks: [fixedTask, webhookTask] };
-    const { client, command } = makeClient(async () => ({ ok: true, value }));
-    const store = createHostRoutinesStore(client);
-
+    const { store, command } = makeClient(async () => ({ ok: true, value: { scheduledTasks: [makeTaskView(), webhookTask] } }));
     const res = await store.listRoutines();
     expect(command).toHaveBeenCalledWith({ type: "list_scheduled_tasks" });
     expect(res.ok).toBe(true);
@@ -246,9 +227,8 @@ describe("createHostRoutinesStore", () => {
       webhookUrlUnavailableReason: "Remote relay is disabled",
       webhookSignature: "none",
     });
-    const value: CommandValue = { scheduledTasks: [unavailableHook] };
-    const { client } = makeClient(async () => ({ ok: true, value }));
-    const res = await createHostRoutinesStore(client).listRoutines();
+    const { store } = makeClient(async () => ({ ok: true, value: { scheduledTasks: [unavailableHook] } }));
+    const res = await store.listRoutines();
     expect(res.ok).toBe(true);
     if (!res.ok) return;
     expect(res.routines[0]?.schedule).toEqual({
@@ -267,10 +247,7 @@ describe("createHostRoutinesStore", () => {
       webhookUrl: "https://hooks.example.test/task-new",
       webhookSignature: "none",
     });
-    const value: CommandValue = { scheduledTask: created };
-    const { client, command } = makeClient(async () => ({ ok: true, value }));
-    const store = createHostRoutinesStore(client);
-
+    const { store, command } = makeClient(async () => ({ ok: true, value: { scheduledTask: created } }));
     const res = await store.createRoutine({
       title: "Webhook sync",
       prompt: "Run sync",
@@ -284,19 +261,12 @@ describe("createHostRoutinesStore", () => {
       },
       notificationPolicy: "all_runs",
     });
-
     expect(command).toHaveBeenCalledWith({
       type: "create_scheduled_task",
       title: "Webhook sync",
       prompt: "Run sync",
       enabled: true,
-      schedule: {
-        type: "webhook",
-        signature: {
-          header: "X-Hub-Signature-256",
-          secretSet: false,
-        },
-      },
+      schedule: { type: "webhook", signature: { header: "X-Hub-Signature-256", secretSet: false } },
       notificationPolicy: "all_runs",
     });
     expect(res).toMatchObject({
@@ -304,25 +274,15 @@ describe("createHostRoutinesStore", () => {
       routine: {
         id: "task-new",
         title: "Webhook sync",
-        schedule: {
-          type: "webhook",
-          signatureSet: false,
-          webhookUrl: "https://hooks.example.test/task-new",
-        },
+        schedule: { type: "webhook", signatureSet: false, webhookUrl: "https://hooks.example.test/task-new" },
       },
     });
   });
 
   it("omits null weekdays when creating fixed_time routines", async () => {
-    const created = makeTaskView({
-      scheduledTaskId: "task-daily",
-      schedule: { type: "fixed_time", timeOfDay: "08:00" },
-    });
-    const { client, command } = makeClient(async () => ({
-      ok: true,
-      value: { scheduledTask: created },
-    }));
-    await createHostRoutinesStore(client).createRoutine({
+    const created = makeTaskView({ scheduledTaskId: "task-daily", schedule: { type: "fixed_time", timeOfDay: "08:00" } });
+    const { store, command } = makeClient(async () => ({ ok: true, value: { scheduledTask: created } }));
+    await store.createRoutine({
       title: "Daily",
       prompt: "Go",
       enabled: true,
@@ -341,42 +301,32 @@ describe("createHostRoutinesStore", () => {
 
   it("toggles routine enabled state via update_scheduled_task and scheduledTaskId", async () => {
     const updated = makeTaskView({ scheduledTaskId: "task-1", enabled: false });
-    const value: CommandValue = { scheduledTask: updated };
-    const { client, command } = makeClient(async () => ({ ok: true, value }));
-    const res = await createHostRoutinesStore(client).setRoutineEnabled("task-1", false);
-
-    expect(command).toHaveBeenCalledWith({
-      type: "update_scheduled_task",
-      scheduledTaskId: "task-1",
-      enabled: false,
-    });
+    const { store, command } = makeClient(async () => ({ ok: true, value: { scheduledTask: updated } }));
+    const res = await store.setRoutineEnabled("task-1", false);
+    expect(command).toHaveBeenCalledWith({ type: "update_scheduled_task", scheduledTaskId: "task-1", enabled: false });
     expect(res).toMatchObject({ ok: true, routine: { id: "task-1", enabled: false } });
   });
 
   it("tests an edited gate script and waits as long as the script may run", async () => {
     const tested = { outcome: "skip", reason: "exit code 1", durationMs: 8 } as const;
-    const { client, command } = makeClient(async () => ({ ok: true, value: { gateScriptTest: tested } }));
-    const store = createHostRoutinesStore(client);
-    const res = await store.testGateScript?.("task-1", { gateScript: "exit 1", gateTimeoutMs: 120_000 });
-    expect(res).toEqual({ ok: true, routine: tested });
+    const { store, command } = makeClient(async () => ({ ok: true, value: { gateScriptTest: tested } }));
+    expect(await store.testGateScript?.("task-1", { gateScript: "exit 1", gateTimeoutMs: 120_000 })).toEqual({
+      ok: true,
+      routine: tested,
+    });
     expect(command).toHaveBeenCalledWith(
       { type: "test_gate_script", scheduledTaskId: "task-1", gateScript: "exit 1", gateTimeoutMs: 120_000 },
       undefined,
       { timeoutMs: 130_000 },
     );
-    // A host that knows no such command answers an error, not a verdict.
-    const old = makeClient(async () => ({ ok: false, error: { code: "invalid_request", reason: "invalid_frame", message: "unknown frame" } } as never));
-    const refused = await createHostRoutinesStore(old.client).testGateScript?.("task-1", { gateScript: "exit 1", gateTimeoutMs: null });
-    expect(refused).toMatchObject({ ok: false, message: "unknown frame" });
+    const old = makeClient(async () => errReply("invalid_request", "invalid_frame", "unknown frame"));
+    expect(await old.store.testGateScript?.("task-1", { gateScript: "exit 1", gateTimeoutMs: null })).toMatchObject({
+      ok: false,
+      message: "unknown frame",
+    });
   });
 
   it("runs routine now via run_scheduled_task and extracts scheduledTaskRun.task", async () => {
-    const updatedTask = makeTaskView({
-      scheduledTaskId: "task-1",
-      lastRunStatus: "running",
-      lastRun: null,
-      runCount: 5,
-    });
     const runResult: ScheduledTaskRunResult = {
       scheduledTaskId: "task-1",
       firingId: "fire-5",
@@ -384,37 +334,21 @@ describe("createHostRoutinesStore", () => {
       link: null,
       runId: "run-5",
       dispatchStatus: "dispatched",
-      task: updatedTask,
+      task: makeTaskView({ scheduledTaskId: "task-1", lastRunStatus: "running", lastRun: null, runCount: 5 }),
     };
-    const value: CommandValue = { scheduledTaskRun: runResult };
-    const { client, command } = makeClient(async () => ({ ok: true, value }));
-    const res = await createHostRoutinesStore(client).runRoutineNow("task-1");
-
-    expect(command).toHaveBeenCalledWith({
-      type: "run_scheduled_task",
-      scheduledTaskId: "task-1",
-    });
+    const { store, command } = makeClient(async () => ({ ok: true, value: { scheduledTaskRun: runResult } }));
+    const res = await store.runRoutineNow("task-1");
+    expect(command).toHaveBeenCalledWith({ type: "run_scheduled_task", scheduledTaskId: "task-1" });
     expect(res).toMatchObject({
       ok: true,
-      routine: {
-        id: "task-1",
-        lastRunStatus: "running",
-        lastRunThreadId: "thread-live-5",
-        runCount: 5,
-      },
+      routine: { id: "task-1", lastRunStatus: "running", lastRunThreadId: "thread-live-5", runCount: 5 },
     });
   });
 
   it("deletes routine via delete_scheduled_task with scheduledTaskId", async () => {
-    const value: CommandValue = { scheduledTaskDeleted: true };
-    const { client, command } = makeClient(async () => ({ ok: true, value }));
-    const res = await createHostRoutinesStore(client).deleteRoutine("task-1");
-
-    expect(command).toHaveBeenCalledWith({
-      type: "delete_scheduled_task",
-      scheduledTaskId: "task-1",
-    });
-    expect(res).toEqual({ ok: true });
+    const { store, command } = makeClient(async () => ({ ok: true, value: { scheduledTaskDeleted: true } }));
+    expect(await store.deleteRoutine("task-1")).toEqual({ ok: true });
+    expect(command).toHaveBeenCalledWith({ type: "delete_scheduled_task", scheduledTaskId: "task-1" });
   });
 
   it("surfaces disconnected, unsupported, and host error states honestly", async () => {
@@ -422,21 +356,13 @@ describe("createHostRoutinesStore", () => {
     expect(await nullStore.listRoutines()).toEqual({ ok: false, kind: "disconnected" });
     expect(await nullStore.deleteRoutine("task-1")).toMatchObject({ ok: false, code: "unavailable" });
 
-    const { client: closedClient } = makeClient(async () => ({ ok: true }), "closed");
-    const closedStore = createHostRoutinesStore(closedClient);
+    const { store: closedStore } = makeClient(async () => ({ ok: true }), "closed");
     expect(await closedStore.listRoutines()).toEqual({ ok: false, kind: "disconnected" });
     expect(await closedStore.runRoutineNow("task-1")).toMatchObject({ ok: false, code: "unavailable" });
 
-    const { client: unsupportedClient } = makeClient(async () => ({
-      ok: false,
-      error: {
-        code: "invalid_request",
-        reason: "bad_frame",
-        retryable: false,
-        message: "unknown command list_scheduled_tasks",
-      },
-    }));
-    const unsupportedStore = createHostRoutinesStore(unsupportedClient);
+    const { store: unsupportedStore } = makeClient(async () =>
+      errReply("invalid_request", "bad_frame", "unknown command list_scheduled_tasks"),
+    );
     expect(await unsupportedStore.listRoutines()).toEqual({
       ok: false,
       kind: "unavailable",
@@ -448,40 +374,22 @@ describe("createHostRoutinesStore", () => {
       code: "unavailable",
     });
 
-    const { client: notFoundClient } = makeClient(async () => ({
-      ok: false,
-      error: {
-        code: "not_found",
-        reason: "scheduled_task_not_found",
-        retryable: false,
-        message: "Routine not found",
-      },
-    }));
-    expect(await createHostRoutinesStore(notFoundClient).deleteRoutine("missing")).toEqual({
+    const { store: notFoundStore } = makeClient(async () =>
+      errReply("not_found", "scheduled_task_not_found", "Routine not found"),
+    );
+    expect(await notFoundStore.deleteRoutine("missing")).toEqual({
       ok: false,
       message: "Routine not found",
       code: "not_found",
     });
 
-    const { client: malformedClient } = makeClient(async () => ({
-      ok: true,
-      value: {},
-    }));
-    expect(await createHostRoutinesStore(malformedClient).listRoutines()).toEqual({
-      ok: false,
-      kind: "unavailable",
-    });
+    const { store: malformedStore } = makeClient(async () => ({ ok: true, value: {} }));
+    expect(await malformedStore.listRoutines()).toEqual({ ok: false, kind: "unavailable" });
 
-    const { client: internalErrClient, command: internalErrCmd } = makeClient(async () => ({
-      ok: false,
-      error: {
-        code: "internal",
-        reason: "db_locked",
-        retryable: true,
-        message: "Scheduler database temporarily busy",
-      },
-    }));
-    expect(await createHostRoutinesStore(internalErrClient).listRoutines()).toEqual({
+    const { store: internalErrStore, command: internalErrCmd } = makeClient(async () =>
+      errReply("internal", "db_locked", "Scheduler database temporarily busy", true),
+    );
+    expect(await internalErrStore.listRoutines()).toEqual({
       ok: false,
       kind: "error",
       message: "Scheduler database temporarily busy",
@@ -502,72 +410,43 @@ describe("createHostRoutinesStore", () => {
       task: makeTaskView({ scheduledTaskId: "task-live-1", lastRunStatus: "running" }),
     };
 
-    const { client, command, watchHostStatus } = makeClient(async (body) => {
+    const { store, command, watchHostStatus } = makeClient(async (body) => {
       switch (body.type) {
-        case "list_scheduled_tasks":
-          return { ok: true, value: { scheduledTasks: [task] } };
-        case "create_scheduled_task":
-          return { ok: true, value: { scheduledTask: task } };
-        case "update_scheduled_task":
-          return { ok: true, value: { scheduledTask: makeTaskView({ scheduledTaskId: "task-live-1", enabled: false }) } };
-        case "run_scheduled_task":
-          return { ok: true, value: { scheduledTaskRun: runResult } };
-        case "delete_scheduled_task":
-          return { ok: true, value: { scheduledTaskDeleted: true } };
-        default:
-          return {
-            ok: false,
-            error: { code: "invalid_request", reason: "bad_frame", retryable: false, message: "unexpected" },
-          };
+        case "list_scheduled_tasks": return { ok: true, value: { scheduledTasks: [task] } };
+        case "create_scheduled_task": return { ok: true, value: { scheduledTask: task } };
+        case "update_scheduled_task": return { ok: true, value: { scheduledTask: makeTaskView({ scheduledTaskId: "task-live-1", enabled: false }) } };
+        case "run_scheduled_task": return { ok: true, value: { scheduledTaskRun: runResult } };
+        case "delete_scheduled_task": return { ok: true, value: { scheduledTaskDeleted: true } };
+        default: return errReply("invalid_request", "bad_frame", "unexpected");
       }
     });
 
-    const store = createHostRoutinesStore(client);
-
     const listed = await store.listRoutines();
     expect(listed.ok).toBe(true);
-    if (listed.ok) {
-      expect(listed.routines.map((item) => item.id)).toEqual(["task-live-1"]);
-    }
+    if (listed.ok) expect(listed.routines.map((item) => item.id)).toEqual(["task-live-1"]);
     expect(command).toHaveBeenCalledTimes(1);
     expect(command).toHaveBeenNthCalledWith(1, { type: "list_scheduled_tasks" });
 
-    const created = await store.createRoutine({
-      title: "Live morning brief",
-      prompt: "Summarize overnight activity",
-      enabled: true,
-      schedule: { type: "interval", everyMs: 600_000 },
-      notificationPolicy: "important_updates",
-    });
-    expect(created.ok).toBe(true);
-    expect(command).toHaveBeenCalledTimes(2);
+    expect(
+      (await store.createRoutine({
+        title: "Live morning brief",
+        prompt: "Summarize overnight activity",
+        enabled: true,
+        schedule: { type: "interval", everyMs: 600_000 },
+        notificationPolicy: "important_updates",
+      })).ok,
+    ).toBe(true);
     expect(command).toHaveBeenNthCalledWith(2, expect.objectContaining({ type: "create_scheduled_task" }));
 
-    const toggled = await store.setRoutineEnabled("task-live-1", false);
-    expect(toggled.ok).toBe(true);
-    expect(command).toHaveBeenCalledTimes(3);
-    expect(command).toHaveBeenNthCalledWith(3, {
-      type: "update_scheduled_task",
-      scheduledTaskId: "task-live-1",
-      enabled: false,
-    });
+    expect((await store.setRoutineEnabled("task-live-1", false)).ok).toBe(true);
+    expect(command).toHaveBeenNthCalledWith(3, { type: "update_scheduled_task", scheduledTaskId: "task-live-1", enabled: false });
 
-    const ran = await store.runRoutineNow("task-live-1");
-    expect(ran.ok).toBe(true);
-    expect(command).toHaveBeenCalledTimes(4);
-    expect(command).toHaveBeenNthCalledWith(4, {
-      type: "run_scheduled_task",
-      scheduledTaskId: "task-live-1",
-    });
+    expect((await store.runRoutineNow("task-live-1")).ok).toBe(true);
+    expect(command).toHaveBeenNthCalledWith(4, { type: "run_scheduled_task", scheduledTaskId: "task-live-1" });
 
-    const deleted = await store.deleteRoutine("task-live-1");
-    expect(deleted).toEqual({ ok: true });
+    expect(await store.deleteRoutine("task-live-1")).toEqual({ ok: true });
     expect(command).toHaveBeenCalledTimes(5);
-    expect(command).toHaveBeenNthCalledWith(5, {
-      type: "delete_scheduled_task",
-      scheduledTaskId: "task-live-1",
-    });
-
+    expect(command).toHaveBeenNthCalledWith(5, { type: "delete_scheduled_task", scheduledTaskId: "task-live-1" });
     expect(watchHostStatus).not.toHaveBeenCalled();
   });
 });
@@ -581,8 +460,8 @@ describe("createHostRoutinesStore bot ownership (boundThreadId)", () => {
         makeTaskView({ scheduledTaskId: "blank", boundThreadId: "  ", freshSession: false }),
       ],
     };
-    const { client } = makeClient(async () => ({ ok: true, value }));
-    const res = await createHostRoutinesStore(client).listRoutines();
+    const { store } = makeClient(async () => ({ ok: true, value }));
+    const res = await store.listRoutines();
     if (!res.ok) throw new Error("expected routines");
     expect(res.routines.map((r) => [r.id, r.boundThreadId])).toEqual([
       ["bot-routine", "t-reviewer"],
@@ -593,8 +472,7 @@ describe("createHostRoutinesStore bot ownership (boundThreadId)", () => {
 
   it("sends boundThreadId on create_scheduled_task for a bot's routine and omits it for no bot", async () => {
     const created = makeTaskView({ scheduledTaskId: "task-bot", boundThreadId: "t-reviewer", freshSession: false });
-    const { client, command } = makeClient(async () => ({ ok: true, value: { scheduledTask: created } }));
-    const store = createHostRoutinesStore(client);
+    const { store, command } = makeClient(async () => ({ ok: true, value: { scheduledTask: created } }));
     const res = await store.createRoutine({
       title: "Morning brief",
       prompt: "Summarize overnight PRs",
@@ -625,12 +503,11 @@ describe("createHostRoutinesStore bot ownership (boundThreadId)", () => {
     const sent = command.mock.calls.at(-1)?.[0] as Record<string, unknown>;
     expect(sent.type).toBe("create_scheduled_task");
     expect("boundThreadId" in sent).toBe(false);
-    // The WS host refuses freshSession=true; a bot routine runs in the bot's own chat instead.
     expect("freshSession" in sent).toBe(false);
   });
 
   it("reassigns a routine with update_scheduled_task: a bot thread binds it, null unbinds it", async () => {
-    const { client, command } = makeClient(async (body) => ({
+    const { store, command } = makeClient(async (body) => ({
       ok: true,
       value: {
         scheduledTask: makeTaskView({
@@ -641,39 +518,30 @@ describe("createHostRoutinesStore bot ownership (boundThreadId)", () => {
         }),
       },
     }));
-    const store = createHostRoutinesStore(client);
-    const bound = await store.updateRoutine("task-1", { boundThreadId: "t-main" });
-    expect(command).toHaveBeenLastCalledWith({
-      type: "update_scheduled_task",
-      scheduledTaskId: "task-1",
-      boundThreadId: "t-main",
+    expect(await store.updateRoutine("task-1", { boundThreadId: "t-main" })).toMatchObject({
+      ok: true,
+      routine: { id: "task-1", boundThreadId: "t-main" },
     });
-    expect(bound).toMatchObject({ ok: true, routine: { id: "task-1", boundThreadId: "t-main" } });
+    expect(command).toHaveBeenLastCalledWith({ type: "update_scheduled_task", scheduledTaskId: "task-1", boundThreadId: "t-main" });
 
-    const unbound = await store.updateRoutine("task-1", { boundThreadId: null, notificationPolicy: "all_runs" });
+    expect(await store.updateRoutine("task-1", { boundThreadId: null, notificationPolicy: "all_runs" })).toMatchObject({
+      ok: true,
+      routine: { id: "task-1", boundThreadId: null },
+    });
     expect(command).toHaveBeenLastCalledWith({
       type: "update_scheduled_task",
       scheduledTaskId: "task-1",
       boundThreadId: null,
       notificationPolicy: "all_runs",
     });
-    expect(unbound).toMatchObject({ ok: true, routine: { id: "task-1", boundThreadId: null } });
   });
 
   it("says why when the host refuses a reassignment", async () => {
-    const { client } = makeClient(async () => ({
+    const msg = "boundThreadId belongs to a different project than the scheduled task";
+    const { store } = makeClient(async () => errReply("invalid_request", "invalid_request", msg));
+    expect(await store.updateRoutine("task-1", { boundThreadId: "t-main" })).toEqual({
       ok: false,
-      error: {
-        code: "invalid_request",
-        reason: "invalid_request",
-        retryable: false,
-        message: "boundThreadId belongs to a different project than the scheduled task",
-      },
-    }));
-    const res = await createHostRoutinesStore(client).updateRoutine("task-1", { boundThreadId: "t-main" });
-    expect(res).toEqual({
-      ok: false,
-      message: "boundThreadId belongs to a different project than the scheduled task",
+      message: msg,
       code: "invalid_request",
     });
   });
@@ -681,11 +549,7 @@ describe("createHostRoutinesStore bot ownership (boundThreadId)", () => {
 
 describe("probeRoutinesHostAvailability", () => {
   it("returns available against realistic HostFrame::HostStatus when list_scheduled_tasks succeeds", async () => {
-    const { client, command, watchHostStatus } = makeClient(async () => ({
-      ok: true,
-      value: { scheduledTasks: [] },
-    }));
-
+    const { client, command, watchHostStatus } = makeClient(async () => ({ ok: true, value: { scheduledTasks: [] } }));
     expect(await probeRoutinesHostAvailability(client)).toBe("available");
     expect(command).toHaveBeenCalledTimes(1);
     expect(command).toHaveBeenCalledWith({ type: "list_scheduled_tasks" });
@@ -695,84 +559,26 @@ describe("probeRoutinesHostAvailability", () => {
   it("returns disconnected for null, non-open, or not_connected responses", async () => {
     expect(await probeRoutinesHostAvailability(null)).toBe("disconnected");
 
-    const { client: closedClient, command: closedCmd } = makeClient(async () => ({
-      ok: true,
-      value: { scheduledTasks: [] },
-    }), "closed");
-    expect(await probeRoutinesHostAvailability(closedClient)).toBe("disconnected");
-    expect(closedCmd).not.toHaveBeenCalled();
+    const closed = makeClient(async () => ({ ok: true, value: { scheduledTasks: [] } }), "closed");
+    expect(await probeRoutinesHostAvailability(closed.client)).toBe("disconnected");
+    expect(closed.command).not.toHaveBeenCalled();
 
-    const { client: connectingClient } = makeClient(async () => ({
-      ok: true,
-      value: { scheduledTasks: [] },
-    }), "connecting");
-    expect(await probeRoutinesHostAvailability(connectingClient)).toBe("disconnected");
+    const connecting = makeClient(async () => ({ ok: true, value: { scheduledTasks: [] } }), "connecting");
+    expect(await probeRoutinesHostAvailability(connecting.client)).toBe("disconnected");
 
-    const { client: notConnectedClient } = makeClient(async () => ({
-      ok: false,
-      error: {
-        code: "internal",
-        reason: "not_connected",
-        retryable: true,
-        message: "Host socket closed",
-      },
-    }));
-    expect(await probeRoutinesHostAvailability(notConnectedClient)).toBe("disconnected");
+    const notConnected = makeClient(async () => errReply("internal", "not_connected", "Host socket closed", true));
+    expect(await probeRoutinesHostAvailability(notConnected.client)).toBe("disconnected");
   });
 
   it("returns unavailable for unsupported command errors, malformed payloads, and rejected promises", async () => {
-    const unsupportedCases: Array<Omit<CommandResult, "type" | "reqId">> = [
-      {
-        ok: false,
-        error: {
-          code: "bad_frame" as unknown as NonNullable<CommandResult["error"]>["code"],
-          reason: "bad_frame",
-          retryable: false,
-          message: "not a valid list_scheduled_tasks frame",
-        },
-      },
-      {
-        ok: false,
-        error: {
-          code: "invalid_request",
-          reason: "unsupported_command",
-          retryable: false,
-          message: "unsupported command",
-        },
-      },
-      {
-        ok: false,
-        error: {
-          code: "invalid_request",
-          reason: "not_available",
-          retryable: false,
-          message: "scheduled tasks are disabled",
-        },
-      },
-      {
-        ok: false,
-        error: {
-          code: "invalid_request",
-          reason: "unimplemented",
-          retryable: false,
-          message: "unimplemented",
-        },
-      },
-      {
-        ok: false,
-        error: {
-          code: "invalid_request",
-          reason: "parse_error",
-          retryable: false,
-          message: "unknown variant `list_scheduled_tasks`, expected one of ...",
-        },
-      },
-      {
-        ok: true,
-        value: {},
-      },
+    const unsupportedCases: CmdReply[] = [
+      errReply("bad_frame", "bad_frame", "not a valid list_scheduled_tasks frame"),
+      errReply("invalid_request", "unsupported_command", "unsupported command"),
+      errReply("invalid_request", "not_available", "scheduled tasks are disabled"),
+      errReply("invalid_request", "unimplemented", "unimplemented"),
+      errReply("invalid_request", "parse_error", "unknown variant `list_scheduled_tasks`, expected one of ..."),
+      { ok: true, value: {} },
     ];
-
     for (const response of unsupportedCases) {
       const { client } = makeClient(async () => response);
       expect(await probeRoutinesHostAvailability(client)).toBe("unavailable");
@@ -784,9 +590,7 @@ describe("probeRoutinesHostAvailability", () => {
         cb(makeRealisticHostStatus());
         return () => {};
       }),
-      command: vi.fn(async () => {
-        throw new Error("transport exploded");
-      }),
+      command: vi.fn(async () => { throw new Error("transport exploded"); }),
     } as unknown as HostClient;
     expect(await probeRoutinesHostAvailability(rejectingClient)).toBe("unavailable");
 
