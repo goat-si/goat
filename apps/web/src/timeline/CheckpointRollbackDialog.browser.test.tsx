@@ -30,11 +30,15 @@ it("blocks stale safety on failure, retries, and ignores a response from a previ
     expect(document.querySelector<HTMLButtonElement>("[data-checkpoint-confirm-restore]")?.disabled).toBe(true);
     refresh.mockImplementationOnce(() => new Promise((resolve) => { resolveOld = resolve; }));
     await userEvent.click(document.querySelector<HTMLButtonElement>("[data-checkpoint-safety-retry]")!);
+    await vi.waitFor(() => expect(refresh).toHaveBeenCalledTimes(2));
     refresh.mockRejectedValueOnce(new Error("offline"));
     render("b");
     await vi.waitFor(() => expect(refresh).toHaveBeenCalledTimes(3));
     resolveOld({ externalEditCount: 0, externalEditPaths: [], truncated: false });
-    await vi.waitFor(() => expect(document.body.textContent).toContain("Couldn't load checkpoints"));
+    await vi.waitFor(() => {
+      expect(document.body.textContent).toContain("Couldn't load checkpoints");
+      expect(document.querySelector<HTMLButtonElement>("[data-checkpoint-safety-retry]")).not.toBeNull();
+    });
     expect(document.querySelector<HTMLButtonElement>("[data-checkpoint-confirm-restore]")?.disabled).toBe(true);
     refresh.mockResolvedValueOnce({ externalEditCount: 1, externalEditPaths: ["src/example.ts"], truncated: false });
     await userEvent.click(document.querySelector<HTMLButtonElement>("[data-checkpoint-safety-retry]")!);
