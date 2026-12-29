@@ -19,7 +19,8 @@ pub use super::cleanup_preview::*;
 use crate::worktree::cleanup_fs::folder_ages;
 use crate::worktree::git::Git;
 use crate::worktree::inventory_core::{
-    InventoryContext, ThreadPaths, WorktreeFacts, saved_by, with_ahead,
+    InventoryContext, ThreadPaths, WorktreeFacts, find_independent_uncontained_heads, saved_by,
+    with_ahead,
 };
 use crate::worktree::storage::RunOutcome;
 
@@ -521,6 +522,9 @@ pub struct RepoFacts {
     pub tips: Option<HashMap<String, Vec<String>>>,
     /// The pass's worktree HEADs whose commits are not all on a remote-tracking ref.
     pub not_on_remote: Option<std::collections::HashSet<String>>,
+    /// Unresolved worktree HEADs proven in a single batch check not to be a strict ancestor of any
+    /// local branch (`refs/heads`), avoiding per-worktree `git for-each-ref --contains` spawns.
+    pub uncontained: std::collections::HashSet<String>,
     /// The ref `worktree_unchanged` compares with and whether it is the remote's default branch.
     pub default_target: tokio::sync::OnceCell<Option<(String, bool)>>,
 }
@@ -589,7 +593,7 @@ impl RepoFacts {
             30,
         )
         .await;
-        let not_on_remote = match remote_tips {
+        let not_on_remote: Option<std::collections::HashSet<String>> = match remote_tips {
             None => None,
             // No remote-tracking ref: no commit is on a remote.
             Some(r) if r.trim().is_empty() => Some(heads.iter().cloned().collect()),
@@ -611,9 +615,30 @@ impl RepoFacts {
                 })
             }
         };
+        let unresolved_heads: Vec<String> = match (&tips, &not_on_remote) {
+            (Some(tip_map), Some(not_on)) => heads
+                .iter()
+                .filter(|h| {
+                    not_on.contains(*h) && tip_map.get(*h).is_none_or(|names| names.len() < 2)
+                })
+                .cloned()
+                .collect(),
+            (Some(tip_map), None) => heads
+                .iter()
+                .filter(|h| tip_map.get(*h).is_none_or(|names| names.len() < 2))
+                .cloned()
+                .collect(),
+            (None, _) => Vec::new(),
+        };
+        let uncontained = if unresolved_heads.len() >= 2 {
+            find_independent_uncontained_heads(git, repository, &unresolved_heads).await
+        } else {
+            std::collections::HashSet::new()
+        };
         RepoFacts {
             tips,
             not_on_remote,
+            uncontained,
             default_target: tokio::sync::OnceCell::new(),
         }
     }
@@ -673,12 +698,20 @@ pub async fn commits_saved(
     {
         return Some(format!("its commits are on branch {other}"));
     }
-    // The commits on no remote were read for the pass: `saved_by` needs no count, only the
-    // branches that contain HEAD.
-    if repo.not_on_remote.is_some() {
-        return saved_by(git, &known).await;
+    // When `not_on_remote` could not be computed for the pass, check remote reachability before
+    // concluding that an uncontained head has unsaved commits (matches GOAT 1 `savedBy`).
+    if repo.not_on_remote.is_none() && known.entry.ahead_count.is_none() {
+        known = with_ahead(git, &known).await;
+        if known.entry.ahead_count == Some(0) {
+            return saved_by(git, &known).await;
+        }
     }
-    saved_by(git, &with_ahead(git, facts).await).await
+    if let Some(head) = &facts.head
+        && repo.uncontained.contains(head)
+    {
+        return None;
+    }
+    saved_by(git, &known).await
 }
 
 /// What a cleanup command answers: the latest finished report and the run it started or joined.

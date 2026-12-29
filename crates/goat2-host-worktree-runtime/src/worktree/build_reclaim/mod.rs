@@ -431,17 +431,24 @@ async fn find(host: &Host, git: &Git, now: SystemTime, time: Time) -> Result<Vec
     }
     blocking(move || {
         let file = data_dir.join(SIZES_FILE);
+        crate::worktree::disk_usage::watch_reclaim_file(data_dir.clone(), file.clone());
         // A missing or damaged file only costs another walk.
-        let mut sizes: Sizes = std::fs::read(&file)
-            .ok()
-            .and_then(|raw| serde_json::from_slice(&raw).ok())
+        let existing_raw = std::fs::read(&file).ok();
+        let mut sizes: Sizes = existing_raw
+            .as_deref()
+            .and_then(|raw| serde_json::from_slice(raw).ok())
             .unwrap_or_default();
         measure(&mut found, &mut sizes, now, time);
-        let saved = serde_json::to_vec(&sizes)
-            .map_err(std::io::Error::other)
-            .and_then(|raw| goat2_host_kit::durable_fs::write_file_atomic(&file, &raw));
-        if let Err(error) = saved {
-            tracing::warn!(%error, "sizes of build output not saved");
+        match serde_json::to_vec(&sizes) {
+            Ok(raw) if existing_raw.as_deref() == Some(raw.as_slice()) => {}
+            Ok(raw) => {
+                if let Err(error) = goat2_host_kit::durable_fs::write_file_atomic(&file, &raw) {
+                    tracing::warn!(%error, "sizes of build output not saved");
+                }
+            }
+            Err(error) => {
+                tracing::warn!(%error, "sizes of build output not saved");
+            }
         }
         found
     })
@@ -586,6 +593,9 @@ async fn pass(host: &Host, ask: Ask, stop: Arc<AtomicBool>) -> Result<BuildOutpu
         };
         waiting[at] = match result {
             Ok((bytes, rest)) => {
+                if !ask.dry_run {
+                    crate::worktree::disk_usage::forget(&item.worktree);
+                }
                 report.removed += 1;
                 report.bytes_freed = report.bytes_freed.saturating_add(bytes.unwrap_or(0));
                 let reason = match rest {

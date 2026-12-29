@@ -161,6 +161,8 @@ impl Links {
             .any(|r| r.uplink == "replaced");
         if changed || roles_changed || replaced {
             core.start_uplinks();
+        } else {
+            self.redial_disconnected(core);
         }
         Ok(changed)
     }
