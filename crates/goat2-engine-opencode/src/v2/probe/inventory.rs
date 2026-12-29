@@ -4,13 +4,12 @@
 
 use std::collections::HashMap;
 
-use goat2_contracts::{
-    ModelCapabilities, ModelInputModalities, ServerProviderModel, limits::MAX_SAFE_WIRE_INTEGER,
-};
+use goat2_contracts::{ModelCapabilities, ModelInputModalities, ServerProviderModel};
 use regex::Regex;
 use serde_json::{Value, json};
 
 use super::super::{collate::locale_compare, sdk_call::CallError};
+use crate::common::catalog::{input_modalities, positive_safe_token_count};
 
 /// One validated `GET /api/model` entry.
 #[derive(Debug, Clone, PartialEq)]
@@ -43,42 +42,6 @@ fn finite(value: Option<&Value>) -> Option<f64> {
     value
         .and_then(Value::as_f64)
         .filter(|number| number.is_finite())
-}
-
-fn positive_safe_token_count(value: Option<&Value>) -> Option<u64> {
-    let value = value?;
-    if let Some(number) = value.as_u64() {
-        return (number > 0 && number <= MAX_SAFE_WIRE_INTEGER).then_some(number);
-    }
-    let float = value.as_f64()?;
-    (float.is_finite()
-        && float >= 1.0
-        && float <= MAX_SAFE_WIRE_INTEGER as f64
-        && float.fract() == 0.0)
-        .then_some(float as u64)
-}
-
-fn input_modalities(capabilities: Option<&Value>) -> Option<ModelInputModalities> {
-    let input = capabilities?.get("input")?;
-    let mut modalities = ModelInputModalities::default();
-    if let Some(obj) = input.as_object() {
-        let flag = |key: &str| obj.get(key).and_then(Value::as_bool).filter(|&v| v);
-        modalities.image = flag("image");
-        modalities.audio = flag("audio");
-        modalities.video = flag("video");
-        modalities.pdf = flag("pdf");
-    } else if let Some(items) = input.as_array() {
-        for item in items.iter().filter_map(Value::as_str) {
-            match item.to_ascii_lowercase().as_str() {
-                "image" | "images" => modalities.image = Some(true),
-                "audio" => modalities.audio = Some(true),
-                "video" => modalities.video = Some(true),
-                "pdf" | "document" => modalities.pdf = Some(true),
-                _ => {}
-            }
-        }
-    }
-    (!modalities.is_empty()).then_some(modalities)
 }
 
 /// A number as JavaScript's `String(n)` prints the common cases (integers without a fraction).
