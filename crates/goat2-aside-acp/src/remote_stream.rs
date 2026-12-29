@@ -131,6 +131,7 @@ impl RemoteControlClient {
             updates_tx,
             suspensions_tx,
             mut steers,
+            confirmed_local,
         } = req;
         // Writes have a task of their own, so a slow peer holds up neither reading nor a cancel. The set
         // ends the task when this turn is over.
@@ -226,7 +227,7 @@ impl RemoteControlClient {
                         "mode": "steer",
                         "message": {
                             "role": "user",
-                            "content": remote_content(&steer.for_remote(), &steer.images),
+                            "content": remote_content(&steer.for_remote(confirmed_local), &steer.images),
                             "timestamp": crate::state::now_epoch_ms(),
                             "metadata": { "steer": true }
                         }
@@ -907,6 +908,7 @@ mod tests {
                 ready: mpsc::channel(1).1,
                 prompts: TurnPrompts::new(None, mpsc::unbounded_channel().0),
             },
+            confirmed_local: true,
         }
     }
 

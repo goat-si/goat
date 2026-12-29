@@ -3,7 +3,7 @@
 use goat2_engine_api::goat_turn::{GOAT_TURN_PREFIX, new_goat_turn};
 use serde_json::{Value, json};
 
-use super::remote::{Remote, answers, config, open_session};
+use super::remote::{Remote, answers, config, open_session, test_local_hostname};
 use super::support::TestClient;
 
 async fn prompt_in(client: &mut TestClient, session: &str, text: &str, id: &str) -> u64 {
@@ -238,5 +238,147 @@ async fn the_cli_gets_it_too_but_not_an_aside_on_another_machine() {
             "{all}"
         );
         client.shutdown().await;
+    }
+}
+
+/// P2-2: Remote Control attaches `goatTurn` ONLY when the resolved host is confirmed to be THIS
+/// local machine; unset host resolving to a remote/unconfirmed machine omits `goatTurn` on both
+/// initial prompts and steers.
+#[tokio::test]
+async fn remote_control_attaches_goat_turn_only_when_resolved_host_is_confirmed_local() {
+    let local_name = test_local_hostname();
+    let local_short = local_name
+        .strip_suffix(".local")
+        .unwrap_or(&local_name)
+        .to_owned();
+
+    let remote_first_hosts = json!({
+        "hosts": [
+            { "id": "host-remote", "deviceName": "office-mac-other-host", "online": true, "remoteControlEnabled": true },
+            { "id": "host-local", "deviceName": local_name, "online": true, "remoteControlEnabled": true }
+        ]
+    });
+    let local_first_hosts = json!({
+        "hosts": [
+            { "id": "host-local", "deviceName": local_short, "online": true, "remoteControlEnabled": true },
+            { "id": "host-remote", "deviceName": "office-mac-other-host", "online": true, "remoteControlEnabled": true }
+        ]
+    });
+    let unnamed_hosts = json!({
+        "hosts": [
+            { "id": "host-mystery", "online": true, "remoteControlEnabled": true }
+        ]
+    });
+    let ambiguous_hosts = json!({
+        "hosts": [
+            { "id": "host-local-a", "deviceName": local_name, "online": true, "remoteControlEnabled": true },
+            { "id": "host-local-b", "deviceName": local_name, "online": true, "remoteControlEnabled": true }
+        ]
+    });
+
+    let cases: Vec<(&str, Value, Option<&str>, bool)> = vec![
+        // (a) unset host resolving to a different remote machine omits goatTurn
+        (
+            "unset-resolves-remote",
+            remote_first_hosts.clone(),
+            None,
+            false,
+        ),
+        // (a2) unset host resolving to an unconfirmed/unnamed host omits goatTurn (fail closed)
+        ("unset-resolves-unnamed", unnamed_hosts, None, false),
+        // (a3) unset host with duplicate ambiguous deviceName omits goatTurn (fail closed)
+        ("unset-resolves-ambiguous", ambiguous_hosts, None, false),
+        // (b) unset host resolving to THIS machine attaches goatTurn
+        (
+            "unset-resolves-local",
+            local_first_hosts.clone(),
+            None,
+            true,
+        ),
+        // (c1) explicit "local" host prefers and confirms THIS machine -> attaches goatTurn
+        (
+            "explicit-local-keyword",
+            remote_first_hosts.clone(),
+            Some("local"),
+            true,
+        ),
+        // (c2) explicit local device name attaches goatTurn
+        (
+            "explicit-local-device-name",
+            remote_first_hosts.clone(),
+            Some(local_name.as_str()),
+            true,
+        ),
+        // (c3) explicit local host id attaches goatTurn
+        (
+            "explicit-local-host-id",
+            remote_first_hosts.clone(),
+            Some("host-local"),
+            true,
+        ),
+        // (d1) explicit remote device name omits goatTurn
+        (
+            "explicit-remote-device-name",
+            local_first_hosts.clone(),
+            Some("office-mac-other-host"),
+            false,
+        ),
+        // (d2) explicit remote host id omits goatTurn
+        (
+            "explicit-remote-host-id",
+            local_first_hosts.clone(),
+            Some("host-remote"),
+            false,
+        ),
+        // (d3) explicit "remote" keyword omits goatTurn even if first online host is local
+        (
+            "explicit-remote-keyword",
+            local_first_hosts,
+            Some("remote"),
+            false,
+        ),
+    ];
+
+    for (label, hosts, configured_host, expect_goat_turn) in cases {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut remote = Remote::with_hosts(hosts).await;
+        let mut cfg = config(dir.path(), "no-aside-cli".into(), Some(remote.url.clone()));
+        cfg.host = configured_host.map(str::to_owned);
+        let mut client = TestClient::start(cfg);
+        let session = open_session(&mut client).await;
+        let id = new_goat_turn();
+
+        let first = prompt_in(&mut client, &session, "check", &id).await;
+        let submit = remote.submitted().await;
+        let message = told(&submit);
+        assert_eq!(
+            message.contains(&id),
+            expect_goat_turn,
+            "{label}: initial prompt got {message:?}"
+        );
+        remote.ack(&submit);
+        remote.draft("working ");
+        while client.read_msg().await["params"]["update"]["sessionUpdate"] != "agent_message_chunk"
+        {
+        }
+
+        // Steers during the same Remote Control turn follow the exact same locality gate.
+        let steer = prompt_in(&mut client, &session, "also check", &id).await;
+        let steer_submit = remote.submitted().await;
+        let steer_message = told(&steer_submit);
+        assert_eq!(
+            steer_message.contains(&id),
+            expect_goat_turn,
+            "{label}: steer got {steer_message:?}"
+        );
+        remote.ack(&steer_submit);
+        remote.draft("done");
+        remote.now("idle");
+        remote.turn_end("completed");
+        let (answered, _) = answers(&mut client, &[first, steer]).await;
+        assert_eq!(answered.len(), 2, "{label}");
+
+        client.shutdown().await;
+        remote.server.abort();
     }
 }

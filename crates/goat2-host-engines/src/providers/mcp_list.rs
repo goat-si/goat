@@ -21,9 +21,9 @@ pub struct McpProviderListInput<'a> {
     pub local_providers: &'a Providers,
     pub remote_machine: Option<Value>,
     pub redaction_values: Vec<String>,
-    pub parent_thread_id: &'a str,
-    pub inherited: &'a ModelSelection,
-    pub runtime_mode: &'a goat2_contracts::RuntimeMode,
+    pub parent_thread_id: Option<&'a str>,
+    pub inherited: Option<&'a ModelSelection>,
+    pub runtime_mode: Option<&'a goat2_contracts::RuntimeMode>,
     pub is_plan_mode: bool,
     pub caller_kind: ThreadKind,
     pub search: &'a str,
@@ -260,16 +260,17 @@ pub fn build_mcp_provider_list(
     };
 
     let inherited = input.inherited;
-    let descriptors = input
-        .providers
-        .iter()
-        .find(|p| p.instance_id == inherited.instance_id)
-        .and_then(|p| p.probe.models.iter().find(|m| m.slug == inherited.model))
-        .and_then(|m| m.capabilities.as_ref())
-        .and_then(|c| c.option_descriptors.as_ref());
+    let descriptors = inherited.and_then(|inherited| {
+        input
+            .providers
+            .iter()
+            .find(|p| p.instance_id == inherited.instance_id)
+            .and_then(|p| p.probe.models.iter().find(|m| m.slug == inherited.model))
+            .and_then(|m| m.capabilities.as_ref())
+            .and_then(|c| c.option_descriptors.as_ref())
+    });
     let inherited_options: Vec<&ProviderOptionSelection> = inherited
-        .options
-        .as_deref()
+        .and_then(|inherited| inherited.options.as_deref())
         .unwrap_or_default()
         .iter()
         .filter(|selection| {
@@ -349,8 +350,10 @@ pub fn build_mcp_provider_list(
                     };
                     if show_current
                         || model.is_custom
-                        || (provider.instance_id == inherited.instance_id
-                            && model.slug == inherited.model)
+                        || inherited.is_some_and(|inherited| {
+                            provider.instance_id == inherited.instance_id
+                                && model.slug == inherited.model
+                        })
                     {
                         listed.push(model);
                     }
@@ -533,8 +536,8 @@ pub fn build_mcp_provider_list(
 
     let mut answer = json!({
         "parentThreadId": input.parent_thread_id,
-        "inheritedProviderInstanceId": safe(inherited.instance_id.as_str()).then_some(&inherited.instance_id),
-        "inheritedModel": safe(&inherited.model).then_some(&inherited.model),
+        "inheritedProviderInstanceId": inherited.and_then(|inherited| safe(inherited.instance_id.as_str()).then_some(&inherited.instance_id)),
+        "inheritedModel": inherited.and_then(|inherited| safe(&inherited.model).then_some(&inherited.model)),
         "inheritedOptions": inherited_options,
         "runtimeMode": input.runtime_mode,
         "interactionMode": if input.is_plan_mode { "plan" } else { "default" },
@@ -789,9 +792,9 @@ fn a_closed_account_shows_its_reason_credits_and_still_runs_named_work() {
                 local_providers: &local,
                 remote_machine: Some(json!({"nodeId": "device-b", "name": "Mac B"})),
                 redaction_values: Vec::new(),
-                parent_thread_id: "t",
-                inherited: &inherited,
-                runtime_mode: &goat2_contracts::RuntimeMode::FullAccess,
+                parent_thread_id: Some("t"),
+                inherited: Some(&inherited),
+                runtime_mode: Some(&goat2_contracts::RuntimeMode::FullAccess),
                 is_plan_mode: false,
                 caller_kind: ThreadKind::User,
                 search: "",

@@ -47,4 +47,26 @@ describe("Antigravity quota windows", () => {
     expect(summaryQuotaWindows("claudeAgent", ASIDE_WEEKLY)).toBe(ASIDE_WEEKLY);
     expect(quotaWindowsForModel("claudeAgent", ASIDE_WEEKLY, "claude-opus-5-6")).toBe(ASIDE_WEEKLY);
   });
+
+  it("matches Antigravity windows with explicit modelIds by modelIds rather than window id family", () => {
+    const customForGemini = { id: "model-pool-1", kind: "weekly", label: "Custom", modelIds: ["gemini-4-neon"] };
+    const geminiIdForClaude = { id: "gemini-custom", kind: "weekly", label: "Gemini Custom", modelIds: ["claude-opus-5-5"] };
+    const windows = [w("gemini-weekly"), customForGemini, geminiIdForClaude];
+
+    expect(ids(quotaWindowsForModel("antigravity", windows, "gemini-4-neon"))).toEqual([
+      "gemini-weekly",
+      "model-pool-1",
+    ]);
+    expect(ids(quotaWindowsForModel("antigravity", windows, "claude-opus-5-5"))).toEqual([
+      "gemini-custom",
+    ]);
+    // A model-scoped window with a Gemini id never leaks into an unrelated Gemini model's fallback.
+    expect(ids(quotaWindowsForModel("antigravity", [geminiIdForClaude], "gemini-4-neon"))).toEqual([]);
+    // Carbon keeps its account-level Gemini fallback alongside an explicit per-model window.
+    const carbonScoped = { id: "model-pool-carbon", kind: "weekly", label: "Carbon", modelIds: ["gemini-4-carbon"] };
+    expect(ids(quotaWindowsForModel("antigravity", [w("gemini-weekly"), carbonScoped], "gemini-4-carbon"))).toEqual([
+      "gemini-weekly",
+      "model-pool-carbon",
+    ]);
+  });
 });

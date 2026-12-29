@@ -31,10 +31,11 @@ pub(crate) struct CliPrompt {
 }
 
 impl ExtractedPrompt {
-    /// A `session/prompt` for the Aside of `config`. One on another machine reaches the GOAT there, which does not know
-    /// the turns of this one, so it gets no turn id.
-    pub(crate) fn for_aside(params: &Value, config: &AsideAcpConfig) -> Result<Self, AsideError> {
-        let goat_turn = turn_id::of_prompt(params).filter(|_| config.on_this_machine());
+    /// A `session/prompt` for Aside. The parsed `goatTurn` is kept here and gated at dispatch time:
+    /// Remote Control attaches it only when the resolved host is confirmed to be this machine, and
+    /// the CLI attaches it only when `on_this_machine` is true.
+    pub(crate) fn for_aside(params: &Value, _config: &AsideAcpConfig) -> Result<Self, AsideError> {
+        let goat_turn = turn_id::of_prompt(params);
         Ok(Self {
             goat_turn,
             ..Self::from_params(params)?
@@ -116,10 +117,13 @@ impl ExtractedPrompt {
         }
     }
 
-    /// The text for Remote Control, which takes the images beside it.
-    pub(crate) fn for_remote(&self) -> String {
+    /// The text for Remote Control, which takes the images beside it. Only attaches `goatTurn`
+    /// when the resolved Remote Control host is confirmed to be this local machine.
+    pub(crate) fn for_remote(&self, confirmed_local: bool) -> String {
         let mut text = self.text.clone();
-        self.name_turn(&mut text);
+        if confirmed_local {
+            self.name_turn(&mut text);
+        }
         text
     }
 
@@ -161,7 +165,9 @@ impl ExtractedPrompt {
         if lent.is_some() || self.only_attachments {
             append(&mut text, "\n\n", LOOK_AT_FILES);
         }
-        self.name_turn(&mut text);
+        if on_this_machine {
+            self.name_turn(&mut text);
+        }
         Ok(CliPrompt { text, _lent: lent })
     }
 

@@ -5,7 +5,8 @@
 
 interface QuotaWindow {
   readonly id: string;
-  readonly label?: string;
+  readonly label?: string | undefined;
+  readonly modelIds?: ReadonlyArray<string> | undefined;
 }
 
 const ANTIGRAVITY = "antigravity";
@@ -51,11 +52,22 @@ function limitsModel(window: Pick<QuotaWindow, "id">, model: string | null): boo
   return family === null || quotaFamily(window.id) === family;
 }
 
-/** The windows that can stop the model on an account. Gemini Argon and Carbon count against the other Gemini windows when
- * the account reports none of their own. */
+/** The windows that can stop the model on an account. Windows with explicit `modelIds` match those
+ * models regardless of window `id`; account-level Antigravity windows partition by family, and
+ * Gemini Argon/Carbon fall back to other account-level Gemini windows when none of their own exist. */
 export function quotaWindowsForModel<W extends QuotaWindow>(driver: string, windows: readonly W[], model: string | null): readonly W[] {
   if (isAside(driver)) return [];
   if (driver !== ANTIGRAVITY) return windows;
-  const own = windows.filter((window) => limitsModel(window, model));
-  return own.length > 0 || modelFamily(model) === "shared" ? own : windows.filter(isGemini);
+  const scoped = windows.filter((window) => window.modelIds !== undefined);
+  const account = windows.filter((window) => window.modelIds === undefined);
+  const matchedScoped =
+    model === null ? scoped : scoped.filter((window) => window.modelIds?.includes(model) === true);
+  const ownAccount = account.filter((window) => limitsModel(window, model));
+  const matchedAccount =
+    ownAccount.length > 0 || modelFamily(model) === "shared"
+      ? ownAccount
+      : account.filter(isGemini);
+  if (matchedScoped.length === 0) return matchedAccount;
+  const matched = new Set<W>([...matchedAccount, ...matchedScoped]);
+  return windows.filter((window) => matched.has(window));
 }

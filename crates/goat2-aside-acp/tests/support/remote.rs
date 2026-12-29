@@ -102,7 +102,29 @@ impl Remote {
         .await
     }
 
+    #[allow(dead_code)]
+    pub async fn with_hosts(hosts: Value) -> Self {
+        Self::with_models_and_hosts(
+            json!([{
+                "id": "normal", "name": "Normal", "provider": "aside", "reasoning": true,
+                "contextWindow": 200000
+            }]),
+            hosts,
+        )
+        .await
+    }
+
     pub async fn with_models(models: Value) -> Self {
+        let hosts = json!({ "hosts": [{
+            "id": "host-1",
+            "deviceName": test_local_hostname(),
+            "online": true,
+            "remoteControlEnabled": true
+        }] });
+        Self::with_models_and_hosts(models, hosts).await
+    }
+
+    async fn with_models_and_hosts(models: Value, hosts: Value) -> Self {
         let (received_tx, received) = mpsc::unbounded_channel::<Value>();
         let (send, to_send) = mpsc::unbounded_channel::<Value>();
         let to_send = Arc::new(tokio::sync::Mutex::new(to_send));
@@ -110,8 +132,6 @@ impl Remote {
         let calls = Arc::new(Mutex::new(Vec::new()));
         let sockets = Arc::new(AtomicUsize::new(0));
         let held = watch::Sender::new(false);
-        let hosts =
-            json!({ "hosts": [{ "id": "host-1", "online": true, "remoteControlEnabled": true }] });
         let call = {
             let (session, calls) = (Arc::clone(&session), Arc::clone(&calls));
             let held = held.subscribe();
@@ -276,5 +296,20 @@ impl Drop for Remote {
     fn drop(&mut self) {
         self.hold_updates(false);
         self.server.abort();
+    }
+}
+
+pub fn test_local_hostname() -> String {
+    #[cfg(unix)]
+    {
+        let out = std::process::Command::new("hostname")
+            .output()
+            .expect("hostname command");
+        assert!(out.status.success(), "hostname failed");
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    }
+    #[cfg(windows)]
+    {
+        std::env::var("COMPUTERNAME").expect("COMPUTERNAME")
     }
 }
