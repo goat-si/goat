@@ -7,7 +7,7 @@ use goat2_engine_api::{
     EngineError, EngineEvent, EngineFactory, TextGenerationRequest, TurnSettings,
 };
 use goat2_engine_sdk::pi::PiFactory;
-use omo_rpc_support::{Host, engine, model, next, opened, settled, turn, ui};
+use omo_rpc_support::{Host, engine, model, next, opened, settled, ui};
 use serde_json::{Value, json};
 use std::time::Duration;
 
