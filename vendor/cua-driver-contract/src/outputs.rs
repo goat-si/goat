@@ -68,6 +68,39 @@ impl ErrorDisposition {
     }
 }
 
+/// What the caller of a failed call should do next.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EscalationDisposition {
+    Retry,
+    AskUser,
+    UseDifferentTool,
+    Stop,
+}
+
+/// Added to every error result. Success results have closed schemas and
+/// never carry it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ErrorOutcome {
+    pub escalation_disposition: EscalationDisposition,
+    /// False only when it is proved that the requested action was not sent.
+    /// A scroll that brought its target into view may still have run, which
+    /// `disposition` then reports as unknown delivery.
+    pub request_may_have_been_delivered: bool,
+}
+
+/// Where a failed call spent its time, in milliseconds. Added to error
+/// results as `phases_ms`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActionPhasesMs {
+    /// Checks, consent and waiting for other calls, before the tool ran.
+    pub admission: u64,
+    /// The tool itself. Absent when the call was refused before it ran.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dispatch: Option<u64>,
+    pub total: u64,
+}
+
 /// Derive only from evidence common to all tools; refusal markers and codes
 /// alone do not prove that input was not dispatched.
 pub fn derive_error_disposition(structured: &Value, read_only: Option<bool>) -> ErrorDisposition {

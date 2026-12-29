@@ -1,6 +1,7 @@
 //! Host side of the shared frame file (`shm_ring_8mib/1`, driver/window_reads.rs): pictures a driver leaves in
-//! an 8 MiB file in its private state folder, so they need not travel over the socket as text. No released
-//! driver writes one yet. This is the layout a driver must write.
+//! an 8 MiB file in its private state folder, so they need not travel over the socket as text. Drivers from
+//! `0.79.2-goat.8` onward advertise and write this file when a private state folder is configured. This is the
+//! layout a driver must write.
 //!
 //! All numbers are little endian. The file is exactly [RING_BYTES] long for as long as the daemon runs.
 //!
