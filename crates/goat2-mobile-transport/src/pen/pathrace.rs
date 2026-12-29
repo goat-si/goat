@@ -5,8 +5,8 @@
 
 use crate::pen::wire::{close_code, is_allowed_qr_direct_ip, relay_key};
 use goat2_pen_proto::relay_roles::{RelayRole, RelayRoles};
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -780,7 +780,3 @@ pub const fn primary_head_start() -> Duration {
 pub const fn fallback_head_start() -> Duration {
     Duration::from_millis(DEFAULT_FALLBACK_HEAD_START_MS)
 }
-
-/// Keep unused `BTreeMap` / `Ipv6Addr` imports clean if needed later.
-#[allow(dead_code)]
-fn _type_anchor(_: Option<BTreeMap<String, Ipv6Addr>>) {}
