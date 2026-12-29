@@ -2,6 +2,7 @@ import { UpdateDiagnostic } from "./UpdateDiagnostic.ts";
 import { readFileSync } from "node:fs";
 import { mkdir, readFile, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
+import { getErrnoCode } from "./errnoCode.ts";
 import type { DesktopUpdateChannel } from "./updateChannels.ts";
 import type { DesktopUpdateReleaseNote } from "./releaseNotes.ts";
 import type { ConfirmUpdateWorkspaceResult, DesktopUpdateState } from "./updateMachine.ts";
@@ -45,12 +46,6 @@ function parsePendingUpdate(raw: unknown): PendingUpdate | null {
     return null;
   }
   return { version, channel, downloadedAt };
-}
-
-function getErrnoCode(error: unknown): string | undefined {
-  if (typeof error !== "object" || error === null) return undefined;
-  const code = (error as NodeJS.ErrnoException).code;
-  return typeof code === "string" ? code : undefined;
 }
 
 async function writeFileAtomically(directory: string, filename: string, content: string): Promise<void> {

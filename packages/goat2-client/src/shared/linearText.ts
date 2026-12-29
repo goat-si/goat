@@ -26,6 +26,17 @@ export function isJsWhitespace(ch: string): boolean {
   return ch.length === 1 && JS_WHITESPACE.includes(ch);
 }
 
+/** The index of the first character at or after from that is not JavaScript whitespace. */
+export function skipWhitespace(text: string, from: number, meter?: LinearScanMeter): number {
+  let end = from;
+  while (end < text.length) {
+    visit(meter);
+    if (!isJsWhitespace(text.charAt(end))) break;
+    end += 1;
+  }
+  return end;
+}
+
 /** The index where the trailing run of set characters starts (text.length when the text does not end in one). */
 export function trailingRunStart(text: string, set: CharClass, meter?: LinearScanMeter): number {
   let start = text.length;

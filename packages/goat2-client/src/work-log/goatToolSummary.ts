@@ -1,4 +1,6 @@
 // Parity-Pair: crates/goat2-client-core/src/thread_control/tool_failure.rs
+import { recordOrUndefined as asRecord } from "../shared/records.ts";
+
 export type GoatMcpToolSummaryAction =
   | "capabilities"
   | "delegate"
@@ -108,12 +110,6 @@ export interface GoatToolSummaryCall {
   readonly input: unknown;
   readonly output: unknown;
   readonly outcome: "completed" | "failed" | "unfinished";
-}
-
-function asRecord(value: unknown): Record<string, unknown> | undefined {
-  return value !== null && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : undefined;
 }
 
 function id(value: unknown): string | undefined {

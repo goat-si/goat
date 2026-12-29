@@ -1,4 +1,4 @@
-import { isJsWhitespace, NextCharIndex, type LinearScanMeter } from "./linearText.ts";
+import { NextCharIndex, skipWhitespace, type LinearScanMeter } from "./linearText.ts";
 
 function required<T>(value: T | undefined): T {
   if (value === undefined) throw new Error("Missing diff ordering entry");
@@ -100,16 +100,6 @@ function isAsciiWord(char: string): boolean {
     (code >= 97 && code <= 122) ||
     code === 95
   );
-}
-
-function skipWhitespace(text: string, from: number, meter?: LinearScanMeter): number {
-  let end = from;
-  while (end < text.length) {
-    if (meter) meter.steps += 1;
-    if (!isJsWhitespace(text.charAt(end))) break;
-    end += 1;
-  }
-  return end;
 }
 
 /**

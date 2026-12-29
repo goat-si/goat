@@ -34,7 +34,7 @@ function joinWorkspacePath(workspaceRoot: string, relativePath: string): string 
 }
 
 /** Rendering is not a click, so a network path loads only from the project's own share. */
-function hostFileSource(
+export function hostFileSource(
   path: string,
   workspaceRoot: string | null | undefined,
 ): MarkdownImageSource {

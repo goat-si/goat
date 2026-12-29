@@ -21,6 +21,7 @@ import type {
   GenUiTextStyle,
   GenUiTone,
 } from "@goat2/contracts-rs";
+import { isRecord as isPlainObject } from "../shared/records.ts";
 
 // This package builds without DOM or Node types; browser, Electron and Hermes provide this encoder.
 declare const TextEncoder: new () => { encode(input: string): Uint8Array };
@@ -91,10 +92,6 @@ class GenUiReject extends Error {
 
 function fail(code: string, message: string): never {
   throw new GenUiReject(code, message);
-}
-
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 export function isValidGenUiIdentifier(value: unknown): value is string {

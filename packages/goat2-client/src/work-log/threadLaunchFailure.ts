@@ -1,3 +1,5 @@
+import { recordOrUndefined as asRecord } from "../shared/records.ts";
+
 const TITLE_MAX_CHARS = 60;
 const HOST_MAX_CHARS = 40;
 const REASON_MAX_CHARS = 80;
@@ -9,12 +11,6 @@ const SECRET_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
   [/([a-z][a-z0-9+.-]*:\/\/[^/\s:@]+:)[^@\s/]+(@)/giu, "$1[REDACTED]$2"],
   [/\b(?:sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{20,}|AKIA[0-9A-Z]{16})\b/gu, "[REDACTED]"],
 ];
-
-function asRecord(value: unknown): Record<string, unknown> | undefined {
-  return value !== null && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : undefined;
-}
 
 function redactInlineSecrets(text: string): string {
   let out = text;
