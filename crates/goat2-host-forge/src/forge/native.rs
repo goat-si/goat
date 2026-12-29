@@ -17,7 +17,7 @@ mod selection;
 #[cfg(test)]
 pub(crate) mod replay;
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) fn github_test_backend(origin: &str) -> std::sync::Arc<dyn NativeForgeBackend> {
     providers::github_test_backend(origin)
 }

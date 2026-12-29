@@ -30,7 +30,7 @@ pub(super) fn build(
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(super) fn github_test_backend(origin: &str) -> Arc<dyn NativeForgeBackend> {
     Arc::new(github::testkit::backend(origin, None))
 }

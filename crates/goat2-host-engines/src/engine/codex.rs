@@ -377,6 +377,7 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    #[cfg(unix)]
     fn image(path: &str) -> ChatAttachment {
         ChatAttachment {
             kind: ChatAttachmentType::Image,

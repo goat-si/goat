@@ -197,7 +197,7 @@ async fn submit_grok_key(
 async fn grok_sign_in_verifies_key_stores_0600_injects_into_session_and_logout_removes_it() {
     let (valid_key, bad_key) = ("xai-valid-test-key-999", "xai-bad-secret");
     let dir = tempfile::tempdir().unwrap();
-    let (factory, auth, creds_dir) =
+    let (factory, auth, _creds_dir) =
         grok_factory(dir.path(), start_mock_xai_server(valid_key).await);
 
     assert!(factory.setup().can_authenticate);
@@ -238,7 +238,7 @@ async fn grok_sign_in_verifies_key_stores_0600_injects_into_session_and_logout_r
     let key_path = auth.credential_path("grok");
     #[cfg(unix)]
     {
-        assert_eq!(file_mode(&creds_dir), 0o700);
+        assert_eq!(file_mode(&_creds_dir), 0o700);
         assert_eq!(file_mode(&key_path), 0o600);
     }
     assert!(!format!("{auth:?}").contains(valid_key));
