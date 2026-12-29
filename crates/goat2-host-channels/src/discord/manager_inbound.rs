@@ -249,8 +249,18 @@ impl DiscordChannelManager {
             return Ok(DiscordIngestOutcome::RejectedStaleLease { error });
         }
 
-        // 2. Drop bot / self-echo messages immediately.
-        if event.author_is_bot
+        // Never treat automation as a linked identity or interaction.
+        let bot_question = record
+            .bot_user_id
+            .as_deref()
+            .and_then(|id| super::bot_mentions::question(&event.text, id));
+        if (event.author_is_bot
+            && (bot_question.is_none()
+                || event.is_direct_message
+                || event.guild_id.as_deref().is_none_or(str::is_empty)
+                || event.interaction_id.is_some()
+                || event.has_attachments
+                || event.message_id.as_deref().is_none_or(str::is_empty)))
             || record
                 .bot_user_id
                 .as_deref()
@@ -321,7 +331,7 @@ impl DiscordChannelManager {
                 };
             }
             LinkCommandMatch::Malformed => {
-                let conversation_key = build_conversation_key(
+                let mut conversation_key = build_conversation_key(
                     event.guild_id.as_deref(),
                     channel_id,
                     event.discord_thread_id.as_deref(),
@@ -354,15 +364,19 @@ impl DiscordChannelManager {
 
         // 5. Identity authorization (`Linked` default; `Workspace` never admits unlinked DMs because
         //    DMs carry no guild membership proof).
-        let link = self
-            .store()
-            .lookup_user_link(&event.connection_id, user_id)?;
+        let link = if event.author_is_bot {
+            None
+        } else {
+            self.store()
+                .lookup_user_link(&event.connection_id, user_id)?
+        };
         let requested_mode = event
             .requested_runtime_mode
             .clone()
             .unwrap_or(RuntimeMode::FullAccess);
         let (goat_account_id, linked, linked_display_name, effective_runtime_mode) =
             match (record.auth_mode, link) {
+                _ if event.author_is_bot => (None, false, None, RuntimeMode::ApprovalRequired),
                 (_, Some(linked_user)) => (
                     Some(linked_user.account_id),
                     true,
@@ -399,6 +413,9 @@ impl DiscordChannelManager {
             event.discord_thread_id.as_deref(),
             event.is_direct_message,
         );
+        if event.author_is_bot {
+            conversation_key.push_str(&format!(":automation:{user_id}"));
+        }
         let (normalized_text, start_new_conversation) = match parse_discord_prompt_command(
             &event.text,
         ) {
@@ -420,9 +437,26 @@ impl DiscordChannelManager {
                 }
                 (rest.to_owned(), true)
             }
+            PromptCommandMatch::Plain if event.author_is_bot => (
+                format!(
+                    "External Discord automation question: {}",
+                    bot_question.unwrap_or_default()
+                ),
+                false,
+            ),
             PromptCommandMatch::Plain => (event.text.clone(), false),
         };
 
+        if !self.bot_mentions.lock().is_ok_and(|mut policy| {
+            policy.admit(
+                &event.connection_id,
+                event.discord_thread_id.as_deref().unwrap_or(channel_id),
+                event.author_is_bot.then_some(user_id),
+                now_ms,
+            )
+        }) {
+            return Ok(DiscordIngestOutcome::OwnMessage);
+        }
         let existing_conv = if start_new_conversation {
             None
         } else {

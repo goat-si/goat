@@ -323,6 +323,37 @@ async fn admission_enforces_linked_default_workspace_ceiling_dedup_and_pinned_de
     .unwrap();
     let lease = mgr.leases().acquire("disc-1", "mac-host-1", 1_000).unwrap();
 
+    let mut bot = sample_event("disc-1", lease.lease_seq, "automation", "22");
+    bot.channel_id = "11".into();
+    bot.author_is_bot = true;
+    bot.text = "<@bot-1> status?".into();
+    bot.requested_runtime_mode = Some(RuntimeMode::FullAccess);
+    assert_eq!(
+        mgr.admit_event(bot.clone(), None, 1010).unwrap(),
+        DiscordIngestOutcome::OwnMessage
+    );
+    *mgr.bot_mentions.lock().unwrap() = super::bot_mentions::Policy::from_config("disc-1:11:22");
+    for text in ["<@bot-1> /approve", "/link secret", "> <@bot-1> quote"] {
+        let mut denied = bot.clone();
+        denied.text = text.into();
+        assert_eq!(
+            mgr.admit_event(denied, None, 1020).unwrap(),
+            DiscordIngestOutcome::OwnMessage
+        );
+    }
+    let DiscordIngestOutcome::Accepted(input) = mgr.admit_event(bot.clone(), None, 1030).unwrap()
+    else {
+        panic!("expected automation question")
+    };
+    assert!(!input.linked && input.goat_account_id.is_none());
+    assert_eq!(input.effective_runtime_mode, RuntimeMode::ApprovalRequired);
+    assert_eq!(input.conversation_key, "guild-1:11:automation:22");
+    mgr.commit_admitted(&input.dedup_keys, 1040).unwrap();
+    assert!(matches!(
+        mgr.admit_event(bot, None, 1050).unwrap(),
+        DiscordIngestOutcome::Duplicate { .. }
+    ));
+
     let denied = mgr
         .admit_event(
             sample_event("disc-1", lease.lease_seq, "m1", "u-unlinked"),

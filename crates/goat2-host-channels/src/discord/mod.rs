@@ -3,6 +3,7 @@
 //! `DiscordChannelManager` supporting both 1-Click OAuth Managed and BYOB Bot Token modes.
 
 mod auth_store;
+mod bot_mentions;
 pub mod config_store;
 pub mod format;
 pub mod gateway;

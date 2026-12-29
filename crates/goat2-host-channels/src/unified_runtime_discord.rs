@@ -142,10 +142,11 @@ pub(super) fn spawn_discord_byob_worker(
                         msg.thread_id.as_deref(),
                         msg.guild_id.is_none(),
                     );
-                    if let Ok(Some(conv)) = d_in
-                        .discord
-                        .store()
-                        .get_conversation_by_key(&c_in, &conv_key)
+                    if !msg.author_is_bot
+                        && let Ok(Some(conv)) = d_in
+                            .discord
+                            .store()
+                            .get_conversation_by_key(&c_in, &conv_key)
                     {
                         d_in.discord_interactions
                             .evict_edited_for_thread(&conv.thread_id);

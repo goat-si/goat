@@ -147,6 +147,7 @@ pub struct DiscordChannelManager {
     secret_store: Arc<dyn SecretStore>,
     leases: Arc<DiscordLeaseCoordinator>,
     api: Arc<dyn DiscordApiClient>,
+    pub(super) bot_mentions: Mutex<super::bot_mentions::Policy>,
     statuses: Mutex<BTreeMap<String, ChannelConnectionStatus>>,
     reconnect_attempts: Mutex<BTreeMap<String, u32>>,
 }
@@ -174,6 +175,9 @@ impl DiscordChannelManager {
             secret_store,
             leases,
             api,
+            bot_mentions: Mutex::new(super::bot_mentions::Policy::from_config(
+                &std::env::var("GOAT_DISCORD_BOT_MENTIONS").unwrap_or_default(),
+            )),
             statuses: Mutex::new(initial_statuses),
             reconnect_attempts: Mutex::new(BTreeMap::new()),
         }
