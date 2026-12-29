@@ -296,12 +296,18 @@ pub async fn check_fx_provider_status(
         );
     }
     let timeout = resolve_provider_probe_timeout("fx", AUTH_PROBE_TIMEOUT_MS, &environment);
-    let status = read_json(&program, &["status", "--json"], &probe_env, timeout)
-        .await
-        .and_then(|out| decode_fx_status(&out));
-    let listed = read_json(&program, &["models", "--json"], &probe_env, timeout)
-        .await
-        .and_then(|out| decode_fx_models(&out));
+    let (status, listed) = tokio::join!(
+        async {
+            read_json(&program, &["status", "--json"], &probe_env, timeout)
+                .await
+                .and_then(|out| decode_fx_status(&out))
+        },
+        async {
+            read_json(&program, &["models", "--json"], &probe_env, timeout)
+                .await
+                .and_then(|out| decode_fx_models(&out))
+        },
+    );
     let auth = fx_auth(status.as_ref().and_then(|s| s.auth.as_deref()));
     let default_model = status
         .as_ref()
@@ -335,8 +341,13 @@ pub async fn check_fx_provider_status(
                 .then(|| fx_full_access_note().to_owned()),
         ),
     };
+    let skills = if auth.status == ServerProviderAuthStatus::Authenticated {
+        super::machine_skills(factory, config, &program).await
+    } else {
+        None
+    };
     ProviderProbeResult {
-        skills: super::machine_skills(factory, config, &program).await,
+        skills,
         ..snapshot(
             true,
             binary_path,

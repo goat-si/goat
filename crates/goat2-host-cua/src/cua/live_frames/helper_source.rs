@@ -70,6 +70,74 @@ async fn cleanup_failed_start(
     let _ = finish_stderr_drain(stderr_task).await;
 }
 
+/// Reads one `\n`-delimited line from `reader` into `buf` without ever growing `buf` past
+/// `max_bytes + 1`. Returns:
+/// - `Ok(Some(true))` when a line fitting within `max_bytes` was placed in `buf` (without `\r\n`),
+/// - `Ok(Some(false))` when the line exceeded `max_bytes` (its remainder through `\n` was drained),
+/// - `Ok(None)` on EOF.
+async fn read_bounded_line<R: tokio::io::AsyncBufRead + Unpin>(
+    reader: &mut R,
+    buf: &mut Vec<u8>,
+    max_bytes: usize,
+) -> std::io::Result<Option<bool>> {
+    buf.clear();
+    let mut oversized = false;
+    loop {
+        let available = reader.fill_buf().await?;
+        if available.is_empty() {
+            if buf.is_empty() && !oversized {
+                return Ok(None);
+            }
+            if !oversized && buf.last() == Some(&b'\r') {
+                buf.pop();
+            }
+            return Ok(Some(!oversized));
+        }
+        let newline_pos = available.iter().position(|&b| b == b'\n');
+        let chunk = match newline_pos {
+            Some(idx) => &available[..idx],
+            None => available,
+        };
+        if !oversized {
+            let trimmed_chunk = if newline_pos.is_some() && chunk.last() == Some(&b'\r') {
+                &chunk[..chunk.len() - 1]
+            } else {
+                chunk
+            };
+            // Allow one extra byte when `\r` sits at the boundary before a `\n` in the next read.
+            let limit = if newline_pos.is_some() {
+                max_bytes
+            } else {
+                max_bytes.saturating_add(1)
+            };
+            if buf.len().saturating_add(trimmed_chunk.len()) > limit {
+                oversized = true;
+                buf.clear();
+            } else {
+                buf.extend_from_slice(trimmed_chunk);
+            }
+        }
+        let chunk_empty = chunk.is_empty();
+        let consume = match newline_pos {
+            Some(idx) => idx + 1,
+            None => available.len(),
+        };
+        reader.consume(consume);
+        if newline_pos.is_some() {
+            if !oversized {
+                if buf.last() == Some(&b'\r') && chunk_empty {
+                    buf.pop();
+                }
+                if buf.len() > max_bytes {
+                    oversized = true;
+                    buf.clear();
+                }
+            }
+            return Ok(Some(!oversized));
+        }
+    }
+}
+
 impl RunningHelperFrames {
     async fn shutdown(mut self, stop_frames_id: u64) {
         self.intentional_stop.store(true, Ordering::Release);
@@ -185,9 +253,15 @@ impl HelperFrameSource {
             return Err("helper stdout unavailable".into());
         };
 
-        let mut lines = BufReader::new(stdout).lines();
-        let hello_line = match tokio::time::timeout(HELPER_RPC_TIMEOUT, lines.next_line()).await {
-            Ok(Ok(Some(line))) => line,
+        let mut reader = BufReader::new(stdout);
+        let mut line_buf = Vec::with_capacity(4096);
+        let hello_ok = match tokio::time::timeout(
+            HELPER_RPC_TIMEOUT,
+            read_bounded_line(&mut reader, &mut line_buf, MAX_HELPER_LINE_BYTES),
+        )
+        .await
+        {
+            Ok(Ok(Some(fits))) => fits,
             Ok(Ok(None)) | Ok(Err(_)) => {
                 cleanup_failed_start(Some(stdin), child, stderr_task).await;
                 return Err("helper exited before hello".into());
@@ -197,11 +271,11 @@ impl HelperFrameSource {
                 return Err("helper hello timed out".into());
             }
         };
-        if hello_line.len() > MAX_HELPER_LINE_BYTES {
+        if !hello_ok {
             cleanup_failed_start(Some(stdin), child, stderr_task).await;
             return Err("helper hello exceeded limit".into());
         }
-        let Ok(hello) = serde_json::from_str::<Value>(&hello_line) else {
+        let Ok(hello) = serde_json::from_slice::<Value>(&line_buf) else {
             cleanup_failed_start(Some(stdin), child, stderr_task).await;
             return Err("invalid helper hello JSON".into());
         };
@@ -257,11 +331,13 @@ impl HelperFrameSource {
         let reader_stop = intentional_stop.clone();
         let reader_session = self.session.clone();
         let reader_task = tokio::spawn(async move {
-            while let Ok(Some(line)) = lines.next_line().await {
-                if line.len() > MAX_HELPER_LINE_BYTES {
+            while let Ok(Some(fits)) =
+                read_bounded_line(&mut reader, &mut line_buf, MAX_HELPER_LINE_BYTES).await
+            {
+                if !fits {
                     continue;
                 }
-                let Ok(value) = serde_json::from_str::<Value>(&line) else {
+                let Ok(value) = serde_json::from_slice::<Value>(&line_buf) else {
                     continue;
                 };
                 if let Some(id) = value.get("id").and_then(Value::as_str) {

@@ -6,13 +6,15 @@
 //! pause or revoke a live view over the agent's own click.
 
 #[cfg(any(target_os = "linux", target_os = "windows"))]
+use std::sync::atomic::AtomicBool;
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 use std::sync::{Arc, Condvar, Mutex};
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 use std::time::{Duration, Instant};
 
 use super::InputKind;
 #[cfg(any(target_os = "linux", target_os = "windows"))]
-use super::{POLL, PollStop, PolledKind, polling_loop, wall_millis};
+use super::{AliveGuard, POLL, PollStop, PolledKind, polling_loop, wall_millis};
 
 /// The kinds a single-clock event may be.
 pub const EITHER: &[InputKind] = &[InputKind::Keyboard, InputKind::Pointer];
@@ -38,20 +40,25 @@ pub(super) trait AnySource {
     fn seconds_since_input(&mut self) -> Option<f64>;
 }
 
-/// Opens the source on the polling thread and polls it every [POLL] until the monitor is dropped
-/// or the source is lost; None when the source does not open within 5 s. A worker whose start was
-/// given up on sees its ready message refused and closes the source without polling.
+/// Opens the source on the polling thread and polls it every [POLL] until the monitor is dropped,
+/// `keep_running` returns `false`, or the source is lost; None when the source does not open
+/// within 5 s. A worker whose start was given up on sees its ready message refused and closes the
+/// source without polling.
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 pub(super) fn start_any_input<S: AnySource>(
     open: impl FnOnce() -> Option<S> + Send + 'static,
+    keep_running: impl Fn() -> bool + Send + 'static,
     report: impl Fn(i64, &'static [InputKind]) + Send + 'static,
-) -> Option<PollStop> {
+) -> Option<(PollStop, Arc<AtomicBool>)> {
     let stop = PollStop(Arc::new((Mutex::new(false), Condvar::new())));
+    let alive = Arc::new(AtomicBool::new(true));
     let thread_stop = stop.0.clone();
+    let thread_alive = alive.clone();
     let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel(0);
     std::thread::Builder::new()
         .name("cua-human-input".into())
         .spawn(move || {
+            let _alive_guard = AliveGuard(thread_alive);
             let Some(mut source) = open() else {
                 let _ = ready_tx.send(false);
                 return;
@@ -74,8 +81,8 @@ pub(super) fn start_any_input<S: AnySource>(
                 POLL,
                 || {},
                 || {
-                    if lost {
-                        return;
+                    if lost || !keep_running() {
+                        return false;
                     }
                     let before = epoch.elapsed().as_secs_f64();
                     let Some(s) = source.seconds_since_input() else {
@@ -87,19 +94,20 @@ pub(super) fn start_any_input<S: AnySource>(
                         let (lock, wake) = &*stop_on_loss;
                         *lock.lock().unwrap_or_else(|e| e.into_inner()) = true;
                         wake.notify_all();
-                        return;
+                        return false;
                     };
                     let after = epoch.elapsed().as_secs_f64();
                     if let Some(event_mono) = state.poll_bracketed(before, after, s) {
                         let age_ms = ((after - event_mono).max(0.0) * 1000.0).round() as i64;
                         report(wall_millis().saturating_sub(age_ms), EITHER);
                     }
+                    true
                 },
             );
         })
         .ok()?;
     match ready_rx.recv_timeout(Duration::from_secs(5)) {
-        Ok(true) => Some(stop),
+        Ok(true) => Some((stop, alive)),
         _ => None,
     }
 }

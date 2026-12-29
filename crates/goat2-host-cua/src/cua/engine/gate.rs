@@ -201,7 +201,9 @@ impl CuaAppEngine {
             inner.monitor = None;
             return;
         }
-        if (ORDINARY_INPUT_PAUSES || for_live_control) && inner.monitor.is_none() {
+        if (ORDINARY_INPUT_PAUSES || for_live_control)
+            && inner.monitor.as_ref().is_none_or(|m| !m.is_alive())
+        {
             let (pause, active) = (self.pause.clone(), self.active_until.clone());
             let window_yield = self.window_yield.clone();
             let cursor_phases = self.cursor_phases.clone();
@@ -209,30 +211,41 @@ impl CuaAppEngine {
             let active_kill = self.active_kill.clone();
             let overlay_bridge = self.overlay_bridge.clone();
             let live_control_state = self.live_control_state.clone();
-            inner.monitor = crate::cua::human_input::InputMonitor::start(move |at, kinds| {
-                // Keep `ORDINARY_INPUT_PAUSES == false` semantics intact when no desktop live-view
-                // takeover lease is held, while ALWAYS enforcing local human priority during takeover.
-                if !ORDINARY_INPUT_PAUSES && !live_control_state.has_any_lease() {
-                    return;
-                }
-                if record_monitored_human_input(
-                    &pause,
-                    &window_yield,
-                    &cursor_phases,
-                    &active_cursor_targets,
-                    &active,
-                    &live_control_state,
-                    MonitoredHumanEvent {
-                        now: now_ms(),
-                        at,
-                        kinds,
-                    },
-                ) {
-                    let mut bridge = overlay_bridge.lock().unwrap_or_else(|e| e.into_inner());
-                    bridge.clear_active_for_suppression();
-                    hide_active_overlay_with_reason(&active_kill, "human_input");
-                }
-            });
+            let keep_running_state = self.live_control_state.clone();
+            // Brief startup grace ensures `take_control_as` (which arms the monitor right before
+            // inserting the lease) can never race the first 25 ms poll tick before the lease lands.
+            let started_at = std::time::Instant::now();
+            inner.monitor = crate::cua::human_input::InputMonitor::start_while(
+                move || {
+                    ORDINARY_INPUT_PAUSES
+                        || keep_running_state.has_any_lease()
+                        || started_at.elapsed() < Duration::from_secs(2)
+                },
+                move |at, kinds| {
+                    // Keep `ORDINARY_INPUT_PAUSES == false` semantics intact when no desktop live-view
+                    // takeover lease is held, while ALWAYS enforcing local human priority during takeover.
+                    if !ORDINARY_INPUT_PAUSES && !live_control_state.has_any_lease() {
+                        return;
+                    }
+                    if record_monitored_human_input(
+                        &pause,
+                        &window_yield,
+                        &cursor_phases,
+                        &active_cursor_targets,
+                        &active,
+                        &live_control_state,
+                        MonitoredHumanEvent {
+                            now: now_ms(),
+                            at,
+                            kinds,
+                        },
+                    ) {
+                        let mut bridge = overlay_bridge.lock().unwrap_or_else(|e| e.into_inner());
+                        bridge.clear_active_for_suppression();
+                        hide_active_overlay_with_reason(&active_kill, "human_input");
+                    }
+                },
+            );
             if inner.monitor.is_none() {
                 tracing::warn!(target: "goat2_host::cua", "human-input monitor did not start");
             }

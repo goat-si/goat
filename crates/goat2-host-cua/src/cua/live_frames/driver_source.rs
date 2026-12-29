@@ -33,7 +33,7 @@ use super::super::driver::{
     CuaDriver, DriverCallbacks, DriverLaunch, EnvelopeReply, image_size, is_driver_connection_lost,
 };
 use super::super::manifest::{admitted_app_from_id, capability_manifest};
-use super::png_to_jpeg::transcode_png_to_jpeg_bounded;
+use super::png_to_jpeg::{clear_transcode_memo, transcode_png_to_jpeg_bounded};
 use super::{CaptureTarget, FrameCaptureSource, HelperFrameMessage, wall_ms};
 
 /// Per-frame capture deadline so a wedged target window cannot stall the polling loop forever.
@@ -464,6 +464,7 @@ impl FrameCaptureSource for DriverFrameSource {
     ) -> Result<(), String> {
         self.stop_loop().await;
         if targets.is_empty() {
+            clear_transcode_memo();
             self.backend.shutdown().await;
             return Ok(());
         }
@@ -519,7 +520,18 @@ impl FrameCaptureSource for DriverFrameSource {
 
                     match capture {
                         Ok(RawCaptureOutcome::Image(bytes)) => {
-                            let msg = encode_capture_message(frames_id, target, &bytes);
+                            let target_clone = target.clone();
+                            let msg = tokio::task::spawn_blocking(move || {
+                                encode_capture_message(frames_id, &target_clone, &bytes)
+                            })
+                            .await
+                            .unwrap_or_else(|_| {
+                                HelperFrameMessage::Unavailable {
+                                    frames_id,
+                                    key: target.key.clone(),
+                                    reason: PreviewFrameNoPicture::CaptureFailed,
+                                }
+                            });
                             if sink.send(msg).is_err() {
                                 break 'poll;
                             }
@@ -623,6 +635,7 @@ impl FrameCaptureSource for DriverFrameSource {
     async fn stop(&self) {
         self.cancel_pending();
         self.stop_loop().await;
+        clear_transcode_memo();
         self.backend.shutdown().await;
     }
 }

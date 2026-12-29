@@ -603,10 +603,9 @@ impl Inner {
                 .or_default()
                 .record_dropped(target_id, bound.bundle_id.clone(), bound.window_id, reason);
         }
-        self.observations
-            .entry(thread.clone())
-            .or_default()
-            .evict_target(target_id);
+        if let Some(obs) = self.observations.get_mut(thread) {
+            obs.evict_target(target_id);
+        }
         removed
     }
 
@@ -620,6 +619,7 @@ impl Inner {
         for id in ids {
             self.drop_bound_target(thread, &id, reason);
         }
+        self.observations.remove(thread);
         self.cell_trackers.retain(|(t, _), _| t != thread);
         self.bound_windows_cache.retain(|(t, _), _| t != thread);
     }

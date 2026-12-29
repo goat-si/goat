@@ -682,8 +682,16 @@ impl BgProcessManager {
                 .unwrap_or_default()
         };
         let count = running.len();
+        let mut stops = tokio::task::JoinSet::new();
         for entry in running {
-            stop_entry(&entry).await;
+            stops.spawn(async move {
+                stop_entry(&entry).await;
+            });
+        }
+        while stops.join_next().await.is_some() {}
+        {
+            let mut reg = lock_or_recover(&self.registry);
+            prune_ended_entries(&mut reg, thread_id);
         }
         count
     }
@@ -699,9 +707,13 @@ impl BgProcessManager {
                 .cloned()
                 .collect()
         };
+        let mut stops = tokio::task::JoinSet::new();
         for entry in running {
-            stop_entry(&entry).await;
+            stops.spawn(async move {
+                stop_entry(&entry).await;
+            });
         }
+        while stops.join_next().await.is_some() {}
     }
 
     fn find_owned(
@@ -839,35 +851,65 @@ fn prepare_log_path(data_dir: &Path, thread_id: &ThreadId, process_id: &str) -> 
     Some(dir.join(format!("{process_id}.log")))
 }
 
+/// Maximum ended background process entries retained across all threads host-wide so finished
+/// threads cannot accumulate unbounded 64 KiB `HeadTailBuffer`s over a long host uptime.
+const MAX_GLOBAL_ENDED_ENTRIES: usize = 256;
+
 fn prune_ended_entries(reg: &mut Registry, thread_id: &ThreadId) {
-    let Some(ids) = reg.by_thread.get_mut(thread_id) else {
-        return;
-    };
-    let mut ended_indices = Vec::new();
-    for (idx, id) in ids.iter().enumerate() {
-        if reg.entries.get(id).is_some_and(|e| !e.is_running()) {
-            ended_indices.push(idx);
+    let mut removed_ids = Vec::new();
+    if let Some(ids) = reg.by_thread.get_mut(thread_id) {
+        let mut ended_indices = Vec::new();
+        for (idx, id) in ids.iter().enumerate() {
+            if reg.entries.get(id).is_some_and(|e| !e.is_running()) {
+                ended_indices.push(idx);
+            }
         }
-    }
-    let excess = ended_indices
-        .len()
-        .saturating_sub(MAX_RECENT_ENDED_PER_THREAD);
-    if excess == 0 {
-        return;
-    }
-    let mut removed_ids = Vec::with_capacity(excess);
-    for &idx in ended_indices.iter().take(excess).rev() {
-        if let Some(id) = ids.remove(idx) {
-            removed_ids.push(id);
+        let excess = ended_indices
+            .len()
+            .saturating_sub(MAX_RECENT_ENDED_PER_THREAD);
+        for &idx in ended_indices.iter().take(excess).rev() {
+            if let Some(id) = ids.remove(idx) {
+                removed_ids.push(id);
+            }
         }
     }
     for id in &removed_ids {
         reg.entries.remove(id);
     }
-    reg.idempotency.retain(|_, v| match v {
-        IdempotencySlot::Ready(id) => !removed_ids.contains(id),
-        IdempotencySlot::InFlight(_) => true,
-    });
+
+    // Enforce global ended-entry ceiling across all threads (oldest ended first).
+    let mut all_ended: Vec<(Option<Instant>, String, ThreadId)> = reg
+        .entries
+        .iter()
+        .filter(|(_, e)| !e.is_running())
+        .map(|(id, e)| {
+            let ended_at = lock_or_recover(&e.state).ended_instant;
+            (ended_at, id.clone(), e.thread_id.clone())
+        })
+        .collect();
+    let global_excess = all_ended.len().saturating_sub(MAX_GLOBAL_ENDED_ENTRIES);
+    if global_excess > 0 {
+        all_ended.sort_by_key(|(at, _, _)| *at);
+        for (_, id, tid) in all_ended.into_iter().take(global_excess) {
+            reg.entries.remove(&id);
+            if let Some(ids) = reg.by_thread.get_mut(&tid) {
+                ids.retain(|x| x != &id);
+                if ids.is_empty() {
+                    reg.by_thread.remove(&tid);
+                }
+            }
+            removed_ids.push(id);
+        }
+    }
+
+    if !removed_ids.is_empty() {
+        let removed_set: std::collections::HashSet<&str> =
+            removed_ids.iter().map(String::as_str).collect();
+        reg.idempotency.retain(|_, v| match v {
+            IdempotencySlot::Ready(id) => !removed_set.contains(id.as_str()),
+            IdempotencySlot::InFlight(_) => true,
+        });
+    }
 }
 
 pub(super) fn head_utf8_bytes(s: &str, max_bytes: usize) -> String {

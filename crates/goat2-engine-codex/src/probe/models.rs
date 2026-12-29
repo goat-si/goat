@@ -282,9 +282,23 @@ pub(super) async fn chatgpt_models(
     };
     let cache = Path::new(home).join("models_cache.json");
     let refresh_until = deadline.min(Instant::now() + CATALOG_REFRESH_TIMEOUT);
+    let mut last_stamp: Option<(Option<std::time::SystemTime>, u64)> = None;
     loop {
-        if cache_fetched_at_ms(&cache).is_some_and(|at| at >= spawned_at_ms) {
-            break;
+        let stamp = tokio::fs::metadata(&cache)
+            .await
+            .ok()
+            .filter(|m| m.is_file())
+            .map(|m| (m.modified().ok(), m.len()));
+        if stamp.is_some() && stamp != last_stamp {
+            last_stamp = stamp;
+            let cache_path = cache.clone();
+            let fetched = tokio::task::spawn_blocking(move || cache_fetched_at_ms(&cache_path))
+                .await
+                .ok()
+                .flatten();
+            if fetched.is_some_and(|at| at >= spawned_at_ms) {
+                break;
+            }
         }
         if Instant::now() + CATALOG_REFRESH_POLL > refresh_until {
             // v1: "Codex did not refresh its model catalog in time; using the cached catalog."
