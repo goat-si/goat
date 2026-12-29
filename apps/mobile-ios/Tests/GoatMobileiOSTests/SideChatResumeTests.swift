@@ -245,8 +245,14 @@ final class SideChatResumeTests: XCTestCase {
     // MARK: On the main thread
 
     /// Follows the side chats of a thread until `done` holds.
-    private func shown(_ host: Host, _ main: String, until done: @escaping @Sendable (ThreadSideChats) -> Bool) -> Task<ThreadSideChats, any Error> {
-        let stream = host.client.subscribeSideChats(environmentID: Host.env, threadID: Host.scoped(main))
+    private func shown(_ host: Host, _ main: String, on machine: String = Host.env, until done: @escaping @Sendable (ThreadSideChats) -> Bool) -> Task<ThreadSideChats, any Error> {
+        shown(host.client, main, on: machine, until: done)
+    }
+
+    private func shown(
+        _ client: LiveGoatCoreClient, _ main: String, on machine: String = Host.env, until done: @escaping @Sendable (ThreadSideChats) -> Bool
+    ) -> Task<ThreadSideChats, any Error> {
+        let stream = client.subscribeSideChats(environmentID: machine, threadID: HostScopedThreadID.format(environmentID: machine, threadID: main))
         return Task {
             try await withThrowingTaskGroup(of: ThreadSideChats.self) { group in
                 group.addTask {
@@ -287,6 +293,66 @@ final class SideChatResumeTests: XCTestCase {
         await host.emit(["type": "cards_changed", "cards": [waiting]])
         _ = try await asks.value
         XCTAssertEqual(reads(host), 1, "one read for each connection")
+    }
+
+    func testAThreadOfALinkedMachineShowsItsSideChats() async throws {
+        let host = try await connect()
+        await host.emit(["type": "cards_changed", "cards": [Host.card("main-n", node: "node-other")]])
+        let one = shown(host, "main-n", on: "node-other") { !$0.threads.isEmpty }
+        await host.emit(Host.rollups("main-n", total: 1, node: "node-other"))
+        let request = try await host.sheetRequest()
+        XCTAssertEqual((request["projectPage"] as? [String: Any])?["nodeId"] as? String, "node-other")
+        try await host.answer(request, cards: [
+            sideChat("talk", of: "main-n", created: "2026-12-28T09:00:00Z", answer: "Yes", node: "node-other"),
+        ], before: nil, remaining: 0)
+        let chats = try await one.value
+        let target = try host.client.resolveReadPageTarget(threadID: XCTUnwrap(chats.threads.first).id, machineID: nil)
+        XCTAssertEqual(target.wireThreadID, "talk")
+        XCTAssertEqual(target.remoteMachineNodeID, "node-other")
+    }
+
+    func testAThreadOpenedBeforeTheConnectionShowsThemOnceItIsThere() async throws {
+        var waiting: Task<ThreadSideChats, any Error>?
+        let host = try await Host.connect { client, _ in waiting = self.shown(client, "main-o") { !$0.threads.isEmpty } }
+        await host.sayHello(Host.newHost)
+        await host.emit(["type": "cards_changed", "cards": [Host.card("main-o"), sideChat("talk", of: "main-o", created: "2026-12-28T09:00:00Z", answer: "Yes")]])
+        let chats = try await XCTUnwrap(waiting).value
+        XCTAssertEqual(chats.threads.map(\.id), [Host.scoped("talk")])
+    }
+
+    func testTheyAreReadAgainWhenTheHostStartsItsListOverOnTheSameConnection() async throws {
+        let host = try await connect()
+        let talk = sideChat("talk", of: "main-p", created: "2026-12-28T09:00:00Z", answer: "Yes")
+        await host.emit(["type": "cards_changed", "cards": [Host.card("main-p")]])
+        let first = shown(host, "main-p") { !$0.threads.isEmpty }
+        await host.emit(Host.rollups("main-p", total: 1))
+        try await host.answer(try await host.sheetRequest(), cards: [talk], before: nil, remaining: 0)
+        _ = try await first.value
+
+        await host.emit(["type": "cards_reset", "subId": "cards", "reason": "too_far_behind"])
+        await host.emit(["type": "cards_changed", "subId": "cards", "cards": [Host.card("main-p")]])
+        let again = shown(host, "main-p") { !$0.threads.isEmpty }
+        await host.emit(Host.rollups("main-p", total: 1))
+        await host.emit(Self.caughtUp)
+        try await host.answer(try await host.sheetRequest(after: 1), cards: [talk], before: nil, remaining: 0)
+        let chats = try await again.value
+        XCTAssertEqual(chats.threads.map(\.id), [Host.scoped("talk")])
+    }
+
+    func testARefusedReadIsNotRepeatedWithEveryChange() async throws {
+        let host = try await connect()
+        await host.emit(["type": "cards_changed", "cards": [Host.card("main-q")]])
+        let following = shown(host, "main-q") { !$0.threads.isEmpty }
+        await host.emit(Host.rollups("main-q", total: 1))
+        let request = try await host.sheetRequest()
+        await host.emit(["type": "error", "subId": try XCTUnwrap(request["subId"]), "code": "unavailable", "message": "Not now."])
+        for seq in 6..<16 {
+            await host.emit(["type": "cards_changed", "cards": [Host.card("main-q", unread: seq.isMultiple(of: 2), seq: seq)]])
+            // discipline-allow: test-fixed-sleep room for a repeated request, which must not come
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(reads(host), 1)
+        following.cancel()
     }
 
     func testAThreadWithoutThreadsUnderItAsksNothing() async throws {

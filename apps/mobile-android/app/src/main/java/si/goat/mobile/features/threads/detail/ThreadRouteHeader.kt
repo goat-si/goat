@@ -232,8 +232,7 @@ internal fun headerProjection(
     } else {
         val isSubagent = meta?.isSubagent == true
         val canOperate = meta?.canOperate ?: true
-        val remoteAllowed = meta?.isRemoteMachine != true || meta.remoteThreadCommandsSupported
-        ThreadSideChatRole.MainThread(canOpen = !isSubagent && canOperate && remoteAllowed)
+        ThreadSideChatRole.MainThread(canOpen = !isSubagent && canOperate && canStartSideChat(meta))
     }
     val remoteManagementReason = if (meta?.isRemoteMachine == true) {
         val machineName = meta.remoteMachineName?.takeIf(String::isNotBlank)

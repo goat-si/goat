@@ -247,6 +247,75 @@ class SideChatResumeTest {
         assertEquals("one read for each connection", 1, phone.host.asked.count { it.getString("groupKey") == "thread:main" })
     }
 
+    private fun TestScope.follow(phone: Phone, main: String = "$ENV::main"): () -> List<String> {
+        var shown = ThreadSideChats()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { phone.host.computer.client.sideChats(main).collect { shown = it } }
+        return { shown.chats.map { it.thread.id } }
+    }
+
+    private fun Phone.reads() = host.asked.count { it.getString("groupKey") == "thread:main" }
+
+    @Test
+    fun aThreadOfALinkedMachineShowsItsSideChats() = runTest {
+        val phone = Phone(this)
+        val shown = follow(phone, "$REMOTE::main")
+        phone.host.thread("main", node = REMOTE)
+        phone.side("talk", minute = 1, answer = "Yes", node = REMOTE)
+        phone.side("here", minute = 2, answer = "Not this one")
+        phone.host.answer()
+        phone.settle()
+        assertEquals(listOf("$REMOTE::talk"), shown())
+    }
+
+    @Test
+    fun theyStayWhenTheComputerStartsItsListOverOnTheSameConnection() = runTest {
+        val phone = Phone(this)
+        phone.host.thread("main") { put("status", "running") }
+        phone.side("talk", minute = 1, answer = "Yes")
+        val shown = follow(phone)
+        phone.host.answer()
+        phone.settle()
+        assertEquals(listOf("$ENV::talk"), shown())
+        phone.host.startOver(null)
+        phone.settle()
+        assertEquals(listOf("$ENV::talk"), shown())
+        assertEquals(2, phone.reads())
+    }
+
+    @Test
+    fun aRefusedReadWaitsBeforeTheNextOne() = runTest {
+        val phone = Phone(this)
+        phone.host.thread("main")
+        phone.side("talk", minute = 1, answer = "Yes")
+        phone.host.refused += "thread:main"
+        val shown = follow(phone)
+        phone.host.answer()
+        repeat(2) { turn -> phone.host.change("main") { put("latestAnswerExcerpt", "Turn $turn") }; phone.settle() }
+        assertEquals(1, phone.reads())
+        phone.host.refused.clear()
+        testScheduler.advanceTimeBy(31_000)
+        phone.host.change("main") { put("latestAnswerExcerpt", "Later") }
+        phone.settle()
+        assertEquals(2, phone.reads())
+        assertEquals(listOf("$ENV::talk"), shown())
+    }
+
+    @Test
+    fun aMachineThatIsTooOldIsAskedOnce() = runTest {
+        val phone = Phone(this)
+        phone.host.thread("main", node = REMOTE)
+        phone.side("talk", minute = 1, answer = "Yes", node = REMOTE)
+        phone.host.outdated += REMOTE
+        follow(phone, "$REMOTE::main")
+        phone.host.answer()
+        repeat(3) { turn ->
+            testScheduler.advanceTimeBy(31_000)
+            phone.host.change("main", node = REMOTE) { put("latestAnswerExcerpt", "Turn $turn") }
+            phone.settle()
+        }
+        assertEquals(1, phone.reads())
+    }
+
     @Test
     fun aQuestionKeepsTheFirstSideChatInReach() = runTest {
         val phone = Phone(this)

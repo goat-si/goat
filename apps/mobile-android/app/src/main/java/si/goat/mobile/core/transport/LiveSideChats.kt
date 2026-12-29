@@ -40,8 +40,10 @@ internal class LiveSideChats(private val runtime: LiveGoatCoreClientRuntime) {
         return if (scoped.environmentId.isBlank()) HostScopedThreadId(runtime.activeEnvironmentId.orEmpty(), scoped.threadId) else scoped
     }
 
-    /** The socket on which the side chats of a main thread were read, by the thread. */
-    private val reads = ConcurrentHashMap<String, String>()
+    private data class Read(val list: String, val retryAtMs: Long)
+
+    /** For which list of the computer the side chats of a main thread were read, by the thread. */
+    private val reads = ConcurrentHashMap<String, Read>()
 
     /** The side chats [threadKey] shows, from the cards this phone holds. */
     fun shown(threadKey: String): Flow<ThreadSideChats> =
@@ -57,14 +59,19 @@ internal class LiveSideChats(private val runtime: LiveGoatCoreClientRuntime) {
             )
         }.distinctUntilChanged().flowOn(runtime.ioDispatcher)
 
-    /** Once for each connection, and only when the computer counts threads under this one. Their cards arrive as a change of the list. */
+    /** Once for each list the computer sends, and only when it counts threads under this one. Their cards arrive as a change of the list. */
     private fun readShown(main: HostScopedThreadId) {
         val (host, machine) = runtime.resolveTransportAndMachine(main.environmentId)
         val socketId = host?.let { runtime.attachedSockets[it]?.socketId } ?: return
         if (!runtime.firstCards.sendsOnlyActive(host) || runtime.frames.groupsAndJobs.groupsOf(main.compositeId).none { it.group.counts.total > 0 }) return
-        if (reads.put(main.compositeId, socketId) == socketId) return
+        val once = Read("$socketId#${runtime.firstCards.listVersion(host)}", Long.MAX_VALUE)
+        val before = reads[main.compositeId]
+        if (before?.list == once.list && runtime.clockMs() < before.retryAtMs) return
+        reads[main.compositeId] = once
         runtime.scope.launch {
-            if (read(main, host, machine?.optString("nodeId")?.ifBlank { null }, pages = SHOWN_PAGES) is CoreValueResult.Failure) reads.remove(main.compositeId, socketId)
+            val failure = read(main, host, machine?.optString("nodeId")?.ifBlank { null }, pages = SHOWN_PAGES) as? CoreValueResult.Failure
+            // A machine that is too old stays so on this connection.
+            if (failure != null && failure.errorCode != REMOTE_OUTDATED) reads.replace(main.compositeId, once, once.copy(retryAtMs = runtime.clockMs() + RETRY_WAIT_MS))
         }
     }
 
@@ -156,7 +163,7 @@ internal class LiveSideChats(private val runtime: LiveGoatCoreClientRuntime) {
         if (own.environmentId != main.environmentId) return
         val card = RustSideChatCard(
             own.threadId, own.environmentId, main.threadId, thread.isArchived, hasConversation(thread, side), side.createdAtEpochMs,
-            stateOf(thread, side), thread.cardUpdatedAtMs ?: thread.updatedEpochMs.takeIf { it > 0 },
+            stateOf(thread, side), thread.updatedEpochMs.takeIf { it > 0 },
         )
         into[own.threadId] = Held(thread, card)
     }
@@ -178,6 +185,9 @@ internal class LiveSideChats(private val runtime: LiveGoatCoreClientRuntime) {
         /** A card that is not here by then is not on the way any more. */
         const val CARD_WAIT_MS = 30_000L
         const val REMOTE_OUTDATED = "remote_outdated"
+
+        /** The wait after a failed read. */
+        const val RETRY_WAIT_MS = 30_000L
 
         /** Pages read for the line on the main thread. A coordinator can have thousands of threads under it. */
         const val SHOWN_PAGES = 3

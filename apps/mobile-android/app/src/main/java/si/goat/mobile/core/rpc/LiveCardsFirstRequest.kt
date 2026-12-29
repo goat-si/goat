@@ -48,6 +48,8 @@ internal class LiveCardsFirstRequest(private val rt: LiveGoatCoreClientRuntime, 
     /** The cards subscriptions a connection has ended. Their last frames can still be on the way. */
     private val ended = ConcurrentHashMap<String, MutableSet<String>>()
 
+    private val listStarts = ConcurrentHashMap<String, Int>()
+
     private fun socketOf(environmentId: String): String? = rt.attachedSockets[environmentId]?.socketId
 
     private fun page(environmentId: String): String {
@@ -77,8 +79,12 @@ internal class LiveCardsFirstRequest(private val rt: LiveGoatCoreClientRuntime, 
         if (cursor.isNullOrBlank()) params.put("projectPage", JSONObject(page))
         asked[environmentId] = Asked(socketOf(environmentId), !cursor.isNullOrBlank(), page)
         synchronized(answers) { if (isOnlyActive(page)) answers[environmentId] = Answer() else answers.remove(environmentId) }
+        listStarts.merge(environmentId, 1, Int::plus)
         return params
     }
+
+    /** How often the list of this computer started over. Then it holds back idle threads that were read before. */
+    fun listVersion(environmentId: String): Int = listStarts[environmentId] ?: 0
 
     /** Before anything else reads the hello, because it can be what connects the computer. */
     fun noteHello(environmentId: String, socketId: String, root: JSONObject) {
@@ -149,8 +155,10 @@ internal class LiveCardsFirstRequest(private val rt: LiveGoatCoreClientRuntime, 
 
     fun noteRemoved(environmentId: String, threadId: String) = rt.threadFill.noteRemoved(environmentId, threadId)
 
-    fun noteReset(environmentId: String, frame: JSONObject) =
+    fun noteReset(environmentId: String, frame: JSONObject) {
+        listStarts.merge(environmentId, 1, Int::plus)
         rt.threadFill.reset(environmentId, frame.optJSONObject("machine")?.optNullableString("nodeId"))
+    }
 
     fun readAgain() = rt.threadFill.refresh()
 

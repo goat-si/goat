@@ -29,6 +29,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
@@ -45,7 +46,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import si.goat.mobile.R
 import si.goat.mobile.core.ffi.RustSideChatState
@@ -55,8 +58,10 @@ import si.goat.mobile.designsystem.theme.GoatLayout
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.threads.ThreadExtendedActionsClient
+import si.goat.mobile.features.threads.ThreadListItemMetadata
 import si.goat.mobile.features.threads.ThreadSideChat
 import si.goat.mobile.features.threads.ThreadSideChats
+import si.goat.mobile.features.threads.ThreadsListClient
 import si.goat.mobile.navigation.GoatThreadRef
 
 @Composable
@@ -67,10 +72,14 @@ internal fun rememberSideChats(coreClient: GoatCoreClient?, ref: GoatThreadRef):
     return flow.collectAsStateWithLifecycle(ThreadSideChats()).value
 }
 
-/** Starts another side chat, also when the thread has one, and opens it. */
+/** Starts another side chat, also when the thread has one, and opens it. Null where the thread's machine cannot start one. */
 @Composable
 internal fun rememberNewSideChat(coreClient: GoatCoreClient?, ref: GoatThreadRef, onOpen: (String) -> Unit, onProblem: (String) -> Unit): (() -> Unit)? {
     val client = coreClient as? ThreadExtendedActionsClient ?: return null
+    val canStart by remember(coreClient, ref) {
+        (coreClient as? ThreadsListClient)?.threadsListMetadata?.map { canStartSideChat(resolveThreadChromeMetadata(ref, it)) }?.distinctUntilChanged() ?: flowOf(true)
+    }.collectAsStateWithLifecycle(true)
+    if (!canStart) return null
     val scope = rememberCoroutineScope()
     val isStarting = remember(ref) { AtomicBoolean(false) }
     return {
@@ -83,6 +92,8 @@ internal fun rememberNewSideChat(coreClient: GoatCoreClient?, ref: GoatThreadRef
         }
     }
 }
+
+internal fun canStartSideChat(meta: ThreadListItemMetadata?): Boolean = meta?.isRemoteMachine != true || meta.remoteThreadCommandsSupported
 
 @Composable
 private fun ThreadSideChats.label(): String =
