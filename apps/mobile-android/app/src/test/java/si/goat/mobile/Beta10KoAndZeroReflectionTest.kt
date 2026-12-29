@@ -27,15 +27,13 @@ import si.goat.mobile.features.threads.detail.ModelPickerState
 import si.goat.mobile.features.threads.newtask.pickerRuntimeModeToNewTaskRuntimeMode
 
 /**
- * Beta 10 focused behavioral regression suite covering:
+ * Focused behavioral regression suite covering:
  * 1. RPC error formatting cause unwrapping and Pen socket off-thread dispatcher without reflection proxies.
  * 2. ModelPickerState transitions and New Task runtime mode mapping.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class Beta10KoAndZeroReflectionTest {
-
-    // ---- 1. Zero-reflection RPC error formatting & Pen socket dispatcher ----
 
     @Test
     fun zeroReflection_rpcErrorFormatterUnwrapsInvocationTargetExceptionViaCause() {
@@ -131,8 +129,6 @@ class Beta10KoAndZeroReflectionTest {
             executor.shutdownNow()
         }
     }
-
-    // ---- 2. ModelPickerState transitions & NewTask runtime mode mapping ----
 
     @Test
     fun modelPickerState_transitionsAndRuntimeModeMapping() {

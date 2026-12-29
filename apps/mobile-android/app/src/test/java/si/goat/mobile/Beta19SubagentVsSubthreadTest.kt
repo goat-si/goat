@@ -555,8 +555,6 @@ class Beta19SubagentVsSubthreadTest {
         assertNotNull(presented.openTargetId)
     }
 
-    // ---- 6. Compose UI Surface Verification (Threads List Fold + Agents Sheet + Inline TurnThreadCards) ----
-
     @Test
     fun composeSurfacesRenderDistinguishableBadgesSectionHeadersAndInlineCards() {
         fun renderAndCollectTexts(content: @androidx.compose.runtime.Composable () -> Unit): List<String> {

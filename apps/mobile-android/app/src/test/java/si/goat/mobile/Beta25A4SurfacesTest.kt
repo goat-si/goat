@@ -410,8 +410,6 @@ class Beta25A4SurfacesTest {
         assertNull(TerminalTap("notes", 1, "javascript:alert(1)").openableLink())
     }
 
-    // ---- D4-NEW-22: language binding ----
-
     @Test
     fun messagesFollowTheLanguageOfTheScreen() {
         val english = TerminalStrings.reconnected("zsh")

@@ -111,7 +111,7 @@ async fn remote_start_forwards_image_and_file_attachments() {
         assert_eq!(std::fs::read(path).unwrap(), expected);
     }
 
-    // #6592: mobile deletes eager drafts from the paired host after a successful remote start.
+    // Mobile deletes eager drafts from the paired host after a successful remote start.
     for (idx, local_draft) in [&img, &doc].into_iter().enumerate() {
         let rel = local_draft.blob.as_ref().expect("draft blob").path.as_str();
         let draft_path = sender.dir.path().join("attachment-uploads").join(rel);

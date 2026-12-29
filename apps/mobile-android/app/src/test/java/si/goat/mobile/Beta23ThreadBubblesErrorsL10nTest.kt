@@ -71,7 +71,7 @@ import si.goat.mobile.preview.PreviewGoatCoreClient
 
 private const val PHONE = "w411dp-h891dp-xhdpi"
 
-/** Lane B23-A6: what the person wrote reads as Markdown, notices are clean, and nothing technical leaks. */
+/** Verifies user messages render as Markdown, notices stay clean, and internal details do not leak. */
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = PHONE, instrumentedPackages = ["si.goat.mobile.beta23bubbles"])

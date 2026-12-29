@@ -35,7 +35,7 @@ export async function quiet(ms = 400, limit = 20000) {
   let last = readRenderCounts().commits
   let since = performance.now()
   while (performance.now() - start < limit) {
-    await new Promise((r) => setTimeout(r, 50))
+    await new Promise((r) => setTimeout(r, 50)) // discipline-allow: test-fixed-sleep live browser perf probe polls React commit quiet window
     const now = readRenderCounts().commits
     if (now !== last) { last = now; since = performance.now() } else if (performance.now() - since >= ms) return
   }
