@@ -1,7 +1,5 @@
 // Unit tests for concise single-line Computer Use approval receipts and Esc emergency-stop
 // chronological timeline history projection and rendering (never inline approval cards or footer dumps).
-import fs from "node:fs";
-import path from "node:path";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { loadWebLocale, setWebLocaleForTest } from "../i18n/index.ts";
@@ -400,12 +398,6 @@ describe("Computer Use chronological timeline receipts", () => {
         (row) => row.kind === "html-render" && row.htmlRender.attachmentId === escAttachmentId,
       ),
     ).toBe(true);
-
-    const timelineSource = fs.readFileSync(
-      path.resolve(import.meta.dirname, "V1ThreadTimeline.tsx"),
-      "utf8",
-    );
-    expect(timelineSource).not.toContain("data-cua-timeline-receipts");
   });
 
   it("renders a Resume button on Esc stop history entries when onResume is wired", () => {

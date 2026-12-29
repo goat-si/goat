@@ -32,40 +32,18 @@ class ScriptedTransport implements Transport {
   sent: ClientFrame[] = [];
   private frames = new Set<(f: HostFrame) => void>();
   private states = new Set<(s: ConnectionState) => void>();
-  send(f: ClientFrame) {
-    this.sent.push(f);
-  }
-  onFrame(cb: (f: HostFrame) => void) {
-    this.frames.add(cb);
-    return () => this.frames.delete(cb);
-  }
-  onState(cb: (s: ConnectionState) => void) {
-    this.states.add(cb);
-    return () => this.states.delete(cb);
-  }
-  close() {
-    this.setState("closed");
-  }
-  open() {
-    this.setState("open");
-  }
-  setState(next: ConnectionState) {
-    this.state = next;
-    for (const cb of this.states) cb(next);
-  }
-  emit(f: HostFrame) {
-    for (const cb of this.frames) cb(f);
-  }
+  send(f: ClientFrame) { this.sent.push(f); }
+  onFrame(cb: (f: HostFrame) => void) { this.frames.add(cb); return () => this.frames.delete(cb); }
+  onState(cb: (s: ConnectionState) => void) { this.states.add(cb); return () => this.states.delete(cb); }
+  close() { this.setState("closed"); }
+  open() { this.setState("open"); }
+  setState(next: ConnectionState) { this.state = next; for (const cb of this.states) cb(next); }
+  emit(f: HostFrame) { for (const cb of this.frames) cb(f); }
 }
 
 const memoryOutbox = () => {
   let entries: OutboxEntry[] = [];
-  return {
-    load: () => entries,
-    save: (next: OutboxEntry[]) => {
-      entries = next;
-    },
-  };
+  return { load: () => entries, save: (next: OutboxEntry[]) => { entries = next; } };
 };
 
 const cleanups: Array<() => void> = [];
@@ -84,39 +62,21 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function mountAccount(props: AccountSettingsPageProps = {}): {
-  readonly container: HTMLDivElement;
-  readonly rerender: (next: AccountSettingsPageProps) => void;
-} {
+function mountAccount(props: AccountSettingsPageProps = {}) {
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root: Root = createRoot(container);
-  cleanups.push(() => {
-    act(() => root.unmount());
-    container.remove();
-  });
-  act(() => {
-    root.render(<AccountSettingsMain {...props} />);
-  });
-  return {
-    container,
-    rerender: (next) => {
-      act(() => {
-        root.render(<AccountSettingsMain {...next} />);
-      });
-    },
-  };
+  cleanups.push(() => { act(() => root.unmount()); container.remove(); });
+  const render = (p: AccountSettingsPageProps) => act(() => root.render(<AccountSettingsMain {...p} />));
+  render(props);
+  return { container, rerender: render };
 }
 
 function makeMachine(
   nodeId: string,
   name: string,
   state: FleetMachine["status"]["state"] = "online",
-  overrides: {
-    readonly path?: FleetMachine["status"]["path"];
-    readonly lastSeenAt?: string | null;
-    readonly version?: string | null;
-  } = {},
+  overrides: { readonly path?: FleetMachine["status"]["path"]; readonly lastSeenAt?: string | null; readonly version?: string | null } = {},
 ): FleetMachine {
   return {
     status: {
@@ -131,25 +91,28 @@ function makeMachine(
   };
 }
 
-function makeProfile(overrides: Partial<AccountProfile> = {}): AccountProfile {
-  return {
-    accountId: "acct_01J9EXAMPLE",
-    displayName: "Ada Lovelace",
-    email: "ada@example.com",
-    avatarUrl: "https://example.com/avatar.png",
-    plan: {
-      name: "Pro",
-      entitlements: ["Remote sync", "Mobile pairing"],
-    },
-    ...overrides,
-  };
-}
+const makeProfile = (overrides: Partial<AccountProfile> = {}): AccountProfile => ({
+  accountId: "acct_01J9EXAMPLE",
+  displayName: "Ada Lovelace",
+  email: "ada@example.com",
+  avatarUrl: "https://example.com/avatar.png",
+  plan: { name: "Pro", entitlements: ["Remote sync", "Mobile pairing"] },
+  ...overrides,
+});
 
 async function flush(): Promise<void> {
   await act(async () => {
     await Promise.resolve();
     await new Promise((resolve) => setTimeout(resolve, 25));
   });
+}
+
+async function clickFlush(root: ParentNode, selector: string): Promise<HTMLButtonElement> {
+  const btn = root.querySelector<HTMLButtonElement>(selector)!;
+  expect(btn, selector).not.toBeNull();
+  act(() => btn.click());
+  await flush();
+  return btn;
 }
 
 describe("AccountSettingsPage helpers", () => {
@@ -159,30 +122,42 @@ describe("AccountSettingsPage helpers", () => {
   });
 
   it("computes initials cleanly from display name or email", () => {
-    expect(getAccountInitials("Ada Lovelace")).toBe("AL");
-    expect(getAccountInitials("Ada")).toBe("AD");
-    expect(getAccountInitials("   ", "grace.hopper@example.com")).toBe("GH");
-    expect(getAccountInitials("", "linus@example.com")).toBe("LI");
-    expect(getAccountInitials("", null)).toBe("");
+    for (const [name, email, expected] of [
+      ["Ada Lovelace", undefined, "AL"],
+      ["Ada", undefined, "AD"],
+      ["   ", "grace.hopper@example.com", "GH"],
+      ["", "linus@example.com", "LI"],
+      ["", null, ""],
+    ] as const) {
+      expect(getAccountInitials(name, email)).toBe(expected);
+    }
   });
 
   it("validates external and avatar URLs strictly (https, loopback http, raster base64 size cap)", () => {
-    expect(sanitizeExternalUrl("https://example.com/auth")).toBe("https://example.com/auth");
-    expect(sanitizeExternalUrl("http://localhost:3000/login")).toBe("http://localhost:3000/login");
-    expect(sanitizeExternalUrl("http://127.0.0.1:4193/login")).toBe("http://127.0.0.1:4193/login");
-    expect(sanitizeExternalUrl("http://example.com/auth")).toBeNull();
-    expect(sanitizeExternalUrl("javascript:alert(1)")).toBeNull();
-    expect(sanitizeExternalUrl("data:text/html,<script>1</script>")).toBeNull();
-    expect(sanitizeAvatarUrl("data:image/png;base64,AAAA")).toBe("data:image/png;base64,AAAA");
-    expect(sanitizeAvatarUrl("data:image/svg+xml,<svg/>")).toBeNull();
-    expect(sanitizeAvatarUrl("http://example.com/avatar.png")).toBeNull();
-    expect(sanitizeAvatarUrl(`data:image/png;base64,${"A".repeat(300_000)}`)).toBeNull();
-    expect(sanitizeAvatarUrl("javascript:alert(1)")).toBeNull();
+    for (const [url, expected] of [
+      ["https://example.com/auth", "https://example.com/auth"],
+      ["http://localhost:3000/login", "http://localhost:3000/login"],
+      ["http://127.0.0.1:4193/login", "http://127.0.0.1:4193/login"],
+      ["http://example.com/auth", null],
+      ["javascript:alert(1)", null],
+      ["data:text/html,<script>1</script>", null],
+    ] as const) {
+      expect(sanitizeExternalUrl(url)).toBe(expected);
+    }
+    for (const [url, expected] of [
+      ["data:image/png;base64,AAAA", "data:image/png;base64,AAAA"],
+      ["data:image/svg+xml,<svg/>", null],
+      ["http://example.com/avatar.png", null],
+      [`data:image/png;base64,${"A".repeat(300_000)}`, null],
+      ["javascript:alert(1)", null],
+    ] as const) {
+      expect(sanitizeAvatarUrl(url)).toBe(expected);
+    }
 
     const opened: string[] = [];
-    expect(openSafeExternalUrl("javascript:alert(1)", (url) => opened.push(url))).toBe(false);
-    expect(openSafeExternalUrl("http://example.com/verify", (url) => opened.push(url))).toBe(false);
-    expect(openSafeExternalUrl("https://example.com/verify", (url) => opened.push(url))).toBe(true);
+    expect(openSafeExternalUrl("javascript:alert(1)", (u) => opened.push(u))).toBe(false);
+    expect(openSafeExternalUrl("http://example.com/verify", (u) => opened.push(u))).toBe(false);
+    expect(openSafeExternalUrl("https://example.com/verify", (u) => opened.push(u))).toBe(true);
     expect(opened).toEqual(["https://example.com/verify"]);
   });
 
@@ -200,12 +175,7 @@ describe("AccountSettingsPage helpers", () => {
 describe("AccountSettingsPage states and interactions", () => {
   it("renders signed-in profile, plan, entitlements, avatar error fallback, and sign-out flow", async () => {
     let resolveSignOut: (() => void) | undefined;
-    const onSignOut = vi.fn(
-      () =>
-        new Promise<void>((resolve) => {
-          resolveSignOut = resolve;
-        }),
-    );
+    const onSignOut = vi.fn(() => new Promise<void>((resolve) => { resolveSignOut = resolve; }));
 
     const { container, rerender } = mountAccount({
       session: { status: "signed_in", profile: makeProfile() },
@@ -216,92 +186,55 @@ describe("AccountSettingsPage states and interactions", () => {
     });
 
     expect(container.querySelector('[data-settings-page="account"]')).not.toBeNull();
-    expect(container.textContent).toContain("Ada Lovelace");
-    expect(container.textContent).toContain("ada@example.com");
+    for (const s of ["Ada Lovelace", "ada@example.com", "Signed in", "Pro", "2 online right now"]) {
+      expect(container.textContent).toContain(s);
+    }
     expect(container.querySelector("[data-account-id]")?.textContent).toBe("acct_••••MPLE");
-    const toggleIdBtn = container.querySelector<HTMLButtonElement>("[data-account-id-toggle]");
-    expect(toggleIdBtn).not.toBeNull();
-    act(() => {
-      toggleIdBtn?.click();
-    });
+    act(() => container.querySelector<HTMLButtonElement>("[data-account-id-toggle]")!.click());
     expect(container.querySelector("[data-account-id]")?.textContent).toBe("acct_01J9EXAMPLE");
-    expect(container.textContent).toContain("Signed in");
-    expect(container.textContent).toContain("Pro");
     expect(container.querySelector("[data-account-entitlements]")?.textContent).toContain("Remote sync");
     expect(container.querySelector("[data-account-entitlements]")?.textContent).toContain("Mobile pairing");
     expect(container.querySelector("[data-account-machines-count]")?.textContent).toContain("Linked machines · 2");
-    expect(container.textContent).toContain("2 online right now");
     expect(container.querySelector("[data-account-phones-count]")?.textContent).toContain("Paired devices · 1");
 
-    // Avatar image sets referrerPolicy="no-referrer" and falls back to initials circle on load error.
     const avatarImg = container.querySelector<HTMLImageElement>("[data-account-avatar-image]");
-    expect(avatarImg).not.toBeNull();
     expect(avatarImg?.getAttribute("referrerpolicy")).toBe("no-referrer");
-    act(() => {
-      avatarImg?.dispatchEvent(new Event("error"));
-    });
+    act(() => avatarImg!.dispatchEvent(new Event("error")));
     expect(container.querySelector("[data-account-avatar-image]")).toBeNull();
     expect(container.querySelector("[data-account-avatar-fallback]")?.textContent).toBe("AL");
 
-    // Sign out confirms via confirmDialog (fallback window.confirm) and keeps accessible name aligned with visible label.
     const confirmSpy = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValue(true);
-    const signOutBtn = container.querySelector<HTMLButtonElement>("[data-account-sign-out]");
-    expect(signOutBtn).not.toBeNull();
-    expect(signOutBtn?.getAttribute("aria-label")).toBeNull();
+    const signOutBtn = container.querySelector<HTMLButtonElement>("[data-account-sign-out]")!;
+    expect(signOutBtn.getAttribute("aria-label")).toBeNull();
 
-    // Cancelled confirmation does not invoke onSignOut.
-    act(() => {
-      signOutBtn?.click();
-    });
-    await flush();
+    await clickFlush(container, "[data-account-sign-out]");
     expect(confirmSpy).toHaveBeenCalledTimes(1);
     expect(confirmSpy).toHaveBeenCalledWith("Sign out of Ada Lovelace on this device?");
     expect(onSignOut).toHaveBeenCalledTimes(0);
 
-    // Confirmed sign-out disables while in-flight.
-    act(() => {
-      signOutBtn?.click();
-    });
-    await flush();
+    await clickFlush(container, "[data-account-sign-out]");
     expect(onSignOut).toHaveBeenCalledTimes(1);
-    expect(signOutBtn?.disabled).toBe(true);
-    expect(signOutBtn?.textContent).toContain("Signing out");
+    expect(signOutBtn.disabled).toBe(true);
+    expect(signOutBtn.textContent).toContain("Signing out");
 
-    await act(async () => {
-      resolveSignOut?.();
-      await Promise.resolve();
-    });
-    expect(signOutBtn?.disabled).toBe(false);
+    await act(async () => { resolveSignOut?.(); await Promise.resolve(); });
+    expect(signOutBtn.disabled).toBe(false);
 
-    // Rejecting sign-out displays an alert banner, which clears when session transitions.
-    const failingSignOut = vi.fn().mockRejectedValue(new Error("Revoke failed"));
     rerender({
       session: { status: "signed_in", profile: makeProfile({ plan: null, avatarUrl: "javascript:alert(1)" }) },
-      onSignOut: failingSignOut,
+      onSignOut: vi.fn().mockRejectedValue(new Error("Revoke failed")),
     });
-    // Unsafe avatar URL is blocked immediately and falls back to initials.
     expect(container.querySelector("[data-account-avatar-image]")).toBeNull();
     expect(container.querySelector("[data-account-avatar-fallback]")?.textContent).toBe("AL");
-    // Plan row is omitted when profile.plan is null.
     expect(container.querySelector("[data-account-entitlements]")).toBeNull();
 
-    const signOutBtn2 = container.querySelector<HTMLButtonElement>("[data-account-sign-out]");
-    act(() => {
-      signOutBtn2?.click();
-    });
-    await flush();
+    await clickFlush(container, "[data-account-sign-out]");
     expect(container.querySelector('[role="alert"]')?.textContent).toContain("Revoke failed");
 
-    // Transitioning session status clears stale action error automatically.
-    rerender({
-      session: { status: "signed_out", localOnly: false },
-    });
+    rerender({ session: { status: "signed_out", localOnly: false } });
     expect(container.querySelector("[data-account-action-error]")).toBeNull();
 
-    // Omits Sign Out button when onSignOut is not provided (zero dead buttons).
-    rerender({
-      session: { status: "signed_in", profile: makeProfile() },
-    });
+    rerender({ session: { status: "signed_in", profile: makeProfile() } });
     expect(container.querySelector("[data-account-sign-out]")).toBeNull();
   });
 
@@ -310,88 +243,41 @@ describe("AccountSettingsPage states and interactions", () => {
     const onCancelSignIn = vi.fn();
     const onOpenExternalUrl = vi.fn();
     const writeText = vi.fn().mockResolvedValue(undefined);
-    Object.defineProperty(navigator, "clipboard", {
-      value: { writeText },
-      configurable: true,
-    });
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
 
     const { container, rerender } = mountAccount({
       session: { status: "signed_out", localOnly: false, error: "Previous attempt expired" },
       onStartSignIn,
     });
-
     expect(container.textContent).toContain("Not signed in");
     expect(container.querySelector('[role="alert"]')?.textContent).toContain("Previous attempt expired");
 
-    const signInBtn = container.querySelector<HTMLButtonElement>("[data-account-sign-in]");
-    act(() => {
-      signInBtn?.click();
-    });
-    await flush();
+    await clickFlush(container, "[data-account-sign-in]");
     expect(onStartSignIn).toHaveBeenCalledTimes(1);
 
-    // Transition to device_code signing_in handoff.
     rerender({
-      session: {
-        status: "signing_in",
-        flow: {
-          mode: "device_code",
-          userCode: "GOAT-4821",
-          verificationUrl: "https://example.com/device",
-          expiresAt: "in 8 minutes",
-        },
-      },
+      session: { status: "signing_in", flow: { mode: "device_code", userCode: "GOAT-4821", verificationUrl: "https://example.com/device", expiresAt: "in 8 minutes" } },
       onCancelSignIn,
       onOpenExternalUrl,
     });
-
     expect(container.querySelector("[data-account-device-code]")?.textContent).toBe("GOAT-4821");
     expect(container.textContent).toContain("Expires in 8 minutes");
 
-    // Copy code succeeds.
-    const copyBtn = container.querySelector<HTMLButtonElement>("[data-account-copy-code]");
-    act(() => {
-      copyBtn?.click();
-    });
-    await flush();
+    const copyBtn = await clickFlush(container, "[data-account-copy-code]");
     expect(writeText).toHaveBeenCalledWith("GOAT-4821");
-    expect(copyBtn?.textContent).toContain("Copied");
+    expect(copyBtn.textContent).toContain("Copied");
 
-    // Copy code failure displays inline alert.
     writeText.mockRejectedValueOnce(new Error("denied"));
-    act(() => {
-      copyBtn?.click();
-    });
-    await flush();
+    await clickFlush(container, "[data-account-copy-code]");
     expect(container.querySelector("[data-account-copy-error]")?.textContent).toContain("Could not copy");
 
-    // Safe verification URL opens via handler.
-    const openBtn = container.querySelector<HTMLButtonElement>("[data-account-open-browser]");
-    expect(openBtn).not.toBeNull();
-    act(() => {
-      openBtn?.click();
-    });
+    act(() => container.querySelector<HTMLButtonElement>("[data-account-open-browser]")!.click());
     expect(onOpenExternalUrl).toHaveBeenCalledWith("https://example.com/device");
 
-    // Cancel sign-in invokes callback.
-    const cancelBtn = container.querySelector<HTMLButtonElement>("[data-account-cancel-sign-in]");
-    act(() => {
-      cancelBtn?.click();
-    });
-    await flush();
+    await clickFlush(container, "[data-account-cancel-sign-in]");
     expect(onCancelSignIn).toHaveBeenCalledTimes(1);
 
-    // Unsafe javascript: verification URL is blocked (button omitted).
-    rerender({
-      session: {
-        status: "signing_in",
-        flow: {
-          mode: "browser",
-          verificationUrl: "javascript:alert(1)",
-        },
-      },
-      onOpenExternalUrl,
-    });
+    rerender({ session: { status: "signing_in", flow: { mode: "browser", verificationUrl: "javascript:alert(1)" } }, onOpenExternalUrl });
     expect(container.querySelector("[data-account-sign-in-sheet]")).not.toBeNull();
     expect(container.querySelector("[data-account-open-browser]")).toBeNull();
   });
@@ -399,137 +285,68 @@ describe("AccountSettingsPage states and interactions", () => {
   it("opens AccountSignInSheet inline when onStartSignIn returns a flow and closes it on cancel", async () => {
     const onCancelSignIn = vi.fn();
     const onStartSignIn = vi.fn().mockResolvedValue({
-      mode: "device_code" as const,
-      userCode: "GOAT-9090",
-      verificationUrl: "https://example.com/activate",
-      expiresAt: "in 5 minutes",
+      mode: "device_code" as const, userCode: "GOAT-9090", verificationUrl: "https://example.com/activate", expiresAt: "in 5 minutes",
     });
+    const { container } = mountAccount({ session: { status: "signed_out", localOnly: false }, onStartSignIn, onCancelSignIn });
 
-    const { container } = mountAccount({
-      session: { status: "signed_out", localOnly: false },
-      onStartSignIn,
-      onCancelSignIn,
-    });
-
-    const signInBtn = container.querySelector<HTMLButtonElement>("[data-account-sign-in]");
-    act(() => {
-      signInBtn?.click();
-    });
-    await flush();
-
+    await clickFlush(container, "[data-account-sign-in]");
     expect(container.querySelector("[data-account-sign-in-sheet]")).not.toBeNull();
     expect(container.querySelector("[data-account-device-code]")?.textContent).toBe("GOAT-9090");
 
-    const cancelBtn = container.querySelector<HTMLButtonElement>("[data-account-cancel-sign-in]");
-    act(() => {
-      cancelBtn?.click();
-    });
-    await flush();
-
+    await clickFlush(container, "[data-account-cancel-sign-in]");
     expect(onCancelSignIn).toHaveBeenCalledTimes(1);
     expect(container.querySelector("[data-account-sign-in-sheet]")).toBeNull();
     expect(container.querySelector("[data-account-sign-in]")).not.toBeNull();
   });
 
   it("gates local-only controls behind onContinueLocalOnly, persists only after callback resolves, supports turning off, and clears on sign-in", async () => {
-    // Without onContinueLocalOnly, neither the local-only card nor toggle button is rendered.
-    const readOnly = mountAccount({
-      session: { status: "unavailable", localOnly: false },
-    });
+    const readOnly = mountAccount({ session: { status: "unavailable", localOnly: false } });
     expect(readOnly.container.querySelector("[data-account-local-mode-card]")).toBeNull();
     expect(readOnly.container.querySelector("[data-account-continue-local]")).toBeNull();
-    expect(readOnly.container.querySelector("[data-account-machines-count]")?.textContent).toContain(
-      "No host connected",
-    );
-    expect(readOnly.container.querySelector("[data-account-phones-count]")?.textContent).toContain(
-      "No host connected",
-    );
+    expect(readOnly.container.querySelector("[data-account-machines-count]")?.textContent).toContain("No host connected");
+    expect(readOnly.container.querySelector("[data-account-phones-count]")?.textContent).toContain("No host connected");
 
-    const onContinueLocalOnly = vi
-      .fn()
-      .mockRejectedValueOnce(new Error("Preference rejected"))
-      .mockResolvedValue(undefined);
+    const onContinueLocalOnly = vi.fn().mockRejectedValueOnce(new Error("Preference rejected")).mockResolvedValue(undefined);
     const onStartSignIn = vi.fn().mockResolvedValue(undefined);
-    const { container, rerender } = mountAccount({
-      session: { status: "signed_out", localOnly: false },
-      onContinueLocalOnly,
-      onStartSignIn,
-    });
+    const { container, rerender } = mountAccount({ session: { status: "signed_out", localOnly: false }, onContinueLocalOnly, onStartSignIn });
 
-    // Rejecting callback must NOT write localStorage.
-    const localBtn = container.querySelector<HTMLButtonElement>("[data-account-continue-local]");
-    expect(localBtn).not.toBeNull();
-    act(() => {
-      localBtn?.click();
-    });
-    await flush();
+    await clickFlush(container, "[data-account-continue-local]");
     expect(localStorage.getItem(ACCOUNT_LOCAL_ONLY_STORAGE_KEY)).toBeNull();
     expect(container.querySelector("[data-account-action-error]")?.textContent).toContain("Preference rejected");
 
-    // Resolving callback writes localStorage.
-    act(() => {
-      localBtn?.click();
-    });
-    await flush();
+    await clickFlush(container, "[data-account-continue-local]");
     expect(localStorage.getItem(ACCOUNT_LOCAL_ONLY_STORAGE_KEY)).toBe("true");
     expect(onContinueLocalOnly).toHaveBeenLastCalledWith(true);
 
-    rerender({
-      session: { status: "signed_out", localOnly: true },
-      onContinueLocalOnly,
-      onStartSignIn,
-    });
+    rerender({ session: { status: "signed_out", localOnly: true }, onContinueLocalOnly, onStartSignIn });
     expect(container.textContent).toContain("Continuing without an account");
     expect(container.textContent).toContain("Active");
 
-    // Turn off local-only mode works even independently of Sign in.
-    const disableBtn = container.querySelector<HTMLButtonElement>("[data-account-disable-local]");
-    expect(disableBtn).not.toBeNull();
-    act(() => {
-      disableBtn?.click();
-    });
-    await flush();
+    await clickFlush(container, "[data-account-disable-local]");
     expect(onContinueLocalOnly).toHaveBeenLastCalledWith(false);
     expect(localStorage.getItem(ACCOUNT_LOCAL_ONLY_STORAGE_KEY)).toBeNull();
 
-    // Re-enable then switch to sign-in clears the stored local-only flag.
     writeLocalOnlyPreference(true);
-    const switchBtn = container.querySelector<HTMLButtonElement>("[data-account-switch-sign-in]");
-    expect(switchBtn).not.toBeNull();
-    act(() => {
-      switchBtn?.click();
-    });
-    await flush();
+    await clickFlush(container, "[data-account-switch-sign-in]");
     expect(onStartSignIn).toHaveBeenCalledTimes(1);
     expect(localStorage.getItem(ACCOUNT_LOCAL_ONLY_STORAGE_KEY)).toBeNull();
   });
 
   it("renders loading, disconnected with retry + lastKnownProfile, and unavailable states", async () => {
     const onRetry = vi.fn();
-    const { container, rerender } = mountAccount({
-      session: { status: "loading" },
-    });
+    const { container, rerender } = mountAccount({ session: { status: "loading" } });
     expect(container.querySelector('[role="status"]')?.textContent).toContain("Checking account status");
 
     rerender({
-      session: {
-        status: "disconnected",
-        lastKnownProfile: makeProfile({ displayName: "Grace Hopper", email: "grace@example.com" }),
-      },
+      session: { status: "disconnected", lastKnownProfile: makeProfile({ displayName: "Grace Hopper", email: "grace@example.com" }) },
       onRetry,
     });
     expect(container.textContent).toContain("Host disconnected");
     expect(container.querySelector("[data-account-last-known]")?.textContent).toContain("Grace Hopper");
-    const retryBtn = container.querySelector<HTMLButtonElement>("[data-account-retry]");
-    act(() => {
-      retryBtn?.click();
-    });
-    await flush();
+    await clickFlush(container, "[data-account-retry]");
     expect(onRetry).toHaveBeenCalledTimes(1);
 
-    rerender({
-      session: { status: "unavailable", localOnly: false },
-    });
+    rerender({ session: { status: "unavailable", localOnly: false } });
     expect(container.textContent).toContain("Unavailable");
     expect(container.textContent).toContain("does not expose account sign-in yet");
   });
@@ -538,40 +355,26 @@ describe("AccountSettingsPage states and interactions", () => {
     const transport = new ScriptedTransport();
     const client = new HostClient(transport, { outbox: memoryOutbox(), cache: null, demo: null });
     cleanups.push(() => client.close());
-
     const onOpenMachines = vi.fn();
     const container = document.createElement("div");
     document.body.appendChild(container);
     const root: Root = createRoot(container);
-    cleanups.push(() => {
-      act(() => root.unmount());
-      container.remove();
-    });
+    cleanups.push(() => { act(() => root.unmount()); container.remove(); });
+    const renderHost = (props: AccountSettingsPageProps) =>
+      act(() => root.render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}><AccountSettingsMain {...props} /></HostProvider>));
+    const lastSub = <T extends "subscribe_fleet" | "subscribe_host_status" | "subscribe_phones">(type: T) =>
+      transport.sent.filter((f): f is Extract<ClientFrame, { type: T }> => f.type === type).at(-1);
 
-    act(() => {
-      root.render(
-        <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
-          <AccountSettingsMain onOpenMachines={onOpenMachines} />
-        </HostProvider>,
-      );
-    });
-
-    // While connecting: loading status & honest Checking… states (never "unavailable" prematurely).
+    renderHost({ onOpenMachines });
     expect(container.querySelector('[role="status"]')).not.toBeNull();
     expect(container.querySelector("[data-account-machines-count]")?.textContent).toContain("Checking…");
     expect(container.querySelector("[data-account-phones-count]")?.textContent).toContain("Checking…");
 
-    // When closed: disconnected state.
-    act(() => {
-      transport.close();
-    });
+    act(() => transport.close());
     await flush();
     expect(container.textContent).toContain("Host disconnected");
 
-    // When open without session: shows honest Cloud sign-in Planned card (NOT "Unavailable" dead end!) + live This machine card.
-    act(() => {
-      transport.open();
-    });
+    act(() => transport.open());
     await flush();
     expect(container.querySelector("[data-account-cloud-planned]")).not.toBeNull();
     expect(container.textContent).toContain("Cloud sign-in");
@@ -582,120 +385,58 @@ describe("AccountSettingsPage states and interactions", () => {
     expect(container.querySelector("[data-account-machine-name]")?.textContent).toBe("Local host");
     expect(container.querySelector("[data-account-machine-status]")?.textContent).toContain("Connected");
 
-    const fleetSub = transport.sent
-      .filter((f): f is Extract<ClientFrame, { type: "subscribe_fleet" }> => f.type === "subscribe_fleet")
-      .at(-1);
+    const fleetSub = lastSub("subscribe_fleet");
     expect(fleetSub).toBeDefined();
-    // Place remote peer at index 0 and local host at index 1 to prove findLocalFleetMachine is used.
-    const fleetSnapshot: FleetSnapshot = {
+    const emitFleet = (snapshot: FleetSnapshot) => act(() => transport.emit({ type: "fleet", subId: fleetSub!.subId, snapshot }));
+    emitFleet({
       machines: [
         makeMachine("node-remote", "Linux Box", "offline", { path: "direct", lastSeenAt: "2026-12-01T11:00:00.000Z" }),
         makeMachine("node-local", "Mac Studio", "online", { path: null, lastSeenAt: null, version: "2.4.0" }),
         makeMachine("node-peer", "Work Laptop", "online", { path: "relay", lastSeenAt: "2026-12-01T11:59:00.000Z" }),
       ],
-    };
-    act(() => {
-      if (fleetSub) {
-        transport.emit({ type: "fleet", subId: fleetSub.subId, snapshot: fleetSnapshot });
-      }
     });
     expect(container.querySelector("[data-account-machine-name]")?.textContent).toBe("Mac Studio");
     expect(container.querySelector("[data-account-machine-version]")?.textContent).toContain("2.4.0");
     expect(container.querySelector("[data-account-machines-count]")?.textContent).toContain("Linked machines · 3");
     expect(container.textContent).toContain("2 online right now");
 
-    // Local machine attention states reflect on the This machine status pill.
-    act(() => {
-      if (fleetSub) {
-        transport.emit({
-          type: "fleet",
-          subId: fleetSub.subId,
-          snapshot: { machines: [makeMachine("node-local", "Mac Studio", "blocked")] },
-        });
-      }
-    });
+    emitFleet({ machines: [makeMachine("node-local", "Mac Studio", "blocked")] });
     expect(container.querySelector("[data-account-machine-status]")?.textContent).toContain("Needs attention");
-
-    act(() => {
-      if (fleetSub) {
-        transport.emit({
-          type: "fleet",
-          subId: fleetSub.subId,
-          snapshot: { machines: [makeMachine("node-local", "Mac Studio", "update_needed")] },
-        });
-      }
-    });
+    emitFleet({ machines: [makeMachine("node-local", "Mac Studio", "update_needed")] });
     expect(container.querySelector("[data-account-machine-status]")?.textContent).toContain("Update available");
 
-    const statusSub = transport.sent
-      .filter(
-        (f): f is Extract<ClientFrame, { type: "subscribe_host_status" }> =>
-          f.type === "subscribe_host_status",
-      )
-      .at(-1);
+    const statusSub = lastSub("subscribe_host_status");
     expect(statusSub).toBeDefined();
     const since = "2026-12-01T00:00:00.000Z";
-    // First emit host_status without phones capability -> shows Device pairing unavailable.
-    act(() => {
-      if (statusSub) {
+    const emitStatus = (phones?: { max: number }) =>
+      act(() =>
         transport.emit({
           type: "host_status",
-          subId: statusSub.subId,
+          subId: statusSub!.subId,
           pressure: { level: "ok", since, reasons: [], loadPerCore: 0.2, eventLoopDelayMs: null },
           disk: { level: "ok", since, availableBytes: 80 * 2 ** 30, totalBytes: 256 * 2 ** 30 },
           admission: { running: 0, waiting: 0, waitingThreadIds: [], maxRuns: null },
-        });
-      }
-    });
-    expect(container.querySelector("[data-account-phones-count]")?.textContent).toContain(
-      "Device pairing unavailable on this host",
-    );
+          ...(phones ? { phones } : {}),
+        }),
+      );
+    emitStatus();
+    expect(container.querySelector("[data-account-phones-count]")?.textContent).toContain("Device pairing unavailable on this host");
 
-    // Then emit host_status with phones capability -> Checking… until phones frame arrives, then 2 devices.
-    act(() => {
-      if (statusSub) {
-        transport.emit({
-          type: "host_status",
-          subId: statusSub.subId,
-          pressure: { level: "ok", since, reasons: [], loadPerCore: 0.2, eventLoopDelayMs: null },
-          disk: { level: "ok", since, availableBytes: 80 * 2 ** 30, totalBytes: 256 * 2 ** 30 },
-          admission: { running: 0, waiting: 0, waitingThreadIds: [], maxRuns: null },
-          phones: { max: 5 },
-        });
-      }
-    });
-
-    const phonesSub = transport.sent
-      .filter((f): f is Extract<ClientFrame, { type: "subscribe_phones" }> => f.type === "subscribe_phones")
-      .at(-1);
+    emitStatus({ max: 5 });
+    const phonesSub = lastSub("subscribe_phones");
     expect(phonesSub).toBeDefined();
     const phoneRows: PhoneRow[] = [
       { id: "ph-1", name: "Pixel", platform: "Android", pairedAt: since, connected: true },
       { id: "ph-2", name: "iPhone", platform: "iOS", pairedAt: since, connected: false },
     ];
-    act(() => {
-      if (phonesSub) {
-        transport.emit({ type: "phones", subId: phonesSub.subId, phones: phoneRows });
-      }
-    });
+    act(() => transport.emit({ type: "phones", subId: phonesSub!.subId, phones: phoneRows }));
     expect(container.querySelector("[data-account-phones-count]")?.textContent).toContain("Paired devices · 2");
 
-    // Without a Fleet page to open, the button falls back to Machines.
-    const openMachinesBtn = container.querySelector<HTMLButtonElement>("[data-account-open-machines]");
-    expect(openMachinesBtn).not.toBeNull();
-    act(() => {
-      openMachinesBtn?.click();
-    });
+    act(() => container.querySelector<HTMLButtonElement>("[data-account-open-machines]")!.click());
     expect(onOpenMachines).toHaveBeenCalledTimes(1);
 
     const onOpenFleet = vi.fn();
-    act(() => {
-      root.render(
-        <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
-          <AccountSettingsMain onOpenMachines={onOpenMachines} onOpenFleetControlCenter={onOpenFleet} />
-        </HostProvider>,
-      );
-    });
+    renderHost({ onOpenMachines, onOpenFleetControlCenter: onOpenFleet });
     const openFleet = container.querySelector<HTMLButtonElement>("[data-account-open-machines]")!;
     expect(openFleet.textContent).toBe("Open Fleet");
     act(() => openFleet.click());
@@ -705,7 +446,6 @@ describe("AccountSettingsPage states and interactions", () => {
 
   it("renders honest Local mode + Cloud sign-in Planned state without dead buttons when mounted standalone", () => {
     const { container } = mountAccount({ cloudAuthEnabled: false });
-
     expect(container.querySelector("[data-account-machine-card]")).not.toBeNull();
     expect(container.querySelector("[data-account-machine-name]")?.textContent).toBe("Local mode");
     expect(container.querySelector("[data-account-machine-status]")?.textContent).toContain("Local mode");
@@ -720,32 +460,24 @@ describe("AccountSettingsPage states and interactions", () => {
     setWebLocaleForTest("ko");
     const { container, rerender } = mountAccount({
       session: { status: "signed_in", profile: makeProfile() },
-      linkedMachinesCount: 1,
-      onlineMachinesCount: 1,
-      linkedDevicesCount: 1,
-      onSignOut: vi.fn(),
-      onOpenMachines: vi.fn(),
+      linkedMachinesCount: 1, onlineMachinesCount: 1, linkedDevicesCount: 1, onSignOut: vi.fn(), onOpenMachines: vi.fn(),
     });
-
     expect(container.querySelector("h1")?.textContent).toBe("계정");
-    expect(container.textContent).toContain("이 기기");
-    expect(container.textContent).toContain("로그인됨");
-    expect(container.textContent).toContain("연결된 기기 · 1");
-    expect(container.textContent).toContain("페어링된 모바일 기기 · 1");
-    expect(container.textContent).toContain("플릿 열기");
-
+    for (const text of ["이 기기", "로그인됨", "연결된 기기 · 1", "페어링된 모바일 기기 · 1", "플릿 열기"]) {
+      expect(container.textContent).toContain(text);
+    }
     const buttons = Array.from(container.querySelectorAll<HTMLButtonElement>("button"));
     expect(buttons.length).toBeGreaterThanOrEqual(2);
     for (const button of buttons) {
       expect(button.type).toBe("button");
       expect(button.tabIndex).toBeGreaterThanOrEqual(0);
     }
-
     rerender({ cloudAuthEnabled: false, onOpenMachines: vi.fn() });
     expect(container.textContent).toContain("클라우드 로그인");
     expect(container.textContent).toContain("예정됨");
   });
 });
+
 describe("Settings > Account Google sign-in on a phone or plain browser (popup blockers)", () => {
   type FakeTab = { closed: boolean; opener: unknown; location: { replace: ReturnType<typeof vi.fn> }; close: ReturnType<typeof vi.fn> };
   const fakeTab = (): FakeTab => {
@@ -753,6 +485,7 @@ describe("Settings > Account Google sign-in on a phone or plain browser (popup b
     return tab;
   };
   const DEVICE_URL = "https://auth.trygoat.ai/device?code=PHON-1234";
+  const BLOCKED_NOTICE = "Your browser didn't open the sign-in page. Tap Open sign-in page to continue.";
   const loginBody = { provider: "google", deviceCode: "dev_phone", userCode: "PHON-1234", verificationUri: DEVICE_URL, expiresAtMs: Date.now() + 600_000, intervalSec: 5 };
   const anonymousStatus = { authenticated: false, authGateRequired: true, status: "anonymous", loginUrl: "https://auth.trygoat.ai", providers: { google: "enabled", github: "disabled" }, account: null, earlyAccess: null };
   const jsonResponse = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
@@ -765,13 +498,23 @@ describe("Settings > Account Google sign-in on a phone or plain browser (popup b
       if (pathname === "/api/account/login/complete") return jsonResponse({ error: "authorization_pending" }, 428);
       return jsonResponse(anonymousStatus);
     });
-    // A phone reaches the host over its LAN or Tailscale address, never loopback.
     __resetCloudAccountStoreForTests({ snapshot: signedOutSnapshot(), config: { baseUrl: "http://100.101.102.103:4193", token: "tok" }, fetchImpl: fetchMock });
   }
   async function settle() {
     await act(async () => {
       await new Promise((r) => setTimeout(r, 0)); // discipline-allow: test-fixed-sleep zero-delay yield so the mocked fetch's answer reaches React, no fake child
     });
+  }
+
+  async function clickAndSettle(container: ParentNode, selector: string) {
+    act(() => container.querySelector<HTMLButtonElement>(selector)!.click());
+    await settle();
+  }
+
+  async function startHostedSignIn(props: AccountSettingsPageProps = {}) {
+    const { container } = mountAccount({ cloudAuthEnabled: true, ...props });
+    await clickAndSettle(container, "[data-account-sign-in]");
+    return container;
   }
 
   afterEach(() => {
@@ -786,14 +529,10 @@ describe("Settings > Account Google sign-in on a phone or plain browser (popup b
     const opened: unknown[][] = [];
     vi.spyOn(window, "open").mockImplementation((...args: unknown[]) => { opened.push(args); return tab as unknown as Window; });
     const { container } = mountAccount({ cloudAuthEnabled: true });
-    const signInBtn = container.querySelector<HTMLButtonElement>("[data-account-sign-in]");
-    expect(signInBtn).not.toBeNull();
-    act(() => signInBtn!.click());
+    act(() => container.querySelector<HTMLButtonElement>("[data-account-sign-in]")!.click());
     expect(opened, "a mobile browser only allows a new tab during the tap itself").toHaveLength(1);
-    await act(async () => {
-      answer(jsonResponse(loginBody));
-      await new Promise((r) => setTimeout(r, 0)); // discipline-allow: test-fixed-sleep zero-delay yield so the mocked fetch's answer reaches React, no fake child
-    });
+    answer(jsonResponse(loginBody));
+    await settle();
     expect(opened).toHaveLength(1);
     expect(tab.opener, "the sign-in page cannot reach back into GOAT").toBeNull();
     expect(tab.location.replace).toHaveBeenCalledWith(DEVICE_URL);
@@ -805,9 +544,7 @@ describe("Settings > Account Google sign-in on a phone or plain browser (popup b
     __resetCloudAccountStoreForTests({ snapshot: signedOutSnapshot(), config: null });
     const tab = fakeTab();
     vi.spyOn(window, "open").mockImplementation(() => tab as unknown as Window);
-    const { container } = mountAccount({ cloudAuthEnabled: true });
-    act(() => container.querySelector<HTMLButtonElement>("[data-account-sign-in]")!.click());
-    await settle();
+    const container = await startHostedSignIn();
     expect(tab.close).toHaveBeenCalled();
     expect(container.textContent).toContain("Sign-in can't start: this page isn't connected to a GOAT host. Reload the page and try again.");
   });
@@ -817,9 +554,7 @@ describe("Settings > Account Google sign-in on a phone or plain browser (popup b
     writeLocalOnlyPreference(true);
     const tab = fakeTab();
     vi.spyOn(window, "open").mockImplementation(() => tab as unknown as Window);
-    const { container } = mountAccount({ cloudAuthEnabled: true });
-    act(() => container.querySelector<HTMLButtonElement>("[data-account-sign-in]")!.click());
-    await settle();
+    const container = await startHostedSignIn();
     expect(tab.close).toHaveBeenCalled();
     expect(tab.location.replace).not.toHaveBeenCalled();
     expect(container.textContent?.split("login service unavailable").length, "the host's error shows once").toBe(2);
@@ -831,60 +566,44 @@ describe("Settings > Account Google sign-in on a phone or plain browser (popup b
     liveStore(async () => jsonResponse(loginBody));
     const windowOpen = vi.spyOn(window, "open").mockImplementation(() => null);
     const onOpenExternalUrl = vi.fn();
-    const { container } = mountAccount({ cloudAuthEnabled: true, onOpenExternalUrl });
-    act(() => container.querySelector<HTMLButtonElement>("[data-account-sign-in]")!.click());
-    await settle();
+    await startHostedSignIn({ onOpenExternalUrl });
     expect(windowOpen).not.toHaveBeenCalled();
     expect(onOpenExternalUrl).toHaveBeenCalledWith(DEVICE_URL);
   });
-
-  const BLOCKED_NOTICE = "Your browser didn't open the sign-in page. Tap Open sign-in page to continue.";
 
   it("opens the system browser through the desktop app's own opener, as Settings mounts it in production", async () => {
     liveStore(async () => jsonResponse(loginBody));
     const openExternal = vi.fn(async (_url: string) => true);
     (window as { goat2Desktop?: unknown }).goat2Desktop = { openExternal };
     const windowOpen = vi.spyOn(window, "open").mockImplementation(() => null);
-    const { container } = mountAccount({ cloudAuthEnabled: true });
-    act(() => container.querySelector<HTMLButtonElement>("[data-account-sign-in]")!.click());
-    await settle();
+    const container = await startHostedSignIn();
     expect(windowOpen, "the desktop app never reserves a browser tab").not.toHaveBeenCalled();
     expect(openExternal.mock.calls).toEqual([[DEVICE_URL]]);
     expect(container.textContent).not.toContain(BLOCKED_NOTICE);
   });
 
-  it("says so on the code sheet when the desktop app could not open the browser", async () => {
+  it.each([
+    { label: "desktop app could not open the browser", desktop: true },
+    { label: "phone browser blocked the tab", desktop: false },
+  ])("says so on the code sheet when the $label", async ({ desktop }) => {
     liveStore(async () => jsonResponse(loginBody));
-    (window as { goat2Desktop?: unknown }).goat2Desktop = { openExternal: vi.fn(async (_url: string) => false) };
-    const { container } = mountAccount({ cloudAuthEnabled: true });
-    act(() => container.querySelector<HTMLButtonElement>("[data-account-sign-in]")!.click());
-    await settle();
-    expect(container.querySelector("[data-account-sign-in-error]")?.textContent).toBe(BLOCKED_NOTICE);
-    expect(container.querySelector("[data-account-open-browser]")).not.toBeNull();
-  });
-
-  it("says so on the code sheet when a phone browser blocked the tab", async () => {
-    liveStore(async () => jsonResponse(loginBody));
-    vi.spyOn(window, "open").mockImplementation(() => null);
-    const { container } = mountAccount({ cloudAuthEnabled: true });
-    act(() => container.querySelector<HTMLButtonElement>("[data-account-sign-in]")!.click());
-    await settle();
+    if (desktop) (window as { goat2Desktop?: unknown }).goat2Desktop = { openExternal: vi.fn(async () => false) };
+    else vi.spyOn(window, "open").mockImplementation(() => null);
+    const container = await startHostedSignIn();
     expect(container.querySelector("[data-account-device-code]")?.textContent).toBe("PHON-1234");
     expect(container.querySelector("[data-account-sign-in-error]")?.textContent).toBe(BLOCKED_NOTICE);
+    expect(container.querySelector("[data-account-open-browser]")).not.toBeNull();
   });
 
   it("drops the blocked warning once Open sign-in page opens the tab, keeping the pending sign-in (#5539)", async () => {
     liveStore(async () => jsonResponse(loginBody));
     const windowOpen = vi.spyOn(window, "open").mockImplementation(() => null);
-    const { container } = mountAccount({ cloudAuthEnabled: true });
-    act(() => container.querySelector<HTMLButtonElement>("[data-account-sign-in]")!.click());
-    await settle();
+    const container = await startHostedSignIn();
     expect(container.querySelector("[data-account-sign-in-error]")?.textContent).toBe(BLOCKED_NOTICE);
 
     const tab = fakeTab();
     windowOpen.mockImplementation(() => tab as unknown as Window);
-    act(() => container.querySelector<HTMLButtonElement>("[data-account-open-browser]")!.click());
-    await settle();
+    await clickAndSettle(container, "[data-account-open-browser]");
     expect(container.textContent).not.toContain(BLOCKED_NOTICE);
     expect(tab.opener, "the sign-in page cannot reach back into GOAT").toBeNull();
     expect(tab.location.replace).toHaveBeenCalledWith(DEVICE_URL);
@@ -895,11 +614,8 @@ describe("Settings > Account Google sign-in on a phone or plain browser (popup b
   it("keeps the blocked warning when the browser refuses the retry too (#5539)", async () => {
     liveStore(async () => jsonResponse(loginBody));
     const windowOpen = vi.spyOn(window, "open").mockImplementation(() => null);
-    const { container } = mountAccount({ cloudAuthEnabled: true });
-    act(() => container.querySelector<HTMLButtonElement>("[data-account-sign-in]")!.click());
-    await settle();
-    act(() => container.querySelector<HTMLButtonElement>("[data-account-open-browser]")!.click());
-    await settle();
+    const container = await startHostedSignIn();
+    await clickAndSettle(container, "[data-account-open-browser]");
     expect(windowOpen).toHaveBeenCalledTimes(2);
     expect(container.querySelector("[data-account-sign-in-error]")?.textContent).toBe(BLOCKED_NOTICE);
   });
@@ -909,18 +625,14 @@ describe("Settings > Account Google sign-in on a phone or plain browser (popup b
     const openExternal = vi.fn(async (_url: string) => false);
     (window as { goat2Desktop?: unknown }).goat2Desktop = { openExternal };
     const windowOpen = vi.spyOn(window, "open").mockImplementation(() => null);
-    const { container } = mountAccount({ cloudAuthEnabled: true });
-    act(() => container.querySelector<HTMLButtonElement>("[data-account-sign-in]")!.click());
-    await settle();
+    const container = await startHostedSignIn();
     expect(container.querySelector("[data-account-sign-in-error]")?.textContent).toBe(BLOCKED_NOTICE);
 
-    act(() => container.querySelector<HTMLButtonElement>("[data-account-open-browser]")!.click());
-    await settle();
+    await clickAndSettle(container, "[data-account-open-browser]");
     expect(container.querySelector("[data-account-sign-in-error]")?.textContent, "the OS refused again").toBe(BLOCKED_NOTICE);
 
     openExternal.mockImplementation(async () => true);
-    act(() => container.querySelector<HTMLButtonElement>("[data-account-open-browser]")!.click());
-    await settle();
+    await clickAndSettle(container, "[data-account-open-browser]");
     expect(container.textContent).not.toContain(BLOCKED_NOTICE);
     expect(openExternal.mock.calls).toEqual([[DEVICE_URL], [DEVICE_URL], [DEVICE_URL]]);
     expect(windowOpen, "the desktop app never falls back to a browser tab").not.toHaveBeenCalled();
@@ -930,21 +642,13 @@ describe("Settings > Account Google sign-in on a phone or plain browser (popup b
   it("ignores a slow refusal from an earlier tap once a later tap opened the page (#5539)", async () => {
     liveStore(async () => jsonResponse(loginBody));
     const answers: Array<(opened: boolean) => void> = [];
-    const openExternal = vi.fn(
-      (_url: string) =>
-        new Promise<boolean>((resolve) => {
-          answers.push(resolve);
-        }),
-    );
+    const openExternal = vi.fn((_url: string) => new Promise<boolean>((resolve) => { answers.push(resolve); }));
     (window as { goat2Desktop?: unknown }).goat2Desktop = { openExternal };
-    const { container } = mountAccount({ cloudAuthEnabled: true });
-    act(() => container.querySelector<HTMLButtonElement>("[data-account-sign-in]")!.click());
-    await settle();
+    const container = await startHostedSignIn();
     await act(async () => answers.shift()!(false));
     await settle();
     expect(container.querySelector("[data-account-sign-in-error]")?.textContent).toBe(BLOCKED_NOTICE);
 
-    // Two quick taps: the first OS answer (a refusal) arrives after the second (opened).
     act(() => container.querySelector<HTMLButtonElement>("[data-account-open-browser]")!.click());
     act(() => container.querySelector<HTMLButtonElement>("[data-account-open-browser]")!.click());
     const [first, second] = [answers.shift()!, answers.shift()!];
@@ -956,8 +660,7 @@ describe("Settings > Account Google sign-in on a phone or plain browser (popup b
 
   it("retries a stopped GitHub mesh join with GitHub from Settings", async () => {
     const base = buildFakeAccountSnapshot("auth-gate-mesh-waiting");
-    const data = { ...base.data!, providers: { google: "enabled", github: "enabled" } as const,
-      meshJoin: { ...base.data!.meshJoin!, requiresSignIn: true } };
+    const data = { ...base.data!, providers: { google: "enabled", github: "enabled" } as const, meshJoin: { ...base.data!.meshJoin!, requiresSignIn: true } };
     const started: string[] = [];
     const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       if (String(input).endsWith("/login")) {
@@ -967,13 +670,11 @@ describe("Settings > Account Google sign-in on a phone or plain browser (popup b
       if (String(input).endsWith("/complete")) return new Promise<Response>(() => undefined);
       return jsonResponse(data);
     });
-    __resetCloudAccountStoreForTests({ snapshot: { ...base, fakeMode: null, lastLoginProvider: "github", data },
-      config: { baseUrl: "http://127.0.0.1:4193", token: "tok" }, fetchImpl });
+    __resetCloudAccountStoreForTests({ snapshot: { ...base, fakeMode: null, lastLoginProvider: "github", data }, config: { baseUrl: "http://127.0.0.1:4193", token: "tok" }, fetchImpl });
     vi.spyOn(window, "open").mockImplementation(() => fakeTab() as unknown as Window);
     const { container } = mountAccount({ cloudAuthEnabled: true });
     await settle();
-    act(() => container.querySelector<HTMLButtonElement>("[data-mesh-join-retry-signin]")!.click());
-    await settle();
+    await clickAndSettle(container, "[data-mesh-join-retry-signin]");
     expect(started).toEqual(["github"]);
     act(() => __resetCloudAccountStoreForTests({ config: null }));
   });

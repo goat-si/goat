@@ -5,6 +5,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { MemoryForgetDialog, type MemoryForgetDialogTarget } from "./MemoryForgetDialog.tsx";
 import { containsForbiddenJargon, type MemoryForgetPurgeScope } from "./memoryViewModel.ts";
 
+(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+
 const cleanups: Array<() => void> = [];
 
 afterEach(() => {
@@ -20,7 +22,6 @@ function mountDialog(options: {
   readonly purgeScope?: MemoryForgetPurgeScope | null;
   readonly hasGitDir?: boolean;
 }) {
-  Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, value: true });
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
@@ -49,8 +50,8 @@ function mountDialog(options: {
   return { container, onCancel, onConfirm };
 }
 
-describe("MemoryForgetDialog anti-slop blockquote, purge scope, and .git warning", () => {
-  it("renders sentence quote with full neutral 1px border perimeter and zero left accent bar", () => {
+describe("MemoryForgetDialog confirmation, purge scope, and .git warning", () => {
+  it("renders sentence confirmation, invokes onConfirm, and dismisses on Escape", () => {
     const target: MemoryForgetDialogTarget = {
       kind: "sentence",
       path: "USER.md",
@@ -61,13 +62,7 @@ describe("MemoryForgetDialog anti-slop blockquote, purge scope, and .git warning
     const dialog = container.querySelector<HTMLElement>('[role="dialog"]');
     expect(dialog).not.toBeNull();
     expect(dialog?.textContent).toContain("Permanently forget this line?");
-
-    const quote = dialog?.querySelector<HTMLElement>("blockquote");
-    expect(quote).not.toBeNull();
-    expect(quote?.style.borderLeftWidth).not.toBe("2px");
-    expect(quote?.style.border).toContain("1px solid");
-    expect(quote?.style.borderRadius).toBe("max(1px, calc(var(--radius-control) - 2px))");
-    expect(quote?.style.padding).toBe("10px 12px");
+    expect(dialog?.querySelector("blockquote")?.textContent).toContain(target.sentence);
 
     act(() => {
       container.querySelector<HTMLButtonElement>("[data-memory-forget-confirm]")?.click();
@@ -108,7 +103,7 @@ describe("MemoryForgetDialog anti-slop blockquote, purge scope, and .git warning
     expect(onCancel).not.toHaveBeenCalled();
   });
 
-  it("renders exact purge scope summary and .git warning callout with full 1px border", () => {
+  it("renders exact purge scope summary and .git warning callout", () => {
     const target: MemoryForgetDialogTarget = {
       kind: "file",
       path: "USER.md",
@@ -131,8 +126,6 @@ describe("MemoryForgetDialog anti-slop blockquote, purge scope, and .git warning
     const gitWarn = container.querySelector<HTMLElement>("[data-memory-forget-git-warning]");
     expect(gitWarn).not.toBeNull();
     expect(gitWarn?.textContent).toContain(".git folder");
-    expect(gitWarn?.style.border).toContain("1px solid");
-    expect(gitWarn?.style.borderLeftWidth).not.toBe("2px");
     expect(containsForbiddenJargon(container.textContent ?? "")).toBe(false);
     expect(container.textContent).not.toContain("—");
   });

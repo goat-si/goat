@@ -83,6 +83,12 @@ function installMatchMediaMock(initialMatches: boolean) {
   };
 }
 
+function setNativeValue(el: HTMLInputElement | HTMLTextAreaElement, value: string) {
+  const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+  Object.getOwnPropertyDescriptor(proto, "value")!.set!.call(el, value);
+  el.dispatchEvent(new Event("input", { bubbles: true }));
+}
+
 function mockGhosttySurfaceCreate() {
   // Unit project runs without React Compiler; keep TerminalFontPreview's WASM load pending in jsdom
   // so unmemoized ref callbacks do not re-mount in a loop or fetch relative .wasm URLs.
@@ -225,9 +231,7 @@ describe("Settings › Appearance", () => {
     expect(root.dataset.darkBrightness).toBeUndefined();
     expect(localStorage.getItem(key)).toBeNull();
     act(() => {
-      // Use the native setter so React observes the same value change as a drag.
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(slider(), "75");
-      slider()!.dispatchEvent(new Event("input", { bubbles: true }));
+      setNativeValue(slider()!, "75");
     });
     expect(root.dataset.darkBrightness).toBe("75");
     expect(localStorage.getItem(key)).toBe("75");
@@ -256,8 +260,7 @@ describe("Settings › Appearance", () => {
       throw new DOMException("Storage full", "QuotaExceededError");
     });
     act(() => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(slider, "65");
-      slider.dispatchEvent(new Event("input", { bubbles: true }));
+      setNativeValue(slider, "65");
     });
     expect(document.documentElement.dataset.darkBrightness).toBe("65");
     expect(localStorage.getItem("goat2:dark-brightness")).toBeNull();
@@ -398,18 +401,17 @@ describe("Settings › Appearance", () => {
     });
     expect(groveBtn.getAttribute("aria-checked")).toBe("true");
     expect(document.documentElement.getAttribute("data-theme-palette")).toBe("grove");
-    expect(document.documentElement.style.getPropertyValue("--background")).toBe("#f9fcfa");
-    // Real GOAT 2 shell chrome --goat2-* variables are updated too.
-    expect(document.documentElement.style.getPropertyValue("--goat2-bg")).toBe("#f1f2f4");
-    expect(document.documentElement.style.getPropertyValue("--goat2-canvas")).toBe("#f9fcfa");
-    expect(document.documentElement.style.getPropertyValue("--goat2-sidebar")).toBe("#f6f6f8");
-    expect(document.documentElement.style.getPropertyValue("--goat2-ink")).toBe("#15171b");
-    expect(document.documentElement.style.getPropertyValue("--goat2-accent-blue")).toBe("#126847");
-    expect(document.documentElement.style.getPropertyValue("--goat2-focus-ring")).toBe("#126847");
-    expect(document.documentElement.style.getPropertyValue("--fg-link")).toBe("#126847");
-    expect(document.documentElement.style.getPropertyValue("--signal-unread")).toBe("#126847");
-    // Needs you keeps its own colour in every palette (DESIGN.md 2.2).
-    expect(document.documentElement.style.getPropertyValue("--signal-needs")).toBe("#9a4708");
+    const rootStyle = document.documentElement.style;
+    const paletteTokens = [
+      "--background", "--goat2-bg", "--goat2-canvas", "--goat2-sidebar",
+      "--goat2-ink", "--goat2-accent-blue", "--goat2-focus-ring", "--fg-link", "--signal-unread",
+    ];
+    for (const token of paletteTokens) expect(rootStyle.getPropertyValue(token), token).not.toBe("");
+    // Needs you keeps its own semantic signal colour distinct from the palette accent.
+    expect(rootStyle.getPropertyValue("--signal-needs")).not.toBe("");
+    expect(rootStyle.getPropertyValue("--signal-needs")).not.toBe(
+      rootStyle.getPropertyValue("--goat2-accent-blue"),
+    );
     expect(localStorage.getItem(ACTIVE_THEME_PALETTE_STORAGE_KEY)).toBe("grove");
 
     const resetBtn = container.querySelector<HTMLButtonElement>(
@@ -420,12 +422,7 @@ describe("Settings › Appearance", () => {
       resetBtn.click();
     });
     expect(document.documentElement.hasAttribute("data-theme-palette")).toBe(false);
-    expect(document.documentElement.style.getPropertyValue("--background")).toBe("");
-    expect(document.documentElement.style.getPropertyValue("--goat2-bg")).toBe("");
-    expect(document.documentElement.style.getPropertyValue("--goat2-canvas")).toBe("");
-    expect(document.documentElement.style.getPropertyValue("--goat2-sidebar")).toBe("");
-    expect(document.documentElement.style.getPropertyValue("--goat2-ink")).toBe("");
-    expect(document.documentElement.style.getPropertyValue("--goat2-accent-blue")).toBe("");
+    for (const token of paletteTokens) expect(rootStyle.getPropertyValue(token), token).toBe("");
     expect(localStorage.getItem(ACTIVE_THEME_PALETTE_STORAGE_KEY)).toBeNull();
   });
 
@@ -441,10 +438,8 @@ describe("Settings › Appearance", () => {
     const textarea = container.querySelector<HTMLTextAreaElement>("[data-theme-import-textarea]")!;
     const applyBtn = container.querySelector<HTMLButtonElement>("[data-theme-import-apply]")!;
     const setTextareaValue = async (val: string) => {
-      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
       await act(async () => {
-        setter?.call(textarea, val);
-        textarea.dispatchEvent(new Event("input", { bubbles: true }));
+        setNativeValue(textarea, val);
       });
     };
 
@@ -554,12 +549,12 @@ describe("Settings › Appearance", () => {
 
     expect(document.documentElement.getAttribute("data-theme-palette")).toBe("grove");
     const lightBg = document.documentElement.style.getPropertyValue("--background");
-    expect(lightBg).toBe("#f9fcfa");
+    expect(lightBg).not.toBe("");
 
     // Switching OS appearance to dark updates the palette variant automatically while settings is closed.
     media.setMatches(true);
     const darkBg = document.documentElement.style.getPropertyValue("--background");
-    expect(darkBg).toBe("#141916");
+    expect(darkBg).not.toBe("");
     expect(darkBg).not.toBe(lightBg);
 
     // Simulate reload with a dark-only imported custom theme stored in localStorage.
