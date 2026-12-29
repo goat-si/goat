@@ -2,7 +2,7 @@ import { UpdateDiagnostic } from "./UpdateDiagnostic.ts";
 import { createHash, createPublicKey, createVerify, timingSafeEqual, verify } from "node:crypto";
 import { rawFs } from "./rawFs.ts";
 import { basename, join, resolve, sep } from "node:path";
-import { compareSemverVersions, parseSemver } from "./semver.ts";
+import { compareSemverVersions, parseSemver } from "@goat2/client/semver";
 import { isNightlyDesktopVersion, resolveDefaultDesktopUpdateChannel } from "./updateChannels.ts";
 
 // Real files only: the Electron ASAR hook would turn app.asar into a folder (rawFs.ts).

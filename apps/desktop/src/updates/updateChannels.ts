@@ -1,5 +1,5 @@
 // Adapted from apps/desktop/src/updates/updateChannels.ts:1-21 @ 916b5ccc1b2.
-import { compareSemverVersions } from "./semver.ts";
+import { compareSemverVersions } from "@goat2/client/semver";
 export type DesktopUpdateChannel = "latest" | "nightly" | "dev";
 const NIGHTLY_VERSION_PATTERN = /^[^-+]+-nightly\.\d{8}\.\d+$/;
 const PRERELEASE_VERSION_PATTERN = /^[^-+]+-(?:nightly|preview)\.\d{8}\.\d+$/;

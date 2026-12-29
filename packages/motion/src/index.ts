@@ -1,6 +1,4 @@
 // @goat2/motion: GOAT 2's motion core, pure TypeScript with no DOM, layout or platform imports (frontend lattice L2-leaf).
-// Web binds it to requestAnimationFrame and CSS in apps/web/src/motion; mobile adopts it next (it still reads the
-// tokens and the shimmer arbiter from @goat2/client/motion, which apps/web/src/motion/motionCoreParity.test.ts pins).
 export { MOTION_TOKENS } from "./tokens.ts";
 export {
   createIdleMotionGovernor,

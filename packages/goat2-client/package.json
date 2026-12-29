@@ -52,10 +52,6 @@
       "types": "./src/shared/fleetMachineDescription.ts",
       "import": "./src/shared/fleetMachineDescription.ts"
     },
-    "./fleet-host-health": {
-      "types": "./src/shared/fleetHostHealth.ts",
-      "import": "./src/shared/fleetHostHealth.ts"
-    },
     "./remote-launches": {
       "types": "./src/shared/remoteLaunches.ts",
       "import": "./src/shared/remoteLaunches.ts"
@@ -343,10 +339,6 @@
     "./bot-face-motion": {
       "types": "./src/shared/botFaceMotion.ts",
       "import": "./src/shared/botFaceMotion.ts"
-    },
-    "./motion": {
-      "types": "./src/motion/index.ts",
-      "import": "./src/motion/index.ts"
     },
     "./work-log": {
       "types": "./src/work-log/index.ts",

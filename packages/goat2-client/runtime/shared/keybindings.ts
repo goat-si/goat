@@ -1,8 +1,6 @@
-import { EVENT_CODE_SHORTCUT_KEYS, parseKeybindingShortcut } from "@goat2/client/keybinding-shortcut";
-import { US_MAC_OPTION_GLYPH_LETTERS } from "@goat2/client/keybinding-option-glyphs";
+import { parseKeybindingShortcut } from "@goat2/client/keybinding-shortcut";
 import {
   type KeybindingRule,
-  type KeybindingShortcut,
   type KeybindingWhenNode,
   MAX_KEYBINDINGS_COUNT,
   MAX_WHEN_EXPRESSION_DEPTH,
@@ -13,26 +11,17 @@ import {
   THREAD_JUMP_KEYBINDING_COMMANDS,
 } from "@goat2/contracts";
 
-export interface ShortcutEventLike {
-  getModifierState?: (key: "AltGraph") => boolean;
-  type?: string;
-  code?: string;
-  key: string;
-  repeat?: boolean;
-  metaKey: boolean;
-  ctrlKey: boolean;
-  shiftKey: boolean;
-  altKey: boolean;
-}
-
-export interface ShortcutModifierStateLike {
-  metaKey: boolean;
-  ctrlKey: boolean;
-  shiftKey: boolean;
-  altKey: boolean;
-}
-
-// Moved to @goat2/client (Cut 2B) with the shortcut parser; v1 callers keep this path.
+export {
+  isMacPlatform,
+  matchesKeybindingShortcut,
+  matchesKeybindingShortcutModifiers,
+  normalizeEventKey,
+  resolveEventKeys,
+  shortcutKeyFromEvent,
+  type ShortcutEventLike,
+  type ShortcutKeyboardLayoutMap,
+  type ShortcutModifierStateLike,
+} from "@goat2/client/keybinding-shortcut";
 
 export const US_SHIFTED_TO_UNSHIFTED_KEYS: ReadonlyMap<string, string> = new Map([
   ["!", "1"],
@@ -57,85 +46,6 @@ export const US_SHIFTED_TO_UNSHIFTED_KEYS: ReadonlyMap<string, string> = new Map
   [">", "."],
   ["?", "/"],
 ]);
-
-export function isMacPlatform(platform: string): boolean {
-  return /mac|iphone|ipad|ipod/i.test(platform);
-}
-
-export function normalizeEventKey(key: string): string {
-  const normalized = key.toLowerCase();
-  if (normalized === "esc") return "escape";
-  return normalized;
-}
-
-export type ShortcutKeyboardLayoutMap = Pick<ReadonlyMap<string, string>, "get">;
-
-export function shortcutKeyFromEvent(
-  event: Pick<ShortcutEventLike, "key" | "code" | "shiftKey" | "altKey">,
-  keyboardLayoutMap?: ShortcutKeyboardLayoutMap,
-): string {
-  const layoutKey = normalizeEventKey(event.key);
-  if (/^[a-z]$/.test(layoutKey)) return layoutKey;
-  const mappedKey = event.code ? keyboardLayoutMap?.get(event.code)?.toLowerCase() : undefined;
-  if (mappedKey && /^[a-z]$/.test(mappedKey)) return mappedKey;
-  const usOptionLetter = event.altKey ? US_MAC_OPTION_GLYPH_LETTERS.get(event.key) : undefined;
-  if (usOptionLetter && event.code === `Key${usOptionLetter.toUpperCase()}`) return usOptionLetter;
-  if (layoutKey === "+" && !event.shiftKey && !event.altKey && !event.code?.startsWith("Digit"))
-    return layoutKey;
-  const physicalKey = event.code ? EVENT_CODE_SHORTCUT_KEYS[event.code] : undefined;
-  return physicalKey ?? layoutKey;
-}
-
-export function resolveEventKeys(
-  event: ShortcutEventLike,
-  keyboardLayoutMap?: ShortcutKeyboardLayoutMap,
-): Set<string> {
-  const layoutKey = normalizeEventKey(event.key);
-  const keys = new Set([layoutKey]);
-  const letterCode = event.code?.match(/^Key([A-Z])$/)?.[1];
-  const shortcutKey = shortcutKeyFromEvent(event, keyboardLayoutMap);
-  if (letterCode && !/^[a-z]$/.test(shortcutKey)) {
-    keys.add(letterCode.toLowerCase());
-  }
-  keys.add(shortcutKey);
-  keys.add(shortcutKeyFromEvent(event));
-  return keys;
-}
-
-export function matchesKeybindingShortcutModifiers(
-  event: ShortcutModifierStateLike,
-  shortcut: KeybindingShortcut,
-  platform: string,
-): boolean {
-  const useMetaForMod = isMacPlatform(platform);
-  const expectedMeta = shortcut.metaKey || (shortcut.modKey && useMetaForMod);
-  const expectedCtrl = shortcut.ctrlKey || (shortcut.modKey && !useMetaForMod);
-  return (
-    event.metaKey === expectedMeta &&
-    event.ctrlKey === expectedCtrl &&
-    event.shiftKey === shortcut.shiftKey &&
-    event.altKey === shortcut.altKey
-  );
-}
-
-export function matchesKeybindingShortcut(
-  event: ShortcutEventLike,
-  shortcut: KeybindingShortcut,
-  platform: string,
-  keyboardLayoutMap?: ShortcutKeyboardLayoutMap,
-): boolean {
-  if (
-    !isMacPlatform(platform) &&
-    event.getModifierState?.("AltGraph") &&
-    !/^[a-z0-9]$/i.test(event.key)
-  )
-    return false;
-  if (!matchesKeybindingShortcutModifiers(event, shortcut, platform)) return false;
-  return resolveEventKeys(
-    event,
-    isMacPlatform(platform) && event.altKey ? keyboardLayoutMap : undefined,
-  ).has(shortcut.key);
-}
 
 type WhenToken =
   | { type: "identifier"; value: string }

@@ -852,9 +852,6 @@ importers:
         specifier: 'catalog:'
         version: 1.8.2
     devDependencies:
-      '@goat2/client':
-        specifier: workspace:*
-        version: link:../goat2-client
       '@types/node':
         specifier: 'catalog:'
         version: 24.19.5

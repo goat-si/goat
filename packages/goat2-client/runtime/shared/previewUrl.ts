@@ -1,0 +1,101 @@
+import { isLocalLoopbackHost, normalizeHostname } from "@goat2/client/host-classification";
+
+/** Removes URL userinfo while preserving addresses that have no credentials. */
+export function stripPreviewUrlUserinfo(rawUrl: string): string {
+  if (!rawUrl.includes("@")) return rawUrl;
+  try {
+    const url = new URL(rawUrl);
+    if (!url.username && !url.password) return rawUrl;
+    url.username = "";
+    url.password = "";
+    return url.href;
+  } catch {
+    return rawUrl;
+  }
+}
+
+const LOOPBACK_PREFIX_PATTERN = /^(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1?\])(?::|\/|$)/i;
+
+export function previewUrlProtocol(rawUrl: string): string | undefined {
+  return /^([A-Za-z][A-Za-z\d+.-]*):/.exec(rawUrl)?.[1]?.toLowerCase().concat(":");
+}
+
+export const URL_SCHEME_WITH_AUTHORITY_PATTERN = /^[a-z][a-z\d+.-]*:\/\//i;
+export const KNOWN_NON_WEB_SCHEMES: ReadonlySet<string> = new Set([
+  "about:",
+  "blob:",
+  "chrome:",
+  "data:",
+  "file:",
+  "ftp:",
+  "javascript:",
+  "mailto:",
+  "sms:",
+  "ssh:",
+  "tel:",
+  "view-source:",
+  "ws:",
+  "wss:",
+]);
+
+export interface PreviewUrlErrorFields {
+  readonly inputLength: number;
+  readonly reason: "empty" | "parse" | "unsupported-protocol";
+  readonly protocol?: string | undefined;
+}
+
+export function previewUrlErrorMessage({ protocol, reason, inputLength }: PreviewUrlErrorFields): string {
+  const scheme = protocol === undefined ? "" : `: ${protocol}`;
+  return `Invalid preview URL (${reason}${scheme}; input length ${inputLength}). Use an http(s) URL or a schemeless host such as localhost:5173. With goat_preview_open, omit url when creating a new tab to open a blank tab.`;
+}
+
+export function normalizeWebPreviewUrl(
+  rawUrl: string,
+  PreviewUrlNormalizationError: new (fields: PreviewUrlErrorFields) => Error,
+): string {
+  const trimmed = rawUrl.trim();
+  if (trimmed.length === 0) {
+    throw new PreviewUrlNormalizationError({ inputLength: rawUrl.length, reason: "empty" });
+  }
+  const explicitProtocol = previewUrlProtocol(trimmed);
+  if (explicitProtocol !== undefined && KNOWN_NON_WEB_SCHEMES.has(explicitProtocol)) {
+    throw new PreviewUrlNormalizationError({
+      inputLength: rawUrl.length,
+      reason: "unsupported-protocol",
+      protocol: explicitProtocol,
+    });
+  }
+  const useHttp = LOOPBACK_PREFIX_PATTERN.test(trimmed);
+  const hasExplicitScheme = URL_SCHEME_WITH_AUTHORITY_PATTERN.test(trimmed);
+  const candidate = hasExplicitScheme ? trimmed : `${useHttp ? "http" : "https"}://${trimmed}`;
+  let parsed: URL;
+  try {
+    parsed = new URL(candidate);
+  } catch {
+    throw new PreviewUrlNormalizationError({
+      inputLength: rawUrl.length,
+      reason: "parse",
+      protocol: previewUrlProtocol(candidate),
+    });
+  }
+  // The server preview browser reports page URLs unredacted; a data: URL would put its
+  // content in tool results and logs.
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new PreviewUrlNormalizationError({
+      inputLength: rawUrl.length,
+      reason: "unsupported-protocol",
+      protocol: parsed.protocol,
+    });
+  }
+  // RFC 6761 keeps every *.localhost name on loopback, and Chromium resolves them there.
+  const loopback =
+    isLocalLoopbackHost(parsed.hostname) ||
+    normalizeHostname(parsed.hostname).endsWith(".localhost");
+  // Re-parse rather than swap the protocol so an explicit :443 survives as a non-default HTTP port.
+  if (!hasExplicitScheme && !useHttp && loopback) {
+    parsed = new URL(`http://${trimmed}`);
+  }
+  parsed.username = "";
+  parsed.password = "";
+  return parsed.href;
+}

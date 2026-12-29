@@ -1,6 +1,6 @@
 import type { AgentKeyboardShield } from "./AgentKeyboardShield.ts";
 import { createBackgroundPointerGuard } from "./backgroundPointerGuard.ts";
-import { matchesKeybindingShortcut } from "./keybindings.ts";
+import { matchesKeybindingShortcut } from "@goat2/client/keybinding-shortcut";
 import {
   HUMAN_INPUT_CHANNEL,
   PAGE_UNHANDLED_SHORTCUT_CHANNEL,
