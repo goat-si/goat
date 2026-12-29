@@ -178,6 +178,7 @@ const KNOWN: &[&str] = &[
     "session-catalog-cache.json",
     "settings",
     "settings.json",
+    "shell-env-cache.json",
     "sidecars",
     "site_notes.sqlite",
     "skills",
@@ -219,6 +220,17 @@ const KNOWN: &[&str] = &[
 ];
 
 fn is_known(name: &str) -> bool {
+    // Match save_cache's nonce before stripping SQLite suffixes.
+    if let Some(suffix) = name.strip_prefix("shell-env-cache.json")
+        && !suffix.is_empty()
+    {
+        return suffix.strip_prefix(".tmp.").is_some_and(|nonce| {
+            nonce.len() == 32
+                && nonce
+                    .bytes()
+                    .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        });
+    }
     let base = ["-wal", "-shm", "-journal"]
         .iter()
         .find_map(|suffix| name.strip_suffix(suffix))

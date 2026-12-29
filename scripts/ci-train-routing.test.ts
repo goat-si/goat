@@ -43,45 +43,7 @@ const LABELS_OFF = {
 };
 
 function detect(paths: string[], env: Record<string, string> = {}): Map<string, string> {
-  const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "goat2-ci-train-"));
-  try {
-    git(dir, "init", "-q");
-    git(dir, "commit", "-q", "--allow-empty", "-m", "base");
-    for (const rel of paths) {
-      NodeFS.mkdirSync(NodePath.dirname(NodePath.join(dir, rel)), { recursive: true });
-      NodeFS.writeFileSync(NodePath.join(dir, rel), "x\n");
-    }
-    git(dir, "add", "-A");
-    git(dir, "commit", "-q", "--allow-empty", "-m", "head");
-    const output = NodePath.join(dir, "output");
-    NodeFS.writeFileSync(output, "");
-    const run = NodeChild.spawnSync(
-      "bash",
-      ["-c", script(job(ciYml, "changes"), "Classify changed paths and PR opt-in labels")],
-      {
-        cwd: dir,
-        encoding: "utf8",
-        env: {
-          PATH: process.env["PATH"] ?? "",
-          HOME: dir,
-          GITHUB_OUTPUT: output,
-          EVENT_NAME: "pull_request",
-          BEFORE_SHA: "",
-          ...LABELS_OFF,
-          ...env,
-        },
-      },
-    );
-    NodeAssert.equal(run.status, 0, run.stderr);
-    return new Map(
-      NodeFS.readFileSync(output, "utf8")
-        .trim()
-        .split("\n")
-        .map((line) => line.split("=", 2) as [string, string]),
-    );
-  } finally {
-    NodeFS.rmSync(dir, { recursive: true, force: true });
-  }
+  return detectWithContents(Object.fromEntries(paths.map((path) => [path, "x\n"])), env);
 }
 
 function runGate(overrides: Record<string, string> = {}): number | null {
@@ -274,8 +236,8 @@ NodeTest.test("Plan PR Web test slices handles ci:train scoped, ci:web, ci:full,
   NodeAssert.equal(ciWeb.get("pr_web_browser"), "false");
 
   // ci:full or train escalation -> 4 full unit shards + full browser.
-  for (const env of [{ HAS_CI_FULL: "true" }, { TRAIN_ESCALATED: "true" }]) {
-    const full = planWeb(env);
+  for (const key of ["HAS_CI_FULL", "TRAIN_ESCALATED"]) {
+    const full = planWeb({ [key]: "true" });
     NodeAssert.equal(full.get("shards"), '["build-desktop","unit-1-of-3","unit-2-of-3","unit-3-of-3"]');
     NodeAssert.equal(full.get("pr_web_browser"), "true");
     NodeAssert.equal(full.get("pr_web_browser_mode"), "full");
@@ -369,7 +331,11 @@ NodeTest.test("incremental slice reuse enforces permissions, fork/Dependabot/ci:
   }
 });
 
-function detectWithContents(files: Record<string, string>, env: Record<string, string> = {}): Map<string, string> {
+function detectWithContents(
+  files: Record<string, string>,
+  env: Record<string, string> = {},
+  classifier = script(job(ciYml, "changes"), "Classify changed paths and PR opt-in labels"),
+): Map<string, string> {
   const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "goat2-ci-stage1-"));
   try {
     git(dir, "init", "-q");
@@ -384,7 +350,7 @@ function detectWithContents(files: Record<string, string>, env: Record<string, s
     NodeFS.writeFileSync(output, "");
     const run = NodeChild.spawnSync(
       "bash",
-      ["-c", script(job(ciYml, "changes"), "Classify changed paths and PR opt-in labels")],
+      ["-c", classifier],
       {
         cwd: dir,
         encoding: "utf8",
@@ -412,49 +378,15 @@ function detectWithContents(files: Record<string, string>, env: Record<string, s
 }
 
 function hygieneScope(paths: string[], env: Record<string, string> = {}): Map<string, string> {
-  const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "goat2-hygiene-scope-"));
-  try {
-    git(dir, "init", "-q");
-    git(dir, "commit", "-q", "--allow-empty", "-m", "base");
-    for (const rel of paths) {
-      NodeFS.mkdirSync(NodePath.dirname(NodePath.join(dir, rel)), { recursive: true });
-      NodeFS.writeFileSync(NodePath.join(dir, rel), "x\n");
-    }
-    git(dir, "add", "-A");
-    git(dir, "commit", "-q", "--allow-empty", "-m", "head");
-    const output = NodePath.join(dir, "output");
-    NodeFS.writeFileSync(output, "");
-    const run = NodeChild.spawnSync(
-      "bash",
-      ["-c", script(job(ciYml, "hygiene"), "Classify Repo Hygiene self-test scope")],
-      {
-        cwd: dir,
-        encoding: "utf8",
-        env: {
-          PATH: process.env["PATH"] ?? "",
-          HOME: dir,
-          GITHUB_OUTPUT: output,
-          EVENT_NAME: "pull_request",
-          HAS_CI_TRAIN: "false",
-          HAS_CI_FULL: "false",
-          ...env,
-        },
-      },
-    );
-    NodeAssert.equal(run.status, 0, run.stderr);
-    return new Map(
-      NodeFS.readFileSync(output, "utf8")
-        .trim()
-        .split("\n")
-        .map((line) => line.split("=", 2) as [string, string]),
-    );
-  } finally {
-    NodeFS.rmSync(dir, { recursive: true, force: true });
-  }
+  return detectWithContents(
+    Object.fromEntries(paths.map((path) => [path, "x\n"])),
+    env,
+    script(job(ciYml, "hygiene"), "Classify Repo Hygiene self-test scope"),
+  );
 }
 
 NodeTest.test("Stage 1 fast optimization scopes runners: pure Rust vs Windows-touching vs ci:train", POSIX, () => {
-  // Pure cross-platform Rust PR: 1 Linux Rust runner (lib-bins), 0 Windows runners, ratchets-only TS runner.
+  // Pure cross-platform Rust PR: 1 Linux Rust runner (lib-bins), 0 Windows runners, static checks on the TS runner.
   const pureRust = detectWithContents({ "crates/goat2-mesh/src/lib.rs": "pub fn ok() -> usize { 1 }\n" });
   NodeAssert.equal(pureRust.get("ts"), "true");
   NodeAssert.equal(pureRust.get("ts_code"), "false");
@@ -523,10 +455,86 @@ NodeTest.test("Repo Hygiene path-gates heavy self-tests on Stage 1 PRs and fails
   NodeAssert.equal(hygieneScope(["apps/desktop/src/test-fixtures/cleanTestEnv.ts"]).get("ademark_tests"), "true");
 
   // ci:train, ci:full, and push fail open to all three self-test suites.
-  for (const env of [{ HAS_CI_TRAIN: "true" }, { HAS_CI_FULL: "true" }, { EVENT_NAME: "push" }]) {
-    const open = hygieneScope(["apps/web/src/App.tsx"], env);
+  for (const key of ["HAS_CI_TRAIN", "HAS_CI_FULL", "EVENT_NAME"]) {
+    const open = hygieneScope(["apps/web/src/App.tsx"], { [key]: key === "EVENT_NAME" ? "push" : "true" });
     NodeAssert.equal(open.get("release_tests"), "true");
     NodeAssert.equal(open.get("ademark_tests"), "true");
     NodeAssert.equal(open.get("installer_tests"), "true");
+  }
+});
+
+NodeTest.test("Every ready PR requires policy even when path, label or bot filters skip other jobs", POSIX, () => {
+  for (const result of ["skipped", "failure", "cancelled", ""]) {
+    NodeAssert.equal(runGate({ R_POLICY: result }), 1, result);
+    NodeAssert.equal(runGate({ R_POLICY: result, BOT_SKIP: "true", R_HYGIENE: "skipped", R_CHANGES: "skipped" }), 1);
+  }
+  NodeAssert.equal(runGate({ BOT_SKIP: "true", R_HYGIENE: "skipped", R_CHANGES: "skipped" }), 0);
+  NodeAssert.equal(runGate({ R_CHANGES: "skipped" }), 1);
+  NodeAssert.equal(runGate({ R_POLICY: "skipped", IS_DRAFT: "true" }), 0);
+  const policy = job(ciYml, "repo-policy"), gate = job(ciYml, "ci-pr-gate");
+  NodeAssert.match(ciYml, /\n  pull_request:\n    types: \[[^\]]*\bedited\b[^\]]*\]\n  workflow_dispatch:/);
+  NodeAssert.match(policy, /\n    if: \$\{\{ github.event_name == 'pull_request' && !github.event.pull_request.draft \}\}\n/);
+  NodeAssert.match(policy, /\n    runs-on: ubuntu-latest\n/);
+  NodeAssert.match(policy, /pnpm\/action-setup@[^\n]+\n        with:\n          version: \$\{\{ steps\.base_pnpm\.outputs\.pnpm_version \}\}/);
+  NodeAssert.doesNotMatch(policy, /(?:package_json_file|node-version-file):.*runner\.temp/);
+  NodeAssert.doesNotMatch(job(ciYml, "fast-typescript"), /check:ratchets/);
+  NodeAssert.doesNotMatch(policy, /\n    needs:|continue-on-error|reuse_enabled/);
+  NodeAssert.match(gate, /\n    needs: \[[^\]]*\brepo-policy\b/);
+  NodeAssert.match(gate, /\n    if: \$\{\{ always\(\) && github.event_name == 'pull_request' \}\}\n/);
+  NodeAssert.match(gate, /R_POLICY: \$\{\{ needs.repo-policy.result \}\}/);
+  for (const path of ["apps/mobile-ios/Sources/App.swift", "apps/mobile-android/app/src/Main.kt", "docs/note.md",
+    "crates/goat2-mesh/src/lib.rs", "apps/web/src/editor.ts"]) {
+    for (const train of ["true", "false"]) {
+      const out = detect([path], { HAS_CI_TRAIN: train });
+      NodeAssert.equal(out.get("train"), train);
+      NodeAssert.equal(out.get("rust"), String(path.startsWith("crates/")), path);
+      NodeAssert.equal(out.get("ts"), String(/\.(rs|ts)$/.test(path)), path);
+    }
+  }
+});
+
+NodeTest.test("Train relief requires an exact PR, current head and successful latest CI gate", POSIX, () => {
+  const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "goat2-train-proof-"));
+  try {
+    const sha = "a".repeat(40), entries = [{ pr: 42, sha }];
+    const base = { ref: "goat2", sha: "b".repeat(40) };
+    const source = { number: 42, base, state: "open", draft: false, head: { sha } };
+    const run = { id: 11, event: "pull_request", head_sha: sha, pull_requests: [{ number: 42, base }], conclusion: "success" };
+    const gate = { name: "PR Fast Gate", head_sha: sha, conclusion: "success" };
+    const policyGate = { ...gate, name: "Repo Ratchets & Bloat Gate" };
+    const output = NodePath.join(dir, "output"), event = NodePath.join(dir, "event");
+    const policy = job(ciYml, "repo-policy");
+    NodeAssert.match(policy, /if: .*head\.repo\.full_name == github\.repository && contains\(.*'ci:train'\)/);
+    const verify = (pr = source, latest = run, job = gate, manifest = entries, ratchets = policyGate, total = 2) => {
+      const body = "\x60\x60\x60train-manifest\r\n" + JSON.stringify(manifest) + "\r\n\x60\x60\x60";
+      NodeFS.writeFileSync(event, JSON.stringify({ pull_request: { number: 80, base, body } }));
+      NodeFS.writeFileSync(output, "");
+      NodeFS.writeFileSync(NodePath.join(dir, "gh"), `#!/bin/sh
+case "$2" in
+  repos/test/repo/pulls/42) echo '${JSON.stringify(pr)}';;
+  repos/test/repo/actions/workflows/ci.yml/runs?event=pull_request\\&head_sha=${sha}\\&*) echo '${JSON.stringify({ total_count: 1, workflow_runs: [latest] })}';;
+  repos/test/repo/actions/runs/11/jobs?filter=latest*) echo '${JSON.stringify({ total_count: total, jobs: [job, ratchets] })}';;
+  *) exit 1;;
+esac\n`, { mode: 0o755 });
+      const result = NodeChild.spawnSync("python3", ["-I", "-c", script(policy, "Verify train constituents")], {
+        env: { PATH: dir + ":" + process.env["PATH"], GITHUB_REPOSITORY: "test/repo",
+          GITHUB_EVENT_PATH: event, GITHUB_OUTPUT: output, RUNNER_TEMP: dir },
+      });
+      if (result.status !== 0) NodeAssert.equal(NodeFS.readFileSync(output, "utf8"), "");
+      return result.status;
+    };
+    NodeAssert.equal(verify(), 0);
+    NodeAssert.deepEqual(JSON.parse(NodeFS.readFileSync(NodePath.join(dir, "train-manifest.json"), "utf8")), entries);
+    NodeAssert.equal(verify(source, run, gate, entries, policyGate, 101), 1);
+    NodeAssert.equal(verify({ ...source, base: { ...base, ref: "other" } }), 1);
+    NodeAssert.equal(verify({ ...source, base: { ...base, sha } }), 1);
+    NodeAssert.equal(verify(source, run, gate, entries, { ...policyGate, conclusion: "skipped" }), 1);
+    NodeAssert.equal(verify({ ...source, head: { sha: "b".repeat(40) } }), 1);
+    NodeAssert.equal(verify(source, { ...run, pull_requests: [{ number: 43, base }] }), 1);
+    NodeAssert.equal(verify(source, run, { ...gate, head_sha: "b".repeat(40) }), 1);
+    NodeAssert.equal(verify(source, run, gate, entries.concat(entries)), 1);
+    for (const conclusion of ["skipped", "cancelled", "failure"]) NodeAssert.equal(verify(source, run, { ...gate, conclusion }), 1);
+  } finally {
+    NodeFS.rmSync(dir, { recursive: true, force: true });
   }
 });

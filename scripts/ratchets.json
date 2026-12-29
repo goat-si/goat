@@ -119,11 +119,11 @@
     },
     "host-core-inner-fields": {
       "max": 50,
-      "description": "Fields of struct Inner in crates/goat2-host-core/src/core/mod.rs (PART_HOT_W4.md \u00a72: domain sub-structs)"
+      "description": "Fields of struct Inner in crates/goat2-host-core/src/core/mod.rs (PART_HOT_W4.md §2: domain sub-structs)"
     },
     "host-core-inner-locks": {
       "max": 19,
-      "description": "Fields of struct Inner whose type names Mutex< or RwLock< (PART_HOT_W4.md \u00a71.3)"
+      "description": "Fields of struct Inner whose type names Mutex< or RwLock< (PART_HOT_W4.md §1.3)"
     },
     "host-core-inner-pub-fields": {
       "max": 0,
@@ -131,11 +131,11 @@
     },
     "host-core-internal-deps": {
       "max": 34,
-      "description": "goat2-* keys under [dependencies] of crates/goat2-host-core/Cargo.toml (PART_HOT_W4.md \u00a73)"
+      "description": "goat2-* keys under [dependencies] of crates/goat2-host-core/Cargo.toml (PART_HOT_W4.md §3)"
     },
     "host-core-src-lines": {
       "max": 81182,
-      "description": "Production lines in crates/goat2-host-core/src: test files and cfg(test) items excluded (PART_HOT_W4.md \u00a74)"
+      "description": "Production lines in crates/goat2-host-core/src: test files and cfg(test) items excluded (PART_HOT_W4.md §4)"
     },
     "v1-seam-pkg-v1-imports": {
       "max": 0,
@@ -232,6 +232,22 @@
     "regex-linear-allow-comments": {
       "max": 1,
       "description": "// regex-linear-ok: <reason> comments in rich-content text code, each exempting one regex scripts/check-regex-linear.ts flags as super-linear (the reason says why its input is bounded or its shape is linear); the count only goes down"
+    },
+    "test-files-total": {
+      "max": 9101,
+      "description": "Authored test files across TS/JS, Rust, Go, Swift and Kotlin/Java excluding generated fixtures (downward-only; scripts/lib/ratchet-test-bloat.ts)"
+    },
+    "test-lines-total": {
+      "max": 3184754,
+      "description": "Total test lines including inline Rust in TS/JS, Rust, Go, Swift and Kotlin/Java (downward-only ceiling; scripts/lib/ratchet-test-bloat.ts)"
+    },
+    "test-files-over-1000": {
+      "max": 365,
+      "description": "Authored test files exceeding 1000 lines across TS/JS, Rust, Go, Swift and Kotlin/Java (downward-only ceiling; scripts/lib/ratchet-test-bloat.ts)"
+    },
+    "comment-lines-total": {
+      "max": 415041,
+      "description": "Total comment lines across authored TS/JS, Rust, Go, Swift and Kotlin/Java code (downward-only comment diet; scripts/lib/ratchet-test-bloat.ts)"
     }
   }
 }

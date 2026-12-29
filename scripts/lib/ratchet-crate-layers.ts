@@ -1,4 +1,5 @@
 import * as NodeChildProcess from "node:child_process";
+import { join } from "node:path";
 import { layersPython } from "./layers-python.ts";
 import type { RatchetFinding } from "./ratchets.ts";
 
@@ -11,7 +12,7 @@ interface LayerReport {
 export function measureCrateLayers(repoRoot: string): { missing: RatchetFinding[]; violations: RatchetFinding[] } {
   let stdout: string;
   try {
-    stdout = NodeChildProcess.execFileSync(layersPython(), ["scripts/check-layers.py", "--manifests", "--json"], {
+    stdout = NodeChildProcess.execFileSync(layersPython(), ["-I", join(import.meta.dirname, "../check-layers.py"), "--root", repoRoot, "--manifests", "--json"], {
       cwd: repoRoot,
       encoding: "utf8",
     });
