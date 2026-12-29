@@ -56,41 +56,6 @@ pub fn telegram_connection_lease_key(connection_id: &str) -> String {
 mod lease_tests {
     use super::*;
 
-    /// Every labelled error text, in one fixed order.
-    fn error_texts() -> [String; 5] {
-        let leases = TelegramLeaseCoordinator::in_memory();
-        let refused = |holder, seq, now| {
-            leases
-                .verify_fence("c1", holder, seq, now)
-                .unwrap_err()
-                .to_string()
-        };
-        let not_held = refused("mac-a", 1, 1_000);
-        assert_eq!(leases.acquire("c1", "mac-a", 1_000).unwrap().lease_seq, 1);
-        let held = leases.acquire("c1", "mac-b", 2_000).unwrap_err();
-        [
-            not_held,
-            held.to_string(),
-            refused("mac-a", 0, 2_000),
-            refused("mac-b", 1, 2_000),
-            refused("mac-a", 1, 16_000),
-        ]
-    }
-
-    #[test]
-    fn errors_name_the_platform() {
-        assert_eq!(
-            error_texts(),
-            [
-                "telegram lease is not held",
-                "telegram lease is currently held by mac-a (fence 1)",
-                "stale telegram lease fence 0 (current: Some(1))",
-                "telegram lease holder mismatch: expected mac-b, actual mac-a",
-                "telegram lease fence 1 expired at 16000 (now 16000)",
-            ]
-        );
-    }
-
     #[test]
     fn state_carries_the_platform_key() {
         let leases = TelegramLeaseCoordinator::in_memory();

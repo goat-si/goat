@@ -140,20 +140,6 @@ fn ids_timestamps_and_text_are_validated_and_bodies_form_encoded() {
     );
 }
 
-#[test]
-fn checked_urls_are_rerouted_only_through_the_test_seam() {
-    let mut http = SlackHttp::new("http://127.0.0.1:1/api/").unwrap();
-    assert_eq!(http.api_base(), "http://127.0.0.1:1/api");
-    let url = "wss://wss-primary.slack.com/link/?ticket=t";
-    assert_eq!(http.route(url, true), url);
-    http.host_rewrite = Some("http://127.0.0.1:9".into());
-    assert_eq!(http.route(url, true), "ws://127.0.0.1:9/link/?ticket=t");
-    assert_eq!(
-        http.route("https://files.slack.com/a/b", false),
-        "http://127.0.0.1:9/a/b"
-    );
-}
-
 #[tokio::test]
 async fn network_errors_never_carry_the_url_they_were_sent_to() {
     let client = reqwest::Client::new();

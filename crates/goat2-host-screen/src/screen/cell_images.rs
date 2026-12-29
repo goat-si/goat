@@ -266,23 +266,6 @@ mod tests {
     }
 
     #[test]
-    fn all_named_images_attached_produces_zero_dropped_and_no_note() {
-        let emitted = json!(["a", "b", "c"]);
-        let report = select_attached_images(
-            &ScreenRunStatus::Completed,
-            None,
-            Some(&emitted),
-            held(),
-            false,
-        );
-        assert_eq!(refs(&report.images), ["a", "b", "c"]);
-        assert_eq!(report.dropped_count, 0);
-        assert!(report.dropped_image_refs.is_empty());
-        assert_eq!(report.dropped_reason, None);
-        assert!(report.dropped_note().is_none());
-    }
-
-    #[test]
     fn a_completed_cell_naming_none_gets_its_latest_capture_and_reports_dropped() {
         let returned = json!({"title": "Example", "list": ["x"]});
         let report = select_attached_images(

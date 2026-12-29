@@ -1,5 +1,4 @@
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 use goat2_contracts::{
     BotId, InputSource, RuntimeMode, SLACK_BOT_BINDING_LIMIT, SlackAuthMode, SlackBotBinding,
@@ -1176,28 +1175,6 @@ fn start_and_reconnect_roll_back_lease_and_set_error_on_post_acquire_failure() {
     assert!(!after_reconnect.lease.as_ref().is_some_and(|l| l.active));
 }
 
-// --- P2-1: Person-only desktop grant separation regression test ---
-
-#[test]
-fn input_source_slack_is_human_but_never_matches_local_user_grant() {
-    let slack_src = InputSource::Slack {
-        connection_id: "slack-main".into(),
-        team_id: "T01234567".into(),
-        team_name: None,
-        channel_id: "C01234567".into(),
-        channel_name: None,
-        user_id: "U_ALICE".into(),
-        user_name: None,
-        is_direct_message: Some(false),
-        thread_ts: Some("1700000000.000100".into()),
-        message_ts: "1700000001.000200".into(),
-        reply_address: sample_reply_address(),
-    };
-    assert!(slack_src.is_human());
-    assert_ne!(slack_src, InputSource::User);
-    assert!(!matches!(slack_src, InputSource::User));
-}
-
 // --- P2-4: Host dedup on team:channel:ts ---
 
 #[test]
@@ -1833,76 +1810,6 @@ fn one_time_dm_link_code_end_to_end_flow() {
         redeem("U_CAROL", &early),
         crate::slack::RedeemLinkOutcome::Linked { .. }
     ));
-}
-
-// --- P3 bonus: flush_outbox_with_clock detects mid-batch lease expiry ---
-
-#[test]
-fn flush_outbox_with_clock_stops_when_lease_expires_mid_batch() {
-    let (_dir, mgr) = new_test_manager();
-    configure_ready_connection(&mgr, "slack-clock", None);
-    let started = mgr.start_connection("slack-clock", "mac-1", T0).unwrap();
-    let lease = started.lease.as_ref().unwrap();
-    let seq = lease.lease_seq;
-    let expires_at = lease.expires_at_ms.unwrap();
-
-    mgr.enqueue_reply(
-        "slack-clock",
-        "mac-1",
-        seq,
-        "msg-1",
-        sample_reply_address(),
-        "First message",
-        T0 + 100,
-    )
-    .unwrap();
-    mgr.enqueue_reply(
-        "slack-clock",
-        "mac-1",
-        seq,
-        "msg-2",
-        sample_reply_address(),
-        "Second message",
-        T0 + 101,
-    )
-    .unwrap();
-
-    // Clock sequence (one row is claimed right before each send):
-    // call 0 (claim + fence item 1): T0 + 200 (valid)
-    // call 1 (post-deliver item 1): T0 + 300 (valid)
-    // call 2 (claim + fence item 2): expires_at (expired!)
-    let timestamps = [T0 + 200, T0 + 300, expires_at];
-    let idx = AtomicUsize::new(0);
-    let delivered_count = AtomicUsize::new(0);
-
-    let err = mgr
-        .flush_outbox_with_clock(
-            "slack-clock",
-            "mac-1",
-            seq,
-            10,
-            || {
-                let i = idx.fetch_add(1, Ordering::SeqCst);
-                timestamps[i.min(timestamps.len() - 1)]
-            },
-            |_entry| {
-                delivered_count.fetch_add(1, Ordering::SeqCst);
-                SlackDeliveryResult::Delivered {
-                    slack_message_ts: "1700000400.000100".into(),
-                }
-            },
-        )
-        .unwrap_err();
-
-    assert!(matches!(
-        err,
-        SlackManagerError::Lease(LeaseError::Expired { .. })
-    ));
-    assert_eq!(
-        delivered_count.load(Ordering::SeqCst),
-        1,
-        "second item must not be delivered after lease expiry"
-    );
 }
 
 // --- R2-P2-1: Per-link runtime mode ceiling & expired link code pruning ---

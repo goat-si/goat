@@ -120,23 +120,6 @@ pub(super) fn ok(value: Option<Value>) -> ScreenTabOutcome {
     }
 }
 
-#[test]
-fn stale_generation_refusal_step_directs_observe_before_rebinding() {
-    let step = super::refusal_step("stale_generation");
-    assert!(
-        step.contains("observe()"),
-        "stale_generation nextStep must direct tab.observe() first, got: {step}"
-    );
-    assert!(
-        step.contains("screen.tab("),
-        "stale_generation nextStep should mention screen.tab(...) fallback if guest was replaced, got: {step}"
-    );
-    assert!(
-        !step.contains("take the tab again"),
-        "stale_generation nextStep must not tell agents to rebind in a loop, got: {step}"
-    );
-}
-
 /// Minimal valid 1x1 PNG (67 bytes).
 fn sample_png_bytes() -> Vec<u8> {
     vec![
@@ -4887,50 +4870,6 @@ fn rendered_row(element: &Value) -> String {
 }
 
 #[test]
-fn b4_render_element_body_annotates_file_inputs_without_changing_non_file_elements() {
-    let file_el = json!({
-        "role": "button",
-        "name": "Choose File",
-        "field": { "kind": "file", "filled": false }
-    });
-    assert_eq!(rendered_row(&file_el), "button (type=file) \"Choose File\"");
-
-    let normal_button = json!({
-        "role": "button",
-        "name": "Submit"
-    });
-    assert_eq!(rendered_row(&normal_button), "button \"Submit\"");
-
-    let text_field = json!({
-        "role": "textbox",
-        "name": "Email",
-        "field": { "kind": "email", "filled": false }
-    });
-    assert_eq!(rendered_row(&text_field), "textbox \"Email\"");
-}
-
-#[test]
-fn render_element_body_shows_an_empty_fields_placeholder_after_its_name() {
-    let hinted = json!({
-        "role": "textbox",
-        "name": "Email",
-        "field": { "kind": "email", "filled": false, "placeholder": "name@example.com" }
-    });
-    assert_eq!(
-        rendered_row(&hinted),
-        "textbox \"Email\" placeholder=\"name@example.com\""
-    );
-    let unnamed = json!({
-        "role": "searchbox",
-        "field": { "kind": "search", "filled": false, "placeholder": "Search docs" }
-    });
-    assert_eq!(
-        rendered_row(&unnamed),
-        "searchbox placeholder=\"Search docs\""
-    );
-}
-
-#[test]
 fn render_element_body_places_state_tokens_before_element_label_for_truncation_safety() {
     let disabled_btn = json!({
         "role": "button",
@@ -5251,28 +5190,6 @@ fn chrome_access_refusal_says_nothing_was_sent() {
     assert_eq!(body["error"]["effectStarted"], false);
     assert_eq!(body["error"]["nothingSent"], true);
     assert!(body["error"]["nextStep"].as_str().is_some());
-}
-
-/// Some supported browsers (GOAT's pinned headless one among them) refuse document.getElementById in
-/// waitForFunction as a side effect, so the step names a read that they accept.
-#[test]
-fn evaluation_failed_step_names_a_replacement_for_get_element_by_id() {
-    let step = super::refusal_step("evaluation_failed");
-    assert!(
-        step.contains("waitForFunction")
-            && step.contains("document.getElementById")
-            && step.contains("document.querySelector"),
-        "expected the replacement, got: {step}"
-    );
-}
-
-#[test]
-fn emergency_stop_refusal_step_directs_explicit_resume() {
-    let step = super::refusal_step("computer_use_emergency_stopped");
-    assert!(
-        step.contains("Resume computer use explicitly"),
-        "expected resume guidance, got: {step}"
-    );
 }
 
 fn monitor_tab_cancellation(

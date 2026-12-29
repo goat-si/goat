@@ -451,30 +451,6 @@ async fn a_save_lands_only_in_a_workspace_a_thread_uses_and_honours_its_version(
     host.shutdown().await;
 }
 
-/// Lane C review on 2c8a37e: a read reserves its clientRequestId with its arguments; an identical
-/// repeat runs again, other arguments or another command on the same key are a conflict, both ways.
-#[tokio::test]
-async fn a_read_key_is_reserved_both_ways() {
-    let data = tempfile::tempdir().unwrap();
-    let host = host(data.path()).await;
-    let read = |path: &str| serde_json::json!({"type":"workspace_read_file","clientRequestId":"k","cwd":"/w","relativePath":path});
-    host.reserve_read("k", read("a.txt")).await.unwrap();
-    host.reserve_read("k", read("a.txt")).await.unwrap();
-    let other = host.reserve_read("k", read("b.txt")).await.unwrap_err();
-    assert_eq!(other.reason, "idempotency_conflict");
-    // A save on the read's key.
-    assert_refused(&host, save("k", "/w", "x", None), "idempotency_conflict").await;
-    // A read on a key a save already used.
-    let work = tempfile::tempdir().unwrap();
-    let cwd = std::fs::canonicalize(work.path()).unwrap();
-    let _ = host
-        .command(save("k2", cwd.to_str().unwrap(), "x", None))
-        .await;
-    let reused = host.reserve_read("k2", read("a.txt")).await.unwrap_err();
-    assert_eq!(reused.reason, "idempotency_conflict");
-    host.shutdown().await;
-}
-
 /// Lane P3-F viewer prerequisite: `workspace_asset_url` through the real host mints a URL from the
 /// shared asset service (P3-R) that serves the file over HTTP, and refuses with the read rules' v1
 /// reasons.

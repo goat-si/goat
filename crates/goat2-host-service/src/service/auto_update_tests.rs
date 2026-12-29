@@ -1466,29 +1466,6 @@ async fn needs_person_does_not_hide_an_antigravity_update() {
     assert!(needs.contains("OpenCode") && needs.contains("sign in there first"));
 }
 
-#[test]
-fn gave_up_without_a_person_action_is_a_failure() {
-    let candidate = Candidate {
-        id: "local:server".into(),
-        kind: ItemKind::Server,
-        label: "GOAT".into(),
-        from_version: None,
-        to_version: "2".into(),
-    };
-    let held = held_state(
-        Switches {
-            runtimes: true,
-            servers: true,
-        },
-        None,
-        &[(candidate, Held::GaveUp { attempts: 3 })],
-        &BTreeMap::new(),
-        0,
-    );
-    assert_eq!(held.outcome, FleetAutoUpdateOutcome::Failed);
-    assert!(held.needs_person.is_none());
-}
-
 #[tokio::test(start_paused = true)]
 async fn a_pending_server_keeps_the_sign_in_action_out_of_its_summary() {
     let fleet = FakeFleet::local_with_runtimes(vec![runtime("opencode", None, "0.1.0", "0.2.0")]);

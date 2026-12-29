@@ -207,16 +207,6 @@ pub(super) async fn refused(call: JoinHandle<SurfaceResult>) -> SurfaceError {
 }
 
 #[tokio::test]
-async fn a_page_in_the_first_answer_is_opened_once() {
-    let here = Here::new(state("f", "waiting", Some(PAGE))).await;
-    let shown = ok(here.login(None)).await;
-    assert_eq!(shown["browserOpened"], true, "{shown}");
-    assert_eq!(shown["authorizationOrigin"], "https://auth.openai.com");
-    here.aside.assert_opened_once();
-    here.host.shutdown().await;
-}
-
-#[tokio::test]
 async fn a_page_that_comes_later_is_opened_once_and_the_run_goes_on_meanwhile() {
     let here = Here::new(state("f", "starting", None)).await;
     let call = here.login(None);

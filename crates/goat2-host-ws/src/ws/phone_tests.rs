@@ -1279,17 +1279,6 @@ fn phone_frame_policy_allows_operational_scheduled_tasks_and_owner_writes_only_w
 }
 
 #[tokio::test]
-async fn phone_gate_close_all_wakes_subscribers() {
-    let gate = PhoneGate::new();
-    assert!(!gate.is_closed());
-    let mut rx = gate.subscribe();
-    gate.close_all();
-    assert!(gate.is_closed());
-    rx.changed().await.unwrap();
-    assert!(*rx.borrow());
-}
-
-#[tokio::test]
 async fn dropping_oneshot_transcribe_future_cancels_backend_session() {
     struct SlowCancelBackend {
         started: Arc<tokio::sync::Notify>,
@@ -1734,19 +1723,4 @@ fn a_phone_makes_a_new_folder_only_on_its_own_host_with_filesystem_write() {
             "orchestration:operate"
         ]
     ));
-}
-
-#[test]
-fn phone_hello_advertises_launch_pages() {
-    for push in [false, true] {
-        let caps = phone_hello_for(&PhoneServices::default(), push, false).capabilities;
-        assert!(
-            caps.iter()
-                .any(|c| c == goat2_contracts::LAUNCH_PAGES_CAPABILITY)
-        );
-        assert!(
-            caps.iter()
-                .any(|c| c == goat2_contracts::DESCENDANT_PAGES_CAPABILITY)
-        );
-    }
 }

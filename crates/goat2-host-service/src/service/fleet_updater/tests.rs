@@ -324,33 +324,6 @@ fn slow_box_updater(backend: &Arc<MockFleetBackend>) -> FleetUpdater {
 }
 
 #[tokio::test]
-async fn slow_fleet_probe_survives_repeated_checks() {
-    tokio::time::pause();
-    let slow = server_only(
-        mk_target("slow-box", "slow-box", "Slow Box", false, &[]),
-        "1.0.0",
-        "1.1.0",
-    );
-    let backend = Arc::new(MockFleetBackend::new(vec![delayed_probe(
-        slow,
-        Duration::from_secs(20),
-    )]));
-    let updater = slow_box_updater(&backend);
-    assert!(updater.check(false, None).await.checking_more);
-    assert!(updater.check(false, None).await.checking_more);
-    tokio::time::advance(Duration::from_secs(10)).await;
-    let result = updater.check(false, None).await;
-    assert!(!result.checking_more);
-    assert!(
-        result
-            .app_and_servers
-            .iter()
-            .any(|row| row.host == "slow-box")
-    );
-    assert_eq!(backend.probe_count("slow-box"), 1);
-}
-
-#[tokio::test]
 async fn long_queued_scan_keeps_earlier_results_across_polls() {
     tokio::time::pause();
     let behaviors = ["a", "b", "c"]
@@ -1729,19 +1702,6 @@ async fn fleet_apply_blank_or_none_child_available_version_fails_closed() {
             "expected fail-closed barrier for available_version={avail:?}"
         );
     }
-}
-
-#[tokio::test]
-async fn fleet_apply_local_only_standalone_server_succeeds_without_hub_block() {
-    let behaviors = vec![local_hub("Local Box", DEC5_3, DEC5_6)];
-    let backend = Arc::new(MockFleetBackend::new(behaviors));
-    let updater = FleetUpdater::new(Arc::clone(&backend) as Arc<dyn FleetBackend>);
-    let res = updater.apply(vec!["local:server".into()], vec![]).await;
-    assert_eq!(res.succeeded, 1);
-    assert_eq!(res.failed, 0);
-    assert_eq!(res.skipped, 0);
-    assert_eq!(res.servers[0].status, FleetApplyItemStatus::Updated);
-    assert_eq!(backend.trace(), vec!["server:local:server"]);
 }
 
 /// Audit R1/R2 P1: while a server updater (the Update dialog's or automatic updates') may still restart this

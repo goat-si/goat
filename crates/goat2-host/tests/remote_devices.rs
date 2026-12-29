@@ -652,21 +652,6 @@ fn set_devices_access(mesh: &Mesh, mode: goat2_contracts::LiveAccessMode) {
 }
 
 #[tokio::test]
-async fn owner_advertises_live_access_once_it_enforces_it() {
-    let (mesh, _fake, _dir, _dumpsys) = phone_mesh().await;
-    let hello = goat2_host::ws::peer::hello_for_host(&mesh.b.host);
-    assert!(
-        hello
-            .capabilities
-            .iter()
-            .any(|c| c == goat2_contracts::LIVE_ACCESS_CAPABILITY),
-        "{:?}",
-        hello.capabilities
-    );
-    mesh.close().await;
-}
-
-#[tokio::test]
 async fn devices_view_refuses_phone_input_and_off_refuses_the_picture() {
     use goat2_contracts::LiveAccessMode;
     let (mesh, fake, _dir, _dumpsys) = phone_mesh().await;

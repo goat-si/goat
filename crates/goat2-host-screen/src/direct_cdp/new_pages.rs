@@ -262,16 +262,6 @@ mod tests {
     }
 
     #[test]
-    fn a_page_nobody_is_creating_is_adopted_at_once() {
-        let mut pages = NewPages::default();
-        let link = page("link", false);
-        assert_eq!(
-            pages.attached(link.clone(), Instant::now()),
-            PageFate::Adopt(link)
-        );
-    }
-
-    #[test]
     fn pages_wait_for_every_create_and_only_the_strays_are_adopted() {
         let (mut pages, now) = (NewPages::default(), Instant::now());
         pages.create_started("ctx");

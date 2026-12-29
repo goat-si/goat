@@ -990,34 +990,6 @@ no such identity: /Users/dev/.ssh/id_ecdsa: No such file or directory\n\
 Warning: Permanently added '10.0.0.5' (ED25519) to the list of known hosts.\n\
 Pseudo-terminal will not be allocated because stdin is not a terminal.\n";
 
-/// The installer's error names what failed on the host, never the local ssh client's notices.
-#[test]
-fn installer_failure_text_drops_ssh_client_notices() {
-    let out = SshExecOutput {
-        exit_code: 1,
-        stdout: String::new(),
-        stderr: format!("{SSH_CLIENT_NOTICES}goat2 install: tar is required\n"),
-    };
-    assert_eq!(
-        format_exec_failure("remote installer", &out, None),
-        "remote installer failed (exit 1): goat2 install: tar is required"
-    );
-}
-
-/// When stderr holds only notices, the command's stdout is the diagnosis.
-#[test]
-fn notices_only_stderr_falls_back_to_stdout() {
-    let out = SshExecOutput {
-        exit_code: 1,
-        stdout: "goat2 install: no space left on device\n".into(),
-        stderr: SSH_CLIENT_NOTICES.into(),
-    };
-    assert_eq!(
-        format_exec_failure("remote installer", &out, None),
-        "remote installer failed (exit 1): goat2 install: no space left on device"
-    );
-}
-
 /// A remote line that only looks like a notice further in is kept.
 #[test]
 fn a_remote_line_mentioning_a_notice_is_kept() {

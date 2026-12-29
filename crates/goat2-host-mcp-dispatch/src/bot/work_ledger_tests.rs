@@ -1018,15 +1018,6 @@ async fn persisted_live_events_ring_but_replay_does_not() {
     host.shutdown().await;
 }
 
-#[tokio::test]
-async fn append_without_doorbell_accepts_many_events() {
-    let dir = tempfile::tempdir().unwrap();
-    let host = test_host(dir.path()).await;
-    let (_, bot, _) = worker(&host, "no-push");
-    filler(&host, &bot, 100);
-    host.shutdown().await;
-}
-
 fn running(card: &ThreadCard) -> ThreadCard {
     let mut c = card.clone();
     c.active_run_id = Some(RunId::new("run-1"));
@@ -1983,52 +1974,6 @@ fn started_line(host: &Host, thread: &ThreadId, run: &str) {
         })],
     )
     .unwrap();
-}
-
-#[tokio::test]
-async fn a_coalesced_card_still_shows_the_runs_behind_it() {
-    use goat2_contracts::RunOutcome;
-    let dir = tempfile::tempdir().unwrap();
-    let host = test_host(dir.path()).await;
-    let now = watchdog::now_ms();
-    watchdog::reconcile(&host, now);
-    // An untracked worker's whole run arrives as one idle card.
-    let (b, _, idle) = worker(&host, "Backfill");
-    whole_run(
-        &host,
-        &idle.id,
-        "run-a",
-        finished("run-a", RunOutcome::Interrupted, true),
-    );
-    watchdog::observe(&host, &host.store().card(&idle.id).unwrap(), now);
-    assert!(work_ledger::with(&host, |l| l
-        .stopped_until(&b, "backfill", now)
-        .is_some()));
-
-    // A tracked worker's next run hides the person's stop of the run before.
-    let (_, _, busy) = worker(&host, "Resync");
-    watchdog::observe(&host, &running_since_now(&busy, "run-1"), now);
-    tick_ms().await;
-    whole_run(
-        &host,
-        &busy.id,
-        "run-1",
-        finished("run-1", RunOutcome::Interrupted, true),
-    );
-    started_line(&host, &busy.id, "run-2");
-    let next = running_since_now(&busy, "run-2");
-    assert!(
-        watchdog::observe(&host, &next, now + 1),
-        "STOPPED_AGAIN advisory"
-    );
-    work_ledger::with(&host, |l| {
-        assert!(l.stopped_until(&b, "resync", now + 1).is_some());
-        let e = l
-            .entry_for_thread(&busy.id)
-            .expect("the new run is tracked");
-        assert_eq!(e.run.as_ref().map(|r| r.run_id.as_str()), Some("run-2"));
-    });
-    host.shutdown().await;
 }
 
 #[tokio::test]

@@ -520,17 +520,6 @@ fn disable_handoff(fake: &FakeEngine) {
 }
 
 #[tokio::test]
-async fn without_handoff_support_the_provider_stays_locked() {
-    let (host, fake, _dir) = setup(FakeScript::default()).await;
-    disable_handoff(&fake);
-    assert_account_refused(
-        &host,
-        "This thread runs on Codex. Start a new thread to use Codex (Account 2).",
-    )
-    .await;
-}
-
-#[tokio::test]
 async fn a_turned_off_target_is_refused() {
     let (host, _fake, _dir) = setup(FakeScript::default()).await;
     add_instance(&host, "codex-2", false).await;

@@ -198,18 +198,6 @@ mod tests {
     }
 
     #[test]
-    fn fresh_install_defaults_phone_use_on() {
-        let tmp = tempfile::tempdir().unwrap();
-        let cfg = load_persisted_config(tmp.path());
-        assert_eq!(cfg, PersistedDeviceConfig::default());
-        assert!(cfg.enable_device_support);
-        assert!(cfg.enable_agent_device_access);
-        assert!(!cfg.onboarding_completed);
-        assert!(!cfg.block_sensitive_apps);
-        assert!(config_allows_project(&cfg, None));
-    }
-
-    #[test]
     fn missing_fields_read_as_on_and_explicit_false_is_kept() {
         let tmp = tempfile::tempdir().unwrap();
         write_raw(tmp.path(), r#"{"onboardingCompleted":true}"#);

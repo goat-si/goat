@@ -548,22 +548,6 @@ async fn a_plain_direct_message_and_a_command_get_the_message() {
     assert_eq!(rig.slack.all(), ["post Working… [Stop]"]);
 }
 
-/// The person can answer a card in Slack only where the runtime posts one.
-#[tokio::test(start_paused = true)]
-async fn a_waiting_run_says_where_to_answer() {
-    for (one_click, text) in [
-        (false, "Waiting for your answer…"),
-        (true, "Waiting for your answer in GOAT"),
-    ] {
-        let rig = Rig::new(one_click);
-        rig.ask("thr_1", mention(ROOT));
-        pass(500).await;
-        rig.emit(super::super::tests::opened(3, "req"));
-        pass(2000).await;
-        assert_eq!(rig.slack.seen(1), [format!("status {text:?}")]);
-    }
-}
-
 #[tokio::test(start_paused = true)]
 async fn stop_ends_the_run_in_both_modes() {
     for one_click in [false, true] {

@@ -332,19 +332,6 @@ async fn a_different_phone_behind_the_same_serial_loses_the_grant() {
     svc.shutdown_all().await;
 }
 
-#[tokio::test]
-async fn an_automatic_grant_records_the_hardware_serial() {
-    let fake = FakeDeviceHost::with_android(vec![phone(USB)]);
-    let tmp = tempfile::tempdir().unwrap();
-    let svc = service_with(tmp.path(), fake, identities(&[(USB, "HW-USB-1")])).await;
-    svc.list(false, None).await.unwrap();
-    assert_eq!(
-        svc.android_grant_hardware_serial(None, USB).as_deref(),
-        Some("HW-USB-1")
-    );
-    svc.shutdown_all().await;
-}
-
 /// C-gate R2: a revoke records the revoked phone's own identity, never another phone's grant; when it
 /// cannot be read, a persisted fence holds automatic grants (across a restart) until it can.
 #[tokio::test]

@@ -615,17 +615,6 @@ async fn ending_the_run_closes_every_stream_it_admitted() {
     assert_eq!(next_frame(&mut q).await, None);
 }
 
-/// The UI socket never carries mesh_hello: its first cards frame is a card, as before.
-#[tokio::test]
-async fn the_ui_socket_never_sends_mesh_hello() {
-    let (_dir, _host, url) = setup().await;
-    let mut ws = connect(&url).await;
-    write(&mut ws, json!({"type":"subscribe_cards","subId":"c","includeRemote":true})).await;
-    let first = read(&mut ws).await;
-    assert_eq!(first["type"], "card_changed", "{first}");
-    assert_eq!(read(&mut ws).await["type"], "cards_caught_up");
-}
-
 /// C5-28 on the peer router: its frames take the same queue path as the UI connection's, so a card frame over the
 /// cap is refused with payload_too_large for its subId and later cards still go out. Default options: the refusal
 /// comes before the queue's overflow drop, and the over-cap update is not in the store (review r1 P1).

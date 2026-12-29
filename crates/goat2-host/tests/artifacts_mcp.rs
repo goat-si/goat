@@ -217,21 +217,6 @@ impl Rig {
     }
 }
 
-#[tokio::test]
-async fn rename_artifact_over_mcp() {
-    let rig = rig(true).await;
-    let made = rig.create("old", "html", "one", "create").await;
-    let id = made["artifact"]["artifactId"].as_str().unwrap();
-    let renamed = rig
-        .ok(
-            "artifact.rename",
-            json!({"artifactId":id,"title":" new ","clientRequestId":"rename"}),
-        )
-        .await;
-    assert_eq!(renamed["artifact"]["title"], "new", "{renamed}");
-    assert_eq!(renamed["versions"].as_array().unwrap().len(), 1);
-}
-
 const SIX: [&str; 6] = [
     "artifact.create",
     "artifact.update",

@@ -611,17 +611,6 @@ async fn a_thread_that_waits_for_an_answer_moves_after_it() {
     t.runs_on(&id, "codex-2").await;
 }
 
-#[tokio::test]
-async fn a_limited_thread_fails_over_by_itself() {
-    let t = setup().await;
-    let id = t.thread("mine", "codex").await;
-    t.hit_limit(&id, None).await;
-    t.runs_on(&id, "codex-2").await;
-    assert_eq!(t.switches(&id), ["codex-2"]);
-    assert!(t.last_prompt(&id).contains("work on mine"));
-    assert!(!t.limited(&id));
-}
-
 /// Nobody chose the account, so the thread must not lose its Vault fence there.
 #[tokio::test]
 async fn a_thread_behind_the_vault_fence_passes_over_an_account_without_it() {

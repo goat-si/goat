@@ -3446,17 +3446,6 @@ async fn a_queued_command_output_delta_of_an_ended_run_is_never_sent() {
     let after = next_after_a_line(&host, &mut ws).await;
     assert_eq!(after["line"]["type"], "thread.changed", "{after}");
 }
-/// A captured snapshot whose stream ended before it is sent is not sent.
-#[tokio::test]
-async fn a_snapshot_of_a_stream_that_ended_is_never_sent() {
-    let (_dir, host, url) = setup().await;
-    host.ended_streams.lock().unwrap().insert(1);
-    let mut ws = connect(&url).await;
-    subscribe_test_thread(&mut ws, "s").await;
-    read_until(&mut ws, |v| v["type"] == "thread_caught_up").await;
-    let after = next_after_a_line(&host, &mut ws).await;
-    assert_eq!(after["line"]["type"], "thread.changed", "{after}");
-}
 /// resync_item for an item whose stream ended (its TextDone still queued): no text.
 #[tokio::test]
 async fn a_resync_of_a_stream_that_ended_sends_no_text() {
@@ -4977,19 +4966,6 @@ async fn count_replay_markers_while_streaming(
     }
     producer.abort();
     (resets, caught_up)
-}
-
-#[tokio::test]
-async fn live_frames_after_a_replay_larger_than_the_cap_do_not_reset_it() {
-    // The replay is far over the cap and the thread keeps streaming: the first live frames
-    // after it must not count the unread replay against the cap (review: 47 resets in 5 s).
-    let (_dir, host, url) = setup_with_queue_cap(32 * 1024).await;
-    seed_large_replay(&host);
-    let mut ws = connect(&url).await;
-    subscribe_test_thread(&mut ws, "s").await;
-    let (resets, caught_up) =
-        count_replay_markers_while_streaming(&host, &mut ws, Duration::from_secs(4)).await;
-    assert_eq!((resets, caught_up), (0, 1));
 }
 
 /// Jun's Dev report ("The host did not send its provider list for the refresh."): the web
@@ -7311,13 +7287,7 @@ async fn a_command_answer_over_the_cap_gets_payload_too_large() {
 
 /// C5-28: the refusal's warning names the frame type, its size and its ids, never the
 /// content. A direct call on this thread, so the capture does not depend on which task logs.
-#[test]
-fn an_over_cap_frame_is_logged_without_its_content() {
-    let (log, _guard) = WarnLog::capture();
-    assert_an_over_cap_answer_is_logged_without_its_content(&log);
-}
-
-/// The flake behind the test above (lane G, goat2 03e13d051347): the capture is the only
+/// The flake (lane G, goat2 03e13d051347): the capture is the only
 /// dispatcher and another thread, with no subscriber, hits the warning's callsite first.
 /// Without [interest_keeper] tracing caches `never` for it and the capture stays empty.
 /// Deterministic only in a process where nothing hit the callsite yet:

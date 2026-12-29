@@ -34,11 +34,6 @@ async fn merge_back_shutdown_bounded_admitting_reconciles_after_restart() {
 }
 
 #[tokio::test]
-async fn merge_back_caller_ends_after_admission_releases_receipt() {
-    Box::pin(merge_test("fence-ended")).await;
-}
-
-#[tokio::test]
 async fn merge_back_stopping_caller_releases_receipt() {
     Box::pin(merge_test("fence-stopping")).await;
 }

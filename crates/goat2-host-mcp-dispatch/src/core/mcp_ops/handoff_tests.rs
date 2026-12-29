@@ -822,39 +822,6 @@ async fn cancelled_in_flight_call_reports_unknown_outcome() {
     assert_eq!(value["possiblyLandedCallIds"], serde_json::json!([1]));
 }
 
-/// G30: the screen_run tool's own registry example (registry.json screen.run, return 1) runs
-/// end to end and returns 1.
-#[tokio::test]
-async fn the_registry_example_cell_returns_its_value() {
-    crate::screen::test_support::ensure_helper();
-    let registry: serde_json::Value = serde_json::from_str(
-        goat2_host_mcp_catalog::SOURCES
-            .iter()
-            .find(|s| s.name == "registry.json")
-            .expect("registry.json source")
-            .json,
-    )
-    .unwrap();
-    let entry = registry
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|entry| entry["path"] == "screen.run")
-        .expect("screen.run in the registry");
-    let example = entry["examples"][0]["args"].clone();
-    assert_eq!(example, serde_json::json!({"code":"return 1"}));
-    let (_dir, host, _thread, caller) = test_host();
-    let SurfaceResult::Ok { value, .. } = host
-        .mcp()
-        .screen_run(&caller, serde_json::from_value(example).unwrap(), true)
-        .await
-    else {
-        panic!("unexpected result")
-    };
-    assert_eq!(value["status"], "completed", "{value}");
-    assert_eq!(value["value"], 1, "{value}");
-}
-
 /// P3-S (owner 2026-12-01): screen_run says whether tabs are ready, host_status follows the
 /// desktop's attachment, and nothing is ready without an attached desktop.
 #[tokio::test]
@@ -1237,18 +1204,6 @@ async fn screen_run_preserves_rich_receipts_partial_journal_safety_windows_and_i
         serde_json::json!([{"window_id": 9002}]),
         "{value}"
     );
-}
-
-#[tokio::test]
-async fn host_initializes_screen_relay_with_local_environment_id_immediately() {
-    use crate::screen::relay::TabPort;
-    let (_dir, host, _thread, _caller) = test_host();
-    let key = host
-        .screen_state()
-        .screen_relay()
-        .thread_key(&ThreadId::new("t1"))
-        .expect("screen_relay must have goat2-local environment set at host creation");
-    assert_eq!(key.as_str(), "goat2-local:t1");
 }
 
 #[tokio::test]

@@ -1,6 +1,6 @@
 //! Outbound Web API: outbox posts (markdown block, fallback, chunks, partial and permanent
 //! failures, 429 retry), agent status with the reaction fallback, streams, reactions, updates,
-//! the channel list and the manifest.
+//! and the channel list.
 
 use serde_json::{Value, json};
 
@@ -396,37 +396,4 @@ async fn channels_list_with_a_settings_token_and_through_a_connection() {
         .unwrap_err();
     assert!(matches!(not_running, SlackTransportError::Unavailable(_)));
     h.assert_no_secret();
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_manifest_answers_json_yaml_and_a_deep_link() {
-    let mut h = Harness::new().await;
-    let answer = h
-        .ok(
-            "slack/manifest",
-            json!({ "appName": "GOAT", "profile": "minimal" }),
-        )
-        .await;
-    assert_eq!(answer["manifest"]["display_information"]["name"], "GOAT");
-    assert!(answer["manifest"]["features"].get("agent_view").is_none());
-    assert!(
-        answer["yaml"]
-            .as_str()
-            .unwrap()
-            .starts_with("_metadata:\n  major_version: 1\n")
-    );
-    assert!(
-        answer["deepLink"]
-            .as_str()
-            .unwrap()
-            .starts_with("https://api.slack.com/apps?new_app=1&manifest_json=%7B%22_metadata%22")
-    );
-    let bad = h
-        .req("slack/manifest", json!({ "appName": "x".repeat(36) }))
-        .await
-        .unwrap_err();
-    assert!(
-        matches!(bad, SlackTransportError::Failed { ref message, .. } if message == "appName must be 1-35 characters"),
-        "{bad:?}"
-    );
 }

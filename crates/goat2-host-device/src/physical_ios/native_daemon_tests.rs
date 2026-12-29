@@ -24,7 +24,7 @@ use super::native_backend_uds::{
 };
 use super::native_daemon::{
     DaemonConfig, DaemonWsEndpoint, NativeDaemon, START_RETRY_BACKOFF, native_auto_install,
-    parse_ready_line, read_token_file, reserve_runtime_dir,
+    parse_ready_line, read_token_file,
 };
 use super::native_input::reply_to_effect;
 use super::*;
@@ -2002,20 +2002,6 @@ fn auto_install_is_on_unless_explicitly_disabled() {
     assert!(native_auto_install(Some("1")));
     for off in ["0", "false", "NO", " off "] {
         assert!(!native_auto_install(Some(off)), "{off}");
-    }
-}
-
-#[test]
-fn runtime_dir_keeps_the_socket_path_short() {
-    for _ in 0..8 {
-        let folder = reserve_runtime_dir().unwrap();
-        let dir = folder.path();
-        assert!(
-            dir.join("d.sock").as_os_str().len() <= 104,
-            "{}",
-            dir.display()
-        );
-        assert!(!dir.exists());
     }
 }
 

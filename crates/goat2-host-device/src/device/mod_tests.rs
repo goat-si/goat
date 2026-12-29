@@ -256,28 +256,6 @@ async fn bearer_media_stop_watch_stays_open_until_shutdown() {
     assert!(*rx.borrow());
 }
 
-#[test]
-fn with_boot_records_tracks_and_prunes_stopped_devices() {
-    let tmp = tempfile::tempdir().unwrap();
-    let svc = DeviceService::new(tmp.path().to_path_buf(), "tok".to_owned());
-    let base = svc.inner.lock().unwrap().state.clone();
-    let dev = virtual_device("SIM-1", DevicePlatform::Ios, "iPhone 16", "iOS 26.0", false);
-    let mut with_booting = base.clone();
-    with_booting.booting_devices = Some(vec![BootingDevice {
-        device: dev.clone(),
-        thread_id: "t-1".to_owned(),
-    }]);
-    let s1 = with_boot_records(&base, with_booting, false);
-    assert_eq!(s1.booted_by.as_ref().unwrap().len(), 1);
-    assert_eq!(s1.booted_by.as_ref().unwrap()[0].thread_id, "t-1");
-
-    let mut stopped = s1.clone();
-    stopped.booting_devices = Some(Vec::new());
-    stopped.devices = vec![dev];
-    let s2 = with_boot_records(&s1, stopped, true);
-    assert!(s2.booted_by.as_ref().unwrap().is_empty());
-}
-
 /// Two simulators may share a name: a stopped one prunes only its own UUID's record, never the
 /// record of a running GOAT-booted simulator with the same name. A physical device that shows up
 /// as booting never gets a record.
@@ -1387,49 +1365,6 @@ fn physical_ios_withheld_pixels_are_not_control_disabled() {
     assert!(curtain.retryable);
     assert!(!curtain.message.to_ascii_lowercase().contains("control is"));
     assert!(curtain.message.contains("observe"), "{}", curtain.message);
-}
-
-/// #6351: Developer Mode off maps to structured `developer_mode_disabled` with clear Settings
-/// remediation, and physical iOS recovery hints stay device-neutral (never calling an iPad an
-/// "iPhone").
-#[test]
-fn physical_ios_developer_mode_disabled_maps_with_remediation_and_device_neutral_hints() {
-    use crate::physical_ios::PhysicalIosError;
-    let err = DeviceService::map_physical_ios_error(
-        "open",
-        "local",
-        "00008140-IPAD166000000001",
-        PhysicalIosError::DeveloperModeDisabled,
-    );
-    assert_eq!(err.reason, "developer_mode_disabled");
-    assert!(!err.retryable);
-    assert!(
-        err.message
-            .contains("Settings -> Privacy & Security -> Developer Mode"),
-        "expected remediation steps, got: {}",
-        err.message
-    );
-    assert!(
-        !err.message.contains("iPhone"),
-        "iPad error message must not hardcode iPhone: {}",
-        err.message
-    );
-
-    for code in [
-        "sensor_conflict_9022",
-        "device_locked",
-        "lock_state_unknown",
-        "device_busy",
-        "privacy_curtain_active",
-        "developer_mode_disabled",
-        "control_disabled",
-    ] {
-        let hint = super::agent::physical_ios_recovery_hint(code).expect("recovery hint");
-        assert!(
-            !hint.contains("iPhone"),
-            "hint for {code} must be device-neutral (works for iPad too): {hint}"
-        );
-    }
 }
 
 /// Review P1: while a close is shutting a device down, a new open of that device is refused

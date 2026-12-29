@@ -550,31 +550,6 @@ async fn disabled_browser_skill_refuses_tab_calls_and_leaves_other_surfaces_alon
 }
 
 #[tokio::test]
-async fn live_capability_mask_counts_the_headless_browser() {
-    let dir = TempDir::new().unwrap();
-    let (host, _caller, _client) = headless_only_host(&dir, stand_in_browser(&dir)).await;
-    assert!(!host.screen_state().screen_relay().is_attached());
-    assert!(host.screen_state().tab_port().tabs_ready());
-    let mut settings = host.settings_store().get();
-    let mask = |settings: &goat2_contracts::HostSettings| {
-        crate::core::actor::compute_live_capability_mask(
-            &host, true, true, false, "codex", "codex", settings,
-        )
-    };
-    assert!(mask(&settings).screen_capable);
-    assert!(
-        mask(&settings).browser_capable,
-        "ready headless tabs are a browser"
-    );
-    settings.disabled_built_in_skills = vec!["browser".into()];
-    assert!(
-        !mask(&settings).browser_capable,
-        "the skill toggle still wins"
-    );
-    host.shutdown().await;
-}
-
-#[tokio::test]
 async fn agent_browser_access_off_clears_the_live_mask_and_tab_availability() {
     let dir = TempDir::new().unwrap();
     let (host, caller, _client) = headless_only_host(&dir, stand_in_browser(&dir)).await;

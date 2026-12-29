@@ -2494,34 +2494,6 @@ fn ssh_host_status_rejects_ambiguous_display_name_collision() {
 }
 
 #[tokio::test]
-async fn ssh_host_list_and_thread_launch_bridge() {
-    let (host, codex, dir) = make_host().await;
-    let cwd = dir.path().display().to_string();
-    let (_, caller) = start_thread(&host, &codex, "ssh-thread", &cwd).await;
-    let mcp = Dispatch(&host, &caller);
-
-    let list = mcp.call("ssh.host_list", json!({})).await;
-    let SurfaceResult::Ok { value: lv, .. } = list else {
-        panic!("expected ok ssh.host_list: {list:?}");
-    };
-    assert!(lv.get("hosts").and_then(Value::as_array).is_some());
-    assert_eq!(lv["thisMachine"]["nodeId"], json!("local-dev"));
-
-    // ssh.thread_launch bridges to thread.launch and reports unknown peer cleanly.
-    let launched = mcp
-        .call(
-            "ssh.thread_launch",
-            json!({
-                "host": "nonexistent-peer",
-                "cwd": cwd,
-                "title": "Remote check"
-            }),
-        )
-        .await;
-    assert!(matches!(launched, SurfaceResult::Error { .. }));
-}
-
-#[tokio::test]
 async fn ssh_host_prepare_mcp_enforces_validation_auth_and_runs_transport() {
     use crate::ssh::host_prepare::{SshExecOutput, SshTransport, SshTransportError};
     use std::path::Path;

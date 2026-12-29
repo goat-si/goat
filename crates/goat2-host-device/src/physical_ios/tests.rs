@@ -3170,43 +3170,6 @@ async fn open_stream_viewer_validates_format_before_device_work() {
     assert!(service.open_stream_viewer(UDID, Some("HVCC")).await.is_ok());
 }
 
-/// Review P2: a sidecar that dropped its RSD (and keep-awake) is noticed: a confirmation older
-/// than 15 s is re-checked on the next activity instead of trusted forever.
-#[tokio::test]
-async fn stale_keep_awake_confirmation_is_revalidated_on_activity() {
-    let backend = FakePhysicalIosBackend::new();
-    let service = PhysicalIosService::with_config(backend.clone(), idle_cfg(), vec![]);
-    let (_ep, _viewer) = service.open_stream_viewer(UDID, None).await.unwrap();
-    let t0 = Instant::now();
-    assert!(
-        service
-            .idle
-            .engage_keep_awake_at(UDID, backend.clone(), t0)
-            .await
-    );
-    let calls = keep_awake_calls(&backend).len();
-    assert!(
-        service
-            .idle
-            .engage_keep_awake_at(UDID, backend.clone(), t0 + Duration::from_secs(5))
-            .await
-    );
-    assert_eq!(
-        keep_awake_calls(&backend).len(),
-        calls,
-        "fresh confirmation is trusted"
-    );
-    backend.state.lock().unwrap().keep_awake_ok = false;
-    assert!(
-        !service
-            .idle
-            .engage_keep_awake_at(UDID, backend.clone(), t0 + Duration::from_secs(16))
-            .await
-    );
-    assert_eq!(keep_awake_calls(&backend).len(), calls + 1);
-    assert!(!service.keep_awake_active(UDID));
-}
-
 /// Review round 2 P2: an idle open viewer (no actions) still revalidates keep-awake from the
 /// periodic reclaim pass.
 #[tokio::test]

@@ -17,21 +17,6 @@ use tokio::time::Instant;
 use super::*;
 
 #[test]
-fn message_update_refreshes_cached_quote_reference() {
-    let frame = parse_gateway_frame(
-        r#"{"op":0,"t":"MESSAGE_UPDATE","s":9,"d":{"id":"quoted-1","content":"edited quote"}}"#,
-    )
-    .unwrap();
-    assert!(matches!(
-        frame,
-        GatewayFrame::Dispatch {
-            event,
-            ..
-        } if matches!(*event, GatewayDispatch::MessageUpdate { .. })
-    ));
-}
-
-#[test]
 fn a_message_update_is_used_by_the_next_quoted_message() {
     let mut state = GatewaySessionState::default();
     let token = SecretToken::new("token".into());

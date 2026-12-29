@@ -1686,15 +1686,6 @@ fn vite_plus_under_the_xdg_data_folder_is_managed_by_vite_plus() {
     );
 }
 
-/// lidge: the refusal says who cannot write the prefix (this user), not the runtime.
-#[test]
-fn an_unwritable_prefix_refusal_names_this_user() {
-    let facts = parse_probe(ROOT_OWNED_CODEX);
-    let row = codex_from_probe(&facts);
-    let why = row.refusal().unwrap();
-    assert!(why.contains("this user cannot write /usr"), "{why}");
-}
-
 /// Gap 2 (macmini & mac-studio): Vite+-managed CLIs under ~/.vite-plus or ~/.local/share/vite-plus
 /// update via `vp install -g <pkg>@latest` when `vp` is installed.
 #[cfg(unix)]

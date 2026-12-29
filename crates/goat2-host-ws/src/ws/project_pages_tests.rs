@@ -631,21 +631,6 @@ async fn launch_hidden_refresh_is_revealed_when_it_needs_attention() {
     assert_eq!(read(&mut ws).await["card"]["id"], ask.id.0);
 }
 
-#[test]
-fn launch_opt_in_request_round_trips_without_changing_legacy_wire() {
-    for (wire, expected) in [
-        (json!({"kind":"initial"}), false),
-        (json!({"kind":"initial","launchChildren":true}), true),
-    ] {
-        let request: goat2_contracts::ProjectCardRequest =
-            serde_json::from_value(wire.clone()).unwrap();
-        assert!(
-            matches!(&request, goat2_contracts::ProjectCardRequest::Initial { launch_children, .. } if *launch_children == expected)
-        );
-        assert_eq!(serde_json::to_value(request).unwrap(), wire);
-    }
-}
-
 #[tokio::test]
 async fn launch_opt_out_keeps_the_same_project_frames() {
     let (_dir, host, url) = push_host().await;

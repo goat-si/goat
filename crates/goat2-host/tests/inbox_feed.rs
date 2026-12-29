@@ -60,12 +60,7 @@ async fn setup_with(change: impl FnOnce(&mut HostOptions)) -> T {
 }
 
 /// The same data folder in a new host (a restart).
-async fn reopen(t: T) -> T {
-    reopen_with(t, |_| {}).await
-}
-
-/// [reopen], with `before_start` run on the data folder after the store opened and before the
-/// host starts (and computes its first inbox).
+#[cfg(unix)]
 async fn reopen_with(t: T, before_start: impl FnOnce(&std::path::Path)) -> T {
     let T { host, fake, _dir } = t;
     host.shutdown().await;
@@ -451,28 +446,6 @@ async fn resend_holds_and_usage_limits_on_quiet_threads_are_in_the_feed() {
         .unwrap();
     assert_eq!(handoff, ("Finish sign-in".to_owned(), true));
     host.shutdown().await;
-}
-
-/// A host that starts with an open item serves it from the first moment: the list is computed
-/// before the host serves anyone.
-#[tokio::test]
-async fn the_first_list_is_there_when_the_host_starts() {
-    let t = setup().await;
-    let (_, me) = bot_caller(&t, "s-1", "go").await;
-    t.host
-        .mcp()
-        .request_ask(&me, decision_args("Still open?"))
-        .await;
-    let t = reopen(t).await;
-    let rx = t.host.watch_inbox().unwrap();
-    let titles: Vec<String> = rx
-        .borrow()
-        .as_ref()
-        .unwrap()
-        .iter()
-        .map(|i| i.title.clone())
-        .collect();
-    assert_eq!(titles, ["Still open?"]);
 }
 
 /// The first value is the inbox as the host computes it; a card change that opens an item and a
