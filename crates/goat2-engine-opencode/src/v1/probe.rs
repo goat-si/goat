@@ -3,7 +3,10 @@ use crate::{
     runtime::http::Request,
     seam::{ProbeParams, ProbeReport, UsageReport},
 };
-use goat2_contracts::{ModelCapabilities, ProviderProbeResult};
+use goat2_contracts::{
+    ModelCapabilities, ModelInputModalities, ProviderOptionChoice, ProviderOptionDescriptor,
+    ProviderOptionRole, ProviderProbeResult, limits::MAX_SAFE_WIRE_INTEGER,
+};
 use goat2_engine_api::{EngineError, agent_memory_limit::MemoryLimit};
 use goat2_engine_sdk::catalog::ProbeCatalogUpdate;
 use serde_json::{Value, json};
@@ -12,6 +15,42 @@ use std::path::PathBuf;
 /// The server answers, but no model can run.
 const CONNECT_PROVIDER: &str = "OpenCode has no connected provider with models. Run `opencode auth login` to connect one, then check again.";
 const CONNECT_PROVIDER_EXTERNAL: &str = "The configured OpenCode server has no connected provider with models. Run `opencode auth login` on its machine to connect one, then check again.";
+
+fn positive_safe_token_count(value: Option<&Value>) -> Option<u64> {
+    let value = value?;
+    if let Some(number) = value.as_u64() {
+        return (number > 0 && number <= MAX_SAFE_WIRE_INTEGER).then_some(number);
+    }
+    let float = value.as_f64()?;
+    (float.is_finite()
+        && float >= 1.0
+        && float <= MAX_SAFE_WIRE_INTEGER as f64
+        && float.fract() == 0.0)
+        .then_some(float as u64)
+}
+
+fn input_modalities(capabilities: Option<&Value>) -> Option<ModelInputModalities> {
+    let input = capabilities?.get("input")?;
+    let mut modalities = ModelInputModalities::default();
+    if let Some(obj) = input.as_object() {
+        let flag = |key: &str| obj.get(key).and_then(Value::as_bool).filter(|&v| v);
+        modalities.image = flag("image");
+        modalities.audio = flag("audio");
+        modalities.video = flag("video");
+        modalities.pdf = flag("pdf");
+    } else if let Some(items) = input.as_array() {
+        for item in items.iter().filter_map(Value::as_str) {
+            match item.to_ascii_lowercase().as_str() {
+                "image" | "images" => modalities.image = Some(true),
+                "audio" => modalities.audio = Some(true),
+                "video" => modalities.video = Some(true),
+                "pdf" | "document" => modalities.pdf = Some(true),
+                _ => {}
+            }
+        }
+    }
+    (!modalities.is_empty()).then_some(modalities)
+}
 
 /// Port of `apps/engine-helper/src/engines/opencode/variant.ts:3-13`.
 pub(crate) fn variant_capabilities(
@@ -37,7 +76,12 @@ pub(crate) fn variant_capabilities(
     };
     let mut options = Vec::new();
     if inferred.is_none() {
-        options.push(json!({"id":"goat:default","label":"Default"}));
+        options.push(ProviderOptionChoice {
+            id: "goat:default".into(),
+            label: "Default".into(),
+            description: None,
+            is_default: None,
+        });
     }
     for id in variants {
         let label = if id == "xhigh" {
@@ -55,13 +99,46 @@ pub(crate) fn variant_capabilities(
                 .collect::<Vec<_>>()
                 .join(" ")
         };
-        let mut option = json!({"id":id,"label":label});
-        if inferred == Some(id) {
-            option["isDefault"] = json!(true);
-        }
-        options.push(option);
+        options.push(ProviderOptionChoice {
+            id: id.clone(),
+            label,
+            description: None,
+            is_default: (inferred == Some(id.as_str())).then_some(true),
+        });
     }
-    serde_json::from_value(json!({"optionDescriptors":[{"id":"variant","label":"Reasoning","type":"select","options":options,"currentValue":inferred.unwrap_or("goat:default")}]})).ok()
+    Some(ModelCapabilities {
+        option_descriptors: Some(vec![ProviderOptionDescriptor::Select {
+            id: "variant".into(),
+            label: "Reasoning".into(),
+            description: None,
+            options,
+            current_value: Some(inferred.unwrap_or("goat:default").into()),
+            prompt_injected_values: None,
+            role: Some(ProviderOptionRole::Reasoning),
+        }]),
+        supports_reasoning: Some(true),
+        ..ModelCapabilities::default()
+    })
+}
+
+fn model_capabilities(
+    provider: &str,
+    model: &Value,
+    variants: &[String],
+) -> Option<ModelCapabilities> {
+    let mut caps = variant_capabilities(provider, variants).unwrap_or_default();
+    let limit = model.get("limit").filter(|v| v.is_object());
+    caps.context_window_tokens = positive_safe_token_count(limit.and_then(|l| l.get("context")));
+    caps.max_output_tokens = positive_safe_token_count(limit.and_then(|l| l.get("output")));
+    let raw_caps = model.get("capabilities").filter(|v| v.is_object());
+    caps.input_modalities = input_modalities(raw_caps);
+    if let Some(reasoning) = raw_caps
+        .and_then(|c| c.get("reasoning"))
+        .and_then(Value::as_bool)
+    {
+        caps.supports_reasoning = Some(reasoning);
+    }
+    (caps != ModelCapabilities::default()).then_some(caps)
 }
 
 fn report(
@@ -374,7 +451,7 @@ fn inventory_models(inventory: &Value) -> Vec<Value> {
                 .and_then(|v| v.get(id))
                 .and_then(Value::as_str)
                 == Some(model_id);
-            models.push(json!({"slug":format!("{id}/{model_id}"),"name":name,"isCustom":false,"isDefault":default,"capabilities":variant_capabilities(id, &variants)}));
+            models.push(json!({"slug":format!("{id}/{model_id}"),"name":name,"isCustom":false,"isDefault":default,"capabilities":model_capabilities(id, model, &variants)}));
         }
     }
     models
