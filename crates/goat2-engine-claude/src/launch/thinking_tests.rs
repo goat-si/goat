@@ -44,34 +44,6 @@ fn settings_of(argv: &[String]) -> Value {
         .unwrap_or(Value::Null)
 }
 
-/// The values of the two flags and the summaries setting of a launch.
-fn thinking(model: &CompiledModel, launch_args: &[&str]) -> (Vec<String>, Vec<String>, Value) {
-    let identity = SessionIdentity::New("s".into());
-    let (launch, folds, _) =
-        build_launch(&options(launch_args), &request(model, &identity)).expect("launch");
-    let argv = words(&launch);
-    let values = |flag: &str| {
-        assert!(
-            !argv.iter().any(|arg| arg.starts_with(&format!("{flag}="))),
-            "{argv:?}"
-        );
-        argv.windows(2)
-            .filter(|pair| pair[0] == flag)
-            .map(|pair| pair[1].clone())
-            .collect::<Vec<_>>()
-    };
-    let settings = settings_of(&argv);
-    if model.mandatory_thinking {
-        assert_ne!(settings["alwaysThinkingEnabled"], json!(false), "{argv:?}");
-    }
-    drop(folds);
-    (
-        values("--thinking"),
-        values("--thinking-display"),
-        settings["showThinkingSummaries"].clone(),
-    )
-}
-
 #[test]
 fn confined_launches_drop_a_thinking_choice_the_model_refuses() {
     // As after a live report: compiled for an unlisted model, then marked.

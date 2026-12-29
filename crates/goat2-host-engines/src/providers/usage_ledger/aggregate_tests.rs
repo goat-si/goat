@@ -145,15 +145,3 @@ fn by_day_groups_and_sorts_deterministically_with_timezone() {
     assert_eq!(kst_snap.all.by_day[2].day, "2026-12-01");
     assert_eq!(kst_snap.all.by_day[2].provider, UsageProvider::Claude);
 }
-
-fn tokens(input: u64) -> TokenCounts {
-    TokenCounts {
-        input_tokens: input,
-        cache_read_tokens: 0,
-        cache_write_tokens: 0,
-        cache_write_5m_tokens: None,
-        cache_write_1h_tokens: None,
-        output_tokens: 0,
-        reasoning_tokens: 0,
-    }
-}
