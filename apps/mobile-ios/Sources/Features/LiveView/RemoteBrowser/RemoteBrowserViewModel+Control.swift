@@ -196,8 +196,9 @@ extension RemoteBrowserViewModel {
     @discardableResult
     public func closeTab(_ tabId: String) async -> Bool {
         let trimmedTab = tabId.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard surface == .browser, !trimmedTab.isEmpty, !isClosingTab,
-              capabilities.canOperate, capabilities.liveControl, Self.isAgentTab(trimmedTab, in: tabs) else {
+        let listed = tabs.contains { $0.id == trimmedTab }
+        let matchesKnownTab = listed || (!tabsLoaded && trimmedTab == activeTabId)
+        guard !trimmedTab.isEmpty, !isClosingTab, matchesKnownTab, closability(for: trimmedTab).isClosable else {
             return false
         }
         isClosingTab = true
@@ -210,6 +211,7 @@ extension RemoteBrowserViewModel {
             }
             pendingReleases[Self.releaseKey(trimmedTab)] = nil
             if openedTabId == trimmedTab { openedTabId = nil }
+            knownURLsByTabId[trimmedTab] = nil
             tabs.removeAll { $0.id == trimmedTab }
             let nextActive = RemoteBrowserTabs.resolveActive(tabs, selected: activeTabId == trimmedTab ? nil : activeTabId)
             if nextActive != activeTabId {

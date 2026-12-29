@@ -157,6 +157,7 @@ extension GoatCoreClientForwarding {
     public func searchThreads(query: ThreadSearchQuery) async throws -> ThreadPageResult { try await forwardingTarget(operation: "searching threads").searchThreads(query: query) }
     public func setThreadPinned(threadID: String, isPinned: Bool) async throws -> ThreadSummary { try await forwardingTarget(operation: "updating pin state").setThreadPinned(threadID: threadID, isPinned: isPinned) }
     public func setThreadArchived(threadID: String, isArchived: Bool) async throws -> ThreadSummary { try await forwardingTarget(operation: "updating archive state").setThreadArchived(threadID: threadID, isArchived: isArchived) }
+    public func deleteThread(threadID: String) async throws { try await forwardingTarget(operation: "deleting thread").deleteThread(threadID: threadID) }
     public func resolveDecision(decisionID: String, action: InboxDecisionAction) async throws { try await forwardingTarget(operation: "resolving decision").resolveDecision(decisionID: decisionID, action: action) }
     public func answerDecision(decisionID: String, answer: String) async throws { try await forwardingTarget(operation: "answering decision").answerDecision(decisionID: decisionID, answer: answer) }
     public func answerDecision(decisionID: String, answers: [String: ThreadUserInputAnswer]) async throws { try await forwardingTarget(operation: "answering decision").answerDecision(decisionID: decisionID, answers: answers) }

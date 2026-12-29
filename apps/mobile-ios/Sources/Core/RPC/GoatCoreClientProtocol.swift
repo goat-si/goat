@@ -18,6 +18,7 @@ public protocol GoatCoreClientProtocol: Sendable, GoatCoreNewTaskClient, GoatCor
     func searchThreads(query: ThreadSearchQuery) async throws -> ThreadPageResult
     func setThreadPinned(threadID: String, isPinned: Bool) async throws -> ThreadSummary
     func setThreadArchived(threadID: String, isArchived: Bool) async throws -> ThreadSummary
+    func deleteThread(threadID: String) async throws
 
     // Priority Inbox
     func resolveDecision(decisionID: String, action: InboxDecisionAction) async throws

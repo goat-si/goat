@@ -100,6 +100,7 @@ enum class RemoteBrowserTabOwner { AGENT, PERSON, OTHER }
 data class RemoteBrowserTab(
     val tabId: String,
     val owner: RemoteBrowserTabOwner,
+    val url: String? = null,
 )
 
 data class RemoteBrowserTabSelection(

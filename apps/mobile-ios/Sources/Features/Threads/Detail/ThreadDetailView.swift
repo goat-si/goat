@@ -30,6 +30,9 @@ public struct ThreadDetailView: View {
     @State private var windowMetrics: ThreadWindowMetrics?
     @State private var historySearchViewModel: HistorySearchViewModel?
     @State private var isSessionStatusSheetPresented = false
+    @State private var confirmsDeleteSideChat = false
+    @State private var showsSideChatsSheetFromMenu = false
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     private let destinations: ThreadChromeDestinations
     private let liveSurfaces: LiveSurfaceClients
 
@@ -144,7 +147,8 @@ public struct ThreadDetailView: View {
             ThreadRunStopBannerView(viewModel: viewModel)
             ThreadStatusLineMount(
                 viewModel: viewModel, floating: floating, thread: floatingThread, isDraft: chrome.snapshot.isDraft,
-                destinations: resolvedDestinations
+                destinations: resolvedDestinations, liveSurfaces: liveSurfaces,
+                externalSideChatsPresented: $showsSideChatsSheetFromMenu
             )
             // A question alone takes input on its card. An approval keeps the feedback editor mounted and visible.
             // Composer hooks (P8B1-03, P8B1-11). Media Studio comes from the composer's own navigator read (#6652);
@@ -207,10 +211,21 @@ public struct ThreadDetailView: View {
         .modifier(ThreadNavigationSubtitle(subtitle: usesCompactHeader ? nil : navigationSubtitle))
         .toolbar { headerToolbar }
         #if os(iOS)
-        .navigationBarBackButtonHidden(headerLayout.usesSplitView)
+        .navigationBarBackButtonHidden(isSideChatScreen || headerLayout.usesSplitView)
         .background { ThreadWindowMetricsReader(metrics: $windowMetrics) }
         .modifier(ThreadMcpAppAlertHost())
         #endif
+        .alert(
+            ThreadSideChatCopy(locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)).deleteConfirmTitle,
+            isPresented: $confirmsDeleteSideChat
+        ) {
+            let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+            let copy = ThreadSideChatCopy(locale: effectiveLocale)
+            Button(copy.deleteAction, role: .destructive) { resolvedDestinations.deleteSideChat?() }
+            Button(GoatL10n.string(.actionCancel, locale: effectiveLocale), role: .cancel) {}
+        } message: {
+            Text(ThreadSideChatCopy(locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)).deleteConfirmMessage(navigationTitle))
+        }
         .alert(
             GoatL10n.sourceText("Could not stop background work", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)),
             isPresented: Binding(
@@ -521,10 +536,13 @@ public struct ThreadDetailView: View {
                 sideChatParentThreadID: chrome.sideChatParentThreadID,
                 onAlert: { chrome.alert = $0 }
             )
-            resolved.openSideChat = side.openSideChat
-            resolved.newSideChat = chrome.snapshot.sideChat == .mainThread(canOpen: true) && !floating.sideChats.threads.isEmpty ? side.newSideChat : nil
+            resolved.openSideChat = floating.sideChats.threads.isEmpty && !floating.sideChats.archivedThreads.isEmpty
+                ? { showsSideChatsSheetFromMenu = true }
+                : side.openSideChat
+            resolved.newSideChat = chrome.snapshot.sideChat == .mainThread(canOpen: true) ? side.newSideChat : nil
             resolved.backToMainThread = side.backToMainThread
             resolved.archiveSideChat = side.archiveSideChat
+            resolved.deleteSideChat = side.deleteSideChat
             if resolved.mergeBack == nil, let target = chrome.snapshot.mergeBackTarget {
                 resolved.mergeBack = ThreadChromeDestinations.routedMergeBack(
                     through: navigator, thread: threadRef, client: viewModel.client, target: target
@@ -627,6 +645,11 @@ public struct ThreadDetailView: View {
         return false
     }
 
+    private var isSideChatScreen: Bool {
+        if case .sideChat = chrome.snapshot.sideChat { return true }
+        return false
+    }
+
     @ToolbarContentBuilder
     private var headerToolbar: some ToolbarContent {
         let available = headerActions
@@ -634,11 +657,35 @@ public struct ThreadDetailView: View {
         let layout = headerLayout
         let items = ThreadHeaderLogic.items(snapshot: snapshot, layout: layout, available: available)
         let usableWidth = windowMetrics?.usableWidth ?? ThreadWindowMetrics.launchUsableWidth
+        let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
         #if os(iOS)
+        if isSideChatScreen && !layout.usesSplitView {
+            ToolbarItem(placement: .topBarLeading) {
+                ThreadSideChatCollapseButton(
+                    tint: palette.foreground.color,
+                    label: ThreadSideChatCopy(locale: effectiveLocale).backToMain
+                ) {
+                    viewModel.flushDraft()
+                    if let back = resolvedDestinations.backToMainThread {
+                        back()
+                    } else {
+                        navigator?.goBack()
+                    }
+                }
+            }
+        }
         if #available(iOS 26.0, *), usesCompactHeader {
+            let compactWidth = isSideChatScreen
+                ? ThreadSideChatHeaderBudget.titleWidth(
+                    usableWidth: usableWidth,
+                    hasFinish: items.contains(.sideChatFinish),
+                    hasOverflowMenu: items.contains(.threadActions),
+                    isAccessibilitySize: dynamicTypeSize.isAccessibilitySize
+                )
+                : ThreadHeaderLayout.titleWidth(usableWidth: usableWidth, actions: items.count)
             ToolbarItem(placement: .topBarLeading) {
                 ThreadCompactTitle(title: navigationTitle, subtitle: navigationSubtitle,
-                    width: ThreadHeaderLayout.titleWidth(usableWidth: usableWidth, actions: items.count),
+                    width: compactWidth,
                     autoReviewActive: snapshot.autoReviewActive)
             }
             .sharedBackgroundVisibility(.hidden)
@@ -659,13 +706,17 @@ public struct ThreadDetailView: View {
                 snapshot: snapshot,
                 layout: layout,
                 available: available,
-                locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+                locale: effectiveLocale
             ),
             tint: palette.foreground.color,
             showsNewTask: ThreadHeaderLogic.showsNewTask(snapshot: snapshot, layout: layout, available: available),
             usesSplitView: layout.usesSplitView,
             usableWidth: usableWidth,
             onAction: { action in
+                if action == .deleteSideChat {
+                    confirmsDeleteSideChat = true
+                    return
+                }
                 chrome.perform(
                     action,
                     destinations: resolvedDestinations,

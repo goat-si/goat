@@ -30,6 +30,7 @@ extension RemoteBrowserViewModel {
                 blockedActionCount += 1
                 return false
             }
+            invalidateKnownURL(for: activeTabId)
             enqueueAction(RemoteBrowserInputFactory.click(at: point))
             return true
         case .scroll:
@@ -38,8 +39,14 @@ extension RemoteBrowserViewModel {
         }
     }
 
-    public func goBack() { sendCommand(.history(.back)) }
-    public func goForward() { sendCommand(.history(.forward)) }
+    public func goBack() {
+        invalidateKnownURL(for: activeTabId)
+        sendCommand(.history(.back))
+    }
+    public func goForward() {
+        invalidateKnownURL(for: activeTabId)
+        sendCommand(.history(.forward))
+    }
     public func reload() { sendCommand(.reload(ignoreCache: nil)) }
 
     /// Send (or return) in the text row.
@@ -109,9 +116,13 @@ extension RemoteBrowserViewModel {
             errorMessage = nil
             if let opened = state?.tabId, opened != tab {
                 // The shown tab was gone: the host opened the address in a new tab, so follow it.
+                recordKnownURL(url, for: opened)
                 follow(openedTab: opened)
             } else if let state {
+                recordKnownURL(url, for: state.tabId ?? tab)
                 control = state
+            } else {
+                recordKnownURL(url, for: tab)
             }
         } catch {
             guard isCurrent() else {

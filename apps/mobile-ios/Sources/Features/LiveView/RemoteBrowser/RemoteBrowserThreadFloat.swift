@@ -182,23 +182,23 @@ public struct RemoteBrowserThreadFloat: View {
         .background(card.frame == nil ? Color.clear : palette.card.color)
     }
 
-    /// "+N": more agent tabs than the one card shows.
+    /// "+N": more agent tabs than the one card shows (`INV-07`: >= 12pt floor).
     private func overflowBadge(_ count: Int) -> some View {
         Text(verbatim: "+\(count)")
-            .font(.caption2.weight(.semibold))
+            .font(.system(size: 12, weight: .semibold))
             .goatTabularDigits()
             .foregroundStyle(palette.foreground.color)
             .padding(.horizontal, 8)
             .padding(.vertical, 3)
-            .background(palette.groupedCard.color, in: Capsule())
+            .background(palette.groupedCard.color, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
             .padding(8)
             .accessibilityHidden(true)
     }
 
-    /// A small mark in a full 44 pt touch area. Its backing keeps it readable over any page.
+    /// Collapse chevron in a full 44 pt touch area (unified close grammar: `chevron.down` hides preview without ending tab).
     private func hideButton(_ card: RemoteBrowserThreadFloatCard) -> some View {
         Button { onHide(card.tabId) } label: {
-            Image(systemName: "xmark")
+            Image(systemName: "chevron.down")
                 .font(.system(size: 11, weight: .bold))
                 .foregroundStyle(palette.foreground.color)
                 .frame(width: 24, height: 24)
