@@ -11,6 +11,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use goat2_engine_api::ONE_OFF_SESSIONS_DIR;
+use goat2_engine_api::open_paths::{OpenPaths, holds, open_paths};
+use goat2_engine_api::private_fs;
 
 use super::antigravity_transcript::is_valid_session_id;
 use crate::disposable::{DisposableOwner, unix_ms};
@@ -30,7 +32,7 @@ const MAX_TREE_ENTRIES: usize = 100_000;
 const CONVERSATION_FILES: [&str; 6] = ["db", "db-wal", "db-shm", "db-journal", "meta", "pb"];
 
 pub(super) fn is_real_dir(path: &Path) -> bool {
-    fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir())
+    private_fs::is_real_dir_no_follow(path)
 }
 
 /// The CLI's data folder in `profile`. Links above the profile are the person's; the folder itself
@@ -46,39 +48,15 @@ pub(super) fn data_dir(profile: &Path) -> Option<PathBuf> {
 /// A new file only the person can read. Never replaces anything and never follows a link.
 pub(super) fn create_private(path: &Path, contents: &[u8]) -> io::Result<()> {
     use std::io::Write;
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    options.open(path)?.write_all(contents)
+    private_fs::create_private_file(path)?.write_all(contents)
 }
 
 /// The mark of a session, when it is a small regular file.
 pub(super) fn read_mark(path: &Path) -> Option<String> {
-    use std::io::Read;
-    let mut options = fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        // FILE_FLAG_OPEN_REPARSE_POINT
-        options.custom_flags(0x0020_0000);
-    }
-    let file = options.open(path).ok()?;
-    if !file.metadata().ok()?.is_file() {
-        return None;
-    }
-    let mut mark = String::new();
-    file.take(256).read_to_string(&mut mark).ok()?;
-    Some(mark)
+    let bytes = private_fs::read_regular_file_no_follow(path, 256)
+        .ok()
+        .flatten()?;
+    String::from_utf8(bytes).ok()
 }
 
 /// Record that `session` is `owner`'s. A mark that is there already is left alone.
@@ -352,8 +330,6 @@ fn last_used(meta: &fs::Metadata, _changes: bool, _reads: bool) -> SystemTime {
         .max(meta.created().unwrap_or(now))
 }
 
-type OpenPaths = std::collections::BTreeSet<PathBuf>;
-
 /// Remove the entries of a temp folder nothing used for [IDLE]. The folder itself stays: a program that
 /// still runs may have it as its temp folder. `open` is asked only when something is to go.
 fn sweep_temp(root: &Path, now: SystemTime, open: fn() -> Option<OpenPaths>) {
@@ -397,115 +373,6 @@ fn sweep_temp(root: &Path, now: SystemTime, open: fn() -> Option<OpenPaths>) {
             let _ = fs::rename(&aside, &path);
         }
     }
-}
-
-/// Whether some open path is `entry` or lies inside it (paths order by component).
-fn holds(open: &OpenPaths, entry: &Path) -> bool {
-    use std::ops::Bound;
-    open.range::<Path, _>((Bound::Included(entry), Bound::Unbounded))
-        .next()
-        .is_some_and(|path| path.starts_with(entry))
-}
-
-/// What the person's processes have open, run from or work in. None when that cannot be told. A process
-/// that hides its files even from its owner (an SSH agent) is left out, as in the host's cleanup.
-#[cfg(target_os = "linux")]
-fn open_paths() -> Option<OpenPaths> {
-    use std::os::unix::fs::MetadataExt;
-    // SAFETY: getuid has no preconditions.
-    let uid = unsafe { libc::getuid() };
-    let mut open = OpenPaths::new();
-    let mut saw_self = false;
-    for process in fs::read_dir("/proc").ok()?.flatten() {
-        let name = process.file_name();
-        let Some(pid) = name.to_str().and_then(|name| name.parse::<u32>().ok()) else {
-            continue;
-        };
-        if !process.metadata().is_ok_and(|meta| meta.uid() == uid) {
-            continue;
-        }
-        let dir = process.path();
-        for link in ["cwd", "exe", "root"] {
-            open.extend(fs::read_link(dir.join(link)));
-        }
-        if let Ok(files) = fs::read_dir(dir.join("fd")) {
-            open.extend(
-                files
-                    .flatten()
-                    .filter_map(|fd| fs::read_link(fd.path()).ok()),
-            );
-            saw_self |= pid == std::process::id();
-        }
-        if let Ok(maps) = fs::read_to_string(dir.join("maps")) {
-            open.extend(
-                maps.lines()
-                    .filter_map(|line| line.find('/').map(|at| PathBuf::from(&line[at..]))),
-            );
-        }
-    }
-    saw_self.then_some(open)
-}
-
-/// `lsof`, part of macOS: `n` lines hold the paths. It never prints a command line.
-#[cfg(target_os = "macos")]
-fn open_paths() -> Option<OpenPaths> {
-    use std::io::Read;
-    use std::process::{Command, Stdio};
-    use std::time::Instant;
-    const TIMEOUT: Duration = Duration::from_secs(60);
-
-    // SAFETY: getuid has no preconditions.
-    let uid = unsafe { libc::getuid() }.to_string();
-    let mut child = goat2_engine_api::spawn_guard::spawn_locked(|| {
-        Command::new("/usr/sbin/lsof")
-            .args(["-n", "-P", "-l", "-w", "-b", "-u", &uid, "-Fpn"])
-            .env_clear()
-            .env("LC_ALL", "en_US.UTF-8")
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-    })
-    .ok()?;
-    let mut pipe = child.stdout.take()?;
-    let reader = std::thread::spawn(move || {
-        let mut out = Vec::new();
-        pipe.read_to_end(&mut out).map(|_| out)
-    });
-    let started = Instant::now();
-    let finished = loop {
-        match child.try_wait() {
-            Ok(Some(_)) => break true,
-            Ok(None) if started.elapsed() < TIMEOUT => {
-                std::thread::sleep(Duration::from_millis(50));
-            }
-            _ => break false,
-        }
-    };
-    if !finished {
-        let _ = child.kill();
-        let _ = child.wait();
-    }
-    let out = reader.join().ok()?.ok()?;
-    parse_lsof(&String::from_utf8_lossy(&out), std::process::id()).filter(|_| finished)
-}
-
-/// None when the listing does not even name this process.
-#[cfg(any(target_os = "macos", all(test, unix)))]
-fn parse_lsof(out: &str, own_pid: u32) -> Option<OpenPaths> {
-    let own = format!("p{own_pid}");
-    out.lines().any(|line| line == own).then(|| {
-        out.lines()
-            .filter_map(|line| line.strip_prefix('n').filter(|path| path.starts_with('/')))
-            .map(PathBuf::from)
-            .collect()
-    })
-}
-
-/// Open files cannot be listed here, so temp entries stay.
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
-fn open_paths() -> Option<OpenPaths> {
-    None
 }
 
 #[cfg(all(test, unix))]

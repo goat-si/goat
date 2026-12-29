@@ -1,123 +1,22 @@
 //! The private sign-in files of an Antigravity profile: reading them without following links, dropping a
 //! stale override, and copying the system login into the profile.
 
+use goat2_engine_api::private_fs::{
+    is_link_or_reparse_point, is_real_dir_no_follow, read_regular_file_no_follow,
+    write_private_atomic,
+};
+
 use super::*;
 
 const MAX_AUTH_STATE_BYTES: u64 = 4_096;
 const MAX_OAUTH_TOKEN_BYTES: u64 = 64 * 1024;
 
-/// Check whether `dir` is a real directory (never a symlink) without following links on Unix.
-fn is_real_dir_no_follow(dir: &Path) -> bool {
-    let mut options = std::fs::File::options();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+fn read_non_empty_file_no_follow(path: &Path, max_bytes: u64) -> Result<Option<Vec<u8>>, ()> {
+    match read_regular_file_no_follow(path, max_bytes) {
+        Ok(Some(bytes)) if !bytes.is_empty() => Ok(Some(bytes)),
+        Ok(Some(_)) | Err(_) => Err(()),
+        Ok(None) => Ok(None),
     }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        // FILE_FLAG_OPEN_REPARSE_POINT keeps a link from being followed; Windows opens a folder
-        // only with FILE_FLAG_BACKUP_SEMANTICS.
-        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
-        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
-        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS);
-    }
-    match options.open(dir) {
-        Ok(file) => file.metadata().is_ok_and(|meta| meta.file_type().is_dir()),
-        Err(_) => false,
-    }
-}
-
-/// Read a bounded regular file without following symlinks or blocking on FIFOs.
-/// Returns `Ok(None)` when the file does not exist, and `Err(())` when it is a symlink,
-/// non-regular file, empty, oversized, or unreadable.
-fn read_regular_file_no_follow(path: &Path, max_bytes: u64) -> Result<Option<Vec<u8>>, ()> {
-    use std::io::Read;
-    let mut options = std::fs::File::options();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        options.custom_flags(0x0020_0000);
-    }
-    let file = match options.open(path) {
-        Ok(file) => file,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(_) => return Err(()),
-    };
-    let meta = file.metadata().map_err(|_| ())?;
-    if !meta.file_type().is_file() || meta.len() == 0 || meta.len() > max_bytes {
-        return Err(());
-    }
-    let mut bytes = Vec::new();
-    file.take(max_bytes + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|_| ())?;
-    if bytes.is_empty() || bytes.len() as u64 > max_bytes {
-        return Err(());
-    }
-    Ok(Some(bytes))
-}
-
-/// Create a new private (`0600` on Unix) temporary file in `dir`, refusing existing paths and
-/// symlinks, write `bytes` and sync to disk, then atomically rename over `dest_name`.
-fn write_atomic_private_file(dir: &Path, dest_name: &str, bytes: &[u8]) -> bool {
-    use std::io::Write;
-    let dest = dir.join(dest_name);
-    if let Ok(meta) = std::fs::symlink_metadata(&dest)
-        && (meta.file_type().is_symlink() || !meta.is_file())
-    {
-        return false;
-    }
-    let mut tmp = None;
-    for _ in 0..8 {
-        let candidate = dir.join(format!(
-            ".{dest_name}.{}.tmp",
-            uuid::Uuid::new_v4().simple()
-        ));
-        let mut options = std::fs::File::options();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
-        }
-        match options.open(&candidate) {
-            Ok(file) => {
-                tmp = Some((candidate, file));
-                break;
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(_) => return false,
-        }
-    }
-    let Some((tmp_path, mut file)) = tmp else {
-        return false;
-    };
-    let written = file.write_all(bytes).and_then(|()| file.sync_all());
-    drop(file);
-    if written.is_err() {
-        let _ = std::fs::remove_file(&tmp_path);
-        return false;
-    }
-    if let Ok(meta) = std::fs::symlink_metadata(&dest)
-        && (meta.file_type().is_symlink() || !meta.is_file())
-    {
-        let _ = std::fs::remove_file(&tmp_path);
-        return false;
-    }
-    if std::fs::rename(&tmp_path, &dest).is_err() {
-        let _ = std::fs::remove_file(&tmp_path);
-        return false;
-    }
-    true
 }
 
 /// Remove a sticky `cache/acp-auth-state.json` override (`gemini-api-key` or `agent-platform`)
@@ -132,7 +31,7 @@ pub fn clear_stale_override_auth_state(acp_dir: &Path) -> bool {
         return false;
     }
     let state = cache.join("acp-auth-state.json");
-    let Ok(Some(bytes)) = read_regular_file_no_follow(&state, MAX_AUTH_STATE_BYTES) else {
+    let Ok(Some(bytes)) = read_non_empty_file_no_follow(&state, MAX_AUTH_STATE_BYTES) else {
         return false;
     };
     let Ok(value) = serde_json::from_slice::<Value>(&bytes) else {
@@ -182,7 +81,7 @@ impl std::error::Error for SyncSystemLoginError {}
 
 fn remove_regular_file_no_follow(path: &Path) -> Result<bool, SyncSystemLoginError> {
     match std::fs::symlink_metadata(path) {
-        Ok(meta) if meta.file_type().is_symlink() || !meta.is_file() => {
+        Ok(meta) if is_link_or_reparse_point(&meta) || !meta.is_file() => {
             Err(SyncSystemLoginError::UnsafePath("profile token"))
         }
         Ok(_) => std::fs::remove_file(path)
@@ -223,7 +122,7 @@ pub fn sync_system_login_file_into_profile(
         (&legacy_dest, LEGACY_OAUTH_TOKEN_FILE),
     ] {
         if let Ok(meta) = std::fs::symlink_metadata(dest)
-            && (meta.file_type().is_symlink() || !meta.is_file())
+            && (is_link_or_reparse_point(&meta) || !meta.is_file())
         {
             return Err(SyncSystemLoginError::UnsafePath(label));
         }
@@ -250,18 +149,22 @@ pub fn sync_system_login_file_into_profile(
     let legacy_source = source_dir.join(LEGACY_OAUTH_TOKEN_FILE);
 
     let (active_name, inactive_dest, bytes) =
-        match read_regular_file_no_follow(&unified_source, MAX_OAUTH_TOKEN_BYTES) {
+        match read_non_empty_file_no_follow(&unified_source, MAX_OAUTH_TOKEN_BYTES) {
             Ok(Some(bytes)) => (UNIFIED_OAUTH_TOKEN_FILE, &legacy_dest, bytes),
             Err(()) => return Err(SyncSystemLoginError::UnsafePath(UNIFIED_OAUTH_TOKEN_FILE)),
-            Ok(None) => match read_regular_file_no_follow(&legacy_source, MAX_OAUTH_TOKEN_BYTES) {
-                Ok(Some(bytes)) => (LEGACY_OAUTH_TOKEN_FILE, &unified_dest, bytes),
-                Err(()) => return Err(SyncSystemLoginError::UnsafePath(LEGACY_OAUTH_TOKEN_FILE)),
-                Ok(None) => {
-                    let removed_unified = remove_regular_file_no_follow(&unified_dest)?;
-                    let removed_legacy = remove_regular_file_no_follow(&legacy_dest)?;
-                    return Ok(removed_unified || removed_legacy);
+            Ok(None) => {
+                match read_non_empty_file_no_follow(&legacy_source, MAX_OAUTH_TOKEN_BYTES) {
+                    Ok(Some(bytes)) => (LEGACY_OAUTH_TOKEN_FILE, &unified_dest, bytes),
+                    Err(()) => {
+                        return Err(SyncSystemLoginError::UnsafePath(LEGACY_OAUTH_TOKEN_FILE));
+                    }
+                    Ok(None) => {
+                        let removed_unified = remove_regular_file_no_follow(&unified_dest)?;
+                        let removed_legacy = remove_regular_file_no_follow(&legacy_dest)?;
+                        return Ok(removed_unified || removed_legacy);
+                    }
                 }
-            },
+            }
         };
 
     let system_token = serde_json::from_slice::<Value>(&bytes)
@@ -275,7 +178,7 @@ pub fn sync_system_login_file_into_profile(
     let removed_sibling = remove_regular_file_no_follow(inactive_dest)?;
     let active_dest = acp_dir.join(active_name);
 
-    if let Ok(Some(existing)) = read_regular_file_no_follow(&active_dest, MAX_OAUTH_TOKEN_BYTES) {
+    if let Ok(Some(existing)) = read_non_empty_file_no_follow(&active_dest, MAX_OAUTH_TOKEN_BYTES) {
         if existing == bytes {
             return Ok(removed_sibling);
         }
@@ -294,7 +197,7 @@ pub fn sync_system_login_file_into_profile(
             return Ok(removed_sibling);
         }
     }
-    if write_atomic_private_file(acp_dir, active_name, &bytes) {
+    if write_private_atomic(&active_dest, &bytes).is_ok() {
         Ok(true)
     } else {
         Err(SyncSystemLoginError::Io("atomic write"))

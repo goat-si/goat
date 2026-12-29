@@ -6,6 +6,8 @@
 //! `ownedModelOptionIds: ["mode"]`, `lockSessionModeToPolicy`), `src/settings.ts` (binary path)
 //! and `driver.ts:108-112` (home expansion of the binary path).
 
+use std::path::PathBuf;
+
 use goat2_contracts::{
     EngineDriver, ModelSelection, ProviderCapabilities, ProviderOptionSelectionValue, RuntimeMode,
     TurnItemStatus,
@@ -71,20 +73,6 @@ pub fn fx_mode_id(requested: &str, advertised: &[String]) -> Option<String> {
         .iter()
         .find(|id| advertised.iter().any(|a| a == *id))
         .map(|id| (*id).to_owned())
-}
-
-/// v1 `expandHomePath` (provider-core pathExpansion.ts) for the binary path setting.
-fn expand_home(path: &str) -> String {
-    let home = std::env::var("HOME")
-        .ok()
-        .or_else(|| std::env::var("USERPROFILE").ok());
-    match (path, home) {
-        ("~", Some(home)) => home,
-        (p, Some(home)) if p.starts_with("~/") || p.starts_with("~\\") => {
-            format!("{home}{}", &p[1..])
-        }
-        (p, _) => p.to_owned(),
-    }
 }
 
 /// v1 `fxSubagentOutcome` (adapter.ts:105-125): fx clips tool results to 199 bytes, so a long reply
@@ -242,8 +230,8 @@ impl AcpFlavor for Fx {
             .as_deref()
             .map(str::trim)
             .filter(|p| !p.is_empty())
-            .map(expand_home)
-            .unwrap_or_else(|| "fx".to_owned());
+            .map(|p| goat2_engine_api::home::expand_home(p).unwrap_or_else(|| PathBuf::from(p)))
+            .unwrap_or_else(|| PathBuf::from("fx"));
         Ok(LaunchCommand::new(program, ["acp"]))
     }
     /// v1 `discoverFxSkills` per workspace ([crate::agents::fx_skills::discover_fx_skills]),
