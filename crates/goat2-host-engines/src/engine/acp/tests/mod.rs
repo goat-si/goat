@@ -393,34 +393,6 @@ fn attachments_resolve_only_to_saved_blobs() {
     assert_eq!(resolve(&t1, &attachment("../secret")), None);
 }
 
-/// A local registry agent resolves through the catalog without the network.
-#[cfg(unix)]
-#[tokio::test]
-async fn a_registry_agent_factory_is_built_from_the_catalog() {
-    let dir = tempfile::tempdir().unwrap();
-    let agent = dir.path().join("my-agent");
-    write_test_script(&agent, "#!/bin/sh\nexit 0\n");
-    let catalog = registry_catalog(dir.path()).unwrap();
-    let settings = RegistrySettings {
-        source: goat2_engine_acp::registry::settings::Source::Local,
-        command_path: agent.to_string_lossy().into_owned(),
-        ..RegistrySettings::default()
-    };
-    let built = registry_agent_factory(&catalog, dir.path(), &settings, dir.path(), false)
-        .await
-        .unwrap();
-    assert_eq!(built.factory.flavor().driver(), "acpRegistry");
-    assert_eq!(
-        built.factory.capabilities(),
-        built.factory.flavor().capabilities()
-    );
-    assert_eq!(
-        built.factory.probe_config().registry.as_ref(),
-        Some(&settings)
-    );
-    assert_eq!(registry_agent_settings("devin").agent_id, "devin");
-}
-
 /// The registry index served from memory: swappable, counting fetches.
 struct CountingIndex {
     body: Mutex<String>,

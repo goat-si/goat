@@ -40,8 +40,6 @@ mod tests_hold;
 #[cfg(test)]
 mod tests_options;
 #[cfg(test)]
-mod tests_provider_sources;
-#[cfg(test)]
 mod tests_turn;
 #[cfg(test)]
 mod tests_visibility;

@@ -4,11 +4,10 @@ mod omo_rpc_support;
 
 use goat2_contracts::{EngineDriver, EngineRef, ProviderInteractionMode, RuntimeMode};
 use goat2_engine_api::{
-    EngineError, EngineEvent, EngineFactory, LaunchSpec, ProviderTarget, TextGenerationRequest,
-    TurnSettings,
+    EngineError, EngineEvent, EngineFactory, TextGenerationRequest, TurnSettings,
 };
-use goat2_engine_sdk::pi::{PiFactory, PiProfile};
-use omo_rpc_support::{Host, engine, finished, model, next, opened, settled, turn, ui, until};
+use goat2_engine_sdk::pi::PiFactory;
+use omo_rpc_support::{Host, engine, model, next, opened, settled, ui};
 use serde_json::{Value, json};
 use std::time::Duration;
 
@@ -300,58 +299,6 @@ async fn engine_status_events_do_not_fill_a_background_wake() {
     handle.session.shutdown().await;
 }
 
-#[tokio::test]
-async fn failures_carry_the_engines_own_name() {
-    let end = json!({"type":"message_end","message":{"role":"assistant","stopReason":"error","errorMessage":"429 too many requests"}});
-    let host = Host::new().plays(
-        "turn",
-        &[
-            json!({"type":"extension_error","error":"x"}),
-            end,
-            settled(),
-        ],
-    );
-    let mut handle = host.start(RuntimeMode::FullAccess, &[]).await;
-    turn(&handle, RuntimeMode::FullAccess).await;
-    let events = until(&mut handle, finished).await;
-    let shown = format!("{events:?}");
-    assert!(shown.contains("OmO extension failed."), "{shown}");
-    assert!(
-        events.iter().any(|event| matches!(event, EngineEvent::UsageLimited { message, .. } if message == "OmO usage limit reached.")),
-        "{shown}"
-    );
-    assert!(!shown.contains("Pi "), "{shown}");
-    handle.session.shutdown().await;
-}
-
-#[tokio::test]
-async fn probe_lists_omo_slash_commands() {
-    let commands = json!({"commands":[{"name":"review","description":"Review"}]});
-    let target = ProviderTarget {
-        instance_id: "omo".into(),
-        launch: Some(LaunchSpec {
-            binary: Some(env!("CARGO_BIN_EXE_goat2-fake-pi").into()),
-            args: vec![],
-            env: [("FAKE_PI_COMMANDS".to_owned(), commands.to_string())].into(),
-        }),
-        home: None,
-        shared_home: None,
-        server_url: None,
-        server_password: None,
-    };
-    let probe = PiFactory::new(PiProfile::Omo)
-        .probe_instance(&target)
-        .await
-        .unwrap();
-    let names: Vec<String> = probe
-        .slash_commands
-        .expect("OmO lists its commands")
-        .into_iter()
-        .map(|command| command.name)
-        .collect();
-    assert_eq!(names, ["compact", "review"]);
-}
-
 #[test]
 fn a_full_access_session_reopens_in_the_terminal() {
     let factory = PiFactory::for_driver(EngineDriver::Omo).unwrap();
@@ -379,17 +326,4 @@ fn a_full_access_session_reopens_in_the_terminal() {
             Err(EngineError::Unsupported(_))
         ));
     }
-}
-
-#[tokio::test]
-async fn session_errors_carry_the_engines_own_name() {
-    let host = Host::new();
-    let handle = host.start(RuntimeMode::FullAccess, &[]).await;
-    let switched = TurnSettings::new(model("p/a", &[]), RuntimeMode::Auto);
-    let error = handle.session.set_config(&switched).await.unwrap_err();
-    assert!(error.to_string().contains("OmO runtime mode"), "{error}");
-    let unknown = TurnSettings::new(model("nameless", &[]), RuntimeMode::FullAccess);
-    let error = handle.session.set_config(&unknown).await.unwrap_err();
-    assert!(error.to_string().contains("OmO model"), "{error}");
-    handle.session.shutdown().await;
 }

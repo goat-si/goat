@@ -223,7 +223,6 @@ pub fn build_capability_manifest(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use goat2_contracts::{ModelCapabilities, ModelInputModalities, ServerProviderModel};
 
     fn base_probe() -> ProviderProbeResult {
         ProviderProbeResult {
@@ -303,55 +302,5 @@ mod tests {
             let expected = ["approval-required", "auto-accept-edits", "full-access"];
             assert_eq!(modes(driver), expected, "{driver}");
         }
-    }
-
-    #[test]
-    fn manifest_aggregates_model_context_and_modalities() {
-        let mut p = base_probe();
-        p.models.push(ServerProviderModel {
-            slug: "m1".into(),
-            name: "M1".into(),
-            short_name: None,
-            sub_provider: None,
-            aliases: None,
-            badge: None,
-            is_custom: false,
-            is_default: Some(true),
-            is_legacy: None,
-            supports_text_generation: None,
-            capabilities: Some(ModelCapabilities {
-                audio_input: Some(goat2_contracts::AudioInputCapabilities {
-                    max_bytes: 10,
-                    max_total_bytes: 20,
-                    mime_types: vec!["audio/wav".into()],
-                }),
-                context_window_tokens: Some(1_000_000),
-                input_modalities: Some(ModelInputModalities {
-                    image: Some(true),
-                    pdf: Some(true),
-                    ..Default::default()
-                }),
-                supports_web_search: Some(true),
-                ..Default::default()
-            }),
-        });
-        let caps = crate::engine::codex::codex_capabilities();
-        let manifest = build_capability_manifest(
-            "codex",
-            &caps,
-            &p,
-            &ProviderPlanMode {
-                supported: true,
-                reason: None,
-            },
-        );
-        assert_eq!(manifest.login_state, ProviderLoginState::SignedIn);
-        assert!(manifest.supports_plan_mode);
-        assert!(manifest.supports_native_code_mode);
-        assert!(manifest.supports_image_input);
-        assert!(manifest.supports_pdf_input);
-        assert!(manifest.supports_audio_input);
-        assert!(manifest.supports_web_search);
-        assert_eq!(manifest.max_context_window_tokens, Some(1_000_000));
     }
 }

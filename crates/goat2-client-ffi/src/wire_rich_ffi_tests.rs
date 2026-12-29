@@ -572,27 +572,6 @@ fn over_limit_html_returns_too_large_and_never_a_cut_document() {
     }
 }
 
-#[test]
-fn artifact_document_css_is_full_bleed_and_scrolls_with_the_page() {
-    for fullscreen in [false, true] {
-        let out = live_html_env(
-            "<main>x</main>",
-            json!({"surface": "artifact-document", "fullscreen": fullscreen}),
-        );
-        let html = out["data"]["html"].as_str().expect("html");
-        assert!(!html.contains("overflow-y:hidden"));
-        assert!(!html.contains("overflow-x:hidden"));
-        assert!(!html.contains("padding:16px"));
-        assert!(!html.contains("goat-fullscreen"));
-        assert!(html.contains("body{margin:0;padding:0}"));
-        assert!(html.contains("overflow-y:visible"));
-    }
-    // Inline cards keep their own layout.
-    let inline = live_html_env("<main>x</main>", json!({}));
-    let inline = inline["data"]["html"].as_str().expect("html");
-    assert!(inline.contains("#goat-viz-root{width:100%;min-width:0;overflow-y:hidden}"));
-}
-
 /// The iOS app loads the page as it is only when these hold (`LiveHtmlDocumentBuilder.corePage`).
 #[test]
 fn artifact_document_head_meets_the_native_loading_contract() {

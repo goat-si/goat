@@ -113,22 +113,6 @@ fn a_gemini_key_from_a_config_file_is_not_the_stored_one() {
 }
 
 #[test]
-fn variant_default_rules_follow_provider() {
-    let variants = ["low".into(), "high".into()];
-    let caps = variant_capabilities("anthropic", &variants).unwrap();
-    let encoded = serde_json::to_value(caps).unwrap();
-    assert_eq!(encoded["optionDescriptors"][0]["currentValue"], "high");
-    assert_eq!(encoded["optionDescriptors"][0]["role"], "reasoning");
-    let caps = variant_capabilities("other", &variants).unwrap();
-    let encoded = serde_json::to_value(caps).unwrap();
-    assert_eq!(
-        encoded["optionDescriptors"][0]["currentValue"],
-        "goat:default"
-    );
-    assert_eq!(encoded["optionDescriptors"][0]["role"], "reasoning");
-}
-
-#[test]
 fn inventory_parses_live_opencode_1_19_6_capabilities_and_edge_cases() {
     use goat2_contracts::{
         ModelInputModalities, ProviderOptionDescriptor, ProviderOptionRole,

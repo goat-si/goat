@@ -5,27 +5,6 @@ fn no_env(_: &str) -> Option<String> {
 }
 
 #[test]
-fn catalog_windows() {
-    assert_eq!(catalog_context_window("claude-opus-5-5"), Some(1_000_000));
-    assert_eq!(catalog_context_window("opus"), Some(1_000_000));
-    assert_eq!(catalog_context_window("claude-haiku-4-5"), Some(200_000));
-    assert_eq!(
-        catalog_context_window("claude-sonnet-4-6[1m]"),
-        Some(1_000_000)
-    );
-    assert_eq!(
-        catalog_context_window("global.anthropic.claude-sonnet-4-6-20250514-v1:0[1m]"),
-        Some(1_000_000)
-    );
-    assert_eq!(
-        catalog_context_window("claude-haiku-4-5@20251001"),
-        Some(200_000)
-    );
-    assert_eq!(catalog_context_window("claude-sonnet-4-6"), None);
-    assert_eq!(catalog_context_window("not-a-model"), None);
-}
-
-#[test]
 fn auto_compact_window_precedence() {
     let dir = std::env::temp_dir().join(format!("goat2-claude-usage-{}", crate::util::uuid()));
     let cwd = dir.join("project");

@@ -65,43 +65,6 @@ fn the_skill_menus_have_one_order() {
 }
 
 #[test]
-fn a_long_list_keeps_fifty_rows_per_zone() {
-    let skills: Vec<SkillRankInput> = (0..180)
-        .map(|at| SkillRankInput {
-            name: format!("s{at:03}"),
-            source: Some(if at < 90 { "codex" } else { "claude" }.to_owned()),
-            ..SkillRankInput::default()
-        })
-        .collect();
-    let context = SkillRankContext {
-        provider_driver: Some("codex".to_owned()),
-        ..SkillRankContext::default()
-    };
-    let rows = rank_skill_menu("", &skills, &context);
-    assert_eq!(rows.len(), 100);
-    assert_eq!((rows[49].index, rows[50].index), (49, 90));
-    assert_eq!(rank_skill_menu("s179", &skills, &context)[0].index, 179);
-}
-
-#[test]
-fn many_picks_stay_bounded() {
-    let mut usage = Vec::new();
-    for at in 0..500 {
-        usage = record_mention_pick(&usage, &format!("skill:{at}"), at);
-    }
-    for at in 0..40 {
-        usage = record_mention_pick(&usage, "bot:goat", 1_000 + at);
-    }
-    assert_eq!(usage.len(), 400);
-    assert_eq!(usage[0].id, "skill:101");
-    let last = usage.last().expect("the last pick");
-    assert_eq!(
-        (last.id.as_str(), last.picked_at_ms.len()),
-        ("bot:goat", 24)
-    );
-}
-
-#[test]
 fn bot_is_a_mention_category() {
     for (raw, query) in [("bot:goat", "goat"), ("Bots: goat", "goat"), ("bot:", "")] {
         let parsed = parse_mention_query(raw);

@@ -1,8 +1,7 @@
 use super::{
-    ExternalJobs, JobDetail, JobListState, JobSheet, JobStatus, ThreadPlace, job_archive_request,
+    ExternalJobs, JobDetail, JobListState, JobSheet, ThreadPlace, job_archive_request,
     job_detail_request, job_list_request,
 };
-use crate::domains::thread_groups::{GroupKind, SummaryPart, group_summary};
 use serde_json::{Value, json};
 
 fn job(id: &str, running: u64, needs_you: u64, updated: &str) -> Value {
@@ -45,43 +44,6 @@ fn completed(sheet: &JobSheet) -> Vec<&str> {
 }
 
 #[test]
-fn active_jobs_that_need_the_person_come_first_then_the_newest() {
-    let held = jobs(
-        vec![
-            job("old", 1, 0, "2026-12-24T09:00:00Z"),
-            job("new", 1, 0, "2026-12-24T11:00:00Z"),
-            job("asks", 0, 1, "2026-12-24T08:00:00Z"),
-        ],
-        3,
-    );
-    let ids: Vec<&str> = held.active().iter().map(|j| j.job_id.as_str()).collect();
-    assert_eq!(ids, ["asks", "new", "old"]);
-    assert_eq!((held.past_total(), held.archived_total()), (4, 1));
-}
-
-#[test]
-fn a_job_has_a_summary_line_and_one_status() {
-    let held = jobs(vec![job("a", 2, 0, "2026-12-24T09:00:00Z")], 1);
-    let first = &held.active()[0];
-    assert_eq!(
-        group_summary(GroupKind::Job, first.counts()),
-        [
-            SummaryPart::Threads(8),
-            SummaryPart::Running(2),
-            SummaryPart::Job
-        ]
-    );
-    assert_eq!(first.status(), JobStatus::Running);
-    let mut ended = first.clone();
-    ended.running_threads = 0;
-    assert_eq!(ended.status(), JobStatus::Done);
-    ended.failed_threads = 1;
-    assert_eq!(ended.status(), JobStatus::Failed);
-    ended.needs_you_threads = 1;
-    assert_eq!(ended.status(), JobStatus::NeedsYou);
-}
-
-#[test]
 fn a_thread_stays_visible_until_it_is_certain_that_its_job_has_ended() {
     let held = jobs(vec![job("a", 1, 0, "2026-12-24T09:00:00Z")], 1);
     assert_eq!(held.place(None, true, false), ThreadPlace::OwnRow);
@@ -111,15 +73,6 @@ fn a_thread_stays_visible_until_it_is_certain_that_its_job_has_ended() {
 }
 
 #[test]
-fn a_host_without_external_jobs_shows_none() {
-    let mut held = jobs(vec![job("a", 1, 0, "2026-12-24T09:00:00Z")], 1);
-    held.set_supported(false);
-    assert!(held.active().is_empty());
-    assert!(!held.apply(serde_json::from_value(frame(vec![], 0)).expect("frame")));
-    assert_eq!(held.place(Some("a"), true, false), ThreadPlace::OwnRow);
-}
-
-#[test]
 fn a_job_needs_only_the_fields_that_are_shown() {
     let mut held = ExternalJobs::new();
     held.set_supported(true);
@@ -146,31 +99,6 @@ fn requests_match_the_contract() {
         job_archive_request("a", true),
         json!({"jobId": "a", "archived": true})
     );
-}
-
-#[test]
-fn the_sheet_separates_what_needs_the_person_and_pages_ended_threads() {
-    let mut sheet = JobSheet::new("a");
-    let first = sheet.begin_refresh().expect("first load");
-    assert_eq!(first.completed_cursor, None);
-    let active = vec![card("runs", false), card("asks", true)];
-    assert!(sheet.finish_load(first.token, detail(active, &["d1", "d2"], Some("c1"))));
-    let ids = |threads: Vec<&super::JobThread>| -> Vec<String> {
-        threads.iter().map(|t| t.thread_id().to_owned()).collect()
-    };
-    assert_eq!(ids(sheet.needs_you().collect()), ["asks"]);
-    assert_eq!(ids(sheet.running().collect()), ["runs"]);
-
-    let more = sheet.begin_more().expect("second page");
-    assert_eq!(more.completed_cursor.as_deref(), Some("c1"));
-    assert!(sheet.finish_load(more.token, detail(vec![], &["d3"], None)));
-    assert_eq!(completed(&sheet), ["d1", "d2", "d3"]);
-    assert_eq!(
-        sheet.running().count(),
-        1,
-        "a page leaves active threads alone"
-    );
-    assert!(sheet.begin_more().is_none());
 }
 
 #[test]

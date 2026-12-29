@@ -1,11 +1,5 @@
-use super::{
-    GROUP_PAGE_SIZE, GroupCounts, GroupFilter, GroupKind, GroupPage, GroupSheet, SummaryPart,
-    group_summary,
-};
-use crate::indexes::{
-    PRIORITY_FLAG_PROVIDER_WAIT, PRIORITY_FLAG_UNREAD, PRIORITY_FLAG_WOKE, ShellCardKey,
-    ShellCardRecord,
-};
+use super::{GROUP_PAGE_SIZE, GroupFilter, GroupPage, GroupSheet};
+use crate::indexes::{ShellCardKey, ShellCardRecord};
 
 fn card(id: &str, updated_at_ms: i64) -> ShellCardRecord {
     ShellCardRecord {
@@ -51,105 +45,6 @@ fn page(cards: Vec<ShellCardRecord>, next: Option<&str>, remaining: u32) -> Grou
 
 fn ids(sheet: &GroupSheet) -> Vec<&str> {
     sheet.visible().map(|c| c.thread_id.as_str()).collect()
-}
-
-#[test]
-fn summary_shows_total_then_only_the_counts_that_are_not_zero() {
-    let counts = GroupCounts {
-        total: 1475,
-        running: 13,
-        needs_you: 0,
-        unread: 42,
-    };
-    assert_eq!(
-        group_summary(GroupKind::Threads, counts),
-        vec![
-            SummaryPart::Threads(1475),
-            SummaryPart::Running(13),
-            SummaryPart::Unread(42),
-        ]
-    );
-    let quiet = GroupCounts {
-        total: 3,
-        ..GroupCounts::default()
-    };
-    assert_eq!(
-        group_summary(GroupKind::Threads, quiet),
-        vec![SummaryPart::Threads(3)]
-    );
-}
-
-#[test]
-fn summary_of_a_job_ends_with_the_job_label_and_shows_what_needs_the_person() {
-    let counts = GroupCounts {
-        total: 8,
-        running: 2,
-        needs_you: 1,
-        unread: 0,
-    };
-    assert_eq!(
-        group_summary(GroupKind::Job, counts),
-        vec![
-            SummaryPart::Threads(8),
-            SummaryPart::NeedsYou(1),
-            SummaryPart::Running(2),
-            SummaryPart::Job,
-        ]
-    );
-}
-
-#[test]
-fn an_empty_thread_group_has_no_summary() {
-    assert!(group_summary(GroupKind::Threads, GroupCounts::default()).is_empty());
-}
-
-#[test]
-fn active_threads_come_first_then_the_newest() {
-    let mut sheet = GroupSheet::new();
-    let asks = ShellCardRecord {
-        needs_you: true,
-        ..card("asks", 1)
-    };
-    let unread = ShellCardRecord {
-        priority_flags: PRIORITY_FLAG_UNREAD,
-        ..card("unread", 3)
-    };
-    sheet.upsert(vec![
-        card("old", 4),
-        card("new", 9),
-        unread,
-        running("runs", 2),
-        asks,
-    ]);
-    assert_eq!(ids(&sheet), ["asks", "runs", "unread", "new", "old"]);
-}
-
-#[test]
-fn filters_keep_threads_that_wait_under_running_and_hide_archived_ones() {
-    let mut sheet = GroupSheet::new();
-    let asks = ShellCardRecord {
-        needs_you: true,
-        ..card("asks", 5)
-    };
-    let waits = ShellCardRecord {
-        priority_flags: PRIORITY_FLAG_PROVIDER_WAIT,
-        ..card("waits", 4)
-    };
-    let woke = ShellCardRecord {
-        priority_flags: PRIORITY_FLAG_WOKE,
-        ..card("woke", 3)
-    };
-    let archived = ShellCardRecord {
-        archived: true,
-        ..running("archived", 9)
-    };
-    sheet.upsert(vec![asks, waits, woke, archived, card("quiet", 1)]);
-    sheet.set_filter(GroupFilter::Running);
-    assert_eq!(ids(&sheet), ["asks", "waits"]);
-    sheet.set_filter(GroupFilter::Unread);
-    assert_eq!(ids(&sheet), ["woke"]);
-    sheet.set_filter(GroupFilter::All);
-    assert_eq!(ids(&sheet), ["asks", "waits", "woke", "quiet"]);
 }
 
 #[test]

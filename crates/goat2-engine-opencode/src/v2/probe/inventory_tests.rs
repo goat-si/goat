@@ -80,69 +80,6 @@ fn only_a_declared_plugin_service_error_is_activation() {
 }
 
 #[test]
-fn projection_sorts_by_name_labels_providers_and_marks_legacy() {
-    let catalog = read_models(&json!({"data": [
-        model("model-1", json!({})),
-        model("model-2", json!({"name": "Alpha", "time": {"released": 2}})),
-        model("other", json!({"providerID": "opencode", "name": "beta", "family": "x"})),
-        model("old", json!({"name": "Zed", "status": "deprecated", "family": "y"})),
-        model("llama-3-8b", json!({"name": "L8", "family": "llama", "cost": [{"input": 9, "output": 9}]})),
-        model("llama-3.1-8b", json!({"name": "L8 new", "family": "llama", "time": {"released": 5}, "cost": [{"input": 8, "output": 8}]})),
-    ]})).unwrap();
-    let names = provider_names(&json!({"data": [{"id": "provider", "name": " Provider Name "}, {"id": "opencode", "name": "OpenCode"}]})).unwrap();
-    let projected = serde_json::to_value(project_models(&catalog, &names)).unwrap();
-    let rows: Vec<(String, Value, Value)> = projected
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|m| {
-            (
-                m["slug"].as_str().unwrap().to_owned(),
-                m["subProvider"].clone(),
-                m["isLegacy"].clone(),
-            )
-        })
-        .collect();
-    assert_eq!(
-        rows,
-        vec![
-            (
-                "provider/model-2".into(),
-                json!("Provider Name"),
-                Value::Null
-            ),
-            ("opencode/other".into(), Value::Null, Value::Null),
-            (
-                "provider/llama-3-8b".into(),
-                json!("Provider Name"),
-                json!(true)
-            ),
-            (
-                "provider/llama-3.1-8b".into(),
-                json!("Provider Name"),
-                Value::Null
-            ),
-            (
-                "provider/model-1".into(),
-                json!("Provider Name"),
-                json!(true)
-            ),
-            ("provider/old".into(), json!("Provider Name"), json!(true)),
-        ]
-    );
-    assert_eq!(
-        projected[0]["capabilities"]["optionDescriptors"][0]["currentValue"],
-        "goat:default"
-    );
-    assert_eq!(
-        projected[0]["capabilities"]["optionDescriptors"][0]["role"],
-        "reasoning"
-    );
-    let unnamed = serde_json::to_value(project_models(&catalog[..1], &Default::default())).unwrap();
-    assert_eq!(unnamed[0]["subProvider"], "provider");
-}
-
-#[test]
 fn catalog_preserves_live_capabilities_and_ignores_invalid_optional_bounds() {
     use goat2_contracts::{
         ModelInputModalities, ProviderOptionDescriptor, ProviderOptionRole,

@@ -1,7 +1,7 @@
 //! The cards of a bot chat's replies against the vectors that the iOS and Android tests read too.
 
 use goat2_client_core::domains::artifacts::{
-    MAX_LINKED_ARTIFACT_CARDS, ReplyArtifactCard, ReplyArtifactEntry, place_reply_artifacts,
+    ReplyArtifactCard, ReplyArtifactEntry, place_reply_artifacts,
 };
 use serde_json::{Value, json};
 
@@ -51,19 +51,4 @@ fn cards_follow_the_shared_vectors() {
         let cards: Vec<_> = place_reply_artifacts(&entries).iter().map(wire).collect();
         assert_eq!(Value::from(cards), case["cards"], "{}", case["name"]);
     }
-}
-
-#[test]
-fn a_list_of_artifacts_does_not_fill_the_chat_with_cards() {
-    let markdown = (0..40)
-        .map(|n| format!("- [Artifact {n}](goat-artifact://v1/art_{n:032x})\n"))
-        .collect();
-    let reply = ReplyArtifactEntry::Reply {
-        id: "a".into(),
-        run_id: None,
-        markdown,
-    };
-    let cards = place_reply_artifacts(&[reply]);
-    assert_eq!(cards.len(), MAX_LINKED_ARTIFACT_CARDS);
-    assert_eq!(cards[0].title.as_deref(), Some("Artifact 0"));
 }

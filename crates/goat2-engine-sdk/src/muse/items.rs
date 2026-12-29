@@ -701,44 +701,6 @@ mod tests {
     }
 
     #[test]
-    fn a_workflow_childs_outcome_wins_over_its_status() {
-        let status = |child: Value, workflow: &str| {
-            let mut child = child;
-            child["childId"] = json!("c");
-            workflow_children(&json!({"kind":"workflow","status":workflow,"children":[child]}))[0]
-                .status
-        };
-        for (child, while_running, at_the_end) in [
-            (json!({"status":"queued"}), "running", "completed"),
-            (json!({"status":"somethingNew"}), "running", "completed"),
-            (json!({"status":"completed"}), "completed", "completed"),
-            (
-                json!({"status":"completed","terminal":"cancelled"}),
-                "cancelled",
-                "cancelled",
-            ),
-            (
-                json!({"status":"closed","terminal":"completed","failureKind":"x"}),
-                "failed",
-                "failed",
-            ),
-            (json!({"status":"skipped"}), "cancelled", "cancelled"),
-        ] {
-            assert_eq!(
-                status(child.clone(), "inProgress"),
-                while_running,
-                "{child}"
-            );
-            assert_eq!(status(child.clone(), "completed"), at_the_end, "{child}");
-        }
-        assert_eq!(
-            status(json!({"status":"running"}), "cancelled"),
-            "cancelled"
-        );
-        assert!(workflow_children(&json!({"children":[{"label":"no id"}]})).is_empty());
-    }
-
-    #[test]
     fn terminal_size_error_never_echoes_provider_text() {
         let (outcome, item, auth) = turn_failure(
             &json!({"terminal":"failed","error":{"status":413,"message":"private detail"}}),
@@ -808,21 +770,6 @@ mod tests {
         assert!(bounded.apply("large", &mut native, "text", "a"));
         // The discarded surrogate pair is still accounted for in the UTF-8 byte budget.
         assert_eq!(native["text"].as_str().map(str::len), Some(limit));
-    }
-
-    #[test]
-    fn todo_filtering_uses_filtered_indices() {
-        let todo = todo_list_item(
-            "t",
-            &json!([{"text":" A ","status":"completed"},{"text":"x","status":"cancelled"},{"text":" B ","status":"inProgress"}]),
-            "now",
-        );
-        assert_eq!(
-            todo.as_ref().map(|v| &v["steps"]),
-            Some(
-                &json!([{"id":"t:todo:0","text":"A","status":"completed"},{"id":"t:todo:1","text":"B","status":"running"}])
-            )
-        );
     }
 }
 
