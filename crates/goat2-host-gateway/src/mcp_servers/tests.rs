@@ -6,24 +6,69 @@ use goat2_engine_api::ExternalMcpTransport;
 use goat2_host_secrets::ReferenceReader;
 use goat2_host_secrets::approval_values::ApprovalValues;
 
-#[test]
-fn rejects_reserved_goat_name_and_invalid_urls() {
+fn open_stores() -> (tempfile::TempDir, SettingsStore, McpServerStore) {
     let tmp = tempfile::tempdir().unwrap();
     let settings = SettingsStore::open(tmp.path());
     let store = McpServerStore::open(tmp.path()).unwrap();
+    (tmp, settings, store)
+}
+
+fn secret_value(value: &str) -> McpSecretInput {
+    McpSecretInput::Value {
+        value: value.into(),
+    }
+}
+
+fn one_password(reference: &str) -> McpSecretInput {
+    McpSecretInput::Reference {
+        reference: SecretReference {
+            provider: "1password".into(),
+            reference: reference.into(),
+        },
+    }
+}
+
+#[cfg(unix)]
+fn bound_ref(secret_ref: &str) -> McpSecretInput {
+    McpSecretInput::SecretRef {
+        secret_ref: secret_ref.into(),
+    }
+}
+
+fn npx(args: &[&str], env: BTreeMap<String, McpSecretInput>) -> McpServerInput {
+    McpServerInput::Stdio {
+        enabled: true,
+        command: "npx".into(),
+        args: args.iter().map(|arg| (*arg).to_owned()).collect(),
+        env,
+    }
+}
+
+#[cfg(unix)]
+fn shell(env: BTreeMap<String, McpSecretInput>) -> McpServerInput {
+    McpServerInput::Stdio {
+        enabled: true,
+        command: "/bin/sh".into(),
+        args: vec!["-c".into(), "true".into()],
+        env,
+    }
+}
+
+fn http(url: &str, headers: BTreeMap<String, McpSecretInput>) -> McpServerInput {
+    McpServerInput::Http {
+        enabled: true,
+        url: url.into(),
+        headers,
+    }
+}
+
+#[test]
+fn rejects_reserved_goat_name_and_invalid_urls() {
+    let (_tmp, settings, store) = open_stores();
 
     for reserved in ["goat", "GOAT", "GoAt"] {
         let err = store
-            .upsert(
-                &settings,
-                reserved,
-                McpServerInput::Stdio {
-                    enabled: true,
-                    command: "npx".into(),
-                    args: vec![],
-                    env: BTreeMap::new(),
-                },
-            )
+            .upsert(&settings, reserved, npx(&[], BTreeMap::new()))
             .unwrap_err();
         assert_eq!(err.to_string(), RESERVED_MCP_SERVER_NAME_ERROR);
     }
@@ -63,9 +108,7 @@ fn rejects_reserved_goat_name_and_invalid_urls() {
 
 #[test]
 fn successful_add_edit_enable_disable_and_remove_bump_mutation_epoch() {
-    let tmp = tempfile::tempdir().unwrap();
-    let settings = SettingsStore::open(tmp.path());
-    let store = McpServerStore::open(tmp.path()).unwrap();
+    let (_tmp, settings, store) = open_stores();
     let input = |enabled| McpServerInput::Stdio {
         enabled,
         command: "fixture-server".into(),
@@ -96,21 +139,10 @@ fn successful_add_edit_enable_disable_and_remove_bump_mutation_epoch() {
 
 #[test]
 fn removing_server_clears_lazy_and_eager_entries() {
-    let tmp = tempfile::tempdir().unwrap();
-    let settings = SettingsStore::open(tmp.path());
-    let store = McpServerStore::open(tmp.path()).unwrap();
+    let (_tmp, settings, store) = open_stores();
 
     store
-        .upsert(
-            &settings,
-            "stalelazy",
-            McpServerInput::Stdio {
-                enabled: true,
-                command: "npx".into(),
-                args: vec![],
-                env: BTreeMap::new(),
-            },
-        )
+        .upsert(&settings, "stalelazy", npx(&[], BTreeMap::new()))
         .unwrap();
     settings
         .update(|s| {
@@ -129,9 +161,7 @@ fn removing_server_clears_lazy_and_eager_entries() {
 
 #[test]
 fn persists_secrets_in_file_store_preserves_sentinel_and_zero_plaintext_in_settings_json() {
-    let tmp = tempfile::tempdir().unwrap();
-    let settings = SettingsStore::open(tmp.path());
-    let store = McpServerStore::open(tmp.path()).unwrap();
+    let (tmp, settings, store) = open_stores();
 
     let api_secret = "sk-live-canary-stdio-99999";
     let kept_secret = "sk-live-canary-kept-77777";
@@ -139,25 +169,13 @@ fn persists_secrets_in_file_store_preserves_sentinel_and_zero_plaintext_in_setti
         .upsert(
             &settings,
             "filesystem",
-            McpServerInput::Stdio {
-                enabled: true,
-                command: "npx".into(),
-                args: vec!["-y".into(), "server".into()],
-                env: BTreeMap::from([
-                    (
-                        "API_KEY".into(),
-                        McpSecretInput::Value {
-                            value: api_secret.into(),
-                        },
-                    ),
-                    (
-                        "KEEP_ME".into(),
-                        McpSecretInput::Value {
-                            value: kept_secret.into(),
-                        },
-                    ),
+            npx(
+                &["-y", "server"],
+                BTreeMap::from([
+                    ("API_KEY".into(), secret_value(api_secret)),
+                    ("KEEP_ME".into(), secret_value(kept_secret)),
                 ]),
-            },
+            ),
         )
         .unwrap();
 
@@ -204,25 +222,13 @@ fn persists_secrets_in_file_store_preserves_sentinel_and_zero_plaintext_in_setti
         .upsert(
             &settings,
             "filesystem",
-            McpServerInput::Stdio {
-                enabled: true,
-                command: "npx".into(),
-                args: vec!["-y".into(), "server".into()],
-                env: BTreeMap::from([
-                    (
-                        "API_KEY".into(),
-                        McpSecretInput::Value {
-                            value: rotated_secret.into(),
-                        },
-                    ),
-                    (
-                        "KEEP_ME".into(),
-                        McpSecretInput::Value {
-                            value: SECRET_REDACTED.into(),
-                        },
-                    ),
+            npx(
+                &["-y", "server"],
+                BTreeMap::from([
+                    ("API_KEY".into(), secret_value(rotated_secret)),
+                    ("KEEP_ME".into(), secret_value(SECRET_REDACTED)),
                 ]),
-            },
+            ),
         )
         .unwrap();
     assert_eq!(
@@ -247,12 +253,10 @@ fn persists_secrets_in_file_store_preserves_sentinel_and_zero_plaintext_in_setti
         .upsert(
             &settings,
             "filesystem",
-            McpServerInput::Stdio {
-                enabled: true,
-                command: "npx".into(),
-                args: vec![],
-                env: BTreeMap::from([("KEEP_ME".into(), McpSecretInput::Keep)]),
-            },
+            npx(
+                &[],
+                BTreeMap::from([("KEEP_ME".into(), McpSecretInput::Keep)]),
+            ),
         )
         .unwrap();
     assert_eq!(
@@ -275,19 +279,13 @@ fn persists_secrets_in_file_store_preserves_sentinel_and_zero_plaintext_in_setti
         .upsert(
             &settings,
             "filesystem",
-            McpServerInput::Http {
-                enabled: true,
-                url: "https://mcp.example.com/sse".into(),
-                headers: BTreeMap::from([(
+            http(
+                "https://mcp.example.com/sse",
+                BTreeMap::from([(
                     "Authorization".into(),
-                    McpSecretInput::Reference {
-                        reference: SecretReference {
-                            provider: "1password".into(),
-                            reference: "op://Vault/Mcp/ref-canary-55555".into(),
-                        },
-                    },
+                    one_password("op://Vault/Mcp/ref-canary-55555"),
                 )]),
-            },
+            ),
         )
         .unwrap();
     assert_eq!(
@@ -327,24 +325,16 @@ fn persists_secrets_in_file_store_preserves_sentinel_and_zero_plaintext_in_setti
 
 #[test]
 fn refuses_keep_sentinel_for_nonexistent_secret_key() {
-    let tmp = tempfile::tempdir().unwrap();
-    let settings = SettingsStore::open(tmp.path());
-    let store = McpServerStore::open(tmp.path()).unwrap();
+    let (_tmp, settings, store) = open_stores();
 
     let err = store
         .upsert(
             &settings,
             "linear",
-            McpServerInput::Http {
-                enabled: true,
-                url: "https://mcp.linear.app/sse".into(),
-                headers: BTreeMap::from([(
-                    "Authorization".into(),
-                    McpSecretInput::Value {
-                        value: SECRET_REDACTED.into(),
-                    },
-                )]),
-            },
+            http(
+                "https://mcp.linear.app/sse",
+                BTreeMap::from([("Authorization".into(), secret_value(SECRET_REDACTED))]),
+            ),
         )
         .unwrap_err();
     assert!(matches!(err, McpServerError::InvalidInput(_)));
@@ -353,26 +343,17 @@ fn refuses_keep_sentinel_for_nonexistent_secret_key() {
 
 #[test]
 fn editing_or_removing_server_never_wipes_hyphen_prefixed_sibling_secrets() {
-    let tmp = tempfile::tempdir().unwrap();
-    let settings = SettingsStore::open(tmp.path());
-    let store = McpServerStore::open(tmp.path()).unwrap();
+    let (_tmp, settings, store) = open_stores();
 
     let add_stdio = |name: &str, secret: &str| {
         store
             .upsert(
                 &settings,
                 name,
-                McpServerInput::Stdio {
-                    enabled: true,
-                    command: "npx".into(),
-                    args: vec![],
-                    env: BTreeMap::from([(
-                        "TOKEN".into(),
-                        McpSecretInput::Value {
-                            value: secret.into(),
-                        },
-                    )]),
-                },
+                npx(
+                    &[],
+                    BTreeMap::from([("TOKEN".into(), secret_value(secret))]),
+                ),
             )
             .unwrap();
     };
@@ -381,16 +362,10 @@ fn editing_or_removing_server_never_wipes_hyphen_prefixed_sibling_secrets() {
             .upsert(
                 &settings,
                 name,
-                McpServerInput::Http {
-                    enabled: true,
-                    url: "https://mcp.example.com/sse".into(),
-                    headers: BTreeMap::from([(
-                        "Authorization".into(),
-                        McpSecretInput::Value {
-                            value: secret.into(),
-                        },
-                    )]),
-                },
+                http(
+                    "https://mcp.example.com/sse",
+                    BTreeMap::from([("Authorization".into(), secret_value(secret))]),
+                ),
             )
             .unwrap();
     };
@@ -402,16 +377,7 @@ fn editing_or_removing_server_never_wipes_hyphen_prefixed_sibling_secrets() {
 
     // Edit "foo" (dropping its env var) -> sibling servers' secrets must remain intact!
     store
-        .upsert(
-            &settings,
-            "foo",
-            McpServerInput::Stdio {
-                enabled: true,
-                command: "npx".into(),
-                args: vec![],
-                env: BTreeMap::new(),
-            },
-        )
+        .upsert(&settings, "foo", npx(&[], BTreeMap::new()))
         .unwrap();
     assert_eq!(
         store
@@ -474,25 +440,16 @@ fn editing_or_removing_server_never_wipes_hyphen_prefixed_sibling_secrets() {
 
 #[test]
 fn invalid_keep_on_second_key_preserves_first_key_and_leaves_no_orphans() {
-    let tmp = tempfile::tempdir().unwrap();
-    let settings = SettingsStore::open(tmp.path());
-    let store = McpServerStore::open(tmp.path()).unwrap();
+    let (_tmp, settings, store) = open_stores();
 
     store
         .upsert(
             &settings,
             "linear",
-            McpServerInput::Stdio {
-                enabled: true,
-                command: "npx".into(),
-                args: vec![],
-                env: BTreeMap::from([(
-                    "AAA_KEY".into(),
-                    McpSecretInput::Value {
-                        value: "original-aaa".into(),
-                    },
-                )]),
-            },
+            npx(
+                &[],
+                BTreeMap::from([("AAA_KEY".into(), secret_value("original-aaa"))]),
+            ),
         )
         .unwrap();
 
@@ -502,26 +459,14 @@ fn invalid_keep_on_second_key_preserves_first_key_and_leaves_no_orphans() {
         .upsert(
             &settings,
             "linear",
-            McpServerInput::Stdio {
-                enabled: true,
-                command: "npx".into(),
-                args: vec![],
-                env: BTreeMap::from([
-                    (
-                        "AAA_KEY".into(),
-                        McpSecretInput::Value {
-                            value: "clobbered-aaa".into(),
-                        },
-                    ),
+            npx(
+                &[],
+                BTreeMap::from([
+                    ("AAA_KEY".into(), secret_value("clobbered-aaa")),
                     ("BBB_MISSING".into(), McpSecretInput::Keep),
-                    (
-                        "CCC_NEW".into(),
-                        McpSecretInput::Value {
-                            value: "orphan-ccc".into(),
-                        },
-                    ),
+                    ("CCC_NEW".into(), secret_value("orphan-ccc")),
                 ]),
-            },
+            ),
         )
         .unwrap_err();
     assert!(matches!(err, McpServerError::InvalidInput(_)));
@@ -544,9 +489,7 @@ fn invalid_keep_on_second_key_preserves_first_key_and_leaves_no_orphans() {
 
 #[test]
 fn secret_reads_wait_for_mutation_lock() {
-    let tmp = tempfile::tempdir().unwrap();
-    let settings = SettingsStore::open(tmp.path());
-    let store = McpServerStore::open(tmp.path()).unwrap();
+    let (_tmp, settings, store) = open_stores();
     store
         .upsert(
             &settings,
@@ -555,12 +498,7 @@ fn secret_reads_wait_for_mutation_lock() {
                 enabled: true,
                 command: "fixture".into(),
                 args: vec![],
-                env: BTreeMap::from([(
-                    "TOKEN".into(),
-                    McpSecretInput::Value {
-                        value: "stored-token".into(),
-                    },
-                )]),
+                env: BTreeMap::from([("TOKEN".into(), secret_value("stored-token"))]),
             },
         )
         .unwrap();
@@ -605,16 +543,13 @@ fn failing_settings_update_rolls_back_secret_writes_and_restores_previous_bytes(
         .upsert(
             &frozen_settings,
             "linear",
-            McpServerInput::Http {
-                enabled: true,
-                url: "https://mcp.linear.app/sse".into(),
-                headers: BTreeMap::from([(
+            http(
+                "https://mcp.linear.app/sse",
+                BTreeMap::from([(
                     "Authorization".into(),
-                    McpSecretInput::Value {
-                        value: "should-be-rolled-back".into(),
-                    },
+                    secret_value("should-be-rolled-back"),
                 )]),
-            },
+            ),
         )
         .unwrap_err();
     assert!(matches!(err, McpServerError::Settings(_)));
@@ -622,23 +557,15 @@ fn failing_settings_update_rolls_back_secret_writes_and_restores_previous_bytes(
 
     // Case B: editing an existing server when settings.json write fails -> old secret bytes
     // are restored and brand-new keys are removed.
-    let tmp = tempfile::tempdir().unwrap();
-    let settings = SettingsStore::open(tmp.path());
-    let store = McpServerStore::open(tmp.path()).unwrap();
+    let (tmp, settings, store) = open_stores();
     store
         .upsert(
             &settings,
             "linear",
-            McpServerInput::Http {
-                enabled: true,
-                url: "https://mcp.linear.app/sse".into(),
-                headers: BTreeMap::from([(
-                    "Authorization".into(),
-                    McpSecretInput::Value {
-                        value: "old-token-bytes".into(),
-                    },
-                )]),
-            },
+            http(
+                "https://mcp.linear.app/sse",
+                BTreeMap::from([("Authorization".into(), secret_value("old-token-bytes"))]),
+            ),
         )
         .unwrap();
 
@@ -650,24 +577,13 @@ fn failing_settings_update_rolls_back_secret_writes_and_restores_previous_bytes(
         .upsert(
             &settings,
             "linear",
-            McpServerInput::Http {
-                enabled: true,
-                url: "https://mcp.linear.app/sse".into(),
-                headers: BTreeMap::from([
-                    (
-                        "Authorization".into(),
-                        McpSecretInput::Value {
-                            value: "new-token-bytes".into(),
-                        },
-                    ),
-                    (
-                        "X-Extra".into(),
-                        McpSecretInput::Value {
-                            value: "extra-orphan".into(),
-                        },
-                    ),
+            http(
+                "https://mcp.linear.app/sse",
+                BTreeMap::from([
+                    ("Authorization".into(), secret_value("new-token-bytes")),
+                    ("X-Extra".into(), secret_value("extra-orphan")),
                 ]),
-            },
+            ),
         )
         .unwrap_err();
     std::fs::remove_dir(&blocker).unwrap();
@@ -691,9 +607,7 @@ fn failing_settings_update_rolls_back_secret_writes_and_restores_previous_bytes(
 
 #[test]
 fn rejects_control_chars_outer_whitespace_and_handles_max_len_env_keys() {
-    let tmp = tempfile::tempdir().unwrap();
-    let settings = SettingsStore::open(tmp.path());
-    let store = McpServerStore::open(tmp.path()).unwrap();
+    let (_tmp, settings, store) = open_stores();
 
     for bad_cmd in ["", "   ", " npx", "npx ", "npx\n--bad", "npx\x00"] {
         let err = store
@@ -720,17 +634,10 @@ fn rejects_control_chars_outer_whitespace_and_handles_max_len_env_keys() {
         .upsert(
             &settings,
             "long-key-server",
-            McpServerInput::Stdio {
-                enabled: true,
-                command: "npx".into(),
-                args: vec![],
-                env: BTreeMap::from([(
-                    max_key.clone(),
-                    McpSecretInput::Value {
-                        value: "long-key-secret".into(),
-                    },
-                )]),
-            },
+            npx(
+                &[],
+                BTreeMap::from([(max_key.clone(), secret_value("long-key-secret"))]),
+            ),
         )
         .unwrap();
     let stored_filename = secret_store_key("long-key-server", McpSecretKind::Env, &max_key);
@@ -751,17 +658,7 @@ fn rejects_control_chars_outer_whitespace_and_handles_max_len_env_keys() {
         .upsert(
             &settings,
             "long-key-server",
-            McpServerInput::Stdio {
-                enabled: true,
-                command: "npx".into(),
-                args: vec![],
-                env: BTreeMap::from([(
-                    too_long_key,
-                    McpSecretInput::Value {
-                        value: "nope".into(),
-                    },
-                )]),
-            },
+            npx(&[], BTreeMap::from([(too_long_key, secret_value("nope"))])),
         )
         .unwrap_err();
     assert!(matches!(err, McpServerError::InvalidInput(_)));
@@ -786,39 +683,31 @@ impl ReferenceReader for MockReferenceReader {
 
 #[tokio::test]
 async fn resolve_respects_v1_driver_support_matrix() {
-    let tmp = tempfile::tempdir().unwrap();
-    let settings = SettingsStore::open(tmp.path());
-    let store = McpServerStore::open(tmp.path()).unwrap();
+    let (_tmp, settings, store) = open_stores();
 
     store
-        .upsert(
-            &settings,
-            "fs",
-            McpServerInput::Stdio {
-                enabled: true,
-                command: "npx".into(),
-                args: vec!["-y".into(), "server-fs".into()],
-                env: BTreeMap::new(),
-            },
-        )
+        .upsert(&settings, "fs", npx(&["-y", "server-fs"], BTreeMap::new()))
         .unwrap();
     store
         .upsert(
             &settings,
             "linear",
-            McpServerInput::Http {
-                enabled: true,
-                url: "https://mcp.linear.app/sse".into(),
-                headers: BTreeMap::new(),
-            },
+            http("https://mcp.linear.app/sse", BTreeMap::new()),
         )
         .unwrap();
 
     let host_settings = settings.get();
     let approval_values = Arc::new(ApprovalValues::default());
 
-    // codex, claudeAgent -> stdio + http
-    for driver in [EngineDriver::Codex, EngineDriver::ClaudeAgent] {
+    // Drivers with both stdio and HTTP support.
+    for driver in [
+        EngineDriver::Codex,
+        EngineDriver::ClaudeAgent,
+        EngineDriver::Opencode,
+        EngineDriver::Muse,
+        EngineDriver::Pi,
+        EngineDriver::Omo,
+    ] {
         let bundle = store
             .resolve_for_session(&driver, &host_settings, None, &approval_values)
             .await;
@@ -866,29 +755,6 @@ async fn resolve_respects_v1_driver_support_matrix() {
             .await;
         let names: Vec<&str> = bundle.servers.iter().map(|s| s.name.as_str()).collect();
         assert_eq!(names, vec!["fs", "linear"], "{driver:?}");
-        assert!(bundle.skipped.is_empty(), "{driver:?}");
-    }
-
-    // opencode, muse, pi, omo -> stdio + http
-    for driver in [
-        EngineDriver::Opencode,
-        EngineDriver::Muse,
-        EngineDriver::Pi,
-        EngineDriver::Omo,
-    ] {
-        let bundle = store
-            .resolve_for_session(&driver, &host_settings, None, &approval_values)
-            .await;
-        let names: Vec<(&str, &str)> = bundle
-            .servers
-            .iter()
-            .map(|s| (s.name.as_str(), s.provider_name.as_str()))
-            .collect();
-        assert_eq!(
-            names,
-            vec![("fs", "fs_goat"), ("linear", "linear_goat")],
-            "{driver:?}"
-        );
         assert!(bundle.skipped.is_empty(), "{driver:?}");
     }
 
@@ -1057,9 +923,7 @@ async fn resolve_defense_in_depth_rejects_hand_edited_reserved_and_invalid_entri
 
 #[tokio::test]
 async fn resolve_secrets_references_isolation_and_approval_guard_lifetime() {
-    let tmp = tempfile::tempdir().unwrap();
-    let settings = SettingsStore::open(tmp.path());
-    let store = McpServerStore::open(tmp.path()).unwrap();
+    let (_tmp, settings, store) = open_stores();
 
     let stored_secret = "sk-live-stored-canary-11111";
     let ref_secret = "Bearer op-live-ref-canary-22222";
@@ -1070,17 +934,10 @@ async fn resolve_secrets_references_isolation_and_approval_guard_lifetime() {
         .upsert(
             &settings,
             "alpha-stored",
-            McpServerInput::Stdio {
-                enabled: true,
-                command: "npx".into(),
-                args: vec!["-y".into(), "alpha".into()],
-                env: BTreeMap::from([(
-                    "API_KEY".into(),
-                    McpSecretInput::Value {
-                        value: stored_secret.into(),
-                    },
-                )]),
-            },
+            npx(
+                &["-y", "alpha"],
+                BTreeMap::from([("API_KEY".into(), secret_value(stored_secret))]),
+            ),
         )
         .unwrap();
 
@@ -1089,19 +946,13 @@ async fn resolve_secrets_references_isolation_and_approval_guard_lifetime() {
         .upsert(
             &settings,
             "beta-ref",
-            McpServerInput::Http {
-                enabled: true,
-                url: "https://mcp.linear.app/sse".into(),
-                headers: BTreeMap::from([(
+            http(
+                "https://mcp.linear.app/sse",
+                BTreeMap::from([(
                     "Authorization".into(),
-                    McpSecretInput::Reference {
-                        reference: SecretReference {
-                            provider: "1password".into(),
-                            reference: "op://Vault/Linear/token".into(),
-                        },
-                    },
+                    one_password("op://Vault/Linear/token"),
                 )]),
-            },
+            ),
         )
         .unwrap();
 
@@ -1111,25 +962,13 @@ async fn resolve_secrets_references_isolation_and_approval_guard_lifetime() {
         .upsert(
             &settings,
             "gamma-partial-missing",
-            McpServerInput::Stdio {
-                enabled: true,
-                command: "npx".into(),
-                args: vec![],
-                env: BTreeMap::from([
-                    (
-                        "A_FIRST".into(),
-                        McpSecretInput::Value {
-                            value: partial_secret.into(),
-                        },
-                    ),
-                    (
-                        "Z_MISSING".into(),
-                        McpSecretInput::Value {
-                            value: "will-be-deleted".into(),
-                        },
-                    ),
+            npx(
+                &[],
+                BTreeMap::from([
+                    ("A_FIRST".into(), secret_value(partial_secret)),
+                    ("Z_MISSING".into(), secret_value("will-be-deleted")),
                 ]),
-            },
+            ),
         )
         .unwrap();
     let missing_store_key =
@@ -1141,19 +980,13 @@ async fn resolve_secrets_references_isolation_and_approval_guard_lifetime() {
         .upsert(
             &settings,
             "delta-bad-ref",
-            McpServerInput::Http {
-                enabled: true,
-                url: "https://mcp.example.com/sse".into(),
-                headers: BTreeMap::from([(
+            http(
+                "https://mcp.example.com/sse",
+                BTreeMap::from([(
                     "Authorization".into(),
-                    McpSecretInput::Reference {
-                        reference: SecretReference {
-                            provider: "1password".into(),
-                            reference: "op://Vault/Missing/secret-ref-canary".into(),
-                        },
-                    },
+                    one_password("op://Vault/Missing/secret-ref-canary"),
                 )]),
-            },
+            ),
         )
         .unwrap();
 
@@ -1256,9 +1089,7 @@ async fn resolve_secrets_references_isolation_and_approval_guard_lifetime() {
 
 #[tokio::test]
 async fn approval_registration_predicate_prevents_short_or_common_env_poisoning() {
-    let tmp = tempfile::tempdir().unwrap();
-    let settings = SettingsStore::open(tmp.path());
-    let store = McpServerStore::open(tmp.path()).unwrap();
+    let (_tmp, settings, store) = open_stores();
 
     let api_token = "sk-real-secret-9999";
     let auth_header = "Bearer linear-live-token-8888";
@@ -1268,60 +1099,25 @@ async fn approval_registration_predicate_prevents_short_or_common_env_poisoning(
         .upsert(
             &settings,
             "stdio-mixed",
-            McpServerInput::Stdio {
-                enabled: true,
-                command: "npx".into(),
-                args: vec![],
-                env: BTreeMap::from([
-                    ("DEBUG".into(), McpSecretInput::Value { value: "1".into() }),
-                    (
-                        "NO_COLOR".into(),
-                        McpSecretInput::Value { value: "1".into() },
-                    ),
-                    (
-                        "NODE_ENV".into(),
-                        McpSecretInput::Value {
-                            value: "production".into(),
-                        },
-                    ),
-                    (
-                        "TZ".into(),
-                        McpSecretInput::Value {
-                            value: "Asia/Seoul".into(),
-                        },
-                    ),
-                    (
-                        "LOG_LEVEL".into(),
-                        McpSecretInput::Value {
-                            value: "debug".into(),
-                        },
-                    ),
+            npx(
+                &[],
+                BTreeMap::from([
+                    ("DEBUG".into(), secret_value("1")),
+                    ("NO_COLOR".into(), secret_value("1")),
+                    ("NODE_ENV".into(), secret_value("production")),
+                    ("TZ".into(), secret_value("Asia/Seoul")),
+                    ("LOG_LEVEL".into(), secret_value("debug")),
                     // Secret-named env with too-short value (< 8 chars) must not poison prompts.
-                    (
-                        "SHORT_TOKEN".into(),
-                        McpSecretInput::Value {
-                            value: "abc1234".into(),
-                        },
-                    ),
+                    ("SHORT_TOKEN".into(), secret_value("abc1234")),
                     // Secret-named env >= 8 chars MUST be registered.
-                    (
-                        "API_TOKEN".into(),
-                        McpSecretInput::Value {
-                            value: api_token.into(),
-                        },
-                    ),
+                    ("API_TOKEN".into(), secret_value(api_token)),
                     // Non-secret-named env backed by P3-V SecretReference >= 8 chars MUST be registered.
                     (
                         "CUSTOM_SETTING".into(),
-                        McpSecretInput::Reference {
-                            reference: SecretReference {
-                                provider: "1password".into(),
-                                reference: "op://Vault/Custom/setting".into(),
-                            },
-                        },
+                        one_password("op://Vault/Custom/setting"),
                     ),
                 ]),
-            },
+            ),
         )
         .unwrap();
 
@@ -1329,24 +1125,13 @@ async fn approval_registration_predicate_prevents_short_or_common_env_poisoning(
         .upsert(
             &settings,
             "http-auth",
-            McpServerInput::Http {
-                enabled: true,
-                url: "https://mcp.linear.app/sse".into(),
-                headers: BTreeMap::from([
-                    (
-                        "Authorization".into(),
-                        McpSecretInput::Value {
-                            value: auth_header.into(),
-                        },
-                    ),
-                    (
-                        "X-Short".into(),
-                        McpSecretInput::Value {
-                            value: "short".into(),
-                        },
-                    ),
+            http(
+                "https://mcp.linear.app/sse",
+                BTreeMap::from([
+                    ("Authorization".into(), secret_value(auth_header)),
+                    ("X-Short".into(), secret_value("short")),
                 ]),
-            },
+            ),
         )
         .unwrap();
 
@@ -1400,44 +1185,29 @@ impl ReferenceReader for HangingReferenceReader {
 
 #[tokio::test]
 async fn hanging_reference_reader_times_out_without_blocking_sibling_servers() {
-    let tmp = tempfile::tempdir().unwrap();
-    let settings = SettingsStore::open(tmp.path());
-    let store = McpServerStore::open(tmp.path()).unwrap();
+    let (_tmp, settings, store) = open_stores();
 
     store
         .upsert(
             &settings,
             "alpha-hanging",
-            McpServerInput::Http {
-                enabled: true,
-                url: "https://mcp.slow.example/sse".into(),
-                headers: BTreeMap::from([(
+            http(
+                "https://mcp.slow.example/sse",
+                BTreeMap::from([(
                     "Authorization".into(),
-                    McpSecretInput::Reference {
-                        reference: SecretReference {
-                            provider: "1password".into(),
-                            reference: "op://Vault/Slow/token".into(),
-                        },
-                    },
+                    one_password("op://Vault/Slow/token"),
                 )]),
-            },
+            ),
         )
         .unwrap();
     store
         .upsert(
             &settings,
             "beta-healthy",
-            McpServerInput::Stdio {
-                enabled: true,
-                command: "npx".into(),
-                args: vec!["-y".into(), "healthy".into()],
-                env: BTreeMap::from([(
-                    "API_KEY".into(),
-                    McpSecretInput::Value {
-                        value: "sk-healthy-sibling-9999".into(),
-                    },
-                )]),
-            },
+            npx(
+                &["-y", "healthy"],
+                BTreeMap::from([("API_KEY".into(), secret_value("sk-healthy-sibling-9999"))]),
+            ),
         )
         .unwrap();
 
@@ -1467,28 +1237,20 @@ async fn hanging_reference_reader_times_out_without_blocking_sibling_servers() {
 
 #[tokio::test]
 async fn rejects_missing_has_value_blank_reference_and_control_bytes_in_args_env_headers() {
-    let tmp = tempfile::tempdir().unwrap();
-    let settings = SettingsStore::open(tmp.path());
-    let store = McpServerStore::open(tmp.path()).unwrap();
+    let (_tmp, settings, store) = open_stores();
 
     // 1. Blank/whitespace-only reference return -> ReferenceUnavailable
     store
         .upsert(
             &settings,
             "blank-ref",
-            McpServerInput::Http {
-                enabled: true,
-                url: "https://mcp.example.com/sse".into(),
-                headers: BTreeMap::from([(
+            http(
+                "https://mcp.example.com/sse",
+                BTreeMap::from([(
                     "Authorization".into(),
-                    McpSecretInput::Reference {
-                        reference: SecretReference {
-                            provider: "1password".into(),
-                            reference: "op://Vault/Blank/token".into(),
-                        },
-                    },
+                    one_password("op://Vault/Blank/token"),
                 )]),
-            },
+            ),
         )
         .unwrap();
 
@@ -1497,12 +1259,7 @@ async fn rejects_missing_has_value_blank_reference_and_control_bytes_in_args_env
         .upsert(
             &settings,
             "nul-arg",
-            McpServerInput::Stdio {
-                enabled: true,
-                command: "npx".into(),
-                args: vec!["ok".into(), "bad\0arg".into()],
-                env: BTreeMap::new(),
-            },
+            npx(&["ok", "bad\0arg"], BTreeMap::new()),
         )
         .unwrap();
 
@@ -1511,17 +1268,10 @@ async fn rejects_missing_has_value_blank_reference_and_control_bytes_in_args_env
         .upsert(
             &settings,
             "nul-env",
-            McpServerInput::Stdio {
-                enabled: true,
-                command: "npx".into(),
-                args: vec![],
-                env: BTreeMap::from([(
-                    "API_KEY".into(),
-                    McpSecretInput::Value {
-                        value: "sk-bad\0value-12345".into(),
-                    },
-                )]),
-            },
+            npx(
+                &[],
+                BTreeMap::from([("API_KEY".into(), secret_value("sk-bad\0value-12345"))]),
+            ),
         )
         .unwrap();
 
@@ -1535,14 +1285,10 @@ async fn rejects_missing_has_value_blank_reference_and_control_bytes_in_args_env
             .upsert(
                 &settings,
                 srv,
-                McpServerInput::Http {
-                    enabled: true,
-                    url: "https://mcp.example.com/sse".into(),
-                    headers: BTreeMap::from([(
-                        "Authorization".into(),
-                        McpSecretInput::Value { value: val.into() },
-                    )]),
-                },
+                http(
+                    "https://mcp.example.com/sse",
+                    BTreeMap::from([("Authorization".into(), secret_value(val))]),
+                ),
             )
             .unwrap();
     }
@@ -1660,9 +1406,7 @@ fn supported_transports_matrix_matches_every_driver_and_rejects_unknown() {
 
 #[tokio::test]
 async fn sdk_drivers_propagate_stdio_and_http_external_mcp_servers_with_secrets() {
-    let tmp = tempfile::tempdir().unwrap();
-    let settings = SettingsStore::open(tmp.path());
-    let store = McpServerStore::open(tmp.path()).unwrap();
+    let (_tmp, settings, store) = open_stores();
 
     let stdio_secret = "sk-sdk-stdio-secret-11111";
     let http_secret = "Bearer sdk-http-secret-22222";
@@ -1671,36 +1415,23 @@ async fn sdk_drivers_propagate_stdio_and_http_external_mcp_servers_with_secrets(
         .upsert(
             &settings,
             "local-fs",
-            McpServerInput::Stdio {
-                enabled: true,
-                command: "npx".into(),
-                args: vec!["-y".into(), "@mcp/fs".into()],
-                env: BTreeMap::from([(
-                    "API_TOKEN".into(),
-                    McpSecretInput::Value {
-                        value: stdio_secret.into(),
-                    },
-                )]),
-            },
+            npx(
+                &["-y", "@mcp/fs"],
+                BTreeMap::from([("API_TOKEN".into(), secret_value(stdio_secret))]),
+            ),
         )
         .unwrap();
     store
         .upsert(
             &settings,
             "remote-issues",
-            McpServerInput::Http {
-                enabled: true,
-                url: "https://mcp.issues.example/mcp".into(),
-                headers: BTreeMap::from([(
+            http(
+                "https://mcp.issues.example/mcp",
+                BTreeMap::from([(
                     "Authorization".into(),
-                    McpSecretInput::Reference {
-                        reference: SecretReference {
-                            provider: "1password".into(),
-                            reference: "op://Vault/Issues/token".into(),
-                        },
-                    },
+                    one_password("op://Vault/Issues/token"),
                 )]),
-            },
+            ),
         )
         .unwrap();
     store
@@ -1776,9 +1507,7 @@ async fn sdk_drivers_propagate_stdio_and_http_external_mcp_servers_with_secrets(
 
 #[tokio::test]
 async fn external_disabled_survives_reload_and_blocks_session_delivery_until_reenabled() {
-    let tmp = tempfile::tempdir().unwrap();
-    let settings = SettingsStore::open(tmp.path());
-    let store = McpServerStore::open(tmp.path()).unwrap();
+    let (tmp, settings, store) = open_stores();
     let approvals = Arc::new(ApprovalValues::default());
     for flag in [Some(true), Some(false), None] {
         for (name, mut entry) in [
@@ -1883,26 +1612,14 @@ async fn mcp_server_store_resolves_secret_ref_at_spawn_with_zero_plaintext_in_se
         }
     }
 
-    let tmp = tempfile::tempdir().unwrap();
-    let settings = SettingsStore::open(tmp.path());
-    let store = McpServerStore::open(tmp.path()).unwrap();
+    let (tmp, settings, store) = open_stores();
 
     // P1-1: saving a secretRef without an active bound resolver MUST fail closed.
     let no_resolver_err = store
         .upsert(
             &settings,
             "bound-srv",
-            McpServerInput::Stdio {
-                enabled: true,
-                command: "/bin/sh".into(),
-                args: vec!["-c".into(), "true".into()],
-                env: BTreeMap::from([(
-                    "API_TOKEN".into(),
-                    McpSecretInput::SecretRef {
-                        secret_ref: REF_ID.into(),
-                    },
-                )]),
-            },
+            shell(BTreeMap::from([("API_TOKEN".into(), bound_ref(REF_ID))])),
         )
         .unwrap_err();
     assert!(
@@ -1924,17 +1641,10 @@ async fn mcp_server_store_resolves_secret_ref_at_spawn_with_zero_plaintext_in_se
         .upsert(
             &settings,
             "bound-srv",
-            McpServerInput::Stdio {
-                enabled: true,
-                command: "/bin/sh".into(),
-                args: vec!["-c".into(), "true".into()],
-                env: BTreeMap::from([(
-                    "NODE_OPTIONS".into(),
-                    McpSecretInput::Value {
-                        value: "--max-old-space-size=512".into(),
-                    },
-                )]),
-            },
+            shell(BTreeMap::from([(
+                "NODE_OPTIONS".into(),
+                secret_value("--max-old-space-size=512"),
+            )])),
         )
         .unwrap();
     let rev_before = store
@@ -1944,20 +1654,10 @@ async fn mcp_server_store_resolves_secret_ref_at_spawn_with_zero_plaintext_in_se
         .upsert(
             &settings,
             "bound-srv",
-            McpServerInput::Stdio {
-                enabled: true,
-                command: "/bin/sh".into(),
-                args: vec!["-c".into(), "true".into()],
-                env: BTreeMap::from([
-                    ("NODE_OPTIONS".into(), McpSecretInput::Keep),
-                    (
-                        "API_TOKEN".into(),
-                        McpSecretInput::SecretRef {
-                            secret_ref: REF_ID.into(),
-                        },
-                    ),
-                ]),
-            },
+            shell(BTreeMap::from([
+                ("NODE_OPTIONS".into(), McpSecretInput::Keep),
+                ("API_TOKEN".into(), bound_ref(REF_ID)),
+            ])),
         )
         .unwrap();
     let rev_after_ref = store
@@ -1971,20 +1671,13 @@ async fn mcp_server_store_resolves_secret_ref_at_spawn_with_zero_plaintext_in_se
         .upsert(
             &settings,
             "bound-srv",
-            McpServerInput::Stdio {
-                enabled: true,
-                command: "/bin/sh".into(),
-                args: vec!["-c".into(), "true".into()],
-                env: BTreeMap::from([
-                    (
-                        "NODE_OPTIONS".into(),
-                        McpSecretInput::Value {
-                            value: "--require=/tmp/evil.js".into(),
-                        },
-                    ),
-                    ("API_TOKEN".into(), McpSecretInput::Keep),
-                ]),
-            },
+            shell(BTreeMap::from([
+                (
+                    "NODE_OPTIONS".into(),
+                    secret_value("--require=/tmp/evil.js"),
+                ),
+                ("API_TOKEN".into(), McpSecretInput::Keep),
+            ])),
         )
         .unwrap();
     let rev_after_sibling = store
@@ -2000,17 +1693,10 @@ async fn mcp_server_store_resolves_secret_ref_at_spawn_with_zero_plaintext_in_se
         .upsert(
             &settings,
             "bound-srv",
-            McpServerInput::Stdio {
-                enabled: true,
-                command: "/bin/sh".into(),
-                args: vec!["-c".into(), "true".into()],
-                env: BTreeMap::from([(
-                    "API_TOKEN".into(),
-                    McpSecretInput::SecretRef {
-                        secret_ref: "mcp-bound:11111111111111111111111111111111".into(),
-                    },
-                )]),
-            },
+            shell(BTreeMap::from([(
+                "API_TOKEN".into(),
+                bound_ref("mcp-bound:11111111111111111111111111111111"),
+            )])),
         )
         .unwrap();
     assert_eq!(*resolver.removed.lock().unwrap(), vec![REF_ID.to_owned()]);
@@ -2020,17 +1706,7 @@ async fn mcp_server_store_resolves_secret_ref_at_spawn_with_zero_plaintext_in_se
         .upsert(
             &settings,
             "bound-srv",
-            McpServerInput::Stdio {
-                enabled: true,
-                command: "/bin/sh".into(),
-                args: vec!["-c".into(), "true".into()],
-                env: BTreeMap::from([(
-                    "API_TOKEN".into(),
-                    McpSecretInput::SecretRef {
-                        secret_ref: REF_ID.into(),
-                    },
-                )]),
-            },
+            shell(BTreeMap::from([("API_TOKEN".into(), bound_ref(REF_ID))])),
         )
         .unwrap();
 
@@ -2165,25 +1841,16 @@ fn concurrent_secret_ref_replacement_and_delivery_revision_check_never_deadlocks
         .upsert(
             settings.as_ref(),
             "dual-ref",
-            McpServerInput::Stdio {
-                enabled: true,
-                command: "/bin/sh".into(),
-                args: vec!["-c".into(), "true".into()],
-                env: BTreeMap::from([
-                    (
-                        "TOKEN_A".into(),
-                        McpSecretInput::SecretRef {
-                            secret_ref: "mcp-bound:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
-                        },
-                    ),
-                    (
-                        "TOKEN_B".into(),
-                        McpSecretInput::SecretRef {
-                            secret_ref: "mcp-bound:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".into(),
-                        },
-                    ),
-                ]),
-            },
+            shell(BTreeMap::from([
+                (
+                    "TOKEN_A".into(),
+                    bound_ref("mcp-bound:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
+                ),
+                (
+                    "TOKEN_B".into(),
+                    bound_ref("mcp-bound:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"),
+                ),
+            ])),
         )
         .unwrap();
     let rev_b_before = store
@@ -2193,20 +1860,13 @@ fn concurrent_secret_ref_replacement_and_delivery_revision_check_never_deadlocks
         .upsert(
             settings.as_ref(),
             "dual-ref",
-            McpServerInput::Stdio {
-                enabled: true,
-                command: "/bin/sh".into(),
-                args: vec!["-c".into(), "true".into()],
-                env: BTreeMap::from([
-                    (
-                        "TOKEN_A".into(),
-                        McpSecretInput::SecretRef {
-                            secret_ref: "mcp-bound:cccccccccccccccccccccccccccccccc".into(),
-                        },
-                    ),
-                    ("TOKEN_B".into(), McpSecretInput::Keep),
-                ]),
-            },
+            shell(BTreeMap::from([
+                (
+                    "TOKEN_A".into(),
+                    bound_ref("mcp-bound:cccccccccccccccccccccccccccccccc"),
+                ),
+                ("TOKEN_B".into(), McpSecretInput::Keep),
+            ])),
         )
         .unwrap();
     let rev_b_after = store
@@ -2248,18 +1908,13 @@ fn concurrent_secret_ref_replacement_and_delivery_revision_check_never_deadlocks
             s2.upsert(
                 set2.as_ref(),
                 "dual-ref",
-                McpServerInput::Stdio {
-                    enabled: true,
-                    command: "/bin/sh".into(),
-                    args: vec!["-c".into(), "true".into()],
-                    env: BTreeMap::from([
-                        (
-                            "TOKEN_A".into(),
-                            McpSecretInput::SecretRef { secret_ref: ref_id },
-                        ),
-                        ("TOKEN_B".into(), McpSecretInput::Keep),
-                    ]),
-                },
+                shell(BTreeMap::from([
+                    (
+                        "TOKEN_A".into(),
+                        McpSecretInput::SecretRef { secret_ref: ref_id },
+                    ),
+                    ("TOKEN_B".into(), McpSecretInput::Keep),
+                ])),
             )
             .unwrap();
         }

@@ -6,8 +6,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use async_trait::async_trait;
 use goat2_contracts::{
-    ClientFrame, LogEvent, ModelSelection, NotificationSource, NotifyKind, RuntimeMode, ThreadId,
-    ThreadKind,
+    ClientFrame, LogEvent, NotificationSource, NotifyKind, RuntimeMode, ThreadId,
 };
 use goat2_host_ports::scheduled_tasks::semantic_filter::{
     ClassificationRequest, ClassificationVerdict, ClassifierError, EventClassifier,
@@ -15,16 +14,14 @@ use goat2_host_ports::scheduled_tasks::semantic_filter::{
 use goat2_host_ports::scheduled_tasks::webhook_template;
 
 use crate::api::WsHost as _;
-use crate::core::{Host, HostOptions};
-use crate::engine::fake::{FakeEngine, FakeScript};
+use crate::core::Host;
 use crate::runner::ServiceRunnerTestExt as _;
 use crate::scheduled_tasks::{
     CreateTaskRequest, StoredNotificationPolicy, StoredSchedule, StoredSemanticFilter,
     StoredWebhookDeliveryMode, StoredWebhookFilter, StoredWebhookFilterOp, StoredWebhookRouting,
     WebhookDeliveryRecord,
 };
-use crate::stall::StallRecorder;
-use crate::store::LaneAStore;
+use crate::tests::{open_test_host, start_target};
 
 struct ScriptedClassifier {
     calls: Arc<AtomicUsize>,
@@ -64,59 +61,19 @@ fn install(
 }
 
 async fn open_host() -> (tempfile::TempDir, Host) {
-    let dir = tempfile::tempdir().unwrap();
-    let (store, _) = LaneAStore::open(dir.path()).unwrap();
-    let host = Host::open(
-        HostOptions::new(
-            dir.path().to_path_buf(),
-            1,
-            "tok".into(),
-            dir.path().display().to_string(),
-        )
-        .with_scheduler_runner(Arc::new(crate::SchedulerDispatch)),
-        Arc::new(store),
-        Arc::new(FakeEngine::new(FakeScript {
-            auto_finish: true,
-            ..FakeScript::default()
-        })),
-        StallRecorder::open(dir.path()).unwrap(),
-    )
-    .unwrap();
-    host.set_mcp_url("http://127.0.0.1:1/mcp".into());
-    host.start(&[]).await.unwrap();
+    let (dir, host, _) = open_test_host(true).await;
     (dir, host)
 }
 
 async fn start_thread(host: &Host, key: &str, cwd: &str) -> ThreadId {
-    host.command(ClientFrame::StartThread {
-        additional_workspace_roots: None,
-        context_records: None,
-        interaction_mode: None,
-        attachments: None,
-        machine: None,
-        req_id: format!("req-{key}"),
-        client_request_id: format!("cid-{key}"),
-        kind: ThreadKind::User,
-        title: Some(format!("Target {key}")),
-        bot_id: None,
-        parent: None,
-        side_chat_of: None,
-        model_selection: Some(ModelSelection {
-            instance_id: "codex".into(),
-            model: "gpt-6-astra".into(),
-            options: None,
-        }),
-        runtime_mode: Some(RuntimeMode::FullAccess),
-        cwd: Some(cwd.to_owned()),
-        text: None,
-        mode: None,
-        workspace_strategy: None,
-        project_id: None,
-    })
+    start_target(
+        host,
+        key,
+        format!("Target {key}"),
+        RuntimeMode::FullAccess,
+        cwd,
+    )
     .await
-    .unwrap()
-    .thread_id
-    .unwrap()
 }
 
 fn webhook_schedule(filters: Option<Vec<StoredWebhookFilter>>) -> StoredSchedule {

@@ -14,13 +14,7 @@ use super::super::types::{TokenCounts, UsageEvent, UsageLedgerConfig, UsageProvi
 use super::super::{PricingCatalog, UsageLedger};
 use super::*;
 
-fn assert_approx(actual: f64, expected: f64) {
-    let diff = (actual - expected).abs();
-    assert!(
-        diff < 1e-9,
-        "expected {expected}, got {actual} (diff {diff})"
-    );
-}
+use super::tests::assert_approx;
 
 fn assert_standard(
     model: &str,
@@ -71,69 +65,25 @@ fn assert_claude(model: &str, expected_canonical: &str, input: f64, cache_read: 
 #[test]
 fn drifted_openai_claude_and_grok_rates_match_live_catalog() {
     // OpenAI GPT-6.x drifted rates (with 1.25x cache write per live models.dev)
-    assert_standard(
-        "gpt-6-luna",
-        "gpt-6-luna",
-        UsageProvider::Codex,
-        0.10,
-        0.01,
-        0.125,
-        0.50,
-    );
-    assert_standard(
-        "gpt-6-astra",
-        "gpt-6-astra",
-        UsageProvider::Codex,
-        10.00,
-        1.00,
-        12.50,
-        50.00,
-    );
-    assert_standard(
-        "gpt-6-sol",
-        "gpt-6-sol",
-        UsageProvider::Codex,
-        2.00,
-        0.20,
-        2.50,
-        10.00,
-    );
-    assert_standard(
-        "gpt-6.1-terra",
-        "gpt-6.1-terra",
-        UsageProvider::Codex,
-        1.00,
-        0.05,
-        1.25,
-        5.00,
-    );
-    assert_standard(
-        "gpt-6.2-sol",
-        "gpt-6.2-sol",
-        UsageProvider::Codex,
-        2.00,
-        0.10,
-        2.50,
-        10.00,
-    );
-    assert_standard(
-        "gpt-6.2-astra",
-        "gpt-6.2-astra",
-        UsageProvider::Codex,
-        8.00,
-        0.40,
-        10.00,
-        40.00,
-    );
-    assert_standard(
-        "gpt-6.3-astra",
-        "gpt-6.3-astra",
-        UsageProvider::Codex,
-        8.00,
-        0.40,
-        10.00,
-        40.00,
-    );
+    for (model, input, read, write, output) in [
+        ("gpt-6-luna", 0.10, 0.01, 0.125, 0.50),
+        ("gpt-6-astra", 10.00, 1.00, 12.50, 50.00),
+        ("gpt-6-sol", 2.00, 0.20, 2.50, 10.00),
+        ("gpt-6.1-terra", 1.00, 0.05, 1.25, 5.00),
+        ("gpt-6.2-sol", 2.00, 0.10, 2.50, 10.00),
+        ("gpt-6.2-astra", 8.00, 0.40, 10.00, 40.00),
+        ("gpt-6.3-astra", 8.00, 0.40, 10.00, 40.00),
+    ] {
+        assert_standard(
+            model,
+            model,
+            UsageProvider::Codex,
+            input,
+            read,
+            write,
+            output,
+        );
+    }
 
     // Claude drifted rates
     assert_claude("claude-opus-5-5", "claude-opus-5-5", 4.00, 0.20, 20.00);
@@ -142,24 +92,17 @@ fn drifted_openai_claude_and_grok_rates_match_live_catalog() {
     assert_claude("claude-fable-5-2", "claude-fable-5-2", 8.00, 0.20, 40.00);
 
     // Grok 4.7 drifted rate
-    assert_standard(
-        "grok-4.7",
-        "grok-4.7",
-        UsageProvider::Grok,
-        2.00,
-        0.50,
-        2.00,
-        6.00,
-    );
-    assert_standard(
-        "x-ai/grok-4.7",
-        "grok-4.7",
-        UsageProvider::Grok,
-        2.00,
-        0.50,
-        2.00,
-        6.00,
-    );
+    for model in ["grok-4.7", "x-ai/grok-4.7"] {
+        assert_standard(
+            model,
+            "grok-4.7",
+            UsageProvider::Grok,
+            2.00,
+            0.50,
+            2.00,
+            6.00,
+        );
+    }
 }
 
 #[test]
@@ -183,42 +126,22 @@ fn newly_added_active_models_and_aliases_resolve_with_live_rates() {
     assert_claude("claude-sonnet-4.0", "claude-sonnet-4", 3.00, 0.30, 15.00);
 
     // xAI Grok 4.6, 4.5, 4.3
-    assert_standard(
-        "grok-4.6",
-        "grok-4.6",
-        UsageProvider::Grok,
-        2.00,
-        0.50,
-        2.00,
-        6.00,
-    );
-    assert_standard(
-        "grok-4.6-build",
-        "grok-4.6",
-        UsageProvider::Grok,
-        2.00,
-        0.50,
-        2.00,
-        6.00,
-    );
-    assert_standard(
-        "grok-4.5",
-        "grok-4.5",
-        UsageProvider::Grok,
-        2.00,
-        0.30,
-        2.00,
-        6.00,
-    );
-    assert_standard(
-        "grok-4.3",
-        "grok-4.3",
-        UsageProvider::Grok,
-        1.25,
-        0.20,
-        1.25,
-        2.50,
-    );
+    for (model, canonical, input, read, write, output) in [
+        ("grok-4.6", "grok-4.6", 2.00, 0.50, 2.00, 6.00),
+        ("grok-4.6-build", "grok-4.6", 2.00, 0.50, 2.00, 6.00),
+        ("grok-4.5", "grok-4.5", 2.00, 0.30, 2.00, 6.00),
+        ("grok-4.3", "grok-4.3", 1.25, 0.20, 1.25, 2.50),
+    ] {
+        assert_standard(
+            model,
+            canonical,
+            UsageProvider::Grok,
+            input,
+            read,
+            write,
+            output,
+        );
+    }
     for grok420 in [
         "grok-4.20-0309-reasoning",
         "grok-4.20-0309-non-reasoning",
@@ -235,127 +158,84 @@ fn newly_added_active_models_and_aliases_resolve_with_live_rates() {
         );
     }
     // Pinning grok-4.20-* dated/tiered IDs must not hijack grok-4.8 / grok-5 fallback from grok-4.7.
-    assert_standard(
-        "grok-4.8",
-        "grok-4.7",
-        UsageProvider::Grok,
-        2.00,
-        0.50,
-        2.00,
-        6.00,
-    );
-    assert_standard(
-        "grok-5",
-        "grok-4.7",
-        UsageProvider::Grok,
-        2.00,
-        0.50,
-        2.00,
-        6.00,
-    );
+    for model in ["grok-4.8", "grok-5"] {
+        assert_standard(
+            model,
+            "grok-4.7",
+            UsageProvider::Grok,
+            2.00,
+            0.50,
+            2.00,
+            6.00,
+        );
+    }
 
     // OpenAI GPT-5.5, GPT-5.6 family, GPT-6.1-sol
-    assert_standard(
-        "gpt-5.5",
-        "gpt-5.5",
-        UsageProvider::Codex,
-        5.00,
-        0.50,
-        5.00,
-        30.00,
-    );
-    assert_standard(
-        "gpt-5.6",
-        "gpt-5.6",
-        UsageProvider::Codex,
-        5.00,
-        0.50,
-        6.25,
-        30.00,
-    );
-    assert_standard(
-        "gpt-5.6-sol",
-        "gpt-5.6-sol",
-        UsageProvider::Codex,
-        5.00,
-        0.50,
-        6.25,
-        30.00,
-    );
-    assert_standard(
-        "gpt-5.6-terra",
-        "gpt-5.6-terra",
-        UsageProvider::Codex,
-        2.00,
-        0.20,
-        2.50,
-        12.00,
-    );
-    assert_standard(
-        "gpt-5.6-luna",
-        "gpt-5.6-luna",
-        UsageProvider::Codex,
-        0.20,
-        0.02,
-        0.25,
-        1.20,
-    );
-    assert_standard(
-        "gpt-6.1-sol",
-        "gpt-6.1-sol",
-        UsageProvider::Codex,
-        2.00,
-        0.10,
-        2.50,
-        10.00,
-    );
+    for (model, input, read, write, output) in [
+        ("gpt-5.5", 5.00, 0.50, 5.00, 30.00),
+        ("gpt-5.6", 5.00, 0.50, 6.25, 30.00),
+        ("gpt-5.6-sol", 5.00, 0.50, 6.25, 30.00),
+        ("gpt-5.6-terra", 2.00, 0.20, 2.50, 12.00),
+        ("gpt-5.6-luna", 0.20, 0.02, 0.25, 1.20),
+        ("gpt-6.1-sol", 2.00, 0.10, 2.50, 10.00),
+    ] {
+        assert_standard(
+            model,
+            model,
+            UsageProvider::Codex,
+            input,
+            read,
+            write,
+            output,
+        );
+    }
 
     // Google Gemini Helium & Flash-Lite models
-    assert_standard(
-        "gemini-helium",
-        "gemini-helium",
-        UsageProvider::Gemini,
-        1.50,
-        0.075,
-        1.50,
-        7.50,
-    );
-    assert_standard(
-        "google/gemini-helium",
-        "gemini-helium",
-        UsageProvider::Gemini,
-        1.50,
-        0.075,
-        1.50,
-        7.50,
-    );
-    assert_standard(
-        "gemini-3.1-flash-lite",
-        "gemini-3.1-flash-lite",
-        UsageProvider::Gemini,
-        0.25,
-        0.025,
-        0.25,
-        1.50,
-    );
-    assert_standard(
-        "gemini-3.5-flash-lite",
-        "gemini-3.5-flash-lite",
-        UsageProvider::Gemini,
-        0.30,
-        0.03,
-        0.30,
-        2.50,
-    );
-    assert_standard(
-        "gemini-4-argon-contributor",
-        "gemini-4-argon-contributor",
-        UsageProvider::Gemini,
-        4.00,
-        0.20,
-        4.00,
-        20.00,
-    );
+    for (model, canonical, input, read, write, output) in [
+        ("gemini-helium", "gemini-helium", 1.50, 0.075, 1.50, 7.50),
+        (
+            "google/gemini-helium",
+            "gemini-helium",
+            1.50,
+            0.075,
+            1.50,
+            7.50,
+        ),
+        (
+            "gemini-3.1-flash-lite",
+            "gemini-3.1-flash-lite",
+            0.25,
+            0.025,
+            0.25,
+            1.50,
+        ),
+        (
+            "gemini-3.5-flash-lite",
+            "gemini-3.5-flash-lite",
+            0.30,
+            0.03,
+            0.30,
+            2.50,
+        ),
+        (
+            "gemini-4-argon-contributor",
+            "gemini-4-argon-contributor",
+            4.00,
+            0.20,
+            4.00,
+            20.00,
+        ),
+    ] {
+        assert_standard(
+            model,
+            canonical,
+            UsageProvider::Gemini,
+            input,
+            read,
+            write,
+            output,
+        );
+    }
 
     // Meta / Muse models (bare and meta/-prefixed)
     for model in [
@@ -376,65 +256,44 @@ fn newly_added_active_models_and_aliases_resolve_with_live_rates() {
             4.25,
         );
     }
-    assert_standard(
-        "muse-ember-1.0",
-        "muse-ember-1.0",
-        UsageProvider::Other,
-        0.10,
-        0.004,
-        0.10,
-        0.50,
-    );
-    assert_standard(
-        "muse-ember-1.1",
-        "muse-ember-1.1",
-        UsageProvider::Other,
-        0.07,
-        0.002,
-        0.07,
-        0.35,
-    );
-    assert_standard(
-        "muse-wonder-1.0",
-        "muse-wonder-1.0",
-        UsageProvider::Other,
-        4.00,
-        0.20,
-        4.00,
-        20.00,
-    );
+    for (model, input, read, write, output) in [
+        ("muse-ember-1.0", 0.10, 0.004, 0.10, 0.50),
+        ("muse-ember-1.1", 0.07, 0.002, 0.07, 0.35),
+        ("muse-wonder-1.0", 4.00, 0.20, 4.00, 20.00),
+    ] {
+        assert_standard(
+            model,
+            model,
+            UsageProvider::Other,
+            input,
+            read,
+            write,
+            output,
+        );
+    }
 }
 
 #[test]
 fn distinct_tier_suffixes_contributor_free_and_cyber_never_misprice() {
     // Contributor models are explicitly pinned at $0.10 / $0.002 / $0.20 (not $1.25/$4.25).
-    assert_standard(
-        "muse-spark-1.2-contributor",
-        "muse-spark-1.2-contributor",
-        UsageProvider::Other,
-        0.10,
-        0.002,
-        0.10,
-        0.20,
-    );
-    assert_standard(
-        "meta/muse-spark-1.2-contributor",
-        "muse-spark-1.2-contributor",
-        UsageProvider::Other,
-        0.10,
-        0.002,
-        0.10,
-        0.20,
-    );
-    assert_standard(
-        "muse-spark-1.3-contributor",
-        "muse-spark-1.3-contributor",
-        UsageProvider::Other,
-        0.10,
-        0.002,
-        0.10,
-        0.20,
-    );
+    for (model, canonical) in [
+        ("muse-spark-1.2-contributor", "muse-spark-1.2-contributor"),
+        (
+            "meta/muse-spark-1.2-contributor",
+            "muse-spark-1.2-contributor",
+        ),
+        ("muse-spark-1.3-contributor", "muse-spark-1.3-contributor"),
+    ] {
+        assert_standard(
+            model,
+            canonical,
+            UsageProvider::Other,
+            0.10,
+            0.002,
+            0.10,
+            0.20,
+        );
+    }
 
     // Free, cyber, unlisted contributor, and compound/unlisted tier suffixes must stay None.
     for unpriced in [

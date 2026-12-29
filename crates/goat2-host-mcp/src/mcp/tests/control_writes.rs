@@ -27,11 +27,11 @@ async fn handoff_create_and_withdraw_describe_and_dispatch() {
     }
 
     // Invalid params are refused with expectedSignature before dispatch.
-    let bad = call(
+    let bad = invoke(
         &url,
         "good",
-        "goat_call",
-        json!({"path": "goat_handoff_create", "args": {"label": "Only label"}}),
+        "goat_handoff_create",
+        json!({"label": "Only label"}),
     )
     .await;
     assert_eq!(bad["error"]["reason"], "invalid_params");
@@ -85,11 +85,11 @@ async fn handoff_create_and_withdraw_describe_and_dispatch() {
     assert_eq!(host.calls.load(Ordering::SeqCst), 2);
 
     // Withdraw dispatches cleanly.
-    let withdrawn = call(
+    let withdrawn = invoke(
         &url,
         "good",
-        "goat_call",
-        json!({"path": "handoff.withdraw", "args": {"handoffId": "sec_wh-1"}}),
+        "handoff.withdraw",
+        json!({"handoffId": "sec_wh-1"}),
     )
     .await;
     assert_eq!(withdrawn["status"], "ok", "{withdrawn}");
@@ -110,13 +110,7 @@ async fn workspace_bad_args_never_reach_host() {
         json!({"path":"a", "unknown":true}),
     ] {
         let before = host.routes.lock().unwrap().len();
-        let result = call(
-            &url,
-            "good",
-            "goat_call",
-            json!({"path":"workspace.read", "args":args}),
-        )
-        .await;
+        let result = invoke(&url, "good", "workspace.read", args).await;
         assert_eq!(result["error"]["reason"], "invalid_params", "{result}");
         assert_eq!(host.routes.lock().unwrap().len(), before);
     }
@@ -127,14 +121,7 @@ async fn organize_authorizes_before_completed_replay_and_conflict() {
     let dir = tempfile::tempdir().unwrap();
     let (url, host) = serve_with(Some(dir.path().to_path_buf())).await;
     let args = json!({"action":"pin","threadId":"child","clientRequestId":"key"});
-    let invoke = |args: Value| {
-        call(
-            &url,
-            "good",
-            "goat_call",
-            json!({"path":"thread.organize","args":args}),
-        )
-    };
+    let invoke = |args| invoke(&url, "good", "thread.organize", args);
     for bad in [
         json!({"action":"pin"}),
         json!({"action":"pin","clientRequestId":""}),
@@ -175,15 +162,8 @@ async fn organize_denial_does_not_wait_for_inflight_key() {
     let args = json!({"action":"pin","threadId":"child","clientRequestId":"key"});
     let task_url = url.clone();
     let task_args = args.clone();
-    let task = tokio::spawn(async move {
-        call(
-            &task_url,
-            "good",
-            "goat_call",
-            json!({"path":"thread.organize","args":task_args}),
-        )
-        .await
-    });
+    let task =
+        tokio::spawn(async move { invoke(&task_url, "good", "thread.organize", task_args).await });
     tokio::time::timeout(
         std::time::Duration::from_secs(10),
         host.organize_started.notified(),
@@ -193,16 +173,17 @@ async fn organize_denial_does_not_wait_for_inflight_key() {
     host.deny_organize.store(true, Ordering::SeqCst);
     let denied = tokio::time::timeout(
         std::time::Duration::from_secs(2),
-        call(
-            &url,
-            "good",
-            "goat_call",
-            json!({"path":"thread.organize","args":args}),
-        ),
+        invoke(&url, "good", "thread.organize", args),
     )
     .await
     .unwrap();
-    let fresh = call(&url, "good", "goat_call", json!({"path":"thread.organize","args":{"action":"pin","threadId":"child","clientRequestId":"fresh"}})).await;
+    let fresh = invoke(
+        &url,
+        "good",
+        "thread.organize",
+        json!({"action":"pin","threadId":"child","clientRequestId":"fresh"}),
+    )
+    .await;
     assert_eq!(denied, fresh);
     assert_eq!(denied["error"]["reason"], "not_your_child");
     assert_eq!(host.routes.lock().unwrap().len(), 1);
@@ -227,23 +208,11 @@ async fn provider_list_validates_and_routes_all_spellings() {
         json!({"other":true}),
     ] {
         assert!(!schema.is_valid(&args), "{args}");
-        let result = call(
-            &url,
-            "good",
-            "goat_call",
-            json!({"path":"provider.list", "args":args}),
-        )
-        .await;
+        let result = invoke(&url, "good", "provider.list", args).await;
         assert_eq!(result["error"]["reason"], "invalid_params", "{result}");
     }
     for args in [json!({"search":"  "}), json!({"search":"😀".repeat(101)})] {
-        let result = call(
-            &url,
-            "good",
-            "goat_call",
-            json!({"path":"provider.list", "args":args}),
-        )
-        .await;
+        let result = invoke(&url, "good", "provider.list", args).await;
         assert_eq!(result["error"]["reason"], "invalid_params", "{result}");
     }
     assert!(host.routes.lock().unwrap().is_empty());
@@ -252,20 +221,14 @@ async fn provider_list_validates_and_routes_all_spellings() {
         "goat_provider_list",
         "orchestrator_capabilities",
     ] {
-        let result = call(
-            &url,
-            "good",
-            "goat_call",
-            json!({"path":path, "args":{"search":"  opus  "}}),
-        )
-        .await;
+        let result = invoke(&url, "good", path, json!({"search":"  opus  "})).await;
         assert_eq!(result["status"], "ok", "{path}: {result}");
     }
-    let result = call(
+    let result = invoke(
         &url,
         "good",
-        "goat_call",
-        json!({"path":"provider.list", "args":{"search":"a".repeat(200)}}),
+        "provider.list",
+        json!({"search":"a".repeat(200)}),
     )
     .await;
     assert_eq!(result["status"], "ok", "{result}");
@@ -311,13 +274,7 @@ async fn terminal_validates_authorizes_before_key_and_replays() {
             json!({"handle": "h", "clientRequestId": "k1", "extra": 1}),
         ),
     ] {
-        let result = call(
-            &url,
-            "good",
-            "goat_call",
-            json!({"path": path, "args": args}),
-        )
-        .await;
+        let result = invoke(&url, "good", path, args.clone()).await;
         assert_eq!(
             result["error"]["reason"], "invalid_params",
             "{path} {args}: {result}"
@@ -327,40 +284,40 @@ async fn terminal_validates_authorizes_before_key_and_replays() {
 
     // Pre-key authorization failure must NOT burn the key: once authorized, the same key runs.
     host.deny_workspace_write.store(true, Ordering::SeqCst);
-    let denied = call(
+    let denied = invoke(
         &url,
         "good",
-        "goat_call",
-        json!({"path": "terminal.write", "args": {"handle": "h", "data": "ls\n", "clientRequestId": "w1"}}),
+        "terminal.write",
+        json!({"handle": "h", "data": "ls\n", "clientRequestId": "w1"}),
     )
     .await;
     assert_eq!(denied["error"]["reason"], "capability_denied", "{denied}");
     assert!(host.routes.lock().unwrap().is_empty());
 
     host.deny_workspace_write.store(false, Ordering::SeqCst);
-    let ok = call(
+    let ok = invoke(
         &url,
         "good",
-        "goat_call",
-        json!({"path": "terminal.write", "args": {"handle": "h", "data": "ls\n", "clientRequestId": "w1"}}),
+        "terminal.write",
+        json!({"handle": "h", "data": "ls\n", "clientRequestId": "w1"}),
     )
     .await;
     assert_eq!(ok["status"], "ok", "{ok}");
-    let replay = call(
+    let replay = invoke(
         &url,
         "good",
-        "goat_call",
-        json!({"path": "terminal.write", "args": {"handle": "h", "data": "ls\n", "clientRequestId": "w1"}}),
+        "terminal.write",
+        json!({"handle": "h", "data": "ls\n", "clientRequestId": "w1"}),
     )
     .await;
     assert_eq!(replay["status"], "ok", "{replay}");
     assert_eq!(host.routes.lock().unwrap().as_slice(), &["terminal.write"]);
 
-    let conflict = call(
+    let conflict = invoke(
         &url,
         "good",
-        "goat_call",
-        json!({"path": "terminal.write", "args": {"handle": "h", "data": "pwd\n", "clientRequestId": "w1"}}),
+        "terminal.write",
+        json!({"handle": "h", "data": "pwd\n", "clientRequestId": "w1"}),
     )
     .await;
     assert_eq!(
@@ -383,186 +340,74 @@ async fn workspace_search_bad_args_never_reach_host() {
         json!({"query":"a", "unknown":true}),
     ] {
         let before = host.routes.lock().unwrap().len();
-        let result = call(
-            &url,
-            "good",
-            "goat_call",
-            json!({"path":"workspace.search", "args":args}),
-        )
-        .await;
+        let result = invoke(&url, "good", "workspace.search", args).await;
         assert_eq!(result["error"]["reason"], "invalid_params", "{result}");
         assert_eq!(host.routes.lock().unwrap().len(), before);
     }
 }
 
-#[tokio::test]
-async fn project_create_checks_authority_before_keys_and_replays() {
+async fn check_project_write(
+    path: &str,
+    invalid: [Value; 3],
+    input: Value,
+    conflict: Value,
+    denial: &str,
+) {
     let (url, host) = serve().await;
-    for args in [
-        json!({"title":"one"}),
-        json!({"title":"one","clientRequestId":""}),
-        json!({"title":"one","clientRequestId":"x","host":null}),
-    ] {
-        let result = call(
-            &url,
-            "parent",
-            "goat_call",
-            json!({"path":"project.create", "args":args}),
-        )
-        .await;
+    for args in invalid {
+        let result = invoke(&url, "parent", path, args).await;
         assert_eq!(result["error"]["reason"], "invalid_params");
     }
     assert_eq!(host.caller_calls.load(Ordering::SeqCst), 0);
-    let input = json!({"title":"one","clientRequestId":"x"});
-    let denied = call(
-        &url,
-        "worker",
-        "goat_call",
-        json!({"path":"project.create","args":input}),
-    )
-    .await;
-    assert_eq!(denied["error"]["reason"], "bots_only");
+
+    let parent = || invoke(&url, "parent", path, input.clone());
+    let worker = || invoke(&url, "worker", path, input.clone());
+    let denied = worker().await;
+    assert_eq!(denied["error"]["reason"], denial);
     assert!(host.routes.lock().unwrap().is_empty());
-    let first = call(
-        &url,
-        "parent",
-        "goat_call",
-        json!({"path":"project.create","args":input}),
-    )
-    .await;
+    let first = parent().await;
     assert_eq!(first["status"], "ok");
-    assert_eq!(
-        first,
-        call(
-            &url,
-            "parent",
-            "goat_call",
-            json!({"path":"project.create","args":input})
-        )
-        .await
-    );
+    assert_eq!(first, parent().await);
     host.parent_is_worker.store(true, Ordering::SeqCst);
-    let changed_role = call(
-        &url,
-        "parent",
-        "goat_call",
-        json!({"path":"project.create","args":input}),
-    )
-    .await;
-    assert_eq!(changed_role["error"]["reason"], "bots_only");
+    assert_eq!(parent().await["error"]["reason"], denial);
     host.parent_is_worker.store(false, Ordering::SeqCst);
-    assert_eq!(
-        first,
-        call(
-            &url,
-            "parent",
-            "goat_call",
-            json!({"path":"project.create","args":input})
-        )
-        .await
-    );
-    let denied_again = call(
-        &url,
-        "worker",
-        "goat_call",
-        json!({"path":"project.create","args":input}),
+    assert_eq!(first, parent().await);
+    assert_eq!(denied, worker().await);
+    let result = invoke(&url, "parent", path, conflict).await;
+    assert_eq!(result["error"]["reason"], "idempotency_mismatch");
+    assert_eq!(host.routes.lock().unwrap().as_slice(), &[path]);
+}
+
+#[tokio::test]
+async fn project_create_checks_authority_before_keys_and_replays() {
+    check_project_write(
+        "project.create",
+        [
+            json!({"title":"one"}),
+            json!({"title":"one","clientRequestId":""}),
+            json!({"title":"one","clientRequestId":"x","host":null}),
+        ],
+        json!({"title":"one","clientRequestId":"x"}),
+        json!({"title":"different","clientRequestId":"x"}),
+        "bots_only",
     )
     .await;
-    assert_eq!(denied, denied_again);
-    let conflict = call(
-        &url,
-        "parent",
-        "goat_call",
-        json!({"path":"project.create","args":{"title":"different","clientRequestId":"x"}}),
-    )
-    .await;
-    assert_eq!(conflict["error"]["reason"], "idempotency_mismatch");
-    assert_eq!(host.routes.lock().unwrap().as_slice(), &["project.create"]);
 }
 
 #[tokio::test]
 async fn project_update_checks_authority_before_keys_and_replays() {
-    let (url, host) = serve().await;
-    for args in [
-        json!({"projectId":"p","title":"one"}),
-        json!({"projectId":"p","title":"one","clientRequestId":""}),
-        json!({"projectId":"p","title":"one","clientRequestId":"x","host":null}),
-    ] {
-        let result = call(
-            &url,
-            "parent",
-            "goat_call",
-            json!({"path":"project.update", "args":args}),
-        )
-        .await;
-        assert_eq!(result["error"]["reason"], "invalid_params");
-    }
-    assert_eq!(host.caller_calls.load(Ordering::SeqCst), 0);
-    let input = json!({"projectId":"p","title":"one","clientRequestId":"x"});
-    let denied = call(
-        &url,
-        "worker",
-        "goat_call",
-        json!({"path":"project.update","args":input}),
+    check_project_write(
+        "project.update",
+        [
+            json!({"projectId":"p","title":"one"}),
+            json!({"projectId":"p","title":"one","clientRequestId":""}),
+            json!({"projectId":"p","title":"one","clientRequestId":"x","host":null}),
+        ],
+        json!({"projectId":"p","title":"one","clientRequestId":"x"}),
+        json!({"projectId":"p","title":"different","clientRequestId":"x"}),
+        "not_allowed",
     )
     .await;
-    assert_eq!(denied["error"]["reason"], "not_allowed");
-    assert!(host.routes.lock().unwrap().is_empty());
-    let first = call(
-        &url,
-        "parent",
-        "goat_call",
-        json!({"path":"project.update","args":input}),
-    )
-    .await;
-    assert_eq!(first["status"], "ok");
-    assert_eq!(
-        first,
-        call(
-            &url,
-            "parent",
-            "goat_call",
-            json!({"path":"project.update","args":input})
-        )
-        .await
-    );
-    host.parent_is_worker.store(true, Ordering::SeqCst);
-    let changed_role = call(
-        &url,
-        "parent",
-        "goat_call",
-        json!({"path":"project.update","args":input}),
-    )
-    .await;
-    assert_eq!(changed_role["error"]["reason"], "not_allowed");
-    host.parent_is_worker.store(false, Ordering::SeqCst);
-    assert_eq!(
-        first,
-        call(
-            &url,
-            "parent",
-            "goat_call",
-            json!({"path":"project.update","args":input})
-        )
-        .await
-    );
-    let denied_again = call(
-        &url,
-        "worker",
-        "goat_call",
-        json!({"path":"project.update","args":input}),
-    )
-    .await;
-    assert_eq!(denied, denied_again);
-    let conflict = call(
-        &url,
-        "parent",
-        "goat_call",
-        json!({"path":"project.update","args":{"projectId":"p","title":"different","clientRequestId":"x"}}),
-    )
-    .await;
-    assert_eq!(conflict["error"]["reason"], "idempotency_mismatch");
-    assert_eq!(host.routes.lock().unwrap().as_slice(), &["project.update"]);
 }
 
 #[tokio::test]
@@ -576,48 +421,39 @@ async fn workspace_write_validates_and_authorizes_before_replay() {
         json!({"path":"x","contents":"a","expectedVersion":null,"clientRequestId":"k","host":null}),
         json!({"path":"x","contents":"a","clientRequestId":"k"}),
     ] {
-        let result = call(
-            &url,
-            "parent",
-            "goat_call",
-            json!({"path":"workspace.write","args":args}),
-        )
-        .await;
+        let result = invoke(&url, "parent", "workspace.write", args).await;
         assert_eq!(result["error"]["reason"], "invalid_params", "{result}");
     }
     assert_eq!(host.caller_calls.load(Ordering::SeqCst), 0);
     let args = json!({"path":"x","contents":"a","expectedVersion":null,"clientRequestId":"k"});
-    let first = call(
-        &url,
-        "parent",
-        "goat_call",
-        json!({"path":"workspace.write","args":args}),
-    )
-    .await;
+    let first = invoke(&url, "parent", "workspace.write", args.clone()).await;
     assert_eq!(first["status"], "ok");
     assert_eq!(
         first,
-        call(
-            &url,
-            "parent",
-            "goat_call",
-            json!({"path":"workspace.write","args":args})
-        )
-        .await
+        invoke(&url, "parent", "workspace.write", args.clone()).await
     );
     host.deny_workspace_write.store(true, Ordering::SeqCst);
     assert_eq!(
-        call(
-            &url,
-            "parent",
-            "goat_call",
-            json!({"path":"workspace.write","args":args})
-        )
-        .await["error"]["reason"],
+        invoke(&url, "parent", "workspace.write", args).await["error"]["reason"],
         "edit_mode_required"
     );
     host.deny_workspace_write.store(false, Ordering::SeqCst);
-    assert_eq!(call(&url, "parent", "goat_call", json!({"path":"workspace.write","args":{"path":"x","contents":"b","expectedVersion":null,"clientRequestId":"k"}})).await["error"]["reason"], "idempotency_mismatch");
-    let worker = call(&url, "worker", "goat_call", json!({"path":"workspace.write","args":{"path":"x","contents":"a","expectedVersion":null,"clientRequestId":"worker"}})).await;
+    assert_eq!(
+        invoke(
+            &url,
+            "parent",
+            "workspace.write",
+            json!({"path":"x","contents":"b","expectedVersion":null,"clientRequestId":"k"})
+        )
+        .await["error"]["reason"],
+        "idempotency_mismatch"
+    );
+    let worker = invoke(
+        &url,
+        "worker",
+        "workspace.write",
+        json!({"path":"x","contents":"a","expectedVersion":null,"clientRequestId":"worker"}),
+    )
+    .await;
     assert_eq!(worker["status"], "ok");
 }

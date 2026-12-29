@@ -7,15 +7,8 @@ use super::{
 #[tokio::test]
 async fn failed_settlement_probe_retries_then_finishes() {
     let (session, mut outbound) = test_session();
-    let (in_tx, in_rx) = mpsc::unbounded_channel();
     let (event_tx, mut events) = mpsc::unbounded_channel();
-    let task = tokio::spawn(pump(
-        in_rx,
-        VecDeque::new(),
-        session.shared.clone(),
-        event_tx,
-        session.client.clone(),
-    ));
+    let (in_tx, task) = start_pump(&session, event_tx);
     in_tx
         .send(Inbound::Record(json!({"type":"agent_settled"})))
         .unwrap();
@@ -67,15 +60,8 @@ async fn failed_settlement_probe_retries_then_finishes() {
 #[tokio::test]
 async fn settlement_probe_exhaustion_exits_and_terminates_process() {
     let (session, mut outbound) = test_session();
-    let (in_tx, in_rx) = mpsc::unbounded_channel();
     let (event_tx, mut events) = mpsc::unbounded_channel();
-    let task = tokio::spawn(pump(
-        in_rx,
-        VecDeque::new(),
-        session.shared.clone(),
-        event_tx,
-        session.client.clone(),
-    ));
+    let (in_tx, task) = start_pump(&session, event_tx);
     in_tx
         .send(Inbound::Record(json!({"type":"agent_settled"})))
         .unwrap();
@@ -117,15 +103,8 @@ async fn settlement_probe_exhaustion_exits_and_terminates_process() {
 #[tokio::test]
 async fn lost_settlement_probe_retries_after_timeout() {
     let (session, mut outbound) = test_session();
-    let (in_tx, in_rx) = mpsc::unbounded_channel();
     let (event_tx, mut events) = mpsc::unbounded_channel();
-    let task = tokio::spawn(pump(
-        in_rx,
-        VecDeque::new(),
-        session.shared.clone(),
-        event_tx,
-        session.client.clone(),
-    ));
+    let (in_tx, task) = start_pump(&session, event_tx);
     in_tx
         .send(Inbound::Record(json!({"type":"agent_settled"})))
         .unwrap();
@@ -157,15 +136,8 @@ async fn lost_settlement_probe_retries_after_timeout() {
 async fn settlement_probe_send_failure_is_visible() {
     let (session, _) = test_session();
     session.client.conn.close_input().await;
-    let (in_tx, in_rx) = mpsc::unbounded_channel();
     let (event_tx, mut events) = mpsc::unbounded_channel();
-    let task = tokio::spawn(pump(
-        in_rx,
-        VecDeque::new(),
-        session.shared.clone(),
-        event_tx,
-        session.client.clone(),
-    ));
+    let (in_tx, task) = start_pump(&session, event_tx);
     in_tx
         .send(Inbound::Record(json!({"type":"agent_settled"})))
         .unwrap();
@@ -180,15 +152,8 @@ async fn settlement_probe_send_failure_is_visible() {
 #[tokio::test]
 async fn admission_barrier_rejects_pending_messages() {
     let (session, _) = test_session();
-    let (in_tx, in_rx) = mpsc::unbounded_channel();
     let (event_tx, _) = mpsc::unbounded_channel();
-    let task = tokio::spawn(pump(
-        in_rx,
-        VecDeque::new(),
-        session.shared.clone(),
-        event_tx,
-        session.client.clone(),
-    ));
+    let (in_tx, task) = start_pump(&session, event_tx);
     let (barrier_tx, barrier_rx) = oneshot::channel();
     session
         .shared
@@ -207,15 +172,8 @@ async fn admission_barrier_rejects_pending_messages() {
 async fn busy_probe_waits_and_new_activity_invalidates_retry() {
     for activity in [false, true] {
         let (session, mut outbound) = test_session();
-        let (in_tx, in_rx) = mpsc::unbounded_channel();
         let (event_tx, _) = mpsc::unbounded_channel();
-        let task = tokio::spawn(pump(
-            in_rx,
-            VecDeque::new(),
-            session.shared.clone(),
-            event_tx,
-            session.client.clone(),
-        ));
+        let (in_tx, task) = start_pump(&session, event_tx);
         in_tx
             .send(Inbound::Record(json!({"type":"agent_settled"})))
             .unwrap();
@@ -375,15 +333,8 @@ async fn mhc_permission_select_through_pump_is_an_approval_answered_allow_once()
         "mhc",
         "test".into(),
     );
-    let (in_tx, in_rx) = mpsc::unbounded_channel();
     let (event_tx, mut events) = mpsc::unbounded_channel();
-    let task = tokio::spawn(pump(
-        in_rx,
-        VecDeque::new(),
-        session.shared.clone(),
-        event_tx,
-        session.client.clone(),
-    ));
+    let (in_tx, task) = start_pump(&session, event_tx);
     let title =
         |file: &str| format!("Permission required: edit\n\nFile: {file}\n\nPatterns:\n  - {file}");
     for (key, outcome, cached) in [
@@ -455,15 +406,8 @@ async fn cached_mhc_permission_is_answered_allow_once_without_a_request() {
         );
         state.approvals.insert((title.to_owned(), String::new()));
     }
-    let (in_tx, in_rx) = mpsc::unbounded_channel();
     let (event_tx, mut events) = mpsc::unbounded_channel();
-    let task = tokio::spawn(pump(
-        in_rx,
-        VecDeque::new(),
-        session.shared.clone(),
-        event_tx,
-        session.client.clone(),
-    ));
+    let (in_tx, task) = start_pump(&session, event_tx);
     in_tx
         .send(Inbound::Record(json!({
             "type":"extension_ui_request","id":"cached","method":"select","title":title,
@@ -605,6 +549,21 @@ fn test_session_with_launch(
     )
 }
 
+fn start_pump(
+    session: &PiSession,
+    event_tx: mpsc::UnboundedSender<EngineEvent>,
+) -> (mpsc::UnboundedSender<Inbound>, tokio::task::JoinHandle<()>) {
+    let (in_tx, in_rx) = mpsc::unbounded_channel();
+    let task = tokio::spawn(pump(
+        in_rx,
+        VecDeque::new(),
+        session.shared.clone(),
+        event_tx,
+        session.client.clone(),
+    ));
+    (in_tx, task)
+}
+
 /// Waits until the pump has handled every record sent before this call.
 pub(super) async fn pumped(session: &PiSession, in_tx: &mpsc::UnboundedSender<Inbound>) {
     let (barrier_tx, barrier_rx) = oneshot::channel();
@@ -654,19 +613,7 @@ fn compact_must_not_be_folded_into_a_prompt_batch() {
     assert!(!mixed_compact(&batch[..1]));
 }
 
-// A manual compaction runs as long as the model takes; Pi replies to compact only when it
-// ends, so the start watchdog must stop once Pi has taken the command.
-#[tokio::test(start_paused = true)]
-async fn compact_start_taken_by_pi_survives_long_compaction() {
-    let (session, _outbound, mut events) = test_session_with_events();
-    let (in_tx, in_rx) = mpsc::unbounded_channel();
-    let task = tokio::spawn(pump(
-        in_rx,
-        VecDeque::new(),
-        session.shared.clone(),
-        session.events.clone(),
-        session.client.clone(),
-    ));
+async fn watch_compact_start(session: &PiSession) {
     session
         .shared
         .lock()
@@ -679,6 +626,22 @@ async fn compact_start_taken_by_pi_survives_long_compaction() {
         session.events.clone(),
         "compact".into(),
     );
+}
+
+async fn accept_compact_steer(session: &PiSession) {
+    assert_eq!(
+        session.steer("turn", compact_input("compact-steer")).await,
+        SteerResult::Accepted
+    );
+}
+
+// A manual compaction runs as long as the model takes; Pi replies to compact only when it
+// ends, so the start watchdog must stop once Pi has taken the command.
+#[tokio::test(start_paused = true)]
+async fn compact_start_taken_by_pi_survives_long_compaction() {
+    let (session, _outbound, mut events) = test_session_with_events();
+    let (in_tx, task) = start_pump(&session, session.events.clone());
+    watch_compact_start(&session).await;
     in_tx
         .send(Inbound::Record(
             json!({"type":"compaction_start","reason":"manual"}),
@@ -703,26 +666,8 @@ async fn compact_start_taken_by_pi_survives_long_compaction() {
 #[tokio::test(start_paused = true)]
 async fn compact_start_watchdog_fires_when_pi_never_starts_compacting() {
     let (session, _outbound, mut events) = test_session_with_events();
-    let (in_tx, in_rx) = mpsc::unbounded_channel();
-    let task = tokio::spawn(pump(
-        in_rx,
-        VecDeque::new(),
-        session.shared.clone(),
-        session.events.clone(),
-        session.client.clone(),
-    ));
-    session
-        .shared
-        .lock()
-        .await
-        .pending_prompts
-        .insert("compact".into(), PendingPrompt::CompactStart);
-    watch_start_ack(
-        session.shared.clone(),
-        session.client.clone(),
-        session.events.clone(),
-        "compact".into(),
-    );
+    let (in_tx, task) = start_pump(&session, session.events.clone());
+    watch_compact_start(&session).await;
     in_tx
         .send(Inbound::Record(
             json!({"type":"compaction_start","reason":"auto"}),
@@ -749,18 +694,8 @@ async fn compact_start_watchdog_fires_when_pi_never_starts_compacting() {
 #[tokio::test]
 async fn compact_steer_read_at_compaction_start_and_later_failure_keeps_turn() {
     let (session, mut outbound, mut events) = test_session_with_events();
-    let (in_tx, in_rx) = mpsc::unbounded_channel();
-    let task = tokio::spawn(pump(
-        in_rx,
-        VecDeque::new(),
-        session.shared.clone(),
-        session.events.clone(),
-        session.client.clone(),
-    ));
-    assert_eq!(
-        session.steer("turn", compact_input("compact-steer")).await,
-        SteerResult::Accepted
-    );
+    let (in_tx, task) = start_pump(&session, session.events.clone());
+    accept_compact_steer(&session).await;
     let Some(Inbound::Record(record)) = outbound.recv().await else {
         panic!("compact record")
     };
@@ -814,14 +749,7 @@ async fn compact_steer_read_at_compaction_start_and_later_failure_keeps_turn() {
 #[tokio::test(start_paused = true)]
 async fn compact_steer_answers_once_written_and_keeps_pi_with_dialog_open() {
     let (session, mut outbound, mut events) = test_session_with_events();
-    let (in_tx, in_rx) = mpsc::unbounded_channel();
-    let task = tokio::spawn(pump(
-        in_rx,
-        VecDeque::new(),
-        session.shared.clone(),
-        session.events.clone(),
-        session.client.clone(),
-    ));
+    let (in_tx, task) = start_pump(&session, session.events.clone());
     session
         .shared
         .lock()
@@ -867,14 +795,7 @@ async fn compact_steer_answers_once_written_and_keeps_pi_with_dialog_open() {
 #[tokio::test(start_paused = true)]
 async fn unconfirmed_compact_steer_is_cancelled_before_exited() {
     let (session, mut outbound, mut events) = test_session_with_events();
-    let (in_tx, in_rx) = mpsc::unbounded_channel();
-    let task = tokio::spawn(pump(
-        in_rx,
-        VecDeque::new(),
-        session.shared.clone(),
-        session.events.clone(),
-        session.client.clone(),
-    ));
+    let (in_tx, task) = start_pump(&session, session.events.clone());
     let result = session.steer("turn", compact_input("compact-steer")).await;
     assert_eq!(result, SteerResult::Accepted);
     assert!(matches!(outbound.recv().await, Some(Inbound::Record(_))));
@@ -969,15 +890,8 @@ async fn successful_answer_cancels_positive_expiry_task() {
 #[tokio::test(start_paused = true)]
 async fn positive_deadline_closes_request_and_sends_cancellation() {
     let (session, mut outbound) = test_session();
-    let (in_tx, in_rx) = mpsc::unbounded_channel();
     let (event_tx, mut events) = mpsc::unbounded_channel();
-    let pump_task = tokio::spawn(pump(
-        in_rx,
-        VecDeque::new(),
-        session.shared.clone(),
-        event_tx,
-        session.client.clone(),
-    ));
+    let (in_tx, pump_task) = start_pump(&session, event_tx);
     in_tx.send(Inbound::Record(json!({"type":"extension_ui_request","id":"expiring","method":"input","title":"Question","timeout":1000}))).unwrap();
     assert!(matches!(
         events.recv().await,
@@ -1187,10 +1101,7 @@ fn drain(events: &mut mpsc::UnboundedReceiver<EngineEvent>) -> Vec<EngineEvent> 
 #[tokio::test]
 async fn interrupt_settles_an_accepted_compact_steer_before_exit() {
     let (session, _outbound, mut events) = test_session_with_events();
-    assert_eq!(
-        session.steer("turn", compact_input("compact-steer")).await,
-        SteerResult::Accepted
-    );
+    accept_compact_steer(&session).await;
     session.interrupt("turn").await.unwrap();
     let seen = drain(&mut events);
     assert!(settled_before_end(&seen, "compact-steer"), "{seen:?}");
@@ -1208,10 +1119,7 @@ async fn start_watchdog_settles_an_accepted_compact_steer_before_exit() {
         .await
         .pending_prompts
         .insert("start".into(), PendingPrompt::Start(None));
-    assert_eq!(
-        session.steer("turn", compact_input("compact-steer")).await,
-        SteerResult::Accepted
-    );
+    accept_compact_steer(&session).await;
     tokio::time::pause();
     watch_start_ack(
         session.shared.clone(),
@@ -1231,18 +1139,8 @@ async fn start_watchdog_settles_an_accepted_compact_steer_before_exit() {
 #[tokio::test]
 async fn changed_session_settles_an_accepted_compact_steer_before_exit() {
     let (session, _outbound, mut events) = test_session_with_events();
-    let (in_tx, in_rx) = mpsc::unbounded_channel();
-    let task = tokio::spawn(pump(
-        in_rx,
-        VecDeque::new(),
-        session.shared.clone(),
-        session.events.clone(),
-        session.client.clone(),
-    ));
-    assert_eq!(
-        session.steer("turn", compact_input("compact-steer")).await,
-        SteerResult::Accepted
-    );
+    let (in_tx, task) = start_pump(&session, session.events.clone());
+    accept_compact_steer(&session).await;
     let (barrier_tx, _barrier_rx) = oneshot::channel();
     session
         .shared
@@ -1284,10 +1182,7 @@ async fn config_check_settles_an_accepted_compact_steer_before_exit() {
             "#,
     ));
     wait_for_fake_pi(&mut outbound).await;
-    assert_eq!(
-        session.steer("turn", compact_input("compact-steer")).await,
-        SteerResult::Accepted
-    );
+    accept_compact_steer(&session).await;
     let settings = TurnSettings::new(
         goat2_contracts::ModelSelection {
             instance_id: goat2_contracts::ProviderInstanceId::from("pi"),
@@ -1309,10 +1204,7 @@ async fn config_check_settles_an_accepted_compact_steer_before_exit() {
 #[tokio::test]
 async fn shutdown_settles_an_accepted_compact_steer() {
     let (session, _outbound, mut events) = test_session_with_events();
-    assert_eq!(
-        session.steer("turn", compact_input("compact-steer")).await,
-        SteerResult::Accepted
-    );
+    accept_compact_steer(&session).await;
     session.shutdown().await;
     let seen = drain(&mut events);
     assert!(
@@ -1334,24 +1226,14 @@ async fn shutdown_settles_an_accepted_compact_steer() {
 async fn start_rejection_waits_for_a_written_compact_steer() {
     for compact_ok in [true, false] {
         let (session, mut outbound, mut events) = test_session_with_events();
-        let (in_tx, in_rx) = mpsc::unbounded_channel();
-        let task = tokio::spawn(pump(
-            in_rx,
-            VecDeque::new(),
-            session.shared.clone(),
-            session.events.clone(),
-            session.client.clone(),
-        ));
+        let (in_tx, task) = start_pump(&session, session.events.clone());
         session
             .shared
             .lock()
             .await
             .pending_prompts
             .insert("start".into(), PendingPrompt::Start(None));
-        assert_eq!(
-            session.steer("turn", compact_input("compact-steer")).await,
-            SteerResult::Accepted
-        );
+        accept_compact_steer(&session).await;
         let Some(Inbound::Record(record)) = outbound.recv().await else {
             panic!("compact record")
         };
@@ -1454,14 +1336,7 @@ async fn steer_after_exited_declines_and_nothing_follows_exited() {
 async fn buffered_records_after_a_kill_emit_nothing_after_exited() {
     let (session, mut outbound, mut events) = test_session_with_events();
     wait_for_echo_pi(&session, &mut outbound).await;
-    let (in_tx, in_rx) = mpsc::unbounded_channel();
-    let task = tokio::spawn(pump(
-        in_rx,
-        VecDeque::new(),
-        session.shared.clone(),
-        session.events.clone(),
-        session.client.clone(),
-    ));
+    let (in_tx, task) = start_pump(&session, session.events.clone());
     session
         .shared
         .lock()
@@ -1544,14 +1419,7 @@ async fn advance_start_watchdog() {
 async fn an_unanswered_start_waits_while_the_engine_is_at_work() {
     let (session, mut outbound, mut events) = test_session_with_events();
     wait_for_echo_pi(&session, &mut outbound).await;
-    let (in_tx, in_rx) = mpsc::unbounded_channel();
-    let task = tokio::spawn(pump(
-        in_rx,
-        VecDeque::new(),
-        session.shared.clone(),
-        session.events.clone(),
-        session.client.clone(),
-    ));
+    let (in_tx, task) = start_pump(&session, session.events.clone());
     let start = PendingPrompt::Start(None);
     let mut state = session.shared.lock().await;
     state.pending_prompts.insert("start".into(), start);
@@ -1626,14 +1494,7 @@ async fn killed(outbound: &mut mpsc::UnboundedReceiver<Inbound>) -> bool {
 #[tokio::test]
 async fn exit_during_idle_check_declines_start() {
     let (session, _outbound, _events) = test_session_with_events();
-    let (in_tx, in_rx) = mpsc::unbounded_channel();
-    let task = tokio::spawn(pump(
-        in_rx,
-        VecDeque::new(),
-        session.shared.clone(),
-        session.events.clone(),
-        session.client.clone(),
-    ));
+    let (in_tx, task) = start_pump(&session, session.events.clone());
     let check = session.idle_barrier();
     tokio::pin!(check);
     tokio::select! {
@@ -1698,14 +1559,7 @@ async fn pump_write_failure_stops_pi() {
             }
         }
         session.client.conn.close_input().await;
-        let (in_tx, in_rx) = mpsc::unbounded_channel();
-        let task = tokio::spawn(pump(
-            in_rx,
-            VecDeque::new(),
-            session.shared.clone(),
-            session.events.clone(),
-            session.client.clone(),
-        ));
+        let (in_tx, task) = start_pump(&session, session.events.clone());
         in_tx
                 .send(Inbound::Record(if cached == "custom" {
                     json!({"type":"extension_ui_request","id":"q","method":"input","title":"Pick one","placeholder":""})
@@ -1727,6 +1581,7 @@ async fn pump_write_failure_stops_pi() {
 fn pi_and_omo_factories_report_screen_approval_identity() {
     let pi = PiFactory::for_driver(EngineDriver::Pi).expect("Pi factory");
     let omo = PiFactory::for_driver(EngineDriver::Omo).expect("OmO factory");
+    assert_eq!(pi.capabilities().turns.supports_native_resume, Some(true));
     assert!(pi.screen_approval_identity());
     assert!(omo.screen_approval_identity());
 }
@@ -1977,14 +1832,7 @@ fn detects_plan_mode_from_runtime_mode_or_model_options() {
 #[tokio::test]
 async fn dropped_interrupt_clears_abort_pending_and_finishes_deferred_settlement() {
     let (session, mut outbound, mut events) = test_session_with_events();
-    let (in_tx, in_rx) = mpsc::unbounded_channel();
-    let task = tokio::spawn(pump(
-        in_rx,
-        VecDeque::new(),
-        session.shared.clone(),
-        session.events.clone(),
-        session.client.clone(),
-    ));
+    let (in_tx, task) = start_pump(&session, session.events.clone());
     {
         let mut interrupt = Box::pin(session.interrupt("turn"));
         let msg = tokio::select! {
@@ -2061,14 +1909,7 @@ async fn dropped_interrupt_clears_abort_pending_and_finishes_deferred_settlement
 async fn unowned_wake_buffer_compacts_deltas_and_adopts_settled_output() {
     let (session, mut outbound, mut events) = test_session_with_events();
     session.shared.lock().await.turn = None;
-    let (in_tx, in_rx) = mpsc::unbounded_channel();
-    let task = tokio::spawn(pump(
-        in_rx,
-        VecDeque::new(),
-        session.shared.clone(),
-        session.events.clone(),
-        session.client.clone(),
-    ));
+    let (in_tx, task) = start_pump(&session, session.events.clone());
     in_tx
         .send(Inbound::Record(json!({"type": "agent_start"})))
         .unwrap();
@@ -2203,15 +2044,8 @@ async fn unowned_wake_buffer_compacts_deltas_and_adopts_settled_output() {
 async fn unowned_wake_non_delta_overflow_fails_session_visibly() {
     let (session, _outbound) = test_session();
     session.shared.lock().await.turn = None;
-    let (in_tx, in_rx) = mpsc::unbounded_channel();
     let (event_tx, mut events) = mpsc::unbounded_channel();
-    let task = tokio::spawn(pump(
-        in_rx,
-        VecDeque::new(),
-        session.shared.clone(),
-        event_tx,
-        session.client.clone(),
-    ));
+    let (in_tx, task) = start_pump(&session, event_tx);
     in_tx
         .send(Inbound::Record(json!({"type": "agent_start"})))
         .unwrap();
@@ -2247,12 +2081,6 @@ async fn unowned_wake_non_delta_overflow_fails_session_visibly() {
     drop(in_tx);
     task.await.unwrap();
     session.shutdown().await;
-}
-
-#[test]
-fn pi_capabilities_advertise_native_resume() {
-    let caps = crate::capabilities::for_driver(&EngineDriver::Pi).expect("pi capabilities");
-    assert_eq!(caps.turns.supports_native_resume, Some(true));
 }
 
 #[tokio::test(start_paused = true)]

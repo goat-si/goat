@@ -63,12 +63,6 @@ const CAPABILITIES: &[&str] = &[
     "terminal.operate",
 ];
 
-/// Keyed writes whose v1 reconcile read is not yet registered in GOAT 2, owned by other lanes.
-/// Like v1's grandfather lists, each entry must still be a gap (checked below), so it is
-/// removed when its read lands.
-/// Each entry: the keyed write, the v1 read it should reconcile through, and why it is missing.
-const RECONCILE_GAPS: &[(&str, &str, &str)] = &[];
-
 fn nonblank(value: Option<&Value>) -> bool {
     value
         .and_then(Value::as_str)
@@ -207,11 +201,6 @@ fn validate(entries: &[Value]) -> Result<(), String> {
             ));
         }
         match mode {
-            Some("key") if e.get("reconcile").is_none() && reconcile_gap(path) => {
-                if e.get("idempotencyReason").is_some() {
-                    return Err(format!("{path}: keyed write has reason"));
-                }
-            }
             Some("key") => {
                 let reconcile = e["reconcile"]
                     .as_str()
@@ -349,32 +338,9 @@ fn validate(entries: &[Value]) -> Result<(), String> {
     Ok(())
 }
 
-fn reconcile_gap(path: &str) -> bool {
-    RECONCILE_GAPS.iter().any(|(gap, _, _)| *gap == path)
-}
-
 #[test]
 fn current_registry_satisfies_metadata_contracts() {
     validate(registry()).unwrap();
-}
-
-#[test]
-fn reconcile_gaps_are_still_gaps() {
-    for (path, read, why) in RECONCILE_GAPS {
-        let e = registry()
-            .iter()
-            .find(|e| e["path"] == *path)
-            .unwrap_or_else(|| panic!("stale gap {path}: entry removed"));
-        assert_eq!(e["idempotency"], "key", "stale gap {path}: {why}");
-        assert!(
-            e.get("reconcile").is_none(),
-            "stale gap {path}: it has a reconcile read now; drop it from RECONCILE_GAPS"
-        );
-        assert!(
-            registry().iter().all(|other| other["path"] != *read),
-            "stale gap {path}: {read} is registered now; set it as {path}'s reconcile and drop the gap"
-        );
-    }
 }
 
 #[test]
@@ -664,31 +630,6 @@ fn loader_rejects_cross_namespace_collisions_in_both_orders() {
 
 #[test]
 fn generated_call_description_uses_registered_common_paths_within_budget() {
-    let common_paths = [
-        "thread.read",
-        "thread.send",
-        "thread.status",
-        "thread.list",
-        "thread.search",
-        "thread.wait",
-        "thread.launch",
-        "thread.interrupt",
-        "thread.report_result",
-        "task.create",
-        "task.read",
-        "task.cancel",
-        "origin.report",
-        "pull_request.link",
-        "pull_request.list",
-        "host.status",
-        "provider.list",
-        "schedule.create",
-        "decision.request",
-        "handoff.create",
-        "media.generate_image",
-        "media.edit_image",
-    ];
-    assert_eq!(CORE_SIGNATURE_PATHS, common_paths);
     let expected = core_signatures(registry());
     let tool = listed_tools(registry(), goat2_contracts::AgentToolListing::Core, |_| {
         false

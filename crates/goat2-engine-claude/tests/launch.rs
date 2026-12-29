@@ -9,6 +9,21 @@ use goat2_engine_claude::launch::{
     build_launch,
 };
 
+fn request<'a>(
+    cwd: &'a str,
+    model: &'a CompiledModel,
+    identity: &'a SessionIdentity,
+) -> LaunchRequest<'a> {
+    LaunchRequest {
+        cwd,
+        model,
+        identity,
+        permission_mode: PermissionMode::Default,
+        mcp_url: None,
+        subagents: SubagentPolicy::Default,
+    }
+}
+
 fn args(launch: &goat2_engine_claude::process::Launch) -> Vec<String> {
     launch
         .args
@@ -71,12 +86,8 @@ fn full_access_launches_and_resumes_with_bypass_permissions() {
             let (launch, _, mode) = build_launch(
                 &LaunchOptions::default(),
                 &LaunchRequest {
-                    cwd: "/tmp",
-                    model: &model,
                     permission_mode: PermissionMode::for_runtime_mode(runtime),
-                    identity: &identity,
-                    mcp_url: None,
-                    subagents: SubagentPolicy::Default,
+                    ..request("/tmp", &model, &identity)
                 },
             )
             .unwrap();
@@ -114,12 +125,8 @@ fn argv_follows_the_sdk_order_and_options() {
     let (launch, folds, mode) = build_launch(
         &LaunchOptions::default(),
         &LaunchRequest {
-            cwd: "/tmp",
-            model: &model,
-            permission_mode: PermissionMode::Default,
-            identity: &identity,
             mcp_url: Some("http://127.0.0.1:4555/mcp"),
-            subagents: SubagentPolicy::Default,
+            ..request("/tmp", &model, &identity)
         },
     )
     .unwrap();
@@ -205,12 +212,8 @@ fn thinking_off_drops_summaries() {
     let (launch, _, _) = build_launch(
         &LaunchOptions::default(),
         &LaunchRequest {
-            cwd: "",
-            model: &model,
             permission_mode: PermissionMode::BypassPermissions,
-            identity: &identity,
-            mcp_url: None,
-            subagents: SubagentPolicy::Default,
+            ..request("", &model, &identity)
         },
     )
     .unwrap();
@@ -282,12 +285,8 @@ fn launch_arguments_never_widen_the_threads_mode() {
         let (launch, _, mode) = build_launch(
             &options,
             &LaunchRequest {
-                cwd: "",
-                model: &model,
                 permission_mode: asked,
-                identity: &identity,
-                mcp_url: None,
-                subagents: SubagentPolicy::Default,
+                ..request("", &model, &identity)
             },
         )
         .unwrap();
@@ -334,18 +333,7 @@ fn launch_args_fold_like_v1() {
     let model = model(None);
     let identity = SessionIdentity::New("s".into());
     let cwd = dir.display().to_string();
-    let (launch, folds, mode) = build_launch(
-        &options,
-        &LaunchRequest {
-            cwd: &cwd,
-            model: &model,
-            permission_mode: PermissionMode::Default,
-            identity: &identity,
-            mcp_url: None,
-            subagents: SubagentPolicy::Default,
-        },
-    )
-    .unwrap();
+    let (launch, folds, mode) = build_launch(&options, &request(&cwd, &model, &identity)).unwrap();
     assert_eq!(
         folds.append_system_prompt,
         vec!["From file".to_string(), "From flag".to_string()]
@@ -369,18 +357,7 @@ fn launch_args_fold_like_v1() {
         launch_args: vec!["--append-system-prompt-file".into(), "nope.md".into()],
         ..LaunchOptions::default()
     };
-    let error = build_launch(
-        &missing,
-        &LaunchRequest {
-            cwd: &cwd,
-            model: &model,
-            permission_mode: PermissionMode::Default,
-            identity: &identity,
-            mcp_url: None,
-            subagents: SubagentPolicy::Default,
-        },
-    )
-    .unwrap_err();
+    let error = build_launch(&missing, &request(&cwd, &model, &identity)).unwrap_err();
     assert!(
         error.starts_with("Claude could not read the --append-system-prompt-file launch argument"),
         "{error}"
@@ -469,18 +446,7 @@ fn auto_compact_window_env_folds_into_settings_and_preserves_user_keys() {
         env: vec![("CLAUDE_CODE_AUTO_COMPACT_WINDOW".into(), "300000".into())],
         ..LaunchOptions::default()
     };
-    let (launch, folds, _) = build_launch(
-        &options,
-        &LaunchRequest {
-            cwd: "/tmp",
-            model: &model,
-            permission_mode: PermissionMode::Default,
-            identity: &identity,
-            mcp_url: None,
-            subagents: SubagentPolicy::Default,
-        },
-    )
-    .unwrap();
+    let (launch, folds, _) = build_launch(&options, &request("/tmp", &model, &identity)).unwrap();
     let argv = args(&launch);
     let settings_at = argv.iter().position(|a| a == "--settings").unwrap();
     let settings: serde_json::Value = serde_json::from_str(&argv[settings_at + 1]).unwrap();
@@ -510,18 +476,8 @@ fn auto_compact_window_env_folds_into_settings_and_preserves_user_keys() {
         env: vec![("CLAUDE_CODE_AUTO_COMPACT_WINDOW".into(), "99999".into())],
         ..LaunchOptions::default()
     };
-    let (invalid_launch, invalid_folds, _) = build_launch(
-        &invalid_options,
-        &LaunchRequest {
-            cwd: "/tmp",
-            model: &model,
-            permission_mode: PermissionMode::Default,
-            identity: &identity,
-            mcp_url: None,
-            subagents: SubagentPolicy::Default,
-        },
-    )
-    .unwrap();
+    let (invalid_launch, invalid_folds, _) =
+        build_launch(&invalid_options, &request("/tmp", &model, &identity)).unwrap();
     let invalid_argv = args(&invalid_launch);
     let invalid_at = invalid_argv.iter().position(|a| a == "--settings").unwrap();
     let invalid_settings: serde_json::Value =
@@ -541,14 +497,7 @@ fn default_effort_omits_effort_flag() {
         let identity = SessionIdentity::New("s-default-effort".into());
         let (launch, _, _) = build_launch(
             &LaunchOptions::default(),
-            &LaunchRequest {
-                cwd: "/tmp",
-                model: &compiled,
-                permission_mode: PermissionMode::Default,
-                identity: &identity,
-                mcp_url: None,
-                subagents: SubagentPolicy::Default,
-            },
+            &request("/tmp", &compiled, &identity),
         )
         .unwrap();
         let argv = args(&launch);
@@ -570,12 +519,8 @@ fn subagent_policy_shapes_the_launch_like_v1() {
         build_launch(
             &LaunchOptions::default(),
             &LaunchRequest {
-                cwd: "/tmp",
-                model: &model,
-                permission_mode: PermissionMode::Default,
-                identity: &identity,
-                mcp_url: None,
                 subagents,
+                ..request("/tmp", &model, &identity)
             },
         )
         .unwrap()
@@ -679,18 +624,8 @@ fn tool_search_override_reads_launch_settings_then_files_then_env() {
     let model = model(None);
     let identity = SessionIdentity::New("s-toolsearch".into());
     let settings_env = |options: &LaunchOptions| {
-        let (launch, _, _) = build_launch(
-            options,
-            &LaunchRequest {
-                cwd: cwd.to_str().unwrap(),
-                model: &model,
-                permission_mode: PermissionMode::Default,
-                identity: &identity,
-                mcp_url: None,
-                subagents: SubagentPolicy::Default,
-            },
-        )
-        .unwrap();
+        let (launch, _, _) =
+            build_launch(options, &request(cwd.to_str().unwrap(), &model, &identity)).unwrap();
         let argv = args(&launch);
         argv.iter()
             .position(|a| a == "--settings")
@@ -754,12 +689,8 @@ fn read_only_dirs_deny_edits_and_keep_the_persons_rules() {
     let (launch, _, _) = build_launch(
         &options,
         &LaunchRequest {
-            cwd: "/tmp",
-            model: &model,
             permission_mode: PermissionMode::AcceptEdits,
-            identity: &identity,
-            mcp_url: None,
-            subagents: SubagentPolicy::Default,
+            ..request("/tmp", &model, &identity)
         },
     )
     .unwrap();
@@ -928,12 +859,8 @@ fn fresh_and_resumed_launches_keep_mcp_nonblocking_unless_overridden() {
         let (launch, _, _) = build_launch(
             &LaunchOptions::default(),
             &LaunchRequest {
-                cwd: "/tmp",
-                model: &model,
-                permission_mode: PermissionMode::Default,
-                identity: &identity,
                 mcp_url: Some("http://127.0.0.1:4242/mcp"),
-                subagents: SubagentPolicy::Default,
+                ..request("/tmp", &model, &identity)
             },
         )
         .unwrap();
@@ -971,18 +898,7 @@ fn fresh_and_resumed_launches_keep_mcp_nonblocking_unless_overridden() {
             env: vec![("MCP_CONNECTION_NONBLOCKING".into(), "0".into())],
             ..LaunchOptions::default()
         };
-        let (overridden, _, _) = build_launch(
-            &opts,
-            &LaunchRequest {
-                cwd: "/tmp",
-                model: &model,
-                permission_mode: PermissionMode::Default,
-                identity: &identity,
-                mcp_url: None,
-                subagents: SubagentPolicy::Default,
-            },
-        )
-        .unwrap();
+        let (overridden, _, _) = build_launch(&opts, &request("/tmp", &model, &identity)).unwrap();
         let vals: Vec<_> = overridden
             .env_set
             .iter()

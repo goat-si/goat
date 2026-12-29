@@ -13,6 +13,14 @@ use crate::seam::Backend;
 use crate::v2::test_support::RecordingSink;
 use crate::v2::timing::Signal;
 
+pub(super) async fn start_held_turn(session: &super::Session) {
+    assert_eq!(
+        status(&session.start_turn(input("i", "hold"), settings()).await),
+        "accepted"
+    );
+    tick().await;
+}
+
 pub(super) fn active(fake: &Fake, value: Value) {
     fake.with(|st| st.active = serde_json::from_value(value).unwrap());
 }
@@ -101,11 +109,7 @@ async fn an_unconfirmed_child_interruption_fails_the_session_instead_of_claiming
 async fn reconnect_recovers_a_newly_created_child_from_running_tool_history() {
     let fake = Fake::new().await;
     let (sink, session) = instant_session(&fake).await;
-    assert_eq!(
-        status(&session.start_turn(input("i", "hold"), settings()).await),
-        "accepted"
-    );
-    tick().await;
+    start_held_turn(&session).await;
     let prompt = prompt_id(&fake);
     active(
         &fake,
@@ -145,11 +149,7 @@ async fn reconnect_recovers_a_newly_created_child_from_running_tool_history() {
 async fn reconnect_restores_completed_compaction_and_invalidates_earlier_usage() {
     let fake = Fake::new().await;
     let (sink, session) = instant_session(&fake).await;
-    assert_eq!(
-        status(&session.start_turn(input("i", "hold"), settings()).await),
-        "accepted"
-    );
-    tick().await;
+    start_held_turn(&session).await;
     let prompt = prompt_id(&fake);
     fake.emit("session.step.ended", json!({"sessionID": me(), "assistantMessageID": "m", "tokens": {"input": 7, "output": 8, "reasoning": 2, "cache": {"read": 3, "write": 4}}}));
     tick().await;
@@ -282,11 +282,7 @@ async fn the_child_stop_confirmation_deadline_fails_the_session_visibly() {
 async fn reconnect_discovers_an_active_child_even_before_tool_metadata_names_it() {
     let fake = Fake::new().await;
     let (sink, session) = instant_session(&fake).await;
-    assert_eq!(
-        status(&session.start_turn(input("i", "hold"), settings()).await),
-        "accepted"
-    );
-    tick().await;
+    start_held_turn(&session).await;
     let prompt = prompt_id(&fake);
     active(
         &fake,
@@ -326,11 +322,7 @@ async fn reconnect_discovers_an_active_child_even_before_tool_metadata_names_it(
 async fn each_todowrite_call_publishes_one_uniquely_keyed_snapshot() {
     let fake = Fake::new().await;
     let (sink, session) = open(&fake).await;
-    assert_eq!(
-        status(&session.start_turn(input("i", "hold"), settings()).await),
-        "accepted"
-    );
-    tick().await;
+    start_held_turn(&session).await;
     for (id, state) in [("todo-a", "in_progress"), ("todo-b", "completed")] {
         fake.emit(
             "session.tool.input.started",
@@ -376,11 +368,7 @@ async fn each_todowrite_call_publishes_one_uniquely_keyed_snapshot() {
 async fn reconnect_buffers_new_execution_activity_before_applying_an_older_idle_snapshot() {
     let fake = Fake::new().await;
     let (sink, session) = instant_session(&fake).await;
-    assert_eq!(
-        status(&session.start_turn(input("i", "hold"), settings()).await),
-        "accepted"
-    );
-    tick().await;
+    start_held_turn(&session).await;
     let prompt = prompt_id(&fake);
     fake.with(|st| {
         st.history = vec![
@@ -411,11 +399,7 @@ async fn reconnect_buffers_new_execution_activity_before_applying_an_older_idle_
 async fn reconnect_backfill_and_buffered_compaction_events_yield_one_completed_item() {
     let fake = Fake::new().await;
     let (sink, session) = instant_session(&fake).await;
-    assert_eq!(
-        status(&session.start_turn(input("i", "hold"), settings()).await),
-        "accepted"
-    );
-    tick().await;
+    start_held_turn(&session).await;
     let prompt = prompt_id(&fake);
     active(&fake, json!({me(): {"type": "running"}}));
     fake.with(|st| {
@@ -493,11 +477,7 @@ async fn a_child_restarted_during_root_interruption_is_stopped_again() {
 async fn a_replayed_terminal_waits_for_a_later_buffered_execution_start() {
     let fake = Fake::new().await;
     let (sink, session) = instant_session(&fake).await;
-    assert_eq!(
-        status(&session.start_turn(input("i", "hold"), settings()).await),
-        "accepted"
-    );
-    tick().await;
+    start_held_turn(&session).await;
     let prompt = prompt_id(&fake);
     fake.with(|st| {
         st.history = vec![
@@ -525,11 +505,7 @@ async fn a_replayed_terminal_waits_for_a_later_buffered_execution_start() {
 async fn a_completed_subagent_recovered_from_history_is_not_reopened_by_replayed_tool_events() {
     let fake = Fake::new().await;
     let (sink, session) = instant_session(&fake).await;
-    assert_eq!(
-        status(&session.start_turn(input("i", "hold"), settings()).await),
-        "accepted"
-    );
-    tick().await;
+    start_held_turn(&session).await;
     let prompt = prompt_id(&fake);
     active(&fake, json!({me(): {"type": "running"}}));
     fake.with(|st| {
@@ -574,11 +550,7 @@ async fn a_completed_subagent_recovered_from_history_is_not_reopened_by_replayed
 async fn conflicting_terminal_text_during_replay_fails_the_owning_session_visibly() {
     let fake = Fake::new().await;
     let (sink, session) = instant_session(&fake).await;
-    assert_eq!(
-        status(&session.start_turn(input("i", "hold"), settings()).await),
-        "accepted"
-    );
-    tick().await;
+    start_held_turn(&session).await;
     let prompt = prompt_id(&fake);
     active(&fake, json!({me(): {"type": "running"}}));
     fake.with(|st| {

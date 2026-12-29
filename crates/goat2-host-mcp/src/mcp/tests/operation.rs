@@ -66,9 +66,6 @@ async fn self_settling_operation_is_refused_before_reservation_or_work() {
         .unwrap();
     assert_eq!(count, 0);
 }
-async fn invoke(url: &str, caller: &str, path: &str, args: Value) -> Value {
-    call(url, caller, "goat_call", json!({"path":path,"args":args})).await
-}
 fn token(result: &Value) -> &str {
     result["meta"]["operation"]["operationId"].as_str().unwrap()
 }

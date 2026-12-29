@@ -363,21 +363,23 @@ async fn phone_clipboard_enforces_capability_scope_and_sensitive_surface_fences(
     assert_eq!(wo.frame["value"]["readErr"], "clipboard_scope_denied");
     assert_eq!(driver.clipboard_writes(), vec!["safe-value-99".to_owned()]);
 
-    // 4. ReadWrite still refuses on locked, curtained, or protected Chinese banking app.
-    phone_engine.set_clipboard_scope(ClipboardCapabilityScope::ReadWrite);
-    driver.set_foreground_bundle(Some("com.eg.android.AlipayGphone".to_owned()));
-    let on_alipay = run_cell(
-        &supervisor,
-        "t-clip-1",
-        "turn-1",
-        "cell-4",
-        r#"
+    let read_clipboard = |cell_id: &'static str| {
+        run_cell(
+            &supervisor,
+            "t-clip-1",
+            "turn-1",
+            cell_id,
+            r#"
             const phone = await screen.phone();
             try { await phone.clipboard({ action: 'read' }); return { ok: true }; }
             catch (e) { return { ok: false, code: e.code }; }
         "#,
-    )
-    .await;
+        )
+    };
+    // 4. ReadWrite still refuses on locked, curtained, or protected Chinese banking app.
+    phone_engine.set_clipboard_scope(ClipboardCapabilityScope::ReadWrite);
+    driver.set_foreground_bundle(Some("com.eg.android.AlipayGphone".to_owned()));
+    let on_alipay = read_clipboard("cell-4").await;
     assert_eq!(
         on_alipay.frame["value"],
         json!({ "ok": false, "code": "hard_denied_app" })
@@ -385,18 +387,7 @@ async fn phone_clipboard_enforces_capability_scope_and_sensitive_surface_fences(
 
     driver.set_foreground_bundle(Some("com.apple.mobilesafari".to_owned()));
     driver.set_locked(true);
-    let locked_clip = run_cell(
-        &supervisor,
-        "t-clip-1",
-        "turn-1",
-        "cell-5",
-        r#"
-            const phone = await screen.phone();
-            try { await phone.clipboard({ action: 'read' }); return { ok: true }; }
-            catch (e) { return { ok: false, code: e.code }; }
-        "#,
-    )
-    .await;
+    let locked_clip = read_clipboard("cell-5").await;
     assert_eq!(
         locked_clip.frame["value"],
         json!({ "ok": false, "code": "device_locked" })
@@ -404,18 +395,7 @@ async fn phone_clipboard_enforces_capability_scope_and_sensitive_surface_fences(
 
     driver.set_locked(false);
     let hold = adapter.privacy_curtain().acquire_device_hold(&device_id);
-    let curtained_clip = run_cell(
-        &supervisor,
-        "t-clip-1",
-        "turn-1",
-        "cell-6",
-        r#"
-            const phone = await screen.phone();
-            try { await phone.clipboard({ action: 'read' }); return { ok: true }; }
-            catch (e) { return { ok: false, code: e.code }; }
-        "#,
-    )
-    .await;
+    let curtained_clip = read_clipboard("cell-6").await;
     assert_eq!(
         curtained_clip.frame["value"],
         json!({ "ok": false, "code": "privacy_curtain_active" })

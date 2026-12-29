@@ -1,6 +1,9 @@
 //! Drift check for packages/contracts-rs. `GOAT2_CONTRACTS_BLESS=1` rewrites the owned files.
 
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
+
+static GENERATED: LazyLock<Files> = LazyLock::new(|| codegen::render_all().expect("render"));
 
 use goat2_contracts::codegen::{self, FIXTURE_TS, Files, OWNED_DIRS, ROOTS, SCHEMA_DIR, TS_DIR};
 
@@ -32,14 +35,14 @@ fn committed(root: &Path) -> Files {
 #[test]
 fn generated_artifacts_are_current() {
     let root = repo_root();
-    let expected = codegen::render_all().expect("render");
+    let expected = &*GENERATED;
     let actual = committed(&root);
 
     if std::env::var("GOAT2_CONTRACTS_BLESS").as_deref() == Ok("1") {
         for stale in actual.keys().filter(|p| !expected.contains_key(*p)) {
             std::fs::remove_file(root.join(stale)).expect("remove stale file");
         }
-        for (path, text) in &expected {
+        for (path, text) in expected {
             let target = root.join(path);
             std::fs::create_dir_all(target.parent().expect("parent")).expect("mkdir");
             if actual.get(path) != Some(text) {
@@ -70,15 +73,12 @@ fn generated_artifacts_are_current() {
 
 #[test]
 fn generation_is_deterministic() {
-    assert_eq!(
-        codegen::render_all().unwrap(),
-        codegen::render_all().unwrap()
-    );
+    assert_eq!(*GENERATED, codegen::render_all().unwrap());
 }
 
 #[test]
 fn every_root_has_typescript_schema_and_index_export() {
-    let files = codegen::render_all().unwrap();
+    let files = &*GENERATED;
     let index = &files[&format!("{TS_DIR}/index.ts")];
     for root in ROOTS {
         assert!(
@@ -98,7 +98,7 @@ fn every_root_has_typescript_schema_and_index_export() {
 
 #[test]
 fn pull_request_create_exports_strict_input_and_summary_result() {
-    let files = codegen::render_typescript().unwrap();
+    let files = &*GENERATED;
     let input = files
         .get(&format!("{TS_DIR}/PullRequestCreateMcpInput.ts"))
         .expect("pull_request.create input");
@@ -121,8 +121,23 @@ fn pull_request_create_exports_strict_input_and_summary_result() {
 
 #[test]
 fn typescript_output_has_the_wire_shape() {
-    let files = codegen::render_typescript().unwrap();
-    let ts = |name: &str| files[&format!("{TS_DIR}/{name}.ts")].clone();
+    let files = &*GENERATED;
+    let ts = |name: &str| &files[&format!("{TS_DIR}/{name}.ts")];
+    assert!(ts("HostPressure").contains("loadPerCore: number | null"));
+    assert!(ts("HostPressure").contains("eventLoopDelayMs: number | null"));
+    assert!(ts("HostAdmission").contains("maxRuns: number | null"));
+    assert!(ts("BotProfile").contains("archivedAt?: string"));
+    assert!(ts("TurnCheckpoint").contains("reverted?: boolean"));
+    for field in [
+        "checkpointRevertMarkers?: boolean",
+        "fleetUsage?: boolean",
+        "\"type\": \"fleet_usage_delta\"",
+    ] {
+        assert!(ts("HostFrame").contains(field), "missing {field}");
+    }
+    for tag in ["\"archive_bot\"", "\"restore_bot\"", "\"delete_bot\""] {
+        assert!(ts("ClientFrame").contains(tag), "missing {tag}");
+    }
     let host = ts("HostFrame");
     assert!(!host.contains("Box"), "Box must not leak into TypeScript");
     assert!(host.contains("card: ThreadCard") && host.contains("line: LogLine"));
@@ -157,7 +172,7 @@ fn typescript_output_has_the_wire_shape() {
 
 #[test]
 fn schemas_bound_u64_to_safe_integers() {
-    let files = codegen::render_json_schemas();
+    let files = &*GENERATED;
     let line = &files[&format!("{SCHEMA_DIR}/LogLine.schema.json")];
     assert!(line.contains("\"format\": \"uint64\""));
     assert!(line.contains("\"maximum\": 9007199254740991"));
@@ -165,7 +180,7 @@ fn schemas_bound_u64_to_safe_integers() {
 
 #[test]
 fn command_typescript_uses_closed_enums() {
-    let files = codegen::render_typescript().unwrap();
+    let files = &*GENERATED;
     let client = &files[&format!("{TS_DIR}/ClientFrame.ts")];
     for name in [
         "InputModeKnown",
@@ -189,5 +204,70 @@ fn command_typescript_uses_closed_enums() {
     ] {
         let ts = &files[&format!("{TS_DIR}/{name}.ts")];
         assert!(!ts.contains("string & {}"), "{name} is open: {ts}");
+    }
+}
+
+#[test]
+fn typescript_uses_number_not_bigint_for_memory_counters() {
+    let files = &*GENERATED;
+    for name in [
+        "MemoryFileEntry",
+        "MemoryFileDocument",
+        "MemorySearchHit",
+        "MemoryBudgetSnapshot",
+        "MemorySyncOp",
+        "MemorySyncStatusSnapshot",
+        "MemoryVersionVector",
+        "MemoryHlc",
+    ] {
+        let ts = &files[&format!("{TS_DIR}/{name}.ts")];
+        assert!(
+            !ts.contains("bigint"),
+            "{name}.ts leaked bigint instead of number:\n{ts}"
+        );
+    }
+    assert!(files.contains_key(&format!("{TS_DIR}/MemoryAccessCeiling.ts")));
+}
+
+#[test]
+fn the_typescript_bindings_mark_every_addition_optional() {
+    let files = &*GENERATED;
+    let ts = |name: &str| &files[&format!("{TS_DIR}/{name}.ts")];
+    for (file, fields) in [
+        (
+            "ScheduledTaskView",
+            &[
+                "semanticFilter?:",
+                "deliveryMode?:",
+                "postTemplate?:",
+                "previousSecretGraceUntil?:",
+                "publicRouteActive?:",
+                "publicRouteStatus?:",
+            ][..],
+        ),
+        (
+            "ScheduledTaskWebhookDelivery",
+            &[
+                "filterReason?:",
+                "ingressRejected?:",
+                "httpStatus?:",
+                "replayOfDeliveryId?:",
+            ][..],
+        ),
+        ("ScheduledTaskWebhookDedupe", &["coalesceMode?:"][..]),
+        ("RotateWebhookTokenResult", &["graceUntil?:"][..]),
+        (
+            "ScheduledTaskSchedule",
+            &["semanticFilter?:", "deliveryMode?:", "postTemplate?:"][..],
+        ),
+        (
+            "ClientFrame",
+            &["expiresAt?:", "gracePeriodSeconds?:", "payloadOverride?:"][..],
+        ),
+    ] {
+        let text = ts(file);
+        for field in fields {
+            assert!(text.contains(field), "{file} {field}");
+        }
     }
 }

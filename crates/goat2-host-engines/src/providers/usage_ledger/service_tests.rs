@@ -53,6 +53,21 @@ async fn service_zero_startup_stall_and_background_subscribe_and_query() {
     svc.shutdown();
 }
 
+fn pause_after_read(
+    svc: &UsageLedgerService,
+) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
+    let (read_tx, read_rx) = std::sync::mpsc::channel::<()>();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    *svc.inner
+        .scan_gate
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = Some(Box::new(move || {
+        let _ = read_tx.send(());
+        let _ = release_rx.recv_timeout(Duration::from_secs(10));
+    }));
+    (read_rx, release_tx)
+}
+
 /// A fresh query must observe a session written before it was called, even when a background
 /// scan that read the disk before that write is still in flight.
 #[tokio::test]
@@ -64,15 +79,7 @@ async fn fresh_query_does_not_join_a_scan_that_read_the_disk_before_it() {
 
     let cfg = UsageLedgerConfig::new(home.path(), Some(data.path().to_path_buf()));
     let svc = UsageLedgerService::with_refresh_interval(cfg, Duration::from_secs(60));
-    let (read_tx, read_rx) = std::sync::mpsc::channel::<()>();
-    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
-    *svc.inner
-        .scan_gate
-        .lock()
-        .unwrap_or_else(|e| e.into_inner()) = Some(Box::new(move || {
-        let _ = read_tx.send(());
-        let _ = release_rx.recv_timeout(Duration::from_secs(10));
-    }));
+    let (read_rx, release_tx) = pause_after_read(&svc);
 
     // The background scan started by subscribe reads sess-a, then parks before publishing.
     let rx = svc.subscribe();
@@ -113,15 +120,7 @@ async fn timed_out_fresh_query_still_refreshes_after_the_older_scan() {
 
     let cfg = UsageLedgerConfig::new(home.path(), Some(data.path().to_path_buf()));
     let svc = UsageLedgerService::with_refresh_interval(cfg, Duration::from_secs(60));
-    let (read_tx, read_rx) = std::sync::mpsc::channel::<()>();
-    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
-    *svc.inner
-        .scan_gate
-        .lock()
-        .unwrap_or_else(|e| e.into_inner()) = Some(Box::new(move || {
-        let _ = read_tx.send(());
-        let _ = release_rx.recv_timeout(Duration::from_secs(10));
-    }));
+    let (read_rx, release_tx) = pause_after_read(&svc);
 
     // A first-load query owns a scan that reads sess-a, then parks before publishing.
     let first_load = tokio::spawn({
@@ -519,15 +518,7 @@ async fn a_timed_out_cold_query_still_finishes_and_persists_its_scan() {
 
     let cfg = UsageLedgerConfig::new(home.path(), Some(data.path().to_path_buf()));
     let svc = UsageLedgerService::with_refresh_interval(cfg.clone(), Duration::from_secs(60));
-    let (read_tx, read_rx) = std::sync::mpsc::channel::<()>();
-    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
-    *svc.inner
-        .scan_gate
-        .lock()
-        .unwrap_or_else(|e| e.into_inner()) = Some(Box::new(move || {
-        let _ = read_tx.send(());
-        let _ = release_rx.recv_timeout(Duration::from_secs(10));
-    }));
+    let (read_rx, release_tx) = pause_after_read(&svc);
 
     let cold = tokio::spawn({
         let svc = svc.clone();

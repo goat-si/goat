@@ -1,13 +1,12 @@
 use super::*;
-use std::collections::HashSet;
 use std::sync::Arc;
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 
-use crate::api::{CardUpdate, Command, CommandReply, StreamingItem, ThreadLive, WsHost};
+use crate::api::{Command, CommandReply, WsHost};
 use crate::mcp::remote_dispatch::{OpenedPeerStream, PeerDialer};
 use crate::ws::peer::{Peer, PeerAccess, PeerIo, peer_io, peer_router, serve_peers};
-use goat2_contracts::{BotProfile, MachineRef, ThreadId};
+use goat2_contracts::{BotProfile, MachineRef};
 use std::collections::BTreeSet;
 
 const TINY_PNG: &[u8] = &[
@@ -27,28 +26,10 @@ struct StubWsHost {
 
 #[async_trait::async_trait]
 impl WsHost for StubWsHost {
-    fn watch_attention(&self) -> tokio::sync::watch::Receiver<u64> {
-        tokio::sync::watch::channel(0).1
-    }
-
-    fn watch_host_status(&self) -> tokio::sync::watch::Receiver<u64> {
-        tokio::sync::watch::channel(0).1
-    }
+    crate::empty_status_feeds!();
 
     fn watch_settings(&self) -> tokio::sync::watch::Receiver<goat2_contracts::HostSettings> {
         tokio::sync::watch::channel(goat2_contracts::HostSettings::default()).1
-    }
-
-    fn watch_project_clones(
-        &self,
-    ) -> tokio::sync::watch::Receiver<Vec<goat2_contracts::ProjectCloneSnapshot>> {
-        tokio::sync::watch::channel(Vec::new()).1
-    }
-
-    fn watch_projects(
-        &self,
-    ) -> Result<tokio::sync::watch::Receiver<Vec<goat2_contracts::Project>>, String> {
-        Ok(tokio::sync::watch::channel(Vec::new()).1)
     }
 
     fn ui_token(&self) -> String {
@@ -60,27 +41,8 @@ impl WsHost for StubWsHost {
     fn bots(&self) -> Vec<BotProfile> {
         Vec::new()
     }
-    fn watch_cards(&self) -> tokio::sync::broadcast::Receiver<CardUpdate> {
-        tokio::sync::broadcast::channel(1).1
-    }
-    fn watch_thread(
-        &self,
-        _: &ThreadId,
-    ) -> (
-        tokio::sync::broadcast::Receiver<ThreadLive>,
-        Vec<StreamingItem>,
-    ) {
-        (tokio::sync::broadcast::channel(1).1, Vec::new())
-    }
-    fn live_streams(&self, _: &ThreadId, _: &[u64]) -> HashSet<u64> {
-        HashSet::new()
-    }
-    fn running_items(&self, _: &ThreadId) -> Vec<Arc<goat2_contracts::TurnItem>> {
-        Vec::new()
-    }
-    fn item_is_running(&self, _: &ThreadId, _: &Arc<goat2_contracts::TurnItem>) -> bool {
-        false
-    }
+    crate::empty_thread_feeds!();
+    crate::no_running_items!();
     fn files_internal_dir(&self) -> Option<PathBuf> {
         Some(self.data_dir.clone())
     }

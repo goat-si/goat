@@ -194,6 +194,47 @@ async fn spawn_mock_ws(
     (format!("ws://{addr}/ws"), handle)
 }
 
+fn caught_up(sub_id: &str, thread: &str, seq: u64) -> HostFrame {
+    HostFrame::ThreadCaughtUp {
+        machine: None,
+        sub_id: sub_id.to_owned(),
+        thread_id: ThreadId(thread.to_owned()),
+        cursor: ThreadCursor {
+            epoch: Epoch("e1".to_owned()),
+            seq,
+        },
+        inherited_history: None,
+        native_agents: vec![],
+        native_agents_truncated: 0,
+        native_agents_from: None,
+        last_settled_turn_id: None,
+        replay_rule: 1,
+        card: None,
+        fold: None,
+        folded_turns: vec![],
+        replay_gap: None,
+    }
+}
+
+fn finished(sub_id: &str, thread: &str, seq: u64, run: &str) -> HostFrame {
+    HostFrame::ThreadEvent {
+        machine: None,
+        sub_id: sub_id.to_owned(),
+        thread_id: ThreadId(thread.to_owned()),
+        line: Box::new(make_line(
+            seq,
+            LogEvent::RunFinished(RunFinished {
+                run_id: RunId(run.to_owned()),
+                outcome: RunOutcome::Completed,
+                stopped_by: None,
+                reason: None,
+                token_usage: None,
+                model_unavailable: None,
+            }),
+        )),
+    }
+}
+
 #[tokio::test]
 async fn live_ws_wait_handles_replay_live_finish_streaming_and_secret_scrubbing() {
     let secret = "goat_cli_supersecret_token_99999";
@@ -216,47 +257,14 @@ async fn live_ws_wait_handles_replay_live_finish_streaming_and_secret_scrubbing(
                     }),
                 )],
             },
-            HostFrame::ThreadCaughtUp {
-                machine: None,
-                sub_id: sub_id.clone(),
-                thread_id: ThreadId("thr-live".to_owned()),
-                cursor: ThreadCursor {
-                    epoch: Epoch("e1".to_owned()),
-                    seq: 5,
-                },
-                inherited_history: None,
-                native_agents: vec![],
-                native_agents_truncated: 0,
-                native_agents_from: None,
-                last_settled_turn_id: None,
-                replay_rule: 1,
-                card: None,
-                fold: None,
-                folded_turns: vec![],
-                replay_gap: None,
-            },
+            caught_up(&sub_id, "thr-live", 5),
             HostFrame::ThreadEvent {
                 machine: None,
                 sub_id: sub_id.clone(),
                 thread_id: ThreadId("thr-live".to_owned()),
                 line: Box::new(make_answer_line(6, &format!("Done with token {secret}"))),
             },
-            HostFrame::ThreadEvent {
-                machine: None,
-                sub_id,
-                thread_id: ThreadId("thr-live".to_owned()),
-                line: Box::new(make_line(
-                    7,
-                    LogEvent::RunFinished(RunFinished {
-                        run_id: RunId("run-1".to_owned()),
-                        outcome: RunOutcome::Completed,
-                        stopped_by: None,
-                        reason: None,
-                        token_usage: None,
-                        model_unavailable: None,
-                    }),
-                )),
-            },
+            finished(&sub_id, "thr-live", 7, "run-1"),
         ]
     })
     .await;
@@ -357,25 +365,7 @@ async fn live_ws_wait_returns_exit_2_on_blocking_approval_and_exit_1_on_missing_
                     )),
                 )),
             },
-            HostFrame::ThreadCaughtUp {
-                machine: None,
-                sub_id,
-                thread_id: ThreadId("thr-ask".to_owned()),
-                cursor: ThreadCursor {
-                    epoch: Epoch("e1".to_owned()),
-                    seq: 1,
-                },
-                inherited_history: None,
-                native_agents: vec![],
-                native_agents_truncated: 0,
-                native_agents_from: None,
-                last_settled_turn_id: None,
-                replay_rule: 1,
-                card: None,
-                fold: None,
-                folded_turns: vec![],
-                replay_gap: None,
-            },
+            caught_up(&sub_id, "thr-ask", 1),
         ]
     })
     .await;
@@ -424,41 +414,8 @@ async fn live_ws_wait_returns_exit_2_on_blocking_approval_and_exit_1_on_missing_
 async fn live_ws_wait_after_seq_waits_for_finish_strictly_greater_than_after_seq() {
     let (ws_url, _server) = spawn_mock_ws(|sub_id| {
         vec![
-            HostFrame::ThreadEvent {
-                machine: None,
-                sub_id: sub_id.clone(),
-                thread_id: ThreadId("thr-race".to_owned()),
-                line: Box::new(make_line(
-                    10,
-                    LogEvent::RunFinished(RunFinished {
-                        run_id: RunId("run-old".to_owned()),
-                        outcome: RunOutcome::Completed,
-                        stopped_by: None,
-                        reason: None,
-                        token_usage: None,
-                        model_unavailable: None,
-                    }),
-                )),
-            },
-            HostFrame::ThreadCaughtUp {
-                machine: None,
-                sub_id: sub_id.clone(),
-                thread_id: ThreadId("thr-race".to_owned()),
-                cursor: ThreadCursor {
-                    epoch: Epoch("e1".to_owned()),
-                    seq: 10,
-                },
-                inherited_history: None,
-                native_agents: vec![],
-                native_agents_truncated: 0,
-                native_agents_from: None,
-                last_settled_turn_id: None,
-                replay_rule: 1,
-                card: None,
-                fold: None,
-                folded_turns: vec![],
-                replay_gap: None,
-            },
+            finished(&sub_id, "thr-race", 10, "run-old"),
+            caught_up(&sub_id, "thr-race", 10),
             // Live new run starts & finishes at seq 12 (> after_seq 10).
             HostFrame::ThreadEvent {
                 machine: None,
@@ -474,22 +431,7 @@ async fn live_ws_wait_after_seq_waits_for_finish_strictly_greater_than_after_seq
                     }),
                 )),
             },
-            HostFrame::ThreadEvent {
-                machine: None,
-                sub_id,
-                thread_id: ThreadId("thr-race".to_owned()),
-                line: Box::new(make_line(
-                    12,
-                    LogEvent::RunFinished(RunFinished {
-                        run_id: RunId("run-new".to_owned()),
-                        outcome: RunOutcome::Completed,
-                        stopped_by: None,
-                        reason: None,
-                        token_usage: None,
-                        model_unavailable: None,
-                    }),
-                )),
-            },
+            finished(&sub_id, "thr-race", 12, "run-new"),
         ]
     })
     .await;

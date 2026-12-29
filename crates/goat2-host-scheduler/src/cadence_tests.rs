@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use chrono::{TimeZone, Utc};
 use goat2_contracts::{
     ClientFrame, InputId, InputMode, LogEvent, ModelSelection, NotifyKind, RuntimeMode, ThreadId,
-    ThreadKind, UserNotified,
+    UserNotified,
 };
 
 use goat2_host_kit::push::sign::PushKind;
@@ -18,10 +18,9 @@ use goat2_host_ports::push::doorbell::Doorbell;
 use tokio::sync::broadcast;
 
 use crate::api::{ThreadLive, WsHost};
-use crate::core::{Host, HostOptions};
-use crate::engine::fake::{FakeEngine, FakeScript};
-use crate::stall::StallRecorder;
-use crate::store::LaneAStore;
+use crate::core::Host;
+use crate::engine::fake::FakeEngine;
+use crate::tests::{open_test_host as open_host, start_user_thread};
 
 use super::quiet::is_silent_reply;
 use super::{
@@ -83,63 +82,6 @@ fn window(start: &str, end: &str, timezone: Option<&str>, exact: bool) -> Stored
             timezone: timezone.map(str::to_owned),
         }),
     }
-}
-
-async fn open_host(auto_finish: bool) -> (tempfile::TempDir, Host, FakeEngine) {
-    let dir = tempfile::tempdir().unwrap();
-    let (store, _) = LaneAStore::open(dir.path()).unwrap();
-    let fake = FakeEngine::new(FakeScript {
-        auto_finish,
-        ..FakeScript::default()
-    });
-    let host = Host::open(
-        HostOptions::new(
-            dir.path().to_path_buf(),
-            1,
-            "tok".into(),
-            dir.path().display().to_string(),
-        )
-        .with_scheduler_runner(Arc::new(crate::SchedulerDispatch)),
-        Arc::new(store),
-        Arc::new(fake.clone()),
-        StallRecorder::open(dir.path()).unwrap(),
-    )
-    .unwrap();
-    host.set_mcp_url("http://127.0.0.1:1/mcp".into());
-    host.start(&[]).await.unwrap();
-    (dir, host, fake)
-}
-
-async fn start_user_thread(host: &Host, key: &str) -> ThreadId {
-    host.command(ClientFrame::StartThread {
-        additional_workspace_roots: None,
-        context_records: None,
-        interaction_mode: None,
-        attachments: None,
-        machine: None,
-        req_id: format!("req-{key}"),
-        client_request_id: format!("cid-{key}"),
-        kind: ThreadKind::User,
-        title: Some("Routine target".into()),
-        bot_id: None,
-        parent: None,
-        side_chat_of: None,
-        model_selection: Some(ModelSelection {
-            instance_id: "codex".into(),
-            model: "gpt-6-astra".into(),
-            options: None,
-        }),
-        runtime_mode: Some(RuntimeMode::FullAccess),
-        cwd: Some("/tmp".into()),
-        text: None,
-        mode: None,
-        workspace_strategy: None,
-        project_id: None,
-    })
-    .await
-    .unwrap()
-    .thread_id
-    .unwrap()
 }
 
 async fn wait_turn(fake: &FakeEngine, thread: &ThreadId) {

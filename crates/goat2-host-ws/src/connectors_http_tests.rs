@@ -2,7 +2,6 @@ use super::*;
 use crate::http_guard::{HttpGuard, HttpGuardConfig};
 use goat2_contracts::{ConnectorOnboardingState, ConnectorPlacement, ConnectorsSnapshot};
 use goat2_host_ports::connectors::provenance::{TurnProvenance, TurnProvenanceSource};
-use std::collections::HashSet;
 
 pub(super) struct FakeConnectorsHost {
     pub(super) svc: Arc<ConnectorService>,
@@ -15,6 +14,23 @@ pub(super) struct FakeConnectorsHost {
     pub(super) oauth: Option<Arc<dyn goat2_host_ports::mcp_oauth::McpOAuthApi>>,
     /// The settings cannot be saved.
     pub(super) refuses_servers: bool,
+}
+
+impl FakeConnectorsHost {
+    fn open(dir: &std::path::Path) -> Self {
+        let (store, _) = goat2_host_store::LaneAStore::open_unsynced(dir).expect("store");
+        Self {
+            svc: ConnectorService::open(dir).expect("open connector service"),
+            store: Arc::new(store),
+            bots: Default::default(),
+            upserted_mcp: Default::default(),
+            patched_mcp: Default::default(),
+            removed_mcp: Default::default(),
+            settings: Default::default(),
+            oauth: None,
+            refuses_servers: false,
+        }
+    }
 }
 
 #[async_trait::async_trait]
@@ -34,31 +50,8 @@ impl WsHost for FakeConnectorsHost {
     fn bots(&self) -> Vec<goat2_contracts::BotProfile> {
         self.bots.lock().unwrap().clone()
     }
-    fn watch_cards(&self) -> tokio::sync::broadcast::Receiver<goat2_host_ports::api::CardUpdate> {
-        tokio::sync::broadcast::channel(1).1
-    }
-    fn watch_thread(
-        &self,
-        _: &goat2_contracts::ThreadId,
-    ) -> (
-        tokio::sync::broadcast::Receiver<goat2_host_ports::api::ThreadLive>,
-        Vec<goat2_host_ports::api::StreamingItem>,
-    ) {
-        (tokio::sync::broadcast::channel(1).1, Vec::new())
-    }
-    fn live_streams(&self, _: &goat2_contracts::ThreadId, _: &[u64]) -> HashSet<u64> {
-        HashSet::new()
-    }
-    fn running_items(&self, _: &goat2_contracts::ThreadId) -> Vec<Arc<goat2_contracts::TurnItem>> {
-        Vec::new()
-    }
-    fn item_is_running(
-        &self,
-        _: &goat2_contracts::ThreadId,
-        _: &Arc<goat2_contracts::TurnItem>,
-    ) -> bool {
-        false
-    }
+    crate::empty_thread_feeds!();
+    crate::no_running_items!();
     async fn command(
         &self,
         frame: goat2_contracts::ClientFrame,
@@ -117,25 +110,10 @@ impl WsHost for FakeConnectorsHost {
             }),
         }
     }
-    fn watch_projects(
-        &self,
-    ) -> Result<tokio::sync::watch::Receiver<Vec<goat2_contracts::Project>>, String> {
-        Ok(tokio::sync::watch::channel(Vec::new()).1)
-    }
-    fn watch_project_clones(
-        &self,
-    ) -> tokio::sync::watch::Receiver<Vec<goat2_contracts::ProjectCloneSnapshot>> {
-        tokio::sync::watch::channel(Vec::new()).1
-    }
     fn watch_settings(&self) -> tokio::sync::watch::Receiver<goat2_contracts::HostSettings> {
         tokio::sync::watch::channel(self.settings.clone()).1
     }
-    fn watch_attention(&self) -> tokio::sync::watch::Receiver<u64> {
-        tokio::sync::watch::channel(0).1
-    }
-    fn watch_host_status(&self) -> tokio::sync::watch::Receiver<u64> {
-        tokio::sync::watch::channel(0).1
-    }
+    crate::empty_status_feeds!();
 }
 
 pub(super) async fn serve(app: Router) -> String {
@@ -166,18 +144,7 @@ fn assert_no_store(resp: &reqwest::Response) {
 #[tokio::test]
 async fn ai_transfer_commands_need_the_ui_token_and_are_not_peer_routes() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let (lane_store, _) = goat2_host_store::LaneAStore::open_unsynced(dir.path()).expect("store");
-    let host: Arc<dyn WsHost> = Arc::new(FakeConnectorsHost {
-        svc: ConnectorService::open(dir.path()).expect("open connector service"),
-        store: Arc::new(lane_store),
-        bots: std::sync::Mutex::new(Vec::new()),
-        upserted_mcp: std::sync::Mutex::new(Vec::new()),
-        patched_mcp: std::sync::Mutex::new(Vec::new()),
-        removed_mcp: std::sync::Mutex::new(Vec::new()),
-        settings: Default::default(),
-        oauth: None,
-        refuses_servers: false,
-    });
+    let host: Arc<dyn WsHost> = Arc::new(FakeConnectorsHost::open(dir.path()));
     let guard = HttpGuard::new(HttpGuardConfig::base(Some(41234), false));
     let data_dir = dir.path().to_path_buf();
     let ui = serve(router(
@@ -232,18 +199,7 @@ async fn ai_transfer_commands_need_the_ui_token_and_are_not_peer_routes() {
 #[tokio::test]
 async fn the_list_of_marked_chats_is_never_stored() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let (lane_store, _) = goat2_host_store::LaneAStore::open_unsynced(dir.path()).expect("store");
-    let host: Arc<dyn WsHost> = Arc::new(FakeConnectorsHost {
-        svc: ConnectorService::open(dir.path()).expect("open connector service"),
-        store: Arc::new(lane_store),
-        bots: std::sync::Mutex::new(Vec::new()),
-        upserted_mcp: std::sync::Mutex::new(Vec::new()),
-        patched_mcp: std::sync::Mutex::new(Vec::new()),
-        removed_mcp: std::sync::Mutex::new(Vec::new()),
-        settings: Default::default(),
-        oauth: None,
-        refuses_servers: false,
-    });
+    let host: Arc<dyn WsHost> = Arc::new(FakeConnectorsHost::open(dir.path()));
     let guard = HttpGuard::new(HttpGuardConfig::base(Some(41234), false));
     let data_dir = dir.path().to_path_buf();
     let token = "tok-secret".to_owned();
@@ -273,8 +229,8 @@ async fn the_list_of_marked_chats_is_never_stored() {
 async fn another_machine_cannot_call_a_google_workspace_connector() {
     use crate::peer_mcp_proxy::{AuthenticatedPeerNode, peer_router};
     let dir = tempfile::tempdir().expect("tempdir");
-    let (lane_store, _) = goat2_host_store::LaneAStore::open_unsynced(dir.path()).expect("store");
-    let svc = ConnectorService::open(dir.path()).expect("open connector service");
+    let host = Arc::new(FakeConnectorsHost::open(dir.path()));
+    let svc = &host.svc;
     for preset in ["gmail", "google-drive", "notion"] {
         let mut rec = svc
             .install_from_catalog_human(preset, ConnectorPlacement::RemoteUrl)
@@ -283,17 +239,6 @@ async fn another_machine_cannot_call_a_google_workspace_connector() {
         rec.id = format!("work-{}", preset.len());
         svc.registry.upsert(rec).unwrap();
     }
-    let host: Arc<dyn WsHost> = Arc::new(FakeConnectorsHost {
-        svc,
-        store: Arc::new(lane_store),
-        bots: std::sync::Mutex::new(Vec::new()),
-        upserted_mcp: std::sync::Mutex::new(Vec::new()),
-        patched_mcp: std::sync::Mutex::new(Vec::new()),
-        removed_mcp: std::sync::Mutex::new(Vec::new()),
-        settings: Default::default(),
-        oauth: None,
-        refuses_servers: false,
-    });
     let peer = axum::Extension(AuthenticatedPeerNode("node-1".into()));
     let base = serve(peer_router(host).layer(peer)).await;
     for (id, code) in [
@@ -320,9 +265,6 @@ async fn another_machine_cannot_call_a_google_workspace_connector() {
 #[tokio::test]
 async fn connectors_http_sets_no_store_on_get_post_2xx_and_4xx_and_never_echoes_secrets() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let svc = ConnectorService::open(dir.path()).expect("open connector service");
-    let (lane_store, _) = goat2_host_store::LaneAStore::open_unsynced(dir.path()).expect("store");
-    let store: Arc<dyn goat2_host_store::ThreadStore> = Arc::new(lane_store);
     let sample_bot: goat2_contracts::BotProfile = serde_json::from_value(json!({
         "botId": "bot-scout",
         "name": "Scout",
@@ -334,16 +276,10 @@ async fn connectors_http_sets_no_store_on_get_post_2xx_and_4xx_and_never_echoes_
     }))
     .expect("sample bot");
     let fake_host = Arc::new(FakeConnectorsHost {
-        svc: svc.clone(),
-        store,
         bots: std::sync::Mutex::new(vec![sample_bot]),
-        upserted_mcp: std::sync::Mutex::new(Vec::new()),
-        patched_mcp: std::sync::Mutex::new(Vec::new()),
-        removed_mcp: std::sync::Mutex::new(Vec::new()),
-        settings: Default::default(),
-        oauth: None,
-        refuses_servers: false,
+        ..FakeConnectorsHost::open(dir.path())
     });
+    let svc = &fake_host.svc;
     let host: Arc<dyn WsHost> = fake_host.clone();
     let guard = HttpGuard::new(HttpGuardConfig::base(Some(41234), false));
     let base = serve(router(

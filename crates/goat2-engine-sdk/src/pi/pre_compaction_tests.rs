@@ -190,84 +190,29 @@ async fn triggers_at_or_above_85_percent_and_skips_below_or_zero_window() {
     let policy = PreCompactionPolicy::default();
     assert_eq!(policy.threshold_pct, DEFAULT_PRE_COMPACTION_THRESHOLD_PCT);
 
-    // Zero context window skips safely without division/panic.
+    // Zero window, just below threshold, exact threshold and overflow boundary.
     let runner = StubRunner::ok(Some(100), Some(10));
-    assert_eq!(
-        coordinator
-            .maybe_pre_compact(
-                &policy,
-                "pi-1",
-                "sess-1",
-                ContextUsageSnapshot {
-                    used_tokens: 900,
-                    context_window: 0,
-                },
-                &runner,
-            )
-            .await,
-        PreCompactionOutcome::Skipped(SkipReason::BelowThreshold)
-    );
-    assert_eq!(runner.call_count(), 0);
-
-    // 849 / 1000 = 84.9% -> skips.
-    assert_eq!(
-        coordinator
-            .maybe_pre_compact(
-                &policy,
-                "pi-1",
-                "sess-1",
-                ContextUsageSnapshot {
-                    used_tokens: 849,
-                    context_window: 1_000,
-                },
-                &runner,
-            )
-            .await,
-        PreCompactionOutcome::Skipped(SkipReason::BelowThreshold)
-    );
-    assert_eq!(runner.call_count(), 0);
-
-    // 850 / 1000 = 85.0% -> triggers.
-    assert_eq!(
-        coordinator
-            .maybe_pre_compact(
-                &policy,
-                "pi-1",
-                "sess-1",
-                ContextUsageSnapshot {
-                    used_tokens: 850,
-                    context_window: 1_000,
-                },
-                &runner,
-            )
-            .await,
-        PreCompactionOutcome::Compacted(PreCompactionReport {
-            tokens_before: Some(100),
-            tokens_after: Some(10),
-        })
-    );
-    assert_eq!(runner.call_count(), 1);
-
-    // u64::MAX does not overflow integer ratio math.
-    assert_eq!(
-        coordinator
-            .maybe_pre_compact(
-                &policy,
-                "pi-1",
-                "sess-1",
-                ContextUsageSnapshot {
-                    used_tokens: u64::MAX,
-                    context_window: u64::MAX,
-                },
-                &runner,
-            )
-            .await,
-        PreCompactionOutcome::Compacted(PreCompactionReport {
-            tokens_before: Some(100),
-            tokens_after: Some(10),
-        })
-    );
-    assert_eq!(runner.call_count(), 2);
+    let skipped = PreCompactionOutcome::Skipped(SkipReason::BelowThreshold);
+    let compacted = PreCompactionOutcome::Compacted(PreCompactionReport {
+        tokens_before: Some(100),
+        tokens_after: Some(10),
+    });
+    for (used_tokens, context_window, expected, calls) in [
+        (900, 0, &skipped, 0),
+        (849, 1_000, &skipped, 0),
+        (850, 1_000, &compacted, 1),
+        (u64::MAX, u64::MAX, &compacted, 2),
+    ] {
+        let usage = ContextUsageSnapshot {
+            used_tokens,
+            context_window,
+        };
+        let outcome = coordinator
+            .maybe_pre_compact(&policy, "pi-1", "sess-1", usage, &runner)
+            .await;
+        assert_eq!(&outcome, expected, "{used_tokens}/{context_window}");
+        assert_eq!(runner.call_count(), calls);
+    }
 
     // threshold_pct == 0 clamps to 1 and does not fire at 0/1000.
     let zero_threshold = PreCompactionPolicy::new(true, 0, Duration::from_secs(5));

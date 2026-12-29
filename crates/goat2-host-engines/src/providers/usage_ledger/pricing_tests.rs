@@ -2,7 +2,7 @@ use std::collections::HashSet;
 
 use super::*;
 
-fn assert_approx(actual: f64, expected: f64) {
+pub(super) fn assert_approx(actual: f64, expected: f64) {
     let diff = (actual - expected).abs();
     assert!(
         diff < 1e-9,
@@ -67,124 +67,75 @@ fn pricing_table_invariants() {
 
 #[test]
 fn normalize_slug_strips_prefixes_brackets_and_cloud_suffixes() {
-    assert_eq!(normalize_model_slug("  OpenAI/GPT-5.4[1m]  "), "gpt-5.4");
-    assert_eq!(
-        normalize_model_slug("openai-apikey/gpt-5.3-codex"),
-        "gpt-5.3-codex"
-    );
-    assert_eq!(
-        normalize_model_slug("openai.gpt-6-luna[200k]"),
-        "gpt-6-luna"
-    );
-    assert_eq!(
-        normalize_model_slug("bedrock/us.anthropic.claude-sonnet-4-6-20260217-v1:0"),
-        "claude-sonnet-4-6-20260217"
-    );
-    assert_eq!(
-        normalize_model_slug("eu.anthropic.claude-opus-4-6-v1"),
-        "claude-opus-4-6"
-    );
-    assert_eq!(
-        normalize_model_slug("ap.anthropic.claude-haiku-4-5:0"),
-        "claude-haiku-4-5"
-    );
-    assert_eq!(
-        normalize_model_slug("global.anthropic.claude-opus-5-5@20260901"),
-        "claude-opus-5-5"
-    );
-    assert_eq!(
-        normalize_model_slug("google/gemini-2.5-pro@20250605"),
-        "gemini-2.5-pro"
-    );
-    assert_eq!(
-        normalize_model_slug("cursor/claude-sonnet-4.6 [1m]"),
-        "claude-sonnet-4.6"
-    );
-    assert_eq!(normalize_model_slug("xai/grok-4.7"), "grok-4.7");
-    assert_eq!(normalize_model_slug("x-ai/grok-4.7"), "grok-4.7");
-    assert_eq!(
-        normalize_model_slug("meta/muse-spark-1.2"),
-        "muse-spark-1.2"
-    );
-    assert_eq!(normalize_model_slug("   "), "");
+    for (input, expected) in [
+        ("  OpenAI/GPT-5.4[1m]  ", "gpt-5.4"),
+        ("openai-apikey/gpt-5.3-codex", "gpt-5.3-codex"),
+        ("openai.gpt-6-luna[200k]", "gpt-6-luna"),
+        (
+            "bedrock/us.anthropic.claude-sonnet-4-6-20260217-v1:0",
+            "claude-sonnet-4-6-20260217",
+        ),
+        ("eu.anthropic.claude-opus-4-6-v1", "claude-opus-4-6"),
+        ("ap.anthropic.claude-haiku-4-5:0", "claude-haiku-4-5"),
+        (
+            "global.anthropic.claude-opus-5-5@20260901",
+            "claude-opus-5-5",
+        ),
+        ("google/gemini-2.5-pro@20250605", "gemini-2.5-pro"),
+        ("cursor/claude-sonnet-4.6 [1m]", "claude-sonnet-4.6"),
+        ("xai/grok-4.7", "grok-4.7"),
+        ("x-ai/grok-4.7", "grok-4.7"),
+        ("meta/muse-spark-1.2", "muse-spark-1.2"),
+        ("   ", ""),
+    ] {
+        assert_eq!(normalize_model_slug(input), expected, "{input}");
+    }
+}
+
+fn assert_canonical(cases: &[(&str, &str)]) {
+    for &(input, expected) in cases {
+        assert_eq!(
+            lookup_pricing(input).map(|p| p.canonical_model),
+            Some(expected),
+            "{input}"
+        );
+    }
 }
 
 #[test]
 fn lookup_handles_exact_dated_bedrock_vertex_claude_dots_and_prefixes() {
-    assert_eq!(
-        lookup_pricing("gpt-5.4").map(|p| p.canonical_model),
-        Some("gpt-5.4")
-    );
-    assert_eq!(
-        lookup_pricing("gpt-5.4-2026-03-05").map(|p| p.canonical_model),
-        Some("gpt-5.4")
-    );
-    assert_eq!(
-        lookup_pricing("gpt-5-mini-2025-08-07").map(|p| p.canonical_model),
-        Some("gpt-5-mini")
-    );
-    assert_eq!(
-        lookup_pricing("gpt-5.4-mini-preview").map(|p| p.canonical_model),
-        Some("gpt-5.4-mini")
-    );
-    assert_eq!(
-        lookup_pricing("openai/gpt-5-mini").map(|p| p.canonical_model),
-        Some("gpt-5-mini")
-    );
-    assert_eq!(
-        lookup_pricing("claude-sonnet-4.6").map(|p| p.canonical_model),
-        Some("claude-sonnet-4-6")
-    );
-    assert_eq!(
-        lookup_pricing("claude-opus-4-8").map(|p| p.canonical_model),
-        Some("claude-opus-4-8")
-    );
-    assert_eq!(
-        lookup_pricing("claude-opus-5.5").map(|p| p.canonical_model),
-        Some("claude-opus-5-5")
-    );
-    assert_eq!(
-        lookup_pricing("anthropic/claude-sonnet-4.6-20260217[1m]").map(|p| p.canonical_model),
-        Some("claude-sonnet-4-6")
-    );
-    assert_eq!(
-        lookup_pricing("bedrock/us.anthropic.claude-sonnet-4-6-20260217-v1:0")
-            .map(|p| p.canonical_model),
-        Some("claude-sonnet-4-6")
-    );
-    assert_eq!(
-        lookup_pricing("claude-sonnet-4-5@20250929").map(|p| p.canonical_model),
-        Some("claude-sonnet-4-5")
-    );
-    assert_eq!(
-        lookup_pricing("gemini-2.5-pro-preview-06-05").map(|p| p.canonical_model),
-        Some("gemini-2.5-pro")
-    );
-    assert_eq!(
-        lookup_pricing("gemini-2.5-flash-lite-preview-06-17").map(|p| p.canonical_model),
-        Some("gemini-2.5-flash-lite")
-    );
-    assert_eq!(
-        lookup_pricing("gemini-4-neon").map(|p| p.canonical_model),
-        Some("gemini-4-neon")
-    );
-    assert_eq!(
-        lookup_pricing("gemini-pro-orchestrator-neon").map(|p| p.canonical_model),
-        Some("gemini-pro-orchestrator-neon")
-    );
-    assert_eq!(
-        lookup_pricing("xai/grok-4-fast-reasoning").map(|p| p.canonical_model),
-        Some("grok-4-fast")
-    );
-    assert_eq!(
-        lookup_pricing("codex-mini-latest").map(|p| p.canonical_model),
-        Some("codex-mini-latest")
-    );
-
-    assert_eq!(
-        lookup_pricing("gpt-5-codex-mini").map(|p| p.canonical_model),
-        Some("gpt-5-codex-mini")
-    );
+    assert_canonical(&[
+        ("gpt-5.4", "gpt-5.4"),
+        ("gpt-5.4-2026-03-05", "gpt-5.4"),
+        ("gpt-5-mini-2025-08-07", "gpt-5-mini"),
+        ("gpt-5.4-mini-preview", "gpt-5.4-mini"),
+        ("openai/gpt-5-mini", "gpt-5-mini"),
+        ("claude-sonnet-4.6", "claude-sonnet-4-6"),
+        ("claude-opus-4-8", "claude-opus-4-8"),
+        ("claude-opus-5.5", "claude-opus-5-5"),
+        (
+            "anthropic/claude-sonnet-4.6-20260217[1m]",
+            "claude-sonnet-4-6",
+        ),
+        (
+            "bedrock/us.anthropic.claude-sonnet-4-6-20260217-v1:0",
+            "claude-sonnet-4-6",
+        ),
+        ("claude-sonnet-4-5@20250929", "claude-sonnet-4-5"),
+        ("gemini-2.5-pro-preview-06-05", "gemini-2.5-pro"),
+        (
+            "gemini-2.5-flash-lite-preview-06-17",
+            "gemini-2.5-flash-lite",
+        ),
+        ("gemini-4-neon", "gemini-4-neon"),
+        (
+            "gemini-pro-orchestrator-neon",
+            "gemini-pro-orchestrator-neon",
+        ),
+        ("xai/grok-4-fast-reasoning", "grok-4-fast"),
+        ("codex-mini-latest", "codex-mini-latest"),
+        ("gpt-5-codex-mini", "gpt-5-codex-mini"),
+    ]);
 
     // Non-boundary suffix and unlisted tier/version variants must NOT fall back to
     // a different pricing tier.
@@ -278,43 +229,18 @@ fn calculate_cost_unknown_model_and_reported_cost_sanitization() {
 
 #[test]
 fn verified_5_6_and_6_3_models_and_strictly_newer_frontier_fallback() {
-    assert_eq!(
-        lookup_pricing("claude-opus-5-6").map(|p| p.canonical_model),
-        Some("claude-opus-5-6")
-    );
-    assert_eq!(
-        lookup_pricing("claude-sonnet-5-6").map(|p| p.canonical_model),
-        Some("claude-sonnet-5-6")
-    );
-    assert_eq!(
-        lookup_pricing("gpt-6.3-astra").map(|p| p.canonical_model),
-        Some("gpt-6.3-astra")
-    );
-    // Strictly newer future releases inherit the previous generation's same-tier pricing.
-    assert_eq!(
-        lookup_pricing("claude-opus-6-0").map(|p| p.canonical_model),
-        Some("claude-opus-5-6")
-    );
-    assert_eq!(
-        lookup_pricing("claude-sonnet-6-0").map(|p| p.canonical_model),
-        Some("claude-sonnet-5-6")
-    );
-    assert_eq!(
-        lookup_pricing("gpt-6.4-astra").map(|p| p.canonical_model),
-        Some("gpt-6.3-astra")
-    );
-    assert_eq!(
-        lookup_pricing("gemini-5-neon").map(|p| p.canonical_model),
-        Some("gemini-4-neon")
-    );
-    assert_eq!(
-        lookup_pricing("grok-5").map(|p| p.canonical_model),
-        Some("grok-4.7")
-    );
-    assert_eq!(
-        lookup_pricing("gpt-6.4-astra-preview").map(|p| p.canonical_model),
-        Some("gpt-6.3-astra")
-    );
+    assert_canonical(&[
+        ("claude-opus-5-6", "claude-opus-5-6"),
+        ("claude-sonnet-5-6", "claude-sonnet-5-6"),
+        ("gpt-6.3-astra", "gpt-6.3-astra"),
+        // Strictly newer future releases inherit the previous generation's same-tier pricing.
+        ("claude-opus-6-0", "claude-opus-5-6"),
+        ("claude-sonnet-6-0", "claude-sonnet-5-6"),
+        ("gpt-6.4-astra", "gpt-6.3-astra"),
+        ("gemini-5-neon", "gemini-4-neon"),
+        ("grok-5", "grok-4.7"),
+        ("gpt-6.4-astra-preview", "gpt-6.3-astra"),
+    ]);
     // Older unlisted versions and distinct/compound tier suffixes still stay None.
     assert_eq!(lookup_pricing("claude-opus-4-9"), None);
     assert_eq!(lookup_pricing("gpt-6.4-pro"), None);

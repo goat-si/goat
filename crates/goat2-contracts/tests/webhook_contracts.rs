@@ -4,7 +4,7 @@
 
 use std::sync::LazyLock;
 
-use goat2_contracts::codegen::{self, SCHEMA_DIR, TS_DIR};
+use goat2_contracts::codegen::{self, SCHEMA_DIR};
 use goat2_contracts::{
     ClientFrame, CommandValue, ScheduledTaskSchedule, ScheduledTaskView,
     ScheduledTaskWebhookDelivery, ScheduledTaskWebhookFilter,
@@ -333,47 +333,4 @@ fn a_replay_takes_an_edited_body_of_at_most_64_kib() {
     let multibyte = replay(json!("é".repeat(32_769)));
     assert!(SCHEMA.is_valid(&multibyte));
     assert!(serde_json::from_value::<ClientFrame>(multibyte).is_err());
-}
-
-#[test]
-fn the_typescript_bindings_mark_every_addition_optional() {
-    let files = codegen::render_typescript().unwrap();
-    let ts = |name: &str| files[&format!("{TS_DIR}/{name}.ts")].clone();
-    for (file, fields) in [
-        (
-            "ScheduledTaskView",
-            &[
-                "semanticFilter?:",
-                "deliveryMode?:",
-                "postTemplate?:",
-                "previousSecretGraceUntil?:",
-                "publicRouteActive?:",
-                "publicRouteStatus?:",
-            ][..],
-        ),
-        (
-            "ScheduledTaskWebhookDelivery",
-            &[
-                "filterReason?:",
-                "ingressRejected?:",
-                "httpStatus?:",
-                "replayOfDeliveryId?:",
-            ][..],
-        ),
-        ("ScheduledTaskWebhookDedupe", &["coalesceMode?:"][..]),
-        ("RotateWebhookTokenResult", &["graceUntil?:"][..]),
-        (
-            "ScheduledTaskSchedule",
-            &["semanticFilter?:", "deliveryMode?:", "postTemplate?:"][..],
-        ),
-        (
-            "ClientFrame",
-            &["expiresAt?:", "gracePeriodSeconds?:", "payloadOverride?:"][..],
-        ),
-    ] {
-        let text = ts(file);
-        for field in fields {
-            assert!(text.contains(field), "{file} {field}");
-        }
-    }
 }

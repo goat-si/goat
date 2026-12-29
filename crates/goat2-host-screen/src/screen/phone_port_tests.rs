@@ -65,7 +65,7 @@ fn relay_with_fake_desktop() -> (Arc<TabRelay>, FakeDesktop) {
     (relay, desktop)
 }
 
-async fn run_cell(
+pub(super) async fn run_cell(
     supervisor: &Supervisor,
     thread: &str,
     turn_id: &str,

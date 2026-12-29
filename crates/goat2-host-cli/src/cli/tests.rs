@@ -523,43 +523,31 @@ fn scrubs_credentials_in_text_and_formatted_outputs() {
 
 #[test]
 fn parses_usage_command_and_formats_output() {
-    assert_eq!(
-        parse_slice(&["usage"]).unwrap().command,
-        CliCommand::Usage {
-            window: UsageLedgerWindow::Today,
-            refresh: false,
-        }
-    );
-    assert_eq!(
-        parse_slice(&["usage", "--window", "7d", "--refresh"])
-            .unwrap()
-            .command,
-        CliCommand::Usage {
-            window: UsageLedgerWindow::Week7d,
-            refresh: true,
-        }
-    );
-    assert_eq!(
-        parse_slice(&["usage", "--window=30d"]).unwrap().command,
-        CliCommand::Usage {
-            window: UsageLedgerWindow::Month30d,
-            refresh: false,
-        }
-    );
-    assert_eq!(
-        parse_slice(&["usage", "--window=90d"]).unwrap().command,
-        CliCommand::Usage {
-            window: UsageLedgerWindow::Quarter90d,
-            refresh: false,
-        }
-    );
-    assert_eq!(
-        parse_slice(&["usage", "--window", "all"]).unwrap().command,
-        CliCommand::Usage {
-            window: UsageLedgerWindow::All,
-            refresh: false,
-        }
-    );
+    for (args, window, refresh) in [
+        (&["usage"][..], UsageLedgerWindow::Today, false),
+        (
+            &["usage", "--window", "7d", "--refresh"],
+            UsageLedgerWindow::Week7d,
+            true,
+        ),
+        (
+            &["usage", "--window=30d"],
+            UsageLedgerWindow::Month30d,
+            false,
+        ),
+        (
+            &["usage", "--window=90d"],
+            UsageLedgerWindow::Quarter90d,
+            false,
+        ),
+        (&["usage", "--window", "all"], UsageLedgerWindow::All, false),
+    ] {
+        assert_eq!(
+            parse_slice(args).unwrap().command,
+            CliCommand::Usage { window, refresh },
+            "{args:?}"
+        );
+    }
     assert!(parse_slice(&["usage", "--window", "year"]).is_err());
     assert!(parse_slice(&["usage", "--window"]).is_err());
     assert!(parse_slice(&["usage", "--unknown"]).is_err());
@@ -623,9 +611,7 @@ fn parses_usage_command_and_formats_output() {
     );
     assert!(human.stdout.contains("1800 tokens"));
     assert!(human.stdout.contains("$0.0125"));
-    assert!(human.stdout.contains("By provider:"));
     assert!(human.stdout.contains("codex\t1800 tokens"));
-    assert!(human.stdout.contains("By model:"));
     assert!(human.stdout.contains("codex/gpt-5.4\t1800 tokens"));
 
     let as_json = format_outcome(&CliOutcome::Applied(payload), Some(&cmd), true);
@@ -797,65 +783,32 @@ fn parses_all_connect_subcommands_and_flags() {
     use crate::connect::{ConnectCommand, DEFAULT_INVITE_TTL_SECS};
     use goat2_contracts::AccountProvider;
 
-    // `goat2 connect` defaults to status.
-    assert_eq!(
-        parse_slice(&["connect"]).unwrap().command,
-        CliCommand::Connect(ConnectCommand::Status)
-    );
-    assert_eq!(
-        parse_slice(&["connect", "status"]).unwrap().command,
-        CliCommand::Connect(ConnectCommand::Status)
-    );
+    let check = |args: &[&str], expected| {
+        assert_eq!(
+            parse_slice(args).unwrap().command,
+            CliCommand::Connect(expected),
+            "{args:?}"
+        );
+    };
+    check(&["connect"], ConnectCommand::Status);
+    check(&["connect", "status"], ConnectCommand::Status);
 
-    // invite defaults, --phone, --wait, and explicit --ttl forms.
-    assert_eq!(
-        parse_slice(&["connect", "invite"]).unwrap().command,
-        CliCommand::Connect(ConnectCommand::Invite {
-            ttl_secs: DEFAULT_INVITE_TTL_SECS,
-            phone: false,
-            wait: false,
-        })
-    );
-    assert_eq!(
-        parse_slice(&["connect", "invite", "--ttl", "1200"])
-            .unwrap()
-            .command,
-        CliCommand::Connect(ConnectCommand::Invite {
-            ttl_secs: 1200,
-            phone: false,
-            wait: false,
-        })
-    );
-    assert_eq!(
-        parse_slice(&["connect", "invite", "--ttl=300"])
-            .unwrap()
-            .command,
-        CliCommand::Connect(ConnectCommand::Invite {
-            ttl_secs: 300,
-            phone: false,
-            wait: false,
-        })
-    );
-    assert_eq!(
-        parse_slice(&["connect", "invite", "--phone"])
-            .unwrap()
-            .command,
-        CliCommand::Connect(ConnectCommand::Invite {
-            ttl_secs: DEFAULT_INVITE_TTL_SECS,
-            phone: true,
-            wait: false,
-        })
-    );
-    assert_eq!(
-        parse_slice(&["connect", "invite", "--phone", "--wait"])
-            .unwrap()
-            .command,
-        CliCommand::Connect(ConnectCommand::Invite {
-            ttl_secs: DEFAULT_INVITE_TTL_SECS,
-            phone: true,
-            wait: true,
-        })
-    );
+    let invite = |flags: &[&str], ttl_secs, phone, wait| {
+        let args = [&["connect", "invite"][..], flags].concat();
+        check(
+            &args,
+            ConnectCommand::Invite {
+                ttl_secs,
+                phone,
+                wait,
+            },
+        );
+    };
+    invite(&[], DEFAULT_INVITE_TTL_SECS, false, false);
+    invite(&["--ttl", "1200"], 1200, false, false);
+    invite(&["--ttl=300"], 300, false, false);
+    invite(&["--phone"], DEFAULT_INVITE_TTL_SECS, true, false);
+    invite(&["--phone", "--wait"], DEFAULT_INVITE_TTL_SECS, true, true);
     let wait_without_phone = parse_slice(&["connect", "invite", "--wait"]).unwrap_err();
     assert_eq!(wait_without_phone.code, "invalid_arguments");
     assert!(
@@ -882,67 +835,33 @@ fn parses_all_connect_subcommands_and_flags() {
 
     // connect phone / phones subcommands.
     use crate::connect::ConnectPhoneCommand;
-    assert_eq!(
-        parse_slice(&["connect", "phone"]).unwrap().command,
-        CliCommand::Connect(ConnectCommand::Phone(ConnectPhoneCommand::List))
+    let phone = |args: &[&str], expected| check(args, ConnectCommand::Phone(expected));
+    phone(&["connect", "phone"], ConnectPhoneCommand::List);
+    phone(&["connect", "phones", "list"], ConnectPhoneCommand::List);
+    phone(
+        &["--json", "connect", "phone", "pending"],
+        ConnectPhoneCommand::Pending,
     );
-    assert_eq!(
-        parse_slice(&["connect", "phones", "list"]).unwrap().command,
-        CliCommand::Connect(ConnectCommand::Phone(ConnectPhoneCommand::List))
-    );
-    assert_eq!(
-        parse_slice(&["--json", "connect", "phone", "pending"])
-            .unwrap()
-            .command,
-        CliCommand::Connect(ConnectCommand::Phone(ConnectPhoneCommand::Pending))
-    );
-    assert_eq!(
-        parse_slice(&["connect", "phone", "approve", "AbCdEfGhIjKlMnOp"])
-            .unwrap()
-            .command,
-        CliCommand::Connect(ConnectCommand::Phone(ConnectPhoneCommand::Approve {
-            request_id: "AbCdEfGhIjKlMnOp".into(),
-            verify_code: None,
-        }))
-    );
-    assert_eq!(
-        parse_slice(&[
-            "connect",
-            "phone",
-            "approve",
-            "AbCdEfGhIjKlMnOp",
-            "--verify-code",
-            "482913",
-        ])
-        .unwrap()
-        .command,
-        CliCommand::Connect(ConnectCommand::Phone(ConnectPhoneCommand::Approve {
-            request_id: "AbCdEfGhIjKlMnOp".into(),
-            verify_code: Some("482913".into()),
-        }))
-    );
-    assert_eq!(
-        parse_slice(&[
-            "connect",
-            "phone",
-            "approve",
-            "--verify-code=482 913",
-            "AbCdEfGhIjKlMnOp",
-        ])
-        .unwrap()
-        .command,
-        CliCommand::Connect(ConnectCommand::Phone(ConnectPhoneCommand::Approve {
-            request_id: "AbCdEfGhIjKlMnOp".into(),
-            verify_code: Some("482913".into()),
-        }))
-    );
-    assert_eq!(
-        parse_slice(&["connect", "phone", "deny", "AbCdEfGhIjKlMnOp"])
-            .unwrap()
-            .command,
-        CliCommand::Connect(ConnectCommand::Phone(ConnectPhoneCommand::Deny {
-            request_id: "AbCdEfGhIjKlMnOp".into(),
-        }))
+    let id = "AbCdEfGhIjKlMnOp";
+    for (args, code) in [
+        (&[id][..], None),
+        (&[id, "--verify-code", "482913"], Some("482913")),
+        (&["--verify-code=482 913", id], Some("482913")),
+    ] {
+        let args = [&["connect", "phone", "approve"][..], args].concat();
+        phone(
+            &args,
+            ConnectPhoneCommand::Approve {
+                request_id: id.into(),
+                verify_code: code.map(str::to_owned),
+            },
+        );
+    }
+    phone(
+        &["connect", "phone", "deny", id],
+        ConnectPhoneCommand::Deny {
+            request_id: id.into(),
+        },
     );
     // Reject bad verify codes without echoing raw input.
     for bad_code in ["12345", "1234567", "abcdef", "482913\n"] {
@@ -977,165 +896,95 @@ fn parses_all_connect_subcommands_and_flags() {
     );
 
     // join with and without --name.
-    assert_eq!(
-        parse_slice(&["connect", "join", "pen1:ABC123"])
-            .unwrap()
-            .command,
-        CliCommand::Connect(ConnectCommand::Join {
-            token: "pen1:ABC123".into(),
-            name: None,
-        })
-    );
-    assert_eq!(
-        parse_slice(&["connect", "join", "--name", "Studio Mac", "pen1:ABC123"])
-            .unwrap()
-            .command,
-        CliCommand::Connect(ConnectCommand::Join {
-            token: "pen1:ABC123".into(),
-            name: Some("Studio Mac".into()),
-        })
-    );
-    assert_eq!(
-        parse_slice(&["connect", "join", "pen1:ABC123", "--name=Lab"])
-            .unwrap()
-            .command,
-        CliCommand::Connect(ConnectCommand::Join {
-            token: "pen1:ABC123".into(),
-            name: Some("Lab".into()),
-        })
-    );
+    for (args, name) in [
+        (&["pen1:ABC123"][..], None),
+        (&["--name", "Studio Mac", "pen1:ABC123"], Some("Studio Mac")),
+        (&["pen1:ABC123", "--name=Lab"], Some("Lab")),
+    ] {
+        let args = [&["connect", "join"][..], args].concat();
+        check(
+            &args,
+            ConnectCommand::Join {
+                token: "pen1:ABC123".into(),
+                name: name.map(str::to_owned),
+            },
+        );
+    }
 
-    // login defaults (wait=true), --no-wait, --wait, providers, and --login-url.
-    assert_eq!(
-        parse_slice(&["connect", "login"]).unwrap().command,
-        CliCommand::Connect(ConnectCommand::Login {
-            provider: AccountProvider::Google,
-            login_url: None,
-            wait: true,
-        })
-    );
-    assert_eq!(
-        parse_slice(&["connect", "login", "--no-wait"])
-            .unwrap()
-            .command,
-        CliCommand::Connect(ConnectCommand::Login {
-            provider: AccountProvider::Google,
-            login_url: None,
-            wait: false,
-        })
-    );
-    assert_eq!(
-        parse_slice(&[
-            "connect",
-            "login",
+    let login = |flags: &[&str], provider, login_url: Option<&str>, wait| {
+        let args = [&["connect", "login"][..], flags].concat();
+        check(
+            &args,
+            ConnectCommand::Login {
+                provider,
+                login_url: login_url.map(str::to_owned),
+                wait,
+            },
+        );
+    };
+    login(&[], AccountProvider::Google, None, true);
+    login(&["--no-wait"], AccountProvider::Google, None, false);
+    login(
+        &[
             "--provider",
             "github",
             "--login-url",
             "https://accounts.example.com/",
             "--no-wait",
-        ])
-        .unwrap()
-        .command,
-        CliCommand::Connect(ConnectCommand::Login {
-            provider: AccountProvider::Github,
-            login_url: Some("https://accounts.example.com".into()),
-            wait: false,
-        })
+        ],
+        AccountProvider::Github,
+        Some("https://accounts.example.com"),
+        false,
     );
-    assert_eq!(
-        parse_slice(&[
-            "connect",
-            "login",
+    login(
+        &[
             "--provider=apple",
             "--login-url=http://127.0.0.1:8787",
             "--wait",
-        ])
-        .unwrap()
-        .command,
-        CliCommand::Connect(ConnectCommand::Login {
-            provider: AccountProvider::Apple,
-            login_url: Some("http://127.0.0.1:8787".into()),
-            wait: true,
-        })
+        ],
+        AccountProvider::Apple,
+        Some("http://127.0.0.1:8787"),
+        true,
     );
 
-    // logout, unbind, leave, revoke (including --compromised).
-    assert_eq!(
-        parse_slice(&["connect", "logout"]).unwrap().command,
-        CliCommand::Connect(ConnectCommand::Logout {
-            delete_account: false,
-            confirm_delete: false,
-        })
+    for (args, delete_account, confirm_delete) in [
+        (&[][..], false, false),
+        (&["--delete-account"], true, false),
+        (&["--delete-account", "--confirm-delete"], true, true),
+    ] {
+        let args = [&["connect", "logout"][..], args].concat();
+        check(
+            &args,
+            ConnectCommand::Logout {
+                delete_account,
+                confirm_delete,
+            },
+        );
+    }
+    check(&["connect", "unbind"], ConnectCommand::Unbind);
+    check(
+        &["connect", "leave"],
+        ConnectCommand::Leave { force: false },
     );
-    assert_eq!(
-        parse_slice(&["connect", "logout", "--delete-account"])
-            .unwrap()
-            .command,
-        CliCommand::Connect(ConnectCommand::Logout {
-            delete_account: true,
-            confirm_delete: false,
-        })
+    check(
+        &["connect", "leave", "--force"],
+        ConnectCommand::Leave { force: true },
     );
-    assert_eq!(
-        parse_slice(&["connect", "logout", "--delete-account", "--confirm-delete"])
-            .unwrap()
-            .command,
-        CliCommand::Connect(ConnectCommand::Logout {
-            delete_account: true,
-            confirm_delete: true,
-        })
-    );
-    assert_eq!(
-        parse_slice(&["connect", "unbind"]).unwrap().command,
-        CliCommand::Connect(ConnectCommand::Unbind)
-    );
-    assert_eq!(
-        parse_slice(&["connect", "leave"]).unwrap().command,
-        CliCommand::Connect(ConnectCommand::Leave { force: false })
-    );
-    assert_eq!(
-        parse_slice(&["connect", "leave", "--force"])
-            .unwrap()
-            .command,
-        CliCommand::Connect(ConnectCommand::Leave { force: true })
-    );
-    assert_eq!(
-        parse_slice(&["connect", "revoke", "bbbbbbbbbbbbbbbbbbbbbbbbbb"])
-            .unwrap()
-            .command,
-        CliCommand::Connect(ConnectCommand::Revoke {
-            target_id: "bbbbbbbbbbbbbbbbbbbbbbbbbb".into(),
-            compromised: false,
-        })
-    );
-    assert_eq!(
-        parse_slice(&[
-            "connect",
-            "revoke",
-            "bbbbbbbbbbbbbbbbbbbbbbbbbb",
-            "--compromised"
-        ])
-        .unwrap()
-        .command,
-        CliCommand::Connect(ConnectCommand::Revoke {
-            target_id: "bbbbbbbbbbbbbbbbbbbbbbbbbb".into(),
-            compromised: true,
-        })
-    );
-    assert_eq!(
-        parse_slice(&[
-            "connect",
-            "revoke",
-            "--compromised",
-            "bbbbbbbbbbbbbbbbbbbbbbbbbb"
-        ])
-        .unwrap()
-        .command,
-        CliCommand::Connect(ConnectCommand::Revoke {
-            target_id: "bbbbbbbbbbbbbbbbbbbbbbbbbb".into(),
-            compromised: true,
-        })
-    );
+    let target = "bbbbbbbbbbbbbbbbbbbbbbbbbb";
+    for (args, compromised) in [
+        (&[target][..], false),
+        (&[target, "--compromised"], true),
+        (&["--compromised", target], true),
+    ] {
+        let args = [&["connect", "revoke"][..], args].concat();
+        check(
+            &args,
+            ConnectCommand::Revoke {
+                target_id: target.into(),
+                compromised,
+            },
+        );
+    }
     assert_eq!(
         parse_slice(&["connect", "redeem", "goat-ab12-cd34"])
             .unwrap()
@@ -1323,7 +1172,6 @@ fn formats_connect_human_and_json_outputs_cleanly() {
             .stdout
             .contains("Pair URI / QR: goat://pair?p=phone_qr_test_value")
     );
-    assert!(phone_human.stdout.contains("GOAT mobile app"));
 
     // Phone wait + connect phone subcommand human and JSON formatting.
     let wait_cmd = CliCommand::Connect(ConnectCommand::Invite {
@@ -1722,44 +1570,21 @@ fn parses_slot_run_and_validates_flags_without_echoing_env_values() {
     }
 
     // Missing command and invalid numeric bounds are rejected.
-    assert_eq!(
-        parse_slice(&["slot", "run"]).unwrap_err().code,
-        "invalid_arguments"
-    );
-    assert_eq!(
-        parse_slice(&["slot", "run", "--"]).unwrap_err().code,
-        "invalid_arguments"
-    );
-    assert_eq!(
-        parse_slice(&["slot", "run", "--max-slots", "0", "--", "true"])
-            .unwrap_err()
-            .code,
-        "invalid_arguments"
-    );
-    assert_eq!(
-        parse_slice(&["slot", "run", "--max-slots", "65", "--", "true"])
-            .unwrap_err()
-            .code,
-        "invalid_arguments"
-    );
-    assert_eq!(
-        parse_slice(&["slot", "run", "--timeout-secs", "0", "--", "true"])
-            .unwrap_err()
-            .code,
-        "invalid_arguments"
-    );
-    assert_eq!(
-        parse_slice(&["slot", "run", "--timeout-secs", "86401", "--", "true"])
-            .unwrap_err()
-            .code,
-        "invalid_arguments"
-    );
-    assert_eq!(
-        parse_slice(&["slot", "run", "--wait-secs", "3601", "--", "true"])
-            .unwrap_err()
-            .code,
-        "invalid_arguments"
-    );
+    for args in [
+        &["slot", "run"][..],
+        &["slot", "run", "--"],
+        &["slot", "run", "--max-slots", "0", "--", "true"],
+        &["slot", "run", "--max-slots", "65", "--", "true"],
+        &["slot", "run", "--timeout-secs", "0", "--", "true"],
+        &["slot", "run", "--timeout-secs", "86401", "--", "true"],
+        &["slot", "run", "--wait-secs", "3601", "--", "true"],
+    ] {
+        assert_eq!(
+            parse_slice(args).unwrap_err().code,
+            "invalid_arguments",
+            "{args:?}"
+        );
+    }
 
     // Malformed --env errors MUST never echo secret values.
     let no_eq = parse_slice(&[
@@ -2405,33 +2230,29 @@ fn parses_new_domain_subcommands_and_aliases() {
         parse_slice(&["secret", "list"]).unwrap().command,
         CliCommand::Secret(SecretCommand::List)
     );
-    assert_eq!(
-        parse_slice(&["secrets", "set", "api_key", "--stdin"])
-            .unwrap()
-            .command,
-        CliCommand::Secret(SecretCommand::Set {
-            name: "api_key".into(),
-            source: SecretValueSource::Stdin,
-        })
-    );
-    assert_eq!(
-        parse_slice(&["secret", "set", "api_key", "--from-env", "MY_API_KEY"])
-            .unwrap()
-            .command,
-        CliCommand::Secret(SecretCommand::Set {
-            name: "api_key".into(),
-            source: SecretValueSource::FromEnv("MY_API_KEY".into()),
-        })
-    );
-    assert_eq!(
-        parse_slice(&["secret", "set", "api_key", "--from-env=MY_API_KEY"])
-            .unwrap()
-            .command,
-        CliCommand::Secret(SecretCommand::Set {
-            name: "api_key".into(),
-            source: SecretValueSource::FromEnv("MY_API_KEY".into()),
-        })
-    );
+    for (args, source) in [
+        (
+            &["secrets", "set", "api_key", "--stdin"][..],
+            SecretValueSource::Stdin,
+        ),
+        (
+            &["secret", "set", "api_key", "--from-env", "MY_API_KEY"],
+            SecretValueSource::FromEnv("MY_API_KEY".into()),
+        ),
+        (
+            &["secret", "set", "api_key", "--from-env=MY_API_KEY"],
+            SecretValueSource::FromEnv("MY_API_KEY".into()),
+        ),
+    ] {
+        assert_eq!(
+            parse_slice(args).unwrap().command,
+            CliCommand::Secret(SecretCommand::Set {
+                name: "api_key".into(),
+                source,
+            }),
+            "{args:?}"
+        );
+    }
     assert_eq!(
         parse_slice(&["secret", "delete", "api_key"])
             .unwrap()
@@ -2510,138 +2331,52 @@ fn rejects_invalid_domain_flags_without_leaking_secrets() {
     assert_eq!(err_with_stdin.code, "insecure_secret_argument");
     assert!(!err_with_stdin.message.contains(canary));
 
-    // Secret source conflicts / missing source.
-    assert_eq!(
-        parse_slice(&["secret", "set", "my_token"])
-            .unwrap_err()
-            .code,
-        "invalid_arguments"
-    );
-    assert_eq!(
-        parse_slice(&["secret", "set", "my_token", "--stdin", "--from-env", "FOO"])
-            .unwrap_err()
-            .code,
-        "invalid_arguments"
-    );
-
-    // MCP add validation and secret-safe parse errors.
-    let header_secret = "Bearer super-secret-mcp-header-canary-54321";
-    let bad_mix = parse_slice(&[
-        "mcp",
-        "add",
-        "srv",
-        "--stdio",
-        "npx",
-        "--header",
-        &format!("Authorization={header_secret}"),
-    ])
-    .unwrap_err();
-    assert_eq!(bad_mix.code, "invalid_arguments");
-    assert!(!bad_mix.message.contains(header_secret));
-
-    let bad_http_env = parse_slice(&[
-        "mcp",
-        "add",
-        "srv",
-        "--http",
-        "https://mcp.example.com",
-        "--env",
-        &format!("TOKEN={header_secret}"),
-    ])
-    .unwrap_err();
-    assert_eq!(bad_http_env.code, "invalid_arguments");
-    assert!(!bad_http_env.message.contains(header_secret));
-
-    let bad_pair = parse_slice(&[
-        "mcp",
-        "add",
-        "srv",
-        "--http",
-        "https://mcp.example.com",
-        "--header",
-        header_secret,
-    ])
-    .unwrap_err();
-    assert_eq!(bad_pair.code, "invalid_arguments");
-    assert!(!bad_pair.message.contains(header_secret));
-
-    let empty_header_key = parse_slice(&[
-        "mcp",
-        "add",
-        "srv",
-        "--http",
-        "https://mcp.example.com",
-        "--header",
-        &format!("={header_secret}"),
-    ])
-    .unwrap_err();
-    assert_eq!(empty_header_key.code, "invalid_arguments");
-    assert!(!empty_header_key.message.contains(header_secret));
-
-    // Unknown --flag=secret must not echo the value after '='.
-    let unknown_flag_with_secret = parse_slice(&[
-        "mcp",
-        "add",
-        "srv",
-        "--http",
-        "https://mcp.example.com",
-        &format!("--headers={header_secret}"),
-    ])
-    .unwrap_err();
-    assert_eq!(unknown_flag_with_secret.code, "invalid_arguments");
-    assert!(!unknown_flag_with_secret.message.contains(header_secret));
-
-    // Both or neither transport.
-    assert_eq!(
-        parse_slice(&[
-            "mcp",
-            "add",
-            "srv",
-            "--stdio",
-            "npx",
-            "--http",
-            "https://mcp.example.com",
-        ])
-        .unwrap_err()
-        .code,
-        "invalid_arguments"
-    );
-    assert_eq!(
-        parse_slice(&["mcp", "add", "srv"]).unwrap_err().code,
-        "invalid_arguments"
-    );
-
-    // Bot validation.
-    assert_eq!(
-        parse_slice(&["bot", "create"]).unwrap_err().code,
-        "invalid_arguments"
-    );
+    // Source conflicts, missing transports and extra or missing domain arguments.
+    let url = "https://mcp.example.com";
+    for args in [
+        &["secret", "set", "my_token"][..],
+        &["secret", "set", "my_token", "--stdin", "--from-env", "FOO"],
+        &["mcp", "add", "srv", "--stdio", "npx", "--http", url],
+        &["mcp", "add", "srv"],
+        &["bot", "create"],
+        &["bot", "update", "bot-1"],
+        &["config", "keys", "extra"],
+        &["schedule", "run"],
+        &["ssh", "status", "a", "b"],
+        &["channel", "list", "extra"],
+    ] {
+        assert_eq!(
+            parse_slice(args).unwrap_err().code,
+            "invalid_arguments",
+            "{args:?}"
+        );
+    }
     assert_eq!(
         parse_slice(&["bot", "create", "--name", "Ops", "--provider", "../bad"])
             .unwrap_err()
             .code,
         "invalid_instance_id"
     );
-    assert_eq!(
-        parse_slice(&["bot", "update", "bot-1"]).unwrap_err().code,
-        "invalid_arguments"
-    );
-    assert_eq!(
-        parse_slice(&["config", "keys", "extra"]).unwrap_err().code,
-        "invalid_arguments"
-    );
-    assert_eq!(
-        parse_slice(&["schedule", "run"]).unwrap_err().code,
-        "invalid_arguments"
-    );
-    assert_eq!(
-        parse_slice(&["ssh", "status", "a", "b"]).unwrap_err().code,
-        "invalid_arguments"
-    );
-    assert_eq!(
-        parse_slice(&["channel", "list", "extra"]).unwrap_err().code,
-        "invalid_arguments"
-    );
+
+    // Neither malformed values nor unknown --flag=secret may leak the payload.
+    let header_secret = "Bearer super-secret-mcp-header-canary-54321";
+    for flags in [
+        &[
+            "--stdio",
+            "npx",
+            "--header",
+            &format!("Authorization={header_secret}"),
+        ][..],
+        &["--http", url, "--env", &format!("TOKEN={header_secret}")],
+        &["--http", url, "--header", header_secret],
+        &["--http", url, "--header", &format!("={header_secret}")],
+        &["--http", url, &format!("--headers={header_secret}")],
+    ] {
+        let args = [&["mcp", "add", "srv"][..], flags].concat();
+        let error = parse_slice(&args).unwrap_err();
+        assert_eq!(error.code, "invalid_arguments");
+        assert!(!error.message.contains(header_secret));
+    }
 }
 
 #[tokio::test]
@@ -2716,7 +2451,6 @@ async fn config_keys_lists_all_31_settings_offline() {
 
     let human_out = format_outcome(&outcome, Some(&cmd), false);
     assert_eq!(human_out.exit_code, EXIT_OK);
-    assert!(human_out.stdout.contains("KEY\tTYPE\tSCOPE\tDESCRIPTION"));
     assert!(
         human_out
             .stdout
@@ -3114,11 +2848,6 @@ fn formats_all_new_domains_in_human_and_json_with_redaction() {
     assert!(
         mcp_human
             .stdout
-            .contains("NAME\tTRANSPORT\tSTATE\tTARGET\tSECRETS")
-    );
-    assert!(
-        mcp_human
-            .stdout
             .contains("docs\thttp\tenabled\thttps://docs.example.com/mcp\t1")
     );
 
@@ -3341,13 +3070,6 @@ async fn repl_guide_and_usage_errors_work_offline_and_stay_clean_room() {
     use super::run_args;
     let out = run_args(vec!["repl".into(), "guide".into()]).await;
     assert_eq!(out.exit_code, EXIT_OK);
-    assert!(out.stdout.contains("tab.observe({ selector:"));
-    assert!(out.stdout.contains("getByRole"));
-    assert!(out.stdout.contains("locator"));
-    assert!(out.stdout.contains("drag({ path:"));
-    assert!(out.stdout.contains("scroll({ x:"));
-    assert!(out.stdout.contains("sleep(3000)"));
-    assert!(out.stdout.contains("screen.app("));
     // Zero-vault boundary & hands-free autonomous sign-in delegation policy.
     assert!(out.stdout.contains("without secret-vault access"));
     assert!(

@@ -81,50 +81,59 @@ fn verdict(
     gateway.verify_delivery(&request).unwrap().verdict
 }
 
-#[test]
-fn a_stale_in_flight_sync_never_overwrites_a_newer_signing_secret() {
-    let dir = tempfile::tempdir().unwrap();
-    let svc = ScheduledTaskService::open(dir.path(), None).unwrap();
+fn signed_gateway(dir: &std::path::Path) -> (Arc<WebhookIngressGateway>, GatewayRoutineSync) {
     let clock: goat2_host_gateway::gateway::share_links::ClockFn = Arc::new(|| {
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_millis() as u64)
     });
-    let db = Arc::new(GatewayStore::open(dir.path().join("gateway.sqlite")).unwrap());
+    let db = Arc::new(GatewayStore::open(dir.join("gateway.sqlite")).unwrap());
     let gateway = Arc::new(WebhookIngressGateway::with_store(clock.clone(), db.clone()).unwrap());
+    let sync = GatewayRoutineSync::new(gateway.clone(), db, clock);
+    (gateway, sync)
+}
+
+fn create_signed_task(svc: &ScheduledTaskService) -> String {
+    svc.create_task(CreateTaskRequest {
+        project_id: "default".into(),
+        title: "Signed".into(),
+        prompt: "Handle {{body.action}}".into(),
+        enabled: true,
+        schedule: StoredSchedule::Webhook {
+            signature: Some(StoredWebhookSignature {
+                header: "x-sig".into(),
+                prefix: None,
+                encoding: Some("hex".into()),
+                required: None,
+                secret_set: true,
+                secret_ref: None,
+                scheme: Some("hmac".into()),
+            }),
+            max_delivery_age_minutes: None,
+            dedupe: None,
+            filters: None,
+            allow_checks_without_pull_request: None,
+            capture_mode: None,
+        },
+        notification_policy: StoredNotificationPolicy::AllRuns,
+        webhook_secret: Some("key-0".into()),
+        ..Default::default()
+    })
+    .unwrap()
+    .scheduled_task_id
+}
+
+#[test]
+fn a_stale_in_flight_sync_never_overwrites_a_newer_signing_secret() {
+    let dir = tempfile::tempdir().unwrap();
+    let svc = ScheduledTaskService::open(dir.path(), None).unwrap();
+    let (gateway, inner) = signed_gateway(dir.path());
     let sync = Arc::new(PausingSync {
-        inner: GatewayRoutineSync::new(gateway.clone(), db, clock),
+        inner,
         gate: Mutex::new(None),
     });
     svc.install_webhook_sync(sync.clone());
-    let id = svc
-        .create_task(CreateTaskRequest {
-            project_id: "default".into(),
-            title: "Signed".into(),
-            prompt: "Handle {{body.action}}".into(),
-            enabled: true,
-            schedule: StoredSchedule::Webhook {
-                signature: Some(StoredWebhookSignature {
-                    header: "x-sig".into(),
-                    prefix: None,
-                    encoding: Some("hex".into()),
-                    required: None,
-                    secret_set: true,
-                    secret_ref: None,
-                    scheme: Some("hmac".into()),
-                }),
-                max_delivery_age_minutes: None,
-                dedupe: None,
-                filters: None,
-                allow_checks_without_pull_request: None,
-                capture_mode: None,
-            },
-            notification_policy: StoredNotificationPolicy::AllRuns,
-            webhook_secret: Some("key-0".into()),
-            ..Default::default()
-        })
-        .unwrap()
-        .scheduled_task_id;
+    let id = create_signed_task(&svc);
 
     // Write 1 (key-1) commits and stops inside its gateway sync.
     let (entered_tx, entered_rx) = mpsc::channel();
@@ -179,46 +188,9 @@ fn a_stale_in_flight_sync_never_overwrites_a_newer_signing_secret() {
 fn a_signing_secret_rotation_is_live_on_the_gateway_at_once() {
     let dir = tempfile::tempdir().unwrap();
     let svc = ScheduledTaskService::open(dir.path(), None).unwrap();
-    let clock: goat2_host_gateway::gateway::share_links::ClockFn = Arc::new(|| {
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_millis() as u64)
-    });
-    let db = Arc::new(GatewayStore::open(dir.path().join("gateway.sqlite")).unwrap());
-    let gateway = Arc::new(WebhookIngressGateway::with_store(clock.clone(), db.clone()).unwrap());
-    svc.install_webhook_sync(Arc::new(GatewayRoutineSync::new(
-        gateway.clone(),
-        db,
-        clock,
-    )));
-    let id = svc
-        .create_task(CreateTaskRequest {
-            project_id: "default".into(),
-            title: "Signed".into(),
-            prompt: "Handle {{body.action}}".into(),
-            enabled: true,
-            schedule: StoredSchedule::Webhook {
-                signature: Some(StoredWebhookSignature {
-                    header: "x-sig".into(),
-                    prefix: None,
-                    encoding: Some("hex".into()),
-                    required: None,
-                    secret_set: true,
-                    secret_ref: None,
-                    scheme: Some("hmac".into()),
-                }),
-                max_delivery_age_minutes: None,
-                dedupe: None,
-                filters: None,
-                allow_checks_without_pull_request: None,
-                capture_mode: None,
-            },
-            notification_policy: StoredNotificationPolicy::AllRuns,
-            webhook_secret: Some("key-0".into()),
-            ..Default::default()
-        })
-        .unwrap()
-        .scheduled_task_id;
+    let (gateway, sync) = signed_gateway(dir.path());
+    svc.install_webhook_sync(Arc::new(sync));
+    let id = create_signed_task(&svc);
     assert_eq!(
         verdict(&gateway, &id, b"key-0", r#"{"n":0}"#),
         WebhookIngressVerdict::Accepted

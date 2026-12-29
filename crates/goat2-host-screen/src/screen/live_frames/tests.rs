@@ -245,89 +245,47 @@ async fn user_in_control_pauses_until_human_takeover_lease_enabled() {
 
 #[tokio::test]
 async fn rejects_oversized_non_jpeg_and_out_of_bounds_dimensions_fail_closed() {
+    let validate = |base64: String, width: u32, height: u32, captured_at: u64, max_width| {
+        let value = json!({
+            "mimeType": "image/jpeg",
+            "base64": base64,
+            "width": width,
+            "height": height,
+            "capturedAt": captured_at,
+        });
+        validate_live_frame_value(&value, 1, 0, max_width)
+    };
     let mut huge = vec![0xAAu8; limits::PREVIEW_FRAME_MAX_BYTES + 1];
     huge[0] = 0xFF;
     huge[1] = 0xD8;
     let huge_b64 = base64::engine::general_purpose::STANDARD.encode(&huge);
-    assert!(
-        validate_live_frame_value(
-            &json!({
-                "mimeType": "image/jpeg",
-                "base64": huge_b64,
-                "width": 720,
-                "height": 450,
-                "capturedAt": 1
-            }),
-            1,
-            0,
-            960,
-        )
-        .is_none()
-    );
+    assert!(validate(huge_b64, 720, 450, 1, 960).is_none());
 
     let png_b64 = base64::engine::general_purpose::STANDARD.encode([0x89, 0x50, 0x4E, 0x47]);
-    assert!(
-        validate_live_frame_value(
-            &json!({
-                "mimeType": "image/jpeg",
-                "base64": png_b64,
-                "width": 720,
-                "height": 450,
-                "capturedAt": 1
-            }),
-            1,
-            0,
-            960,
-        )
-        .is_none()
-    );
+    assert!(validate(png_b64, 720, 450, 1, 960).is_none());
 
     assert!(
-        validate_live_frame_value(
-            &json!({
-                "mimeType": "image/jpeg",
-                "base64": valid_jpeg_b64(),
-                "width": limits::PREVIEW_FRAME_BROWSER_MAX_WIDTH + 1,
-                "height": 450,
-                "capturedAt": 1
-            }),
+        validate(
+            valid_jpeg_b64(),
+            limits::PREVIEW_FRAME_BROWSER_MAX_WIDTH + 1,
+            450,
             1,
-            0,
-            960,
+            960
         )
         .is_none()
     );
 
     // Width exceeding the subscribed target max_width fails closed.
-    assert!(
-        validate_live_frame_value(
-            &json!({
-                "mimeType": "image/jpeg",
-                "base64": valid_jpeg_b64(),
-                "width": 720,
-                "height": 450,
-                "capturedAt": 1
-            }),
-            1,
-            0,
-            480,
-        )
-        .is_none()
-    );
+    assert!(validate(valid_jpeg_b64(), 720, 450, 1, 480).is_none());
 
     // capturedAt above MAX_SAFE_WIRE_INTEGER fails closed so safe_u64_nonnull never drops it.
     assert!(
-        validate_live_frame_value(
-            &json!({
-                "mimeType": "image/jpeg",
-                "base64": valid_jpeg_b64(),
-                "width": 480,
-                "height": 300,
-                "capturedAt": limits::MAX_SAFE_WIRE_INTEGER + 1
-            }),
-            1,
-            0,
+        validate(
+            valid_jpeg_b64(),
             480,
+            300,
+            limits::MAX_SAFE_WIRE_INTEGER + 1,
+            480
         )
         .is_none()
     );

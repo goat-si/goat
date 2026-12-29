@@ -51,8 +51,8 @@ fn observe_reply_with_png(
     }
 }
 
-#[test]
-fn screen_context_consistency_rejects_180_rotation_dimensions_app_and_window_switches() {
+#[track_caller]
+fn attach_with_clear_curtain(reply: &mut PhoneReply, pre: Option<&ScreenContext>) {
     let clear = CurtainSnapshot {
         active: false,
         epoch: goat2_phone::CurtainEpoch {
@@ -60,7 +60,19 @@ fn screen_context_consistency_rejects_180_rotation_dimensions_app_and_window_swi
             ..Default::default()
         },
     };
+    observe_image::attach_observe_image_with_context(
+        reply,
+        true,
+        clear,
+        clear,
+        2 * 1024 * 1024,
+        pre,
+    )
+    .unwrap();
+}
 
+#[test]
+fn screen_context_consistency_rejects_180_rotation_dimensions_app_and_window_switches() {
     // Baseline consistent capture succeeds.
     let pre = ScreenContext {
         width_px: Some(32),
@@ -71,15 +83,7 @@ fn screen_context_consistency_rejects_180_rotation_dimensions_app_and_window_swi
     };
     let mut ok_reply =
         observe_reply_with_png(32, 64, "portrait", "com.example.shop", "ShopMainActivity");
-    observe_image::attach_observe_image_with_context(
-        &mut ok_reply,
-        true,
-        clear,
-        clear,
-        2 * 1024 * 1024,
-        Some(&pre),
-    )
-    .unwrap();
+    attach_with_clear_curtain(&mut ok_reply, Some(&pre));
     assert!(ok_reply.image.is_some());
     assert!(ok_reply.value.get("contextMismatch").is_none());
 
@@ -91,15 +95,7 @@ fn screen_context_consistency_rejects_180_rotation_dimensions_app_and_window_swi
         "com.example.shop",
         "ShopMainActivity",
     );
-    observe_image::attach_observe_image_with_context(
-        &mut rot180_p,
-        true,
-        clear,
-        clear,
-        2 * 1024 * 1024,
-        Some(&pre),
-    )
-    .unwrap();
+    attach_with_clear_curtain(&mut rot180_p, Some(&pre));
     assert!(rot180_p.image.is_none());
     assert_eq!(rot180_p.value["contextMismatch"], json!(true));
     assert_eq!(
@@ -122,15 +118,7 @@ fn screen_context_consistency_rejects_180_rotation_dimensions_app_and_window_swi
         "com.example.shop",
         "ShopMainActivity",
     );
-    observe_image::attach_observe_image_with_context(
-        &mut rot180_l,
-        true,
-        clear,
-        clear,
-        2 * 1024 * 1024,
-        Some(&pre_land),
-    )
-    .unwrap();
+    attach_with_clear_curtain(&mut rot180_l, Some(&pre_land));
     assert!(rot180_l.image.is_none());
     assert_eq!(
         rot180_l.value["contextMismatchReason"],
@@ -140,15 +128,7 @@ fn screen_context_consistency_rejects_180_rotation_dimensions_app_and_window_swi
     // 3. Dimension change withholds image.
     let mut dim_change =
         observe_reply_with_png(48, 96, "portrait", "com.example.shop", "ShopMainActivity");
-    observe_image::attach_observe_image_with_context(
-        &mut dim_change,
-        true,
-        clear,
-        clear,
-        2 * 1024 * 1024,
-        Some(&pre),
-    )
-    .unwrap();
+    attach_with_clear_curtain(&mut dim_change, Some(&pre));
     assert!(dim_change.image.is_none());
     assert_eq!(
         dim_change.value["contextMismatchReason"],
@@ -163,15 +143,7 @@ fn screen_context_consistency_rejects_180_rotation_dimensions_app_and_window_swi
         "com.eg.android.AlipayGphone",
         "ShopMainActivity",
     );
-    observe_image::attach_observe_image_with_context(
-        &mut app_switch,
-        true,
-        clear,
-        clear,
-        2 * 1024 * 1024,
-        Some(&pre),
-    )
-    .unwrap();
+    attach_with_clear_curtain(&mut app_switch, Some(&pre));
     assert!(app_switch.image.is_none());
     assert_eq!(
         app_switch.value["contextMismatchReason"],
@@ -181,15 +153,7 @@ fn screen_context_consistency_rejects_180_rotation_dimensions_app_and_window_swi
     // 5. Active window switch mid-capture withholds image.
     let mut win_switch =
         observe_reply_with_png(32, 64, "portrait", "com.example.shop", "PaymentAuthSheet");
-    observe_image::attach_observe_image_with_context(
-        &mut win_switch,
-        true,
-        clear,
-        clear,
-        2 * 1024 * 1024,
-        Some(&pre),
-    )
-    .unwrap();
+    attach_with_clear_curtain(&mut win_switch, Some(&pre));
     assert!(win_switch.image.is_none());
     assert_eq!(
         win_switch.value["contextMismatchReason"],
@@ -208,15 +172,7 @@ fn screen_context_consistency_rejects_180_rotation_dimensions_app_and_window_swi
             "screenHeightPx": 64,
         }),
     );
-    observe_image::attach_observe_image_with_context(
-        &mut embedded_mismatch,
-        true,
-        clear,
-        clear,
-        2 * 1024 * 1024,
-        None,
-    )
-    .unwrap();
+    attach_with_clear_curtain(&mut embedded_mismatch, None);
     assert!(embedded_mismatch.image.is_none());
     assert_eq!(
         embedded_mismatch.value["contextMismatchReason"],
@@ -226,15 +182,7 @@ fn screen_context_consistency_rejects_180_rotation_dimensions_app_and_window_swi
     // 7. Decoded image dimensions contradicting declared portrait orientation withholds image.
     let mut orient_mismatch =
         observe_reply_with_png(64, 32, "portrait", "com.example.shop", "ShopMainActivity");
-    observe_image::attach_observe_image_with_context(
-        &mut orient_mismatch,
-        true,
-        clear,
-        clear,
-        2 * 1024 * 1024,
-        None,
-    )
-    .unwrap();
+    attach_with_clear_curtain(&mut orient_mismatch, None);
     assert!(orient_mismatch.image.is_none());
     assert_eq!(
         orient_mismatch.value["contextMismatchReason"],
@@ -399,14 +347,6 @@ async fn screenshot_cache_isolates_callers_and_evicts_on_pause_lock_curtain_and_
 
 #[test]
 fn screen_context_detects_declared_screen_width_px_mismatch_and_malformed_pre_capture() {
-    let clear = CurtainSnapshot {
-        active: false,
-        epoch: goat2_phone::CurtainEpoch {
-            device_epoch: 1,
-            ..Default::default()
-        },
-    };
-
     // 1. Declared screenWidthPx/screenHeightPx (390x844) contradicting decoded 32x64 PNG must withhold.
     let mut dim_conflict =
         observe_reply_with_png(32, 64, "portrait", "com.example.shop", "ShopMain");
@@ -420,15 +360,7 @@ fn screen_context_detects_declared_screen_width_px_mismatch_and_malformed_pre_ca
         .as_object_mut()
         .unwrap()
         .insert("screenHeightPx".into(), json!(844));
-    observe_image::attach_observe_image_with_context(
-        &mut dim_conflict,
-        true,
-        clear,
-        clear,
-        2 * 1024 * 1024,
-        None,
-    )
-    .unwrap();
+    attach_with_clear_curtain(&mut dim_conflict, None);
     assert!(dim_conflict.image.is_none());
     assert_eq!(
         dim_conflict.value["contextMismatchReason"],
@@ -444,15 +376,7 @@ fn screen_context_detects_declared_screen_width_px_mismatch_and_malformed_pre_ca
             .as_object_mut()
             .unwrap()
             .insert("preCaptureContext".into(), bad);
-        observe_image::attach_observe_image_with_context(
-            &mut malformed,
-            true,
-            clear,
-            clear,
-            2 * 1024 * 1024,
-            None,
-        )
-        .unwrap();
+        attach_with_clear_curtain(&mut malformed, None);
         assert!(malformed.image.is_none());
         assert_eq!(malformed.value["contextMismatch"], json!(true));
         assert_eq!(
@@ -473,15 +397,7 @@ fn screen_context_detects_declared_screen_width_px_mismatch_and_malformed_pre_ca
             "screenHeightPx": 64,
         }),
     );
-    observe_image::attach_observe_image_with_context(
-        &mut matched,
-        true,
-        clear,
-        clear,
-        2 * 1024 * 1024,
-        None,
-    )
-    .unwrap();
+    attach_with_clear_curtain(&mut matched, None);
     assert!(matched.image.is_some());
     assert!(matched.value.get("contextMismatch").is_none());
 
@@ -506,15 +422,7 @@ fn screen_context_detects_declared_screen_width_px_mismatch_and_malformed_pre_ca
             "screenHeightPx": 64,
         }),
     );
-    observe_image::attach_observe_image_with_context(
-        &mut unshadowed,
-        true,
-        clear,
-        clear,
-        2 * 1024 * 1024,
-        Some(&minimal_host_pre),
-    )
-    .unwrap();
+    attach_with_clear_curtain(&mut unshadowed, Some(&minimal_host_pre));
     assert!(unshadowed.image.is_none());
     assert_eq!(unshadowed.value["contextMismatch"], json!(true));
     assert_eq!(
@@ -592,13 +500,6 @@ fn screenshot_cache_put_if_generation_blocks_concurrent_eviction_race() {
 #[test]
 fn partial_pre_capture_context_with_null_bundle_preserves_image_ref_while_real_mismatch_withholds()
 {
-    let clear = CurtainSnapshot {
-        active: false,
-        epoch: goat2_phone::CurtainEpoch {
-            device_epoch: 1,
-            ..Default::default()
-        },
-    };
     // Physical iOS probe may carry orientation without foregroundBundle (null bundle).
     // That partial pre-context must NOT spuriously trip contextMismatch and strip imageRef.
     let partial_pre = ScreenContext {
@@ -609,15 +510,7 @@ fn partial_pre_capture_context_with_null_bundle_preserves_image_ref_while_real_m
         active_window: None,
     };
     let mut reply = observe_reply_with_png(32, 64, "portrait", "si.goat.goat2.native", "Main");
-    observe_image::attach_observe_image_with_context(
-        &mut reply,
-        true,
-        clear,
-        clear,
-        2 * 1024 * 1024,
-        Some(&partial_pre),
-    )
-    .unwrap();
+    attach_with_clear_curtain(&mut reply, Some(&partial_pre));
     assert!(
         reply.image.is_some(),
         "image must be preserved: {:?}",
@@ -636,15 +529,7 @@ fn partial_pre_capture_context_with_null_bundle_preserves_image_ref_while_real_m
         active_window: None,
     };
     let mut lost_fg = observe_reply_with_png(32, 64, "portrait", "", "Main");
-    observe_image::attach_observe_image_with_context(
-        &mut lost_fg,
-        true,
-        clear,
-        clear,
-        2 * 1024 * 1024,
-        Some(&known_pre),
-    )
-    .unwrap();
+    attach_with_clear_curtain(&mut lost_fg, Some(&known_pre));
     assert!(lost_fg.image.is_none());
     assert_eq!(lost_fg.value["imageIncluded"], json!(false));
     assert_eq!(lost_fg.value["contextMismatch"], json!(true));

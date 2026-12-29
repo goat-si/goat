@@ -241,11 +241,6 @@ fn file_change_patch_scrubs_session_needles_across_start_complete_and_turn_end()
     });
 
     let mut turn = Turn {
-        id: "turn-1".into(),
-        confirmed: true,
-        interrupted: false,
-        steered: false,
-        steers: HashMap::new(),
         tools: HashMap::from([
             (
                 "tool-complete".into(),
@@ -264,33 +259,8 @@ fn file_change_patch_scrubs_session_needles_across_start_complete_and_turn_end()
                 },
             ),
         ]),
-        held_text: None,
-        blocks: HashMap::new(),
-        stream_message: None,
-        thinking_title: None,
-        stream_usage: None,
-        cache_miss_cause: None,
-        measured_messages: Default::default(),
-        last_usage: None,
-        auto_compact_window: None,
-        held_for_interrupt: None,
-        saw_text: false,
-        last_text: None,
-        auth_failure: false,
-        billing_failure: false,
-        usage_limit: false,
-        usage_limit_reset_at: None,
-        usage_limit_emitted: false,
-        held_result: None,
-        absorbed_result: false,
-        prompt_uuid: None,
-        prompt_started: true,
-        run_id: None,
         started_reported: true,
-        call_guard: Default::default(),
-        empty: Default::default(),
-        thinking: Default::default(),
-        refused: false,
+        ..Turn::new("turn-1".into(), None, None, None)
     };
 
     {
@@ -774,39 +744,8 @@ fn rate_limit_and_api_retry_emit_usage_limited_and_redact_secrets() {
 
     // Rejected rate_limit_event with an active turn emits UsageLimited with epoch resetsAt.
     let mut turn = Turn {
-        id: "turn-rl-1".into(),
-        confirmed: true,
-        interrupted: false,
-        steered: false,
-        steers: HashMap::new(),
-        tools: HashMap::new(),
-        held_text: None,
-        blocks: HashMap::new(),
-        stream_message: None,
-        thinking_title: None,
-        stream_usage: None,
-        cache_miss_cause: None,
-        measured_messages: Default::default(),
-        last_usage: None,
-        auto_compact_window: None,
-        held_for_interrupt: None,
-        saw_text: false,
-        last_text: None,
-        auth_failure: false,
-        billing_failure: false,
-        usage_limit: false,
-        usage_limit_reset_at: None,
-        usage_limit_emitted: false,
-        held_result: None,
-        absorbed_result: false,
-        prompt_uuid: None,
-        prompt_started: true,
-        run_id: None,
         started_reported: true,
-        call_guard: Default::default(),
-        empty: Default::default(),
-        thinking: Default::default(),
-        refused: false,
+        ..Turn::new("turn-rl-1".into(), None, None, None)
     };
     {
         let mut state = inner.state.lock().unwrap();

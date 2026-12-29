@@ -5,6 +5,24 @@ use super::{
     normalize_workspace_path,
 };
 
+fn file(path: &str, size: u64) -> FileTreeEntryInput {
+    FileTreeEntryInput {
+        path: path.into(),
+        kind: FileEntryKind::File,
+        size_bytes: Some(size),
+        ignored: false,
+    }
+}
+
+fn directory(path: &str) -> FileTreeEntryInput {
+    FileTreeEntryInput {
+        path: path.into(),
+        kind: FileEntryKind::Directory,
+        size_bytes: None,
+        ignored: false,
+    }
+}
+
 #[test]
 fn path_normalization_rejects_traversal_absolute_backslash_drive_and_nul() {
     assert_eq!(
@@ -61,23 +79,7 @@ fn path_normalization_rejects_traversal_absolute_backslash_drive_and_nul() {
 fn lazy_directory_expansion_and_visible_tree_projection() {
     let mut store = FilesStore::default();
     store
-        .set_directory_entries(
-            "",
-            vec![
-                FileTreeEntryInput {
-                    path: "README.md".into(),
-                    kind: FileEntryKind::File,
-                    size_bytes: Some(120),
-                    ignored: false,
-                },
-                FileTreeEntryInput {
-                    path: "src".into(),
-                    kind: FileEntryKind::Directory,
-                    size_bytes: None,
-                    ignored: false,
-                },
-            ],
-        )
+        .set_directory_entries("", vec![file("README.md", 120), directory("src")])
         .expect("root listing");
 
     // Directories sort before files.
@@ -96,29 +98,13 @@ fn lazy_directory_expansion_and_visible_tree_projection() {
 
     // Child outside `src` is rejected.
     assert!(matches!(
-        store.set_directory_entries(
-            "src",
-            vec![FileTreeEntryInput {
-                path: "other/lib.rs".into(),
-                kind: FileEntryKind::File,
-                size_bytes: Some(10),
-                ignored: false,
-            }]
-        ),
+        store.set_directory_entries("src", vec![file("other/lib.rs", 10)]),
         Err(FilesDomainError::PathOutsideWorkspace { .. })
     ));
 
     // Loading `src` populates nested visible entries at depth 1.
     store
-        .set_directory_entries(
-            "src",
-            vec![FileTreeEntryInput {
-                path: "src/lib.rs".into(),
-                kind: FileEntryKind::File,
-                size_bytes: Some(500),
-                ignored: false,
-            }],
-        )
+        .set_directory_entries("src", vec![file("src/lib.rs", 500)])
         .expect("load src");
 
     let expanded = store.visible_tree();
@@ -140,41 +126,12 @@ fn lazy_directory_expansion_and_visible_tree_projection() {
 fn file_preview_line_range_slicing_caps_and_search_ranking() {
     let mut store = FilesStore::new(128, 2, 2);
     store
-        .set_directory_entries(
-            "",
-            vec![
-                FileTreeEntryInput {
-                    path: "src".into(),
-                    kind: FileEntryKind::Directory,
-                    size_bytes: None,
-                    ignored: false,
-                },
-                FileTreeEntryInput {
-                    path: "lib.rs".into(),
-                    kind: FileEntryKind::File,
-                    size_bytes: Some(20),
-                    ignored: false,
-                },
-            ],
-        )
+        .set_directory_entries("", vec![directory("src"), file("lib.rs", 20)])
         .expect("root");
     store
         .set_directory_entries(
             "src",
-            vec![
-                FileTreeEntryInput {
-                    path: "src/lib_helper.rs".into(),
-                    kind: FileEntryKind::File,
-                    size_bytes: Some(20),
-                    ignored: false,
-                },
-                FileTreeEntryInput {
-                    path: "src/main.rs".into(),
-                    kind: FileEntryKind::File,
-                    size_bytes: Some(20),
-                    ignored: false,
-                },
-            ],
+            vec![file("src/lib_helper.rs", 20), file("src/main.rs", 20)],
         )
         .expect("src");
 
@@ -236,46 +193,14 @@ fn file_preview_line_range_slicing_caps_and_search_ranking() {
 fn directory_replacement_recursively_invalidates_descendants_and_preview_eviction_works() {
     let mut store = FilesStore::new(1024, 100, 2);
     store
-        .set_directory_entries(
-            "",
-            vec![
-                FileTreeEntryInput {
-                    path: "src".into(),
-                    kind: FileEntryKind::Directory,
-                    size_bytes: None,
-                    ignored: false,
-                },
-                FileTreeEntryInput {
-                    path: "src2".into(),
-                    kind: FileEntryKind::Directory,
-                    size_bytes: None,
-                    ignored: false,
-                },
-            ],
-        )
+        .set_directory_entries("", vec![directory("src"), directory("src2")])
         .expect("root");
     store.set_dir_expanded("src", true).expect("expand src");
     store
-        .set_directory_entries(
-            "src",
-            vec![FileTreeEntryInput {
-                path: "src/a.rs".into(),
-                kind: FileEntryKind::File,
-                size_bytes: Some(10),
-                ignored: false,
-            }],
-        )
+        .set_directory_entries("src", vec![file("src/a.rs", 10)])
         .expect("load src");
     store
-        .set_directory_entries(
-            "src2",
-            vec![FileTreeEntryInput {
-                path: "src2/keep.rs".into(),
-                kind: FileEntryKind::File,
-                size_bytes: Some(10),
-                ignored: false,
-            }],
-        )
+        .set_directory_entries("src2", vec![file("src2/keep.rs", 10)])
         .expect("load src2");
     store
         .cache_file_preview("src/a.rs", "hello", false, 5)
@@ -287,15 +212,7 @@ fn directory_replacement_recursively_invalidates_descendants_and_preview_evictio
     // Replacing root without `src` purges `src/a.rs` from search, previews, and loaded dirs
     // while leaving `src2` untouched (component-aware prefix matching).
     store
-        .set_directory_entries(
-            "",
-            vec![FileTreeEntryInput {
-                path: "src2".into(),
-                kind: FileEntryKind::Directory,
-                size_bytes: None,
-                ignored: false,
-            }],
-        )
+        .set_directory_entries("", vec![directory("src2")])
         .expect("replace root without src");
 
     assert!(store.search_files("a.rs", 10).is_empty());
@@ -309,15 +226,7 @@ fn directory_replacement_recursively_invalidates_descendants_and_preview_evictio
 
     // Re-adding `src` requires lazy load again.
     store
-        .set_directory_entries(
-            "",
-            vec![FileTreeEntryInput {
-                path: "src".into(),
-                kind: FileEntryKind::Directory,
-                size_bytes: None,
-                ignored: false,
-            }],
-        )
+        .set_directory_entries("", vec![directory("src")])
         .expect("re-add src");
     assert!(store.set_dir_expanded("src", true).expect("needs_load"));
 }

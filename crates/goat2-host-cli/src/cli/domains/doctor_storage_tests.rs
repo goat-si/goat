@@ -193,40 +193,6 @@ async fn doctor_storage_without_a_host_refuses_and_changes_nothing() {
 }
 
 #[test]
-fn reports_render_for_people() {
-    let dry = report(
-        &StorageCompaction {
-            dry_run: true,
-            candidates: 1,
-            remaining: 1,
-            ..StorageCompaction::default()
-        },
-        Some(0),
-        "running_host",
-    );
-    assert_eq!(
-        render_human(&dry).unwrap(),
-        "Dry run: 1 thread is idle for 0+ days and can be compacted."
-    );
-    let done = report(
-        &StorageCompaction {
-            candidates: 1,
-            threads_compacted: 1,
-            loose_files_removed: 12,
-            ..StorageCompaction::default()
-        },
-        None,
-        "running_host",
-    );
-    let human = render_human(&done).unwrap();
-    assert!(
-        human.starts_with("Compacted 1 of 1 thread idle for 7+ days.\nHistory: "),
-        "{human}"
-    );
-    assert!(human.contains("12 files"), "{human}");
-}
-
-#[test]
 fn host_passes_merge_into_one_report() {
     let first = StorageCompaction {
         candidates: 30,

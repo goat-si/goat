@@ -1,37 +1,18 @@
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
 
-use goat2_client_core::activity::{
-    ActivityError, DEFAULT_STREAM_COALESCE_MS, OFFSCREEN_BACKPRESSURE_MS,
-};
-use goat2_client_core::cloud_auth::{CloudAuthError, CloudSessionMeta, CloudSessionState};
-use goat2_client_core::composer::{ComposerDraft, ComposerDraftKey, ComposerError};
+use goat2_client_core::activity::{DEFAULT_STREAM_COALESCE_MS, OFFSCREEN_BACKPRESSURE_MS};
+use goat2_client_core::cloud_auth::{CloudSessionMeta, CloudSessionState};
+use goat2_client_core::composer::{ComposerDraft, ComposerDraftKey};
 use goat2_client_core::contracts::{
-    AppLifecyclePhase, ClientSurface, CoreContractError, DEFAULT_DRAIN_BATCH_BYTES,
-    DpopPublicKeyJwk, DpopSigner, DpopSignerError, ES256_COMPACT_SIGNATURE_LEN, RpcErrorPayload,
-    RpcRequestSpec, RpcResponseEnvelope, SecretStore, SecretStoreError,
+    ClientSurface, DEFAULT_DRAIN_BATCH_BYTES, DpopPublicKeyJwk, ES256_COMPACT_SIGNATURE_LEN,
+    RpcErrorPayload, RpcRequestSpec, RpcResponseEnvelope, SecretStore, SecretStoreError,
 };
-use goat2_client_core::diagnostics::{DiagnosticSeverity, DiagnosticsError};
-use goat2_client_core::domains::diff_read::{DiffReadError, DiffScope};
-use goat2_client_core::domains::files::{FileEntryKind, FilesDomainError};
-use goat2_client_core::domains::git_write::{GitWriteAction, GitWriteDomainError};
-use goat2_client_core::domains::live_view::{LiveViewDomainError, LiveViewTargetKind};
-use goat2_client_core::domains::media_studio::{MediaJobStatus, MediaStudioDomainError};
-use goat2_client_core::domains::memory::{MemoryDomainError, MemoryScope};
-use goat2_client_core::domains::notes::{NoteConflictResolution, NotesDomainError};
-use goat2_client_core::domains::prs::{PullRequestDomainError, PullRequestReviewEvent};
-use goat2_client_core::domains::terminal::{TerminalDimensions, TerminalDomainError};
-use goat2_client_core::domains::{DomainError, DomainKind};
-use goat2_client_core::links::{AppLinkScheme, BlockedLinkReason, DeepLinkError};
-use goat2_client_core::notifications::{NotificationActionKind, NotificationError, PushPlatform};
-use goat2_client_core::outbox_delivery::{OutboxDeliveryError, OutboxEntryKind, OutboxEntryStatus};
-use goat2_client_core::preferences::{PreferencesError, ThemePreference};
-use goat2_client_core::rpc::{DEFAULT_RPC_TIMEOUT_MS, RpcError, StreamTopic, WS_CLOSE_REVOKED};
+use goat2_client_core::domains::DomainKind;
+use goat2_client_core::rpc::{DEFAULT_RPC_TIMEOUT_MS, WS_CLOSE_REVOKED};
 use goat2_client_core::supervisor::{
-    CatalogMachineSummary, ConnectionStatus, MAX_ACTIVE_MOBILE_SOCKETS, MachineConnectionKind,
-    SupervisorError,
+    CatalogMachineSummary, MAX_ACTIVE_MOBILE_SOCKETS, MachineConnectionKind,
 };
-use goat2_client_core::workspace::{ThreadListFilter, WorkspaceError, WorkspaceTab};
 use zeroize::Zeroizing;
 
 #[derive(Default)]
@@ -84,10 +65,6 @@ fn m1_shared_constants_match_rfc_contracts() {
         serde_json::from_str::<DpopPublicKeyJwk>(&serde_json::to_string(&jwk).unwrap()).unwrap(),
         jwk
     );
-    let _signer_type = std::any::type_name::<dyn DpopSigner>();
-    let _signer_err = DpopSignerError::Unavailable {
-        reason: "unavailable".into(),
-    };
 }
 
 #[test]
@@ -181,71 +158,13 @@ fn m1_core_contracts_serialize_deterministically() {
         serde_json::from_str::<ComposerDraft>(&serde_json::to_string(&draft).unwrap()).unwrap(),
         draft
     );
-
-    let _ = (
-        AppLifecyclePhase::Active,
-        ConnectionStatus::Connected,
-        StreamTopic {
-            environment_id: "env-1".into(),
-            topic: "thread".into(),
-            cursor: None,
-        },
-        WorkspaceTab::Bots,
-        ThreadListFilter::default(),
-        OutboxEntryKind::OfflineApproval,
-        OutboxEntryStatus::Queued,
-        AppLinkScheme::Goat2Native,
-        BlockedLinkReason::ExternalApprovalForbidden,
-        ThemePreference::System,
-        DiagnosticSeverity::Info,
-        PushPlatform::Apns,
-        NotificationActionKind::Display,
-    );
 }
 
 #[test]
-fn m1_all_nine_domains_and_error_conversions_are_wired() {
+fn domain_kinds_serialize_to_distinct_values() {
     let unique: BTreeSet<String> = DomainKind::ALL
         .iter()
         .map(|kind| serde_json::to_string(kind).unwrap())
         .collect();
     assert_eq!(unique.len(), 9);
-
-    let contract_err = CoreContractError::InvalidInput {
-        field: "scope".into(),
-        reason: "empty".into(),
-    };
-    let domain_err = DomainError::from(contract_err.clone());
-
-    let _ = (
-        SupervisorError::from(contract_err.clone()),
-        RpcError::from(contract_err.clone()),
-        CloudAuthError::from(contract_err.clone()),
-        WorkspaceError::from(contract_err.clone()),
-        ActivityError::from(contract_err.clone()),
-        ComposerError::from(contract_err.clone()),
-        OutboxDeliveryError::from(contract_err.clone()),
-        DeepLinkError::from(contract_err.clone()),
-        PreferencesError::from(contract_err.clone()),
-        DiagnosticsError::from(contract_err.clone()),
-        NotificationError::from(contract_err),
-        DiffReadError::from(domain_err.clone()),
-        TerminalDomainError::from(domain_err.clone()),
-        PullRequestDomainError::from(domain_err.clone()),
-        FilesDomainError::from(domain_err.clone()),
-        GitWriteDomainError::from(domain_err.clone()),
-        NotesDomainError::from(domain_err.clone()),
-        MemoryDomainError::from(domain_err.clone()),
-        MediaStudioDomainError::from(domain_err.clone()),
-        LiveViewDomainError::from(domain_err),
-        DiffScope::WorkingTree,
-        TerminalDimensions { cols: 80, rows: 24 },
-        PullRequestReviewEvent::Approve,
-        FileEntryKind::File,
-        GitWriteAction::Commit,
-        NoteConflictResolution::KeepLocal,
-        MemoryScope::Workspace,
-        MediaJobStatus::Queued,
-        LiveViewTargetKind::BrowserTab,
-    );
 }

@@ -12,7 +12,7 @@ use super::profile_lock::{
 };
 use super::socks::{EgressProxy, ProxyConfig};
 use super::stability::{
-    BrowserOwnership, CallFence, TabLiveness, WsInstanceGuard, create_target_with_window_fallback,
+    CallFence, TabLiveness, WsInstanceGuard, create_target_with_window_fallback,
     is_no_window_create_target_error, is_session_not_found_error, probe_tab_liveness,
     reattach_session_once, recover_crashed_target_once,
 };
@@ -289,6 +289,55 @@ impl CdpTransport for MockStabilityTransport {
     async fn close(&self) {}
 }
 
+pub(super) fn attached_tab(ctx: Arc<Context>, session_id: &str) -> TabEntry {
+    TabEntry {
+        tab_id: "tab-1".to_owned(),
+        thread_key: ctx.thread_key.clone(),
+        generation: 1,
+        target_id: "tgt-1".to_owned(),
+        session_id: session_id.to_owned(),
+        external_tab_id: None,
+        agent_owned: true,
+        lifecycle_state: TabLifecycleState::Attached,
+        must_look_again: false,
+        frame_sessions: HashMap::new(),
+        main_frame_id: "main-1".to_owned(),
+        context: ctx,
+        url: "https://example.org/".to_owned(),
+        title: String::new(),
+        loader_id: None,
+        nav_phase: "loaded",
+        surface_generation: 1,
+        doc_generation: 1,
+        controller: Controller::Agent,
+        live: Default::default(),
+        logs: Default::default(),
+        network: Default::default(),
+        routes: Default::default(),
+        downloads: Default::default(),
+        uploads: Default::default(),
+        popup: None,
+        seen_secrets: Vec::new(),
+        seen_overflow: false,
+        sweep: (false, false),
+        needs_fresh_observe: false,
+        unknown_effect: false,
+        kept: None,
+        dialog: None,
+        dialog_seq: 0,
+        emulation: None,
+        world: None,
+        pierced_closed_nodes: Default::default(),
+        oopif: Default::default(),
+        pending_file_chooser: None,
+        screenshot_scale: None,
+        op_lock: Arc::new(tokio::sync::Mutex::new(())),
+        paint_state: Default::default(),
+        changed: Arc::new(Notify::new()),
+        load_fired: true,
+    }
+}
+
 #[tokio::test]
 async fn zero_window_macos_fallback_and_liveness_and_reattach_recovery() {
     assert!(is_session_not_found_error(&CdpError::Protocol {
@@ -299,7 +348,6 @@ async fn zero_window_macos_fallback_and_liveness_and_reattach_recovery() {
         code: -32000,
         message: "Failed to open a new tab: no browser window".to_owned()
     }));
-    assert_ne!(BrowserOwnership::Managed, BrowserOwnership::External);
 
     let transport = Arc::new(MockStabilityTransport::new("alive"));
     let created = create_target_with_window_fallback(
@@ -352,55 +400,9 @@ async fn zero_window_macos_fallback_and_liveness_and_reattach_recovery() {
         state
             .sessions
             .insert("sess-old".to_owned(), SessionRole::Tab("tab-1".to_owned()));
-        state.tabs.insert(
-            "tab-1".to_owned(),
-            TabEntry {
-                tab_id: "tab-1".to_owned(),
-                thread_key: "thread-1".to_owned(),
-                generation: 1,
-                target_id: "tgt-1".to_owned(),
-                session_id: "sess-old".to_owned(),
-                external_tab_id: None,
-                agent_owned: true,
-                lifecycle_state: TabLifecycleState::Attached,
-                must_look_again: false,
-                frame_sessions: HashMap::new(),
-                main_frame_id: "main-1".to_owned(),
-                context: ctx,
-                url: "https://example.org/".to_owned(),
-                title: String::new(),
-                loader_id: None,
-                nav_phase: "loaded",
-                surface_generation: 1,
-                doc_generation: 1,
-                controller: Controller::Agent,
-                live: Default::default(),
-                logs: Default::default(),
-                network: Default::default(),
-                routes: Default::default(),
-                downloads: Default::default(),
-                uploads: Default::default(),
-                popup: None,
-                seen_secrets: Vec::new(),
-                seen_overflow: false,
-                sweep: (false, false),
-                needs_fresh_observe: false,
-                unknown_effect: false,
-                kept: None,
-                dialog: None,
-                dialog_seq: 0,
-                emulation: None,
-                world: None,
-                pierced_closed_nodes: Default::default(),
-                oopif: Default::default(),
-                pending_file_chooser: None,
-                screenshot_scale: None,
-                op_lock: Arc::new(tokio::sync::Mutex::new(())),
-                paint_state: Default::default(),
-                changed: Arc::new(Notify::new()),
-                load_fired: true,
-            },
-        );
+        state
+            .tabs
+            .insert("tab-1".to_owned(), attached_tab(ctx, "sess-old"));
     }
 
     assert_eq!(
