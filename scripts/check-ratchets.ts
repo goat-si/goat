@@ -56,21 +56,22 @@ function startSubCheck(spec: SubCheckSpec): Promise<SubCheckResult> {
       cwd: repoRoot,
       stdio: ["ignore", "pipe", "pipe"],
     });
-    let stdout = "";
-    let stderr = "";
+    const stdoutChunks: string[] = [];
+    const stderrChunks: string[] = [];
     child.stdout.setEncoding("utf8");
     child.stderr.setEncoding("utf8");
     child.stdout.on("data", (chunk: string) => {
-      stdout += chunk;
+      stdoutChunks.push(chunk);
     });
     child.stderr.on("data", (chunk: string) => {
-      stderr += chunk;
+      stderrChunks.push(chunk);
     });
     child.on("error", (err) => {
-      resolve({ spec, status: 1, stdout, stderr: stderr + String(err) + "\n" });
+      stderrChunks.push(String(err), "\n");
+      resolve({ spec, status: 1, stdout: stdoutChunks.join(""), stderr: stderrChunks.join("") });
     });
     child.on("close", (code) => {
-      resolve({ spec, status: code ?? 1, stdout, stderr });
+      resolve({ spec, status: code ?? 1, stdout: stdoutChunks.join(""), stderr: stderrChunks.join("") });
     });
   });
 }
