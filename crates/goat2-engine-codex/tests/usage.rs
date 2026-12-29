@@ -1,7 +1,7 @@
-//! Codex rate limits as the host's usage snapshot (src/usage.rs; v1 codexUsageLimits.ts).
+//! Codex rate limits as the host's usage snapshot (`goat2_usage::codex::usage`; v1 codexUsageLimits.ts).
 
 use goat2_contracts::{ProviderInstanceId, UsageWindowKind};
-use goat2_engine_codex::usage::{
+use goat2_usage::codex::usage::{
     AccountUsage, RateLimitSnapshot, RateLimitsRead, merge, read_has_main_limit,
     snapshot_from_read, windows,
 };
@@ -278,7 +278,7 @@ fn a_read_answered_after_a_notification_does_not_overwrite_it() {
 /// last verified (lane E2's usage freshness; REVERIFY_MS); changed windows go out at once.
 #[test]
 fn unchanged_windows_are_verified_again_after_a_minute() {
-    use goat2_engine_codex::usage::REVERIFY_MS;
+    use goat2_usage::codex::usage::REVERIFY_MS;
     let instance = ProviderInstanceId::new("codex");
     let mut usage = AccountUsage::default();
     usage.on_update(snap(json!({"primary": {"usedPercent": 10}})));
@@ -312,7 +312,7 @@ fn unchanged_windows_are_verified_again_after_a_minute() {
 
 #[test]
 fn token_usage_updated_payload_maps_to_thread_token_usage_snapshot() {
-    use goat2_engine_codex::usage::parse_token_usage;
+    use goat2_usage::codex::usage::parse_token_usage;
 
     let payload = json!({
         "total": {

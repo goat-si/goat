@@ -14,7 +14,7 @@ use goat2_engine_codex::protocol::server::{
     parse_server_request,
 };
 use goat2_engine_codex::realtime::RealtimeNotification;
-use goat2_engine_codex::usage;
+use goat2_usage::codex::usage;
 use serde_json::json;
 use support::schema::SchemaBook;
 

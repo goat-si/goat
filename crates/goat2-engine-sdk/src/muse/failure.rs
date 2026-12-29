@@ -1,19 +1,6 @@
 //! Muse error text is classified, never surfaced. `failures.ts:1-68`.
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum FailureCategory {
-    Auth,
-    UsageLimit,
-    Billing,
-    ModelNotFound,
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) struct SafeFailure {
-    pub message: String,
-    pub kind: &'static str,
-    pub auth: bool,
-}
+pub(crate) use crate::{SafeFailureCategory as FailureCategory, safe_failure};
 
 // JS ALONE matches at a word-independent punctuation/whitespace boundary.
 fn alone(text: &str, phrase: &str) -> bool {
@@ -255,36 +242,6 @@ pub(crate) fn is_policy_refusal(error: &serde_json::Value) -> bool {
         .into_iter()
         .filter_map(|key| error.get(key)?.as_str())
         .any(goat2_engine_api::is_policy_refusal)
-}
-/// Fixed safe sentences from `failures.ts:62-68`.
-pub(crate) fn safe_failure(engine: &str, category: FailureCategory) -> SafeFailure {
-    let (message, kind, auth) = match category {
-        FailureCategory::Auth => (
-            format!("{engine} sign-in required: the provider rejected the credentials."),
-            "provider_error",
-            true,
-        ),
-        FailureCategory::UsageLimit => (
-            format!("{engine} usage limit reached."),
-            "usage_limit",
-            false,
-        ),
-        FailureCategory::Billing => (
-            format!("{engine} stopped: the provider account needs billing or credits."),
-            "provider_error",
-            false,
-        ),
-        FailureCategory::ModelNotFound => (
-            format!("{engine} stopped: the selected model was not found."),
-            "provider_error",
-            false,
-        ),
-    };
-    SafeFailure {
-        message,
-        kind,
-        auth,
-    }
 }
 /// Muse's broader fallback matching from `engines/muse/index.ts:403-406`.
 pub(crate) fn turn_category(error: &serde_json::Value, detail: &str) -> Option<FailureCategory> {

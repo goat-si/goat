@@ -84,13 +84,6 @@ fn flow_id() -> String {
     )
 }
 
-fn now_ms() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
-}
-
 impl AuthFlows {
     /// Credential rejection tracker shared with sessions for this factory.
     pub fn rejections(&self) -> &Arc<Rejections> {
@@ -153,7 +146,8 @@ impl AuthFlows {
         }
         // v1 providerAuthFlow timeoutMs (300 s by default).
         let deadline = Instant::now() + options.auth_timeout;
-        let expires_at = format_rfc3339_ms(now_ms() + options.auth_timeout.as_millis() as i64);
+        let expires_at =
+            format_rfc3339_ms(goat2_engine_api::now_ms() + options.auth_timeout.as_millis() as i64);
         let (stop, mut stopped) = oneshot::channel();
         let group = Arc::new(std::sync::atomic::AtomicU32::new(0));
         let (key, key_rx) = if method == METHOD_API_KEY {

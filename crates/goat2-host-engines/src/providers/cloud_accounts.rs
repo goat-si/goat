@@ -13,9 +13,9 @@ use goat2_engine_acp::registry::settings::Source;
 use super::account_health::{
     AccountCandidate, AccountFacts, CooldownBook, choose, evaluate, is_limit, takes_work,
 };
-use super::account_select::now_ms;
 use super::account_start::{AccountRefusal, refuse_paused};
 use super::*;
+use goat2_engine_api::now_ms;
 
 /// The variable that names Devin's data folder, where the CLI keeps its sign-in.
 pub(super) const DEVIN_DATA_HOME: &str = "XDG_DATA_HOME";

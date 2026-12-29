@@ -7,12 +7,12 @@ use goat2_contracts::{
     ServerProviderState,
 };
 use goat2_engine_api::agent_memory_limit::MemoryLimit;
+use goat2_usage::muse::usage::parse_subscription_usage;
 use serde_json::{Value, json};
 
 use super::launch::{MuseLaunch, ServeMode, spawn_and_initialize};
 use super::run::{RunError, run};
 use super::skills;
-use super::usage::parse_subscription_usage;
 use super::wire::MspClient;
 use crate::process::Launch;
 

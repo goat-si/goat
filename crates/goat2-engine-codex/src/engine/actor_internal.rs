@@ -827,7 +827,7 @@ impl Actor {
                     self.usage_route = UsageRouteState::Routed;
                     let instance = goat2_contracts::ProviderInstanceId::new(self.instance.clone());
                     self.emit(EngineEvent::ProviderUsageRouted {
-                        usage: crate::usage::unavailable_snapshot(
+                        usage: goat2_usage::codex::usage::unavailable_snapshot(
                             &instance,
                             crate::items::rfc3339_ms(now_ms()),
                             Some(format!(
@@ -842,7 +842,7 @@ impl Actor {
                     self.usage_route = UsageRouteState::Unread;
                     let instance = goat2_contracts::ProviderInstanceId::new(self.instance.clone());
                     self.emit(EngineEvent::ProviderUsage {
-                        usage: crate::usage::unavailable_snapshot(
+                        usage: goat2_usage::codex::usage::unavailable_snapshot(
                             &instance,
                             crate::items::rfc3339_ms(now_ms()),
                             Some(

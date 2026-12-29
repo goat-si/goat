@@ -9,13 +9,12 @@ use goat2_contracts::{EngineRef, ProviderCapabilities, ProviderProbeResult, Prov
 use goat2_engine_api::{
     EngineError, EngineFactory, EngineHandle, NativeForkSpec, ProbeOptions, ProbeOutcome,
     ProbeUsageUpdate, ProviderTarget, SEND_REFUSED_MEMORY_WITHDRAWN, SendGate, SessionSpec,
-    TerminalLaunch, TextGenerationRequest, WorkspaceProbeResult,
+    TerminalLaunch, TextGenerationRequest, WorkspaceProbeResult, WorkspaceTrust,
 };
 use serde_json::Value;
 
 use super::launch::MuseLaunch;
 use crate::attachments::AttachmentResolver;
-use crate::workspace_trust::WorkspaceTrust;
 
 /// Starts, probes and asks native Muse sessions (`muse serve` over MSP), one process per thread.
 #[derive(Clone, Default)]
