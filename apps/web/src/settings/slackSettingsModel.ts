@@ -417,7 +417,6 @@ export function errorMessageOf(error: unknown, fallback: string): string {
   return error instanceof Error && error.message.trim().length > 0 ? error.message.trim() : fallback;
 }
 
-// Setup wizard
 
 export type SlackSetupStep = 1 | 2 | 3;
 
@@ -478,7 +477,6 @@ export function slackSetupChecks(config: SlackConnectionConfig | null): {
   return { identity, socket };
 }
 
-// Channel picker
 
 export const SLACK_CHANNEL_PICKER_LIMIT = 24;
 

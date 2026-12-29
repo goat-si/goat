@@ -166,10 +166,7 @@ function hasAutolinkText(node: MdastNodes): boolean {
   return node.children.some(hasAutolinkText);
 }
 
-/**
- * Parses as remark-parse does, without the syntax extension constructs that cannot match the
- * text. Same tree, in about half the time.
- */
+/** Skipping extensions that cannot match roughly halves parsing time while preserving the remark-parse tree. */
 function attachParserWithoutUnusedSyntax(this: Processor) {
   const data = this.data();
   const byMask = new Map<number, FromMarkdownOptions["extensions"]>();

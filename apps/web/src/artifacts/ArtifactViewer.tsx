@@ -1,7 +1,4 @@
-// GOAT Artifacts P1-D: one artifact, in the right panel or the Artifacts well (docs/design/artifacts-p1d.md section 3).
-// Header: title, owning machine, a vN picker and Preview | Code | Diff; an older version offers "Restore as vN+1",
-// which writes a new latest version with that text (history is never rewritten). The record comes from the live
-// feed, so a new version written anywhere (an agent, another window, another machine) shows up here.
+// Restoring a version appends a new one so the live feed preserves history across machines.
 import { useEffect, useId, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { ARTIFACT_MAX_PINNED_VERSIONS, artifactPinToggle, isArtifactPinLimitReason } from "@goat2/client";
 import type { ArtifactRecord } from "@goat2/contracts-rs";
@@ -65,7 +62,6 @@ export interface ArtifactViewerProps {
   readonly artifact: ArtifactRef;
   /** The live record from the feed; null until it is known (the viewer reads it once itself). */
   readonly record: ArtifactRecord | null;
-  /** The owning machine's name when it is another machine. */
   readonly machineLabel: string | null;
   readonly placement: "panel" | "well";
   /** The panel whose tab this is (a thread): each tab keeps its own zoom level. */
@@ -447,7 +443,6 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
     requestArtifactRevision(threadId, artifact.machine, prompt);
   };
 
-  // Retention pin of the shown version (artifact_set_pinned); the same rule as the phone's Artifacts.
   const pin = shown === null || versions.length === 0 ? null : artifactPinToggle(versions, shown, !offline);
   const togglePin = async () => {
     if (shown === null || pin === null || pin.disabled || pinning) return;
@@ -460,10 +455,8 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
   };
   const pinnedVersions = new Set(versions.filter((v) => v.pinned).map((v) => v.version));
 
-  // The Code view's language (a code artifact's comes from its title), and the two ways Compare can read.
   const language = artifactCodeLanguage(kind, current.title);
   const visualCompare = compareMode === "visual" && comparesVisually(kind);
-  /** One version as the reader sees it (Compare and the canvas): the drawing, or the chat renderer's Markdown. */
   const previewBody = (version: number, source: string): ReactNode => {
     if (kind === "svg") return <img className="artifact-svg" alt={current.title} src={svgDataUrl(source)} draggable={false} />;
     return <div className="artifact-preview-text" data-artifact-text="">{props.renderMarkdown(previewMarkdown(kind, source) ?? source)}</div>;
@@ -484,8 +477,6 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
       </div>
     );
   } else if (tab === "code" && draft) {
-    // One toolbar (the conflict and its recovery on the left, Cancel and Save on the right), the latest text when the
-    // person asked for it, then the draft filling the rest of the body.
     body = <div className="artifact-viewer-scroll artifact-edit">
       <div className="artifact-edit-bar">
         {conflict && latestText === null ? <div className="artifact-edit-conflict" data-artifact-conflict="" role="status"><span>{webT("artifacts.viewer.restoreConflict")}</span><button className="artifact-action artifact-ghost" type="button" onClick={() => void openLatest()}>{webT("artifacts.actions.openLatest")}</button></div> : null}
@@ -509,7 +500,6 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
     else if (!baseText) body = <div className="artifact-viewer-empty" role="status">{webT("artifacts.viewer.loading")}</div>;
     else if ("error" in baseText) body = <div className="artifact-viewer-empty" role="alert">{baseText.error}</div>;
     else if (visualCompare) {
-      // Both versions as the reader sees them, older on the left; each pane scrolls on its own.
       const pane = (side: "old" | "new", version: number, source: string) => (
         <section className="artifact-compare-pane" data-artifact-compare-pane={side} aria-label={webT("artifacts.viewer.version", { version })}>
           <header className="artifact-compare-pane-head">

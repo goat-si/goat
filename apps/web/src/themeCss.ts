@@ -31,7 +31,6 @@ function setRejected(next: ThemeCssRejection): void {
   notify();
 }
 
-/** The refusal the notice shows: none once a person closed it for the stylesheet now requested. */
 export function getThemeCssRejectionNotice(): ThemeCssRejection {
   return dismissed ? false : rejected;
 }
@@ -69,10 +68,7 @@ export async function applyThemeCss(css: string | undefined): Promise<void> {
   sheet.replaceSync(scoped);
 }
 
-/**
- * Shows the active palette's CSS (or none). Repeated calls with the same CSS keep the stylesheet in place, so palette
- * re-applies never flash it off; a refusal is recorded for the notice and cleared by the next accepted sync.
- */
+/** Reuse unchanged CSS to avoid a flash and keep refusals visible until the next accepted sync. */
 export function syncThemeCss(css: string | undefined): void {
   if (css === requested) return;
   requested = css;

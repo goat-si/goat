@@ -1,9 +1,5 @@
-// Is the text of an approval all of it? A person approves only what is shown whole. The host cuts a request's summary at
-// NEEDS_YOU_SUMMARY_MAX_CHARS, an older one without a mark (goat2-host-core engine_events.rs), a newer one at a space and
-// with an ellipsis, and then puts the whole text in front of the context (shown_ask in goat2-host-mcp-dispatch
-// mcp_ops/attachments_requests.rs). The log keeps only the start and the end of a very long item text and says how much it
-// left out (goat2-thread-store blob/fit.rs). Pi cuts the end of a long input and says so (toolInputSummary in
-// goat2-engine-sdk src/pi/pi-goat-mcp-extension.ts).
+// Only complete text can be approved. Older hosts truncate summaries silently, newer hosts mark
+// cuts with an ellipsis, the log marks missing middle bytes and Pi marks a missing tail.
 import { NEEDS_YOU_SUMMARY_MAX_CHARS, REQUEST_CONTEXT_MAX_CHARS } from "@goat2/contracts-rs";
 
 const MARK = "…";
@@ -16,7 +12,6 @@ function mayBeCut(text: string, max: number): boolean {
   return length >= max || (length >= max / 2 && text.endsWith(MARK));
 }
 
-/** The context may miss its end. */
 const contextMayBeCut = (context: string | null | undefined): boolean => mayBeCut(context ?? "", REQUEST_CONTEXT_MAX_CHARS);
 
 export interface AskText {
@@ -28,11 +23,8 @@ export interface AskText {
   readonly cut: boolean;
 }
 
-/**
- * What a request without its item asks. Both texts as the host sent them: a trimmed one can be one character under the limit.
- * Only the mark of a newer host says that the context has the whole text. The context of an older one is the agent's own, and
- * could repeat the start of a command and go on with something else.
- */
+/** Check untrimmed lengths because trimming can hide a cut.
+ * Without the newer host’s mark, agent context can repeat a command prefix and change the rest. */
 export function askText(summary: string, context: string | null | undefined): AskText {
   const note = context?.trim() ? context : null;
   if (contextMayBeCut(note)) return { text: summary, note, cut: true };
@@ -48,5 +40,4 @@ export function askText(summary: string, context: string | null | undefined): As
 /** The engine never sent the end of this text, so nobody can load it. */
 export const textEndsInEngine = (text: string | null | undefined): boolean => LEFT_OUT_BY_PI.test(text ?? "");
 
-/** The text of an item says that a part of it was left out. */
 export const textWasCut = (text: string | null | undefined): boolean => LEFT_OUT.test(text ?? "") || textEndsInEngine(text);

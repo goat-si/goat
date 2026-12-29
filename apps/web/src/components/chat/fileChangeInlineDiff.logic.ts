@@ -19,7 +19,6 @@ function fileChangeVerb(item: FileChangeItem): string {
   }
 }
 
-/** The verb and file name a changed-file row reads as, such as "Edited ChatView.tsx". */
 export function fileChangeRowLabel(item: FileChangeItem): string {
   const paths = fileChangeTargetPaths(item);
   const name = fileBasename((paths[0] ?? item.fileName).replaceAll("\\", "/"));

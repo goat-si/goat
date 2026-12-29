@@ -1,8 +1,5 @@
-// Lane F, gap G6 (structure/71 §1, §5) + B-F09: GOAT 2's open requests as v1's decision feed.
-// When the host's canonical SubscribeInbox stream is loaded (`source.inbox?.loaded`), Web consumes host-computed
-// `routedTo` ("person" | "parent"), escalation metadata, durable decisions, and projected pending requests
-// directly without per-thread watch caps or local unwatched degradation. Older hosts (or demo/pre-load states)
-// seamlessly fall back to per-thread watches + card placeholders.
+// Once SubscribeInbox loads, host routing, escalation and pending decisions
+// take precedence over capped thread watches and card placeholders.
 import {
   RuntimeRequestId,
   type DecisionFeed,
@@ -55,7 +52,6 @@ type Card = Goat2InboxSource["cards"][string];
 const isOpenHostInboxItem = (item: HostDecisionItem): boolean =>
   item.status === "open" && item.kind !== "usage_limit";
 
-/** Machine-scoped Web thread key for a host SubscribeInbox DecisionItem, or null when unaddressed. */
 export function scopedInboxThreadKey(item: HostDecisionItem): string | null {
   const rawThreadId =
     trimNonEmpty(item.from.threadId) ??
@@ -159,10 +155,8 @@ function projectHostDecisionItem(
   let parentThreadId: string | undefined;
   if (rawParentId !== undefined) {
     const scopedParent = threadKey(rawParentId, item.machine);
-    // A remote item's parent this map holds only as a local card: the asking thread's own card says where it is (its
-    // launcher may be on this machine, or on a machine whose card is missing, never the same-id local thread then).
-    // Without that card, a client that knows this machine's node id keeps the item's machine (fails closed); an older
-    // source without it keeps the local card.
+    // A local ID can collide with a remote parent. Trust the asking card's launcher,
+    // otherwise keep the remote scope unless the source predates localNodeId.
     const cardParent = cardFrom?.parentThreadId;
     const cardNamesParent =
       cardParent !== undefined && (cardParent === rawParentId || threadKeyParts(cardParent)?.threadId === rawParentId);
@@ -268,7 +262,6 @@ function getHostInboxIndex(source: Goat2InboxSource): HostInboxIndex | null {
   return index;
 }
 
-/** True when the canonical host SubscribeInbox feed has open items for this scoped thread key. */
 export function inboxHasHostThread(source: Goat2InboxSource, threadId: string): boolean {
   return getHostInboxIndex(source)?.coveredThreads.has(threadId) ?? false;
 }
@@ -278,12 +271,10 @@ export function hostInboxMachineForThread(source: Goat2InboxSource, threadId: st
   return getHostInboxIndex(source)?.machineByThread.get(threadId);
 }
 
-/** Canonical host SubscribeInbox item for a durable decision id. */
 export function hostInboxItemForDecision(source: Goat2InboxSource, decisionId: string): HostDecisionItem | undefined {
   return getHostInboxIndex(source)?.byDecisionId.get(decisionId);
 }
 
-/** Canonical host SubscribeInbox item for a scoped thread + requestId pair. */
 export function hostInboxItemForPending(
   source: Goat2InboxSource,
   threadId: string,

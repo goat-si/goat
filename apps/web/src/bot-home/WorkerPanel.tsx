@@ -1,8 +1,4 @@
-// Work Peek: a worker thread in the bot home's right panel (UX-AGENT-ACTION-01, owner D3/D4 2026-12-04). The bot chat no
-// longer shows task cards, so this panel carries them: what the task is for (the brief the bot gave it), where it is (the
-// latest humanized step, a live elapsed time), a Stop that says what stays, the answer controls while it waits on the
-// person (WorkerAnswerDock.tsx), the result first once it ends, and the activity anchored to the bottom-most latest work
-// with tool batches collapsed by default, plus "Open in Threads" for the full log. Loading, out of reach, a missing task and a failed load each say so (UX-STATE-01).
+// Keep the latest activity in view while work runs and put the result first once it ends.
 import { goatBotPreviewText } from "@goat2/client/goat-bot-preview-text";
 import { useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { isKnownTurnItem } from "@goat2/contracts-rs";

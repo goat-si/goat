@@ -7,8 +7,6 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { SortableSidebarMarker } from "./SidebarListMarkers";
 import "../../i18n/groups/threadView.ts";
 
-/** GOAT 2 MUX-2 (Part 7 P1-26): exactly two header buttons, Sort/Filter [⫶] (moved down from the sidebar header, now
- * holding "Mark all as read") and clear-read [≡✓]; v1's … menu is gone. */
 export function SidebarPriorityHeader(props: {
   readonly count: number;
   readonly canMarkAllRead: boolean;

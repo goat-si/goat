@@ -55,7 +55,6 @@ import {
 import { resolveProjectSettings } from "@goat2/shared/projectSettings";
 import { prefetchGoatProjectFiles } from "~/lib/goatProjectFileDefaults";
 
-// Values of the two action rows that lead the picker; project rows use logical project keys.
 const NO_PROJECT_VALUE = "no-project";
 const ADD_PROJECT_VALUE = "add-project";
 
@@ -68,10 +67,7 @@ interface DraftHeroHeadlineProps {
   readonly draftId: DraftId | null;
   readonly activeProjectRef: ScopedProjectRef | null;
   readonly activeProjectTitle: string | null;
-  /**
-   * The draft is the global agent's. It is not a thread of the no-project
-   * folder, so the picker under the headline offers moving into a project.
-   */
+  /** A global agent draft can move into a project because it does not belong to the no-project folder. */
   readonly globalAgent?: boolean | undefined;
 }
 

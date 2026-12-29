@@ -70,11 +70,8 @@ export function snapGlyphPosition(position: number): number {
   return Math.round(position * SUBPIXELS);
 }
 
-/**
- * Whether glyphs can be drawn on the terminal's own background. Only then may the browser use the RGB stripes of an LCD
- * for their edges, which it decides with the person's font settings. It needs an opaque background and cells that start on
- * whole pixels, so that neighbouring glyphs share no pixel. macOS has no such antialiasing.
- */
+/** LCD antialiasing needs an opaque background and whole-pixel cell boundaries so glyphs never share pixels.
+ * Browser font settings decide availability outside macOS, which lacks it. */
 export function drawsOpaqueGlyphs(paint: Paint, ratio: number, mac: boolean): boolean {
   if (mac || paint.transparentBackground) return false;
   const position = snapGlyphPosition(paint.padding * ratio) | snapGlyphPosition(paint.metrics.width * ratio);

@@ -324,7 +324,6 @@ export interface TeamRoutinesResource {
   reload(): void;
 }
 
-/** Subscribable external resource for `TeamRoutinesPanel` (`useSyncExternalStore`, zero React effect hooks). */
 export function createTeamRoutinesResource(catalog: TeamRoutinesCatalogPort): TeamRoutinesResource {
   let snapshot: TeamRoutinesResourceSnapshot = { status: "loading" };
   let active = false;

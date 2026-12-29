@@ -117,11 +117,7 @@ export interface FleetProviderSidebarItem {
   readonly label: string;
   readonly accountCount: number;
   readonly machineCount: number;
-  /**
-   * True when at least one machine reports a reading for this provider, or has it installed and usable (not signed
-   * out, not in an error state). False for a provider that is only listed: not installed, signed out or failing
-   * everywhere.
-   */
+  /** A listing alone is insufficient. At least one machine must report a reading or a usable installation. */
   readonly setUp: boolean;
 }
 
@@ -409,15 +405,8 @@ interface AccountBucket {
   readonly alsoVia: Set<string>;
 }
 
-/**
- * Aggregates sanctioned provider quota readings across all fleet machines into account-grouped cards.
- *
- * - Groups readings by `(driver, normalizedAccountKey)` so e.g. 4 Antigravity accounts shared across
- *   20 machines render as 4 account cards (never 20 duplicate quota cards).
- * - Picks the freshest reading per account while tracking every machine signed into that account.
- * - Keeps unattributed entries separate per machine unless their windows reset at the same second (one
- *   "Likely the same account" card), and reports offline/loading/refused counts honestly.
- */
+/** Keep unattributed readings separate by machine unless their windows
+ * reset in the same second, which suggests a shared account. */
 export function buildFleetAccountQuotaView(input: {
   readonly sources: ReadonlyArray<FleetMachineProviderSource>;
   readonly now: number;
@@ -699,7 +688,6 @@ export function buildFleetAccountQuotaView(input: {
     .map(([key, bucket]) => bucketToCard(key, bucket))
     .sort(compareAccountCards);
 
-  // Group visible account cards by driver for crisp section headers ("Antigravity · 4 accounts across 20 machines").
   const groupMap = new Map<string, FleetAccountQuotaCard[]>();
   for (const card of accounts) {
     const list = groupMap.get(card.driver);

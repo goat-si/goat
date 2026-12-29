@@ -1,4 +1,3 @@
-// Settings › General: read-only Forge capability status and real navigation links to related settings pages.
 import { useForgeCapability } from "../../surfaces.ts";
 import {
   V1SettingsButton,

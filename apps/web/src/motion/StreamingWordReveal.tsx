@@ -18,11 +18,7 @@ export interface StreamingWordRevealProps {
 
 const OFFSET_ATTRIBUTE = "data-goat-reveal-offset";
 
-/**
- * Offset of a selection boundary inside the revealed text (the HAST text value the paragraph renders). Every text node the reveal renders sits in an element that
- * carries its text offset (the settled prefix, each word span, or the container for plain text), so a boundary in a
- * text node costs one attribute read; only an element boundary (a triple-click) falls back to measuring a Range.
- */
+/** Text boundaries need one offset attribute read. Only element boundaries such as triple-clicks require a Range. */
 function boundaryOffset(root: HTMLElement, node: Node, offset: number): number | null {
   if (node.nodeType !== Node.TEXT_NODE) return null;
   const holder = node.parentElement;
@@ -208,10 +204,8 @@ export function StreamingWordReveal({
     };
   }, [controller, onSelectionHoldChange]);
 
-  // Text appended since the last reveal step: until the effect takes it in, split it from the last fade
-  // start. Word spans that are fading keep their keys and elements (a replaced span restarts its fade at
-  // opacity 0, so text streaming every frame never became visible) and the new tail fades in from its
-  // first paint instead of flashing in as plain text.
+  // Replacing fading spans resets opacity every frame and can keep text invisible.
+  // Preserve their keys and fade the new tail from first paint.
   const appended =
     active &&
     !held &&

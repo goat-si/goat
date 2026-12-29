@@ -15,13 +15,8 @@ type HostFoldRow = {
   readonly hostFold?: { readonly loading: boolean; readonly error: string | null } | undefined;
 };
 
-/**
- * A fold row of a settled turn whose work the host's replay left out (subscribe_thread foldSettledTurns, Perf-R6a).
- * Opening it, by a click or a disclosure remembered from an earlier visit, asks the client for the omitted lines; the
- * row shows the work skeleton until they arrive, and a failed load says so and retries on the next click (a collapsed
- * row's click also opens it). Resting on a collapsed row's header may load the work early (TurnFoldTimelineRow); a
- * failure there stays quiet until the row is opened.
- */
+/** Restored folds also need work omitted by foldSettledTurns.
+ * Keep hover prefetch failures quiet until expansion and retry on click. */
 function useHostFoldLoading(row: HostFoldRow, onToggle: () => void) {
   const t = useWebT();
   const ctx = use(TimelineRowCtx);

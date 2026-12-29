@@ -34,7 +34,6 @@ export function excerptKey(excerpt: string): string {
   for (let i = 0; i < excerpt.length; i++) h = Math.imul(h ^ excerpt.charCodeAt(i), 0x01000193) >>> 0;
   return "#" + excerpt.length.toString(36) + "." + h.toString(36);
 }
-/** Stored read state, as ui-state keeps it. */
 export interface StoredReadState {
   readonly readPositions?: Record<string, ReadPosition> | undefined;
   readonly firstSeenAnswers?: Record<string, string> | undefined;
@@ -52,11 +51,8 @@ export interface PrunedReadStateOptions {
   readonly maxReadPositions?: number;
 }
 
-/**
- * After a full card sync: the stored read state without threads the host no longer sends, without the old readMarks
- * map (nothing reads it), and when `hostReadState` is true without host-confirmed `readPositions` (plus an LRU cap
- * on excess non-pending entries); null when nothing changes.
- */
+/** After a full sync, discard missing threads and obsolete read marks.
+ * With host read state, drop confirmed positions and exempt pending live reads from the LRU cap. */
 export function prunedReadState(
   st: StoredReadState,
   known: (id: string) => boolean,
@@ -135,11 +131,7 @@ export function isThreadUnread(
   return baseline !== undefined && !sameAnswer(baseline, card.latestAnswerExcerpt);
 }
 
-/**
- * Overlapping reads of one thread (opening, leaving, Mark all read). Each visit shows its position at once; while the
- * newest visit is pending its position stays shown; once the newest has settled, the thread shows the newest confirmed
- * position (an older success never replaces a newer one), whatever order the visits settle in.
- */
+/** Show the newest visit while pending, then the latest confirmed visit by start order regardless of reply order. */
 export class ReadVisits<P> {
   private readonly state = new Map<string, { gen: number; latestPending: boolean; baseline: P | undefined; confirmedGen: number }>();
 
@@ -166,7 +158,6 @@ export class ReadVisits<P> {
     return st.latestPending ? { restore: false, position: undefined } : { restore: true, position: st.baseline };
   }
 
-  /** Whether no later visit of the thread has begun since this one. */
   isNewest(id: string, gen: number): boolean {
     return this.state.get(id)?.gen === gen;
   }

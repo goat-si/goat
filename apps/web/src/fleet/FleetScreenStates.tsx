@@ -1,4 +1,3 @@
-// The offline and the recoverable unavailable state for FleetScreen (UX-STATE-01).
 import type { CSSProperties } from "react";
 import { useWebT } from "../i18n/index.ts";
 import { formatFleetErrorMessage } from "./fleetErrorFormat.ts";

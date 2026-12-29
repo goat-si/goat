@@ -1,8 +1,5 @@
-// Bot Home Overview > Primary computer (W2-Pool Step 3): which desktop answers for the Pool's main bot now, and the primary
-// computer the owner picks (pool_primary_set) or Auto (the main bot's computer). A pick asks for confirmation, shows
-// Switching while the Pool's record takes it, says what it did with a way to switch back, and shows the host's reason
-// with Try again when it fails. Drawn only while host_status.poolBrain is present (the Pool switch on, this machine in a
-// Pool), so with the Pool off the Overview is unchanged.
+// Show this control only when the host reports a Pool.
+// Auto follows the main bot’s computer, and a manual switch needs confirmation and a way back.
 import { useId, useState } from "react";
 import type { FleetSnapshot, PoolBrainStatus } from "@goat2/contracts-rs";
 import { summarizeFleetHub } from "@goat2/client";

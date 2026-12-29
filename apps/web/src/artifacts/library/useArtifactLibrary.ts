@@ -25,7 +25,6 @@ export interface ArtifactLibrary {
   readonly loading: boolean;
   /** Something is on its way: a machine's first page or the next one. */
   readonly reading: boolean;
-  /** More follow the rows. */
   readonly hasMore: boolean;
   /** Machines whose artifacts are missing from the rows, or stop early. */
   readonly trouble: readonly LibraryTrouble[];

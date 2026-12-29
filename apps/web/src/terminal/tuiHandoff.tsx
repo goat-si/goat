@@ -122,7 +122,6 @@ export function useThreadTuiHandoff(threadId: string, scope?: ParentNode | null)
   };
 }
 
-/** The hand-off button in the drawer's action group (see the header). */
 export function TuiHandoffAction({ root, sidebar, threadId }: { root: HTMLElement | null; sidebar: boolean; threadId: string }) {
   const t = useWebT();
   const group = useDrawerActionGroup(root);

@@ -103,10 +103,7 @@ function EmptyContent({ className, ...props }: React.ComponentProps<"div">) {
   );
 }
 
-/**
- * The one empty state of a page (inbox, threads, terminals, artifacts, media): a face or an icon, a name, one sentence
- * and at most one next action below them. No tile, no frame: the page around it keeps its shape (DESIGN.md PHIL-04).
- */
+/** Keep the page silhouette intact with a frameless empty state and at most one action (DESIGN.md PHIL-04). */
 function EmptyState({
   icon,
   title,
@@ -144,7 +141,6 @@ function EmptyState({
   );
 }
 
-/** The line an empty list shows inside its own frame, where its first row would start. */
 function EmptyList({ className, ...props }: React.ComponentProps<"p">) {
   return (
     <p

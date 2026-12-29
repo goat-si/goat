@@ -1,7 +1,5 @@
-// Where + New terminal can open a shell (lane T2). The host opens a terminal only inside an existing thread
-// (terminal_open needs one), so a location is a folder some thread works in, on this machine or another one the host
-// reaches; the newest such thread owns the terminal. Bot conversations, side chats and archived threads are skipped.
-// Pure.
+// A shell needs an existing thread in the folder.
+// Use the newest one excluding bot conversations, side chats and archived threads.
 import type { ThreadCard } from "@goat2/contracts-rs";
 import { effectiveWritableThreadCwd } from "@goat2/client";
 
@@ -10,7 +8,6 @@ export interface TerminalLocation {
   readonly machineId: string;
   readonly machineName: string;
   readonly cwd: string;
-  /** The thread the terminal opens in. */
   readonly ownerKey: string;
   readonly updatedAt: string;
 }

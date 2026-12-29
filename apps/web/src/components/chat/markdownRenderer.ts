@@ -119,7 +119,6 @@ export function createMarkdownRenderer({
     if (shown) return shown.element;
     const cached = unmounted.get(key);
     if (cached !== undefined) {
-      // Refresh its place in the eviction order.
       unmounted.delete(key);
       unmounted.set(key, cached);
       return cached;

@@ -100,12 +100,8 @@ const STRIPPED_NON_WORD_ROLES = new Set([
   "video",
 ]);
 
-/**
- * Sanitizes any `.rels` part for `.xlsx` and `.pptx`: enforces DOCTYPE + nesting <= 64,
- * strips all external relationships except validated `http:`/`https:` hyperlinks, strips
- * font / externalLink / attachedTemplate / media-link relationships, and strips internal targets
- * that escape package root.
- */
+/** Reject DOCTYPE and nesting beyond 64 in XLSX and PPTX relationships. Strip root escapes, font, externalLink,
+ * template and media references, allowing only validated HTTP or HTTPS hyperlinks outside the package. */
 export function sanitizeGenericRelsXml(path: string, xml: string): string {
   const parser = xmlParser();
   let depth = 0;

@@ -1,4 +1,3 @@
-// GOAT 2: split out of components/CommandPalette.tsx (the adapted v1 lift), code moved unchanged.
 import { isElectronRenderer } from "../../electronEnv";
 import { canCreateProjectInEnvironment } from "@goat2/client/connection-phase";
 import { AuthOrchestrationOperateScope, AuthSourceControlWriteScope } from "@goat2/contracts";
@@ -17,7 +16,6 @@ import type { PaletteAddProjectStateBag } from "./usePaletteAddProjectState";
 import type { PaletteBrowseBag } from "./usePaletteBrowse";
 import { useWebT } from "~/i18n/index";
 
-/** Input placeholder, submit labels and submit availability. */
 type PaletteInputStateInput = Pick<
   PaletteSessionBag & PaletteAddProjectStateBag & PaletteBrowseBag,
   | "addProjectCloneFlow"

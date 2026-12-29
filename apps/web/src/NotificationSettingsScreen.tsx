@@ -1,4 +1,3 @@
-// Settings › Notifications screen: 4-way alert style, per-kind sound presets, thread alerts, and bot alerts.
 import "./i18n/groups/settings.ts";
 import { useState, useSyncExternalStore } from "react";
 import {
@@ -433,11 +432,8 @@ function AllowNotificationsRow() {
   );
 }
 
-/**
- * One notification now, through the same system path thread banners take, so the person can check that the OS lets
- * GOAT through (Windows Focus Assist, macOS Focus, a Linux session without a notification server). The OS never says
- * whether a banner showed, so the status says where to look when nothing appeared.
- */
+/** The OS never confirms banner display, so the test uses the
+ * thread notification path and offers troubleshooting tips. */
 function TestNotificationRow() {
   const t = useWebT();
   const permission = useNotificationPermission();

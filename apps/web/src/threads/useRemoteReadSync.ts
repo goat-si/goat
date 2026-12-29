@@ -11,11 +11,7 @@ import { hostWithoutRemoteReadsNotice, REMOTE_READ_RETRY_MS, RemoteReadSync, cre
 const remoteReads = new RemoteReadSync();
 let toldHostWithoutRemoteReads = false;
 
-/**
- * Remote reads made here that their machine has not confirmed (just made, it was offline, this device was offline, or
- * the read was made before remote read marks existed): sent when cards or read positions change, and retried after
- * REMOTE_READ_RETRY_MS only while failed reads are waiting (zero timers when idle).
- */
+/** Retry unconfirmed reads on card or position changes and run a retry timer only while failures are pending. */
 export function useRemoteReadSync(
   positions: Readonly<Record<string, ReadPosition>> | undefined,
 ): void {

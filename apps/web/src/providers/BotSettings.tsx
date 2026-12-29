@@ -1,7 +1,4 @@
-// Settings > Bots (S2e, Grok Bot benchmark): pick a bot, then edit it in seven inset cards: Identity, Model,
-// Instructions, Memory and isolation, Computers and channels, Visibility and notifications, Lifecycle. Every change goes
-// through the host's bot commands (update_bot, archive_bot, restore_bot, delete_bot; create_bot from New bot). A link to a
-// bot that is gone, or no bot in the link, shows the main bot. While offline the page keeps drafts and disables saving.
+// Missing or stale bot links open the main bot. Offline edits stay in drafts until saving is available.
 import { useState, type ReactNode } from "react";
 import type { BotProfile, RuntimeModeKnown } from "@goat2/contracts-rs";
 import { useClient, useHostSelector } from "../host/HostProvider.tsx";
@@ -112,7 +109,6 @@ interface BotSettingsProps {
   onBotDeleted: (botId: string) => void;
 }
 
-/** Settings > Bots. */
 export function BotSettingsMain(props: BotSettingsProps): ReactNode {
   return <CardCommandsProvider><BotSettingsPage {...props} /></CardCommandsProvider>;
 }

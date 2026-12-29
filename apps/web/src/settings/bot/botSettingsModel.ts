@@ -83,11 +83,7 @@ const sameFace = (a: BotFace, b: BotFace) =>
   (a.imageCrop ?? null) === (b.imageCrop ?? null);
 const sameText = (a: string, b: string) => a.trim() === b.trim();
 
-/**
- * The edit that still counts against the host's live value: a real change from where it started, or a change back while
- * the host still shows that start (so typing is never cut). A change back after the host moved follows the host, so it
- * can never be sent over a change another client made.
- */
+/** Keep a reverted edit while typing unless the host value changed, or saving could overwrite another client’s edit. */
 export function liveEdit<T>(edit: FieldEdit<T> | undefined, live: T, same: (a: T, b: T) => boolean): FieldEdit<T> | undefined {
   if (!edit) return undefined;
   if (!same(edit.value, edit.base)) return edit;
@@ -132,7 +128,6 @@ export function identityChanges(profile: BotProfile, edits: IdentityEdits | unde
   };
 }
 
-/** The live edits of the fields a save sends. */
 export function sentIdentityEdits(profile: BotProfile, edits: IdentityEdits | undefined, changes: ReturnType<typeof identityChanges>): IdentityEdits {
   const name = liveName(profile, edits), purpose = livePurpose(profile, edits), face = liveFace(profile, edits);
   return {

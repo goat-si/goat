@@ -365,7 +365,6 @@ export function createTerminalRuntimeStore(deps: TerminalRuntimeDeps) {
       const found = entries.get(keyOf(threadId, terminalId));
       return found ? materializeTail(found) : "";
     },
-    /** Reclaims output tails of exited/error terminals (or all tails under severe memory pressure). */
     reclaimIdleTails(aggressive = false): number {
       let reclaimed = 0;
       for (const target of entries.values()) {
@@ -376,11 +375,9 @@ export function createTerminalRuntimeStore(deps: TerminalRuntimeDeps) {
       }
       return reclaimed;
     },
-    /** Number of terminal runtime entries currently retained (for diagnostics & tests). */
     size(): number {
       return entries.size;
     },
-    /** The terminal is gone (closed here): forget it. */
     forget(threadId: string, terminalId: string) {
       const key = keyOf(threadId, terminalId);
       const target = entries.get(key);

@@ -108,10 +108,7 @@ const PROMPTS_KEPT = 20;
 /** Prompts read from the host, by thread and call: a row that scrolls away and back does not ask again. */
 const readPrompts = new Map<string, string>();
 
-/**
- * What the workflow was asked to run. The client drops a call's item when its turn ends, and the live list does not carry
- * the script, so it is read from the host when a person wants to see it.
- */
+/** Fetch scripts on demand because the live list omits them and finished turns drop the call item. */
 function useWorkflowPrompt(client: HostClient | null, threadId: string | null, item: SubagentItem, live: LiveWorkItem | null) {
   // An engine may use a task's id again for another script.
   const key = JSON.stringify([threadId, item.id, item.runId]);
@@ -139,7 +136,6 @@ function useWorkflowPrompt(client: HostClient | null, threadId: string | null, i
   return { prompt: item.prompt !== "" ? item.prompt : read, onLoad };
 }
 
-/** A workflow's row in a thread: the card, wired to the thread it stands in. */
 export function WorkflowTimelineCard({ item, workflow }: { readonly item: SubagentItem; readonly workflow: WorkflowRunSnapshot }) {
   const t = useWebT();
   const locale = useWebLocale();

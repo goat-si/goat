@@ -250,7 +250,6 @@ export abstract class SurfaceInput {
     reportInputFailure(this.orderInput(() => this.options.onData(data)));
   }
 
-  /** Typed text and keys: the echo predictor sees them before they leave (Perf-R6c). */
   private sendTyped(data: string): void {
     this.restartCursor();
     if (this.predictor && !this.inputBlocked) {
@@ -266,10 +265,7 @@ export abstract class SurfaceInput {
     this.renderPrediction();
   }
 
-  /**
-   * Shows the predicted echo over the cursor cell, or hides it. A timer runs only while characters wait for their echo,
-   * to drop them when it is overdue.
-   */
+  /** Run the expiry timer only while predicted characters await an echo. */
   protected renderPrediction(): void {
     const predictor = this.predictor;
     const prediction = this.prediction;
@@ -738,7 +734,6 @@ export abstract class SurfaceInput {
     this.paintPreedit();
   }
 
-  /** Places the composition on the cursor cell, in the terminal's font and colors. */
   protected stylePreedit(): void {
     if (this.preedit.hidden && !this.preedit.textContent) return;
     const style = this.preedit.style;

@@ -1,7 +1,3 @@
-// Pure presentation helpers for Bot Worker Activity Drawer (`WorkerPanel`) and native subagent
-// transcripts (`AgentTranscript`): converts raw MCP wire IDs (`goat-direct.goat_call`, `mcp__*`),
-// snake_case built-ins (`read_file`, `run_command`), and shell wrappers (`/bin/zsh -lc "cd ... && ..."`)
-// into concise, human-readable single-line labels.
 import { isKnownTurnItem } from "@goat2/contracts-rs";
 import { presentWorkerCommand, presentWorkerMcpToolCall, runNamedLabel } from "../botHome/workerStepTools.ts";
 import { webT, type WebLocale, type WebTranslationKey } from "../i18n/index.ts";
@@ -106,14 +102,12 @@ function summaryText(text: string, locale: WebLocale | undefined): string {
 const RAW_WIRE_ID_RE = /^(?:mcp__[a-z0-9_-]+__|(?:goat[-_]?direct|goat|t3[-_]?code)[.:/][a-z0-9_.-]+|[a-z0-9_-]+:[a-z0-9_.-]+|[a-z0-9_-]+\.[a-z][a-z0-9_-]*_[a-z0-9_.-]+|[a-z][a-z0-9]*(?:_[a-z0-9]+)+)$/iu;
 const SHELL_WRAPPER_RE = /^(?:\/(?:usr\/)?bin\/)?(?:zsh|bash|sh|dash|fish|pwsh|powershell|cmd(?:\.exe)?)\s+(?:-[a-z]*c|-command|\/c)\b/iu;
 
-/** True when a label looks like an unformatted MCP/wire identifier rather than human prose. */
 export function isRawWireIdentifier(value: string): boolean {
   const trimmed = value.trim();
   if (!trimmed || /\s/u.test(trimmed)) return false;
   return RAW_WIRE_ID_RE.test(trimmed);
 }
 
-/** Strips leading `Created At: ...` / `Completed At: ...` boilerplate from agent tool outputs. */
 export function stripAgentOutputBoilerplate(text: string): string {
   let rest = text;
   for (let i = 0; i < 4; i++) {
@@ -142,7 +136,6 @@ function sentenceCaseWords(raw: string, locale: WebLocale | undefined): string {
   return cleaned.charAt(0).toUpperCase() + cleaned.slice(1).toLowerCase();
 }
 
-/** Humanizes any raw tool name (GOAT MCP, generic MCP, or snake_case built-in). */
 export function humanizeToolName(
   toolName: string | null | undefined,
   options: { readonly input?: unknown; readonly active?: boolean; readonly locale?: WebLocale | undefined } = {},
@@ -178,7 +171,6 @@ export function turnItemStepKey(item: Pick<TurnItem, "id" | "runId">): string {
   return item.runId === null ? item.id : `${item.runId}/${item.id}`;
 }
 
-/** True when a known `TurnItem` represents a tool/work step shown in the Activity drawer. */
 export function isWorkerToolTurnItem(item: TurnItem): boolean {
   if (!isKnownTurnItem(item)) return false;
   return (
@@ -197,7 +189,6 @@ function shortFileName(path: string): string {
   return parts.length <= 2 ? trimmed : parts.slice(-2).join("/");
 }
 
-/** Converts a raw `TurnItem` (running or completed) into a clean, human-readable step row. */
 export function presentTurnItemStep(
   item: TurnItem,
   options: { readonly active?: boolean; readonly locale?: WebLocale | undefined } = {},
@@ -319,10 +310,7 @@ export function presentTurnItemStep(
   }
 }
 
-/**
- * Fallback presentation for a derived `WorkStep` when its raw `TurnItem` is no longer in memory
- * (e.g. from a truncated or synthetic thread view). Still strips shell wrappers and wire IDs.
- */
+/** Strip shell wrappers and wire IDs even when the original item has fallen out of memory. */
 export function presentWorkStep(
   step: WorkStep,
   rawItem?: TurnItem | undefined,

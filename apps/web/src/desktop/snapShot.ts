@@ -1,5 +1,3 @@
-// Renderer external store and helpers for Desktop SnapShot Restoration (S4-08).
-// Uses useSyncExternalStore with zero useEffect/useMemo/useCallback hooks.
 import { useSyncExternalStore } from "react";
 import type {
   DesktopScreenRecordingAccessStatus,
@@ -70,12 +68,10 @@ export const BROWSER_SNAPSHOT_UNSUPPORTED_REASON =
 export const NON_MAC_SNAPSHOT_UNSUPPORTED_REASON =
   "Screen SnapShots are currently supported on macOS. You can still paste or attach screenshots directly.";
 
-/** Why SnapShots are off outside the desktop app, in the active web language. */
 export function browserSnapShotUnsupportedReason(locale: WebLocale = getWebLocale()): string {
   return webT("settings.snapshots.reason.browser", undefined, locale);
 }
 
-/** Why SnapShots are off on a desktop app that is not on macOS, in the active web language. */
 export function nonMacSnapShotUnsupportedReason(locale: WebLocale = getWebLocale()): string {
   return webT("settings.snapshots.unsupported", undefined, locale);
 }

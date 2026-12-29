@@ -3,11 +3,8 @@
 import type { LiveV2InputPhase, LiveV2OutputPhase, LiveVoiceSessionState } from "@goat2/contracts-rs";
 import type { LiveVoiceUiSnapshot, StartLiveVoiceInput } from "./liveVoiceStore.ts";
 
-/**
- * The visual states of a Live call. Every state pairs a glyph and words with the orb (never color alone).
- * "Needs your OK" is an overlay on whichever state is current, and the docked pill is a presentation, so
- * neither is a member here.
- */
+/** Approval overlays the current state and docking changes only its presentation.
+ * Pair each glyph with text for accessibility. */
 export type LiveVoiceOrbVisualState =
   | "setup_needed"
   | "connecting"
@@ -31,7 +28,6 @@ export interface LiveVoiceOrbStateInput {
   readonly vadActive: boolean;
   readonly inputLevel: number;
   readonly outputLevel: number;
-  /** Activity cards that are running right now. */
   readonly runningActivityCount?: number | undefined;
   /** Wall-clock time of the last barge-in, or null. */
   readonly interruptedAtMs?: number | null | undefined;
@@ -42,13 +38,9 @@ export interface LiveVoiceOrbStateInput {
   readonly ended?: boolean | undefined;
   /** No usable connection exists on this host. */
   readonly setupNeeded?: boolean | undefined;
-  /** The v2 host's own view of the call, when the session runs on the v2 wire. */
   readonly phase?: { readonly input: LiveV2InputPhase; readonly output: LiveV2OutputPhase } | null | undefined;
-  /**
-   * The meter's latched view of the microphone (enter at USER_SPEAKING_RMS_THRESHOLD, leave below
-   * USER_SPEAKING_RMS_RELEASE after a short hold). When given it replaces the raw level test, so a level hovering at
-   * the threshold cannot flicker between two states.
-   */
+  /** Use the meter’s separate entry and release thresholds and short
+   * hold to prevent flicker near the speech threshold. */
   readonly inputSpeaking?: boolean | undefined;
 }
 
@@ -97,7 +89,6 @@ export function deriveLiveVoiceOrbState(
   return "listening";
 }
 
-/** Whether Stop speaking has anything to stop. */
 export function canStopLiveVoiceSpeaking(state: LiveVoiceOrbVisualState | null): boolean {
   return state === "assistant_speaking" || state === "thinking" || state === "working";
 }
@@ -118,11 +109,7 @@ export interface HeldWorkAnnouncement {
   readonly createdAtMs: number;
 }
 
-/**
- * Line-idle gated queue for async background work announcements during a Live Voice call.
- * Waits until the user's mic has been quiet for >= 400ms and the assistant is not speaking;
- * if the user barges in before any audio played (`playedMs === 0`), the item re-queues at head.
- */
+/** Wait for 400 ms of mic silence and no assistant speech. If interrupted before playback, put the item back first. */
 export class LiveVoiceHeldWorkQueue {
   readonly #items: HeldWorkAnnouncement[] = [];
   #inFlight: HeldWorkAnnouncement | null = null;
@@ -158,7 +145,6 @@ export class LiveVoiceHeldWorkQueue {
     return next;
   }
 
-  /** Called when an announcement finishes or is interrupted by barge-in. */
   settleInFlight(playedMs: number): boolean {
     const active = this.#inFlight;
     this.#inFlight = null;
@@ -181,7 +167,6 @@ export const LIVE_VOICE_SHORTCUTS = Object.freeze({ mute: "Alt+M", stopSpeaking:
 
 export interface HeldWorkNotifier {
   readonly enqueue: (id: string, summary: string | (() => string)) => void;
-  /** Announces the next held notice when the line is quiet. */
   readonly flushIfQuiet: () => void;
   /** The reply that carried a notice finished. */
   readonly settle: () => void;

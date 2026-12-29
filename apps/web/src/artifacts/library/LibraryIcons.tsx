@@ -1,4 +1,3 @@
-// The library's own marks, in the artifact icons' 1.75px stroke.
 const STROKE = { fill: "none", stroke: "currentColor", strokeWidth: 1.75, strokeLinecap: "round", strokeLinejoin: "round" } as const;
 
 function mark(path: string) {

@@ -59,7 +59,6 @@ export function workspaceRefusalOfError(error: { readonly message?: string; read
   };
 }
 
-/** A model the host refused to switch a chat to, and how to ask for it again. */
 export interface RefusedSwitch {
   readonly refusal: WorkspaceRefusal;
   readonly again: () => void;

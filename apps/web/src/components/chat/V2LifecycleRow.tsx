@@ -643,7 +643,6 @@ function SubagentTimelineLink(props: {
   );
 }
 
-/** A provider switch's handoff row (G16): the provider the thread moved to, and how many turns went with it. */
 function ProviderSwitchRow(props: {
   readonly environmentId: EnvironmentId;
   readonly toInstanceId: ProviderInstanceId;
@@ -670,7 +669,6 @@ function ProviderSwitchRow(props: {
   );
 }
 
-/** A same-harness model or effort change. Shows only what changed. */
 export function ModelSwitchRow(props: {
   readonly environmentId: EnvironmentId;
   readonly modelSwitch: OrchestrationV2ModelSwitch;

@@ -1,6 +1,4 @@
-// What Media Studio draws only after a click or on hover: the model list, the Add menu, the body of More, the options
-// sheet of a narrow window, a tile's actions, the mask button of an edit, and the line that says what a model switch changed. One chunk (deferredMediaStudioParts.tsx), so the
-// page's first chunk does not carry them (#7115).
+// Keep controls first used on click or hover in one deferred chunk to reduce the initial download.
 import { useState, type ReactNode } from "react";
 import { groupMediaModelsByRoute, mediaModelKey, mediaModelRouteKind, type MediaLibraryItem, type MediaModelCapability, type MediaRouteKind, type MediaStudioOptionChange } from "@goat2/client";
 import { useWebT, type WebTranslationKey, type WebTranslationVars } from "../../i18n/index.ts";
@@ -72,11 +70,7 @@ export function ModelOptions({
   );
 }
 
-/**
- * The studio's options when the frame shows no sidebar (narrow windows, or the sidebar closed): the same library
- * filters and create options in one opaque sheet over the stage, opened from the prompt bar. Escape, the backdrop or
- * Close dismiss it; focus goes back to the chip that opened it.
- */
+/** When the sidebar is hidden, the sheet shares its options and returns focus to the opening chip on dismissal. */
 export function OptionsSheet({ label, onClose, children }: { readonly label: string; readonly onClose: (returnFocus: boolean) => void; readonly children: ReactNode }) {
   const t = useWebT();
   const [box, setBox] = useState<HTMLDivElement | null>(null);
@@ -107,7 +101,6 @@ export function OptionsSheet({ label, onClose, children }: { readonly label: str
   );
 }
 
-/** Where a reference comes from: a file or the library. */
 export function AddMenu({ onUpload, onLibrary }: { readonly onUpload: () => void; readonly onLibrary: () => void }) {
   const t = useWebT();
   return (
@@ -193,7 +186,6 @@ function changeValue(change: MediaStudioOptionChange, value: string | number | b
   return String(value);
 }
 
-/** One quiet line naming what a model switch changed: "For Grok Imagine: Resolution 4K → 2k · Shape 21:9 → 16:9". */
 function describeSwitchNotice(notice: MediaStudioSwitchNotice, t: T): string {
   const parts = notice.changes.map((change) => {
     if (change.field === "transparentBackground") return t("mediaGen.change.transparentOff");
@@ -209,7 +201,6 @@ export function SwitchNotice({ notice }: { readonly notice: MediaStudioSwitchNot
   return <div className="ms-hint" role="status" data-media-switch-notice="" data-goat-view-enter="">{describeSwitchNotice(notice, t)}</div>;
 }
 
-/** What a gallery tile offers on hover or focus: save and download on top, reference, edit and delete at the bottom. */
 export function TileActions({ item, actions, hostedTooLarge }: { readonly item: MediaLibraryItem; readonly actions: MediaGalleryActions; readonly hostedTooLarge: boolean }) {
   const t = useWebT();
   // The question opens on its safe answer, so Enter twice deletes nothing; "back" returns the focus to Delete.
@@ -273,7 +264,6 @@ export function TileActions({ item, actions, hostedTooLarge }: { readonly item: 
   );
 }
 
-/** Opens the mask painter for the image being edited. */
 export function MaskButton({ pressed, onClick }: { readonly pressed: boolean; readonly onClick: () => void }) {
   const t = useWebT();
   return (

@@ -119,11 +119,8 @@ export interface V1RequestDockInput {
   /** The host takes a typed answer to a durable decision (host_status decisionFreeText): a decision then takes the
    * person's own words in the composer as well as an option. */
   readonly decisionFreeText?: boolean;
-  /** Whether the thread currently has an active run that can be interrupted. */
   readonly isRunning?: boolean;
-  /** Interrupts the active run (typically sends stop_thread). */
   readonly onInterrupt?: () => void;
-  /** Optional handler to implement a proposed plan in a new thread. */
   readonly onImplementPlanInNewThread?: () => void;
   /** Active bot display name shown in Computer Use approval headlines and "Requested by" metadata. */
   readonly botName?: string | null;
@@ -131,7 +128,6 @@ export interface V1RequestDockInput {
   readonly onOpenComputerUseSettings?: () => void;
   /** Re-checks Computer Use helper / permission readiness when "Helper did not answer" Check again is clicked. */
   readonly onCheckComputerUsePermissions?: () => void | Promise<unknown>;
-  /** Optional locale override for Computer Use dock copy. */
   readonly locale?: CuaLocale;
   /** List every open request (bot chat) in place of the pager; an arrival is marked and never takes the composer. */
   readonly pendingList?: boolean;
@@ -140,7 +136,6 @@ export interface V1RequestDockInput {
 }
 
 export interface V1RequestDock {
-  /** What the dock holds now. */
   readonly active: "approval" | "question" | null;
   /** The active request id driving live-region re-announcements when sequential requests arrive. */
   readonly activeRequestId: string | null;
@@ -156,10 +151,7 @@ export interface V1RequestDock {
   readonly primary: ReactNode;
   /** The composer input changed: while a question is active this is its typed answer. */
   readonly onInput: (text: string) => void;
-  /**
-   * The person sends. Resolves true when GOAT 2 should still send the draft as a message (an approval was declined).
-   * text: the message going out when it is not this composer's draft.
-   */
+  /** True means send the message after declining approval. Pass text only for a message outside this draft. */
   readonly submit: (text?: string) => Promise<boolean>;
   /** Some open request's item is not loaded (it is in an older page). */
   readonly missingItems: boolean;
@@ -498,7 +490,6 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
     await send({ requestId: userInput.requestId, outcome: "accept" });
   };
 
-  // The thread's machine comes from the host snapshot: subscribe to it.
   const snapshotMachine = useSyncExternalStore(
     hostClient && typeof hostClient.subscribe === "function" ? hostClient.subscribe : NO_HOST_SUBSCRIBE,
     () => threadId && hostClient && typeof hostClient.getSnapshot === "function"

@@ -195,7 +195,6 @@ function MarkdownStandardThreadLink(props: {
       toastManager.add({ type: "error", title: webT("chat.threadAmbiguous") });
       return;
     }
-    // A held card or a scoped link opens its machine.
     if (heldKey !== null || scoped || !client) {
       go(targetEnvId, resolvedId);
       return;
@@ -262,7 +261,6 @@ export { THREAD_LINK_AMBIGUOUS };
 
 const machineName = (machine: MachineRef) => machine.name.trim() || machine.nodeId;
 
-/** What a link does with the host's locate_thread answer. */
 export function locateOutcome(answer: Awaited<ReturnType<HostClient["locateThread"]>>):
   | { readonly kind: "open"; readonly environmentId: EnvironmentId; readonly threadId: string }
   | { readonly kind: "info" | "error"; readonly title: string; readonly description?: string } {

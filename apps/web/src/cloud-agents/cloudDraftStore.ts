@@ -9,7 +9,6 @@ export interface CloudDraft {
   /** null: the thread runs on a machine of the mesh, as always. */
   readonly target: CloudTarget | null;
   readonly choices: CloudChoices;
-  /** A person chose to start without the project's repository. */
   readonly withoutRepository: boolean;
   /** The check a person chose to start in spite of (cloudCheck.ts checkKey): its repository could not be verified. */
   readonly startAnyway: string | null;

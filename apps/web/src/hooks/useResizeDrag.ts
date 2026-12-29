@@ -126,11 +126,7 @@ function createResizeDrag<T extends HTMLElement>() {
   };
 }
 
-/**
- * A pointer drag that resizes along one edge. The session `start` returns owns
- * everything the drag needs, so options read at pointer-down hold for the whole
- * drag. Attach `ref` to the handle so unmounting it abandons the drag.
- */
+/** Keep the options from pointer-down for the whole drag. Attach the ref to the handle so unmount cancels it. */
 export function useResizeDrag<T extends HTMLElement>(
   start: (event: PointerEvent<T>) => ResizeSession | null,
 ) {

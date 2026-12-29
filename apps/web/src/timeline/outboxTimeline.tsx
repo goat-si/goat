@@ -1,4 +1,3 @@
-// GOAT 2 seam (Finding 30a): immediate pending/failed outbox user bubbles and inline status rows.
 import { MessageId, type OrchestrationMessageContext } from "@goat2/contracts";
 import type { ChatAttachment, ChatAttachmentInput, QuotedMessage } from "@goat2/contracts-rs";
 import { shownQuote } from "../quote/quotedMessage.ts";

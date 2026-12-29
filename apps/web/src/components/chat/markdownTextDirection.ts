@@ -63,12 +63,8 @@ function markKoreanItems(node: HastNode): void {
   node.children?.forEach(markKoreanItems);
 }
 
-/**
- * Gives each top-level block the direction of its own words, so an Arabic or
- * Hebrew reply reads right to left beside English ones. Lines inside a list or
- * quote follow it, keeping markers and rules on one side. Inline code is left
- * out of the count and isolated left to right, so its punctuation stays put.
- */
+/** Lists and quotes share one direction to keep markers aligned.
+ * Isolate inline code left to right and exclude it when inferring block direction. */
 export function rehypeTextDirection() {
   return (tree: HastNode) => {
     for (const block of tree.children ?? []) {
@@ -159,11 +155,7 @@ function consumeLeadingInProgressMarker(children: HastNode[] | undefined): boole
   return true;
 }
 
-/**
- * Upgrades `- [~] ...` / `1. [~] ...` list items into styled in-progress checklist items
- * matching GFM's `task-list-item` structure while leaving literal `[~]` outside list markers
- * or inside inline code untouched.
- */
+/** Treat [~] as an in-progress GFM-style checkbox only after a list marker and outside inline code. */
 export function rehypeInProgressTaskList() {
   return (tree: HastNode) => {
     const visit = (node: HastNode, parentList: HastNode | null): void => {

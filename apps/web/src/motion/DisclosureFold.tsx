@@ -21,11 +21,8 @@ interface FoldPhase {
   readonly closing: boolean;
 }
 
-/**
- * Compositor-friendly 0fr <-> 1fr disclosure fold. Never reads scrollHeight or installs a
- * ResizeObserver. Lazy-mounts children while open/closing, marks closing panels inert immediately,
- * and unmounts cleanly on transitionend (or immediately under reduced motion / instant mode).
- */
+/** Grid tracks avoid measuring content.
+ * Closing panels become inert immediately and can stay mounted through the transition. */
 export function DisclosureFold({
   open,
   children,

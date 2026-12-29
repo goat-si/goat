@@ -40,18 +40,10 @@ export type ComposerAttachmentDraftEntry = {
 };
 
 const EMPTY: ReadonlyArray<ComposerAttachmentDraftEntry> = Object.freeze([]);
-/**
- * A client is kept only while it has a staged draft (an emptied client is dropped). While it has one, the client stays
- * installed as the upload host (installTimelineHost), so an image still being prepared or queued when the composer unmounts
- * still uploads; without it the upload failed with "Not connected" while the person was on another screen.
- */
+/** Keep the upload host installed until its last staged draft clears so queued images survive composer unmounts. */
 const draftsByClient = new Map<HostClient, { readonly drafts: Map<string, ReadonlyArray<ComposerAttachmentDraftEntry>>; readonly uninstallHost: () => void }>();
-/**
- * goat-si/goat#5628: the drafts with a send in flight, per host client. A waiting send (the dock declining an approval,
- * a thread starting) may already name the draft's staged uploads and outlives the composer that started it, so a
- * composer mounted on the draft meanwhile (another chat opened and this one again) finds the hold: it lets none of those
- * uploads go and starts no second send until the first one settles.
- */
+/** A pending send can outlive its composer.
+ * Hold the draft per client so a remount cannot release its uploads or send twice. */
 const sendingByClient = new Map<HostClient, Set<string>>();
 const listeners = new Set<() => void>();
 const knownClients = new Set<HostClient>();

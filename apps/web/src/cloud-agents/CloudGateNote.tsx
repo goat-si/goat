@@ -1,4 +1,3 @@
-// What the check says about the picked account, with the one or two things a person can do about it.
 import type { ReactNode } from "react";
 import { Button } from "../components/ui/button.tsx";
 import { Spinner } from "../components/ui/spinner.tsx";

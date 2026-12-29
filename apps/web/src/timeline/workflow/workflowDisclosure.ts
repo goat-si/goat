@@ -9,10 +9,7 @@ export interface WorkflowDisclosure {
 
 const chosen = (key: string, open: boolean): string => `${key}|${open ? "open" : "closed"}`;
 
-/**
- * `kept` outlives the row: the virtual list drops rows that scroll away, and a card comes back as it was left.
- * `onToggle` lets the timeline hold its place while the row's height changes.
- */
+/** Store choices outside virtualized rows and preserve scroll position as they resize. */
 export function useWorkflowDisclosure(kept: Set<string>, onToggle?: (collapsed: boolean) => void): WorkflowDisclosure {
   // The choices made since the row was drawn, as a new map each time: React Compiler does not see a change inside `kept`.
   const [choices, setChoices] = useState<ReadonlyMap<string, boolean>>(() => new Map());

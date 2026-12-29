@@ -58,7 +58,6 @@ export interface HostStorageSettingsState {
   readonly remoteDisk: HostDiskPressure | null;
 }
 
-/** The selected machine's disk reading in a fleet snapshot (the home host relays every machine's sample). */
 export function fleetDisk(feed: FleetFeed | null, nodeId: string): HostDiskPressure | null {
   const row = feed?.snapshot?.machines.find((machine) => machine.status.machine.nodeId === nodeId);
   return row?.sample?.disk ?? null;
@@ -128,7 +127,6 @@ async function runStorageCleanup(
 
 }
 
-/** Subscribes to HostClient settings + storage cleanup feeds and exposes the manual cleanup trigger. */
 export function useHostStorageSettings(): HostStorageSettingsState {
   const [cleanupFeed, setCleanupFeed] = useState<StorageCleanupFeed>(NO_CLEANUP_FEED);
   const [runUnavailable, setRunUnavailable] = useState(false);

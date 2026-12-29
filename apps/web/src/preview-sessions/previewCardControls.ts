@@ -1,5 +1,3 @@
-// The agent screen card controls (Take over, Stop, Resume), shared by the floating cards (PreviewSessionStack.tsx) and
-// Stage Mode (StageModeHost.tsx, Part 15 P15-4). Moved unchanged out of PreviewSessionStack.tsx.
 import { scopeThreadRef } from "@goat2/client/scoped-refs";
 import { ThreadId } from "@goat2/contracts";
 import type { HostClient } from "../host/client.ts";

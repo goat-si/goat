@@ -34,7 +34,6 @@ export function claimDeviceLiveView(key: string, viewId: string): () => void {
   };
 }
 
-/** The view that shows the device now, or null when no visible view holds it. */
 export function deviceLiveViewOwner(key: string): string | null {
   const current = claims.get(key);
   return current?.[current.length - 1] ?? null;

@@ -45,7 +45,6 @@ function resolveDropRefs(input: {
   ];
 }
 
-/** A sortable row's drag as the context half sees it (v1 ThreadContextDragSubject). */
 export interface ThreadContextDragSubject {
   readonly key: string;
   readonly title: string;
@@ -76,13 +75,11 @@ function scrollViewportOf(subject: ThreadContextDragSubject): Element | null {
 }
 
 export interface ThreadContextDrag {
-  /** Names the dragged row once its drag starts (DndContext onDragStart). */
   readonly begin: (subject: ThreadContextDragSubject) => void;
   /** A SidebarPointerSensor onMove: true (the move is claimed from sorting) while the pointer is past the list's edge. */
   readonly move: (point: { x: number; y: number }) => boolean;
   /** A SidebarPointerSensor onDrop: past the list's edge it hands the thread over and claims the release from sorting. */
   readonly drop: (point: { x: number; y: number }) => boolean;
-  /** Clears the drag (the sensor's onFinish). */
   readonly end: () => void;
 }
 

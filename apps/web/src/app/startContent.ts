@@ -1,6 +1,5 @@
-// What the first frame's thread already holds (#7115). The HTML parser and the timeline's visual parts are chunks most
-// starts never need, but a start that opens a cached thread with raw HTML, a saved visual, generated media or a handoff draws them
-// in its first frame, so main.tsx loads those with the start route. Others load when the page is idle (markdownPrewarm.ts).
+// Load HTML and visual chunks with the route only when cached content needs them for the first frame.
+// Otherwise prewarm at idle.
 import type { HostClient } from "../host/client.ts";
 import type { LogLine } from "../host/wire.ts";
 import type { UiState } from "../ui-state/uiState.ts";
@@ -32,7 +31,6 @@ export function startContentOf(threads: Readonly<Record<string, { readonly lines
   return { html, visuals };
 }
 
-/** Loads what the start thread's cached content needs, or null when it needs nothing. */
 export function preloadStartContent(client: Pick<HostClient, "getSnapshot">, state: Pick<UiState, "mode" | "threadId">): Promise<unknown> | null {
   const { html, visuals } = startContentOf(client.getSnapshot().state.threads, state);
   const loads = [

@@ -32,7 +32,6 @@ let state: CertTrustStoreState = {
 };
 const listeners = new Set<() => void>();
 
-/** The busy and confirming key of "Revoke all"; a row uses its certKey. */
 const ALL_KEY = "__all__";
 
 function emit(next: CertTrustStoreState) {

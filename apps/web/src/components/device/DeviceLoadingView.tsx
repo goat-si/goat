@@ -3,7 +3,6 @@ import { SmartphoneIcon as Smartphone } from "~/components/solar";
 
 import { Spinner } from "~/components/ui/spinner";
 
-/** The centered phone tile that stands in for a device picture. */
 export function DeviceLoadingFrame(props: { readonly role: "alert" | "status"; readonly children: ReactNode }) {
   return (
     <div role={props.role} className="flex size-full items-center justify-center bg-background px-6 py-10">

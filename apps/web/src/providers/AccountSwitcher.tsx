@@ -15,7 +15,6 @@ import { titleParts } from "./view.ts";
 import type { ServerProviderEntry } from "./wire.ts";
 import "./accounts.css";
 
-/** Where the picked model applies, for the bar's wording. */
 export type AccountScope = "thread" | "here";
 
 export function useAccountName() {
@@ -65,7 +64,6 @@ export function AccountMenu({ accounts, view, active, now, onPick, onSetDefault,
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     if (isImeComposingEvent(e)) return;
     if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); onClose(true); return; }
-    // Right goes from an account to its "Set default", Left goes back.
     if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
       const row = document.activeElement?.closest("[data-account-menu-row]");
       const target = row?.querySelector<HTMLButtonElement>(e.key === "ArrowRight" ? "[data-account-set-default]" : "[data-choice-row]");

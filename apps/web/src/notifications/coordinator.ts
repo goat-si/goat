@@ -70,7 +70,6 @@ export type NotificationKit = Pick<
   readonly subscribe?: typeof v1Notifications.subscribe;
 };
 
-/** What the coordinator reads from the host client (HostClient structurally). */
 export interface NotificationSource {
   getSnapshot(): {
     readonly connection: string;
@@ -87,7 +86,6 @@ export interface NotificationSource {
   watchNotificationDismissed?(cb: (frame: NotificationDismissal) => void): () => void;
 }
 
-/** What the coordinator reads from a host `notification_dismissed` frame (N-2). */
 export interface NotificationDismissal {
   readonly threadId: string;
   readonly reason: "request_resolved" | "thread_read";
@@ -98,7 +96,6 @@ export interface NotificationHandle {
   close(): void;
 }
 
-/** The page the coordinator runs in (the DOM in the app, fakes in tests). */
 export interface NotificationEnv {
   now(): number;
   /** The window is visible and has focus (v1 document.visibilityState === "visible" && document.hasFocus()). */
@@ -124,7 +121,6 @@ export interface NotificationEnv {
   dismiss?(threadId: string, kind: "ask" | "other"): void;
   /** Brings the app window forward (window.focus + the desktop shell's revealWindow). */
   reveal(): void;
-  /** Called when the window gains focus; returns the unsubscribe. */
   onFocus(listener: () => void): () => void;
 }
 
@@ -134,7 +130,6 @@ export interface NotificationDeps {
   readonly env: NotificationEnv;
   readonly threadAlerts: () => ThreadAlerts;
   readonly botAlerts: () => BotAlerts;
-  /** Host-owned cross-surface notification settings (quiet hours, turn completion mode). */
   readonly hostNotifications?: () => HostNotificationSettings | undefined;
   /** Per-kind sound presets; defaults to the browser's notificationPrefs store. */
   readonly soundPresets?: () => NotificationSoundPresets;
@@ -186,11 +181,8 @@ function announcerSnapshot(state: State, open: ReadonlySet<string>, now: number)
   };
 }
 
-/** Every card field the notification decision reads is the same (cards.ts observeCard, cardAttentionStatus,
- * cardNeedsYouCount, cardSnoozed*, cardRunQuiet, notificationRoute), so re-checking the card would observe exactly what
- * was seen: skipping it is safe whatever its cardSeq or log position (a cards reset renumbers cardSeqs; the frozen-clock
- * demo host can change a card without moving appliedSeq or updatedAt; review P1 on 5336407). Plain field compares, no
- * JSON. The title and summary are re-read from the new card object, which replaces the old one in the kept state. */
+/** Compare notification fields directly because resets renumber cards and a frozen clock can hide changes
+ * from timestamps and sequence numbers. Always refresh the title and summary from the new card. */
 const sameForNotifications = (a: ThreadCard, b: ThreadCard) =>
   a.status === b.status &&
   a.needsYou?.kind === b.needsYou?.kind &&
@@ -224,12 +216,8 @@ const NO_ATTENTION_EVENT: ReadonlySet<string> = new Set(["resend", "usage_limit"
 const ATTENTION_KINDS: ReadonlySet<string> = new Set<BotAttentionKind>(["question", "approval", "sign_in", "failed", "finished"]);
 const isAttentionKind = (kind: string): kind is BotAttentionKind => ATTENTION_KINDS.has(kind);
 
-/**
- * #5671: a card the coordinator sees for the first time is a thread it watched being born when this host made it after
- * the coordinator's first live look (one clock on the desktop; a remote host's clock behind ours only keeps the old
- * silence) and no completion on it predates it (a fork or handoff copies its source's). Remote machines' cards never
- * count: a machine coming online brings its history.
- */
+/** Remote machines bring history when they reconnect, and forks and handoffs can inherit older completions.
+ * Only local threads created since observation began can qualify. */
 function bornWhileWatching(card: ThreadCard, liveSince: number | null): boolean {
   if (liveSince === null || card.machine) return false;
   const created = card.createdAt ? Date.parse(card.createdAt) : Number.NaN;
@@ -290,7 +278,6 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
       if (!oldest.done) dropAsk(oldest.value);
     }
   };
-  /** Closes the thread's request banners, all but `keep`. */
   const closeAsks = (threadId: string, keep?: NotificationHandle) => {
     const set = askBanners.get(threadId);
     if (!set) return;
@@ -314,7 +301,6 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
   let lastBots: object | null = null;
   let lastSubId: string | null = null;
   let lastResets: number | null = null;
-  // When the first live look happened (#5671): threads this host creates after it are ones the coordinator saw being born.
   let liveSince: number | null = null;
   let botIndexFor: object | null = null;
   let botIndexCache: ReadonlyMap<string, BotProfile> = new Map();
@@ -434,7 +420,6 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
   // banner, one per waiting thread, and keeps its sound when no banner came up (window in front, Inbox open, banners off,
   // refused), so none is lost.
   const muted = (from: AlertSource) => alertBursts.isMuted(from.key, env.now());
-  /** Counts what the person really got: a sound, a banner or both. */
   const delivered = (from: AlertSource, got: boolean) => {
     if (got && !muted(from)) alertBursts.record(from, env.now());
   };
@@ -729,7 +714,6 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
     }
     return gate;
   };
-  /** Forget a thread entirely: its gate, ask generation and announcer memory. */
   const forget = (threadId: string) => {
     gates.get(threadId)?.clear();
     gates.delete(threadId);
@@ -808,7 +792,6 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
     lastBots = bots;
     const now = env.now();
     liveSince ??= now;
-    // #5671: a live change the card watcher names card by card (not a reset, a replay or the first look).
     const namedLive = changes !== undefined && !changes.all && baseline && !afterOutage ? changes.ids : null;
     const open = new Set(deps.openThreadIds());
     const botsByThread = botIndex(bots);
@@ -844,7 +827,7 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
         }
       }
       const state: State = { ...seen.observation, key, card, route, status: seen.status };
-      // #5671: a thread born while watching whose first card already finished (or asks) is one whose run we missed.
+      // A new thread may already be finished or waiting for input by the time its first card arrives.
       const born = prior === undefined && !recreated && namedLive !== null && namedLive.has(key) && bornWhileWatching(card, liveSince);
       // Its run was never seen running: "long turns only" reads the duration from the card's own times.
       if (born && state.completedAt !== null && card.createdAt) lastRunDurationMs.set(key, Math.max(0, state.completedAt - Date.parse(card.createdAt)));
@@ -884,7 +867,6 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
         const state = visit(key, card, prior);
         if (state) next.set(key, state);
       }
-      // What is left in the previous map left the host (deleted threads, a thread missing reset): forgotten by key.
       for (const id of leaving.keys()) forget(id);
       previous = next;
     }

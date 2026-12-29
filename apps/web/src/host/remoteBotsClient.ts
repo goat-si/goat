@@ -1,7 +1,5 @@
-// Another machine's bots (Settings > Bots & Channels, host_status remoteBots) and routines (Routines, host_status
-// remoteRoutines): the page's own commands go to that machine over Pen 2 with `machine`. A command that already names a
-// machine (the model list of that machine) passes unchanged; any other command is refused here instead of running on this
-// host. Everything else (connection state, host status) reads this host's client.
+// Reject conflicting bot or routine targets and unrelated commands without a
+// machine to prevent accidental local writes. Host status stays local.
 import { REMOTE_BOT_COMMAND_TYPES, REMOTE_ROUTINE_COMMAND_TYPES } from "@goat2/client";
 import type { MachineRef } from "@goat2/contracts-rs";
 import type { HostClient } from "./client.ts";
@@ -16,7 +14,6 @@ export function remoteBotsClient(base: HostClient, machine: MachineRef, onChange
   return machineCommandsClient(base, machine, REMOTE_BOT_COMMAND_TYPES, (type) => { if (type !== "list_bots") onChanged(); });
 }
 
-/** A client for one machine's routines. */
 export function remoteRoutinesClient(base: HostClient, machine: MachineRef): HostClient {
   return machineCommandsClient(base, machine, REMOTE_ROUTINE_COMMAND_TYPES);
 }

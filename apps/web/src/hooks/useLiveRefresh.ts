@@ -14,10 +14,7 @@ function shouldLiveRefresh(input: {
   return input.visible && input.now - input.lastRefreshedAt >= LIVE_REFRESH_MIN_INTERVAL_MS;
 }
 
-/**
- * A view nobody has read this session is left alone: mounting it starts its own read, and
- * refreshing on top of that cancels the request in flight and pays for the same answer twice.
- */
+/** Refreshing an unread view would cancel and duplicate its initial request. */
 function shouldRefreshOnArrival(input: {
   readonly visible: boolean;
   readonly now: number;

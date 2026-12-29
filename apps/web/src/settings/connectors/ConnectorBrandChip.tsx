@@ -1,8 +1,4 @@
-// Production brand/service SVG icon chips for Web & Desktop Connectors Hub, Starter Catalog,
-// Bot ToolsCard, and Connector Approval Cards.
-// Fixed-size icon tile containers (`size-8` md / `size-5` sm, `shrink-0`) with pixel-aligned
-// 24x24 vector geometry: the services' own marks (connectorBrandMarks.ts) and the repo's Slack/Discord/Telegram logos;
-// zero external URLs.
+// Use bundled service marks so displaying a connector never loads an external image.
 import type { ReactNode } from "react";
 import { ChannelPlatformLogo } from "../../bot-home/BotChromeChips.tsx";
 import { CONNECTOR_BRAND_MARKS } from "./connectorBrandMarks.ts";
@@ -27,7 +23,6 @@ export type ConnectorBrandKey =
   | "telegram"
   | "generic";
 
-/** Resolves a connector ID or catalog preset ID to a crisp built-in brand key. */
 export function resolveConnectorBrandKey(
   connectorId: string,
   presetId?: string | null,

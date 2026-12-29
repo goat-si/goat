@@ -1,5 +1,3 @@
-// GOAT Artifacts P1-D: lookups over the artifacts feed (one artifact on a machine some view lists) and
-// a plain list's search and "3 min ago" text.
 import type { ArtifactRecord, MachineRef } from "@goat2/contracts-rs";
 import { artifactsScopeKey, type ArtifactsFeed } from "../host/artifacts.ts";
 
@@ -12,7 +10,6 @@ export function findArtifact(feed: ArtifactsFeed, machine: MachineRef | null, ar
   return feed.scopes[artifactsScopeKey(machine)]?.artifacts.find((a) => a.artifactId === artifactId) ?? null;
 }
 
-/** "3 min ago" in the reader's language. */
 export function relativeTime(ms: number, now: number, locale: string): string {
   const seconds = Math.round((ms - now) / 1000);
   const format = new Intl.RelativeTimeFormat(locale, { numeric: "auto" });

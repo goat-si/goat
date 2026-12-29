@@ -1,5 +1,3 @@
-// Per-group last-used target memory, smart `+` New Thread target resolution, and reversible
-// per-checkout grouping override patches for unified repository project groups (Phase 3A).
 import type { ScopedProjectRef } from "@goat2/contracts";
 import type { SidebarProjectGroupingMode } from "@goat2/contracts/settings";
 import { trimFolder, type MachineRef } from "@goat2/contracts-rs";
@@ -237,12 +235,8 @@ function latestRemoteCardInBucket(
   return best ? { machine: best.machine, card: best.card } : null;
 }
 
-/**
- * Resolves the default New Thread target when clicking `+` on a unified project/folder group:
- * 1. Remembered last-used `(machine, checkout)` for `bucket.key` if still available (live/present).
- * 2. Local main checkout (preferring non-auxiliary repo-root checkout matching repo slug).
- * 3. Most recently active remote machine in the bucket.
- */
+/** Reuse the group’s last available machine and checkout, then prefer the
+ * local main checkout, then the most recently active remote. */
 export function resolveGroupNewThreadTarget(
   bucket: ProjectFolderBucket,
   projectGroup: SidebarProjectSnapshot | undefined,
@@ -364,7 +358,6 @@ export function resolveGroupNewThreadTarget(
 
 export type BucketGroupingAction = "separate" | "repository" | "reset";
 
-/** Derives physical override keys for a registered project group or fallback folder bucket. */
 export function bucketPhysicalOverrideKeys(
   bucket: ProjectFolderBucket,
   projectGroup: SidebarProjectSnapshot | undefined,
@@ -383,7 +376,6 @@ export function bucketPhysicalOverrideKeys(
   return [...keys];
 }
 
-/** Builds a clean updated `sidebarProjectGroupingOverrides` map for reversible group/ungroup/reset actions. */
 export function buildGroupingOverridePatch(
   physicalKeys: readonly string[],
   globalMode: SidebarProjectGroupingMode,

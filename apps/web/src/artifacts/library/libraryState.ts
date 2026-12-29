@@ -54,7 +54,6 @@ function stopSearchTimer(): void {
   timer = null;
 }
 
-/** Text typed in the search field; composing: an input method is still building it. */
 export function typeLibrarySearch(typed: string, composing: boolean): void {
   stopSearchTimer();
   setLibraryState({ typed });

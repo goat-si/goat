@@ -1,7 +1,5 @@
-// The Live panel: a 400px non-modal side panel. No scrim and no backdrop, so the workspace behind it stays fully
-// usable while the person talks. Three zones: a context header, the transcript with the agent's work as inline
-// cards, and a calm dock. At 1280px and wider the panel reserves room beside the main well; narrower it overlays
-// and the pill is one click away.
+// Keep the workspace usable during calls by reserving space from
+// 1280px up and overlaying without a backdrop below it.
 import "./liveVoicePanel.css";
 import { useRef, useState } from "react";
 import { useWebT } from "../i18n/index.ts";

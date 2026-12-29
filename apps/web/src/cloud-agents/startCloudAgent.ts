@@ -1,4 +1,3 @@
-// Send with a cloud account chosen: the check, then the start, the handoff dialog or the panel that says what is missing.
 import type { CloudAgentRepoTarget, CloudAgentSessionState } from "@goat2/contracts-rs";
 import type { HostClient } from "../host/client.ts";
 import { webT } from "../i18n/index.ts";
@@ -26,7 +25,6 @@ export interface ComposerCloudStart {
 export type ComposerCloudResult = { readonly sent: true } | { readonly sent: false; readonly message: string | null };
 
 const held = (message: string | null): ComposerCloudResult => ({ sent: false, message });
-/** The panel says what is missing, next to where a person can change it. */
 const inPanel = (message: string | null, patch: { readonly openStart?: boolean } = {}): ComposerCloudResult => {
   changeCloudDraft({ ...patch, panelOpen: true });
   return held(message);
@@ -113,7 +111,6 @@ export async function startCloudFromComposer(client: HostClient, input: Composer
   const answer = await startAndKeep(client, start);
   if (!answer.ok) return held(answer.outcome === "refused" ? answer.message : webT("cloudAgents.start.unknown"));
   resetCloudDraft();
-  // As a new thread does, a started session opens.
   openCloudSession({ id: answer.value.id, machine: target.machine });
   return { sent: true };
 }

@@ -10,19 +10,15 @@ import type {
 const LIVE_ANNOUNCE_DELAY_MS = 500;
 
 export interface SearchStatusFooterProps {
-  /** Number of visible search result rows currently displayed. */
   readonly visibleCount: number;
   /** True while the main query is still in flight (suppresses live announcements until settled). */
   readonly isPending: boolean;
-  /** Verdict 95: server reported more matches beyond the current cap. */
   readonly hasMore: boolean;
-  /** Verdict 97: remote machines that could not answer (offline or timed out). */
   readonly unavailableHosts: ReadonlyArray<PaletteUnavailableSearchHost>;
   /** Verdict 97: zero hosts answered at all (renders role="alert"). */
   readonly allHostsFailed: boolean;
   /** Non-reachability search error (e.g. host error while connected); renders GOAT 1 wording + Retry. */
   readonly searchFailed?: boolean | undefined;
-  /** Optional partial indexing progress while the search index is still building. */
   readonly indexProgress?: PaletteThreadSearchProgress | null | undefined;
   /** True while retrying failed peers; keeps Retry button aria-disabled="true" with Retrying… label. */
   readonly retryingHosts: boolean;
@@ -30,7 +26,6 @@ export interface SearchStatusFooterProps {
   readonly onRetryFailedPeers: () => void;
   /** Re-runs the full search when zero hosts answered. */
   readonly onRetryAll: () => void;
-  /** Compact spacing variant for narrow sidebar lists. */
   readonly compact?: boolean | undefined;
 }
 

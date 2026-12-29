@@ -1,4 +1,3 @@
-// Keeps the keyboard inside a dialog that is built without the dialog component.
 const FOCUSABLE_SELECTOR = [
   "button:not([disabled])",
   "input:not([disabled])",
@@ -8,11 +7,7 @@ const FOCUSABLE_SELECTOR = [
   '[tabindex]:not([tabindex="-1"])',
 ].join(",");
 
-/**
- * Moves keyboard focus into a modal/drawer container, traps Tab navigation inside it,
- * and restores focus to the previously focused element on cleanup, unless it has gone somewhere else since,
- * such as to a dialog that outlives this one.
- */
+/** Restore focus on close only if another dialog or control has not taken it. */
 export function attachModalFocusTrap(container: HTMLElement): () => void {
   const previousFocus =
     typeof document !== "undefined" && document.activeElement instanceof HTMLElement

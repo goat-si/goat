@@ -2,10 +2,8 @@
 import * as Schema from "effect/Schema";
 import { isPreviewError, PreviewError, type PreviewFailure } from "./previewFailure";
 
-/** What one method takes and returns. */
 export type Method<Input, Output> = { readonly input: Input; readonly output: Output };
 
-/** A worker's methods by name. */
 export type Methods = { readonly [name: string]: Method<unknown, unknown> };
 
 type Request = {
@@ -15,7 +13,6 @@ type Request = {
   readonly input: unknown;
 };
 
-/** Withdraws a call whose caller aborted it. */
 type Cancel = { readonly cancel: number };
 
 type Response =
@@ -69,7 +66,6 @@ type Pending = {
 
 type ClientState = { next: number; failure: Error | undefined };
 
-/** The window's end: starts the worker and calls its methods. */
 export function createWorkerClient<M extends Methods>(worker: Worker) {
   const pending = new Map<number, Pending>();
   const state: ClientState = { next: 0, failure: undefined };
@@ -180,10 +176,8 @@ type ServerState = {
   current: { readonly id: number; readonly controller: AbortController } | undefined;
 };
 
-/**
- * The worker's end: runs calls one at a time, in order, letting messages through between them.
- * `intact` runs after each call and fails it by throwing, whatever the call itself answered.
- */
+/** Yield between serial calls so messages get through.
+ * An integrity check failure overrides either the result or the error. */
 export function serveWorker<M extends Methods>(
   handlers: {
     readonly [K in keyof M]: (

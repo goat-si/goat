@@ -55,7 +55,6 @@ export interface AgentApprovalsSectionProps {
   /** "ready" unless something on the page is still being read or could not be read. */
   readonly status?: "loading" | "ready" | "error";
   readonly onRetry?: () => void;
-  /** Requests that wait for the person's answer. */
   readonly waitingCount?: number;
   readonly onOpenInbox?: () => void;
 }
@@ -76,10 +75,8 @@ const OUTCOME: Readonly<Record<ControlReceiptStatus, { readonly key: WebTranslat
 
 const RECEIPTS_SHOWN = 5;
 
-/**
- * Runs a row's action once at a time and remembers which rows it failed for. With `untilGone` a row that succeeded stays
- * pending until the list changes, so a slow refresh never offers the same action twice. Only for ids that never return.
- */
+/** Use untilGone only for IDs that never return.
+ * Keeping successful rows pending prevents repeat actions during refresh. */
 function useRowAction(run: RowAction | undefined, untilGone: boolean) {
   const [rows, setRows] = useState<Readonly<Record<string, "pending" | "failed">>>({});
   const settle = (id: string, state: "pending" | "failed" | null) =>
@@ -135,7 +132,6 @@ function RowFailure({ children }: { readonly children: ReactNode }) {
   return <span role="alert" style={text(12, DANGER_TEXT)}>{children}</span>;
 }
 
-/** A title and its facts on the left, one action on the right, details below. */
 function Row({ title, facts, action, children, ...data }: {
   readonly title: string;
   readonly facts: ReactNode;
@@ -378,7 +374,6 @@ interface StandingRow {
   readonly revoke: () => Promise<ConnectorMutationOutcome>;
 }
 
-/** The section with what this host answers today. */
 export function AgentApprovalsMain({ remoteMachineId, bots = [], onOpenInbox }: AgentApprovalsMainProps) {
   const webT = useWebT();
   const waiting = useInboxSummary();

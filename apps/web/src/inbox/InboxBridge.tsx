@@ -1,9 +1,5 @@
-// Feed the inbox from the host's canonical SubscribeInbox stream (B-F09), which also carries the asks of reachable
-// remote machines (host ws/feeds_inbox.rs merge_inbox_with_remote), as Mobile reads it (client-runtime
-// goat2/decisionMethod.ts). No thread is watched while the host serves the stream: before its first snapshot every
-// waiting thread is a card row, and once it is loaded only remote waiting threads the stream does not list yet (an
-// unreachable peer) are. The bounded per-thread watches are the fallback for a host that refuses or loses the stream
-// and for demo mode, which has no inbox items.
+// SubscribeInbox includes reachable peers. Show waiting cards until the first snapshot, then only missing
+// remote threads. Reserve bounded thread watches for demo mode or a refused or lost stream.
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { installGoat2InboxPort, setGoat2InboxSource } from "../surfaces.shell.ts";
 import { isUnknownOutcome, type InboxFeed } from "@goat2/client";
@@ -91,7 +87,6 @@ export function InboxBridge(): null {
       .map((c) => threadKey(c.id, c.machine)).join("\n");
   })();
   const waiting = waitingKey ? waitingKey.split("\n") : [];
-  // Everything else waiting on the person is listed as a card row.
   const unwatchedKey = (() => {
     const watched = new Set(waiting);
     const coveredRemote = coveredRemoteThreadKeys(hostInbox);

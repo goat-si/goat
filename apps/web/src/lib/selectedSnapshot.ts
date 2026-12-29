@@ -1,6 +1,5 @@
 import { useSyncExternalStore } from "react";
 
-/** A snapshot store as useSyncExternalStore reads it. */
 export interface SnapshotSource<S> {
   readonly subscribe: (onChange: () => void) => () => void;
   readonly getSnapshot: () => S;

@@ -1,5 +1,4 @@
-// #6208: a bot conversation opened in a thread view (Threads, a popout) sends under its Hub's fence, as Bot Home does
-// (bot-home/poolMainBot.ts threadSendTarget).
+// Thread views and popouts must use the same Hub fence as Bot Home (poolMainBot.ts, threadSendTarget).
 import type { HostClient } from "../../host/client.ts";
 import type { OutboxTarget } from "../../host/outbox.ts";
 import type { ThreadCard } from "../../host/wire.ts";

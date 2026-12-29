@@ -2,11 +2,8 @@ import type { OrchestrationV2ProjectedTurnItem, RunId } from "@goat2/contracts";
 import { turnItemDetailRevision } from "@goat2/client/runtime/work-log/itemDetail";
 import type { DiffPanelSourceItem } from "../diffPanelStore";
 
-/**
- * The diff a file-change summary opens: the whole run for multi-file edits, else that file. An
- * edit whose patch the server holds names itself too, so the panel shows that edit's own patch.
- * Moved from V2ItemInspector.tsx: a collapsed row needs it without the inspector's chunk.
- */
+/** Collapsed rows need diff targets without loading the inspector.
+ * Include the edit identity for server-held patches so the panel opens that exact patch. */
 export function fileChangeDiffTarget(projectedItem: OrchestrationV2ProjectedTurnItem): {
   readonly runId: RunId;
   readonly filePath: string | undefined;

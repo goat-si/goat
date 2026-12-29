@@ -10,7 +10,6 @@ import { asNonEmptyString, asRecord, isRecord } from "../lib/records.ts";
 
 type FetchLike = typeof fetch;
 
-/** One call to the decommission control: a preview (dry run), a run with the person's typed confirmation, or an abort. */
 export type DecommissionAction =
   | { readonly kind: "preview" }
   | { readonly kind: "run"; readonly confirm: string }
@@ -35,7 +34,6 @@ export function normalizeDecommissionOptions(options: MachineDecommissionOptions
   return { ...options, uninstall: true, leaveMesh: true };
 }
 
-/** Whether a record is still moving (the Fleet view polls while one is). */
 export function isDecommissionActive(state: MachineDecommissionState | undefined): boolean {
   return state === "running" || state === "waiting";
 }
@@ -118,7 +116,6 @@ export async function requestDecommission(
   return record;
 }
 
-/** What a machine's row says about its decommission, or null when there is nothing to say. */
 export type DecommissionPill =
   | { readonly key: "fleet.decommission.pill.waiting"; readonly count: number }
   | { readonly key: "fleet.decommission.pill.running" | "fleet.decommission.pill.done" | "fleet.decommission.pill.aborted" }

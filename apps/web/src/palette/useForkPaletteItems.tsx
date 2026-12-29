@@ -62,7 +62,6 @@ async function forkFromPalette(
   }
 }
 
-/** "Fork thread" and, where applicable, "Fork thread in new worktree" for the open thread. */
 export function useForkPaletteItems(
   activeThread: { readonly environmentId: EnvironmentId; readonly id: ThreadId } | null,
 ): ReadonlyArray<CommandPaletteActionItem> {

@@ -20,7 +20,6 @@ export {
   type CleanupRunProgress,
 } from "./worktreeCleanupStore.ts";
 
-/** The host's preview, presented by the lifted v1 panel. */
 export function Goat2WorktreeCleanupPreviewPanel() {
   const ready = useAtomValue(cleanupReadyAtom);
   const report = useAtomValue(cleanupReportAtom);

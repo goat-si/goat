@@ -28,7 +28,6 @@ import type { BotWorkNotice } from "./botWorkNotices.ts";
 const BOT_CHAT_ROW_KINDS = new Set(["message", "sent-message", "assistant-meta", "html-render", "mcp-app", "artifact-cards"]);
 /** Standalone events the person acts on or must see: a run's end, an engine error, a handoff ask, a secret request. */
 const PERSON_FACING_EVENT_TYPES = new Set(["run_interrupt_result", "error", "human_handoff", "secret_request"]);
-/** System notices that represent the person's own decision/ask status or an explicit session reset divider. */
 const PERSON_FACING_NOTICE_PREFIXES = ["ask:", "decision-answer:", "session_cleared:"] as const;
 const WATCHDOG_OR_QUEUE_TEXT = /^\[GOAT (?:watchdog: [A-Z0-9_]+|work queue)\b/;
 
@@ -59,7 +58,6 @@ export function isBotChatDraft(input: import("@goat2/contracts-rs").QueuedInput)
   return botInputNotice({ ...input, createdBy }) === null;
 }
 
-/** Whether a thread belongs to another bot than the one whose chat this is. */
 export type IsPeerBotThread = (threadId: string) => boolean;
 
 /** A message a working thread or internal system/watchdog sent the bot (never the person's own chat message). */

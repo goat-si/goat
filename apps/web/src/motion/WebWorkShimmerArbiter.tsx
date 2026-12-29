@@ -8,19 +8,13 @@ const nextWebShimmerLabel = () => ++lastWebShimmerLabel;
 const subscribeNothing = () => () => undefined;
 const ownerNothing = () => null;
 
-/**
- * Provides a per-timeline shimmer arbiter so at most one work row shimmers at a time on Web,
- * matching Mobile's single-shimmer discipline.
- */
+/** Only one work row per timeline may shimmer at a time, matching mobile. */
 export function WebWorkShimmerArbiterProvider({ children }: { readonly children: ReactNode }) {
   const [arbiter] = useState(createWorkShimmerArbiter);
   return <WebWorkShimmerArbiterContext value={arbiter}>{children}</WebWorkShimmerArbiterContext>;
 }
 
-/**
- * Claims the timeline's single shimmer slot while `eligible` is true. Without an enclosing
- * provider, every eligible caller is allowed so standalone rows and unit tests keep working.
- */
+/** Standalone rows can shimmer without a provider. */
 export function useWebWorkShimmerTurn(eligible: boolean, rank = 0): boolean {
   const arbiter = use(WebWorkShimmerArbiterContext);
   const [label] = useState(nextWebShimmerLabel);

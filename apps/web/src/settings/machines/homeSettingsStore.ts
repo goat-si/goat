@@ -1,4 +1,3 @@
-// The Home machine's own settings for the Standby backup section, as a store React can subscribe to without an effect.
 import type { HostSettings, MachineRef } from "@goat2/contracts-rs";
 import type { HostClient } from "../../host/client.ts";
 

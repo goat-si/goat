@@ -18,7 +18,6 @@ import { findAccount, offersCloud } from "./cloudTargets.ts";
 import { draftCheckout } from "./draftCheckout.ts";
 import "../i18n/groups/cloudAgents.ts";
 
-/** Other machines whose accounts the panel lists. */
 const MAX_MACHINES = 8;
 
 export function CloudControl({ client }: { readonly client: HostClient }) {

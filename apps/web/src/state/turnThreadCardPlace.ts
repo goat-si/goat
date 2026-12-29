@@ -204,7 +204,6 @@ export function useTurnThreadCardPlace(place: TurnThreadPlace | null, localEnvir
   const host = place?.host ?? null;
   const nodeId = place?.nodeId ?? null;
   const present = place !== null;
-  // The timeline's own environment: a thread on another machine when it is not this one.
   const timelineNodeId = useContext(TurnThreadContextNode);
   const contextNodeId = localEnvironmentId === GOAT2_ENVIRONMENT_ID ? timelineNodeId : String(localEnvironmentId);
   const needsFleet = present && (host !== null || nodeId !== null) && client !== null && typeof client.watchFleet === "function";

@@ -24,13 +24,11 @@ import { trimOldest } from "../lib/boundedMap.ts";
 import { useTimelineThreadId } from "../timeline/threadContext.ts";
 import { webT } from "../i18n/index.ts";
 
-/** What GOAT 2 adds to a v1 preview input: which thread and which Changes scope (PRD part3/diff.md section 3). */
 export interface Goat2ReviewScope {
   readonly threadId: string;
   readonly scope: DiffScope;
   /** The turn to show (scope "turn"); absent = the thread's latest turn. */
   readonly runId?: string;
-  /** The selected commit (scope "commit"). */
   readonly commitSha?: string;
   /** The base to compare with (scope "branch"); absent = the host picks it as v1 does. */
   readonly baseRef?: string;
@@ -103,7 +101,6 @@ export function goat2DiffPreviewInput(input: {
   };
 }
 
-// The host's last answer per list input (its state, turns and commit range), for the tab's own states.
 const lists = new Map<string, DiffList>();
 const listListeners = new Set<() => void>();
 const listKey = (input: ReviewDiffPreviewInput) => JSON.stringify(input);
@@ -354,7 +351,6 @@ export const useChangesScopeStore = create<ChangesScopeState>()(
 
 interface BranchRefsInput { readonly cwd: string; readonly refKind: "local" | "remote"; readonly query: string; readonly threadId?: string | null }
 
-/** One read of a folder's branches from the installed host, made when something shows it. */
 function branchRefsSource(key: string | null, hostEpoch: number, input: BranchRefsInput | null, threadId: string | undefined, last: VcsListRefsResult | null) {
   let data = last;
   return {

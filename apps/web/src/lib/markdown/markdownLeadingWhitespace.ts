@@ -78,10 +78,8 @@ function skipColumns(source: Source, cursor: Cursor, width: number): boolean {
   return true;
 }
 
-/**
- * Where the item's content starts on its own first line, and its column, measured from the marker
- * as CommonMark does. A task's checkbox is content, whatever GFM makes the paragraph's position.
- */
+/** Measure from the list marker as CommonMark does.
+ * A task checkbox counts as content even if GFM shifts the paragraph. */
 function itemContent(source: Source, item: MarkdownNode): Cursor | undefined {
   const start = item.position?.start;
   if (start?.offset === undefined) return undefined;
@@ -233,11 +231,8 @@ function trimmedAfterBreak(node: MarkdownNode): MarkdownNode {
   return node;
 }
 
-/**
- * Converting to HTML trims the start of the node after a line break, and the span now takes that
- * place, so the node after the span gets the same trim. A line whose content still starts with
- * whitespace, which the browser hides at a line start, keeps no span, so it shows as without one.
- */
+/** Match HTML's trim after a line break when a span takes that position.
+ * Skip the span if the browser would still hide leading whitespace. */
 function settle(children: MarkdownNode[], at: number, afterBreak: boolean) {
   const next = children[at + 1];
   if (afterBreak && next) children[at + 1] = trimmedAfterBreak(next);
@@ -373,12 +368,8 @@ function visit(
   );
 }
 
-/**
- * CommonMark drops the spaces and tabs at the start of each line of a paragraph. This puts back
- * what was typed past the structure CommonMark reads, such as a list item's indentation or a
- * quote's marker, in spans the stylesheet keeps whitespace in. `source` is the text the node's
- * offsets point into; `indent` is how far its lines are already indented.
- */
+/** CommonMark strips leading whitespace.
+ * Restore only the part beyond list indentation, quote markers and other structure. */
 export function keepLeadingWhitespace(
   node: { readonly type: string; readonly children?: readonly object[] | undefined },
   source: string,
@@ -399,10 +390,7 @@ function positionedSource(text: string): Source | undefined {
 
 const enabledProcessors = new WeakSet<object>();
 
-/**
- * Opts a processor in. User messages use it so the sent bubble shows each line as it was typed
- * and the agent received it; agent replies and files keep CommonMark's reading.
- */
+/** Only user messages preserve typed indentation so the bubble matches what the agent received. */
 function enableLeadingWhitespace(this: object): undefined {
   enabledProcessors.add(this);
 }

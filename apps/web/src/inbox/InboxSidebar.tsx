@@ -1,5 +1,3 @@
-// Unified Inbox left sidebar: flat inline search, Waiting (N) header with compact category filter,
-// and strict 2-line selectable rows (blue needs-you dot, title, relative age, kind tag, 1-line summary).
 import { goatBotPreviewText } from "@goat2/client/goat-bot-preview-text";
 import { useRef } from "react";
 import { useAtomValue } from "@effect/atom-react";

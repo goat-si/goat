@@ -40,7 +40,6 @@ interface VirtualItemsProps<T extends { readonly key: string }> {
 export function VirtualItems<T extends { readonly key: string }>(props: VirtualItemsProps<T>) {
   const { layout } = props;
   const [position] = useState<ItemsPosition>(() => (layout !== "side" && props.position.choice === props.choice ? props.position : { scrollTop: 0, key: props.reveal }));
-  /** Writes the place back for the list that replaces this one after an artifact was open. */
   const remember = (change: Partial<ItemsPosition>) => {
     Object.assign(position, change);
     if (layout !== "side") Object.assign(props.position, position, { choice: props.choice });

@@ -63,7 +63,6 @@ export class ThreadTerminals {
   /** Terminals this client closed: the host keeps listing them (not live), no list brings them back. Host ids are never
    * reused, so the set is never cleared. */
   private readonly closedHere = new Set<string>();
-  /** The terminal ids each place (drawer layout, terminal tab) holds, by owner. */
   private readonly kept = new Map<string, ReadonlyArray<string>>();
   private holdSyncQueued = false;
   private readonly holds = new Map<string, () => void>();
@@ -146,7 +145,6 @@ export class ThreadTerminals {
     onHost();
   }
 
-  /** True when no view holds this registry and no list/open/close request or kept hold is active. */
   isIdle(): boolean {
     return (
       this.users === 0 &&
@@ -298,10 +296,7 @@ export class ThreadTerminals {
     return this.openWith(place, placeTerminal, () => this.client.terminalOpen({ threadId: this.threadId, ...(cwd === null ? {} : { cwd }), ...grid }), options);
   }
 
-  /** P3-T TUI hand-off: terminal_open_tui for the thread's native session, placed and reported like launch (one open at a
-   * time, queued behind an in-flight list or open; the host's refusal becomes place's error). The TUI terminal is an
-   * ordinary terminal of the thread. A grid function is read when the frame is sent (after any wait), so it measures the
-   * drawer as it is then. */
+  /** Measure the drawer when sending terminal_open_tui because it can resize while a list or open is in flight. */
   async launchTui(
     place: TerminalPlace,
     placeTerminal: (terminal: TerminalSummary) => void,
@@ -458,7 +453,6 @@ export function threadTerminals(client: HostClient, threadId: string): ThreadTer
   return created;
 }
 
-/** Uses the thread's terminal registry while mounted (no host or no thread: none). */
 export function useThreadTerminals(client: HostClient | null, threadId: string | null) {
   const registry = client === null || threadId === null ? null : threadTerminals(client, threadId);
   const state = useSyncExternalStore(registry?.hold ?? noSubscribe, registry?.getState ?? initialState);

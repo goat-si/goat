@@ -1,6 +1,3 @@
-// Dedicated Master-Detail Inbox mode (`mode: "inbox"`): mounts the unified InboxSidebar inside
-// <P.Frame sidebar={...}> (with shared resizable sidebar width) and the interactive InboxDetail
-// inside the main floating well, matching Bots, Threads, Settings, UsageMode, and PullsMode.
 import { useState, type ReactNode } from "react";
 import {
   V1Boundary,

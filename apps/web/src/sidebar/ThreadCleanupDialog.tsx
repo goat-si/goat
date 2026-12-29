@@ -1,5 +1,3 @@
-// The dialog of "Delete finished threads below" (threadCleanup.ts): what goes, whose folders hold work that exists nowhere else, and
-// what stays and why. Then the progress, and every thread that was not deleted by name.
 import "../i18n/groups/threadCleanup.ts";
 import { useId, useSyncExternalStore, type ReactNode } from "react";
 import type { ThreadCleanupFolder, ThreadCleanupItem } from "@goat2/contracts-rs";

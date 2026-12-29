@@ -1,5 +1,3 @@
-// The Artifacts page's sidebar while browsing: the four views, and what the library holds by purpose, kind, project and
-// machine, each with the number of artifacts it would show.
 import { useState, type ReactNode } from "react";
 import type { MachineRef } from "@goat2/contracts-rs";
 import { ARTIFACT_LIBRARY_VIEWS } from "../../host/artifacts.ts";
@@ -16,7 +14,6 @@ const VIEW_ICONS = { all: <LibraryGridIcon />, opened: <LibraryClockIcon />, sta
 interface Choice {
   readonly key: string;
   readonly label: string;
-  /** Undefined while it is not known. */
   readonly count: number | undefined;
   readonly icon?: ReactNode;
   readonly pressed: boolean;
@@ -40,7 +37,6 @@ function ChoiceSection({ title, choices }: { readonly title: string; readonly ch
   const t = useWebT();
   const [all, setAll] = useState(false);
   if (choices.length === 0) return null;
-  // The chosen one stays in sight in the short list.
   const shown = all || choices.length <= SHORT + 1 ? choices : choices.filter((choice, i) => i < SHORT || choice.pressed);
   return (
     <section>

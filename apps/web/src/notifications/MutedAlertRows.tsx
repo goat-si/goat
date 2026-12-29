@@ -1,5 +1,3 @@
-// Settings > Notifications: the bots and threads muted from the alert offer (alertBurst.ts), each with Unmute. Without a mute
-// there are no rows.
 import "../i18n/groups/alertBurst.ts";
 import { useSyncExternalStore } from "react";
 import { SettingsRow } from "../components/settings/settingsLayout";

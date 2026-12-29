@@ -315,10 +315,7 @@ function solveOklchLightness(
   return { ...base, L: direction === "lighter" ? high : low };
 }
 
-/**
- * Moves only the lightness, so a color that is too dim on `surface` keeps its
- * hue instead of collapsing to black or white.
- */
+/** Adjust only lightness to preserve the theme's hue. */
 export function readableThemeColorOn(color: string, surface: string, minContrast: number): string {
   const parsedColor = parseThemeColor(color);
   const parsedSurface = parseThemeColor(surface);

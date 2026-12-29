@@ -115,10 +115,7 @@ export function projectBucketsOf({
       continue;
     }
     if (pinnedKeys.has(key) || thread.pinnedAt != null || card?.pinnedAt != null) continue;
-    // A thread on another machine shows under the project here it works in (remoteCardGroupOf), and a local
-    // project-less thread joins via workspace containment or confirmed repositoryKey (localCardGroupOf).
-    // A local card with `projectId` whose distinct linked worktree has an explicit `separate` override splits
-    // out into its own physical folder bucket instead of staying attached to the registered project bucket.
+    // A linked worktree explicitly marked separate gets its own folder even when the card has a registered project.
     const matchedGroupKey = (() => {
       if (card?.machine) return remoteCardGroupOf(card, projectGroups, grouping)?.projectKey;
       if (card?.projectId != null) {

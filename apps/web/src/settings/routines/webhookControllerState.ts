@@ -168,11 +168,7 @@ export interface FetchCapturedSampleOptions {
   readonly resolveDeliveryDetail?: (deliveryId: string) => Promise<WebhookDeliveryRecord | null>;
 }
 
-/**
- * Fetches the newest `captured` delivery for `taskId`, hydrating its full request body via
- * W1-A's single-delivery detail query (`list_webhook_deliveries({ scheduledTaskId, deliveryId })`)
- * when list summaries omit the body.
- */
+/** Delivery summaries can omit the body, so fetch the newest capture by task and delivery ID when needed. */
 export async function fetchLatestCapturedSampleForTask(
   store: RoutinesStorePort,
   taskId: string,

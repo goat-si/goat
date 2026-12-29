@@ -1,4 +1,3 @@
-// What the screens say about a project server.
 import type { ProjectServer, ProjectServerStatus } from "@goat2/contracts-rs";
 import { webT, type WebLocale, type WebTranslationKey } from "../i18n/index.ts";
 import "../i18n/groups/projectServers.ts";
@@ -29,5 +28,4 @@ export function endedText(server: ProjectServer, locale?: WebLocale): string | n
 export const memoryText = (bytes: number, locale?: WebLocale): string =>
   new Intl.NumberFormat(locale, { style: "unit", unit: "megabyte", maximumFractionDigits: 0 }).format(bytes / (1024 * 1024));
 
-/** The address without what every server shares. */
 export const addressText = (url: string): string => url.replace(/^https?:\/\//u, "").replace(/\/$/u, "");

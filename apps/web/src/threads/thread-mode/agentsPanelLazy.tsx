@@ -24,11 +24,7 @@ function subscribe(listener: () => void): () => void {
 
 export const LazyAgentsPanel = lazy(() => loadAgentsPanel().then((m) => ({ default: m.AgentsPanel })));
 
-/**
- * A native agent's main-column view. Once the chunk is loaded (the agent's detail panel loaded it) it renders on the
- * first frame: React.lazy suspends one frame even for a loaded module, and Full View then showed the parent thread's
- * column instead of the agent. Before the chunk loads it renders nothing, as the Suspense fallback did.
- */
+/** React.lazy can suspend even for a loaded module, briefly showing the parent thread in Full View. */
 export function LazyNativeAgentView(props: ComponentProps<AgentsPanelModule["NativeAgentView"]>) {
   const agentsPanel = useSyncExternalStore(subscribe, () => loaded);
   return agentsPanel ? <agentsPanel.NativeAgentView {...props} /> : null;

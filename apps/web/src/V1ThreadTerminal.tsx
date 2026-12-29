@@ -175,7 +175,6 @@ export function V1ThreadTerminal({ threadId, cwd, composerArea = null }: {
   useLayoutEffect(() => installTerminalHost(client), [client]);
   // A thread without a folder opens its terminals in its project's root (v1 gitCwd), script runs included.
   const folder = useThreadTerminalCwd(threadId, cwd);
-  // P3-T project scripts: script.<id>.run shortcuts for the thread's project, and a failed run's message.
   useProjectScriptShortcuts(threadId, cwd);
   const runError = useProjectScriptRunError(threadId);
   const handleAddTerminalContext = useTerminalContextInserter(threadId);

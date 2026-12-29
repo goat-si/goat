@@ -1,4 +1,3 @@
-// The dock and its Machines destination share one description of the current computer and fleet.
 import { HintTooltip } from "../HintTooltip.tsx";
 import { useFleetFeed } from "../fleet/useFleetFeed.ts";
 import { useHostSelector } from "../host/HostProvider.tsx";

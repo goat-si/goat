@@ -21,7 +21,6 @@ export const STEER_HANDOFF_GRACE_MS = 1500;
 export interface SteerHandoff {
   /** What the queue banner shows: queued inputs minus steers still being handed to the run. */
   readonly queued: readonly QueuedInput[];
-  /** Steers being handed to the run, drawn in the timeline with the inline Steer marker. */
   readonly steering: readonly SteeringInput[];
 }
 
@@ -89,7 +88,6 @@ export function splitSteerHandoff(
   };
 }
 
-/** Splits a thread's queue between the queue banner and steers still on their way into the running turn. */
 export function useSteerHandoff(params: {
   /** The thread on screen; a new key forgets what was seen. */
   readonly threadKey: string | null;

@@ -79,7 +79,6 @@ const ACTION_LABEL: Readonly<Record<LiveVoiceRecoveryAction, WebTranslationKey>>
   close: "liveVoiceOrb.close",
 };
 
-/** Banners of a running call, above the controls: reconnecting, a paused reply, the time limit, a host notice. */
 export function LiveCallNotices({ snap, limitSeconds }: { readonly snap: LiveVoiceUiSnapshot; readonly limitSeconds: number | null }) {
   const t = useWebT();
   const reconnecting = snap.reconnecting;
@@ -117,7 +116,6 @@ export function LiveCallNotices({ snap, limitSeconds }: { readonly snap: LiveVoi
   );
 }
 
-/** The footer of a call that is over: what happened, whether the person can fix it, and the next step. */
 export function LiveTerminalView({
   snap,
   onOpenVoiceSettings,
@@ -167,7 +165,6 @@ export function LiveTerminalView({
               type="button"
               className={index === list.length - 1 ? "goat2-live-btn goat2-live-btn-primary" : "goat2-live-btn"}
               data-live-voice-recovery={action}
-              // The host asked to wait before another attempt; closing and settings stay available.
               disabled={snap.retryAtMs !== null && action !== "close" && action !== "open_settings"}
               onClick={() => run(action)}
             >

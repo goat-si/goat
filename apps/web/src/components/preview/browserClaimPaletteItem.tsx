@@ -12,7 +12,6 @@ import { GOAT2_ENVIRONMENT_ID } from "../../environment";
 import { currentPalettePort } from "../../palette/palettePort";
 import { readGoat2PreviewBridge } from "./previewBridge";
 
-/** The desktop preview runtime is here, or this window's host is connected over WS. */
 function browserPanelReachable(): boolean {
   return readGoat2PreviewBridge() !== null || currentPalettePort()?.connected === true;
 }

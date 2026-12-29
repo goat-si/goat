@@ -18,7 +18,6 @@ export type BooleanDescriptor = Extract<Descriptor, { type: "boolean" }>;
 
 /** The step id that stands for Claude's Ultracode boolean at the top of the reasoning track. */
 export const ULTRACODE_STEP = "__ultracode__";
-/** A step or a model that leaves the choice to the provider, as a cloud account offers one. */
 export const PROVIDERS_CHOICE = "provider-default";
 const ULTRACODE = "ultracode";
 const THINKING = "thinking";
@@ -49,7 +48,6 @@ export function persisted(selection: Selection, m: ServerProviderModel | undefin
 
 export interface EffortStep { readonly id: string; readonly label: string; readonly description?: string | undefined }
 
-/** One linear reasoning track (horizontal slider in the effort popover, vertical fader in the picker). */
 export interface EffortTrack {
   readonly kind: "select" | "boolean";
   /** The descriptor the track writes (reasoning select, or the thinking boolean). */
@@ -58,7 +56,6 @@ export interface EffortTrack {
   readonly index: number;
   /** The Ultracode boolean folded in as the last step. */
   readonly ultracodeId: string | null;
-  /** The descriptor's own name ("Reasoning", "Thinking"). */
   readonly label: string;
 }
 
@@ -67,7 +64,6 @@ const ultracodeOf = (m: ServerProviderModel | undefined): BooleanDescriptor | un
 const thinkingOf = (m: ServerProviderModel | undefined): BooleanDescriptor | undefined =>
   descriptorsOf(m).find((d): d is BooleanDescriptor => d.type === "boolean" && d.id === THINKING);
 
-/** The model's reasoning track for this selection, or null for a model with no reasoning control. */
 export function resolveEffortTrack(selection: Selection, m: ServerProviderModel | undefined): EffortTrack | null {
   const sel = persisted(selection, m);
   const reasoning = reasoningOf(m);
@@ -115,10 +111,7 @@ function levelOf(key: string, label: string, index: number): SpeedLevel {
   return /ultra/i.test(key) || /ultra/i.test(label) ? "ultrafast" : "fast";
 }
 
-/**
- * The speed tiers a model offers: Codex's / Pi's service tier select exactly as the host reports it (Standard first, then
- * Fast, Ultrafast where listed), or the Fast switch (Claude, Cursor) as Standard | Fast; null when it offers none.
- */
+/** Preserve host tiers for Codex and Pi. Claude and Cursor expose Fast as a switch. */
 export function speedChoicesOf(m: ServerProviderModel | undefined): Omit<SpeedTrack, "index"> | null {
   const ds = descriptorsOf(m);
   const tier = ds.find((d): d is SelectDescriptor => d.type === "select" && d.id === "serviceTier");
@@ -146,14 +139,12 @@ export function resolveSpeed(selection: Selection, m: ServerProviderModel | unde
   return { ...speed, index: Math.max(0, speed.choices.findIndex((c) => c.value === v)) };
 }
 
-/** The selection with the given speed tier. */
 export function applySpeed(selection: Selection, m: ServerProviderModel | undefined, key: string): Selection {
   const speed = resolveSpeed(selection, m);
   const choice = speed?.choices.find((c) => c.key === key);
   return speed && choice ? withOption(persisted(selection, m), speed.id, choice.value) : selection;
 }
 
-/** The rail bolt's one click: the next speed tier, wrapping from the fastest back to Standard. */
 export function cycleSpeed(selection: Selection, m: ServerProviderModel | undefined): Selection {
   const speed = resolveSpeed(selection, m);
   if (!speed) return selection;
@@ -161,7 +152,6 @@ export function cycleSpeed(selection: Selection, m: ServerProviderModel | undefi
   return next ? applySpeed(selection, m, next.key) : selection;
 }
 
-/** A remaining option for the picker footer and the effort popover's options sub-card. */
 export interface ExtraOption {
   readonly id: string;
   readonly label: string;
@@ -169,10 +159,7 @@ export interface ExtraOption {
   readonly index: number;
 }
 
-/**
- * Every option that is neither the reasoning track (including a folded Ultracode or thinking switch), the speed nor
- * Persistence mode: selects with two or more choices first, then booleans as Off / On. Each says which choice is on.
- */
+/** Exclude switches already folded into the reasoning track so each setting appears only once. */
 export function remainingOptions(selection: Selection, m: ServerProviderModel | undefined): ExtraOption[] {
   const sel = persisted(selection, m);
   const track = resolveEffortTrack(sel, m);
@@ -195,12 +182,10 @@ export function remainingOptions(selection: Selection, m: ServerProviderModel | 
   });
 }
 
-/** True when any remaining option sits away from its default (the options corner shows a quiet dot). */
 export function hasNonDefaultOption(options: ReadonlyArray<ExtraOption>): boolean {
   return options.some((o) => o.choices[o.index]?.isDefault === false && o.choices.some((c) => c.isDefault));
 }
 
-/** The selection with one remaining option set. */
 export const applyOption = (selection: Selection, m: ServerProviderModel | undefined, id: string, value: string | boolean): Selection =>
   withOption(persisted(selection, m), id, value);
 

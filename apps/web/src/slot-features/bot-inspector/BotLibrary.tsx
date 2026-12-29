@@ -1,8 +1,5 @@
-// Bot inspector > Library (PRD v3 A2): the selected bot's chat files as a real in-panel tab, with search, All | Media |
-// Files and date groups. It lists only attachments in the log lines this client has loaded for the bot's conversation
-// (ThreadView.lines) and says so when older lines are not loaded; it never scans folders or invents rows. Memory has
-// its own entry here so the bot's markdown memory is never mistaken for a file. The parent mounts this only while the
-// Library tab is open, so nothing is projected while Home shows (D6).
+// Show when older chat lines are missing because the library only sees loaded attachments.
+// Keep memory separate from files.
 import { useId, useState } from "react";
 import type { ArtifactRecord, LogLine, MachineRef } from "@goat2/contracts-rs";
 import { confirmDialog } from "../../surfaces.ts";
@@ -28,9 +25,7 @@ const MUTED = "var(--goat2-muted, #5D5D5D)";
 
 interface LibraryArtifacts {
   readonly items: readonly ArtifactRecord[];
-  /** More of them are still being read. */
   readonly loading: boolean;
-  /** Reading stopped before the last one: why (null: no reason given), and how to go on. */
   readonly failed?: { readonly message: string | null; readonly retry: () => void } | null;
 }
 
@@ -204,10 +199,7 @@ export function BotLibraryView({ botName, view, online, now, onOpenMemory, artif
 
 const NO_CONVERSATION = { lines: [], hasOlder: false, caughtUp: true } as const;
 
-/**
- * All of one thread's artifacts. The tab lists and searches every one and has no control that asks for more, so it asks
- * for the next page itself, one after another, until the last one or a page that fails.
- */
+/** Search needs every artifact and there is no paging control, so fetch pages in order until the end or a failure. */
 function useThreadArtifacts(client: HostClient | null, machine: MachineRef | null, threadId: string | null): LibraryArtifacts {
   const { view, loadMore } = useArtifactWindow(client, machine, threadId === null ? null : threadArtifactSource(threadId), true);
   const failed = !view.reading && (view.status === "unavailable" || view.message !== null);
@@ -218,7 +210,6 @@ function useThreadArtifacts(client: HostClient | null, machine: MachineRef | nul
   };
 }
 
-/** The Library tab on the live host: the bot conversation's loaded view, read only while this tab is mounted. */
 export function BotLibrary({
   threadId,
   machine = null,

@@ -1,10 +1,5 @@
-// The two effort controls of composer controls v23 (Wave 5E): a horizontal pill slider in the compact effort popover and a
-// full-height vertical fader beside the model picker's list. One component draws both, in GOAT 2's Recessed Precision
-// tones: a recessed bevel well (--surface-bevel-outer with an inner rim), a translucent ink fill with a crisp meniscus
-// edge, quiet stop ticks and a porcelain/obsidian knob on the horizontal track. It is one role="slider": a click jumps
-// to the nearest stop, a drag previews and commits once on release (one change_thread per gesture), and the arrow keys,
-// Page Up/Down, Home and End commit each step. Styles live in composerControls.css (pure CSS hover, no box-shadow
-// transitions).
+// Preview during drags and commit once on release to send one change_thread per gesture.
+// Keyboard steps commit immediately.
 import { useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type Ref } from "react";
 import { useWebT } from "../i18n/index.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
@@ -12,13 +7,11 @@ import { translateTrait } from "./ModelCatalogBadges.tsx";
 import { ULTRACODE_STEP, type EffortStep } from "./effortModel.ts";
 import "./composerControls.css";
 
-/** The nearest stop for a pointer at ratio 0..1 along the usable track. */
 export function stopAtRatio(ratio: number, count: number): number {
   if (count < 2) return 0;
   return Math.round(Math.min(1, Math.max(0, ratio)) * (count - 1));
 }
 
-/** The step a key moves to from index, or null when the key is not a slider key. */
 export function stopForKey(key: string, index: number, count: number): number | null {
   const last = Math.max(0, count - 1);
   switch (key) {
@@ -38,7 +31,6 @@ export function EffortSlider({ orientation, steps, index, label, disabled = fals
   readonly orientation: "horizontal" | "vertical";
   readonly steps: ReadonlyArray<EffortStep>;
   readonly index: number;
-  /** Accessible name ("Reasoning effort"). */
   readonly label: string;
   readonly disabled?: boolean;
   /** Persistent is on: the linear track steps back, and moving it leaves Persistent. */

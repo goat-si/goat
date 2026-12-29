@@ -21,9 +21,7 @@ export function useThreadPendingTimeline({ card, viewId, thread, caughtUp, hostO
   /** The thread on screen (its key); a new one forgets the steers seen. */
   readonly viewId: string | null;
   readonly thread: Pick<DerivedThread, "queued" | "steering" | "starting" | "acceptedClientRequestIds">;
-  /** The loaded log has caught up with the host. */
   readonly caughtUp: boolean;
-  /** Every unlogged message of this host (the snapshot's outbox). */
   readonly hostOutbox: ReadonlyArray<OutboxEntry>;
   readonly running: boolean;
   readonly fenced: boolean;

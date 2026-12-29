@@ -4,7 +4,6 @@ import type { FaceSeat } from "./faceStage.ts";
 /** A pointer this close, in face widths from the middle, draws the bot's look. */
 const NEAR = 1.8;
 const LOOK_MS = 1400;
-/** Movement that makes a press a drag. */
 const DRAG_PX = 5;
 /** What already does something on a click keeps its click, and the face in it is not dragged. */
 const TAKES_CLICKS = 'button, a[href], label, summary, input, [role="button"], [role="link"], [role="option"], [role="tab"], [role="switch"], [role^="menuitem"]';
@@ -78,7 +77,6 @@ export function wireTouch(seat: FaceSeat, element: HTMLElement): () => void {
     if (!dragged && event.type === "pointerup") seat.touch((face) => face.input("tap"));
   };
 
-  /** Ends the press, and the drag if it was one. */
   const letGo = () => {
     const dragged = press?.dragged === true;
     press = null;

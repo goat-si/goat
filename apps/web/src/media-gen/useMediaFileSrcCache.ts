@@ -161,7 +161,6 @@ function wire(): void {
   });
 }
 
-/** Subscribes to one file's state (useSyncExternalStore). */
 export function subscribeMediaFile(key: string, listener: () => void): () => void {
   wire();
   const entry = entryFor(key);
@@ -177,10 +176,7 @@ export function getMediaFileState(key: string): MediaFileState {
   return entries.get(key)?.state ?? MEDIA_FILE_IDLE;
 }
 
-/**
- * Says a consumer wants this file now (a tile near the viewport, an open lightbox). Starts a load when none is running
- * or done; the returned function withdraws, and the last withdrawal cancels a load that has not started yet.
- */
+/** Consumers share one load, so only the last withdrawal can cancel a queued fetch. */
 export function requestMediaFile(key: string, url: () => string | null, priority: "normal" | "high" = "normal"): () => void {
   wire();
   const entry = entryFor(key);

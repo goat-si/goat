@@ -1,6 +1,4 @@
-// Bot chat tabs (#4246): a bot's session thread is always its first tab; its open `chatTabs` follow in order. Each tab
-// is a bot thread of the same bot with its own provider and model. These are the pure rules plus the person's active
-// tab per bot, kept in localStorage so a reload opens the same chat. Contract: BotProfile.chatTabs, bot_chat_tab.
+// Each tab keeps its own provider and model. Remember the active tab per bot so reloads reopen the same chat.
 import { threadKey } from "../host/threadIdentity.ts";
 import { useSyncExternalStore } from "react";
 import type { BotProfile, ThreadCard } from "@goat2/contracts-rs";
@@ -15,12 +13,10 @@ export interface BotChatTabRow {
 
 export type TabsOf = Pick<BotProfile, "sessionThreadId" | "name"> & { readonly chatTabs?: BotProfile["chatTabs"] };
 
-/** The open chats in tab order: the session thread first, then the open chat tabs. */
 export function openBotChats(bot: TabsOf): string[] {
   return [bot.sessionThreadId, ...(bot.chatTabs ?? []).filter((t) => !t.closedAt).map((t) => t.threadId)];
 }
 
-/** Whether the bot has a closed chat tab to reopen. */
 export function hasClosedBotChat(bot: TabsOf): boolean {
   return (bot.chatTabs ?? []).some((t) => Boolean(t.closedAt));
 }
@@ -93,7 +89,6 @@ export function rememberedBotChat(botId: string): string | null {
   return remembered[botId] ?? null;
 }
 
-/** The remembered chat of a bot, re-rendering when it changes. */
 export function useRememberedBotChat(botId: string): string | null {
   return useSyncExternalStore(
     (onChange) => {

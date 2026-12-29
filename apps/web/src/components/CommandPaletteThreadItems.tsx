@@ -69,10 +69,7 @@ function useProviderEntryByEnvironmentAndInstanceId() {
   );
 }
 
-/**
- * The query thread rows match a pull request number against. A context, so typing re-renders
- * only the number, not every thread row.
- */
+/** Only the pull request number needs to re-render as the query changes. */
 export const CommandPaletteThreadQueryContext = createContext("");
 
 function PaletteThreadPullRequestNumber({ thread }: { thread: SidebarThreadSummary }) {
@@ -110,10 +107,7 @@ function useConnectedThreadSearch(query: string) {
 
 type PaletteActiveThread = { readonly environmentId: EnvironmentId; readonly id: ThreadId };
 
-/**
- * Every visible thread as a palette item. Its own hook, so the rows are cached on the
- * threads alone and keep their identity while the query changes.
- */
+/** Caching rows by thread data alone keeps their identity stable across keystrokes. */
 function useThreadActionItems(input: {
   readonly activeThread: PaletteActiveThread | null;
   readonly nowIso: string;
@@ -200,10 +194,6 @@ function useThreadActionItems(input: {
   });
 }
 
-/**
- * Every visible thread as a palette item, plus, for a non-empty
- * `threadSearchQuery`, the threads whose messages match, best first.
- */
 export function useCommandPaletteThreadItems(input: {
   readonly activeThread: PaletteActiveThread | null;
   readonly threadSearchQuery: string;

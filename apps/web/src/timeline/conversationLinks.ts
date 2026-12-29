@@ -1,6 +1,3 @@
-// GOAT 2 seam (G25-5): deterministic click-resolution for Antigravity `conversation://<uuid>` links.
-// Pure helpers kept outside apps/web/src/agents/* so P3-A owns agents/* independently while both
-// V1ThreadTimeline (lines/running) and ThreadMode (agents.entries + rightPanel.openAgents) plug in cleanly.
 import { isKnownTurnItem, type LogLine, type ThreadCard, type TurnItem } from "@goat2/contracts-rs";
 
 export interface ConversationSubagentCandidate {
@@ -10,7 +7,7 @@ export interface ConversationSubagentCandidate {
   readonly driver?: string | null | undefined;
   readonly itemId?: string | null | undefined;
   readonly childThreadId?: string | null | undefined;
-  /** Phase 2: provider-native child session / conversation UUID (e.g. Antigravity child_session_id). */
+  /** Provider-native child session / conversation UUID (e.g. Antigravity child_session_id). */
   readonly childSessionId?: string | null | undefined;
   readonly subagentId?: string | null | undefined;
   readonly title?: string | null | undefined;

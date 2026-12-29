@@ -35,10 +35,7 @@ const ISSUE_KEYS = {
   too_many_references: "mediaGen.issue.tooManyReferences",
 } as const;
 
-/**
- * An option chip the model offers no choices for. It keeps its slot in the chip row, dimmed, showing Auto; it stays
- * focusable (aria-disabled) so its hint and accessible name can say the model sets the value.
- */
+/** Keep Auto focusable so keyboard users can learn why the model controls this value. */
 function UnavailableChip({ chip, label }: { readonly chip: "size" | "quality" | "length"; readonly label: string }) {
   const t = useWebT();
   const reason = t("mediaGen.studio.setByModel");
@@ -57,11 +54,8 @@ function UnavailableChip({ chip, label }: { readonly chip: "size" | "quality" | 
   );
 }
 
-/**
- * Calls update now and whenever the chip row's layout can have changed: the row scrolls or resizes, a chip appears or
- * goes (the model loads), or a chip changes width (a new size label), even while the row's own box keeps its size.
- * Returns the cleanup. Ref callbacks use it, so it never relies on React re-running them.
- */
+/** Observe individual chips as well as the row.
+ * A label can move other chips without resizing the row or rerunning its ref callback. */
 function watchChipRow(row: HTMLElement, extra: readonly Element[], update: () => void): () => void {
   let stopSizes = () => {};
   const watchSizes = () => {
@@ -80,7 +74,6 @@ function watchChipRow(row: HTMLElement, extra: readonly Element[], update: () =>
   };
 }
 
-/** Ref callback: the chip row marks the side that has more chips to scroll to, for its edge fade (cleanup on unmount). */
 function trackChipOverflow(row: HTMLDivElement | null): (() => void) | undefined {
   if (!row) return undefined;
   return watchChipRow(row, [], () => {
@@ -123,7 +116,6 @@ export function MediaPromptBar({
     if (focusNonce > 0) prompt.current?.focus();
   }, [focusNonce]);
 
-  /** Closes the open menu; focus goes back to the chip that opened it after a pick or Escape. */
   const closeMenu = (returnFocus: boolean) => {
     const opener = menu ? chips.current.get(menu) : undefined;
     setMenu(null);
@@ -182,7 +174,6 @@ export function MediaPromptBar({
 
   // The notice floats above the bar (it never changes the bar's height) and steps aside while a menu is open there.
   const notice = !issueKey && !menu && studio.notice ? studio.notice : null;
-  /** What Generate still needs, said on hover, on focus and to screen readers while it is dimmed. */
   const blocked = studio.needsKey
     ? t("mediaGen.studio.blockedKey")
     : studio.needsModelSelection || !model || !model.configured
@@ -190,12 +181,8 @@ export function MediaPromptBar({
       : draft.prompt.trim().length === 0
         ? t("mediaGen.studio.blockedPrompt")
         : null;
-  /**
-   * The menu opens above the chip that opened it, kept inside the bar, takes focus once, and follows the chip while the
-   * row changes under it (the model loads, the row scrolls). The chip is found in the bar's DOM, not in the chip ref
-   * map: React may detach and attach a chip's ref in the same commit that attaches this one. A new render may run it
-   * again (cleanup first): placing again is harmless and focus moves only when it is not already inside.
-   */
+  /** Find the chip in the DOM because React can reattach both refs in one commit.
+   * Reposition freely but leave focus alone once it is inside the menu. */
   const placeMenu = (el: HTMLDivElement | null): (() => void) | undefined => {
     if (!el || !box || !menu) return undefined;
     const place = () => {

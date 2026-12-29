@@ -1,4 +1,3 @@
-// Bridge v1 workspace reads and restore commands to the GOAT 2 host (C5-37).
 import { ThreadWorkspaceStatus, ThreadWorkspaceRestoreResult } from "@goat2/contracts";
 import * as Schema from "effect/Schema";
 import * as Cause from "effect/Cause";

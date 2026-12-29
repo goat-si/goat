@@ -1,5 +1,3 @@
-// Pure projection helpers and host-card selector for app-owned child subagent timeline rows
-// (`child.started` / `child.reported`) and quiet delegated-task completion notifications.
 import { useRef, useSyncExternalStore } from "react";
 import { changedCardKeys } from "../host/cardRevisions.ts";
 import type { HostClient } from "../host/client.ts";
@@ -80,7 +78,6 @@ export interface BuildChildStartedSubagentInput {
   readonly childCard?: ChildCardMeta | undefined;
 }
 
-/** Builds an encoded v1 `app_owned` `subagent` item from a `child.started` log line. */
 export function buildChildStartedSubagentItem(input: BuildChildStartedSubagentInput): EncodedTurnItem {
   const { providerInstanceId, driver } = resolveProviderSlugs(input.childCard);
   return {
@@ -147,10 +144,7 @@ export interface ApplyChildReportedInput {
   readonly childCard?: ChildCardMeta | undefined;
 }
 
-/**
- * Updates an existing `child:<id>` subagent item in place on `child.reported`, or creates a
- * standalone completed entry when replay began after `child.started`.
- */
+/** Replay can start after child.started, so a report may need its own completed row. */
 export function applyChildReportedSubagentItem(input: ApplyChildReportedInput): {
   readonly entry: EncodedTurnItem;
   readonly isNew: boolean;
@@ -207,7 +201,6 @@ export function applyChildReportedSubagentItem(input: ApplyChildReportedInput): 
   return { entry, isNew: true };
 }
 
-/** Reads the projected `title` string from an encoded subagent item, if non-empty. */
 export function subagentItemTitle(entry: EncodedTurnItem | undefined): string | undefined {
   if (!entry) return undefined;
   const title = entry["title"];
@@ -291,11 +284,8 @@ export function appendOrCoalesceChildWakeNotification(input: AppendChildWakeNoti
 /** The provider list of the remote machine a thread runs on (`useMachineProviders`), null when not known. */
 export type ThreadMachineProviders = readonly ServerProviderEntry[] | null;
 
-/**
- * The driver a child card runs on: its own machine's catalog entry for the instance (this machine's for a local child,
- * the thread's machine's for a remote one), else the engine session's driver, else a driver the instance id names.
- * This machine's catalog never describes a remote child: the same instance id can name another driver there.
- */
+/** The same instance ID can name different drivers on different machines.
+ * Consult only the child's own catalog before falling back to session or instance data. */
 function childCardDriver(
   card: ThreadCard,
   providers: readonly ServerProviderEntry[] | null,
@@ -348,7 +338,6 @@ export function selectChildCardsForThread(
   return result ?? EMPTY_CHILD_CARDS;
 }
 
-/** Shallow per-child equality for `ChildCardsById`. */
 export function childCardsEqual(a: ChildCardsById, b: ChildCardsById): boolean {
   if (a === b) return true;
   const keysA = Object.keys(a);

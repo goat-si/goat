@@ -1,4 +1,3 @@
-// Machine setting controls and live diagnostics disclosure for Settings › Machines.
 import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from "react";
 import type { DirectMode, FleetMachine } from "@goat2/contracts-rs";
 import { directModeNotes } from "@goat2/client";
@@ -262,10 +261,8 @@ const DIRECT_MODE_HINT = {
 } as const satisfies Record<DirectMode, string>;
 
 
-/** Settings › Machines › On this computer: direct connections in three modes (TS-1 HostSettings.directMode, Pen op
- * direct.set mode; docs/design/pen-lan-off.md "Tailscale and Pen 2 coexistence"). Off is relay only; Tailnet direct
- * listens on this machine's Tailscale addresses only (no LAN discovery, no Local Network prompt); LAN + Tailnet listens
- * on every interface. Shown on a host that reports host_status.lanConnections.mode; Windows is fixed to Off. */
+/** Tailnet direct avoids LAN discovery and the Local Network prompt by listening only on Tailscale addresses.
+ * LAN mode listens on every interface. See docs/design/pen-lan-off.md. */
 function DirectModeRow({ client, lan, mode }: { readonly client: LanClient; readonly lan: LanState; readonly mode: DirectMode }) {
   const webT = useWebT();
   const [pending, setPending] = useState<DirectMode | null>(null);

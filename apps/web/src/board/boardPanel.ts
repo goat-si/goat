@@ -5,7 +5,6 @@ import { requestWorkspaceFocus } from "../lib/workspaceFocus";
 import { rightPanelThreadRef } from "../rightPanel/rightPanelControls.ts";
 import { selectThreadRightPanelState, useRightPanelStore } from "../rightPanelStore";
 
-/** Opens the thread's right panel on its Board tab (the #6059 join toast's Open board, the needs-you chip). */
 export function openThreadBoard(threadId: string | null): void {
   useRightPanelStore.getState().open(rightPanelThreadRef(threadId), "board");
 }

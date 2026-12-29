@@ -171,7 +171,6 @@ function BotsChannelsInner({
     ...ordered.archived,
   ];
 
-  // Drill-down 1: Channel Detail (Slack, Discord, or Telegram)
   const activeChannel = parseSettingsChannel(channel);
   if (activeChannel !== null) {
     return (
@@ -185,7 +184,6 @@ function BotsChannelsInner({
     );
   }
 
-  // Drill-down 2: Single Bot Detail (720px single column)
   if (botId) {
     const bot = resolveBot(bots, botId);
     const loading = online && bot === null && !caughtUp;
@@ -263,7 +261,6 @@ function BotsChannelsInner({
     );
   }
 
-  // Top-level 720px single-column vertical stack: Bots + Channels
   const loading = online && flatBots.length === 0 && !caughtUp;
   return (
     <SettingsPageShell dataPage="bots-channels">

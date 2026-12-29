@@ -19,7 +19,6 @@ export function GeneralWorkTimeline(props: {
   elapsed: string | null;
   now: number;
   notice: ReactNode;
-  /** The open request's answer controls, or null. */
   answer: ReactNode;
   stop: ReactNode;
   open: () => void;

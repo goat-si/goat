@@ -31,7 +31,6 @@ export function insertReplyCaptionRows(rows: MessagesTimelineRow[], captions: Re
   return next;
 }
 
-/** The caption for an html-render row this module inserted; undefined for any other row. */
 export function replyCaptionFor(attachmentId: string, captions: ReadonlyMap<string, ReactNode> | undefined): ReactNode | undefined {
   if (!captions || !attachmentId.startsWith(REPLY_CAPTION_PREFIX)) return undefined;
   return captions.get(attachmentId.slice(REPLY_CAPTION_PREFIX.length)) ?? null;

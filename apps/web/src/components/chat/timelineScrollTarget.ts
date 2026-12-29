@@ -45,10 +45,7 @@ export function createUpwardScrollDetector(initial: {
     height: number;
     viewportHeight?: number;
     programmatic?: boolean;
-    /**
-     * A layout sample taken between scroll events (see observeTimelineLayout). It moves the
-     * baseline only for changes no gesture makes, and leaves an upward move to the scroll event.
-     */
+    /** Between scroll events, adjust the baseline only for layout changes a gesture cannot cause. */
     layout?: boolean;
   }) => {
     const viewportGrew =
@@ -78,20 +75,8 @@ export function createUpwardScrollDetector(initial: {
   };
 }
 
-/**
- * Samples the scroller's layout after layout-affecting DOM commits inside it and every size change.
- *
- * Content that shrinks below the viewport makes the browser clamp scrollTop at the next layout,
- * often forced inside the same commit, but the scroll event reporting that clamp waits for the
- * next rendering update. A commit in between can grow the content again (an older page prepended,
- * a streamed chunk), so the event alone shows an upward move with no shrink. A sample taken
- * after the shrinking commit records the clamp before that event arrives.
- *
- * Shares one MutationObserver and one ResizeObserver per scrollNode across callers (timelineViewport
- * and useTimelineEndPin), refreshes ResizeObserver when scrollNode.firstElementChild mounts or is
- * replaced, and restricts attribute observation to layout-affecting attributes so streaming
- * metadata/reveal/scrolling-flag flips never force synchronous reflows.
- */
+/** Shrinking content can clamp scrollTop before the scroll event, and intervening growth can hide the shrink. Sample
+ * each layout change with shared observers and ignore metadata changes to avoid forced reflows during streaming. */
 interface SharedTimelineLayoutObserver {
   readonly listeners: Set<() => void>;
   readonly syncContent: () => void;

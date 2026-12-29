@@ -70,7 +70,6 @@ import "./fixedMessages.ts";
 // LazyRouteLoaded until the page commits, so the route's chunk reload guard stays set until then and a chunk that fails
 // reloads the page once, then shows the route's error (as a lazy route's chunk does). A page already loaded (the idle
 // preload once Settings opened) renders at once, without a placeholder frame.
-/** A page's props: none (an empty object) for a page without any, the props without undefined for optional ones. */
 type PageProps<C extends (...args: never[]) => unknown> = Parameters<C> extends [] ? object : NonNullable<Parameters<C>[0]>;
 function settingsPage<P extends object>(load: () => Promise<ComponentType<P>>): ComponentType<P> & DeferredSurface {
   let loaded: ComponentType<P> | null = null;

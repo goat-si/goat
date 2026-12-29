@@ -1,6 +1,4 @@
 import { localizeHostError } from "../../i18n/hostErrors";
-// Header and status states for Settings > Memory. The page is the overview; History and Configure open from the title row
-// and a Back control returns.
 import type { MemoryStatusFeed, MemoryStatusSnapshot } from "../../host/memory.ts";
 import { useWebT } from "../../i18n/index.ts";
 import { HostErrorText } from "../../i18n/HostErrorText.tsx";

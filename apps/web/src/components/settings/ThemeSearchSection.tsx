@@ -90,11 +90,7 @@ export interface ThemeSearchView {
 
 type SearchThemes = typeof searchOpenVsxThemes;
 
-/**
- * Owns one dialog session's Open VSX traffic: the input debounce, the request in
- * flight, and which key the shown results belong to. Aborting `signal` (the
- * dialog closing) cancels all of it, including an install.
- */
+/** Closing the dialog cancels all Open VSX work for that session, including a pending debounce or install. */
 export function createThemeSearch(
   view: ThemeSearchView,
   signal: AbortSignal,

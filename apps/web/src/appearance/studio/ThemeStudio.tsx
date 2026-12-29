@@ -58,7 +58,6 @@ let keptDraft: Draft | null = null;
 let starts = 0;
 const nextStart = () => ++starts;
 
-/** What runs beside the open panel, each with the function that ends it. */
 const open: { stopTrial: (() => void) | null; stopInspector: (() => void) | null } = { stopTrial: null, stopInspector: null };
 function endTrial(): void {
   const stop = open.stopTrial;

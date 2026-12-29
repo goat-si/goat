@@ -9,11 +9,7 @@ import { quietCardsEqual, quietForSidebar } from "./quietCards.ts";
 
 export const SIDEBAR_CARDS_INTERVAL_MS = 100;
 export const SidebarCardsFlushContext = createContext<(() => void) | null>(null);
-/**
- * PERF-P0-05: the list names the store keys of the launched threads it folds out of sight (no row drawn); their
- * routine frames keep the cards the sidebar has. A key that leaves the set (its group opened) takes the live cards at
- * once, so the row it gains draws the current card.
- */
+/** Unfolding must fetch the live card immediately because hidden rows skip routine streaming updates. */
 export const SidebarFoldedKeysContext = createContext<((keys: ReadonlySet<string>) => void) | null>(null);
 type Cards = Readonly<Record<string, ThreadCard>>;
 
@@ -102,9 +98,7 @@ function sidebarCardsStore(client: Pick<HostClient, "subscribe" | "getSnapshot">
     },
     flush,
     setFolded,
-    /** The cards a render with these inputs draws: the latest selection when they differ from the committed ones. */
     snapshotFor: (inputs: ReadonlyArray<unknown>): Cards => inputsChanged(inputs) ? forProps() : shown,
-    /** After a commit: remembers its inputs and, when they changed, shows the cards that render drew. */
     commitInputs: (inputs: ReadonlyArray<unknown>) => {
       const changed = inputsChanged(inputs);
       committedInputs = inputs;

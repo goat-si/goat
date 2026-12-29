@@ -1,7 +1,3 @@
-// The typed contract of uiHelpersEntry.ts, the small lifted DOM helpers GOAT 2 code uses outside the surfaces barrel
-// (PART_HOT W4 §6 W1): batched resize observation, pausing off-screen animations, the preview action bus and preview
-// focus. uiHelpersEntry.ts implements these declarations from lib/observeResize, lib/visibleAnimation,
-// components/preview/previewActionBus and lib/previewFocus. Declarations only.
 
 export type ResizeCallback = (entries: readonly ResizeObserverEntry[]) => void;
 /** Observes one or more elements; callbacks of one frame run together in flushSync before paint. Returns the unsubscribe. */

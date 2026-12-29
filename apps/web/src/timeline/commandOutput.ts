@@ -17,19 +17,15 @@ import type { HistoryAddress } from "./projectThread.ts";
 import { parseItemKey } from "./itemKeys.ts";
 import { webT } from "../i18n/index.ts";
 
-/** One command row's output as a client holds it. */
 export interface CommandOutputView {
   readonly output: TerminalOutputState;
-  /** False once the command settled and "output" is final. */
   readonly running: boolean;
 }
 
-/** What the row shows now: live text (running or not), a logged final output, or "ask the host". */
 export type OutputSource =
   | { readonly kind: "text"; readonly text: string; readonly running: boolean; readonly base?: number; readonly rev?: number }
   | { readonly kind: "fetch" };
 
-/** Where this row's output comes from in the current host state. */
 export function commandOutputSource(state: HostState, threadId: string, key: string, mapped?: { ownerThreadId: string; address: HistoryAddress }): OutputSource {
   const owner = mapped?.ownerThreadId ?? threadId;
   const view = state.threads[owner];
@@ -53,7 +49,6 @@ export function commandOutputSource(state: HostState, threadId: string, key: str
     if (kept !== undefined && kept.finishedRunId === line.runId) return { kind: "text", text: kept.text, running: false, ...(kept.base ? { base: kept.base } : {}), ...(kept.rev ? { rev: kept.rev } : {}) };
     return { kind: "fetch" };
   }
-  // Not finished in its run: the live output, which is the live run's.
   const started = inherited ? undefined : view?.running[itemId];
   const running = started !== undefined && (runId === null || started.runId === null || started.runId === runId);
   const found = inherited ? undefined : state.toolOutput[owner]?.[itemId];
@@ -81,7 +76,6 @@ export function advanceOutput(prev: ShownOutput | null, text: string, running: b
   if (prev !== null && text === prev.text && base === prevBase) return running === prev.view.running ? prev.view : { output: prev.view.output, running };
   const view = (output: CommandOutputView["output"]): CommandOutputView => ({ output: base > 0 && !output.truncated ? { ...output, truncated: true } : output, running });
   if (prev !== null) {
-    // Positions in the whole stream: what was shown ends at prevEnd; the new text runs from base to its end.
     const prevEnd = prevBase + prev.text.length;
     const at = prevEnd - base;
     // Only while the kept start stays or moves on: a stream whose start comes back (the finished command's whole output
@@ -97,7 +91,6 @@ export function advanceOutput(prev: ShownOutput | null, text: string, running: b
 type OutputResult = AsyncResult.AsyncResult<CommandOutputView, TurnItemDetailError>;
 const fail = (message: string): OutputResult => AsyncResult.failure(Cause.fail(new TurnItemDetailError(message)));
 
-/** The atom one mounted CommandOutputPanel reads; it follows the host while mounted. */
 export const commandOutputFamily = Atom.family((key: string) => {
   const [threadId = "", itemId = ""] = JSON.parse(key) as [string, string];
   return Atom.make((get): OutputResult => {

@@ -98,11 +98,7 @@ export function resolveRailItems(
   });
 }
 
-/**
- * Records an explicit choice even when it matches today's default, so a later change in
- * context (a host disconnecting, a provider becoming ready) never hides what the person
- * turned on.
- */
+/** Persist explicit choices even when they match the default so later context changes cannot hide enabled items. */
 export function setRailItemShown(
   preferences: RailPreferences,
   id: RailItemId,

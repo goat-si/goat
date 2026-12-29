@@ -67,7 +67,6 @@ export function moveGroup(groups: ReadonlyArray<ProviderGroup>, entries: Readonl
   };
 }
 
-/** The account the page shows, and what it was opened for. */
 export interface OpenAccount {
   /** The instance the address names, if any. */
   readonly wanted: string | undefined;

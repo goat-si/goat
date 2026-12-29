@@ -66,17 +66,13 @@ export function answerFor(answers: readonly BotAnswer[], rowMessageId: string | 
   return answers.find((answer) => answer.ids.includes(rowMessageId));
 }
 
-/** Long bubbles (plain, lists, code or headings) fold in-place with "Show more". */
 const LONG_BUBBLE_MIN_CHARS = 500;
 const LONG_BUBBLE_MIN_LINES = 12;
 
 const FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})\s*([^\s`]*)/;
 const LIVE_VISUAL_LANGS = new Set(["live-html", "chart-json", "genui", "interactive-card"]);
 
-/**
- * Whether an answer holds a live visual: a fenced `live-html` page, `chart-json` chart, or `genui` / `interactive-card`
- * declarative card, never one quoted inside another fence.
- */
+/** A visual inside another code fence is an example. */
 export function botBubbleHasLiveVisual(text: string): boolean {
   if (!/live-html|chart-json|genui|interactive-card/i.test(text)) return false;
   let outer: string | null = null;
@@ -101,10 +97,7 @@ export function isLongBotBubble(text: string): boolean {
   return trimmed.length > LONG_BUBBLE_MIN_CHARS || trimmed.split(/\r?\n/).length > LONG_BUBBLE_MIN_LINES;
 }
 
-/**
- * Resolves the DOM message id of the latest user message that the bot has read: covered by `run.started.inputIds`,
- * `input.delivered` (`outcome: "accepted"`), `checkpoint.fold.activeRunInputIds`, or a subsequent bot reply.
- */
+/** Run inputs, accepted deliveries, active checkpoint inputs and later bot replies all count as read receipts. */
 export function latestReadUserMessageId(lines: readonly LogLine[] | undefined): string | null {
   return latestReadUserMessage(lines)?.messageId ?? null;
 }
@@ -115,7 +108,6 @@ export interface ReadUserMessage {
   readonly sentAt: string | null;
 }
 
-/** The latest user message the bot has read (see `latestReadUserMessageId`), with the time it was sent. */
 export function latestReadUserMessage(lines: readonly LogLine[] | undefined): ReadUserMessage | null {
   if (!lines || lines.length === 0) return null;
   type Entry = { readonly inputId: string; readonly messageId: string; sentAt: string | null; read: boolean };

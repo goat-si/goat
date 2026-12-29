@@ -21,10 +21,7 @@ import {
 } from "./agentBrowserSessions.ts";
 
 const RECENT_MS = 60_000;
-/**
- * After a screen cell ends, its card keeps watching the live picture this long while the run goes on,
- * so the next cell (usually seconds later) continues the same live view without a flicker.
- */
+/** Keep the live view between screen calls in the same run to prevent flicker. */
 export const CELL_END_LINGER_MS = 5_000;
 const EMPTY_SNAPSHOT = { state: emptyState(), connection: "closed" as const, fromCache: false, outbox: [], demo: null };
 const EMPTY_SESSIONS: Readonly<Record<string, AgentBrowserSession>> = {};
@@ -35,7 +32,6 @@ const REGISTRABLE_TLDS = new Set([
   "it", "es", "pl", "cz", "ca", "us", "eu",
 ]);
 
-/** Extracts a concise display hostname for a live browser tab URL (stripping leading `www.`). */
 export function displayBrowserTarget(rawUrl: string | null): string {
   if (!rawUrl) return UNNAMED_BROWSER_TARGET;
   try {
@@ -110,11 +106,8 @@ function stableCardOrderKey(card: PreviewCard): string {
   return `card:${card.id}`;
 }
 
-/**
- * Pure first-seen line index per card identity across the active run's `screen_run` history
- * (including lines older than `RECENT_MS`), so a live browser tab whose earlier `screen_run` cell
- * aged out past `RECENT_MS` keeps its original PiP slot without mutating React refs during render.
- */
+/** Include older calls from the same run so a tab keeps its first
+ * picture-in-picture slot after its first call ages out. */
 function buildFirstSeenLineIndices(state: SessionState): Map<string, number> {
   const firstSeen = new Map<string, number>();
   let seq = 0;
@@ -439,12 +432,8 @@ export function collectComputerUseSessions(state: SessionState, cursors: readonl
   return [...result.values()];
 }
 
-/**
- * True only while desktop Computer Use is actively controlling a surface on a live local thread:
- * either a live desktop cursor is moving/acting/thinking (not needing user input) or a running
- * `goat_screen_run` tool call targets an app. Completed desktop cards retained for preview
- * display during `RECENT_MS` do not count as active control.
- */
+/** Only an active local desktop cursor or running app call implies control.
+ * Exclude cursors waiting for input and cards retained for preview. */
 export function hasActiveDesktopControl(state: SessionState, cursors: readonly Cursor[]): boolean {
   return hasActiveScreenControl(state, cursors, "app");
 }

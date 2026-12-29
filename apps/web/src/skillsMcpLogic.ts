@@ -1,4 +1,3 @@
-// Pure validation, draft conversion, and SDK compatibility logic for Settings › Skills & MCP.
 import type {
   AgentToolListing,
   BuiltInSkillName,

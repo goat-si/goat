@@ -9,7 +9,6 @@ import { Button } from "./ui/button";
 import "../i18n/groups/threadView.ts";
 import { useWebT } from "../i18n/index.ts";
 
-/** The thread pin shortcut, which pins the highlighted row in a project list. */
 export function isProjectPinShortcut(
   event: KeyboardEvent,
   keybindings: ResolvedKeybindingsConfig,

@@ -1,4 +1,3 @@
-// GOAT 2: split out of components/CommandPalette.tsx (the adapted v1 lift), code moved unchanged.
 import { scopeThreadRef } from "@goat2/client/scoped-refs";
 import {
   getCloneDestinationBrowsePath,
@@ -52,7 +51,6 @@ import type { PaletteViewNavigationBag } from "./usePaletteViewNavigation";
 import type { PaletteActionItemsBag } from "./usePaletteActionItems";
 import type { PaletteProjectSubmitBag } from "./paletteProjectSubmit";
 
-/** Root and active groups filtered by the query. */
 type PaletteFilteredGroupsInput = Pick<
   PaletteSessionBag &
     PaletteAddProjectStateBag &
@@ -168,7 +166,6 @@ export function usePaletteFilteredGroups(ctx: PaletteFilteredGroupsInput) {
 
 export type PaletteFilteredGroupsBag = ReturnType<typeof usePaletteFilteredGroups>;
 
-/** Browse, clone-destination and new-project groups, and the rows the list shows. */
 type PaletteDisplayedGroupsInput = Pick<
   PaletteSessionBag &
     PaletteAddProjectStateBag &

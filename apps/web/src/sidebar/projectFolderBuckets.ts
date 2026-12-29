@@ -1,4 +1,3 @@
-// Pure folder-bucket grouping, collapse-alias handling, and artifact lookup for ThreadSidebarProjectsView.
 import type { ScopedProjectRef } from "@goat2/contracts";
 import type { SidebarProjectGroupingMode } from "@goat2/contracts/settings";
 import type { EnvironmentThreadShell } from "@goat2/client/runtime/state/models";
@@ -25,13 +24,11 @@ export interface ProjectFolderBucket {
   /** The project a project bucket draws its logo from (ProjectFavicon); folder buckets draw a folder icon. */
   readonly project?: ProjectFaviconProject | undefined;
   readonly threads: EnvironmentThreadShell[];
-  /** This machine's member project ids (GOAT Artifacts P1-D: the group's artifacts). */
   readonly localProjectIds?: readonly string[];
   /** Physical checkout override keys (`envId:normalizedPath`) for reversible group/ungroup menu actions. */
   readonly overrideKeys?: readonly string[] | undefined;
   /** True when the bucket carries a confirmed Git repository identity that supports grouping overrides. */
   readonly hasRepositoryIdentity?: boolean | undefined;
-  /** True when this bucket is currently separated via an explicit per-checkout override. */
   readonly isSeparatedOverride?: boolean | undefined;
 }
 
@@ -64,11 +61,7 @@ export function normalizeGroupingSettings(input: GroupingPolicyInput): ProjectGr
   return input;
 }
 
-/**
- * Physical checkout path(s) of a card, most-specific first: explicit non-local `worktreePath`, then
- * `cardFolderOf(card)` (`workspace.root || engine.cwd`). Deliberately excludes `checkout.mainRoot`
- * so an override keyed by a linked worktree path is honored rather than falling back to the main checkout.
- */
+/** Check the worktree path before the card folder and exclude the main root so linked worktree overrides take effect. */
 export function cardPhysicalPathsOf(
   card: Pick<Goat2SidebarCard, "projectId" | "engine" | "workspace">,
 ): string[] {
@@ -83,10 +76,6 @@ export function cardPhysicalPathsOf(
   return paths;
 }
 
-/**
- * Resolves the effective grouping mode for a card on `envId` from its physical checkout path(s) and
- * `sidebarProjectGroupingOverrides`, reporting whether an explicit per-checkout override matched.
- */
 export function cardGroupingResolutionOf(
   envId: string,
   physicalPaths: readonly (string | null | undefined)[],

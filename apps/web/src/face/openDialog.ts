@@ -3,7 +3,6 @@
 
 const DIALOG =
   '[aria-modal="true"], dialog[open], [data-slot="dialog-popup"], [data-slot="alert-dialog-popup"], [data-slot="command-dialog-popup"], [data-slot="sheet-popup"]';
-/** On its way out, or only prepared. */
 const CLOSED = "[data-closed], [hidden], [inert]";
 
 /** A dialog over the page is fixed to the window. A card in a panel may call itself modal too, and covers nothing. */
@@ -17,7 +16,6 @@ function covers(dialog: Element): boolean {
 let open: readonly Element[] = [];
 let observer: MutationObserver | null = null;
 
-/** Whether an open dialog lies over this element. */
 export function behindDialog(element: Element): boolean {
   const top = open.at(-1);
   return top !== undefined && !top.contains(element);
@@ -28,7 +26,6 @@ function hasDialog(nodes: NodeList): boolean {
     const node = nodes[i];
     if (!(node instanceof Element)) continue;
     if (node.matches(DIALOG)) return true;
-    // Skip subtree query on leaf elements (e.g. streamed word <span>s).
     if (node.childElementCount > 0 && node.querySelector(DIALOG) !== null) return true;
   }
   return false;

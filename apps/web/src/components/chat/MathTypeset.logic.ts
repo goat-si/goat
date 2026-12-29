@@ -1,8 +1,5 @@
-/**
- * Escapes each `%` written right after other text, as in `\text{3.18% yield}`.
- * A `%` at a line start or after whitespace stays a comment. Skips escapes and
- * `\verb` like KaTeX's lexer, in one linear pass.
- */
+/** Treat % immediately after text as literal and preserve comments after whitespace or at line start.
+ * Skip escapes and verbatim spans as KaTeX does. */
 export function escapeLiteralPercents(tex: string): string {
   const repaired: string[] = [];
   let copied = 0;

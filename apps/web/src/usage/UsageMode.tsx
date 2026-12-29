@@ -1,7 +1,3 @@
-// Usage mode (P6-U #6E + Wave A-3 + Multi-Machine Account Quota Sidebar):
-// Opens from RailUsage, Cmd+U / Ctrl+U, or CommandPalette "Open usage".
-// Renders a unified resizable Left Sidebar alongside the floating rounded V1UsageScreen well,
-// aggregating sanctioned per-machine provider quota metadata across the local host + Pen 2 fleet.
 import { useEffect, useState, type ReactNode } from "react";
 import type { MachineRef } from "@goat2/contracts-rs";
 import {
@@ -126,13 +122,11 @@ export function UsageMode(props: {
     fleetUsageRefusal,
   });
 
-  // If the selected machine disappeared from the fleet snapshot, fall back to All machines cleanly.
   const effectiveMachineId =
     selectedMachineId !== null && seenNodeIds.has(selectedMachineId)
       ? selectedMachineId
       : null;
 
-  // Compute provider hidden set from single-provider sidebar selection so fleetView respects sidebar filtering.
   const allFleetView = buildFleetAccountQuotaView({
     sources,
     now: quotaClockNow,

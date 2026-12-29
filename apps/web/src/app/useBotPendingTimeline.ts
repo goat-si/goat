@@ -20,7 +20,6 @@ export function useBotPendingTimeline({ chatKey, hasThread, thread, view, botOut
   readonly hasThread: boolean;
   readonly thread: Pick<DerivedThread, "queued" | "steering" | "starting" | "acceptedClientRequestIds">;
   readonly view: Pick<ThreadView, "caughtUp" | "lines" | "botResultSeed"> | null | undefined;
-  /** This bot's unlogged messages (the snapshot's outbox). */
   readonly botOutbox: ReadonlyArray<OutboxEntry>;
   readonly running: boolean;
   readonly fenced: boolean;

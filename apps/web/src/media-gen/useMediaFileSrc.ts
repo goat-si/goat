@@ -69,18 +69,14 @@ type MediaFileItem = Pick<MediaLibraryItem, "id" | "sha256" | "url" | "thumbUrl"
 
 export interface MediaItemFile {
   readonly state: MediaFileState;
-  /**
-   * Ref for the element that shows the file. On the hosted web it pins the cached blob while mounted and asks for the
-   * file: at once ("mounted") or only while the element is near the viewport ("near"). Key the element by the file
-   * (item id) so a different file remounts it.
-   */
+  /** Key the element by item ID so changing files remounts it and pins
+   * the right blob, even when loading waits for proximity. */
   readonly attach: (node: Element | null) => (() => void) | undefined;
   /**
    * The <img> or <video> showing state.src fired an error (a revoked or unreadable blob, a dead link): from now on
    * that src reads as failed with Retry, never a dead view.
    */
   readonly onElementError: (src: string) => void;
-  /** Load again after a failure. */
   readonly retry: () => void;
 }
 

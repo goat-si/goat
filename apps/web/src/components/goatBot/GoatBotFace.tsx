@@ -9,7 +9,6 @@ import { GOAT_SLEEP, GOAT_SLEEP_BODY } from "../../face/sleepArt.ts";
 /** The light on the head and the sheen under it, in face units, so every pose of the head gets the same ones. */
 const DOME = { gradientUnits: "userSpaceOnUse", cx: 0, cy: 0, r: 1, fx: -0.03, fy: -0.06, gradientTransform: "translate(9.75 8.55) scale(12.7 11.2)" } as const;
 const SHEEN = { gradientUnits: "userSpaceOnUse", cx: 0, cy: 0, r: 1, gradientTransform: "translate(14.22 17.79) scale(9.99 8.91)" } as const;
-/** The edge light lies on the head, and the horns and ears beyond it get all of it. */
 const EDGE = "translate(12 13) scale(6.5 7.1)";
 
 export function GoatBotFace({ state, size = 32, customColor = false, nearBlack = false, className }: {

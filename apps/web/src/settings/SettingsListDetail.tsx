@@ -1,9 +1,5 @@
-// Settings pages with a list beside a detail (Providers, Machines). UX audit R4 / R10, coordinator decision
-// 2026-12-07: when the list and the detail share less than ~900 px the page drills down: the list takes the full
-// width, picking a row opens the detail with a Back control, and the selection lives in settingsSearch, so the
-// browser's history keeps it. Inside a detail narrower than ~520 px each label sits above its value. The layout is pure
-// CSS container queries in app.css ([data-settings-list-detail]); this component carries the open state and moves
-// focus when a drill-down hides the element that had it.
+// Container queries in app.css control the layout.
+// Keep the selection in settingsSearch so browser history survives a switch to drill-down navigation.
 import type { MouseEvent, ReactNode } from "react";
 import { useWebT } from "../i18n/index.ts";
 

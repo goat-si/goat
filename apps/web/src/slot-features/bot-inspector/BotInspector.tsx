@@ -1,8 +1,4 @@
-// The bot inspector, the right panel of a bot chat: centered hero face + name, a centered 3-way segmented pill
-// ([ Activity | Library | ⚙ ]), and clean grouped rounded cards. Activity stacks Tasks, Routines, Computers, and a
-// quiet bottom collapsible Suggested section (collapsed by default), with a footer for the primary computer and App Connections entry. Library lists the chat's files and mounts only
-// while its tab is open (D6). Settings renders inline Identity and Configuration cards wired to each bot flow.
-// The lazy English strings this screen names (src/i18n/groups, P14-4b): registered before any of its modules render.
+// Register lazy English strings before any inspector module renders and mount Library only while visible.
 import "../../i18n/groups/botFace.ts";
 import "../../i18n/groups/bot.ts";
 import "../../i18n/groups/botChatTools.ts";

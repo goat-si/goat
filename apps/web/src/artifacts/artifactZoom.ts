@@ -5,9 +5,7 @@ import { useSyncExternalStore } from "react";
 
 export type ZoomDirection = "in" | "out" | "reset";
 
-/** Stops for everything read as a page: HTML, Markdown, charts, code, changes. */
 const DOCUMENT_ZOOM_STEPS = [0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2] as const;
-/** Stops of the SVG and Mermaid canvas. */
 const CANVAS_ZOOM_STEPS = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 3, 4] as const;
 
 /** The next stop in a direction (a level between stops moves to the nearest stop that way), or 100% on reset. */
@@ -32,10 +30,8 @@ export function artifactZoomKey(panelId: string, machineId: string, artifactId: 
 const zooms = new Map<string, ArtifactZoom>();
 const listeners = new Set<() => void>();
 
-/** The levels of this window's artifact tabs by artifactZoomKey. */
 export const artifactZooms = {
   read: (key: string): ArtifactZoom => zooms.get(key) ?? UNTOUCHED,
-  /** Moves a tab's level one stop, on the canvas' stops or a page's. */
   step(key: string, direction: ZoomDirection, canvas: boolean): void {
     const current = artifactZooms.read(key);
     const level = canvas

@@ -1,4 +1,3 @@
-// surfaces.ts declarations of the multiplexer seam (mux/muxSeam.tsx, Part 7 P1-26 MUX-2).
 import type { ComponentType } from "react";
 
 export declare const MUX_THREAD_DROP_EVENT: string;
@@ -25,7 +24,6 @@ export declare function launchMuxTerminal(client: import("./host/client").HostCl
 export declare function openTerminalInDrawer(threadId: string, terminalId: string): void;
 export declare const MuxTerminalPane: ComponentType<{ readonly standalone?: boolean; readonly threadId: string; readonly terminalId: string; readonly cwd: string; readonly visible: boolean; readonly onSplitPane?: ((zone: "right" | "bottom") => void) | undefined; readonly onNewTerminal?: (() => void) | undefined }>;
 
-// MUX-3: terminal lifecycle, Needs-you and the chat bridge (seam goat2/terminal/terminalRuntime.ts, terminalSurfaces.ts).
 export interface TerminalRuntime {
   readonly status: "starting" | "running" | "exited" | "error";
   readonly everLive: boolean;

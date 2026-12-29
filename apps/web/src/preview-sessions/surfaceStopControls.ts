@@ -121,10 +121,7 @@ export function stopDesktopComputerUse(
   );
 }
 
-/**
- * Pause/stop agent control on a browser tab card without killing the chat turn (`stop_thread`)
- * and without forcing the right panel open.
- */
+/** Stop browser control without ending the chat turn or opening the right panel. */
 export function stopBrowserCard(
   card: Pick<PreviewCard, "id" | "kind" | "tabId" | "threadId" | "target">,
   client: SurfaceControlClient | null | undefined,
@@ -206,10 +203,7 @@ export interface DeviceStopTarget {
 const isLocalPhysicalIos = (target: DeviceStopTarget) =>
   target.platform === "ios" && target.physical === true && (target.hostId === undefined || target.hostId === "local");
 
-/**
- * Pause agent control on a physical or simulated device without killing the chat turn
- * or closing the session card.
- */
+/** Pausing a device leaves the chat turn and session card open. */
 export function stopDeviceTarget(
   target: DeviceStopTarget,
   deps?: {

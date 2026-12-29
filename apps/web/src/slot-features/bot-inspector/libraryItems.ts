@@ -19,7 +19,6 @@ export interface LibraryItem {
   readonly from: "you" | "bot" | "other";
 }
 
-/** Rows a date group shows before its Show more. */
 export const LIBRARY_GROUP_LIMIT = 8;
 
 const MEDIA_MIME = /^(image|video|audio)\//;
@@ -28,10 +27,7 @@ function kindOf(a: ChatAttachment): LibraryItem["kind"] {
   return a.type === "image" || MEDIA_MIME.test(a.mimeType) ? "media" : "file";
 }
 
-/**
- * Every attachment in the loaded lines, newest first, each once (an input's attachments come back on its user_message
- * item with the same id; the first sighting keeps its time and sender).
- */
+/** Attachments recur on the user message with the same ID. Keep the first timestamp and sender. */
 export function libraryItems(lines: readonly LogLine[]): LibraryItem[] {
   const seen = new Map<string, LibraryItem>();
   const add = (list: readonly ChatAttachment[] | undefined, at: string, from: LibraryItem["from"]) => {

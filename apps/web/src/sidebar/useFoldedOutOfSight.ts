@@ -1,15 +1,11 @@
-// GOAT 2 seam (PERF-P0-05, lane R4-PERF-IOSURFACE): the launched threads the sidebar list folds out of sight.
 import { useContext, useLayoutEffect } from "react";
 import { threadKey } from "../host/threadIdentity.ts";
 import { SidebarFoldedKeysContext } from "../threads/useSidebarCards.ts";
 
 type Thread = { readonly id: string; readonly environmentId: string };
 
-/**
- * Publishes to the sidebar cards store (SidebarFoldedKeysContext) the store keys of the launched threads in no open group
- * on a drawn path, so their routine frames keep the cards the list has. Search lists folded threads as rows, so while it
- * runs nothing counts as folded. Outside ThreadSidebarCards (no store) it does nothing.
- */
+/** Routine updates can reuse cards hidden by collapsed groups.
+ * Search exposes those threads as rows, so it must clear the folded set. */
 export function usePublishFoldedOutOfSight<T extends Thread>(input: {
   readonly roots: readonly T[];
   readonly childrenByParentKey: ReadonlyMap<string, readonly T[]>;

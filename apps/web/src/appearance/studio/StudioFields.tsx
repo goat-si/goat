@@ -1,4 +1,3 @@
-// Small controls the studio's tabs share: a labelled choice, a color with its hex value, and the code editor.
 import { useId, useImperativeHandle, useRef, useState, type KeyboardEvent, type ReactNode, type Ref } from "react";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../../components/ui/select";
 import { Input } from "../../components/ui/input";

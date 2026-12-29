@@ -1,7 +1,5 @@
-// Playout state of the assistant's voice: one controller for every output path (the WebRTC audio element and
-// the PCM player). "ducked" is a reversible dip while the person may be starting to speak; "cut" is a confirmed
-// interrupt and ends only when the next valid reply starts. Speaker mute is the person's own choice and
-// outlives both, a reconnect and a replaced output.
+// Ducking is reversible, while a confirmed interruption cuts audio until the next valid reply.
+// Speaker mute survives both, reconnects and output changes.
 
 export type LivePlayoutState = "normal" | "ducked" | "cut";
 /** Applies a gain (0..1) to one real output. rampSeconds is a hint for outputs that can ramp. */
@@ -15,14 +13,12 @@ const CUT_RAMP_SECONDS = 0.02;
 export interface LivePlayout {
   readonly state: LivePlayoutState;
   readonly speakerMuted: boolean;
-  /** The output generation the current cut belongs to, when the transport names one. */
   readonly cutGeneration: string | null;
   targetGain(): number;
   /** The person may be speaking over the reply: dip, only from normal. */
   duck(): void;
   /** The dip was noise: back to normal. Never releases a cut. */
   releaseDuck(): void;
-  /** Confirmed interrupt. */
   cut(generation?: string): void;
   /** The next valid reply starts. Refused for the generation that was cut. Returns whether output resumed. */
   resume(generation?: string): boolean;
@@ -110,5 +106,4 @@ export function createLivePlayout(): LivePlayout {
   };
 }
 
-/** The one controller of the running call. */
 export const livePlayout: LivePlayout = createLivePlayout();

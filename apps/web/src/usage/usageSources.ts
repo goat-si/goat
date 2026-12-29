@@ -1,7 +1,5 @@
-// Usage page provider sources: one per machine, for buildFleetAccountQuotaView (split out of UsageMode.tsx, P3-2).
-// This machine reads its own providers list; every other machine comes from the host's one subscribe_fleet_usage
-// stream (Track C-2), which keeps each machine's last readings with its state and lastSeenAt, so a machine that went
-// offline still shows its limits with their age instead of an empty card. No provider stream is opened per machine.
+// One fleet stream retains remote readings and their ages while machines are offline.
+// Only the local machine needs a provider subscription.
 import type {
   FleetMachine,
   FleetMachineUsage,
@@ -24,10 +22,7 @@ export interface LocalUsageSourceInput {
 
 export interface UsageSourcesInput {
   readonly local: LocalUsageSourceInput;
-  /**
-   * The fleet snapshot named this machine, so local.machine.nodeId is its real node id. Until then the fleet usage row
-   * without lastSeenAt stands for this machine (the FleetMachineUsage contract leaves lastSeenAt out only for it).
-   */
+  /** Until the snapshot identifies this machine, only its fleet row omits lastSeenAt. */
   readonly localNodeKnown: boolean;
   readonly fleetMachines: ReadonlyArray<FleetMachine>;
   /** The host's subscribe_fleet_usage machines (fleetUsageMachines); kept while the feed reconnects. */
@@ -78,11 +73,8 @@ function readingEntries(usage: FleetMachineUsage | undefined): ReadonlyArray<Ser
   return usage.providers.map(fleetUsageReadingEntry);
 }
 
-/**
- * A remote machine's source from the fleet usage feed: offline unless the fleet says it is online, else the feed's
- * status. Its readings show in every state; a live machine without readings has no providers to show (the host lists
- * only machines with readings), never an endless "loading".
- */
+/** Keep readings visible offline. The host omits machines without readings,
+ * so a missing online machine has an empty list instead of a pending load. */
 function remoteSource(
   input: UsageSourcesInput,
   machine: MachineRef,
@@ -105,11 +97,7 @@ function remoteSource(
   };
 }
 
-/**
- * The local host first, then every enabled machine in the fleet snapshot, then machines only the fleet usage feed
- * knows so far. The host's own fleet usage row is the local source, never a second row: matched by node id once the
- * fleet names this machine, else the row without lastSeenAt.
- */
+/** Avoid duplicating the local source by matching its node ID once known or the row without lastSeenAt before then. */
 export function buildUsageSources(input: UsageSourcesInput): UsageSources {
   const { local, localNodeKnown, fleetMachines, fleetUsage } = input;
   const usageByNode = new Map<string, FleetMachineUsage>();

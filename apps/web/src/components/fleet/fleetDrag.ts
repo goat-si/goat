@@ -1,7 +1,3 @@
-/**
- * Pull-and-release motion for the fleet graph: a dragged node resists more the
- * farther it goes, then springs back to its orbit when let go.
- */
 
 export interface FleetVector {
   readonly x: number;

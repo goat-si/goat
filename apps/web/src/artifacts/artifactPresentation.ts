@@ -1,6 +1,3 @@
-// Pure presentation rules of the artifact viewer (owner 2026-12-12 polish): what a kind's Preview draws, the Code view's
-// language, its line count,
-// and which kinds compare side by side.
 
 const EXTENSION_LANGUAGES: Readonly<Record<string, string>> = {
   ts: "ts", mts: "ts", cts: "ts", tsx: "tsx", js: "js", mjs: "js", cjs: "js", jsx: "jsx",
@@ -13,7 +10,6 @@ const EXTENSION_LANGUAGES: Readonly<Record<string, string>> = {
   dockerfile: "docker", lua: "lua", dart: "dart", ex: "elixir", exs: "elixir", zig: "zig",
 };
 
-/** The highlighter language of an artifact's source: a code artifact's comes from its title's extension. */
 export function artifactCodeLanguage(kind: string, title: string): string {
   switch (kind) {
     case "html": return "html";
@@ -36,11 +32,8 @@ export function artifactLineCount(text: string): number {
   return lines.at(-1) === "" ? lines.length - 1 : lines.length;
 }
 
-/**
- * Kinds whose two versions can be read side by side as previews. Code compares line by line only, and so does HTML:
- * the host keeps one live render per artifact and connection (goat2-host-assets artifact_render generation), so a
- * second frame of the same artifact would cut the first one's storage bridge.
- */
+/** The host allows one live render per artifact per connection,
+ * so a second HTML preview would cut the first frame’s storage bridge. */
 export function comparesVisually(kind: string): boolean {
   return kind === "markdown" || kind === "svg" || kind === "mermaid" || kind === "chart_json";
 }

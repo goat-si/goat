@@ -1,7 +1,4 @@
-// After a thread moves under a new parent (#6059 set_thread_parent), offer to put it on that parent's board. Moving
-// never joins by itself: only the person's click on Join sends join_thread. Shown only when the host serves boards and
-// the parent already has a writable board. Once joined, the toast offers Open board: the parent's right panel on its
-// Board tab.
+// Moving a thread never joins a board. Only an explicit click can join the new parent’s writable board.
 import "../i18n/groups/board.ts";
 import { toastManager } from "../components/ui/toast.tsx";
 import { webT } from "../i18n/index.ts";

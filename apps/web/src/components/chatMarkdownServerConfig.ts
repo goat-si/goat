@@ -120,7 +120,6 @@ export const markdownServerConfigFieldsAtom = Atom.family((environmentId: Enviro
     };
     watchHost();
     const stopHost = appAtomRegistry.subscribe(timelineHostAtom, watchHost);
-    // The reveal label is in the interface language.
     const stopLocale = subscribeWebLocale(update);
     get.addFinalizer(() => {
       live = false;

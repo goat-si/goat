@@ -6,7 +6,6 @@ import type { PasteHazardReport } from "@goat2/client";
 import type { PasteChoice } from "./ghostty/surface";
 
 export interface TerminalSurfaceHandle {
-  /** The viewport element (focus and visibility checks). */
   readonly element: HTMLElement;
   isAtBottom(): boolean;
   scrollToBottom(): void;
@@ -19,7 +18,6 @@ export interface TerminalSurfaceHandle {
   setInputBlocked(blocked: boolean): void;
   /** The program enabled bracketed paste (DEC mode 2004). */
   isBracketedPaste(): boolean;
-  /** Asks the person about a hazardous paste, over this terminal. */
   confirmPaste(report: PasteHazardReport): Promise<PasteChoice>;
   focus(): void;
   /** Fires after new output is drawn; returns the unsubscribe. */
@@ -80,7 +78,6 @@ export function terminalLastFocusedAt(threadId: string, terminalId: string): num
   return focusedAt.get(keyOf(threadId, terminalId)) ?? 0;
 }
 
-/** The drawn terminal that holds focus now, or null. */
 export function focusedTerminalSurface(): { readonly threadId: string; readonly terminalId: string; readonly handle: TerminalSurfaceHandle } | null {
   if (typeof document === "undefined" || document.activeElement === null) return null;
   const active = document.activeElement;

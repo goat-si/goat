@@ -97,13 +97,11 @@ export function MediaPendingTile({
   const elapsed = formatMediaSecondsLabel(seconds, t);
   const caps = useMediaCapabilities();
   const aspect = String(mediaAspect(job.aspectRatio));
-  // One quiet line of what was asked for: model, shape, resolution, quality.
   const args = job.request.args as { readonly provider?: string; readonly model?: string; readonly resolution?: string | null; readonly quality?: string | null };
   const modelName = formatMediaModelDisplayName(args.provider, args.model, caps.data);
   const quality = args.quality ? mediaQualityLabel(args.quality, t) : null;
   const resolution = args.resolution ? formatMediaResolutionText(args.resolution, t) : null;
   const optionsLine = [modelName, job.aspectRatio, resolution, quality].filter((part) => typeof part === "string" && part !== "").join(" · ");
-  // A failed job says its cause in one plain sentence first; the provider's own words wait behind Details.
   const errorKind = running ? null : (job.errorKind ?? classifyMediaGenerationError(job.error));
   const failedSentence = running
     ? ""

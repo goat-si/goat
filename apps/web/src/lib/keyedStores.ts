@@ -19,10 +19,7 @@ export interface KeyedStores<Owner extends object, Store extends KeyedStore> {
   readonly clear: () => void;
 }
 
-/**
- * `create` gets a callback the store calls when its first subscriber arrives: React subscribes after the render that asked for
- * the store, and other keys may have pushed the idle store out in between.
- */
+/** React subscribes after render, so a store evicted in between must reclaim its key on first subscription. */
 export function createKeyedStores<Owner extends object, Store extends KeyedStore>(
   create: (owner: Owner, key: string, onUsed: () => void) => Store,
   maxIdle: number = MAX_IDLE_STORES,

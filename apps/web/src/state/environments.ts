@@ -168,7 +168,6 @@ export function useEnvironments() {
       remoteLabels.set(nodeId, name || nodeId);
     }
   }
-  // Track 2 parity: include every fleet machine in the palette's environment list (online/idle-online -> connected).
   if (fleet.snapshot) {
     const localNodeId = findLocalFleetMachine(fleet.snapshot)?.status.machine.nodeId ?? null;
     const fleetRows = newThreadMachineRows(fleet.snapshot, fleet.live, localNodeId, "");
@@ -219,7 +218,6 @@ export function usePrimaryEnvironment(): EnvironmentPresentation | null {
   return useLocal();
 }
 
-/** wp7: GOAT 2's one environment is connected while the host is. */
 export function useConnectedEnvironmentIds(): ReadonlyArray<EnvironmentId> {
   return CONNECTED_LOCAL_ENVIRONMENT_IDS;
 }
@@ -235,7 +233,6 @@ export function useEnvironmentIdentities() {
   return [{ environmentId: GOAT2_ENVIRONMENT_ID, label: localMachineLabel() }];
 }
 
-// Lane RP + Track 2: the machine Add project works on (fleet-backed + New chat fast path), for CommandPalette.
 export {
   addProjectMachineFor,
   addProjectSourcesLabel,

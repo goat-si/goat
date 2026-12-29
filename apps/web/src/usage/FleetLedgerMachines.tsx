@@ -1,5 +1,3 @@
-// Tokens & cost for All machines: each machine the merged ledger covers, with its own tokens and cost for the range,
-// and the machines that did not answer with the reason. A row opens that machine's own Tokens & cost.
 import type { UsageLedgerAggregate, UsageLedgerMachineReport, UsageLedgerScopeReport } from "@goat2/contracts-rs";
 import type { UsageLedgerRange } from "@goat2/usage-model";
 import { useWebT } from "../i18n/index.ts";

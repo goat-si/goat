@@ -1,4 +1,3 @@
-// Shared projection of host outbox + starting inputs into V1ThreadTimeline's `pending` list.
 import type { ChatAttachment, ChatAttachmentInput, QuotedMessage } from "@goat2/contracts-rs";
 import type { StartingInput, SteeringInput } from "./deriveThread.ts";
 import type { OutboxEntry, OutboxStatus } from "./outbox.ts";
@@ -32,7 +31,6 @@ const bubbleSource = (s: StartingInput) => s.source.kind === "user" || s.source.
 
 export function buildPendingTimelineMessages(params: {
   readonly starting: ReadonlyArray<StartingInput>;
-  /** Steers on their way into the running turn (host/steerHandoff.ts), shown where the delivered message will be. */
   readonly steering?: ReadonlyArray<SteeringInput> | undefined;
   /** A turn runs: an outbox message sent as a steer shows the Steer marker from the start, as v1's optimistic one did. */
   readonly running?: boolean | undefined;

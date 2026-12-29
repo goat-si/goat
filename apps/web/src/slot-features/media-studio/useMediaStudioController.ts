@@ -76,11 +76,8 @@ export interface MediaStudioController {
   /** Formats the model writes (no JPEG while a transparent background is on). */
   readonly formats: ReadonlyArray<string>;
   readonly supportsTransparent: boolean;
-  /** What the draft runs with on this model (what the request sends and the controls show as chosen). */
   readonly options: MediaStudioEffectiveOptions;
-  /** Shape, tier and width x height (or "the model decides") for the size result line. */
   readonly expected: MediaStudioExpectedOutput;
-  /** Options the last model switch changed, or null. */
   readonly notice: MediaStudioSwitchNotice | null;
   /** Capabilities answered and no configured & enabled model is available for the current mode. */
   readonly needsKey: boolean;
@@ -113,7 +110,6 @@ export function useMediaStudioController(): MediaStudioController {
   const options = mediaStudioEffectiveOptions(draft, model);
   const needsKey = caps.status === "ready" && models.length === 0;
   const needsModelSelection = caps.status === "ready" && models.length > 0 && (model === null || !model.configured);
-  /** An option pick answers the last switch notice. */
   const edit = (next: (d: MediaStudioDraft) => MediaStudioDraft) => {
     setSwitchNotice(null);
     setMediaStudioDraft(next);

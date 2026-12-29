@@ -265,7 +265,6 @@ export function screenCellTitle(facts: ScreenCellFacts, locale?: WebLocale): str
   return short.length <= TITLE_MAX ? short : `${short.slice(0, TITLE_MAX - 1)}…`;
 }
 
-/** Every receipt by outcome, zeros left out, then how long the cell took. */
 export function screenCellSummary(facts: ScreenCellFacts, locale?: WebLocale): string {
   const parts = CATEGORIES.flatMap(([category, key]) => {
     const n = facts.receipts.filter((receipt) => receipt.category === category).length;

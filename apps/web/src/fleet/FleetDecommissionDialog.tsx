@@ -1,6 +1,4 @@
-// Decommission a machine from the Fleet table (#4437): pick what happens, preview every stage from the machine itself
-// (nothing changes), type the machine's device id to confirm, then follow its stage receipts live. Abort stops a
-// running or waiting decommission (the machine stays drained).
+// Preview makes no changes. Aborting a running or waiting decommission leaves the machine drained.
 import { useEffect, useId, useRef, useState } from "react";
 import type {
   MachineDecommissionMode,
@@ -61,7 +59,6 @@ function wipePaths(record: MachineDecommissionRecord): string[] {
 export interface FleetDecommissionDialogProps {
   readonly machineId: string;
   readonly machineLabel: string;
-  /** The host's live record of this machine's decommission, when it has one. */
   readonly record: MachineDecommissionRecord | undefined;
   readonly onRequest: (options: MachineDecommissionOptions, action: DecommissionAction) => Promise<MachineDecommissionRecord>;
   readonly onClose: () => void;

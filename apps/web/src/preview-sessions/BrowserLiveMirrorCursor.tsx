@@ -1,8 +1,4 @@
-// Live browser mirroring overlay for streamed browser surfaces (`PreviewSessionPicture` browser
-// cards and `RemoteBrowserLiveView`). Renders the unified `<AgentCursor />` with target bounding
-// box highlight, drag/swipe trail, click/tap ripple, and per-run active model + action badge.
-// Zero `useEffect` hooks: uses stable React 19 ref cleanup callbacks for both `observeResize` and
-// `subscribeHostAgentCursors`, and maps `object-contain` letterbox rects when `fit === "contain"`.
+// Stable React 19 ref callbacks clean up resize and cursor subscriptions when the surface detaches.
 import { type TargetSize, windowBorderLook } from "@goat2/agent-cursor";
 import { AgentCursor } from "@goat2/agent-cursor/dom";
 import { useState } from "react";
@@ -42,10 +38,7 @@ export interface ContainedBox {
   readonly height: number;
 }
 
-/**
- * Computes the exact rendered box of an `object-contain` image inside a container so cursor points,
- * target bounding boxes, and swipe trails align pixel-accurately across letterboxed stages.
- */
+/** Map cursor coordinates to the visible image so letterboxing does not offset targets or trails. */
 export function resolveContainedImageBox(
   container: TargetSize,
   frameWidth: number,

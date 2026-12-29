@@ -44,11 +44,8 @@ export type FallbackSidebarProviderEntry = Pick<
   | "models"
 > & { readonly plainMark?: boolean };
 
-/**
- * Resolves a sidebar row's provider entry from the local catalog first, then synthesizes a
- * fallback entry from explicit driver, numbered instance ID (e.g. remote `antigravity-3`),
- * runtime provider name, or model slug so remote numbered accounts always render their brand mark.
- */
+/** Numbered remote accounts may be missing from the local catalog,
+ * so infer their brand from provider or model metadata. */
 export function resolveSidebarProviderEntry<T extends FallbackSidebarProviderEntry>(
   entries: ReadonlyMap<string, T> | null | undefined,
   input: {

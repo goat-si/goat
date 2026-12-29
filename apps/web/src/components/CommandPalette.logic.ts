@@ -168,7 +168,6 @@ export interface CommandPaletteItem {
   /** How many leading `searchTerms` are names. The rest are keywords. Defaults to 1. */
   readonly searchNameCount?: number;
   readonly title: ReactNode;
-  /** The title as plain text, for searching, when `title` is styled. */
   readonly searchTitle?: string;
   readonly description?: ReactNode;
   readonly threadContentMatch?: CommandPaletteThreadContentMatch;
@@ -544,10 +543,7 @@ function scorePaletteItem(
   return best && (item.title === terms[0] ? best : { ...best, ranges: [] });
 }
 
-/**
- * Equal match classes put commands before threads, so "new" runs "New thread".
- * Server message matches stay in a final group so late results cannot move earlier rows.
- */
+/** Commands win ties so typing new runs New thread. Late message matches go last to keep earlier rows stable. */
 export function filterCommandPaletteGroups(input: {
   activeGroups: ReadonlyArray<CommandPaletteGroup>;
   query: string;
@@ -677,7 +673,6 @@ export function filterCommandPaletteGroups(input: {
     : [...groups, { value: "threads-messages", label: webT("search.palette.group.messages"), items: messageItems }];
 }
 
-/** Every option inside a submenu as one row, e.g. "New thread in goat" or "Change theme: Dracula". */
 export function buildNestedSearchItems(
   items: ReadonlyArray<CommandPaletteActionItem | CommandPaletteSubmenuItem>,
   query: string,

@@ -10,7 +10,6 @@ export interface FormatBytesOptions {
   readonly maxUnit?: ScaledByteUnit;
   /** Fractional digit count for a scaled value and unit; defaults to 3 significant digits. */
   readonly scaledDigits?: (scaled: number, unit: ScaledByteUnit) => number;
-  /** Optional unit label formatter (e.g. translated snapshot unit strings). */
   readonly formatUnit?: (unit: ByteUnit, value: string) => string;
 }
 
@@ -31,7 +30,6 @@ function formatScaled(
   return value.toFixed(digits);
 }
 
-/** "18.6" with the decimal sign of `locale` ("18,6" in German). */
 function localDecimal(text: string, locale: string): string {
   const digits = text.split(".")[1]?.length ?? 0;
   if (digits === 0) return text;

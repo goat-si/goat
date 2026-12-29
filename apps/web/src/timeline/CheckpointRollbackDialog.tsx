@@ -1,7 +1,5 @@
-// GOAT 2 seam: Accessible confirmation dialog for checkpoint rollback & "Edit from here".
-// Uses neutral AlertDialog controls, clear consequence copy, fresh external-edits safety check on open,
-// inline expandable external-edits warning with aria-controls, optional "Inspect diff" jump,
-// active-turn blocking, and "Restore files & edit" vs "Copy to composer only".
+// Recheck external edits when the dialog opens and block rollback during an active turn.
+// Copying to the composer leaves files alone.
 import { useEffect, useState } from "react";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
 import { useWebT } from "../i18n/index.ts";

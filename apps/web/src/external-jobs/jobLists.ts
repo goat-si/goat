@@ -1,11 +1,9 @@
-// The lists of finished jobs, for PastExternalJobs.tsx. Part of the chunk that jobsCode.ts loads.
 import { useSyncExternalStore } from "react";
 import { clientStore } from "../cloud-agents/clientStore.ts";
 import { readJobList } from "./jobRequests.ts";
 import { answers, notConnected, onJobsChange, type JobsChange, type JobsHost } from "./jobsStore.ts";
 import type { ExternalJob } from "./model.ts";
 
-/** Finished jobs as far as they are loaded. */
 export interface JobList { readonly jobs: ReadonlyArray<ExternalJob>; readonly next: string | null; readonly loading: boolean; readonly error: string | null;
   /** What failed was the page after the loaded ones, so trying again asks for that one. */
   readonly failedMore: boolean }
@@ -13,7 +11,6 @@ export type JobListKind = "past" | "archived";
 const NO_LIST: JobList = { jobs: [], next: null, loading: false, error: null, failedMore: false };
 const jobList = () => ({
   store: clientStore<JobList>(NO_LIST),
-  /** How many open lists show it, and what ends hearing of changes when none does. */
   views: new WeakMap<object, { count: number; readonly stop: () => void }>(),
   /** Counts first-page reads, so an answer that a newer one replaced is dropped. */
   reads: new WeakMap<object, number>(),

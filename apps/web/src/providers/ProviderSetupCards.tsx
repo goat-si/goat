@@ -1,4 +1,3 @@
-// What a provider needs before it can run: the repair card, the install card and the install progress (board 2LEU-2).
 import "../i18n/groups/providers.ts";
 import { useState } from "react";
 import { localizeHostError } from "../i18n/hostErrors";
@@ -56,7 +55,6 @@ export function InstallProgress({ e, onCancel, onRetry }: { e: ServerProviderEnt
   const i = e.install; if (!i) return null;
   const name = titleParts(e).name;
   const pct = i.totalBytes ? Math.min(100, Math.round((i.downloadedBytes / i.totalBytes) * 100)) : null;
-  // Shown while downloading, extracting or verifying (failed shows its message instead).
   const step: readonly [WebTranslationKey, WebTranslationKey] = i.phase === "downloading" ? ["providers.install.downloading", "providers.install.downloadingPercent"]
     : i.phase === "extracting" ? ["providers.install.unpacking", "providers.install.unpackingPercent"] : ["providers.install.verifying", "providers.install.verifyingPercent"];
   const target = name + (i.version ? " " + i.version : "");

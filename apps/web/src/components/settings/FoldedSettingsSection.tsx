@@ -20,7 +20,6 @@ export function FoldedSettingsSection({
   readonly summary?: string | null;
   readonly control?: ReactNode;
   readonly headerPlacement?: "inside" | "outside";
-  /** Shown under the header only while folded. */
   readonly collapsedContent?: ReactNode;
   readonly children: ReactNode;
 }) {

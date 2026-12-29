@@ -11,7 +11,6 @@ export const DeferredThreadGroupSections = deferredSurface<ThreadGroupSectionsPr
   { failed: () => null },
 );
 
-/** "Move to section" for a thread row's menu. */
 export function loadThreadSectionMenu(): Promise<typeof import("./sectionMenu.ts")> {
   return import("./sectionMenu.ts");
 }

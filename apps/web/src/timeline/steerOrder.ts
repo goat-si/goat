@@ -22,7 +22,6 @@ export { steerOrderFacts, type SteerOrderFacts, type SteerOrderSource };
 
 const messageIdFor = (inputId: string, clientRequestId: string) => (clientRequestId ? userMessageIdForRequest(clientRequestId) : inputId);
 
-/** The thread's sources as the timeline names its rows: the open thread's log, and in a fork its inherited segments. */
 export function steerOrderSources(input: {
   readonly threadId: string;
   readonly lines: ReadonlyArray<LogLine>;

@@ -1,5 +1,3 @@
-// The main workspace's right panel host (rightPanel/panelHost.ts): whose panel this window can show, and how Bot Chat shows
-// its bot's panel where the overview is.
 import { Suspense, useEffect } from "react";
 import { ARTIFACTS_PAGE_PANEL_ID } from "../artifacts/navigation.ts";
 import { subscribeBotPanelFileOpens } from "../bot-home/botPanelFileOpens.ts";

@@ -1,6 +1,4 @@
 import { beginNewThreadDraft } from "../newThreadDraft.ts";
-// Settings > Appearance rows for prompt-driven design and recovery: "Customize with a prompt" (starts a chat with
-// the request in the composer), "Recent themes" (host theme history, Restore) and "Reset to default".
 import { useState } from "react";
 
 import type { AppearanceThemeSnapshot } from "@goat2/contracts-rs";
@@ -24,10 +22,7 @@ const MOOD_LABEL_KEYS = {
   nightContrast: "settings.appearance.prompt.chip.nightContrast",
 } as const satisfies Record<StarterMoodId, string>;
 
-/**
- * Opens a new chat whose composer holds the customization request. The person still presses Send, so the model,
- * project and runtime mode are theirs to pick. Returns false when no workspace is there to open it.
- */
+/** Leave the request unsent so the user can choose the model, project and runtime mode. */
 export function startAppearanceCustomization(request: string): boolean {
   const port = currentPalettePort();
   if (!port || request.trim().length === 0) return false;

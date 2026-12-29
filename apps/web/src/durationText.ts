@@ -9,10 +9,7 @@ const UNIT_KEYS: Readonly<Record<string, WebTranslationKey>> = {
 };
 const DURATION_PART = /(\d+(?:\.\d+)?) ?(ms|[smhd])(?![A-Za-z])/gu;
 
-/**
- * A compact duration ("12m 0s", "4.9s", "350 ms") with its units in the interface language. The clients share the
- * functions that round and split a duration, so this renames only the units; English comes back unchanged.
- */
+/** Localize only the units so rounding and splitting stay consistent across clients. */
 export function localizeDurationText(text: string, locale?: WebLocale): string {
   if (webT("time.unit.m", { count: "" }, locale) === "m") return text;
   return text.replace(DURATION_PART, (part, count: string, unit: string) => {

@@ -397,10 +397,7 @@ export class GhosttyTerminalCore {
     this.resize(cols, rows, cellWidth, cellHeight);
   }
 
-  /**
-   * Everything goes through the scratch buffer, a piece at a time, so output never needs an allocation from an instance
-   * whose memory is used up. A reply that writes again meanwhile gets a buffer of its own.
-   */
+  /** Chunked writes avoid allocations when WASM memory is exhausted. Reentrant replies need a separate buffer. */
   write(data: string | Uint8Array, onSynchronizedOutputEnd?: () => void): void {
     this.ensureActive();
     if (data.length === 0) return;
@@ -1063,7 +1060,6 @@ export class GhosttyTerminalCore {
     return joined && width === 1 ? 2 : width;
   }
 
-  /** The images the program placed (Kitty graphics). */
   images(): KittyImages {
     this.ensureActive();
     if (!this.kittyImages) throw new Error("libghostty-vt terminal is not initialized");

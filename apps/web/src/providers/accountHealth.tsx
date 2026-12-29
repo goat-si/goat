@@ -1,5 +1,3 @@
-// What the host says about an account's ability to take work (ServerProviderEntry.accountHealth): a word and a dot for the
-// compact places, and a sentence with the end of the limit for the account's card.
 import "../i18n/groups/providers.ts";
 import { useWebT } from "../i18n/index.ts";
 import { heldBack, isPaused, type AccountView } from "./accounts.ts";
@@ -20,7 +18,6 @@ const SENTENCE = {
   org_disabled: "providers.health.orgDisabled",
   billing_refused: "providers.health.billingRefused",
 } as const;
-/** Limits of one model family, by the bucket the host names. */
 const MODEL_FAMILY: Readonly<Record<string, string>> = { seven_day_opus: "Opus", seven_day_sonnet: "Sonnet", gemini: "Gemini" };
 
 /** What keeps an account that is on from normal work besides its provider's own state (view.ts providerState); null when

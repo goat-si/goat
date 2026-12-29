@@ -230,10 +230,7 @@ const PELE_COLOR_VARIABLES = [
 
 let expandedImageUrl: string | null = null;
 
-/**
- * A blob URL, unlike a data URL, passes the desktop connect-src policy that media
- * save and copy actions fetch through.
- */
+/** Desktop connect-src permits fetching blob URLs for copy and save but blocks data URLs. */
 function diagramImageUrl(svg: SVGSVGElement): string {
   const element = svg.cloneNode(true) as SVGSVGElement;
   const computed = getComputedStyle(svg);

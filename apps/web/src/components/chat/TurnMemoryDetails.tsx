@@ -250,11 +250,7 @@ function sameTurnMemoryEntries(a: ReadonlyArray<TurnMemoryEntry>, b: ReadonlyArr
   return true;
 }
 
-/**
- * Indexes memory tool entries across all runs in a log array once per array reference, preserving
- * per-run array identity across appends so historical TurnMemoryGroups rows never re-render when
- * later turns append new log lines.
- */
+/** Index each log array once and reuse unchanged runs' arrays so appends skip rendering historical rows. */
 function memoryEntriesByRun(lines: ReadonlyArray<LogLine>): ReadonlyMap<string, ReadonlyArray<TurnMemoryEntry>> {
   const hit = logMemoryIndex.get(lines);
   if (hit !== undefined) return hit;

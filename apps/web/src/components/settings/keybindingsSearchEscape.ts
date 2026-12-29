@@ -1,6 +1,5 @@
 import type { KeyboardEvent } from "react";
 
-// Esc with a modifier is not a cancel.
 export function isBareEscape(event: KeyboardEvent<HTMLInputElement>) {
   return (
     event.key === "Escape" && !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey
