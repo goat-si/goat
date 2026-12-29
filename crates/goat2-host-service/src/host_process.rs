@@ -290,30 +290,21 @@ fn foreign_write_acl(dir: &Path) -> std::io::Result<Option<String>> {
 }
 
 pub fn write_host_json(path: &Path, value: &HostJson) -> std::io::Result<()> {
-    use std::io::Write;
     let body = serde_json::to_vec_pretty(value).map_err(std::io::Error::other)?;
-    // Staged inside a new folder only this user can enter, then renamed into place (same folder
-    // tree, so the rename is atomic): the token is never in a file another user could have opened.
+    // Staged inside a new folder only this user can enter (preserving parent-dir trust checks
+    // and blocking macOS inherited read ACLs), written privately via durable_fs (0o600 on Unix,
+    // protected owner-only DACL before write on Windows), then published atomically with
+    // MoveFileExW lock-retry on Windows.
     let dir = private_staging_dir(path)?;
     let tmp = dir.join("host.json");
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let result = options.open(&tmp).and_then(|mut f| {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-        }
-        f.write_all(&body)?;
-        f.sync_all()?;
-        drop(f);
-        std::fs::rename(&tmp, path)
-    });
+    let result = goat2_host_kit::durable_fs::write_file_atomic_private(&tmp, &body)
+        .and_then(|()| goat2_host_kit::durable_fs::rename_durable(&tmp, path))
+        .and_then(|()| {
+            if let Some(parent) = path.parent() {
+                goat2_host_kit::durable_fs::sync_parent_dir(parent)?;
+            }
+            Ok(())
+        });
     if result.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }

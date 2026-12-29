@@ -4,8 +4,8 @@
 //! writer is gone. A live writer (same boot, pid still alive, journal still young) is left alone:
 //! its `.staging-*` directory is not deleted and `active` is not swapped back underneath it.
 
-use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
+use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -61,7 +61,8 @@ pub(super) fn arm_journal(root: &Path, journal: &UpgradeJournal) -> Result<Journ
     let path = root.join(UPGRADE_JOURNAL_FILE);
     refuse_symlink(&path)?;
     let bytes = serde_json::to_vec(journal).map_err(|e| e.to_string())?;
-    write_private(&path, &bytes)?;
+    goat2_host_kit::durable_fs::write_file_atomic_private(&path, &bytes)
+        .map_err(|e| e.to_string())?;
     Ok(JournalGuard {
         root: root.to_path_buf(),
     })
@@ -192,28 +193,6 @@ fn refuse_symlink(path: &Path) -> Result<(), String> {
         }
         Ok(_) => Ok(()),
     }
-}
-
-fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    let tmp = path.with_extension(format!("tmp-{}", std::process::id()));
-    let mut options = OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
-    }
-    let result = (|| -> Result<(), String> {
-        let mut file = options.open(&tmp).map_err(|e| e.to_string())?;
-        file.write_all(bytes).map_err(|e| e.to_string())?;
-        file.sync_all().map_err(|e| e.to_string())?;
-        fs::rename(&tmp, path).map_err(|e| e.to_string())?;
-        Ok(())
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(&tmp);
-    }
-    result
 }
 
 #[cfg(test)]

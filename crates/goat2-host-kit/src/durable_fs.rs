@@ -153,8 +153,9 @@ pub fn rename_durable(from: &Path, to: &Path) -> io::Result<()> {
         MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
     };
 
-    const MAX_RETRIES: u32 = 6;
-    const RETRY_DELAY: Duration = Duration::from_millis(25);
+    // Exponential backoff totaling 1.5 s: fast initial retries for brief AV/indexer locks while
+    // waiting out ~300 ms–1 s scanner holds without stalling permanent permission failures.
+    const RETRY_DELAYS_MS: [u64; 10] = [25, 25, 50, 50, 100, 150, 200, 250, 300, 350];
 
     let wide = |p: &Path| p.as_os_str().encode_wide().chain([0]).collect::<Vec<u16>>();
     let (from_w, to_w) = (wide(from), wide(to));
@@ -168,7 +169,7 @@ pub fn rename_durable(from: &Path, to: &Path) -> io::Result<()> {
         )
     };
 
-    for attempt in 0..=MAX_RETRIES {
+    for attempt in 0..=RETRY_DELAYS_MS.len() {
         // SAFETY: `from_w` and `to_w` are NUL-terminated UTF-16 buffers valid across the call.
         let ok = unsafe {
             MoveFileExW(
@@ -181,8 +182,10 @@ pub fn rename_durable(from: &Path, to: &Path) -> io::Result<()> {
             return Ok(());
         }
         let err = io::Error::last_os_error();
-        if attempt < MAX_RETRIES && is_transient_lock(&err) {
-            std::thread::sleep(RETRY_DELAY);
+        if let Some(&delay_ms) = RETRY_DELAYS_MS.get(attempt)
+            && is_transient_lock(&err)
+        {
+            std::thread::sleep(Duration::from_millis(delay_ms));
             continue;
         }
         return Err(err);
@@ -219,17 +222,63 @@ fn sibling_temp_path(path: &Path) -> io::Result<(&Path, PathBuf)> {
     Ok((dir, tmp))
 }
 
+#[cfg(windows)]
+fn is_private_mode(mode: Option<u32>) -> bool {
+    mode.is_some_and(|m| m & 0o077 == 0)
+}
+
+#[cfg(unix)]
 fn open_exclusive_temp(tmp: &Path, mode: Option<u32>) -> io::Result<File> {
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
     let mut opts = OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
+    opts.write(true)
+        .create_new(true)
+        .custom_flags(libc::O_NOFOLLOW);
     if let Some(m) = mode {
-        use std::os::unix::fs::OpenOptionsExt;
         opts.mode(m);
     }
-    #[cfg(not(unix))]
+    let file = opts.open(tmp)?;
+    if let Some(m) = mode {
+        file.set_permissions(fs::Permissions::from_mode(m))?;
+    }
+    Ok(file)
+}
+
+#[cfg(windows)]
+fn open_exclusive_temp(tmp: &Path, mode: Option<u32>) -> io::Result<File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    };
+
+    if is_private_mode(mode) {
+        let pinned = crate::owner_acl::Pinned::create(tmp, crate::owner_acl::Kind::File)?;
+        let file = OpenOptions::new()
+            .write(true)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(tmp)?;
+        if !pinned.same_file(&file)? {
+            return Err(io::Error::other(format!(
+                "{} changed while it was being opened",
+                tmp.display()
+            )));
+        }
+        return Ok(file);
+    }
+
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(tmp)
+}
+
+#[cfg(not(any(unix, windows)))]
+fn open_exclusive_temp(tmp: &Path, mode: Option<u32>) -> io::Result<File> {
     let _ = mode;
-    opts.open(tmp)
+    OpenOptions::new().write(true).create_new(true).open(tmp)
 }
 
 /// Writes `bytes` to `path` atomically with strict durability ordering:
@@ -242,9 +291,62 @@ pub fn write_file_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
 }
 
 /// Like [`write_file_atomic`], setting explicit POSIX permissions (e.g. `0o600`) on the staged
-/// temporary file on Unix.
+/// temporary file on Unix, and enforcing a protected owner-only DACL via [`crate::owner_acl::Pinned`]
+/// before any bytes are written on Windows whenever `mode & 0o077 == 0` (fails closed on Windows
+/// volumes without ACL support such as FAT32/exFAT).
 pub fn write_file_atomic_with_mode(path: &Path, bytes: &[u8], mode: u32) -> io::Result<()> {
     write_file_atomic_observed(path, bytes, Some(mode), &mut |_| Ok(()))
+}
+
+/// Like [`write_file_atomic`], restricting the staged and published file to the current user alone:
+/// `0o600` (`O_CREAT | O_EXCL | O_NOFOLLOW` + `fchmod`) on Unix and a protected owner-only DACL
+/// (`crate::owner_acl::Pinned::create`) applied before any bytes are written on Windows (fails
+/// closed on Windows volumes without ACL support such as FAT32/exFAT).
+pub fn write_file_atomic_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    write_file_atomic_with_mode(path, bytes, 0o600)
+}
+
+/// Like [`write_file_atomic_private`], publishing `path` via atomic hard link only when `path`
+/// does not already exist. Returns `Ok(true)` if written, `Ok(false)` if `path` already existed.
+/// Once the hard link succeeds, a post-publish parent-directory sync failure is logged and does
+/// not misreport the already-published file as unwritten.
+pub fn write_file_atomic_private_if_absent(path: &Path, bytes: &[u8]) -> io::Result<bool> {
+    if fs::symlink_metadata(path).is_ok() {
+        return Ok(false);
+    }
+    let (dir, tmp) = sibling_temp_path(path)?;
+    let staged = (|| -> io::Result<()> {
+        let mut file = open_exclusive_temp(&tmp, Some(0o600))?;
+        file.write_all(bytes)?;
+        sync_file_durable(&file)?;
+        drop(file);
+        Ok(())
+    })();
+    if let Err(err) = staged {
+        let _ = fs::remove_file(&tmp);
+        return Err(err);
+    }
+    match fs::hard_link(&tmp, path) {
+        Ok(()) => {
+            let _ = fs::remove_file(&tmp);
+            if let Err(error) = sync_parent_dir(dir) {
+                tracing::warn!(
+                    path = %path.display(),
+                    %error,
+                    "private file was published via hard link, but parent folder sync failed"
+                );
+            }
+            Ok(true)
+        }
+        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
+            let _ = fs::remove_file(&tmp);
+            Ok(false)
+        }
+        Err(err) => {
+            let _ = fs::remove_file(&tmp);
+            Err(err)
+        }
+    }
 }
 
 /// Like [`write_file_atomic`], separating a pre-rename failure (`Err(io::Error)`) from a

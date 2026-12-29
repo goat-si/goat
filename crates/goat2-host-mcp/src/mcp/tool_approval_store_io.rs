@@ -84,36 +84,6 @@ pub(super) fn persist_locked(inner: &StoreInner) -> Result<(), AlwaysAllowGateEr
     let bytes = serde_json::to_vec_pretty(&payload)
         .map_err(|err| io_store_err(format!("serialize failed: {err}")))?;
 
-    let tmp_name = format!(
-        ".{}.tmp.{}",
-        path.file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("mcp_approvals"),
-        uuid::Uuid::new_v4()
-    );
-    let tmp_path = path.with_file_name(tmp_name);
-
-    let mut file = {
-        let mut opts = fs::OpenOptions::new();
-        opts.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            opts.mode(0o600);
-        }
-        opts.open(&tmp_path)
-            .map_err(|err| io_store_err(format!("create temp file failed: {err}")))?
-    };
-
-    if let Err(err) = file.write_all(&bytes).and_then(|()| file.sync_all()) {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(io_store_err(format!("write temp file failed: {err}")));
-    }
-    drop(file);
-
-    if let Err(err) = fs::rename(&tmp_path, path) {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(io_store_err(format!("atomic rename failed: {err}")));
-    }
-    Ok(())
+    goat2_host_kit::durable_fs::write_file_atomic_private(path, &bytes)
+        .map_err(|err| io_store_err(format!("atomic write failed: {err}")))
 }

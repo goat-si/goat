@@ -227,117 +227,36 @@ impl ApprovedScriptDigests {
         Ok(Self::load_from_data_dir_optional(data_dir)?.unwrap_or_default())
     }
 
-    /// Atomically persists `<data_dir>/approved-setup-scripts.json` via write-and-rename (0600 on Unix).
+    fn serialize_payload(&self) -> std::io::Result<Vec<u8>> {
+        let payload = ApprovedScriptDigestsFile {
+            version: APPROVED_SETUP_SCRIPTS_VERSION,
+            goat_json_seeded: self.goat_json_seeded,
+            startup_seeded_empty: self.startup_seeded_empty && self.entry_count() == 0,
+            projects: self.projects.clone(),
+            scripts: self.scripts.clone(),
+        };
+        let mut bytes = serde_json::to_vec_pretty(&payload)?;
+        bytes.push(b'\n');
+        Ok(bytes)
+    }
+
+    /// Atomically persists `<data_dir>/approved-setup-scripts.json` via write-and-rename
+    /// (`0o600` on Unix, protected owner-only DACL on Windows).
     pub fn save_to_data_dir(&self, data_dir: &Path) -> std::io::Result<()> {
         std::fs::create_dir_all(data_dir)?;
         let path = data_dir.join(APPROVED_SETUP_SCRIPTS_FILE);
-        let tmp = data_dir.join(format!(
-            ".{APPROVED_SETUP_SCRIPTS_FILE}.tmp-{}-{}",
-            std::process::id(),
-            uuid::Uuid::new_v4().simple()
-        ));
-        let payload = ApprovedScriptDigestsFile {
-            version: APPROVED_SETUP_SCRIPTS_VERSION,
-            goat_json_seeded: self.goat_json_seeded,
-            startup_seeded_empty: self.startup_seeded_empty && self.entry_count() == 0,
-            projects: self.projects.clone(),
-            scripts: self.scripts.clone(),
-        };
-        let mut bytes = serde_json::to_vec_pretty(&payload)?;
-        bytes.push(b'\n');
-        let result = (|| -> std::io::Result<()> {
-            let mut options = std::fs::OpenOptions::new();
-            options.write(true).create_new(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt;
-                options.mode(0o600);
-            }
-            let mut file = options.open(&tmp)?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-            }
-            file.write_all(&bytes)?;
-            file.sync_all()?;
-            drop(file);
-            std::fs::rename(&tmp, &path)?;
-            #[cfg(unix)]
-            std::fs::File::open(data_dir)?.sync_all()?;
-            Ok(())
-        })();
-        if result.is_err() {
-            let _ = std::fs::remove_file(&tmp);
-        }
-        result
+        let bytes = self.serialize_payload()?;
+        goat2_host_kit::durable_fs::write_file_atomic_private(&path, &bytes)
     }
 
-    /// Atomically persists `<data_dir>/approved-setup-scripts.json` (0600 on Unix) only if it does
-    /// not already exist on disk. Returns `Ok(true)` if written, `Ok(false)` if the file already existed.
+    /// Atomically persists `<data_dir>/approved-setup-scripts.json` (`0o600` on Unix, protected
+    /// owner-only DACL on Windows) only if it does not already exist on disk. Returns `Ok(true)`
+    /// if written, `Ok(false)` if the file already existed.
     pub fn save_to_data_dir_if_absent(&self, data_dir: &Path) -> std::io::Result<bool> {
         std::fs::create_dir_all(data_dir)?;
         let path = data_dir.join(APPROVED_SETUP_SCRIPTS_FILE);
-        if std::fs::symlink_metadata(&path).is_ok() {
-            return Ok(false);
-        }
-        let tmp = data_dir.join(format!(
-            ".{APPROVED_SETUP_SCRIPTS_FILE}.tmp-{}-{}",
-            std::process::id(),
-            uuid::Uuid::new_v4().simple()
-        ));
-        let payload = ApprovedScriptDigestsFile {
-            version: APPROVED_SETUP_SCRIPTS_VERSION,
-            goat_json_seeded: self.goat_json_seeded,
-            startup_seeded_empty: self.startup_seeded_empty && self.entry_count() == 0,
-            projects: self.projects.clone(),
-            scripts: self.scripts.clone(),
-        };
-        let mut bytes = serde_json::to_vec_pretty(&payload)?;
-        bytes.push(b'\n');
-        let write_new = |dest: &Path| -> std::io::Result<()> {
-            let mut options = std::fs::OpenOptions::new();
-            options.write(true).create_new(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt;
-                options.mode(0o600);
-            }
-            let mut file = options.open(dest)?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-            }
-            if let Err(err) = file.write_all(&bytes).and_then(|()| file.sync_all()) {
-                drop(file);
-                let _ = std::fs::remove_file(dest);
-                return Err(err);
-            }
-            Ok(())
-        };
-        if let Err(err) = write_new(&tmp) {
-            let _ = std::fs::remove_file(&tmp);
-            return Err(err);
-        }
-        match std::fs::hard_link(&tmp, &path) {
-            Ok(()) => {
-                let _ = std::fs::remove_file(&tmp);
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                let _ = std::fs::remove_file(&tmp);
-                return Ok(false);
-            }
-            Err(err) => {
-                let _ = std::fs::remove_file(&tmp);
-                return Err(err);
-            }
-        }
-        #[cfg(unix)]
-        if let Err(error) = std::fs::File::open(data_dir).and_then(|d| d.sync_all()) {
-            tracing::warn!(target: "goat2_host_worktree::worktree::setup_script", %error, "approved setup scripts imported, but the folder sync failed");
-        }
-        Ok(true)
+        let bytes = self.serialize_payload()?;
+        goat2_host_kit::durable_fs::write_file_atomic_private_if_absent(&path, &bytes)
     }
 }
 
