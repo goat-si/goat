@@ -878,10 +878,23 @@ jobs:
                   if subprocess.check_output(["git", "rev-parse", "FETCH_HEAD"], text=True).strip() != sha:
                       raise SystemExit(f"PR #{entry['pr']} moved while fetching its head")
 
-      - run: git show "$BASE_SHA:package.json" > "$RUNNER_TEMP/base-package.json"
+      - name: Read base pnpm version
+        id: base_pnpm
+        shell: python3 -I {0}
+        run: |
+          import json, os, re, subprocess
+
+          manifest = subprocess.check_output(["git", "show", os.environ["BASE_SHA"] + ":package.json"])
+          pin = json.loads(manifest).get("packageManager")
+          match = isinstance(pin, str) and re.fullmatch(r"pnpm@([0-9]+\.[0-9]+\.[0-9]+(?:-[\w.-]+)?)(?:\+[\w.-]+)?", pin)
+          if not match:
+              raise SystemExit("Expected a pinned pnpm version in the base package.json")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              print(f"pnpm_version={match[1]}", file=out)
+
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
         with:
-          package_json_file: ${{ runner.temp }}/base-package.json
+          version: ${{ steps.base_pnpm.outputs.pnpm_version }}
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "26.12.1"
