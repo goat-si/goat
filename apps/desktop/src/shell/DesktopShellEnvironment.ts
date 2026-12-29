@@ -96,11 +96,14 @@ const SHELL_GROUP_ENV_NAMES: ReadonlyArray<ReadonlyArray<string>> = [CLAUDE_CRED
 /** Never written to the cache: credentials, and proxy URLs that can carry a user and password. It keeps their names only. */
 const LIVE_ONLY_ENV_NAMES: ReadonlyArray<string> = [...CLAUDE_CREDENTIAL_ENV_NAMES, ...PROXY_ENV_NAMES];
 /**
- * How long a host start waits for the login shell when a cached answer is in place: a short grace, so an export added
- * since the cache was written still reaches this launch's host when the shell is quick, and up to the probe deadline
- * when the cache says the shell exports names whose values are never cached. Both are overall bounds.
+ * Warm cached launches without owed live-only settings never wait on the login shell (they wait
+ * only for fast session CA recovery on macOS while discovery refreshes asynchronously in the
+ * background). Cold uncached launches wait at most COLD_LAUNCH_SHELL_WAIT_MS so fast Finder
+ * shells deliver PATH/credentials/proxies on first launch while slow/hung shells cannot stall boot
+ * for 10 s. Cached launches that explicitly owe live-only credentials or proxies wait up to
+ * LIVE_ANSWER_WAIT_MS on spawn (never on attach to an already-running host).
  */
-export const CACHED_LAUNCH_SHELL_GRACE_MS = 2_000;
+export const COLD_LAUNCH_SHELL_WAIT_MS = 3_000;
 export const LIVE_ANSWER_WAIT_MS = POSIX_LOGIN_SHELL_PROBE_TIMEOUT_MS;
 const ANDROID_SDK_ENV_NAMES = ["ANDROID_HOME", "ANDROID_SDK_ROOT"] as const;
 const LOCALE_ENV_NAMES = ["LANG", "LC_ALL", "LC_CTYPE"] as const;
@@ -480,6 +483,8 @@ export class DesktopShellEnvironment {
   #needsLiveAnswer = false;
 
   #firstAnswer: Promise<unknown> = Promise.resolve();
+  #sessionCAReady: Promise<void> = Promise.resolve();
+  #resolveSessionCA: (() => void) | null = null;
 
   readonly #probes = new LiveShellProbes();
 
@@ -493,8 +498,12 @@ export class DesktopShellEnvironment {
 
   /** Applies the cached answer to target; false when there is none (or it is invalid) for this platform/home/shell. */
   installCached(target: Env): boolean {
-    // v1 installIntoProcess: the host's first checks get the well-known folders even before any answer.
-    this.#publish(target, { ...this.#inherited });
+    // v1 installIntoProcess: the host's first checks get the well-known folders (and UTF-8 LC_CTYPE on macOS) even before any answer.
+    const ambient: Env = { ...this.#inherited };
+    if (this.#options.platform === "darwin" && LOCALE_ENV_NAMES.every((name) => trimmed(getEnv(ambient, name, "darwin")) === undefined)) {
+      setEnv(ambient, "LC_CTYPE", FALLBACK_LC_CTYPE, "darwin");
+    }
+    this.#publish(target, ambient);
     let text: string;
     try {
       if (statSync(this.#options.cacheFile).size > MAX_CACHE_BYTES) return false;
@@ -524,6 +533,9 @@ export class DesktopShellEnvironment {
       if (typeof value === "string") cached[name] = value;
     }
     const baseline: Env = { ...this.#inherited };
+    if (platform === "darwin" && LOCALE_ENV_NAMES.every((name) => trimmed(getEnv(baseline, name, platform)) === undefined)) {
+      setEnv(baseline, "LC_CTYPE", FALLBACK_LC_CTYPE, platform);
+    }
     if (cached.PATH) {
       const cleanedCachedPath = stripEphemeralCachedPathEntries(cached.PATH, platform);
       cached.PATH = mergePathValues(cleanedCachedPath || undefined, getEnv(this.#inherited, "PATH", platform), platform) ?? cleanedCachedPath;
@@ -540,17 +552,19 @@ export class DesktopShellEnvironment {
   }
 
   /**
-   * What a host start waits for. Without a cached answer: the first login-shell answer (the host would not find the
-   * person's CLIs otherwise). With one: that answer for at most CACHED_LAUNCH_SHELL_GRACE_MS, or LIVE_ANSWER_WAIT_MS
-   * when needsLiveAnswer. A slower shell leaves the host on the cached answer; its late answer reaches the next start.
+   * What a host spawn waits for. Warm cached launches without owed live-only settings wait only for
+   * fast launch-session CA recovery (never the login shell) while discovery refreshes asynchronously.
+   * Uncached cold launches wait up to COLD_LAUNCH_SHELL_WAIT_MS; cached launches with owed live-only
+   * credentials or proxies wait up to LIVE_ANSWER_WAIT_MS. Never awaited on attach to a live host.
    */
   hostStartReady(
     first: Promise<boolean>,
     cached: boolean,
     sleep: (ms: number) => Promise<void> = (ms) => new Promise<void>((resolve) => setTimeout(resolve, ms).unref?.()),
   ): Promise<unknown> {
-    if (!cached) return first;
-    return Promise.race([first, sleep(this.#needsLiveAnswer ? LIVE_ANSWER_WAIT_MS : CACHED_LAUNCH_SHELL_GRACE_MS)]);
+    if (cached && !this.#needsLiveAnswer) return this.#sessionCAReady;
+    const waitMs = cached ? LIVE_ANSWER_WAIT_MS : COLD_LAUNCH_SHELL_WAIT_MS;
+    return Promise.all([this.#sessionCAReady, Promise.race([first, sleep(waitMs)])]);
   }
 
   /**
@@ -568,6 +582,7 @@ export class DesktopShellEnvironment {
   ): { readonly first: Promise<boolean>; readonly settled: Promise<boolean> } {
     let resolveFirst!: (answered: boolean) => void;
     const first = new Promise<boolean>((resolve) => (resolveFirst = resolve));
+    this.#sessionCAReady = new Promise<void>((resolve) => (this.#resolveSessionCA = resolve));
     this.#firstAnswer = Promise.race([first, new Promise<void>((resolve) => setTimeout(resolve, LIVE_ANSWER_WAIT_MS).unref?.())]);
     let attempts = 0;
     const discover = async () => {
@@ -576,6 +591,9 @@ export class DesktopShellEnvironment {
         answered = await this.refresh(target);
       } catch (error) {
         this.#options.log?.(`shell environment: ${String(error)}`);
+      } finally {
+        this.#resolveSessionCA?.();
+        this.#resolveSessionCA = null;
       }
       attempts += 1;
       if (attempts === 1) resolveFirst(answered);
@@ -608,11 +626,17 @@ export class DesktopShellEnvironment {
   async refresh(target: Env): Promise<boolean> {
     // From the inherited baseline, so values the shell no longer sets do not survive.
     const fresh: Env = { ...this.#inherited };
-    const sessionCA = fresh.NODE_EXTRA_CA_CERTS === undefined ? await launchSessionCA(this.#options, fresh) : undefined;
-    if (sessionCA !== undefined) {
-      // A cached host start can proceed while the login shell is still running.
-      target.NODE_EXTRA_CA_CERTS = sessionCA;
-      fresh.NODE_EXTRA_CA_CERTS = sessionCA;
+    let sessionCA: string | undefined;
+    try {
+      sessionCA = fresh.NODE_EXTRA_CA_CERTS === undefined ? await launchSessionCA(this.#options, fresh) : undefined;
+      if (sessionCA !== undefined) {
+        // A cached host start can proceed while the login shell is still running.
+        target.NODE_EXTRA_CA_CERTS = sessionCA;
+        fresh.NODE_EXTRA_CA_CERTS = sessionCA;
+      }
+    } finally {
+      this.#resolveSessionCA?.();
+      this.#resolveSessionCA = null;
     }
     const prepared = await installPosixEnvironment(fresh, this.#options);
     // v1: publish when the shell answered, or when nothing better is there yet; a failed probe never
