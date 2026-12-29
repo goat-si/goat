@@ -1,6 +1,6 @@
 package si.goat.mobile.features.library
 
-import java.util.UUID
+import si.goat.mobile.core.rpc.freshCid
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
@@ -73,8 +73,6 @@ internal class LiveLibraryAndMemoryClients(
     private val lastMemoryRevisionByKey = ConcurrentHashMap<Pair<String, String>, String>()
     private val memoryStoresByEnv = ConcurrentHashMap<String, RustMemoryStoreHandle>()
     private val localUiOnlyRefusedSocketByEnv = ConcurrentHashMap<String, Pair<String, Long>>()
-
-    internal fun freshCid(): String = "crq-${UUID.randomUUID()}"
 
     internal fun memoryStoreFor(environmentId: String): RustMemoryStoreHandle =
         memoryStoresByEnv.computeIfAbsent(environmentId.trim(), RustMemoryStoreBridge::open)

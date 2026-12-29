@@ -94,3 +94,7 @@ internal class LiveAccountComputers(private val secretStore: SecureSecretStore?)
         const val KEY = "goat.cloud.account.computers.v1"
     }
 }
+
+internal object UnavailableCloudAuth {
+    fun open(): Nothing = throw FfiCloudAuthException.SecretStoreFailed()
+}

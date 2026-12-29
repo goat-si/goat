@@ -127,4 +127,6 @@
     <string name="library_rn_b10e0ade06466967" formatted="false">Filtrar artefactos por título</string>
     <string name="library_rn_e3fcb9e22b8fd16d" formatted="false">Los artefactos no están disponibles para esta máquina.</string>
     <string name="library_rn_e64bb3c15cedadda" formatted="false">Vincula una máquina para leer las páginas, diagramas e informes que tus agentes guardaron allí.</string>
+
+    <string name="b34_artifact_unavailable">Ya no está disponible</string>
 </resources>

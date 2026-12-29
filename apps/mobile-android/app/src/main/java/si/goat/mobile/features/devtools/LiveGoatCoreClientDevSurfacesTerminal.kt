@@ -1,5 +1,6 @@
 package si.goat.mobile.features.devtools
 
+import si.goat.mobile.core.rpc.freshCid
 import si.goat.mobile.core.copyWhileShared
 import si.goat.mobile.features.devtools.terminal.TerminalStrings
 import kotlinx.coroutines.Dispatchers
@@ -128,7 +129,7 @@ internal class LiveGoatCoreClientDevSurfacesTerminal(
             machineRef?.let { put("machine", it) }
         }
         val askedAt = terminalState.closures.now()
-        return owner.mapRpc(transportEnv, METHOD_TERMINAL_LIST, params, cid = owner.freshCid()) { raw ->
+        return owner.mapRpc(transportEnv, METHOD_TERMINAL_LIST, params, cid = freshCid()) { raw ->
             val snapshot = parseTerminalSnapshot(raw)
             val normalized = snapshot.sessions.map { session ->
                 session.copy(
@@ -166,7 +167,7 @@ internal class LiveGoatCoreClientDevSurfacesTerminal(
             val envId = parsed.environmentId.ifBlank { thread.environmentId }
             val (transportEnv, machineRef) = owner.resolveRoute(envId)
             val params = JSONObject().put("threadId", rawTid).apply { machineRef?.let { put("machine", it) } }
-            val res = owner.performRpcCall(transportEnv, METHOD_TERMINAL_LIST, params, owner.freshCid())
+            val res = owner.performRpcCall(transportEnv, METHOD_TERMINAL_LIST, params, freshCid())
             if (res is CoreValueResult.Success) {
                 for (entry in parseThreadsTerminalEntries(res.value, envId, rawTid)) {
                     val liveExisting = byKey[envId to entry.sessionId]
@@ -258,7 +259,7 @@ internal class LiveGoatCoreClientDevSurfacesTerminal(
             if (cleanShell.isNotEmpty()) put("shell", JSONArray(cleanShell))
             machineRef?.let { put("machine", it) }
         }
-        return owner.mapRpc(transportEnv, METHOD_TERMINAL_OPEN, params, cid = owner.freshCid()) { raw ->
+        return owner.mapRpc(transportEnv, METHOD_TERMINAL_OPEN, params, cid = freshCid()) { raw ->
             val created = parseTerminalSession(
                 rawJson = raw,
                 fallbackCwd = resolvedLocation.cwd.ifBlank { "~" },
@@ -322,7 +323,7 @@ internal class LiveGoatCoreClientDevSurfacesTerminal(
 
     suspend fun clearTerminalScrollback(sessionId: String): CoreValueResult<TerminalSessionItem> {
         val target = resolveTarget(sessionId) ?: return unknownTerminal()
-        return owner.mapRpc(target.transportEnv, METHOD_TERMINAL_CLEAR, terminalParams(target), cid = owner.freshCid()) { raw ->
+        return owner.mapRpc(target.transportEnv, METHOD_TERMINAL_CLEAR, terminalParams(target), cid = freshCid()) { raw ->
             terminalState.clearScrollback(target.key.address)
                 ?: parseTerminalSession(
                     rawJson = raw,
@@ -371,7 +372,7 @@ internal class LiveGoatCoreClientDevSurfacesTerminal(
         var closed = false
         try {
             val params = JSONObject(target.toString()).put("terminalId", key.terminalId)
-            val result = owner.performRpcCall(transportEnv, METHOD_TERMINAL_CLOSE, params, owner.freshCid())
+            val result = owner.performRpcCall(transportEnv, METHOD_TERMINAL_CLOSE, params, freshCid())
             if (result is CoreValueResult.Failure && (result.isUnavailable || !isGone(transportEnv, target, key.terminalId))) return result
             closures.confirm(key)
             closed = true
@@ -389,7 +390,7 @@ internal class LiveGoatCoreClientDevSurfacesTerminal(
 
     /** A relayed computer refuses to close a terminal that is already gone (remote_panel/validate.rs). Its list tells. */
     private suspend fun isGone(transportEnv: String?, thread: JSONObject, terminalId: String): Boolean {
-        val answer = owner.performRpcCall(transportEnv, METHOD_TERMINAL_LIST, thread, owner.freshCid()) as? CoreValueResult.Success ?: return false
+        val answer = owner.performRpcCall(transportEnv, METHOD_TERMINAL_LIST, thread, freshCid()) as? CoreValueResult.Success ?: return false
         return hasTerminalList(answer.value) && parseTerminalSnapshot(answer.value).sessions.none { it.sessionId == terminalId }
     }
 

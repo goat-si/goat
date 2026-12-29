@@ -1,8 +1,8 @@
 package si.goat.mobile.features.prs
 
+import si.goat.mobile.core.rpc.freshCid
 import si.goat.mobile.features.prs.data.ForgeLinks
 import java.net.URLDecoder
-import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
 import org.json.JSONArray
 import org.json.JSONObject
@@ -109,8 +109,6 @@ internal class LivePullRequestCoreCalls(
             pairedEnvironmentId = hostState.transportOf(host.id),
         )
     }
-
-    private fun freshCid(): String = "crq-${UUID.randomUUID()}"
 
     private fun isAbsolutePath(path: String?): Boolean {
         val p = path?.trim().orEmpty()

@@ -1,5 +1,6 @@
 package si.goat.mobile.features.threads.newtask
 
+import si.goat.mobile.core.rpc.freshCid
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -115,8 +116,6 @@ class NewProjectPublisher(private val scope: CoroutineScope) {
             is CoreValueResult.Success -> NewProjectState.Done(commitError)
         }
     }
-
-    private fun freshCid() = "crq-${UUID.randomUUID()}"
 
     private val CoreValueResult.Failure.isUnanswered: Boolean get() = isUnavailable || errorCode == "unknown_outcome"
 }

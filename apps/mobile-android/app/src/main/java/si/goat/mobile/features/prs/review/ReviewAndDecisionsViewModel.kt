@@ -1,5 +1,8 @@
 package si.goat.mobile.features.prs.review
 
+import si.goat.mobile.features.threads.composer.COMPOSER_CONTEXT_MAX_RECORDS
+import si.goat.mobile.features.threads.composer.ComposerInsertion
+import si.goat.mobile.features.threads.composer.referencedComposer
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -24,7 +27,7 @@ data class ReviewDecisionsUiState(
     val composerOpen: Boolean = false,
     val commentDraft: String = "",
     val isRefreshing: Boolean = false,
-    val composer: ComposerInsertion = ComposerInsertion(),
+    val composer: ComposerInsertion<ComposerContextRecord> = ComposerInsertion(),
     val cursor: Int = 0,
     val alert: ReviewAlert? = null,
     val history: DecisionHistoryUiState = DecisionHistoryUiState(),

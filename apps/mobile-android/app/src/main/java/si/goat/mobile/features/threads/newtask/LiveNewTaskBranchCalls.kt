@@ -1,6 +1,6 @@
 package si.goat.mobile.features.threads.newtask
 
-import java.util.UUID
+import si.goat.mobile.core.rpc.freshCid
 import org.json.JSONArray
 import org.json.JSONObject
 import si.goat.mobile.core.models.NewTaskBranch
@@ -14,8 +14,6 @@ internal class LiveNewTaskBranchCalls(
     private val runtime: LiveGoatCoreClientRuntime,
     private val projectFolder: (environmentId: String, projectId: String) -> String?,
 ) {
-    private fun freshCid(): String = "crq-${UUID.randomUUID()}"
-
     suspend fun load(environmentId: String, projectId: String, query: String, cursor: String?): CoreValueResult<NewTaskBranchPage> {
         val cwd = projectFolder(environmentId, projectId) ?: return CoreValueResult.Failure(FOLDER_NOT_LOADED)
         val (transportEnv, machineRef) = runtime.resolveTransportAndMachine(environmentId)

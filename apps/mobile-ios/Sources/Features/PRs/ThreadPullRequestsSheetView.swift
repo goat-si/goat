@@ -4,9 +4,6 @@ import SwiftUI
 /// can render linked PR chains and empty state cleanly in Light and Dark modes.
 public struct ThreadPullRequestsContentView: View {
     @Environment(\.locale) private var locale
-    private func localized(_ text: GoatL10nSourceText) -> String {
-        GoatL10n.sourceText(text, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
-    }
     @Environment(\.goatPalette) private var palette
     @Environment(\.openURL) private var openURL
 
@@ -42,14 +39,14 @@ public struct ThreadPullRequestsContentView: View {
                 }
                 .padding(.vertical, 36)
             } else if links.isEmpty {
-                Text(localized("No linked pull requests."))
+                Text(locale.sourceText("No linked pull requests."))
                     .font(GoatTokens.Typography.body)
                     .foregroundStyle(palette.foregroundMuted.color)
                     .frame(maxWidth: .infinity)
                     .padding(.top, 24)
                     .padding(.bottom, 32)
             } else {
-                Text(localized("\(openCount) open · \(links.count) linked"))
+                Text(locale.sourceText("\(openCount) open · \(links.count) linked"))
                     .font(GoatTokens.Typography.caption)
                     .foregroundStyle(palette.foregroundMuted.color)
                     .goatTabularDigits()
@@ -105,9 +102,6 @@ public struct ThreadPullRequestsContentView: View {
 /// RN `LinkedPullRequestRow` (`LinkedPullRequestList.tsx:56-178`).
 public struct ThreadLinkedPullRequestRowView: View {
     @Environment(\.locale) private var locale
-    private func localized(_ text: GoatL10nSourceText) -> String {
-        GoatL10n.sourceText(text, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
-    }
     @Environment(\.goatPalette) private var palette
     public let link: ThreadLinkedPullRequestRecord
     public let showSeparator: Bool
@@ -172,7 +166,7 @@ public struct ThreadLinkedPullRequestRowView: View {
                     metaRow
                     // The line above is full once a pull request has checks, a review, a stack and a time.
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text(link.title ?? localized("Waiting for host state"))
+                        Text(link.title ?? locale.sourceText("Waiting for host state"))
                             .font(GoatTokens.Typography.rowTitle)
                             .foregroundStyle(palette.foreground.color)
                             .multilineTextAlignment(.leading)
@@ -217,17 +211,17 @@ public struct ThreadLinkedPullRequestRowView: View {
         .contextMenu {
             Section(PullRequestNumberFormatting.targetSubtitle(number: link.number, repository: link.repository)) {
                 Button(action: onCopyLink) {
-                    Label(localized("Copy link"), systemImage: "link")
+                    Label(locale.sourceText("Copy link"), systemImage: "link")
                 }
 
                 Button(action: onOpenInBrowser) {
-                    Label(localized("Open in browser"), systemImage: "safari")
+                    Label(locale.sourceText("Open in browser"), systemImage: "safari")
                 }
 
                 if canShowWatchAction {
                     Button(action: onToggleWatch) {
                         Label(
-                            link.isWatching ? localized("Stop watching") : localized("Watch for changes"),
+                            link.isWatching ? locale.sourceText("Stop watching") : locale.sourceText("Watch for changes"),
                             systemImage: link.isWatching ? "eye.slash" : "eye"
                         )
                     }
@@ -235,7 +229,7 @@ public struct ThreadLinkedPullRequestRowView: View {
             }
         }
         .accessibilityLabel(accessibilitySummary)
-        .accessibilityHint(localized("Touch and hold for actions."))
+        .accessibilityHint(locale.sourceText("Touch and hold for actions."))
     }
 
     private var metaRow: some View {
@@ -303,17 +297,17 @@ public struct ThreadLinkedPullRequestRowView: View {
 
     private var accessibilitySummary: String {
         var parts = [
-            localized("Pull request \(link.number)"),
-            link.title ?? localized("waiting for host state"),
+            locale.sourceText("Pull request \(link.number)"),
+            link.title ?? locale.sourceText("waiting for host state"),
             link.repository,
         ]
         if let state = link.state {
             parts.append(PullRequestNumberFormatting.stackLayerStatusLabel(state: link.isDraft ? .draft : state, isDraft: false, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
         }
-        if let author = link.author { parts.append(localized("by \(author.login)")) }
-        if let stack = link.stack { parts.append(localized("\(stack.position) of \(stack.total) in stack")) }
+        if let author = link.author { parts.append(locale.sourceText("by \(author.login)")) }
+        if let stack = link.stack { parts.append(locale.sourceText("\(stack.position) of \(stack.total) in stack")) }
         if showsWatchingIndicator {
-            parts.append(localized("watching"))
+            parts.append(locale.sourceText("watching"))
         }
         if let checks = checksIndicator {
             parts.append(checks.accessibilityLabel)
@@ -328,9 +322,6 @@ public struct ThreadLinkedPullRequestRowView: View {
 /// RN `ThreadPullRequestsSheet.tsx` for `.threadPullRequests`.
 public struct ThreadPullRequestsSheetView: View {
     @Environment(\.locale) private var locale
-    private func localized(_ text: GoatL10nSourceText) -> String {
-        GoatL10n.sourceText(text, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
-    }
     @Environment(\.goatPalette) private var palette
     @Environment(\.dismiss) private var dismiss
     @Environment(GoatNavigator.self) private var navigator: GoatNavigator?
@@ -381,7 +372,7 @@ public struct ThreadPullRequestsSheetView: View {
             )
         }
         .background(palette.sheet.color.ignoresSafeArea())
-        .navigationTitle(localized("Linked pull requests"))
+        .navigationTitle(locale.sourceText("Linked pull requests"))
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
@@ -394,7 +385,7 @@ public struct ThreadPullRequestsSheetView: View {
                         .font(.system(size: 15, weight: .medium))
                         .foregroundStyle(palette.icon.color)
                 }
-                .accessibilityLabel(localized("Close linked pull requests"))
+                .accessibilityLabel(locale.sourceText("Close linked pull requests"))
             }
         }
         .task(id: thread) {
@@ -409,7 +400,7 @@ public struct ThreadPullRequestsSheetView: View {
                 set: { if !$0 { activeAlert = nil } }
             )
         ) {
-            Button(localized("OK"), role: .cancel) { activeAlert = nil }
+            Button(locale.sourceText("OK"), role: .cancel) { activeAlert = nil }
         } message: {
             Text(activeAlert?.message ?? "")
         }
@@ -425,7 +416,7 @@ public struct ThreadPullRequestsSheetView: View {
             return
         } catch {
             activeAlert = PullRequestListAlert(
-                title: localized("Couldn't load linked pull requests"),
+                title: locale.sourceText("Couldn't load linked pull requests"),
                 message: PullRequestErrorText.message(error)
             )
         }
@@ -440,7 +431,7 @@ public struct ThreadPullRequestsSheetView: View {
             )
         } catch {
             activeAlert = PullRequestListAlert(
-                title: localized("Couldn't change watching"),
+                title: locale.sourceText("Couldn't change watching"),
                 message: PullRequestErrorText.message(error)
             )
         }

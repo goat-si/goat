@@ -5,9 +5,6 @@ import SwiftUI
 public struct KeychainCutoverMigrationBanner: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.locale) private var locale
-    private func localized(_ text: GoatL10nSourceText) -> String {
-        GoatL10n.sourceText(text, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
-    }
     public let state: KeychainCutoverMigrationState
     public let onRetry: () -> Void
 
@@ -24,14 +21,14 @@ public struct KeychainCutoverMigrationBanner: View {
             bannerCard(
                 symbol: "lock.fill",
                 tint: palette.warning.color,
-                title: localized("Keychain locked for cutover"),
-                detail: localized("Unlock your iPhone to finish migrating paired hosts from GOAT 2 React Native."),
+                title: locale.sourceText("Keychain locked for cutover"),
+                detail: locale.sourceText("Unlock your iPhone to finish migrating paired hosts from GOAT 2 React Native."),
                 showRetry: true
             )
         case .migrating:
             HStack(spacing: 10) {
                 ProgressView().tint(palette.primary.color)
-                Text(localized("Checking legacy Keychain items..."))
+                Text(locale.sourceText("Checking legacy Keychain items..."))
                     .font(GoatTokens.Typography.caption)
                     .foregroundStyle(palette.foregroundMuted.color)
             }
@@ -43,7 +40,7 @@ public struct KeychainCutoverMigrationBanner: View {
                 bannerCard(
                     symbol: "checkmark.shield",
                     tint: palette.icon.color,
-                    title: localized("Keychain cutover complete"),
+                    title: locale.sourceText("Keychain cutover complete"),
                     detail: report.summaryText,
                     showRetry: false
                 )
@@ -52,7 +49,7 @@ public struct KeychainCutoverMigrationBanner: View {
             bannerCard(
                 symbol: "clock.badge.exclamationmark",
                 tint: palette.warning.color,
-                title: localized("Cutover migration postponed"),
+                title: locale.sourceText("Cutover migration postponed"),
                 detail: report.summaryText,
                 showRetry: true
             )
@@ -60,7 +57,7 @@ public struct KeychainCutoverMigrationBanner: View {
             bannerCard(
                 symbol: "exclamationmark.triangle",
                 tint: palette.danger.color,
-                title: localized("Keychain cutover needs retry"),
+                title: locale.sourceText("Keychain cutover needs retry"),
                 detail: message,
                 showRetry: true
             )

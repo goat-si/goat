@@ -1,5 +1,6 @@
 package si.goat.mobile.features.prs.ui
 
+import si.goat.mobile.designsystem.l10n.CopyTranslator
 import androidx.compose.ui.res.stringResource
 import si.goat.mobile.R
 
@@ -346,3 +347,9 @@ fun PullRequestStatePill(state: PullRequestState, isDraft: Boolean, modifier: Mo
             .padding(horizontal = 8.dp, vertical = 2.dp),
     )
 }
+
+/** Pull request copy uses the same sentence catalog as the rest of the app. */
+typealias PullRequestTranslator = CopyTranslator
+
+@Composable
+internal fun pullRequestTranslator(): PullRequestTranslator = appCopy()

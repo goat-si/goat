@@ -161,4 +161,327 @@
     <string name="fleet_pill_connected_a11y">%1$s, %2$d of %3$d connected</string>
     <string name="fleet_pill_machine_connected_a11y">%1$s, connected</string>
     <string name="fleet_pill_machine_offline_a11y">%1$s, offline</string>
+
+    <!-- Settings > Channels -->
+    <string name="b21_channels_error_unreachable">Couldn\'t reach the computer. Try again.</string>
+    <string name="b21_channels_error_refused">The computer refused this request.</string>
+    <string name="b21_channels_error_unexpected">The computer sent an answer this app doesn\'t understand. Nothing was confirmed.</string>
+    <string name="b21_channels_error_no_url">The computer did not return a sign-in address.</string>
+    <string name="b21_channels_error_unsafe_url">The sign-in address was not safe to open.</string>
+    <string name="b21_channels_error_cannot_open">Couldn\'t open the sign-in page on this device.</string>
+    <string name="b21_channels_error_no_pending">No channel sign-in is waiting. Start again.</string>
+    <string name="b21_channels_error_expired">This sign-in expired. Start again.</string>
+    <string name="b21_channels_error_declined">The sign-in was declined.</string>
+    <string name="b21_channels_error_bad_callback">The sign-in answer was not valid.</string>
+    <string name="b21_channels_error_state">This sign-in answer belongs to another request. Start again.</string>
+    <string name="b21_channels_error_slack_app_token">Enter a Slack app-level token starting with xapp-.</string>
+    <string name="b21_channels_error_slack_bot_token">Enter a Slack bot token starting with xoxb-.</string>
+    <string name="b21_channels_error_bot_token">Enter a bot token to continue.</string>
+    <string name="b21_channels_host_token_revoked">Credentials were revoked. Reconnect or update the token.</string>
+    <string name="b21_channels_host_app_uninstalled">The bot app was removed from the workspace or server.</string>
+    <string name="b21_channels_host_invalid_token">The platform rejected the credentials.</string>
+    <string name="b21_channels_host_missing_token">Credentials are missing for this connection.</string>
+    <string name="b21_channels_host_owner_missing">This computer has no owner account linked for channel sign-in.</string>
+    <string name="b21_channels_host_workspace_mismatch">The tokens belong to different workspaces.</string>
+    <string name="b21_channels_host_lease_conflict">Another computer currently holds this channel connection.</string>
+    <string name="b21_channels_no_computer">Pair a computer to connect Slack, Discord, or Telegram. Channels run on the computer GOAT Bot works from.</string>
+    <string name="b21_channels_offline">%1$s is offline. Channel settings show here when it\'s back.</string>
+    <string name="b21_channels_loading">Checking channels…</string>
+    <string name="b21_channels_connected_count">Connected channels: %1$d</string>
+    <string name="b21_channels_refresh">Refresh</string>
+    <string name="b21_channels_all">All</string>
+    <string name="b21_channels_slack_detail">Connect one or more Slack workspaces.</string>
+    <string name="b21_channels_discord_detail">Add GOAT to a Discord server.</string>
+    <string name="b21_channels_telegram_detail">Pair a DM or group chat in Telegram.</string>
+    <string name="b21_channels_discord_intents">From your GOAT conversations, the bot can list channels, look up members, read channels and threads, and send messages. Member lists need Server Members Intent and message text needs Message Content Intent (Developer Portal &gt; Bot &gt; Privileged Gateway Intents). People writing in Discord cannot use these tools.</string>
+    <string name="b21_channels_connect">Connect %1$s</string>
+    <string name="b21_channels_add_another">Add another %1$s connection</string>
+    <string name="b21_channels_finish_browser">Finish signing in to %1$s in the browser. The connection shows here once the computer confirms it.</string>
+    <string name="b21_channels_cancel_sign_in">Cancel sign-in</string>
+    <string name="b21_channels_opened_telegram">Opened @%1$s in Telegram. Tap Start there, then refresh to see your chat.</string>
+    <string name="b21_channels_connected">%1$s connected.</string>
+    <string name="b21_channels_mode_oauth">1-Click OAuth</string>
+    <string name="b21_channels_mode_byob">Custom bot</string>
+    <string name="b21_channels_status_connected">Connected</string>
+    <string name="b21_channels_status_connecting">Connecting</string>
+    <string name="b21_channels_status_reconnecting">Reconnecting</string>
+    <string name="b21_channels_status_error">Error</string>
+    <string name="b21_channels_status_disabled">Off</string>
+    <string name="b21_channels_access_linked">Linked accounts only</string>
+    <string name="b21_channels_access_workspace">Everyone in the workspace</string>
+    <string name="b21_channels_ping">Test ping</string>
+    <string name="b21_channels_ping_ok_ms">%1$s answered in %2$d ms.</string>
+    <string name="b21_channels_ping_ok">%1$s answered.</string>
+    <string name="b21_channels_ping_failed">%1$s did not answer the ping.</string>
+    <string name="b21_channels_reconnect">Reconnect</string>
+    <string name="b21_channels_reconnect_requested">Reconnect requested. Status: %1$s.</string>
+    <string name="b21_channels_link_code">Make link code</string>
+    <string name="b21_channels_link_code_ready">Send this to the bot to link your account. Expires %1$s.</string>
+    <string name="b21_channels_copy">Copy</string>
+    <string name="b21_channels_copied">Copied. Paste it in a message to the bot.</string>
+    <string name="b21_channels_open_telegram">Open in Telegram</string>
+    <string name="b21_channels_linked_accounts">Linked accounts: %1$d</string>
+    <string name="b21_channels_unlink">Unlink</string>
+    <string name="b21_channels_unlink_a11y">Unlink %1$s</string>
+    <string name="b21_channels_unlinked">Unlinked %1$s.</string>
+    <string name="b21_channels_bindings">Bot bindings: %1$d</string>
+    <string name="b21_channels_bindings_detail">Send a channel or chat to a specific GOAT bot.</string>
+    <string name="b21_channels_show">Manage</string>
+    <string name="b21_channels_hide">Hide</string>
+    <string name="b21_channels_scope_id">Channel or chat ID</string>
+    <string name="b21_channels_bot_id">Bot ID</string>
+    <string name="b21_channels_binding_add">Add binding</string>
+    <string name="b21_channels_binding_missing">Enter both a channel or chat ID and a bot ID.</string>
+    <string name="b21_channels_binding_duplicate">That channel or chat already has a bot.</string>
+    <string name="b21_channels_binding_saved">Bot bindings saved.</string>
+    <string name="b21_channels_remove">Remove</string>
+    <string name="b21_channels_remove_a11y">Remove %1$s</string>
+    <string name="b21_channels_tools">Agent tools</string>
+    <string name="b21_channels_tools_detail">These switches apply to people writing to the bot in Slack. Your GOAT conversations can use these tools, but search still needs its switch and your user token.</string>
+    <string name="b21_channels_tools_members">Member lookup</string>
+    <string name="b21_channels_tools_history">Channel history</string>
+    <string name="b21_channels_tools_history_empty">History stays off until you allow at least one channel.</string>
+    <string name="b21_channels_tools_history_add">Allow a channel ID</string>
+    <string name="b21_channels_tools_history_invalid">Use a Slack channel ID that starts with C or G.</string>
+    <string name="b21_channels_tools_search">Search</string>
+    <string name="b21_channels_tools_search_token">Search needs a user token. Add it in the GOAT desktop app: Settings › Channels › Slack.</string>
+    <string name="b21_channels_tools_save">Save tools</string>
+    <string name="b21_channels_tools_saved">Agent tools saved.</string>
+    <string name="b21_channels_add">Add</string>
+    <string name="b21_channels_byob">Custom bot</string>
+    <string name="b21_channels_byob_telegram">Create a bot with @BotFather and paste its token here.</string>
+    <string name="b21_channels_byob_new">New bot</string>
+    <string name="b21_channels_byob_app_token">App-level token</string>
+    <string name="b21_channels_byob_bot_token">Bot token</string>
+    <string name="b21_channels_byob_signing_secret">Signing secret (optional)</string>
+    <string name="b21_channels_byob_save">Save custom bot</string>
+    <string name="b21_channels_byob_saved">%1$s saved the custom bot. Status: %2$s.</string>
+    <string name="b21_channels_desktop_only">Disconnect and Remove stay in the GOAT desktop app on %1$s: Settings › Channels.</string>
+
+    <!-- Bot profile, default machine, bot routines, Proactive Bot -->
+    <string name="b21_bot_title">Edit profile</string>
+    <string name="b21_bot_cancel">Cancel</string>
+    <string name="b21_bot_save">Save</string>
+    <string name="b21_bot_saving">Saving…</string>
+    <string name="b21_bot_name">Name</string>
+    <string name="b21_bot_purpose">Purpose</string>
+    <string name="b21_bot_instructions">Instructions</string>
+    <string name="b21_bot_face_a11y">Face: %1$s</string>
+    <string name="b21_bot_mode">Runtime mode</string>
+    <string name="b21_bot_mode_detail">How much the bot may do without asking.</string>
+    <string name="b21_bot_mode_approval">Approval required</string>
+    <string name="b21_bot_mode_edits">Auto-accept edits</string>
+    <string name="b21_bot_mode_auto">Auto</string>
+    <string name="b21_bot_mode_full">Full access</string>
+    <string name="b21_bot_confirm">Final confirmation</string>
+    <string name="b21_bot_confirm_detail">Ask once before sending, posting, buying, deleting or submitting something you have not confirmed yet.</string>
+    <string name="b21_bot_on">On</string>
+    <string name="b21_bot_off">Off</string>
+    <string name="b21_bot_value_unknown">This phone doesn\'t know the saved setting. It only changes if you pick one.</string>
+    <string name="b21_bot_not_confirmed">The computer did not confirm every change. Update GOAT on it, then check the profile.</string>
+    <string name="b21_machine_title">Default machine on %1$s</string>
+    <string name="b21_machine_detail">New work starts here unless you pick another machine.</string>
+    <string name="b21_machine_last">Last used</string>
+    <string name="b21_machine_hub">Main computer</string>
+    <string name="b21_machine_offline">Offline</string>
+    <string name="b21_machine_update">Update GOAT on %1$s to choose a default machine.</string>
+    <string name="b21_machine_not_saved">The computer did not save the setting.</string>
+    <string name="b21_routine_model">Model</string>
+    <string name="b21_routine_bot_model">%1$s\'s model</string>
+    <string name="b21_routine_note">This routine sends its prompt to %1$s. %1$s answers with its own model settings, so a model chosen here would not be used.</string>
+    <string name="b21_proactive_title">Proactive Bot</string>
+    <string name="b21_proactive_enable">Enable Proactive Bot</string>
+    <string name="b21_proactive_enable_detail">Builds project memory and sends private morning briefings or important nudges.</string>
+    <string name="b21_proactive_briefing">Morning briefing</string>
+    <string name="b21_proactive_briefing_detail">One daily summary on your schedule.</string>
+    <string name="b21_proactive_nudges">Contextual nudges</string>
+    <string name="b21_proactive_nudges_detail">Urgent failures or channel mentions outside quiet hours.</string>
+    <string name="b21_proactive_run">Run briefing now</string>
+    <string name="b21_proactive_run_done">Briefing check finished.</string>
+    <string name="b21_proactive_resume">Resume Proactive Bot</string>
+    <string name="b21_proactive_paused">Paused</string>
+    <string name="b21_proactive_paused_for_now">Paused for now</string>
+    <string name="b21_proactive_pause_hours">Pause for 4 hours</string>
+    <string name="b21_proactive_pause">Pause until resumed</string>
+    <string name="b21_proactive_level">Proactivity level</string>
+    <string name="b21_proactive_level_off">Off</string>
+    <string name="b21_proactive_level_briefings">Briefings only</string>
+    <string name="b21_proactive_level_balanced">Balanced</string>
+    <string name="b21_proactive_level_proactive">Proactive</string>
+    <string name="b21_proactive_schedule">Morning schedule</string>
+    <string name="b21_proactive_time">Briefing time (24-hour HH:MM)</string>
+    <string name="b21_proactive_time_invalid">Enter the time as HH:MM in 24-hour format, for example 08:30.</string>
+    <string name="b21_proactive_days">Briefing days</string>
+    <string name="b21_proactive_every_day">Every day</string>
+    <string name="b21_proactive_weekdays">Monday to Friday</string>
+    <string name="b21_proactive_sources">Sources</string>
+    <string name="b21_proactive_sources_footer">Slack and Discord are only read, and only in the channels you list. The bot never replies there on its own.</string>
+    <string name="b21_proactive_threads">Threads</string>
+    <string name="b21_proactive_threads_detail">Finished threads, blockers and pending requests.</string>
+    <string name="b21_proactive_github">GitHub</string>
+    <string name="b21_proactive_github_detail">Pull requests, CI checks and reviews.</string>
+    <string name="b21_proactive_slack">Slack</string>
+    <string name="b21_proactive_slack_detail">Reads the Slack channels listed below.</string>
+    <string name="b21_proactive_discord">Discord</string>
+    <string name="b21_proactive_discord_detail">Reads the Discord channels listed below.</string>
+    <string name="b21_proactive_slack_ids">Slack channel IDs</string>
+    <string name="b21_proactive_discord_ids">Discord channel IDs</string>
+    <string name="b21_proactive_token">Discord bot token for reading</string>
+    <string name="b21_proactive_token_saved">A token is saved on the computer.</string>
+    <string name="b21_proactive_token_missing">No token is saved.</string>
+    <string name="b21_proactive_token_save">Save token</string>
+    <string name="b21_proactive_token_clear">Clear token</string>
+    <string name="b21_proactive_muted">Muted sources</string>
+    <string name="b21_proactive_unmute">Unmute</string>
+    <string name="b21_proactive_log">Activity log</string>
+    <string name="b21_proactive_log_refresh">Refresh activity log</string>
+    <string name="b21_proactive_log_empty">No recent runs.</string>
+    <string name="b21_proactive_outcome_surfaced">Briefing delivered</string>
+    <string name="b21_proactive_outcome_nothing">No new activity</string>
+    <string name="b21_proactive_outcome_quiet">Deferred for quiet hours</string>
+    <string name="b21_proactive_outcome_paused">Paused</string>
+    <string name="b21_proactive_outcome_budget">Daily budget reached</string>
+    <string name="b21_proactive_outcome_missed">Missed its time</string>
+    <string name="b21_proactive_outcome_standby">Standby computer skipped</string>
+    <string name="b21_proactive_outcome_conflict">Skipped because of a conflict</string>
+    <string name="b21_proactive_outcome_failed">Run failed</string>
+    <string name="b21_proactive_connect">Connect %1$s to change Proactive Bot settings.</string>
+    <string name="b21_proactive_loading">Loading settings…</string>
+    <string name="b21_proactive_unreadable">Couldn\'t read this computer\'s settings.</string>
+    <string name="b21_proactive_no_permission">This device can\'t change Proactive Bot settings.</string>
+    <string name="b21_proactive_direct_only">Connect to this computer directly to use Proactive Bot actions.</string>
+    <string name="b21_bot_face_goat">GOAT</string>
+    <string name="b21_bot_value_locked">This phone has not received the saved value yet, so it can\'t be changed here.</string>
+    <string name="b21_retry">Try again</string>
+    <string name="b21_machine_unreadable">Couldn\'t read the settings of %1$s yet.</string>
+    <string name="b21_proactive_update">Update GOAT on %1$s to use Proactive Bot.</string>
+
+    <string name="b27_pair_keys_changed">This computer\'s keys changed. Scan the code on its screen to confirm it again.</string>
+    <string name="b27_pair_new_keys_title">Replace the keys of %1$s?</string>
+    <string name="b27_pair_new_keys_body">You confirmed this computer on this phone before, and now it answers with other keys. That is expected after GOAT was set up again there. Otherwise another computer could be using its name.</string>
+    <string name="b27_pair_new_keys_keep">Keep the saved ones</string>
+    <string name="b27_pair_new_keys_replace">Replace</string>
+
+    <!-- Notification buttons (core/push). -->
+    <string name="b33_notification_reply">Reply</string>
+    <string name="b33_notification_approve">Approve</string>
+    <string name="b33_notification_deny">Deny</string>
+    <string name="b33_notification_failed">Could not send response. Tap to open GOAT.</string>
+    <string name="b33_notification_answer_in_app">Nothing was sent. Tap to answer in GOAT.</string>
+    <!-- Removing the old computer after "Change machine". -->
+    <string name="b33_pair_remove_body">The new computer is connected. If you remove %1$s, its drafts, unsent messages and tasks are deleted from this phone.</string>
+    <!-- Signing out of the account on this phone (LiveCloudAuthAndQrController.signOutAccount). -->
+    <string name="b33_sign_out_title">Sign out of GOAT?</string>
+    <string name="b33_sign_out_body">Computers you added through this account are removed from this phone, with their drafts, unsent messages and tasks. Computers paired with a QR code stay.</string>
+    <string name="b33_sign_out_confirm">Sign out and remove</string>
+    <!-- Plan note on the account page. It names no place to buy, change or pay for a plan. -->
+    <string name="b33_account_plan_free">Local and paired machine usage is free.</string>
+    <string name="b33_account_plan_paid">This plan belongs to your GOAT account.</string>
+    <!-- Reporting what an AI wrote (Google Play, AI-Generated Content). The title is b28_report_action. -->
+    <string name="b33_report_intro">What is wrong with this response?</string>
+    <string name="b33_report_reason_harmful">Harmful or dangerous</string>
+    <string name="b33_report_reason_hateful">Hateful or harassing</string>
+    <string name="b33_report_reason_sexual">Sexual content</string>
+    <string name="b33_report_reason_illegal">Illegal, or sexual content involving minors</string>
+    <string name="b33_report_reason_misleading">False or misleading</string>
+    <string name="b33_report_reason_private">Shows private information</string>
+    <string name="b33_report_reason_other">Something else</string>
+    <string name="b33_report_details">Details (optional)</string>
+    <string name="b33_report_details_hint">Optional. Describe the problem.</string>
+    <string name="b33_report_consent">I agree to share this report with the GOAT team.</string>
+    <string name="b33_report_contents">GOAT gets the reason, your details, the AI provider, the app version and your language. The response itself is not sent.</string>
+    <string name="b33_report_send">Send report</string>
+    <string name="b33_report_sending">Sending report…</string>
+    <string name="b33_report_not_sent">The report was not sent. Try again, or send it by email.</string>
+    <string name="b33_report_by_mail">Send by email</string>
+    <string name="b33_report_sent">Thank you. GOAT received your report.</string>
+    <string name="b33_report_ready_title">Report ready</string>
+    <string name="b33_report_ready_body">No email app could be opened. Copy the report and email it to %1$s.</string>
+    <string name="b33_report_copy">Copy report</string>
+    <string name="b33_report_copied">Report copied</string>
+    <string name="b33_report_done">Done</string>
+    <string name="b33_report_line_reason">Reason: %1$s</string>
+    <string name="b33_report_line_details">Details: %1$s</string>
+    <string name="b33_report_line_provider">AI provider: %1$s</string>
+    <string name="b33_report_line_app">GOAT for Android %1$s</string>
+
+    <!-- What LivePairingHost writes about a connection, and the same in the language of the phone, in the same order (CopyTranslator). -->
+    <string-array name="b33_connection_source" translatable="false">
+        <item>This device could not prepare the connection</item>
+        <item>GOAT on {0} did not accept this device</item>
+        <item>The relay is limiting connections to {0}</item>
+        <item>{0} is offline</item>
+        <item>This device can\'t reach GOAT on {0}</item>
+        <item>Pair this phone with {0} again.</item>
+        <item>Restart GOAT on this device.</item>
+        <item>If it keeps failing, remove {0} from this device and add it again.</item>
+        <item>Make sure GOAT is running on {0}.</item>
+        <item>If GOAT is running on {0}, pair this phone with it again.</item>
+        <item>Wait a minute. GOAT retries on its own.</item>
+        <item>On the same network, add a direct address for {0}.</item>
+        <item>Turn on {0} and connect it to the internet.</item>
+        <item>Check this device\'s internet connection.</item>
+        <item>Retry. If it keeps failing, copy the diagnostics.</item>
+        <item>This device</item>
+        <item>Pen relay</item>
+        <item>GOAT on {0}</item>
+        <item>Failed</item>
+        <item>Not checked</item>
+        <item>Cause</item>
+        <item>Attempts</item>
+        <item>Next retry</item>
+        <item>Route</item>
+        <item>App version</item>
+        <item>Error</item>
+        <item>Off</item>
+        <item>Connected · {0*}</item>
+        <item>Connecting…</item>
+        <item>Reconnecting…</item>
+        <item>Pairing refused — re-pair required</item>
+        <item>Offline</item>
+        <item>Direct LAN</item>
+        <item>Tailscale</item>
+        <item>Pen Relay</item>
+    </string-array>
+    <string-array name="b33_connection_text">
+        <item>This device could not prepare the connection</item>
+        <item>GOAT on {0} did not accept this device</item>
+        <item>The relay is limiting connections to {0}</item>
+        <item>{0} is offline</item>
+        <item>This device can\'t reach GOAT on {0}</item>
+        <item>Pair this phone with {0} again.</item>
+        <item>Restart GOAT on this device.</item>
+        <item>If it keeps failing, remove {0} from this device and add it again.</item>
+        <item>Make sure GOAT is running on {0}.</item>
+        <item>If GOAT is running on {0}, pair this phone with it again.</item>
+        <item>Wait a minute. GOAT retries on its own.</item>
+        <item>On the same network, add a direct address for {0}.</item>
+        <item>Turn on {0} and connect it to the internet.</item>
+        <item>Check this device\'s internet connection.</item>
+        <item>Retry. If it keeps failing, copy the diagnostics.</item>
+        <item>This device</item>
+        <item>Pen relay</item>
+        <item>GOAT on {0}</item>
+        <item>Failed</item>
+        <item>Not checked</item>
+        <item>Cause</item>
+        <item>Attempts</item>
+        <item>Next retry</item>
+        <item>Route</item>
+        <item>App version</item>
+        <item>Error</item>
+        <item>Off</item>
+        <item>Connected · {0}</item>
+        <item>Connecting…</item>
+        <item>Reconnecting…</item>
+        <item>Pairing refused — re-pair required</item>
+        <item>Offline</item>
+        <item>Direct LAN</item>
+        <item>Tailscale</item>
+        <item>Pen Relay</item>
+    </string-array>
+    <!-- For someone who has no computer to connect yet, and the empty list of projects. -->
+    <string name="b33_get_goat">Get GOAT for your computer</string>
+    <string name="b33_connect_computer">Connect computer</string>
+    <string name="b33_change_computer">Change computer</string>
 </resources>
