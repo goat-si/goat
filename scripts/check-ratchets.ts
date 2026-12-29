@@ -21,6 +21,7 @@ import {
   type RatchetConfig,
   type RatchetId,
 } from "./lib/ratchets.ts";
+import { checkDownwardOnlyCeilings, loadBaseRatchetConfig } from "./lib/ratchet-test-bloat.ts";
 
 const scriptsDir = fileURLToPath(new URL(".", import.meta.url));
 const repoRoot = NodePath.resolve(scriptsDir, "..");
@@ -152,10 +153,14 @@ if (initMode) {
 }
 
 const config = JSON.parse(NodeFS.readFileSync(configPath, "utf8")) as RatchetConfig;
+const monotonicErrors = checkDownwardOnlyCeilings(loadBaseRatchetConfig(repoRoot), config);
+for (const err of monotonicErrors) {
+  console.error(`  [FAIL     ] ${err}`);
+}
 const evaluations = evaluateRatchets(measured, config);
 console.log(formatRatchetReport(evaluations, files.length, { verbose: verboseMode }));
 
-const failed = evaluations.some((item) => item.status === "fail");
+const failed = monotonicErrors.length > 0 || evaluations.some((item) => item.status === "fail");
 if (failed) {
   process.exit(1);
 }

@@ -9,6 +9,13 @@ import {
   NATIVE_MOBILE_RATCHET_IDS,
   analyzeNativeMobileSource,
 } from './ratchet-native-mobile.ts';
+import {
+  TEST_BLOAT_DESCRIPTIONS,
+  TEST_BLOAT_RATCHET_IDS,
+  checkDownwardOnlyCeilings,
+  countCommentLines,
+  isAuthoredTestFile,
+} from './ratchet-test-bloat.ts';
 import { rustModuleDeclarations, rustTestOnlyFiles } from './ratchet-source.ts';
 import { SPAWN_GUARD_ALLOWLIST } from './spawn-guard-allowlist.ts';
 import { windowsSpawnFindings } from './ratchet-windows-spawns.ts';
@@ -622,5 +629,32 @@ test('native mobile ratchets are registered in RATCHET_IDS, RATCHET_DESCRIPTIONS
   }
   for (const glyph of [...IOS_GLYPH_EXCLUDED_FILES, ...ANDROID_GLYPH_EXCLUDED_FILES]) {
     assert.equal(NodeFS.existsSync(NodePath.join(repoRoot, glyph)), true, `excluded glyph missing: ${glyph}`);
+  }
+});
+
+test('test-bloat & comment-diet ratchets classify authored tests, count comments, and forbid ceiling raises', () => {
+  assert.equal(isAuthoredTestFile('apps/web/src/a.test.tsx'), true);
+  assert.equal(isAuthoredTestFile('crates/goat2-host/tests/it.rs'), true);
+  assert.equal(isAuthoredTestFile('apps/mobile-ios/Tests/AppTests.swift'), true);
+  assert.equal(isAuthoredTestFile('apps/mobile-android/app/src/test/java/si/goat/A.kt'), true);
+  assert.equal(isAuthoredTestFile('packages/contracts-rs/test/fixtures.gen.ts'), false);
+  assert.equal(isAuthoredTestFile('apps/desktop/src/snapShot/MacSnapShot.test.ts'), true);
+  assert.equal(countCommentLines('// a\nconst u = "https://x";\n/* b\n c */\nconst r = /\\/\\//;\n', 'a.ts'), 3);
+  assert.equal(countCommentLines('const re = /[/*]/;\nconst r2 = /["\']/; // ok\nconst a = 1;\n', 'a.ts'), 1);
+  assert.equal(countCommentLines("fn f<'a>() { let s = \"a\n// no\nb\"; let r = r#\"// no\"#; /* outer /* inner */ */ }\n// ok\n", 'a.rs'), 2);
+  assert.equal(countCommentLines('val s = """a\\"""\n// real\n', 'a.kt'), 1);
+  const base = { ratchets: { 'test-files-total': { max: 10 }, 'test-lines-total': { max: 100 }, 'test-files-over-1000': { max: 1 }, 'comment-lines-total': { max: 50 } } };
+  const okNext = { baselineCommit: 'a', ratchets: { 'test-files-total': { max: 9, description: '' }, 'test-lines-total': { max: 100, description: '' }, 'test-files-over-1000': { max: 0, description: '' }, 'comment-lines-total': { max: 49, description: '' } } } as never;
+  const badNext = { baselineCommit: 'a', ratchets: { 'test-files-total': { max: 11, description: '' }, 'test-lines-total': { max: 100, description: '' }, 'test-files-over-1000': { max: 1, description: '' }, 'comment-lines-total': { max: 51, description: '' } } } as never;
+  assert.deepEqual(checkDownwardOnlyCeilings(base, okNext), []);
+  assert.equal(checkDownwardOnlyCeilings(base, badNext).length, 2);
+  const repoRoot = NodePath.resolve(NodePath.dirname(fileURLToPath(import.meta.url)), '..', '..');
+  const config = JSON.parse(NodeFS.readFileSync(NodePath.join(repoRoot, 'scripts/ratchets.json'), 'utf8')) as {
+    ratchets: Record<string, { max: number; description: string }>;
+  };
+  for (const id of TEST_BLOAT_RATCHET_IDS) {
+    assert.equal(RATCHET_IDS.includes(id), true, `${id} missing from RATCHET_IDS`);
+    assert.equal(config.ratchets[id]?.description, TEST_BLOAT_DESCRIPTIONS[id], `${id} description mismatch`);
+    assert.equal(typeof config.ratchets[id]?.max, 'number', `${id} missing numeric ceiling`);
   }
 });

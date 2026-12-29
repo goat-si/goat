@@ -232,6 +232,22 @@
     "regex-linear-allow-comments": {
       "max": 1,
       "description": "// regex-linear-ok: <reason> comments in rich-content text code, each exempting one regex scripts/check-regex-linear.ts flags as super-linear (the reason says why its input is bounded or its shape is linear); the count only goes down"
+    },
+    "test-files-total": {
+      "max": 8958,
+      "description": "Authored test files across TS/JS, Rust, Swift and Kotlin/Java excluding generated fixtures (downward-only; scripts/lib/ratchet-test-bloat.ts)"
+    },
+    "test-lines-total": {
+      "max": 2969720,
+      "description": "Total lines across authored test files in TS/JS, Rust, Swift and Kotlin/Java (downward-only ceiling; scripts/lib/ratchet-test-bloat.ts)"
+    },
+    "test-files-over-1000": {
+      "max": 362,
+      "description": "Authored test files exceeding 1000 lines across TS/JS, Rust, Swift and Kotlin/Java (downward-only ceiling; scripts/lib/ratchet-test-bloat.ts)"
+    },
+    "comment-lines-total": {
+      "max": 412673,
+      "description": "Total comment lines across authored TS/JS, Rust, Swift and Kotlin/Java code (downward-only comment diet; scripts/lib/ratchet-test-bloat.ts)"
     }
   }
 }
