@@ -42,6 +42,7 @@ async fn asks(
                 return cards[count - 1].clone();
             }
             assert!(!task.is_finished(), "it ended without a card");
+            // discipline-allow: test-fixed-sleep bounded poll (20 s below) until the card is open
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
     };
