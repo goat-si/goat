@@ -17,7 +17,7 @@ import {
 } from "./ratchet-source.ts";
 import { analyzeOsSideEffects, isOsSideEffectSource } from "./os-side-effects.ts";
 import { measurePromptBudget } from "./ratchets-prompt-budget.ts";
-import { measureReactCompilerRatchets } from "./react-compiler-bailouts.ts";
+import { loadWebCompiler, measureReactCompilerRatchets } from "./react-compiler-bailouts.ts";
 import { measureHostFacadeLines } from "./ratchet-host-facade.ts";
 import { measurePartHotW4, PART_HOT_W4_DESCRIPTIONS, PART_HOT_W4_RATCHET_IDS } from "./ratchet-part-hot-w4.ts";
 import { LIFTED_WEB_FILES } from "./web-lift-manifest.ts";
@@ -679,7 +679,8 @@ export function measureRepoRatchets(
   byRatchet["production-pre-exec"].push(...staleAllowlistFindings(repoRoot));
   byRatchet["goat2-host-src-lines"].push(...measureHostFacadeLines(repoRoot));
   byRatchet["prompt-budget"].push(...measurePromptBudget(repoRoot));
-  ({ bailouts: byRatchet["react-compiler-bailouts"], unlisted: byRatchet["react-compiler-unlisted-bailouts"] } = measureReactCompilerRatchets(repoRoot));
+  const transform = loadWebCompiler(NodePath.resolve(import.meta.dirname, "../.."));
+  ({ bailouts: byRatchet["react-compiler-bailouts"], unlisted: byRatchet["react-compiler-unlisted-bailouts"] } = measureReactCompilerRatchets(repoRoot, { transform }));
   const layers = measureCrateLayers(repoRoot);
   byRatchet["crates-without-layer"].push(...layers.missing);
   byRatchet["crate-layer-violations"].push(...layers.violations);

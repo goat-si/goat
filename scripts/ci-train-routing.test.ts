@@ -236,8 +236,8 @@ NodeTest.test("Plan PR Web test slices handles ci:train scoped, ci:web, ci:full,
   NodeAssert.equal(ciWeb.get("pr_web_browser"), "false");
 
   // ci:full or train escalation -> 4 full unit shards + full browser.
-  for (const env of [{ HAS_CI_FULL: "true" }, { TRAIN_ESCALATED: "true" }]) {
-    const full = planWeb(env);
+  for (const key of ["HAS_CI_FULL", "TRAIN_ESCALATED"]) {
+    const full = planWeb({ [key]: "true" });
     NodeAssert.equal(full.get("shards"), '["build-desktop","unit-1-of-3","unit-2-of-3","unit-3-of-3"]');
     NodeAssert.equal(full.get("pr_web_browser"), "true");
     NodeAssert.equal(full.get("pr_web_browser_mode"), "full");
@@ -455,8 +455,8 @@ NodeTest.test("Repo Hygiene path-gates heavy self-tests on Stage 1 PRs and fails
   NodeAssert.equal(hygieneScope(["apps/desktop/src/test-fixtures/cleanTestEnv.ts"]).get("ademark_tests"), "true");
 
   // ci:train, ci:full, and push fail open to all three self-test suites.
-  for (const env of [{ HAS_CI_TRAIN: "true" }, { HAS_CI_FULL: "true" }, { EVENT_NAME: "push" }]) {
-    const open = hygieneScope(["apps/web/src/App.tsx"], env);
+  for (const key of ["HAS_CI_TRAIN", "HAS_CI_FULL", "EVENT_NAME"]) {
+    const open = hygieneScope(["apps/web/src/App.tsx"], { [key]: key === "EVENT_NAME" ? "push" : "true" });
     NodeAssert.equal(open.get("release_tests"), "true");
     NodeAssert.equal(open.get("ademark_tests"), "true");
     NodeAssert.equal(open.get("installer_tests"), "true");
@@ -503,15 +503,15 @@ NodeTest.test("Train relief requires an exact PR, current head and successful la
     const output = NodePath.join(dir, "output"), event = NodePath.join(dir, "event");
     const policy = job(ciYml, "repo-policy");
     NodeAssert.match(policy, /if: .*head\.repo\.full_name == github\.repository && contains\(.*'ci:train'\)/);
-    const verify = (pr = source, latest = run, job = gate, manifest = entries, ratchets = policyGate) => {
+    const verify = (pr = source, latest = run, job = gate, manifest = entries, ratchets = policyGate, total = 2) => {
       const body = "\x60\x60\x60train-manifest\r\n" + JSON.stringify(manifest) + "\r\n\x60\x60\x60";
       NodeFS.writeFileSync(event, JSON.stringify({ pull_request: { number: 80, base, body } }));
       NodeFS.writeFileSync(output, "");
       NodeFS.writeFileSync(NodePath.join(dir, "gh"), `#!/bin/sh
 case "$2" in
   repos/test/repo/pulls/42) echo '${JSON.stringify(pr)}';;
-  repos/test/repo/actions/workflows/ci.yml/runs?event=pull_request\\&head_sha=${sha}\\&*) echo '${JSON.stringify({ workflow_runs: [latest] })}';;
-  repos/test/repo/actions/runs/11/jobs?filter=latest*) echo '${JSON.stringify({ jobs: [job, ratchets] })}';;
+  repos/test/repo/actions/workflows/ci.yml/runs?event=pull_request\\&head_sha=${sha}\\&*) echo '${JSON.stringify({ total_count: 1, workflow_runs: [latest] })}';;
+  repos/test/repo/actions/runs/11/jobs?filter=latest*) echo '${JSON.stringify({ total_count: total, jobs: [job, ratchets] })}';;
   *) exit 1;;
 esac\n`, { mode: 0o755 });
       const result = NodeChild.spawnSync("python3", ["-I", "-c", script(policy, "Verify train constituents")], {
@@ -523,11 +523,12 @@ esac\n`, { mode: 0o755 });
     };
     NodeAssert.equal(verify(), 0);
     NodeAssert.deepEqual(JSON.parse(NodeFS.readFileSync(NodePath.join(dir, "train-manifest.json"), "utf8")), entries);
+    NodeAssert.equal(verify(source, run, gate, entries, policyGate, 101), 1);
     NodeAssert.equal(verify({ ...source, base: { ...base, ref: "other" } }), 1);
     NodeAssert.equal(verify({ ...source, base: { ...base, sha } }), 1);
     NodeAssert.equal(verify(source, run, gate, entries, { ...policyGate, conclusion: "skipped" }), 1);
     NodeAssert.equal(verify({ ...source, head: { sha: "b".repeat(40) } }), 1);
-    NodeAssert.equal(verify(source, { ...run, pull_requests: [{ number: 43 }] }), 1);
+    NodeAssert.equal(verify(source, { ...run, pull_requests: [{ number: 43, base }] }), 1);
     NodeAssert.equal(verify(source, run, { ...gate, head_sha: "b".repeat(40) }), 1);
     NodeAssert.equal(verify(source, run, gate, entries.concat(entries)), 1);
     for (const conclusion of ["skipped", "cancelled", "failure"]) NodeAssert.equal(verify(source, run, { ...gate, conclusion }), 1);

@@ -9,14 +9,15 @@ policy="${RUNNER_TEMP:-$HOME/.cache/goat2/scratch}/goat-policy-$$"
 mkdir -p "$(dirname "$policy")"
 mkdir "$policy"
 trap 'rm -rf "$policy"' EXIT
-git archive "$base" scripts patches apps/web/v1-lift-manifest.json package.json pnpm-workspace.yaml pnpm-lock.yaml | tar -xf - -C "$policy"
+git archive "$base" scripts patches apps/web/v1-lift-manifest.json package.json pnpm-workspace.yaml pnpm-lock.yaml \
+  'apps/*/package.json' 'packages/*/package.json' 'tools/*/package.json' | tar -xf - -C "$policy"
 if [[ ! -e "$policy/scripts/run-policy.sh" ]]; then
   git show "$head:tsconfig.base.json" > "$policy/tsconfig.base.json"
   git diff --exit-code --quiet "$base" "$head" -- scripts/check-layers.py scripts/check-frontend-layers.py
 fi
-(cd "$policy" && pnpm --filter @goat2/monorepo install --frozen-lockfile --ignore-scripts)
+(cd "$policy" && pnpm --filter @goat2/monorepo --filter @goat2/web install --frozen-lockfile --ignore-scripts)
 node "$policy/scripts/check-discipline.ts" "$base" "$head"
-node --input-type=module - "$policy" <<'JS'
+NODE_PATH="$policy/apps/web/node_modules" PYTHONSAFEPATH=1 node --input-type=module - "$policy" <<'JS'
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
