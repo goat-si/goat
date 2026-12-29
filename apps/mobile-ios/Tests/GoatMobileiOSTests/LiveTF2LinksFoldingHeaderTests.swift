@@ -560,14 +560,9 @@ final class LiveTF2LinksFoldingHeaderTests: XCTestCase {
 
     @MainActor
     func testRemoteFleetThreadReadPageForwardsMachineAndUnwrapsPrefix() async throws {
-        let bridge = FakeNativeClientBridge()
-        let store = NativePairedMachineStore(backend: InMemoryKeychainForRealHub())
-        store.savePairedMachines([PersistedPairedMachineRecord(
-            environmentID: "env-hub", nodeID: "node-hub", displayName: "Hub",
-            remoteNoisePubB64: Data(repeating: 0x33, count: 32).base64EncodedString(),
-            relays: [], direct: [], hostAddress: "", routeKindRaw: "tailscale_direct"
-        )])
-        let client = LiveGoatCoreClient(bridge: bridge, identity: .preview, machineStore: store, enableNetworkMonitor: false)
+        let (client, bridge) = Self.makeHistoryClient(
+            environmentID: "env-hub", nodeID: "node-hub", displayName: "Hub", keyByte: 0x33
+        )
         let pageJSON = """
         {"type":"page","threadId":"thr_remote_4f17","hasMore":true,"lines":[
           {"v":1,"seq":20,"at":"2026-12-20T06:00:00Z","type":"user_message","id":"u-20","text":"Remote hello"}
@@ -610,18 +605,8 @@ final class LiveTF2LinksFoldingHeaderTests: XCTestCase {
 
     @MainActor
     func testLiveClientAndViewModelLoadOlderHistoryAndPreserveDisclosure() async throws {
-        let bridge = FakeNativeClientBridge()
-        let store = NativePairedMachineStore(backend: InMemoryKeychainForRealHub())
-        store.savePairedMachines([PersistedPairedMachineRecord(
-            environmentID: "env-1", nodeID: "node-1", displayName: "Host",
-            remoteNoisePubB64: Data(repeating: 0x33, count: 32).base64EncodedString(),
-            relays: [], direct: [], hostAddress: "", routeKindRaw: "tailscale_direct"
-        )])
-        let client = LiveGoatCoreClient(
-            bridge: bridge,
-            identity: .preview,
-            machineStore: store,
-            enableNetworkMonitor: false
+        let (client, bridge) = Self.makeHistoryClient(
+            environmentID: "env-1", nodeID: "node-1", displayName: "Host", keyByte: 0x33
         )
 
         let olderPageJSON = """
@@ -701,18 +686,8 @@ final class LiveTF2LinksFoldingHeaderTests: XCTestCase {
 
     @MainActor
     func testDeferredTurnWorkLoadsExactDigestRangeAndRemovesFoldedTurn() async throws {
-        let bridge = FakeNativeClientBridge()
-        let store = NativePairedMachineStore(backend: InMemoryKeychainForRealHub())
-        store.savePairedMachines([PersistedPairedMachineRecord(
-            environmentID: "env-1", nodeID: "node-1", displayName: "Host",
-            remoteNoisePubB64: Data(repeating: 0x35, count: 32).base64EncodedString(),
-            relays: [], direct: [], hostAddress: "", routeKindRaw: "tailscale_direct"
-        )])
-        let client = LiveGoatCoreClient(
-            bridge: bridge,
-            identity: .preview,
-            machineStore: store,
-            enableNetworkMonitor: false
+        let (client, bridge) = Self.makeHistoryClient(
+            environmentID: "env-1", nodeID: "node-1", displayName: "Host", keyByte: 0x35
         )
 
         let initialPageJSON = """
@@ -790,6 +765,24 @@ final class LiveTF2LinksFoldingHeaderTests: XCTestCase {
             return false
         }) ?? false
         XCTAssertTrue(hasCommand)
+    }
+
+    @MainActor
+    private static func makeHistoryClient(
+        environmentID: String,
+        nodeID: String,
+        displayName: String,
+        keyByte: UInt8
+    ) -> (LiveGoatCoreClient, FakeNativeClientBridge) {
+        let bridge = FakeNativeClientBridge()
+        let store = NativePairedMachineStore(backend: InMemoryKeychainForRealHub())
+        store.savePairedMachines([PersistedPairedMachineRecord(
+            environmentID: environmentID, nodeID: nodeID, displayName: displayName,
+            remoteNoisePubB64: Data(repeating: keyByte, count: 32).base64EncodedString(),
+            relays: [], direct: [], hostAddress: "", routeKindRaw: "tailscale_direct"
+        )])
+        let client = LiveGoatCoreClient(bridge: bridge, identity: .preview, machineStore: store, enableNetworkMonitor: false)
+        return (client, bridge)
     }
 
     private static func makeThread(

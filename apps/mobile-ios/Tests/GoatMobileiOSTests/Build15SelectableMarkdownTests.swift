@@ -100,6 +100,23 @@ final class Build15SelectableMarkdownTests: XCTestCase {
         } else { XCTFail("Expected merged post-template prose group") }
     }
 
+    private func renderProse(
+        _ entries: [ThreadMarkdownProseEntry],
+        palette: GoatColorPalette = .light,
+        fontSize: CGFloat = ThreadRNFeedStyle.bodyFontSize,
+        maxWidth: CGFloat = 0
+    ) -> ThreadMarkdownProseRenderResult {
+        ThreadMarkdownProseGroupBuilder.buildProseResult(
+            entries: entries,
+            rustDoc: nil,
+            palette: palette,
+            isMutedProse: false,
+            insideBorderedSurface: false,
+            fontSize: fontSize,
+            maxWidth: maxWidth
+        )
+    }
+
     // MARK: - 2. Continuous Selectable Attributed Text Across Ordered/Nested Lists, Links & Hanging Indents
 
     func testUnifiedAttributedOutputPreservesOrderHangingIndentsLinksAndBlockquoteStyle() throws {
@@ -120,13 +137,7 @@ final class Build15SelectableMarkdownTests: XCTestCase {
             return XCTFail("Expected single contiguous prose group")
         }
 
-        let built = ThreadMarkdownProseGroupBuilder.buildProseResult(
-            entries: entries,
-            rustDoc: nil,
-            palette: .light,
-            isMutedProse: false,
-            insideBorderedSurface: false
-        )
+        let built = renderProse(entries)
         let attr = built.attributedString
         let fullText = attr.string
 
@@ -194,13 +205,7 @@ final class Build15SelectableMarkdownTests: XCTestCase {
             return XCTFail("Expected single unified prose group for bullets with goat-thread:// chips")
         }
 
-        let built = ThreadMarkdownProseGroupBuilder.buildProseResult(
-            entries: entries,
-            rustDoc: nil,
-            palette: .dark,
-            isMutedProse: false,
-            insideBorderedSurface: false
-        )
+        let built = renderProse(entries, palette: .dark)
         let attr = built.attributedString
         let fullText = attr.string
 
@@ -278,56 +283,16 @@ final class Build15SelectableMarkdownTests: XCTestCase {
             .block(.bulletList(id: 1, items: ["Item A", "Item B"])),
         ]
 
-        let first = ThreadMarkdownProseGroupBuilder.buildProseResult(
-            entries: entries,
-            rustDoc: nil,
-            palette: .light,
-            isMutedProse: false,
-            insideBorderedSurface: false,
-            fontSize: 16,
-            maxWidth: 361
-        )
-        let second = ThreadMarkdownProseGroupBuilder.buildProseResult(
-            entries: entries,
-            rustDoc: nil,
-            palette: .light,
-            isMutedProse: false,
-            insideBorderedSurface: false,
-            fontSize: 16,
-            maxWidth: 361
-        )
+        let first = renderProse(entries, fontSize: 16, maxWidth: 361)
+        let second = renderProse(entries, fontSize: 16, maxWidth: 361)
         XCTAssertTrue(first.attributedString === second.attributedString, "Cache hit must return identical NSAttributedString instance so UITextView selection is never reset")
         XCTAssertEqual(ThreadMarkdownProseGroupBuilder.cacheStats().hits, 1)
         XCTAssertEqual(ThreadMarkdownProseGroupBuilder.cacheStats().misses, 1)
 
         // Changing palette, fontSize, or maxWidth must produce a distinct cache entry (miss)
-        _ = ThreadMarkdownProseGroupBuilder.buildProseResult(
-            entries: entries,
-            rustDoc: nil,
-            palette: .dark,
-            isMutedProse: false,
-            insideBorderedSurface: false,
-            fontSize: 16,
-            maxWidth: 361
-        )
-        _ = ThreadMarkdownProseGroupBuilder.buildProseResult(
-            entries: entries,
-            rustDoc: nil,
-            palette: .light,
-            isMutedProse: false,
-            insideBorderedSurface: false,
-            fontSize: 18,
-            maxWidth: 361
-        )
-        _ = ThreadMarkdownProseGroupBuilder.buildProseResult(
-            entries: entries,
-            rustDoc: nil,
-            palette: .light,
-            isMutedProse: false,
-            insideBorderedSurface: false,
-            fontSize: 16,
-            maxWidth: 420
-        )
+        _ = renderProse(entries, palette: .dark, fontSize: 16, maxWidth: 361)
+        _ = renderProse(entries, fontSize: 18, maxWidth: 361)
+        _ = renderProse(entries, fontSize: 16, maxWidth: 420)
         XCTAssertEqual(ThreadMarkdownProseGroupBuilder.cacheStats().misses, 4)
     }
 
@@ -338,13 +303,7 @@ final class Build15SelectableMarkdownTests: XCTestCase {
             .block(.heading(id: 0, level: 1, text: "Main Title")),
             .block(.bulletList(id: 1, items: ["First line\nSecond wrapped line", "Next bullet"])),
         ]
-        let built = ThreadMarkdownProseGroupBuilder.buildProseResult(
-            entries: entries,
-            rustDoc: nil,
-            palette: .light,
-            isMutedProse: false,
-            insideBorderedSurface: false
-        )
+        let built = renderProse(entries)
         let attr = built.attributedString
         let fullText = attr.string
 
@@ -388,13 +347,7 @@ final class Build15SelectableMarkdownTests: XCTestCase {
             .paragraph(id: 2, text: "Following paragraph"),
         ]
         let entries = blocks.map { ThreadMarkdownProseEntry.block($0) }
-        let built = ThreadMarkdownProseGroupBuilder.buildProseResult(
-            entries: entries,
-            rustDoc: nil,
-            palette: .light,
-            isMutedProse: false,
-            insideBorderedSurface: false
-        )
+        let built = renderProse(entries)
         let attr = built.attributedString
         let text = attr.string
 

@@ -12,6 +12,39 @@ final class Build18ThreadActionsSideChatTests: XCTestCase {
         return GoatNavigator(registry: registry, onUnregisteredRoute: { _ in })
     }
 
+    private func chromeDetail(
+        _ id: String,
+        title: String,
+        projectName: String = "goat",
+        machine: (id: String, name: String) = ("mac-1", "Mac"),
+        sideChatOfThreadID: String? = nil,
+        sideChatAllowed: Bool
+    ) -> ThreadDetailSnapshot {
+        ThreadDetailSnapshot(
+            summary: ThreadSummary(
+                id: id,
+                title: title,
+                projectName: projectName,
+                machineName: machine.name,
+                previewText: "",
+                runState: .idle,
+                unreadCount: 0,
+                isPinned: false,
+                machineID: machine.id,
+                sideChatOfThreadID: sideChatOfThreadID
+            ),
+            messages: [],
+            activeModelLabel: "Claude",
+            composerConfig: ComposerConfiguration(),
+            availableModels: [],
+            autocompleteItems: [],
+            outboxEntries: [],
+            isStreamingActive: false,
+            isMachineOffline: false,
+            sideChatAllowed: sideChatAllowed
+        )
+    }
+
     // MARK: - Red-First: ThreadChromeDestinations.routed wires side chat + thread actions
 
     func testRoutedWithClientAndThreadRouteWiresSideChatAndMenuShowsOpenSideChat() throws {
@@ -154,26 +187,9 @@ final class Build18ThreadActionsSideChatTests: XCTestCase {
             client: spy,
             boardService: boardService
         )
-        let mainDetail = ThreadDetailSnapshot(
-            summary: ThreadSummary(
-                id: "mac-1::thr-main",
-                title: "Main thread",
-                projectName: "goat",
-                machineName: "Mac",
-                previewText: "",
-                runState: .idle,
-                unreadCount: 0,
-                isPinned: false,
-                machineID: "mac-1"
-            ),
-            messages: [],
-            activeModelLabel: "Claude",
-            composerConfig: ComposerConfiguration(),
-            availableModels: [],
-            autocompleteItems: [],
-            outboxEntries: [],
-            isStreamingActive: false,
-            isMachineOffline: false,
+        let mainDetail = chromeDetail(
+            "mac-1::thr-main",
+            title: "Main thread",
             sideChatAllowed: true
         )
 
@@ -185,27 +201,10 @@ final class Build18ThreadActionsSideChatTests: XCTestCase {
         XCTAssertEqual(chrome.snapshot.board?.boardID, boardSnapshot.boardID)
 
         // Side chat detail sets parent ID and sideChat role
-        let sideDetail = ThreadDetailSnapshot(
-            summary: ThreadSummary(
-                id: "mac-1::thr-side",
-                title: "Side chat",
-                projectName: "goat",
-                machineName: "Mac",
-                previewText: "",
-                runState: .idle,
-                unreadCount: 0,
-                isPinned: false,
-                machineID: "mac-1",
-                sideChatOfThreadID: "thr-main"
-            ),
-            messages: [],
-            activeModelLabel: "Claude",
-            composerConfig: ComposerConfiguration(),
-            availableModels: [],
-            autocompleteItems: [],
-            outboxEntries: [],
-            isStreamingActive: false,
-            isMachineOffline: false,
+        let sideDetail = chromeDetail(
+            "mac-1::thr-side",
+            title: "Side chat",
+            sideChatOfThreadID: "thr-main",
             sideChatAllowed: false
         )
         let sideChrome = ThreadChromeViewModel(threadID: "mac-1::thr-side", client: spy)
@@ -301,15 +300,12 @@ final class Build18ThreadActionsSideChatTests: XCTestCase {
         let spy = Build18ThreadActionsSpyClient()
         let mainRef = GoatThreadRef(environmentId: "mac-1", threadId: "mac-1::thr-parent")
         let sideRef = GoatThreadRef(environmentId: "mac-1", threadId: "mac-1::thr-child")
-        spy.detailSnapshot = ThreadDetailSnapshot(
-            summary: ThreadSummary(
-                id: sideRef.threadId, title: "Side chat", projectName: "", machineName: "Mac",
-                previewText: "", runState: .idle, unreadCount: 0, isPinned: false,
-                machineID: "mac-1", sideChatOfThreadID: "thr-parent"
-            ),
-            messages: [], activeModelLabel: "Claude", composerConfig: ComposerConfiguration(),
-            availableModels: [], autocompleteItems: [], outboxEntries: [],
-            isStreamingActive: false, isMachineOffline: false, sideChatAllowed: false
+        spy.detailSnapshot = chromeDetail(
+            sideRef.threadId,
+            title: "Side chat",
+            projectName: "",
+            sideChatOfThreadID: "thr-parent",
+            sideChatAllowed: false
         )
         nav.navigate(.thread(.existing(sideRef)))
 
@@ -337,15 +333,12 @@ final class Build18ThreadActionsSideChatTests: XCTestCase {
             client: spy,
             boardService: boardService
         )
-        let remoteDetail = ThreadDetailSnapshot(
-            summary: ThreadSummary(
-                id: remoteID, title: "Remote side chat", projectName: "goat", machineName: "Mac 2",
-                previewText: "", runState: .idle, unreadCount: 0, isPinned: false,
-                machineID: "mac-2", sideChatOfThreadID: "goat2-remote:mac-2:thr-main"
-            ),
-            messages: [], activeModelLabel: "Claude", composerConfig: ComposerConfiguration(),
-            availableModels: [], autocompleteItems: [], outboxEntries: [],
-            isStreamingActive: false, isMachineOffline: false, sideChatAllowed: false
+        let remoteDetail = chromeDetail(
+            remoteID,
+            title: "Remote side chat",
+            machine: ("mac-2", "Mac 2"),
+            sideChatOfThreadID: "goat2-remote:mac-2:thr-main",
+            sideChatAllowed: false
         )
 
         chrome.sync(loadState: .loaded(remoteDetail))

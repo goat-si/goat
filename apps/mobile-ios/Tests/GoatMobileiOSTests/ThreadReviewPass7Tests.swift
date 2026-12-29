@@ -7,23 +7,36 @@ import XCTest
 final class ThreadReviewPass7Tests: XCTestCase {
     private let sampleThread = GoatThreadRef(environmentId: "env-local", threadId: "thr-review-pass7")
 
-    private func makePreferences() -> SettingsPreferences {
-        SettingsPreferences(storage: MemoryPreferenceStorage())
+    private func makeReviewModel(
+        thread: GoatThreadRef,
+        client: PreviewGoatCoreClient,
+        selectionStore: ThreadReviewSelectionStore
+    ) -> ThreadReviewViewModel {
+        ThreadReviewViewModel(
+            thread: thread,
+            client: client,
+            preferences: SettingsPreferences(storage: MemoryPreferenceStorage()),
+            reviewSelection: ThreadReviewSelection(),
+            selectionStore: selectionStore,
+            commentStore: ThreadReviewCommentSelectionStore(),
+            feedbackStore: ThreadGitActionFeedbackStore()
+        )
+    }
+
+    private func reviewSource(_ file: String) throws -> String {
+        let url = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("Sources/Features/DevTools/Diff/\(file)")
+        return try String(contentsOf: url, encoding: .utf8)
     }
 
     // MARK: - P7T2a-03: Review Git Menu Gating, Compact Formatting & Trailing Toolbar Order
 
     func testReviewGitMenuGatingCompactFormattingAndTrailingToolbarOrder() async throws {
         let client = PreviewGoatCoreClient()
-        let vm = ThreadReviewViewModel(
-            thread: sampleThread,
-            client: client,
-            preferences: makePreferences(),
-            reviewSelection: ThreadReviewSelection(),
-            selectionStore: ThreadReviewSelectionStore(),
-            commentStore: ThreadReviewCommentSelectionStore(),
-            feedbackStore: ThreadGitActionFeedbackStore()
-        )
+        let vm = makeReviewModel(thread: sampleThread, client: client, selectionStore: ThreadReviewSelectionStore())
 
         // 1. Not a git repo
         client.configurePreviewGitStatus(
@@ -77,12 +90,7 @@ final class ThreadReviewPass7Tests: XCTestCase {
         XCTAssertEqual(vm.quickGitAction.hint, ThreadGitActionsLogic.readOnlySourceControlReason)
 
         // 4. Trailing toolbar declares selectDiffMenu (ellipsis) before gitControlsMenu (git)
-        let screenURL = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .appendingPathComponent("Sources/Features/DevTools/Diff/ThreadReviewScreen.swift")
-        let source = try String(contentsOf: screenURL, encoding: .utf8)
+        let source = try reviewSource("ThreadReviewScreen.swift")
         let toolbarRange = try XCTUnwrap(source.range(of: "private var toolbarContent"))
         let toolbarSource = String(source[toolbarRange.lowerBound...])
         let selectDiffIndex = try XCTUnwrap(toolbarSource.range(of: "selectDiffMenu")?.lowerBound)
@@ -95,15 +103,7 @@ final class ThreadReviewPass7Tests: XCTestCase {
     func testPerFileViewedToggleAutoCollapsesAndSplitViewBackToChatNavigatesToThread() async throws {
         let client = PreviewGoatCoreClient()
         let selectionStore = ThreadReviewSelectionStore()
-        let vm = ThreadReviewViewModel(
-            thread: sampleThread,
-            client: client,
-            preferences: makePreferences(),
-            reviewSelection: ThreadReviewSelection(),
-            selectionStore: selectionStore,
-            commentStore: ThreadReviewCommentSelectionStore(),
-            feedbackStore: ThreadGitActionFeedbackStore()
-        )
+        let vm = makeReviewModel(thread: sampleThread, client: client, selectionStore: selectionStore)
         await vm.load()
         let firstFile = try XCTUnwrap(vm.visibleFiles.first)
 
@@ -170,12 +170,7 @@ final class ThreadReviewPass7Tests: XCTestCase {
         XCTAssertTrue(vm.attachments.isEmpty)
         XCTAssertEqual(client.previewReviewDraftAttachments(for: sampleThread.threadId).count, 1)
 
-        let sheetURL = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .appendingPathComponent("Sources/Features/DevTools/Diff/ThreadReviewCommentSheet.swift")
-        let source = try String(contentsOf: sheetURL, encoding: .utf8)
+        let source = try reviewSource("ThreadReviewCommentSheet.swift")
         XCTAssertTrue(source.contains("@FocusState"))
         XCTAssertTrue(source.contains("Add image"))
 
@@ -193,24 +188,8 @@ final class ThreadReviewPass7Tests: XCTestCase {
         let sharedStore = ThreadReviewSelectionStore()
         let threadA = GoatThreadRef(environmentId: "env-local", threadId: "thr-a")
         let threadB = GoatThreadRef(environmentId: "env-local", threadId: "thr-b")
-        let vmA = ThreadReviewViewModel(
-            thread: threadA,
-            client: client,
-            preferences: makePreferences(),
-            reviewSelection: ThreadReviewSelection(),
-            selectionStore: sharedStore,
-            commentStore: ThreadReviewCommentSelectionStore(),
-            feedbackStore: ThreadGitActionFeedbackStore()
-        )
-        let vmB = ThreadReviewViewModel(
-            thread: threadB,
-            client: client,
-            preferences: makePreferences(),
-            reviewSelection: ThreadReviewSelection(),
-            selectionStore: sharedStore,
-            commentStore: ThreadReviewCommentSelectionStore(),
-            feedbackStore: ThreadGitActionFeedbackStore()
-        )
+        let vmA = makeReviewModel(thread: threadA, client: client, selectionStore: sharedStore)
+        let vmB = makeReviewModel(thread: threadB, client: client, selectionStore: sharedStore)
         await vmA.load()
         await vmB.load()
         let fileA = try XCTUnwrap(vmA.visibleFiles.first)
@@ -293,12 +272,7 @@ final class ThreadReviewPass7Tests: XCTestCase {
         XCTAssertTrue(submitted)
         XCTAssertNil(vm.previewedAttachment)
 
-        let sheetURL = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .appendingPathComponent("Sources/Features/DevTools/Diff/ThreadReviewCommentSheet.swift")
-        let source = try String(contentsOf: sheetURL, encoding: .utf8)
+        let source = try reviewSource("ThreadReviewCommentSheet.swift")
         XCTAssertTrue(source.contains("viewModel.openAttachmentPreview(id: attachment.id)"))
         XCTAssertTrue(source.contains("reviewCommentImagePreview("))
     }

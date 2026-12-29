@@ -10,8 +10,20 @@ struct SettingsMemoryRound2ReviewFixesTests {
     private let spaceID = "00000000-0000-4000-8000-000000000001"
     private let memoryID = "00000000-0000-4000-8000-000000000002"
 
-    private var legacyMachine: SettingsMachineRecord {
-        SettingsMachineRecord(id: legacyEnvID, label: "Legacy Mac", status: .online)
+    private var fullAccess: GoatCoreLegacyMemoryAccessSnapshot {
+        GoatCoreLegacyMemoryAccessSnapshot(
+            authenticated: true,
+            permissions: ["memory:read", "memory:write", "settings:write"],
+            proxiedByHub: false,
+            isGoat2Pen: false
+        )
+    }
+
+    private func detailRoute(client: ControlledMemoryTestClient) -> SettingsMemoryRouteViewModel {
+        client.legacyRoute(on: legacyEnvID, params: [
+            "memorySpaceId": spaceID,
+            "memoryId": memoryID,
+        ])
     }
 
     private func makeLegacyItem(
@@ -107,15 +119,7 @@ struct SettingsMemoryRound2ReviewFixesTests {
             ]
         )
 
-        let route = SettingsMemoryRouteViewModel(
-            params: [
-                "environmentId": legacyEnvID,
-                "memorySpaceId": spaceID,
-                "memoryId": memoryID,
-            ],
-            machines: [legacyMachine],
-            client: client
-        )
+        let route = detailRoute(client: client)
         await route.load()
         defer { route.stop() }
 
@@ -153,11 +157,7 @@ struct SettingsMemoryRound2ReviewFixesTests {
                 ),
             ]
         )
-        let managedRoute = SettingsMemoryRouteViewModel(
-            params: ["environmentId": legacyEnvID],
-            machines: [legacyMachine],
-            client: managedClient
-        )
+        let managedRoute = managedClient.legacyRoute(on: legacyEnvID)
         await managedRoute.load()
         defer { managedRoute.stop() }
 
@@ -222,11 +222,7 @@ struct SettingsMemoryRound2ReviewFixesTests {
             return GoatCoreLegacyMemoryPage(items: [projectItem], projectionWatermark: 2, nextCursor: nil)
         }
 
-        let route = SettingsMemoryRouteViewModel(
-            params: ["environmentId": legacyEnvID],
-            machines: [legacyMachine],
-            client: client
-        )
+        let route = client.legacyRoute(on: legacyEnvID)
         await route.load()
         defer {
             gate.release(GoatCoreLegacyMemoryPage(items: [staleUserItem], projectionWatermark: 1, nextCursor: nil))
@@ -270,21 +266,8 @@ struct SettingsMemoryRound2ReviewFixesTests {
     /// when read permission is revoked while write/admin remain, and gates rendering on read.
     @Test func revokingReadAccessClearsPageDetailHistoryAndGatesRendering() async throws {
         let client = ControlledMemoryTestClient(legacyMemoryFixture: .resolutionHistory)
-        client.accessSnapshotOverride[legacyEnvID] = GoatCoreLegacyMemoryAccessSnapshot(
-            authenticated: true,
-            permissions: ["memory:read", "memory:write", "settings:write"],
-            proxiedByHub: false,
-            isGoat2Pen: false
-        )
-        let route = SettingsMemoryRouteViewModel(
-            params: [
-                "environmentId": legacyEnvID,
-                "memorySpaceId": spaceID,
-                "memoryId": memoryID,
-            ],
-            machines: [legacyMachine],
-            client: client
-        )
+        client.accessSnapshotOverride[legacyEnvID] = fullAccess
+        let route = detailRoute(client: client)
         await route.load()
         defer { route.stop() }
 
@@ -326,21 +309,8 @@ struct SettingsMemoryRound2ReviewFixesTests {
     @Test func silentLegacyConversationSettingsStreamDoesNotStallLoadDeepLinksOrPermissions() async throws {
         let client = ControlledMemoryTestClient()
         client.silentLegacyConversationSettingsStream = true
-        client.accessSnapshotOverride[legacyEnvID] = GoatCoreLegacyMemoryAccessSnapshot(
-            authenticated: true,
-            permissions: ["memory:read", "memory:write", "settings:write"],
-            proxiedByHub: false,
-            isGoat2Pen: false
-        )
-        let route = SettingsMemoryRouteViewModel(
-            params: [
-                "environmentId": legacyEnvID,
-                "memorySpaceId": spaceID,
-                "memoryId": memoryID,
-            ],
-            machines: [legacyMachine],
-            client: client
-        )
+        client.accessSnapshotOverride[legacyEnvID] = fullAccess
+        let route = detailRoute(client: client)
         defer { route.stop() }
 
         var finished = false
@@ -389,12 +359,7 @@ struct SettingsMemoryRound2ReviewFixesTests {
 
         let slowClient = ControlledMemoryTestClient()
         slowClient.silentLegacyConversationSettingsStream = true
-        slowClient.accessSnapshotOverride[legacyEnvID] = GoatCoreLegacyMemoryAccessSnapshot(
-            authenticated: true,
-            permissions: ["memory:read", "memory:write", "settings:write"],
-            proxiedByHub: false,
-            isGoat2Pen: false
-        )
+        slowClient.accessSnapshotOverride[legacyEnvID] = fullAccess
         let statusGate = StatusGate()
         slowClient.syncStatusHandler = { _, _ in
             try await withCheckedThrowingContinuation { cont in
@@ -402,11 +367,7 @@ struct SettingsMemoryRound2ReviewFixesTests {
             }
         }
 
-        let slowRoute = SettingsMemoryRouteViewModel(
-            params: ["environmentId": legacyEnvID],
-            machines: [legacyMachine],
-            client: slowClient
-        )
+        let slowRoute = slowClient.legacyRoute(on: legacyEnvID)
         let slowLoadTask = Task { @MainActor in
             await slowRoute.load()
         }

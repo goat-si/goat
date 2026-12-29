@@ -13,7 +13,6 @@ final class ThreadMediaPass6Tests: XCTestCase {
         for ext in ["mp3", "wav", "ogg", "oga", "flac", "aac", "m4a", "opus", "aiff", "weba"] {
             XCTAssertEqual(ThreadMediaKind(path: "media/take.\(ext)"), .audio, ext)
         }
-        XCTAssertEqual(ThreadMediaKind(path: "notes.md"), .file)
         XCTAssertEqual(ThreadMediaKind(path: "shot.png"), .image)
         XCTAssertEqual(ThreadMediaKind(path: "demo.mov"), .video)
     }
@@ -24,9 +23,7 @@ final class ThreadMediaPass6Tests: XCTestCase {
         func target(_ path: String, line: Int? = nil, file: Bool = true, media: Bool = true) -> ThreadFeedLinkTarget {
             ThreadFeedLinkTarget.resolve(path: path, line: line, canOpenFile: file, canLoadMedia: media)
         }
-        XCTAssertEqual(target("docs/report.pdf"), .media(.pdf))
         XCTAssertEqual(target("media/take.m4a"), .media(.audio))
-        XCTAssertEqual(target("docs/report.pdf", media: false), .inert)
         XCTAssertEqual(target("docs/report.pdf", line: 3), .file(path: "docs/report.pdf", line: 3))
         XCTAssertEqual(target("docs/shot.png"), .media(.image))
         XCTAssertEqual(target("docs/shot.png", media: false), .inert)

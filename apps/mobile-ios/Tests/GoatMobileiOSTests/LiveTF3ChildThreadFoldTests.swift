@@ -166,104 +166,90 @@ final class LiveTF3ChildThreadFoldTests: XCTestCase {
 
     // MARK: - 2. Default Collapsed Grouping, Lift, Cross-Machine, & Host Count Rollup
 
+    private func foldThread(
+        _ id: String,
+        title: String,
+        machine: (id: String, name: String) = ("env-mbp", "MacBook Pro"),
+        runState: ThreadRunState = .idle,
+        unreadCount: Int = 0,
+        isPinned: Bool = false,
+        status: ThreadListStatus = .ready,
+        updatedAt: Date,
+        lineageParentThreadID: String? = nil,
+        lineageRelationship: String? = nil,
+        parentThreadID: String? = nil,
+        launchOrigin: ThreadLaunchOrigin? = nil,
+        childCounts: ThreadChildCounts = .zero
+    ) -> ThreadSummary {
+        ThreadSummary(
+            id: id,
+            title: title,
+            projectName: "goat",
+            machineName: machine.name,
+            previewText: "",
+            runState: runState,
+            unreadCount: unreadCount,
+            isPinned: isPinned,
+            machineID: machine.id,
+            status: status,
+            updatedAt: updatedAt,
+            lineageParentThreadID: lineageParentThreadID,
+            lineageRelationship: lineageRelationship,
+            parentThreadID: parentThreadID,
+            launchOrigin: launchOrigin,
+            childCounts: childCounts
+        )
+    }
+
     func testChildrenCollapseUnderParentByDefaultAndRollUpHostCountsAndUrgency() throws {
         let t0 = Date(timeIntervalSince1970: 1_800_000_000)
-        let parent = ThreadSummary(
-            id: "env-mbp::thr_parent",
+        let parent = foldThread(
+            "env-mbp::thr_parent",
             title: "GOAT2GOAT",
-            projectName: "goat",
-            machineName: "MacBook Pro",
-            previewText: "",
-            runState: .idle,
-            unreadCount: 0,
-            isPinned: false,
-            machineID: "env-mbp",
-            status: .ready,
             updatedAt: t0,
             childCounts: ThreadChildCounts(running: 2, total: 10, needsYou: 1)
         )
-        let childDone = ThreadSummary(
-            id: "env-mbp::thr_c_done",
+        let childDone = foldThread(
+            "env-mbp::thr_c_done",
             title: "Done lane",
-            projectName: "goat",
-            machineName: "MacBook Pro",
-            previewText: "",
-            runState: .idle,
-            unreadCount: 0,
-            isPinned: false,
-            machineID: "env-mbp",
-            status: .ready,
             updatedAt: t0.addingTimeInterval(30),
             launchOrigin: ThreadLaunchOrigin(kind: "launch", threadID: "thr_parent", via: "thread_launch")
         )
-        let childRunning = ThreadSummary(
-            id: "env-mbp::thr_c_run",
+        let childRunning = foldThread(
+            "env-mbp::thr_c_run",
             title: "Running lane",
-            projectName: "goat",
-            machineName: "MacBook Pro",
-            previewText: "",
             runState: .running,
-            unreadCount: 0,
-            isPinned: false,
-            machineID: "env-mbp",
             status: .working,
             updatedAt: t0.addingTimeInterval(10),
             launchOrigin: ThreadLaunchOrigin(kind: "launch", threadID: "thr_parent", via: "thread_launch")
         )
-        let childNeedsYou = ThreadSummary(
-            id: "node-studio::thr_c_ask",
+        let childNeedsYou = foldThread(
+            "node-studio::thr_c_ask",
             title: "Remote approval lane",
-            projectName: "goat",
-            machineName: "mac-studio",
-            previewText: "",
+            machine: ("node-studio", "mac-studio"),
             runState: .needsApproval,
             unreadCount: 1,
-            isPinned: false,
-            machineID: "node-studio",
             status: .approval,
             updatedAt: t0.addingTimeInterval(5),
             launchOrigin: ThreadLaunchOrigin(kind: "launch", threadID: "thr_parent", environmentID: "env-mbp", via: "delegate_task")
         )
-        let childDirect = ThreadSummary(
-            id: "env-mbp::thr_c_direct",
+        let childDirect = foldThread(
+            "env-mbp::thr_c_direct",
             title: "Direct worker",
-            projectName: "goat",
-            machineName: "MacBook Pro",
-            previewText: "",
-            runState: .idle,
-            unreadCount: 0,
-            isPinned: false,
-            machineID: "env-mbp",
-            status: .ready,
             updatedAt: t0.addingTimeInterval(20),
             parentThreadID: "thr_parent"
         )
-        let forkThread = ThreadSummary(
-            id: "env-mbp::thr_fork",
+        let forkThread = foldThread(
+            "env-mbp::thr_fork",
             title: "Forked branch",
-            projectName: "goat",
-            machineName: "MacBook Pro",
-            previewText: "",
-            runState: .idle,
-            unreadCount: 0,
-            isPinned: false,
-            machineID: "env-mbp",
-            status: .ready,
             updatedAt: t0.addingTimeInterval(2),
             lineageParentThreadID: "thr_parent",
             lineageRelationship: "fork"
         )
-        let pinnedChild = ThreadSummary(
-            id: "env-mbp::thr_pinned_child",
+        let pinnedChild = foldThread(
+            "env-mbp::thr_pinned_child",
             title: "Pinned child stays top level",
-            projectName: "goat",
-            machineName: "MacBook Pro",
-            previewText: "",
-            runState: .idle,
-            unreadCount: 0,
             isPinned: true,
-            machineID: "env-mbp",
-            status: .ready,
             updatedAt: t0.addingTimeInterval(1),
             launchOrigin: ThreadLaunchOrigin(kind: "launch", threadID: "thr_parent", via: "thread_launch")
         )

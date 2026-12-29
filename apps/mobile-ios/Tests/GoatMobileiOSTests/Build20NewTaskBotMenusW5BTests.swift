@@ -235,23 +235,8 @@ final class Build20NewTaskBotMenusW5BTests: XCTestCase {
     }
 
     func testBotPickingBotSetsToChipAndUnknownTypedHandleRefusesSend() async throws {
-        let shuffle = GoatBotFullBot(
-            id: "env-1::bot-shuffle",
-            name: "셔플",
-            machineName: "Studio",
-            machineID: "env-1",
-            isConnected: true,
-            chats: [GoatBotChat(id: "chat-shuffle", title: "셔플")],
-            isMain: false
-        )
-        let main = GoatBotFullBot(
-            id: "env-1::bot-main",
-            name: "GOAT Bot",
-            machineName: "Studio",
-            machineID: "env-1",
-            isConnected: true,
-            chats: [GoatBotChat(id: "chat-main", title: "GOAT Bot")],
-            isMain: true,
+        let shuffle = W5BBots.shuffle
+        let main = W5BBots.main(
             modelState: GoatBotModelState(
                 providerID: "claude",
                 configuration: ComposerConfiguration(modelID: "claude-4", modelLabel: "Claude 4"),
@@ -512,15 +497,7 @@ final class Build20NewTaskBotMenusW5BTests: XCTestCase {
         XCTAssertNil(GoatBotPendingSendTargetBridge.shared.peek(clientKey: key))
 
         // Cross-bot send removes temporary optimistic bubble from source chat upon success
-        let main = GoatBotFullBot(
-            id: "env-1::bot-main", name: "GOAT Bot", machineName: "Studio", machineID: "env-1",
-            isConnected: true, chats: [GoatBotChat(id: "chat-main", title: "GOAT Bot")], isMain: true
-        )
-        let shuffle = GoatBotFullBot(
-            id: "env-1::bot-shuffle", name: "셔플", machineName: "Studio", machineID: "env-1",
-            isConnected: true, chats: [GoatBotChat(id: "chat-shuffle", title: "셔플")], isMain: false
-        )
-        let service = ScriptedGoatBotService(bots: [main, shuffle])
+        let service = ScriptedGoatBotService(bots: [W5BBots.main(), W5BBots.shuffle])
         let vm = await GoatBotFullTestHarness.loaded(service)
         let initialRowIDs = vm.rows.map(\.id)
         vm.composerText = "@셔플 요약해줘"
@@ -559,11 +536,7 @@ final class Build20NewTaskBotMenusW5BTests: XCTestCase {
     }
 
     func testCGateP12SingleBotUnknownHandleAndSlashSkillPrefix() async throws {
-        let singleMain = GoatBotFullBot(
-            id: "env-1::bot-main", name: "GOAT Bot", machineName: "Studio", machineID: "env-1",
-            isConnected: true, chats: [GoatBotChat(id: "chat-main", title: "GOAT Bot")], isMain: true
-        )
-        let service = ScriptedGoatBotService(bots: [singleMain])
+        let service = ScriptedGoatBotService(bots: [W5BBots.main()])
         let vm = await GoatBotFullTestHarness.loaded(service)
         vm.composerText = "@ghost hello"
         vm.sendWithComposerTriggers()
@@ -624,15 +597,7 @@ final class Build20NewTaskBotMenusW5BTests: XCTestCase {
         }
 
         // Failed cross-bot send: Edit restores "To <bot>" chip & removes bridge entry; Discard clears bridge entry
-        let main = GoatBotFullBot(
-            id: "env-1::bot-main", name: "GOAT Bot", machineName: "Studio", machineID: "env-1",
-            isConnected: true, chats: [GoatBotChat(id: "chat-main", title: "GOAT Bot")], isMain: true
-        )
-        let shuffle = GoatBotFullBot(
-            id: "env-1::bot-shuffle", name: "셔플", machineName: "Studio", machineID: "env-1",
-            isConnected: true, chats: [GoatBotChat(id: "chat-shuffle", title: "셔플")], isMain: false
-        )
-        let service = ScriptedGoatBotService(bots: [main, shuffle])
+        let service = ScriptedGoatBotService(bots: [W5BBots.main(), W5BBots.shuffle])
         await service.setError("send", GoatCoreError.rpcFailure(message: "temporary error"))
         let vm = await GoatBotFullTestHarness.loaded(service)
         vm.composerText = "@셔플 다시 보내기"
@@ -690,7 +655,34 @@ final class Build20NewTaskBotMenusW5BTests: XCTestCase {
     }
 }
 
-private final class W5BHeaderActionSpyClient: GoatCoreClientForwarding, GoatSecondarySettingsClientProtocol, GoatBotClientCalls, @unchecked Sendable {
+private enum W5BBots {
+    static func main(modelState: GoatBotModelState? = nil) -> GoatBotFullBot {
+        GoatBotFullBot(
+            id: "env-1::bot-main",
+            name: "GOAT Bot",
+            machineName: "Studio",
+            machineID: "env-1",
+            isConnected: true,
+            chats: [GoatBotChat(id: "chat-main", title: "GOAT Bot")],
+            isMain: true,
+            modelState: modelState
+        )
+    }
+
+    static var shuffle: GoatBotFullBot {
+        GoatBotFullBot(
+            id: "env-1::bot-shuffle",
+            name: "셔플",
+            machineName: "Studio",
+            machineID: "env-1",
+            isConnected: true,
+            chats: [GoatBotChat(id: "chat-shuffle", title: "셔플")],
+            isMain: false
+        )
+    }
+}
+
+private final class W5BHeaderActionSpyClient: GoatCoreClientForwarding, W5BSettingsSpy, GoatBotClientCalls, @unchecked Sendable {
     private let base = PreviewGoatCoreClient()
     private let spyLock = NSLock()
     private var _sentBotMessages: [(botID: String, chatID: String, text: String)] = []
@@ -702,55 +694,12 @@ private final class W5BHeaderActionSpyClient: GoatCoreClientForwarding, GoatSeco
         spyLock.withLock { _sentBotMessages }
     }
 
-    func rotateWebhookToken(environmentID: String, scheduledTaskID: String) async throws -> GoatScheduledTaskWebhookRotationResult {
-        throw GoatCoreError.coreBindingNotAttached(operation: "rotateWebhookToken")
-    }
-    func listWebhookDeliveries(environmentID: String, scheduledTaskID: String, deliveryID: String?) async throws -> [WebhookDeliveryRecord] { [] }
-    func replayWebhookDelivery(environmentID: String, scheduledTaskID: String, deliveryID: String) async throws -> WebhookDeliveryActionResult {
-        WebhookDeliveryActionResult(deliveryID: deliveryID)
-    }
-    func testWebhookTask(environmentID: String, scheduledTaskID: String, body: String?) async throws -> WebhookDeliveryActionResult {
-        WebhookDeliveryActionResult(deliveryID: "d1")
-    }
-    func listAppEventCatalog(environmentID: String) async throws -> [AppEventCatalogRecord] { [] }
-    func listAppEventAttempts(environmentID: String, scheduledTaskID: String) async throws -> [AppEventAttemptRecord] { [] }
-    func testAppEventTask(environmentID: String, scheduledTaskID: String, text: String?) async throws -> AppEventAttemptRecord {
-        AppEventAttemptRecord(id: "a1", taskID: scheduledTaskID, provider: "test", eventType: "test", receivedAt: "", outcome: "ok", summary: text)
-    }
     func listComputerUseApps(threadID: String) async throws -> ComputerUseAppsSnapshot {
         ComputerUseAppsSnapshot(threadID: threadID, apps: ["Safari"])
     }
-    func resumeComputerUse(environmentID: String) async throws -> ComputerUseControlSnapshot {
-        ComputerUseControlSnapshot(emergencyStopped: false, reason: nil, stoppedAtMs: nil)
-    }
-    func revokeComputerUseApp(threadID: String, app: String) async throws -> ComputerUseAppsSnapshot {
-        ComputerUseAppsSnapshot(threadID: threadID, apps: [])
-    }
-    func rescanGlobalSkills(environmentID: String, threadID: String?, cwd: String?, includeBuiltIn: Bool?) async throws -> GlobalSkillsInventorySnapshot {
-        GlobalSkillsInventorySnapshot(globalSkillsDir: "/skills", skills: [])
-    }
-    func listBotNotes(environmentID: String, botID: String) async throws -> BotNotesSnapshot {
-        BotNotesSnapshot(revision: "1", notes: [], truncated: false)
-    }
-    func writeBotNotes(environmentID: String, botID: String, text: String, expectedRevision: String?) async throws -> BotNotesSnapshot {
-        BotNotesSnapshot(revision: "2", notes: [], truncated: false)
-    }
-    func fleetUpdateCheck(environmentID: String, includeRuntimes: Bool?, force: Bool?, hosts: [String]?) async throws -> FleetUpdateCheckSnapshot {
-        FleetUpdateCheckSnapshot(checkedAt: "", checkingMore: false, timedOutHosts: [], hostErrorCount: 0, serverUpdateCount: 0, runtimeUpdateCount: 0)
-    }
 
     func goatBotList() async throws -> [GoatBotFullBot] {
-        [
-            GoatBotFullBot(
-                id: "env-1::bot-main",
-                name: "GOAT Bot",
-                machineName: "Studio",
-                machineID: "env-1",
-                isConnected: true,
-                chats: [GoatBotChat(id: "chat-main", title: "GOAT Bot")],
-                isMain: true
-            ),
-        ]
+        [W5BBots.main()]
     }
 
     func goatBotSend(botID: String, chatID: String, text: String, attachments: [ComposerAttachmentItem], clientKey: String) async throws {
@@ -760,7 +709,15 @@ private final class W5BHeaderActionSpyClient: GoatCoreClientForwarding, GoatSeco
     }
 }
 
-private final class W5BSectionErrorSpyClient: GoatSecondarySettingsClientProtocol, Sendable {
+private final class W5BSectionErrorSpyClient: W5BSettingsSpy {
+    func listComputerUseApps(threadID: String) async throws -> ComputerUseAppsSnapshot {
+        throw GoatCoreError.rpcFailure(message: "Computer Use unavailable")
+    }
+}
+
+private protocol W5BSettingsSpy: GoatSecondarySettingsClientProtocol {}
+
+private extension W5BSettingsSpy {
     func rotateWebhookToken(environmentID: String, scheduledTaskID: String) async throws -> GoatScheduledTaskWebhookRotationResult {
         throw GoatCoreError.coreBindingNotAttached(operation: "rotateWebhookToken")
     }
@@ -775,9 +732,6 @@ private final class W5BSectionErrorSpyClient: GoatSecondarySettingsClientProtoco
     func listAppEventAttempts(environmentID: String, scheduledTaskID: String) async throws -> [AppEventAttemptRecord] { [] }
     func testAppEventTask(environmentID: String, scheduledTaskID: String, text: String?) async throws -> AppEventAttemptRecord {
         AppEventAttemptRecord(id: "a1", taskID: scheduledTaskID, provider: "test", eventType: "test", receivedAt: "", outcome: "ok", summary: text)
-    }
-    func listComputerUseApps(threadID: String) async throws -> ComputerUseAppsSnapshot {
-        throw GoatCoreError.rpcFailure(message: "Computer Use unavailable")
     }
     func resumeComputerUse(environmentID: String) async throws -> ComputerUseControlSnapshot {
         ComputerUseControlSnapshot(emergencyStopped: false, reason: nil, stoppedAtMs: nil)

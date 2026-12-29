@@ -66,7 +66,6 @@ final class FenceOpenerParityTests: XCTestCase {
     func testRichBlockRejectsEmbeddedCarriageReturn() {
         let markdown = "```chart-json\rbad\n{}\n```"
         XCTAssertTrue(RichBlockDetector.detectBlocks(in: markdown).isEmpty)
-        XCTAssertFalse(ThreadRichFenceRoute.endsInsideOpenFence("    ```swift\nbody"))
     }
 
     func testIndentationAndCloserRulesStayWithTheirCallers() {

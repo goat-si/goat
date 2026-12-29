@@ -109,6 +109,16 @@ final class PagedLog: @unchecked Sendable {
     }
 }
 
+extension SlowNetHost {
+    func loadedScreen(log: PagedLog? = nil) async -> ThreadDetailViewModel {
+        if let log { bridge.inner.rpcStructuredResponder = { log.answer($0, $1) } }
+        let vm = screen()
+        await vm.load()
+        await vm.waitForLiveRefreshIdle()
+        return vm
+    }
+}
+
 /// Build 26: scrolling up reaches the first message of a thread, whatever lies between.
 @MainActor
 final class Build26ScrollUpPaginationTests: XCTestCase {
@@ -120,10 +130,7 @@ final class Build26ScrollUpPaginationTests: XCTestCase {
 
     private func open(_ log: PagedLog) async throws -> (SlowNetHost, ThreadDetailViewModel) {
         let host = try await SlowNetHost()
-        host.bridge.inner.rpcStructuredResponder = { log.answer($0, $1) }
-        let vm = host.screen()
-        await vm.load()
-        await vm.waitForLiveRefreshIdle()
+        let vm = await host.loadedScreen(log: log)
         return (host, vm)
     }
 
@@ -225,9 +232,7 @@ final class Build26ScrollUpPaginationTests: XCTestCase {
     func testATimeoutOffersARetryThatAsksForLess() async throws {
         let host = try await SlowNetHost()
         host.bridge.setLog(SlowNetHost.messages(1...400))
-        let vm = host.screen()
-        await vm.load()
-        await vm.waitForLiveRefreshIdle()
+        let vm = await host.loadedScreen()
         host.bridge.holdsOlderPages = true
         let loaded = await vm.loadOlderHistory()
         XCTAssertFalse(loaded)
@@ -304,9 +309,7 @@ final class Build26ScrollUpPaginationTests: XCTestCase {
     private func openWithAGap(pageTimeout: Duration) async throws -> (SlowNetHost, ThreadDetailViewModel) {
         let host = try await SlowNetHost()
         host.bridge.setLog(SlowNetHost.messages(1...900))
-        let vm = host.screen()
-        await vm.load()
-        await vm.waitForLiveRefreshIdle()
+        let vm = await host.loadedScreen()
         for _ in 0..<3 { await vm.loadOlderHistory() }
         host.client.threadOpens.timing.gapWait = .milliseconds(50)
         host.client.threadOpens.timing.pageTimeout = pageTimeout

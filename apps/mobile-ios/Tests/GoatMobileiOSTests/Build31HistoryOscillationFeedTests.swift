@@ -30,9 +30,7 @@ final class Build31HistoryOscillationFeedTests: XCTestCase {
         host.client.threadOpens.timing.pageTimeout = .seconds(20)
         host.sendCard(["status": "running", "activeRunId": "live"])
         host.bridge.setLog(Self.run(head, messageEvery: step))
-        let vm = host.screen()
-        await vm.load()
-        await vm.waitForLiveRefreshIdle()
+        let vm = await host.loadedScreen()
         let screen = try await Build30ThreadScreen(showing: vm, of: host)
         addTeardownBlock { @MainActor in screen.close() }
         return (host, screen)
