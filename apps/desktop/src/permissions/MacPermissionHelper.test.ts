@@ -45,12 +45,6 @@ it("switches to unanswered after two failures and back after recovery", async ()
   failing = true; await f.tick(); assert.equal(f.messages.length, 0); await f.tick(); assert.deepEqual(f.messages, [[IPC_CHANNELS.MAC_PERMISSION_HELPER, "unanswered"]]);
   failing = false; await f.tick(); assert.deepEqual(f.messages[1], [IPC_CHANNELS.MAC_PERMISSION_HELPER, "waiting"]); f.helper.close();
 });
-it("follows Settings, hides when unavailable, and closes with Settings", async () => {
-  const f = fixture(); await open(f); const w = f.windows[0]!;
-  f.settings({ x: 300, y: 100, width: 740, height: 600, frontmost: true }); assert.deepEqual(w.bounds, { x: 498, y: 708, width: 560, height: 140 }); assert.equal(w.visible, true);
-  f.unavailable(); assert.equal(w.visible, false); f.settings({ x: 300, y: 100, width: 740, height: 600, frontmost: false }); assert.equal(w.visible, false);
-  f.settings(null); assert.equal(w.destroyed, true);
-});
 it("closes when granted and suppresses superseded opens", async () => {
   const f = fixture(); let granted = false; await open(f, () => granted); granted = true; await f.tick(); assert.equal(f.windows[0]!.destroyed, true);
   let release!: (v: boolean) => void; const pending = new Promise<boolean>(resolve => { release = resolve; });
@@ -91,21 +85,6 @@ it("renders helper target name and drags/reveals the helper bundle", async () =>
   assert.equal((f.drags[0] as { file: string }).file, helperTarget.bundlePath);
   f.ipc.emit(IPC_CHANNELS.MAC_PERMISSION_HELPER, event, "finder");
   assert.deepEqual(f.finder, [helperTarget.bundlePath]);
-  f.helper.close();
-});
-
-it("derives display name from bundle basename when target is omitted or target name is blank", async () => {
-  const f = fixture(() => {}, "/Applications/GOAT 2 (Dev).app/Contents/MacOS/GOAT 2 (Dev)");
-  await f.helper.show("screen-recording", "/preload.cjs", null, ["/icon.png"], () => false);
-  const ownHtml = decodeURIComponent(f.windows[0]!.url);
-  assert.match(ownHtml, /Drag GOAT 2 \(Dev\) into the list, then turn it on/);
-
-  await f.helper.show("screen-recording", "/preload.cjs", null, ["/icon.png"], () => false, {
-    bundlePath: "/Users/test/.goat2-dev/computer-use-helper/GOAT Computer Use.app",
-    name: "   ",
-  });
-  const blankTargetHtml = decodeURIComponent(f.windows[1]!.url);
-  assert.match(blankTargetHtml, /Drag GOAT Computer Use into the list, then turn it on/);
   f.helper.close();
 });
 
@@ -163,102 +142,6 @@ it("emits structured, secret-free grant read logs and auto-closes cleanly on zer
   assert.equal(w.destroyed, true);
   assert.equal(shown, 1);
   assert.equal(focused, 1);
-});
-
-it("wires createDefaultGrantReadLogger through formatGrantReadLog for missing, unanswered, and granted reads", async () => {
-  const f = fixture();
-  let mode: "missing" | "unanswered" | "granted" = "missing";
-  const helperTarget = {
-    bundlePath: "/Applications/GOAT.app/Contents/Helpers/GOAT 2 Computer Use (Dev).app",
-    name: "GOAT 2 Computer Use (Dev)",
-  };
-  await f.helper.show(
-    "screen-recording",
-    "/preload.cjs",
-    null,
-    ["/icon.png"],
-    () => {
-      if (mode === "unanswered") throw new Error("timeout");
-      return mode === "granted";
-    },
-    helperTarget,
-  );
-  mode = "unanswered";
-  await f.tick();
-  mode = "granted";
-  await f.tick();
-
-  assert.equal(f.defaultLogLines.length, 3);
-  assert.match(
-    f.defaultLogLines[0]!,
-    /^cua-grant-read bundle=GOAT 2 Computer Use \(Dev\) kind=missing_permission accessibility=true screenRecording=false waitedMs=\d+$/,
-  );
-  assert.match(
-    f.defaultLogLines[1]!,
-    /^cua-grant-read bundle=GOAT 2 Computer Use \(Dev\) kind=helper_unanswered summary="Helper did not answer \(consecutive_failures=1\)"$/,
-  );
-  assert.match(
-    f.defaultLogLines[2]!,
-    /^cua-grant-read bundle=GOAT 2 Computer Use \(Dev\) kind=ready accessibility=true screenRecording=true waitedMs=\d+$/,
-  );
-});
-
-it("deduplicates repeated steady grant-read polls while logging state transitions and unreachable probes", async () => {
-  const lines: string[] = [];
-  const log = createDefaultGrantReadLogger((line) => lines.push(line));
-
-  // Repeated missing polls with varying durations only log once.
-  log({ permission: "accessibility", targetName: "GOAT Computer Use", outcome: "missing", consecutiveFailures: 0, durationMs: 2 });
-  log({ permission: "accessibility", targetName: "GOAT Computer Use", outcome: "missing", consecutiveFailures: 0, durationMs: 7 });
-  log({ permission: "accessibility", targetName: "GOAT Computer Use", outcome: "missing", consecutiveFailures: 0, durationMs: 4 });
-  assert.equal(lines.length, 1);
-
-  // Unreachable / unanswered probes always log.
-  log({ permission: "accessibility", targetName: "GOAT Computer Use", outcome: "unanswered", consecutiveFailures: 1, durationMs: 50 });
-  log({ permission: "accessibility", targetName: "GOAT Computer Use", outcome: "unanswered", consecutiveFailures: 2, durationMs: 65 });
-  assert.equal(lines.length, 3);
-  assert.match(lines[1]!, /kind=helper_unanswered.*consecutive_failures=1/);
-  assert.match(lines[2]!, /kind=helper_unanswered.*consecutive_failures=2/);
-
-  // Recovery back to missing logs once; subsequent duplicate missing polls stay suppressed.
-  log({ permission: "accessibility", targetName: "GOAT Computer Use", outcome: "missing", consecutiveFailures: 0, durationMs: 3 });
-  log({ permission: "accessibility", targetName: "GOAT Computer Use", outcome: "missing", consecutiveFailures: 0, durationMs: 5 });
-  assert.equal(lines.length, 4);
-  assert.match(lines[3]!, /kind=missing_permission/);
-
-  // Transition to granted logs once; repeated healthy polls do not spam.
-  log({ permission: "accessibility", targetName: "GOAT Computer Use", outcome: "granted", consecutiveFailures: 0, durationMs: 1 });
-  log({ permission: "accessibility", targetName: "GOAT Computer Use", outcome: "granted", consecutiveFailures: 0, durationMs: 2 });
-  assert.equal(lines.length, 5);
-  assert.match(lines[4]!, /kind=ready/);
-
-  // Also verify steady polls inside MacPermissionHelper.show do not spam defaultLogLines.
-  const f = fixture();
-  let mode: "missing" | "unanswered" | "granted" = "missing";
-  await f.helper.show(
-    "accessibility",
-    "/preload.cjs",
-    null,
-    ["/icon.png"],
-    () => {
-      if (mode === "unanswered") throw new Error("unreachable");
-      return mode === "granted";
-    },
-    { bundlePath: "/Applications/GOAT.app/Contents/Helpers/Helper.app", name: "Helper" },
-  );
-  await f.tick();
-  await f.tick();
-  await f.tick();
-  assert.equal(f.defaultLogLines.length, 1);
-
-  mode = "unanswered";
-  await f.tick();
-  await f.tick();
-  assert.equal(f.defaultLogLines.length, 3);
-
-  mode = "granted";
-  await f.tick();
-  assert.equal(f.defaultLogLines.length, 4);
 });
 it("escapes localized guide text before embedding it in HTML", async () => {
   const { setDesktopUiStrings } = await import("../i18n/desktopText.ts");

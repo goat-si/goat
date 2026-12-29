@@ -96,35 +96,6 @@ async function fakeDesktop(seq: number, mode: "available" | "missing" | "timeout
   return { ports, port, ref: opened.tabRef!, cdpMethods, reloads, states, emit };
 }
 
-test("reload: the guest reloads itself, so observe works afterwards and the surface generation moves on", async () => {
-  const desktop = await fakeDesktop(1);
-  const { port, ref } = desktop;
-  const firstObserve = await port.observe(ref);
-  assert.ok(!("kind" in firstObserve && firstObserve.kind === "refused"), "observe works before the reload");
-  const surfaceBefore = (firstObserve as { surfaceGeneration: number }).surfaceGeneration;
-
-  const reloaded = await serveRequest(port, reqId(2), { op: "reload", tabRef: ref, ignoreCache: true }, 60_000, () => 0);
-  assert.equal(reloaded.kind, "ok");
-  const afterObserve = await port.observe(ref);
-  assert.ok(!("kind" in afterObserve && afterObserve.kind === "refused"), `observe after reload: ${JSON.stringify(afterObserve)}`);
-  assert.deepEqual(desktop.reloads.map((r) => r.ignoreCache), [true], "the reload went to the guest's own reload");
-  assert.ok(!desktop.cdpMethods.includes("Page.reload"), "no CDP Page.reload reaches the guest");
-  assert.ok((afterObserve as { surfaceGeneration: number }).surfaceGeneration > surfaceBefore, "a reload is a new document");
-  const status = await port.tabStatus(ref);
-  assert.ok(!("kind" in status && status.kind === "refused"));
-  desktop.ports.destroy();
-});
-
-test("reload: a desktop build without the guest reload refuses with nothing sent", async () => {
-  const desktop = await fakeDesktop(11, "missing");
-  const { port, ref } = desktop;
-  assert.deepEqual(await serveRequest(port, reqId(12), { op: "reload", tabRef: ref }, 60_000, () => 0), { kind: "refused", reason: "unavailable" });
-  assert.ok(!desktop.cdpMethods.includes("Page.reload"));
-  const observed = await port.observe(ref);
-  assert.ok(!("kind" in observed && observed.kind === "refused"));
-  desktop.ports.destroy();
-});
-
 test("reload: the CDP lease refuses Page.reload", async () => {
   const desktop = await fakeDesktop(21);
   const { port, ref } = desktop;

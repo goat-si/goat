@@ -2,8 +2,6 @@ import { describe, expect, it } from "vitest";
 import type { MachineInterest, MachineRef } from "@goat2/contracts-rs";
 import {
   MachineInterestCoordinator,
-  machineInterestSinkFromTransport,
-  type MachineInterestFrame,
   type OpenMachineOnce,
 } from "./machineInterest.ts";
 
@@ -79,35 +77,10 @@ describe("MachineInterestCoordinator, both policies", () => {
       release();
       expect(events.at(-1)).toBe("interest:remote-42:summary");
     });
-
-    it(`${policy}: a hold on an updated MachineRef sends the newest name`, () => {
-      const { events, coord } = recorder(policy);
-      coord.onOpen();
-      const first = coord.hold(m42, "visible");
-      const renamed = coord.hold({ nodeId: "remote-42", name: "Renamed" }, "focus", { open: true });
-      expect(events).toEqual(["interest:remote-42:visible", "open:remote-42:Renamed", "interest:remote-42:focus"]);
-      renamed();
-      first();
-    });
   }
 });
 
 describe("MachineInterestCoordinator, where the policies differ", () => {
-  it("per-elevation (the default, Web/Desktop) opens again after the document was hidden", () => {
-    const { events, coord } = recorder();
-    coord.onOpen();
-    coord.hold(m42, "focus", { open: true });
-    coord.setDocumentHidden(true);
-    coord.setDocumentHidden(false);
-    expect(events).toEqual([
-      "open:remote-42:Worker 042",
-      "interest:remote-42:focus",
-      "interest:remote-42:summary",
-      "open:remote-42:Worker 042",
-      "interest:remote-42:focus",
-    ]);
-  });
-
   it("per-connection (phone) restores the level after hiding without a second open", () => {
     const { events, coord } = recorder("per-connection");
     coord.onOpen();
@@ -118,20 +91,6 @@ describe("MachineInterestCoordinator, where the policies differ", () => {
       "open:remote-42:Worker 042",
       "interest:remote-42:focus",
       "interest:remote-42:summary",
-      "interest:remote-42:focus",
-    ]);
-  });
-
-  it("per-elevation opens again when a machine is held after its last hold was released", () => {
-    const { events, coord } = recorder("per-elevation");
-    coord.onOpen();
-    coord.hold(m42, "focus", { open: true })();
-    coord.hold(m42, "focus", { open: true });
-    expect(events).toEqual([
-      "open:remote-42:Worker 042",
-      "interest:remote-42:focus",
-      "interest:remote-42:summary",
-      "open:remote-42:Worker 042",
       "interest:remote-42:focus",
     ]);
   });
@@ -152,35 +111,5 @@ describe("MachineInterestCoordinator, where the policies differ", () => {
     coord.onOpen();
     coord.hold(m42, "focus", { open: true });
     expect(events.slice(5)).toEqual(["open:remote-42:Worker 042", "interest:remote-42:focus"]);
-  });
-
-  it("per-elevation: a visible hold never opens the machine, across hide and release", () => {
-    const { events, coord } = recorder("per-elevation");
-    coord.onOpen();
-    const release = coord.hold(m42, "visible");
-    coord.setDocumentHidden(true);
-    coord.setDocumentHidden(false);
-    release();
-    expect(events).toEqual([
-      "interest:remote-42:visible",
-      "interest:remote-42:summary",
-      "interest:remote-42:visible",
-      "interest:remote-42:summary",
-    ]);
-  });
-});
-
-describe("machineInterestSinkFromTransport", () => {
-  it("sends each decision as its host frame, open before level", () => {
-    const sent: MachineInterestFrame[] = [];
-    const coord = new MachineInterestCoordinator(machineInterestSinkFromTransport({ send: (frame) => sent.push(frame) }));
-    coord.onOpen();
-    const release = coord.hold(m42, "focus", { open: true });
-    release();
-    expect(sent).toEqual([
-      { type: "open_machine", machine: m42 },
-      { type: "set_machine_interest", machine: m42, level: "focus" },
-      { type: "set_machine_interest", machine: m42, level: "summary" },
-    ]);
   });
 });

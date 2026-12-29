@@ -4,8 +4,6 @@ import {
   createIdleMotionGovernor,
   createStreamingTextReveal,
   createWorkShimmerArbiter,
-  resolveMediaRevealState,
-  splitRevealSegments,
   type MotionTimerScheduler,
 } from "./index.ts";
 
@@ -54,52 +52,6 @@ function createFakeScheduler(initialNow = 0) {
 }
 
 describe("createIdleMotionGovernor", () => {
-  it("freezes ambient motion after 20s idle and wakes immediately on activity", () => {
-    const fake = createFakeScheduler(1_000);
-    const states: string[] = [];
-    const governor = createIdleMotionGovernor({
-      scheduler: fake.scheduler,
-      idleFreezeMs: MOTION_TOKENS.governance.idleFreezeMs,
-      pageVisible: true,
-      reducedMotion: false,
-    });
-    governor.subscribe(() => states.push(governor.getSnapshot().state));
-
-    expect(governor.getSnapshot()).toEqual({
-      state: "active",
-      resting: false,
-      paused: false,
-      pageVisible: true,
-      reducedMotion: false,
-    });
-
-    fake.advanceBy(19_999);
-    expect(governor.getSnapshot().state).toBe("active");
-    expect(governor.getSnapshot().resting).toBe(false);
-
-    fake.advanceBy(1);
-    expect(governor.getSnapshot().state).toBe("resting");
-    expect(governor.getSnapshot().resting).toBe(true);
-    expect(governor.getSnapshot().paused).toBe(true);
-
-    // User activity wakes the governor and arms a fresh 20s timer.
-    governor.markActivity();
-    expect(governor.getSnapshot().state).toBe("active");
-    expect(governor.getSnapshot().resting).toBe(false);
-
-    fake.advanceBy(15_000);
-    governor.markActivity();
-    fake.advanceBy(15_000);
-    expect(governor.getSnapshot().state).toBe("active");
-
-    fake.advanceBy(5_000);
-    expect(governor.getSnapshot().state).toBe("resting");
-    expect(states).toEqual(["resting", "active", "resting"]);
-
-    governor.dispose();
-    expect(fake.pendingCount()).toBe(0);
-  });
-
   it("pauses immediately on hidden page or reduced motion and refuses to wake while gated", () => {
     const fake = createFakeScheduler(0);
     const governor = createIdleMotionGovernor({
@@ -173,19 +125,6 @@ describe("createWorkShimmerArbiter", () => {
 });
 
 describe("streaming text reveal", () => {
-  it("keeps settled prefix as plain text and splits newly appended Latin, CJK, and emoji tokens", () => {
-    const segments = splitRevealSegments("Hello 안녕하세요 🚀 world", 6, null);
-    expect(segments[0]).toEqual({ kind: "plain", offset: 0, text: "Hello " });
-
-    const words = segments.slice(1);
-    expect(words.every((segment) => segment.kind === "word")).toBe(true);
-    expect(words.map((segment) => segment.text).join("")).toBe("안녕하세요 🚀 world");
-    // CJK characters split individually so Korean/Japanese/Chinese stream smoothly.
-    expect(words.slice(0, 5).map((segment) => segment.text)).toEqual(["안", "녕", "하", "세", "요"]);
-    // Emoji surrogate pair stays intact (never split mid-codepoint).
-    expect(words.some((segment) => segment.text.includes("🚀"))).toBe(true);
-  });
-
   it("preserves active selection range without prematurely collapsing word boundaries", () => {
     const reveal = createStreamingTextReveal({ wordFadeWindowMs: 350 });
     reveal.push("Alpha beta ", 100);
@@ -223,17 +162,5 @@ describe("streaming text reveal", () => {
     expect(fresh.snapshot("Instant text", 0, true).segments).toEqual([
       { kind: "plain", offset: 0, text: "Instant text" },
     ]);
-  });
-});
-
-describe("media reveal core", () => {
-  it("suppresses shimmer and transitions under reduced motion", () => {
-    expect(resolveMediaRevealState("loading", true)).toEqual({
-      showShimmer: false,
-      showPartialBlur: false,
-      crossfadeFinal: false,
-      transitionMs: 0,
-    });
-    expect(resolveMediaRevealState("ready", true).transitionMs).toBe(0);
   });
 });

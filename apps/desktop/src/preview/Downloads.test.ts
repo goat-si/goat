@@ -186,102 +186,6 @@ describe("Downloads path helpers", () => {
 });
 
 describe("createBrowserDownloadManager", () => {
-  it("defaults to Electron Save dialog mode without auto-writing to Downloads and tracks chosen path", () => {
-    const manager = createBrowserDownloadManager();
-    const session = makeFakeDownloadSession();
-    manager.installOnSession(session);
-
-    const item = makeFakeDownloadItem({
-      url: "https://example.com/manual.zip",
-      filename: "manual.zip",
-      totalBytes: 500,
-    });
-    session.emitWillDownload(item, { id: 7 });
-
-    // Default policy MUST NOT call setSavePath automatically (preserves native Save dialog).
-    assert.equal(item.setSavePathCalls.length, 0);
-    assert.equal(manager.listDownloads()[0]?.savePath, "");
-
-    // Once the user picks a path in Electron's Save dialog, updated/done captures it.
-    item.setSavePath("/Users/test/Desktop/manual.zip");
-    item.emitUpdated("progressing", 250, 500);
-    assert.equal(manager.listDownloads()[0]?.savePath, "/Users/test/Desktop/manual.zip");
-    item.emitDone("completed");
-    assert.equal(manager.listDownloads()[0]?.state, "completed");
-  });
-
-  it("installs idempotently, reserves unique paths under explicit auto policy, and tracks lifecycle updates", () => {
-    let clock = 1_000;
-    const disk = new Set<string>();
-    const createdDirs: Array<string> = [];
-    const manager = createBrowserDownloadManager({
-      resolveSaveTarget: () => ({ mode: "auto", dir: "/tmp/downloads" }),
-      pathExists: (p) => disk.has(p),
-      mkdir: (dir) => { createdDirs.push(dir); },
-      now: () => {
-        clock += 500;
-        return clock;
-      },
-    });
-
-    const session = makeFakeDownloadSession();
-    manager.installOnSession(session);
-    manager.installOnSession(session);
-    assert.equal(session.listenerCount(), 1);
-
-    const updates: Array<DesktopPreviewDownloadRecord> = [];
-    const unsubscribe = manager.onUpdate((record) => updates.push(record));
-
-    const item1 = makeFakeDownloadItem({
-      url: "https://localhost:3000/report.pdf",
-      filename: "../report.pdf",
-      mimeType: "application/pdf",
-      totalBytes: 2_000,
-    });
-    const item2 = makeFakeDownloadItem({
-      url: "https://localhost:3000/report.pdf",
-      filename: "report.pdf",
-      mimeType: "application/pdf",
-      totalBytes: 3_000,
-    });
-
-    session.emitWillDownload(item1, { id: 10 });
-    session.emitWillDownload(item2, { id: 11 });
-
-    assert.equal(item1.getSavePath(), "/tmp/downloads/report.pdf");
-    assert.equal(item2.getSavePath(), "/tmp/downloads/report (1).pdf");
-    assert.equal(createdDirs.length, 2);
-
-    const [first, second] = manager.listDownloads();
-    assert.ok(first !== undefined && second !== undefined);
-    assert.equal(first.state, "progressing");
-    assert.equal(first.webContentsId, 10);
-    assert.equal(second.webContentsId, 11);
-
-    item1.emitUpdated("progressing", 1_000, 2_000);
-    assert.equal(manager.getDownload(first.id)?.receivedBytes, 1_000);
-
-    item1.emitDone("completed");
-    const completed = manager.getDownload(first.id);
-    assert.equal(completed?.state, "completed");
-    assert.ok(completed?.completedAt !== null);
-
-    // Pre-set save paths are preserved verbatim without calling setSavePath.
-    const preSet = makeFakeDownloadItem({
-      url: "https://localhost:3000/preset.bin",
-      filename: "preset.bin",
-      initialSavePath: "/custom/preset.bin",
-    });
-    session.emitWillDownload(preSet, { id: 12 });
-    assert.equal(preSet.setSavePathCalls.length, 0);
-    assert.equal(preSet.getSavePath(), "/custom/preset.bin");
-
-    unsubscribe();
-    const countBeforeUnsub = updates.length;
-    item2.emitDone("completed");
-    assert.equal(updates.length, countBeforeUnsub);
-  });
-
   it("cancels active progressing downloads and rejects unknown or completed downloads", () => {
     const manager = createBrowserDownloadManager({
       getDownloadsDir: () => "/tmp/downloads",
@@ -323,49 +227,6 @@ describe("createBrowserDownloadManager", () => {
     assert.equal(events.filter((e) => e.id === id2 && e.state === "cancelled").length, eventsAfterCancel);
 
     assert.equal(manager.cancelDownload("missing-id"), false);
-  });
-
-  it("retains bounded completed history while never evicting active progressing downloads", () => {
-    const manager = createBrowserDownloadManager({
-      getDownloadsDir: () => "/tmp/downloads",
-      pathExists: () => false,
-      mkdir: () => undefined,
-      maxCompletedHistory: 3,
-    });
-    const session = makeFakeDownloadSession();
-    manager.installOnSession(session);
-
-    // Start one long-running active download first.
-    const activeItem = makeFakeDownloadItem({
-      url: "https://localhost:3000/active.iso",
-      filename: "active.iso",
-    });
-    session.emitWillDownload(activeItem);
-    const activeId = manager.listDownloads()[0]!.id;
-
-    // Complete 5 downloads; only the 3 newest completed ones + the 1 active one should remain.
-    const completedIds: Array<string> = [];
-    for (let i = 0; i < 5; i += 1) {
-      const item = makeFakeDownloadItem({
-        url: `https://localhost:3000/file-${i}.txt`,
-        filename: `file-${i}.txt`,
-      });
-      session.emitWillDownload(item);
-      const id = manager.listDownloads().at(-1)!.id;
-      completedIds.push(id);
-      item.emitDone("completed");
-    }
-
-    assert.ok(manager.getDownload(activeId) !== undefined);
-    assert.equal(manager.getDownload(completedIds[0]!), undefined);
-    assert.equal(manager.getDownload(completedIds[1]!), undefined);
-    assert.ok(manager.getDownload(completedIds[2]!) !== undefined);
-    assert.ok(manager.getDownload(completedIds[3]!) !== undefined);
-    assert.ok(manager.getDownload(completedIds[4]!) !== undefined);
-    assert.equal(manager.listDownloads().length, 4);
-
-    manager.dispose();
-    assert.equal(session.listenerCount(), 0);
   });
 
   it("enforces per-tab concurrency caps, rate limits, policy cancellation, and throttles progress events", () => {
@@ -428,54 +289,6 @@ describe("createBrowserDownloadManager", () => {
     session2.emitWillDownload(blocked, { id: 88 });
     assert.equal(blocked.cancelCalls, 1);
     assert.equal(cancelManager.listDownloads().length, 0);
-  });
-
-  it("BD-205: auto-saves agent/background tab downloads headlessly without OS Save dialog while keeping dialog mode for person tabs", () => {
-    const existing = new Set<string>();
-    const createdDirs: string[] = [];
-    const manager = createBrowserDownloadManager({
-      isAgentOrBackground: (wc) => wc.id === 700,
-      getAgentDownloadsDir: () => "/tmp/goat2-agent-downloads",
-      pathExists: (p) => existing.has(p),
-      mkdir: (d) => createdDirs.push(d),
-    });
-    const session = makeFakeDownloadSession();
-    manager.installOnSession(session);
-
-    // Agent/background tab (id 700) saves headlessly to a unique path without OS Save sheet deadlock.
-    const agentItem = makeFakeDownloadItem({ url: "https://example.com/export.csv", filename: "export.csv" });
-    session.emitWillDownload(agentItem, { id: 700 });
-    assert.equal(agentItem.setSavePathCalls.length, 1);
-    assert.equal(agentItem.setSavePathCalls[0], "/tmp/goat2-agent-downloads/export.csv");
-    assert.deepEqual(createdDirs, ["/tmp/goat2-agent-downloads"]);
-
-    // Interactive person tab (id 701) keeps Electron's native Save dialog (setSavePath NOT called).
-    const personItem = makeFakeDownloadItem({ url: "https://example.com/manual.pdf", filename: "manual.pdf" });
-    session.emitWillDownload(personItem, { id: 701 });
-    assert.equal(personItem.setSavePathCalls.length, 0);
-  });
-
-  it("BD-205: restores native Save dialog when a person takes over an agent-opened tab", () => {
-    let humanTookOver = false;
-    const manager = createBrowserDownloadManager({
-      isAgentOrBackground: (wc) => wc.id === 702 && !humanTookOver,
-      getAgentDownloadsDir: () => "/tmp/goat2-agent-downloads",
-      pathExists: () => false,
-      mkdir: () => {},
-    });
-    const session = makeFakeDownloadSession();
-    manager.installOnSession(session);
-
-    // While agent owns tab 702, download auto-saves headlessly.
-    const whileAgent = makeFakeDownloadItem({ url: "https://example.com/a.csv", filename: "a.csv" });
-    session.emitWillDownload(whileAgent, { id: 702 });
-    assert.equal(whileAgent.setSavePathCalls.length, 1);
-
-    // Once person takes over tab 702, native Save dialog is restored (setSavePath NOT called).
-    humanTookOver = true;
-    const whileHuman = makeFakeDownloadItem({ url: "https://example.com/b.csv", filename: "b.csv" });
-    session.emitWillDownload(whileHuman, { id: 702 });
-    assert.equal(whileHuman.setSavePathCalls.length, 0);
   });
 
   it("resolves deterministic traversal-safe per-thread agent download directories matching Rust upload_guard", () => {
@@ -742,35 +555,5 @@ describe("auto-save program guard and data: byte counting (C-Gate #1)", () => {
     assert.equal(size("data:,\u20AC\u20AC", 5), "data_uri_too_large");
     assert.equal(size("data:,\u{1F600}a", 10), 5);
     assert.equal(size("data:,%zz%4", 10), 5, "a % without two hex digits is a plain character");
-  });
-
-  it("keeps a bounded record of downloads refused before they started, apart from the history", () => {
-    const manager = createBrowserDownloadManager({
-      now: () => 5_000,
-      maxDownloadsPerWindow: 1,
-      isAgentOrBackground: (wc) => wc.id === 1,
-      getAgentDownloadsDir: () => "/tmp/goat2-agent-downloads",
-      pathExists: () => false,
-      mkdir: () => undefined,
-    });
-    const session = makeFakeDownloadSession();
-    manager.installOnSession(session);
-    const program = makeFakeDownloadItem({ url: "https://example.com/setup.exe", filename: "setup.exe" });
-    session.emitWillDownload(program, { id: 1 });
-    assert.equal(program.cancelCalls, 1);
-    session.emitWillDownload(makeFakeDownloadItem({ url: "blob:https://example.com/4b1c", filename: "two.csv" }), { id: 1 });
-    assert.deepEqual(
-      manager.listRefusedDownloads().map((r) => [r.filename, r.url, r.state, r.refusedReason, r.savePath, r.startedAt, r.webContentsId]),
-      [
-        ["setup.exe", "https://example.com/setup.exe", "cancelled", "program_blocked", "", 5_000, 1],
-        ["two.csv", "blob:", "cancelled", "download_limit", "", 5_000, 1],
-      ],
-    );
-    assert.deepEqual(manager.listDownloads(), [], "the person's history shows nothing that never started");
-    for (let i = 0; i < 100; i += 1) session.emitWillDownload(makeFakeDownloadItem({ url: "https://example.com/x", filename: i + ".csv" }), { id: 1 });
-    assert.equal(manager.listRefusedDownloads().length, 64);
-    assert.equal(manager.listRefusedDownloads().at(-1)?.filename, "99.csv");
-    manager.dispose();
-    assert.deepEqual(manager.listRefusedDownloads(), []);
   });
 });

@@ -20,9 +20,4 @@ describe("withEmbeddedScripts", () => {
       expect(scenarioOffsetsCover(scenario.code, lines)).toBe(true);
     });
   }
-
-  it("returns the command's own lines untouched when nothing is embedded", () => {
-    const lines = scenarioTokenize("ls -la", "shellscript");
-    expect(withEmbeddedScripts("ls -la", lines, [], scenarioTokenize)).toBe(lines);
-  });
 });

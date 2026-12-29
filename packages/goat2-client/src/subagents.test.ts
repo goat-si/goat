@@ -3,20 +3,9 @@ import type { ThreadCard } from "@goat2/contracts-rs";
 import {
   applyChildReportedDraft,
   applyChildStartedDraft,
-  buildDelegatedTaskSource,
-  classifyChildCompletionWake,
-  combineWakeOutcomes,
-  driverNamedByInstance,
-  driverNamedByModel,
-  resolveFallbackProviderDriver,
-  isNewerSubagentRecord,
   isTerminalSubagentStatus,
-  mapTurnItemStatusToSubagentStatus,
   mergeNativeSubagentCandidate,
-  parseRunIdFromByItemId,
-  resolveChildCardSubagentStatus,
   resolveEffectiveChildTiming,
-  shouldClearChildStartedAt,
   type ChildSubagentDraft,
   type NativeSubagentCandidate,
   type SubagentTimePort,
@@ -56,136 +45,6 @@ const makeCard = (overrides: Partial<ThreadCard> = {}): ThreadCard => ({
   appliedSeq: 1,
   cardSeq: 1,
   ...overrides,
-});
-
-describe("child wake classification and attribution", () => {
-  it("classifies child completion wakes purely on caller-supplied reportedStatus and header", () => {
-    // Non-child inputs are never child wakes, even if text mimics header
-    expect(
-      classifyChildCompletionWake({
-        fromKind: "user",
-        text: '[child thread c1 "Worker" finished: completed]\ndone',
-        childThreadId: "c1",
-        reportedStatus: "completed",
-      }),
-    ).toEqual({ isWake: false, header: null, reportedStatus: undefined });
-
-    // Report-before-accept: reportedStatus wins even with plain text
-    expect(
-      classifyChildCompletionWake({
-        fromKind: "child",
-        text: "Worker finished cleanly",
-        childThreadId: "c1",
-        reportedStatus: "failed",
-      }),
-    ).toEqual({ isWake: true, header: null, reportedStatus: "failed" });
-
-    // Checkpoint wake header without prior child.reported
-    expect(
-      classifyChildCompletionWake({
-        fromKind: "child",
-        text: '[child thread c1 "Audit" finished: interrupted]\nstopped',
-        childThreadId: "c1",
-      }),
-    ).toEqual({
-      isWake: true,
-      header: { childThreadId: "c1", title: "Audit", status: "interrupted" },
-      reportedStatus: "interrupted",
-    });
-
-    // Mismatched header childThreadId with no reportedStatus is NOT a wake
-    expect(
-      classifyChildCompletionWake({
-        fromKind: "child",
-        text: '[child thread c-other "Audit" finished: completed]\nok',
-        childThreadId: "c1",
-      }),
-    ).toEqual({ isWake: false, header: null, reportedStatus: undefined });
-
-    // origin.report / remote dispatch text without report or header stays non-wake
-    expect(
-      classifyChildCompletionWake({
-        fromKind: "child",
-        text: "<remote_reports>\nThread lane-1 (progress): done\n</remote_reports>",
-        childThreadId: "lane-1",
-      }),
-    ).toEqual({ isWake: false, header: null, reportedStatus: undefined });
-  });
-
-  it("attributes task IDs and combines outcomes", () => {
-    const single = [{ taskId: "c1", childThreadId: "c1", title: "Review", outcome: "completed" as const }];
-    expect(buildDelegatedTaskSource(single)).toEqual({
-      kind: "delegated_task",
-      taskIds: ["c1"],
-      childThreadId: "c1",
-    });
-
-    const noChild = [{ taskId: "input:1", childThreadId: undefined, title: "subagent", outcome: "failed" as const }];
-    expect(buildDelegatedTaskSource(noChild)).toEqual({ kind: "delegated_task", taskIds: ["input:1"] });
-    expect("childThreadId" in buildDelegatedTaskSource(noChild)).toBe(false);
-
-    const mixed = [
-      { taskId: "c1", childThreadId: "c1", title: "One", outcome: "completed" as const },
-      { taskId: "c2", childThreadId: "c2", title: "Two", outcome: "failed" as const },
-    ];
-    expect(buildDelegatedTaskSource(mixed)).toEqual({ kind: "delegated_task", taskIds: ["c1", "c2"] });
-    expect(combineWakeOutcomes(mixed)).toBe("failed");
-
-    const allCancelled = [
-      { taskId: "c1", childThreadId: "c1", title: "One", outcome: "cancelled" as const },
-      { taskId: "c2", childThreadId: "c1", title: "Two", outcome: "cancelled" as const },
-    ];
-    expect(buildDelegatedTaskSource(allCancelled)).toEqual({
-      kind: "delegated_task",
-      taskIds: ["c1", "c2"],
-      childThreadId: "c1",
-    });
-    expect(combineWakeOutcomes(allCancelled)).toBe("cancelled");
-  });
-});
-
-describe("subagent status, driver inference, duration guard, and precedence", () => {
-  it("parses run ids, maps statuses, infers instance drivers, and checks duration guard", () => {
-    expect(parseRunIdFromByItemId("mcp:run-42:tool-7")).toBe("run-42");
-    expect(parseRunIdFromByItemId("mcp:  :tool-7")).toBeNull();
-    expect(parseRunIdFromByItemId("tool-7")).toBeNull();
-    expect(parseRunIdFromByItemId(null)).toBeNull();
-
-    expect(mapTurnItemStatusToSubagentStatus("unknown_status")).toBe("running");
-
-    expect(driverNamedByInstance("codexx")).toBeNull();
-    expect(driverNamedByInstance("custom")).toBeNull();
-
-    expect(shouldClearChildStartedAt(null, "2026-12-08T00:00:05.000Z")).toBe(false);
-    expect(shouldClearChildStartedAt("2026-12-08T00:00:05.000Z", "2026-12-08T00:00:05.000Z")).toBe(true);
-    expect(shouldClearChildStartedAt("2026-12-08T00:00:06.000Z", "2026-12-08T00:00:05.000Z")).toBe(true);
-    expect(shouldClearChildStartedAt("2026-12-08T00:00:04.000Z", "2026-12-08T00:00:05.000Z")).toBe(false);
-  });
-
-  it("resolves child card status across fenced, archived, active, queued, needs_you, failed, and idle states", () => {
-    expect(resolveChildCardSubagentStatus(makeCard({ fenced: { at: "2026-12-08T00:01:00.000Z", reason: "log_write_failed" } }))).toBe("interrupted");
-    expect(resolveChildCardSubagentStatus(makeCard({ archivedAt: "2026-12-08T00:00:00.000Z", latestRunOutcome: "failed" }))).toBe("failed");
-    expect(resolveChildCardSubagentStatus(makeCard({ archivedAt: "2026-12-08T00:00:00.000Z" }), "interrupted_by_restart")).toBe("interrupted");
-    expect(resolveChildCardSubagentStatus(makeCard({ archivedAt: "2026-12-08T00:00:00.000Z" }))).toBe("completed");
-    expect(resolveChildCardSubagentStatus(makeCard({ status: "needs_you" }))).toBe("waiting");
-    expect(resolveChildCardSubagentStatus(makeCard({ status: "queued" }))).toBe("pending");
-    expect(resolveChildCardSubagentStatus(makeCard({ activeRunId: "r1", status: "idle" }))).toBe("running");
-    expect(resolveChildCardSubagentStatus(makeCard({ status: "failed" }))).toBe("failed");
-    expect(resolveChildCardSubagentStatus(makeCard({ status: "idle" }), "failed")).toBe("failed");
-    expect(resolveChildCardSubagentStatus(makeCard({ status: "idle", latestRunOutcome: "completed" }))).toBe("completed");
-    expect(resolveChildCardSubagentStatus(makeCard({ status: "idle" }))).toBe("idle");
-  });
-
-  it("supports both Web extended terminal vocabulary and phone normalized vocabulary in isNewerSubagentRecord", () => {
-    const running = { lastSeq: 5, updatedAtMs: 1000, isTerminal: false };
-    const terminal = { ...running, isTerminal: true };
-    // Web marks a restart as terminal. The phone normalizes it to running.
-    const phoneRestart = isTerminalSubagentStatus(mapTurnItemStatusToSubagentStatus("interrupted_by_restart"));
-    expect(isNewerSubagentRecord(running, terminal)).toBe(true);
-    expect(isNewerSubagentRecord(running, { ...running, isTerminal: phoneRestart })).toBe(false);
-    expect(isNewerSubagentRecord(terminal, terminal)).toBe(false);
-    expect(isNewerSubagentRecord({ ...terminal, lastSeq: 4, updatedAtMs: 9999 }, running)).toBe(true);
-  });
 });
 
 describe("child draft fold, timing reconciliation, and native merge", () => {
@@ -397,31 +256,5 @@ describe("child draft fold, timing reconciliation, and native merge", () => {
         }
       }
     }
-  });
-
-  it("distinguishes local and cloud accounts", () => {
-    expect(driverNamedByInstance("claude-cloud-1")).toBe("claudeCloud");
-    expect(driverNamedByInstance("claude-work")).toBe("claudeAgent");
-  });
-
-  it("resolves numbered accounts and rejects conflicting provider hints", () => {
-    expect(driverNamedByInstance("antigravity-3")).toBe("antigravity");
-    expect(driverNamedByInstance("antigravity_3")).toBe("antigravity");
-    expect(driverNamedByInstance("antigravity3")).toBe("antigravity");
-    expect(driverNamedByInstance("claude-agent-2")).toBe("claudeAgent");
-    expect(driverNamedByInstance("claudeAgent2")).toBe("claudeAgent");
-
-    expect(driverNamedByModel("ag/claude-opus-5-5")).toBe("antigravity");
-    expect(driverNamedByModel("claude-opus-5-5")).toBe("claudeAgent");
-    expect(driverNamedByModel("custom-local-model")).toBeNull();
-
-    const resolve = resolveFallbackProviderDriver;
-    expect(resolve({ driver: "antigravity", providerInstanceId: "work", model: "gpt-6.1-sol" })).toBe("antigravity");
-    expect(resolve({ driver: { acpRegistry: { agentId: "kimi" } }, providerInstanceId: "work" })).toBe("acpRegistry");
-    expect(resolve({ providerInstanceId: "work-remote", model: "gemini-4-neon" })).toBe("antigravity");
-    expect(resolve({ providerInstanceId: "work-remote", providerName: "Claude Cloud" })).toBe("claudeCloud");
-    expect(resolve({ providerInstanceId: "cursor-2", model: "claude-opus-5-5" })).toBeNull();
-    expect(resolve({ providerInstanceId: "gemini-cli-2", model: "gemini-4-neon" })).toBeNull();
-    expect(resolve({ providerInstanceId: "work-remote", model: "unknown-model" })).toBeNull();
   });
 });

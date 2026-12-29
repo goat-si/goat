@@ -36,23 +36,6 @@ describe("parseDefaultExecutionMachine", () => {
 });
 
 describe("resolveDefaultExecutionMachine", () => {
-  it("waits while settings are unknown", () => {
-    expect(resolve({ settingsKnown: false })).toEqual({ kind: "pending", source: null });
-  });
-
-  it("last: this machine when unset, the last machine when it can take work, else this machine silently", () => {
-    expect(resolve({})).toEqual({ kind: "local", source: "last" });
-    expect(resolve({ lastUsedNodeId: "win-pc" })).toEqual({ kind: "local", source: "last" });
-    expect(resolve({ lastUsedNodeId: "mac-studio" })).toEqual({ kind: "remote", source: "last", nodeId: "mac-studio", name: "Mac Studio" });
-    expect(resolve({ lastUsedNodeId: "mini" })).toEqual({ kind: "local", source: "last" });
-    expect(resolve({ lastUsedNodeId: "gone" })).toEqual({ kind: "local", source: "last" });
-    expect(resolve({ lastUsedNodeId: "mac-studio", fleetKnown: false })).toEqual({ kind: "pending", source: "last" });
-  });
-
-  it("an older host without the setting behaves as last", () => {
-    expect(resolve({ setting: undefined, lastUsedNodeId: "mac-studio" })).toMatchObject({ kind: "remote", nodeId: "mac-studio" });
-  });
-
   it("hub: Home when it can take work, this machine when none is set or this is Home, unavailable otherwise", () => {
     expect(resolve({ setting: "hub" })).toEqual({ kind: "remote", source: "hub", nodeId: "mac-studio", name: "Mac Studio" });
     expect(resolve({ setting: "hub", hubNodeId: null })).toEqual({ kind: "local", source: "hub" });

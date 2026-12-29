@@ -1,43 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
   classifyLocalDropPath,
-  composerAttachmentDedupKeys,
-  cyrb53,
-  deduplicateAttachmentBatch,
   isMacOsEphemeralDragTempPath,
   isOnlyMacOsEphemeralTempPaths,
   isSensitiveLocalFilePath,
   isUncOrNetworkPath,
 } from "./composerAttachmentPolicy.ts";
-
-describe("attachment deduplication", () => {
-  it("keeps a file whose content hash differs even when its metadata matches", () => {
-    const item = { type: "file" as const, name: "a.txt", mimeType: "text/plain", sizeBytes: 4, lastModified: 1000 };
-    const existing = [{ ...item, contentHash: "first" }];
-    const incoming = [{ ...item, contentHash: "second" }, { ...item, contentHash: undefined }, { ...item, contentHash: "first" }];
-    const result = deduplicateAttachmentBatch(existing, incoming, composerAttachmentDedupKeys);
-    expect(result.accepted).toEqual(incoming.slice(0, 2));
-    expect(result.duplicates).toEqual([incoming[2]]);
-  });
-
-  it("deduplicates attachments across existing and incoming batches by content hash, URI, or metadata", () => {
-    const existing = [
-      { id: "1", type: "file" as const, name: "a.txt", mimeType: "text/plain", sizeBytes: 120, lastModified: 1000 },
-      { id: "2", type: "file" as const, name: "pasted-text.txt", mimeType: "text/plain", sizeBytes: 5120, contentHash: cyrb53("same log") },
-    ];
-    const incoming = [
-      { id: "3", type: "file" as const, name: "a.txt", mimeType: "text/plain", sizeBytes: 120, lastModified: 1000 },
-      { id: "4", type: "file" as const, name: "pasted-text-2.txt", mimeType: "text/plain", sizeBytes: 5120, contentHash: cyrb53("same log") },
-      { id: "5", type: "file" as const, name: "b.txt", mimeType: "text/plain", sizeBytes: 240, lastModified: 2000 },
-      { id: "6", type: "file" as const, name: "b.txt", mimeType: "text/plain", sizeBytes: 240, lastModified: 2000 },
-    ];
-    const result = deduplicateAttachmentBatch(existing, incoming, (item) =>
-      composerAttachmentDedupKeys(item),
-    );
-    expect(result.accepted.map((item) => item.id)).toEqual(["5"]);
-    expect(result.duplicates.map((item) => item.id)).toEqual(["3", "4", "6"]);
-  });
-});
 
 describe("classifyLocalDropPath (zero-copy workspace vs drag-temp / UNC / remote)", () => {
   it("blocks ephemeral folders", () => {

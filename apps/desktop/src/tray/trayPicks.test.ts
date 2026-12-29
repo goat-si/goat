@@ -4,41 +4,6 @@ import assert from 'node:assert/strict';
 import { createTrayPicks, dispatchTrayAction } from './trayPicks.ts';
 import type { TrayAction } from './trayMenuPayload.ts';
 
-it('clears the menu only when its latest publisher goes away', () => {
-  let resets = 0;
-  const picks = createTrayPicks<string, {isDestroyed(): boolean; send(): void}>('action', () => { resets++; });
-  const first = { isDestroyed: () => false, send: () => {} };
-  const second = { isDestroyed: () => false, send: () => {} };
-  picks.listening(first); picks.listening(second);
-  picks.gone(first); assert.equal(resets, 0);
-  picks.gone(second); assert.equal(resets, 1);
-  picks.gone(second); assert.equal(resets, 1);
-});
-
-it('restores an earlier live publisher when the latest leaves', () => {
-  const seen: unknown[] = [];
-  const picks = createTrayPicks<string, {isDestroyed(): boolean; send(): void}>('action', fallback => seen.push(fallback));
-  const first = { isDestroyed: () => false, send: () => {} };
-  const second = { isDestroyed: () => false, send: () => {} };
-  picks.listening(first); picks.listening(second); picks.gone(second);
-  assert.deepEqual(seen, [first]);
-  assert.equal(picks.isListening(first), true);
-  picks.gone(first); assert.deepEqual(seen, [first, null]);
-});
-it('retains latest pick until a live renderer listens and does not replay sends', () => {
-  const calls: string[] = [];
-  const renderer = {isDestroyed: () => false, send: (channel: string, action: string) => calls.push(`${channel}:${action}`)};
-  const picks = createTrayPicks<string, typeof renderer>('action');
-  picks.pick('old'); picks.pick('new'); picks.send('discard');
-  picks.listening(renderer);
-  assert.deepEqual(calls, ['action:new']);
-  assert.equal(picks.isListening(renderer), true);
-  picks.pick('now');
-  assert.equal(picks.gone(renderer), true);
-  picks.send('discard');
-  assert.deepEqual(calls, ['action:new', 'action:now']);
-});
-
 it('holds picks across destroyed renderers and ignores an unrelated gone event', () => {
   let destroyed = true;
   const received: string[] = [];

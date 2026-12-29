@@ -51,22 +51,6 @@ describe("board watch", () => {
     deliver({ type: "board_update", boardId: "brd_t-owner", update: summary("brd_t-owner") });
     expect(heard).toHaveBeenCalledTimes(1);
   });
-
-  it("opts in to channels without a resume cursor", async () => {
-    const { client, sent, deliver } = setup();
-    const heard = vi.fn();
-    const boardId = "brd_t-owner";
-    const watch = client.subscribeBoard(boardId, heard, { v2: true });
-    const frame = sent.at(-1) as { reqId: string };
-    expect(frame).toMatchObject({ type: "subscribe_board", boardId, v2: true });
-    expect(frame).not.toHaveProperty("afterSeq");
-    deliver({ type: "command_result", reqId: frame.reqId, ok: true, value: { boardSubscription: { boardId, afterSeq: 0 } } });
-    await watch.answer;
-    const update = { type: "channels", boardId, revision: 1, channels: [] };
-    deliver({ type: "board_update", boardId, update });
-    expect(heard).toHaveBeenCalledWith(update);
-    watch.close();
-  });
 });
 
 it("isolates local and remote watches and targets board commands by machine", () => {

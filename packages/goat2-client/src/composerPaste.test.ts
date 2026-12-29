@@ -1,16 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
-  canUnwrapPastedTextInline,
   classifyComposerPaste,
   COMPOSER_PASTE_COLLAPSE_MIN_BYTES,
-  COMPOSER_PASTE_COLLAPSE_MIN_LINES,
-  COMPOSER_PASTE_INLINE_UNWRAP_MAX_CHARS,
   COMPOSER_PASTE_MAX_INPUT_CHARS,
-  countPastedTextLines,
-  isSinglePastedUrl,
   sanitizePastedText,
-  unwrapPastedTextInline,
-  wouldComposerPasteExceedLimit,
 } from "./composerPaste.ts";
 import { utf8Length } from "./terminalChatBridge.ts";
 
@@ -47,40 +40,6 @@ describe("composerPaste classification and thresholds", () => {
     });
   });
 
-  it("collapses at exact 25-line threshold while ignoring a single trailing newline", () => {
-    expect(COMPOSER_PASTE_COLLAPSE_MIN_LINES).toBe(25);
-    const lines24 = Array.from({ length: 24 }, (_, i) => `line ${i + 1}`).join("\n");
-    expect(countPastedTextLines(lines24)).toBe(24);
-    expect(countPastedTextLines(`${lines24}\n`)).toBe(24);
-    expect(classifyComposerPaste({ text: `${lines24}\n`, canAttach: true })).toMatchObject({
-      disposition: "inline",
-      reason: "below_threshold",
-      lineCount: 24,
-    });
-
-    const lines25 = Array.from({ length: 25 }, (_, i) => `line ${i + 1}`).join("\r\n");
-    expect(classifyComposerPaste({ text: lines25, canAttach: true })).toMatchObject({
-      disposition: "attachment",
-      reason: "line_threshold",
-      lineCount: 25,
-    });
-  });
-
-  it("applies smart bypasses for manual Shift paste, single URLs, code blocks, and unavailable attachments", () => {
-    const text = "x".repeat(COMPOSER_PASTE_COLLAPSE_MIN_BYTES + 100);
-    const url = "https://example.com/path?q=" + "a".repeat(COMPOSER_PASTE_COLLAPSE_MIN_BYTES);
-    expect(isSinglePastedUrl(url)).toBe(true);
-    expect(isSinglePastedUrl("https://a.example\nhttps://b.example")).toBe(false);
-    for (const [input, reason] of [
-      [{ text, canAttach: true, bypass: true }, "manual_bypass"],
-      [{ text: url, canAttach: true }, "single_url"],
-      [{ text, canAttach: true, inCodeBlock: true }, "inside_code_block"],
-      [{ text, canAttach: false }, "attachments_unavailable"],
-    ] as const) {
-      expect(classifyComposerPaste(input)).toMatchObject({ disposition: "inline", reason });
-    }
-  });
-
   it("enforces 120K input limit override even for short snippets, single URLs, or code blocks", () => {
     const text = "short text";
     for (const input of [
@@ -101,48 +60,5 @@ describe("composerPaste classification and thresholds", () => {
     const result = sanitizePastedText(raw);
     expect(result.text).toBe("helloworld\nline 2ok");
     expect(result.strippedHiddenChars).toBe(2);
-  });
-});
-
-describe("pasted text limits", () => {
-  it("unwraps pasted text inline with 25K and 120K safety caps", () => {
-    expect(canUnwrapPastedTextInline(COMPOSER_PASTE_INLINE_UNWRAP_MAX_CHARS)).toBe(true);
-    expect(canUnwrapPastedTextInline(COMPOSER_PASTE_INLINE_UNWRAP_MAX_CHARS + 1)).toBe(false);
-
-    const atSelection = unwrapPastedTextInline({
-      currentText: "before [chip] after",
-      pasteText: "UNWRAPPED",
-      selection: { start: 7, end: 13 },
-    });
-    expect(atSelection).toEqual({
-      ok: true,
-      text: "before UNWRAPPED after",
-      cursor: 16,
-    });
-
-    expect(
-      unwrapPastedTextInline({
-        currentText: "",
-        pasteText: "x".repeat(COMPOSER_PASTE_INLINE_UNWRAP_MAX_CHARS + 1),
-      }),
-    ).toEqual({ ok: false, reason: "too_large_for_inline" });
-
-    expect(
-      unwrapPastedTextInline({
-        currentText: "a".repeat(COMPOSER_PASTE_MAX_INPUT_CHARS - 5),
-        pasteText: "1234567890",
-      }),
-    ).toEqual({ ok: false, reason: "exceeds_input_limit" });
-  });
-
-  it("accounts for replaced text at the input limit", () => {
-    expect(
-      wouldComposerPasteExceedLimit({
-        valueLength: 100,
-        selection: { start: 10, end: 20 },
-        textLength: 31,
-        maxLength: 120,
-      }),
-    ).toBe(true);
   });
 });

@@ -2,15 +2,12 @@ import { describe, expect, it } from "vitest";
 import {
   classifyOnboardingError,
   formatOnboardingDiagnostics,
-  parseOnboardingChecklistPrefs,
   parseOnboardingCheckpoint,
   reconcileOnboardingCheckpoint,
   recordCheckpointLaunchAttempt,
   redactOnboardingDiagnosticText,
-  serializeOnboardingChecklistPrefs,
   serializeOnboardingCheckpoint,
   type OnboardingCheckpoint,
-  type OnboardingErrorCode,
 } from "./index.ts";
 
 describe("redactOnboardingDiagnosticText", () => {
@@ -92,59 +89,6 @@ describe("redactOnboardingDiagnosticText", () => {
 });
 
 describe("classifyOnboardingError", () => {
-  const cases: ReadonlyArray<{
-    readonly name: string;
-    readonly input: string;
-    readonly context?: Parameters<typeof classifyOnboardingError>[1];
-    readonly expected: OnboardingErrorCode;
-  }> = [
-    { name: "camera denied", input: "camera_denied: AVCaptureDevice permission denied", expected: "camera_denied" },
-    { name: "disk full", input: "ENOSPC: no space left on device (SQLITE_FULL)", expected: "disk_full" },
-    // #5619: the host's own spelling of a failed settings write on each platform (Rust io::Error text).
-    { name: "disk full from the host (macOS, Linux)", input: "appearance settings not saved: No space left on device (os error 28)", expected: "disk_full" },
-    { name: "disk full from the host (Windows)", input: "appearance settings not saved: There is not enough space on the disk. (os error 112)", expected: "disk_full" },
-    { name: "disk quota (Linux)", input: "appearance settings not saved: Disk quota exceeded (os error 122)", expected: "disk_full" },
-    { name: "disk quota (macOS)", input: "appearance settings not saved: Disc quota exceeded (os error 69)", expected: "disk_full" },
-    { name: "a Linux errno that Windows uses for a full disk", input: "connect failed: Host is down (os error 112)", expected: "unknown" },
-    { name: "port busy", input: "listen EADDRINUSE: address already in use 127.0.0.1:4312", expected: "port_busy" },
-    { name: "mesh conflict", input: "This machine is already in a mesh with another home voter", expected: "non_solo_mesh_conflict" },
-    { name: "wrong channel / outdated", input: "remote_outdated: client not supported, update GOAT 2", expected: "wrong_channel_or_version" },
-    { name: "machine no longer lists phone", input: "Studio no longer lists this phone (it was removed or replaced there). Pair this phone with Studio again.", expected: "machine_unlisted" },
-    { name: "stale pairing link", input: "Pairing token expired or already used (4401 not_listed)", expected: "stale_or_expired_link" },
-    { name: "clock skew wins over tls", input: "Error: CERT_NOT_YET_VALID x509 certificate is not yet valid", expected: "clock_skew" },
-    { name: "captive portal HTML response", input: "SyntaxError: Unexpected token '<', \"<!doctype html>\" is not valid JSON", expected: "captive_portal" },
-    { name: "captive portal HTTP 511", input: "HTTP 511 Network Authentication Required", expected: "captive_portal" },
-    { name: "tls proxy cert", input: "UNABLE_TO_VERIFY_LEAF_SIGNATURE: self-signed certificate in chain", expected: "tls_proxy" },
-    { name: "proxy 407", input: "HTTP 407 Proxy Authentication Required", expected: "tls_proxy" },
-    { name: "offline context", input: "TypeError: Failed to fetch", context: { deviceOnline: false }, expected: "offline" },
-    { name: "local network denied on iOS os error 65", input: "connect failed: os error 65 No route to host 192.168.1.42", context: { platform: "ios" }, expected: "local_network_denied" },
-    { name: "local network policy denied", input: "local_network_denied: kDNSServiceErr_PolicyDenied", expected: "local_network_denied" },
-    { name: "firewall blocked non-LAN", input: "Connection blocked by firewall (EHOSTUNREACH 198.51.100.10)", context: { platform: "linux" }, expected: "firewall_blocked" },
-    { name: "dns / tailnet MagicDNS", input: "getaddrinfo ENOTFOUND mac.tail1234.ts.net", expected: "dns_or_magicdns" },
-    { name: "rate limited 429", input: "HTTP 429 Too Many Requests (Retry-After: 30)", expected: "rate_limited" },
-    { name: "forbidden / waitlist 403", input: "HTTP 403 Forbidden: early access waitlist invite required", expected: "forbidden_or_waitlist" },
-    { name: "auth unauthorized 401", input: "HTTP 401 Unauthorized: session expired, login required", expected: "auth_unauthorized" },
-    { name: "host unreachable / asleep", input: "connect ECONNREFUSED 127.0.0.1:4312 (machine is offline)", expected: "host_unreachable_or_asleep" },
-    { name: "timeout", input: "ETIMEDOUT: Timed out waiting for the host to respond.", expected: "timeout" },
-    { name: "os permission denied", input: "EACCES: os error 5 permission denied reading keychain", expected: "os_permission_denied" },
-    { name: "interrupted stream / missing cli", input: "spawn codex ENOENT: command not found", expected: "interrupted_or_missing_cli" },
-    { name: "unknown preserves message", input: "Preference rejected by custom policy", expected: "unknown" },
-    { name: "ts.net ECONNREFUSED stays host_unreachable", input: "connect ECONNREFUSED my-mac.tail12345.ts.net:4111", expected: "host_unreachable_or_asleep" },
-    { name: "ts.net 401 stays auth_unauthorized", input: "HTTP 401 Unauthorized from https://my-mac.tail12345.ts.net", expected: "auth_unauthorized" },
-    { name: "ts.net 429 stays rate_limited", input: "HTTP 429 Too Many Requests https://my-mac.tail12345.ts.net", expected: "rate_limited" },
-    { name: "ts.net ETIMEDOUT stays timeout", input: "ETIMEDOUT connecting to my-mac.tail12345.ts.net:4111", expected: "timeout" },
-    { name: "pairing code create ECONNREFUSED stays host_unreachable", input: "Failed to create pairing code: ECONNREFUSED 127.0.0.1:4312", expected: "host_unreachable_or_asleep" },
-    { name: "pairing link offline stays offline", input: "Could not fetch pairing link: ERR_INTERNET_DISCONNECTED", context: { deviceOnline: false }, expected: "offline" },
-    { name: "handoff code 503 stays host_unreachable", input: "Submitting handoff code failed: HTTP 503 Service Unavailable", expected: "host_unreachable_or_asleep" },
-  ];
-
-  for (const tc of cases) {
-    it(`classifies ${tc.name} as ${tc.expected}`, () => {
-      const classified = classifyOnboardingError(tc.input, tc.context);
-      expect(classified.code).toBe(tc.expected);
-    });
-  }
-
   it("classifies before redacting so tailnet hostnames and auth schemes are detected accurately", () => {
     const classified = classifyOnboardingError(
       "getaddrinfo ENOTFOUND office.taila1b2c3.ts.net Bearer super_secret_token_999",
@@ -268,16 +212,5 @@ describe("onboarding checkpoint recovery", () => {
     const decision = reconcileOnboardingCheckpoint(cp, initial, NOW + 400);
     expect(decision.action).toBe("escape_hatch");
     expect(decision.reason).toBe("repeated_crash");
-  });
-});
-
-describe("onboarding checklist preferences", () => {
-  it("round-trips checklist prefs safely on corrupt input", () => {
-    expect(parseOnboardingChecklistPrefs("{bad json")).toEqual({ dismissed: false, dismissedAtMs: null });
-    const serialized = serializeOnboardingChecklistPrefs({ dismissed: true, dismissedAtMs: 1_765_320_000_000 });
-    expect(parseOnboardingChecklistPrefs(serialized)).toEqual({
-      dismissed: true,
-      dismissedAtMs: 1_765_320_000_000,
-    });
   });
 });

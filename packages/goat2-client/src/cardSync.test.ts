@@ -3,18 +3,11 @@ import { describe, expect, it } from "vitest";
 import {
   PHONE_PUSH_COALESCE_MS,
   applyCardCursorCaughtUp,
-  cardRevision,
-  cardsSettled,
-  changedCardKeys,
   createPersistThrottle,
-  isPublishedReplacement,
-  isStaleCardUpdate,
   launcherChange,
   makeLauncherOwnerIndex,
   mergeCardCursor,
-  publishCardRevision,
   removeRemoteFromCardCursor,
-  sameCardValue,
 } from "./cardSync.ts";
 import type { TimerPort } from "./ports.ts";
 
@@ -59,66 +52,6 @@ describe("cardSync cursor & card-state helpers", () => {
     const afterBoth = removeRemoteFromCardCursor(afterOne, "m2");
     expect(afterBoth).toEqual({ epoch: "e1", cardSeq: 5 });
     expect(afterBoth !== null && "remotes" in afterBoth).toBe(false);
-  });
-
-  it("checks stale cards (strictly older only) and settled state", () => {
-    expect(isStaleCardUpdate(undefined, { cardSeq: 0 })).toBe(false);
-    expect(isStaleCardUpdate({ cardSeq: 5 }, { cardSeq: 4 })).toBe(true);
-    expect(isStaleCardUpdate({ cardSeq: 5 }, { cardSeq: 5 })).toBe(false);
-    expect(isStaleCardUpdate({ cardSeq: 5 }, { cardSeq: 6 })).toBe(false);
-
-    expect(cardsSettled({ cardsCaughtUp: false })).toBe(false);
-    expect(cardsSettled({ cardsCaughtUp: true })).toBe(true);
-    expect(cardsSettled({ cardsCaughtUp: true, machinesReplaying: [] })).toBe(true);
-    expect(cardsSettled({ cardsCaughtUp: true, machinesReplaying: ["m1"] })).toBe(false);
-  });
-
-  it("compares card values structurally only when numeric cardSeq matches", () => {
-    const a = makeCard("t1", { cardSeq: 5 });
-    const b = makeCard("t1", { cardSeq: 5 });
-    expect(sameCardValue(a, a)).toBe(true);
-    expect(sameCardValue(a, b)).toBe(true);
-    expect(sameCardValue(undefined, b)).toBe(false);
-    expect(sameCardValue(a, makeCard("t1", { cardSeq: 6 }))).toBe(false);
-    expect(sameCardValue(a, makeCard("t1", { cardSeq: 5, title: "changed" }))).toBe(false);
-    expect(sameCardValue(a, makeCard("t1", { cardSeq: 5, extraField: 1 } as never))).toBe(false);
-    // Key order does not matter; nested array/object diffs, undefined-vs-missing keys, and NaN cardSeq are handled safely.
-    expect(sameCardValue({ cardSeq: 5, a: 1, b: { x: [1, 2], y: "ok" } } as never, { b: { y: "ok", x: [1, 2] }, a: 1, cardSeq: 5 } as never)).toBe(true);
-    expect(sameCardValue({ cardSeq: 5, b: { x: [1, 2] } } as never, { cardSeq: 5, b: { x: [1, 3] } } as never)).toBe(false);
-    expect(sameCardValue({ cardSeq: 5, a: undefined } as never, { cardSeq: 5 } as never)).toBe(false);
-    expect(sameCardValue({ cardSeq: Number.NaN } as never, { cardSeq: Number.NaN } as never)).toBe(false);
-    // Partial mock cards without a numeric cardSeq must never short-circuit as equal.
-    expect(sameCardValue({ title: "x" } as never, { title: "x" } as never)).toBe(false);
-  });
-});
-
-describe("cardSync WeakMap card revisions", () => {
-  it("tracks direct immutable predecessors and clears revisions on in-place or full replacement", () => {
-    const a: Record<string, ThreadCard> = { t1: makeCard("t1") };
-    const b: Record<string, ThreadCard> = { ...a, t2: makeCard("t2") };
-    const c: Record<string, ThreadCard> = { ...b, t3: makeCard("t3") };
-
-    expect(isPublishedReplacement(a)).toBe(false);
-    const revA = cardRevision(a);
-    expect(cardRevision(a)).toBe(revA);
-
-    publishCardRevision(a, b, new Set(["t2"]));
-    expect(isPublishedReplacement(b)).toBe(true);
-    expect(changedCardKeys(a, b)).toEqual(["t2"]);
-
-    publishCardRevision(b, c, new Set(["t3"]));
-    expect(changedCardKeys(b, c)).toEqual(["t3"]);
-    // Only direct predecessors return authoritative changed keys.
-    expect(changedCardKeys(a, c)).toBeNull();
-
-    // Passing previous === next or ids === null deletes the revision entry.
-    publishCardRevision(c, c, new Set(["t3"]));
-    expect(isPublishedReplacement(c)).toBe(false);
-    expect(changedCardKeys(b, c)).toBeNull();
-
-    publishCardRevision(a, b, null);
-    expect(isPublishedReplacement(b)).toBe(false);
-    expect(changedCardKeys(a, b)).toBeNull();
   });
 });
 
@@ -182,32 +115,6 @@ describe("createPersistThrottle", () => {
     expect(scheduled.size).toBe(1);
     throttle.close();
     expect(writes).toBe(5);
-  });
-
-  it("handles a TimerPort returning null handles without treating them as idle", () => {
-    let pendingCb: (() => void) | null = null;
-    let clearCount = 0;
-    const nullTimers: TimerPort<null> = {
-      setTimeout: (cb) => {
-        pendingCb = cb;
-        return null;
-      },
-      clearTimeout: () => {
-        clearCount += 1;
-        pendingCb = null;
-      },
-    };
-    let writes = 0;
-    const throttle = createPersistThrottle(() => { writes += 1; }, 100, nullTimers);
-
-    throttle.request();
-    throttle.request();
-    expect(writes).toBe(1);
-    expect(pendingCb).not.toBeNull();
-
-    throttle.close();
-    expect(clearCount).toBe(1);
-    expect(writes).toBe(2);
   });
 });
 

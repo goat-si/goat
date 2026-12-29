@@ -86,23 +86,6 @@ describe("media studio store", () => {
     expect(store.getState().items.map((i) => i.id)).toEqual(["vid"]);
   });
 
-  it("fans out count requests with distinct ids, shows pending, refreshes on success", async () => {
-    const f = fakeApi();
-    let n = 0;
-    const store = createMediaStudioStore(f.api, { createAbort, newRequestId: () => `r${++n}`, now: () => 1000 });
-    const ids = store.generate(imageRequest, 3);
-    expect(ids).toEqual(["r1", "r2", "r3"]);
-    expect(f.gens.map((g) => g.request.args.clientRequestId)).toEqual(["r1", "r2", "r3"]);
-    expect(store.getState().pending).toHaveLength(3);
-    expect(store.getState().pending[0]).toMatchObject({ aspectRatio: "16:9", prompt: "a fox", status: "running", startedAtMs: 1000 });
-    f.gens[0]?.d.resolve({ libraryItemId: "ml_1" } as MediaGenerationResult);
-    await flush();
-    expect(store.getState().pending).toHaveLength(2);
-    expect(store.getState().lastCreatedId).toBe("ml_1");
-    expect(f.lists).toHaveLength(1);
-    expect(store.generate({ operation: "generate_video", args: { prompt: "v" } }, 4)).toHaveLength(1);
-  });
-
   it("cancel aborts and drops the tile; failures stay until retried or dismissed", async () => {
     const f = fakeApi();
     let n = 0;

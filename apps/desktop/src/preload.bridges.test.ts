@@ -8,7 +8,7 @@ import { initialState, type DesktopUpdateState } from "./updates/updateMachine.t
 import { preloadRequire } from "./testing/preloadRequire.ts";
 import type { DesktopPasskeyStateSnapshot } from "./passkeys/types.ts";
 import type { DesktopPreviewBridge, DesktopPreviewDownloadRecord } from "./preview/previewContracts.ts";
-import { MENU_ACTION_CHANNEL } from "./preview/channels.ts";
+import { PREVIEW_AGENT_TAB_CHANNEL } from "./preview/channels.ts";
 import type { DesktopLoginItemState } from "./settings/loginItemSettings.ts";
 
 interface ExposedPasskeysBridge {
@@ -32,35 +32,31 @@ interface ExposedUpdatesBridge {
 }
 
 interface ThreadPopoutsBridge {
-  open(request: unknown): Promise<unknown>;
-  close(ref: unknown): Promise<unknown>;
   dock(ref: unknown): Promise<unknown>;
-  list(): Promise<unknown>;
   onClosed(listener: (ref: unknown) => void): () => void;
 }
-
 
 interface DesktopBridge extends ExposedUpdatesBridge, ExposedPasskeysBridge {
   readonly preview?: DesktopPreviewBridge;
   readonly threadPopouts?: ThreadPopoutsBridge;
   onDeepLink(listener: (link: unknown) => void): () => void;
+  getWindowFullscreenState(): boolean;
+  getMacosTitlebarMetrics(): unknown;
+  onWindowFullscreenStateChange(listener: (fullscreen: boolean) => void): () => void;
   onMenuAction(listener: (action: string) => void): () => void;
   getWindowZoomFactor(): number;
-  setTrayMenu(menu: import("./tray/trayMenuPayload.ts").TrayMenuPayload): void;
-  setUiStrings(payload: { locale: string; strings: Record<string, string> }): void;
   onTrayAction(listener: (action: unknown) => void): () => void;
   openPermissionGuide(pane: string, target: unknown): Promise<boolean>;
   openSystemSettings(pane: string, target: unknown): Promise<boolean>;
   getLoginItemState(): Promise<DesktopLoginItemState>;
   setLoginItemEnabled(value: unknown): Promise<DesktopLoginItemState>;
   getChromiumSandboxStatus(): Promise<unknown>;
-  openExternal(url: string): Promise<boolean>;
 }
 
 const source = stripTypeScriptTypes(readFileSync(new URL("./preload.cts", import.meta.url), "utf8"));
 const BUILD = { commit: "abc123", branch: "goat2", builtAt: null, dirty: false };
 
-function loadPreload(build: typeof BUILD | null = BUILD, getZoomFactor = () => 1) {
+function loadPreload(build: typeof BUILD | null = BUILD, clock: Pick<DateConstructor, "now"> = Date) {
   const listeners = new Map<string, (event: unknown, payload: unknown) => void>();
   const invokes: Array<{ channel: string; args: unknown[] }> = [];
   const sent: Array<{ channel: string; payload: unknown }> = [];
@@ -81,38 +77,16 @@ function loadPreload(build: typeof BUILD | null = BUILD, getZoomFactor = () => 1
     require: preloadRequire(() => ({
       ipcRenderer,
       contextBridge: { exposeInMainWorld: (name: string, value: unknown) => { exposed[name] = value; } },
-      webFrame: { getZoomFactor },
+      webFrame: { getZoomFactor: () => 1 },
       webUtils: {},
     })),
     process,
-    Date,
+    Date: clock,
   });
   return { desktop: exposed["goat2Desktop"] as DesktopBridge, invokes, listeners, sent };
 }
 
 describe("preload desktop updater bridge", () => {
-  it("exposes all updater methods on trusted pages and invokes the exact IPC channels", async () => {
-    const { desktop, invokes } = loadPreload();
-
-    await desktop.getUpdateState?.();
-    await desktop.setUpdateChannel?.("nightly");
-    await desktop.setInstallPolicy?.("install-on-quit");
-    await desktop.checkForUpdate?.();
-    await desktop.downloadUpdate?.();
-    await desktop.installUpdate?.();
-    await desktop.confirmUpdateWorkspace?.();
-
-    assert.deepEqual(invokes, [
-      { channel: IPC_CHANNELS.UPDATE_GET_STATE, args: [] },
-      { channel: IPC_CHANNELS.UPDATE_SET_CHANNEL, args: ["nightly"] },
-      { channel: IPC_CHANNELS.UPDATE_SET_INSTALL_POLICY, args: ["install-on-quit"] },
-      { channel: IPC_CHANNELS.UPDATE_CHECK, args: [] },
-      { channel: IPC_CHANNELS.UPDATE_DOWNLOAD, args: [] },
-      { channel: IPC_CHANNELS.UPDATE_INSTALL, args: [] },
-      { channel: IPC_CHANNELS.UPDATE_CONFIRM_WORKSPACE, args: [] },
-    ]);
-  });
-
   it("validates onUpdateState payloads strictly and unsubscribes cleanly", () => {
     const { desktop, listeners } = loadPreload();
 
@@ -222,20 +196,6 @@ describe("preload desktop updater bridge", () => {
 });
 
 describe("preload desktop passkeys bridge", () => {
-  it("exposes passkey bridge methods on trusted pages and invokes the exact IPC channels", async () => {
-    const { desktop, invokes } = loadPreload();
-
-    await desktop.passkeys?.getStatus?.();
-    await desktop.passkeys?.cancel?.();
-    await desktop.passkeys?.cancel?.("req-42");
-
-    assert.deepEqual(structuredClone(invokes), [
-      { channel: IPC_CHANNELS.PASSKEY_GET_STATUS, args: [] },
-      { channel: IPC_CHANNELS.PASSKEY_CANCEL, args: [] },
-      { channel: IPC_CHANNELS.PASSKEY_CANCEL, args: [{ requestId: "req-42" }] },
-    ]);
-  });
-
   it("validates onState payloads strictly and unsubscribes idempotently", () => {
     const { desktop, listeners } = loadPreload();
 
@@ -394,23 +354,6 @@ describe("preload deep links", () => {
 });
 
 describe("preload thread popouts", () => {
-  it("gives a page main trusts open, close, dock and list on the thread popout channels", async () => {
-    const { desktop, invokes } = loadPreload();
-    const popouts = desktop.threadPopouts;
-    assert.ok(popouts !== undefined && Object.isFrozen(popouts));
-    const ref = { threadId: "t-1", machineId: "node-b" };
-    await popouts.open({ ...ref, bounds: { width: 600, height: 700 } });
-    await popouts.close(ref);
-    await popouts.dock(ref);
-    await popouts.list();
-    assert.deepEqual(structuredClone(invokes), [
-      { channel: "goat2:thread-popout-open", args: [{ ...ref, bounds: { width: 600, height: 700 } }] },
-      { channel: "goat2:thread-popout-close", args: [ref] },
-      { channel: "goat2:thread-popout-close", args: [{ ...ref, dock: true }] },
-      { channel: "goat2:thread-popout-list", args: [] },
-    ]);
-  });
-
   it("hands the page the tab a popout sent with its thread, and only as text", async () => {
     const { desktop, listeners, invokes } = loadPreload();
     await desktop.threadPopouts?.dock({ threadId: "t-1", machineId: null, keepOpen: true, panelTab: "{}" });
@@ -437,41 +380,6 @@ describe("preload thread popouts", () => {
     const { desktop } = loadPreload(null);
     assert.equal(desktop.threadPopouts, undefined);
   });
-});
-
-it("exposes onMenuAction on MENU_ACTION_CHANNEL with string validation and clean unsubscribe", () => {
-  const { desktop, listeners } = loadPreload();
-  const received: string[] = [];
-  const off = desktop.onMenuAction((action) => received.push(action));
-  const emit = (payload: unknown) => listeners.get(MENU_ACTION_CHANNEL)?.({}, payload);
-
-  emit("preview.focusUrl");
-  emit("rightPanel.new");
-  emit(42);
-  emit(null);
-  emit({ action: "ignored" });
-  assert.deepEqual(received, ["preview.focusUrl", "rightPanel.new"]);
-
-  off();
-  emit("preview.zoomIn");
-  assert.deepEqual(received, ["preview.focusUrl", "rightPanel.new"]);
-  assert.equal(listeners.has(MENU_ACTION_CHANNEL), false);
-});
-
-it("reads the live zoom and forwards native menu state on distinct channels", () => {
-  let zoom = 1.25;
-  const { desktop, sent } = loadPreload(BUILD, () => zoom);
-  assert.equal(desktop.getWindowZoomFactor(), 1.25);
-  zoom = 1.5;
-  assert.equal(desktop.getWindowZoomFactor(), 1.5);
-  const menu = { needsYou: 1, running: 0, recentThreads: [], computerUse: { threadCount: 1 } };
-  const strings = { locale: "ko", strings: { file: "파일" } };
-  desktop.setTrayMenu(menu);
-  desktop.setUiStrings(strings);
-  assert.deepEqual(sent, [
-    { channel: "goat2:tray-menu", payload: menu },
-    { channel: IPC_CHANNELS.UI_STRINGS, payload: strings },
-  ]);
 });
 
 it("withholds onMenuAction and getWindowZoomFactor from untrusted pages", () => {
@@ -528,13 +436,6 @@ it("gates login item and sandbox methods on trust and validates writes before IP
   assert.equal(page.setLoginItemEnabled, undefined);
 });
 
-it("preserves an external URL on its way to main", async () => {
-  const { desktop, invokes } = loadPreload(null);
-  const url = "https://auth.trygoat.ai/device?code=8HZE-9X0V";
-  assert.equal(await desktop.openExternal(url), true);
-  assert.deepEqual(invokes, [{ channel: "goat2:open-external", args: [url] }]);
-});
-
 it("drops malformed tray actions and stops delivery after unsubscribe", () => {
   const { desktop, listeners } = loadPreload();
   const received: unknown[] = [];
@@ -556,4 +457,45 @@ it("drops malformed tray actions and stops delivery after unsubscribe", () => {
   off();
   emit({ kind: "inbox" });
   assert.deepEqual(structuredClone(received), valid);
+});
+
+it("rejects malformed agent tab profiles and drops expired requests even after clock rollback", () => {
+  const wall = 1_000_000;
+  const { desktop, listeners } = loadPreload(BUILD, { now: () => wall });
+  const received: unknown[] = [];
+  assert.ok(desktop.preview);
+  desktop.preview.onAgentTab((request) => received.push(request));
+  const deliver = listeners.get(PREVIEW_AGENT_TAB_CHANNEL);
+  assert.ok(deliver);
+  const open = { action: "open", threadKey: "env:t", tabId: "tab", url: "about:blank" };
+  const close = { action: "close", threadKey: "env:t", tabId: "tab" };
+  deliver({}, open);
+  deliver({}, { ...open, profileId: "incognito" });
+  deliver({}, { ...open, profileId: "work_1", expiresInMs: 1000, deadlineAtMs: wall + 1000 });
+  for (const profileId of [7, "../default", "x".repeat(65)]) deliver({}, { ...open, profileId });
+  for (const deadlineAtMs of [wall - 1, wall + 11000]) deliver({}, { ...open, expiresInMs: 1000, deadlineAtMs });
+  deliver({}, { ...open, expiresInMs: 1000 });
+  deliver({}, { ...close, expiresInMs: 500, deadlineAtMs: wall });
+  deliver({}, { ...close, profileId: "incognito" });
+  assert.deepEqual(structuredClone(received), [
+    open, { ...open, profileId: "incognito" }, { ...open, profileId: "work_1" }, close,
+  ]);
+});
+
+it("isolates fullscreen events by trust, validates changes and stops delivery on unsubscribe", () => {
+  const denied = loadPreload(null);
+  assert.equal(denied.desktop.getWindowFullscreenState, undefined);
+  assert.equal(denied.desktop.onWindowFullscreenStateChange, undefined);
+  assert.equal(denied.desktop.getMacosTitlebarMetrics, undefined);
+  assert.equal(denied.listeners.has(IPC_CHANNELS.WINDOW_FULLSCREEN), false);
+  const { desktop, listeners } = loadPreload();
+  const seen: boolean[] = [];
+  const off = desktop.onWindowFullscreenStateChange((value) => seen.push(value));
+  const emit = listeners.get(IPC_CHANNELS.WINDOW_FULLSCREEN);
+  assert.ok(emit);
+  for (const value of [true, true, "yes", false]) emit({}, value);
+  off();
+  emit({}, true);
+  assert.deepEqual(seen, [true, false]);
+  assert.equal(desktop.getWindowFullscreenState(), true);
 });

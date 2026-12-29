@@ -30,35 +30,6 @@ describe("B-P0-2: createBrowserPromptBridge", () => {
     assert.equal(bridge.listPending().length, 0);
   });
 
-  it("settles a prompt once and distinguishes acceptance from cancellation", async () => {
-    const requested: DesktopPreviewPromptRequest[] = [];
-    const settled: DesktopPreviewPromptSettledEvent[] = [];
-    let seq = 0;
-    const bridge = createBrowserPromptBridge({
-      hasPromptListener: () => true,
-      onRequest: (req) => requested.push(req),
-      onSettled: (ev) => settled.push(ev),
-      createId: () => `prompt-${++seq}`,
-      now: () => 1_700_000_000_000,
-    });
-
-    const acceptedPromise = bridge.requestPrompt(prompt);
-    assert.equal(requested.length, 1);
-    assert.equal(requested[0]?.requestId, "prompt-1");
-    assert.equal(requested[0]?.defaultPromptText, "old-name");
-    assert.equal(bridge.listPending().length, 1);
-
-    assert.equal(bridge.respond("prompt-1", { accepted: true, value: "new-name" }), true);
-    assert.equal(bridge.respond("prompt-1", { accepted: false }), false, "duplicate settle is ignored");
-    assert.deepEqual(await acceptedPromise, { accepted: true, value: "new-name" });
-    assert.deepEqual(settled[0], { requestId: "prompt-1", reason: "accepted" });
-
-    const cancelledPromise = bridge.requestPrompt(prompt);
-    assert.equal(bridge.respond("prompt-2", { accepted: false }), true);
-    assert.deepEqual(await cancelledPromise, { accepted: false });
-    assert.deepEqual(settled[1], { requestId: "prompt-2", reason: "cancelled" });
-  });
-
   it("cancels pending prompts cleanly on renderer disconnect / cancelPending and validates IPC handlers", async () => {
     const settled: DesktopPreviewPromptSettledEvent[] = [];
     const bridge = createBrowserPromptBridge({

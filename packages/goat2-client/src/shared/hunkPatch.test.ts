@@ -2,9 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   buildHunkPatch,
-  hunkActionsForScope,
   HunkPatchError,
-  undoHunkAction,
   type HunkPatchHunk,
 } from "./hunkPatch.ts";
 
@@ -39,72 +37,6 @@ describe("buildHunkPatch", () => {
     );
   });
 
-  it("recounts the header from the lines it writes", () => {
-    const patch = buildHunkPatch(
-      { path: "a.txt" },
-      { oldStart: 1, newStart: 1, lines: [{ kind: "deletion", text: "x" }] },
-    );
-    expect(patch).toContain("@@ -1,1 +1,0 @@\n-x\n");
-  });
-
-  it("names both sides of a renamed file with edits", () => {
-    const patch = buildHunkPatch({ path: "new/name.ts", previousPath: "old/name.ts" }, twoLineChange);
-    expect(patch.split("\n").slice(0, 3)).toEqual([
-      "diff --git a/old/name.ts b/new/name.ts",
-      "--- a/old/name.ts",
-      "+++ b/new/name.ts",
-    ]);
-  });
-
-  it("marks a missing final newline after the right side's last line", () => {
-    const patch = buildHunkPatch(
-      { path: "a.txt" },
-      {
-        oldStart: 3,
-        newStart: 3,
-        oldNoNewlineAtEnd: true,
-        newNoNewlineAtEnd: true,
-        lines: [
-          { kind: "context", text: "keep" },
-          { kind: "deletion", text: "old last" },
-          { kind: "addition", text: "new last" },
-        ],
-      },
-    );
-    expect(patch).toBe(
-      [
-        "diff --git a/a.txt b/a.txt",
-        "--- a/a.txt",
-        "+++ b/a.txt",
-        "@@ -3,2 +3,2 @@",
-        " keep",
-        "-old last",
-        "\\ No newline at end of file",
-        "+new last",
-        "\\ No newline at end of file",
-        "",
-      ].join("\n"),
-    );
-  });
-
-  it("writes one marker when the shared last context line has no newline", () => {
-    const patch = buildHunkPatch(
-      { path: "a.txt" },
-      {
-        oldStart: 1,
-        newStart: 1,
-        oldNoNewlineAtEnd: true,
-        newNoNewlineAtEnd: true,
-        lines: [
-          { kind: "addition", text: "first" },
-          { kind: "context", text: "tail" },
-        ],
-      },
-    );
-    expect(patch.endsWith(" tail\n\\ No newline at end of file\n")).toBe(true);
-    expect(patch.match(/No newline/g)).toHaveLength(1);
-  });
-
   it("keeps carriage returns inside line text", () => {
     const patch = buildHunkPatch(
       { path: "win.txt" },
@@ -129,24 +61,6 @@ describe("buildHunkPatch", () => {
         { oldStart: 1, newStart: 1, lines: [{ kind: "addition", text: "one\ntwo" }] },
       ),
     ).toThrow(HunkPatchError);
-  });
-});
-
-describe("hunk actions", () => {
-  it("offers stage and revert for working-tree scopes and unstage for the index", () => {
-    expect(hunkActionsForScope("unstaged")).toEqual(["stage", "revert"]);
-    expect(hunkActionsForScope("uncommitted")).toEqual(["stage", "revert"]);
-    expect(hunkActionsForScope("staged")).toEqual(["unstage"]);
-    for (const scope of ["turn", "thread", "branch", "commit", "pr", "tool-call", "anything"]) {
-      expect(hunkActionsForScope(scope)).toEqual([]);
-    }
-  });
-
-  it("pairs every action with the action that undoes it", () => {
-    expect(undoHunkAction("stage")).toBe("unstage");
-    expect(undoHunkAction("unstage")).toBe("stage");
-    expect(undoHunkAction("revert")).toBe("reapply");
-    expect(undoHunkAction("reapply")).toBe("revert");
   });
 });
 

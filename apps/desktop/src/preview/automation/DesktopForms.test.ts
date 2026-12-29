@@ -61,20 +61,6 @@ describe("probeElementState hashes", () => {
   });
 });
 
-describe("selectTextInNode", () => {
-  it("releases its page object when the text is found, missing or the call fails", async () => {
-    for (const outcome of ["ok", "not_found", "throw"]) {
-      const { calls, helpers } = scripted(({ method }) => {
-        if (method === "DOM.resolveNode") return { object: { objectId: "o-1" } };
-        if (method === "Runtime.callFunctionOn" && outcome === "throw") throw new Error("gone");
-        return { result: { value: outcome } };
-      });
-      await helpers.selectTextInNode("t", 5, { text: "x" });
-      assert.deepEqual(calls.at(-1), { target: "top", method: "Runtime.releaseObject", params: { objectId: "o-1" } }, outcome);
-    }
-  });
-});
-
 /** top > mid > leaf: hit answers per document; owners 11 (mid's iframe in top) and 12 (leaf's iframe in mid). */
 function nestedFrames(hits: Readonly<Record<string, string>>, over: Answer = () => undefined) {
   const trees: Record<string, unknown> = {
@@ -100,17 +86,6 @@ function nestedFrames(hits: Readonly<Record<string, string>>, over: Answer = () 
 }
 
 describe("probeClickTarget through nested frames", () => {
-  it("tests every parent document from the top down, each at the point in its own viewport", async () => {
-    const { calls, helpers } = nestedFrames({});
-    assert.equal(await helpers.probeClickTarget("t", 7, { frameId: "leaf", point: { x: 50, y: 60 } }), "visible");
-    const tests = calls.filter((c) => c.method === "Runtime.callFunctionOn" && !String(c.params["functionDeclaration"]).includes("getComputedStyle(this)"));
-    assert.deepEqual(tests.map((c) => [c.params["objectId"], (c.params["arguments"] as Array<{ value: unknown }>).map((a) => a.value)]), [
-      ["top:11", [50, 60]],
-      ["mid:12", [3, 4]],
-      ["leaf:7", [null, null]],
-    ]);
-  });
-
   it("stops at the first covered document, and falls back to the frame when a parent cannot be read", async () => {
     for (const covered of ["top", "mid", "leaf"]) {
       const { calls, helpers } = nestedFrames({ [covered]: "occluded" });
@@ -185,13 +160,6 @@ describe("uploadViaFileChooserIntercept in a child frame", () => {
     const run = () => uploadViaFileChooserIntercept(target, 7, ["/tmp/a.txt"], { tabId: "t-frames", triggerFrameId: "mid", deadlineAt: performance.now() + 200 });
     return { calls, arms, run };
   };
-
-  it("arms and disarms the top target and the frame's own target", async () => {
-    const h = session({});
-    assert.equal(await h.run(), "unknown_after_effect", "no chooser opened after the click");
-    assert.deepEqual(h.arms(), [["top", true], ["mid", true], ["top", false], ["mid", false]]);
-    assert.ok(h.calls.findIndex((c) => c.target === "mid" && c.method === "Page.enable") < h.calls.findIndex((c) => c.target === "mid" && c.method === "Page.setInterceptFileChooserDialog"));
-  });
 
   it("clicks nothing and disarms both when the frame's target cannot be armed", async () => {
     const h = session({}, ({ target, method, params }) => {

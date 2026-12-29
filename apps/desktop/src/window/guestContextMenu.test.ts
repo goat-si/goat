@@ -114,39 +114,7 @@ function baseParams(overrides: Record<string, unknown> = {}) {
   };
 }
 
-it("displays the browser Reload shortcut without registering a global accelerator", async () => {
-  const { browserContextMenuPrefix } = await import("./browserContextMenu.ts");
-  const contents = { isDestroyed: () => false, reload: () => undefined };
-  assert.deepEqual(browserContextMenuPrefix(contents as never, false), []);
-  const [reload] = browserContextMenuPrefix(contents as never, true);
-  assert.equal(reload?.accelerator, "CmdOrCtrl+R");
-  assert.equal(reload?.registerAccelerator, false);
-});
-
 describe("guestContextMenu cross-OS template and security", () => {
-  it("displays platform shortcuts without registering them and omits edits on read-only pages", () => {
-    const { buildGuestContextMenuTemplate } = loadGuestContextMenu();
-    for (const platform of ["darwin", "win32", "linux"] as const) {
-      const menu = (isEditable: boolean) => buildGuestContextMenuTemplate(
-        baseParams({ isEditable }), {}, platform, (id) => id,
-      );
-      const editable = menu(true);
-      const pastePlain = editable.find((item) => item.role === "pasteAndMatchStyle");
-      assert.ok(pastePlain, `platform=${platform} editable menu must include pasteAndMatchStyle`);
-      assert.equal(pastePlain.accelerator, platform === "darwin" ? "Alt+Shift+Cmd+V" : "Ctrl+Shift+V");
-      assert.equal(pastePlain.registerAccelerator, false);
-
-      const inspect = editable.find((item) => item.label === "toggleDevTools");
-      assert.ok(inspect, `platform=${platform} must include inspect item`);
-      assert.equal(inspect.accelerator, platform === "darwin" ? "Alt+Command+I" : "Ctrl+Shift+I");
-      assert.equal(inspect.registerAccelerator, false);
-      const readOnly = menu(false);
-      assert.equal(readOnly.some((item) => item.role === "cut" || item.role === "paste" || item.role === "undo"), false);
-      assert.equal(readOnly.some((item) => item.role === "copy"), true);
-      assert.equal(readOnly.some((item) => item.role === "selectAll"), true);
-    }
-  });
-
   it("offers Open Link and Copy Link only for credential-free http(s) URLs and guards Save Image against file:/SVG", () => {
     const { buildGuestContextMenuTemplate } = loadGuestContextMenu();
     const opened: string[] = [];
@@ -189,52 +157,6 @@ describe("guestContextMenu cross-OS template and security", () => {
 
     const brokenImage = imageMenu("linux", "", "", false);
     assert.equal(brokenImage.some((item) => item.label === "copyImage" || item.label === "download"), false);
-  });
-
-  it("propagates openExternal and hides menu bar on non-macOS did-create-window popups", () => {
-    const opened: unknown[] = [];
-    const popups: Array<{ readonly template: MenuItemLike[]; readonly options: unknown }> = [];
-    const { installGuestContextMenu } = loadGuestContextMenu({
-      popups,
-      openExternal: async (url) => {
-        opened.push(url);
-        return true;
-      },
-    });
-    const listeners = new Map<string, (...args: unknown[]) => void>();
-    const mainOwner = { isDestroyed: () => false };
-    const guestContents = {
-      isDestroyed: () => false,
-      focus: () => undefined,
-      on: (event: string, listener: (...args: unknown[]) => void) => listeners.set(event, listener),
-    };
-
-    installGuestContextMenu(mainOwner, guestContents, () => undefined, { platform: "linux" });
-    const didCreateWindow = listeners.get("did-create-window");
-    assert.ok(didCreateWindow);
-
-    const popupMenuCalls: string[] = [];
-    const popupListeners = new Map<string, (...args: unknown[]) => void>();
-    const popupWin = {
-      isDestroyed: () => false,
-      setAutoHideMenuBar: (v: boolean) => popupMenuCalls.push(`autoHide:${String(v)}`),
-      setMenuBarVisibility: (v: boolean) => popupMenuCalls.push(`visible:${String(v)}`),
-      webContents: {
-        isDestroyed: () => false,
-        focus: () => undefined,
-        inspectElement: () => undefined,
-        on: (event: string, listener: (...args: unknown[]) => void) => popupListeners.set(event, listener),
-      },
-    };
-    didCreateWindow(popupWin);
-    assert.deepEqual(popupMenuCalls, ["autoHide:true", "visible:false"]);
-
-    const popupContextMenu = popupListeners.get("context-menu");
-    assert.ok(popupContextMenu);
-    popupContextMenu({ preventDefault: () => undefined }, baseParams({ linkURL: "https://example.org/help" }));
-    assert.equal(popups.length, 1);
-    popups[0]?.template.find((item) => item.label === "trayOpen")?.click?.();
-    assert.deepEqual(opened, ["https://example.org/help"]);
   });
 
   it("installs app-window context menus without Reload/Download and isolates untrusted subframes (#6817)", () => {

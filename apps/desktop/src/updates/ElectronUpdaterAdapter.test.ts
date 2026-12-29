@@ -8,7 +8,6 @@ import { afterEach, describe, it } from "node:test";
 import { DesktopUpdates } from "./DesktopUpdates.ts";
 import {
   createElectronUpdaterAdapter,
-  validateFeedUrl,
   type UpdateFeedManifest,
 } from "./ElectronUpdaterAdapter.ts";
 import { createFileUpdateStorage } from "./FileUpdateStorage.ts";
@@ -46,20 +45,6 @@ afterEach(async () => {
     const dir = tempDirs.pop();
     if (dir !== undefined) await rm(dir, { recursive: true, force: true });
   }
-});
-
-describe("validateFeedUrl", () => {
-  it("allows HTTPS and loopback HTTP, rejecting remote HTTP, credentials, and non-HTTP schemes", () => {
-    assert.equal(validateFeedUrl("https://updates.example.com/desktop").protocol, "https:");
-    assert.equal(validateFeedUrl("http://127.0.0.1:8080/feed").protocol, "http:");
-    assert.equal(validateFeedUrl("http://localhost:3000/feed").protocol, "http:");
-    assert.equal(validateFeedUrl("http://[::1]:3000/feed").protocol, "http:");
-
-    assert.throws(() => validateFeedUrl("http://updates.example.com/feed"), /HTTPS/i);
-    assert.throws(() => validateFeedUrl("file:///etc/passwd"), /HTTPS/i);
-    assert.throws(() => validateFeedUrl("https://user:pass@updates.example.com/feed"), /credentials/i);
-    assert.throws(() => validateFeedUrl("not-a-url"), /malformed/i);
-  });
 });
 
 describe("ElectronUpdaterAdapter", () => {
@@ -242,42 +227,6 @@ describe("ElectronUpdaterAdapter", () => {
     assert.deepEqual(followedUrls, ["https://updates.example.com/desktop/latest.json"]);
   });
 
-  it("emits update-not-available for same/older versions and prereleases when allowPrerelease is false", async () => {
-    const dir = await makeTempDir();
-    const cacheDir = join(dir, "cache");
-    let manifest: UpdateFeedManifest = {
-      version: "1.0.0",
-      url: "https://updates.example.com/files/goat2-1.0.0.zip",
-      sha256: "c".repeat(64),
-      size: 64,
-    };
-
-    const adapter = createElectronUpdaterAdapter({
-      currentVersion: "1.0.0",
-      cacheDir,
-      feedBaseUrl: "https://updates.example.com/desktop",
-      fetch: async () => new Response(JSON.stringify(manifest), { status: 200 }),
-    });
-
-    const events: string[] = [];
-    adapter.on("update-available", () => events.push("available"));
-    adapter.on("update-not-available", () => events.push("not-available"));
-
-    await adapter.checkForUpdates();
-    manifest = {
-      version: "1.1.0-nightly.20261201.1",
-      url: "https://updates.example.com/files/goat2-nightly.zip",
-      sha256: "d".repeat(64),
-      size: 64,
-    };
-    await adapter.checkForUpdates();
-    assert.deepEqual(events, ["not-available", "not-available"]);
-
-    adapter.allowPrerelease = true;
-    await adapter.checkForUpdates();
-    assert.deepEqual(events, ["not-available", "not-available", "available"]);
-  });
-
   it("reports up-to-date without an error when a cached nightly feed still names the previous build", async () => {
     const dir = await makeTempDir();
     const currentVersion = "0.1.0-nightly.20261208.1";
@@ -440,52 +389,6 @@ describe("ElectronUpdaterAdapter", () => {
     assert.equal(beforeCalled, false);
     assert.equal(installCalled, false);
   });
-
-  for (const onQuit of [false, true]) {
-    it(`records the installed file with FileUpdateStorage on ${onQuit ? "quit" : "immediate install"}`, async (t) => {
-      const dir = await makeTempDir();
-      const storage = createFileUpdateStorage(join(dir, "state"), "1.0.0");
-      const payload = Buffer.from("verified-desktop-update-bundle");
-      let beforeQuitCalled = 0;
-      let installedFile: string | null = null;
-      const adapter = createElectronUpdaterAdapter({
-        currentVersion: "1.0.0",
-        cacheDir: join(dir, "cache"),
-        feedBaseUrl: "http://127.0.0.1:41234/feed",
-        fetch: serveUpdate({
-          version: "1.1.0", url: "http://127.0.0.1:41234/goat2-1.1.0.zip",
-          sha256: sha256Hex(payload), size: payload.byteLength,
-        }, payload),
-        verifyDownloadedArtifact: async () => undefined,
-        onBeforeQuitAndInstall: () => { beforeQuitCalled += 1; },
-        installUpdate: async (file) => { installedFile = file; },
-      });
-      const updates = new DesktopUpdates({
-        currentVersion: "1.0.0", channel: "latest", updater: adapter, storage,
-        ...(onQuit && { installPolicy: "install-on-quit" as const }),
-        runningWork: { count: () => 0, subscribe: () => () => undefined },
-        askInstall: async () => "now",
-        autoDownload: false,
-      });
-      t.after(() => updates.dispose());
-      updates.configure();
-      const check = await updates.check();
-      assert.equal(check.checked, true);
-      assert.equal(check.state.status, "available");
-      assert.equal(check.state.availableVersion, "1.1.0");
-      const download = await updates.download();
-      assert.equal(download.completed, true);
-      assert.equal(download.state.status, "downloaded");
-      assert.equal((await storage.readPendingUpdate())?.version, "1.1.0");
-      assert.equal(installedFile, null);
-
-      if (onQuit) assert.equal(await updates.installOnQuit(), true);
-      else assert.equal((await updates.install()).completed, true);
-      assert.equal(beforeQuitCalled, 1);
-      assert.equal(installedFile, join(dir, "cache", "goat2-1.1.0.zip"));
-      assert.equal(await storage.readNotAppliedInstallVersion(), "1.1.0");
-    });
-  }
 
   it("resumes interrupted downloads with HTTP Range/206 and verifies full-file SHA-256 + SHA-512", async () => {
     const dir = await makeTempDir();

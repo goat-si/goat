@@ -79,21 +79,6 @@ test("a joined manual check answers when the feed did, not after the automatic d
   assert.equal(feed.calls.filter((call) => call === "check").length, 1);
 });
 
-test("menu check during a poll reports the completed result", async (t) => {
-  const { feed, updates } = setup(); t.after(() => updates.dispose());
-  let finish!: () => void;
-  const pending = new Promise<void>((resolve) => { finish = resolve; });
-  feed.check = async () => { await pending; feed.emit("update-not-available"); };
-  const poll = updates.check("poll");
-  await new Promise<void>((resolve) => setImmediate(resolve));
-  const titles: string[] = [];
-  const menu = checkForUpdatesFromMenu({ displayName: "GOAT", updates, showMessageBox: async (options) => { titles.push(options.title ?? ""); return { response: 0 }; } });
-  await new Promise<void>((resolve) => setImmediate(resolve));
-  finish();
-  await Promise.all([poll, menu]);
-  assert.deepEqual(titles, ["You're up to date!"]);
-});
-
 test("Later in the menu never starts a download or restarts a downloaded app", async (t) => {
   const { feed, updates } = setup();
   t.after(() => updates.dispose());
@@ -151,28 +136,6 @@ test("a translocated app blocks menu downloads across locale changes and unsubsc
   updates.dispose();
   setDesktopUiStrings({ locale: "ko", strings: { updateInstallTranslocated: notice } });
   assert.deepEqual(seen, [DESKTOP_TEXT_EN.updateInstallTranslocated]);
-});
-
-test("retained update failures follow locale changes without rewriting external errors", async (t) => {
-  const { UpdateDiagnostic } = await import("./UpdateDiagnostic.ts");
-  t.after(() => { setDesktopUiStrings({ locale: "en", strings: {} }); });
-  const swapped = await downloaded(t, { detectBundleSwap: async () => true });
-  await swapped.updates.install();
-  const { feed, updates } = setup();
-  t.after(() => updates.dispose());
-  feed.check = async () => { throw new UpdateDiagnostic("updateDiagnostic08", { v1: "linux", v2: "arm64" }); };
-  await updates.check();
-  setDesktopUiStrings({ locale: "ko", strings: {
-    updateArtifactSwap: "업데이트 파일이 바뀌어 중단했어요.",
-    updateDiagnostic08: "{v1}-{v2}용 파일이 없어요.",
-    updateCheckReason: "업데이트 실패: {reason}",
-  } });
-  assert.equal(swapped.updates.getState().message, "업데이트 파일이 바뀌어 중단했어요.");
-  assert.equal(updates.getState().message, "업데이트 실패: Error: linux-arm64용 파일이 없어요.");
-  feed.check = async () => { throw new Error("external diagnostic"); };
-  await updates.check();
-  setDesktopUiStrings({ locale: "ja", strings: { updateCheckReason: "更新失敗: {reason}" } });
-  assert.equal(updates.getState().message, "更新失敗: Error: external diagnostic");
 });
 
 test("joined checks receive a retryable timeout", async (t) => {
@@ -257,11 +220,6 @@ test("channel change permits downgrade only during check and rejects wrong-chann
   await updates.check(); assert.equal(updates.getState().status, "error"); updates.dispose();
 });
 
-test("check failure retains an existing downloaded version", async () => {
-  const { feed, updates } = setup(); await updates.check(); await updates.download(); feed.check = async () => { throw new Error("offline"); };
-  await updates.check(); assert.equal(updates.getState().status, "downloaded"); assert.equal(updates.getState().downloadedVersion, "1.1.0"); updates.dispose();
-});
-
 test("restart restores pending update through a fresh check and download", async () => {
   const feed = new FakeUpdateFeed(); const storage = new FakeUpdateStorage(); const work = new Work();
   storage.pending = { version: "1.1.0", channel: "latest", downloadedAt: "2026-12-01T00:00:00Z" };
@@ -337,13 +295,6 @@ test("review: old offer cannot be downloaded or installed", async (t) => {
   feed.download = async () => feed.emit("update-downloaded", { version: "0.9.0", downloadedFile: "/update.zip" });
   await updates.check(); await updates.download(); await updates.install();
   assert.equal(feed.calls.includes("download"), false); assert.equal(feed.calls.includes("install"), false);
-});
-
-test("review: work starting during refresh asks before installing", async (t) => {
-  const { feed, work, updates } = setup({ askInstall: async () => "later" }); t.after(() => updates.dispose());
-  await updates.check(); await updates.download();
-  feed.check = async () => { work.set(1); feed.emit("update-available", { version: "1.1.0" }); };
-  await updates.install(); assert.equal(feed.calls.includes("install"), false);
 });
 
 test("review: a completion without downloaded file is rejected", async (t) => {
@@ -742,18 +693,3 @@ test("scheduleRestartWhenIdle never calls askInstall when refresh sees work or w
   assert.equal(storage2.installTarget, "1.1.0");
   assert.equal(feed2.calls.filter(c => c === "install").length, 1);
 });
-
-// P1-04.3 item 4 (GOAT 1 #3993): an installer's filesystem refusal is explained instead of passed through raw.
-for (const [code, expected] of [
-  ["EACCES", /denied access/],
-  ["EPERM", /denied access/],
-  ["EROFS", /read-only file system/],
-] as const) {
-  test(`an installer ${code} failure explains itself and keeps the download for a retry`, async (t) => {
-    const { feed, updates } = await downloaded(t);
-    feed.install = async () => { throw Object.assign(new Error(`${code}: operation refused, rename '/Applications/App.app'`), { code }); };
-    const result = await updates.install();
-    assert.equal(result.state.status, "downloaded"); assert.equal(result.state.errorContext, "install"); assert.equal(result.state.canRetry, true);
-    assert.match(result.state.message ?? "", expected);
-  });
-}

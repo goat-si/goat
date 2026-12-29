@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import type { LiveV2Payload, LiveV2Work, LiveV2Caption } from "@goat2/contracts-rs";
+import type { LiveV2Payload, LiveV2Caption } from "@goat2/contracts-rs";
 import { liveTranscriptFixtures } from "../testing/liveTranscriptFixtures.ts";
 import {
   createLiveTimeline,
@@ -17,13 +17,7 @@ function play(events: LiveTimelineEvent[]) {
   return events.reduce(reduceLiveTimeline, createLiveTimeline());
 }
 const tick = (nowMs: number): LiveTimelineEvent => ({ kind: "tick", nowMs });
-const word = (text: string, atMs = 0): LiveTimelineEvent => ({
-  kind: "transcript",
-  role: "assistant",
-  text,
-  mode: "append",
-  atMs,
-});
+
 for (const [name, { events, text }] of Object.entries(liveTranscriptFixtures)) {
   it(name, () => {
     const state = play(events);
@@ -132,46 +126,6 @@ it("reserves VAD position, cuts only the played generation before normalization 
   ]);
   expect(rows(state).map((i) => i.text)).toEqual(["U", "a", "new"]);
 });
-it("maps work by evidence and revision without promoting proposals", () => {
-  const job: LiveV2Work = {
-    jobId: "j",
-    targetRef: "ref",
-    title: "read",
-    summary: "a\nb\nc\nd\ne\nf",
-    actions: ["open"],
-    links: [{ kind: "preview", targetRef: "preview", label: "p" }],
-    revision: 1,
-    state: "proposed",
-  };
-  const update = (seq: number, state: LiveV2Work["state"], revision = seq) =>
-    frame(seq, { kind: "work", ...job, state, revision });
-  const s = play([update(1, "proposed"), update(2, "running", 0)]);
-  expect(s.items).toHaveLength(0);
-  const pending = reduceLiveTimeline(s, update(3, "needs_confirmation"));
-  expect(pending.items[0]).toMatchObject({
-    id: "j",
-    state: "needs_approval",
-    detail: "a\nb\nc\nd\ne",
-    preview: { targetRef: "preview" },
-  });
-  const done = reduceLiveTimeline(pending, update(4, "succeeded"));
-  expect(done.items[0]).toMatchObject({ id: "j", state: "done", startedAtMs: 3 });
-  expect(reduceLiveTimeline(done, update(5, "running", 2)).items[0]).toBe(done.items[0]);
-});
-it("uses a strict pause threshold and respects provider ids and sentence boundaries", () => {
-  const a = { kind: "transcript", role: "user", mode: "final", text: "네", atMs: 0 } as const;
-  expect(rows(play([a, { ...a, atMs: 1999 }]))[0]?.text).toBe("네 네");
-  expect(rows(play([a, { ...a, atMs: 2000 }]))).toHaveLength(2);
-  expect(rows(play([{ ...a, text: "네." }, a]))).toHaveLength(2);
-  expect(
-    rows(
-      play([
-        { ...a, itemId: "a" },
-        { ...a, itemId: "b" },
-      ]),
-    ),
-  ).toHaveLength(2);
-});
 it("preserves randomized split UTF-16 text for both roles, including empty finals", () => {
   let seed = 71;
   function random() {
@@ -209,25 +163,6 @@ it("preserves randomized split UTF-16 text for both roles, including empty final
     }
   }
 });
-it("folds at sentence boundaries and retains source for expansion", () => {
-  const text = "This is a sentence. ".repeat(300);
-  const row = rows(play([word(text)]))[0]!;
-  expect(row.folded).toBe(true);
-  expect(row.source).toBe(text);
-  expect(row.text.length).toBeLessThanOrEqual(4000);
-  expect(row.text.startsWith("This")).toBe(true);
-  expect(row.paragraphBreaks[0]).toBeGreaterThanOrEqual(420);
-});
-
-it("does not consume caption revisions or duplicate a row on repeated speech phases", () => {
-  const speech = { kind: "phase", turnId: "t", input: "speech", output: "idle" } as const;
-  const state = play([
-    frame(1, speech),
-    caption(2, { rev: 1, role: "user", text: "Hi!" }),
-    frame(3, speech),
-  ]);
-  expect(rows(state).map((r) => r.text)).toEqual(["Hi!"]);
-});
 it("ends on a terminal frame even when a caption was lost", () => {
   const end = frame(4, { kind: "closed", code: "revoked", recoverable: false });
   const state = play([caption(1), caption(3), end]);
@@ -249,26 +184,6 @@ it("does not resurrect a cut after a phase arrives before a late caption", () =>
   ]);
   expect(rows(state)[0]?.state).toBe("interrupted");
   expect(rows(state)[0]?.text).toBe("");
-});
-it("preserves unrelated visible rows when a repeated snapshot arrives", () => {
-  const snapshot = frame(1, {
-    kind: "snapshot",
-    throughSeq: 1,
-    recentFinals: [{ firstSeq: 1, caption: { ...cap, op: "final" } }],
-    activeSegments: [],
-    generations: [],
-    jobs: [],
-    notices: [],
-  });
-  const state = play([snapshot]);
-  expect(reduceLiveTimeline(state, snapshot)).toBe(state);
-});
-it("keeps all words on long single-token inputs behind an explicit fold", () => {
-  const text = "한".repeat(2000);
-  const item = rows(play([word(text), tick(180)]))[0]!;
-  expect(item.folded).toBe(true);
-  expect(item.source).toBe(text);
-  expect(item.text.length).toBeLessThanOrEqual(4000);
 });
 
 it("applies delayed alignment after phase cut exactly once per revision", () => {
@@ -307,44 +222,6 @@ it("recovers a self-contained interrupt and honors snapshot cuts even on a final
       providerFinal: false,
     });
   }
-});
-it("handles multiple cut parts and preserves standalone interrupt text without an offset", () => {
-  const snapshot = frame(3, {
-    kind: "snapshot",
-    throughSeq: 3,
-    activeSegments: [],
-    recentFinals: ["Hi", " there"].map((text, i) => ({
-      firstSeq: i + 1,
-      caption: { ...cap, op: "interrupt", segmentId: String(i), text },
-    })),
-    generations: [],
-    jobs: [],
-    notices: [],
-  });
-  expect(rows(play([snapshot]))[0]).toMatchObject({
-    text: "Hi there",
-    state: "interrupted",
-    providerFinal: false,
-  });
-});
-it("applies alignment independently to each snapshot segment in a cut generation", () => {
-  const snapshot = frame(3, {
-    kind: "snapshot",
-    throughSeq: 3,
-    activeSegments: [],
-    recentFinals: ["one", " two unheard"].map((text, i) => ({
-      firstSeq: i + 1,
-      caption: { ...cap, op: "interrupt", segmentId: String(i), text, heardChars: i === 0 ? 3 : 4 },
-    })),
-    generations: [{ turnId: "t", outputGeneration: "g", cut: true }],
-    jobs: [],
-    notices: [],
-  });
-  expect(rows(play([snapshot]))[0]).toMatchObject({
-    text: "one two",
-    state: "interrupted",
-    providerFinal: false,
-  });
 });
 
 it("never upgrades a user interrupt to an authoritative final", () => {

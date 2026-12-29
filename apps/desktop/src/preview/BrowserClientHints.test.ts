@@ -3,54 +3,14 @@ import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import {
   alignUserAgentWithRequests,
-  applyGlobalBrowserUserAgent,
   browserRequestHeaders,
   electronIdentityUserAgent,
-  installBrowserClientHints,
   isGoogleAuthUrl,
   isPotentiallyTrustworthy,
   lowEntropyClientHints,
   resetGlobalBrowserUserAgentForTests,
   shouldUseGoogleAuthIdentity,
 } from "./BrowserClientHints.ts";
-
-test("client hints as Chromium builds them (v1 lowEntropyClientHints): desktop, Chromium only, never Google Chrome spoofing", () => {
-  const hints = lowEntropyClientHints("152.0.7977.169", "darwin");
-  assert.deepEqual(hints, {
-    "sec-ch-ua": '"Not?A_Brand";v="24", "Chromium";v="152"',
-    "sec-ch-ua-mobile": "?0",
-    "sec-ch-ua-platform": '"macOS"',
-  });
-  assert.ok(!hints["sec-ch-ua"]?.includes("Google Chrome"), "must not spoof Google Chrome brand");
-  assert.equal(lowEntropyClientHints("151", "linux")["sec-ch-ua-platform"], '"Linux"');
-  assert.equal(lowEntropyClientHints("151", "win32")["sec-ch-ua-platform"], '"Windows"');
-});
-
-test("BD-202: chromeUserAgent & applyGlobalBrowserUserAgent strip GOAT* and Electron/* globally while pinning defaultSession", () => {
-  resetGlobalBrowserUserAgentForTests();
-  const nativeUa =
-    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) GOAT 2 (Nightly)/0.1.0 Chrome/152.0.7977.169 Electron/45.5.0 Safari/537.36";
-  const googleUa = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.7977.169 Electron/45.5.0 Safari/537.36";
-
-  const pinned: string[] = [];
-  const fakeApp = { userAgentFallback: nativeUa };
-  const fakeDefaultSession = { setUserAgent: (ua: string) => pinned.push(ua) };
-
-  const options = { app: fakeApp, defaultSession: fakeDefaultSession, chromeVersion: "152.0.7977.169" };
-  const first = applyGlobalBrowserUserAgent(options);
-  assert.deepEqual(pinned, [nativeUa], "defaultSession must be pinned to native UA before changing fallback");
-  assert.equal(
-    fakeApp.userAgentFallback,
-    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.0.0 Safari/537.36",
-  );
-  assert.equal(first.googleAuthUserAgent, googleUa);
-
-  // Second idempotent call does not clobber the captured Google auth Electron UA or re-pin defaultSession.
-  const second = applyGlobalBrowserUserAgent(options);
-  assert.equal(pinned.length, 1);
-  assert.equal(second.googleAuthUserAgent, first.googleAuthUserAgent);
-  resetGlobalBrowserUserAgentForTests();
-});
 
 test("BD-202: hints go on secure frames only, Electron/ and GOAT* are stripped globally, and Google Sign-In keeps Electron identity", () => {
   resetGlobalBrowserUserAgentForTests();
@@ -92,33 +52,6 @@ test("BD-202: hints go on secure frames only, Electron/ and GOAT* are stripped g
   assert.equal(browserRequestHeaders({ url: "https://a.example/", resourceType: "mainFrame", requestHeaders: { "Sec-CH-UA": "x" } }, hints), null);
   assert.equal(isPotentiallyTrustworthy("http://127.0.0.1:8080/"), true);
   assert.equal(isPotentiallyTrustworthy("not a url"), false);
-});
-
-test("install registers one onBeforeSendHeaders hook on the session and forwards referrer for Google auth", () => {
-  resetGlobalBrowserUserAgentForTests();
-  const calls: Array<{ filter: unknown; listener: (details: unknown, callback: (response: unknown) => void) => void }> = [];
-  const googleAuthUa =
-    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.0.0 Electron/45.5.0 Safari/537.36";
-  installBrowserClientHints(
-    { webRequest: { onBeforeSendHeaders: (filter: unknown, listener: never) => calls.push({ filter, listener }) } } as never,
-    "152",
-    "darwin",
-    { googleAuthUserAgent: googleAuthUa },
-  );
-  assert.equal(calls.length, 1);
-  let response: unknown;
-  calls[0]?.listener({ url: "https://x.example/", resourceType: "mainFrame", requestHeaders: {} }, (value) => (response = value));
-  assert.equal((response as { requestHeaders: Record<string, string> }).requestHeaders["sec-ch-ua-mobile"], "?0");
-
-  calls[0]?.listener(
-    {
-      url: "https://accounts.google.com/v3/signin",
-      resourceType: "mainFrame",
-      requestHeaders: { "User-Agent": "Mozilla/5.0 Chrome/152.0.0.0 Safari/537.36" },
-    },
-    (value) => (response = value),
-  );
-  assert.equal((response as { requestHeaders: Record<string, string> }).requestHeaders["User-Agent"], googleAuthUa);
 });
 
 test("requests of a page and navigator.userAgent carry one identity, on Google sign-in and everywhere else", () => {

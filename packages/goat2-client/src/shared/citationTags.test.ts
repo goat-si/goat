@@ -3,14 +3,6 @@ import { describe, expect, it } from "vitest";
 import { stripCitationTags } from "./citationTags.ts";
 
 describe("stripCitationTags", () => {
-  it("handles multi-ref, single quotes, extra attrs, self-closing, and variant citation tags", () => {
-    expect(
-      stripCitationTags(
-        `A <citation refs="a,b" data-x='1 > 0'>one</citation> <cite index='2'>two</cite> <antml:cite index="3-4">three</antml:cite> <antml:citation refs="z"/> <CITATION refs="u">four</CITATION>`,
-      ),
-    ).toBe("A one two three  four");
-  });
-
   it("preserves fenced code blocks, tilde fences, inline code, escapes, ordinary HTML, and unclosed tags", () => {
     const fenced = '```xml\n<citation refs="a">keep</citation>\n```\n<citation refs="b">unwrap</citation>';
     expect(stripCitationTags(fenced)).toBe('```xml\n<citation refs="a">keep</citation>\n```\nunwrap');

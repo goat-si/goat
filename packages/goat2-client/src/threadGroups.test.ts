@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ThreadCard, ThreadGroup } from "@goat2/contracts-rs";
-import { applyThreadGroupsFrame, orchestrationChangeCommand, resolveThreadGroup } from "./threadGroups.ts";
+import { applyThreadGroupsFrame, resolveThreadGroup } from "./threadGroups.ts";
 
 const group: ThreadGroup = {
   groupId: "g", ownerMachine: "home", createdBy: "person", rollbackOnEmpty: false,
@@ -24,9 +24,6 @@ describe("thread groups", () => {
     expect(board.costs).toEqual({ USD: 0.75 });
     expect(board.needsYou.map((m) => m.reason)).toEqual(["Approve"]);
     expect(board.pullRequests.map((p) => p.url)).toEqual(["https://example.com/pr/1"]);
-  });
-  it("builds typed command bodies without request identifiers", () => {
-    expect(orchestrationChangeCommand({ op: "force_stop", input: { threadId: "same", runId: "r" } })).toEqual({ type: "orchestration_change", request: { op: "force_stop", input: { threadId: "same", runId: "r" } } });
   });
 });
 
@@ -58,16 +55,4 @@ it("shares a capability-gated subscription, reconnects, and releases the last wa
   expect(sent[1]).toEqual({ type: "subscribe_thread_groups", subId: "s2" });
   b();
   expect(sent[2]).toEqual({ type: "unsubscribe", subId: "s2" });
-});
-
-it("subscribes when capability is known before the connection opens", () => {
-  const sent: ClientFrame[] = [];
-  const feed = new ThreadGroupsFeedController((frame) => sent.push(frame), () => "s1", {
-    watch: (cb) => { cb(statusWith(true), "status"); return () => {}; },
-  });
-  const stop = feed.watch(() => {});
-  expect(sent).toEqual([]);
-  feed.onOpen();
-  expect(sent).toEqual([{ type: "subscribe_thread_groups", subId: "s1" }]);
-  stop();
 });

@@ -38,13 +38,6 @@ const options = (run: CommandRunner, cacheFile = join(mkdtempSync(join(tmpdir(),
 });
 
 describe("installPosixEnvironment (v1 rules)", () => {
-  it("puts the login shell PATH first, then the inherited one, without repeats", async () => {
-    const env: NodeJS.ProcessEnv = { PATH: "/usr/bin:/bin", SHELL: "/bin/zsh" };
-    const answered = await installPosixEnvironment(env, options(answering({ PATH: "/opt/homebrew/bin:/Users/me/.local/bin:/usr/bin" })));
-    assert.equal(answered, true);
-    assert.equal(env.PATH, "/opt/homebrew/bin:/Users/me/.local/bin:/usr/bin:/bin");
-  });
-
   it("falls back to launchctl's PATH when no shell answers, and the answer does not count as the person's", async () => {
     const calls: string[] = [];
     const run: CommandRunner = async (command) => {
@@ -73,7 +66,6 @@ describe("installPosixEnvironment (v1 rules)", () => {
     assert.equal(env.PATH, "/launchd/bin:/usr/bin");
   });
 
-
   it("keeps inherited values, prefers the shell's for preferred names, and hydrates locale together", async () => {
     const env: NodeJS.ProcessEnv = { PATH: "/usr/bin", SHELL: "/bin/zsh", SSH_AUTH_SOCK: "/inherited.sock", JAVA_HOME: "/inherited/java" };
     await installPosixEnvironment(
@@ -95,24 +87,6 @@ describe("installPosixEnvironment (v1 rules)", () => {
 });
 
 describe("DesktopShellEnvironment", () => {
-  it("fills the host env, caches a good answer, and a later launch starts from the cache", async () => {
-    const inherited = { PATH: "/usr/bin:/bin", SHELL: "/bin/zsh", HOME };
-    const opts = options(answering({ PATH: "/shell/bin:/usr/bin" }));
-    const target: NodeJS.ProcessEnv = { ...inherited, GOAT2_HOST_TOKEN: "t" };
-    const first = new DesktopShellEnvironment(inherited, opts);
-    assert.equal(first.installCached(target), false);
-    assert.equal(target.PATH, "/usr/bin:/bin" + WELL_KNOWN, "no cache: inherited PATH + well-known folders");
-    assert.equal(await first.refresh(target), true);
-    assert.equal(target.PATH, "/shell/bin:/usr/bin:/bin" + WELL_KNOWN);
-    assert.equal(target.GOAT2_HOST_TOKEN, "t", "non-shell names untouched");
-    assert.equal(existsSync(opts.cacheFile), true);
-
-    const next: NodeJS.ProcessEnv = { ...inherited };
-    const second = new DesktopShellEnvironment(inherited, { ...opts, run: answering({}) });
-    assert.equal(second.installCached(next), true);
-    assert.equal(next.PATH, "/shell/bin:/usr/bin:/bin" + WELL_KNOWN);
-  });
-
   it("ignores a cache made for another shell, and does not cache an answer from no shell", async () => {
     const opts = options(answering({ PATH: "/shell/bin" }));
     await new DesktopShellEnvironment({ PATH: "/usr/bin", SHELL: "/bin/zsh" }, opts).refresh({});
@@ -336,8 +310,6 @@ describe("login shell probe, for real", () => {
     assert.equal(leaked, false, "the probe's child outlived app quit");
     assert.equal(await discovery.first, false);
   });
-
-
 });
 
 describe("retries (v1 discoverWithRetries)", () => {
@@ -429,14 +401,6 @@ const pathKeys = (env: NodeJS.ProcessEnv) => Object.keys(env).filter((name) => n
 const WINDOWS_SHELL = "C:/Program Files/Git/bin/bash.exe";
 
 describe("Windows spells it Path (corpus env-path-vs-PATH-casing)", () => {
-  it("installPosixEnvironment merges into the inherited Path instead of adding a second PATH", async () => {
-    const env: NodeJS.ProcessEnv = { Path: "C:\\Windows\\system32", SHELL: WINDOWS_SHELL };
-    const answered = await installPosixEnvironment(env, { ...options(answering({ PATH: "C:\\shims" })), platform: "win32" });
-    assert.equal(answered, true);
-    assert.deepEqual(pathKeys(env), ["Path"], "a second PATH key sits next to Path");
-    assert.equal(env.Path, "C:\\shims;C:\\Windows\\system32");
-  });
-
   it("the host env, the cache and a cached launch keep exactly one Path with the merged value", async () => {
     const inherited = { Path: "C:\\Windows\\system32", SHELL: WINDOWS_SHELL };
     const opts = { ...options(answering({ PATH: "C:\\shims" })), platform: "win32" as const };

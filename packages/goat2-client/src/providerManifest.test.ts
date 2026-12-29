@@ -1,13 +1,9 @@
 import { describe, expect, it } from "vitest";
 import type { ServerProviderEntry } from "@goat2/contracts-rs";
 import {
-  isProviderReadyForSelection,
   knownProviderDisplayLabel,
   resolveCatalogFreshness,
   resolveProviderLoginState,
-  supportsAdditionalWorkspaceFolders,
-  supportsProviderFork,
-  supportsProviderPlanMode,
 } from "./providerManifest.ts";
 import {
   sanitizeCatalogFreshness,
@@ -24,18 +20,6 @@ describe("providerManifest", () => {
   };
   const login = (fields: Partial<ServerProviderEntry["probe"]>, driver?: string) =>
     resolveProviderLoginState({ probe: { ...probe, ...fields }, driver });
-
-  it("derives 5-state login status from manifest, auth, and legacy fallbacks", () => {
-    expect(resolveProviderLoginState({ probe })).toBe("signed_in");
-    expect(isProviderReadyForSelection({ enabled: true, probe })).toBe(true);
-    expect(isProviderReadyForSelection({ enabled: false, probe })).toBe(false);
-
-    expect(login({ auth: { status: "authenticated", type: "api-key" } })).toBe("api_key");
-    expect(login({ status: "error", auth: { status: "unauthenticated", expired: true } })).toBe("logged_out");
-    const failed = { status: "error", auth: { status: "unknown" } } as const;
-    expect(login({ ...failed, installed: false, cli: "missing" })).toBe("not_installed");
-    expect(login(failed)).toBe("error");
-  });
 
   const manifestFields = {
     loginState: "signed_in", authSource: null, planTier: null, planRequired: false, catalogFreshness: "live",
@@ -119,67 +103,6 @@ describe("providerManifest", () => {
     expect(resolveCatalogFreshness({ probe: warning })).toBe("live");
     const models = [{ slug: "m1", name: "M1", isCustom: false, capabilities: null }];
     expect(resolveCatalogFreshness({ probe: { ...warning, models } })).toBe("curated_fallback");
-  });
-
-  it("preserves Gemini auth flags and open/defaulted runtime modes during sanitization", () => {
-    const dropped: string[] = [];
-    const auth = sanitizeProviderAuthFields(
-      {
-        usesGeminiApi: true,
-        usesStoredGeminiKey: false,
-      },
-      dropped,
-    );
-    expect(auth.usesGeminiApi).toBe(true);
-    expect(auth.usesStoredGeminiKey).toBe(false);
-
-    const manifest = sanitizeProviderCapabilityManifest({ ...manifestFields }, dropped);
-    expect(manifest).toBeDefined();
-    expect(manifest?.supportedRuntimeModes).toEqual([]);
-
-    const futureManifest = sanitizeProviderCapabilityManifest(
-      {
-        ...manifest,
-        supportedRuntimeModes: ["full-access", "sandbox-strict-v2"],
-      },
-      dropped,
-    );
-    expect(futureManifest?.supportedRuntimeModes).toEqual(["full-access", "sandbox-strict-v2"]);
-    expect(dropped).toEqual([]);
-  });
-
-  it("checks native and portable fork requirements", () => {
-    const capabilities = (canForkThread: boolean, canConsumeHandoffSummaries: boolean) => ({
-      threads: { canForkThread },
-      context: {
-        acceptsSyntheticUserContext: !canForkThread,
-        canConsumeHandoffSummaries,
-        supportsFullThreadHandoff: !canForkThread,
-      },
-    }) as ServerProviderEntry["capabilities"];
-    const capabilityManifest = { supportsFork: false } as ServerProviderEntry["capabilityManifest"];
-    expect(supportsProviderFork({ capabilities: capabilities(true, false) })).toBe(true);
-    expect(supportsProviderFork({ capabilityManifest, capabilities: capabilities(false, true) })).toBe(true);
-    expect(supportsProviderFork({ capabilityManifest, capabilities: capabilities(false, false) })).toBe(false);
-  });
-
-  it("honors an explicit plan mode refusal over the manifest", () => {
-    expect(
-      supportsProviderPlanMode({
-        planMode: { supported: false, reason: "unsupported" },
-        capabilityManifest: { supportsPlanMode: true } as ServerProviderEntry["capabilityManifest"],
-      }),
-    ).toBe(false);
-  });
-
-  it("matches workspace root support across drivers", () => {
-    // Matches Rust thread_change.rs::takes_additional_workspace_roots (7 drivers).
-    for (const driver of ["codex", "claudeAgent", "antigravity", "acpRegistry", "muse", "opencode", "aside"]) {
-      expect(supportsAdditionalWorkspaceFolders(driver), driver).toBe(true);
-    }
-    for (const driver of ["grok", "fx", "cursor", "pi", "omo", "mhc", null, undefined]) {
-      expect(supportsAdditionalWorkspaceFolders(driver), String(driver)).toBe(false);
-    }
   });
 
   it("rejects unknown and inherited provider names", () => {

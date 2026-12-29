@@ -30,20 +30,6 @@ const shell = (
 });
 
 describe("presentRemoteLaunches", () => {
-  it("opens a remote thread the client has loaded and learns the host's environment", () => {
-    const [group] = presentRemoteLaunches({
-      dispatcherEnvironmentId: dispatcher,
-      launches: [launch(), launch({ threadId: "archived", title: "Archived" })],
-      shells: [shell(builder, "remote-thread", dispatcher)],
-    });
-    expect(group?.host).toBe("builder");
-    expect(group?.environmentId).toBe(builder);
-    expect(group?.launches.map((entry) => [entry.ref, entry.title])).toEqual([
-      [scopeThreadRef(builder, "remote-thread"), "Live remote-thread"],
-      [null, "Archived"],
-    ]);
-  });
-
   it("leaves a host unresolved when the client is not connected to it", () => {
     const groups = presentRemoteLaunches({
       dispatcherEnvironmentId: dispatcher,

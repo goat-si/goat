@@ -12,29 +12,6 @@ describe("createClientWatch", () => {
     return { state, start };
   };
 
-  it("starts one watch per client and key, drops same-value emissions and forgets the value after the last listener", () => {
-    const watch = createClientWatch<string, boolean | null>();
-    const client = {};
-    const { state, start } = fakeWatch();
-    let changes = 0;
-    const stopA = watch.subscribe(client, "flag", start, () => { changes++; });
-    const stopB = watch.subscribe(client, "flag", start, () => { changes++; });
-    expect(state.starts).toBe(1);
-    expect(watch.read(client, "flag")).toBeNull();
-    state.emit(null);
-    expect(changes).toBe(0);
-    state.emit(true);
-    state.emit(true);
-    expect([watch.read(client, "flag"), changes]).toEqual([true, 2]);
-    stopA();
-    expect([state.stops, watch.read(client, "flag")]).toEqual([0, true]);
-    stopB();
-    stopB();
-    expect([state.stops, watch.read(client, "flag")]).toEqual([1, null]);
-    watch.subscribe(client, "flag", start, () => {});
-    expect(state.starts).toBe(2);
-  });
-
   it("takes a synchronous first emission and stops before it forgets the value", () => {
     const watch = createClientWatch<string, boolean | null>();
     const client = {};

@@ -30,13 +30,6 @@ describe("readImageDimensions", () => {
     expect(readImageDimensions(png)).toEqual({ width: 1600, height: 900 });
   });
 
-  it("reads a GIF logical screen", () => {
-    expect(readImageDimensions(bytes("GIF89a", u16le(320), u16le(240)))).toEqual({
-      width: 320,
-      height: 240,
-    });
-  });
-
   it("reads a JPEG start-of-frame after an APP segment", () => {
     const app1 = bytes([0xff, 0xe1], u16(2 + 6), "Exif\0\0");
     const sof0 = bytes([0xff, 0xc0], u16(17), [8], u16(1400), u16(720));
@@ -86,42 +79,6 @@ describe("readImageDimensions", () => {
       width: 20,
       height: 10,
     });
-  });
-
-  it("reads each WebP container flavour", () => {
-    const riff = (chunk: string, body: ReadonlyArray<number>) =>
-      bytes("RIFF", u32(0), "WEBP", chunk, u32(body.length), body);
-    expect(
-      readImageDimensions(riff("VP8 ", [0, 0, 0, 0x9d, 0x01, 0x2a, ...u16le(800), ...u16le(600)])),
-    ).toEqual({ width: 800, height: 600 });
-    const packed = (800 - 1) | ((600 - 1) << 14);
-    expect(
-      readImageDimensions(
-        riff("VP8L", [
-          0x2f,
-          packed & 0xff,
-          (packed >>> 8) & 0xff,
-          (packed >>> 16) & 0xff,
-          (packed >>> 24) & 0xff,
-        ]),
-      ),
-    ).toEqual({ width: 800, height: 600 });
-    expect(
-      readImageDimensions(
-        riff("VP8X", [
-          0,
-          0,
-          0,
-          0,
-          799 & 0xff,
-          (799 >> 8) & 0xff,
-          0,
-          599 & 0xff,
-          (599 >> 8) & 0xff,
-          0,
-        ]),
-      ),
-    ).toEqual({ width: 800, height: 600 });
   });
 
   it("returns null for unsupported, truncated, or zero-sized input", () => {

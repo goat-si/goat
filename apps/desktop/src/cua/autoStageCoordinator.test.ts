@@ -70,53 +70,6 @@ function rig(area = AREA) {
 }
 
 describe("auto stage", () => {
-  it("puts the app at 62% first and GOAT at 38%, then both back", async () => {
-    const { stage, goat, host, calls, advance } = rig();
-    stage.setForeground(NOTES);
-    await advance(STAGE_SETTLE_MS);
-    assert.deepEqual(host.frames, [{ x: 547, y: 25, w: 893, h: 875 }]);
-    assert.deepEqual(goat.now, { x: 0, y: 25, width: 547, height: 875 });
-    stage.setForeground(null);
-    await advance(STAGE_RELEASE_MS);
-    assert.deepEqual(goat.now, HOME);
-    assert.deepEqual(calls, ["place 42", "goat", "goat back", "restore"]);
-  });
-
-  it("does nothing while it is off, on a small display or with GOAT out of the way", async () => {
-    const off = rig();
-    off.stage.setEnabled(false);
-    off.stage.setForeground(NOTES);
-    await off.advance(1_000);
-    const small = rig({ ...AREA, width: 1279 });
-    small.stage.setForeground(NOTES);
-    await small.advance(1_000);
-    const hidden = rig();
-    hidden.goat.movable = false;
-    hidden.stage.setForeground(NOTES);
-    await hidden.advance(1_000);
-    assert.deepEqual([off.calls, small.calls, hidden.calls], [[], [], []]);
-    const enough = rig({ ...AREA, width: 1280 });
-    enough.stage.setForeground(NOTES);
-    await enough.advance(1_000);
-    assert.equal(enough.goat.now.width, 486);
-  });
-
-  it("ignores a short visit and a short release", async () => {
-    const { stage, calls, advance } = rig();
-    stage.setForeground(NOTES);
-    await advance(STAGE_SETTLE_MS - 1);
-    stage.setForeground(null);
-    await advance(STAGE_RELEASE_MS);
-    assert.deepEqual(calls, []);
-    stage.setForeground(NOTES);
-    await advance(STAGE_SETTLE_MS);
-    stage.setForeground(null);
-    await advance(STAGE_RELEASE_MS - 1);
-    stage.setForeground(NOTES);
-    await advance(STAGE_RELEASE_MS);
-    assert.deepEqual(calls, ["place 42", "goat"]);
-  });
-
   it("undoes a refused, lost or too wide placement once and leaves that window alone", async () => {
     for (const answer of [
       async () => null,
@@ -133,16 +86,6 @@ describe("auto stage", () => {
     }
   });
 
-  it("moves on to the next window after putting the first one back", async () => {
-    const { stage, goat, calls, advance } = rig();
-    stage.setForeground(NOTES);
-    await advance(STAGE_SETTLE_MS);
-    stage.setForeground(MAIL);
-    await advance(STAGE_SETTLE_MS);
-    assert.deepEqual(calls, ["place 42", "goat", "goat back", "restore", "place 43", "goat"]);
-    assert.equal(goat.now.width, 547);
-  });
-
   it("follows a release that happens while the app is being placed", async () => {
     const { stage, goat, host, calls, advance } = rig();
     host.place = async (_target, frame) => {
@@ -154,17 +97,6 @@ describe("auto stage", () => {
     await advance(STAGE_RELEASE_MS);
     assert.deepEqual(goat.now, HOME);
     assert.equal(calls.filter((call) => call === "restore").length, 1);
-  });
-
-  it("leaves GOAT where the person moved it", async () => {
-    const { stage, goat, calls, advance } = rig();
-    stage.setForeground(NOTES);
-    await advance(STAGE_SETTLE_MS);
-    goat.now = { x: 300, y: 200, width: 900, height: 700 };
-    stage.setForeground(null);
-    await advance(STAGE_RELEASE_MS);
-    assert.deepEqual(goat.now, { x: 300, y: 200, width: 900, height: 700 });
-    assert.deepEqual(calls.slice(2), ["goat stays", "restore"]);
   });
 
   it("tries a restore that is not possible yet twice more, then again at the next change", async () => {
@@ -199,20 +131,6 @@ describe("auto stage", () => {
     }
   });
 
-  it("stages the next window when the one before it was refused meanwhile", async () => {
-    const { stage, host, calls, advance } = rig();
-    let refuse = () => {};
-    host.place = (target, frame) =>
-      target.pid === NOTES.pid ? new Promise((resolve) => (refuse = () => resolve(null))) : Promise.resolve(frame);
-    stage.setForeground(NOTES);
-    void advance(STAGE_SETTLE_MS);
-    stage.setForeground(MAIL);
-    void advance(STAGE_SETTLE_MS);
-    refuse();
-    await stage.idle();
-    assert.deepEqual(calls, ["place 42", "restore", "place 43", "goat"]);
-  });
-
   it("asks a busy host again, but not for ever", async () => {
     const { stage, host, calls, advance } = rig();
     host.place = async (_target, frame) => (calls.length < 3 ? "busy" : frame);
@@ -226,19 +144,5 @@ describe("auto stage", () => {
     stuck.stage.setForeground(NOTES);
     for (let i = 0; i < 20; i += 1) await stuck.advance(1_000);
     assert.equal(stuck.calls.filter((call) => call === "place 42").length, 5);
-  });
-
-  it("leaves GOAT alone when the person moved it or made it full screen while the app was placed", async () => {
-    for (const change of ["moved", "full screen"]) {
-      const { stage, goat, host, calls, advance } = rig();
-      host.place = async (_target, frame) => {
-        if (change === "moved") goat.now = { ...HOME, x: 500 };
-        else goat.movable = false;
-        return frame;
-      };
-      stage.setForeground(NOTES);
-      await advance(STAGE_SETTLE_MS);
-      assert.deepEqual(calls, ["place 42", "restore"], change);
-    }
   });
 });

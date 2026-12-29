@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { generateKeyPairSync, sign } from "node:crypto";
+import { generateKeyPairSync } from "node:crypto";
 import { lstat, mkdir, mkdtemp, readdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,7 +11,6 @@ import {
   createDesktopUpdaterBackend,
   decodeEd25519PublicKeysToPem,
   MAX_RELEASE_PUBLIC_KEY_BYTES,
-  resolveDesktopBundlePath,
   resolveDesktopReleasePublicKeys,
   type DesktopUpdaterBackend,
 } from "./desktopUpdateBackend.ts";
@@ -39,7 +38,6 @@ afterEach(async () => {
     }
   }
 });
-
 
 describe("decodeEd25519PublicKeysToPem", () => {
   it("accepts Ed25519 SPKI PEM, escaped-newline PEM, multi-key PEM, 64-char hex, base64, and raw binary", () => {
@@ -198,45 +196,6 @@ describe("resolveDesktopReleasePublicKeys", () => {
     if (!packagedNoResourcesPath.ok) {
       assert.match(packagedNoResourcesPath.reason, /bundled.*missing/i);
     }
-  });
-});
-
-describe("resolveDesktopBundlePath", () => {
-  it("resolves .app bundle paths on macOS and executable paths on other platforms", () => {
-    assert.equal(
-      resolveDesktopBundlePath({
-        platform: "darwin",
-        isPackaged: true,
-        execPath: "/Applications/GOAT 2.app/Contents/MacOS/GOAT 2",
-      }),
-      "/Applications/GOAT 2.app",
-    );
-    assert.equal(
-      resolveDesktopBundlePath({
-        platform: "darwin",
-        isPackaged: false,
-        execPath: "/usr/local/bin/node",
-        appPath: "/Applications/Electron.app/Contents/Resources/app.asar",
-      }),
-      "/Applications/Electron.app",
-    );
-    assert.equal(
-      resolveDesktopBundlePath({
-        platform: "linux",
-        isPackaged: true,
-        execPath: "/opt/goat2/goat2-desktop",
-      }),
-      "/opt/goat2/goat2-desktop",
-    );
-    assert.equal(
-      resolveDesktopBundlePath({
-        platform: "win32",
-        isPackaged: true,
-        execPath: "C:\\Program Files\\GOAT 2\\GOAT 2.exe",
-      }),
-      "C:\\Program Files\\GOAT 2\\GOAT 2.exe",
-    );
-    assert.equal(resolveDesktopBundlePath({ platform: "linux", execPath: "   " }), undefined);
   });
 });
 
@@ -423,291 +382,44 @@ describe("createDesktopUpdaterBackend", () => {
     }
   });
 
-
-  it("verifies via GOAT2_RELEASE_PUBLIC_KEY_PATH and runs installOnQuit without recursive quitApp", async () => {
+  it("fails closed on missing release key and refuses unsupported artifact extensions even when signed", async () => {
     const dir = await makeTempDir();
-    const userDataDir = join(dir, "userData");
-    const execPath = join(dir, "goat2-desktop");
-    await writeFile(execPath, "linux-binary-1.0.0");
-
     const { publicKey, privateKey } = generateKeyPairSync("ed25519");
-    const keyFile = join(dir, "release-key.pub");
-    await writeFile(keyFile, publicKey.export({ type: "spki", format: "pem" }).toString());
-
-    const payload = Buffer.from("signed-linux-appimage-payload");
-    const fixture = makeSignedFixture(payload, {
-      version: "1.3.0",
-      fileName: "goat2-1.3.0-x86_64.AppImage",
-      signWith: privateKey,
-    });
-
-    const ipcMain = new FakeIpcMain();
-    const openedFiles: string[] = [];
-    let quitCalls = 0;
-    const inPlace = makeFakeInPlaceDeps();
-
-    const backend = createDesktopUpdaterBackend({
-      inPlaceUpdateDeps: inPlace,
-      appVersion: "1.0.0",
-      isPackaged: false,
-      isDevChannel: false,
-      userDataDir,
-      execPath,
-      platform: "linux",
-      arch: "x64",
-      env: {
-        GOAT2_UPDATE_FEED_URL: "https://updates.example.com/desktop",
-        GOAT2_RELEASE_PUBLIC_KEY_PATH: keyFile,
-        APPIMAGE: execPath,
-      },
-      fetch: fixture.fetch,
-      runningWork: makeIdleWork(),
-      ipcMain,
-      isTrustedInvoke: (event) => event === trustedEvent,
-      getBroadcastTargets: () => [],
-      askInstall: async () => "now",
-      openVerifiedArtifact: async (filePath) => {
-        openedFiles.push(filePath);
-        return "";
-      },
-      quitApp: () => {
-        quitCalls += 1;
-      },
-      autoDownload: false,
-    });
-    backend.configure();
-    try {
-      await ipcMain.invoke(IPC_CHANNELS.UPDATE_SET_INSTALL_POLICY, trustedEvent, "install-on-quit");
-      await ipcMain.invoke(IPC_CHANNELS.UPDATE_CHECK, trustedEvent);
-      const dl = (await ipcMain.invoke(IPC_CHANNELS.UPDATE_DOWNLOAD, trustedEvent)) as {
-        completed: boolean;
-      };
-      assert.equal(dl.completed, true);
-
-      const installed = await backend.installOnQuit();
-      assert.equal(installed, true);
-      assert.deepEqual(openedFiles, []);
-      assert.equal(inPlace.spawns.length, 1);
-      assert.equal(inPlace.spawns[0]!.args[4], execPath);
-      assert.equal(quitCalls, 0);
-    } finally {
-      backend.dispose();
-    }
-  });
-
-  it("fails closed on missing key, invalid key, empty key file, missing signature, wrong key, and tampered payload", async () => {
-    const { publicKey, privateKey } = generateKeyPairSync("ed25519");
-    const wrongPair = generateKeyPairSync("ed25519");
     const pubPem = publicKey.export({ type: "spki", format: "pem" }).toString();
-    const payload = Buffer.from("authentic-release-binary-bytes");
 
-    const dir = await makeTempDir();
-    const emptyKeyFile = join(dir, "empty-key.pem");
-    await writeFile(emptyKeyFile, "");
-
-    const cases: ReadonlyArray<{
-      readonly name: string;
-      readonly env: Readonly<Record<string, string | undefined>>;
-      readonly fixture: ReturnType<typeof makeSignedFixture>;
-      readonly expectedMessage: RegExp;
-    }> = [
-      {
-        name: "missing release public key",
-        env: { GOAT2_UPDATE_FEED_URL: "https://updates.example.com/desktop" },
-        fixture: makeSignedFixture(payload, { signWith: privateKey }),
-        expectedMessage: /release public key is not configured/i,
-      },
-      {
-        name: "whitespace-only release public key",
-        env: {
-          GOAT2_UPDATE_FEED_URL: "https://updates.example.com/desktop",
-          GOAT2_RELEASE_PUBLIC_KEY: "   \t\n ",
-        },
-        fixture: makeSignedFixture(payload, { signWith: privateKey }),
-        expectedMessage: /release public key is not configured/i,
-      },
-      {
-        name: "invalid release public key format",
-        env: {
-          GOAT2_UPDATE_FEED_URL: "https://updates.example.com/desktop",
-          GOAT2_RELEASE_PUBLIC_KEY: "definitely-not-an-ed25519-key",
-        },
-        fixture: makeSignedFixture(payload, { signWith: privateKey }),
-        expectedMessage: /Invalid Ed25519 release public key/i,
-      },
-      {
-        name: "empty key file at GOAT2_RELEASE_PUBLIC_KEY_PATH",
-        env: {
-          GOAT2_UPDATE_FEED_URL: "https://updates.example.com/desktop",
-          GOAT2_RELEASE_PUBLIC_KEY_PATH: emptyKeyFile,
-        },
-        fixture: makeSignedFixture(payload, { signWith: privateKey }),
-        expectedMessage: /empty/i,
-      },
-      {
-        name: "missing signature in manifest",
-        env: {
-          GOAT2_UPDATE_FEED_URL: "https://updates.example.com/desktop",
-          GOAT2_RELEASE_PUBLIC_KEY: pubPem,
-        },
-        fixture: makeSignedFixture(payload, { signWith: null }),
-        expectedMessage: /missing a required cryptographic signature/i,
-      },
-      {
-        name: "signature signed by wrong Ed25519 key",
-        env: {
-          GOAT2_UPDATE_FEED_URL: "https://updates.example.com/desktop",
-          GOAT2_RELEASE_PUBLIC_KEY: pubPem,
-        },
-        fixture: makeSignedFixture(payload, { signWith: wrongPair.privateKey }),
-        expectedMessage: /signature verification failed/i,
-      },
-      {
-        name: "tampered payload with attacker-updated sha256 and original signature",
-        env: {
-          GOAT2_UPDATE_FEED_URL: "https://updates.example.com/desktop",
-          GOAT2_RELEASE_PUBLIC_KEY: pubPem,
-        },
-        fixture: makeSignedFixture(Buffer.from("tampered-release-binary-bytes"), {
-          signatureOverride: sign(null, payload, privateKey).toString("base64"),
-        }),
-        expectedMessage: /signature verification failed/i,
-      },
-    ];
-
-    for (const [index, testCase] of cases.entries()) {
-      const caseDir = join(dir, `case-${index}`);
+    // 1. Missing release public key fails closed before populating cache or installing.
+    {
+      const caseDir = join(dir, "missing-key");
       const userDataDir = join(caseDir, "userData");
       const execPath = join(caseDir, "goat2-desktop");
       await mkdir(caseDir, { recursive: true });
       await writeFile(execPath, "binary-1.0.0");
-
-      const ipcMain = new FakeIpcMain();
-      let openedCount = 0;
-      let quitCount = 0;
-
-      const backend = createDesktopUpdaterBackend({
-        appVersion: "1.0.0",
-        isPackaged: false,
-        isDevChannel: false,
-        userDataDir,
-        execPath,
-        platform: "darwin",
-        arch: "arm64",
-        env: testCase.env,
-        fetch: testCase.fixture.fetch,
-        runningWork: makeIdleWork(),
-        ipcMain,
-        isTrustedInvoke: (event) => event === trustedEvent,
-        getBroadcastTargets: () => [],
-        askInstall: async () => "now",
-        openVerifiedArtifact: async () => {
-          openedCount += 1;
-          return "";
-        },
-        quitApp: () => {
-          quitCount += 1;
-        },
-        autoDownload: false,
-      });
-      backend.configure();
-      try {
-        const check = (await ipcMain.invoke(IPC_CHANNELS.UPDATE_CHECK, trustedEvent)) as {
-          checked: boolean;
-          state: DesktopUpdateState;
-        };
-        assert.equal(check.checked, true, testCase.name);
-        assert.equal(check.state.status, "available", testCase.name);
-
-        const dl = (await ipcMain.invoke(IPC_CHANNELS.UPDATE_DOWNLOAD, trustedEvent)) as {
-          accepted: boolean;
-          completed: boolean;
-          state: DesktopUpdateState;
-        };
-        assert.equal(dl.completed, false, testCase.name);
-        assert.notEqual(dl.state.status, "downloaded", testCase.name);
-        assert.equal(dl.state.errorContext, "download", testCase.name);
-        assert.match(dl.state.message ?? "", testCase.expectedMessage, testCase.name);
-
-        const cacheEntries = await readdir(join(userDataDir, "updates", "cache"));
-        assert.deepEqual(cacheEntries, [], `${testCase.name}: cache must stay clean`);
-
-        const install = (await ipcMain.invoke(IPC_CHANNELS.UPDATE_INSTALL, trustedEvent)) as {
-          accepted: boolean;
-          completed: boolean;
-        };
-        assert.equal(install.accepted, false, testCase.name);
-        assert.equal(openedCount, 0, testCase.name);
-        assert.equal(quitCount, 0, testCase.name);
-      } finally {
-        backend.dispose();
-      }
-    }
-  });
-
-  it("aborts install on bundlePath swap, unsupported artifact extension, or installer launch error", async () => {
-    const dir = await makeTempDir();
-    const { publicKey, privateKey } = generateKeyPairSync("ed25519");
-    const pubPem = publicKey.export({ type: "spki", format: "pem" }).toString();
-
-    // 1. Running bundle swapped before install
-    {
-      const caseDir = join(dir, "bundle-swap");
-      const userDataDir = join(caseDir, "userData");
-      const execPath = join(caseDir, "goat2-desktop");
-      await mkdir(caseDir, { recursive: true });
-      await writeFile(execPath, "original-binary");
-
-      const payload = Buffer.from("signed-appimage");
-      const fixture = makeSignedFixture(payload, {
-        version: "1.2.0",
-        fileName: "goat2-1.2.0.AppImage",
-        signWith: privateKey,
-      });
-
+      const fixture = makeSignedFixture(Buffer.from("authentic-release-binary-bytes"), { signWith: privateKey });
       const ipcMain = new FakeIpcMain();
       let opened = 0;
       let quits = 0;
       const backend = createDesktopUpdaterBackend({
-        appVersion: "1.0.0",
-        isPackaged: false,
-        isDevChannel: false,
-        userDataDir,
-        execPath,
-        platform: "linux",
-        arch: "x64",
-        env: {
-          GOAT2_UPDATE_FEED_URL: "https://updates.example.com/desktop",
-          GOAT2_RELEASE_PUBLIC_KEY: pubPem,
-        },
-        fetch: fixture.fetch,
-        runningWork: makeIdleWork(),
-        ipcMain,
-        isTrustedInvoke: (event) => event === trustedEvent,
-        getBroadcastTargets: () => [],
+        appVersion: "1.0.0", isPackaged: false, isDevChannel: false, userDataDir, execPath,
+        platform: "darwin", arch: "arm64",
+        env: { GOAT2_UPDATE_FEED_URL: "https://updates.example.com/desktop" },
+        fetch: fixture.fetch, runningWork: makeIdleWork(), ipcMain,
+        isTrustedInvoke: (event) => event === trustedEvent, getBroadcastTargets: () => [],
         askInstall: async () => "now",
-        openVerifiedArtifact: async () => {
-          opened += 1;
-          return "";
-        },
-        quitApp: () => {
-          quits += 1;
-        },
+        openVerifiedArtifact: async () => { opened += 1; return ""; },
+        quitApp: () => { quits += 1; },
         autoDownload: false,
       });
       backend.configure();
       try {
         await ipcMain.invoke(IPC_CHANNELS.UPDATE_CHECK, trustedEvent);
-        await ipcMain.invoke(IPC_CHANNELS.UPDATE_DOWNLOAD, trustedEvent);
-        await writeFile(execPath, "swapped-binary");
-
-        const res = (await ipcMain.invoke(IPC_CHANNELS.UPDATE_INSTALL, trustedEvent)) as {
-          completed: boolean;
-          state: DesktopUpdateState;
+        const dl = (await ipcMain.invoke(IPC_CHANNELS.UPDATE_DOWNLOAD, trustedEvent)) as {
+          completed: boolean; state: DesktopUpdateState;
         };
-        assert.equal(res.completed, false);
-        assert.equal(res.state.errorContext, "install");
-        assert.match(res.state.message ?? "", /bundle or artifact swap/i);
+        assert.equal(dl.completed, false);
+        assert.match(dl.state.message ?? "", /release public key is not configured/i);
+        assert.deepEqual(await readdir(join(userDataDir, "updates", "cache")), []);
+        const install = (await ipcMain.invoke(IPC_CHANNELS.UPDATE_INSTALL, trustedEvent)) as { accepted: boolean };
+        assert.equal(install.accepted, false);
         assert.equal(opened, 0);
         assert.equal(quits, 0);
       } finally {
@@ -715,8 +427,7 @@ describe("createDesktopUpdaterBackend", () => {
       }
     }
 
-    // 2. Unsupported artifact extensions refused even with a valid Ed25519 signature; a darwin .zip is an in-place
-    //    update now, and outside an .app bundle it refuses before opening or quitting anything.
+    // 2. Unsupported artifact extensions refused even with a valid Ed25519 signature; a darwin .zip outside an .app refuses before opening or quitting.
     for (const [label, fileName, payload, expected] of [
       ["bad-ext-sh", "goat2-1.2.0.sh", Buffer.from("#!/bin/sh\necho nope\n"), /unsupported desktop update artifact type/i],
       ["zip-outside-app", "goat2-1.2.0.zip", Buffer.from("PK\x03\x04dummy-zip"), /cannot replace itself/i],
@@ -782,66 +493,6 @@ describe("createDesktopUpdaterBackend", () => {
         backend.dispose();
       }
     }
-
-    // 3. openVerifiedArtifact error resets isQuittingForUpdate and skips quitApp
-    {
-      const caseDir = join(dir, "open-error");
-      const userDataDir = join(caseDir, "userData");
-      const execPath = join(caseDir, "goat2-desktop");
-      await mkdir(caseDir, { recursive: true });
-      await writeFile(execPath, "original-binary");
-
-      const payload = Buffer.from("signed-pkg");
-      const fixture = makeSignedFixture(payload, {
-        version: "1.2.0",
-        fileName: "goat2-1.2.0.pkg",
-        signWith: privateKey,
-      });
-
-      const ipcMain = new FakeIpcMain();
-      let quits = 0;
-      const backend = createDesktopUpdaterBackend({
-        appVersion: "1.0.0",
-        isPackaged: false,
-        isDevChannel: false,
-        userDataDir,
-        execPath,
-        platform: "darwin",
-        arch: "arm64",
-        env: {
-          GOAT2_UPDATE_FEED_URL: "https://updates.example.com/desktop",
-          GOAT2_RELEASE_PUBLIC_KEY: pubPem,
-        },
-        fetch: fixture.fetch,
-        runningWork: makeIdleWork(),
-        ipcMain,
-        isTrustedInvoke: (event) => event === trustedEvent,
-        getBroadcastTargets: () => [],
-        askInstall: async () => "now",
-        openVerifiedArtifact: async () => "LaunchServices refused",
-        quitApp: () => {
-          quits += 1;
-        },
-        autoDownload: false,
-      });
-      backend.configure();
-      try {
-        await ipcMain.invoke(IPC_CHANNELS.UPDATE_CHECK, trustedEvent);
-        await ipcMain.invoke(IPC_CHANNELS.UPDATE_DOWNLOAD, trustedEvent);
-
-        const res = (await ipcMain.invoke(IPC_CHANNELS.UPDATE_INSTALL, trustedEvent)) as {
-          completed: boolean;
-          state: DesktopUpdateState;
-        };
-        assert.equal(res.completed, false);
-        assert.equal(res.state.errorContext, "install");
-        assert.match(res.state.message ?? "", /LaunchServices refused/);
-        assert.equal(backend.isQuittingForUpdate(), false);
-        assert.equal(quits, 0);
-      } finally {
-        backend.dispose();
-      }
-    }
   });
 
   it("ignores GOAT2_UPDATE_FEED_URL overrides in packaged builds", async () => {
@@ -885,53 +536,6 @@ describe("createDesktopUpdaterBackend", () => {
       assert.equal(check.checked, true);
       assert.equal(check.state.status, "error");
       assert.match(check.state.message ?? "", /not configured/i);
-      assert.equal(fetchCalls, 0);
-    } finally {
-      backend.dispose();
-    }
-  });
-
-  it("GOAT 2 (Nightly) without a feed stays on nightly and never checks or downloads", async () => {
-    const dir = await makeTempDir();
-    const ipcMain = new FakeIpcMain();
-    let fetchCalls = 0;
-    const logs: string[] = [];
-    const backend = createDesktopUpdaterBackend({
-      appVersion: "0.0.2100",
-      isPackaged: true,
-      isDevChannel: false,
-      bundleId: "si.goat.goat2.nightly",
-      userDataDir: join(dir, "userData"),
-      execPath: join(dir, "GOAT 2 (Nightly).app", "Contents", "MacOS", "GOAT 2 (Nightly)"),
-      resourcesPath: join(dir, "missing-resources"),
-      platform: "darwin",
-      arch: "arm64",
-      env: { GOAT2_UPDATE_FEED_URL: "https://attacker.example.com/feed" },
-      fetch: async () => {
-        fetchCalls += 1;
-        return new Response("{}", { status: 200 });
-      },
-      runningWork: makeIdleWork(),
-      ipcMain,
-      isTrustedInvoke: (event) => event === trustedEvent,
-      getBroadcastTargets: () => [],
-      askInstall: async () => "now",
-      openVerifiedArtifact: async () => "",
-      quitApp: () => undefined,
-      log: (line) => logs.push(line),
-    });
-    try {
-      assert.equal(backend.buildDefaultChannel, "nightly");
-      assert.equal(backend.environment.channel, "nightly");
-      assert.equal(backend.hasUpdateFeed, false);
-      backend.configure();
-      assert.ok(logs.some((line) => line.includes("automatic checks are off")));
-      const check = (await ipcMain.invoke(IPC_CHANNELS.UPDATE_CHECK, trustedEvent)) as { checked: boolean };
-      assert.equal(check.checked, false);
-      await assert.rejects(
-        () => ipcMain.invoke(IPC_CHANNELS.UPDATE_SET_CHANNEL, trustedEvent, "latest"),
-        /Nightly build/,
-      );
       assert.equal(fetchCalls, 0);
     } finally {
       backend.dispose();

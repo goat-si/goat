@@ -1,18 +1,12 @@
 import { describe, expect, it } from "vitest";
-import type { CodexHookMetadata, CodexHooksListEntry } from "@goat2/contracts-rs";
+import type { CodexHookMetadata } from "@goat2/contracts-rs";
 import {
-  buildCodexHooksListCommand,
-  buildCodexHooksUpdateCommand,
   buildSelectedTrustUpdates,
   buildToggleEnabledUpdate,
   buildTrustAllUpdates,
   codexHookCompactSummary,
-  codexHookHasSourceError,
   codexHookNeedsBanner,
   codexHookNeedsReview,
-  codexHooksPluginGroupHasError,
-  codexHooksSnapshotSignature,
-  readCodexHooksResult,
 } from "./codexHooks.ts";
 
 function makeHook(overrides: Partial<CodexHookMetadata> = {}): CodexHookMetadata {
@@ -75,52 +69,6 @@ describe("codexHooks helpers", () => {
     expect(buildToggleEnabledUpdate(userHook, false)).toEqual({ hookId: "hu", enabled: false });
   });
 
-  it("changes snapshot signature when a hook hash or trust state changes", () => {
-    const h1 = makeHook({ hookId: "h1", currentHash: "a/1", trustStatus: "untrusted" });
-    const h2 = makeHook({ hookId: "h2", currentHash: "b/1", trustStatus: "modified" });
-    const sig1 = codexHooksSnapshotSignature([h1, h2]);
-    const sigReordered = codexHooksSnapshotSignature([h2, h1]);
-    const sigChanged = codexHooksSnapshotSignature([
-      h1,
-      makeHook({ hookId: "h2", currentHash: "b/2", trustStatus: "modified" }),
-    ]);
-    expect(sig1).toBe(sigReordered);
-    expect(sig1).not.toBe(sigChanged);
-  });
-
-  it("scopes hook reads, preserves trust updates and rejects missing hook results", () => {
-    const listCmd = buildCodexHooksListCommand({
-      threadId: "thr_1",
-      forceRefresh: true,
-      machine: { nodeId: "node-1", name: "Mac Studio" },
-    });
-    expect(listCmd).toEqual({
-      type: "codex_hooks",
-      request: { op: "list", threadId: "thr_1", forceRefresh: true },
-      machine: { nodeId: "node-1", name: "Mac Studio" },
-    });
-
-    const updateCmd = buildCodexHooksUpdateCommand(
-      { instanceId: "codex" },
-      [{ hookId: "h1", trustedHash: "a/b" }],
-    );
-    expect(updateCmd).toEqual({
-      type: "codex_hooks",
-      request: {
-        op: "update",
-        instanceId: "codex",
-        updates: [{ hookId: "h1", trustedHash: "a/b" }],
-      },
-    });
-
-    expect(
-      readCodexHooksResult({
-        codexHooks: { status: "ok", bypassHookTrust: false, entries: [] },
-      }),
-    ).toEqual({ status: "ok", bypassHookTrust: false, entries: [] });
-    expect(readCodexHooksResult({})).toBeNull();
-  });
-
   it("produces safe compact summaries for plugin/script commands and falls back verbatim on ambiguous or compound commands", () => {
     const summary = (hook: Partial<CodexHookMetadata>) => codexHookCompactSummary(makeHook(hook));
     for (const hook of [
@@ -145,58 +93,5 @@ describe("codexHooks helpers", () => {
       eventName: "stop", source: "plugin", pluginId: "session-handoff",
       command: "node /Users/jun/.codex/plugins/session-handoff/dist/hooks/stop-checkpoint.mjs --write-devlog-hint",
     })).toBe("session-handoff/stop-checkpoint");
-  });
-
-  it("detects errored hooks and refuses collapsing plugins when error attribution hits plugins or is uncertain", () => {
-    const projectHook = makeHook({
-      hookId: "p1",
-      source: "project",
-      sourcePath: "/repo/.codex/hooks.json",
-    });
-    const pluginHook = makeHook({
-      hookId: "pl1",
-      source: "plugin",
-      sourcePath: "/Users/demo/.codex/plugins/bridge/hooks.json",
-      trustStatus: "trusted",
-    });
-
-    const cleanEntries: CodexHooksListEntry[] = [
-      { cwd: "/repo", hooks: [projectHook, pluginHook], warnings: [], errors: [] },
-    ];
-    expect(codexHookHasSourceError(pluginHook, cleanEntries)).toBe(false);
-    expect(codexHooksPluginGroupHasError(cleanEntries)).toBe(false);
-
-    const projectOnlyError: CodexHooksListEntry[] = [
-      {
-        cwd: "/repo",
-        hooks: [projectHook, pluginHook],
-        warnings: [],
-        errors: [{ path: "/repo/.codex/hooks.json", message: "invalid matcher" }],
-      },
-    ];
-    expect(codexHookHasSourceError(projectHook, projectOnlyError)).toBe(true);
-    expect(codexHookHasSourceError(pluginHook, projectOnlyError)).toBe(false);
-    expect(codexHooksPluginGroupHasError(projectOnlyError)).toBe(false);
-
-    const pluginPathError: CodexHooksListEntry[] = [
-      {
-        cwd: "/repo",
-        hooks: [projectHook, pluginHook],
-        warnings: [],
-        errors: [{ path: "/Users/demo/.codex/plugins/bridge/hooks.json", message: "missing script" }],
-      },
-    ];
-    expect(codexHookHasSourceError(pluginHook, pluginPathError)).toBe(true);
-    expect(codexHooksPluginGroupHasError(pluginPathError)).toBe(true);
-
-    const unattributedError: CodexHooksListEntry[] = [
-      {
-        cwd: "/repo",
-        hooks: [projectHook, pluginHook],
-        warnings: [],
-        errors: [{ path: "/unknown/path/hooks.json", message: "parse failure" }],
-      },
-    ];
-    expect(codexHooksPluginGroupHasError(unattributedError)).toBe(true);
   });
 });

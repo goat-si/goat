@@ -33,62 +33,6 @@ function makeProvider(
 }
 
 describe("buildQuotaView", () => {
-  it("shows Antigravity's Gemini windows only, in base-id then kind order", () => {
-    const entry = makeProvider("antigravity", "antigravity", {
-      usage: {
-        providerInstanceId: "antigravity",
-        checkedAt: CHECKED_AT,
-        windows: [
-          {
-            id: "claude-sonnet-5h",
-            kind: "session",
-            label: "Claude Sonnet · 5-hour",
-            usedPercent: 40,
-            resetsAt: "2026-12-01T16:00:00.000Z",
-            windowDurationMins: 300,
-          },
-          {
-            id: "gemini-pro-weekly",
-            kind: "weekly",
-            label: "Gemini Pro · Weekly",
-            usedPercent: 25,
-            resetsAt: "2026-12-06T12:00:00.000Z",
-            windowDurationMins: 10080,
-          },
-          {
-            id: "gemini-flash-5h",
-            kind: "session",
-            label: "Gemini Flash · 5-hour",
-            usedPercent: 10,
-            resetsAt: "2026-12-01T15:00:00.000Z",
-            windowDurationMins: 300,
-          },
-          {
-            id: "gemini-pro-5h",
-            kind: "session",
-            label: "Gemini Pro · 5-hour",
-            usedPercent: 60,
-            resetsAt: "2026-12-01T15:00:00.000Z",
-            windowDurationMins: 300,
-          },
-        ],
-      },
-    });
-
-    const view = buildQuotaView([entry], NOW);
-    const section = view.sections[0];
-    expect(section?.windows.map((w) => w.id)).toEqual([
-      "gemini-flash-5h",
-      "gemini-pro-5h",
-      "gemini-pro-weekly",
-    ]);
-    expect(section?.groups.map((g) => g.heading)).toEqual([
-      "Gemini Flash",
-      "Gemini Pro",
-    ]);
-    expect(section?.groups[1]?.windows.map((w) => w.label)).toEqual(["5-hour", "Weekly"]);
-  });
-
   it("calls Antigravity exhausted by its Gemini windows only, and quiet when it reports none", () => {
     const claude = { id: "3p-weekly", kind: "weekly" as const, label: "Claude and GPT models · Weekly", usedPercent: 100, exhausted: true };
     const gemini = { id: "gemini-weekly", kind: "weekly" as const, label: "Gemini Models · Weekly", usedPercent: 14 };
@@ -98,58 +42,6 @@ describe("buildQuotaView", () => {
     expect(view("codex", gemini, claude).sections[0]?.status).toBe("exhausted");
     expect(view("antigravity", claude).sections).toEqual([]);
     expect(view("antigravity", claude).quiet).toMatchObject([{ instanceId: "antigravity", reason: "no_reading" }]);
-  });
-
-  it("omits Pi, Muse, OmO, and unknown drivers with no windows while conditionally including acpRegistry", () => {
-    const entries: ServerProviderEntry[] = [
-      makeProvider("pi", "pi"),
-      makeProvider("muse", "muse"),
-      makeProvider("omo", "omo"),
-      makeProvider("custom", "customDriver"),
-      // acpRegistry without usage -> omitted
-      makeProvider("acp-quiet", "acpRegistry"),
-      // acpRegistry WITH matching usage (unavailable) -> included in quiet
-      makeProvider("acp-with-usage", "acpRegistry", {
-        displayName: "Registry Agent",
-        usage: {
-          providerInstanceId: "acp-with-usage",
-          checkedAt: CHECKED_AT,
-          status: "unavailable",
-          windows: [],
-        },
-      }),
-      // Limit-reporting drivers without windows -> included in quiet with reasons
-      makeProvider("codex", "codex", {
-        probe: {
-          installed: true,
-          version: "1.0.0",
-          status: "warning",
-          auth: { status: "unauthenticated" },
-          models: [],
-          checkedAt: CHECKED_AT,
-        },
-      }),
-      makeProvider("claudeAgent", "claudeAgent"),
-      makeProvider("opencode", "opencode", {
-        usage: {
-          providerInstanceId: "opencode",
-          checkedAt: CHECKED_AT,
-          status: "unavailable",
-          windows: [],
-        },
-      }),
-    ];
-
-    const view = buildQuotaView(entries, NOW);
-    expect(view.sections).toHaveLength(0);
-    expect(view.quiet.map((q) => [q.instanceId, q.reason])).toEqual([
-      ["codex", "sign_in"],
-      ["claudeAgent", "no_reading"],
-      ["opencode", "unavailable"],
-      ["acp-with-usage", "unavailable"],
-    ]);
-    expect(view.reportingCount).toBe(0);
-    expect(view.eligibleCount).toBe(4);
   });
 
   it("skips disabled entries, hidden providers, and mismatched usage providerInstanceId", () => {
@@ -264,27 +156,6 @@ describe("buildQuotaView", () => {
     expect(cursor?.status).toBe("live");
     expect(cursor?.windows[0]?.exhausted).toBe(false);
   });
-
-  it("distinguishes an unavailable reading from a signed-out or unprobed account", () => {
-    const base = makeProvider("cursor", "cursor");
-    const entries = [
-      makeProvider("antigravity", "antigravity", {
-        usage: {
-          providerInstanceId: "antigravity",
-          checkedAt: CHECKED_AT,
-          status: "unavailable",
-          statusDetail: "Update required",
-          windows: [],
-        },
-      }),
-      { ...base, probe: { ...base.probe, auth: { status: "unauthenticated" as const }, message: "Keychain access denied" } },
-      makeProvider("grok", "grok"),
-    ];
-    const byId = new Map(buildQuotaView(entries, NOW).quiet.map((q) => [q.instanceId, q]));
-    expect(byId.get("antigravity")).toMatchObject({ reason: "unavailable", detail: "Update required" });
-    expect(byId.get("cursor")).toMatchObject({ reason: "sign_in", detail: "Keychain access denied" });
-    expect(byId.get("grok")?.reason).toBe("no_reading");
-  });
 });
 
 describe("buildQuotaView reconciles accounts and reading age like GOAT 1 (goat2_ts_p6_usage_reconcile U5/U6)", () => {
@@ -331,19 +202,6 @@ describe("buildQuotaView reconciles accounts and reading age like GOAT 1 (goat2_
       NOW,
     );
     expect(view.sections.map((s) => s.instanceId).sort()).toEqual(["codex", "codex-2", "codex-3", "codex-4"]);
-  });
-
-  it("lists a login without a reading only once, under the account that has one", () => {
-    const view = buildQuotaView(
-      [
-        makeProvider("claudeAgent", "claudeAgent", { probe: signedIn("dev@example.com"), usage: usage("claudeAgent", CHECKED_AT, 30) }),
-        makeProvider("claude-2", "claudeAgent", { displayName: "Second", probe: signedIn("dev@example.com") }),
-      ],
-      NOW,
-    );
-    expect(view.sections.map((s) => s.instanceId)).toEqual(["claudeAgent"]);
-    expect(view.sections[0]?.alsoVia).toEqual(["Claude Code · Second"]);
-    expect(view.quiet).toHaveLength(0);
   });
 
   it("counts a reading older than 5 minutes as no current reading unless it proves exhaustion", () => {

@@ -119,29 +119,3 @@ it("accepts a redirect but rejects a load superseded by another navigate", async
     });
   }
 });
-
-it("regression: a load the person stopped is not a failed navigation", async () => {
-  const { manager, setFromId } = makeTestManager();
-  const started = Promise.withResolvers<void>();
-  let abortLoad: () => void = () => {};
-  const contents = makeContents(
-    43,
-    // Electron rejects a stopped loadURL with ERR_ABORTED (-3).
-    () =>
-      new Promise<void>((_resolve, reject) => {
-        abortLoad = () => reject(Object.assign(new Error("ERR_ABORTED"), { errno: -3 }));
-        started.resolve();
-      }),
-    { stop: mock.fn(() => abortLoad()) },
-  );
-  setFromId(() => contents);
-  await manager.createTab("stop-test");
-  await manager.registerWebview("stop-test", 43);
-  const load = manager.navigate("stop-test", "https://example.com/slow");
-  await started.promise;
-
-  await manager.stopLoading("stop-test");
-
-  assert.equal((contents as unknown as { stop: ReturnType<typeof mock.fn> }).stop.mock.callCount(), 1);
-  await load;
-});

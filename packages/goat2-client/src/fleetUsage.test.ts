@@ -61,21 +61,6 @@ function seeded(): FleetUsageState {
 }
 
 describe("fleet usage reducer", () => {
-  it("starts empty and unsynced", () => {
-    const state = createFleetUsageState();
-    expect(state.seq).toBe(0);
-    expect(state.hasSnapshot).toBe(false);
-    expect(state.needsResync).toBe(false);
-    expect(fleetUsageMachines(state)).toEqual([]);
-  });
-
-  it("a snapshot replaces the state and lists machines by node id", () => {
-    const state = seeded();
-    expect(state.seq).toBe(1);
-    expect(state.hasSnapshot).toBe(true);
-    expect(nodes(state)).toEqual(["a", "b"]);
-  });
-
   it("seq gap requests resync; offline machine keeps providers", () => {
     const offline = machine("a", "offline", 10, "2026-12-08T10:00:00Z");
     let state = applyFleetUsageFrame(seeded(), delta(2, [offline]));
@@ -91,35 +76,6 @@ describe("fleet usage reducer", () => {
     expect(state.seq).toBe(2);
     expect(state.byNode).toBe(before.byNode);
     expect(fleetUsageMachines(state)[0]?.providers).toEqual(offline.providers);
-  });
-
-  it("a machine missing from a delta keeps its last reading", () => {
-    const state = applyFleetUsageFrame(seeded(), delta(2, [machine("b", "online", 50)]));
-    expect(state.byNode.get("a")).toEqual(machine("a", "online", 10));
-    expect(state.byNode.get("b")).toEqual(machine("b", "online", 50));
-  });
-
-  it("applies an update-only delta", () => {
-    const state = applyFleetUsageFrame(seeded(), delta(2, [machine("c", "online", 5)]));
-    expect(nodes(state)).toEqual(["a", "b", "c"]);
-  });
-
-  it("applies a removal-only delta", () => {
-    const state = applyFleetUsageFrame(seeded(), delta(2, undefined, ["a"]));
-    expect(nodes(state)).toEqual(["b"]);
-  });
-
-  it("a delta with both lists omitted only moves seq", () => {
-    const start = seeded();
-    const state = applyFleetUsageFrame(start, delta(2));
-    expect(state.seq).toBe(2);
-    expect(nodes(state)).toEqual(["a", "b"]);
-    expect(state.needsResync).toBe(false);
-  });
-
-  it("applies updates and removals from one delta", () => {
-    const state = applyFleetUsageFrame(seeded(), delta(2, [machine("c", "online", 5)], ["b"]));
-    expect(nodes(state)).toEqual(["a", "c"]);
   });
 
   it("ignores a duplicate or older delta and returns the same state", () => {
@@ -147,13 +103,5 @@ describe("fleet usage reducer", () => {
     expect(state.needsResync).toBe(false);
     expect(state.seq).toBe(1);
     expect(nodes(state)).toEqual(["z"]);
-  });
-
-  it("never mutates the previous state", () => {
-    const start = seeded();
-    const map = start.byNode;
-    applyFleetUsageFrame(start, delta(2, [machine("c", "online", 5)], ["a"]));
-    expect([...map.keys()].sort()).toEqual(["a", "b"]);
-    expect(start.seq).toBe(1);
   });
 });

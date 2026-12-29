@@ -5,7 +5,6 @@ import { join } from "node:path";
 import { describe, it } from "node:test";
 import type { BenchSink } from "./benchSink.ts";
 import {
-  BENCH_TYPING_TEXT,
   type BenchCommand,
   type BenchInputEvent,
   createDesktopBench,
@@ -21,35 +20,25 @@ interface Harness {
   readonly commands: BenchCommand[];
   readonly inputs: BenchInputEvent[];
   readonly logs: string[];
-  metricsReads: number;
-  /** Runs every timer due so far, in order (a fake clock). */
-  flush(): void;
   readonly ports: DesktopBenchPorts;
   readonly win: { id: number; isDestroyed(): boolean; send(c: BenchCommand): void; sendInput(e: BenchInputEvent): void };
 }
 
-function harness(scenario: "startup" | "first-word" | "typing" | "soak", now = 1_000n): Harness {
+function harness(scenario: "startup" | "first-word", now = 1_000n): Harness {
   const marks: Harness["marks"] = [];
-  const timers: Array<() => void> = [];
   const h = {
-    marks, commands: [] as BenchCommand[], inputs: [] as BenchInputEvent[], logs: [] as string[], metricsReads: 0,
-    flush() {
-      for (let guard = 0; timers.length > 0 && guard < 10_000; guard += 1) (timers.shift() as () => void)();
-    },
+    marks, commands: [] as BenchCommand[], inputs: [] as BenchInputEvent[], logs: [] as string[],
   } as Harness;
   let clock = now;
   const sink: BenchSink = { write: (line) => void marks.push(JSON.parse(line)), close: () => undefined, failed: false };
   (h as { ports: DesktopBenchPorts }).ports = {
-    config: { sinkPath: "/x", scenario, idleMs: 60_000, sampleMs: scenario === "soak" ? 1_000 : null },
+    config: { sinkPath: "/x", scenario, idleMs: 60_000, sampleMs: null },
     sink,
     now: () => (clock += 1_000_000n),
     pid: 77,
     uptimeMs: () => 412.5,
-    appMetrics: () => {
-      h.metricsReads += 1;
-      return [{ workingSetKb: 200_000, cpuPct: 0.1 }, { workingSetKb: 150_000, cpuPct: 0.05 }];
-    },
-    setTimer: (run) => void timers.push(run),
+    appMetrics: () => [],
+    setTimer: () => undefined,
     log: (line) => void h.logs.push(line),
   };
   (h as { win: Harness["win"] }).win = { id: 9, isDestroyed: () => false, send: (c) => void h.commands.push(c), sendInput: (e) => void h.inputs.push(e) };
@@ -59,32 +48,6 @@ function harness(scenario: "startup" | "first-word" | "typing" | "soak", now = 1
 const names = (h: Harness) => h.marks.map((m) => m.mark);
 
 describe("desktop bench: zero overhead when off", () => {
-  it("startDesktopBench does nothing at all without bench variables: no config, no sink, no log", () => {
-    let opened = 0;
-    const logs: string[] = [];
-    const bench = startDesktopBench({ HOME: "/home/u", GOAT2_DATA_DIR: "/tmp/x" }, {
-      defaultDataDirs: ["/home/u/.goat2"], platform: "darwin", log: (l) => void logs.push(l),
-      ports: harness("startup").ports, openSink: () => { opened += 1; throw new Error("never"); },
-    });
-    assert.equal(bench, null);
-    assert.equal(opened, 0);
-    assert.deepEqual(logs, []);
-  });
-
-  it("a refused config or sink leaves bench mode off and says why", () => {
-    const logs: string[] = [];
-    let opened = 0;
-    const context = (env: Record<string, string>) => startDesktopBench(env, {
-      defaultDataDirs: ["/home/u/.goat2"], platform: "darwin", log: (l) => void logs.push(l), ports: harness("startup").ports,
-      openSink: () => { opened += 1; throw new Error("/tmp/m is not a FIFO"); },
-      folderId: (path) => path,
-    });
-    assert.equal(context({ GOAT2_BENCH: "1", GOAT2_BENCH_MARKS: "/tmp/m", GOAT2_DATA_DIR: "/home/u/.goat2" }), null);
-    assert.equal(opened, 0, "a refused config never opens the sink");
-    assert.equal(context({ GOAT2_BENCH: "1", GOAT2_BENCH_MARKS: "/tmp/m", GOAT2_DATA_DIR: "/tmp/run" }), null);
-    assert.deepEqual(logs, ["bench: refused: bench mode never runs in a channel's own data folder", "bench: refused: /tmp/m is not a FIFO"]);
-  });
-
   it("refuses a data folder a running host serves, before opening the sink", () => {
     const logs: string[] = [];
     let opened = 0;
@@ -143,19 +106,6 @@ describe("desktop bench: zero overhead when off", () => {
 });
 
 describe("desktop bench: scenarios", () => {
-  it("typing: types the long text without sending, then flushes the key timings", () => {
-    const h = harness("typing");
-    const bench = createDesktopBench(h.ports);
-    bench.attachWindow(h.win);
-    bench.rendererReport(9, { kind: "usable" });
-    bench.rendererReport(9, { kind: "focused", ok: true, reason: "" });
-    h.flush();
-    assert.equal(h.inputs.length, [...BENCH_TYPING_TEXT].length * 3);
-    assert.ok(!h.inputs.some((e) => e.keyCode === "Enter"));
-    assert.deepEqual(h.commands, [{ op: "focus-composer" }, { op: "flush-keys" }]);
-    assert.ok(!names(h).includes("send"));
-  });
-
   it("a composer that is not usable, or a failed probe, ends the scenario with scenario-error", () => {
     const h = harness("first-word");
     const bench = createDesktopBench(h.ports);

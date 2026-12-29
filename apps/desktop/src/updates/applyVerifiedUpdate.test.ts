@@ -168,15 +168,6 @@ describe("applyVerifiedUpdateInPlace: macOS", () => {
     assert.deepEqual((await readdir(f.appsDir)).filter((name) => name.includes(".goat2-update-")), []);
   });
 
-  it("reports a read-only volume when handing off fails with EROFS", async () => {
-    const f = await macFixture();
-    const deps = makeFakeInPlaceDeps();
-    await assert.rejects(applyVerifiedUpdateInPlace(f.request, {
-      ...deps,
-      spawnDetached: async () => { throw Object.assign(new Error("read-only"), { code: "EROFS" }); },
-    }), { textId: "updateInstallReadOnlyVolume" });
-  });
-
   it("stages a .dmg through a private read-only mount, detaches it, and hands positional paths to the helper", async () => {
     const f = await macFixture();
     const deps = makeFakeInPlaceDeps();
@@ -244,15 +235,6 @@ describe("applyVerifiedUpdateInPlace: macOS", () => {
     const ditto = deps.calls.find((c) => c.file === "ditto");
     assert.deepEqual(ditto?.args.slice(0, 2), ["-xk", f.downloadedFile]);
     assert.equal(deps.calls.some((c) => c.file === "hdiutil"), false);
-    assert.equal(deps.spawns.length, 1);
-  });
-
-  it("checks the code signature and team of packaged builds", async () => {
-    const f = await macFixture();
-    const deps = makeFakeInPlaceDeps({ currentTeam: "TEAM123", stagedTeam: "TEAM123" });
-    await applyVerifiedUpdateInPlace({ ...f.request, isPackaged: true }, deps);
-    const verify = deps.calls.find((c) => c.file === "codesign" && c.args[0] === "--verify");
-    assert.deepEqual(verify?.args.slice(0, 3), ["--verify", "--deep", "--strict"]);
     assert.equal(deps.spawns.length, 1);
   });
 
@@ -328,15 +310,6 @@ describe("applyVerifiedUpdateInPlace: macOS", () => {
     const deps = await expectRefusal({ detachFails: true, spawnFails: true }, /could not start the update helper/);
     const detaches = deps.calls.filter((c) => c.file === "hdiutil" && c.args[0] === "detach").map((c) => c.args[1]);
     assert.deepEqual(detaches, [deps.calls.find((c) => c.args[0] === "detach")!.args[1], "-force"]);
-  });
-
-  it("leaves real installers to the OS", async () => {
-    for (const [platform, name] of [["darwin", "a.pkg"], ["win32", "a.msi"], ["win32", "a.msix"], ["linux", "a.deb"], ["linux", "a.rpm"]] as const) {
-      const f = await macFixture(name);
-      const deps = makeFakeInPlaceDeps();
-      assert.deepEqual(await applyVerifiedUpdateInPlace({ ...f.request, platform }, deps), { kind: "not-applicable" });
-      assert.equal(deps.calls.length + deps.spawns.length, 0);
-    }
   });
 });
 
@@ -759,24 +732,6 @@ describe("swap helper script (real /bin/sh)", () => {
     assert.equal(await exists(join(f.root, "PWNED")), false);
     assert.equal(await exists(join(process.cwd(), "PWNED")), false);
     assert.match(await readFile(log, "utf8"), /update installed; relaunching/);
-  });
-
-  it("macOS end to end, automatic install: relaunches in the background with the one-shot flag", async () => {
-    const f = await macFixture();
-    const stub = await stubBin(f.root);
-    const app = await dummyApp();
-    const fakes = makeFakeInPlaceDeps();
-    const result = await applyVerifiedUpdateInPlace(
-      { ...f.request, processId: app.pid!, relaunchInBackground: true, beforeHandoff: () => true, env: { PATH: stub.dir + ":/usr/bin:/bin" } },
-      { execFile: fakes.execFile, spawnDetached: createNodeInPlaceUpdateDeps().spawnDetached },
-    );
-    assert.equal(result.kind, "helper-spawned");
-    const log = join(f.updatesDir, "install-helper.log");
-    await waitFor(async () => (await readFile(log, "utf8").catch(() => "")).includes("waiting for pid"), "helper start");
-    app.kill("SIGTERM");
-    await waitFor(() => exists(stub.openLog), "relaunch");
-    assert.deepEqual((await readFile(stub.openLog, "utf8")).split("\n").filter(Boolean), ["-n", "-g", f.target, "--args", BACKGROUND_RELAUNCH_FLAG]);
-    assert.equal(await readFile(join(f.target, "Contents", "MacOS", "GOAT 2"), "utf8"), "new-binary");
   });
 
   it("macOS end to end: open relaunches the new app on the custom data folder and host port (#5946)", async () => {

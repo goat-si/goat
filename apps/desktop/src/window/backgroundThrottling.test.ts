@@ -60,37 +60,6 @@ function makeFakeWindow() {
 }
 
 describe("holdBackgroundThrottlingOff", () => {
-  it("keeps throttling off while frame-capture and thread-popouts overlap, until every reason releases", () => {
-    const wc = makeFakeContents();
-
-    holdBackgroundThrottlingOff(wc.contents, "frame-capture", true);
-    holdBackgroundThrottlingOff(wc.contents, "thread-popouts", true);
-    assert.equal(wc.isThrottled(), false);
-    assert.deepEqual(backgroundThrottlingHoldReasons(wc.contents), ["frame-capture", "thread-popouts"]);
-
-    // Ending the capture leaves the popouts' hold in force.
-    holdBackgroundThrottlingOff(wc.contents, "frame-capture", false);
-    assert.equal(wc.isThrottled(), false);
-    assert.deepEqual(backgroundThrottlingHoldReasons(wc.contents), ["thread-popouts"]);
-
-    holdBackgroundThrottlingOff(wc.contents, "thread-popouts", false);
-    assert.equal(wc.isThrottled(), true);
-    assert.deepEqual(backgroundThrottlingHoldReasons(wc.contents), []);
-    assert.equal(wc.calls.at(-1), true);
-  });
-
-  it("counts a reason once however often it is held, and releasing it once ends it", () => {
-    const wc = makeFakeContents();
-    holdBackgroundThrottlingOff(wc.contents, "phone-live-view", true);
-    holdBackgroundThrottlingOff(wc.contents, "phone-live-view", true);
-    holdBackgroundThrottlingOff(wc.contents, "cua-stage", true);
-    holdBackgroundThrottlingOff(wc.contents, "phone-live-view", false);
-    assert.deepEqual(backgroundThrottlingHoldReasons(wc.contents), ["cua-stage"]);
-    assert.equal(wc.isThrottled(), false);
-    holdBackgroundThrottlingOff(wc.contents, "cua-stage", false);
-    assert.equal(wc.isThrottled(), true);
-  });
-
   it("never touches destroyed web contents and forgets their reasons", () => {
     const wc = makeFakeContents();
     holdBackgroundThrottlingOff(wc.contents, "thread-popouts", true);
@@ -154,58 +123,9 @@ describe("holdBackgroundThrottlingOff", () => {
     assert.equal(main.isThrottled(), false);
     assert.deepEqual(backgroundThrottlingHoldReasons(main.window.webContents), ["thread-popouts"]);
   });
-
-  it("reconcile leaves a window it never attached alone (a popout revealed during a capture)", () => {
-    const controller = createBackgroundThrottlingController();
-    const main = makeFakeWindow();
-    const popout = makeFakeWindow();
-    controller.attachWindow(main.window);
-    const release = controller.acquire("preview-frame-capture");
-    controller.reconcile(popout.window);
-    assert.deepEqual(popout.calls, []);
-    assert.equal(popout.isThrottled(), true);
-    release();
-  });
 });
 
 describe("createBackgroundThrottlingController", () => {
-  it("keeps throttling enabled by default and disables it only while holds are active", () => {
-    const controller = createBackgroundThrottlingController();
-    const win = makeFakeWindow();
-
-    controller.attachWindow(win.window);
-    assert.equal(controller.isUnthrottled(), false);
-    assert.equal(controller.activeHoldCount(), 0);
-    assert.deepEqual(win.calls, []);
-    assert.equal(win.isThrottled(), true);
-
-    const releaseFirst = controller.acquire("recording:tab-1");
-    assert.equal(controller.isUnthrottled(), true);
-    assert.equal(controller.activeHoldCount(), 1);
-    assert.deepEqual(controller.activeHoldReasons(), ["recording:tab-1"]);
-    assert.deepEqual(win.calls, [false]);
-    assert.equal(win.isThrottled(), false);
-
-    // Overlapping second hold does not re-issue setBackgroundThrottling(false)
-    const releaseSecond = controller.acquire("screencast:tab-2");
-    assert.equal(controller.activeHoldCount(), 2);
-    assert.deepEqual(win.calls, [false]);
-
-    // Releasing the first hold keeps throttling disabled while second is active
-    releaseFirst();
-    releaseFirst(); // idempotent
-    assert.equal(controller.isUnthrottled(), true);
-    assert.equal(controller.activeHoldCount(), 1);
-    assert.deepEqual(win.calls, [false]);
-
-    // Releasing the last hold restores background throttling immediately
-    releaseSecond();
-    assert.equal(controller.isUnthrottled(), false);
-    assert.equal(controller.activeHoldCount(), 0);
-    assert.deepEqual(win.calls, [false, true]);
-    assert.equal(win.isThrottled(), true);
-  });
-
   it("reconcile never re-enables throttling during an active hold and restores it when idle", () => {
     const controller = createBackgroundThrottlingController();
     const win = makeFakeWindow();

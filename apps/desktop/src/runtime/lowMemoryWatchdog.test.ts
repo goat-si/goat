@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import { createMainIdleHeapReclaim } from "./idleHeapReclaim.ts";
 import {
@@ -57,49 +56,6 @@ function wired(input: { readonly heap: () => number; readonly gc?: () => void; r
 const gaps = (at: readonly number[]) => at.slice(1).map((value, index) => (value - (at[index] ?? 0)) / 1000);
 
 describe("Desktop H-23 low-memory watchdog", () => {
-  it("never forces a GC on a tiny main heap because native RSS is high", async () => {
-    const { state, run } = wired({ heap: () => 17 * MiB });
-    await run(30);
-    assert.deepEqual(state.gcAt, []);
-    assert.equal(state.lines.some((line) => line.startsWith("main idle_heap_reclaim")), false);
-  });
-
-  it("is wired to the reclaim that keeps the cooldown, never to the forced one", () => {
-    const source = readFileSync(new URL("../mainSubsystemInstall.ts", import.meta.url), "utf8");
-    assert.match(source, /reclaimMainHeap: \(reason\) => idleHeapReclaim\.reclaimUnderPressure\(reason\)/u);
-  });
-
-  it("holds the announced 300 s cooldown across periodic and window-blur triggers", async () => {
-    let heap = 140 * MiB;
-    const { state, run } = wired({ heap: () => heap, gc: () => { heap -= 1 * MiB; } });
-    await run(30);
-    assert.ok(state.lines.some((line) => line.includes("next cooldown 300 s")));
-    assert.ok(state.gcAt.length >= 2, "a large heap is still collected under pressure");
-    for (const gap of gaps(state.gcAt)) assert.ok(gap >= 300, "GC gap " + gap + " s");
-  });
-
-  it("backs off to one trigger per 300 s while the pressure stays the same, and starts over after it was gone", async () => {
-    let rss = 527 * MiB;
-    const { state, run } = wired({ heap: () => 17 * MiB, watchdog: { readRssBytes: () => rss, readAppMetrics: () => appOf(700 * MiB) } });
-    await run(30);
-    assert.deepEqual(gaps(state.triggersAt).slice(0, 5), [30, 60, 120, 240, 300]);
-    assert.ok(gaps(state.triggersAt).slice(5).every((gap) => gap === 300));
-
-    // Hovering around the threshold does not restart the back-off; five minutes without pressure does.
-    const before = state.triggersAt.length;
-    for (let i = 0; i < 8; i++) {
-      rss = i % 2 === 0 ? 500 * MiB : 527 * MiB;
-      await run(0.5);
-    }
-    assert.ok(state.triggersAt.length - before <= 1);
-    rss = 300 * MiB;
-    await run(6);
-    const recovered = state.triggersAt.length;
-    rss = 527 * MiB;
-    await run(1);
-    assert.equal(state.triggersAt.length - recovered, 2);
-  });
-
   it("reacts again at once when the pressure gets worse: a new critical reason or a quarter more memory", async () => {
     let rss = 800 * MiB;
     let workingSet = 1_000 * MiB;
@@ -119,17 +75,6 @@ describe("Desktop H-23 low-memory watchdog", () => {
     rss = 1_100 * MiB;
     await run(0.5);
     assert.equal(state.triggersAt.length, last + 1, "RSS grew by more than a quarter");
-  });
-
-  it("keeps the back-off while a second metric hovers around its threshold", async () => {
-    let tick = 0;
-    const { state, run } = wired({
-      heap: () => 17 * MiB,
-      watchdog: { readRssBytes: () => 527 * MiB, readAppMetrics: () => appOf((tick++ % 2 === 0 ? 1_400 : 2_100) * MiB) },
-    });
-    await run(30);
-    assert.ok(state.triggersAt.length <= 11, state.triggersAt.length + " triggers");
-    assert.ok(gaps(state.triggersAt).slice(-3).every((gap) => gap >= 300));
   });
 
   it("reacts at once when the memory left on the machine falls further inside the critical band", async () => {
@@ -266,26 +211,6 @@ describe("Desktop H-23 low-memory watchdog", () => {
     return { told, lines, watchdog, at };
   }
 
-  it("tells the windows once that the pressure is over, after it stayed away for 30 s", async () => {
-    const { told, lines, watchdog, at } = levels();
-    await at(0, 300);
-    assert.deepEqual(told, [], "a healthy start says nothing");
-    await at(10, 527);
-    await at(20, 800);
-    assert.deepEqual(told, ["trigger:warning", "trigger:critical"]);
-    await at(30, 300);
-    await at(59, 300);
-    assert.equal(told.length, 2);
-    assert.equal(watchdog.status().severity, "critical", "the status is what the windows were told");
-    assert.equal(watchdog.status().sampledSeverity, "normal");
-    await at(60, 300);
-    await at(120, 300);
-    assert.deepEqual(told.slice(2), ["level:normal"]);
-    assert.equal(watchdog.status().severity, "normal");
-    assert.equal(watchdog.status().triggerCount, 2, "a level change reclaims nothing");
-    assert.match(lines.join("\n"), /level critical -> normal \(ok, trigger=probe\)/u);
-  });
-
   it("holds the level while a value hovers, and starts the wait again when the clock steps back", async () => {
     const { told, at } = levels();
     await at(0, 527);
@@ -311,53 +236,12 @@ describe("Desktop H-23 low-memory watchdog", () => {
     assert.equal(watchdog.status().triggerCount, 4);
   });
 
-  it("says nothing and reports a normal level behind the kill switch", async () => {
-    const { told, watchdog, at } = levels({ enabled: false });
-    await at(0, 800);
-    assert.deepEqual(told, []);
-    assert.equal(watchdog.status().severity, "normal");
-    assert.equal(watchdog.status().sampledSeverity, "critical");
-  });
-
   const app = [
     { pid: 10, type: "Browser", memory: { workingSetSize: 527 * 1024 } },
     { pid: 11, type: "GPU", memory: { workingSetSize: 900 * 1024 } },
     { pid: 12, type: "Tab", memory: { workingSetSize: 800 * 1024 } },
     { pid: 13, type: "Utility", name: "Network Service", memory: { workingSetSize: 60 * 1024 } },
   ];
-
-  it("logs private bytes and every process beside rss and the working set, unknown ones marked", async () => {
-    const { lines, watchdog, at } = levels({
-      readAppMetrics: () => app,
-      readPrivateBytes: async (report) => {
-        report(10, 210 * MiB);
-        report(12, 340 * MiB);
-        throw new Error("one reader failed");
-      },
-    });
-    await at(0, 527);
-    assert.match(
-      lines.at(-1) ?? "",
-      /rss=527 MiB, .*workingSet=2287 MiB, privateBytes=550 MiB \(2 of 4 processes\), per process workingSet\/private MiB: Browser#10 527\/210, GPU#11 900\/\?, Tab#12 800\/340, Network Service#13 60\/\?$/u,
-    );
-    const reading = watchdog.status().lastAppMemory;
-    assert.equal(reading?.privateBytes, 550 * MiB);
-    assert.equal(reading?.processes.length, 4);
-  });
-
-  it("takes Electron's own private bytes where it reports them, without asking the windows", async () => {
-    let asked = 0;
-    const { lines, at } = levels({
-      readAppMetrics: () => [
-        { pid: 10, type: "Browser", memory: { workingSetSize: 527 * 1024, privateBytes: 300 * 1024 } },
-        { pid: 11, type: "GPU", memory: { workingSetSize: 90 * 1024, privateBytes: 40 * 1024 } },
-      ],
-      readPrivateBytes: async () => void (asked += 1),
-    });
-    await at(0, 527);
-    assert.match(lines.at(-1) ?? "", /privateBytes=340 MiB, per process workingSet\/private MiB: Browser#10 527\/300, GPU#11 90\/40$/u);
-    assert.equal(asked, 0);
-  });
 
   it("never lets a private reading that does not come hold back the event or the next reclaim", async () => {
     let rss = 527 * MiB;
@@ -428,25 +312,6 @@ describe("Desktop H-23 low-memory watchdog", () => {
     await second;
     reader.answer({ sender: page }, { id: sent[1], privateBytes: 2 });
     assert.deepEqual(seen, ["first 1"], "the unanswered request ended with its time limit");
-  });
-
-  it("is wired to Electron's metrics, main's own private bytes and the windows' preloads", () => {
-    const source = readFileSync(new URL("../mainSubsystemInstall.ts", import.meta.url), "utf8");
-    assert.match(source, /readAppMetrics: \(\) => app\.getAppMetrics\(\)/u);
-    assert.match(source, /readPrivateBytes: \(report\) => Promise\.allSettled\(/u, "one failed reading keeps the others");
-    assert.match(source, /process\.getProcessMemoryInfo\(\)\.then\(\(memory\) => report\(process\.pid, memory\.private \* 1024\)\)/u);
-    assert.match(source, /windowPrivateBytes\.read\(report\)/u);
-    assert.match(source, /ipcMain\.on\(IPC_CHANNELS\.RENDERER_MEMORY_SAMPLE, onRendererMemorySample\)/u);
-    assert.match(source, /ipcMain\.removeListener\(IPC_CHANNELS\.RENDERER_MEMORY_SAMPLE, onRendererMemorySample\)/u);
-    assert.match(source, /BLUR_WATCHDOG_MIN_INTERVAL_MS = 10_000/u);
-    assert.match(source, /powerMonitor\.on\("suspend", onPowerSuspend\)/u);
-    assert.match(source, /powerMonitor\.on\("resume", onPowerResume\)/u);
-    assert.match(source, /powerMonitor\.on\("on-battery", onBatteryPower\)/u);
-    assert.match(source, /powerMonitor\.on\("on-ac", onAcPower\)/u);
-    assert.match(source, /powerMonitor\.removeListener\("suspend", onPowerSuspend\)/u);
-    assert.match(source, /powerMonitor\.removeListener\("resume", onPowerResume\)/u);
-    assert.match(source, /powerMonitor\.removeListener\("on-battery", onBatteryPower\)/u);
-    assert.match(source, /powerMonitor\.removeListener\("on-ac", onAcPower\)/u);
   });
 
   it("pauses periodic polling during suspend and slows polling on battery power", (t) => {

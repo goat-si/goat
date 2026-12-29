@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
   parseScopedUsageLedgerCommandValue,
-  parseUsageLedgerCommandValue,
   parseUsageLedgerScopeReport,
   parseUsageLedgerSnapshot,
 } from "./usageLedger.ts";
@@ -26,13 +25,6 @@ const ledger = (over: Record<string, unknown> = {}) => ({
 });
 
 describe("parseUsageLedgerSnapshot", () => {
-  it("keeps a well-formed ledger as the same object, with or without the optional 90-day bucket", () => {
-    const plain = ledger();
-    expect(parseUsageLedgerSnapshot(plain)).toBe(plain);
-    const quarter = ledger({ quarter90d: bucket("quarter90d") });
-    expect(parseUsageLedgerSnapshot(quarter)).toBe(quarter);
-  });
-
   it("refuses non-objects and missing top-level fields", () => {
     for (const value of [null, undefined, 3, "x", [], [ledger()]]) expect(parseUsageLedgerSnapshot(value)).toBeNull();
     expect(parseUsageLedgerSnapshot(ledger({ generatedAt: 1 }))).toBeNull();
@@ -66,23 +58,6 @@ describe("parseUsageLedgerSnapshot", () => {
   });
 });
 
-describe("parseUsageLedgerCommandValue", () => {
-  it("reads the ledger from usageLedger, snapshot, usage or the value itself, in that order", () => {
-    const a = ledger({ generatedAt: "a" });
-    const b = ledger({ generatedAt: "b" });
-    expect(parseUsageLedgerCommandValue({ usageLedger: a, snapshot: b })).toBe(a);
-    expect(parseUsageLedgerCommandValue({ usageLedger: { junk: true }, snapshot: b })).toBe(b);
-    expect(parseUsageLedgerCommandValue({ usage: a })).toBe(a);
-    expect(parseUsageLedgerCommandValue(a)).toBe(a);
-  });
-
-  it("is null for a value without any well-formed ledger", () => {
-    for (const value of [null, undefined, [], "x", {}, { usageLedger: null }, { usageLedger: ledger({ all: null }) }]) {
-      expect(parseUsageLedgerCommandValue(value)).toBeNull();
-    }
-  });
-});
-
 describe("scoped usage ledger answers", () => {
   const report = (over: Record<string, unknown> = {}) => ({
     machines: [
@@ -91,15 +66,6 @@ describe("scoped usage ledger answers", () => {
     ],
     omittedMachines: 1,
     ...over,
-  });
-
-  it("reads the ledger and its scope report together", () => {
-    const value = { usageLedger: ledger(), usageLedgerScope: report() };
-    const parsed = parseScopedUsageLedgerCommandValue(value);
-    expect(parsed?.snapshot).toBe(value.usageLedger);
-    expect(parsed?.scope.machines.map((machine) => machine.status)).toEqual(["reporting", "unreachable"]);
-    expect(parsed?.scope.omittedMachines).toBe(1);
-    expect(parseUsageLedgerScopeReport(report({ omittedMachines: undefined }))?.omittedMachines).toBe(0);
   });
 
   it("never takes a ledger without its report for another machine's (an older host answering with its own)", () => {

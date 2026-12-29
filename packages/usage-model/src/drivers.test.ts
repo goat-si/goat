@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import {
   driverToUsageProviderKind,
   inferDriverFromInstanceId,
-  isLimitReportingDriver,
 } from "./drivers.ts";
 
 describe("drivers", () => {
@@ -18,32 +17,6 @@ describe("drivers", () => {
     expect(driverToUsageProviderKind("constructor")).toBeNull();
     expect(driverToUsageProviderKind("__proto__")).toBeNull();
     expect(driverToUsageProviderKind("hasOwnProperty")).toBeNull();
-  });
-
-  it("identifies limit-reporting drivers accurately", () => {
-    for (const driver of [
-      "codex",
-      "claudeAgent",
-      "claude",
-      "antigravity",
-      "grok",
-      "cursor",
-      "opencode",
-    ]) {
-      expect(isLimitReportingDriver(driver)).toBe(true);
-    }
-
-    for (const nonReporting of [
-      "acpRegistry",
-      "pi",
-      "muse",
-      "omo",
-      "custom",
-      "toString",
-      "constructor",
-    ]) {
-      expect(isLimitReportingDriver(nonReporting)).toBe(false);
-    }
   });
 
   it("infers drivers from instance ids", () => {

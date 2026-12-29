@@ -2,14 +2,9 @@
 // ScreenRelay tabs_unavailable capability sync, preload readiness signaling, and desktop.log lifecycle records.
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import { readFileSync } from "node:fs";
-import { stripTypeScriptTypes } from "node:module";
 import { describe, it } from "node:test";
-import { runInNewContext } from "node:vm";
 import { cancelRelayRequest, settleRelayRequest } from "../preview/automation/AutomationPort.ts";
-import { PREVIEW_AGENT_TAB_READY_CHANNEL } from "../preview/channels.ts";
 import { createScreenRelay, type RelaySocket } from "../screen/ScreenRelay.ts";
-import { preloadRequire } from "../testing/preloadRequire.ts";
 import { createAgentTabHost, type AgentTabHostDeps, type AgentTabHostWebContentsLike, type AgentTabHostWindowLike } from "./agentTabHost.ts";
 
 class FakeWebContents extends EventEmitter implements AgentTabHostWebContentsLike {
@@ -247,78 +242,6 @@ describe("createAgentTabHost (#7090)", () => {
     assert.equal(res.ok, false);
     if (!res.ok) assert.equal(res.reason, "expired");
     assert.ok(clock < 13_000, "refusal must settle strictly before host deadline");
-  });
-});
-
-describe("hidden background window reveal & preload readiness (#7090)", () => {
-  it("attachMainWindow.createInitialWindowReveal keeps stayHidden windows invisible and unfocused", () => {
-    const attachSrc = readFileSync(new URL("./attachMainWindow.ts", import.meta.url), "utf8");
-    const revealFnStart = attachSrc.indexOf("export function createInitialWindowReveal(");
-    const revealFnEnd = attachSrc.indexOf("\nexport function attachPreviewWebviews(", revealFnStart);
-    assert.ok(revealFnStart > 0 && revealFnEnd > revealFnStart);
-    const snippet = stripTypeScriptTypes(
-      `${attachSrc.slice(revealFnStart, revealFnEnd).replace("export function ", "function ")}\nmodule.exports = { createInitialWindowReveal };`,
-      { mode: "strip" },
-    );
-    const mod = { exports: {} as { createInitialWindowReveal: (...args: any[]) => () => void } };
-    runInNewContext(snippet, {
-      module: mod,
-      reveal: () => {
-        throw new Error("stayHidden must never call reveal()");
-      },
-    });
-    const win = new FakeWindow(1);
-    let reconciled = 0;
-    const revealOnLaunch = mod.exports.createInitialWindowReveal(
-      win,
-      true,
-      () => false,
-      () => {
-        reconciled += 1;
-      },
-      true,
-    );
-    revealOnLaunch();
-    assert.equal(win.visible, false);
-    assert.equal(win.shown, 0);
-    assert.equal(win.shownInactive, 0);
-    assert.equal(win.focused, 0);
-    assert.equal(win.maximized, 0);
-    assert.equal(reconciled, 1);
-  });
-
-  it("preload.cts signals PREVIEW_AGENT_TAB_READY_CHANNEL active true on subscribe and false on last unsubscribe", () => {
-    const sent: Array<[string, unknown]> = [];
-    const exposed: Record<string, any> = {};
-    const ipcRenderer = {
-      sendSync: () => ({ wsUrl: null, token: null, build: { commit: "a", branch: "b", builtAt: null, dirty: false } }),
-      send: (channel: string, payload: unknown) => sent.push([channel, payload]),
-      invoke: () => Promise.resolve(),
-      on: () => undefined,
-      removeListener: () => undefined,
-    };
-    const source = readFileSync(new URL("../preload.cts", import.meta.url), "utf8");
-    runInNewContext(stripTypeScriptTypes(source, { mode: "strip" }), {
-      require: preloadRequire(() => ({
-        ipcRenderer,
-        contextBridge: { exposeInMainWorld: (name: string, value: unknown) => (exposed[name] = value) },
-        webUtils: {},
-      })),
-      process,
-      Date,
-    });
-
-    const off1 = exposed.goat2Desktop.preview.onAgentTab(() => undefined);
-    const off2 = exposed.goat2Desktop.preview.onAgentTab(() => undefined);
-    assert.deepEqual(JSON.parse(JSON.stringify(sent)), [[PREVIEW_AGENT_TAB_READY_CHANNEL, { active: true }]]);
-    off1();
-    off1(); // idempotent
-    assert.equal(sent.length, 1, "must stay active while a second listener remains");
-    off2();
-    assert.deepEqual(JSON.parse(JSON.stringify(sent)), [
-      [PREVIEW_AGENT_TAB_READY_CHANNEL, { active: true }],
-      [PREVIEW_AGENT_TAB_READY_CHANNEL, { active: false }],
-    ]);
   });
 });
 

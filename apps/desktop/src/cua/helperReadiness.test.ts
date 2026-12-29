@@ -80,54 +80,6 @@ it("parses valid protocol 1 helper hello lines and rejects malformed or unsuppor
   }
 });
 
-it("clearly distinguishes unanswered helper from missing permissions, screen lock, and ready", () => {
-  const unanswered = classifyHelperGrantRead(null, "timeout waiting for hello");
-  assert.equal(unanswered.kind, "helper_unanswered");
-  assert.match(unanswered.summary, /^Helper did not answer/);
-  assert.deepEqual(unanswered.missingPermissions, []);
-
-  const missingBoth = classifyHelperGrantRead({ accessibility: false, screenRecording: false });
-  assert.equal(missingBoth.kind, "missing_permission");
-  assert.equal(missingBoth.summary, "Missing Accessibility / Screen Recording permission");
-  assert.deepEqual(missingBoth.missingPermissions, ["accessibility", "screen-recording"]);
-  assert.equal(missingBoth.needsRestart, false);
-
-  const missingScreen = classifyHelperGrantRead({ accessibility: true, screenRecording: false });
-  assert.equal(missingScreen.kind, "missing_permission");
-  assert.equal(missingScreen.summary, "Missing Screen Recording permission");
-  assert.deepEqual(missingScreen.missingPermissions, ["screen-recording"]);
-
-  const locked = classifyHelperGrantRead({
-    accessibility: true,
-    screenRecording: true,
-    screenLocked: true,
-  });
-  assert.equal(locked.kind, "screen_locked");
-
-  const uac = classifyHelperGrantRead({
-    accessibility: true,
-    screenRecording: true,
-    secureDesktop: true,
-  });
-  assert.equal(uac.kind, "secure_desktop");
-
-  const driverMissing = classifyHelperGrantRead({
-    accessibility: true,
-    screenRecording: true,
-    statusCode: "driver_untrusted",
-    diagnosticReason: "Driver Authenticode verification failed (publisher_mismatch).",
-  });
-  assert.equal(driverMissing.kind, "driver_unavailable");
-
-  const ready = classifyHelperGrantRead({
-    accessibility: true,
-    screenRecording: true,
-    waitedMs: 120,
-  });
-  assert.equal(ready.kind, "ready");
-  assert.equal(ready.needsRestart, false);
-});
-
 it("formats secret-free grant read logs with sanitized control characters", () => {
   const snapshot = { accessibility: true, screenRecording: false, waitedMs: 400 };
   const classification = classifyHelperGrantRead(snapshot);

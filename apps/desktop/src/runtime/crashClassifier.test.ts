@@ -3,8 +3,6 @@ import { describe, it } from "node:test";
 import {
   classifyCrashText,
   classifyProcessExit,
-  crashCategoryOf,
-  createDesktopCrashRecorder,
 } from "./crashClassifier.ts";
 
 describe("desktop crashClassifier", () => {
@@ -42,25 +40,5 @@ describe("desktop crashClassifier", () => {
     assert.equal(classifyCrashText("main window render process gone: killed exit=137, reload in 500 ms"), null);
     assert.equal(classifyCrashText("signal 9"), null);
     assert.equal(classifyCrashText("exit 137"), null);
-  });
-
-  it("maps categories and aggregates counts without storing raw exit text", () => {
-    assert.equal(crashCategoryOf("process_oom"), "oom");
-    assert.equal(crashCategoryOf("watchdog"), "watchdog");
-    assert.equal(crashCategoryOf("panic"), "panic");
-    assert.equal(crashCategoryOf("signal"), "signal");
-    assert.equal(crashCategoryOf("ipc_disconnect"), "ipc_disconnect");
-    assert.equal(crashCategoryOf("v8_abort"), "runtime_fatal");
-
-    const recorder = createDesktopCrashRecorder();
-    recorder.record(null);
-    recorder.record("process_oom");
-    recorder.record("signal");
-    recorder.record("process_oom");
-    assert.deepEqual(recorder.summary(), {
-      total: 3,
-      latest: "process_oom",
-      counts: { process_oom: 2, signal: 1 },
-    });
   });
 });

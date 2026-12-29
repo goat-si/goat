@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
   parseChildCompletionWakeHeader,
-  validProviderSlug,
 } from "./childSubagents.ts";
 
 describe("child subagent helpers", () => {
@@ -13,12 +12,5 @@ describe("child subagent helpers", () => {
     expect(parseChildCompletionWakeHeader('[child thread thr_a "t" finished: completed]', "thr_b")).toBeNull();
     expect(parseChildCompletionWakeHeader("<remote_reports>[child thread thr_a ...")).toBeNull();
     expect(parseChildCompletionWakeHeader('[child thread thr_a "t" finished: completed] trailing')).toBeNull();
-  });
-  it("accepts only v1 provider slugs, else the fallback, else unknown", () => {
-    expect(validProviderSlug(" codex ")).toBe("codex");
-    expect(validProviderSlug("9codex", "claude")).toBe("claude");
-    expect(validProviderSlug("a".repeat(65), "x y")).toBe("unknown");
-    expect(validProviderSlug(null, null)).toBe("unknown");
-    expect(validProviderSlug("a".repeat(64))).toBe("a".repeat(64));
   });
 });

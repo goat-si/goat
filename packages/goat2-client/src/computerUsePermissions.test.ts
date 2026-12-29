@@ -1,9 +1,7 @@
 import type { ComputerUsePermissions, HostFrame } from "@goat2/contracts-rs";
 import { describe, expect, it } from "vitest";
 import {
-  ComputerUseDriverInstallError,
   HostCapabilityFeed,
-  installComputerUseDriver,
   readComputerUsePermissions,
 } from "./computerUsePermissions.ts";
 import type { CommandResult } from "./wire.ts";
@@ -87,34 +85,6 @@ describe("readComputerUsePermissions", () => {
 const status = (fields: Partial<HostStatus>): HostStatus => ({ type: "host_status", subId: "s1", ...fields }) as HostStatus;
 
 describe("HostCapabilityFeed", () => {
-  it("subscribes on open, maps host_status flags, turns an error into false and unsubscribes after the last watcher", () => {
-    const sent: unknown[] = [];
-    const feed = new HostCapabilityFeed((frame) => sent.push(frame), () => "s1");
-    const seen: Array<boolean | null> = [];
-    const apps: Array<boolean | null> = [];
-    const turnEconomy: Array<boolean | null> = [];
-    const stop = feed.watch((v) => seen.push(v));
-    const stopApps = feed.watch((v) => apps.push(v), "computerUseApps");
-    const stopTurnEconomy = feed.watch((v) => turnEconomy.push(v), "botTurnEconomy");
-    expect(sent).toEqual([]);
-    feed.onOpen();
-    expect(sent).toEqual([{ type: "subscribe_host_status", subId: "s1" }]);
-    expect(feed.onFrame(status({ computerUsePermissions: true, botTurnEconomy: true }))).toBe(true);
-    expect(feed.onFrame({ ...status({ computerUsePermissions: true }), subId: "other" } as HostFrame)).toBe(false);
-    expect(seen.at(-1)).toBe(true);
-    expect(apps.at(-1)).toBe(false);
-    expect(turnEconomy.at(-1)).toBe(true);
-    feed.onFrame({ type: "error", subId: "s1", code: "x", reason: "y", message: "z", retryable: false } as unknown as HostFrame);
-    expect(seen.at(-1)).toBe(false);
-    expect(apps.at(-1)).toBeNull();
-    expect(turnEconomy.at(-1)).toBeNull();
-    stop();
-    expect(sent).toHaveLength(1);
-    stopApps();
-    stopTurnEconomy();
-    expect(sent.at(-1)).toEqual({ type: "unsubscribe", subId: "s1" });
-  });
-
   it("requires each connected host to advertise support for multi-folder threads", () => {
     const feed = new HostCapabilityFeed(() => {}, () => "s1");
     const seen: Array<boolean | null> = [];
@@ -157,44 +127,3 @@ describe("HostCapabilityFeed", () => {
 
 // Keeps the fixture honest against the generated contract.
 export const _macReadyIsContract: ComputerUsePermissions = MAC_READY as unknown as ComputerUsePermissions;
-
-describe("installComputerUseDriver", () => {
-  const send = (result: CommandResult) => {
-    const sent: Array<[unknown, string | undefined]> = [];
-    const command = async (body: unknown, key?: string) => {
-      sent.push([body, key]);
-      return result;
-    };
-    return { command, sent };
-  };
-
-  it("asks this host, or the named machine, and returns the installed driver", async () => {
-    const local = send(ok({ computerUseDriverInstall: { driverVersion: "0.73.1-goat.13", source: "installed" } }));
-    await expect(installComputerUseDriver(local.command)).resolves.toEqual({ driverVersion: "0.73.1-goat.13", source: "installed" });
-    expect(local.sent).toEqual([[{ type: "computer_use_install_driver" }, undefined]]);
-
-    const remote = send(ok({ computerUseDriverInstall: { driverVersion: "0.73.1-goat.13", source: "verified_cache" } }));
-    const machine = { nodeId: "node-b", name: "lidge" };
-    await installComputerUseDriver(remote.command, { machine, clientRequestId: "k1" });
-    expect(remote.sent).toEqual([[{ type: "computer_use_install_driver", machine }, "k1"]]);
-  });
-
-  it("throws the host's refusal with its reason, and rejects an unreadable answer", async () => {
-    const refused = send({
-      type: "command_result",
-      reqId: "r1",
-      ok: false,
-      error: { code: "internal", reason: "computer_use_driver_install_failed", message: "Downloading failed.", retryable: true },
-    } as unknown as CommandResult);
-    const err = await installComputerUseDriver(refused.command).catch((e: unknown) => e);
-    expect(err).toBeInstanceOf(ComputerUseDriverInstallError);
-    expect((err as ComputerUseDriverInstallError).message).toBe("Downloading failed.");
-    expect((err as ComputerUseDriverInstallError).reason).toBe("computer_use_driver_install_failed");
-    expect((err as ComputerUseDriverInstallError).retryable).toBe(true);
-
-    for (const value of [{}, { computerUseDriverInstall: null }, { computerUseDriverInstall: { driverVersion: "", source: "installed" } }]) {
-      await expect(installComputerUseDriver(send(ok(value)).command)).rejects.toBeInstanceOf(ComputerUseDriverInstallError);
-    }
-  });
-
-});

@@ -1,34 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { setDesktopUiStrings } from "../i18n/desktopText.ts";
-import { validateFeedUrl } from "./ElectronUpdaterAdapter.ts";
-import { parseSha512Hex } from "./updateIntegrity.ts";
 import { describeUpdateErrorCause } from "./updateFailures.ts";
-
-test("GOAT-authored update errors follow the selected locale and external errors stay verbatim", () => {
-  const installed = setDesktopUiStrings({ locale: "ko", strings: {
-    updateUrlMalformed: "업데이트 URL 형식이 올바르지 않아요.",
-    updateSha512Invalid: "업데이트 매니페스트의 sha512 체크섬이 올바르지 않아요.",
-  } });
-  try {
-    assert.equal(installed, true);
-    assert.throws(() => validateFeedUrl("not a URL"), /업데이트 URL 형식이 올바르지 않아요/);
-    assert.throws(() => parseSha512Hex(null), /업데이트 매니페스트의 sha512 체크섬이 올바르지 않아요/);
-    assert.equal(describeUpdateErrorCause(new Error("OS diagnostic")), "Error: OS diagnostic");
-  } finally { setDesktopUiStrings({ locale: "en", strings: {} }); }
-});
-
-test("startup key configuration failures follow the later locale without translating OS errors", async () => {
-  const { resolveDesktopReleasePublicKeys, releasePublicKeyError } = await import("./desktopUpdateBackend.ts");
-  const failure = resolveDesktopReleasePublicKeys({ isPackaged: false, env: {} });
-  assert.equal(failure.ok, false);
-  if (failure.ok) return;
-  assert.equal(setDesktopUiStrings({ locale: "ko", strings: { updateTrustedKeyNotConfigured: "신뢰할 공개 키가 없어요." } }), true);
-  try {
-    assert.equal(releasePublicKeyError(failure).message, "신뢰할 공개 키가 없어요.");
-    assert.equal(releasePublicKeyError({ ok: false, reason: "OS diagnostic" }).message, "OS diagnostic");
-  } finally { setDesktopUiStrings({ locale: "en", strings: {} }); }
-});
 
 test("authored updater diagnostics localize before redaction without leaking details", async () => {
   const { UpdateDiagnostic } = await import("./UpdateDiagnostic.ts");

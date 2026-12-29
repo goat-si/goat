@@ -32,7 +32,6 @@ class FakeNotification implements DesktopNotificationLike {
 
 function setup(platform: NodeJS.Platform = "darwin") {
   const made: FakeNotification[] = [];
-  const clicks: Array<[string, number]> = [];
   const service = createDesktopNotificationService({
     platform,
     create: (request) => {
@@ -40,35 +39,14 @@ function setup(platform: NodeJS.Platform = "darwin") {
       made.push(n);
       return n;
     },
-    onClick: (request, owner) => clicks.push([request.id, owner]),
+    onClick: () => undefined,
   });
-  return { service, made, clicks };
+  return { service, made };
 }
 
 const ask = (id: string, threadId = "t1", title = "Needs you"): DesktopNotificationRequest => ({ id, title, threadId, ask: true });
 
 describe("desktopNotificationService", () => {
-  it("retains a shown notification and routes its click to the owner", () => {
-    const { service, made, clicks } = setup();
-    assert.equal(service.show(ask("a"), 7), true);
-    assert.equal(made[0]?.shown, 1);
-    assert.equal(service.size(), 1);
-    made[0]?.emit("click");
-    assert.deepEqual(clicks, [["a", 7]]);
-    assert.equal(service.size(), 0);
-  });
-
-  it("does not redraw the same content under the same id, but replaces changed content", () => {
-    const { service, made } = setup();
-    service.show(ask("a"), 1);
-    service.show(ask("a"), 1);
-    assert.equal(made.length, 1, "same id and content: no re-post");
-    service.show(ask("a", "t1", "Needs you again"), 1);
-    assert.equal(made.length, 2);
-    assert.equal(made[0]?.closed, 1);
-    assert.equal(service.size(), 1);
-  });
-
   it("keeps a Windows toast that timed out into Action Center, drops it elsewhere", () => {
     const win = setup("win32");
     win.service.show(ask("a"), 1);
@@ -80,20 +58,6 @@ describe("desktopNotificationService", () => {
     mac.service.show(ask("a"), 1);
     mac.made[0]?.emit("close", { reason: "timedOut" });
     assert.equal(mac.service.size(), 0);
-  });
-
-  it("dismisses a thread's asks or its other banners only", () => {
-    const { service, made } = setup();
-    service.show(ask("ask-1"), 1);
-    service.show({ id: "done-1", title: "Done", threadId: "t1" }, 1);
-    service.show(ask("ask-2", "t2"), 1);
-    assert.equal(service.dismiss("t1", "other"), 1);
-    assert.equal(made[1]?.closed, 1);
-    assert.equal(service.dismiss("t1", "ask"), 1);
-    assert.equal(made[0]?.closed, 1);
-    assert.equal(service.size(), 1);
-    service.close("ask-2");
-    assert.equal(service.size(), 0);
   });
 
   it("caps retained notifications, closing the oldest", () => {

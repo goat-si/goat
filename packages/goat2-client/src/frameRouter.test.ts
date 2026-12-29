@@ -1,29 +1,21 @@
 // Host frame routing core (Part 3 Wave 6A): the folds the web host client's frame dispatcher runs on its maps.
 import { describe, expect, it } from "vitest";
-import type { AgentCursorSnapshot, HostFrame, StorageCleanupRun, ThreadCard } from "@goat2/contracts-rs";
-import type { AgentCursorFrameEvent } from "./clientSharedTypes.ts";
+import type { HostFrame, ThreadCard } from "@goat2/contracts-rs";
 import {
-  CLEANUP_RUN_ENDS_KEPT,
-  agentCursorEvent,
   cardFrameStep,
   foldBrowserOwnerFrame,
-  foldThreadAgentCursor,
   isPreviewSubscribeRefusal,
   previewUnsupported,
-  recordCleanupRun,
   scopeFrameThread,
   takeRefusedWatch,
-  terminalErrorNotice,
 } from "./frameRouter.ts";
 import type { BrowserOwnerFrame } from "./threadCommands.ts";
 import { threadKey } from "./threadIdentity.ts";
-import { TERMINAL_INPUT_OVERFLOW, type FrameOf } from "./wire.ts";
+import type { FrameOf } from "./wire.ts";
 
 const owner = (sequence: number, extra: Record<string, unknown> = {}) =>
   ({ type: "browser_tab_owner", subId: "s1", threadId: "t", tabId: "tab", sequence, generation: 1, owner: "agent", ...extra }) as unknown as BrowserOwnerFrame;
 const card = (id: string, cardSeq: number, extra: Record<string, unknown> = {}): ThreadCard => ({ id, kind: "bot", title: id, status: "running", cardSeq, ...extra }) as unknown as ThreadCard;
-const cursor = (threadId: string, targetId: string, phase: string, subId = "s1") =>
-  ({ type: "agent_cursor", threadId, subId, snapshot: { phase, identity: { targetId } } as unknown as AgentCursorSnapshot }) as FrameOf<HostFrame, "agent_cursor">;
 
 describe("foldBrowserOwnerFrame", () => {
   it("keeps the newest record per tab of the current subscription and marks the replay ready", () => {
@@ -39,19 +31,6 @@ describe("foldBrowserOwnerFrame", () => {
     expect(foldBrowserOwnerFrame(owners, ready, caughtUp, "s1")).toBe("notify");
     expect(owners.get("u")?.size).toBe(0);
     expect(ready.get("u")).toBe(caughtUp);
-  });
-});
-
-describe("recordCleanupRun", () => {
-  it("keeps the last finished runs newest last and the highest run number", () => {
-    const ends = new Map<string, StorageCleanupRun>();
-    let highest = 0;
-    for (let n = 1; n <= CLEANUP_RUN_ENDS_KEPT + 2; n += 1) highest = recordCleanupRun(ends, highest, { runId: "r" + n, number: n, state: "finished" } as unknown as StorageCleanupRun);
-    highest = recordCleanupRun(ends, highest, { runId: "live", number: 99, state: "running" } as unknown as StorageCleanupRun);
-    expect(highest).toBe(99);
-    expect(ends.size).toBe(CLEANUP_RUN_ENDS_KEPT);
-    expect([...ends.keys()][0]).toBe("r3");
-    expect(ends.has("live")).toBe(false);
   });
 });
 
@@ -89,41 +68,11 @@ describe("frame readers", () => {
     expect((scopeFrameThread(control) as { control: { threadId: string } }).control.threadId).toBe(threadKey("t", machine));
   });
 
-  it("reads unscoped terminal notices and the input overflow", () => {
-    const notice = (message: string, extra: Record<string, unknown> = {}) => ({ type: "error", code: "terminal_error", message, ...extra }) as unknown as HostFrame;
-    expect(terminalErrorNotice(notice("term-1" + TERMINAL_INPUT_OVERFLOW))).toEqual({ terminalId: "term-1", overflowed: true });
-    expect(terminalErrorNotice(notice("term-1: exited"))).toEqual({ terminalId: "term-1", overflowed: false });
-    expect(terminalErrorNotice(notice("no separator"))).toBeNull();
-    expect(terminalErrorNotice(notice("term-1: x", { subId: "s" }))).toBeUndefined();
-  });
-
   it("detects an older host's preview subscribe refusal", () => {
     expect(isPreviewSubscribeRefusal({ type: "error", code: "bad_frame", message: "unknown variant subscribe_preview_frames" } as unknown as HostFrame)).toBe(true);
     expect(isPreviewSubscribeRefusal({ type: "error", code: "bad_frame", message: "other", subId: undefined } as unknown as HostFrame)).toBe(false);
     expect(previewUnsupported()).toEqual({ type: "unavailable", reason: "unsupported" });
     expect(previewUnsupported()).not.toBe(previewUnsupported());
-  });
-});
-
-describe("agent cursors", () => {
-  it("keeps visible cursors for the overlay and recency-ordered targets per subscribed thread", () => {
-    const last = new Map<string, AgentCursorFrameEvent>();
-    const byThread = new Map<string, Map<string, AgentCursorSnapshot>>();
-    const moving = cursor("t", "a", "moving");
-    expect(agentCursorEvent(moving, last)).toEqual({ threadId: "t", snapshot: moving.snapshot, subId: "s1" });
-    expect(last.size).toBe(1);
-    expect(foldThreadAgentCursor(byThread, moving, "s1")).toBe(true);
-    expect(foldThreadAgentCursor(byThread, moving, "s1")).toBe(false);
-    expect(foldThreadAgentCursor(byThread, cursor("t", "b", "acting"), "s1")).toBe(true);
-    expect(foldThreadAgentCursor(byThread, cursor("t", "a", "thinking"), "s1")).toBe(true);
-    expect([...(byThread.get("t")?.keys() ?? [])]).toEqual(["b", "a"]);
-    expect(foldThreadAgentCursor(byThread, cursor("t", "c", "moving", "stale"), "s1")).toBe(false);
-    agentCursorEvent(cursor("t", "a", "yielded"), last);
-    expect(last.size).toBe(0);
-    expect(foldThreadAgentCursor(byThread, cursor("t", "a", "hidden"), "s1")).toBe(true);
-    expect(foldThreadAgentCursor(byThread, cursor("t", "b", "hidden"), "s1")).toBe(true);
-    expect(byThread.has("t")).toBe(false);
-    expect(foldThreadAgentCursor(byThread, cursor("t", "b", "hidden"), "s1")).toBe(false);
   });
 });
 

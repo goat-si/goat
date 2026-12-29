@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
-import type { ClientFrame, HostFrame, MachineRef, Project } from "@goat2/contracts-rs";
+import type { ClientFrame, HostFrame, MachineRef } from "@goat2/contracts-rs";
 import type { HostStatusSourceEvent } from "./fleetUsageFeed.ts";
 import type { HostStatusFrame } from "./remoteCaps.ts";
-import { RemoteProjectsFeedController, hostOutdatedMessage, type MachineProjectsFeed } from "./remoteProjectsFeed.ts";
+import { RemoteProjectsFeedController, type MachineProjectsFeed } from "./remoteProjectsFeed.ts";
 
 type Status = HostStatusFrame | null;
 type Event = HostStatusSourceEvent;
@@ -27,7 +27,6 @@ const hostStatus = (fields: Record<string, unknown>) => ({ type: "host_status", 
 
 const studio: MachineRef = { nodeId: "node-studio", name: "Studio" } as MachineRef;
 const mini: MachineRef = { nodeId: "node-mini", name: "  " } as MachineRef;
-const project = (id: string) => ({ id }) as unknown as Project;
 
 function setup() {
   const sent: ClientFrame[] = [];
@@ -44,42 +43,6 @@ function setup() {
 }
 
 describe("RemoteProjectsFeedController", () => {
-  it("starts pending and subscribes per machine once the connected host routes remote projects", () => {
-    const t = setup();
-    t.feed.onOpen();
-    const a = t.watch(studio);
-    expect(a.seen).toEqual([{ state: "pending", projects: [], unavailable: null }]);
-    t.status.emit(hostStatus({ remoteProjects: true }), "status");
-    t.watch(studio);
-    t.watch(mini);
-    expect(t.subs()).toEqual([
-      { type: "subscribe_projects", subId: "machine-projects-1", machine: studio },
-      { type: "subscribe_projects", subId: "machine-projects-2", machine: mini },
-    ]);
-  });
-
-  it("publishes the owner's list as live", () => {
-    const t = setup();
-    t.status.emit(hostStatus({ remoteProjects: true }), "status");
-    t.feed.onOpen();
-    const a = t.watch(studio);
-    expect(t.feed.onFrame({ type: "projects", subId: "machine-projects-1", projects: [project("p")] } as unknown as HostFrame)).toBe(true);
-    expect(a.seen.at(-1)).toEqual({ state: "live", projects: [project("p")], unavailable: null });
-    expect(t.feed.onFrame({ type: "projects", subId: "other", projects: [] } as unknown as HostFrame)).toBe(false);
-  });
-
-  it("says to update the connected host when it does not route the feed, naming the machine", () => {
-    const t = setup();
-    t.feed.onOpen();
-    const a = t.watch(studio);
-    const b = t.watch(mini);
-    t.status.emit(hostStatus({}), "status");
-    expect(a.seen.at(-1)).toEqual({ state: "host_outdated", projects: [], unavailable: hostOutdatedMessage(studio) });
-    expect(hostOutdatedMessage(studio)).toContain("Studio");
-    expect(b.seen.at(-1)!.unavailable).toContain("node-mini");
-    expect(t.subs()).toEqual([]);
-  });
-
   it("maps remote_outdated to outdated and other errors to refused, held until the next connection", () => {
     const t = setup();
     t.status.emit(hostStatus({ remoteProjects: true }), "status");

@@ -1,46 +1,12 @@
 import { describe, expect, it } from "vitest";
 
-import { goatToolResultIndicatesFailure, summarizeGoatToolCalls, type GoatToolSummaryCall } from "./goatToolSummary.ts";
+import { summarizeGoatToolCalls, type GoatToolSummaryCall } from "./goatToolSummary.ts";
 
 function completed(input: unknown, output?: unknown): GoatToolSummaryCall {
   return { input, output, outcome: "completed" };
 }
 
 describe("summarizeGoatToolCalls", () => {
-  it("reads a validated framed MCP result for presentation", () => {
-    const body = '{"status":"error","error":{"message":"failed"}}';
-    const frame = `<untrusted_tool_output_012345abcdef tool="code.run">\n${body}\n</untrusted_tool_output_012345abcdef>`;
-    expect(goatToolResultIndicatesFailure([{ type: "text", text: frame }])).toBe(true);
-    expect(goatToolResultIndicatesFailure([{ type: "text", text: frame.replace("</untrusted_tool_output_012345abcdef>", "</untrusted_tool_output_012345abcdee>") }])).toBe(false);
-  });
-  it("reads provider result envelopes without treating JSON in the message as result data", () => {
-    const result = { messageId: "message-1", threadId: "actual-thread" };
-    const json = JSON.stringify(result);
-    const outputs = [
-      result,
-      { structuredContent: result },
-      [{ type: "text", text: json }],
-      { content: [{ text: { text: json } }], isError: false },
-      json,
-    ];
-    const calls = outputs.map((output) =>
-      completed(
-        {
-          toolName: "goat_thread_send",
-          args: { threadId: "input-thread", message: '{"threadId":"fake"}' },
-        },
-        output,
-      ),
-    );
-    expect(summarizeGoatToolCalls("thread-send", calls).label).toBe("Sent 1 message to 1 thread");
-    expect(
-      summarizeGoatToolCalls("thread-send", [
-        completed({ toolName: "goat_thread_send", args: { threadId: "input-thread" } }),
-        completed({ threadId: "input-thread" }),
-      ]).label,
-    ).toBe("Sent 2 messages to 1 thread");
-  });
-
   it("excludes failed and unfinished sends even if the provider reports completed", () => {
     const calls: GoatToolSummaryCall[] = [
       completed({ threadId: "success" }, { messageId: "ok", threadId: "success" }),

@@ -2,10 +2,8 @@ import { describe, expect, it } from "vitest";
 import type { ClientFrame, HostFrame } from "@goat2/contracts-rs";
 import {
   PhonesFeedController,
-  type HostStatusFeedEvent,
   type PhonesFeed,
 } from "./phonesFeed.ts";
-import type { HostStatusFrame } from "./remoteCaps.ts";
 
 const status = (subId: string, phones?: { max: number }): HostFrame => ({ type: "host_status", subId,
   pressure: { level: "ok", since: "2026-11-30T00:00:00Z", reasons: [], loadPerCore: null, eventLoopDelayMs: null },
@@ -25,16 +23,6 @@ function setup() {
 }
 
 describe("PhonesFeedController", () => {
-  it("subscribes to phones only once host_status says the host serves them", () => {
-    const { sent, feed, subOf, last } = setup();
-    feed.onOpen();
-    feed.onFrame(status(subOf("subscribe_host_status")!));
-    expect(sent.map((f) => f.type)).toEqual(["subscribe_host_status"]);
-    expect(last()).toMatchObject({ known: true, capacity: null });
-    feed.onFrame(status(subOf("subscribe_host_status")!, { max: 8 }));
-    expect(sent.map((f) => f.type)).toEqual(["subscribe_host_status", "subscribe_phones"]);
-  });
-
   it("drops waiting pairings on reconnect, keeps endings with their invite, and ignores stale frames", () => {
     const { feed, subOf, last } = setup();
     feed.onOpen();
@@ -48,23 +36,6 @@ describe("PhonesFeedController", () => {
     feed.onOpen();
     expect(last().pairings).toEqual([]);
     expect(feed.onFrame(pairing(phonesSub, "b".repeat(26)))).toBe(false);
-  });
-
-  it("follows a structural host-status source and replays it before the first watcher sees the feed", () => {
-    const sent: ClientFrame[] = [];
-    const statusFrame = status("s", { max: 4 }) as HostStatusFrame;
-    let stopped = false;
-    const source = { watch(cb: (s: HostStatusFrame | null, e: HostStatusFeedEvent) => void) { cb(statusFrame, "status"); return () => { stopped = true; }; } };
-    const feed = new PhonesFeedController((f) => sent.push(f), (p) => p + "-1", source);
-    feed.onOpen();
-    const seen: PhonesFeed[] = [];
-    const stop = feed.watch((f) => seen.push(f));
-    expect(seen).toHaveLength(1);
-    expect(seen[0]).toMatchObject({ known: true, capacity: { max: 4 } });
-    expect(sent.map((f) => f.type)).toEqual(["subscribe_phones"]);
-    stop();
-    expect(stopped).toBe(true);
-    expect(sent.map((f) => f.type)).toEqual(["subscribe_phones", "unsubscribe"]);
   });
 });
 

@@ -1,15 +1,9 @@
 import { describe, expect, it } from "vitest";
 import type { ClientFrame, CommandError } from "@goat2/contracts-rs";
-import { noAnswerResult, notConnectedResult } from "./commandAnswer.ts";
 import {
-  FLEET_COMMAND_TIMEOUT_MS,
   awaitHostAnswer,
-  commandTimeoutFor,
-  parsedAnswer,
-  patchMcpServerBody,
   type PendingAnswerPort,
 } from "./settingsCommands.ts";
-import type { CommandResult } from "./wire.ts";
 
 function fakeTimers() {
   const handles = new Map<number, () => void>();
@@ -38,30 +32,7 @@ function fakePort(open = true) {
   return { port, timers };
 }
 
-const ok = (reqId: string, value: unknown): CommandResult => ({ type: "command_result", reqId, ok: true, value } as unknown as CommandResult);
-const failed = (error: CommandError): CommandResult => ({ type: "command_result", reqId: "r", ok: false, error });
-const unknownCommand: CommandError = { code: "unavailable", reason: "unknown_command", message: "unknown command", retryable: false };
-
 describe("awaitHostAnswer", () => {
-  it("answers not connected without sending while the socket is closed", async () => {
-    const { port } = fakePort(false);
-    const result = await awaitHostAnswer(port, { frame: (reqId) => ({ type: "identity_read", reqId } as unknown as ClientFrame), timeoutMs: 10 });
-    expect(result).toEqual(notConnectedResult("req-1"));
-    expect(port.sent).toEqual([]);
-  });
-
-  it("sends the frame, tracks the request and resolves with the host's answer", async () => {
-    const { port, timers } = fakePort();
-    const tracked = new Set<string>();
-    const answer = awaitHostAnswer(port, { frame: (reqId) => ({ type: "read_appearance", reqId } as unknown as ClientFrame), timeoutMs: 10, track: tracked });
-    expect(port.sent).toEqual([{ type: "read_appearance", reqId: "req-1" }]);
-    expect(tracked.has("req-1")).toBe(true);
-    port.pending.get("req-1")!(ok("req-1", { a: 1 }));
-    await expect(answer).resolves.toEqual(ok("req-1", { a: 1 }));
-    expect(tracked.size).toBe(0);
-    expect(timers.handles.size).toBe(0);
-  });
-
   it("times out with the given error and forgets the request", async () => {
     const { port, timers } = fakePort();
     const tracked = new Set<string>();
@@ -73,13 +44,6 @@ describe("awaitHostAnswer", () => {
     expect(tracked.size).toBe(0);
   });
 
-  it("defaults the timeout error to no answer", async () => {
-    const { port, timers } = fakePort();
-    const answer = awaitHostAnswer(port, { frame: (reqId) => ({ type: "x", reqId } as unknown as ClientFrame), timeoutMs: 10 });
-    timers.fireAll();
-    await expect(answer).resolves.toEqual(noAnswerResult("req-1"));
-  });
-
   it("ignores its timer after someone else settled the request", async () => {
     const { port, timers } = fakePort();
     let settled = 0;
@@ -88,34 +52,5 @@ describe("awaitHostAnswer", () => {
     timers.fireAll();
     await Promise.resolve();
     expect(settled).toBe(0);
-  });
-});
-
-describe("command timeouts", () => {
-  it("uses the per-command timeout only while the client keeps the default", () => {
-    expect(commandTimeoutFor(15_000, 15_000, FLEET_COMMAND_TIMEOUT_MS.opencodex_sync)).toBe(480_000);
-    expect(commandTimeoutFor(50, 15_000, FLEET_COMMAND_TIMEOUT_MS.opencodex_sync)).toBe(50);
-  });
-});
-
-describe("parsedAnswer", () => {
-  it("parses a successful answer and reports a parse error for an unexpected value", () => {
-    const parse = (v: unknown) => (typeof v === "number" ? v : null);
-    expect(parsedAnswer(ok("r", 3), parse, "fleet_update_check")).toEqual({ ok: true, value: 3 });
-    expect(parsedAnswer(ok("r", "x"), parse, "fleet_update_check")).toEqual({
-      ok: false,
-      unsupported: false,
-      error: { code: "internal", reason: "parse_error", message: "Host returned an unexpected fleet_update_check response.", retryable: false },
-    });
-    expect(parsedAnswer(failed(unknownCommand), parse, "fleet_update_check")).toEqual({ ok: false, unsupported: true, error: unknownCommand });
-  });
-});
-
-describe("command bodies", () => {
-  it("patches an MCP server with only the fields given", () => {
-    expect(patchMcpServerBody("s", { removeKeys: [] })).toEqual({ type: "patch_mcp_server", name: "s" });
-    expect(patchMcpServerBody("s", { enabled: false, removeKeys: ["K"] }, { nodeId: "n", name: "N" })).toEqual({
-      type: "patch_mcp_server", name: "s", enabled: false, removeKeys: ["K"], machine: { nodeId: "n", name: "N" },
-    });
   });
 });

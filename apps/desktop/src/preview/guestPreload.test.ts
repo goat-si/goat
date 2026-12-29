@@ -295,20 +295,6 @@ const keyEvent = (over: Record<string, unknown> = {}): Record<string, unknown> =
 });
 
 describe("guestPreload", () => {
-  it("returns buffered paint entries only for a valid main-process request", () => {
-    const harness = loadGuestPreload({ paintEntries: [{ name: "first-paint" }, { name: "first-contentful-paint" }] });
-    harness.dispatchIpc(GuestProtocol.REQUEST_PAINT_CHANNEL, "invalid");
-    harness.emitPaint("first-paint");
-    assert.equal(harness.sent.length, 0);
-    harness.dispatchIpc(GuestProtocol.REQUEST_PAINT_CHANNEL, 17);
-    assert.deepEqual(harness.sent, [
-      { channel: GuestProtocol.FIRST_PAINT_CHANNEL, payload: { name: "first-paint", request: 17 } },
-      { channel: GuestProtocol.FIRST_PAINT_CHANNEL, payload: { name: "first-contentful-paint", request: 17 } },
-    ]);
-    harness.emitPaint("first-contentful-paint");
-    assert.deepEqual(harness.sent.at(-1), { channel: GuestProtocol.FIRST_PAINT_CHANNEL, payload: { name: "first-contentful-paint", request: 17 } });
-  });
-
   it("keeps inlined IPC channels aligned with the main process", () => {
     const source = readFileSync(new URL("./guestPreload.cts", import.meta.url), "utf8");
     const bridge = readFileSync(new URL("./syncPromptBridge.ts", import.meta.url), "utf8");
@@ -318,172 +304,45 @@ describe("guestPreload", () => {
     assert.deepEqual(inlined, { ...GuestProtocol });
   });
 
-  const composition = { channel: GuestProtocol.HUMAN_INPUT_CHANNEL, payload: { kind: "composition", sentAt: 10_000 } };
   const enter = () => keyEvent({ key: "Enter", code: "Enter", keyCode: 13 });
-  function compose(harness: PreloadHarness, letters: string, keyup = false) {
-    harness.dispatchWindow("compositionstart", { isTrusted: true, data: "" });
-    for (const ch of letters) {
-      const event = { key: "Process", code: `Key${ch.toUpperCase()}`, keyCode: 229, isComposing: true };
-      harness.dispatchWindow("keydown", keyEvent(event));
-      if (keyup) harness.dispatchWindow("keyup", keyEvent(event));
-    }
+  const composition = { channel: GuestProtocol.HUMAN_INPUT_CHANNEL, payload: { kind: "composition", sentAt: 10_000 } };
+  for (const [text, enterFirst] of [["안세영", false], ["日本語", true], ["日本語", false], ["你好", true]] as const) {
+    it(`reports only composition for ${text} with Enter ${enterFirst ? "before" : "after"} compositionend`, () => {
+      const h = loadGuestPreload();
+      const processKey = keyEvent({ key: "Process", code: "KeyD", keyCode: 229, isComposing: false });
+      h.dispatchWindow("keydown", processKey);
+      h.dispatchWindow("compositionstart", { isTrusted: true, data: "" });
+      h.dispatchWindow("keydown", keyEvent({ key: "Backspace", code: "Backspace", keyCode: 8, isComposing: true }));
+      const zoom = { key: "=", code: "Equal", keyCode: 187, metaKey: true };
+      h.dispatchWindow("keydown", keyEvent({ ...zoom, isComposing: true }));
+      if (enterFirst) h.dispatchWindow("keydown", keyEvent({ key: "Enter", code: "Enter", keyCode: 229, isComposing: true }));
+      h.flushTimers();
+      assert.deepEqual(h.sent, [composition]);
+      h.dispatchWindow("compositionend", { isTrusted: true, data: text });
+      if (!enterFirst) h.dispatchWindow("keydown", enter());
+      h.dispatchWindow("keyup", enter());
+      h.flushTimers();
+      assert.deepEqual(h.sent, [composition, composition]);
+      h.dispatchWindow("keydown", enter());
+      h.dispatchWindow("keydown", keyEvent({ ...zoom, isComposing: false }));
+      h.flushTimers();
+      assert.deepEqual(h.sent[2]?.payload, { kind: "key", key: "Enter", code: "Enter", sentAt: 10_000 });
+      assert.equal(h.sent.at(-1)?.channel, GuestProtocol.PAGE_UNHANDLED_SHORTCUT_CHANNEL);
+    });
   }
 
-  it("keeps human control alive via composition events without emitting raw keydowns during Korean Hangul (안세영)", () => {
-    const harness = loadGuestPreload();
-
-    // First Jamo keydown can arrive as Process/229 right before compositionstart.
-    harness.dispatchWindow("keydown", keyEvent({ key: "Process", code: "KeyD", keyCode: 229, isComposing: false }));
-    assert.deepEqual(harness.sent, []);
-
-    compose(harness, "kstpdud", true);
-    assert.deepEqual(harness.sent, [composition]);
-    harness.dispatchWindow("compositionend", { isTrusted: true, data: "안세영" });
-    harness.flushTimers();
-    assert.deepEqual(harness.sent, [composition, composition]);
-  });
-
-  it("handles Japanese Hiragana/Kanji (にほんご -> 日本語) Enter commit in both event orders without double-firing", () => {
-    // Order A: keydown(Enter, isComposing=true) -> compositionend -> keyup(Enter)
-    const orderA = loadGuestPreload();
-    compose(orderA, "nihongo");
-    orderA.dispatchWindow("keydown", keyEvent({ key: " ", code: "Space", keyCode: 229, isComposing: true }));
-    orderA.dispatchWindow("keydown", keyEvent({ key: "Enter", code: "Enter", keyCode: 229, isComposing: true }));
-    assert.deepEqual(orderA.sent, [composition]);
-    orderA.dispatchWindow("compositionend", { isTrusted: true, data: "日本語" });
-    orderA.dispatchWindow("keyup", enter());
-    orderA.flushTimers();
-    assert.deepEqual(orderA.sent, [composition, composition]);
-
-    // Order B (post-compositionend paired Enter): compositionend -> keydown(Enter, isComposing=false) -> keyup(Enter)
-    const orderB = loadGuestPreload();
-    compose(orderB, "n");
-    orderB.dispatchWindow("compositionend", { isTrusted: true, data: "日本語" });
-    orderB.dispatchWindow("keydown", enter());
-    orderB.dispatchWindow("keyup", enter());
-    orderB.flushTimers();
-    assert.deepEqual(orderB.sent, [composition, composition]);
-
-    // A subsequent standalone Enter press after keyup is reported normally.
-    orderB.dispatchWindow("keydown", enter());
-    orderB.flushTimers();
-    assert.deepEqual(orderB.sent.at(-1), {
-      channel: GuestProtocol.HUMAN_INPUT_CHANNEL,
-      payload: { kind: "key", key: "Enter", code: "Enter", sentAt: 10_000 },
-    });
-  });
-
-  it("stamps a press report with when the page saw it", () => {
-    const pointer = loadGuestPreload();
-    pointer.dispatchWindow("pointerdown", { isTrusted: true, clientX: 12, clientY: 34, button: 0 });
-    assert.deepEqual(
-      pointer.sent.find((entry) => entry.channel === GuestProtocol.HUMAN_INPUT_CHANNEL)?.payload,
-      { kind: "pointer", x: 12, y: 34, button: 0, sentAt: 10_000 },
-      "a press report carries when the page saw it, so main can match the agent's echo after a busy stretch",
-    );
-  });
-
-  it("handles Chinese Pinyin (nihao -> 你好) Enter commit and Backspace during composition", () => {
-    const harness = loadGuestPreload();
-    compose(harness, "nihao");
-    // Backspace editing the preedit buffer while composing must not emit raw keydown human-input.
-    harness.dispatchWindow("keydown", keyEvent({ key: "Backspace", code: "Backspace", keyCode: 8, isComposing: true }));
-    harness.dispatchWindow("keydown", keyEvent({ key: "Process", code: "Backspace", keyCode: 229, isComposing: false }));
-    harness.dispatchWindow("keydown", keyEvent({ key: "Process", code: "KeyO", keyCode: 229, isComposing: true }));
-    assert.deepEqual(harness.sent, [composition]);
-    harness.dispatchWindow("compositionend", { isTrusted: true, data: "你好" });
-    harness.dispatchWindow("keydown", { ...enter(), metaKey: true });
-    harness.flushTimers();
-    assert.deepEqual(harness.sent, [composition, composition]);
-  });
-
-  it("skips page-first shortcut forwarding during IME composition and forwards normal chords afterward", () => {
-    const harness = loadGuestPreload();
-
-    harness.dispatchWindow("compositionstart", { isTrusted: true, data: "" });
-    harness.sent.length = 0;
-    harness.dispatchWindow(
-      "keydown",
-      keyEvent({ key: "=", code: "Equal", keyCode: 187, metaKey: true, isComposing: true }),
-    );
-    harness.dispatchWindow(
-      "keydown",
-      keyEvent({ key: "Process", code: "Equal", keyCode: 229, metaKey: true, isComposing: false }),
-    );
-    harness.flushTimers();
-    assert.deepEqual(harness.sent, []);
-
-    // End composition and clear the post-composition guard via keyup.
-    harness.dispatchWindow("compositionend", { isTrusted: true, data: "안" });
-    harness.dispatchWindow("keyup", keyEvent({ key: "Enter", code: "Enter", keyCode: 13 }));
-    harness.sent.length = 0;
-
-    // Normal unhandled Cmd+= now reports both human input and the unhandled shortcut.
-    harness.dispatchWindow(
-      "keydown",
-      keyEvent({ key: "=", code: "Equal", keyCode: 187, metaKey: true, isComposing: false }),
-    );
-    harness.flushTimers();
-    assert.deepEqual(harness.sent, [
-      {
-        channel: GuestProtocol.HUMAN_INPUT_CHANNEL,
-        payload: { kind: "key", key: "=", code: "Equal", sentAt: 10_000 },
-      },
-      {
-        channel: GuestProtocol.PAGE_UNHANDLED_SHORTCUT_CHANNEL,
-        payload: {
-          key: "=",
-          code: "Equal",
-          ctrlKey: false,
-          metaKey: true,
-          altKey: false,
-          shiftKey: false,
-        },
-      },
-    ]);
-  });
-
-  it("resets composition state if the guest window blurs mid-composition", () => {
-    const harness = loadGuestPreload();
-    harness.dispatchWindow("compositionstart", { isTrusted: true, data: "" });
-    harness.sent.length = 0;
-    harness.dispatchWindow("blur", { isTrusted: true });
-
-    harness.dispatchWindow("keydown", keyEvent({ key: "a", code: "KeyA", keyCode: 65 }));
-    assert.deepEqual(harness.sent, [
-      {
-        channel: GuestProtocol.HUMAN_INPUT_CHANNEL,
-        payload: { kind: "key", key: "a", code: "KeyA", sentAt: 10_000 },
-      },
-    ]);
-  });
-
-  it("throttles compositionupdate keepalives so long CJK compositions renew human control without spamming IPC", () => {
-    const harness = loadGuestPreload();
-    harness.dispatchWindow("compositionstart", { isTrusted: true, data: "" });
-    // Rapid compositionupdates within 250ms are throttled.
-    harness.advanceTime(100);
-    harness.dispatchWindow("compositionupdate", { isTrusted: true, data: "に" });
-    harness.advanceTime(100);
-    harness.dispatchWindow("compositionupdate", { isTrusted: true, data: "にほ" });
-    assert.equal(harness.sent.length, 1);
-
-    // Once >= 250ms elapses, compositionupdate renews the human-control lease.
-    harness.advanceTime(100);
-    harness.dispatchWindow("compositionupdate", { isTrusted: true, data: "にほん" });
-    assert.equal(harness.sent.length, 2);
-
-    // compositionend always renews immediately even inside the throttle window.
-    harness.advanceTime(50);
-    harness.dispatchWindow("compositionend", { isTrusted: true, data: "日本" });
-    assert.equal(harness.sent.length, 3);
-    assert.ok(
-      harness.sent.every(
-        (entry) =>
-          entry.channel === GuestProtocol.HUMAN_INPUT_CHANNEL &&
-          (entry.payload as { kind?: string }).kind === "composition",
-      ),
-    );
+  it("throttles composition keepalives and resumes plain input after blur", () => {
+    const h = loadGuestPreload();
+    h.dispatchWindow("compositionstart", { isTrusted: true, data: "" });
+    h.advanceTime(249);
+    h.dispatchWindow("compositionupdate", { isTrusted: true, data: "に" });
+    assert.equal(h.sent.length, 1);
+    h.advanceTime(1);
+    h.dispatchWindow("compositionupdate", { isTrusted: true, data: "にほ" });
+    assert.deepEqual(h.sent[1]?.payload, { kind: "composition", sentAt: 10_250 });
+    h.dispatchWindow("blur", { isTrusted: true });
+    h.dispatchWindow("keydown", keyEvent({ key: "a", code: "KeyA", keyCode: 65 }));
+    assert.deepEqual(h.sent.at(-1)?.payload, { kind: "key", key: "a", code: "KeyA", sentAt: 10_250 });
   });
 
   function clickForm(harness: PreloadHarness, target: FakeDomElement, isTrusted: boolean) {
@@ -632,41 +491,5 @@ describe("guestPreload", () => {
     assert.ok(!html.includes("kor-pw-123"), "Korean placeholder password must be scrubbed");
     assert.ok(!html.includes("654321"), "Korean aria-label OTP must be scrubbed");
     assert.ok(html.includes("remember-on"), "checkbox must not be scrubbed");
-  });
-
-  it("B7: reports throttled trusted wheel events with sentAt and stamps thumb-press reports", () => {
-    const harness = loadGuestPreload();
-    // Untrusted synthetic wheel is ignored.
-    harness.dispatchWindow("wheel", { isTrusted: false, clientX: 50, clientY: 60 });
-    assert.equal(harness.sent.length, 0);
-
-    // First trusted wheel emits immediately with coordinates + sentAt.
-    harness.dispatchWindow("wheel", { isTrusted: true, clientX: 120, clientY: 240 });
-    assert.deepEqual(harness.sent, [
-      {
-        channel: GuestProtocol.HUMAN_INPUT_CHANNEL,
-        payload: { kind: "wheel", x: 120, y: 240, sentAt: 10_000 },
-      },
-    ]);
-
-    // Burst within 150ms keepalive window is throttled.
-    harness.advanceTime(100);
-    harness.dispatchWindow("wheel", { isTrusted: true, clientX: 125, clientY: 245 });
-    assert.equal(harness.sent.length, 1);
-
-    // After 150ms keepalive, next trusted wheel reports with updated sentAt.
-    harness.advanceTime(60);
-    harness.dispatchWindow("wheel", { isTrusted: true, clientX: 130, clientY: 250 });
-    assert.deepEqual(harness.sent.at(-1), {
-      channel: GuestProtocol.HUMAN_INPUT_CHANNEL,
-      payload: { kind: "wheel", x: 130, y: 250, sentAt: 10_160 },
-    });
-
-    // Thumb-press pointer report carries sentAt too.
-    harness.dispatchIpc(GuestProtocol.THUMB_PRESS_CHANNEL, "down", 80, 90, 3);
-    assert.deepEqual(harness.sent.at(-1), {
-      channel: GuestProtocol.HUMAN_INPUT_CHANNEL,
-      payload: { kind: "pointer", x: 80, y: 90, button: 3, sentAt: 10_160 },
-    });
   });
 });

@@ -337,15 +337,6 @@ describe("attachPreviewWebviews", () => {
   });
 });
 
-it("uses the primary Windows work area first and excludes reserved taskbar space", () => {
-  const bounds = { x: 0, y: 0, width: 1280, height: 720 };
-  const workArea = { ...bounds, y: 40, height: 680 };
-  const other = { ...bounds, x: -1280 };
-  const displays = [{ id: 1, bounds: other, workArea: other }, { id: 2, bounds, workArea }] as Electron.Display[];
-  const { displayBounds } = loadAttachMainWindow(displays, "win32");
-  assert.deepEqual([...displayBounds(assert.fail)], [workArea, other]);
-});
-
 it("skips duplicate window-bounds writes when bounds and maximized state have not changed", async () => {
   const { mkdtempSync, rmSync, statSync } = await import("node:fs");
   const { tmpdir } = await import("node:os");

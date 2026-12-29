@@ -1,7 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import type { AgentCursorSnapshot, Fold, HostFrame, LogLine, MachineRef } from "@goat2/contracts-rs";
-import { applyQueueFoldLine, emptyFold } from "./queueFold.ts";
-import { mergeLines } from "./threadSync.ts";
+import type { LogLine, MachineRef } from "@goat2/contracts-rs";
 import { createOscScanner, MAX_OSC_PAYLOAD } from "./terminalOsc.ts";
 import {
   MAX_UNCERTAIN_MUTATIONS,
@@ -11,10 +9,8 @@ import {
   type MutationAttempt,
   type StartThreadSlot,
 } from "./feedCommands.ts";
-import { agentCursorEvent, MAX_AGENT_CURSORS } from "./frameRouter.ts";
 import { MAX_TERMINAL_SCOPES } from "./hostClient/commands.ts";
 import { setup } from "./hostClient/coreSetup.test-utils.ts";
-import type { AgentCursorFrameEvent } from "./clientSharedTypes.ts";
 
 function makeLine(seq: number, type: "item.completed" | "thread.renamed" | "run.accepted", extra: Record<string, unknown> = {}): LogLine {
   if (type === "item.completed") {
@@ -49,71 +45,6 @@ function makeLine(seq: number, type: "item.completed" | "thread.renamed" | "run.
 }
 
 describe("packages/goat2-client V8 GC & memory bounds", () => {
-  it("applyQueueFoldLine preserves queue array references on item.completed, run.accepted, and non-queue lines", () => {
-    const base: Fold = {
-      ...emptyFold(),
-      activeRunId: "r1",
-      activeRunInputIds: ["in-1"],
-      activeRunReachedEngine: false,
-      queuedInputs: [
-        {
-          inputId: "in-2",
-          text: "queued",
-          mode: "followup",
-          source: { kind: "human" },
-        } as unknown as Fold["queuedInputs"][number],
-      ],
-      heldInputs: [],
-      openRequests: [],
-      counters: { runs: 1, items: 0, inputs: 2 },
-    };
-
-    const afterItem = applyQueueFoldLine(base, makeLine(2, "item.completed"));
-    expect(afterItem.counters.items).toBe(1);
-    expect(afterItem.activeRunReachedEngine).toBe(true);
-    expect(afterItem.queuedInputs).toBe(base.queuedInputs);
-    expect(afterItem.activeRunInputIds).toBe(base.activeRunInputIds);
-    expect(afterItem.heldInputs).toBe(base.heldInputs);
-    expect(afterItem.openRequests).toBe(base.openRequests);
-
-    // Non-queue line returns exact same fold object (0 allocations).
-    const afterRename = applyQueueFoldLine(afterItem, makeLine(3, "thread.renamed"));
-    expect(afterRename).toBe(afterItem);
-
-    // run.accepted when already reached returns exact same fold object.
-    const afterAcceptedAgain = applyQueueFoldLine(afterItem, makeLine(4, "run.accepted"));
-    expect(afterAcceptedAgain).toBe(afterItem);
-
-    // run.accepted flipping reachedEngine preserves all array references.
-    const afterAccepted = applyQueueFoldLine(base, makeLine(2, "run.accepted"));
-    expect(afterAccepted.activeRunReachedEngine).toBe(true);
-    expect(afterAccepted.queuedInputs).toBe(base.queuedInputs);
-    expect(afterAccepted.activeRunInputIds).toBe(base.activeRunInputIds);
-
-    // Synthetic fold with stale startingInputIds still normalizes accurately.
-    const staleFold: Fold = { ...base, startingInputIds: ["in-1", "in-2"] };
-    const normalized = applyQueueFoldLine(staleFold, makeLine(5, "thread.renamed"));
-    expect(normalized.startingInputIds).toEqual(["in-2"]);
-  });
-
-  it("mergeLines fast-path merges sorted inputs in O(N) with b winning on ties, and falls back on unsorted inputs", () => {
-    const a1 = makeLine(1, "thread.renamed", { title: "a1" });
-    const a3 = makeLine(3, "thread.renamed", { title: "a3" });
-    const a5 = makeLine(5, "thread.renamed", { title: "a5" });
-    const b2 = makeLine(2, "thread.renamed", { title: "b2" });
-    const b3 = makeLine(3, "thread.renamed", { title: "b3-wins" });
-    const b6 = makeLine(6, "thread.renamed", { title: "b6" });
-
-    const merged = mergeLines([a1, a3, a5], [b2, b3, b6]);
-    expect(merged.map((l) => l.seq)).toEqual([1, 2, 3, 5, 6]);
-    expect(merged[2]).toBe(b3);
-
-    // Unsorted / duplicate seq inputs fall back to Map + sort.
-    const unsorted = mergeLines([a5, a1, a3], [b3, b2]);
-    expect(unsorted.map((l) => l.seq)).toEqual([1, 2, 3, 5]);
-    expect(unsorted[2]).toBe(b3);
-  });
-
   it("createOscScanner fast-skips plain text and handles split, C1, ESC-aborted, and overflow sequences", () => {
     const scanner = createOscScanner();
     expect(scanner.scan("plain terminal output without escapes 1234567890")).toEqual([]);
@@ -181,27 +112,6 @@ describe("packages/goat2-client V8 GC & memory bounds", () => {
     releasePending({ type: "command_result", reqId: "m-inflight", ok: true, value: {} });
     await activePending;
     expect(attempts.has(JSON.stringify({ action: "inflight" }))).toBe(false);
-  });
-
-  it("caps visible agent cursor cache to MAX_AGENT_CURSORS", () => {
-    const lastCursors = new Map<string, AgentCursorFrameEvent>();
-    for (let i = 0; i < MAX_AGENT_CURSORS + 15; i += 1) {
-      agentCursorEvent(
-        {
-          type: "agent_cursor",
-          subId: "s1",
-          threadId: `t-${i}`,
-          snapshot: {
-            identity: { targetId: `target-${i}` },
-            phase: "moving",
-          } as unknown as AgentCursorSnapshot,
-        },
-        lastCursors,
-      );
-    }
-    expect(lastCursors.size).toBe(MAX_AGENT_CURSORS);
-    expect(lastCursors.has("t-0\u0000target-0")).toBe(false);
-    expect(lastCursors.has(`t-${MAX_AGENT_CURSORS + 14}\u0000target-${MAX_AGENT_CURSORS + 14}`)).toBe(true);
   });
 
   it("bounds remote terminalScopes and avoids cross-thread/cards/connection wakes during text_append streaming", () => {

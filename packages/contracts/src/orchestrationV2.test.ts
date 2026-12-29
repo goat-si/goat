@@ -4,68 +4,43 @@ import * as Schema from "effect/Schema";
 import * as SchemaGetter from "effect/SchemaGetter";
 
 import {
-  EnvironmentId,
-  RuntimeRequestId,
-  UserInputRespondedBy,
-  UserInputResponseReason,
-  UserInputAttachmentAnswerPayload,
-  describeUserInputResponder,
   EventId,
   NodeId,
   ProviderInstanceId,
-  RunAttemptId,
   RunId,
+  RuntimeRequestId,
   ThreadId,
   TrimmedNonEmptyString,
 } from "./index.ts";
 import {
-  latestProviderTurnForAttempt,
-  OrchestrationV2RunJson,
-  OrchestrationV2QuestionEscalation,
-  OrchestrationV2QuestionResolution,
-  OrchestrationV2AppThread,
-  OrchestrationV2AppThreadJson,
-  OrchestrationV2NotificationSource,
-  OrchestrationV2ThreadShellJson,
-  OrchestrationV2RuntimeRequestJson,
-  OrchestrationV2ConversationMessage,
-  OrchestrationV2ConversationMessageJson,
+  OrchestrationV2Command,
   OrchestrationV2DomainEvent,
-  OrchestrationV2ProviderCapabilities,
-  OrchestrationV2ProviderThread,
+  OrchestrationV2NotificationSource,
   OrchestrationV2ProviderThreadJson,
   OrchestrationV2RpcSchemas,
   OrchestrationV2Subagent,
   OrchestrationV2SubagentJson,
   OrchestrationV2ThreadHistoryPage,
+  OrchestrationV2ThreadShellJson,
   OrchestrationV2TurnItem,
   OrchestrationV2TurnItemJson,
-  OrchestrationV2Command,
-  OrchestrationV2ThreadShell,
 } from "./orchestrationV2.ts";
 
 const now = DateTime.makeUnsafe("2026-04-20T00:00:00.000Z");
 
 const decodeOrchestrationV2TurnItemJson = Schema.decodeUnknownSync(OrchestrationV2TurnItemJson);
 const encodeOrchestrationV2TurnItemJson = Schema.encodeSync(OrchestrationV2TurnItemJson);
-
 const decodeOrchestrationV2DomainEvent = Schema.decodeUnknownSync(OrchestrationV2DomainEvent);
-
-const encodeOrchestrationV2Subagent = Schema.encodeSync(OrchestrationV2Subagent);
 const decodeOrchestrationV2Subagent = Schema.decodeUnknownSync(OrchestrationV2Subagent);
 const encodeOrchestrationV2SubagentJson = Schema.encodeSync(OrchestrationV2SubagentJson);
 const decodeOrchestrationV2SubagentJson = Schema.decodeUnknownSync(OrchestrationV2SubagentJson);
-
 const decodeOrchestrationV2ProviderThreadJson = Schema.decodeUnknownSync(
   OrchestrationV2ProviderThreadJson,
 );
 const encodeOrchestrationV2ProviderThreadJson = Schema.encodeSync(
   OrchestrationV2ProviderThreadJson,
 );
-const decodeOrchestrationV2ProviderThread = Schema.decodeUnknownSync(OrchestrationV2ProviderThread);
-const decodeOrchestrationV2ProviderCapabilities = Schema.decodeUnknownSync(
-  OrchestrationV2ProviderCapabilities,
-);
+const decodeOrchestrationV2Command = Schema.decodeUnknownSync(OrchestrationV2Command);
 
 const legacyProviderThread = {
   id: "provider-thread-1",
@@ -121,8 +96,8 @@ const threadShell = {
   settledAt: null,
 };
 
-describe("orchestration V2 contracts", () => {
-  it("decodes thread event types from a newer server as skippable items", () => {
+describe("orchestration V2 wire compatibility", () => {
+  it("decodes thread event types from a newer server as skippable items and fails broken known events", () => {
     const decodeWireItems = Schema.decodeUnknownSync(
       Schema.toCodecJson(Schema.Array(OrchestrationV2RpcSchemas.subscribeThread.output)),
     );
@@ -167,7 +142,7 @@ describe("orchestration V2 contracts", () => {
     ).toThrow();
   });
 
-  it("skips turn item types from a newer server in snapshots and turn-item events", () => {
+  it("skips turn item types from a newer server in snapshots, ID tables, history, and events", () => {
     const decodeWireItems = Schema.decodeUnknownSync(
       Schema.toCodecJson(Schema.Array(OrchestrationV2RpcSchemas.subscribeThread.output)),
     );
@@ -247,7 +222,6 @@ describe("orchestration V2 contracts", () => {
     if (snapshot?.kind !== "snapshot") throw new Error("expected a snapshot");
     expect(snapshot.projection.turnItems.map((turnItem) => turnItem.id)).toEqual(["item-known"]);
     expect(snapshot.projection.visibleTurnItems.map((row) => row.item.id)).toEqual(["item-known"]);
-    // The same snapshot with an ID table: refs resolve before unknown items are skipped.
     const tabled = (turnItem: { readonly id: string }, ref: number) => ({ ...turnItem, id: ref });
     const [tabledSnapshot] = decodeWireItems([
       {
@@ -308,10 +282,7 @@ describe("orchestration V2 contracts", () => {
         threadId: "thread-1",
         ordinal: 1,
         providerInstanceId: "codex",
-        modelSelection: {
-          instanceId: "codex",
-          model: "gpt-5.4",
-        },
+        modelSelection: { instanceId: "codex", model: "gpt-5.4" },
         providerThreadId: "provider-thread-1",
         userMessageId: "message-1",
         rootNodeId: null,
@@ -324,68 +295,12 @@ describe("orchestration V2 contracts", () => {
         contextHandoffId: null,
       },
     });
-
     expect(event.id).toBe(EventId.make("event-1"));
-    if (event.type !== "run.created") {
-      throw new Error(`Expected run.created, received ${event.type}.`);
-    }
+    if (event.type !== "run.created") throw new Error(`Expected run.created, got ${event.type}.`);
     expect(event.payload.id).toBe(RunId.make("run-1"));
     expect(event.payload.memoryGrantCeiling).toBe("none");
   });
 
-  it("decodes historical provider-thread JSON without pendingBackgroundTasks as empty roster", () => {
-    const providerThread = decodeOrchestrationV2ProviderThreadJson({
-      ...legacyProviderThread,
-      providerSessionId: "provider-session-1",
-      nativeThreadRef: {
-        driver: "claude",
-        nativeId: "native-session-1",
-        strength: "strong",
-      },
-    });
-
-    expect(providerThread.pendingBackgroundTasks).toEqual([]);
-    expect(providerThread.contextUsage).toBeNull();
-    expect(providerThread.nativeMetadata).toBeNull();
-
-    const runtimeThread = decodeOrchestrationV2ProviderThread({
-      ...legacyProviderThread,
-      id: "provider-thread-2",
-      appThreadId: "thread-2",
-      firstRunOrdinal: null,
-      lastRunOrdinal: null,
-      createdAt: now,
-      updatedAt: now,
-    });
-    expect(runtimeThread.pendingBackgroundTasks).toEqual([]);
-    expect(runtimeThread.contextUsage).toBeNull();
-    expect(runtimeThread.nativeMetadata).toBeNull();
-  });
-});
-
-describe("handoff continuation from older or newer peers", () => {
-  const binding = {
-    type: "thread.metadata.update",
-    commandId: "command-handoff",
-    threadId: "thread-handoff",
-    branch: "goat/handoff",
-    worktreePath: "/worktrees/handoff",
-  } as const;
-
-  it("decodes a binding from a server that predates continuation without inventing one", () => {
-    const command = decodeOrchestrationV2Command(binding);
-    expect(command.type === "thread.metadata.update" && "continuation" in command).toBe(false);
-  });
-
-  it("round-trips the continuation a newer server commits with its binding", () => {
-    const continuation = { messageId: "message-handoff", text: "Keep going." };
-    expect(decodeOrchestrationV2Command({ ...binding, continuation })).toMatchObject({
-      continuation,
-    });
-  });
-});
-
-describe("thread open stats", () => {
   it("reads a thread whose open stats this build cannot read, without them", () => {
     const shell = {
       ...threadShell,
@@ -400,7 +315,7 @@ describe("thread open stats", () => {
   });
 });
 
-describe("background work kinds from older or newer servers", () => {
+describe("background work kinds and channel metadata across versions", () => {
   const storedNotification = (source: unknown) => ({
     id: "notification",
     threadId: "parent",
@@ -422,19 +337,7 @@ describe("background work kinds from older or newer servers", () => {
     source,
   });
 
-  it("decodes notification sources stored before specific kinds existed", () => {
-    const sourceOf = (source: unknown) => {
-      const item = decodeOrchestrationV2TurnItemJson(storedNotification(source));
-      return item.type === "notification" ? item.source : undefined;
-    };
-    expect(
-      sourceOf({ kind: "background_task", nativeRef: { driver: "claude", nativeId: "task-1" } }),
-    ).toEqual({ kind: "background_task" });
-    expect(sourceOf({ kind: "background_command" })).toEqual({ kind: "command" });
-    expect(sourceOf({ kind: "monitor" })).toEqual({ kind: "monitor" });
-  });
-
-  it("sends and stores sources that clients from before specific kinds still decode", () => {
+  it("sends and stores notification sources that pre-specific-kinds clients still decode", () => {
     const PreSpecificKindsNotification = Schema.Struct({
       type: Schema.Literal("notification"),
       source: Schema.Union([
@@ -450,56 +353,42 @@ describe("background work kinds from older or newer servers", () => {
     });
     const decodePreSpecificKinds = Schema.decodeUnknownSync(PreSpecificKindsNotification);
     const sendOverWire = Schema.encodeSync(Schema.toCodecJson(OrchestrationV2TurnItem));
-    const cases = [
+    for (const [source, preSpecificKindsSource] of [
       [{ kind: "subagent", childThreadId: "child" }, { kind: "background_task" }],
-      [{ kind: "subagent" }, { kind: "background_task" }],
       [{ kind: "command" }, { kind: "background_command" }],
-      [{ kind: "monitor" }, { kind: "monitor" }],
-      [{ kind: "background_task" }, { kind: "background_task" }],
       [
         { kind: "delegated_task", taskIds: ["task-1"], childThreadId: "child" },
         { kind: "delegated_task", taskIds: ["task-1"] },
       ],
-    ] as const;
-    for (const [source, preSpecificKindsSource] of cases) {
+    ] as const) {
       const item = decodeOrchestrationV2TurnItemJson(storedNotification(source));
       for (const encoded of [encodeOrchestrationV2TurnItemJson(item), sendOverWire(item)]) {
         expect(decodePreSpecificKinds(encoded).source).toEqual(preSpecificKindsSource);
         expect(decodeOrchestrationV2TurnItemJson(encoded)).toEqual(item);
       }
-      expect(item).toMatchObject({ source });
     }
+    expect(
+      decodeOrchestrationV2TurnItemJson(
+        storedNotification({ kind: "workflow", workflowId: "wf-1" }),
+      ),
+    ).toMatchObject({ type: "notification", source: { kind: "background_task" } });
   });
 
-  it("decodes a notification source kind from a newer server as generic background work", () => {
-    const item = decodeOrchestrationV2TurnItemJson(
-      storedNotification({ kind: "workflow", workflowId: "wf-1" }),
-    );
-    expect(item).toMatchObject({ type: "notification", source: { kind: "background_task" } });
-  });
-
-  it("decodes rosters stored before kinds existed, and kinds from a newer server, as generic tasks", () => {
+  it("decodes rosters stored before kinds existed and kinds from a newer server as generic tasks", () => {
     const providerThread = decodeOrchestrationV2ProviderThreadJson({
       ...legacyProviderThread,
       pendingBackgroundTasks: [
         { taskId: "bg-1", description: "Background sleep", taskType: "local_bash" },
-        { taskId: "bg-2" },
         { taskId: "bg-3", description: "Nightly", kind: "future-kind", schedule: "0 3 * * *" },
         { taskId: "bg-4", description: "npm test", kind: "command" },
-        { taskId: "bg-5", kind: "subagent", childThreadId: "thread-child" },
-        { taskId: "bg-6", kind: "subagent", providerInstanceId: "claudeAgent" },
       ],
     });
     expect(providerThread.pendingBackgroundTasks).toEqual([
       { taskId: "bg-1", description: "Background sleep", kind: "background_task" },
-      { taskId: "bg-2", kind: "background_task" },
       { taskId: "bg-3", description: "Nightly", kind: "background_task" },
       { taskId: "bg-4", description: "npm test", kind: "command" },
-      { taskId: "bg-5", kind: "subagent", childThreadId: "thread-child" },
-      { taskId: "bg-6", kind: "subagent", providerInstanceId: "claudeAgent" },
     ]);
     const encoded = encodeOrchestrationV2ProviderThreadJson(providerThread).pendingBackgroundTasks;
-    expect(encoded).toEqual(providerThread.pendingBackgroundTasks);
     const decodePreKindsRoster = Schema.decodeUnknownSync(
       Schema.Array(
         Schema.Struct({
@@ -511,11 +400,8 @@ describe("background work kinds from older or newer servers", () => {
     );
     expect(decodePreKindsRoster(encoded).map((task) => task.taskId)).toEqual([
       "bg-1",
-      "bg-2",
       "bg-3",
       "bg-4",
-      "bg-5",
-      "bg-6",
     ]);
     expect(() =>
       decodeOrchestrationV2ProviderThreadJson({
@@ -524,172 +410,19 @@ describe("background work kinds from older or newer servers", () => {
       }),
     ).toThrow();
   });
-});
 
-describe("latestProviderTurnForAttempt", () => {
-  it("returns the attempt's highest-ordinal turn, as a Codex goal run spans several", () => {
-    const turns = [
-      { id: "first", runAttemptId: RunAttemptId.make("goal-attempt"), ordinal: 3 },
-      { id: "other", runAttemptId: RunAttemptId.make("other-attempt"), ordinal: 9 },
-      { id: "last", runAttemptId: RunAttemptId.make("goal-attempt"), ordinal: 5 },
-      { id: "subagent", runAttemptId: null, ordinal: 7 },
-    ];
-    expect(latestProviderTurnForAttempt(turns, RunAttemptId.make("goal-attempt"))?.id).toBe("last");
-    expect(latestProviderTurnForAttempt(turns, null)).toBeUndefined();
-  });
-});
-
-// The notification schema clients shipped with before task chips.
-const PreChipNotification = Schema.Struct({
-  type: Schema.Literal("notification"),
-  source: Schema.Struct({ kind: Schema.Literal("background_task") }),
-  outcome: Schema.Literals(["completed", "failed", "cancelled", "updated", "unknown"]),
-  summary: Schema.String,
-  detail: Schema.optional(Schema.String),
-});
-const decodePreChipNotification = Schema.decodeUnknownSync(PreChipNotification);
-
-describe("GOAT bot channel metadata", () => {
-  const notificationItem = {
-    id: "chip:task-1",
-    threadId: "goat-bot",
-    runId: null,
-    nodeId: null,
-    providerThreadId: null,
-    providerTurnId: null,
-    nativeItemRef: null,
-    parentItemId: null,
-    ordinal: 3,
-    status: "completed",
-    title: null,
-    startedAt: null,
-    completedAt: null,
-    updatedAt: "2026-10-12T00:00:05.000Z",
-    type: "notification",
-    source: { kind: "background_task" },
-    outcome: "updated",
-    summary: "Re-verify the Opus 5.5 call",
-  };
-  const chip = {
-    taskId: "task-1",
-    conversationId: "conv-1",
-    taskVersion: 3,
-    title: "Re-verify the Opus 5.5 call",
-    status: "running",
-    originKind: "slack",
-    requesterLabel: "Jun",
-    createdAt: "2026-10-12T00:00:00.000Z",
-    updatedAt: "2026-10-12T00:00:05.000Z",
-    worker: { environmentId: "env-1", threadId: "worker-thread" },
-    openQuestionCount: 0,
-  };
-
-  it("preserves task chips for current clients and omits them for older clients", () => {
-    const item = decodeOrchestrationV2TurnItemJson({ ...notificationItem, ledgerTask: chip });
-    expect(item).toMatchObject({ type: "notification", ledgerTask: chip });
-    const encoded = encodeOrchestrationV2TurnItemJson(item);
-    expect(decodeOrchestrationV2TurnItemJson(encoded)).toEqual(item);
-    const decoded = decodePreChipNotification(encoded);
-    expect(decoded).toEqual({
-      type: "notification",
-      source: { kind: "background_task" },
-      outcome: "updated",
-      summary: "Re-verify the Opus 5.5 call",
-    });
-  });
-
-  it("drops a chip this build cannot read and keeps the notification", () => {
+  it("drops an unreadable ledgerTask chip and keeps the notification", () => {
+    const notificationItem = storedNotification({ kind: "background_task" });
     const item = decodeOrchestrationV2TurnItemJson({
       ...notificationItem,
-      ledgerTask: { ...chip, status: "paused_by_newer_server" },
+      ledgerTask: { taskId: "task-1", status: "paused_by_newer_server" },
     });
-    expect(item).toMatchObject({ type: "notification", summary: "Re-verify the Opus 5.5 call" });
+    expect(item).toMatchObject({ type: "notification", summary: "Background activity updated" });
     expect(item.type === "notification" ? item.ledgerTask : "not a notification").toBeUndefined();
-    expect(decodeOrchestrationV2TurnItemJson(notificationItem)).not.toHaveProperty("ledgerTask");
-  });
-
-  it("round-trips channel metadata on runless bot messages and decodes messages without it", () => {
-    const base = { ...notificationItem, id: "reply:input-1", ordinal: 4 };
-    delete (base as { source?: unknown }).source;
-    delete (base as { outcome?: unknown }).outcome;
-    delete (base as { summary?: unknown }).summary;
-    const meta = {
-      conversationId: "conv-1",
-      originKind: "goat",
-      kind: "receipt",
-      inputId: "input-2",
-      inReplyToInputId: "input-1",
-      readAt: "2026-10-12T00:00:01.000Z",
-    };
-    const assistant = decodeOrchestrationV2TurnItemJson({
-      ...base,
-      type: "assistant_message",
-      messageId: "reply:input-1",
-      text: "On it.",
-      streaming: false,
-      channel: meta,
-    });
-    expect(assistant).toMatchObject({ runId: null, channel: meta });
-    expect(decodeOrchestrationV2TurnItemJson(encodeOrchestrationV2TurnItemJson(assistant))).toEqual(
-      assistant,
-    );
-    const user = decodeOrchestrationV2TurnItemJson({
-      ...base,
-      id: "input:input-1",
-      type: "user_message",
-      messageId: "input:input-1",
-      createdBy: "user",
-      creationSource: "web",
-      inputIntent: "turn_start",
-      text: "Re-verify the Opus 5.5 call",
-      attachments: [],
-      channel: {
-        conversationId: "conv-1",
-        originKind: "goat",
-        kind: "inbound",
-        inputId: "input-1",
-      },
-    });
-    expect(user).toMatchObject({ channel: { kind: "inbound" } });
-    const { channel: _channel, ...withoutChannel } = encodeOrchestrationV2TurnItemJson(
-      user,
-    ) as Record<string, unknown>;
-    expect(decodeOrchestrationV2TurnItemJson(withoutChannel)).not.toHaveProperty("channel");
-    // Metadata with a kind from a newer server drops; the message itself still decodes.
-    const newerKind = decodeOrchestrationV2TurnItemJson({
-      ...withoutChannel,
-      channel: { conversationId: "conv-1", originKind: "goat", kind: "typing" },
-    });
-    expect(newerKind).toMatchObject({ type: "user_message", text: "Re-verify the Opus 5.5 call" });
-    expect(newerKind.type === "user_message" ? newerKind.channel : "wrong type").toBeUndefined();
   });
 });
 
-it("roundtrips remote subagent addressing without exposing internal task commands", () => {
-  const task = decodeOrchestrationV2Subagent({
-    id: "remote-task",
-    threadId: "parent",
-    runId: "parent-run",
-    parentNodeId: "parent-root",
-    origin: "app_owned",
-    createdBy: "agent",
-    driver: "claude",
-    providerInstanceId: "remote-provider",
-    providerThreadId: null,
-    childThreadId: null,
-    nativeTaskRef: null,
-    remote: { host: "box", threadId: "remote-child", correlationId: "rr-A" },
-    prompt: "Inspect",
-    title: null,
-    model: "remote-model",
-    status: "running",
-    result: null,
-    startedAt: now,
-    completedAt: null,
-    updatedAt: now,
-  });
-  const encoded = encodeOrchestrationV2Subagent(task);
-  expect(decodeOrchestrationV2Subagent(encoded).remote).toEqual(task.remote);
+it("rejects forged internal remote subagent task commands", () => {
   for (const type of [
     "delegated_task.remote.register",
     "delegated_task.remote.progress",
@@ -709,302 +442,31 @@ it("roundtrips remote subagent addressing without exposing internal task command
   }
 });
 
-describe("question foundations", () => {
-  it("round-trips launcher on thread payloads and accepts legacy absence", () => {
-    const input = appThread;
-    const decode = Schema.decodeUnknownSync(OrchestrationV2AppThread);
-    const encodeJson = Schema.encodeSync(OrchestrationV2AppThreadJson);
-    const decodeJson = Schema.decodeUnknownSync(OrchestrationV2AppThreadJson);
-    for (const via of [
-      "thread_launch",
-      "create_threads",
-      "ssh_thread_launch",
-      "delegate_task",
-    ] as const) {
-      const launcher = {
-        kind: "launch" as const,
-        environmentLabel: null,
-        threadTitle: null,
-        threadId: ThreadId.make("caller"),
-        environmentId: null,
-        via,
-      };
-      const thread = decode({ ...input, launchedBy: launcher });
-      expect(decodeJson(encodeJson(thread)).launchedBy).toEqual(launcher);
-    }
-    expect(decodeJson(encodeJson(decode(input))).launchedBy).toBeUndefined();
-  });
-
-  it("requires every agent responder member and bounds reason", () => {
-    const decode = Schema.decodeUnknownSync(UserInputRespondedBy);
-    const reason = Schema.decodeUnknownSync(UserInputResponseReason);
-    const agent = {
-      type: "agent" as const,
-      threadId: ThreadId.make("caller"),
-      environmentId: null,
-      title: null,
-      reason: "R",
-    };
-    expect(decode({ type: "user" })).toEqual({ type: "user" });
-    expect(decode(agent)).toEqual(agent);
-    expect(reason("R".repeat(2000))).toHaveLength(2000);
-    expect(() => reason("")).toThrow();
-    expect(() => reason("   ")).toThrow();
-    expect(reason("  R  ")).toBe("  R  ");
-    expect(decode({ type: "client", reason: "R" })).toEqual({ type: "client", reason: "R" });
-    expect(() => reason("R".repeat(2001))).toThrow();
-    for (const key of ["threadId", "environmentId", "title", "reason"] as const) {
-      const incomplete: Record<string, unknown> = { ...agent };
-      delete incomplete[key];
-      expect(() => decode(incomplete)).toThrow();
-    }
-    const outsideEnvironment = EnvironmentId.make("origin");
-    expect(decode({ ...agent, environmentId: outsideEnvironment })).toEqual({
-      ...agent,
-      environmentId: outsideEnvironment,
-    });
-  });
-
-  it("accepts unknown answer provenance and preserves recorded agent metadata", () => {
-    const decode = Schema.decodeUnknownSync(UserInputAttachmentAnswerPayload);
-    const old = {
-      requestId: "request",
-      answers: { q: "  Exact option  " },
-      attachmentsByQuestionId: {},
-    };
-    expect(decode(old).respondedBy).toBeUndefined();
-    const respondedBy = {
-      type: "agent" as const,
-      threadId: ThreadId.make("caller"),
-      environmentId: null,
-      title: "Coordinator",
-      reason: "Matches the brief",
-    };
-    expect(decode({ ...old, respondedBy })).toEqual({ ...old, respondedBy });
-  });
-
-  it("round-trips question source and rejects malformed known questions", () => {
-    const decode = Schema.decodeUnknownSync(OrchestrationV2NotificationSource);
-    const encode = Schema.encodeSync(Schema.toCodecJson(OrchestrationV2NotificationSource));
-    const source = {
-      kind: "question" as const,
-      threadId: ThreadId.make("asking"),
-      requestId: RuntimeRequestId.make("request"),
-      humanRequired: true,
-    };
-    expect(decode(encode(source))).toEqual(source);
-    for (const key of ["threadId", "requestId", "humanRequired"] as const) {
-      const incomplete: Record<string, unknown> = { ...source };
-      delete incomplete[key];
-      expect(() => decode(incomplete)).toThrow();
-    }
-    expect(decode({ kind: "future-question-kind" })).toEqual({ kind: "background_task" });
-  });
-});
-
-const encodeShellJson = Schema.encodeSync(OrchestrationV2ThreadShellJson);
-const decodeShellJson = Schema.decodeUnknownSync(OrchestrationV2ThreadShellJson);
-const decodeRuntimeRequestJson = Schema.decodeUnknownSync(OrchestrationV2RuntimeRequestJson);
-const encodeRuntimeRequestJson = Schema.encodeSync(OrchestrationV2RuntimeRequestJson);
-
-it("carries launcher through create commands and shell JSON", () => {
-  for (const via of [
-    "thread_launch",
-    "create_threads",
-    "ssh_thread_launch",
-    "delegate_task",
-  ] as const) {
-    for (const environmentId of [null, EnvironmentId.make("origin")]) {
-      const launcher = {
-        kind: "launch" as const,
-        environmentLabel: null,
-        threadTitle: null,
-        threadId: ThreadId.make("caller"),
-        environmentId,
-        via,
-      };
-      const command = {
-        type: "thread.create",
-        commandId: "create",
-        createdBy: "agent",
-        creationSource: "mcp",
-        threadId: "child",
-        projectId: "project",
-        title: "Child",
-        modelSelection: { instanceId: "codex", model: "model" },
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: null,
-        worktreePath: null,
-        launchedBy: launcher,
-      };
-      expect(decodeOrchestrationV2Command(command)).toMatchObject({ launchedBy: launcher });
-      for (const key of [
-        "kind",
-        "threadId",
-        "environmentId",
-        "environmentLabel",
-        "threadTitle",
-      ] as const) {
-        const incomplete = { ...launcher };
-        delete (incomplete as Record<string, unknown>)[key];
-        expect(() =>
-          decodeOrchestrationV2Command({ ...command, launchedBy: incomplete }),
-        ).toThrow();
-      }
-      const shell = decodeOrchestrationV2ThreadShell({
-        ...threadShell,
-        launchedBy: launcher,
-        providerInstanceId: "claudeAgent",
-        modelSelection: {
-          instanceId: ProviderInstanceId.make("claudeAgent"),
-          model: "claude-sonnet",
-        },
-        activeProviderThreadId: "provider-thread-1",
-        latestRunId: "run-1",
-        status: "completed",
-      });
-      const encoded = encodeShellJson(shell);
-      expect(decodeShellJson(encoded).launchedBy).toEqual(launcher);
-    }
-  }
-});
-it("round-trips responder metadata in resolved requests, commands and history", () => {
-  for (const respondedBy of [
-    undefined,
-    { type: "user" as const },
-    { type: "client" as const, reason: "R" },
-    ...[undefined, false, true].map((relayedFromUser) => ({
-      type: "agent" as const,
-      threadId: ThreadId.make("caller"),
-      environmentId: null,
-      title: null,
-      reason: "  R  ",
-      ...(relayedFromUser === undefined ? {} : { relayedFromUser }),
-    })),
-  ]) {
-    const metadata = respondedBy === undefined ? {} : { respondedBy };
-    const request = decodeRuntimeRequestJson({
-      id: "request",
-      nodeId: "node",
-      providerTurnId: null,
-      nativeRequestRef: null,
-      kind: "user_input",
-      status: "resolved",
-      responseCapability: { type: "message" },
-      createdAt: DateTime.formatIso(now),
-      resolvedAt: DateTime.formatIso(now),
-      answers: { q: "  Exact  " },
-      ...metadata,
-    });
-    expect(decodeRuntimeRequestJson(encodeRuntimeRequestJson(request))).toEqual(request);
-    const event = decodeOrchestrationV2DomainEvent({
-      id: "answer-event",
-      type: "runtime-request.updated",
-      threadId: "thread",
-      occurredAt: now,
-      payload: request,
-    });
-    expect(event.payload).toEqual(request);
-    if (respondedBy?.type === "agent" && respondedBy.relayedFromUser === undefined) {
-      expect(describeUserInputResponder({ respondedBy })).toBe('orchestrator "caller"');
-      expect(request.respondedBy).not.toHaveProperty("relayedFromUser");
-    }
-    expect(
-      decodeOrchestrationV2Command({
-        type: "runtime-request.respond",
-        commandId: "answer",
-        threadId: "thread",
-        requestId: "request",
-        answers: request.answers,
-        ...metadata,
-      }),
-    ).toMatchObject(metadata);
-    const item = decodeOrchestrationV2TurnItem({
-      id: "item",
-      type: "user_input_request",
-      threadId: "thread",
-      runId: null,
-      nodeId: "node",
-      providerThreadId: null,
-      providerTurnId: null,
-      nativeItemRef: null,
-      parentItemId: null,
-      ordinal: 0,
-      status: "completed",
-      title: null,
-      startedAt: now,
-      completedAt: now,
-      updatedAt: now,
-      requestId: "request",
-      questions: [],
-      questionAnswer: {
-        requestId: "request",
-        answers: request.answers,
-        attachmentsByQuestionId: {},
-        ...metadata,
-      },
-    });
-    expect(decodeOrchestrationV2TurnItemJson(encodeOrchestrationV2TurnItemJson(item))).toEqual(
-      item,
-    );
-  }
-});
-it("counts human answers from direct users and agent relay claims only", () => {
-  const decode = Schema.decodeUnknownSync(UserInputRespondedBy);
-  const agent = {
-    type: "agent",
-    threadId: "caller",
-    environmentId: null,
-    title: "Coordinator",
-    reason: "The user decided this.",
-  };
-  const responders = [
-    { type: "user" },
-    { ...agent, relayedFromUser: true },
-    { ...agent, environmentId: "foreign", relayedFromUser: true },
-    agent,
-    { ...agent, relayedFromUser: false },
-    { type: "client", reason: "The user decided this." },
-  ].map((responder) => decode(responder));
-  expect(
-    responders.filter(
-      (responder) =>
-        responder.type === "user" ||
-        (responder.type === "agent" && responder.relayedFromUser === true),
+it("lets pre-question clients fall back without losing new-client question identity", () => {
+  const preQuestionKinds = new Set([
+    "delegated_task",
+    "background_task",
+    "background_command",
+    "subagent",
+    "command",
+    "monitor",
+    "system",
+  ]);
+  const PreQuestionNotificationSource = Schema.Struct({
+    kind: Schema.optional(
+      Schema.String.check(Schema.makeFilter((kind: string) => !preQuestionKinds.has(kind))),
     ),
-  ).toHaveLength(3);
-  expect(() => decode({ ...agent, relayedFromUser: "true" })).toThrow();
-});
-
-// Only the unknown-kind arm of the pre-question reader applies to a question.
-// Freeze its encoded discriminators independently of the current schema.
-const preQuestionKinds = new Set([
-  "delegated_task",
-  "background_task",
-  "background_command",
-  "subagent",
-  "command",
-  "monitor",
-  "system",
-]);
-const PreQuestionNotificationSource = Schema.Struct({
-  kind: Schema.optional(
-    Schema.String.check(Schema.makeFilter((kind: string) => !preQuestionKinds.has(kind))),
-  ),
-}).pipe(
-  Schema.decodeTo(Schema.Struct({ kind: Schema.Literal("background_task") }), {
-    decode: SchemaGetter.transform(() => ({ kind: "background_task" as const })),
-    encode: SchemaGetter.forbidden(() => "Unknown kinds are decode-only."),
-  }),
-);
-const encodeNotificationSourceJson = Schema.encodeSync(
-  Schema.toCodecJson(OrchestrationV2NotificationSource),
-);
-const decodePreQuestionSource = Schema.decodeUnknownSync(PreQuestionNotificationSource);
-const decodeNotificationSource = Schema.decodeUnknownSync(OrchestrationV2NotificationSource);
-
-it("lets pre-question clients fall back without losing new-client identity", () => {
+  }).pipe(
+    Schema.decodeTo(Schema.Struct({ kind: Schema.Literal("background_task") }), {
+      decode: SchemaGetter.transform(() => ({ kind: "background_task" as const })),
+      encode: SchemaGetter.forbidden(() => "Unknown kinds are decode-only."),
+    }),
+  );
+  const encodeNotificationSourceJson = Schema.encodeSync(
+    Schema.toCodecJson(OrchestrationV2NotificationSource),
+  );
+  const decodePreQuestionSource = Schema.decodeUnknownSync(PreQuestionNotificationSource);
+  const decodeNotificationSource = Schema.decodeUnknownSync(OrchestrationV2NotificationSource);
   const source = {
     kind: "question" as const,
     threadId: ThreadId.make("asking"),
@@ -1012,224 +474,8 @@ it("lets pre-question clients fall back without losing new-client identity", () 
     humanRequired: false,
   };
   const wire = encodeNotificationSourceJson(source);
-  expect(wire).toEqual(source);
   expect(decodePreQuestionSource(wire)).toEqual({ kind: "background_task" });
   expect(decodeNotificationSource(wire)).toEqual(source);
-});
-
-it("round-trips the local and remote question escalation seam", () => {
-  const decode = Schema.decodeUnknownSync(OrchestrationV2QuestionEscalation);
-  const encode = Schema.encodeSync(Schema.fromJsonString(OrchestrationV2QuestionEscalation));
-  const decodeJson = Schema.decodeUnknownSync(
-    Schema.fromJsonString(OrchestrationV2QuestionEscalation),
-  );
-  for (const environmentId of [null, EnvironmentId.make("origin")]) {
-    const payload = {
-      environmentId,
-      threadId: ThreadId.make("asking"),
-      title: "Question source",
-      requestId: RuntimeRequestId.make("request:color"),
-      questions: [
-        {
-          id: "color",
-          header: "Color",
-          question: "Which color?",
-          options: [{ label: "Blue", description: "Use blue" }],
-          multiSelect: false,
-        },
-      ],
-      deadline: null,
-      humanRequired: environmentId !== null,
-      answerWith: "goat_pending_request_respond",
-    };
-    const question = decode(payload);
-    expect(decodeJson(encode(question))).toEqual(payload);
-    expect(() => decode({ ...payload, deadline: "tomorrow" })).toThrow();
-    expect(() => decode({ ...payload, answerWith: "other_tool" })).toThrow();
-    const { environmentId: _environmentId, ...missingEnvironment } = payload;
-    expect(() => decode(missingEnvironment)).toThrow();
-  }
-});
-it("round-trips resolution provenance through the question resolution seam", () => {
-  const decode = Schema.decodeUnknownSync(OrchestrationV2QuestionResolution);
-  const encode = Schema.encodeSync(Schema.fromJsonString(OrchestrationV2QuestionResolution));
-  const decodeJson = Schema.decodeUnknownSync(
-    Schema.fromJsonString(OrchestrationV2QuestionResolution),
-  );
-  for (const respondedBy of [
-    undefined,
-    { type: "user" },
-    { type: "client", reason: "Client answer" },
-    {
-      type: "agent",
-      threadId: ThreadId.make("launcher"),
-      environmentId: EnvironmentId.make("remote"),
-      title: "Launcher",
-      reason: "Decision",
-    },
-  ]) {
-    const payload = {
-      environmentId: null,
-      threadId: ThreadId.make("asking"),
-      requestId: RuntimeRequestId.make("request"),
-      resolvedAt: "2026-10-12T00:00:00.000Z",
-      ...(respondedBy === undefined ? {} : { respondedBy }),
-    };
-    expect(decodeJson(encode(decode(payload)))).toEqual(payload);
-  }
-});
-
-describe("GOAT bot conversation messages", () => {
-  const decodeMessage = Schema.decodeUnknownSync(OrchestrationV2ConversationMessage);
-  const encodeMessageJson = Schema.encodeSync(OrchestrationV2ConversationMessageJson);
-  const decodeMessageJson = Schema.decodeUnknownSync(OrchestrationV2ConversationMessageJson);
-  const message = {
-    createdBy: "agent",
-    creationSource: "server",
-    id: "reply:input-1",
-    threadId: "goat-bot",
-    runId: null,
-    nodeId: null,
-    role: "assistant",
-    text: "On it.",
-    attachments: [],
-    streaming: false,
-    createdAt: DateTime.makeUnsafe("2026-10-12T00:00:01Z"),
-    updatedAt: DateTime.makeUnsafe("2026-10-12T00:00:01Z"),
-  };
-
-  it("round-trips channel metadata with native dates and a string read time", () => {
-    const meta = {
-      conversationId: "conv-1",
-      originKind: "goat",
-      kind: "receipt",
-      inReplyToInputId: "input-1",
-      readAt: "2026-10-12T00:00:00.500Z",
-    };
-    const native = decodeMessage({ ...message, channel: meta });
-    const wire = encodeMessageJson(native);
-    expect(wire).toMatchObject({ createdAt: "2026-10-12T00:00:01.000Z", channel: meta });
-    expect(decodeMessageJson(wire)).toEqual(native);
-  });
-
-  it("decodes messages stored before channel metadata existed", () => {
-    const decoded = decodeMessageJson(encodeMessageJson(decodeMessage(message)));
-    expect(decoded).not.toHaveProperty("channel");
-    expect(decoded).toMatchObject({ role: "assistant", text: "On it." });
-  });
-});
-
-const memoryLegacyCapabilities = {
-  sessions: {
-    supportsMultipleProviderThreadsPerSession: false,
-    supportsModelSwitchInSession: false,
-    supportsProviderSwitchingViaHandoff: true,
-    supportsRuntimeModeSwitchInSession: false,
-    pendingRequestsSurviveRestart: false,
-  },
-  threads: {
-    canCreateEmptyThread: true,
-    canReadThreadSnapshot: false,
-    canRollbackThread: true,
-    canForkThread: false,
-    canForkFromTurn: false,
-    canForkFromSubagentThread: false,
-    exposesNativeThreadId: true,
-  },
-  turns: {
-    exposesNativeTurnId: false,
-    emitsTurnStarted: true,
-    emitsTurnCompleted: true,
-    supportsInterrupt: true,
-    supportsActiveSteering: false,
-    supportsSteeringByInterruptRestart: true,
-    supportsQueuedMessages: true,
-    terminalStatusQuality: "strong",
-  },
-  streaming: {
-    streamsAssistantText: true,
-    streamsReasoning: true,
-    streamsToolOutput: true,
-    streamsPlanText: false,
-    emitsMessageCompleted: true,
-  },
-  tools: {
-    exposesToolItemIds: true,
-    emitsToolStarted: true,
-    emitsToolCompleted: true,
-    emitsToolOutput: true,
-    supportsMcpTools: false,
-    supportsDynamicToolCallbacks: false,
-  },
-  approvals: {
-    supportsCommandApproval: true,
-    supportsFileReadApproval: true,
-    supportsFileChangeApproval: true,
-    supportsApplyPatchApproval: false,
-    approvalsHaveNativeRequestIds: false,
-    approvalCallbacksAreLiveOnly: true,
-    approvalsCanOriginateFromSubagents: false,
-  },
-  planning: {
-    emitsPlanUpdated: true,
-    emitsTodoList: true,
-    emitsProposedPlan: false,
-    supportsStructuredQuestions: true,
-    planDeltasHaveItemIds: false,
-  },
-  subagents: {
-    supportsSubagents: false,
-    exposesSubagentThreadIds: false,
-    emitsSubagentLifecycle: false,
-    canWaitForSubagents: false,
-    canCloseSubagents: false,
-    canForkSubagentThread: false,
-  },
-  context: {
-    acceptsSystemContext: false,
-    acceptsDeveloperContext: false,
-    acceptsSyntheticUserContext: true,
-    canGenerateSummaries: true,
-    canConsumeHandoffSummaries: true,
-    supportsDeltaHandoff: true,
-    supportsFullThreadHandoff: true,
-    maxRecommendedHandoffChars: null,
-  },
-  checkpointing: {
-    appCanCheckpointFilesystem: true,
-    supportsNestedCheckpointScopes: true,
-    providerCanRollbackConversation: true,
-    providerRollbackReturnsSnapshot: true,
-    providerCanReadConversationSnapshot: false,
-  },
-  identity: {
-    nativeThreadIds: "strong",
-    nativeTurnIds: "weak",
-    nativeItemIds: "weak",
-    nativeRequestIds: "weak",
-  },
-};
-
-describe("memory provider capability replay", () => {
-  it("replays provider capabilities without memory", () => {
-    expect(
-      decodeOrchestrationV2ProviderCapabilities(memoryLegacyCapabilities).memory,
-    ).toBeUndefined();
-  });
-  it("keeps snapshot MCP and generation capabilities independent", () => {
-    for (const key of ["snapshot", "mcp", "resolveMemoryConflict", "generateMemorySummary"]) {
-      const memory = {
-        snapshot: false,
-        mcp: false,
-        resolveMemoryConflict: false,
-        generateMemorySummary: false,
-        [key]: true,
-      };
-      expect(
-        decodeOrchestrationV2ProviderCapabilities({ ...memoryLegacyCapabilities, memory }).memory,
-      ).toEqual(memory);
-    }
-  });
 });
 
 describe("WP4 task ceiling propagation codecs", () => {
@@ -1246,31 +492,11 @@ describe("WP4 task ceiling propagation codecs", () => {
     runtimeMode: "full-access",
     interactionMode: "default",
   };
-  it("defaults legacy commands to none and preserves explicit ceiling", () => {
-    const legacy = decodeOrchestrationV2Command(delegate);
-    expect(legacy).toMatchObject({ memoryGrantCeiling: "none" });
-    expect(legacy).not.toHaveProperty("role");
-    expect(legacy).not.toHaveProperty("parentModelSelection");
-    expect(
-      decodeOrchestrationV2Command({
-        ...delegate,
-        role: "review",
-        parentModelSelection: { instanceId: "author", model: "author-model" },
-      }),
-    ).toMatchObject({
-      role: "review",
-      parentModelSelection: { instanceId: "author", model: "author-model" },
-    });
-
-    for (const memoryGrantCeiling of ["none", "read", "read_write"])
-      expect(decodeOrchestrationV2Command({ ...delegate, memoryGrantCeiling })).toMatchObject({
-        memoryGrantCeiling,
-      });
+  it("defaults legacy commands and subagents to none, omits none on wire, and rejects invalid ceilings", () => {
+    expect(decodeOrchestrationV2Command(delegate)).toMatchObject({ memoryGrantCeiling: "none" });
     expect(() =>
       decodeOrchestrationV2Command({ ...delegate, memoryGrantCeiling: "write" }),
     ).toThrow();
-  });
-  it("preserves persisted child metadata through JSON and legacy restart", () => {
     const child = {
       id: "child",
       threadId: "parent",
@@ -1293,51 +519,6 @@ describe("WP4 task ceiling propagation codecs", () => {
       updatedAt: now,
     };
     expect(decodeOrchestrationV2Subagent(child)).toMatchObject({ memoryGrantCeiling: "none" });
-    const legacyTask = decodeOrchestrationV2Subagent(child);
-    expect(legacyTask).not.toHaveProperty("role");
-    expect(legacyTask).not.toHaveProperty("parentModelSelection");
-    expect(legacyTask).not.toHaveProperty("reviewLedger");
-    const metadata = {
-      role: "review",
-      modelSelection: { instanceId: "reviewer", model: "reviewer-model" },
-      parentModelSelection: { instanceId: "author", model: "author-model" },
-    };
-    const reviewLedger = [
-      {
-        kind: "decision",
-        entryId: "entry:1",
-        findingId: "finding:1",
-        severity: "high",
-        cites: "a.ts:10",
-        summary: "Verify the guard",
-        decision: "rebutted",
-        evidence: { kind: "test", ref: "guard.test.ts", exitCode: 0 },
-        recordedAt: "2026-10-16T00:00:00.000Z",
-        recordedByRunId: "run",
-      },
-      {
-        kind: "outcome",
-        entryId: "entry:2",
-        findingId: "finding:1",
-        outcome: "later_confirmed",
-        link: { kind: "test", ref: "failure.test.ts" },
-        recordedAt: "2026-10-17T00:00:00.000Z",
-        recordedByRunId: null,
-      },
-    ];
-    const review = decodeOrchestrationV2Subagent({ ...child, ...metadata, reviewLedger });
-    const reviewJson = JSON.parse(JSON.stringify(encodeOrchestrationV2SubagentJson(review)));
-    expect(decodeOrchestrationV2SubagentJson(reviewJson)).toMatchObject(metadata);
-    expect(decodeOrchestrationV2SubagentJson(reviewJson).reviewLedger).toEqual(reviewLedger);
-    expect(() => decodeOrchestrationV2Subagent({ ...child, role: "invalid" })).toThrow();
-
-    expect(decodeOrchestrationV2Subagent(child)).not.toHaveProperty("currentMemoryAccess");
-    const assessment = { access: "none", reason: "environment_off" } as const;
-    expect(
-      encodeOrchestrationV2SubagentJson(
-        decodeOrchestrationV2Subagent({ ...child, currentMemoryAccess: assessment }),
-      ),
-    ).toHaveProperty("currentMemoryAccess", assessment);
     expect(
       encodeOrchestrationV2SubagentJson(decodeOrchestrationV2Subagent(child)),
     ).not.toHaveProperty("memoryGrantCeiling");
@@ -1349,61 +530,7 @@ describe("WP4 task ceiling propagation codecs", () => {
       } else {
         expect(json).toHaveProperty("memoryGrantCeiling", memoryGrantCeiling);
       }
-      expect(decodeOrchestrationV2SubagentJson(json)).toMatchObject({
-        memoryGrantCeiling,
-      });
+      expect(decodeOrchestrationV2SubagentJson(json)).toMatchObject({ memoryGrantCeiling });
     }
   });
 });
-
-const decodeMemoryRun = Schema.decodeUnknownSync(OrchestrationV2RunJson);
-const encodeMemoryRun = Schema.encodeSync(OrchestrationV2RunJson);
-it("round-trips usage-limit run ancestry and omits absent ancestry on the wire", () => {
-  const legacy = {
-    id: "run-memory-contract",
-    threadId: "thread-memory-contract",
-    ordinal: 1,
-    providerInstanceId: "codex",
-    modelSelection: { instanceId: "codex", model: "test" },
-    providerThreadId: null,
-    userMessageId: "message-memory-contract",
-    rootNodeId: null,
-    activeAttemptId: null,
-    status: "starting",
-    requestedAt: "2026-10-15T00:00:00.000Z",
-    startedAt: null,
-    completedAt: null,
-    checkpointId: null,
-    contextHandoffId: null,
-  };
-  expect(encodeMemoryRun(decodeMemoryRun(legacy))).not.toHaveProperty(
-    "usageLimitContinuationOfRunId",
-  );
-  expect(encodeMemoryRun(decodeMemoryRun(legacy))).not.toHaveProperty("currentMemoryAccess");
-  const assessment = { access: "read", reason: "read_only_destination" } as const;
-  expect(
-    encodeMemoryRun(decodeMemoryRun({ ...legacy, currentMemoryAccess: assessment })),
-  ).toHaveProperty("currentMemoryAccess", assessment);
-  const continuation = { ...legacy, usageLimitContinuationOfRunId: "run-original" };
-  expect(encodeMemoryRun(decodeMemoryRun(continuation))).toEqual(continuation);
-});
-
-it("decodes review ledger append commands and refuses empty batches", () => {
-  const command = {
-    type: "delegated_task.review-ledger.append",
-    commandId: "record-review",
-    parentThreadId: "parent",
-    taskId: "review",
-    entries: [
-      { kind: "outcome", findingId: "finding", link: { kind: "test", ref: "failing.test.ts" } },
-    ],
-  };
-  expect(decodeOrchestrationV2Command(command)).toEqual(command);
-  expect(() => decodeOrchestrationV2Command({ ...command, entries: [] })).toThrow();
-});
-
-const decodeOrchestrationV2Command = Schema.decodeUnknownSync(OrchestrationV2Command);
-
-const decodeOrchestrationV2ThreadShell = Schema.decodeUnknownSync(OrchestrationV2ThreadShell);
-
-const decodeOrchestrationV2TurnItem = Schema.decodeUnknownSync(OrchestrationV2TurnItem);

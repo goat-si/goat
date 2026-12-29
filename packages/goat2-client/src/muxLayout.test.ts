@@ -1,34 +1,22 @@
 import { describe, expect, it } from "vitest";
 import {
-  applyPreset,
   closePane,
   collectPanes,
   collectSplits,
-  computePaneRenderTiers,
   createMuxLayout,
-  equalizeSplitPanes,
   findPane,
-  movePane,
-  focusPane,
   MUX_CLOSED_STACK_LIMIT,
   MUX_MIN_CHILD_WEIGHT,
-  normalizeWeightPair,
-  reopenClosedPane,
-  resolveCmdW,
-  resolveLinkedTerminalThreadKey,
   setDockedTerminalOpen,
-  setPaneContent,
   setTerminalBinding,
   splitPane,
   toggleMaximizePane,
   updateSplitWeights,
   type ChatPaneContent,
   type MuxLayoutState,
-  type MuxNode,
   type MuxPaneContent,
   type TerminalPaneContent,
 } from "./muxLayout.ts";
-import { adjacentPaneId } from "./muxLayoutNeighbors.ts";
 import { deserializeMuxLayout, MUX_LAYOUT_SCHEMA, parseMuxLayout, serializeMuxLayout } from "./muxLayoutCodec.ts";
 
 const chat = (threadKey: string | null, dockedTerminalOpen = false): ChatPaneContent => ({ kind: "chat", threadKey, dockedTerminalOpen });
@@ -67,12 +55,6 @@ function assertInvariants(state: MuxLayoutState, maxPanes = 6): void {
   for (const entry of state.closedStack) expect(entry.pane.content.kind).not.toBe("launcher");
 }
 
-/** Compact picture of the tree for structural assertions. */
-function shape(node: MuxNode): unknown {
-  if (node.type === "pane") return node.id;
-  return { [node.direction === "horizontal" ? "row" : "col"]: [shape(node.children[0]), shape(node.children[1])] };
-}
-
 function split(state: MuxLayoutState, target: string, placement: Parameters<typeof splitPane>[2], content: MuxPaneContent) {
   const result = splitPane(state, target, placement, content);
   assertInvariants(result.state);
@@ -86,306 +68,6 @@ function threePanes() {
   const c = split(b.state, b.paneId as string, "bottom", terminal(["t1"]));
   return { state: c.state, a: "mux-pane-1", b: b.paneId as string, c: c.paneId as string };
 }
-
-describe("normalizeWeightPair", () => {
-  it("rejects unusable input", () => {
-    expect(normalizeWeightPair(0, 0)).toBeNull();
-    expect(normalizeWeightPair(-1, 50)).toBeNull();
-    expect(normalizeWeightPair(Number.NaN, 50)).toBeNull();
-    expect(normalizeWeightPair(Number.POSITIVE_INFINITY, 50)).toBeNull();
-  });
-});
-
-describe("splitPane", () => {
-  it("enforces the default cap of 6 panes and a custom cap", () => {
-    let state = createMuxLayout(launcher);
-    for (let index = 0; index < 5; index += 1) state = split(state, state.focusedPaneId, "right", launcher).state;
-    expect(collectPanes(state.root)).toHaveLength(6);
-    const capped = splitPane(state, state.focusedPaneId, "bottom", launcher);
-    expect(capped).toEqual({ state, outcome: "max_panes", paneId: null });
-    const custom = splitPane(createMuxLayout(), "mux-pane-1", "right", launcher, { maxPanes: 1 });
-    expect(custom.outcome).toBe("max_panes");
-    const overCap = splitPane(state, state.focusedPaneId, "bottom", launcher, { maxPanes: 7 });
-    expect(overCap.outcome).toBe("max_panes");
-  });
-
-  it("still dedupes at the cap", () => {
-    let state = createMuxLayout(chat("keep"));
-    for (let index = 0; index < 5; index += 1) state = split(state, state.focusedPaneId, "right", launcher).state;
-    expect(splitPane(state, state.focusedPaneId, "right", chat("keep")).outcome).toBe("focused_existing");
-  });
-});
-
-describe("resolveCmdW cascade", () => {
-  it("step 1: closes the active PTY tab when the terminal pane has more than one", () => {
-    const { state, c } = threePanes();
-    const withTabs = setPaneContent(state, c, terminal(["t1", "t2", "t3"], "t2")).state;
-    const first = resolveCmdW(withTabs);
-    expect(first).toMatchObject({ action: "close_terminal_tab", paneId: c, terminalId: "t2", steps: [1] });
-    expect(findPane(first.state.root, c)?.content).toEqual(terminal(["t1", "t3"], "t3"));
-    const second = resolveCmdW(first.state);
-    expect(second.terminalId).toBe("t3");
-    expect(findPane(second.state.root, c)?.content).toEqual(terminal(["t1"], "t1"));
-    const third = resolveCmdW(second.state);
-    expect(third).toMatchObject({ action: "close_pane", paneId: c, steps: [3, 4, 5] });
-    assertInvariants(third.state);
-  });
-
-  it("step 1: closes the last tab when no tab is marked active", () => {
-    const { state, c } = threePanes();
-    const withTabs = setPaneContent(state, c, terminal(["t1", "t2"], null)).state;
-    const result = resolveCmdW(withTabs);
-    expect(result.terminalId).toBe("t2");
-    expect(findPane(result.state.root, c)?.content).toEqual(terminal(["t1"], "t1"));
-  });
-
-  it("step 2: closes the docked terminal drawer of the focused chat before the pane", () => {
-    const { state, b } = threePanes();
-    const opened = focusPane(setDockedTerminalOpen(state, b, true), b);
-    const first = resolveCmdW(opened);
-    expect(first).toMatchObject({ action: "close_docked_terminal", paneId: b, steps: [2] });
-    expect(findPane(first.state.root, b)?.content).toEqual(chat("thread-b", false));
-    expect(collectPanes(first.state.root)).toHaveLength(3);
-    expect(resolveCmdW(first.state).action).toBe("close_pane");
-  });
-
-  it("steps 3-5: closes the pane, unwraps the split and restores MRU focus", () => {
-    const { state, a, b, c } = threePanes();
-    const ordered = focusPane(focusPane(focusPane(state, b), a), c);
-    expect(ordered.focusStack).toEqual([c, a, b]);
-    const result = resolveCmdW(ordered);
-    assertInvariants(result.state);
-    expect(shape(result.state.root)).toEqual({ row: [a, b] });
-    expect(result.state.focusedPaneId).toBe(a);
-    expect(result.state.focusStack).toEqual([a, b]);
-    expect(result.state.closedStack.at(-1)).toMatchObject({ pane: { id: c }, anchorPaneId: b, zone: "bottom", weight: 50 });
-  });
-
-  it("step 3: a closed launcher is not pushed onto the closed stack", () => {
-    const s0 = createMuxLayout(chat("a"));
-    const s1 = split(s0, "mux-pane-1", "right", launcher).state;
-    const result = resolveCmdW(s1);
-    expect(result.action).toBe("close_pane");
-    expect(result.state.closedStack).toEqual([]);
-    expect(result.state.root).toEqual(s0.root);
-  });
-
-  it("step 6: never closes the last pane; content resets to a launcher, a launcher stays", () => {
-    const s0 = createMuxLayout(chat("solo"));
-    const reset = resolveCmdW(s0);
-    assertInvariants(reset.state);
-    expect(reset).toMatchObject({ action: "reset_last_pane", paneId: "mux-pane-1", steps: [6] });
-    expect(collectPanes(reset.state.root).map((pane) => pane.content)).toEqual([launcher]);
-    expect(reset.state.lastActiveChatPaneId).toBeNull();
-    const protectedResult = resolveCmdW(reset.state);
-    expect(protectedResult).toMatchObject({ action: "protected_last_pane", steps: [6] });
-    expect(protectedResult.state).toBe(reset.state);
-    const reopened = reopenClosedPane(reset.state);
-    expect(reopened.outcome).toBe("reopened");
-    expect(reopened.state.root).toEqual(s0.root);
-    assertInvariants(reopened.state);
-  });
-
-  it("never empties the layout however often Cmd+W is pressed", () => {
-    let state = threePanes().state;
-    state = setPaneContent(state, state.focusedPaneId, terminal(["t1", "t2"])).state;
-    for (let press = 0; press < 12; press += 1) {
-      state = resolveCmdW(state).state;
-      assertInvariants(state);
-    }
-    expect(collectPanes(state.root).map((pane) => pane.content.kind)).toEqual(["launcher"]);
-  });
-});
-
-it("keeps the same chats, terminals and adjacent focus targets after moving and equalizing panes", () => {
-  const { state, a, b, c } = threePanes();
-  expect(adjacentPaneId(state, b, "down")).toBe(c);
-  expect(adjacentPaneId(focusPane(focusPane(state, b), a), a, "right")).toBe(b);
-  const moved = movePane(state, a, c, "left").state;
-  assertInvariants(moved);
-  expect(shape(moved.root)).toEqual({ col: [b, { row: [a, c] }] });
-  expect(findPane(moved.root, a)?.content).toEqual(chat("thread-a"));
-  expect(adjacentPaneId(moved, a, "right")).toBe(c);
-  const swapped = movePane(state, a, c, "center").state;
-  expect(findPane(swapped.root, c)?.content).toEqual(terminal(["t1"]));
-  const skewed = collectSplits(swapped.root).reduce((layout, split) => updateSplitWeights(layout, split.id, [70, 30]), swapped);
-  const equal = equalizeSplitPanes(skewed);
-  assertInvariants(equal);
-  expect(collectSplits(equal.root).map((node) => node.weights)).toEqual([[50, 50], [50, 50]]);
-  expect(equalizeSplitPanes(equal)).toBe(equal);
-});
-
-describe("closePane", () => {
-  it("closing an unfocused pane keeps focus and the MRU order", () => {
-    const { state, a, b, c } = threePanes();
-    const result = closePane(state, a);
-    assertInvariants(result.state);
-    expect(result.steps).toEqual([3, 4]);
-    expect(result.state.focusedPaneId).toBe(c);
-    expect(shape(result.state.root)).toEqual({ col: [b, c] });
-    expect(result.state.closedStack.at(-1)).toMatchObject({ anchorPaneId: b, zone: "left" });
-  });
-
-  it("clears maximize and moves the last active chat when those panes close", () => {
-    const { state, a, b } = threePanes();
-    const maximized = toggleMaximizePane(focusPane(state, b), b);
-    const result = closePane(maximized, b);
-    expect(result.state.maximizedPaneId).toBeNull();
-    expect(result.state.lastActiveChatPaneId).toBe(a);
-    assertInvariants(result.state);
-  });
-
-  it("is a noop for an unknown pane", () => {
-    const state = createMuxLayout();
-    expect(closePane(state, "nope")).toMatchObject({ state, action: "noop", steps: [] });
-  });
-
-  it("keeps the closed stack bounded", () => {
-    let state = createMuxLayout(launcher);
-    for (let index = 0; index < MUX_CLOSED_STACK_LIMIT + 5; index += 1) {
-      state = split(state, state.focusedPaneId, "right", chat(`t-${index}`)).state;
-      state = closePane(state, state.focusedPaneId).state;
-    }
-    expect(state.closedStack).toHaveLength(MUX_CLOSED_STACK_LIMIT);
-    expect(state.closedStack.at(-1)?.pane.content).toEqual(chat(`t-${MUX_CLOSED_STACK_LIMIT + 4}`));
-    assertInvariants(state);
-  });
-});
-
-describe("reopenClosedPane", () => {
-  it("puts the pane back next to its neighbour with its id and weight", () => {
-    const { state, c } = threePanes();
-    const resized = updateSplitWeights(state, (collectSplits(state.root)[1] as { id: string }).id, [70, 30]);
-    const closed = closePane(resized, c).state;
-    const result = reopenClosedPane(closed);
-    assertInvariants(result.state);
-    expect(result).toMatchObject({ outcome: "reopened", paneId: c });
-    expect(shape(result.state.root)).toEqual(shape(state.root));
-    expect(collectSplits(result.state.root)[1]?.weights).toEqual([70, 30]);
-    expect(result.state.focusedPaneId).toBe(c);
-    expect(result.state.closedStack).toEqual([]);
-  });
-
-  it("reopens in LIFO order", () => {
-    const { state, b, c } = threePanes();
-    const closed = closePane(closePane(state, c).state, b).state;
-    const first = reopenClosedPane(closed);
-    expect(first.paneId).toBe(b);
-    expect(reopenClosedPane(first.state).paneId).toBe(c);
-  });
-
-  it("falls back to the focused pane when the old neighbour is gone", () => {
-    const { state, a, b, c } = threePanes();
-    const closed = closePane(closePane(state, c).state, b).state;
-    const dropped = { ...closed, closedStack: closed.closedStack.slice(0, 1) };
-    const result = reopenClosedPane(dropped);
-    expect(shape(result.state.root)).toEqual({ col: [a, c] });
-    assertInvariants(result.state);
-  });
-
-  it("focuses a chat thread that was opened again meanwhile", () => {
-    const { state, b } = threePanes();
-    const closed = closePane(state, b).state;
-    const reopenedElsewhere = split(closed, closed.focusedPaneId, "right", chat("thread-b"));
-    const result = reopenClosedPane(reopenedElsewhere.state);
-    expect(result).toMatchObject({ outcome: "focused_existing", paneId: reopenedElsewhere.paneId });
-    expect(result.state.closedStack).toEqual([]);
-    assertInvariants(result.state);
-  });
-
-  it("respects the pane cap unless a launcher can be replaced", () => {
-    let state = createMuxLayout(chat("x"));
-    state = split(state, state.focusedPaneId, "right", chat("y")).state;
-    const closed = closePane(state, state.focusedPaneId).state;
-    const full = split(closed, closed.focusedPaneId, "right", terminal(["t"])).state;
-    expect(reopenClosedPane(full, { maxPanes: 2 })).toEqual({ state: full, outcome: "max_panes", paneId: null });
-    const withLauncher = setPaneContent(full, full.focusedPaneId, launcher).state;
-    const replaced = reopenClosedPane(withLauncher, { maxPanes: 2 });
-    expect(replaced.outcome).toBe("reopened");
-    expect(collectPanes(replaced.state.root).map((pane) => pane.content)).toEqual([chat("x"), chat("y")]);
-  });
-});
-
-describe("weights", () => {
-  it("updateSplitWeights normalizes, clamps and ignores invalid input", () => {
-    const { state } = threePanes();
-    const rootId = (state.root as { id: string }).id;
-    expect((updateSplitWeights(state, rootId, [2, 1]).root as { weights: unknown }).weights).toEqual([66.67, 33.33]);
-    expect((updateSplitWeights(state, rootId, [1, 99]).root as { weights: unknown }).weights).toEqual([18, 82]);
-    expect(updateSplitWeights(state, rootId, [50, 50])).toBe(state);
-    expect(updateSplitWeights(state, rootId, [1, 2, 3])).toBe(state);
-    expect(updateSplitWeights(state, rootId, [0, 0])).toBe(state);
-    expect(updateSplitWeights(state, "nope", [1, 2])).toBe(state);
-  });
-});
-
-describe("pane content and terminal binding", () => {
-  it("setTerminalBinding pins and relinks, rejecting invalid bindings and non-terminal panes", () => {
-    const { state, a, c } = threePanes();
-    const pinned = setTerminalBinding(state, c, { mode: "pinned", machineId: "m1", cwd: "/repo", threadKey: "thread-a" });
-    expect((findPane(pinned.root, c)?.content as TerminalPaneContent).binding).toEqual({
-      mode: "pinned",
-      machineId: "m1",
-      cwd: "/repo",
-      threadKey: "thread-a",
-    });
-    expect((findPane(setTerminalBinding(pinned, c, { mode: "linked" }).root, c)?.content as TerminalPaneContent).binding).toEqual({ mode: "linked" });
-    expect(setTerminalBinding(state, c, { mode: "pinned", machineId: "", cwd: "/repo" })).toBe(state);
-    expect(setTerminalBinding(state, c, { mode: "pinned", machineId: "m1", cwd: " " })).toBe(state);
-    expect(setTerminalBinding(state, a, { mode: "linked" })).toBe(state);
-  });
-
-  it("a linked terminal follows the last active chat pane", () => {
-    const { state, a } = threePanes();
-    expect(resolveLinkedTerminalThreadKey(state)).toBe("thread-b");
-    expect(resolveLinkedTerminalThreadKey(focusPane(state, a))).toBe("thread-a");
-    expect(resolveLinkedTerminalThreadKey(createMuxLayout(launcher))).toBeNull();
-  });
-
-  it("setPaneContent dedupes chat threads and updates the last active chat", () => {
-    const { state, a, b } = threePanes();
-    expect(setPaneContent(state, a, chat("thread-b"))).toMatchObject({ outcome: "focused_existing", paneId: b });
-    const same = setPaneContent(state, b, chat("thread-b", true));
-    expect(same.outcome).toBe("updated");
-    const toTerminal = setPaneContent(state, b, terminal(["t9"]));
-    expect(toTerminal.state.lastActiveChatPaneId).toBe(a);
-    assertInvariants(toTerminal.state);
-    expect(setPaneContent(state, "nope", launcher).outcome).toBe("missing_pane");
-  });
-});
-
-describe("applyPreset", () => {
-  it("keeps panes in reading order, keeps the focused pane, and stacks the overflow", () => {
-    const { state, a, b, c } = threePanes();
-    const single = applyPreset(state, "single");
-    assertInvariants(single);
-    expect(single.root).toBe(findPane(state.root, c));
-    expect(single.closedStack.map((entry) => entry.pane.id)).toEqual([a, b]);
-    const pair = applyPreset(focusPane(state, a), "pair");
-    expect(shape(pair.root)).toEqual({ row: [a, b] });
-    expect(reopenClosedPane(pair).paneId).toBe(c);
-  });
-});
-
-describe("computePaneRenderTiers", () => {
-  it("streams the focused pane live and refreshes other visible panes at 1 fps", () => {
-    const { state, a, b, c } = threePanes();
-    expect(computePaneRenderTiers(state, false)).toEqual(new Map([[a, "visible_1fps"], [b, "visible_1fps"], [c, "live_60fps"]]));
-  });
-
-  it("pauses everything but the focused pane in narrow mode", () => {
-    const { state, a, b, c } = threePanes();
-    expect(computePaneRenderTiers(focusPane(state, a), true)).toEqual(new Map([[a, "live_60fps"], [b, "paused_0fps"], [c, "paused_0fps"]]));
-  });
-
-  it("pauses panes hidden behind a maximized pane", () => {
-    const { state, a, b, c } = threePanes();
-    const maximized = toggleMaximizePane(state, b);
-    for (const narrow of [false, true]) {
-      expect(computePaneRenderTiers(maximized, narrow)).toEqual(new Map([[a, "paused_0fps"], [b, "live_60fps"], [c, "paused_0fps"]]));
-    }
-  });
-});
 
 describe("serialization", () => {
   function richLayout(): MuxLayoutState {

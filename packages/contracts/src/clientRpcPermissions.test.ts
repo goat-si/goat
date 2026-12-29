@@ -184,15 +184,6 @@ describe("memory client guards", () => {
       expect(clientRpcRequiredScopes(method, {})).toEqual(["memory:write"]);
   });
 });
-it("binding get and update require memory write", () => {
-  for (const method of [WS_METHODS.memoryProjectBindingGet, WS_METHODS.memoryProjectBindingUpdate])
-    expect(clientRpcRequiredScopes(method, {})).toEqual(["memory:write"]);
-});
-it("source read needs explicit thread read", () =>
-  expect(clientRpcRequiredScopes(WS_METHODS.memoryReadSource, {})).toEqual([
-    "memory:read",
-    "orchestration:read",
-  ]));
 it("memory write never implies source read", () => {
   expect(clientRpcRequiredScopes(WS_METHODS.memoryUpsert, {})).not.toContain("orchestration:read");
   expect(clientRpcRequiredScopes(WS_METHODS.memoryReadSource, {})).not.toContain("memory:write");

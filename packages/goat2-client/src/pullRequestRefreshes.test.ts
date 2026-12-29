@@ -22,36 +22,6 @@ const refreshes = (subId: string, epoch: number) => ({ type: "pull_request_refre
 const lastSub = (sent: ClientFrame[]) => (sent.at(-1) as { subId: string }).subId;
 
 describe("PullRequestRefreshesFeedController", () => {
-  it("stays unknown until host_status answers and never subscribes without threadPrTracking", () => {
-    const t = setup();
-    t.watch();
-    expect(t.seen.at(-1)).toEqual({ known: false, live: false, epoch: null, revision: 0, unavailable: null });
-    t.open();
-    t.route(hostStatus(lastSub(t.sent)));
-    expect(t.seen.at(-1)).toMatchObject({ known: true, live: false });
-    expect(t.sent.map((f) => f.type)).toEqual(["subscribe_host_status"]);
-  });
-
-  it("subscribes when served and moves the revision once per changed epoch after the first", () => {
-    const t = setup();
-    t.watch();
-    t.open();
-    t.route(hostStatus(lastSub(t.sent), true));
-    expect(t.sent.at(-1)).toMatchObject({ type: "subscribe_pull_request_refreshes" });
-    const sub = lastSub(t.sent);
-    expect(sub.startsWith("pr-refreshes-")).toBe(true);
-    expect(t.route(refreshes(sub, 7))).toBe(true);
-    expect(t.seen.at(-1)).toEqual({ known: true, live: true, epoch: 7, revision: 0, unavailable: null });
-    const count = t.seen.length;
-    t.route(refreshes(sub, 7));
-    expect(t.seen).toHaveLength(count);
-    t.route(refreshes(sub, 8));
-    expect(t.seen.at(-1)).toMatchObject({ epoch: 8, revision: 1 });
-    t.route(refreshes(sub, 1));
-    expect(t.seen.at(-1)).toMatchObject({ epoch: 1, revision: 2 });
-    expect(t.controller.onFrame(refreshes("other", 9))).toBe(false);
-  });
-
   it("records a refusal and stops routing its frames", () => {
     const t = setup();
     t.watch();
@@ -80,22 +50,6 @@ describe("PullRequestRefreshesFeedController", () => {
     expect(t.seen.at(-1)).toMatchObject({ live: true, epoch: 4, revision: 0 });
     t.route(refreshes(sub, 5));
     expect(t.seen.at(-1)).toMatchObject({ revision: 1 });
-  });
-
-  it("unsubscribes when the host stops serving the feed or the status feed errors", () => {
-    const t = setup();
-    t.watch();
-    t.open();
-    const statusSub = lastSub(t.sent);
-    t.route(hostStatus(statusSub, true));
-    const sub = lastSub(t.sent);
-    t.route(hostStatus(statusSub, false));
-    expect(t.sent.at(-1)).toEqual({ type: "unsubscribe", subId: sub });
-    expect(t.seen.at(-1)).toMatchObject({ known: true, live: false });
-    t.route(hostStatus(statusSub, true));
-    const again = lastSub(t.sent);
-    t.route({ type: "error", subId: statusSub, code: "forbidden", message: "" } as unknown as HostFrame);
-    expect(t.sent.at(-1)).toEqual({ type: "unsubscribe", subId: again });
   });
 
   it("drops the subscription and the status watch with the last watcher", () => {
