@@ -44,8 +44,12 @@ pub fn more_urgent_launch_lift(a: Option<LaunchLift>, b: Option<LaunchLift>) -> 
     }
 }
 
-/// Converts a [`PartitionThreadInput`] into [`ThreadChildClassificationInput`] for `classify_thread_child`.
-pub fn classification_input_for(thread: &PartitionThreadInput) -> ThreadChildClassificationInput {
+/// Raw [`ThreadChildClassificationInput`] without the listed bot-coding `Root` exemption.
+/// Used when building hidden subagent owner-chain bridges for unlisted threads (such as a running
+/// bot-coding subagent moved into the Bots fold).
+pub(crate) fn raw_classification_input_for(
+    thread: &PartitionThreadInput,
+) -> ThreadChildClassificationInput {
     let raw_id = raw_thread_id(&thread.id);
     let (
         launched_by_kind,
@@ -120,8 +124,8 @@ pub fn classification_input_for(thread: &PartitionThreadInput) -> ThreadChildCla
         .filter(|s| !s.trim().is_empty())
         .map(raw_thread_id);
 
-    let candidate = ThreadChildClassificationInput {
-        thread_id: raw_id.clone(),
+    ThreadChildClassificationInput {
+        thread_id: raw_id,
         parent_thread_id,
         lineage_relationship: thread.lineage_relationship.clone(),
         side_chat_of: thread.side_chat_of_thread_id.clone(),
@@ -132,18 +136,22 @@ pub fn classification_input_for(thread: &PartitionThreadInput) -> ThreadChildCla
         is_provider_native: thread.is_provider_native,
         is_pinned: thread.is_pinned,
         organized_parent_mode: thread.organized_parent_mode,
-        organized_parent_thread_id: organized_parent_thread_id.clone(),
-    };
+        organized_parent_thread_id,
+    }
+}
 
-    // Bot-coding threads that would otherwise classify as hidden subagents must keep a
-    // top-level root row when bot threads are shown (iOS `GoatCoreThreadSummaryModels.swift:129-131`,
-    // Android `ThreadsListV2Partition.kt:99`).
+/// Converts a listed [`PartitionThreadInput`] into [`ThreadChildClassificationInput`] for
+/// `classify_thread_child`. Non-side-chat `bot_work_kind == "coding"` threads that would otherwise
+/// classify as hidden subagents classify as `Root` so they keep a top-level row when bot threads
+/// are shown (`GoatCoreThreadSummaryModels.swift:129-131`, `ThreadsListV2Partition.kt:99`).
+pub fn classification_input_for(thread: &PartitionThreadInput) -> ThreadChildClassificationInput {
+    let candidate = raw_classification_input_for(thread);
     if thread.side_chat_of_thread_id.is_none()
         && thread.bot_work_kind.as_deref() == Some("coding")
         && classify_thread_child(&candidate).hidden_from_top_level_list
     {
         return ThreadChildClassificationInput {
-            thread_id: raw_id,
+            thread_id: candidate.thread_id,
             parent_thread_id: None,
             lineage_relationship: None,
             side_chat_of: None,
@@ -152,9 +160,9 @@ pub fn classification_input_for(thread: &PartitionThreadInput) -> ThreadChildCla
             launched_by_thread_id: None,
             launched_by_environment_id: None,
             is_provider_native: false,
-            is_pinned: thread.is_pinned,
-            organized_parent_mode: thread.organized_parent_mode,
-            organized_parent_thread_id,
+            is_pinned: candidate.is_pinned,
+            organized_parent_mode: candidate.organized_parent_mode,
+            organized_parent_thread_id: candidate.organized_parent_thread_id,
         };
     }
 
@@ -229,7 +237,7 @@ pub fn fold_partition_children(
     let mut thread_by_id: HashMap<&str, &PartitionThreadInput> =
         HashMap::with_capacity(listed.len());
 
-    let to_node = |thread: &PartitionThreadInput| {
+    let to_node = |thread: &PartitionThreadInput, use_raw_classification: bool| {
         let snoozed = effective_snoozed(thread, now_ms);
         let settled = effective_settled(thread);
         let has_pending_approval = thread.status == PartitionThreadStatus::Approval;
@@ -240,11 +248,16 @@ pub fn fold_partition_children(
         ) || (thread.is_waiting && thread.status == PartitionThreadStatus::Ready)
             || thread.is_working;
         let is_unread_or_woke = is_thread_unread(thread) || thread.is_woke;
+        let classification = if use_raw_classification {
+            raw_classification_input_for(thread)
+        } else {
+            classification_input_for(thread)
+        };
         ThreadFoldNodeInput {
             scoped_id: thread.id.clone(),
             raw_thread_id: raw_thread_id(&thread.id),
             machine_id: thread.machine_id.clone(),
-            classification: classification_input_for(thread),
+            classification,
             is_archived: thread.is_archived,
             is_snoozed: snoozed,
             is_settled: settled,
@@ -265,11 +278,12 @@ pub fn fold_partition_children(
     for (pos, thread) in listed.iter().enumerate() {
         index_by_id.insert(thread.id.as_str(), pos);
         thread_by_id.insert(thread.id.as_str(), thread);
-        nodes.push(to_node(thread));
+        nodes.push(to_node(thread, false));
     }
 
-    // Include hidden non-archived subagents from `all_threads` so `fold_nested_thread_tree`
-    // builds hidden owner-chain bridges for threads launched by a hidden subagent.
+    // Include hidden non-archived subagents from `all_threads` (using raw classification so
+    // unlisted coding subagents moved into the Bots fold still bridge descendants) so
+    // `fold_nested_thread_tree` builds hidden owner-chain bridges.
     for thread in all_threads {
         if thread.is_archived
             || thread.side_chat_of_thread_id.is_some()
@@ -277,9 +291,9 @@ pub fn fold_partition_children(
         {
             continue;
         }
-        let class = classify_thread_child(&classification_input_for(thread));
+        let class = classify_thread_child(&raw_classification_input_for(thread));
         if class.kind == ThreadChildKind::Subagent && class.hidden_from_top_level_list {
-            nodes.push(to_node(thread));
+            nodes.push(to_node(thread, true));
         }
     }
 

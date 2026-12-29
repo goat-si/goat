@@ -2,7 +2,9 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
-use super::partition_launch_fold::{classification_input_for, is_hidden_lineage_child};
+use super::partition_launch_fold::{
+    classification_input_for, is_hidden_lineage_child, raw_classification_input_for,
+};
 use super::partition_models::PartitionThreadInput;
 use super::thread_ref::{machine_raw_key, raw_thread_id};
 use crate::composer_subagent::{OrganizedParentMode, ThreadChildKind, classify_thread_child};
@@ -42,7 +44,7 @@ fn build_candidate_parent_edges(
         {
             continue;
         }
-        let class = classify_thread_child(&classification_input_for(thread));
+        let class = classify_thread_child(&raw_classification_input_for(thread));
         if class.kind != ThreadChildKind::Subagent {
             continue;
         }

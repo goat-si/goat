@@ -133,11 +133,23 @@ pub fn partition_thread_list_v2(input: &PartitionInput) -> PartitionLayout {
     let listed_by_id: HashMap<&str, &PartitionThreadInput> =
         listed.iter().map(|t| (t.id.as_str(), t)).collect();
 
-    // Filter out joined descendants that escaped to top-level (they belong to another scope)
-    // and any hidden lineage child.
-    let filtered_root_ids: Vec<String> = fold
-        .root_ids
-        .iter()
+    // Elide job-backed roots FIRST (only `kept_job_row_ids` keep an existing row — opening a
+    // hidden job thread from its job sheet must not create one) and clear parent links for
+    // promoted children BEFORE filtering out cross-machine joined children and resolving
+    // on-screen roots (`ThreadListPartition.swift:159-170`, `ExternalJobPlaces.swift:58-61`).
+    let after_jobs = without_job_threads(
+        &fold.root_ids,
+        &mut fold.children_by_parent_id,
+        &mut fold.parent_by_child_id,
+        &listed_by_id,
+        input.shows_jobs && input.project_key.is_none(),
+        &input.kept_job_row_ids,
+    );
+
+    // Filter out joined descendants (including any promoted from a hidden job root) that
+    // escaped to top-level (they belong to another scope) and any hidden lineage child.
+    let root_ids: Vec<String> = after_jobs
+        .into_iter()
         .filter(|id| {
             if !joined_ids.is_empty() && joined_ids.contains(id.as_str()) {
                 return false;
@@ -146,20 +158,7 @@ pub fn partition_thread_list_v2(input: &PartitionInput) -> PartitionLayout {
                 .get(id.as_str())
                 .is_some_and(|t| !is_hidden_lineage_child(t))
         })
-        .cloned()
         .collect();
-
-    // Elide job-backed roots FIRST (only `kept_job_row_ids` keep an existing row — opening a
-    // hidden job thread from its job sheet must not create one) and clear parent links for
-    // promoted children BEFORE resolving on-screen roots (`ExternalJobPlaces.swift:58-61`).
-    let root_ids = without_job_threads(
-        &filtered_root_ids,
-        &mut fold.children_by_parent_id,
-        &mut fold.parent_by_child_id,
-        &listed_by_id,
-        input.shows_jobs && input.project_key.is_none(),
-        &input.kept_job_row_ids,
-    );
 
     let mut on_screen_roots = input.on_screen_thread_ids.clone();
     if let Some(sel) = input.selected_thread_id.as_deref() {

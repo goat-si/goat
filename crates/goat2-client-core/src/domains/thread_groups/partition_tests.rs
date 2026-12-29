@@ -882,3 +882,99 @@ fn empty_project_section_stays_visible_under_repo_prefixed_filter() {
         .collect();
     assert_eq!(headers, vec!["Acme Repo"]);
 }
+
+#[test]
+fn promoted_job_child_respects_machine_filter_and_unlisted_coding_subagent_bridges() {
+    // R2 P2-1 regression: a hidden job thread on m1 launched a child on m2; under `machine_id = Some("m1")`,
+    // eliding the m1 job thread must NOT leak the cross-machine m2 child into the m1 top-level list.
+    let mut m1_job = base_thread("m1::job_root", "m1");
+    m1_job.is_kept_active = true;
+    m1_job.job_placement = PartitionJobPlacement::HiddenBehindJob;
+
+    let mut m2_child = base_thread("m2::job_child", "m2");
+    m2_child.is_kept_active = true;
+    m2_child.launch_origin = Some(BotLaunchOrigin {
+        kind: "launch".to_owned(),
+        thread_id: "job_root".to_owned(),
+        environment_id: Some("m1".to_owned()),
+        via: None,
+        work_kind: None,
+    });
+
+    let m1_layout = partition_thread_list_v2(&PartitionInput {
+        threads: vec![m1_job, m2_child],
+        machine_id: Some("m1".to_owned()),
+        shows_jobs: true,
+        ..PartitionInput::default()
+    });
+    assert!(row_ids(&m1_layout.items).is_empty());
+
+    // R2 P2-2 regression: when bot threads are shown, an unpinned running bot-coding subagent moves
+    // into the Bots fold (so it is unlisted), and an ordinary thread it launched still bridges up
+    // to the subagent's visible parent row instead of leaking as a top-level root.
+    let mut visible_root = base_thread("m1::parent_root", "m1");
+    visible_root.is_kept_active = true;
+
+    let mut running_coding_sub = base_thread("m1::coding_sub", "m1");
+    running_coding_sub.bot_work_kind = Some("coding".to_owned());
+    running_coding_sub.status = PartitionThreadStatus::Working;
+    running_coding_sub.parent_thread_id = Some("m1::parent_root".to_owned());
+    running_coding_sub.lineage_relationship = Some("subagent".to_owned());
+
+    let mut launched_by_sub = base_thread("m1::launched_child", "m1");
+    launched_by_sub.is_kept_active = true;
+    launched_by_sub.launch_origin = Some(BotLaunchOrigin {
+        kind: "launch".to_owned(),
+        thread_id: "coding_sub".to_owned(),
+        environment_id: Some("m1".to_owned()),
+        via: None,
+        work_kind: None,
+    });
+
+    let bridge_layout = partition_thread_list_v2(&PartitionInput {
+        threads: vec![visible_root, running_coding_sub, launched_by_sub],
+        hides_goat_bot_threads: false,
+        ..PartitionInput::default()
+    });
+    assert_eq!(bridge_layout.running_bot_thread_ids, vec!["m1::coding_sub"]);
+    assert_eq!(row_ids(&bridge_layout.items), vec!["m1::parent_root"]);
+    assert_eq!(
+        bridge_layout
+            .parent_by_child_id
+            .get("m1::launched_child")
+            .map(String::as_str),
+        Some("m1::parent_root")
+    );
+
+    // R2 P3-3 regression: `repo:` filter matches mixed-case / trailing `.git/` keys.
+    use crate::domains::project_sections::SectionRepository;
+    let project = SectionProject {
+        node_id: None,
+        id: "proj_mixed".to_owned(),
+        title: "Mixed Repo".to_owned(),
+        workspace_root: "/repo/mixed".to_owned(),
+        repository: Some(SectionRepository {
+            canonical_key: "GitHub.com/Acme/Mixed.git/".to_owned(),
+            ..SectionRepository::default()
+        }),
+        ..SectionProject::default()
+    };
+    let repo_layout = partition_thread_list_v2(&PartitionInput {
+        project_key: Some("repo:github.com/acme/mixed".to_owned()),
+        project_view: Some(PartitionProjectViewInput {
+            home_id: Some("m1".to_owned()),
+            projects: vec![project],
+            ..PartitionProjectViewInput::default()
+        }),
+        ..PartitionInput::default()
+    });
+    let headers: Vec<&str> = repo_layout
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            PartitionListItem::ProjectHeader(h) => h.label.as_deref(),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(headers, vec!["Mixed Repo"]);
+}

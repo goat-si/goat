@@ -289,10 +289,13 @@ fn section_in_scope(
         return true;
     }
     let repo_identity = project_key.strip_prefix("repo:");
-    if let Some(identity) = repo_identity
-        && (section.key == identity || section.key == format!("repo:{identity}"))
-    {
-        return true;
+    let normalized_target_repo = normalize_repo_identity(repo_identity.unwrap_or(project_key));
+    if !normalized_target_repo.is_empty() {
+        let normalized_section_key =
+            normalize_repo_identity(section.key.strip_prefix("repo:").unwrap_or(&section.key));
+        if normalized_section_key == normalized_target_repo {
+            return true;
+        }
     }
     if section.threads.iter().any(|&place| {
         thread_by_place
@@ -307,20 +310,38 @@ fn section_in_scope(
     {
         return true;
     }
-    let target_repo = repo_identity.unwrap_or(project_key);
+    if normalized_target_repo.is_empty() {
+        return false;
+    }
     section
         .projects
         .iter()
         .filter_map(|&idx| view.projects.get(idx))
         .any(|project| {
             project.repository.as_ref().is_some_and(|repo| {
-                repo.canonical_key == target_repo
-                    || repo.canonical_key == project_key
+                normalize_repo_identity(&repo.canonical_key) == normalized_target_repo
                     || repo.origin.as_ref().is_some_and(|o| {
-                        o.canonical_key == target_repo || o.canonical_key == project_key
+                        normalize_repo_identity(&o.canonical_key) == normalized_target_repo
                     })
             })
         })
+}
+
+/// Normalizes a repository canonical key (`ThreadProjectGrouping.swift:95-107`):
+/// trims whitespace, lowercases ASCII, and strips trailing slashes and `.git`.
+fn normalize_repo_identity(raw: &str) -> String {
+    let mut s = raw.trim().to_ascii_lowercase();
+    loop {
+        let trimmed = s.trim_end_matches('/');
+        if let Some(without_git) = trimmed.strip_suffix(".git") {
+            s = without_git.to_owned();
+        } else if trimmed.len() != s.len() {
+            s = trimmed.to_owned();
+        } else {
+            break;
+        }
+    }
+    s
 }
 
 pub(crate) fn matches_project_filter(thread: &PartitionThreadInput, project_key: &str) -> bool {
