@@ -1,5 +1,3 @@
-// Moved from packages/v1 client-runtime connection/presentation.ts and operations/projects.ts (Cut 2B): where a
-// connection to an environment stands, and what a client may start there in each phase.
 export type EnvironmentConnectionPhase =
   | "available"
   | "offline"

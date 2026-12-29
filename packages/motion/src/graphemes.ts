@@ -6,13 +6,11 @@
  * Offsets are UTF-16 code unit offsets, as everywhere in the reveal.
  */
 
-/** One grapheme cluster as Intl.Segmenter reports it. */
 export interface GraphemeSegment {
   readonly index: number;
   readonly segment: string;
 }
 
-/** The part of Intl.Segments the reveal uses. */
 export interface GraphemeSegments extends Iterable<GraphemeSegment> {
   readonly containing: (codeUnitIndex?: number) => GraphemeSegment | undefined;
 }

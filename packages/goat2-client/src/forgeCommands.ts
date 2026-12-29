@@ -12,15 +12,12 @@ export type HostCommandBody<T extends ClientFrameType = ClientFrameType> = T ext
 /** A command's own fields, without its type. */
 export type HostCommandInput<T extends ClientFrameType> = Omit<HostCommandBody<T>, "type">;
 
-/** How the dispatcher waits for a command's answer (the Web client's CommandOptions). */
 export interface CommandDispatchOptions {
-  /** Timeout for this command's answer. */
   readonly timeoutMs?: number;
   /** A read: a timeout or disconnect reports a retryable read error instead of an unknown write outcome. */
   readonly readOnly?: boolean;
   /** Keep waiting while connected, so a slow host answer is never discarded. */
   readonly retainWhileConnected?: boolean;
-  /** Live git_action_progress frames for this command's request. */
   readonly onGitActionProgress?: (event: GitActionProgressEvent) => void;
 }
 
@@ -43,7 +40,6 @@ export interface CommandDispatcher {
 export interface ForgeCommandPort extends CommandDispatcher {
   /** A write the platform tracks until its outcome is known (git_run_action). */
   readonly trackedMutation: (body: HostCommandBody, clientRequestId?: string, options?: CommandDispatchOptions) => Promise<CommandResult>;
-  /** How long a git status read on another machine may take. */
   readonly remoteGitStatusTimeoutMs: () => number;
 }
 

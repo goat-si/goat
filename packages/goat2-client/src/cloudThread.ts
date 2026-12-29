@@ -3,7 +3,6 @@
 // session is no thread on its host, so what a person did with its row (CloudThreadMarks) is kept on their device.
 import type { CloudAgentSessionState } from "@goat2/contracts-rs";
 
-/** A thread's own status names (ThreadStatus). */
 export type CloudThreadStatus = "queued" | "running" | "needs_you" | "failed" | "idle";
 
 export interface CloudThreadMarks {

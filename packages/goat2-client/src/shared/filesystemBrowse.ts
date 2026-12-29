@@ -1,9 +1,5 @@
-// Moved from packages/v1 client-runtime state/filesystem.ts (Cut 2B): filtering a directory listing as the person
-// types, shell-style Tab completion, and the guard that drops a navigation a newer one replaced. Shared by the web
-// palette's folder browser and the phone; any entry with a name fits (v1 and GOAT 2 browse entries both do).
 import { scoreQueryMatch } from "./searchRanking.ts";
 
-/** The one field of a directory entry these helpers read. */
 export interface BrowseEntryName {
   readonly name: string;
 }

@@ -1,5 +1,3 @@
-// HostClient layer 9: access refusal, connection state changes (reconnect and resubscribe), full sync and deferred remote
-// panel watches. The pure transitions and resets live in @goat2/client connectionLifecycle.ts.
 import { LOST_BEFORE_ANSWER, connectionTransition, detachWatches, failPendingCommands, foldFullSyncFrame, freshThreadSubscriptions, resumeViewsAwaitingMachine, reviseThreadViews, settlePendingWaiters, startCardsSubscription, syncDeferredPanelWatches } from "../connectionLifecycle.ts";
 import { emptyState, emptyThread } from "../hostStore.ts";
 import type { ClientFrame, HostFrame, MachineRef, ProjectCardRequest, ThreadCard } from "@goat2/contracts-rs";

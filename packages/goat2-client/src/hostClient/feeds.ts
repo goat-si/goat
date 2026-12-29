@@ -1,8 +1,6 @@
 import { orchestrationChangeCommand, type ThreadGroupsFeed } from "../threadGroups.ts";
 import type { GroupRollups } from "../groupRollups.ts";
 import type { OrchestrationRequest } from "@goat2/contracts-rs";
-// HostClient layer 5: providers, thread starts and tracked mutations, storage cleanup, projects, fleet, inbox, machine open state, machine interest and usage.
-// The feed logic is @goat2/client feedCommands.ts; this layer gives it slots over the HostClient fields and the socket.
 import { type RemoteSettingsFeedState } from "../remoteSettingsFeeds.ts";
 import { type RemoteStorageCleanupFeed } from "../remoteStorageCleanup.ts";
 import type { CommandBody, CommandResult } from "../wire.ts";
@@ -140,7 +138,6 @@ export abstract class HostClientFeeds extends HostClientWorkspace {
   private waitForStorageCleanupRun(run: StorageCleanupRun): Promise<StorageCleanupRun | null> { return Feeds.waitForStorageCleanupRun(this.feedSlots.cleanup, this.feedSlots.link, run); }
   /** Another machine's cleanup feed with why it is not live (refusal), for Settings > Storage on that machine. */
   watchMachineStorageCleanup(machine: MachineRef, cb: (feed: RemoteStorageCleanupFeed) => void): () => void { return this.remoteStorage.watch(machine, cb); }
-  /** v1 WorktreeCleanupPreviewPanel's Turn off: update_settings with a storageCleanup patch (C5-37). */
   updateStorageCleanupSettings(storageCleanup: StorageCleanupSettingsPatch, machine?: MachineRef): Promise<CommandResult> {
     return this.command({ type: "update_settings", storageCleanup, ...(machine ? { machine } : {}) });
   }

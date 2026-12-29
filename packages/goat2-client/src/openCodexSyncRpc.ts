@@ -1,7 +1,4 @@
-// OpenCodex sync results (`opencodex_sync`), re-exported by fleetUpdateRpc.ts. P1-03.1 adds the Children not synced
-// this time (deferredHosts) and those whose answer never came (unknownHosts). Pure; shared by Web and the phone (moved from
-// apps/web/src/host/openCodexSyncRpc.ts, Part 3 slice 5C).
-
+// A deferred sync changed nothing. A sync with no reply may have run.
 import { asRecord, isRecord, nonEmptyString } from "./shared/records.ts";
 
 export interface OpenCodexSyncInput {
@@ -16,7 +13,7 @@ export interface OpenCodexSyncFailure {
   readonly linkMismatch?: string;
 }
 
-/** A Child not synced this time, nothing changed on it (P1-03.1): busy, not reachable over Pen, too old, ... */
+/** A Child not synced this time, nothing changed on it: busy, not reachable over Pen, too old, ... */
 export interface OpenCodexSyncDeferred {
   readonly host: string;
   readonly reason: string;

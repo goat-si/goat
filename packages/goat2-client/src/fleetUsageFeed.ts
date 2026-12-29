@@ -1,5 +1,5 @@
-// Every machine's provider limits (subscribe_fleet_usage -> fleet_usage, then fleet_usage_delta; lane
-// goat2_p6_fleet_usage, P3-2). One subscription however many views watch, sent only while host_status.fleetUsage says
+// Every machine's provider limits (subscribe_fleet_usage -> fleet_usage, then fleet_usage_delta).
+// One subscription however many views watch, sent only while host_status.fleetUsage says
 // the host serves it, renewed on reconnect and on a seq gap. Frames fold through the fleetUsage reducer (fleetUsage.ts),
 // which keeps an offline machine's last readings with its state and lastSeenAt; the readings also stay shown while
 // this host's connection is down, until the next snapshot replaces them.

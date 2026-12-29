@@ -1,8 +1,7 @@
-// Codecs mapping the host wire onto the unified `$` / `@` composer catalog (G37 + D-2026-12-01-Q):
+// Codecs mapping the host wire onto the unified `$` / `@` composer catalog:
 // `rescan_global_skills` with `threadId`/`cwd`/`includeBuiltIn` answers the multi-root `globalSkills`
 // inventory (`source`, `slug`) behind `$`, and zero-prompt `list_desktop_apps` answers `desktopApps`
 // behind `@` Computer Use targets. Older hosts degrade to "unsupported" instead of failing.
-// Shared by the web and the phone; pure, no DOM or React.
 import type {
   CommandError,
   DesktopAppsListing,
@@ -12,7 +11,6 @@ import type {
 } from "@goat2/contracts-rs";
 import { isRecord, nonEmptyString } from "./shared/records.ts";
 
-// The composer catalog shapes.
 export type SkillSourceKind =
   | "workspace"
   | "goat"

@@ -1,6 +1,4 @@
-// Host frame routing core (Part 3 Wave 6A, from the web host client's frames.ts): the folds the frame dispatcher runs
-// on its own maps (browser tab owners, cleanup run ends, agent cursors, keyed watches) and the small frame readers it
-// branches on. The caller owns the maps and notifies its listeners.
+// The caller owns the routing maps and notifies its listeners.
 import type { AgentCursorSnapshot, HostFrame, PreviewFrameEvent, StorageCleanupRun, ThreadCard } from "@goat2/contracts-rs";
 import type { AgentCursorFrameEvent } from "./clientSharedTypes.ts";
 import { isStaleCardUpdate } from "./cardSync.ts";

@@ -5,7 +5,6 @@ import * as Schema from "effect/Schema";
 export const CuaMovePointer = Schema.Literals(["never", "allowed"]);
 export type CuaMovePointer = typeof CuaMovePointer.Type;
 
-/** Computer use fields of `ServerSettings`. */
 export const CuaSettingsFields = {
   /** Off unless a person turns it on, as on the GOAT 2 host (crates/goat2-contracts/src/settings.rs). */
   cuaStrictInputGuards: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
@@ -33,7 +32,6 @@ export const CuaSettingsFields = {
   cuaDeniedApps: Schema.Array(Schema.String).pipe(Schema.withDecodingDefault(Effect.succeed([]))),
 };
 
-/** Computer use fields of `ServerSettingsPatch`. */
 export const CuaSettingsPatchFields = {
   cuaStrictInputGuards: Schema.optionalKey(Schema.Boolean),
   enableCua: Schema.optionalKey(Schema.Boolean),

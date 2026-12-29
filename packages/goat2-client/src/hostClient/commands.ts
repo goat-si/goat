@@ -1,5 +1,3 @@
-// HostClient layer 2: the outbox, remote routing and capability guards, thread and terminal scoping, and the command request/response path.
-// The decisions live in @goat2/client (remoteCommandGates.ts, commandDispatch.ts, Part 3 Wave 6A); this layer sends, times and traces.
 import { remoteSettingsOutdatedError } from "../remoteSettingsFeeds.ts";
 import { remoteStorageOutdatedError } from "../remoteStorageCleanup.ts";
 import { threadKey } from "../threadIdentity.ts";

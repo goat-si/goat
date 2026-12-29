@@ -12,7 +12,6 @@ export interface FleetUsageState {
   readonly seq: number;
   /** Machines keyed by node id, the shape the host keeps between frames. */
   readonly byNode: ReadonlyMap<string, FleetMachineUsage>;
-  /** A fleet_usage snapshot has been applied. */
   readonly hasSnapshot: boolean;
   /**
    * A delta arrived out of order (a seq gap or before any snapshot). The state stays as it was

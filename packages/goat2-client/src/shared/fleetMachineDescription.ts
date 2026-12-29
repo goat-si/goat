@@ -11,10 +11,8 @@ export type FleetHardwareKind =
   | "mac-mini"
   | "mac-studio";
 
-/** A host's OS (ExecutionEnvironmentPlatformOs). */
 export type FleetHostOs = "darwin" | "linux" | "windows" | "unknown";
 
-/** The fields of a Fleet machine that name it. */
 export interface FleetMachineIdentityInput {
   readonly os: FleetHostOs | null;
   readonly machineKind: FleetHardwareKind | null;
@@ -23,7 +21,6 @@ export interface FleetMachineIdentityInput {
   readonly viaLabel?: string | null | undefined;
 }
 
-/** The work counts of a Fleet machine. */
 export interface FleetMachineWorkInput {
   readonly running: number;
   readonly attention: number;

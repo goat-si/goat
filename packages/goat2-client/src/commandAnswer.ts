@@ -5,7 +5,6 @@
 import type { ClientAppearanceSettings, CommandError, EnvironmentThemeRecord, MachineColorRecord } from "@goat2/contracts-rs";
 import type { CommandResult } from "./wire.ts";
 
-/** A failed command_result carrying `error`. */
 export function failedCommandResult(reqId: string, error: CommandError): CommandResult {
   return { type: "command_result", reqId, ok: false, error };
 }
@@ -69,7 +68,6 @@ export function cleanupLostResult(reqId: string): CommandResult {
   });
 }
 
-/** The followed cleanup run ended with an error. */
 export function cleanupRunFailedResult(reqId: string, message: string): CommandResult {
   return failedCommandResult(reqId, { code: "internal", reason: "cleanup_failed", message, retryable: true });
 }

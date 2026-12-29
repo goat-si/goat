@@ -898,7 +898,6 @@ export const OrchestratorMcpThreadStatusResult = Schema.Struct({
     Schema.Struct({
       /** The next run still to report, if any; at most one id. */
       pendingRunIds: Schema.Array(RunId),
-      /** How many runs are still to report. */
       pendingRunCount: Schema.Number.pipe(Schema.withDecodingDefault(Effect.succeed(0))),
       lastReportedRunId: Schema.NullOr(RunId),
       webhook: Schema.Boolean,

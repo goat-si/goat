@@ -1,5 +1,3 @@
-// HostClient layer 1: the published snapshot, card publishing and card watchers, change notification, the local cache write
-// and the raw frame send. The card draft, the card watcher clock and the cache payload live in @goat2/client snapshotCache.ts.
 import { publishCardRevision } from "../cardSync.ts";
 import type { ChunkedCowWrite, TextAppendHostFrame } from "../chunkedCow.ts";
 import { clearEndedThreadTransient, type HostState, type ThreadView } from "../hostStore.ts";

@@ -1,8 +1,7 @@
 // Parity-Pair: crates/goat2-client-core/src/rpc/remote_gates.rs
 // Parity-Pair: crates/goat2-client-core/src/rpc/remote_gates_tables.rs
-// Remote command gates (Part 3 Wave 6A, from the web host client): which commands naming another machine this host
-// forwards, by the host_status remote* flags, and the refusal a client gives before sending one an older host would run
-// on itself. The refusal texts that are translated are built by the caller (errors).
+// Check host_status remote* flags before sending a command an older host would run on itself.
+// The caller supplies translated refusal messages.
 import type { CommandError, MachineRef } from "@goat2/contracts-rs";
 
 /** Files, terminal, Git and pull request panels of another machine (host_status.remotePanels). */

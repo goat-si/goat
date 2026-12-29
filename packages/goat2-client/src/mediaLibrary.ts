@@ -1,5 +1,3 @@
-// Media Studio library helpers shared by Web and Mobile: filters, query strings, aspect ratios, balanced masonry
-// columns and capability-URL freshness for `GET /api/media-gen/library` items.
 import type { MediaKind, MediaLibraryItem } from "@goat2/contracts-rs";
 
 export type MediaLibraryFilter = "all" | "images" | "videos" | "saved";

@@ -1,7 +1,3 @@
-// Moved from packages/v1 shared keybindings.ts (Cut 2B): reading a shortcut chord such as "mod+shift+k" into its key
-// and modifier flags, and the physical-key table for event codes, shared by the web and the phone.
-
-/** A parsed chord: the same fields as the v1 contract's keybinding shortcut. */
 export interface KeybindingShortcutParts {
   readonly key: string;
   readonly metaKey: boolean;
